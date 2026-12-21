@@ -706,6 +706,7 @@ library beside the program:
 | --- | --- | --- |
 | Windows | Windows-style, `look-windows` | `flectar-mail-look.dll`, beside `flectar-mail.exe` |
 | macOS | Apple-style, `look-apple` | `libflectar-mail-look.dylib`, in the app's `Contents/Frameworks` |
+| Android | Material-style, `look-material` | `libflectar_mail_android_look.so`, with the package's other libraries |
 
 `src/system_look.rs` keeps the choice in `look.json` in the data folder. It is
 this device's and must be known before the window and the databases exist, as
@@ -727,9 +728,26 @@ hardened runtime loads it as it loads PDFium (`scripts/package-macos.sh`).
 `scripts/test-macos-look.py` starts the signed app in each look and checks
 which code ran.
 
+Android has no program. It starts an app from a library of its package, so
+the package holds the app as two libraries, `libflectar_mail_android.so` and
+`libflectar_mail_android_look.so`, and its Java host stands in for the
+program. `FlectarApplication` reads `look.json` as a process starts and loads
+the one to start in, before any activity, job or receiver exists. A process
+so holds the app once, and a check for new mail in the background runs from
+the same library as the window. `NativeActivity` takes the name of the
+library it starts from the manifest, where every launcher entry names
+`libflectar_mail_entry.so`. That one passes the start on to whichever of the
+two is loaded (`platform/android/entry.c`). When the window closes and the
+saved look is not the one the process runs, the process ends, since only a
+new one loads the other library. The two come from one package, so no
+version is handed over. When the Material library doesn't load, the app
+starts in its own look and **Look** says that the other couldn't start.
+
 Only the release jobs build the library, with `cargo rustc --lib
 --crate-type cdylib` and the look's feature. A crate of its own for it would
-have the workspace's checks and tests build the app in that look.
+have the workspace's checks and tests build the app in that look. On Android
+it is the Android crate built again with its `look-material` feature
+(`scripts/build-android-libraries.sh`).
 
 It was measured on Windows on x64 on 2026-12-20, with 12 starts of each side
 by turns, each on a fresh profile. Flectar Mail's own look with the check

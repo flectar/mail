@@ -11,10 +11,6 @@ import android.content.Intent;
  * without the activity.
  */
 public final class NotificationActionReceiver extends BroadcastReceiver {
-    static {
-        System.loadLibrary("flectar_mail_android");
-    }
-
     /**
      * Carry out {@code request} on its message. Returns once the action is
      * saved, which takes well under the time Android gives a receiver.

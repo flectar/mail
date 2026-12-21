@@ -8,6 +8,10 @@
 //! Otherwise the library is never opened, and all Flectar Mail's own look
 //! pays is the check for one small file.
 //!
+//! Where the system starts the app from a library, the package holds one for
+//! each look, and its host loads the one to start in before any of the app
+//! runs (platform/android). The app then only hears what the host found.
+//!
 //! The choice is this device's and must be known before the window and the
 //! databases exist, so it has a small file of its own, as the renderer has
 //! (`renderer_preferences`). It takes effect at the next start.
@@ -17,10 +21,12 @@ use std::path::{Path, PathBuf};
 
 /// The look of the system this build runs on, as the saved choice and
 /// Settings name it. `None` where the system has no look of its own.
-pub(crate) const SYSTEM: Option<&str> = if cfg!(target_os = "windows") {
+pub(crate) const SYSTEM: Option<&str> = if cfg!(system_look_windows) {
     Some("windows")
-} else if cfg!(target_os = "macos") {
+} else if cfg!(system_look_apple) {
     Some("apple")
+} else if cfg!(system_look_material) {
+    Some("material")
 } else {
     None
 };
@@ -113,10 +119,28 @@ const BUILD: &std::ffi::CStr = match std::ffi::CStr::from_bytes_with_nul(
 const OTHER_BUILD: i32 = -1;
 
 /// Whether the package holds the app in its other look as well. The library
-/// learns it from being started by a program, which has a look of its own.
+/// learns it from being started by a program, which has a look of its own,
+/// and the app that a package's host loaded, from that host.
 #[cfg(not(look_host))]
 static OTHER_LOOK_PACKAGED: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
+
+/// Whether the package's host couldn't load the library of the system's
+/// look when the saved choice named it, so that the app runs in Flectar
+/// Mail's own.
+#[cfg(look_package)]
+static SYSTEM_LOOK_FAILED: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+/// What the package's host found as it loaded the app: whether the package
+/// holds the app in the system's look as well, and whether that look's
+/// library failed to load for the saved choice.
+#[cfg(look_package)]
+pub fn packaged(system_look: bool, system_look_failed: bool) {
+    use std::sync::atomic::Ordering::Relaxed;
+    OTHER_LOOK_PACKAGED.store(system_look, Relaxed);
+    SYSTEM_LOOK_FAILED.store(system_look_failed, Relaxed);
+}
 
 /// The system's look as a library, where the package puts it: beside the
 /// program on Windows, and with the app's other libraries on a Mac, in the
@@ -312,11 +336,18 @@ pub(crate) fn register(app: &crate::AppWindow, path: PathBuf) {
     let settings = app.global::<crate::LookSettings>();
     settings.set_system_look(system.into());
     settings.set_shown_look(SHOWN.into());
-    settings.set_start_look(load(&path).into());
+    let start = load(&path);
     // The program runs the app itself only in its own look. When this start
     // asked for the system's, its library didn't start.
     #[cfg(look_host)]
     settings.set_system_look_failed(requested(&path) == system);
+    // The host's answer is of the process, which may have shown a window
+    // before this one, where Settings chose anew.
+    #[cfg(look_package)]
+    settings.set_system_look_failed(
+        start == system && SYSTEM_LOOK_FAILED.load(std::sync::atomic::Ordering::Relaxed),
+    );
+    settings.set_start_look(start.into());
     let weak = app.as_weak();
     settings.on_choose_start(move |look| {
         let Some(app) = weak.upgrade() else {

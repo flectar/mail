@@ -35,17 +35,27 @@ fn main() {
         look_flectar: {
             not(any(feature = "look-windows", feature = "look-material", feature = "look-apple"))
         },
+        // The system the build is for has a look of its own, which its
+        // package holds beside Flectar Mail's (src/system_look.rs).
+        system_look_windows: { target_os = "windows" },
+        system_look_apple: { target_os = "macos" },
+        system_look_material: { target_os = "android" },
         // The program can start in the look of its system, which ships
-        // beside it as a library (src/system_look.rs): on Windows and macOS.
-        look_host: { all(look_flectar, any(target_os = "windows", target_os = "macos")) },
+        // beside it as a library: on Windows and macOS.
+        look_host: { all(look_flectar, any(system_look_windows, system_look_apple)) },
         // The build is in the look of its system and can run as that
         // library. cfg_aliases takes no comma after a list's last entry.
         look_library: {
             any(
-                all(feature = "look-windows", target_os = "windows"),
-                all(feature = "look-apple", target_os = "macos")
+                all(feature = "look-windows", system_look_windows),
+                all(feature = "look-apple", system_look_apple)
             )
         },
+        // The system starts the app from a library, and the package holds
+        // one for each look. Its host loads the one to start in before any
+        // of the app runs, and tells the app what it found
+        // (platform/android).
+        look_package: { target_os = "android" },
     }
 
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("ios") {

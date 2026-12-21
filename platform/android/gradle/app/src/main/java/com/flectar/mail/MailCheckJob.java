@@ -10,10 +10,6 @@ import android.content.Context;
  * the activity's mail store if it runs, otherwise with one opened for it.
  */
 public final class MailCheckJob extends JobService {
-    static {
-        System.loadLibrary("flectar_mail_android");
-    }
-
     /** Returns once every account was checked, or the check was stopped. */
     private static native boolean nativeCheck(Context context, int job);
 

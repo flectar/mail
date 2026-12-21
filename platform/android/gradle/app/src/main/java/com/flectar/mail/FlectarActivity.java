@@ -31,13 +31,7 @@ import java.security.NoSuchAlgorithmException;
 
 /** NativeActivity host plus the supported Google AuthorizationClient bridge. */
 public final class FlectarActivity extends NativeActivity {
-    static {
-        // NativeActivity loads the library for ANativeActivity_onCreate, but
-        // Java's native-method lookup also needs it registered with this class
-        // loader. Load before any OAuth, document or lifecycle callback runs.
-        System.loadLibrary("flectar_mail_android");
-    }
-
+    // FlectarApplication has loaded the app's library for these by now.
     private static native void nativeSuspendPdfPreview();
     private static native void nativeTrimMemory(int level, int sdk);
     private static native void nativeResumed();
@@ -68,7 +62,9 @@ public final class FlectarActivity extends NativeActivity {
     protected void onDestroy() {
         dismissMagnifierNow();
         selectionMagnifier = null;
+        // NativeActivity waits here until Rust has closed the window.
         super.onDestroy();
+        FlectarApplication.windowClosed(getApplicationContext());
     }
 
     /** A tap on a new-mail notification, which opens what it is about. */
