@@ -246,8 +246,12 @@ fn a_body_that_failed_to_download_says_so_and_asks_again() {
 
     // The keyboard reaches it with Tab and presses it with Enter or Space.
     let mut reached = false;
+    // Time passes between a person's key presses. Bringing the focus into
+    // view starts a scroll that runs on that time, and the next press
+    // measures from where it got to.
     for _ in 0..400 {
         press(ui.window(), slint::platform::Key::Tab);
+        settle();
         if focused_in(ui.window(), TRY_AGAIN) {
             reached = true;
             break;
