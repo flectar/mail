@@ -486,6 +486,7 @@ mod tests {
                 mail_protocol: MailProtocol::Imap,
                 username: "alex@example.com".into(),
                 jmap_url: String::new(),
+                jmap_account_id: None,
                 ews_url: String::new(),
                 incoming_host: "imap.example.com".into(),
                 incoming_port: 993,

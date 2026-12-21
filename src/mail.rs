@@ -2952,9 +2952,10 @@ impl CoreMailSource {
             .map_err(|error| error.to_string())
     }
 
-    /// Add the Microsoft 365 shared mailbox at `address` to the Outlook
-    /// account `owner_id`, whose sign-in opens it.
-    pub async fn add_microsoft_shared_mailbox(
+    /// Add the shared mailbox at `address` to the account `owner_id`, whose
+    /// sign-in opens it: a Microsoft 365 one to an Outlook account, or one
+    /// its server shares to a JMAP account.
+    pub async fn add_shared_mailbox(
         &self,
         owner_id: i64,
         address: &str,
@@ -2962,7 +2963,7 @@ impl CoreMailSource {
     ) -> Result<Result<Account, flectar_mail_core::shared_mailboxes::SharedMailboxRefusal>, String>
     {
         self.core
-            .add_microsoft_shared_mailbox_with_consent(owner_id, address, Some(open_url))
+            .add_shared_mailbox_with_consent(owner_id, address, Some(open_url))
             .await
             .map_err(|error| error.to_string())
     }
