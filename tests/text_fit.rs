@@ -13,7 +13,7 @@
 // FLECTAR_TEXT_FIT_SNAPSHOTS to a directory to save a render of each state.
 
 use flectar_mail::{
-    AccountImport, AccountMailPreferences, AccountRow, AppIcon, AppTheme, AppWindow,
+    AccountImport, AccountMailPreferences, AccountRow, AgentAccess, AppIcon, AppTheme, AppWindow,
     CalendarAgendaRow, CalendarBar, CalendarConnectionRow, CalendarDay, CalendarEditorTimes,
     CalendarEventRow, CalendarSourceRow, CalendarTimedBlock, CalendarWeekDay, ComposerUi,
     ContactAccountRow, ContactRow, ContactSidebarRow, ContactSidebarRowKind, ContactSyncState,
@@ -21,7 +21,8 @@ use flectar_mail::{
     ImportProfileRow, LocalizedMessage, MailAttachment, MailAttachments, MailLabelRow,
     MailListEntry, MailProfileRow, MailboxRole, MailboxRow, MessageDetails, MotionSettings,
     ProfileMemberRow, ProfileMenu, ReaderUi, SidebarRow, SidebarRowKind, SidebarViewChoice,
-    SidebarViewsUi, SidebarVisibility, StorageUsageRow, TabsUi, ThreadMessageRow,
+    SidebarViewsUi, SidebarVisibility, StorageUsageRow, SyncDeviceRow, SyncUi, TabsUi,
+    ThreadMessageRow,
 };
 use i_slint_core::accessibility::{
     AccessibilityAction, AccessibleStringProperty, SupportedAccessibilityAction,
@@ -394,6 +395,8 @@ fn apply_fixture(app: &AppWindow) {
     // Linux shows the app icon card with its longest description and note.
     app.global::<AppIcon>().set_available(true);
     app.global::<AppIcon>().set_platform("linux".into());
+    // Phones don't have the page of AI agents.
+    app.global::<AgentAccess>().set_available(true);
     // Settings' Sidebar card, each mailbox with one of its longer choices.
     app.global::<SidebarViewsUi>().set_views(model(
         [
@@ -788,6 +791,9 @@ fn reset(app: &AppWindow) {
     app.global::<ComposerUi>().set_open(false);
     app.set_calendar_editor_open(false);
     app.global::<ReaderUi>().set_rendering_info_open(false);
+    app.global::<SyncUi>().set_state("off".into());
+    app.global::<SyncUi>().set_billing("".into());
+    app.global::<SyncUi>().set_held_sign_ins(false);
     // The phone goes back to the message list.
     app.global::<TabsUi>().set_shown_conversation(false);
     app.global::<TabsUi>().set_shown(0);
@@ -1190,6 +1196,37 @@ fn states() -> Vec<State> {
             app.set_caldav_username("alex.morgan@example.com".into());
         }),
     ];
+    // "settings Sync" shows the page while sync is off. While it's on, a
+    // subscription has its own card, or the plans to choose from.
+    for (name, billing) in [("subscribed", "active"), ("on trial", "trial")] {
+        states.push(state(&format!("settings Sync {name}"), move |app| {
+            let sync = app.global::<SyncUi>();
+            sync.set_devices(model(vec![
+                SyncDeviceRow {
+                    id: "laptop".into(),
+                    name: "Laptop".into(),
+                    platform: "linux".into(),
+                    this_device: true,
+                },
+                SyncDeviceRow {
+                    id: "phone".into(),
+                    name: "Phone".into(),
+                    platform: "android".into(),
+                    this_device: false,
+                },
+            ]));
+            sync.set_state("idle".into());
+            sync.set_billing(billing.into());
+            sync.set_billing_date("Nov 8, 2027".into());
+            sync.set_billing_renews(true);
+            sync.set_monthly_price("€4".into());
+            sync.set_yearly_price("€40".into());
+            sync.set_yearly_monthly_price("€3.33".into());
+            sync.set_held_sign_ins(true);
+            app.set_settings_tab("Sync".into());
+            app.invoke_open_settings();
+        }));
+    }
     // The first account's card on each tab of its mail settings. The tabs
     // are a row on a desktop and a column on a phone.
     for tab in ["Signatures", "Composing", "OpenPGP", "Automatic replies"] {
@@ -1218,10 +1255,16 @@ fn states() -> Vec<State> {
     for tab in [
         "General",
         "Accounts",
+        "Sync",
         "Contacts",
+        "Rules",
+        "Translation",
+        "AI",
         "Notifications",
         "Shortcuts",
         "Data",
+        "Network",
+        "Agents",
         "Services",
         "About",
     ] {
