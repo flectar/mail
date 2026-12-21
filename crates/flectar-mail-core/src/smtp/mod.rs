@@ -146,6 +146,7 @@ pub(crate) async fn account_auth(
             SmtpAuth::None
         }
         AuthKind::Password => SmtpAuth::Password(password(ctx.credentials.clone(), config).await?),
+        AuthKind::Device => return Err(crate::sync::engine::device_sign_in_is_exchange_only()),
     })
 }
 

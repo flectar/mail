@@ -199,6 +199,11 @@ pub(crate) async fn connect(ctx: &SyncCtx, config: &AccountConfig) -> Result<Cli
         };
         return Client::with_tokens(&endpoint, Arc::new(tokens));
     }
+    // As the principal the account was added as, with the computer's
+    // Kerberos sign-in for it.
+    if config.auth_kind == AuthKind::Device {
+        return Client::with_device_sign_in(&endpoint, &config.username);
+    }
     let password =
         credentials::load_async(ctx.credentials.clone(), config.id, Slot::Password).await?;
     // The user name is the address unless the account has one of its own.

@@ -616,9 +616,14 @@ pub(crate) fn validate_portable_account(config: &PortableAccountConfig) -> Resul
             account_kind,
             (Provider::Generic, AuthKind::Password) | (Provider::Microsoft, AuthKind::Oauth2)
         ),
-        MailProtocol::Jmap | MailProtocol::Pop3 | MailProtocol::Exchange => {
+        MailProtocol::Jmap | MailProtocol::Pop3 => {
             account_kind == (Provider::Generic, AuthKind::Password)
         }
+        // Or with the Kerberos sign-in a computer holds (#809).
+        MailProtocol::Exchange => matches!(
+            account_kind,
+            (Provider::Generic, AuthKind::Password | AuthKind::Device)
+        ),
         // Mail kept on this device has no server to sign in to again.
         MailProtocol::Local => false,
     };
@@ -814,6 +819,20 @@ async fn check_smtp(args: &AddPasswordAccountArgs, id: i64) -> Result<()> {
         )
     };
     smtp::test_connection(&password_account_config(args, id), &auth).await
+}
+
+/// Sign in to the Exchange server at `endpoint` as `principal`, with the
+/// computer's Kerberos sign-in, and check that the sign-in opens the
+/// mailbox of `email`, so a sign-in as someone else can't add a mailbox it
+/// can't open.
+async fn exchange_device_sign_in(
+    endpoint: &exchange::Endpoint,
+    email: &str,
+    principal: &str,
+) -> Result<()> {
+    exchange::Client::with_device_sign_in(endpoint, principal)?
+        .check_mailbox(email)
+        .await
 }
 
 /// Signs in to the web services of the Exchange account `args` describe, a
@@ -3401,7 +3420,14 @@ impl Core {
         let is_new_account = existing.is_none();
 
         let id = if let Some(existing) = existing {
-            if existing.provider != Provider::Generic || existing.auth_kind != AuthKind::Password {
+            // An Exchange account that signed in with the computer's
+            // Kerberos sign-in signs in with the password from now on, as
+            // on a device without the ticket (#809).
+            let switches_to_password = existing.auth_kind == AuthKind::Device
+                && existing.mail_protocol == MailProtocol::Exchange;
+            if existing.provider != Provider::Generic
+                || (existing.auth_kind != AuthKind::Password && !switches_to_password)
+            {
                 return Err(CoreError::Auth(format!(
                     "{} is already connected through {}; reconnect it through that provider",
                     existing.email,
@@ -3891,6 +3917,12 @@ impl Core {
             })
             .await?
             .ok_or_else(|| CoreError::NotFound("account".into()))?;
+        // One that signs in with the computer's Kerberos sign-in asks the
+        // system again.
+        if account.mail_protocol == MailProtocol::Exchange && account.auth_kind == AuthKind::Device
+        {
+            return self.reauth_exchange_device(account, None).await;
+        }
         // An Exchange account signs in at its organization's own page.
         if account.mail_protocol == MailProtocol::Exchange && account.auth_kind == AuthKind::Oauth2
         {
@@ -4125,6 +4157,152 @@ impl Core {
             )
             .await?;
         self.share_fresh_sign_in(account_id).await;
+        self.resume_account(account_id).await?;
+        self.db
+            .read(move |conn| repo::accounts::get(conn, account_id))
+            .await?
+            .ok_or_else(|| CoreError::NotFound("account".into()))
+    }
+
+    /// Add an Exchange account that signs in as `args.principal`, with the
+    /// Kerberos sign-in the computer holds for it (#809). Nothing secret is
+    /// kept. An Exchange account at the address that signs in this way
+    /// already signs in again, as that principal.
+    pub async fn add_exchange_account_device(
+        &self,
+        args: AddExchangeDeviceArgs,
+    ) -> Result<Account> {
+        net::tls::trusted_certificates(&args.connection.trusted_certificate_pem)?;
+        let email = normalize_account_email(&args.email)
+            .ok_or_else(|| CoreError::Auth("enter a valid email address".into()))?;
+        let principal = args.principal.trim().to_owned();
+        if args.ews_url.len() > 2048 || principal.len() > 1024 {
+            return Err(CoreError::Auth("an account field is too long".into()));
+        }
+        if principal.is_empty() {
+            return Err(CoreError::Auth(
+                "this computer offered no Kerberos sign-in".into(),
+            ));
+        }
+        let ews_url = exchange::web_services_url(&args.ews_url)?;
+        let display_name = args
+            .display_name
+            .map(|value| value.trim().to_owned())
+            .filter(|value| !value.is_empty());
+        let mut connection = args.connection;
+        // Its mail comes and goes through its web services, over HTTPS.
+        connection.incoming_security = ConnectionSecurity::Tls;
+        connection.smtp_security = ConnectionSecurity::Tls;
+
+        let existing = self
+            .db
+            .read({
+                let email = email.clone();
+                move |conn| repo::accounts::find_by_mailbox(conn, &email)
+            })
+            .await?;
+        if let Some(existing) = existing {
+            if existing.mail_protocol != MailProtocol::Exchange
+                || existing.auth_kind != AuthKind::Device
+            {
+                return Err(CoreError::Auth(format!(
+                    "{} is already added",
+                    existing.email
+                )));
+            }
+            return self
+                .reauth_exchange_device(existing, Some(&principal))
+                .await;
+        }
+
+        // A new account connects as the app does.
+        let endpoint = exchange::Endpoint {
+            url: ews_url.clone(),
+            trusted_certificate_pem: connection.trusted_certificate_pem.clone(),
+            owner: net::proxy::Owner::App,
+        };
+        net::timeouts::scope(
+            connection.server_timeout(),
+            exchange_device_sign_in(&endpoint, &email, &principal),
+        )
+        .await?;
+        let id = self
+            .db
+            .write(move |conn| {
+                repo::accounts::insert(
+                    conn,
+                    &repo::accounts::NewAccount {
+                        email: &email,
+                        display_name: display_name.as_deref(),
+                        avatar_url: None,
+                        provider: Provider::Generic,
+                        auth_kind: AuthKind::Device,
+                        mail_protocol: MailProtocol::Exchange,
+                        username: &principal,
+                        jmap_url: "",
+                        jmap_account_id: None,
+                        ews_url: &ews_url,
+                        incoming_host: "",
+                        incoming_port: 0,
+                        smtp_host: "",
+                        smtp_port: 0,
+                    },
+                    &AccountSettings::new(connection),
+                )
+            })
+            .await?;
+        let cfg = self
+            .db
+            .read(move |conn| repo::accounts::get_config(conn, id))
+            .await?
+            .ok_or_else(|| CoreError::NotFound("account".into()))?;
+        self.spawn_actor(cfg).await;
+        self.db
+            .read(move |conn| repo::accounts::get(conn, id))
+            .await?
+            .ok_or_else(|| CoreError::NotFound("account".into()))
+    }
+
+    /// Sign the Exchange account `account` in again with the computer's
+    /// Kerberos sign-in: as `principal` when the computer offered one, which
+    /// it signs in as from now on, or else as before.
+    async fn reauth_exchange_device(
+        &self,
+        account: Account,
+        principal: Option<&str>,
+    ) -> Result<Account> {
+        let account_id = account.id;
+        let config = self
+            .db
+            .read(move |conn| repo::accounts::get_config(conn, account_id))
+            .await?
+            .ok_or_else(|| CoreError::NotFound("account".into()))?;
+        let principal = principal.unwrap_or(&config.username).trim().to_owned();
+        let endpoint = exchange::Endpoint {
+            url: config.ews_url.clone(),
+            trusted_certificate_pem: config.settings.connection.trusted_certificate_pem.clone(),
+            owner: config.proxy_owner(),
+        };
+        net::timeouts::scope(
+            config.settings.connection.server_timeout(),
+            exchange_device_sign_in(&endpoint, &config.email, &principal),
+        )
+        .await?;
+        if principal != config.username {
+            self.db
+                .write({
+                    let principal = principal.clone();
+                    move |conn| {
+                        conn.execute(
+                            "UPDATE accounts SET username = ?1 WHERE id = ?2",
+                            rusqlite::params![principal, account_id],
+                        )?;
+                        Ok(())
+                    }
+                })
+                .await?;
+            self.restart_actor(account_id).await;
+        }
         self.resume_account(account_id).await?;
         self.db
             .read(move |conn| repo::accounts::get(conn, account_id))
@@ -7823,6 +8001,7 @@ impl Core {
                     )
                     .await?,
             },
+            AuthKind::Device => return Err(sync::engine::device_sign_in_is_exchange_only()),
         };
         imap::connect_as(
             config.proxy_owner(),
@@ -21304,6 +21483,15 @@ mod account_backup_import_tests {
         oauth.provider = Provider::Microsoft;
         oauth.auth_kind = AuthKind::Oauth2;
         assert!(validate_portable_account(&oauth).is_err());
+        // Or as the account a computer holds a Kerberos sign-in for, which
+        // only Exchange accounts sign in as (#809).
+        let mut device = exchange.clone();
+        device.auth_kind = AuthKind::Device;
+        device.username = "ana@CORP.EXAMPLE.COM".into();
+        validate_portable_account(&device).unwrap();
+        let mut imap_device = portable_imap("imap@example.com");
+        imap_device.auth_kind = AuthKind::Device;
+        assert!(validate_portable_account(&imap_device).is_err());
 
         let mut imap = portable_imap("imap@example.com");
         imap.ews_url = exchange.ews_url.clone();
