@@ -1,4 +1,4 @@
-import { abilityAccessCtrl, common, ConfigurationConstant, PermissionRequestResult, Permissions, Want } from '@kit.AbilityKit';
+import { abilityAccessCtrl, bundleManager, common, ConfigurationConstant, PermissionRequestResult, Permissions, Want } from '@kit.AbilityKit';
 import { accessibility } from '@kit.AccessibilityKit';
 import { BusinessError, deviceInfo, pasteboard } from '@kit.BasicServicesKit';
 import { fileIo, fileUri, picker, statfs } from '@kit.CoreFileKit';
@@ -10,6 +10,7 @@ import { preferences } from '@kit.ArkData';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { window } from '@kit.ArkUI';
 import { util } from '@kit.ArkTS';
+import { copyFileBounded } from './FileStaging';
 import { scanQr as scanWithKit } from './ScanQr';
 import { publishNotification, setBadge, withdrawNotifications } from '../common/NotificationPublisher';
 
@@ -67,6 +68,7 @@ interface FlectarBridge {
   requestNotificationPermission: () => void;
   openNotificationSettings: () => void;
   setAppPreferredLanguage: (language: string) => void;
+  setAppIcon: (icon: string) => void;
 }
 
 interface ImeCursor {
@@ -79,6 +81,7 @@ interface ImeCursor {
 interface StagedFile {
   path: string;
   name: string;
+  size: number;
 }
 
 // The exports of the native XComponent module (`onLoad` hands them over).
@@ -180,6 +183,10 @@ struct Index {
   private memoryLevelHandler: (level: number) => void = (level: number): void => {
     this.nativeModule?.memoryLevel?.(level);
   };
+  // The alternate icon Settings chose last ('' for the primary icon), and
+  // whether a switch is under way.
+  private wantedAppIcon: string = '';
+  private switchingAppIcon: boolean = false;
   // Animation reduction in the accessibility settings, which apps can read
   // from API 23.
   private reduceMotionHandler: (reduced: boolean) => void = (reduced: boolean): void => {
@@ -779,6 +786,9 @@ struct Index {
       setAppPreferredLanguage: (language: string): void => {
         this.updateAppPreferredLanguage(language);
       },
+      setAppIcon: (icon: string): void => {
+        this.applyAppIcon(icon);
+      },
     });
     this.applySystemColorScheme(this.colorMode);
     this.applyReduceMotion();
@@ -787,6 +797,72 @@ struct Index {
     this.deliverPendingNotification();
     this.deliverPendingOAuthRedirect();
     this.nativeModule?.appSetActive?.(this.pageActive);
+  }
+
+  // The icon picker in Settings sends the icon's stable name; the system
+  // wants the alternate icon name from app.json5, or an empty name for the
+  // primary orange icon.
+  private applyAppIcon(icon: string): void {
+    this.wantedAppIcon = icon === '' || icon === 'orange' ? '' : icon;
+    if (!this.switchingAppIcon) {
+      this.switchAppIcon().catch((error: BusinessError): void => {
+        hilog.error(0x0000, LOG_TAG, 'app icon switch failed: %{public}s', error.message);
+      });
+    }
+  }
+
+  // Bring the system's icon to the one Settings chose last, one call at a
+  // time, since the system may apply calls made together in either order.
+  // It sets and announces an icon again even when it already shows it, as
+  // the replay at every start would, so it is asked only for a different one.
+  private async switchAppIcon(): Promise<void> {
+    if (deviceInfo.sdkApiVersion < 26
+      || typeof bundleManager.setAlternateIcon !== 'function') {
+      hilog.warn(0x0000, LOG_TAG, 'alternate app icons need API 26');
+      return;
+    }
+    this.switchingAppIcon = true;
+    try {
+      // Undefined when the system didn't say, so the icon is set anyway.
+      let shown: string | undefined = undefined;
+      try {
+        const icons = await bundleManager.getAlternateIcons();
+        shown = '';
+        for (const info of icons) {
+          if (info.enabled) {
+            shown = info.iconName;
+          }
+        }
+      } catch (error) {
+        hilog.warn(0x0000, LOG_TAG, 'could not read the app icon: %{public}d',
+          (error as BusinessError).code);
+      }
+      while (shown !== this.wantedAppIcon) {
+        const wanted = this.wantedAppIcon;
+        try {
+          await bundleManager.setAlternateIcon(wanted);
+          shown = wanted;
+          hilog.info(0x0000, LOG_TAG, 'app icon set: %{public}s',
+            wanted.length > 0 ? wanted : 'orange');
+        } catch (error) {
+          const failure = error as BusinessError;
+          if (wanted.length === 0 && failure.code === 17700309) {
+            // No alternate icon was enabled, so the primary one shows.
+            shown = '';
+          } else {
+            hilog.error(0x0000, LOG_TAG, 'app icon switch failed: %{public}d %{public}s',
+              failure.code, failure.message);
+            if (wanted === this.wantedAppIcon) {
+              return;
+            }
+            // Settings chose another icon meanwhile; try that one.
+            shown = undefined;
+          }
+        }
+      }
+    } finally {
+      this.switchingAppIcon = false;
+    }
   }
 
   // A notification that launched the app arrives before the XComponent has
@@ -1077,8 +1153,8 @@ struct Index {
         this.reportBridgeResult(requestId, '', '', '');
         return;
       }
-      await this.checkSpace(context, uris, SINGLE_DOCUMENT_LIMIT);
-      const staged = await this.stageCopy(context, uris[0]);
+      const budget = await this.checkSpace(context, uris, SINGLE_DOCUMENT_LIMIT);
+      const staged = await this.stageCopy(context, uris[0], budget);
       hilog.info(0x0000, LOG_TAG, 'picker imported a document (%{public}d picked)', uris.length);
       if (!this.reportBridgeResult(requestId, staged.path, staged.name, '')) {
         // The native request timed out or was cancelled while the picker was
@@ -1128,9 +1204,11 @@ struct Index {
         this.reportBridgeResult(requestId, '', '', '');
         return;
       }
-      await this.checkSpace(context, uris, Number.MAX_SAFE_INTEGER);
+      let remaining = await this.checkSpace(context, uris, Number.MAX_SAFE_INTEGER);
       for (const uri of uris) {
-        staged.push(await this.stageCopy(context, uri));
+        const file = await this.stageCopy(context, uri, remaining);
+        staged.push(file);
+        remaining -= file.size;
       }
       const result = this.reportBridgeResult(requestId, JSON.stringify(staged), '', '');
       if (!result) {
@@ -1755,11 +1833,12 @@ struct Index {
     return raw;
   }
 
-  // Check the picked documents' sizes before anything is copied: their total
-  // against `maxBytes`, and against the free space, which a copy never takes
-  // below the reserve.
+  // Check the picked documents' reported sizes before anything is copied:
+  // their total against `maxBytes`, and against the free space, which a copy
+  // never takes below the reserve. Returns the most the actual copy may take,
+  // since a provider can report less than it streams.
   private async checkSpace(
-    context: common.UIAbilityContext, uris: string[], maxBytes: number): Promise<void> {
+    context: common.UIAbilityContext, uris: string[], maxBytes: number): Promise<number> {
     let total = 0;
     for (const uri of uris) {
       const file = await fileIo.open(uri, fileIo.OpenMode.READ_ONLY);
@@ -1772,12 +1851,15 @@ struct Index {
     if (total > maxBytes) {
       throw new Error('File exceeds the transfer limit.');
     }
-    if (total + FREE_SPACE_RESERVE > await statfs.getFreeSize(context.cacheDir)) {
+    const free = await statfs.getFreeSize(context.cacheDir);
+    if (total + FREE_SPACE_RESERVE > free) {
       throw new Error('There is not enough free space on this device.');
     }
+    return Math.min(maxBytes, Math.max(0, free - FREE_SPACE_RESERVE));
   }
 
-  private async stageCopy(context: common.UIAbilityContext, uri: string): Promise<StagedFile> {
+  private async stageCopy(
+    context: common.UIAbilityContext, uri: string, maxBytes: number): Promise<StagedFile> {
     const directory = `${context.cacheDir}/imports`;
     try {
       await fileIo.mkdir(directory, true);
@@ -1801,16 +1883,16 @@ struct Index {
         ? raw.substring(dot).replace(/[^A-Za-z0-9.]/g, '').substring(0, 12)
         : '';
       const destination = `${directory}/import-${util.generateRandomUUID(true)}${extension}`;
-      const target = await fileIo.open(
-        destination,
-        fileIo.OpenMode.READ_WRITE | fileIo.OpenMode.CREATE | fileIo.OpenMode.TRUNC,
-      );
       try {
-        await fileIo.copyFile(source.fd, target.fd);
-      } finally {
-        await fileIo.close(target);
+        const size = await copyFileBounded(source.fd, destination, maxBytes);
+        return { path: destination, name: raw, size };
+      } catch (error) {
+        await fileIo.unlink(destination).catch((unlinkError: BusinessError): void => {
+          hilog.info(0x0000, LOG_TAG, 'could not remove partial import: %{public}s',
+            unlinkError.message ?? String(unlinkError));
+        });
+        throw new Error((error as BusinessError).message ?? String(error));
       }
-      return { path: destination, name: raw };
     } finally {
       await fileIo.close(source);
     }

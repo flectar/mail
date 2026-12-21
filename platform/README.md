@@ -32,6 +32,10 @@ these aliases with [`cfg_aliases`](https://crates.io/crates/cfg_aliases):
 | `system_symbols` | The build's look shows the system's own symbols as its icons: the Apple-style look, `look-apple`, on macOS and iOS. |
 | `system_material` | The build's look stands on a material the system draws behind the window: the Windows-style look, `look-windows`, on Windows. |
 | `look_flectar` | The build's look is Flectar Mail's own, `ui/looks/flectar`: no `look-*` feature names another. |
+| `system_look_windows`, `system_look_apple`, `system_look_material` | The system the build is for has a look of its own, which its package holds beside Flectar Mail's, `src/system_look.rs`: the Windows-style look on Windows, the Apple-style look on macOS and iOS, the Material-style look on Android. |
+| `look_host` | The program can start in the look of its system, which ships beside it as a library (Windows, macOS, iOS). |
+| `look_library` | The build is in the look of its system and can be that library: `look-windows` on Windows, `look-apple` on macOS and iOS. |
+| `look_package` | The system starts the app from a library, and the package holds one for each look. Its host loads the one to start in and tells the app what it found (Android). |
 | `rename_noreplace` | Core only: kernels with an atomic no-replace directory rename. |
 | `secret_service` | Core only: desktops where `keyring` stores secrets through the freedesktop Secret Service (Linux, FreeBSD and OpenBSD, not OpenHarmony). |
 
@@ -60,7 +64,7 @@ host-provided service:
 | `credentials` | System keychain (`SystemCredentialStore`) | Implements `CredentialStore` with the platform keystore |
 | `oauth_redirects` | Loopback redirect broker | Implements `OAuthRedirectBroker` (app links, custom schemes) |
 | `external_urls` | System URL launcher | `ExternalUrlOpener::new` with the host's native URL bridge |
-| `notifications` | `None`; `run` creates the platform's own (toasts, User Notifications, the freedesktop server or the portal) | A `NotificationHost` that shows, withdraws and reports on notifications, or `None` where the host has none. The shared app decides what to show, sums up bursts and translates the text; the host lays each notification out, says per notification whether the system took it, and reports clicks and buttons through `respond`, or `respond_then` where the system suspends the app soon after. Where the system wakes the app to check for mail (`background_checks`), the host calls `check_in_background` when it does and `app_became_active` when the app comes to the front. It also reports when the app leaves the front, which calls `app_left_the_front` and closes the Gmail IDLE connection: Android through `set_app_active(false)`, iOS through the observer that calls `flectar_memory_pressure(false)` in the background |
+| `notifications` | `None`; `run` creates the platform's own (toasts, User Notifications, the freedesktop server or the portal) | A `NotificationHost` that shows, withdraws and reports on notifications, or `None` where the host has none. The shared app decides what to show, sums up bursts and translates the text; the host lays each notification out, says per notification whether the system took it, and reports clicks and buttons through `respond`, or `respond_then` where the system suspends the app soon after. Where the system wakes the app to check for mail (`background_checks`), the host calls `check_in_background` when it does and `app_became_active` when the app comes to the front. It also reports when the app leaves the front, which calls `app_left_the_front` and closes the Gmail IDLE connection and an Exchange account's connection for events: Android through `set_app_active(false)`, iOS through the observer that calls `flectar_memory_pressure(false)` in the background |
 | `spelling` | `None`; the app checks with the system's dictionaries or spell checker itself | A `SpellingHost` where the app has no checker of its own, or `None`. Android's host brings the spell checker chosen in the system's settings, which checks in its own process. The app opens a `SpellingSession` at a message's first check, calls it off the UI thread with the text in pieces, and drops it when the last message closes. iOS needs none, since the app checks with UITextChecker itself |
 
 Mobile hosts use `PlatformContext::app_private(data_root, cache_dir, documents,
@@ -96,14 +100,24 @@ provides these crate-internal items, which shared code calls without a `cfg`:
 | `lower_current_thread_priority()` | Run the PDF worker thread at background priority. |
 | `install_preview_lifecycle()` | Register for background/memory-pressure notifications, which must call `flectar_mail::suspend_file_preview()`. |
 | `NAME` | The platform's name, which Settings uses to describe where the app icon appears. |
-| `SWITCHES_APP_ICON` | Whether apps may switch their home screen icon. Settings offers the choice only where they may. |
-| `show_app_icon(icon)` | Show the app icon chosen in Settings on the home screen. Android forwards it to the bridge its host registers with `configure_launcher_icon`; iOS switches to the alternate icon sets declared in `platform/ios/project.yml`. |
+| `switches_app_icon()` | Whether apps may switch their home screen icon. Settings offers the choice only where they may. OpenHarmony says so once its host supplies `configure_app_icon`, which it does from API 26. |
+| `show_app_icon(icon)` | Show the app icon chosen in Settings on the home screen. Android forwards it to the bridge its host registers with `configure_launcher_icon`; iOS switches to the alternate icon sets declared in `platform/ios/project.yml`; OpenHarmony forwards it to `configure_app_icon` and `bundleManager.setAlternateIcon`. |
 | `email_fonts()` | Platform font directory and fallback policy for the email (Blitz/Parley) renderer and the composer on hosts without Fontconfig; `None` when the fontique system backend provides the fonts. The OpenHarmony host supplies its backend's policy with `configure_email_fonts`. |
 | `lists_installed_fonts()` | Whether Settings and the composer offer the device's installed font families by name: true on desktop and the OpenHarmony 2in1 form factor, false on phones and tablets. OpenHarmony sets it with `configure_installed_fonts`. |
 | `clipboard_html()` | The HTML on the clipboard, which a formatted paste in the composer uses. It is called only when the user pastes, and returns `None` where the host has no reader, so the paste is plain text. The OpenHarmony host supplies its reader with `configure_clipboard_html`, which leaves out HTML longer than `platform::MAX_CLIPBOARD_HTML_BYTES`, since a paste doesn't use it. |
 
 Hosts that launch through `src/desktop.rs` (`app_executable`: desktop and
-iOS) also provide `platform::launch_context()`.
+iOS) also provide `platform::launch_context()`. A mobile one whose program
+can start in its system's look (`look_host`: iOS) provides
+`platform::sandbox_paths()` as well, the folders of that context with
+nothing created or started, since the program reads the look to start in
+before the app starts.
+
+A mobile host that the system wakes for a check for mail, and that has no
+engine apart from the window's (`background_checks` without
+`background_engine`: iOS), provides `platform::in_background()`: whether the
+app runs with nobody to see its window. The guard of a start in the system's
+look asks it as the event loop starts (`src/system_look.rs`).
 
 `DocumentProvider::export()` receives files from two app-private places:
 generated files below the cache directory, and database snapshots, which are
