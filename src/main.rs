@@ -36,6 +36,7 @@ mod calendar_form;
 mod calendar_layout;
 mod calendars;
 mod certificate_trust;
+mod company_directory;
 mod compose_controller;
 mod compose_editor;
 mod compose_paste;
@@ -177,6 +178,7 @@ mod shortcuts;
 #[cfg(feature = "remote-content")]
 mod signature_pictures;
 pub mod spelling;
+pub use mailto_links::open_external_links;
 pub use spelling::{SpellingHost, SpellingSession};
 mod sidebar_drag;
 mod sidebar_model;
@@ -189,6 +191,7 @@ mod store_damage;
 #[cfg(test)]
 mod svg_cache_tests;
 mod sync_controller;
+pub mod system_look;
 mod tabs;
 #[cfg(test)]
 mod tall_surface_tests;
@@ -2074,6 +2077,8 @@ pub fn run_desktop(platform: PlatformContext) -> Result<(), Box<dyn std::error::
         && error.is::<renderer_preferences::GpuStartupError>()
         && !renderer_preferences::gpu_startup_failed()
     {
+        // The GPU failed, not the look the app started in.
+        system_look::starting_again();
         return renderer_preferences::restart_cpu(error.as_ref());
     }
     result
@@ -2139,6 +2144,12 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     };
 
     let renderer_preference_path = platform.paths.data_dir.join("renderer.json");
+    let look_choice_path = system_look::choice_file(&platform.paths.data_dir);
+    // Before anything of the window exists: a start in the system's look is
+    // guarded from here until the window has been in front of the user for a
+    // while (src/system_look/guard.rs). An error that ends the app before
+    // then leaves the guard for the next launch to find.
+    let look_start = system_look::starting(&platform.paths.data_dir);
     let tabs_path = platform.paths.data_dir.join("tabs.json");
     let preferred_renderer = renderer_preferences::load(&renderer_preference_path);
     // A GPU start that never finished put an end to GPU mode.
@@ -2281,6 +2292,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         renderer_preferences::GPU_SUPPORTED,
         !use_wgpu && (renderer_preferences::gpu_startup_failed() || gpu_start_unfinished),
     );
+    system_look::register(&app, look_choice_path);
     app.global::<ZoomApi>()
         .on_resolve(|action, current, minimum, maximum| {
             crate::preview_controls::zoom_or_invalid(&action, current, minimum, maximum)
@@ -7960,6 +7972,14 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     );
     mail_setup::register(&app, &runtime, &platform.documents);
     certificate_trust::register(&app);
+    company_directory::install(
+        &app,
+        &state,
+        &contact_state,
+        &runtime,
+        ui_task_tx.clone(),
+        platform.external_urls.clone(),
+    );
     contact_import::install(
         &app,
         &state,
@@ -9621,6 +9641,9 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         gpu_start::showing(&app);
     }
 
+    // iOS may keep the app waiting here before it runs it, with nothing
+    // guarded meanwhile (src/system_look.rs).
+    system_look::entering_event_loop();
     // On desktop the last window can close without ending the app, even
     // without a tray icon. The close and quit handlers end the loop.
     startup_metrics.emit("event_loop_entered", serde_json::Value::Null);
@@ -9654,6 +9677,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     if let Some(error) = gpu_start::take_error() {
         return Err(Box::new(renderer_preferences::GpuStartupError(error)));
     }
+    look_start.ended();
     Ok(())
 }
 

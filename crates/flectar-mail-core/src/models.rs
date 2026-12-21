@@ -690,6 +690,10 @@ pub struct AccountSettings {
     /// in before it was kept have none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub microsoft_tenant: Option<String>,
+    /// Only this device may send recipient prefixes to this account's
+    /// Microsoft 365 directory, and only after an explicit opt-in.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub company_directory: bool,
     /// For a JMAP account, the shared accounts of its Session, by id, whose
     /// shared mailbox the user removed. They aren't added again by
     /// themselves, only from Add shared mailbox. Kept even when empty, as
@@ -766,6 +770,7 @@ impl AccountSettings {
             copies: AutomaticCopies::default(),
             identity_copies: std::collections::BTreeMap::new(),
             microsoft_tenant: None,
+            company_directory: false,
             declined_shared_accounts: std::collections::BTreeSet::new(),
         }
     }
@@ -1278,6 +1283,12 @@ impl AccountConfig {
             && !self.is_shared_mailbox()
     }
 
+    /// The signed-in user's Entra organization. A shared mailbox does
+    /// not have a directory or a delegated consent of its own.
+    pub fn can_search_company_directory(&self) -> bool {
+        self.can_sync_outlook_contacts() && !self.personal_microsoft_account()
+    }
+
     /// Whether this is a personal Microsoft account, such as an Outlook.com
     /// one, rather than a work or school one: by the tenant it last signed in
     /// from, or else by its address.
@@ -1441,6 +1452,7 @@ impl From<&AccountConfig> for PortableAccountConfig {
             smtp_port: config.smtp_port,
             settings: {
                 let mut settings = config.settings.clone();
+                settings.company_directory = false;
                 // A proxy belongs to the network a device is on, so an
                 // account moving to another device leaves its own behind.
                 settings.connection.proxy = crate::net::proxy::AccountProxy::App;

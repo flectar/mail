@@ -205,7 +205,7 @@ export global ComposerUi {
     callback editor-pointer-event(float, float, string, bool, bool, bool, bool);
     callback editor-key-event(string, bool, bool, bool, bool) -> bool;
     callback editor-layout-changed();
-    callback search-contacts(string, int);
+    callback search-contacts(string, int, bool);
     callback select-contact(int, string) -> string;
     callback refresh-templates();
     callback use-template(int) -> bool;
@@ -381,7 +381,7 @@ export component BoundComposer inherits EmailComposer {
         ComposerUi.editor-key-event(key, control, shift, alt, meta)
     }
     editor-layout-changed => { root.publish-layout(); }
-    search-contacts(query, account-id) => { ComposerUi.search-contacts(query, account-id); }
+    search-contacts(query, account-id, typed) => { ComposerUi.search-contacts(query, account-id, typed); }
     select-contact(index, recipients) => ComposerUi.select-contact(index, recipients);
     refresh-templates => { ComposerUi.refresh-templates(); }
     use-template(id) => ComposerUi.use-template(id);

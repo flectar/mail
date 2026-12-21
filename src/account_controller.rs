@@ -517,6 +517,9 @@ pub(super) fn apply_connected_accounts(
                     .unwrap_or_default()
                     .into(),
                 carddav_connected: carddav.is_some(),
+                directory_available: config.can_search_company_directory(),
+                directory_enabled: config.can_search_company_directory()
+                    && config.settings.company_directory,
                 outlook_contacts: carddav.map_or_else(
                     || config.can_sync_outlook_contacts(),
                     |connection| {
@@ -845,6 +848,7 @@ pub(super) fn apply_connected_account_rows(app: &AppWindow, rows: Vec<AccountRow
         set_compose_account(app, selected);
     }
     app.set_connected_accounts(ModelRc::new(VecModel::from(rows)));
+    crate::company_directory::accounts_changed(app);
     show_new_mail_accounts(app);
     composer::accounts_changed(app);
     #[cfg(mobile)]

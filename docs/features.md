@@ -829,6 +829,19 @@ and icon style stay saved and show again with **Default**, and each device
 keeps its own look. It needs Omarchy 3.3 or later, whose themes name their
 colors, and the Flatpak, which can't read them, doesn't offer it.
 
+On Windows, **Look** offers **Windows** beside **Default**. It shows the app
+in the style of Windows 11, with the system's font, its icons, its accent
+color and its material behind the window. On a Mac it offers **Apple**, in
+the style of macOS, with the system's font, its symbols and its accent color,
+and on an iPhone or iPad the same look in the style of iOS. On Android it
+offers **Material**, in the style of Android. Such a look is a second build
+of the app that comes with the download, so it starts the next time Flectar
+Mail does, and each device keeps its own choice. On Android that is once you
+have closed the app, with Back or from the recent apps, and opened it again,
+and on an iPhone or iPad once you have closed it from the app switcher. Should
+Flectar Mail not finish starting in such a look, it opens in its own look the
+next time and **Look** says so. Choosing the look again tries it again.
+
 **Message list density**, also there, makes the list's rows **Compact** to fit
 more messages on the screen, and **Message preview** shows up to three lines of
 each message's text below its subject. With **None**, a row is the sender and
@@ -988,6 +1001,20 @@ sync both ways with your personal contact folders, even if you connected the
 account using Microsoft sign-in for IMAP. New contacts go to the default
 Outlook folder. Pause sync with the switch or choose **Disconnect** to keep
 local copies. Each account can use one contacts provider at a time.
+
+With a Microsoft 365 work or school account, open the menu next to the search
+box in Contacts and choose **Company directory…**. Select the account and
+choose **Enable directory search**. You can also set it up or turn it off
+under **Settings → Accounts → Company directory**. Each device has its own
+setting. You can use this feature independently of Outlook Contacts.
+
+Enter at least two characters of a name or email address. After a short pause,
+Flectar Mail sends the search to Microsoft for the selected account. **Write
+email** starts a message from that account. **Add to contacts** opens a local
+contact for review. Choose **Save** to keep it. In To, Cc and Bcc, results
+from the From account's [directory](carddav-contacts.md#microsoft-365-company-directory)
+appear after local matches with a **Directory** label. Local suggestions
+still work offline.
 
 A JMAP account whose server offers contacts syncs them with nothing to set up,
 and the **Contacts** switch on its card turns that off on this device.

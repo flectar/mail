@@ -700,6 +700,8 @@ fn restored_account(mut config: PortableAccountConfig) -> PortableAccountConfig 
         connection.trusted_certificate_pem.clear();
         connection.certificate_exceptions.clear();
     }
+    // A backup cannot opt this device into sending searches to Microsoft.
+    config.settings.company_directory = false;
     config.settings.connection.proxy = net::proxy::AccountProxy::App;
     config
 }
@@ -1379,6 +1381,7 @@ pub struct Core {
     pub bus: EventBus,
     paths: Arc<Paths>,
     tokens: TokenProvider,
+    directory: Arc<graph::directory::Directory>,
     credentials: CredentialStoreHandle,
     oauth_redirects: OAuthRedirectBrokerHandle,
     handles: Arc<RwLock<HashMap<i64, AccountHandle>>>,
@@ -1595,6 +1598,7 @@ impl Core {
             bus,
             paths: Arc::new(paths),
             tokens,
+            directory: Arc::default(),
             credentials,
             oauth_redirects,
             handles: Arc::new(RwLock::new(HashMap::new())),
@@ -21998,6 +22002,7 @@ mod account_backup_import_tests {
                 smtp_port: 2465,
                 ..config
             };
+            config.settings.company_directory = true;
             config.settings.connection.trusted_certificate_pem =
                 crate::sieve::test_server::CERT.into();
             config
@@ -22035,6 +22040,7 @@ mod account_backup_import_tests {
             ("me@gmail.com", &accounts::providers::GMAIL),
         ] {
             let config = restored(email);
+            assert!(!config.settings.company_directory);
             assert_eq!(config.mail_protocol, servers.mail_protocol);
             let connection = &config.settings.connection;
             assert_eq!(
