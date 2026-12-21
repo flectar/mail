@@ -19,6 +19,8 @@ use std::path::{Path, PathBuf};
 /// Settings name it. `None` where the system has no look of its own.
 pub(crate) const SYSTEM: Option<&str> = if cfg!(target_os = "windows") {
     Some("windows")
+} else if cfg!(target_os = "macos") {
+    Some("apple")
 } else {
     None
 };
@@ -117,12 +119,18 @@ static OTHER_LOOK_PACKAGED: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 
 /// The system's look as a library, where the package puts it: beside the
-/// program.
+/// program on Windows, and with the app's other libraries on a Mac, in the
+/// folder beside the program's.
 #[cfg(look_host)]
 fn library() -> Option<PathBuf> {
-    let library = std::env::current_exe()
-        .ok()?
-        .with_file_name("flectar-mail-look.dll");
+    let program = std::env::current_exe().ok()?;
+    #[cfg(target_os = "windows")]
+    let library = program.with_file_name("flectar-mail-look.dll");
+    #[cfg(target_os = "macos")]
+    let library = program
+        .parent()?
+        .parent()?
+        .join("Frameworks/libflectar-mail-look.dylib");
     library.is_file().then_some(library)
 }
 
@@ -195,6 +203,62 @@ mod host {
             super::OTHER_BUILD => Err(format!("{} is of another build", library.display())),
             code => Ok(code),
         }
+    }
+}
+
+#[cfg(all(look_host, unix))]
+mod host {
+    use std::os::unix::ffi::OsStrExt;
+
+    /// The library's entry, `flectar_mail_look_main`.
+    type Entry = unsafe extern "C" fn(*const std::ffi::c_char) -> i32;
+
+    /// Load the library and run the app from it.
+    ///
+    /// # Safety
+    /// As `run_if_chosen`.
+    pub(super) unsafe fn run(library: &std::path::Path) -> Result<i32, String> {
+        let path = std::ffi::CString::new(library.as_os_str().as_bytes())
+            .map_err(|_| format!("{} is no path to load", library.display()))?;
+        // The full path, so nothing but this file can be found. Every symbol
+        // binds now, so a library that can't run fails here, while the
+        // program can still start in its own look.
+        // SAFETY: `path` is a NUL-terminated string that outlives the call.
+        let handle = unsafe { libc::dlopen(path.as_ptr(), libc::RTLD_NOW | libc::RTLD_LOCAL) };
+        if handle.is_null() {
+            return Err(format!(
+                "{} can't be loaded: {}",
+                library.display(),
+                last_error()
+            ));
+        }
+        // SAFETY: `handle` is loaded and the name is NUL-terminated.
+        let entry = unsafe { libc::dlsym(handle, c"flectar_mail_look_main".as_ptr()) };
+        if entry.is_null() {
+            return Err(format!("{} has no entry", library.display()));
+        }
+        // SAFETY: the library declares its entry with this signature.
+        let entry = unsafe { std::mem::transmute::<*mut std::ffi::c_void, Entry>(entry) };
+        // SAFETY: `BUILD` is a NUL-terminated string that lives forever, and
+        // the caller's promise is the entry's.
+        match unsafe { entry(super::BUILD.as_ptr()) } {
+            super::OTHER_BUILD => Err(format!("{} is of another build", library.display())),
+            code => Ok(code),
+        }
+    }
+
+    /// Why the last `dlopen` failed.
+    fn last_error() -> String {
+        // SAFETY: `dlerror` returns null or a NUL-terminated string that
+        // stays valid until this thread's next call into the loader.
+        let message = unsafe { libc::dlerror() };
+        if message.is_null() {
+            return "no reason given".into();
+        }
+        // SAFETY: as above.
+        unsafe { std::ffi::CStr::from_ptr(message) }
+            .to_string_lossy()
+            .into_owned()
     }
 }
 

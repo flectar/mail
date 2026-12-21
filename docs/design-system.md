@@ -705,6 +705,7 @@ library beside the program:
 | System | Look | The library |
 | --- | --- | --- |
 | Windows | Windows-style, `look-windows` | `flectar-mail-look.dll`, beside `flectar-mail.exe` |
+| macOS | Apple-style, `look-apple` | `libflectar-mail-look.dylib`, in the app's `Contents/Frameworks` |
 
 `src/system_look.rs` keeps the choice in `look.json` in the data folder. It is
 this device's and must be known before the window and the databases exist, as
@@ -721,7 +722,10 @@ look, which the tests use.
 The program keeps what the system reads from a program, such as the icons and
 the manifest on Windows. The processes the app starts itself as, the PDF
 worker and the agents' bridge, run from the program and never load the
-library.
+library. On a Mac the library is signed with the rest of the app, and the
+hardened runtime loads it as it loads PDFium (`scripts/package-macos.sh`).
+`scripts/test-macos-look.py` starts the signed app in each look and checks
+which code ran.
 
 Only the release jobs build the library, with `cargo rustc --lib
 --crate-type cdylib` and the look's feature. A crate of its own for it would

@@ -831,9 +831,10 @@ colors, and the Flatpak, which can't read them, doesn't offer it.
 
 On Windows, **Look** offers **Windows** beside **Default**. It shows the app
 in the style of Windows 11, with the system's font, its icons, its accent
-color and its material behind the window. The look is a second build of the
-app that comes with the download, so it starts the next time Flectar Mail
-does, and each device keeps its own choice.
+color and its material behind the window. On a Mac it offers **Apple**, in
+the style of macOS, with the system's font, its symbols and its accent color.
+Such a look is a second build of the app that comes with the download, so it
+starts the next time Flectar Mail does, and each device keeps its own choice.
 
 **Message list density**, also there, makes the list's rows **Compact** to fit
 more messages on the screen, and **Message preview** shows up to three lines of

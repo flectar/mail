@@ -1500,6 +1500,50 @@ for name in ("FlectarMail", "Frameworks/PDFium.framework/PDFium"):
             self.assertIn("not signed with the hardened runtime", result.stderr)
             self.assertNotIn("test-pdf-preview", calls.read_text())
 
+            # With the library of the Apple-style look, which is signed like
+            # PDFium and then started from in the signed app.
+            (root / "scripts/test-macos-look.py").write_text(
+                "import json, sys\n"
+                f"with open({str(calls)!r}, 'a') as log:\n"
+                "    log.write(json.dumps(['test-macos-look', *sys.argv[1:]]) + '\\n')\n"
+            )
+            look = root / "libflectar_mail.dylib"
+            look.write_bytes(b"look")
+            otool = tools / "otool"
+            otool.write_text(
+                "#!/usr/bin/env python3\n"
+                "import os, sys\n"
+                "print(sys.argv[-1] + ':')\n"
+                "print(os.environ['FAKE_LIBRARY_NAME'])\n"
+            )
+            otool.chmod(0o755)
+            packaged = f"{app}/Contents/Frameworks/libflectar-mail-look.dylib"
+            name = "@executable_path/../Frameworks/libflectar-mail-look.dylib"
+            calls.unlink()
+            result = subprocess.run(
+                [*command, str(look)], cwd=root, env={**environment, "FAKE_LIBRARY_NAME": name},
+                capture_output=True, text=True,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(Path(packaged).read_bytes(), b"look")
+            self.assertEqual([json.loads(line) for line in calls.read_text().splitlines()], [
+                ["codesign", "--force", "--sign", "-", f"{app}/Contents/Frameworks/libpdfium.dylib"],
+                ["codesign", "--force", "--sign", "-", packaged],
+                ["codesign", "--force", "--options", "runtime", "--entitlements", entitlements, "--sign", "-", app],
+                ["codesign", "--display", "--verbose=2", app],
+                ["test-pdf-preview", f"{app}/Contents/MacOS/flectar-mail"],
+                ["test-macos-look", app],
+                ["codesign", "--verify", "--deep", "--strict", app],
+            ])
+            # A library still named by where it was built is refused.
+            result = subprocess.run(
+                [*command, str(look)], cwd=root,
+                env={**environment, "FAKE_LIBRARY_NAME": "/build/target/release/deps/libflectar_mail.dylib"},
+                capture_output=True, text=True,
+            )
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("is not named", result.stderr)
+
     def test_macos_app_quarantines_the_files_it_creates(self):
         # Gatekeeper only checks files that carry the quarantine attribute, so
         # macOS has to quarantine what the app saves: attachments, files from
