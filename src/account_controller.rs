@@ -651,7 +651,7 @@ pub(super) fn refresh_connected_accounts(app: &AppWindow, state: &Rc<RefCell<Inb
     ui.set_size(
         state
             .local_mail
-            .map(|local| crate::data_controller::format_storage_size(local.bytes))
+            .map(|local| crate::number_format::bytes(local.bytes))
             .unwrap_or_default()
             .into(),
     );
