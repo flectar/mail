@@ -1014,6 +1014,7 @@ msgstr[1] ""
 
 #: ui/app.slint
 #: ui/components/rule-editor.slint
+#: ui/dialogs/settings-dialog.slint
 #: ui/dialogs/unsubscribe-dialog.slint
 #: ui/shortcuts.slint
 #: ui/views/mail-list-pane.slint
@@ -4172,6 +4173,7 @@ msgstr[0] ""
 msgstr[1] ""
 
 #: ui/app.slint
+#: ui/dialogs/settings-dialog.slint
 msgid "Move to Trash"
 msgstr ""
 
@@ -10893,6 +10895,23 @@ msgid "30 seconds"
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
+#: ui/translation.slint
+msgid "None"
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
+msgid "Mark read or unread"
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
+msgid "Star or unstar"
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
+msgid "Report spam"
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
 msgctxt "font"
 msgid "Installed font"
 msgstr ""
@@ -11188,7 +11207,15 @@ msgid "Read receipts"
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
-msgid "mark read opened delay receipts"
+msgid "Swipe left"
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
+msgid "Swipe right"
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
+msgid "mark read opened delay receipts swipe gesture archive trash delete star"
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
@@ -11619,6 +11646,18 @@ msgstr ""
 msgid ""
 "How messages show when you open them. Each one can switch to plain text or "
 "back in its menu."
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
+msgid ""
+"Action when swiping a message left in the list. Swipe actions can be undone "
+"from the notice bar."
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
+msgid ""
+"Action when swiping a message right in the list. Swipe actions can be undone "
+"from the notice bar."
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
@@ -14175,10 +14214,12 @@ msgid "Archive"
 msgstr ""
 
 #: ui/mailbox-words.slint
+#: ui/views/mail-list-pane.slint
 msgid "Spam"
 msgstr ""
 
 #: ui/mailbox-words.slint
+#: ui/views/mail-list-pane.slint
 msgid "Trash"
 msgstr ""
 
@@ -14713,10 +14754,6 @@ msgstr ""
 
 #: ui/translation.slint
 msgid "Messages aren't translated."
-msgstr ""
-
-#: ui/translation.slint
-msgid "None"
 msgstr ""
 
 #: ui/translation.slint
@@ -15482,6 +15519,22 @@ msgid "Show earlier mail"
 msgstr ""
 
 #: ui/views/mail-list-pane.slint
+msgid "Unstar"
+msgstr ""
+
+#: ui/views/mail-list-pane.slint
+msgid "Star"
+msgstr ""
+
+#: ui/views/mail-list-pane.slint
+msgid "Read"
+msgstr ""
+
+#: ui/views/mail-list-pane.slint
+msgid "Unread"
+msgstr ""
+
+#: ui/views/mail-list-pane.slint
 msgid "This week"
 msgstr ""
 
@@ -15499,10 +15552,6 @@ msgstr ""
 
 #: ui/views/mail-list-pane.slint
 msgid "Earlier"
-msgstr ""
-
-#: ui/views/mail-list-pane.slint
-msgid "Unread"
 msgstr ""
 
 #: ui/views/mail-list-pane.slint
