@@ -1,14 +1,16 @@
 //! A message whose body couldn't be downloaded says so in the reader, with a
 //! button that asks again, in place of loading forever (#1116).
 use i_slint_core::accessibility::{AccessibilityAction, AccessibleStringProperty};
+use i_slint_core::input::FocusReason;
 use i_slint_core::item_tree::{ItemRc, ParentItemTraversalMode};
-use i_slint_core::items::Clip;
+use i_slint_core::items::{BasicBorderRectangle, BorderRectangle, Clip, ScrollBehavior};
 use i_slint_core::window::WindowInner;
+use slint::platform::PointerEventButton;
 use slint::platform::{
     Platform, WindowAdapter, WindowEvent,
     software_renderer::{MinimalSoftwareWindow, RepaintBufferType},
 };
-use slint::{ComponentHandle, SharedString};
+use slint::{ComponentHandle, LogicalPosition, SharedString};
 use std::{cell::Cell, cell::RefCell, ops::ControlFlow, rc::Rc, time::Duration};
 
 slint::slint! {
@@ -188,6 +190,51 @@ fn inner_focus_exists(window: &slint::Window) -> bool {
         .is_some()
 }
 
+/// The Try again button the bar shows, not the hidden copy that measures it.
+fn try_again(window: &slint::Window) -> ItemRc {
+    find_all(window, TRY_AGAIN)
+        .into_iter()
+        .find(shown)
+        .expect("Try again shows")
+}
+
+/// A pointer press and release at the middle of `item`, scrolled into view
+/// first, as a person sees it before clicking.
+fn click(window: &slint::Window, item: &ItemRc) {
+    item.try_scroll_into_visible(ScrollBehavior::Instant);
+    let middle = item.map_to_window(item.geometry().center());
+    let position = LogicalPosition::new(middle.x, middle.y);
+    window.dispatch_event(WindowEvent::PointerMoved { position });
+    window.dispatch_event(WindowEvent::PointerPressed {
+        position,
+        button: PointerEventButton::Left,
+    });
+    window.dispatch_event(WindowEvent::PointerReleased {
+        position,
+        button: PointerEventButton::Left,
+    });
+}
+
+/// The width of the ring reader mode draws around the focused message, the
+/// first bordered rectangle in it, if it has one.
+fn ring_width(window: &slint::Window) -> Option<f32> {
+    let focused = WindowInner::from_pub(window)
+        .focus_item
+        .borrow()
+        .upgrade()?;
+    let mut child = focused.first_child();
+    while let Some(item) = child {
+        if let Some(ring) = item.downcast::<BorderRectangle>() {
+            return Some(ring.as_pin_ref().border_width().get());
+        }
+        if let Some(ring) = item.downcast::<BasicBorderRectangle>() {
+            return Some(ring.as_pin_ref().border_width().get());
+        }
+        child = item.next_sibling();
+    }
+    None
+}
+
 fn press(window: &slint::Window, key: slint::platform::Key) {
     let text = SharedString::from(key);
     window.dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
@@ -284,12 +331,45 @@ fn a_body_that_failed_to_download_says_so_and_asks_again() {
     assert_eq!(*asked.borrow(), [7]);
     settle();
     assert!(find(ui.window(), TRY_AGAIN).is_none());
+    // That press didn't focus the button, so the focus stays on the message,
+    // where closing find put it.
+    assert!(focused_in(ui.window(), MESSAGE));
+
+    // A pointer press focuses the button too. It goes away as it asks, and
+    // its focus goes to the message.
+    email.set_body_failure("failed".into());
+    settle();
+    click(ui.window(), &try_again(ui.window()));
+    assert_eq!(*asked.borrow(), [7, 7]);
+    settle();
+    assert!(find(ui.window(), TRY_AGAIN).is_none());
+    assert!(
+        focused_in(ui.window(), MESSAGE),
+        "a pointer press's focus goes to the message"
+    );
+
+    // A screen reader focuses the button, which Slint reports as a pointer
+    // click, then presses it.
+    email.set_body_failure("failed".into());
+    settle();
+    let button = try_again(ui.window());
+    button.try_scroll_into_visible(ScrollBehavior::Instant);
+    WindowInner::from_pub(ui.window()).set_focus_item(&button, true, FocusReason::PointerClick);
+    assert!(focused_in(ui.window(), TRY_AGAIN));
+    button.accessible_action(&AccessibilityAction::Default);
+    assert_eq!(*asked.borrow(), [7, 7, 7]);
+    settle();
+    assert!(find(ui.window(), TRY_AGAIN).is_none());
+    assert!(
+        focused_in(ui.window(), MESSAGE),
+        "a screen reader's focus goes to the message"
+    );
 
     // The keyboard reaches it with Tab and presses it with Enter or Space.
     // The button goes away as it asks, and its focus goes to the message.
     for (key, times) in [
-        (slint::platform::Key::Return, [7, 7].as_slice()),
-        (slint::platform::Key::Space, [7, 7, 7].as_slice()),
+        (slint::platform::Key::Return, [7, 7, 7, 7].as_slice()),
+        (slint::platform::Key::Space, [7, 7, 7, 7, 7].as_slice()),
     ] {
         email.set_body_failure("failed".into());
         settle();
@@ -330,4 +410,24 @@ fn a_body_that_failed_to_download_says_so_and_asks_again() {
     assert_eq!(find(ui.window(), ZOOM_IN).unwrap().geometry(), place);
     // The focus stays on the message the body now fills.
     assert!(focused_in(ui.window(), MESSAGE));
+
+    // In reader mode the message draws a ring while it shows the keyboard's
+    // focus. A pointer press moves the focus there without one.
+    email.set_reader_mode(true);
+    email.set_body_pending(true);
+    email.set_body_failure("failed".into());
+    settle();
+    click(ui.window(), &try_again(ui.window()));
+    assert_eq!(asked.borrow().len(), 6);
+    settle();
+    assert!(find(ui.window(), TRY_AGAIN).is_none());
+    assert!(
+        focused_in(ui.window(), MESSAGE),
+        "a pointer press's focus goes to the message in reader mode"
+    );
+    assert_eq!(
+        ring_width(ui.window()),
+        Some(0.0),
+        "a pointer press shows no ring"
+    );
 }

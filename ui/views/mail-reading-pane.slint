@@ -292,8 +292,9 @@ component SourceBar {
     in property <[SourceBarButton]> buttons;
     // On a phone, where the buttons take a finger's size.
     in property <bool> compact;
-    // Whether the last button pressed had the keyboard's focus, read while
-    // `activated` runs.
+    // Whether the last button pressed had the focus, and whether it showed
+    // it, read while `activated` runs.
+    out property <bool> activated-with-focus;
     out property <bool> activated-by-keyboard;
     callback activated(id: string);
 
@@ -352,6 +353,7 @@ component SourceBar {
             text: button.title;
             enabled: !button.disabled;
             clicked => {
+                root.activated-with-focus = self.has-focus;
                 root.activated-by-keyboard = self.focus-visible;
                 root.activated(button.id);
             }
@@ -1113,6 +1115,17 @@ export component MailReadingPane inherits FocusScope {
         else if root.text_mode { plain-text-editor.focus(); }
         else if EmailReader.reader-mode { reader-focus.focus(); }
         else { email-focus.focus(); }
+    }
+
+    // Moves the focus to the message for a control that goes away. As a
+    // moved focus shows where the control's did, reader mode's ring shows
+    // only after a press from the keyboard. The message itself shows no
+    // ring, and the text views show their caret.
+    function focus-content-showing(ring: bool) {
+        root.focus-content();
+        if !ring && EmailReader.reader-mode && !root.source_mode && !root.text_mode {
+            reader-focus.pointer-activated();
+        }
     }
 
     // The body couldn't be downloaded: zoom, fit and find have only the
@@ -2399,10 +2412,11 @@ export component MailReadingPane inherits FocusScope {
                                                         text-color: root.secondary-text;
                                                         buttons: [{ id: "retry", title: @tr("Try again") }];
                                                         // Asking again takes the bar away at once.
-                                                        // Its button's keyboard focus goes to the
-                                                        // message, not nowhere.
+                                                        // The button's focus goes to the message,
+                                                        // not nowhere, with a ring only if the
+                                                        // button showed one.
                                                         activated(id) => {
-                                                            if self.activated-by-keyboard { root.focus-content(); }
+                                                            if self.activated-with-focus { root.focus-content-showing(self.activated-by-keyboard); }
                                                             EmailReader.retry-body(EmailReader.message-id);
                                                         }
                                                     }
