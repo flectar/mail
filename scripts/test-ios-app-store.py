@@ -14,6 +14,9 @@ SCRIPTS = Path(__file__).resolve().parent
 spec = importlib.util.spec_from_file_location("ios_app_store", SCRIPTS / "ios-app-store.py")
 store = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(store)
+release_spec = importlib.util.spec_from_file_location("ios_release", SCRIPTS / "ios-release.py")
+ios_release = importlib.util.module_from_spec(release_spec)
+release_spec.loader.exec_module(ios_release)
 
 TEAM = "AB12CD34EF"
 UUID = "00000000-1111-2222-3333-444444444444"
@@ -132,6 +135,10 @@ class ArchiveTests(unittest.TestCase):
     def exported(self):
         store.prepare_archive(self.archive, "1001002.1234.1")
         (self.app / "embedded.mobileprovision").write_bytes(b"CMS ... <string>" + UUID.encode() + b"</string>")
+        # The notices platform/ios/project.yml copies in.
+        for name in ios_release.LICENSE_FILES:
+            (self.app / name).parent.mkdir(parents=True, exist_ok=True)
+            (self.app / name).write_text("notice\n")
         return self.app
 
     def test_accepts_the_exported_app(self):
@@ -153,6 +160,19 @@ class ArchiveTests(unittest.TestCase):
         (app / "embedded.mobileprovision").unlink()
         problems = store.check_app(app, TEAM, "1001002.1234.2", self.entitlements(), UUID)
         self.assertEqual(len(problems), 2, problems)
+
+    def test_finds_each_missing_license_notice(self):
+        app = self.exported()
+        self.assertTrue(ios_release.LICENSE_FILES)
+        for name in ios_release.LICENSE_FILES:
+            with self.subTest(name):
+                kept = (app / name).read_bytes()
+                (app / name).unlink()
+                try:
+                    problems = store.check_app(app, TEAM, "1001002.1234.1", self.entitlements(), UUID)
+                finally:
+                    (app / name).write_bytes(kept)
+                self.assertEqual(problems, [f"it lacks {name}"])
 
 
 if __name__ == "__main__":

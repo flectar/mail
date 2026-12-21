@@ -20,8 +20,8 @@
       version.
   check-app APP --team TEAM --build-version BUILD --entitlements FILE --profile-uuid UUID
       Check the exported app: this App ID, no debugging entitlement, the
-      embedded profile and the build number. FILE holds the entitlements
-      codesign printed.
+      embedded profile, the build number and the license notices
+      (scripts/ios-release.py). FILE holds the entitlements codesign printed.
 
 docs/ios-app-store.md describes the job that runs them.
 """
@@ -49,6 +49,13 @@ def _version_code():
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module.version_code
+
+
+def _license_files():
+    spec = importlib.util.spec_from_file_location("ios_release", ROOT / "scripts/ios-release.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module.LICENSE_FILES
 
 
 def build_number(version: str, run: int, attempt: int) -> str:
@@ -124,6 +131,10 @@ def check_app(app: Path, team: str, build: str, entitlements: Path, profile_uuid
         problems.append("it has no embedded.mobileprovision")
     elif profile_uuid.encode() not in profile.read_bytes():
         problems.append(f"its embedded profile isn't {profile_uuid}")
+    # The notices the sideloading IPA must carry, which the export keeps.
+    for name in _license_files():
+        if not (app / name).is_file():
+            problems.append(f"it lacks {name}")
     return problems
 
 

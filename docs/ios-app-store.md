@@ -33,7 +33,9 @@ the sideloading IPA. `scripts/upload-ios-app-store.sh`:
 3. exports it with `xcodebuild -exportArchive` (method `app-store-connect`,
    manual signing with the one profile) and checks the result:
    `codesign --verify --strict --deep`, the bundle ID, build number, team,
-   entitlements and profile of the app, and the team of every framework;
+   entitlements and profile of the app, its license notices (the
+   `LICENSE_FILES` of `scripts/ios-release.py`), and the team of every
+   framework;
 4. exports it again with destination `upload`, which validates the build
    with App Store Connect and uploads it with its debug symbols, using a team
    API key.
