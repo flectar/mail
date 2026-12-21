@@ -134,6 +134,7 @@ const MIGRATIONS: &[Migration] = &[
     )),
     Migration::Plain(include_str!("migrations/108_graph_contacts.sql")),
     Migration::Plain(include_str!("migrations/109_pop3_retrieved_in.sql")),
+    Migration::Plain(include_str!("migrations/110_gmail_history_threads.sql")),
 ];
 pub const LATEST_VERSION: i64 = MIGRATIONS.len() as i64;
 
@@ -686,6 +687,7 @@ mod tests {
             "ews_folders",
             "ews_sync_state",
             "folders",
+            "gmail_history_threads",
             "gmail_labels",
             "gmail_sync_state",
             "html_bodies_to_read_again",
@@ -3354,5 +3356,41 @@ mod tests {
             ids("SELECT message_id FROM bodies_to_read_again ORDER BY message_id"),
             [2]
         );
+    }
+
+    #[test]
+    fn gmail_history_upgrade_keeps_notification_preview_deadlines() {
+        let mut conn = staged(109);
+        seed_mail_graph(&conn);
+        conn.execute(
+            "INSERT INTO notification_outbox (
+               account_id, message_id, notified_message_id, preview_deadline, created_at
+             ) VALUES (1, 1, 1, 42, 0)",
+            [],
+        )
+        .unwrap();
+        upgrade_to(&mut conn, 110).unwrap();
+        let deadline: i64 = conn
+            .query_row(
+                "SELECT preview_deadline FROM notification_outbox WHERE message_id = 1",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(deadline, 42);
+        conn.execute(
+            "INSERT INTO gmail_history_threads (account_id, thread_id) VALUES (1, 't1')",
+            [],
+        )
+        .unwrap();
+        assert_eq!(foreign_key_violations(&conn).unwrap(), 0);
+        conn.execute("DELETE FROM accounts WHERE id = 1", [])
+            .unwrap();
+        let left: i64 = conn
+            .query_row("SELECT COUNT(*) FROM gmail_history_threads", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert_eq!(left, 0);
     }
 }
