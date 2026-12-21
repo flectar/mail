@@ -7,14 +7,21 @@ is position independent, so the dynamic loader writes every address at each
 start. On Linux and Android the pages it writes are private memory of the
 process, whether anything reads them or not.
 
+The code also builds each component on the stack before it moves to the heap.
+Large parts of the window take a stack frame of up to 1 MiB, and the pages
+stay with the main thread after the function returns.
+
 The fixes are merged in Slint, but no release has them yet.
 
 ## Sources and adaptation
 
 `crates/i-slint-compiler` and `crates/slint` are the published 1.19.1 archives,
 revision `5d235f5fbf237c74d18c1c6af4dd1821fe46acd0`, without their tests, the
-compiler's benchmarks and the agent skills of `slint`. Except for the last one,
-the patches are the upstream changes, moved to 1.19.1.
+compiler's benchmarks and the agent skills of `slint`. `crates/vtable` is the
+published 0.5.1 archive that Slint 1.19 uses, revision
+`e436f546f71481d786cbc2a74316b1be1ef678c1`. Except for the one for the
+dependency scanner, the patches are the upstream changes, moved to these
+releases.
 
 `0001-shared-unwrap-location.patch` unwraps through one function, so that all
 these panics share one location
@@ -34,8 +41,19 @@ caches and for the parts of the interface that are created on demand
 `0004-dependency-scanner.patch` lists the dependencies that only the tests or
 features the app doesn't use need, so `cargo machete` can scan the crates.
 
-`Cargo.toml.orig` is kept unchanged for provenance. The standalone lockfiles
-are omitted, and the application lockfiles resolve the patched crates.
+`0005-reference-count-layout.patch` computes the size of a component's
+allocation in one place, for allocating and for freeing it
+([Slint #15146](https://github.com/slint-ui/slint/pull/15146)). The next patch
+builds on it.
+
+`0006-components-built-in-place.patch` allocates a component before it is
+built, so the compiler can write it to the heap at once
+([Slint #14996](https://github.com/slint-ui/slint/pull/14996)). The version of
+`vtable` stays 0.5.1.
+
+`Cargo.toml.orig` is kept unchanged for provenance. The application lockfiles
+resolve the patched crates, so the standalone lockfiles of `slint` and its
+compiler are omitted. The one of `vtable` stays for its tests, which CI runs.
 
 ## Verification and removal
 

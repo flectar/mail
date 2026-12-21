@@ -19,11 +19,11 @@ def excluded(name, patterns):
     return any(name == p or (p.endswith("/") and name.startswith(p)) for p in patterns)
 
 
-def files(root):
+def files(root, metadata):
     return {
-        p.relative_to(root).as_posix(): p.read_bytes()
+        name: p.read_bytes()
         for p in root.rglob("*")
-        if p.is_file() and p.relative_to(root) != Path("Cargo.lock")
+        if p.is_file() and not excluded(name := p.relative_to(root).as_posix(), metadata["excluded"])
     }
 
 
@@ -59,9 +59,9 @@ def main():
             unpack(crate, metadata, tree)
         for patch in sorted(PATCHES.glob("*.patch")):
             subprocess.run(["git", "apply", str(patch)], check=True, cwd=tree)
-        for crate in crates:
-            expected = files(tree / "crates" / crate)
-            actual = files(ROOT / "crates" / crate)
+        for crate, metadata in crates.items():
+            expected = files(tree / "crates" / crate, metadata)
+            actual = files(ROOT / "crates" / crate, metadata)
             for name in sorted(expected.keys() | actual.keys()):
                 if expected.get(name) != actual.get(name):
                     raise RuntimeError(f"Vendored source differs: crates/{crate}/{name}")

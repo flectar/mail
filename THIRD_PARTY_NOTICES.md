@@ -38,8 +38,10 @@ local patches are documented in
 The locally patched `i-slint-compiler` and `slint` 1.19.1 crates retain their
 upstream license texts in
 [`crates/i-slint-compiler/LICENSES`](crates/i-slint-compiler/LICENSES) and
-[`crates/slint/LICENSES`](crates/slint/LICENSES), and their patches are
-documented in
+[`crates/slint/LICENSES`](crates/slint/LICENSES). The locally patched `vtable`
+0.5.1 crate, used under its `MIT` option, retains its license texts in
+[`crates/vtable/LICENSES`](crates/vtable/LICENSES). The patches of all three
+are documented in
 [`patches/slint-compiler/README.md`](patches/slint-compiler/README.md).
 
 ## Vello

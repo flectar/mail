@@ -10,5 +10,11 @@
     "revision": "5d235f5fbf237c74d18c1c6af4dd1821fe46acd0",
     "sha256": "1c513481458768be8e3521948c1d00d3b90b6a56df93790a77773c69cbda1a60",
     "excluded": ["Cargo.lock", "skills/", "tests/"]
+  },
+  "vtable": {
+    "version": "0.5.1",
+    "revision": "e436f546f71481d786cbc2a74316b1be1ef678c1",
+    "sha256": "b61cfbcacfc3669ee9afb88566e2b5eb7de86ebcf7b81409c3f8a767e0e0e7ce",
+    "excluded": []
   }
 }

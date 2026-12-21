@@ -5,6 +5,7 @@ crates/i-slint-renderer-software/** linguist-vendored -whitespace
 crates/i-slint-core/** linguist-vendored -whitespace
 crates/i-slint-compiler/** linguist-vendored -whitespace
 crates/slint/** linguist-vendored -whitespace
+crates/vtable/** linguist-vendored -whitespace
 crates/smithay-clipboard/** linguist-vendored -whitespace
 crates/fontique/** linguist-vendored -whitespace
 crates/vello/** linguist-vendored -whitespace

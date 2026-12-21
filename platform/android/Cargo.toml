@@ -18,6 +18,7 @@ i-slint-core = { path = "../../crates/i-slint-core" }
 # relocates into private memory; see patches/slint-compiler/README.md.
 i-slint-compiler = { path = "../../crates/i-slint-compiler" }
 slint = { path = "../../crates/slint" }
+vtable = { path = "../../crates/vtable" }
 # Fontique 0.12 slants italics from a font's `slnt` axis the wrong way, so
 # variable fonts without an italic face, such as the bundled Google Sans Flex,
 # stay upright; see patches/fontique/README.md.
