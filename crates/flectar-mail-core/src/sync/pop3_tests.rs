@@ -34,6 +34,8 @@ struct Server {
     kept: HashSet<String>,
     /// The connection drops instead of answering this DELE of a session.
     drop_at_delete: Option<usize>,
+    /// The connection drops instead of answering this RETR of a session.
+    drop_at_retrieve: Option<usize>,
     sessions: Vec<Vec<String>>,
 }
 
@@ -47,6 +49,7 @@ impl Server {
             refused: HashSet::new(),
             kept: HashSet::new(),
             drop_at_delete: None,
+            drop_at_retrieve: None,
             sessions: Vec::new(),
         }
     }
@@ -138,7 +141,7 @@ async fn serve(server: Shared) -> u16 {
 async fn session(tcp: tokio::net::TcpStream, server: Shared) {
     let (read, mut write) = tcp.into_split();
     let mut reader = BufReader::new(read);
-    let (maildrop, capabilities, pass_reply, refused, kept, drop_at_delete) = {
+    let (maildrop, capabilities, pass_reply, refused, kept, drop_at_delete, drop_at_retrieve) = {
         let mut server = server.lock().unwrap();
         server.sessions.push(Vec::new());
         let listed = server.window.map_or(server.maildrop.len(), |window| {
@@ -151,12 +154,14 @@ async fn session(tcp: tokio::net::TcpStream, server: Shared) {
             server.refused.clone(),
             server.kept.clone(),
             server.drop_at_delete,
+            server.drop_at_retrieve,
         )
     };
     let mut deleted = vec![false; maildrop.len()];
     let mut retrieved = vec![false; maildrop.len()];
     let expire_zero = capabilities.contains(&"EXPIRE 0");
     let mut deletes = 0;
+    let mut retrieves = 0;
     write.write_all(b"+OK ready\r\n").await.unwrap();
     loop {
         let mut line = String::new();
@@ -228,6 +233,10 @@ async fn session(tcp: tokio::net::TcpStream, server: Shared) {
                     b"-ERR [SYS/TEMP] try later\r\n".to_vec()
                 }
                 Some(index) => {
+                    retrieves += 1;
+                    if drop_at_retrieve == Some(retrieves) {
+                        return;
+                    }
                     retrieved[index] = true;
                     [b"+OK\r\n".to_vec(), dot_stuffed(&maildrop[index].raw)].concat()
                 }
@@ -889,6 +898,59 @@ async fn the_servers_received_field_dates_arrivals_before_the_message_date() {
     assert_eq!(fixture.inbox().await, ["Report: misdated"]);
 }
 
+#[tokio::test]
+async fn mail_a_dropped_session_left_on_a_server_that_keeps_no_mail_comes_again() {
+    // Such a server lets go of what a session retrieved only at QUIT, and
+    // Gmail lists the oldest mail it holds first, so mail left there would
+    // hold up the rest.
+    let fixture = fixture(vec![
+        recent("a", "First"),
+        recent("b", "Second"),
+        recent("c", "Third"),
+    ])
+    .await;
+    hand_over_oldest_first(&fixture, 2);
+    fixture.server.lock().unwrap().drop_at_retrieve = Some(2);
+    assert!(fixture.sync().await.is_err());
+    assert_eq!(fixture.inbox().await, ["Second"]);
+    assert_eq!(fixture.maildrop().len(), 3);
+
+    fixture.server.lock().unwrap().drop_at_retrieve = None;
+    fixture.sync().await.unwrap();
+    assert_eq!(fixture.retrieved(), ["RETR 2", "RETR 1"]);
+    fixture.sync().await.unwrap();
+    assert_eq!(fixture.retrieved(), ["RETR 1"]);
+    // Nothing arrived twice.
+    assert_eq!(fixture.inbox().await, ["Second", "First", "Third"]);
+    assert!(fixture.maildrop().is_empty());
+}
+
+#[tokio::test]
+async fn mail_listed_again_after_quit_is_never_downloaded_twice() {
+    // Gmail's recent mode lists the last 30 days of mail, retrieved or not.
+    let recent_mode = fixture(vec![recent("a", "First")]).await;
+    hand_over_oldest_first(&recent_mode, 250);
+    recent_mode.sync().await.unwrap();
+    assert!(recent_mode.maildrop().is_empty());
+    recent_mode
+        .server
+        .lock()
+        .unwrap()
+        .maildrop
+        .push(recent("a", "First"));
+    recent_mode.sync().await.unwrap();
+    assert!(recent_mode.retrieved().is_empty());
+
+    // Nor is mail a dropped session left on a server that keeps it.
+    let keeping = fixture(vec![recent("a", "First"), recent("b", "Second")]).await;
+    keeping.server.lock().unwrap().drop_at_retrieve = Some(2);
+    assert!(keeping.sync().await.is_err());
+    keeping.server.lock().unwrap().drop_at_retrieve = None;
+    keeping.sync().await.unwrap();
+    assert_eq!(keeping.retrieved(), ["RETR 1"]);
+    assert_eq!(keeping.inbox().await, ["Second", "First"]);
+}
+
 #[test]
 fn news_follows_when_mail_reached_the_server() {
     let history = News::default();
@@ -1337,6 +1399,7 @@ fn plans_list_the_newest_first_and_skip_what_is_settled() {
         missing_since: None,
         attempts: 1,
         retry_at,
+        retrieved_in: None,
     };
     let known = HashMap::from([
         ("stored".to_owned(), entry(UidlState::Stored, None, None)),
@@ -1352,6 +1415,14 @@ fn plans_list_the_newest_first_and_skip_what_is_settled() {
             entry(UidlState::Failed, None, Some(200)),
         ),
         ("never".to_owned(), entry(UidlState::Failed, None, None)),
+        // Retrieved in a session that ended without QUIT.
+        (
+            "unsettled".to_owned(),
+            KnownUidl {
+                retrieved_in: Some(60),
+                ..entry(UidlState::Stored, None, None)
+            },
+        ),
     ]);
     let listing = [
         listed(1, "stored"),
@@ -1362,17 +1433,33 @@ fn plans_list_the_newest_first_and_skip_what_is_settled() {
         listed(6, "never"),
         listed(7, "new"),
         listed(8, "matched"),
+        listed(9, "unsettled"),
     ];
-    let planned: Vec<_> = plan(&listing, &known, Some(10), 100)
+    let planned: Vec<_> = plan(&listing, &known, Some(10), false, 100)
         .into_iter()
         .map(|candidate| candidate.uidl)
         .collect();
     assert_eq!(planned, ["new", "due", "recent"]);
-    let planned: Vec<_> = plan(&listing, &known, None, 100)
+    let planned: Vec<_> = plan(&listing, &known, None, false, 100)
         .into_iter()
         .map(|candidate| candidate.uidl)
         .collect();
     assert_eq!(planned, ["new", "due", "recent", "old"]);
+    // A server that keeps no mail gets what a session left there again.
+    let planned: Vec<_> = plan(&listing, &known, None, true, 100)
+        .into_iter()
+        .map(|candidate| (candidate.uidl, candidate.release))
+        .collect();
+    assert_eq!(
+        planned,
+        [
+            ("unsettled".to_owned(), true),
+            ("new".to_owned(), false),
+            ("due".to_owned(), false),
+            ("recent".to_owned(), false),
+            ("old".to_owned(), false),
+        ]
+    );
 }
 
 #[tokio::test]
