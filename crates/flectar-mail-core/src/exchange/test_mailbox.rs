@@ -9,13 +9,19 @@
 //! moved, deleted, found, sent and saved, read receipts taken back, and
 //! folders made, renamed and deleted. A test can have it turn a request
 //! down or hang up on one.
+//!
+//! It keeps streaming subscriptions to its events as Exchange does. A test's
+//! changes queue events for each, which go out on the connection open for
+//! its events, and a test can send status events, end connections or drop
+//! subscriptions.
 
-use super::test_server::{Answer, Reply};
+use super::test_server::{Answer, Chunk, Reply};
 use super::xml::{self, Element};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
+use tokio::sync::mpsc;
 
 /// When the mailbox received something `days` ago, as EWS writes it.
 pub(crate) fn ago(days: i64) -> String {
@@ -171,7 +177,30 @@ struct State {
     deletions: Vec<(String, String)>,
     /// The ids given out so far.
     made: u32,
+    /// Streaming subscriptions to the mailbox's events, by id.
+    subscriptions: HashMap<String, Subscription>,
+    /// The subscriptions made so far.
+    subscribed: u32,
+    /// Nothing goes out on connections for events, as behind a proxy that
+    /// holds the answer back.
+    held_back: bool,
 }
+
+/// A streaming subscription to the mailbox's events.
+#[derive(Debug, Default)]
+struct Subscription {
+    /// Events waiting to go out.
+    waiting: Vec<String>,
+    /// The connection open for its events.
+    stream: Option<mpsc::UnboundedSender<Chunk>>,
+}
+
+/// The cookie that keeps requests on the Mailbox server a subscription is
+/// on.
+pub(crate) const AFFINITY_COOKIE: &str = "X-BackEndOverrideCookie";
+
+/// When every event happened, as far as the mailbox says.
+const STAMP: &str = "2026-12-19T09:00:00Z";
 
 /// A mailbox the fake server answers from, shared with the test.
 #[derive(Clone, Debug)]
@@ -240,6 +269,7 @@ impl Mailbox {
             hidden: false,
         });
         state.folder_log.push(Change::Created(id.into()));
+        state.notify(vec![folder_event("CreatedEvent", id, parent, None)]);
     }
 
     /// Changes the folder `id` with `change`.
@@ -252,26 +282,32 @@ impl Mailbox {
             .unwrap();
         change(folder);
         state.folder_log.push(Change::Updated(id.into()));
+        let counts = state.counts_event(id);
+        state.notify(vec![counts]);
     }
 
     /// Deletes the folder `id`, with its items.
     pub(crate) fn delete_folder(&self, id: &str) {
         let mut state = self.state();
+        let parent = state.parent_of(id);
         state.folders.retain(|folder| folder.id != id);
         state.items.retain(|item| item.folder != id);
         state.item_logs.remove(id);
         state.folder_log.push(Change::Deleted(id.into()));
+        state.notify(vec![folder_event("DeletedEvent", id, &parent, None)]);
     }
 
+    /// Delivers `item`, as new mail.
     pub(crate) fn add_item(&self, item: Item) {
         let mut state = self.state();
         let (folder, id) = (item.folder.clone(), item.id.clone());
-        state.items.push(item);
-        state
-            .item_logs
-            .entry(folder)
-            .or_default()
-            .push(Change::Created(id));
+        state.insert_item(item);
+        let counts = state.counts_event(&folder);
+        state.notify(vec![
+            item_event("CreatedEvent", &id, &folder),
+            item_event("NewMailEvent", &id, &folder),
+            counts,
+        ]);
     }
 
     /// Changes the item `id` with `change`, as an update.
@@ -281,11 +317,9 @@ impl Mailbox {
         change(item);
         item.version += 1;
         let folder = item.folder.clone();
-        state
-            .item_logs
-            .entry(folder)
-            .or_default()
-            .push(Change::Updated(id.into()));
+        state.log(&folder, Change::Updated(id.into()));
+        let counts = state.counts_event(&folder);
+        state.notify(vec![item_event("ModifiedEvent", id, &folder), counts]);
     }
 
     /// Marks the item `id` read or unread.
@@ -295,22 +329,16 @@ impl Mailbox {
         item.is_read = read;
         item.version += 1;
         let folder = item.folder.clone();
-        state
-            .item_logs
-            .entry(folder)
-            .or_default()
-            .push(Change::Read(id.into(), read));
+        state.log(&folder, Change::Read(id.into(), read));
+        let counts = state.counts_event(&folder);
+        state.notify(vec![item_event("ModifiedEvent", id, &folder), counts]);
     }
 
     pub(crate) fn delete_item(&self, id: &str) {
         let mut state = self.state();
-        let index = state.items.iter().position(|item| item.id == id).unwrap();
-        let item = state.items.remove(index);
-        state
-            .item_logs
-            .entry(item.folder)
-            .or_default()
-            .push(Change::Deleted(id.into()));
+        let item = state.remove_item(id);
+        let counts = state.counts_event(&item.folder);
+        state.notify(vec![item_event("DeletedEvent", id, &item.folder), counts]);
     }
 
     /// Moves the item `id` to `folder` keeping its id, which the folder it
@@ -319,29 +347,27 @@ impl Mailbox {
         let mut state = self.state();
         let item = state.items.iter_mut().find(|item| item.id == id).unwrap();
         let from = std::mem::replace(&mut item.folder, folder.into());
-        state
-            .item_logs
-            .entry(from)
-            .or_default()
-            .push(Change::Updated(id.into()));
+        state.log(&from, Change::Updated(id.into()));
+        let counts = [state.counts_event(&from), state.counts_event(folder)];
+        state.notify([vec![moved_event(id, folder, id, &from)], counts.to_vec()].concat());
     }
 
     /// Moves the item `id` to `folder`, where it gets the id `new_id`, as
     /// Exchange gives a moved item a new id.
     pub(crate) fn move_item(&self, id: &str, folder: &str, new_id: &str) {
-        let mut item = {
-            let state = self.state();
-            state
-                .items
-                .iter()
-                .find(|item| item.id == id)
-                .unwrap()
-                .clone()
-        };
-        self.delete_item(id);
+        let mut state = self.state();
+        let mut item = state.remove_item(id);
+        let from = std::mem::replace(&mut item.folder, folder.into());
         item.id = new_id.into();
-        item.folder = folder.into();
-        self.add_item(item);
+        state.insert_item(item);
+        let counts = [state.counts_event(&from), state.counts_event(folder)];
+        state.notify(
+            [
+                vec![moved_event(new_id, folder, id, &from)],
+                counts.to_vec(),
+            ]
+            .concat(),
+        );
     }
 
     /// Turns down every sync state given out so far, as a server does
@@ -454,6 +480,97 @@ impl Mailbox {
         self.state().deletions.clone()
     }
 
+    /// The streaming subscriptions the mailbox keeps, by id.
+    pub(crate) fn subscriptions(&self) -> Vec<String> {
+        let mut ids = self
+            .state()
+            .subscriptions
+            .keys()
+            .cloned()
+            .collect::<Vec<_>>();
+        ids.sort();
+        ids
+    }
+
+    /// How many connections for events are open.
+    pub(crate) fn streams(&self) -> usize {
+        self.state()
+            .subscriptions
+            .values()
+            .filter(|subscription| {
+                subscription
+                    .stream
+                    .as_ref()
+                    .is_some_and(|stream| !stream.is_closed())
+            })
+            .count()
+    }
+
+    /// Sends a status event on each connection for events, as Exchange does
+    /// while nothing happens.
+    pub(crate) fn heartbeat(&self) {
+        let status = "<t:StatusEvent><t:Watermark>AQAAAA==</t:Watermark></t:StatusEvent>";
+        for (id, subscription) in &self.state().subscriptions {
+            if let Some(stream) = &subscription.stream {
+                let _ = stream.send(Chunk::Data(notification(id, status)));
+            }
+        }
+    }
+
+    /// Ends each connection for events, as Exchange does once its time is
+    /// up.
+    pub(crate) fn close_streams(&self) {
+        self.end_streams(Some(&streamed(&success(
+            "GetStreamingEvents",
+            "<m:ConnectionStatus>Closed</m:ConnectionStatus>",
+        ))));
+    }
+
+    /// Drops each connection for events without a word.
+    pub(crate) fn hang_up_streams(&self) {
+        self.end_streams(None);
+    }
+
+    /// Tells each connection for events that events were lost, and ends it.
+    pub(crate) fn miss_events(&self) {
+        self.end_streams(Some(&streamed(&streaming_error(
+            "ErrorMissedNotificationEvents",
+        ))));
+    }
+
+    /// Lets nothing out on connections for events from now on, as a proxy
+    /// that holds the answer back until it ends.
+    pub(crate) fn hold_back_streams(&self) {
+        self.state().held_back = true;
+    }
+
+    /// Forgets every subscription and drops their connections, as a server
+    /// that restarted.
+    pub(crate) fn drop_subscriptions(&self) {
+        self.hang_up_streams();
+        self.state().subscriptions.clear();
+    }
+
+    /// Sends `last` on each connection for events and ends it, or drops it
+    /// without a word.
+    fn end_streams(&self, last: Option<&str>) {
+        let mut state = self.state();
+        for subscription in state.subscriptions.values_mut() {
+            let Some(stream) = subscription.stream.take() else {
+                continue;
+            };
+            match last {
+                Some(last) => {
+                    let _ = stream.send(Chunk::Data(last.to_owned()));
+                    let _ = stream.send(Chunk::End);
+                }
+                None => {
+                    let _ = stream.send(Chunk::HangUp);
+                }
+            }
+        }
+    }
+
     /// The fake server's answer to a request.
     pub(crate) fn answer(&self) -> Answer {
         let mailbox = self.clone();
@@ -491,6 +608,9 @@ impl Mailbox {
             return Reply::new(200, &envelope_of(&operation.name, &messages));
         }
         let messages = match operation.name.as_str() {
+            "Subscribe" => return state.subscribe(&operation),
+            "GetStreamingEvents" => return state.stream_events(&operation),
+            "Unsubscribe" => vec![state.unsubscribe(&operation)],
             "GetFolder" => state.get_folder(&operation),
             "SyncFolderHierarchy" => vec![state.sync_hierarchy(&operation)],
             "SyncFolderItems" => vec![state.sync_items(&operation)],
@@ -579,6 +699,144 @@ impl State {
     fn new_id(&mut self, prefix: &str) -> String {
         self.made += 1;
         format!("{prefix}-{}", self.made)
+    }
+
+    fn insert_item(&mut self, item: Item) {
+        let (folder, id) = (item.folder.clone(), item.id.clone());
+        self.items.push(item);
+        self.log(&folder, Change::Created(id));
+    }
+
+    fn remove_item(&mut self, id: &str) -> Item {
+        let index = self.items.iter().position(|item| item.id == id).unwrap();
+        let item = self.items.remove(index);
+        self.log(&item.folder, Change::Deleted(id.into()));
+        item
+    }
+
+    /// The parent of the folder `id`, or the root.
+    fn parent_of(&self, id: &str) -> String {
+        self.folders
+            .iter()
+            .find(|folder| folder.id == id)
+            .map_or_else(|| ROOT.to_owned(), |folder| folder.parent.clone())
+    }
+
+    /// Queues the events of one change for every subscription, and sends
+    /// what waits on the connections open for events.
+    fn notify(&mut self, events: Vec<String>) {
+        for subscription in self.subscriptions.values_mut() {
+            subscription.waiting.extend(events.iter().cloned());
+        }
+        self.flush();
+    }
+
+    /// The event that tells of the folder `id`'s counts, as Exchange sends
+    /// after each change of its items.
+    fn counts_event(&self, id: &str) -> String {
+        let unread = self
+            .items
+            .iter()
+            .filter(|item| item.folder == id && !item.is_read)
+            .count();
+        folder_event("ModifiedEvent", id, &self.parent_of(id), Some(unread))
+    }
+
+    /// Sends the events waiting on the connections open for them, at most 50
+    /// in one notification as Exchange sends them. Without one they wait for
+    /// the next.
+    fn flush(&mut self) {
+        if self.held_back {
+            return;
+        }
+        for (id, subscription) in &mut self.subscriptions {
+            let open = subscription.stream.as_ref();
+            let Some(stream) = open.filter(|stream| !stream.is_closed()) else {
+                continue;
+            };
+            for events in subscription.waiting.chunks(50) {
+                let _ = stream.send(Chunk::Data(notification(id, &events.concat())));
+            }
+            subscription.waiting.clear();
+        }
+    }
+
+    fn subscribe(&mut self, operation: &Element) -> Reply {
+        let request = operation
+            .child("StreamingSubscriptionRequest")
+            .expect("a streaming subscription");
+        assert_eq!(request.attribute("SubscribeToAllFolders"), Some("true"));
+        assert!(request.child("FolderIds").is_none());
+        let id = self.new_id("sub");
+        self.subscribed += 1;
+        self.subscriptions
+            .insert(id.clone(), Subscription::default());
+        let message = success(
+            "Subscribe",
+            &format!("<m:SubscriptionId>{id}</m:SubscriptionId>"),
+        );
+        // The Mailbox server it's on, which each subscription names anew.
+        let cookie = format!(
+            "{AFFINITY_COOKIE}=mbx{}.example.com~1942062522; path=/; secure; HttpOnly",
+            self.subscribed
+        );
+        Reply::new(200, &envelope_of("Subscribe", &message)).header("Set-Cookie", &cookie)
+    }
+
+    /// Opens a connection for the events of a subscription, which takes
+    /// over from the one open before.
+    fn stream_events(&mut self, operation: &Element) -> Reply {
+        let id = operation
+            .grandchild("SubscriptionIds", "SubscriptionId")
+            .map(Element::text)
+            .expect("a subscription id")
+            .to_owned();
+        let minutes = operation
+            .text_of("ConnectionTimeout")
+            .and_then(|minutes| minutes.parse::<u8>().ok())
+            .expect("a connection timeout");
+        assert!((1..=30).contains(&minutes));
+        let Some(subscription) = self.subscriptions.get_mut(&id) else {
+            let (sender, receiver) = mpsc::unbounded_channel();
+            let _ = sender.send(Chunk::Data(streamed(&streaming_error(
+                "ErrorSubscriptionNotFound",
+            ))));
+            return Reply::streamed(receiver);
+        };
+        let (sender, receiver) = mpsc::unbounded_channel();
+        if let Some(before) = subscription.stream.replace(sender.clone()) {
+            let replaced = streaming_error("ErrorNewEventStreamConnectionOpened");
+            let _ = before.send(Chunk::Data(streamed(&replaced)));
+            let _ = before.send(Chunk::End);
+        }
+        if self.held_back {
+            return Reply::streamed(receiver);
+        }
+        let open = success(
+            "GetStreamingEvents",
+            "<m:ConnectionStatus>OK</m:ConnectionStatus>",
+        );
+        let _ = sender.send(Chunk::Data(format!(
+            r#"<?xml version="1.0" encoding="utf-8"?>{}"#,
+            streamed(&open)
+        )));
+        self.flush();
+        Reply::streamed(receiver)
+    }
+
+    fn unsubscribe(&mut self, operation: &Element) -> String {
+        let id = operation
+            .text_of("SubscriptionId")
+            .expect("a subscription id");
+        match self.subscriptions.remove(id) {
+            Some(subscription) => {
+                if let Some(stream) = subscription.stream {
+                    let _ = stream.send(Chunk::End);
+                }
+                success("Unsubscribe", "")
+            }
+            None => refused("Unsubscribe", "ErrorSubscriptionNotFound"),
+        }
     }
 
     /// The folder the first child of `container` names, by id or as a
@@ -1538,5 +1796,110 @@ fn envelope_of(operation: &str, messages: &str) -> String {
         ),
         operation = operation,
         messages = messages,
+    )
+}
+
+/// One message of a stream of events, in its envelope as Exchange sends
+/// them one after another.
+fn streamed(message: &str) -> String {
+    format!(
+        concat!(
+            r#"<Envelope xmlns="http://schemas.xmlsoap.org/soap/envelope/">"#,
+            r#"<soap11:Header xmlns:soap11="http://schemas.xmlsoap.org/soap/envelope/">"#,
+            r#"<ServerVersionInfo xmlns="http://schemas.microsoft.com/exchange/services/2006/types" "#,
+            r#"MajorVersion="15" MinorVersion="2" MajorBuildNumber="1748" MinorBuildNumber="10"/>"#,
+            "</soap11:Header>",
+            r#"<soap11:Body xmlns:soap11="http://schemas.xmlsoap.org/soap/envelope/">"#,
+            r#"<m:GetStreamingEventsResponse xmlns:m="http://schemas.microsoft.com/exchange/services/2006/messages" "#,
+            r#"xmlns:t="http://schemas.microsoft.com/exchange/services/2006/types">"#,
+            "<m:ResponseMessages>{message}</m:ResponseMessages>",
+            "</m:GetStreamingEventsResponse></soap11:Body></Envelope>",
+        ),
+        message = message,
+    )
+}
+
+/// A message of a stream of events with `events` for the subscription `id`.
+fn notification(id: &str, events: &str) -> String {
+    streamed(&success(
+        "GetStreamingEvents",
+        &format!(
+            concat!(
+                "<m:Notifications><m:Notification>",
+                "<t:SubscriptionId>{id}</t:SubscriptionId>{events}",
+                "</m:Notification></m:Notifications>",
+            ),
+            id = xml::escape(id),
+            events = events,
+        ),
+    ))
+}
+
+/// A response message of a stream of events that reports `code` and ends
+/// the connection.
+fn streaming_error(code: &str) -> String {
+    format!(
+        concat!(
+            r#"<m:GetStreamingEventsResponseMessage ResponseClass="Error">"#,
+            "<m:MessageText>{code}</m:MessageText><m:ResponseCode>{code}</m:ResponseCode>",
+            "<m:DescriptiveLinkKey>0</m:DescriptiveLinkKey>",
+            "<m:ConnectionStatus>Closed</m:ConnectionStatus>",
+            "</m:GetStreamingEventsResponseMessage>",
+        ),
+        code = code,
+    )
+}
+
+/// An event of the item `id` in `folder`, as `CreatedEvent`.
+fn item_event(kind: &str, id: &str, folder: &str) -> String {
+    format!(
+        concat!(
+            "<t:{kind}><t:TimeStamp>{stamp}</t:TimeStamp>",
+            r#"<t:ItemId Id="{id}" ChangeKey="c"/><t:ParentFolderId Id="{folder}" ChangeKey="AQAAAA=="/>"#,
+            "</t:{kind}>",
+        ),
+        kind = kind,
+        stamp = STAMP,
+        id = xml::escape(id),
+        folder = xml::escape(folder),
+    )
+}
+
+/// The move of an item from `old_folder`, where its id was `old_id`.
+fn moved_event(id: &str, folder: &str, old_id: &str, old_folder: &str) -> String {
+    format!(
+        concat!(
+            "<t:MovedEvent><t:TimeStamp>{stamp}</t:TimeStamp>",
+            r#"<t:ItemId Id="{id}" ChangeKey="c"/><t:ParentFolderId Id="{folder}" ChangeKey="AQAAAA=="/>"#,
+            r#"<t:OldItemId Id="{old_id}" ChangeKey="c"/>"#,
+            r#"<t:OldParentFolderId Id="{old_folder}" ChangeKey="AQAAAA=="/>"#,
+            "</t:MovedEvent>",
+        ),
+        stamp = STAMP,
+        id = xml::escape(id),
+        folder = xml::escape(folder),
+        old_id = xml::escape(old_id),
+        old_folder = xml::escape(old_folder),
+    )
+}
+
+/// An event of the folder `id` in `parent`, with its unread count when its
+/// counts changed.
+fn folder_event(kind: &str, id: &str, parent: &str, unread: Option<usize>) -> String {
+    let unread = unread
+        .map(|count| format!("<t:UnreadCount>{count}</t:UnreadCount>"))
+        .unwrap_or_default();
+    format!(
+        concat!(
+            "<t:{kind}><t:TimeStamp>{stamp}</t:TimeStamp>",
+            r#"<t:FolderId Id="{id}" ChangeKey="AQAAAA=="/>"#,
+            r#"<t:ParentFolderId Id="{parent}" ChangeKey="AQAAAA=="/>{unread}"#,
+            "</t:{kind}>",
+        ),
+        kind = kind,
+        stamp = STAMP,
+        id = xml::escape(id),
+        parent = xml::escape(parent),
+        unread = unread,
     )
 }

@@ -27,6 +27,9 @@ struct CachedToken {
 enum MailGrant {
     Primary,
     GraphShared,
+    GraphContacts,
+    GraphDirectory,
+    GraphSubmission(crate::SendPermission),
 }
 
 type MailTokenCache = HashMap<(i64, MailGrant), CachedToken>;
@@ -298,7 +301,7 @@ impl TokenProvider {
         self.remove_legacy_oauth_credentials(account_id).await;
         let expires_at_ms = token_expiry_ms(expires_in);
         let mut cache = self.cache.lock().await;
-        cache.remove(&(account_id, MailGrant::GraphShared));
+        cache.retain(|(owner, _), _| *owner != account_id);
         cache.insert(
             (account_id, MailGrant::Primary),
             CachedToken {
@@ -333,7 +336,7 @@ impl TokenProvider {
         validate_oauth_credentials(&bundle)?;
         self.store_oauth_credentials(account_id, &bundle).await?;
         let mut cache = self.cache.lock().await;
-        cache.remove(&(account_id, MailGrant::GraphShared));
+        cache.retain(|(owner, _), _| *owner != account_id);
         cache.insert(
             (account_id, MailGrant::Primary),
             CachedToken {
@@ -365,6 +368,49 @@ impl TokenProvider {
             Some(&providers::GRAPH_MAIL),
         )
         .await
+    }
+
+    /// IMAP, direct Graph delivery and draft uploads require distinct grants.
+    pub(crate) async fn graph_submission_token(
+        &self,
+        account_id: i64,
+        permission: crate::SendPermission,
+    ) -> Result<String> {
+        self.cached_mail_token(
+            account_id,
+            MailGrant::GraphSubmission(permission),
+            Provider::Microsoft,
+            Some(&providers::MICROSOFT),
+        )
+        .await
+    }
+
+    pub(crate) async fn has_submission_token(
+        &self,
+        account_id: i64,
+        permission: crate::SendPermission,
+    ) -> bool {
+        self.cache
+            .lock()
+            .await
+            .get(&(account_id, MailGrant::GraphSubmission(permission)))
+            .is_some_and(|token| token.expires_at_ms - crate::models::now_ms() > 5 * 60 * 1000)
+    }
+
+    pub(crate) async fn forget_graph_contacts(&self, account_id: i64) {
+        self.cache
+            .lock()
+            .await
+            .remove(&(account_id, MailGrant::GraphContacts));
+    }
+
+    pub(crate) async fn forget_graph_directory(&self, account_id: i64) {
+        let lock = self.refresh_lock(account_id).await;
+        let _guard = lock.lock().await;
+        self.cache
+            .lock()
+            .await
+            .remove(&(account_id, MailGrant::GraphDirectory));
     }
 
     pub(crate) async fn shared_graph_token(&self, owner: i64) -> Result<String> {
@@ -416,7 +462,21 @@ impl TokenProvider {
                 return Ok(tok.access_token.clone());
             }
         }
-        let refreshed = self.refresh(account_id, provider, config).await?;
+        let refreshed = match grant {
+            MailGrant::GraphDirectory => {
+                self.refresh_scoped(account_id, provider, providers::MS_DIRECTORY_SCOPE)
+                    .await?
+            }
+            MailGrant::GraphContacts => {
+                self.refresh_scoped(account_id, provider, providers::MS_CONTACTS_SCOPE)
+                    .await?
+            }
+            MailGrant::GraphSubmission(permission) => {
+                self.refresh_scoped(account_id, provider, &permission.scopes().join(" "))
+                    .await?
+            }
+            _ => self.refresh(account_id, provider, config).await?,
+        };
         self.cache
             .lock()
             .await
@@ -437,11 +497,44 @@ impl TokenProvider {
         provider: Provider,
         scope: &str,
     ) -> Result<String> {
+        // Frequent lookups and contact sync use independent, narrow grants.
+        let grant = match scope {
+            providers::MS_DIRECTORY_SCOPE => Some(MailGrant::GraphDirectory),
+            providers::MS_CONTACTS_SCOPE => Some(MailGrant::GraphContacts),
+            _ => None,
+        };
+        if provider == Provider::Microsoft
+            && let Some(grant) = grant
+        {
+            return self
+                .cached_mail_token(account_id, grant, provider, None)
+                .await;
+        }
         let refresh_lock = self.refresh_lock(account_id).await;
         let _refresh_guard = refresh_lock.lock().await;
+        Ok(self
+            .refresh_scoped(account_id, provider, scope)
+            .await?
+            .access_token)
+    }
+
+    /// The caller holds the account's refresh lock.
+    async fn refresh_scoped(
+        &self,
+        account_id: i64,
+        provider: Provider,
+        scope: &str,
+    ) -> Result<CachedToken> {
         let cfg =
             for_provider(provider).ok_or_else(|| CoreError::Auth("not an oauth account".into()))?;
         let mut oauth = self.oauth_credentials(account_id, Some(provider)).await?;
+        #[cfg(test)]
+        if let Some(granted) = crate::graph::test_server::granted(&oauth.refresh_token, scope) {
+            return Ok(CachedToken {
+                access_token: granted?,
+                expires_at_ms: token_expiry_ms(Some(3600)),
+            });
+        }
 
         let mut form = vec![
             ("grant_type".to_string(), "refresh_token".to_string()),
@@ -469,7 +562,10 @@ impl TokenProvider {
             oauth.refresh_token = rt;
             self.store_oauth_credentials(account_id, &oauth).await?;
         }
-        Ok(tok.access_token)
+        Ok(CachedToken {
+            access_token: tok.access_token,
+            expires_at_ms: token_expiry_ms(tok.expires_in),
+        })
     }
 
     async fn refresh(
@@ -484,6 +580,13 @@ impl TokenProvider {
             return self.refresh_issued(account_id, oauth).await;
         };
         let mut oauth = self.oauth_credentials(account_id, Some(provider)).await?;
+        #[cfg(test)]
+        if let Some(granted) = crate::graph::test_server::granted(&oauth.refresh_token, "") {
+            return Ok(CachedToken {
+                access_token: granted?,
+                expires_at_ms: token_expiry_ms(Some(3600)),
+            });
+        }
 
         if provider == Provider::Gmail
             && let Some(scopes) = platform_google_scopes(&oauth.refresh_token)

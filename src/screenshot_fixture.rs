@@ -310,6 +310,7 @@ fixture_row!(AccountRow {
     provider_calendar_error,
     carddav_connected,
     carddav_google,
+    outlook_contacts,
     carddav_enabled,
     carddav_status,
     carddav_url,
@@ -327,7 +328,8 @@ fixture_row!(CalendarConnectionRow {
     calendar_name,
     calendar_count,
     enabled,
-    error
+    error,
+    switches_to_jmap
 });
 fixture_row!(MailProfileRow {
     id,

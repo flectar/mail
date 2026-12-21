@@ -21,6 +21,10 @@ pub const MS_ONLINE_MEETINGS_SCOPE: &str = "https://graph.microsoft.com/OnlineMe
 /// user's Outlook / Microsoft 365 calendar, so events created in the app show
 /// up in Outlook and Teams. Same single-resource caveat as the meetings scope.
 pub const MS_CALENDARS_SCOPE: &str = "https://graph.microsoft.com/Calendars.ReadWrite";
+/// Delegated personal contacts. Only requested when connecting Outlook contacts.
+pub const MS_CONTACTS_SCOPE: &str = "https://graph.microsoft.com/Contacts.ReadWrite";
+/// Read-only directory lookup, independent of mail and personal contacts.
+pub const MS_DIRECTORY_SCOPE: &str = "https://graph.microsoft.com/User.ReadBasic.All";
 /// Reading and changing a Microsoft mailbox's settings, such as its automatic
 /// replies (#239). It needs no admin consent and works for personal accounts.
 pub const MS_MAILBOX_SETTINGS_SCOPE: &str = "https://graph.microsoft.com/MailboxSettings.ReadWrite";
@@ -81,13 +85,16 @@ pub const MICROSOFT: OAuthProviderConfig = OAuthProviderConfig {
     client_secret_env: "",
 };
 
+pub(crate) const MS_MAIL_SEND_SCOPE: &str = "https://graph.microsoft.com/Mail.Send";
+pub(crate) const MS_MAIL_WRITE_SCOPE: &str = "https://graph.microsoft.com/Mail.ReadWrite";
+
 /// A separate mail audience for Graph. Never request Exchange protocol
 /// scopes when adding or renewing a Graph mailbox, including when asking
 /// for additional permissions (calendar, rules, OneDrive).
 pub(crate) const GRAPH_MAIL: OAuthProviderConfig = OAuthProviderConfig {
     scopes: &[
-        "https://graph.microsoft.com/Mail.ReadWrite",
-        "https://graph.microsoft.com/Mail.Send",
+        MS_MAIL_WRITE_SCOPE,
+        MS_MAIL_SEND_SCOPE,
         "offline_access",
         "openid",
         "profile",

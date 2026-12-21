@@ -41,7 +41,7 @@ Flectar Mail ist eine schlanke, native Anwendung für E-Mails, Kalender und Kont
 
 ## 🎨 Stile
 
-Flectar Mail hat einen eigenen Stil, den im Bild oben und in den übrigen Bildern auf dieser Seite. Unter Omarchy kann es dem Design des Systems folgen, über **Stil** in den [Einstellungen zum Erscheinungsbild](../features.md#appearance). Es lässt sich außerdem im Stil von Windows 11, von Android oder der Apple-Systeme bauen, jeweils mit der Schrift, den Symbolen und dem Fenster des Systems. Diese drei sind vorerst [Build-Optionen](../design-system.md#looks) und noch nicht in den Downloads enthalten.
+Flectar Mail hat einen eigenen Stil, den im Bild oben und in den übrigen Bildern auf dieser Seite. Unter Omarchy kann es dem Design des Systems folgen, über **Stil** in den [Einstellungen zum Erscheinungsbild](../features.md#appearance). Ab 0.1.0-beta.2 enthalten die Downloads für Windows, macOS, iOS und Android zusätzlich den Stil ihres eigenen Systems, im Design von Windows 11, der Apple-Systeme oder von Android, jeweils mit der Schrift, den Symbolen und dem Fenster des Systems. Auch dort wählt **Stil** ihn aus, und der eigene Stil von Flectar Mail bleibt die Voreinstellung. Ein Build aus dem Quellcode hat einen Stil, den eine [Build-Option](../design-system.md#looks) festlegt.
 
 <table>
   <thead>
@@ -428,7 +428,7 @@ Die [Installationsanleitung](../install.md) behandelt Installationsbefehle, Schl
 | 🌍 **Übersetzen** | Übersetze die App, verbessere eine Übersetzung oder prüfe übersetzte Texte auf [Weblate](https://translate.flectar.com/). Programmierkenntnisse oder Erfahrung mit GitHub sind nicht erforderlich. Übersetzungen gelangen als Pull Requests in dieses Repository, und Mitwirkende erhalten auf GitHub eine Zuordnung ihrer Beiträge. README-Übersetzungen werden hier gepflegt; siehe [Übersetzungen beitragen](../../CONTRIBUTING.md#translations). |
 | ♿ **Barrierefreiheit** | Tastaturnavigation, helle und dunkle Designs sowie flexible Layouts; die Arbeit an der Barrierefreiheit läuft weiter. Aktuelle Funktionen, Grenzen der Tests und Hinweise zum Melden von Barrieren stehen in [ACCESSIBILITY.md](../../ACCESSIBILITY.md). |
 | 🔒 **Sicherheit** | Melde Schwachstellen vertraulich, wie in [SECURITY.md](../../SECURITY.md) beschrieben, und veröffentliche keine Details dazu in öffentlichen Issues. |
-| 🌐 **Open Source** | Eine einzige Open-Source-Anwendung ohne separate Community-Ausgabe, lizenziert unter der [GNU Affero General Public License v3](../../LICENSE). Praktische Einzelheiten findest du in der [Lizenzübersicht](../../LICENSING.md). |
+| 🌐 **Open Source** | Eine einzige Open-Source-Anwendung ohne separate Community-Ausgabe, lizenziert unter der [GNU Affero General Public License v3](../../LICENSE), mit [zusätzlichen Erlaubnissen](../../LICENSING.md#additional-permissions) für Apples App Store und Slint. Praktische Einzelheiten findest du in der [Lizenzübersicht](../../LICENSING.md). |
 | 🛠️ **Mitwirken** | Unter [CONTRIBUTING.md](../../CONTRIBUTING.md) erfährst du, wie du das Projekt mitgestalten kannst. |
 | 💬 **Chat** | Stelle Fragen, teile Ideen und tausche dich auf [Discord](https://discord.gg/Jk5TUhwdUx) mit dem Entwicklungsteam und der Community aus. |
 

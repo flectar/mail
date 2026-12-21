@@ -154,12 +154,28 @@ pub(crate) fn lower_current_thread_priority() {
 /// Preview lifecycle is owned by the ArkTS shell.
 pub(crate) fn install_preview_lifecycle() {}
 
-/// Switching the home screen icon is a system API on OpenHarmony
-/// (`bundleManager.enableDynamicIcon`), so Settings does not offer the choice.
-pub(crate) const SWITCHES_APP_ICON: bool = false;
+type AppIconSink = Box<dyn Fn(AppIcon) + Send + Sync>;
 
-/// Only the default icon reaches here; see [`SWITCHES_APP_ICON`].
-pub(crate) fn show_app_icon(_icon: AppIcon) {}
+static APP_ICON_SINK: OnceLock<AppIconSink> = OnceLock::new();
+
+/// Supply the host's app icon switch, before the application starts. The
+/// host maps each icon to the alternate icon declared in app.json5
+/// (`bundleManager.setAlternateIcon`), which apps may switch to from API 26,
+/// so it supplies one only there.
+pub fn configure_app_icon(sink: impl Fn(AppIcon) + Send + Sync + 'static) {
+    let _ = APP_ICON_SINK.set(Box::new(sink));
+}
+
+/// Settings offers the choice where the host supplied its switch.
+pub(crate) fn switches_app_icon() -> bool {
+    APP_ICON_SINK.get().is_some()
+}
+
+pub(crate) fn show_app_icon(icon: AppIcon) {
+    if let Some(sink) = APP_ICON_SINK.get() {
+        sink(icon);
+    }
+}
 
 static EMAIL_FONTS: OnceLock<super::EmailFonts> = OnceLock::new();
 
@@ -172,6 +188,20 @@ pub fn configure_email_fonts(fonts: super::EmailFonts) {
 
 pub(crate) fn email_fonts() -> Option<&'static super::EmailFonts> {
     EMAIL_FONTS.get()
+}
+
+/// Whether this form factor offers the system's installed fonts by name. The
+/// 2in1 desktop lists them; the host sets this before the application starts.
+static LISTS_INSTALLED_FONTS: AtomicBool = AtomicBool::new(false);
+
+/// Say whether this device lists its installed fonts (2in1), before the
+/// application starts.
+pub fn configure_installed_fonts(offered: bool) {
+    LISTS_INSTALLED_FONTS.store(offered, Ordering::Relaxed);
+}
+
+pub(crate) fn lists_installed_fonts() -> bool {
+    LISTS_INSTALLED_FONTS.load(Ordering::Relaxed)
 }
 
 /// Google sign-in here names its OAuth client by client ID, whatever key

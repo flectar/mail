@@ -5,7 +5,7 @@
 //! calendars for outbound mail.
 
 use crate::models::{Address, EventAttendee};
-use chrono::{Datelike, Duration, NaiveDate, NaiveDateTime, TimeZone, Utc, Weekday};
+use chrono::{Datelike, Duration, NaiveDate, NaiveDateTime, NaiveTime, TimeZone, Utc, Weekday};
 use std::{borrow::Cow, collections::HashMap};
 
 pub mod alarms;
@@ -1268,6 +1268,68 @@ pub(crate) fn repetition(raw: &str) -> (SeriesClock, Vec<i64>) {
         .flat_map(|event| event.left_out_dates(&zones))
         .collect();
     (clock, left_out)
+}
+
+/// The occurrences the repeating event in the calendar `raw` adds to its
+/// rule (RDATE), each with its own end when it is a period. A date-time with
+/// a time zone is read in it, and one without, on the clock of the series
+/// (see [`SeriesClock`]). A date, on a series with a time of day `time`,
+/// is read at that time on that clock.
+pub(crate) fn added_dates(raw: &str, time: Option<NaiveTime>) -> Vec<(i64, Option<i64>)> {
+    let parts = CalendarParts::parse(raw);
+    let zones = parts.zones();
+    let Some(series) = parts.components.iter().find(|component| {
+        component.kind == "VEVENT"
+            && !component
+                .own_lines()
+                .any(|line| property_is(line, &["RECURRENCE-ID"]))
+    }) else {
+        return Vec::new();
+    };
+    let clock = SeriesClock::of(series, &zones);
+    let at = |value: &str, tzid: Option<&str>| -> Option<i64> {
+        let value = value.trim();
+        if !value.contains('T') {
+            let date = NaiveDate::parse_from_str(value, "%Y%m%d").ok()?;
+            return match time {
+                Some(time) => clock.instant(date.and_time(time)),
+                None => parse_dt(value).map(|(ms, _)| ms),
+            };
+        }
+        if !value.ends_with('Z') && tzid.is_none() {
+            return clock.instant(NaiveDateTime::parse_from_str(value, "%Y%m%dT%H%M%S").ok()?);
+        }
+        resolve_dt(value, tzid, &zones).map(|(ms, _)| ms)
+    };
+    let mut added = Vec::new();
+    for line in series
+        .own_lines()
+        .filter(|line| property_is(line, &["RDATE"]))
+    {
+        let tzid = line_tzid(line);
+        let value = split_value(line).map_or("", |(_, value)| value);
+        for item in value.split(',') {
+            let (start, end) = match item.split_once('/') {
+                Some((start, end)) => (start, Some(end.trim())),
+                None => (item, None),
+            };
+            let Some(start) = at(start, tzid.as_deref()) else {
+                continue;
+            };
+            // A period ends at a time or after a duration.
+            let end = end
+                .and_then(|end| {
+                    if end.starts_with(['P', '+', '-']) {
+                        parse_duration(end).map(|length| start + length)
+                    } else {
+                        at(end, tzid.as_deref())
+                    }
+                })
+                .filter(|end| *end > start);
+            added.push((start, end));
+        }
+    }
+    added
 }
 
 /// The clock a repeating event repeats on (RFC 5545 §3.3.10): the time zone

@@ -19,7 +19,9 @@ Choose **Continue with Outlook or Microsoft 365** on the welcome screen, or
 Exchange Online mailboxes in Microsoft's global cloud. New accounts use
 Microsoft Graph to read and send mail, even if your organization has turned
 off IMAP or SMTP AUTH. Existing accounts keep their mail protocol, including
-when you choose **Reconnect** in Settings → Accounts. The separate
+when you choose **Reconnect** in Settings → Accounts. If Microsoft blocks
+SMTP AUTH, [existing Microsoft IMAP accounts can send through Graph](features.md#microsoft-graph-mail).
+The separate
 **Exchange** setup still uses Exchange Web Services for Exchange Server.
 
 Downloads from GitHub Releases and Google Play include Flectar Mail's own
@@ -29,8 +31,17 @@ can require an administrator to approve the app. Switching to Graph doesn't
 override that policy. For mail, Flectar requests the delegated Microsoft Graph
 permissions [`Mail.ReadWrite` and `Mail.Send`](https://learn.microsoft.com/en-us/graph/permissions-reference)
 and the sign-in scopes `openid`, `profile`, `email` and `offline_access`.
+**Connect Outlook Contacts** requests the delegated Microsoft Graph permission
+[`Contacts.ReadWrite`](https://learn.microsoft.com/en-us/graph/permissions-reference#contactsreadwrite)
+separately. If your organization manages consent centrally, include it in the
+app registration's delegated API permissions for users who need contact sync.
+For [company directory search](carddav-contacts.md#microsoft-365-company-directory),
+add the delegated Microsoft Graph permission
+[`User.ReadBasic.All`](https://learn.microsoft.com/en-us/graph/permissions-reference#userreadbasicall).
+Flectar Mail asks for that permission only when someone enables directory search.
+Organization policies may require administrator approval.
 Connecting a calendar or [a shared mailbox](features.md#shared-mailboxes)
-can ask for additional permissions.
+can also ask for additional permissions.
 
 If you supply a Microsoft client ID, use an app registration you or your
 organization set up for Flectar Mail. On desktop, register

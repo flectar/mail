@@ -132,6 +132,9 @@ const MIGRATIONS: &[Migration] = &[
     Migration::Plain(include_str!(
         "migrations/107_notification_preview_waited.sql"
     )),
+    Migration::Plain(include_str!("migrations/108_graph_contacts.sql")),
+    Migration::Plain(include_str!("migrations/109_pop3_retrieved_in.sql")),
+    Migration::Plain(include_str!("migrations/110_gmail_history_threads.sql")),
 ];
 pub const LATEST_VERSION: i64 = MIGRATIONS.len() as i64;
 
@@ -684,6 +687,7 @@ mod tests {
             "ews_folders",
             "ews_sync_state",
             "folders",
+            "gmail_history_threads",
             "gmail_labels",
             "gmail_sync_state",
             "html_bodies_to_read_again",
@@ -2153,6 +2157,49 @@ mod tests {
     }
 
     #[test]
+    fn graph_contacts_upgrade_keeps_dav_credentials_settings_and_pending_work() {
+        let mut conn = staged(107);
+        seed_mail_graph(&conn);
+        conn.execute_batch(
+            "INSERT INTO carddav_config
+                (account_id,base_url,username,principal_url,home_set_url,enabled,last_error,kind)
+             VALUES (1,'https://dav.example/','me','/me','/books',0,'offline','google');
+             INSERT INTO carddav_addressbooks (id,account_id,url,sync_token,is_default)
+             VALUES (1,1,'https://dav.example/book','cursor',1);
+             INSERT INTO carddav_objects (id,addressbook_id,href,etag,dirty,revision)
+             VALUES (1,1,'contact.vcf','tag',1,3);",
+        )
+        .unwrap();
+        run(&mut conn).unwrap();
+        let config = crate::db::repo::carddav::get_config(&conn, 1)
+            .unwrap()
+            .unwrap();
+        assert_eq!(config.kind, crate::models::CardDavKind::Google);
+        assert!(!config.enabled);
+        assert_eq!(config.last_error.as_deref(), Some("offline"));
+        assert_eq!(config.principal_url.as_deref(), Some("/me"));
+        assert_eq!(
+            crate::db::repo::carddav::sync_state(&conn, 1)
+                .unwrap()
+                .1
+                .as_deref(),
+            Some("cursor")
+        );
+        let work = crate::db::repo::carddav::pending_uploads(&conn, 1).unwrap();
+        assert_eq!(work[0].revision, 3);
+        assert!(
+            conn.execute("UPDATE carddav_config SET kind='unknown'", [])
+                .is_err()
+        );
+        conn.execute("DELETE FROM accounts WHERE id=1", []).unwrap();
+        assert!(
+            crate::db::repo::carddav::get_config(&conn, 1)
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    #[test]
     fn exchange_accounts_keep_their_web_services_address() {
         let mut conn = staged(91);
         seed_mail_graph(&conn);
@@ -3309,5 +3356,41 @@ mod tests {
             ids("SELECT message_id FROM bodies_to_read_again ORDER BY message_id"),
             [2]
         );
+    }
+
+    #[test]
+    fn gmail_history_upgrade_keeps_notification_preview_deadlines() {
+        let mut conn = staged(109);
+        seed_mail_graph(&conn);
+        conn.execute(
+            "INSERT INTO notification_outbox (
+               account_id, message_id, notified_message_id, preview_deadline, created_at
+             ) VALUES (1, 1, 1, 42, 0)",
+            [],
+        )
+        .unwrap();
+        upgrade_to(&mut conn, 110).unwrap();
+        let deadline: i64 = conn
+            .query_row(
+                "SELECT preview_deadline FROM notification_outbox WHERE message_id = 1",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(deadline, 42);
+        conn.execute(
+            "INSERT INTO gmail_history_threads (account_id, thread_id) VALUES (1, 't1')",
+            [],
+        )
+        .unwrap();
+        assert_eq!(foreign_key_violations(&conn).unwrap(), 0);
+        conn.execute("DELETE FROM accounts WHERE id = 1", [])
+            .unwrap();
+        let left: i64 = conn
+            .query_row("SELECT COUNT(*) FROM gmail_history_threads", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert_eq!(left, 0);
     }
 }

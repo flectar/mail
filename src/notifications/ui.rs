@@ -97,6 +97,7 @@ pub(crate) fn attach(
             }
             Request::Quit => crate::window_controller::quit(&app),
             Request::OpenLink(url) => app.invoke_open_email_link(url.into()),
+            Request::OpenMailLinks(links) => crate::mailto_links::open(&app, "host", links),
         });
     });
 }
