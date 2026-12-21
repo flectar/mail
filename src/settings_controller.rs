@@ -284,6 +284,27 @@ pub(super) fn register_settings_preference_callbacks(
     });
 
     let app_weak = app.as_weak();
+    let state_for_swipe = Rc::clone(state);
+    let runtime_for_swipe = runtime.clone();
+    app.on_save_swipe_actions(move |left, right| {
+        let Some(app) = app_weak.upgrade() else {
+            return;
+        };
+        let Some(core) = state_for_swipe.borrow().core.clone() else {
+            return;
+        };
+        let left = flectar_mail_core::models::SwipeAction::from_str_lossy(left.as_str());
+        let right = flectar_mail_core::models::SwipeAction::from_str_lossy(right.as_str());
+        match runtime_for_swipe.block_on(core.set_swipe_actions(left, right)) {
+            Ok(()) => app.set_sync_status(UiMessage::plain("Swipe actions saved.")),
+            Err(error) => app.set_sync_status(UiMessage::detail(
+                "Could not save swipe actions: {}",
+                error,
+            )),
+        }
+    });
+
+    let app_weak = app.as_weak();
     let state_for_text_style = Rc::clone(state);
     let runtime_for_text_style = runtime.clone();
     app.on_save_compose_text_style(move |font, size| {

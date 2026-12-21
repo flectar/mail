@@ -1822,6 +1822,26 @@ pub fn process_mouse_input(
     }
     let delaying_item = mouse_input_state.item_stack.last().map(|(w, _)| w);
     let is_move = matches!(mouse_event, MouseEvent::Moved { .. });
+    let delaying_item_yielded = is_move
+        && delaying_item.is_some_and(|w| {
+            result
+                .item_stack
+                .iter()
+                .find(|(x, _)| x == w)
+                .is_none_or(|(_, res)| matches!(res, InputEventFilterResult::ForwardAndIgnore))
+        });
+    if mouse_input_state.delayed.is_some() && delaying_item_yielded && !result.grabbed {
+        // The delaying item (e.g. a vertical Flickable) explicitly yielded to a
+        // cross-axis gesture via ForwardAndIgnore: flush the delayed Press to
+        // its children immediately, then dispatch this Move so child
+        // SwipeGestureHandlers engage without waiting for FORWARD_DELAY.
+        let mut flushed = process_delayed_event(window_adapter, mouse_input_state);
+        let grab = handle_mouse_grab(mouse_event, window_adapter, &mut flushed);
+        if let Some(remaining) = grab.event {
+            return process_mouse_input(root, menu_owner_path, &remaining, window_adapter, flushed);
+        }
+        return MouseInputResult { state: flushed, accepted: grab.accepted };
+    }
     let moved_outside_delaying_item = accepted
         && is_move
         && delaying_item.is_some_and(|w| !result.item_stack.iter().any(|(x, _)| x == w));

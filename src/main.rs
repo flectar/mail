@@ -7461,13 +7461,32 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         let Some(app) = app_weak.upgrade() else {
             return;
         };
+        let resolved = if matches!(action.as_str(), "toggle_read" | "toggle_star") {
+            let state = state_for_row_action.borrow();
+            let Some(message) = state.messages.iter().find(|message| message.id == id) else {
+                return;
+            };
+            if action == "toggle_read" {
+                if message.unread {
+                    "mark_read"
+                } else {
+                    "mark_unread"
+                }
+            } else if message.starred {
+                "unstar"
+            } else {
+                "star"
+            }
+        } else {
+            action.as_str()
+        };
         if let Err(error) = perform_mail_list_action(
             &app,
             &state_for_row_action,
             &runtime_for_row_action,
             id,
-            &action,
-            action != "delete_permanently",
+            resolved,
+            resolved != "delete_permanently",
         ) {
             app.set_render_status(UiMessage::detail("Message action failed: {}", error));
         }

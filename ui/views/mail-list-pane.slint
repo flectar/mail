@@ -476,6 +476,8 @@ export component MailListPane inherits FocusScope {
     // none puts the chips beside the subject, more wraps the text.
     in property <bool> compact-rows: false;
     in property <int> preview-lines: 1;
+    in property <string> swipe-left-action: "archive";
+    in property <string> swipe-right-action: "toggle_read";
     in property <bool> loading: false;
     in property <[EmailRow]> emails: [];
     in property <[MailListEntry]> list_entries: [];
@@ -637,6 +639,45 @@ export component MailListPane inherits FocusScope {
     }
 
     public function focus-search() { search-toolbar.focus-search(); }
+
+    pure function swipe-action-allowed(action: string, local-mail: bool) -> bool {
+        if action == "none" || action == "" { return false; }
+        if (action == "archive" || action == "spam") && local-mail { return false; }
+        if action == "trash" && root.trash_view { return false; }
+        return true;
+    }
+
+    pure function swipe-action-color(action: string) -> color {
+        return action == "archive" ? MailIconPalette.archive
+            : action == "trash" ? MailIconPalette.trash
+            : action == "spam" ? MailIconPalette.spam
+            : action == "toggle_star" ? MailIconPalette.starred
+            : MailIconPalette.inbox;
+    }
+
+    pure function swipe-action-icon(action: string, unread: bool, starred: bool) -> image {
+        return action == "archive" ? Icons.archive
+            : action == "trash" ? Icons.trash
+            : action == "spam" ? Icons.alert
+            : action == "toggle_star" ? (starred ? Icons.star : Icons.star-filled)
+            : (unread ? Icons.mail-open : Icons.mail);
+    }
+
+    pure function swipe-action-label(action: string, unread: bool, starred: bool) -> string {
+        return action == "archive" ? @tr("Archive")
+            : action == "trash" ? @tr("Trash")
+            : action == "spam" ? @tr("Spam")
+            : action == "toggle_star" ? (starred ? @tr("Unstar") : @tr("Star"))
+            : (unread ? @tr("Read") : @tr("Unread"));
+    }
+
+    function perform-swipe-action(email-id: int, unread: bool, starred: bool, action: string) {
+        if action == "toggle_read" || action == "toggle_star"
+            || action == "archive" || action == "trash" || action == "spam"
+        {
+            root.message_action_for_email(email-id, action);
+        }
+    }
 
     // Shortcuts act on the checked rows, else the row under the focused
     // cursor, else the open conversation; never on a row nothing points at.
@@ -1357,6 +1398,7 @@ export component MailListPane inherits FocusScope {
                             width: max(0px, parent.width - 2 * LayoutMetrics.list-row-inset);
                             height: parent.height;
                             horizontal-scrollbar-policy: always-off;
+                            content-width: self.visible-width;
                             mouse-drag-pan-enabled: root.compact;
                             accessible-label: root.scope_title;
                             accessible-item-count: root.emails.length;
@@ -1374,8 +1416,8 @@ export component MailListPane inherits FocusScope {
                             // that parts two messages. The chosen row has none on
                             // either side.
                             for entry[index] in root.list_entries : ListRowSurface {
-                                width: mail-row.width;
-                                height: (index == 0 ? root.bars-room : 0px) + mail-row.height
+                                width: row-swipe.width;
+                                height: (index == 0 ? root.bars-room : 0px) + row-swipe.height
                                     + (index == root.list_entries.length - 1 ? root.navigation-height : 0px);
                                 parted: !entry.is_header && !entry.email.selected
                                     && index + 1 < root.list_entries.length
@@ -1385,8 +1427,105 @@ export component MailListPane inherits FocusScope {
                                     ? (root.dense ? MailListMetrics.avatar-x + 38px : MailListMetrics.avatar-x + 12px + root.avatar-size)
                                     : MailListMetrics.text-x;
 
-                            mail-row := Rectangle {
+                            row-swipe := SwipeGestureHandler {
+                                x: 0px;
                                 y: index == 0 ? root.bars-room : 0px;
+                                width: max(0px, mail-list-scroll.visible-width - LayoutMetrics.list-scrollbar-gutter);
+                                height: entry.is_header
+                                    ? (entry.group_kind == "server-only" ? 100px : entry.group_kind == "earlier" ? 56px
+                                        : entry.group_kind == "server-search" ? (ServerSearchUi.stage == "failed" || (ServerSearchUi.stage == "more" && ServerSearchUi.found > 0) ? 100px : 64px)
+                                        : root.compact ? 44px : 40px)
+                                    : root.message-row-height;
+                                property <bool> local-mail: entry.email.account_id == LocalMailUi.account-id;
+                                property <bool> left-enabled: root.compact && !entry.is_header && !root.selection-mode
+                                    && root.swipe-action-allowed(root.swipe-left-action, self.local-mail);
+                                property <bool> right-enabled: root.compact && !entry.is_header && !root.selection-mode
+                                    && root.swipe-action-allowed(root.swipe-right-action, self.local-mail);
+                                property <int> exiting: 0;
+                                property <string> pending-action: "";
+                                property <length> raw-travel: self.swiping ? self.current-position.x - self.pressed-position.x : 0px;
+                                property <length> travel: self.exiting != 0
+                                    ? (self.exiting < 0 ? -self.width : self.width)
+                                    : clamp(
+                                        self.raw-travel,
+                                        self.left-enabled ? -self.width : 0px,
+                                        self.right-enabled ? self.width : 0px,
+                                    );
+                                property <length> threshold: max(64px, self.width * 0.22);
+                                property <bool> armed: abs(self.travel) >= self.threshold;
+                                property <string> active-action: self.exiting != 0 ? self.pending-action
+                                    : (mail-row.x < 0px ? root.swipe-left-action : root.swipe-right-action);
+                                enabled: self.exiting == 0 && (self.left-enabled || self.right-enabled);
+                                handle-swipe-left: self.left-enabled;
+                                handle-swipe-right: self.right-enabled;
+                                swiped => {
+                                    let delta = self.current-position.x - self.pressed-position.x;
+                                    let clamped = clamp(
+                                        delta,
+                                        self.left-enabled ? -self.width : 0px,
+                                        self.right-enabled ? self.width : 0px,
+                                    );
+                                    if abs(clamped) >= self.threshold {
+                                        let action = clamped < 0px ? root.swipe-left-action : root.swipe-right-action;
+                                        if action == "archive" || action == "trash" || action == "spam" {
+                                            self.pending-action = action;
+                                            self.exiting = clamped < 0px ? -1 : 1;
+                                        } else {
+                                            root.perform-swipe-action(entry.email.id, entry.email.unread, entry.email.starred, action);
+                                        }
+                                    }
+                                }
+
+                                Timer {
+                                    interval: 160ms;
+                                    running: row-swipe.exiting != 0;
+                                    triggered => {
+                                        let action = row-swipe.pending-action;
+                                        row-swipe.exiting = 0;
+                                        row-swipe.pending-action = "";
+                                        root.perform-swipe-action(entry.email.id, entry.email.unread, entry.email.starred, action);
+                                    }
+                                }
+
+                                if !entry.is_header && (row-swipe.travel != 0px || mail-row.x != 0px) : Rectangle {
+                                    width: parent.width;
+                                    height: parent.height;
+                                    border-radius: mail-row.border-radius;
+                                    clip: true;
+                                    background: root.swipe-action-color(row-swipe.active-action);
+                                    opacity: row-swipe.armed || row-swipe.exiting != 0 ? 1 : 0.65;
+                                    animate opacity { duration: 100ms; enabled: MotionSettings.enabled; }
+
+                                    HorizontalLayout {
+                                        x: mail-row.x < 0px ? parent.width - self.preferred-width - 20px : 20px;
+                                        y: (parent.height - self.height) / 2;
+                                        width: self.preferred-width;
+                                        height: 24px;
+                                        padding: 0px;
+                                        spacing: 8px;
+                                        VerticalLayout {
+                                            alignment: center;
+                                            Image {
+                                                width: 20px;
+                                                height: 20px;
+                                                source: root.swipe-action-icon(row-swipe.active-action, entry.email.unread, entry.email.starred);
+                                                colorize: #ffffff;
+                                            }
+                                        }
+                                        Text {
+                                            text: root.swipe-action-label(row-swipe.active-action, entry.email.unread, entry.email.starred);
+                                            color: #ffffff;
+                                            font-size: TypeScale.body;
+                                            font-weight: 600;
+                                            vertical-alignment: center;
+                                        }
+                                    }
+                                }
+
+                            mail-row := Rectangle {
+                                x: row-swipe.travel;
+                                y: 0px;
+                                animate x { duration: 160ms; easing: ease-out; enabled: MotionSettings.movement && !row-swipe.swiping; }
                                 private property <EmailRow> mail-data: entry.email;
                                 private property <bool> local-mail: mail-data.account_id == LocalMailUi.account-id;
                                 private property <string> account-name: self.local-mail ? @tr("On this device") : mail-data.account;
@@ -1421,16 +1560,14 @@ export component MailListPane inherits FocusScope {
                                 private property <bool> long-press-triggered: false;
                                 private property <float> touch-start-x: 0;
                                 private property <float> touch-start-y: 0;
-                                width: max(0px, mail-list-scroll.visible-width - LayoutMetrics.list-scrollbar-gutter);
-                                height: entry.is_header
-                                    ? (entry.group_kind == "server-only" ? 100px : entry.group_kind == "earlier" ? 56px
-                                        : entry.group_kind == "server-search" ? (ServerSearchUi.stage == "failed" || (ServerSearchUi.stage == "more" && ServerSearchUi.found > 0) ? 100px : 64px)
-                                        : root.compact ? 44px : 40px)
-                                    : root.message-row-height;
+                                width: parent.width;
+                                height: parent.height;
                                 border-radius: MailListMetrics.round-rows ? LayoutMetrics.container-radius : LayoutMetrics.small-radius;
                                 clip: true;
                                 opacity: !entry.is_header && row-drag.dragging ? 0.55 : 1;
-                                background: entry.is_header ? (TabStripMetrics.layered ? transparent : root.surface) : mail-row.fill;
+                                background: entry.is_header ? (TabStripMetrics.layered ? transparent : root.surface)
+                                    : ((row-swipe.travel != 0px || mail-row.x != 0px) && mail-row.fill == transparent) ? (TabStripMetrics.layered ? TabStripMetrics.content : root.surface)
+                                    : mail-row.fill;
                                 border-width: !entry.is_header && list-keyboard.focus-visible && root.keyboard-email-id == mail-data.id ? 2px : 0px;
                                 border-color: MailListMetrics.accent-selection && !root.compact && mail-data.selected && !mail-data.checked
                                     ? MailListMetrics.selected-soft-ink : root.accent;
@@ -2153,6 +2290,7 @@ export component MailListPane inherits FocusScope {
                                         root.toggle_mail_group(key);
                                     }
                                 }
+                            }
                             }
                             }
                         }

@@ -617,6 +617,8 @@ export component SettingsDialog inherits Rectangle {
     // How long a sent message waits before it leaves, so that it can be
     // taken back; 0 sends it at once.
     in-out property <int> undo_send_seconds: 10;
+    in-out property <string> swipe_left_action: "archive";
+    in-out property <string> swipe_right_action: "toggle_read";
     // The font and size new messages start in.
     in-out property <string> compose_font: "default";
     in-out property <bool> compose_in_window: false;
@@ -798,6 +800,7 @@ export component SettingsDialog inherits Rectangle {
     callback save_notification_open_in_window(bool);
     callback save_sync_interval(int);
     callback save_undo_send(int);
+    callback save_swipe_actions(string, string);
     callback save_compose_text_style(string, string);
     callback save_compose_in_window(bool);
     callback save_new_mail_account(int);
@@ -1015,6 +1018,29 @@ export component SettingsDialog inherits Rectangle {
         : root.undo_send_seconds <= 5 ? 1
         : root.undo_send_seconds <= 10 ? 2
         : root.undo_send_seconds <= 20 ? 3 : 4;
+    private property <[string]> swipe-action-options: [
+        @tr("None"),
+        @tr("Archive"),
+        @tr("Move to Trash"),
+        @tr("Mark read or unread"),
+        @tr("Star or unstar"),
+        @tr("Report spam"),
+    ];
+    private property <[string]> swipe-action-values: [
+        "none",
+        "archive",
+        "trash",
+        "toggle_read",
+        "toggle_star",
+        "spam",
+    ];
+    pure function swipe-action-index(value: string) -> int {
+        return value == "archive" ? 1
+            : value == "trash" ? 2
+            : value == "toggle_read" ? 3
+            : value == "toggle_star" ? 4
+            : value == "spam" ? 5 : 0;
+    }
     // Phones don't list their fonts, so there one chosen on another device is a
     // choice of its own.
     private property <[string]> compose-font-options: InstalledFonts.offered ? [
@@ -1197,7 +1223,8 @@ export component SettingsDialog inherits Rectangle {
             : card == 5 ? @tr("Inbox behavior") + " " + @tr("Unified Inbox") + " " + @tr("Group messages by date")
                 + " " + @tr("Conversation view") + " " + @tr("Keep messages open") + " " + @tr("Mark messages as read")
                 + " " + @tr("Show messages as") + " " + @tr("Plain text in a fixed-width font") + " " + @tr("Read receipts")
-                + " " + @tr("mark read opened delay receipts")
+                + " " + @tr("Swipe left") + " " + @tr("Swipe right")
+                + " " + @tr("mark read opened delay receipts swipe gesture archive trash delete star")
             : card == 6 ? @tr("Calendar") + " " + @tr("Add invitations to my calendar")
             : card == 7 ? @tr("Remote images")
             : card == 8 ? @tr("Links") + " " + @tr("Remove tracking from links") + " " + @tr("links tracking utm clicks")
@@ -2371,6 +2398,34 @@ export component SettingsDialog inherits Rectangle {
                                             selected(index, value) => {
                                                 root.message_view = root.message-view-values[index];
                                                 root.save_message_view(root.message_view);
+                                            }
+                                        }
+                                        Rectangle { height: SettingsMetrics.row-line-width; background: root.border-subtle; }
+                                        SettingsSelectRow {
+                                            compact: root.compact;
+                                            title: @tr("Swipe left");
+                                            description: @tr("Action when swiping a message left in the list. Swipe actions can be undone from the notice bar.");
+                                            choices: root.swipe-action-options;
+                                            selected-index: root.swipe-action-index(root.swipe_left_action);
+                                            title-color: root.body-text;
+                                            description-color: root.faint-text;
+                                            selected(index, value) => {
+                                                root.swipe_left_action = root.swipe-action-values[index];
+                                                root.save_swipe_actions(root.swipe_left_action, root.swipe_right_action);
+                                            }
+                                        }
+                                        Rectangle { height: SettingsMetrics.row-line-width; background: root.border-subtle; }
+                                        SettingsSelectRow {
+                                            compact: root.compact;
+                                            title: @tr("Swipe right");
+                                            description: @tr("Action when swiping a message right in the list. Swipe actions can be undone from the notice bar.");
+                                            choices: root.swipe-action-options;
+                                            selected-index: root.swipe-action-index(root.swipe_right_action);
+                                            title-color: root.body-text;
+                                            description-color: root.faint-text;
+                                            selected(index, value) => {
+                                                root.swipe_right_action = root.swipe-action-values[index];
+                                                root.save_swipe_actions(root.swipe_left_action, root.swipe_right_action);
                                             }
                                         }
                                         Rectangle { height: SettingsMetrics.row-line-width; background: root.border-subtle; }

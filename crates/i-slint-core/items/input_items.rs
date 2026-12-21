@@ -886,6 +886,9 @@ impl Item for SwipeGestureHandler {
                     InputEventFilterResult::ForwardEvent
                 } else if self.is_over_threshold(position) {
                     InputEventFilterResult::Intercept
+                } else if self.is_unhandled_direction(position) {
+                    self.pressed.set(false);
+                    InputEventFilterResult::ForwardAndIgnore
                 } else {
                     InputEventFilterResult::ForwardAndInterceptGrab
                 }
@@ -1029,6 +1032,17 @@ impl SwipeGestureHandler {
             || (self.handle_swipe_up() && dy < -threshold && dy < -dx.abs() / 2 as Coord)
             || (self.handle_swipe_left() && dx < -threshold && dx < -dy.abs() / 2 as Coord)
             || (self.handle_swipe_right() && dx > threshold && dx > dy.abs() / 2 as Coord)
+    }
+
+    fn is_unhandled_direction(self: Pin<&Self>, position: &LogicalPoint) -> bool {
+        let pressed_pos = self.pressed_position();
+        let dx = position.x - pressed_pos.x as Coord;
+        let dy = position.y - pressed_pos.y as Coord;
+        let threshold = super::flickable::DISTANCE_THRESHOLD.get();
+        (dy > threshold && dy > dx.abs() && !self.handle_swipe_down())
+            || (dy < -threshold && -dy > dx.abs() && !self.handle_swipe_up())
+            || (dx < -threshold && -dx > dy.abs() && !self.handle_swipe_left())
+            || (dx > threshold && dx > dy.abs() && !self.handle_swipe_right())
     }
 }
 

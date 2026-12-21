@@ -1312,6 +1312,15 @@ impl FlickableData {
                 }
             }
             MouseEvent::Moved { position, .. } => {
+                if inner.capture_events.is_none()
+                    && let Some((_, pressed_mouse_position)) = inner.pressed_mouse_state
+                {
+                    let mouse_delta = *position - pressed_mouse_position;
+                    if self.is_cross_axis_gesture(mouse_delta, flick, flick_rc) {
+                        inner.pressed_mouse_state = None;
+                        return InputEventFilterResult::ForwardAndIgnore;
+                    }
+                }
                 let do_intercept = inner.capture_events.is_some()
                     || inner.pressed_mouse_state.is_some_and(
                         |(pressed_time, pressed_mouse_position)| {
@@ -1411,13 +1420,41 @@ impl FlickableData {
         let content_height = flick.content_height();
         let zero = LogicalLength::zero();
 
-        // We should capture the mouse movement, if the flickable can move in this
-        // axis, and the mouse has moved more than the threshold in this axis.
-        let should_capture_x = (content_width > flickable_width || flick.content_x() != zero)
-            && abs(mouse_delta.x_length()) > DISTANCE_THRESHOLD;
-        let should_capture_y = (content_height > flickable_height || flick.content_y() != zero)
-            && abs(mouse_delta.y_length()) > DISTANCE_THRESHOLD;
+        let can_pan_x = content_width > flickable_width || flick.content_x() != zero;
+        let can_pan_y = content_height > flickable_height || flick.content_y() != zero;
+        let dx = abs(mouse_delta.x_length());
+        let dy = abs(mouse_delta.y_length());
+
+        // When panning is only possible along one axis (such as a vertical list),
+        // require movement along that axis to dominate so diagonal horizontal
+        // swipes reach child SwipeGestureHandlers instead of jittering the list.
+        let should_capture_x = can_pan_x && dx > DISTANCE_THRESHOLD && (can_pan_y || dx > dy);
+        let should_capture_y = can_pan_y && dy > DISTANCE_THRESHOLD && (can_pan_x || dy > dx);
         should_capture_x || should_capture_y
+    }
+
+    /// Whether the gesture clearly moves along an axis this flickable cannot pan,
+    /// so delayed forwarding should yield immediately to child gesture handlers.
+    fn is_cross_axis_gesture(
+        &self,
+        mouse_delta: LogicalVector,
+        flick: Pin<&Flickable>,
+        flick_rc: &ItemRc,
+    ) -> bool {
+        let flickable_geometry = Flickable::geometry_without_virtual_keyboard(flick_rc);
+        let flickable_width = flickable_geometry.width_length();
+        let flickable_height = flickable_geometry.height_length();
+        let content_width = flick.content_width();
+        let content_height = flick.content_height();
+        let zero = LogicalLength::zero();
+
+        let can_pan_x = content_width > flickable_width || flick.content_x() != zero;
+        let can_pan_y = content_height > flickable_height || flick.content_y() != zero;
+        let dx = abs(mouse_delta.x_length());
+        let dy = abs(mouse_delta.y_length());
+
+        (!can_pan_x && dx > DISTANCE_THRESHOLD && dx > dy)
+            || (!can_pan_y && dy > DISTANCE_THRESHOLD && dy > dx)
     }
 
     /// Whether the flickable has any content to pan in either direction, regardless of mouse movement.

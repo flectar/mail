@@ -4175,6 +4175,50 @@ impl BackgroundSettings {
     }
 }
 
+/// Action performed when swiping a message row horizontally in the mail list.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SwipeAction {
+    None,
+    Archive,
+    Trash,
+    ToggleRead,
+    ToggleStar,
+    Spam,
+}
+
+impl SwipeAction {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::None => "none",
+            Self::Archive => "archive",
+            Self::Trash => "trash",
+            Self::ToggleRead => "toggle_read",
+            Self::ToggleStar => "toggle_star",
+            Self::Spam => "spam",
+        }
+    }
+
+    pub fn from_str_lossy(value: &str) -> Self {
+        match value.trim() {
+            "archive" => Self::Archive,
+            "trash" => Self::Trash,
+            "toggle_read" => Self::ToggleRead,
+            "toggle_star" => Self::ToggleStar,
+            "spam" => Self::Spam,
+            _ => Self::None,
+        }
+    }
+}
+
+fn default_swipe_left_action() -> SwipeAction {
+    SwipeAction::Archive
+}
+
+fn default_swipe_right_action() -> SwipeAction {
+    SwipeAction::ToggleRead
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Settings {
@@ -4271,6 +4315,12 @@ pub struct Settings {
     #[serde(default)]
     pub first_weekday: FirstWeekday,
     pub undo_send_seconds: i64,
+    /// Action when swiping a message row left in the mail list.
+    #[serde(default = "default_swipe_left_action")]
+    pub swipe_left_action: SwipeAction,
+    /// Action when swiping a message row right in the mail list.
+    #[serde(default = "default_swipe_right_action")]
+    pub swipe_right_action: SwipeAction,
     /// The font and size new messages start in: "default", which names none, "serif" or
     /// "monospace", and "small", "normal", "large" or "huge".
     #[serde(default = "default_compose_font")]
@@ -4792,6 +4842,8 @@ impl Default for Settings {
             time_format: TimeFormat::default(),
             first_weekday: FirstWeekday::default(),
             undo_send_seconds: 10,
+            swipe_left_action: default_swipe_left_action(),
+            swipe_right_action: default_swipe_right_action(),
             compose_font: default_compose_font(),
             compose_text_size: default_compose_text_size(),
             compose_in_window: false,

@@ -44,7 +44,7 @@ animations does, lasted only until then.
 ## Sources and adaptation
 
 `crates/i-slint-core` is the published 1.19.1 archive, revision
-`5d235f5fbf237c74d18c1c6af4dd1821fe46acd0`, plus eight patches, which are
+`5d235f5fbf237c74d18c1c6af4dd1821fe46acd0`, plus nine patches, which are
 ours. `0001-keep-flings-with-reduced-motion.patch` lets a release fling as
 usual while motion is reduced. What stays reduced is the decoration around it.
 An axis dragged past its edge goes back at once instead of springing, while the
@@ -101,6 +101,14 @@ shows as fully transparent.
 scrolling follow it. The backend still records what the system reports, and
 `None` follows that again, as an application's own setting and
 `gtk_settings_reset_property()` work in GTK.
+
+`0009-cross-axis-swipe-yield.patch` makes single-axis `Flickable` and
+`SwipeGestureHandler` items require their handled axis to dominate and yield
+immediately via `ForwardAndIgnore` on cross-axis drags, flushing the delayed
+press to children in `process_mouse_input()` without waiting for
+`FORWARD_DELAY`. This lets horizontal row swipes inside a vertically scrollable
+list (and under `PullToRefresh`) engage reliably even on fast diagonal thumb
+gestures.
 
 `Cargo.toml.orig` is kept unchanged for provenance. The standalone lockfile is
 omitted, and the application lockfiles resolve the patched crate.
