@@ -1500,7 +1500,7 @@ jobs:
       actions: read
     # The certificate, profile and upload key are secrets of this environment
     # alone. The job compiles nothing and never runs the app: it signs the
-    # archive the ios job built and uploads it (docs/ios-app-store.md).
+    # archive the ios job packaged and uploads it (docs/ios-app-store.md).
     environment: app-store-release
     timeout-minutes: 60
     env:
