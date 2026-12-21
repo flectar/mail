@@ -90,6 +90,9 @@ pub(super) struct ComposeSession {
     pub(super) editor: RefCell<LazyComposeEditor>,
     contacts: RefCell<Vec<Address>>,
     pub(super) intent: RefCell<ComposeIntent>,
+    /// Keeps the saved draft this composer edits open, so that the files it
+    /// opened stay for its own save when an agent replaces them (#1023).
+    draft_hold: RefCell<Option<flectar_mail_core::DraftHold>>,
     /// The original a reply or forward carries below the editor.
     quote: RefCell<Option<ComposeQuote>>,
     /// Draws the original read-only while it is shown, as the reader does.
@@ -532,8 +535,9 @@ pub(super) fn reopen_draft(draft_id: i64) {
         let (Some(app), Some(core)) = (composers.app.upgrade(), composers.core()) else {
             return;
         };
-        match composers.runtime.block_on(core.get_draft(draft_id)) {
-            Ok(draft) => composers.show_draft(&app, draft),
+        // The hold lasts until the composer holds the draft itself.
+        match composers.runtime.block_on(core.draft_to_edit(draft_id)) {
+            Ok((draft, _opening)) => composers.show_draft(&app, draft),
             Err(error) => {
                 app.set_render_status(UiMessage::detail("Could not open draft: {}", error));
             }
@@ -933,6 +937,7 @@ impl Composers {
             editor: RefCell::default(),
             contacts: RefCell::default(),
             intent: RefCell::default(),
+            draft_hold: RefCell::default(),
             quote: RefCell::default(),
             quote_renderer: RefCell::default(),
             quote_unavailable: Cell::new(false),
@@ -1354,8 +1359,9 @@ impl Composers {
         row: &MailMessage,
         reader: ReaderKey,
     ) {
+        // The hold lasts until the composer holds the draft itself.
         match self.runtime.block_on(core.load_draft(row)) {
-            Ok(draft) => match reader {
+            Ok((draft, _opening)) => match reader {
                 ReaderKey::Main => self.show_draft(app, draft),
                 #[cfg(desktop)]
                 ReaderKey::Window(_) => {
@@ -1382,7 +1388,8 @@ impl Composers {
         let Some(core) = self.core() else {
             return false;
         };
-        let Ok(draft) = self.runtime.block_on(core.file_core().get_draft(draft_id)) else {
+        // The hold lasts until the composer holds the draft itself.
+        let Ok((draft, _opening)) = self.runtime.block_on(core.draft_to_edit(draft_id)) else {
             return false;
         };
         self.show_review(draft, agent)
@@ -1557,6 +1564,10 @@ impl Composers {
             in_reply_to_header: draft.in_reply_to_header,
             draft_id: draft.draft_id,
         };
+        *session.draft_hold.borrow_mut() = draft
+            .draft_id
+            .zip(self.core())
+            .map(|(draft_id, core)| core.file_core().hold_draft(draft_id));
         session.show(mode, Some(draft_sender_email));
         #[cfg(desktop)]
         session.show_window();
@@ -2168,6 +2179,7 @@ impl ComposeSession {
         self.editor.borrow_mut().release();
         self.contacts.borrow_mut().clear();
         *self.intent.borrow_mut() = ComposeIntent::default();
+        *self.draft_hold.borrow_mut() = None;
         *self.quote.borrow_mut() = None;
         *self.quote_renderer.borrow_mut() = None;
         *self.left_out_quote.borrow_mut() = None;
@@ -4383,6 +4395,8 @@ impl ComposeSession {
                     // Keep the exact saved draft attached to this composer so
                     // a failed submission can be edited and retried in place.
                     self.intent.borrow_mut().draft_id = Some(queued.draft_id);
+                    *self.draft_hold.borrow_mut() =
+                        Some(core.file_core().hold_draft(queued.draft_id));
                     self.send_action.set(Some(queued.action_id));
                     ui.set_sending(true);
                     ui.set_notice(UiMessage::plain("Sending message…"), false);
