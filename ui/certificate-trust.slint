@@ -90,10 +90,6 @@ component Detail inherits VerticalLayout {
     // than two narrow columns that would split host names.
     in property <bool> stacked: false;
     private property <length> spacing-x: 8px;
-    // Trusted and new values take half of the rest each.
-    private property <length> value-width: root.compares
-        ? (root.width - root.label-width - 2 * root.spacing-x) / 2
-        : root.width - root.label-width - root.spacing-x;
     accessible-role: text;
     accessible-label: !root.compares ? root.label + ", " + root.value
         : root.differs ? @tr("{0}, trusted {1}, new {2}, changed", root.label, root.previous, root.value)
@@ -110,7 +106,11 @@ component Detail inherits VerticalLayout {
             accessible-role: none;
         }
         if root.compares : Text {
-            width: root.value-width;
+            // Equal columns whatever each value's length. Stretching instead of
+            // reading root.width keeps the layout from sizing itself.
+            horizontal-stretch: 1;
+            min-width: 0px;
+            preferred-width: 0px;
             text: root.previous;
             color: AppTheme.body;
             font-size: TypeScale.caption;
@@ -118,7 +118,9 @@ component Detail inherits VerticalLayout {
             accessible-role: none;
         }
         Text {
-            width: root.value-width;
+            horizontal-stretch: 1;
+            min-width: 0px;
+            preferred-width: 0px;
             text: root.value;
             color: root.differs ? AppTheme.destructive : AppTheme.body;
             font-size: TypeScale.caption;
@@ -234,7 +236,9 @@ export component CertificateTrustPanel inherits VerticalLayout {
                     width: root.label-width;
                 }
                 Text {
-                    width: (parent.width - root.label-width - 2 * parent.spacing) / 2;
+                    horizontal-stretch: 1;
+                    min-width: 0px;
+                    preferred-width: 0px;
                     text: @tr("Trusted");
                     color: AppTheme.secondary;
                     font-size: TypeScale.caption;
@@ -242,7 +246,9 @@ export component CertificateTrustPanel inherits VerticalLayout {
                     accessible-role: none;
                 }
                 Text {
-                    width: (parent.width - root.label-width - 2 * parent.spacing) / 2;
+                    horizontal-stretch: 1;
+                    min-width: 0px;
+                    preferred-width: 0px;
                     text: @tr("New");
                     color: AppTheme.secondary;
                     font-size: TypeScale.caption;

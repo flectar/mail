@@ -61,11 +61,18 @@ pub(crate) fn schema(collection: &str) -> Option<u32> {
 /// they leave its record alone.
 const SHARED_MAILBOX_SCHEMA: u32 = 2;
 
+/// The schema of a JMAP shared mailbox's account record. It opens with the
+/// sign-in of a JMAP account, in that account's session, which versions that
+/// know only Microsoft 365 shared mailboxes don't know of. They leave its
+/// record alone until they update, and then take it on.
+const JMAP_SHARED_MAILBOX_SCHEMA: u32 = 3;
+const _: () = assert!(JMAP_SHARED_MAILBOX_SCHEMA > SHARED_MAILBOX_SCHEMA);
+
 /// The newest schema of `collection` this version reads, which for accounts
-/// is that of shared mailboxes.
+/// is that of JMAP shared mailboxes.
 fn newest_schema(collection: &str) -> Option<u32> {
     match collection {
-        ACCOUNT => Some(SHARED_MAILBOX_SCHEMA),
+        ACCOUNT => Some(JMAP_SHARED_MAILBOX_SCHEMA),
         _ => schema(collection),
     }
 }
@@ -74,7 +81,9 @@ fn newest_schema(collection: &str) -> Option<u32> {
 fn account_entry(config: &crate::models::AccountConfig, body: Value) -> Entry {
     Entry {
         collection: ACCOUNT.to_owned(),
-        schema: if config.is_shared_mailbox() {
+        schema: if config.jmap_shared_mailbox() {
+            JMAP_SHARED_MAILBOX_SCHEMA
+        } else if config.is_shared_mailbox() {
             SHARED_MAILBOX_SCHEMA
         } else {
             1
@@ -271,6 +280,7 @@ const PER_DEVICE_ACCOUNT_SETTINGS: &[&str] = &[
     "mailHistory",
     "download",
     "unsyncedFolders",
+    "companyDirectory",
     "keepOnServer",
     "checkInterval",
     "push",
@@ -1095,6 +1105,7 @@ fn apply_account(
             // A new POP3 account keeps all mail on the server until the user
             // chooses otherwise here: another device may still need it.
             let mut account_settings = config.settings.clone();
+            account_settings.company_directory = false;
             account_settings.keep_on_server = Default::default();
             // Signing and encrypting need this device's own keys.
             account_settings.security = Default::default();
@@ -1109,7 +1120,8 @@ fn apply_account(
                     mail_protocol: config.mail_protocol,
                     username: config.username.trim(),
                     jmap_url: config.jmap_url.trim(),
-                    jmap_account_id: None,
+                    // A JMAP shared mailbox's account in its owner's Session.
+                    jmap_account_id: config.jmap_account_id.as_deref(),
                     ews_url: config.ews_url.trim(),
                     incoming_host: config.incoming_host.trim(),
                     incoming_port: config.incoming_port,
@@ -1553,6 +1565,8 @@ fn merged_account_settings(current: &AccountSettings, synced: &AccountSettings) 
         mail_history: current.mail_history,
         download: current.download,
         unsynced_folders: current.unsynced_folders.clone(),
+        company_directory: current.company_directory
+            && current.microsoft_tenant == synced.microsoft_tenant,
         keep_on_server: current.keep_on_server,
         check_interval: current.check_interval,
         push: current.push,
@@ -1880,8 +1894,18 @@ mod tests {
             "megan@contoso.test"
         );
         assert!(readable(&record));
+
+        // A JMAP one has a schema of its own, which versions that know only
+        // Microsoft 365 shared mailboxes leave alone.
+        config.mail_protocol = MailProtocol::Jmap;
+        config.jmap_account_id = Some("t1".into());
+        assert_eq!(
+            account_entry(&config, json!({})).schema,
+            JMAP_SHARED_MAILBOX_SCHEMA
+        );
+        assert!(readable(&account_entry(&config, json!({}))));
         assert!(!readable(&Entry {
-            schema: SHARED_MAILBOX_SCHEMA + 1,
+            schema: JMAP_SHARED_MAILBOX_SCHEMA + 1,
             ..record
         }));
     }
@@ -1960,6 +1984,29 @@ mod tests {
         let ours = own_record(&conn, id, Some(&theirs));
         assert!(ours.body["color"].is_null());
         assert!(ours.body["settings"].get("keepOnServer").is_none());
+    }
+
+    /// The shared accounts a JMAP account declined travel even when none is
+    /// left, or the copy on the server would decline one added again here.
+    #[test]
+    fn declined_shared_accounts_emptied_here_stay_empty() {
+        let conn = testutil::conn();
+        let sync_id = "ef".repeat(16);
+        let local = account(&conn, "me@example.test", &sync_id);
+        let id = sync_id_bytes(&sync_id).unwrap();
+        let mut config = repo::accounts::get_config(&conn, local).unwrap().unwrap();
+        config.settings.declined_shared_accounts.insert("t1".into());
+        repo::accounts::set_settings(&conn, local, &config.settings).unwrap();
+        let theirs = own_record(&conn, id, None);
+        assert_eq!(
+            theirs.body["settings"]["declinedSharedAccounts"],
+            json!(["t1"])
+        );
+
+        config.settings.declined_shared_accounts.clear();
+        repo::accounts::set_settings(&conn, local, &config.settings).unwrap();
+        let ours = own_record(&conn, id, Some(&theirs));
+        assert_eq!(ours.body["settings"]["declinedSharedAccounts"], json!([]));
     }
 
     #[test]
@@ -3233,10 +3280,12 @@ mod tests {
         config.settings.connection.server_timeout_secs = Some(120);
         config.settings.download = crate::models::DownloadPolicy::Everything;
         config.settings.unsynced_folders.insert("Archive".into());
+        config.settings.company_directory = true;
         let body = account_body(&config, &Settings::default(), 0).unwrap();
         assert!(body["settings"].get("checkInterval").is_none(), "{body}");
         assert!(body["settings"].get("download").is_none(), "{body}");
         assert!(body["settings"].get("unsyncedFolders").is_none(), "{body}");
+        assert!(body["settings"].get("companyDirectory").is_none());
         assert!(body["settings"].get("push").is_none(), "{body}");
         assert!(
             body["settings"]["connection"].get("proxy").is_none(),
@@ -3257,9 +3306,15 @@ mod tests {
         synced.connection.server_timeout_secs = None;
         synced.download = crate::models::DownloadPolicy::Headers;
         synced.unsynced_folders.clear();
+        synced.company_directory = false;
         let merged = merged_account_settings(&config.settings, &synced);
         assert_eq!(merged.download, crate::models::DownloadPolicy::Everything);
         assert_eq!(merged.unsynced_folders, config.settings.unsynced_folders);
+        assert!(merged.company_directory);
+        let mut other = synced.clone();
+        other.microsoft_tenant = Some("another-tenant".into());
+        assert!(!merged_account_settings(&config.settings, &other).company_directory);
+        assert!(!merged_account_settings(&synced, &config.settings).company_directory);
         assert_eq!(merged.check_interval, CheckInterval::Minutes(30));
         assert!(!merged.push);
         assert_eq!(merged.connection.proxy, AccountProxy::Direct);

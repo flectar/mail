@@ -331,8 +331,8 @@ over HTTPS. Only servers that use TLS are filled in, and the DNS step is skipped
 while a proxy is set. A DNS record that points to a server outside the
 address's domain could have been forged, so **Connect** waits until you tick
 **I checked this server and trust it**. Google and Microsoft accounts reach
-their own calendars through their sign-in, and Google accounts their contacts
-as well, so their dialogs stay empty.
+their own calendars and contacts through their sign-in, so their CalDAV and
+CardDAV dialogs stay empty.
 
 ## Editing an account
 
@@ -374,6 +374,27 @@ each renewed certificate has to be trusted again the same way. Saving the
 account's form shows the new certificate beside the trusted one, with any
 difference in names, organization or issuer marked, and it's trusted only from
 there. Flectar Mail Sync takes trusted certificates to your other devices.
+
+## Servers that offer only older encryption
+
+A few providers' servers, such as Sina's, still offer only an older kind of
+encryption, DHE key exchange, which current standards no longer allow because
+a client usually can't check the parameters a server sends. Flectar Mail
+doesn't offer it by default, so such a server can't connect at first. When
+you set up the account, or save its settings, and a server turns down all the
+encryption Flectar Mail offers, it asks the server once more, before signing
+in, whether it offers DHE with parameters Flectar Mail has checked in
+advance. If it does, the account form explains this and offers **Allow for
+this server**. **Cancel** leaves it off.
+
+An allowed server gets DHE after everything else Flectar Mail offers, so it
+moves to current encryption by itself once the server supports it. The
+server's certificate is checked as for any other server, and DHE is used only
+with the parameters checked in advance: if the server's parameters change, the
+account stops connecting and says so. Each allowed server is listed in the
+account's form, where **Remove** takes it back. It covers one server and port,
+so the incoming and SMTP servers are asked about one by one. Flectar Mail Sync
+takes allowed servers to your other devices.
 
 ## Advanced account settings
 
@@ -512,6 +533,19 @@ you compose stay on this device until you send. You can move mail between
 folders in the mailbox, but you can't import messages or copy them from
 another account into a Graph mailbox.
 
+If you already use IMAP with a Microsoft sign-in, Flectar keeps reading mail
+over IMAP. When Microsoft refuses SMTP sign-in with `535 5.7.139`, Flectar
+tries [sending through Graph](https://learn.microsoft.com/en-us/graph/api/user-sendmail?view=graph-rest-1.0).
+If Microsoft requires permission, choose **Allow** and finish signing in to
+send the waiting messages. Closing the request leaves unsent mail in Drafts.
+Scheduled messages stay in Scheduled. Choose **Send now** to reopen the request.
+
+Direct sends use `Mail.Send`. Uploading large attachments to a temporary
+draft also needs `Mail.ReadWrite`. After a successful Graph send, Flectar
+remembers that choice for this account on this device. Shared IMAP mailboxes
+and read receipts still use SMTP. Your organization must allow the app to
+use Graph, and IMAP must still be available to receive mail.
+
 For large files, Flectar can [upload attachments to a temporary draft](https://learn.microsoft.com/en-us/graph/outlook-large-attachments)
 before sending. Microsoft documents a limitation with large uploads in
 shared mailboxes. Signed and encrypted messages must fit in a single request
@@ -555,6 +589,35 @@ When the Outlook account needs to sign in again, so do its shared mailboxes.
 mailboxes go on with it. Removing the Outlook account removes its shared
 mailboxes from the device too. Flectar Mail Sync takes them to your other
 devices, where they open once the Outlook account is signed in there.
+
+### JMAP shared mailboxes
+
+A JMAP server can share other mail accounts with yours, such as a team's
+address that Stalwart shares with the members of a group. Flectar Mail adds
+them by itself: each time it reads the JMAP account's session from the server,
+every mailbox shared with it gets a card and a place in the sidebar like any
+other account, and one the server no longer shares, or deleted, goes with its
+mail on this device. A new share shows at one of the account's next checks of
+its mail, as Flectar Mail reads the session again whenever the server says it
+changed, and after 15 minutes otherwise. The mailbox opens with the JMAP
+account's password and keeps none of its own, and its mail, folders and sent
+mail stay apart from the account's own. Flectar Mail opens a shared mailbox the
+server lets the account change and send from, not one shared for reading only.
+It takes the address the server lets you send from there, which is usually the
+one the server names it by. Only its mail opens here, not the calendars or
+address books of its account on the server.
+
+A shared mailbox you remove isn't added again by itself. To bring it back,
+choose **Add…** next to **Shared mailboxes** on the JMAP account's card, or
+**Add shared mailbox…** in its menu in the sidebar, and type an address you
+send from in it. When the server shares no mailbox at that address, Flectar
+Mail lists the ones it does share.
+
+**Edit** on the shared mailbox's card edits the JMAP account it opens with: a
+new password there opens the shared mailboxes too. Removing the JMAP account
+removes its shared mailboxes from the device, and Flectar Mail Sync takes them
+to your other devices, where they open once the JMAP account has its password
+there.
 
 ## Automatic Cc and Bcc
 
@@ -791,6 +854,19 @@ and icon style stay saved and show again with **Default**, and each device
 keeps its own look. It needs Omarchy 3.3 or later, whose themes name their
 colors, and the Flatpak, which can't read them, doesn't offer it.
 
+On Windows, **Look** offers **Windows** beside **Default**. It shows the app
+in the style of Windows 11, with the system's font, its icons, its accent
+color and its material behind the window. On a Mac it offers **Apple**, in
+the style of macOS, with the system's font, its symbols and its accent color,
+and on an iPhone or iPad the same look in the style of iOS. On Android it
+offers **Material**, in the style of Android. Such a look is a second build
+of the app that comes with the download, so it starts the next time Flectar
+Mail does, and each device keeps its own choice. On Android that is once you
+have closed the app, with Back or from the recent apps, and opened it again,
+and on an iPhone or iPad once you have closed it from the app switcher. Should
+Flectar Mail not finish starting in such a look, it opens in its own look the
+next time and **Look** says so. Choosing the look again tries it again.
+
 **Message list density**, also there, makes the list's rows **Compact** to fit
 more messages on the screen, and **Message preview** shows up to three lines of
 each message's text below its subject. With **None**, a row is the sender and
@@ -937,12 +1013,33 @@ does, and a forward sends it with those files inside it. A reply quotes only
 the mail's own text. Search finds the message's text. One that isn't an
 Outlook message stays a file.
 
-[Contacts, CardDAV and JMAP](carddav-contacts.md) describes how contacts are
+[Contact storage and sync](carddav-contacts.md) describes how contacts are
 stored and synced. To sync an account's contacts with a CardDAV server, open its
 card in Settings → Accounts and choose **Connect** under Contacts. A Gmail
 account that signs in with Google can sync its Google Contacts instead. Choose
 **Connect Google Contacts** there and allow contacts access when Google asks in
 the browser.
+
+For Outlook.com and Microsoft 365, choose **Connect Outlook Contacts** under
+**Settings → Accounts → Contacts** and allow access when Microsoft asks. Changes
+sync both ways with your personal contact folders, even if you connected the
+account using Microsoft sign-in for IMAP. New contacts go to the default
+Outlook folder. Pause sync with the switch or choose **Disconnect** to keep
+local copies. Each account can use one contacts provider at a time.
+
+With a Microsoft 365 work or school account, open the menu next to the search
+box in Contacts and choose **Company directory…**. Select the account and
+choose **Enable directory search**. You can also set it up or turn it off
+under **Settings → Accounts → Company directory**. Each device has its own
+setting. You can use this feature independently of Outlook Contacts.
+
+Enter at least two characters of a name or email address. After a short pause,
+Flectar Mail sends the search to Microsoft for the selected account. **Write
+email** starts a message from that account. **Add to contacts** opens a local
+contact for review. Choose **Save** to keep it. In To, Cc and Bcc, results
+from the From account's [directory](carddav-contacts.md#microsoft-365-company-directory)
+appear after local matches with a **Directory** label. Local suggestions
+still work offline.
 
 A JMAP account whose server offers contacts syncs them with nothing to set up,
 and the **Contacts** switch on its card turns that off on this device.
@@ -1058,6 +1155,18 @@ the keyboard, Ctrl+Shift+L, Ctrl+Shift+E and Ctrl+Shift+R align paragraphs
 left, center and right, and Ctrl+\\ removes formatting (Command instead of
 Ctrl on a Mac).
 
+**Paragraph style** in the toolbar makes a paragraph a heading in one of three
+sizes, or body text again, and so do Ctrl+Alt+1, 2, 3 and 0. Enter at the end
+of a heading goes on in body text. **Increase indent** and **Decrease indent**
+in the same menu, or Ctrl+] and Ctrl+[, move a paragraph in or out one step,
+up to eight steps. In a list, Tab and Shift+Tab do the same: an item moved in
+becomes a list of its own under the one above, numbered from 1, and Enter on
+an empty item moves it back out one step, as the next item of the list around
+it. Where Tab or Shift+Tab would change nothing, they move the focus as
+elsewhere, and Esc followed by Tab or Shift+Tab always moves the focus out of
+the text. **Horizontal line** under **Insert** in the toolbar puts a line
+across the message on a line of its own.
+
 Text pasted from web pages, documents and other messages keeps the formatting
 the composer has: bold and the other marks, links, lists, quotes, headings,
 colors and highlights. Its usual font, size and color give way to the message's,
@@ -1066,7 +1175,7 @@ message keeps its formatting exactly. Ctrl+Shift+V (Command-Shift-V on a Mac),
 or **Paste as plain text** in the editor menu, pastes the text alone, in the
 style of the text around it. On phones, text pastes as plain text.
 
-**Insert image** in the toolbar puts pictures in the text at the cursor, and
+**Image…** under **Insert** puts pictures in the text at the cursor, and
 pasting a screenshot or a picture copied from another app does the same on the
 desktop. Files dropped on a message go in too, pictures in the text and other
 files as attachments. Dropped on the window with no message open, they start a
@@ -1743,10 +1852,12 @@ you to sign in again.
 POP3 accounts download mail to this device and leave it on the server unless
 you choose otherwise: each account can remove mail from the server after 7, 14,
 or 30 days, once you delete it here, or as soon as it's downloaded, but never
-before it's stored on this device. Their folders exist only on this device, so
-snapshots include that mail, and removing a POP3 account or deleting all data
-offers to export it first as mbox files, one per folder, which other mail apps
-can import.
+before it's stored on this device. A server that doesn't allow leaving mail
+there gets all of it downloaded, whatever the account's mail history, as mail
+left there could keep newer mail from arriving. Their folders exist only on
+this device, so snapshots include that mail, and removing a POP3 account or
+deleting all data offers to export it first as mbox files, one per folder,
+which other mail apps can import.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="../resources/screenshots/desktop-storage-dark.png">
@@ -1841,6 +1952,14 @@ Desktop builds offer two renderers in Settings → General → System:
 | **GPU — WGPU** | Slint and Vello on a shared WGPU 30 device. A failed GPU startup falls back to CPU automatically. |
 
 Changing the renderer takes effect after restarting the app.
+
+When the graphics stack reports that it can't start, the app uses CPU for that
+run and tries the GPU again at the next launch. It does the same when the
+graphics device is lost while the window is open, as a driver update can cause.
+A graphics driver can also end the app or never show its window. The app then
+goes back to **CPU — Low Memory** at the next launch, or by itself after 30
+seconds without an answer from the driver, and Settings says that GPU mode
+could not start. Choose GPU again to retry, for example after a driver update.
 
 ## Smaller screens
 

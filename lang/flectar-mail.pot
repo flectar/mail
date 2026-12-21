@@ -125,6 +125,7 @@ msgstr ""
 #: ui/device-sync.slint
 #: ui/dialogs/attachment-preview-dialog.slint
 #: ui/dialogs/calendar-details-dialog.slint
+#: ui/dialogs/company-directory-dialog.slint
 #: ui/dialogs/compose-dialog.slint
 #: ui/dialogs/import-dialog.slint
 #: ui/dialogs/move-dialog.slint
@@ -450,6 +451,7 @@ msgstr ""
 #: ui/dialogs/settings-dialog.slint
 #: ui/dialogs/shortcut-editor.slint
 #: ui/link-services.slint
+#: ui/older-encryption.slint
 #: ui/translation.slint
 #: ui/views/contacts-view.slint
 msgid "Remove"
@@ -458,6 +460,7 @@ msgstr ""
 #: ui/ai.slint
 #: ui/certificate-trust.slint
 #: ui/components/composer-controls.slint
+#: ui/older-encryption.slint
 #: ui/translation.slint
 msgid "Remove {}"
 msgstr ""
@@ -2181,6 +2184,23 @@ msgid "Authorize contacts access in your browser."
 msgstr ""
 
 #: ui/app.slint
+msgid "Company directory search enabled."
+msgstr ""
+
+#: ui/app.slint
+msgid "Company directory search turned off."
+msgstr ""
+
+#: ui/app.slint
+msgid "Outlook Contacts connected and initial sync started."
+msgstr ""
+
+#: ui/app.slint
+#: ui/dialogs/settings-dialog.slint
+msgid "Could not connect Outlook Contacts: {}"
+msgstr ""
+
+#: ui/app.slint
 msgid "Google Contacts connected and initial sync started."
 msgstr ""
 
@@ -2190,23 +2210,23 @@ msgid "Could not connect Google Contacts: {}"
 msgstr ""
 
 #: ui/app.slint
-msgid "CardDAV sync enabled."
+msgid "Contacts sync enabled."
 msgstr ""
 
 #: ui/app.slint
-msgid "CardDAV sync paused."
+msgid "Contacts sync paused."
 msgstr ""
 
 #: ui/app.slint
-msgid "Could not update CardDAV sync: {}"
+msgid "Could not update contacts sync: {}"
 msgstr ""
 
 #: ui/app.slint
-msgid "CardDAV disconnected."
+msgid "Contacts disconnected."
 msgstr ""
 
 #: ui/app.slint
-msgid "Could not disconnect CardDAV: {}"
+msgid "Could not disconnect contacts: {}"
 msgstr ""
 
 #: ui/app.slint
@@ -2347,7 +2367,8 @@ msgid "Enter the shared mailbox's email address."
 msgstr ""
 
 #: ui/app.slint
-msgid "Only work or school Outlook accounts open shared mailboxes."
+msgid ""
+"Only work or school Outlook accounts and JMAP accounts open shared mailboxes."
 msgstr ""
 
 #: ui/app.slint
@@ -2384,6 +2405,23 @@ msgstr ""
 
 #: ui/app.slint
 msgid "Could not add the shared mailbox: {}"
+msgstr ""
+
+#: ui/app.slint
+msgid ""
+"The server doesn't share a mailbox at {} with {}. Check the address, or ask "
+"the server's administrator to share it."
+msgstr ""
+
+#: ui/app.slint
+msgid ""
+"The server doesn't share a mailbox at {} with this account. It shares {}."
+msgstr ""
+
+#: ui/app.slint
+msgid ""
+"The server shares {} with this account but doesn't let it send from that "
+"mailbox. Ask the server's administrator to allow sending from it."
 msgstr ""
 
 #: ui/app.slint
@@ -3618,6 +3656,28 @@ msgid "Message was not sent: {} Your draft is preserved."
 msgstr ""
 
 #: ui/app.slint
+msgid ""
+"Microsoft blocked SMTP for {}. Allow Flectar Mail to send queued messages "
+"through Microsoft Graph?"
+msgstr ""
+
+#: ui/app.slint
+msgid ""
+"Large attachments from {} need a draft in Microsoft 365. Allow Flectar Mail "
+"to read, write and send mail?"
+msgstr ""
+
+#: ui/app.slint
+msgid "Finish signing in to {} in your browser to send your queued mail."
+msgstr ""
+
+#: ui/app.slint
+msgid ""
+"Microsoft did not grant permission for {}. Try again or contact your "
+"administrator."
+msgstr ""
+
+#: ui/app.slint
 msgid "Draft saved locally (#{})."
 msgstr ""
 
@@ -3790,6 +3850,17 @@ msgstr ""
 msgid ""
 "Autodiscover signs in with your password. Enter it to find the Exchange "
 "server."
+msgstr ""
+
+#: ui/app.slint
+msgid "Finding your organization's sign-in page…"
+msgstr ""
+
+#: ui/app.slint
+msgid ""
+"Complete sign-in in your browser, or choose Cancel here. If the sign-in page "
+"shows an error, your organization's administrator may need to set up Flectar "
+"Mail first."
 msgstr ""
 
 #: ui/app.slint
@@ -4012,6 +4083,218 @@ msgstr ""
 #: ui/app.slint
 #: ui/views/mail-reading-pane.slint
 msgid "Loading message…"
+msgstr ""
+
+#: ui/app.slint
+msgctxt "a file's transfer, then how much of it is done"
+msgid "Uploading · {} of {}"
+msgstr ""
+
+#: ui/app.slint
+msgctxt "a file's transfer, then how much of it is done"
+msgid "Uploading · {}"
+msgstr ""
+
+#: ui/app.slint
+msgctxt "a file's transfer, then how much of it is done"
+msgid "Downloading · {} of {}"
+msgstr ""
+
+#: ui/app.slint
+msgctxt "a file's transfer, then how much of it is done"
+msgid "Downloading · {}"
+msgstr ""
+
+#: ui/app.slint
+msgctxt "a file's transfer, then how much of it is done"
+msgid "Copying · {} of {}"
+msgstr ""
+
+#: ui/app.slint
+msgctxt "a file's transfer, then how much of it is done"
+msgid "Copying · {}"
+msgstr ""
+
+#: ui/app.slint
+msgctxt "a file's transfer, then how much of it is done"
+msgid "Working · {} of {}"
+msgstr ""
+
+#: ui/app.slint
+msgctxt "a file's transfer, then how much of it is done"
+msgid "Working · {}"
+msgstr ""
+
+#: ui/app.slint
+msgid "{n} attachment · synchronized mail"
+msgid_plural "{n} attachments · synchronized mail"
+msgstr[0] ""
+msgstr[1] ""
+
+#: ui/app.slint
+msgid "{n} item · search covers this folder"
+msgid_plural "{n} items · search covers this folder"
+msgstr[0] ""
+msgstr[1] ""
+
+#: ui/app.slint
+msgid "{n} item"
+msgid_plural "{n} items"
+msgstr[0] ""
+msgstr[1] ""
+
+#: ui/app.slint
+msgid "Queued operation #{}. Reconnect and review it in Transfers."
+msgstr ""
+
+#: ui/app.slint
+msgid ""
+"Indexed {n} cached text attachment. Text, JSON and XML up to 1 MiB are "
+"supported; other formats remain searchable by metadata."
+msgid_plural ""
+"Indexed {n} cached text attachments. Text, JSON and XML up to 1 MiB are "
+"supported; other formats remain searchable by metadata."
+msgstr[0] ""
+msgstr[1] ""
+
+#: ui/app.slint
+msgid "Offline copy may now be removed when cache space is needed."
+msgstr ""
+
+#: ui/app.slint
+msgid "File is available offline."
+msgstr ""
+
+#: ui/app.slint
+msgid "File downloaded."
+msgstr ""
+
+#: ui/app.slint
+msgid "Export cancelled; the cached file is still available."
+msgstr ""
+
+#: ui/app.slint
+msgid "File uploaded."
+msgstr ""
+
+#: ui/app.slint
+msgid "File selection cancelled."
+msgstr ""
+
+#: ui/app.slint
+msgid "File copied to the selected storage space."
+msgstr ""
+
+#: ui/app.slint
+msgid "File updated."
+msgstr ""
+
+#: ui/app.slint
+msgid ""
+"Cancelled. Refresh storage before retrying; a server change may have "
+"completed."
+msgstr ""
+
+#: ui/app.slint
+msgid "Mail is still starting. Try again shortly."
+msgstr ""
+
+#: ui/app.slint
+msgid "Enter file sizes as whole bytes between 0 and 4294967295."
+msgstr ""
+
+#: ui/app.slint
+msgid "This file is too large to preview. Download it to view locally."
+msgstr ""
+
+#: ui/app.slint
+msgid "This image is too large to preview. Download it to view locally."
+msgstr ""
+
+#: ui/app.slint
+msgid ""
+"Preview is available for PDF, images and text files. Download this file to "
+"view it in a local application."
+msgstr ""
+
+#: ui/app.slint
+msgid "No sharing notifications."
+msgstr ""
+
+#: ui/app.slint
+msgctxt "a change to who may use a shared file"
+msgid "Access removed"
+msgstr ""
+
+#: ui/app.slint
+msgctxt "a change to who may use a shared file"
+msgid "Permissions updated"
+msgstr ""
+
+#: ui/app.slint
+msgctxt "an email attachment in Files"
+msgid "Available offline"
+msgstr ""
+
+#: ui/app.slint
+msgctxt "an email attachment in Files"
+msgid "Downloads on demand"
+msgstr ""
+
+#: ui/app.slint
+msgctxt "a stored file's details, then a date"
+msgid "Created: {}"
+msgstr ""
+
+#: ui/app.slint
+msgctxt "a stored file's details, then a date"
+msgid "Modified: {}"
+msgstr ""
+
+#: ui/app.slint
+msgctxt "a stored file's details, then a date"
+msgid "Accessed: {}"
+msgstr ""
+
+#: ui/app.slint
+msgctxt ""
+"a stored file's details, then the folder's role on the server, such as trash"
+msgid "Role: {}"
+msgstr ""
+
+#: ui/app.slint
+msgctxt "a stored file's details"
+msgid "Executable: Yes"
+msgstr ""
+
+#: ui/app.slint
+msgctxt "a stored file's details"
+msgid "Executable: No"
+msgstr ""
+
+#: ui/app.slint
+msgctxt "a stored file's details"
+msgid "Subscribed: Yes"
+msgstr ""
+
+#: ui/app.slint
+msgctxt "a stored file's details"
+msgid "Subscribed: No"
+msgstr ""
+
+#: ui/app.slint
+msgctxt "a stored file's details, before who it is shared with"
+msgid "Sharing:"
+msgstr ""
+
+#: ui/app.slint
+msgctxt "a stored file's details"
+msgid "No sharing details returned"
+msgstr ""
+
+#: ui/app.slint
+msgctxt "a stored file's details, before the properties its server keeps"
+msgid "WebDAV properties:"
 msgstr ""
 
 #: ui/app.slint
@@ -4363,6 +4646,7 @@ msgstr ""
 
 #: ui/auto-replies.slint
 #: ui/device-sync.slint
+#: ui/dialogs/company-directory-dialog.slint
 msgid "Turn off"
 msgstr ""
 
@@ -4419,11 +4703,13 @@ msgstr ""
 #: ui/components/confirmation-dialog.slint
 #: ui/components/email-composer.slint
 #: ui/components/email-templates.slint
+#: ui/components/notice-toast.slint
 #: ui/components/rule-editor.slint
 #: ui/device-sync.slint
 #: ui/dialogs/block-sender-dialog.slint
 #: ui/dialogs/calendar-details-dialog.slint
 #: ui/dialogs/calendar-event-dialog.slint
+#: ui/dialogs/company-directory-dialog.slint
 #: ui/dialogs/contact-import-dialog.slint
 #: ui/dialogs/folder-dialog.slint
 #: ui/dialogs/import-dialog.slint
@@ -4435,6 +4721,7 @@ msgstr ""
 #: ui/dialogs/unsubscribe-dialog.slint
 #: ui/link-services.slint
 #: ui/network.slint
+#: ui/older-encryption.slint
 #: ui/shared-mailboxes.slint
 #: ui/views/contacts-view.slint
 #: ui/views/files-view.slint
@@ -6245,6 +6532,34 @@ msgid "Align right"
 msgstr ""
 
 #: ui/components/composer-actions.slint
+msgid "Paragraph style"
+msgstr ""
+
+#: ui/components/composer-actions.slint
+msgid "Normal text"
+msgstr ""
+
+#: ui/components/composer-actions.slint
+msgid "Heading 1"
+msgstr ""
+
+#: ui/components/composer-actions.slint
+msgid "Heading 2"
+msgstr ""
+
+#: ui/components/composer-actions.slint
+msgid "Heading 3"
+msgstr ""
+
+#: ui/components/composer-actions.slint
+msgid "Decrease indent"
+msgstr ""
+
+#: ui/components/composer-actions.slint
+msgid "Increase indent"
+msgstr ""
+
+#: ui/components/composer-actions.slint
 msgid "Bulleted list"
 msgstr ""
 
@@ -6269,7 +6584,20 @@ msgid "Select text to add a link"
 msgstr ""
 
 #: ui/components/composer-actions.slint
-msgid "Insert image"
+#: ui/components/email-templates.slint
+msgid "Insert"
+msgstr ""
+
+#: ui/components/composer-actions.slint
+msgid "Image…"
+msgstr ""
+
+#: ui/components/composer-actions.slint
+msgid "Horizontal line"
+msgstr ""
+
+#: ui/components/composer-actions.slint
+msgid "Email template…"
 msgstr ""
 
 #: ui/components/composer-actions.slint
@@ -6303,10 +6631,6 @@ msgid "Remove formatting"
 msgstr ""
 
 #: ui/components/composer-actions.slint
-msgid "Insert image…"
-msgstr ""
-
-#: ui/components/composer-actions.slint
 msgid "Formatted text"
 msgstr ""
 
@@ -6329,6 +6653,16 @@ msgstr ""
 
 #: ui/components/composer-actions.slint
 msgid "Redo · Ctrl+Shift+Z"
+msgstr ""
+
+#: ui/components/composer-actions.slint
+msgctxt "an attached file's format, such as PDF, then its size"
+msgid "{0} · {1}"
+msgstr ""
+
+#: ui/components/composer-actions.slint
+msgctxt "an attached file without an extension, in capitals like PDF"
+msgid "FILE"
 msgstr ""
 
 #: ui/components/composer-actions.slint
@@ -6381,6 +6715,13 @@ msgstr ""
 #: ui/dialogs/when-dialog.slint
 msgid "Remind me if no reply"
 msgstr ""
+
+#. How many files are attached, then their size in all.
+#: ui/components/composer-actions.slint
+msgid "{n} file · {0}"
+msgid_plural "{n} files · {0}"
+msgstr[0] ""
+msgstr[1] ""
 
 #: ui/components/composer-actions.slint
 msgid "Save draft"
@@ -6552,6 +6893,14 @@ msgstr ""
 
 #: ui/components/composer-actions.slint
 msgid "Keep"
+msgstr ""
+
+#: ui/components/composer-contact-menu.slint
+msgid "Directory"
+msgstr ""
+
+#: ui/components/composer-contact-menu.slint
+msgid "Select {} from the company directory"
 msgstr ""
 
 #: ui/components/composer-controls.slint
@@ -6881,6 +7230,7 @@ msgid "Open link"
 msgstr ""
 
 #: ui/components/email-link-context-area.slint
+#: ui/dialogs/company-directory-dialog.slint
 #: ui/views/mail-reading-pane.slint
 msgid "Copy link"
 msgstr ""
@@ -6907,10 +7257,6 @@ msgstr ""
 
 #: ui/components/email-templates.slint
 msgid "Insert template {}"
-msgstr ""
-
-#: ui/components/email-templates.slint
-msgid "Insert"
 msgstr ""
 
 #: ui/components/email-templates.slint
@@ -7479,6 +7825,11 @@ msgstr ""
 
 #: ui/components/notice-toast.slint
 msgid "Open draft"
+msgstr ""
+
+#: ui/components/notice-toast.slint
+#: ui/dialogs/settings-dialog.slint
+msgid "Allow"
 msgstr ""
 
 #: ui/components/oauth-browser-help.slint
@@ -9588,6 +9939,105 @@ msgstr ""
 msgid "Keep editing"
 msgstr ""
 
+#: ui/dialogs/company-directory-dialog.slint
+msgid "Copy the sign-in link and open it in your browser."
+msgstr ""
+
+#: ui/dialogs/company-directory-dialog.slint
+msgid "Finish signing in with Microsoft in your browser."
+msgstr ""
+
+#: ui/dialogs/company-directory-dialog.slint
+msgid "Updating directory access…"
+msgstr ""
+
+#: ui/dialogs/company-directory-dialog.slint
+msgid ""
+"Microsoft denied directory access. Your organization may require "
+"administrator approval."
+msgstr ""
+
+#: ui/dialogs/company-directory-dialog.slint
+msgid "Sign in again to search this directory."
+msgstr ""
+
+#: ui/dialogs/company-directory-dialog.slint
+msgid "Connect to the internet to search the directory."
+msgstr ""
+
+#: ui/dialogs/company-directory-dialog.slint
+msgid "Microsoft is limiting requests. Try again later."
+msgstr ""
+
+#: ui/dialogs/company-directory-dialog.slint
+msgid "Could not reach the company directory. Try again."
+msgstr ""
+
+#: ui/dialogs/company-directory-dialog.slint
+msgid "Save your current contact before adding another one."
+msgstr ""
+
+#: ui/dialogs/company-directory-dialog.slint
+msgid "Finish your current message before starting another one."
+msgstr ""
+
+#: ui/dialogs/company-directory-dialog.slint
+#: ui/dialogs/settings-dialog.slint
+msgid "Company directory"
+msgstr ""
+
+#: ui/dialogs/company-directory-dialog.slint
+msgid ""
+"Search your organization in Contacts and when addressing mail. Flectar Mail "
+"sends the name or address you type to Microsoft after two characters. "
+"Results stay separate from saved contacts."
+msgstr ""
+
+#: ui/dialogs/company-directory-dialog.slint
+msgid "Search by name or email"
+msgstr ""
+
+#: ui/dialogs/company-directory-dialog.slint
+msgid "Search company directory"
+msgstr ""
+
+#: ui/dialogs/company-directory-dialog.slint
+msgid "Searching the directory…"
+msgstr ""
+
+#: ui/dialogs/company-directory-dialog.slint
+msgid "No email addresses on this page."
+msgstr ""
+
+#: ui/dialogs/company-directory-dialog.slint
+msgid "No matches in this directory."
+msgstr ""
+
+#: ui/dialogs/company-directory-dialog.slint
+msgid "Enter at least two characters to find a colleague."
+msgstr ""
+
+#: ui/dialogs/company-directory-dialog.slint
+msgid "More matches are available. Refine your search."
+msgstr ""
+
+#: ui/dialogs/company-directory-dialog.slint
+#: ui/dialogs/settings-dialog.slint
+msgid "Reconnect"
+msgstr ""
+
+#: ui/dialogs/company-directory-dialog.slint
+msgid "Enable directory search"
+msgstr ""
+
+#: ui/dialogs/company-directory-dialog.slint
+msgid "Add to contacts"
+msgstr ""
+
+#: ui/dialogs/company-directory-dialog.slint
+msgid "Write email"
+msgstr ""
+
 #: ui/dialogs/compose-dialog.slint
 msgid "Show the message"
 msgstr ""
@@ -11328,6 +11778,14 @@ msgid "signature separator line dashes --"
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
+msgid "Connect Google Contacts"
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
+msgid "Connect Outlook Contacts"
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
 msgid ""
 "sync devices phone computer pair qr code recovery code encrypted backup "
 "setup server subscription billing trial plan price redeem passwords sign-ins"
@@ -11479,6 +11937,32 @@ msgstr ""
 msgid ""
 "Omarchy shows the colors of the system's theme, with square corners and "
 "sidebar icons of one color."
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
+msgid "This look couldn't start. Install Flectar Mail again to repair it."
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
+msgid ""
+"Flectar Mail didn't finish starting in the {} look last time. Choose it "
+"again to retry."
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
+msgid "Changes take effect after restarting Flectar Mail."
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
+msgid "Windows shows the app in the style of Windows 11."
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
+msgid "Material shows the app in the style of Android."
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
+msgid "Apple shows the app in the style of macOS and iOS."
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
@@ -11835,10 +12319,6 @@ msgid "Provider synchronization is ready."
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
-msgid "Changes take effect after restarting Flectar Mail."
-msgstr ""
-
-#: ui/dialogs/settings-dialog.slint
 msgid "GPU mode is unavailable in this build."
 msgstr ""
 
@@ -12058,10 +12538,6 @@ msgid "Replace the changes"
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
-msgid "Allow"
-msgstr ""
-
-#: ui/dialogs/settings-dialog.slint
 msgid "No rules yet. New mail stays where it arrives."
 msgstr ""
 
@@ -12239,10 +12715,6 @@ msgid "Opened with {}"
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
-msgid "Reconnect"
-msgstr ""
-
-#: ui/dialogs/settings-dialog.slint
 msgid "Hide account settings"
 msgstr ""
 
@@ -12278,6 +12750,11 @@ msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Mail history"
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
+msgid ""
+"This server doesn't allow leaving mail there, so all of it is downloaded."
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
@@ -12441,6 +12918,10 @@ msgid "Add a shared mailbox"
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
+msgid "Sync personal contacts with Outlook and Microsoft 365."
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
 msgid "Sync contacts with your Google account."
 msgstr ""
 
@@ -12453,11 +12934,11 @@ msgid "Sync contacts with a standards-compliant CardDAV server."
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
-msgid "Google Contacts"
+msgid "Outlook Contacts"
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
-msgid "Connect Google Contacts"
+msgid "Google Contacts"
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
@@ -12474,6 +12955,26 @@ msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Contacts sync error: {}"
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
+msgid "Search Microsoft 365 in Contacts and when addressing mail."
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
+msgid "Find people in your Microsoft 365 organization."
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
+msgid "Manage…"
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
+msgid "Set up…"
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
+msgid "Manage company directory"
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
@@ -13006,6 +13507,11 @@ msgstr ""
 msgid ""
 "Proton Bridge: use the local servers, ports and password shown in Bridge, "
 "and match its encryption settings."
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
+#: ui/views/onboarding-view.slint
+msgid "Sign in through your organization"
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
@@ -14038,6 +14544,123 @@ msgctxt "what a file or folder is, then when it last changed"
 msgid "{0} · {1}"
 msgstr ""
 
+#: ui/file-words.slint
+msgctxt "a change to stored files, in the list of transfers"
+msgid "Upload"
+msgstr ""
+
+#: ui/file-words.slint
+msgctxt "a change to stored files, in the list of transfers"
+msgid "Replace"
+msgstr ""
+
+#: ui/file-words.slint
+msgctxt "a change to stored files, in the list of transfers"
+msgid "New folder"
+msgstr ""
+
+#: ui/file-words.slint
+msgctxt "a change to stored files, in the list of transfers"
+msgid "Rename"
+msgstr ""
+
+#: ui/file-words.slint
+msgctxt "a change to stored files, in the list of transfers"
+msgid "Move"
+msgstr ""
+
+#: ui/file-words.slint
+msgctxt "a change to stored files, in the list of transfers"
+msgid "Copy"
+msgstr ""
+
+#: ui/file-words.slint
+msgctxt "a change to stored files, in the list of transfers"
+msgid "Copy to another storage space"
+msgstr ""
+
+#: ui/file-words.slint
+msgctxt "a change to stored files, in the list of transfers"
+msgid "Delete"
+msgstr ""
+
+#: ui/file-words.slint
+msgctxt "a change to stored files, in the list of transfers"
+msgid "Share"
+msgstr ""
+
+#: ui/file-words.slint
+msgctxt "a change to stored files, in the list of transfers"
+msgid "Stop sharing"
+msgstr ""
+
+#: ui/file-words.slint
+msgctxt "a change to stored files, in the list of transfers"
+msgid "Change properties"
+msgstr ""
+
+#: ui/file-words.slint
+msgctxt "a change to stored files, in the list of transfers"
+msgid "Remove a property"
+msgstr ""
+
+#: ui/file-words.slint
+msgctxt "a change to stored files, in the list of transfers"
+msgid "Lock"
+msgstr ""
+
+#: ui/file-words.slint
+msgctxt "a change to stored files, in the list of transfers"
+msgid "Unlock"
+msgstr ""
+
+#: ui/file-words.slint
+msgctxt "where a change to stored files stands"
+msgid "Queued"
+msgstr ""
+
+#: ui/file-words.slint
+msgctxt "where a change to stored files stands"
+msgid "Preparing"
+msgstr ""
+
+#: ui/file-words.slint
+msgctxt "where a change to stored files stands"
+msgid "In progress"
+msgstr ""
+
+#: ui/file-words.slint
+msgctxt "where a change to stored files stands"
+msgid "Completed"
+msgstr ""
+
+#: ui/file-words.slint
+msgctxt "where a change to stored files stands"
+msgid "Needs review"
+msgstr ""
+
+#: ui/file-words.slint
+msgctxt "where a change to stored files stands"
+msgid "Failed"
+msgstr ""
+
+#: ui/file-words.slint
+msgctxt "where a change to stored files stands"
+msgid "Cancelled"
+msgstr ""
+
+#: ui/file-words.slint
+msgctxt ""
+"a change to stored files in the list of transfers: its number, what it is, "
+"the file, and where it stands"
+msgid "#{0} · {1} · {2} · {3}"
+msgstr ""
+
+#: ui/file-words.slint
+msgctxt "a change's line in the list of transfers, then how much of it was sent"
+msgid "{0} · {1}"
+msgstr ""
+
 #: ui/folder-roles.slint
 msgid ""
 "Flectar Mail files mail in the folders your server marks for each purpose. "
@@ -14435,6 +15058,37 @@ msgstr ""
 msgid "This connection is metered."
 msgstr ""
 
+#: ui/older-encryption.slint
+msgid "{} offers only older encryption"
+msgstr ""
+
+#: ui/older-encryption.slint
+msgid ""
+"This server doesn't support the encryption Flectar Mail normally requires. "
+"It offers an older kind, DHE key exchange, which current standards no longer "
+"allow because a client usually can't check its parameters. Flectar Mail has "
+"checked this server's parameters in advance. Your mail and password stay "
+"encrypted, also against someone who later obtains the server's private key, "
+"but the connection lacks some protections of current encryption. Allow it "
+"only for this server. Flectar Mail switches back to current encryption by "
+"itself once the server supports it."
+msgstr ""
+
+#: ui/older-encryption.slint
+msgid "Allow for this server"
+msgstr ""
+
+#: ui/older-encryption.slint
+msgid "Servers allowed older encryption"
+msgstr ""
+
+#: ui/older-encryption.slint
+msgid ""
+"These servers support only older encryption (DHE key exchange), which you "
+"allowed for them. Connections stay encrypted, without some protections of "
+"current encryption."
+msgstr ""
+
 #: ui/read-receipts.slint
 msgid "{} asked to be notified when you read this message."
 msgstr ""
@@ -14475,6 +15129,12 @@ msgstr ""
 msgid ""
 "This account needs Full Access to the mailbox, and Send As to send from it. "
 "New permissions can take up to an hour to apply."
+msgstr ""
+
+#: ui/shared-mailboxes.slint
+msgid ""
+"Type the address your server shares the mailbox under, such as a team's. The "
+"server must let this account change it and send from it."
 msgstr ""
 
 #: ui/shared-mailboxes.slint
@@ -14799,6 +15459,10 @@ msgstr ""
 
 #: ui/views/contacts-view.slint
 msgid "More contact actions"
+msgstr ""
+
+#: ui/views/contacts-view.slint
+msgid "Company directory…"
 msgstr ""
 
 #: ui/views/contacts-view.slint

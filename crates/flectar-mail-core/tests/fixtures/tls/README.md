@@ -49,3 +49,8 @@ with `basicConstraints=critical,CA:TRUE,pathlen:0`,
 `authorityKeyIdentifier=keyid` in `intermediate.ext`. Both names are UTF8String
 values in that order, as in `path-intermediate.pem`, since WebPKI matches an
 issuer to a subject byte for byte. `root.key` was then deleted.
+
+`sina-dh2048.pem` holds the DHE parameters Sina's mail servers use, the
+2048-bit safe prime that `net::tls::ffdhe` checks against with generator 2,
+for `openssl s_server` in the key exchange's interop test. Public parameters,
+not a key.

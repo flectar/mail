@@ -329,6 +329,7 @@ async fn fixture(behavior: Behavior) -> (Fixture, Option<Session>) {
         server_timeout_secs: None,
         oauth_login_email: None,
         certificate_exceptions: Vec::new(),
+        dhe_servers: Vec::new(),
     };
     credentials::store_async(
         ctx.credentials.clone(),
