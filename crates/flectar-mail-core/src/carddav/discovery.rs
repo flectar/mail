@@ -69,6 +69,7 @@ pub async fn discover_for(
     match kind {
         CardDavKind::Generic => discover(t, base_url).await,
         CardDavKind::Google => super::google::discover(t, base_url).await,
+        CardDavKind::Microsoft => Err(super::err("Outlook contacts use Microsoft Graph")),
     }
 }
 
