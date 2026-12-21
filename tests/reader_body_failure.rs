@@ -2,6 +2,7 @@
 //! button that asks again, in place of loading forever (#1116).
 use i_slint_core::accessibility::{AccessibilityAction, AccessibleStringProperty};
 use i_slint_core::item_tree::{ItemRc, ParentItemTraversalMode};
+use i_slint_core::items::Clip;
 use i_slint_core::window::WindowInner;
 use slint::platform::{
     Platform, WindowAdapter, WindowEvent,
@@ -115,13 +116,43 @@ fn find_all(window: &slint::Window, label: &str) -> Vec<ItemRc> {
     found
 }
 
-/// Whether Zoom in, Fit to width and Find in message show.
+/// Whether Zoom in, Fit to width and Find in message show: no `visible`
+/// of theirs or of an element around them hides them. Slint makes each
+/// `visible` binding a clip, which clips while it is false. Scrolling the
+/// message moves them out of view without hiding them, so it doesn't count.
 fn body_controls(window: &slint::Window) -> [bool; 3] {
     [ZOOM_IN, FIT, FIND].map(|label| {
-        find(window, label)
-            .unwrap_or_else(|| panic!("{label} is in the toolbar"))
-            .is_visible()
+        let item = find(window, label).unwrap_or_else(|| panic!("{label} is in the toolbar"));
+        shown(&item)
     })
+}
+
+fn shown(item: &ItemRc) -> bool {
+    let mut current = Some(item.clone());
+    while let Some(element) = current {
+        if let Some(clip) = element.downcast::<Clip>() {
+            let clip = clip.as_pin_ref();
+            if clip.is_visibility_clip() && clip.clip() {
+                return false;
+            }
+        }
+        current = element.parent_item(ParentItemTraversalMode::StopAtPopups);
+    }
+    true
+}
+
+/// Where Zoom in, Fit to width and Find in message are in the window, and
+/// whether they're in view, for a failed assertion's message.
+fn body_controls_on_screen(window: &slint::Window) -> String {
+    [ZOOM_IN, FIT, FIND]
+        .map(|label| match find(window, label) {
+            Some(item) => {
+                let at = item.map_to_window(item.geometry().origin);
+                format!("{label} at {:?}, in view {}", at, item.is_visible())
+            }
+            None => format!("{label} missing"),
+        })
+        .join("; ")
 }
 
 /// Whether keyboard focus is in the element labeled `label`.
@@ -246,12 +277,8 @@ fn a_body_that_failed_to_download_says_so_and_asks_again() {
 
     // The keyboard reaches it with Tab and presses it with Enter or Space.
     let mut reached = false;
-    // Time passes between a person's key presses. Bringing the focus into
-    // view starts a scroll that runs on that time, and the next press
-    // measures from where it got to.
     for _ in 0..400 {
         press(ui.window(), slint::platform::Key::Tab);
-        settle();
         if focused_in(ui.window(), TRY_AGAIN) {
             reached = true;
             break;
@@ -269,6 +296,11 @@ fn a_body_that_failed_to_download_says_so_and_asks_again() {
     assert!(find(ui.window(), TRY_AGAIN).is_none());
     assert!(find(ui.window(), FAILED).is_none());
     // And zoom, fit and find come back where they were.
-    assert_eq!(body_controls(ui.window()), [true, true, true]);
+    assert_eq!(
+        body_controls(ui.window()),
+        [true, true, true],
+        "{}",
+        body_controls_on_screen(ui.window())
+    );
     assert_eq!(find(ui.window(), ZOOM_IN).unwrap().geometry(), place);
 }
