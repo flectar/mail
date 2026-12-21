@@ -2181,6 +2181,15 @@ msgid "Authorize contacts access in your browser."
 msgstr ""
 
 #: ui/app.slint
+msgid "Outlook Contacts connected and initial sync started."
+msgstr ""
+
+#: ui/app.slint
+#: ui/dialogs/settings-dialog.slint
+msgid "Could not connect Outlook Contacts: {}"
+msgstr ""
+
+#: ui/app.slint
 msgid "Google Contacts connected and initial sync started."
 msgstr ""
 
@@ -2190,23 +2199,23 @@ msgid "Could not connect Google Contacts: {}"
 msgstr ""
 
 #: ui/app.slint
-msgid "CardDAV sync enabled."
+msgid "Contacts sync enabled."
 msgstr ""
 
 #: ui/app.slint
-msgid "CardDAV sync paused."
+msgid "Contacts sync paused."
 msgstr ""
 
 #: ui/app.slint
-msgid "Could not update CardDAV sync: {}"
+msgid "Could not update contacts sync: {}"
 msgstr ""
 
 #: ui/app.slint
-msgid "CardDAV disconnected."
+msgid "Contacts disconnected."
 msgstr ""
 
 #: ui/app.slint
-msgid "Could not disconnect CardDAV: {}"
+msgid "Could not disconnect contacts: {}"
 msgstr ""
 
 #: ui/app.slint
@@ -3618,6 +3627,28 @@ msgid "Message was not sent: {} Your draft is preserved."
 msgstr ""
 
 #: ui/app.slint
+msgid ""
+"Microsoft blocked SMTP for {}. Allow Flectar Mail to send queued messages "
+"through Microsoft Graph?"
+msgstr ""
+
+#: ui/app.slint
+msgid ""
+"Large attachments from {} need a draft in Microsoft 365. Allow Flectar Mail "
+"to read, write and send mail?"
+msgstr ""
+
+#: ui/app.slint
+msgid "Finish signing in to {} in your browser to send your queued mail."
+msgstr ""
+
+#: ui/app.slint
+msgid ""
+"Microsoft did not grant permission for {}. Try again or contact your "
+"administrator."
+msgstr ""
+
+#: ui/app.slint
 msgid "Draft saved locally (#{})."
 msgstr ""
 
@@ -3790,6 +3821,17 @@ msgstr ""
 msgid ""
 "Autodiscover signs in with your password. Enter it to find the Exchange "
 "server."
+msgstr ""
+
+#: ui/app.slint
+msgid "Finding your organization's sign-in page…"
+msgstr ""
+
+#: ui/app.slint
+msgid ""
+"Complete sign-in in your browser, or choose Cancel here. If the sign-in page "
+"shows an error, your organization's administrator may need to set up Flectar "
+"Mail first."
 msgstr ""
 
 #: ui/app.slint
@@ -4419,6 +4461,7 @@ msgstr ""
 #: ui/components/confirmation-dialog.slint
 #: ui/components/email-composer.slint
 #: ui/components/email-templates.slint
+#: ui/components/notice-toast.slint
 #: ui/components/rule-editor.slint
 #: ui/device-sync.slint
 #: ui/dialogs/block-sender-dialog.slint
@@ -6233,6 +6276,34 @@ msgid "Align right"
 msgstr ""
 
 #: ui/components/composer-actions.slint
+msgid "Paragraph style"
+msgstr ""
+
+#: ui/components/composer-actions.slint
+msgid "Normal text"
+msgstr ""
+
+#: ui/components/composer-actions.slint
+msgid "Heading 1"
+msgstr ""
+
+#: ui/components/composer-actions.slint
+msgid "Heading 2"
+msgstr ""
+
+#: ui/components/composer-actions.slint
+msgid "Heading 3"
+msgstr ""
+
+#: ui/components/composer-actions.slint
+msgid "Decrease indent"
+msgstr ""
+
+#: ui/components/composer-actions.slint
+msgid "Increase indent"
+msgstr ""
+
+#: ui/components/composer-actions.slint
 msgid "Bulleted list"
 msgstr ""
 
@@ -6257,7 +6328,20 @@ msgid "Select text to add a link"
 msgstr ""
 
 #: ui/components/composer-actions.slint
-msgid "Insert image"
+#: ui/components/email-templates.slint
+msgid "Insert"
+msgstr ""
+
+#: ui/components/composer-actions.slint
+msgid "Image…"
+msgstr ""
+
+#: ui/components/composer-actions.slint
+msgid "Horizontal line"
+msgstr ""
+
+#: ui/components/composer-actions.slint
+msgid "Email template…"
 msgstr ""
 
 #: ui/components/composer-actions.slint
@@ -6288,10 +6372,6 @@ msgstr ""
 
 #: ui/components/composer-actions.slint
 msgid "Remove formatting"
-msgstr ""
-
-#: ui/components/composer-actions.slint
-msgid "Insert image…"
 msgstr ""
 
 #: ui/components/composer-actions.slint
@@ -6898,10 +6978,6 @@ msgid "Insert template {}"
 msgstr ""
 
 #: ui/components/email-templates.slint
-msgid "Insert"
-msgstr ""
-
-#: ui/components/email-templates.slint
 msgid "Edit template"
 msgstr ""
 
@@ -7467,6 +7543,11 @@ msgstr ""
 
 #: ui/components/notice-toast.slint
 msgid "Open draft"
+msgstr ""
+
+#: ui/components/notice-toast.slint
+#: ui/dialogs/settings-dialog.slint
+msgid "Allow"
 msgstr ""
 
 #: ui/components/oauth-browser-help.slint
@@ -11316,6 +11397,14 @@ msgid "signature separator line dashes --"
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
+msgid "Connect Google Contacts"
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
+msgid "Connect Outlook Contacts"
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
 msgid ""
 "sync devices phone computer pair qr code recovery code encrypted backup "
 "setup server subscription billing trial plan price redeem passwords sign-ins"
@@ -12046,10 +12135,6 @@ msgid "Replace the changes"
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
-msgid "Allow"
-msgstr ""
-
-#: ui/dialogs/settings-dialog.slint
 msgid "No rules yet. New mail stays where it arrives."
 msgstr ""
 
@@ -12429,6 +12514,10 @@ msgid "Add a shared mailbox"
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
+msgid "Sync personal contacts with Outlook and Microsoft 365."
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
 msgid "Sync contacts with your Google account."
 msgstr ""
 
@@ -12441,11 +12530,11 @@ msgid "Sync contacts with a standards-compliant CardDAV server."
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
-msgid "Google Contacts"
+msgid "Outlook Contacts"
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
-msgid "Connect Google Contacts"
+msgid "Google Contacts"
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
@@ -12994,6 +13083,11 @@ msgstr ""
 msgid ""
 "Proton Bridge: use the local servers, ports and password shown in Bridge, "
 "and match its encryption settings."
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
+#: ui/views/onboarding-view.slint
+msgid "Sign in through your organization"
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint

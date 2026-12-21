@@ -69,6 +69,33 @@ knows English, as Android's own keyboard does on the emulator's default images
 every word, so the tests are skipped there, as on the release workflows'
 emulator.
 
+## Keyboard input
+
+`InputConnectionTest` runs with `connectedDebugAndroidTest`. It drives
+Slint's Java input view on the main thread and records the events it
+would send to Rust. It covers both orders of a key and the end of
+composition, nested batches, direct text commits and deletions, a
+connection restart in the same field and switching to read-only text.
+The host tests in `search_fields` and `composer_opening_focus` apply the
+Android edits to Slint fields and the message editor.
+
+For a device check, record the app version, phone, Android version,
+keyboard and language. On Android 12 try Gboard, SwiftKey and Samsung
+Keyboard where available, with suggestions enabled.
+
+1. In Search and Subject, type `hello` and press the period before accepting
+   a suggestion. Check for `hello.` after the suggestions change. Type
+   `hello` again, press Backspace twice and check for `hel`.
+2. In To, type `ann@example`, press the period, then Backspace. Check that
+   the period appears at the end and only the period is deleted.
+3. In a reply, type a word before the signature. Correct it in the middle
+   of the line, then try a period, Backspace and Enter. Check the caret,
+   undo and the saved draft. Repeat with accented text and an emoji.
+4. Switch fields while a suggestion is open. Check that nothing from the
+   first field appears in the second. Back should dismiss the keyboard once.
+5. Long-press read-only text and check the handles, Copy and Select all.
+   The keyboard should stay hidden and Cut and Paste should be absent.
+
 ## Sign-in acceptance check
 
 On the reported Pixel/GrapheneOS configuration and a supported stock Android

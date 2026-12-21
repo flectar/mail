@@ -1257,6 +1257,14 @@ impl AccountConfig {
         self.shared_mailbox_owner().is_some()
     }
 
+    /// Graph /me must refer to the owner of the mailbox on this account.
+    pub fn can_sync_outlook_contacts(&self) -> bool {
+        self.provider == Provider::Microsoft
+            && self.auth_kind == AuthKind::Oauth2
+            && matches!(self.mail_protocol, MailProtocol::Graph | MailProtocol::Imap)
+            && !self.is_shared_mailbox()
+    }
+
     /// Whether this is a personal Microsoft account, such as an Outlook.com
     /// one, rather than a work or school one: by the tenant it last signed in
     /// from, or else by its address.
@@ -1725,7 +1733,7 @@ pub struct AddressBook {
     pub last_synced_at: Option<i64>,
 }
 
-/// How a CardDAV connection signs in.
+/// The provider behind an account’s address books.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum CardDavKind {
@@ -1733,6 +1741,8 @@ pub enum CardDavKind {
     Generic,
     /// Google Contacts, with the Gmail account's own OAuth tokens.
     Google,
+    /// Personal Outlook contacts over Microsoft Graph.
+    Microsoft,
 }
 
 impl CardDavKind {
@@ -1740,6 +1750,7 @@ impl CardDavKind {
         match self {
             Self::Generic => "generic",
             Self::Google => "google",
+            Self::Microsoft => "microsoft",
         }
     }
 
@@ -1747,6 +1758,7 @@ impl CardDavKind {
         match value {
             "generic" => Some(Self::Generic),
             "google" => Some(Self::Google),
+            "microsoft" => Some(Self::Microsoft),
             _ => None,
         }
     }

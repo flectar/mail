@@ -36,7 +36,7 @@ must use the aliases.
 | `backend/` | `slint-ohos-backend`: Slint `Platform`/`WindowAdapter` for a single XComponent window. femtovg/wgpu renderer (EGL/GLES) with the software renderer as fallback, input translation, IME hooks, clipboard, system fonts. |
 | `mail/` | `flectar-mail-ohos` cdylib: NAPI module that builds the `PlatformContext` (app-private paths, `DocumentProvider` over the ArkTS pickers, Asset Store credential store, browser OAuth broker), starts the application, and exposes the ArkTS bridge (file pickers, clipboard, IME text, external links). |
 | `demo/` | `slint-ohos-demo`: minimal cdylib used as a smoke target for backend changes. |
-| `shell/` | DevEco shell project (ArkTS). `page-templates/Index.mail.ets` is the real app page and `page-templates/Index.demo.ets` the demo page; `page-templates/ScanQr.harmony.ets` and `ScanQr.openharmony.ets` are the scanner implementations. `build-hap.sh` copies the selected templates to `shell/entry/src/main/ets/pages/`. |
+| `shell/` | DevEco shell project (ArkTS). `page-templates/Index.mail.ets` is the real app page and `page-templates/Index.demo.ets` the demo page; `page-templates/ScanQr.harmony.ets` and `ScanQr.openharmony.ets` are the scanner implementations, and `FileStaging.ets` is the shared bounded copy helper. `build-hap.sh` copies the selected templates to `shell/entry/src/main/ets/pages/`. |
 | `scripts/env.sh` | Environment: SDK paths, `hdc`, `hap-sign-tool`, `LD_LIBRARY_PATH` for lld. Source it before any `cargo` command in this workspace. |
 | `scripts/build-hap.sh` | End-to-end build: Rust cdylib → ArkTS `modules.abc` → hap staging → resources → signing. `APP=mail` or `APP=demo`; `SCAN_KIT=harmony`, `openharmony` or `auto`. |
 | `scripts/run-device.sh` | Installs the built hap, starts it and streams filtered logs (demo by default). |
@@ -179,22 +179,23 @@ project's version code.
 
 The build script works in a fresh copy of `shell/` under `build/shell`, so it
 never edits a tracked file. It generates the entry page (`Index.ets`) there
-from `shell/page-templates/`, plus the scanner module (`ScanQr.ets`) the mail
-page imports. It also sets the bundle and version in that copy's `app.json5`
-and, for OpenHarmony, puts `build-profile.openharmony.json5` in place of
-`build-profile.json5`. An IDE build of `shell/` itself needs the same pages
-copied into `shell/entry/src/main/ets/pages/` first.
+from `shell/page-templates/`, plus the scanner module (`ScanQr.ets`) and the
+bounded copy helper (`FileStaging.ets`) the mail page imports. It also sets
+the bundle and version in that copy's `app.json5` and, for OpenHarmony, puts
+`build-profile.openharmony.json5` in place of `build-profile.json5`. An IDE
+build of `shell/` itself needs the same pages copied into
+`shell/entry/src/main/ets/pages/` first.
 
 ## CI
 
 The platform is tier 3: it is built by a manually dispatched workflow
 (`.github/workflows/ohos.yml`), not on every pull request. The HarmonyOS SDK
 and hvigor are not anonymously downloadable, so the build job targets a
-self-hosted runner with the prerequisites above. The workflow only builds. It
-checks formatting and clippy, runs the script with `SKIP_SIGN=1` for the
-flavour chosen at dispatch and uploads the unsigned hap under a name that
-carries the flavour. It never receives signing material, so release signing
-stays the local `RELEASE_SIGN=1` step above.
+self-hosted runner with the prerequisites above. The workflow checks formatting
+and clippy, runs the backend library tests, then runs the script with
+`SKIP_SIGN=1` for the flavour chosen at dispatch and uploads the unsigned hap
+under a name that carries the flavour. It never receives signing material, so
+release signing stays the local `RELEASE_SIGN=1` step above.
 
 ## Why the hap is re-packed by hand
 

@@ -1,7 +1,7 @@
 //! Back in the composer, Android's or a mouse's, closes what is open over
 //! the message first, as Escape or Cancel closes it, and asks about the
 //! message only once nothing is (#1007).
-use i_slint_core::accessibility::AccessibleStringProperty;
+use i_slint_core::accessibility::{AccessibilityAction, AccessibleStringProperty};
 use i_slint_core::item_tree::ItemRc;
 use i_slint_core::window::WindowInner;
 use slint::platform::{
@@ -149,6 +149,31 @@ fn tap(ui: &BackComposer, item: &ItemRc) {
 fn tap_label(ui: &BackComposer, draw: &impl Fn(), label: &str) {
     let item = shown(ui, label).unwrap_or_else(|| panic!("no {label} shown"));
     tap(ui, &item);
+    draw();
+}
+
+/// Chooses the entry with this label in the open menu, as a screen reader
+/// does.
+fn choose_in_menu(ui: &BackComposer, draw: &impl Fn(), label: &str) {
+    let entry = WindowInner::from_pub(ui.window())
+        .active_popups()
+        .iter()
+        .find_map(|popup| {
+            ItemRc::new_root(popup.component.clone()).visit_descendants(|item| {
+                if item.is_visible()
+                    && item
+                        .accessible_string_property(AccessibleStringProperty::Label)
+                        .as_deref()
+                        == Some(label)
+                {
+                    ControlFlow::Break(item.clone())
+                } else {
+                    ControlFlow::Continue(())
+                }
+            })
+        })
+        .unwrap_or_else(|| panic!("no {label} in an open menu"));
+    entry.accessible_action(&AccessibilityAction::Default);
     draw();
 }
 
@@ -314,7 +339,8 @@ fn back_steps_out_of_the_templates_one_step_at_a_time() {
     }])));
     draw();
     scroll_toolbar(&ui, &draw);
-    tap_label(&ui, &draw, "Email templates");
+    tap_label(&ui, &draw, "Insert");
+    choose_in_menu(&ui, &draw, "Email template…");
     assert!(shown(&ui, "New template").is_some(), "the templates open");
 
     tap_label(&ui, &draw, "Delete template");
