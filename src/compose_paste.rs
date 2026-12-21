@@ -1551,6 +1551,31 @@ mod tests {
     }
 
     #[test]
+    fn line_breaks_read_as_css_reads_them() {
+        // A CR is a space, also next to the LF it ends a line with in the HTML.
+        assert_eq!(paste("<p>one&#13;two</p>").0, "one two");
+        assert_eq!(paste("<p>one&#13;\ntwo</p>").0, "one two");
+        assert_eq!(
+            paste("<pre>one&#13;\ntwo&#13;three</pre>").0,
+            "one\ntwo three"
+        );
+        // A line break Unicode makes mandatory ends the line as <br> does, whatever the white
+        // space style.
+        for line_break in ["\u{b}", "&#12;", "\u{85}", "\u{2028}", "\u{2029}", "\u{1e}"] {
+            assert_eq!(
+                paste(&format!("<p>one {line_break} two</p>")).0,
+                "one\ntwo",
+                "{line_break:?}"
+            );
+            assert_eq!(
+                paste(&format!("<pre>one{line_break}two</pre>")).0,
+                "one\ntwo",
+                "{line_break:?}"
+            );
+        }
+    }
+
+    #[test]
     fn fonts_go_by_kind() {
         for (fonts, family) in [
             ("SFMono-Regular, Consolas, monospace", FontFamily::Monospace),

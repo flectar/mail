@@ -5825,13 +5825,115 @@ mod tests {
     #[test]
     fn crlf_line_ends_keep_their_blank_lines() {
         let text = "Para one\r\n\r\n1. item\r\nPara two";
+        let html = html_for(text);
         assert_eq!(
-            html_for(text),
+            html,
             "<div>Para one</div><div><br></div><ol><li>item</li></ol><div>Para two</div>"
         );
         let mut document = RichComposeDocument::default();
         document.load(text, 0, 0);
-        assert_eq!(reopened(&document).text(), text);
+        assert_eq!(document.text(), "Para one\n\n1. item\nPara two");
+        assert_eq!(reopened(&document).text(), document.text());
+
+        // A draft's plain text can come back from the server with them, and the start of a
+        // saved reply ends where it does in that text.
+        let mut from_server = RichComposeDocument::default();
+        from_server
+            .load_html(&html, text)
+            .expect("the draft's own HTML");
+        assert_eq!(from_server.text(), document.text());
+        assert_eq!(from_server.body_html(), Some(html.clone()));
+        let saved = format!("{text}\r\n\r\nOn Monday, Pat wrote:\r\n> Hello");
+        let mut start = RichComposeDocument::default();
+        assert_eq!(start.load_html_start(&html, &saved), Some(text.len()));
+        assert_eq!(start.text(), document.text());
+    }
+
+    #[test]
+    fn line_breaks_come_in_as_lf() {
+        for line_break in [
+            "\r\n", "\r", "\u{b}", "\u{c}", "\u{1c}", "\u{1d}", "\u{1e}", "\u{85}", "\u{2028}",
+            "\u{2029}",
+        ] {
+            // Pasted, with the caret after it, as the text input leaves it.
+            let pasted = format!("Café{line_break}next{line_break}{line_break}last");
+            let mut document = RichComposeDocument::default();
+            let end = pasted.len() as i32;
+            let selection = document.synchronize_key_edit(&pasted, end, end, "");
+            assert_eq!(document.text(), "Café\nnext\n\nlast", "{line_break:?}");
+            let end = document.text().len() as i32;
+            assert_eq!(
+                selection,
+                ComposeSelection { start: end, end },
+                "{line_break:?}"
+            );
+            assert_eq!(document.selection(), selection, "{line_break:?}");
+            assert_style_coverage(&document);
+        }
+        // An LF before a CR doesn't go with it, as one after it does.
+        let mut document = RichComposeDocument::default();
+        document.load("a\n\rb\r\r\nc", 0, 0);
+        assert_eq!(document.text(), "a\n\nb\n\nc");
+    }
+
+    #[test]
+    fn a_selection_keeps_its_place_by_line_breaks_that_become_lf() {
+        // The ends of a selection go where they were, after and before line breaks.
+        let mut document = RichComposeDocument::default();
+        document.load("Hi", 2, 2);
+        let pasted = "Hi one\r\ntwo\r\nthree";
+        let selection = document.synchronize_key_edit(pasted, 3, pasted.len() as i32, "");
+        assert_eq!(document.text(), "Hi one\ntwo\nthree");
+        assert_eq!(selection, ComposeSelection { start: 3, end: 16 });
+
+        // Formatting and links find their words in text that still has CRLF, as the text
+        // input can hand it over.
+        let text = "Ask Pat\r\nabout the plan";
+        let mut document = RichComposeDocument::default();
+        document.load(text, 0, 0);
+        let plan = text.find("plan").unwrap() as i32;
+        let selection = document.format("bold", text, plan, plan + 4);
+        assert_eq!(
+            selection,
+            ComposeSelection {
+                start: plan - 1,
+                end: plan + 3
+            }
+        );
+        let about = text.find("about").unwrap() as i32;
+        document.set_link("example.org", text, about, about + 5);
+        assert_eq!(
+            document.body_html().as_deref(),
+            Some(
+                "<div>Ask Pat</div><div><a href=\"https://example.org\">about</a> the <strong>plan</strong></div>"
+            )
+        );
+    }
+
+    #[test]
+    fn inserted_and_replaced_text_comes_in_with_lf() {
+        let mut document = RichComposeDocument::default();
+        document.load("Hi", 2, 2);
+        let selection = document.insert_text(" one\r\ntwo");
+        assert_eq!(document.text(), "Hi one\ntwo");
+        assert_eq!(selection, ComposeSelection { start: 10, end: 10 });
+
+        // A forwarded original keeps its line ends from the message, and the caret goes after
+        // it, or stays before it.
+        let selection = document.replace_unformatted(10..10, "\r\n\r\nPat wrote:\r\n│ Hello", 10);
+        assert_eq!(document.text(), "Hi one\ntwo\n\nPat wrote:\n│ Hello");
+        assert_eq!(selection, ComposeSelection { start: 10, end: 10 });
+        let selection = document.replace_unformatted(0..0, "Fwd\r\n", 5);
+        assert_eq!(document.text(), "Fwd\nHi one\ntwo\n\nPat wrote:\n│ Hello");
+        assert_eq!(selection, ComposeSelection { start: 4, end: 4 });
+        assert_style_coverage(&document);
+
+        let mut document = RichComposeDocument::default();
+        document.load("one two", 7, 7);
+        let selection = document.revise(0..7, "one\r\ntwo", false).unwrap();
+        assert_eq!(document.text(), "one\ntwo");
+        assert_eq!(selection, ComposeSelection { start: 7, end: 7 });
+        assert_style_coverage(&document);
     }
 
     #[test]
@@ -6092,7 +6194,7 @@ mod tests {
     }
 
     #[test]
-    fn tabs_no_break_spaces_and_crlf_reopen_as_written() {
+    fn tabs_no_break_spaces_and_crlf_reopen_as_loaded() {
         let text = "Qty:\t3\u{a0}boxes\r\nNext line";
         let mut document = RichComposeDocument::default();
         document.load(text, 0, 0);
@@ -6100,11 +6202,25 @@ mod tests {
         document.format("bold", text, boxes as i32, (boxes + 5) as i32);
         let next = text.find("Next").unwrap();
         document.format("italic", text, next as i32, (next + 4) as i32);
+        assert_eq!(document.text(), "Qty:\t3\u{a0}boxes\nNext line");
+        let next = document.text().find("Next").unwrap();
+        assert_eq!(document.style_at(next).unwrap().marks, ITALIC);
+        assert_eq!(document.style_at(next + 4).unwrap().marks, 0);
 
         let reopened = reopened(&document);
-        assert_eq!(reopened.text(), text);
+        assert_eq!(reopened.text(), document.text());
         assert_eq!(reopened.body_html(), document.body_html());
         assert_style_coverage(&reopened);
+
+        // Also from a draft whose plain text came back with CRLF.
+        let html = document.body_html().unwrap();
+        let mut from_server = RichComposeDocument::default();
+        from_server
+            .load_html(&html, text)
+            .expect("the draft's own HTML");
+        assert_eq!(from_server.text(), document.text());
+        assert_eq!(from_server.body_html(), Some(html));
+        assert_style_coverage(&from_server);
     }
 
     #[test]
