@@ -231,6 +231,10 @@ unsafe fn register_module_functions(env: napi_env, exports: napi_value) {
                 bridge::notification_response_napi as ffi::napi_callback,
             ),
             (
+                &b"mailtoLink\0"[..],
+                bridge::mailto_link_napi as ffi::napi_callback,
+            ),
+            (
                 &b"oauthRedirect\0"[..],
                 bridge::oauth_redirect_napi as ffi::napi_callback,
             ),
@@ -330,6 +334,15 @@ fn run_mail() -> std::result::Result<(), Box<dyn std::error::Error + Send + Sync
     let cache = PathBuf::from(APP_CACHE_ROOT);
     fs::create_dir_all(&internal)?;
     fs::create_dir_all(&cache)?;
+    // Apps may switch to the alternate icons app.json5 declares from API 26,
+    // so Settings offers the choice only there.
+    if device::sdk_api_version() >= 26 {
+        flectar_mail::platform::configure_app_icon(|icon| {
+            if let Err(error) = bridge::set_app_icon(icon.as_str()) {
+                tracing::warn!(%error, icon = icon.as_str(), "could not switch the app icon");
+            }
+        });
+    }
 
     // Credentials live in the system Asset Store. Debug builds may opt into a
     // plaintext file store on devices where the asset service is unavailable;
