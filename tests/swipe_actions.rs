@@ -82,28 +82,33 @@ fn swipe_left_and_right_fire_expected_actions() {
     let app = SwipeHarness::new().unwrap();
     app.window().set_size(slint::PhysicalSize::new(390, 600));
 
-    let mut unread_row = EmailRow::default();
-    unread_row.id = 10;
-    unread_row.account_id = 1;
-    unread_row.sender = "Alice".into();
-    unread_row.subject = "Unread message".into();
-    unread_row.unread = true;
+    let unread_row = EmailRow {
+        id: 10,
+        account_id: 1,
+        sender: "Alice".into(),
+        subject: "Unread message".into(),
+        unread: true,
+        ..Default::default()
+    };
 
-    let mut read_row = EmailRow::default();
-    read_row.id = 20;
-    read_row.account_id = 1;
-    read_row.sender = "Bob".into();
-    read_row.subject = "Read message".into();
-    read_row.unread = false;
+    let read_row = EmailRow {
+        id: 20,
+        account_id: 1,
+        sender: "Bob".into(),
+        subject: "Read message".into(),
+        unread: false,
+        ..Default::default()
+    };
 
-    let mut emails = vec![unread_row.clone(), read_row.clone()];
+    let mut emails = vec![unread_row, read_row];
     for i in 2..20 {
-        let mut row = EmailRow::default();
-        row.id = 100 + i;
-        row.account_id = 1;
-        row.sender = format!("Sender {i}").into();
-        row.subject = format!("Message {i}").into();
-        emails.push(row);
+        emails.push(EmailRow {
+            id: 100 + i,
+            account_id: 1,
+            sender: format!("Sender {i}").into(),
+            subject: format!("Message {i}").into(),
+            ..Default::default()
+        });
     }
     app.set_emails(ModelRc::new(VecModel::from(emails.clone())));
     let entries: Vec<MailListEntry> = emails
