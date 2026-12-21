@@ -228,6 +228,7 @@ export global I18n {
     pure callback ui-message-actions(string, string, string, string) -> string;
     pure callback ui-message-compose(string, string, string, string) -> string;
     pure callback ui-message-oauth(string, string, string, string) -> string;
+    pure callback ui-message-files(string, string, string, string) -> string;
 
     date-month(month, form) => {
         if (form == "abbreviated") {
@@ -399,6 +400,8 @@ export global I18n {
         if (compose != "") { return compose; }
         let oauth = root.ui-message-oauth(key, argument, second-argument, third-argument);
         if (oauth != "") { return oauth; }
+        let files = root.ui-message-files(key, argument, second-argument, third-argument);
+        if (files != "") { return files; }
         return @tr("An unexpected interface message occurred.");
     }
 
@@ -1155,6 +1158,36 @@ export global I18n {
         if (key == "Mail pagination failed: {}") { return @tr("Mail pagination failed: {}", argument); }
         if (key == "Could not mark message as read: {}") { return @tr("Could not mark message as read: {}", argument); }
         if (key == "Loading message…") { return @tr("Loading message…"); }
+        return "";
+    }
+
+    // Files (src/files_controller.rs). Its "All accounts" and "Folder
+    // created." are the ones above.
+    ui-message-files(key, argument, second-argument, third-argument) => {
+        if (key == "Uploading · {} of {}") { return @tr("a file's transfer, then how much of it is done" => "Uploading · {} of {}", argument, second-argument); }
+        if (key == "Uploading · {}") { return @tr("a file's transfer, then how much of it is done" => "Uploading · {}", argument); }
+        if (key == "Downloading · {} of {}") { return @tr("a file's transfer, then how much of it is done" => "Downloading · {} of {}", argument, second-argument); }
+        if (key == "Downloading · {}") { return @tr("a file's transfer, then how much of it is done" => "Downloading · {}", argument); }
+        if (key == "Copying · {} of {}") { return @tr("a file's transfer, then how much of it is done" => "Copying · {} of {}", argument, second-argument); }
+        if (key == "Copying · {}") { return @tr("a file's transfer, then how much of it is done" => "Copying · {}", argument); }
+        if (key == "Working · {} of {}") { return @tr("a file's transfer, then how much of it is done" => "Working · {} of {}", argument, second-argument); }
+        if (key == "Working · {}") { return @tr("a file's transfer, then how much of it is done" => "Working · {}", argument); }
+        if (key == "{} attachments · synchronized mail") { return @tr("{n} attachment · synchronized mail" | "{n} attachments · synchronized mail" % round(argument.to-float())); }
+        if (key == "{} items · search covers this folder") { return @tr("{n} item · search covers this folder" | "{n} items · search covers this folder" % round(argument.to-float())); }
+        if (key == "{} items") { return @tr("{n} item" | "{n} items" % round(argument.to-float())); }
+        if (key == "Queued operation #{}. Reconnect and review it in Transfers.") { return @tr("Queued operation #{}. Reconnect and review it in Transfers.", argument); }
+        if (key == "Indexed {} cached text attachments. Text, JSON and XML up to 1 MiB are supported; other formats remain searchable by metadata.") { return @tr("Indexed {n} cached text attachment. Text, JSON and XML up to 1 MiB are supported; other formats remain searchable by metadata." | "Indexed {n} cached text attachments. Text, JSON and XML up to 1 MiB are supported; other formats remain searchable by metadata." % round(argument.to-float())); }
+        if (key == "Offline copy may now be removed when cache space is needed.") { return @tr("Offline copy may now be removed when cache space is needed."); }
+        if (key == "File is available offline.") { return @tr("File is available offline."); }
+        if (key == "File downloaded.") { return @tr("File downloaded."); }
+        if (key == "Export cancelled; the cached file is still available.") { return @tr("Export cancelled; the cached file is still available."); }
+        if (key == "File uploaded.") { return @tr("File uploaded."); }
+        if (key == "File selection cancelled.") { return @tr("File selection cancelled."); }
+        if (key == "File copied to the selected storage space.") { return @tr("File copied to the selected storage space."); }
+        if (key == "File updated.") { return @tr("File updated."); }
+        if (key == "Cancelled. Refresh storage before retrying; a server change may have completed.") { return @tr("Cancelled. Refresh storage before retrying; a server change may have completed."); }
+        if (key == "Mail is still starting. Try again shortly.") { return @tr("Mail is still starting. Try again shortly."); }
+        if (key == "Enter file sizes as whole bytes between 0 and 4294967295.") { return @tr("Enter file sizes as whole bytes between 0 and 4294967295."); }
         return "";
     }
 }

@@ -4,12 +4,14 @@ use crate::date_format::{self, DateFormats, DateStyle};
 use crate::document_preview::{Preview, preview};
 use crate::documents::safe_name;
 use crate::file_kinds;
+use crate::ui_message::{UiMessage, translated};
 use crate::{AppWindow, FileDay, FileRow, FilesUi, InboxState, OperationRow};
 use chrono::{Datelike, NaiveDate};
 use flectar_mail_core::files::{
     self, FileClient,
     service::{
         Entry, FilesService as Directory, Output as ServiceOutput, Preview as ServicePreview,
+        Status,
     },
 };
 use slint::{
@@ -100,7 +102,7 @@ pub(crate) fn register(
         }
         *account_pdf.lock().unwrap() = None;
         if let Some(app) = window.upgrade() {
-            reset_profile(&app.global::<FilesUi>());
+            reset_profile(&app);
         }
     });
     let profile_pending = pending.clone();
@@ -131,7 +133,7 @@ pub(crate) fn register(
                         task.abort();
                     }
                     if let Some(app) = profile_ui.upgrade() {
-                        reset_profile(&app.global::<FilesUi>());
+                        reset_profile(&app);
                         *profile_pdf.lock().unwrap() = None;
                     }
                 }
@@ -146,7 +148,7 @@ pub(crate) fn register(
                 task.abort();
             }
             if let Some(app) = profile_ui.upgrade() {
-                reset_profile(&app.global::<FilesUi>());
+                reset_profile(&app);
                 *profile_pdf.lock().unwrap() = None;
             }
         }
@@ -154,29 +156,11 @@ pub(crate) fn register(
     let progress = Arc::new(files::progress::Progress::default());
     let observed = progress.clone();
     // And this one says how far a transfer has come.
-    let show_progress = move |ui: &FilesUi<'_>| {
+    let show_progress = move |app: &AppWindow| {
+        let ui = app.global::<FilesUi>();
         if ui.get_busy() {
             let p = observed.snapshot();
-            let phase = match p.phase {
-                1 => "Uploading",
-                2 => "Downloading",
-                3 => "Copying",
-                _ => "Working",
-            };
-            ui.set_transfer_status(
-                if p.phase == 0 {
-                    String::new()
-                } else if p.total > 0 {
-                    format!(
-                        "{phase} · {} of {}",
-                        crate::number_format::bytes(p.done),
-                        crate::number_format::bytes(p.total)
-                    )
-                } else {
-                    format!("{phase} · {}", crate::number_format::bytes(p.done))
-                }
-                .into(),
-            );
+            ui.set_transfer_status(translated(app, &progress_message(p)));
         }
     };
 
@@ -190,7 +174,7 @@ pub(crate) fn register(
             return;
         }
         if action.as_str() == "progress" {
-            show_progress(&ui);
+            show_progress(&app);
             return;
         }
         if action.as_str() == "load" { view_active.store(true, std::sync::atomic::Ordering::SeqCst); }
@@ -252,17 +236,22 @@ pub(crate) fn register(
             ui.set_selected(-1);
             ui.set_can_create(false);
             ui.set_can_more(false);
-            ui.set_status(
-                "Cancelled. Refresh storage before retrying; a server change may have completed."
-                    .into(),
-            );
+            ui.set_status(translated(
+                &app,
+                &UiMessage::plain(
+                    "Cancelled. Refresh storage before retrying; a server change may have completed.",
+                ),
+            ));
             return;
         }
         if ui.get_busy() {
             return;
         }
         let Some(core) = inbox.borrow().core.as_ref().map(|c| c.file_core()) else {
-            ui.set_status("Mail is still starting. Try again shortly.".into());
+            ui.set_status(translated(
+                &app,
+                &UiMessage::plain("Mail is still starting. Try again shortly."),
+            ));
             return;
         };
         let identity = (Arc::as_ptr(&core) as usize, account_epoch.get());
@@ -320,7 +309,7 @@ pub(crate) fn register(
             let size = |s:slint::SharedString|->Option<u32> {s.parse().ok()};
             let min=ui.get_min_size();let max=ui.get_max_size();
             if (!min.is_empty()&&size(min.clone()).is_none())||(!max.is_empty()&&size(max.clone()).is_none()) {
-                ui.set_status("Enter file sizes as whole bytes between 0 and 4294967295.".into());return;
+                ui.set_status(translated(&app, &UiMessage::plain("Enter file sizes as whole bytes between 0 and 4294967295.")));return;
             }
             serde_json::json!({"nodeType":match ui.get_file_kind(){1=>Some("file"),2=>Some("directory"),_=>None},"minSize":size(min),"maxSize":size(max),"sort":match ui.get_file_sort(){1=>"size",2=>"nodeType",_=>"name"},"descending":ui.get_descending()}).to_string()
         } else {a.to_string()};
@@ -370,16 +359,30 @@ pub(crate) fn register(
             let mut result = match selection {
                 Err(error) => Err(error),
                 Ok(None) if matches!(action.as_str(), "upload" | "replace") => {
-                    Ok(ServiceOutput::Status("File selection cancelled.".into()))
+                    Ok(Output::Status(UiMessage::plain("File selection cancelled.")))
                 }
-                Ok(_) if action == "pdf-page" => Ok(ServiceOutput::Status(String::new())),
+                Ok(_) if action == "pdf-page" => match (pdf_source, a.parse::<u32>(), b.parse::<u32>()) {
+                    (Some(data), Ok(index), Ok(zoom)) => crate::pdf_preview::render(data.clone(), index, zoom).await
+                        .map(|page| Output::Preview(Preview::Pdf(data, page))),
+                    _ => Err("Select a PDF to preview.".into()),
+                },
                 Ok(document) => {
                     let name = document
                         .as_ref()
                         .filter(|_| matches!(action.as_str(), "upload" | "replace"))
                         .and_then(|document| document.name());
                     let path = document.as_ref().map(|document| document.path().to_owned());
-                    files::progress::track(progress, dir.execute(&core, &action, &a, &b, selected, path, name.as_deref())).await
+                    match files::progress::track(progress, dir.execute(&core, &action, &a, &b, selected, path, name.as_deref())).await {
+                        Ok(ServiceOutput::Operations(rows)) => Ok(Output::Operations(rows)),
+                        Ok(ServiceOutput::Status(status)) => Ok(Output::Status(status_message(status))),
+                        Ok(ServiceOutput::Preview(ServicePreview::Text(s))) => {
+                            Ok(Output::Preview(Preview::Text(s)))
+                        }
+                        Ok(ServiceOutput::Preview(ServicePreview::Data { data, media, name })) => {
+                            preview(data, &media, &name).await.map(Output::Preview)
+                        }
+                        Err(e) => Err(e),
+                    }
                 }
             };
             if action == "download" && result.is_ok()
@@ -393,34 +396,14 @@ pub(crate) fn register(
                         .unwrap_or_else(|_| "download".into());
                     let dialog = crate::documents::download_dialog_for(&core).await;
                     result = documents.export_with(path, safe_name(&name), dialog).await.map(|saved| {
-                        ServiceOutput::Status(
-                            if saved {
-                                "File downloaded."
-                            } else {
-                                "Export cancelled; the cached file is still available."
-                            }
-                            .into(),
-                        )
+                        Output::Status(if saved {
+                            UiMessage::plain("File downloaded.")
+                        } else {
+                            UiMessage::plain("Export cancelled; the cached file is still available.")
+                        })
                     });
                 }
             drop(scratch);
-            let result = if action == "pdf-page" {
-                match (pdf_source, a.parse::<u32>(), b.parse::<u32>()) {
-                    (Some(data), Ok(index), Ok(zoom)) => crate::pdf_preview::render(data.clone(), index, zoom).await
-                        .map(|page| Output::Preview(Preview::Pdf(data, page))),
-                    _ => Err("Select a PDF to preview.".into()),
-                }
-            } else { match result {
-                Ok(ServiceOutput::Operations(rows)) => Ok(Output::Operations(rows)),
-                Ok(ServiceOutput::Status(s)) => Ok(Output::Status(s)),
-                Ok(ServiceOutput::Preview(ServicePreview::Text(s))) => {
-                    Ok(Output::Preview(Preview::Text(s)))
-                }
-                Ok(ServiceOutput::Preview(ServicePreview::Data { data, media, name })) => {
-                    preview(data, &media, &name).await.map(Output::Preview)
-                }
-                Err(e) => Err(e),
-            }};
             let snapshot = Snapshot::new(dir);
             let reset_selection = !matches!(
                 action.as_str(),
@@ -443,7 +426,7 @@ pub(crate) fn register(
                     preview_pending.store(false, std::sync::atomic::Ordering::SeqCst);
                     return;
                 }
-                snapshot.apply(&ui);
+                snapshot.apply(&app);
                 if action == "connect" && result.is_ok() { ui.set_connection_revision(ui.get_connection_revision().wrapping_add(1)); }
                 if action == "more" || result.is_ok() {
                     ui.set_pagination_failed(action == "more" && result.is_err());
@@ -496,7 +479,8 @@ pub(crate) fn register(
                         }
                         ui.set_preview_open(true);
                     }
-                    Ok(Output::Status(message)) => ui.set_status(message.into()),
+                    Ok(Output::Status(message)) => ui.set_status(translated(&app, &message)),
+                    // Errors stay in English, as elsewhere in the app.
                     Err(error) => ui.set_status(error.into()),
                 }
                 preview_pending.store(false, std::sync::atomic::Ordering::SeqCst);
@@ -509,16 +493,68 @@ pub(crate) fn register(
 }
 enum Output {
     Operations(Vec<files::store::Operation>),
-    Status(String),
+    Status(UiMessage),
     Preview(Preview),
 }
 
-fn reset_profile(ui: &FilesUi) {
+/// How far a transfer has come, such as "Uploading · 1.5 MB of 4 MB".
+fn progress_message(progress: files::progress::Snapshot) -> UiMessage {
+    let done = crate::number_format::bytes(progress.done);
+    let total = crate::number_format::bytes(progress.total);
+    match (progress.phase, progress.total > 0) {
+        (0, _) => UiMessage::EMPTY,
+        (1, true) => UiMessage::arguments("Uploading · {} of {}", done, total),
+        (1, false) => UiMessage::detail("Uploading · {}", done),
+        (2, true) => UiMessage::arguments("Downloading · {} of {}", done, total),
+        (2, false) => UiMessage::detail("Downloading · {}", done),
+        (3, true) => UiMessage::arguments("Copying · {} of {}", done, total),
+        (3, false) => UiMessage::detail("Copying · {}", done),
+        (_, true) => UiMessage::arguments("Working · {} of {}", done, total),
+        (_, false) => UiMessage::detail("Working · {}", done),
+    }
+}
+
+/// What a finished action says, in the catalog's words.
+fn status_message(status: Status) -> UiMessage {
+    match status {
+        Status::Quiet => UiMessage::EMPTY,
+        Status::Attachments(count) => {
+            UiMessage::detail("{} attachments · synchronized mail", count)
+        }
+        Status::FolderItems(count) => {
+            UiMessage::detail("{} items · search covers this folder", count)
+        }
+        Status::Items(count) => UiMessage::detail("{} items", count),
+        Status::Queued(id) => UiMessage::detail(
+            "Queued operation #{}. Reconnect and review it in Transfers.",
+            id,
+        ),
+        Status::Indexed(count) => UiMessage::detail(
+            "Indexed {} cached text attachments. Text, JSON and XML up to 1 MiB are supported; other formats remain searchable by metadata.",
+            count,
+        ),
+        Status::OfflineCopyReleased => {
+            UiMessage::plain("Offline copy may now be removed when cache space is needed.")
+        }
+        Status::AvailableOffline => UiMessage::plain("File is available offline."),
+        Status::Downloaded => UiMessage::plain("File downloaded."),
+        Status::FolderCreated => UiMessage::plain("Folder created."),
+        Status::Uploaded => UiMessage::plain("File uploaded."),
+        Status::CopiedToSpace => UiMessage::plain("File copied to the selected storage space."),
+        Status::Updated => UiMessage::plain("File updated."),
+    }
+}
+
+/// The first choice of accounts, which lists every account's files.
+fn all_accounts(app: &AppWindow) -> SharedString {
+    translated(app, &UiMessage::plain("All accounts"))
+}
+
+fn reset_profile(app: &AppWindow) {
+    let ui = app.global::<FilesUi>();
     ui.set_rows(ModelRc::new(VecModel::from(Vec::<FileRow>::new())));
     ui.set_operations(ModelRc::new(VecModel::from(Vec::<OperationRow>::new())));
-    ui.set_accounts(ModelRc::new(VecModel::from(vec![
-        slint::SharedString::from("All accounts"),
-    ])));
+    ui.set_accounts(ModelRc::new(VecModel::from(vec![all_accounts(app)])));
     ui.set_storage_accounts(ModelRc::new(VecModel::from(
         Vec::<slint::SharedString>::new(),
     )));
@@ -550,6 +586,8 @@ fn reset_profile(ui: &FilesUi) {
 }
 struct Snapshot {
     rows: Vec<FileRow>,
+    /// The accounts' names. `apply` puts the choice of all of them first, in
+    /// the UI language.
     accounts: Vec<String>,
     account: i32,
     account_id: i32,
@@ -629,10 +667,15 @@ fn size_words(bytes: &str) -> SharedString {
         .into()
 }
 
-/// Words the listed files' sizes and days again after the language or the
-/// date formats changed.
+/// Words the listed files' sizes and days, and the choice of all accounts,
+/// again after the language or the date formats changed.
 pub(crate) fn refresh_words(app: &AppWindow) {
-    let rows = app.global::<FilesUi>().get_rows();
+    let ui = app.global::<FilesUi>();
+    let accounts = ui.get_accounts();
+    if accounts.row_count() > 0 {
+        accounts.set_row_data(0, all_accounts(app));
+    }
+    let rows = ui.get_rows();
     let formats = date_format::current();
     let today = chrono::Local::now().date_naive();
     for index in 0..rows.row_count() {
@@ -744,9 +787,7 @@ impl Snapshot {
         };
         Self {
             rows,
-            accounts: std::iter::once("All accounts".into())
-                .chain(dir.accounts.iter().map(|a| a.1.clone()))
-                .collect(),
+            accounts: dir.accounts.iter().map(|a| a.1.clone()).collect(),
             account: dir.account as i32,
             account_id: dir
                 .account_id()
@@ -780,7 +821,8 @@ impl Snapshot {
             quota_total: dir.quota_total,
         }
     }
-    fn apply(mut self, ui: &FilesUi) {
+    fn apply(mut self, app: &AppWindow) {
+        let ui = app.global::<FilesUi>();
         let formats = date_format::current();
         let today = chrono::Local::now().date_naive();
         for row in &mut self.rows {
@@ -801,9 +843,8 @@ impl Snapshot {
             ui.set_rows(ModelRc::new(VecModel::from(self.rows)));
         }
         ui.set_accounts(ModelRc::new(VecModel::from(
-            self.accounts
-                .into_iter()
-                .map(Into::into)
+            std::iter::once(all_accounts(app))
+                .chain(self.accounts.into_iter().map(Into::into))
                 .collect::<Vec<_>>(),
         )));
         ui.set_account(self.account);
@@ -1007,6 +1048,49 @@ mod tests {
         refresh_words(&app);
         assert_eq!(sizes(), ["1,5\u{a0}ko", "2,4\u{a0}Go", ""]);
         crate::number_format::set_language("en");
+    }
+
+    /// A transfer says how far it has come in the UI language's sizes.
+    #[test]
+    fn a_transfer_says_how_far_it_has_come() {
+        crate::number_format::set_language("fr");
+        let said = |phase, done, total| {
+            progress_message(files::progress::Snapshot { done, total, phase }).english()
+        };
+        assert_eq!(
+            said(1, 1536, 2_576_980_378),
+            "Uploading · 1,5\u{a0}ko of 2,4\u{a0}Go"
+        );
+        assert_eq!(said(2, 1536, 0), "Downloading · 1,5\u{a0}ko");
+        assert_eq!(said(3, 512, 1536), "Copying · 512\u{a0}o of 1,5\u{a0}ko");
+        assert_eq!(said(7, 512, 0), "Working · 512\u{a0}o");
+        // Before it begins.
+        assert_eq!(said(0, 0, 0), "");
+        crate::number_format::set_language("en");
+    }
+
+    /// What a finished action says, with a count in its plural form.
+    #[test]
+    fn an_action_says_what_it_did() {
+        let app = headless_app();
+        slint::select_bundled_translation("en").unwrap();
+        let said = |status| translated(&app, &status_message(status)).to_string();
+        assert_eq!(said(Status::Items(1)), "1 item");
+        assert_eq!(said(Status::Items(12)), "12 items");
+        assert_eq!(
+            said(Status::Attachments(1)),
+            "1 attachment · synchronized mail"
+        );
+        assert_eq!(
+            said(Status::FolderItems(0)),
+            "0 items · search covers this folder"
+        );
+        assert_eq!(
+            said(Status::Queued(7)),
+            "Queued operation #7. Reconnect and review it in Transfers."
+        );
+        assert_eq!(said(Status::FolderCreated), "Folder created.");
+        assert_eq!(said(Status::Quiet), "");
     }
 
     /// The line under a stored file's name, in the words of

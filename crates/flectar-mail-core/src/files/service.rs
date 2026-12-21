@@ -7,8 +7,34 @@ use std::path::{Path, PathBuf};
 type Result<T> = std::result::Result<T, String>;
 pub enum Output {
     Operations(Vec<super::store::Operation>),
-    Status(String),
+    Status(Status),
     Preview(Preview),
+}
+/// What a finished action says. The host words it in the UI language.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Status {
+    /// Nothing, which clears what was said before.
+    Quiet,
+    /// How many mail attachments are listed.
+    Attachments(usize),
+    /// How many items a WebDAV folder lists. Its search covers that folder
+    /// alone.
+    FolderItems(usize),
+    /// How many items are listed.
+    Items(usize),
+    /// A change made offline waits as this operation, in Transfers.
+    Queued(i64),
+    /// How many cached text attachments search now covers.
+    Indexed(usize),
+    /// A file kept offline may leave the cache again.
+    OfflineCopyReleased,
+    AvailableOffline,
+    Downloaded,
+    FolderCreated,
+    Uploaded,
+    /// A file was copied to another storage space.
+    CopiedToSpace,
+    Updated,
 }
 pub enum Preview {
     Text(String),
@@ -453,9 +479,7 @@ impl FilesService {
                     .map_err(|e| e.to_string())?;
             }
             if self.offline {
-                return Ok(Output::Status(format!(
-                    "Queued operation #{id}. Reconnect and review it in Transfers."
-                )));
+                return Ok(Output::Status(Status::Queued(id)));
             }
             super::store::finish(&core.files_db, id, "running", None)
                 .await
@@ -805,7 +829,7 @@ async fn perform(
     {
         return Err("The selected account was removed. Select another account.".into());
     }
-    let mut status = String::new();
+    let mut status = None;
     match action {
         "load" => {
             dir.init(core).await?;
@@ -909,9 +933,7 @@ async fn perform(
                 .index_cached_attachment_text(dir.account_id())
                 .await
                 .map_err(|e| e.to_string())?;
-            status = format!(
-                "Indexed {count} cached text attachments. Text, JSON and XML up to 1 MiB are supported; other formats remain searchable by metadata."
-            );
+            status = Some(Status::Indexed(count));
         }
         "filter" => {
             let mut options: super::jmap::BrowseOptions =
@@ -1014,7 +1036,7 @@ async fn perform(
         }
         "poll" => {
             if dir.attachments {
-                return Ok(Output::Status(String::new()));
+                return Ok(Output::Status(Status::Quiet));
             }
             if let Some(FileClient::Jmap(client)) = dir.client.as_ref()
                 && let Some(state) = client.state.as_deref()
@@ -1023,7 +1045,7 @@ async fn perform(
                     .iter()
                     .all(|k| changes[*k].as_array().is_some_and(Vec::is_empty))
             {
-                return Ok(Output::Status(format!("{} items", dir.entries.len())));
+                return Ok(Output::Status(Status::Items(dir.entries.len())));
             }
         }
         "preview" | "download" | "details" | "keep-offline" | "release-offline" => {
@@ -1055,9 +1077,7 @@ async fn perform(
                 )
                 .await
                 .map_err(|e| e.to_string())?;
-                return Ok(Output::Status(
-                    "Offline copy may now be removed when cache space is needed.".into(),
-                ));
+                return Ok(Output::Status(Status::OfflineCopyReleased));
             }
             if action == "keep-offline" {
                 match &entry {
@@ -1089,7 +1109,7 @@ async fn perform(
                     .await
                     .map_err(|e| e.to_string())?;
                 }
-                return Ok(Output::Status("File is available offline.".into()));
+                return Ok(Output::Status(Status::AvailableOffline));
             }
             let destination = if action == "download" {
                 Some(local_path.ok_or("Choose a download destination.")?)
@@ -1123,7 +1143,7 @@ async fn perform(
                             .map_err(|e| e.to_string())?
                     }
                 }
-                return Ok(Output::Status("File downloaded.".into()));
+                return Ok(Output::Status(Status::Downloaded));
             }
             let data = match &entry {
                 Entry::Attachment(a) => {
@@ -1176,7 +1196,7 @@ async fn perform(
                         .map_err(|e| e.to_string())?;
                 }
             }
-            status = "Folder created.".into();
+            status = Some(Status::FolderCreated);
         }
         "upload" | "replace" => {
             let node = if action == "replace" {
@@ -1216,7 +1236,7 @@ async fn perform(
                     .await
                     .map_err(|e| e.to_string())?,
             }
-            status = "File uploaded.".into();
+            status = Some(Status::Uploaded);
         }
         "copy-space" => {
             let Entry::Remote(node) = dir.selected(selected)? else {
@@ -1275,7 +1295,7 @@ async fn perform(
                     .await
                     .map_err(|e| e.to_string())?;
             }
-            status = "File copied to the selected storage space.".into();
+            status = Some(Status::CopiedToSpace);
         }
         "rename" | "move" | "copy" | "delete" | "share" | "unshare" | "lock" | "unlock"
         | "metadata" | "remove-property" => {
@@ -1397,22 +1417,20 @@ async fn perform(
                 }
                 .map_err(|e| e.to_string())?,
             }
-            status = "File updated.".into();
+            status = Some(Status::Updated);
         }
         "refresh" | "more" => {}
         _ => return Err("Unknown file action.".into()),
     }
     dir.refresh(core, action == "more").await?;
-    if status.is_empty() {
-        status = if dir.attachments {
-            format!("{} attachments · synchronized mail", dir.entries.len())
-        } else if dir.settings.webdav {
-            format!("{} items · search covers this folder", dir.entries.len())
-        } else {
-            format!("{} items", dir.entries.len())
-        };
-    }
-    Ok(Output::Status(status))
+    let listed = dir.entries.len();
+    Ok(Output::Status(status.unwrap_or(if dir.attachments {
+        Status::Attachments(listed)
+    } else if dir.settings.webdav {
+        Status::FolderItems(listed)
+    } else {
+        Status::Items(listed)
+    })))
 }
 async fn read_bounded(path: &Path, limit: usize) -> Result<Vec<u8>> {
     use tokio::io::AsyncReadExt;
