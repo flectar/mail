@@ -284,7 +284,7 @@ impl FakeExchange {
     }
 }
 
-fn acceptor() -> tokio_rustls::TlsAcceptor {
+pub(crate) fn acceptor() -> tokio_rustls::TlsAcceptor {
     let mut config = rustls::ServerConfig::builder_with_provider(Arc::new(
         rustls::crypto::ring::default_provider(),
     ))

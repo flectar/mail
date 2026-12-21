@@ -458,6 +458,8 @@ pub(super) fn apply_connected_accounts(
                 username: config.username.clone().into(),
                 jmap_url: config.jmap_url.clone().into(),
                 ews_url: config.ews_url.clone().into(),
+                organization_sign_in: account.mail_protocol == MailProtocol::Exchange
+                    && account.auth_kind == flectar_mail_core::models::AuthKind::Oauth2,
                 incoming_security: config.settings.connection.incoming_security.as_str().into(),
                 smtp_security: config.settings.connection.smtp_security.as_str().into(),
                 trusted_certificate_pem: config
@@ -515,6 +517,12 @@ pub(super) fn apply_connected_accounts(
                     .unwrap_or_default()
                     .into(),
                 carddav_connected: carddav.is_some(),
+                outlook_contacts: carddav.map_or_else(
+                    || config.can_sync_outlook_contacts(),
+                    |connection| {
+                        connection.kind == flectar_mail_core::models::CardDavKind::Microsoft
+                    },
+                ),
                 carddav_google: carddav.is_some_and(|connection| {
                     connection.kind == flectar_mail_core::models::CardDavKind::Google
                 }),
