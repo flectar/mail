@@ -12,7 +12,7 @@ fn dark() -> EmailAppearance {
 }
 
 fn prepared(html: &str, appearance: EmailAppearance) -> PreparedEmail {
-    prepare_email_html_at(html, None, 520, 900, 1.0, appearance).unwrap()
+    prepare_email_html_at(html, None, cpu_layout_size(520, 900, 1.0, 1.0), appearance).unwrap()
 }
 
 fn colors(email: &PreparedEmail, selector: &str) -> (Color, Color) {

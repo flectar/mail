@@ -1807,12 +1807,7 @@ impl ComposeSession {
             if let Err(error) = renderer.configure_resources(composers.runtime.clone(), false) {
                 tracing::warn!(%error, "quoted message images unavailable");
             }
-            // In physical pixels, as the reader prepares a message.
-            renderer.preparation_viewport = (
-                (width * scale).ceil() as u32,
-                (viewport * scale).ceil() as u32,
-                scale,
-            );
+            renderer.prepare_for(width as u32, viewport as u32, scale);
             // Line the quote up with the reply above it, and give unstyled
             // text such as the attribution line the reply's size rather than
             // the reader's 16px default. A plain-text message shows the

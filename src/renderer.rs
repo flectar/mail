@@ -261,7 +261,8 @@ pub struct GpuEmailRenderer {
     dirty: bool,
     paint_dirty: bool,
     painted_marks: PaintedMarks,
-    pub preparation_viewport: (u32, u32, f32),
+    /// The size messages are prepared at, as `prepare_for` was told.
+    preparation_size: (u32, u32, u32, u32, u32),
     appearance: EmailAppearance,
     pub loaded_key: Option<(u64, bool)>,
     pub zoom: f32,
@@ -351,7 +352,7 @@ impl GpuEmailRenderer {
             dirty: false,
             paint_dirty: false,
             painted_marks: PaintedMarks::default(),
-            preparation_viewport: (INITIAL_WIDTH, INITIAL_HEIGHT, 1.0),
+            preparation_size: cpu_layout_size(INITIAL_WIDTH, INITIAL_HEIGHT, 1.0, 1.0),
             appearance: EmailAppearance::default(),
             loaded_key: None,
             zoom: 1.0,
@@ -477,6 +478,24 @@ impl GpuEmailRenderer {
         Ok(())
     }
 
+    /// Say how large the reader is, in logical pixels, and its display scale,
+    /// so that a message is prepared with the layout it shows with.
+    pub fn prepare_for(&mut self, width: u32, height: u32, scale: f32) {
+        self.preparation_size = cpu_layout_size(width, height, scale, self.opening_zoom());
+    }
+
+    /// `prepare_for` for a message the GPU paints.
+    #[cfg(feature = "gpu-renderer")]
+    pub fn prepare_for_gpu(&mut self, width: f32, height: f32, scale: f32) {
+        self.preparation_size = gpu_layout_size(width, height, scale, self.opening_zoom());
+    }
+
+    /// The zoom a message opens at. One fitted to the reader is measured at
+    /// 100% first, whatever the last one was zoomed to.
+    fn opening_zoom(&self) -> f32 {
+        if self.auto_fit { 1.0 } else { self.zoom }
+    }
+
     pub fn prepare_email_html(
         &self,
         html: &str,
@@ -502,14 +521,7 @@ impl GpuEmailRenderer {
             self.net_provider.clone()
         };
         std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            prepare_email_html_at(
-                html,
-                provider,
-                self.preparation_viewport.0,
-                self.preparation_viewport.1,
-                self.preparation_viewport.2 * self.zoom,
-                self.appearance,
-            )
+            prepare_email_html_at(html, provider, self.preparation_size, self.appearance)
         }))
         .unwrap_or_else(|_| {
             Err("This message could not be laid out. Use the plain text view.".into())
@@ -566,6 +578,7 @@ impl GpuEmailRenderer {
             email.plain_text = collect_plain_text(&email.document);
         }
         self.fit_viewport = None;
+        self.zoom = self.opening_zoom();
         // Abort and drop the previous document before pruning its resource
         // state. A late decode sees the abort signal and cannot reinsert it.
         self.active_document.store(usize::MAX, Ordering::Release);
@@ -1112,17 +1125,23 @@ impl GpuEmailRenderer {
         }
     }
 
-    fn fit_to_viewport(&mut self, width: u32, height: u32) {
+    /// Zoom a message that is wider than the reader, which is `fit` large, out
+    /// to its width. `full` is the size it's measured at for that, at 100%.
+    /// Returns it when the message shows with that layout, so that only
+    /// measuring is left of laying it out.
+    fn fit_to_viewport(
+        &mut self,
+        fit: (u32, u32),
+        full: (u32, u32, u32, u32, u32),
+    ) -> Option<(u32, u32, u32, u32, u32)> {
         let _runtime = self
             .resource_runtime
             .as_ref()
             .map(tokio::runtime::Handle::enter);
         if !self.auto_fit {
-            return;
+            return None;
         }
-        let Some(email) = self.email.as_mut() else {
-            return;
-        };
+        let email = self.email.as_mut()?;
         drain_email_updates(
             email,
             &self.resources,
@@ -1132,32 +1151,37 @@ impl GpuEmailRenderer {
             &mut self.metadata_revision,
             self.tile_height,
         );
-        if !self.dirty && self.fit_viewport == Some((width, height)) {
-            return;
+        if !self.dirty && self.fit_viewport == Some(fit) {
+            return None;
         }
         // Measure authored overflow at 100%, then lay out the final viewport
-        // at the chosen scale. Recompute when resized or resources change.
-        email.document.set_viewport(Viewport::new(
-            width.max(1),
-            height.max(1),
-            1.0,
-            email.appearance.colors.scheme(),
-        ));
-        email.appearance.resolve(&mut email.document);
-        email.paint_cache.clear();
-        let natural = content_surface_width(&email.document, width.max(1) as f32);
+        // at the chosen scale. Recompute when resized or resources change. A
+        // message that has just been prepared is laid out at 100% already.
+        let laid_out = !self.dirty && self.zoom == 1.0 && self.last_size == Some(full);
+        if !laid_out {
+            resolve_email(email, full);
+        }
+        let width = f32::from_bits(full.3);
+        let natural = content_surface_width(&email.document, width);
         // Reflowable prose and table cells are handled by the user-agent
         // stylesheet above. Keep this lower bound only for genuinely authored
         // fixed-width designs, so those layouts cannot make the body illegible.
         // Any residual overflow from a fixed design remains reachable.
-        let zoom = ((width.max(1) as f32) / natural.max(1.0)).clamp(MIN_EMAIL_ZOOM, 1.0);
+        let zoom = (width / natural.max(1.0)).clamp(MIN_EMAIL_ZOOM, 1.0);
         // The view stays as large, so it shows more of a message zoomed out.
         self.visible_scroll_y *= self.zoom / zoom;
         self.visible_height *= self.zoom / zoom;
         self.zoom = zoom;
-        self.fit_viewport = Some((width, height));
+        self.fit_viewport = Some(fit);
+        if laid_out && zoom == 1.0 {
+            return None;
+        }
+        if !laid_out && zoom != 1.0 {
+            self.layout_count += 1;
+        }
         self.last_size = None;
-        self.dirty = true;
+        self.dirty = zoom != 1.0;
+        (!self.dirty).then_some(full)
     }
 
     /// Follow a change of the reader's height alone, as a notice row above the
@@ -1182,11 +1206,7 @@ impl GpuEmailRenderer {
         if self.dirty || last == size || (last.0, last.2, last.3) != (size.0, size.2, size.3) {
             return None;
         }
-        // The fit measures the message at 100%, which only a layout at 100%
-        // stands in for.
-        if self.auto_fit
-            && (self.zoom != 1.0 || self.fit_viewport.map(|(width, _)| width) != Some(fit.0))
-        {
+        if self.auto_fit && self.fit_viewport.map(|(width, _)| width) != Some(fit.0) {
             return None;
         }
         let email = self.email.as_mut()?;
@@ -1229,12 +1249,15 @@ impl GpuEmailRenderer {
                 start.elapsed().as_secs_f64() * 1000.0
             );
         }
-        // A fit at 100% holds while the message still fits the width.
+        // A fit at 100% holds while the message still fits the width. The one
+        // of a message zoomed out was measured at 100%, which a layout zoomed
+        // out doesn't stand in for once a box has moved.
         let logical_width = f32::from_bits(size.3);
         if restyled
             || (moved
                 && self.auto_fit
-                && content_surface_width(&email.document, logical_width) > logical_width)
+                && (self.zoom != 1.0
+                    || content_surface_width(&email.document, logical_width) > logical_width))
         {
             return None;
         }
@@ -1300,9 +1323,12 @@ impl GpuEmailRenderer {
         let layouts = self.layout_count;
         let tiles = self.tile_count;
         let result = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let fit = (width, height);
             let size = cpu_layout_size(width, height, scale, self.zoom);
-            let measured = self.follow_height(size, (width, height));
-            self.fit_to_viewport(width, height);
+            let full = cpu_layout_size(width, height, scale, 1.0);
+            let measured = self
+                .follow_height(size, fit)
+                .or_else(|| self.fit_to_viewport(fit, full));
             self.render_cpu_inner(width, height, scale, measured, extent)
         })) {
             Ok(result) => result,
@@ -1521,9 +1547,11 @@ impl GpuEmailRenderer {
         let result = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             self.initialize_gpu(device, queue)?;
             let size = gpu_layout_size(width, height, scale, self.zoom);
+            let full = gpu_layout_size(width, height, scale, 1.0);
             let fit = (width.max(1.0) as u32, height.max(1.0) as u32);
-            let measured = self.follow_height(size, fit);
-            self.fit_to_viewport(fit.0, fit.1);
+            let measured = self
+                .follow_height(size, fit)
+                .or_else(|| self.fit_to_viewport(fit, full));
             self.render_gpu_inner(device, queue, width, height, scale, measured)
         })) {
             Ok(result) => result,
@@ -2196,6 +2224,12 @@ fn gpu_layout_size(width: f32, height: f32, scale: f32, zoom: f32) -> (u32, u32,
 /// Lay a message out again at `size`, the renderer's `last_size`, after the
 /// viewport, the appearance or the message's own content changed.
 fn lay_out_email(email: &mut PreparedEmail, size: (u32, u32, u32, u32, u32), zoom: f32) -> LaidOut {
+    resolve_email(email, size);
+    measure_email(email, size, zoom)
+}
+
+/// Have Blitz style a message and lay it out at `size`.
+fn resolve_email(email: &mut PreparedEmail, size: (u32, u32, u32, u32, u32)) {
     let (physical_width, physical_height, scale_factor, _, _) = size;
     email.document.set_viewport(Viewport::new(
         physical_width,
@@ -2204,7 +2238,7 @@ fn lay_out_email(email: &mut PreparedEmail, size: (u32, u32, u32, u32, u32), zoo
         email.appearance.colors.scheme(),
     ));
     email.appearance.resolve(&mut email.document);
-    measure_email(email, size, zoom)
+    email.paint_cache.clear();
 }
 
 /// Measure a message Blitz has laid out at `size`: its links, its text and
@@ -2224,6 +2258,11 @@ fn measure_email(email: &mut PreparedEmail, size: (u32, u32, u32, u32, u32), zoo
 }
 
 fn content_surface_width(document: &HtmlDocument, viewport: f32) -> f32 {
+    // The page is a whole number of device pixels wide. At a fractional scale
+    // that can be enough more than the viewport for its boxes, which end on
+    // whole logical pixels, to reach one past it.
+    let page = document.viewport();
+    let page = (page.window_size.0 as f32 / page.scale()).round();
     let mut width = viewport;
     // Only laid out boxes count. A section closed again keeps the geometry its
     // content had while open, and the document's own children still reach it.
@@ -2235,7 +2274,7 @@ fn content_surface_width(document: &HtmlDocument, viewport: f32) -> f32 {
             let layout = node.final_layout();
             let right = node.absolute_position(0.0, 0.0).x
                 + layout.size.width.max(layout.scrollable_overflow_rect.right);
-            if right.is_finite() {
+            if right.is_finite() && right > page {
                 width = width.max(right);
             }
         }
@@ -2608,9 +2647,7 @@ pub(crate) fn render_screenshot_email(
     let mut email = prepare_email_html_at_with_font_ctx(
         html,
         Some(Arc::new(layout_block::EmbeddedPictures)),
-        (logical_width as f32 * scale_factor).ceil() as u32,
-        (INITIAL_HEIGHT as f32 * scale_factor).ceil() as u32,
-        scale_factor,
+        cpu_layout_size(logical_width, INITIAL_HEIGHT, scale_factor, 1.0),
         create_email_font_ctx_with_system_fonts(false),
         appearance,
     )?;
@@ -2627,26 +2664,21 @@ fn prepare_email_html_with_provider(
     prepare_email_html_at(
         html,
         net_provider,
-        INITIAL_WIDTH,
-        INITIAL_HEIGHT,
-        1.0,
+        cpu_layout_size(INITIAL_WIDTH, INITIAL_HEIGHT, 1.0, 1.0),
         EmailAppearance::default(),
     )
 }
+/// Read a message and lay it out at `size`, as `cpu_layout_size` gives it.
 fn prepare_email_html_at(
     html: &str,
     net_provider: Option<Arc<dyn NetProvider>>,
-    width: u32,
-    height: u32,
-    scale: f32,
+    size: (u32, u32, u32, u32, u32),
     appearance: EmailAppearance,
 ) -> Result<PreparedEmail, String> {
     prepare_email_html_at_with_font_ctx(
         html,
         net_provider,
-        width,
-        height,
-        scale,
+        size,
         build_email_font_ctx(),
         appearance,
     )
@@ -2660,9 +2692,7 @@ fn prepare_email_html_with_font_ctx(
     prepare_email_html_at_with_font_ctx(
         html,
         None,
-        INITIAL_WIDTH,
-        INITIAL_HEIGHT,
-        1.0,
+        cpu_layout_size(INITIAL_WIDTH, INITIAL_HEIGHT, 1.0, 1.0),
         font_ctx,
         EmailAppearance::default(),
     )
@@ -2671,9 +2701,7 @@ fn prepare_email_html_with_font_ctx(
 fn prepare_email_html_at_with_font_ctx(
     html: &str,
     net_provider: Option<Arc<dyn NetProvider>>,
-    width: u32,
-    height: u32,
-    scale: f32,
+    size: (u32, u32, u32, u32, u32),
     font_ctx: parley::FontContext,
     appearance: EmailAppearance,
 ) -> Result<PreparedEmail, String> {
@@ -2693,7 +2721,12 @@ fn prepare_email_html_at_with_font_ctx(
         &html,
         DocumentConfig {
             image_decode_limits: Some(crate::remote::image_decode_limits()),
-            viewport: Some(Viewport::new(width, height, scale, appearance.scheme())),
+            viewport: Some(Viewport::new(
+                size.0,
+                size.1,
+                f32::from_bits(size.2),
+                appearance.scheme(),
+            )),
             ua_stylesheets: email_user_agent_sheets(),
             net_provider,
             abort_signal: Some(abort.0.as_ref().unwrap().signal.clone()),
@@ -2717,7 +2750,7 @@ fn prepare_email_html_at_with_font_ctx(
     embedded::prepare(&mut document);
     let mut appearance = AppearanceDocument::new(appearance);
     appearance.resolve(&mut document);
-    let links = collect_email_links(&document, width as f32 / scale);
+    let links = collect_email_links(&document, f32::from_bits(size.3));
     let plain_text = collect_plain_text(&document);
 
     if let Some(started) = started {
@@ -2737,13 +2770,7 @@ fn prepare_email_html_at_with_font_ctx(
         plain_text,
         notice,
         abort: abort.0.take(),
-        resolved_size: (
-            width,
-            height,
-            scale.to_bits(),
-            (width as f32 / scale).to_bits(),
-            (height as f32 / scale).to_bits(),
-        ),
+        resolved_size: size,
     })
 }
 

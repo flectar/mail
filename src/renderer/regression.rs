@@ -1963,16 +1963,66 @@ fn a_message_that_depends_on_the_height_follows_it() {
 }
 
 #[test]
-fn a_message_fitted_below_full_size_is_fitted_again() {
-    let html =
-        "<body style='margin:0'><div style='width:900px;height:80px'>Wide newsletter</div></body>";
-    let mut r = shown_at(html, EmailAppearance::default(), &[400]);
-    assert!(r.zoom < 1.0);
-    let layouts = r.layout_count;
-    r.set_visible_region(0.0, 361.0);
-    r.render_cpu_if_needed(520, 361, 1.0).unwrap();
-    assert!(r.layout_count > layouts);
-    assert!(view(&r) == view(&shown_at(html, EmailAppearance::default(), &[361])));
+fn a_message_zoomed_out_to_the_reader_follows_a_change_of_height() {
+    for (style, keeps_its_layout) in [("height:80px", true), ("height:20vh", false)] {
+        let html = format!(
+            "<body style='margin:0'><div style='width:900px;{style}'>Wide newsletter</div></body>"
+        );
+        for colors in [EmailAppearance::default(), adapted()] {
+            let mut r = shown_at(&html, colors, &[400]);
+            assert!(r.zoom < 1.0);
+            let layouts = r.layout_count;
+            r.set_visible_region(0.0, 361.0);
+            r.render_cpu_if_needed(520, 361, 1.0).unwrap();
+            assert_eq!(r.layout_count == layouts, keeps_its_layout, "{style}");
+            assert!(
+                view(&r) == view(&shown_at(&html, colors, &[361])),
+                "{style}"
+            );
+        }
+    }
+}
+
+/// A message shows with the layout it was prepared with. Only one that is
+/// wider than the reader is laid out a second time, zoomed out to it.
+#[test]
+fn opening_a_message_lays_it_out_once() {
+    let narrow = "<body><p>A message that wraps</p></body>";
+    let wide = "<body style='margin:0'><table width='600' style='width:600px;max-width:none'>\
+                <tr><td>Newsletter</td></tr></table></body>";
+    let mut r = GpuEmailRenderer::default();
+    r.set_auto_fit(true);
+    for scale in [1.0, 1.25, 1.5, 2.0] {
+        // The message before one doesn't pass its zoom on.
+        for (html, layouts) in [(narrow, 1), (wide, 2), (narrow, 1)] {
+            let before = r.layout_count;
+            r.prepare_for(593, 445, scale);
+            let email = r.prepare_email_html(html, false).unwrap();
+            r.set_email(email);
+            r.set_visible_region(0.0, 445.0);
+            r.render_cpu_if_needed(593, 445, scale)
+                .unwrap()
+                .expect("the message is painted");
+            assert_eq!(r.layout_count - before, layouts, "scale {scale}: {html}");
+            assert_eq!(r.zoom < 1.0, layouts == 2, "scale {scale}: {html}");
+        }
+    }
+}
+
+/// A reader that gets wider or narrower lays a message out once, too.
+#[test]
+fn a_message_that_fits_a_new_width_is_laid_out_once() {
+    let html = "<body style='margin:0'><p>A message that wraps</p>\
+                <a href='https://example.com'>A link</a></body>";
+    for colors in [EmailAppearance::default(), adapted()] {
+        let mut r = shown_at(html, colors, &[400]);
+        let layouts = r.layout_count;
+        r.render_cpu_if_needed(400, 400, 1.0).unwrap();
+        assert_eq!(r.layout_count, layouts + 1);
+        r.render_cpu_if_needed(520, 400, 1.0).unwrap();
+        assert_eq!(r.layout_count, layouts + 2);
+        assert!(view(&r) == view(&shown_at(html, colors, &[400])));
+    }
 }
 
 #[test]

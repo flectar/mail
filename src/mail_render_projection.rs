@@ -374,11 +374,18 @@ pub(super) fn apply_email(
     ui.set_selected_plain_text(crate::email_document::fallback(html).into());
     let (viewport_width, viewport_height) = email_viewport_size(host);
     let scale = host.window().scale_factor();
-    email_renderer.borrow_mut().preparation_viewport = (
-        (viewport_width as f32 * scale).ceil() as u32,
-        (viewport_height as f32 * scale).ceil() as u32,
-        scale,
-    );
+    email_renderer
+        .borrow_mut()
+        .prepare_for(viewport_width, viewport_height, scale);
+    // The GPU lays messages out for the reader's size to the fraction.
+    #[cfg(feature = "gpu-renderer")]
+    if use_wgpu && ui.get_email_viewport_width() > 1.0 {
+        email_renderer.borrow_mut().prepare_for_gpu(
+            ui.get_email_viewport_width(),
+            ui.get_email_viewport_height(),
+            scale,
+        );
+    }
     let bookmark = if same_message {
         email_renderer.borrow().selection_bookmark()
     } else {
