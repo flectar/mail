@@ -38,6 +38,7 @@ pub(super) fn fixture_mailboxes(messages: &[MailMessage]) -> Vec<MailboxEntry> {
             detail: "Account folders".to_owned(),
             avatar: avatar_initials(account),
             is_account: true,
+            spam_trash_overlap: 0,
             // A collapsed account adds up its folders' badges.
             count: 0,
         });
@@ -65,6 +66,7 @@ pub(super) fn fixture_mailboxes(messages: &[MailMessage]) -> Vec<MailboxEntry> {
                 detail: String::new(),
                 avatar: String::new(),
                 is_account: false,
+                spam_trash_overlap: 0,
                 count: u32::try_from(
                     account_messages()
                         .filter(|message| scope_matches(message, scope))
