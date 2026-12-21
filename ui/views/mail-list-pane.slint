@@ -1443,7 +1443,12 @@ export component MailListPane inherits FocusScope {
                                     && root.swipe-action-allowed(root.swipe-right-action, self.local-mail);
                                 property <int> exiting: 0;
                                 property <string> pending-action: "";
-                                property <length> raw-travel: self.swiping ? self.current-position.x - self.pressed-position.x : 0px;
+                                property <int> pending-email-id: -1;
+                                property <bool> pending-unread: false;
+                                property <bool> pending-starred: false;
+                                property <bool> triggered-in-swipe: false;
+                                property <length> last-travel: 0px;
+                                property <length> raw-travel: self.swiping && !self.triggered-in-swipe ? self.current-position.x - self.pressed-position.x : 0px;
                                 property <length> travel: self.exiting != 0
                                     ? (self.exiting < 0 ? -self.width : self.width)
                                     : clamp(
@@ -1451,14 +1456,46 @@ export component MailListPane inherits FocusScope {
                                         self.left-enabled ? -self.width : 0px,
                                         self.right-enabled ? self.width : 0px,
                                     );
-                                property <length> threshold: max(64px, self.width * 0.22);
+                                property <length> threshold: max(48px, self.width * 0.15);
+                                property <length> auto-threshold: self.width * 0.50;
                                 property <bool> armed: abs(self.travel) >= self.threshold;
                                 property <string> active-action: self.exiting != 0 ? self.pending-action
                                     : (mail-row.x < 0px ? root.swipe-left-action : root.swipe-right-action);
                                 enabled: self.exiting == 0 && (self.left-enabled || self.right-enabled);
                                 handle-swipe-left: self.left-enabled;
                                 handle-swipe-right: self.right-enabled;
+                                moved => {
+                                    if !self.swiping || self.triggered-in-swipe || self.exiting != 0 {
+                                        return;
+                                    }
+                                    let clamped = clamp(
+                                        self.current-position.x - self.pressed-position.x,
+                                        self.left-enabled ? -self.width : 0px,
+                                        self.right-enabled ? self.width : 0px,
+                                    );
+                                    self.last-travel = clamped;
+                                    if self.width > 0px && abs(clamped) >= self.auto-threshold {
+                                        self.triggered-in-swipe = true;
+                                        self.last-travel = 0px;
+                                        let action = clamped < 0px ? root.swipe-left-action : root.swipe-right-action;
+                                        if action == "archive" || action == "trash" || action == "spam" {
+                                            self.pending-action = action;
+                                            self.pending-email-id = entry.email.id;
+                                            self.pending-unread = entry.email.unread;
+                                            self.pending-starred = entry.email.starred;
+                                            self.exiting = clamped < 0px ? -1 : 1;
+                                        } else {
+                                            root.perform-swipe-action(entry.email.id, entry.email.unread, entry.email.starred, action);
+                                        }
+                                    }
+                                }
                                 swiped => {
+                                    let already = self.triggered-in-swipe;
+                                    self.triggered-in-swipe = false;
+                                    self.last-travel = 0px;
+                                    if already || self.exiting != 0 {
+                                        return;
+                                    }
                                     let delta = self.current-position.x - self.pressed-position.x;
                                     let clamped = clamp(
                                         delta,
@@ -1469,7 +1506,28 @@ export component MailListPane inherits FocusScope {
                                         let action = clamped < 0px ? root.swipe-left-action : root.swipe-right-action;
                                         if action == "archive" || action == "trash" || action == "spam" {
                                             self.pending-action = action;
+                                            self.pending-email-id = entry.email.id;
+                                            self.pending-unread = entry.email.unread;
+                                            self.pending-starred = entry.email.starred;
                                             self.exiting = clamped < 0px ? -1 : 1;
+                                        } else {
+                                            root.perform-swipe-action(entry.email.id, entry.email.unread, entry.email.starred, action);
+                                        }
+                                    }
+                                }
+                                cancelled => {
+                                    let already = self.triggered-in-swipe;
+                                    let prior = self.last-travel;
+                                    self.triggered-in-swipe = false;
+                                    self.last-travel = 0px;
+                                    if !already && self.exiting == 0 && self.width > 0px && abs(prior) >= self.auto-threshold {
+                                        let action = prior < 0px ? root.swipe-left-action : root.swipe-right-action;
+                                        if action == "archive" || action == "trash" || action == "spam" {
+                                            self.pending-action = action;
+                                            self.pending-email-id = entry.email.id;
+                                            self.pending-unread = entry.email.unread;
+                                            self.pending-starred = entry.email.starred;
+                                            self.exiting = prior < 0px ? -1 : 1;
                                         } else {
                                             root.perform-swipe-action(entry.email.id, entry.email.unread, entry.email.starred, action);
                                         }
@@ -1481,20 +1539,27 @@ export component MailListPane inherits FocusScope {
                                     running: row-swipe.exiting != 0;
                                     triggered => {
                                         let action = row-swipe.pending-action;
+                                        let id = row-swipe.pending-email-id;
+                                        let unread = row-swipe.pending-unread;
+                                        let starred = row-swipe.pending-starred;
                                         row-swipe.exiting = 0;
                                         row-swipe.pending-action = "";
-                                        root.perform-swipe-action(entry.email.id, entry.email.unread, entry.email.starred, action);
+                                        row-swipe.pending-email-id = -1;
+                                        row-swipe.triggered-in-swipe = false;
+                                        if id >= 0 && action != "" {
+                                            root.perform-swipe-action(id, unread, starred, action);
+                                        }
                                     }
                                 }
 
-                                if !entry.is_header && (row-swipe.travel != 0px || mail-row.x != 0px) : Rectangle {
+                                if !entry.is_header && (row-swipe.travel != 0px || mail-row.x != 0px) : swipe-backdrop := Rectangle {
+                                    property <bool> engaged: row-swipe.armed || row-swipe.exiting != 0;
                                     width: parent.width;
                                     height: parent.height;
                                     border-radius: mail-row.border-radius;
                                     clip: true;
-                                    background: root.swipe-action-color(row-swipe.active-action);
-                                    opacity: row-swipe.armed || row-swipe.exiting != 0 ? 1 : 0.65;
-                                    animate opacity { duration: 100ms; enabled: MotionSettings.enabled; }
+                                    background: self.engaged ? root.swipe-action-color(row-swipe.active-action) : root.muted-control-bg;
+                                    animate background { duration: 100ms; enabled: MotionSettings.enabled; }
 
                                     HorizontalLayout {
                                         x: mail-row.x < 0px ? parent.width - self.preferred-width - 20px : 20px;
@@ -1509,12 +1574,12 @@ export component MailListPane inherits FocusScope {
                                                 width: 20px;
                                                 height: 20px;
                                                 source: root.swipe-action-icon(row-swipe.active-action, entry.email.unread, entry.email.starred);
-                                                colorize: #ffffff;
+                                                colorize: swipe-backdrop.engaged ? #ffffff : root.secondary-text;
                                             }
                                         }
                                         Text {
                                             text: root.swipe-action-label(row-swipe.active-action, entry.email.unread, entry.email.starred);
-                                            color: #ffffff;
+                                            color: swipe-backdrop.engaged ? #ffffff : root.secondary-text;
                                             font-size: TypeScale.body;
                                             font-weight: 600;
                                             vertical-alignment: center;

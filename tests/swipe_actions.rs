@@ -144,9 +144,9 @@ fn swipe_left_and_right_fire_expected_actions() {
         });
     }
 
-    // Short swipe (< 22% threshold) should NOT fire anything.
+    // Short swipe (< 15% threshold) should NOT fire anything.
     fired.borrow_mut().clear();
-    drag(&window, 240.0, 200.0, 120.0);
+    drag(&window, 240.0, 210.0, 120.0);
     std::thread::sleep(std::time::Duration::from_millis(220));
     slint::platform::update_timers_and_animations();
     assert!(fired.borrow().is_empty(), "short swipe should cancel");
@@ -202,6 +202,28 @@ fn swipe_left_and_right_fire_expected_actions() {
         *fired.borrow(),
         vec![(20, "archive".to_string())],
         "fast diagonal horizontal swipe left in scrollable list should trigger swipe, not scroll"
+    );
+
+    // Slow deep drag past 50% (>195px on 390px row) must trigger the action
+    // regardless of speed and must not double-fire on release.
+    fired.borrow_mut().clear();
+    drag_arc(&window, 340.0, 80.0, 120.0, 0.0, 35);
+    std::thread::sleep(std::time::Duration::from_millis(220));
+    slint::platform::update_timers_and_animations();
+    assert_eq!(
+        *fired.borrow(),
+        vec![(10, "archive".to_string())],
+        "slow >50% drag should trigger archive once without double-firing"
+    );
+
+    // Slow deep drag RIGHT past 50% must trigger toggle_read once without double-firing.
+    fired.borrow_mut().clear();
+    drag_arc(&window, 50.0, 310.0, 120.0, 0.0, 35);
+    slint::platform::update_timers_and_animations();
+    assert_eq!(
+        *fired.borrow(),
+        vec![(10, "toggle_read".to_string())],
+        "slow >50% drag right should trigger toggle_read once without double-firing"
     );
 
     // Vertical scroll drag (mostly vertical with slight horizontal drift) must scroll
