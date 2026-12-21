@@ -758,7 +758,8 @@ fn copy_composer(from: &ComposerUi<'_>, to: &ComposerUi<'_>) {
     to.set_account_id(from.get_account_id());
     to.set_from_label(from.get_from_label());
     to.set_attachments(from.get_attachments());
-    to.set_attachment_summary(from.get_attachment_summary());
+    to.set_attachment_count(from.get_attachment_count());
+    to.set_attachment_size(from.get_attachment_size());
     to.set_attaching_files(from.get_attaching_files());
     to.set_links(from.get_links());
     to.set_link_sharing(from.get_link_sharing());

@@ -1,23 +1,27 @@
 //! What the composer's Send button needs: someone to send to, not text. And
 //! the bar's buttons stay apart at any window width, with Save draft under
-//! More options when the bar has no room for it (#1175).
+//! More options when the bar has no room for it (#1175). Beside the paperclip
+//! the bar counts the attached files, and each file's chip gives its format
+//! and size, in words the UI's language has (#1255).
 use i_slint_core::accessibility::{AccessibilityAction, AccessibleStringProperty};
 use i_slint_core::item_tree::ItemRc;
 use i_slint_core::items::AccessibleRole;
 use i_slint_core::window::WindowInner;
-use slint::ComponentHandle;
 use slint::platform::{
     Platform, PointerEventButton, WindowAdapter, WindowEvent,
     software_renderer::{MinimalSoftwareWindow, RepaintBufferType},
 };
+use slint::{ComponentHandle, ModelRc, VecModel};
 use std::{cell::Cell, ops::ControlFlow, rc::Rc, time::Duration};
 
 slint::slint! {
     #[edition = "1.19"]
     #[library_path(look) = "ui/looks/flectar"]
     import { EmailComposer } from "../ui/components/email-composer.slint";
+    import { ComposeAttachment } from "../ui/models.slint";
     export { MotionSettings } from "../ui/design-system.slint";
     export { AccountMailPreferences } from "../ui/components/account-mail-preferences.slint";
+    export { ComposeAttachment }
 
     export component SendingHarness inherits Window {
         preferred-width: 900px;
@@ -29,6 +33,9 @@ slint::slint! {
         in-out property <string> body;
         in-out property <int> sent;
         in-out property <int> saved;
+        in-out property <[ComposeAttachment]> attachments;
+        in-out property <int> attachment-count;
+        in-out property <string> attachment-size;
 
         EmailComposer {
             width: parent.width;
@@ -40,6 +47,9 @@ slint::slint! {
             bcc <=> root.bcc;
             subject <=> root.subject;
             body <=> root.body;
+            attachments: root.attachments;
+            attachment-count: root.attachment-count;
+            attachment-size: root.attachment-size;
             submit(send-now) => {
                 if send-now {
                     root.sent += 1;
@@ -284,4 +294,42 @@ fn save_draft_stays_in_the_bar_while_it_fits() {
         menu_entry(harness.ui.window(), "Save draft").is_none(),
         "More options doesn't list it twice"
     );
+}
+
+#[test]
+fn the_bar_and_each_chip_word_the_attached_files() {
+    let harness = Harness::new();
+    let ui = &harness.ui;
+    let file = |name: &str, format: &str, size: &str| ComposeAttachment {
+        name: name.into(),
+        format: format.into(),
+        size: size.into(),
+    };
+    let attach = |files: Vec<ComposeAttachment>, size: &str| {
+        ui.set_attachment_count(i32::try_from(files.len()).unwrap());
+        ui.set_attachment_size(size.into());
+        ui.set_attachments(ModelRc::new(VecModel::from(files)));
+        harness.settle();
+    };
+
+    attach(
+        vec![file("report.pdf", "PDF", "1.5\u{a0}MB")],
+        "1.5\u{a0}MB",
+    );
+    assert!(find(ui.window(), "1 file · 1.5\u{a0}MB").is_some());
+    assert!(find(ui.window(), "PDF · 1.5\u{a0}MB").is_some());
+
+    attach(
+        vec![
+            file("report.pdf", "PDF", "1.5\u{a0}MB"),
+            file("README", "", "900\u{a0}B"),
+        ],
+        "1.5\u{a0}MB",
+    );
+    assert!(find(ui.window(), "2 files · 1.5\u{a0}MB").is_some());
+    // A name without an extension has no format to give, so the chip words the file.
+    assert!(find(ui.window(), "FILE · 900\u{a0}B").is_some());
+
+    attach(Vec::new(), "0\u{a0}B");
+    assert!(find(ui.window(), "2 files · 1.5\u{a0}MB").is_none());
 }
