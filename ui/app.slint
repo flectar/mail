@@ -1382,6 +1382,7 @@ export component AppWindow inherits Window {
     callback send_trash_cancelled();
     callback set_email_checked(int, bool);
     callback set_all_emails_checked(bool);
+    callback check_email_range(int, int, int);
     callback toggle_mail_label(int, bool);
     callback save_mail_label(int, int, string, color, bool, int);
     callback delete_mail_label(int);
@@ -2746,6 +2747,7 @@ export component AppWindow inherits Window {
             }
             set_email_checked(id, checked) => { root.set_email_checked(id, checked); }
             set_all_emails_checked(checked) => { root.set_all_emails_checked(checked); }
+            check_email_range(anchor, target, previous) => { root.check_email_range(anchor, target, previous); }
             toggle_mail_label(id, applied) => { root.toggle_mail_label(id, applied); }
             save_mail_label(id, account-id, name, color, global, parent-id) => {
                 root.save_mail_label(id, account-id, name, color, global, parent-id);
