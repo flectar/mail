@@ -3594,7 +3594,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             Local::now().date_naive(),
         );
         apply_contact_rows(&app, &contacts_for_dates);
-        files_controller::refresh_dates(&app);
+        files_controller::refresh_words(&app);
         #[cfg(desktop)]
         {
             let today = Local::now().date_naive();
