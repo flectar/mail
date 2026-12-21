@@ -310,6 +310,7 @@ fixture_row!(AccountRow {
     provider_calendar_error,
     carddav_connected,
     carddav_google,
+    outlook_contacts,
     carddav_enabled,
     carddav_status,
     carddav_url,
@@ -327,7 +328,8 @@ fixture_row!(CalendarConnectionRow {
     calendar_name,
     calendar_count,
     enabled,
-    error
+    error,
+    switches_to_jmap
 });
 fixture_row!(MailProfileRow {
     id,
@@ -455,6 +457,7 @@ fn apply(app: &AppWindow) {
     app.set_sidebar_rows(FixtureValue::read(&data["sidebar_rows"]));
     app.set_connected_accounts(FixtureValue::read(&data["connected_accounts"]));
     app.set_mail_profiles(FixtureValue::read(&data["mail_profiles"]));
+    show_profile_menu(app);
     app.global::<ReaderUi>()
         .set_mail_labels(FixtureValue::read(&data["ReaderUi.mail_labels"]));
     app.global::<ReaderUi>()

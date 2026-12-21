@@ -85,18 +85,17 @@ impl Core {
         let identities = match account.mail_protocol {
             MailProtocol::Gmail => self.gmail_sender_identities(&account).await?,
             MailProtocol::Jmap => {
-                let secret = crate::accounts::credentials::load_async(
-                    self.credentials.clone(),
-                    account.id,
-                    crate::accounts::credentials::Slot::Password,
-                )
-                .await?;
-                let connected = crate::jmap::client::connect(&account, &secret).await?;
+                let connected =
+                    crate::jmap::client::connect_signed_in(&self.db, &self.credentials, &account)
+                        .await?;
                 jmap_sender_identities(&account, &connected).await?
             }
             // SMTP servers publish no identity list, and Flectar Mail doesn't
             // read one from Exchange yet.
-            MailProtocol::Imap | MailProtocol::Pop3 | MailProtocol::Exchange => {
+            MailProtocol::Imap
+            | MailProtocol::Pop3
+            | MailProtocol::Exchange
+            | MailProtocol::Graph => {
                 vec![primary_identity(&account)]
             }
             // It has no address to send from.
@@ -451,7 +450,9 @@ pub fn manual_identity_policy(account: &AccountConfig) -> ManualIdentityPolicy {
 
 pub(crate) fn manual_identity_policy_for(protocol: MailProtocol) -> ManualIdentityPolicy {
     match protocol {
-        MailProtocol::Gmail | MailProtocol::Local => ManualIdentityPolicy::Never,
+        MailProtocol::Gmail | MailProtocol::Graph | MailProtocol::Local => {
+            ManualIdentityPolicy::Never
+        }
         MailProtocol::Jmap => ManualIdentityPolicy::WithinWildcard,
         MailProtocol::Imap | MailProtocol::Pop3 | MailProtocol::Exchange => {
             ManualIdentityPolicy::Any

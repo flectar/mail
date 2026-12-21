@@ -209,6 +209,15 @@ pub(crate) fn conversation_left(id: u64) {
     close(id);
 }
 
+/// Close every conversation's window, as the mail database starts over
+/// (#948): a window names its conversation by the numbers of rows that are
+/// other rows' in the new database.
+pub(super) fn close_all() {
+    for reader in all() {
+        close(reader.id);
+    }
+}
+
 // ---- Opening and closing ----------------------------------------------------
 
 /// Open the list's conversation with row id `row_id` in a window of its own,
@@ -217,6 +226,13 @@ fn open(row_id: i32) {
     let Some(windows) = registry() else {
         return;
     };
+    // Before the launch has the mail open, the list shows the rows the last
+    // run left, and nothing can load their conversations. By the time
+    // something can, their numbers may name other conversations: the
+    // database may have started over (#948).
+    if windows.state.borrow().core.is_none() {
+        return;
+    }
     let (row, scope) = {
         let state = windows.state.borrow();
         let Some(row) = state.messages.iter().find(|row| row.id == row_id).cloned() else {
@@ -916,7 +932,7 @@ fn minimized_changed(id: u64, minimized: bool) {
     };
     let host = reader.reader(&app);
     if minimized {
-        host.ui().set_email_tiles(ModelRc::default());
+        release_email_tiles(&host);
     } else {
         let (width, height) = email_viewport_size(&host);
         let frame = reader.renderer.borrow_mut().render_cpu_if_needed(

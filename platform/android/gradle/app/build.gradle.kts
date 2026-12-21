@@ -20,7 +20,18 @@ android {
             .orElse("0.1.0").get()
     }
 
+    // Without these, AGP compiles for Java 8, which javac 21 calls obsolete.
+    // The release jobs run on JDK 21, so a toolchain would need a JDK 17
+    // installed or downloaded as well.
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
+    }
+
     sourceSets["main"].jniLibs.srcDir(repositoryAndroidTarget.dir("gradle-jni"))
+    // Rust embeds Slint's input view in its own DEX. Compile the same source
+    // in the test APK so we can exercise its InputConnection without an account.
+    sourceSets["androidTest"].java.srcDir("../../../../crates/i-slint-backend-android-activity/java")
     sourceSets["main"].res.srcDir(layout.buildDirectory.dir("generated/flectar-res"))
     sourceSets["main"].assets.srcDirs(
         "../../assets",
@@ -41,6 +52,17 @@ android {
                 keyPassword = providers.environmentVariable("FLECTAR_ANDROID_KEY_PASSWORD").get()
             }
         }
+    }
+
+    // Lint fails the build on errors. The baseline only keeps the existing
+    // warnings out of the report.
+    // https://developer.android.com/studio/write/lint#snapshot
+    lint {
+        baseline = file("lint-baseline.xml")
+        abortOnError = true
+        // Their messages name the newest versions, so a baseline can't hold
+        // them. Keeping versions current is left to dependency updates.
+        disable += setOf("GradleDependency", "AndroidGradlePluginVersion")
     }
 
     buildTypes {
@@ -67,11 +89,16 @@ val generatePdfiumLicenseAssets by tasks.registering(Copy::class) {
         include("*/pdfium-licenses/**")
     }
 }
-val verifyPdfiumRuntime by tasks.registering {
+val verifyNativeLibraries by tasks.registering {
     doLast {
         fileTree(repositoryAndroidTarget.dir("gradle-jni")).matching {
             include("*/libflectar_mail_android.so")
         }.forEach { appLibrary ->
+            // Every launcher entry in the manifest names this library, which
+            // starts the app's (entry.c).
+            check(appLibrary.resolveSibling("libflectar_mail_entry.so").isFile) {
+                "Missing the library NativeActivity starts for ${appLibrary.parentFile.name}; run scripts/build-android-libraries.sh."
+            }
             check(appLibrary.resolveSibling("libpdfium.so").isFile) {
                 "Missing bundled PDFium for ${appLibrary.parentFile.name}; run scripts/stage-pdfium.py for this ABI."
             }
@@ -82,7 +109,7 @@ val verifyPdfiumRuntime by tasks.registering {
     }
 }
 tasks.named("preBuild").configure {
-    dependsOn(generateFlectarLicenseAssets, generatePdfiumLicenseAssets, verifyPdfiumRuntime)
+    dependsOn(generateFlectarLicenseAssets, generatePdfiumLicenseAssets, verifyNativeLibraries)
 }
 
 dependencies {

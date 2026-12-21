@@ -128,6 +128,13 @@ const MIGRATIONS: &[Migration] = &[
     Migration::Plain(include_str!("migrations/103_ledger_new_mail.sql")),
     Migration::Plain(include_str!("migrations/104_files_of_drafts.sql")),
     Migration::Plain(include_str!("migrations/105_reply_to.sql")),
+    Migration::TableRebuild(include_str!("migrations/106_graph_mail.sql")),
+    Migration::Plain(include_str!(
+        "migrations/107_notification_preview_waited.sql"
+    )),
+    Migration::Plain(include_str!("migrations/108_graph_contacts.sql")),
+    Migration::Plain(include_str!("migrations/109_pop3_retrieved_in.sql")),
+    Migration::Plain(include_str!("migrations/110_gmail_history_threads.sql")),
 ];
 pub const LATEST_VERSION: i64 = MIGRATIONS.len() as i64;
 
@@ -458,8 +465,8 @@ pub fn run(conn: &mut Connection) -> Result<()> {
     upgrade_to(conn, LATEST_VERSION)
 }
 
-/// A store left at `version` by an older build.
-#[cfg(test)]
+/// Bring a store to `version` and no further: the schema an older build
+/// left a store at.
 pub(crate) fn run_to(conn: &mut Connection, version: i64) -> Result<()> {
     upgrade_to(conn, version)
 }
@@ -680,6 +687,7 @@ mod tests {
             "ews_folders",
             "ews_sync_state",
             "folders",
+            "gmail_history_threads",
             "gmail_labels",
             "gmail_sync_state",
             "html_bodies_to_read_again",
@@ -2073,6 +2081,7 @@ mod tests {
             (3, "generic", "password", "pop3"),
             (4, "gmail", "oauth2", "gmail"),
             (5, "microsoft", "oauth2", "imap"),
+            (6, "microsoft", "oauth2", "graph"),
         ] {
             insert(id, provider, auth, protocol).unwrap();
         }
@@ -2083,6 +2092,8 @@ mod tests {
             (13, "microsoft", "oauth2", "jmap"),
             (14, "microsoft", "oauth2", "pop3"),
             (15, "generic", "password", "smtp"),
+            (16, "generic", "oauth2", "graph"),
+            (17, "microsoft", "password", "graph"),
         ] {
             assert!(
                 insert(id, provider, auth, protocol).is_err(),
@@ -2100,6 +2111,91 @@ mod tests {
             )
             .is_err(),
             "settings are always written explicitly"
+        );
+    }
+
+    #[test]
+    fn graph_upgrade_preserves_existing_accounts_and_mail() {
+        let mut conn = staged(105);
+        seed_mail_graph(&conn);
+        conn.execute_batch(
+            r#"UPDATE messages SET reply_to = '[{"email":"team@example.test"}]' WHERE id = 1;
+             INSERT INTO pending_actions (account_id, kind, message_id, thread_id, payload, created_at)
+               VALUES (1, 'star', 1, 1, '{}', 1);
+             INSERT INTO accounts (
+                email, provider, auth_kind, mail_protocol, username, ews_url, incoming_host,
+                incoming_port, smtp_host, smtp_port, created_at, settings_json
+             ) VALUES
+                ('work@example.test', 'microsoft', 'oauth2', 'imap', 'me', '', 'imap', 993, 'smtp', 587, 1, '{}'),
+                ('home@example.test', 'generic', 'password', 'exchange', 'me', 'https://home.test/EWS/Exchange.asmx', '', 0, '', 0, 2, '{}');
+             CREATE TEMP TABLE old_accounts AS SELECT * FROM accounts;"#,
+        )
+        .unwrap();
+        let before = account_dependents(&conn);
+        upgrade_to(&mut conn, 106).unwrap();
+        assert_eq!(account_dependents(&conn), before);
+        assert_eq!(foreign_key_violations(&conn).unwrap(), 0);
+        let lost: i64 = conn
+            .query_row(
+                "SELECT count(*) FROM (SELECT * FROM old_accounts EXCEPT SELECT * FROM accounts)",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(lost, 0);
+        let recipient: String = conn
+            .query_row(
+                "SELECT json_extract(m.reply_to, '$[0].email')
+                 FROM pending_actions a JOIN messages m ON m.id = a.message_id
+                 WHERE a.kind = 'star' AND m.uid = 7 AND m.graph_draft_key IS NULL",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(recipient, "team@example.test");
+        conn.prepare("SELECT * FROM directory_accounts").unwrap();
+    }
+
+    #[test]
+    fn graph_contacts_upgrade_keeps_dav_credentials_settings_and_pending_work() {
+        let mut conn = staged(107);
+        seed_mail_graph(&conn);
+        conn.execute_batch(
+            "INSERT INTO carddav_config
+                (account_id,base_url,username,principal_url,home_set_url,enabled,last_error,kind)
+             VALUES (1,'https://dav.example/','me','/me','/books',0,'offline','google');
+             INSERT INTO carddav_addressbooks (id,account_id,url,sync_token,is_default)
+             VALUES (1,1,'https://dav.example/book','cursor',1);
+             INSERT INTO carddav_objects (id,addressbook_id,href,etag,dirty,revision)
+             VALUES (1,1,'contact.vcf','tag',1,3);",
+        )
+        .unwrap();
+        run(&mut conn).unwrap();
+        let config = crate::db::repo::carddav::get_config(&conn, 1)
+            .unwrap()
+            .unwrap();
+        assert_eq!(config.kind, crate::models::CardDavKind::Google);
+        assert!(!config.enabled);
+        assert_eq!(config.last_error.as_deref(), Some("offline"));
+        assert_eq!(config.principal_url.as_deref(), Some("/me"));
+        assert_eq!(
+            crate::db::repo::carddav::sync_state(&conn, 1)
+                .unwrap()
+                .1
+                .as_deref(),
+            Some("cursor")
+        );
+        let work = crate::db::repo::carddav::pending_uploads(&conn, 1).unwrap();
+        assert_eq!(work[0].revision, 3);
+        assert!(
+            conn.execute("UPDATE carddav_config SET kind='unknown'", [])
+                .is_err()
+        );
+        conn.execute("DELETE FROM accounts WHERE id=1", []).unwrap();
+        assert!(
+            crate::db::repo::carddav::get_config(&conn, 1)
+                .unwrap()
+                .is_none()
         );
     }
 
@@ -3260,5 +3356,41 @@ mod tests {
             ids("SELECT message_id FROM bodies_to_read_again ORDER BY message_id"),
             [2]
         );
+    }
+
+    #[test]
+    fn gmail_history_upgrade_keeps_notification_preview_deadlines() {
+        let mut conn = staged(109);
+        seed_mail_graph(&conn);
+        conn.execute(
+            "INSERT INTO notification_outbox (
+               account_id, message_id, notified_message_id, preview_deadline, created_at
+             ) VALUES (1, 1, 1, 42, 0)",
+            [],
+        )
+        .unwrap();
+        upgrade_to(&mut conn, 110).unwrap();
+        let deadline: i64 = conn
+            .query_row(
+                "SELECT preview_deadline FROM notification_outbox WHERE message_id = 1",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(deadline, 42);
+        conn.execute(
+            "INSERT INTO gmail_history_threads (account_id, thread_id) VALUES (1, 't1')",
+            [],
+        )
+        .unwrap();
+        assert_eq!(foreign_key_violations(&conn).unwrap(), 0);
+        conn.execute("DELETE FROM accounts WHERE id = 1", [])
+            .unwrap();
+        let left: i64 = conn
+            .query_row("SELECT COUNT(*) FROM gmail_history_threads", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert_eq!(left, 0);
     }
 }

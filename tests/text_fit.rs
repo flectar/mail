@@ -20,8 +20,8 @@ use flectar_mail::{
     ContactValueRow, EmailRow, ImportAccountRow, ImportFailureRow, ImportFindingRow,
     ImportProfileRow, LocalizedMessage, MailAttachment, MailAttachments, MailLabelRow,
     MailListEntry, MailProfileRow, MailboxRole, MailboxRow, MotionSettings, ProfileMemberRow,
-    ReaderUi, SidebarRow, SidebarRowKind, SidebarViewChoice, SidebarViewsUi, SidebarVisibility,
-    StorageUsageRow, ThreadMessageRow,
+    ProfileMenu, ReaderUi, SidebarRow, SidebarRowKind, SidebarViewChoice, SidebarViewsUi,
+    SidebarVisibility, StorageUsageRow, ThreadMessageRow,
 };
 use i_slint_core::accessibility::{
     AccessibilityAction, AccessibleStringProperty, SupportedAccessibilityAction,
@@ -110,6 +110,7 @@ fn calendar(
         calendar_count,
         enabled,
         error: error.into(),
+        switches_to_jmap: false,
     }
 }
 
@@ -375,6 +376,19 @@ fn work_profile() -> MailProfileRow {
     }
 }
 
+/// Lists the profiles in the profile switcher's menu, as the app does when
+/// the profiles or the one in view change.
+fn show_profile_menu(app: &AppWindow) {
+    let active = app.get_active_mail_profile().id;
+    let menu = app.global::<ProfileMenu>();
+    let entries = app
+        .get_mail_profiles()
+        .iter()
+        .map(|profile| menu.invoke_entry(profile, active.clone()))
+        .collect();
+    menu.set_entries(model(entries));
+}
+
 fn apply_fixture(app: &AppWindow) {
     app.global::<MotionSettings>().set_enabled(false);
     // Linux shows the app icon card with its longest description and note.
@@ -405,6 +419,7 @@ fn apply_fixture(app: &AppWindow) {
     app.set_startup_hydrated(true);
     app.set_connected_accounts(model(accounts()));
     app.set_mail_profiles(model(vec![work_profile()]));
+    show_profile_menu(app);
     // The profile editor's checklist; the app fills it as the editor opens.
     app.set_profile_members(model(
         accounts()
@@ -750,6 +765,7 @@ fn reset(app: &AppWindow) {
     app.set_active_view("mail".into());
     app.set_mail_sidebar_collapsed(false);
     app.set_active_mail_profile(MailProfileRow::default());
+    show_profile_menu(app);
     app.invoke_close_settings();
     app.set_settings_open_account(-1);
     app.global::<AccountMailPreferences>().set_account_id(-1);
@@ -1010,6 +1026,7 @@ fn states() -> Vec<State> {
             desktop_only: true,
             ..state("profile menu with a profile", |app| {
                 app.set_active_mail_profile(work_profile());
+                show_profile_menu(app);
                 press(app, "Profile");
             })
         },

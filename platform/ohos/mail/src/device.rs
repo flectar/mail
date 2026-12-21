@@ -53,6 +53,16 @@ fn kind() -> Option<String> {
     unsafe { text(OH_GetDeviceType()) }
 }
 
+/// Whether this device lists its installed system fonts in Settings and the
+/// composer by family name: the 2in1 desktop form factor reads them from
+/// `/system/fonts` like a desktop.
+pub(super) fn lists_installed_fonts() -> bool {
+    // SAFETY: the call takes nothing and returns null or a NUL-terminated
+    // string that the system keeps.
+    let kind = unsafe { text(OH_GetDeviceType()) };
+    matches!(kind.as_deref(), Some("2in1"))
+}
+
 /// A system string without surrounding space, if it says anything.
 ///
 /// # Safety

@@ -87,6 +87,15 @@ pub fn list_configs(conn: &Connection) -> Result<Vec<AccountConfig>> {
     Ok(rows)
 }
 
+/// When the account was added to this device.
+pub fn created_at(conn: &Connection, id: i64) -> Result<i64> {
+    Ok(conn.query_row(
+        "SELECT created_at FROM accounts WHERE id = ?1",
+        params![id],
+        |row| row.get(0),
+    )?)
+}
+
 pub fn get_config(conn: &Connection, id: i64) -> Result<Option<AccountConfig>> {
     let mut stmt = conn.prepare(
         "SELECT id, email, display_name, name, avatar_url, provider, auth_kind,
@@ -137,27 +146,38 @@ pub fn find_by_mailbox(conn: &Connection, email: &str) -> Result<Option<Account>
     }
 }
 
-/// The account whose OAuth sign-in `config` uses: its own, or for a
-/// Microsoft 365 shared mailbox, the Outlook account it was added from.
-/// That account keeps the only tokens, refreshed for both.
+/// The account whose sign-in `config` uses: its own, or for a shared
+/// mailbox, the account it was added from. That account keeps the only
+/// tokens, refreshed for both, or for JMAP the only password.
 pub fn token_owner(conn: &Connection, config: &AccountConfig) -> Result<i64> {
+    Ok(sign_in_owner(conn, config)?.map_or(config.id, |owner| owner.id))
+}
+
+/// For a shared mailbox, the account whose sign-in opens it, or `None` for
+/// any other account.
+pub fn sign_in_owner(conn: &Connection, config: &AccountConfig) -> Result<Option<AccountConfig>> {
     let Some(owner) = config.shared_mailbox_owner() else {
-        return Ok(config.id);
+        return Ok(None);
+    };
+    let kind = if config.mail_protocol == MailProtocol::Jmap {
+        "JMAP"
+    } else {
+        "Outlook"
     };
     list_configs(conn)?
-        .iter()
+        .into_iter()
         .find(|account| account.opens_shared_mailbox(config))
-        .map(|account| account.id)
+        .map(Some)
         .ok_or_else(|| {
             crate::error::CoreError::Other(format!(
-                "{} opens with the Outlook account {owner}, which isn't on this device. Add {owner} to open it.",
+                "{} opens with the {kind} account {owner}, which isn't on this device. Add {owner} to open it.",
                 config.email
             ))
         })
 }
 
-/// The shared mailboxes added from the Outlook account `owner`, which open
-/// with its sign-in, in the order of the account list.
+/// The shared mailboxes added from the account `owner`, which open with its
+/// sign-in, in the order of the account list.
 pub fn shared_mailboxes_of(conn: &Connection, owner: &AccountConfig) -> Result<Vec<AccountConfig>> {
     Ok(list_configs(conn)?
         .into_iter()
@@ -203,6 +223,39 @@ pub struct NewAccount<'a> {
     pub smtp_port: u16,
 }
 
+/// The key in `app_settings` of the highest number of an account that a
+/// start over could not keep (`crate::start_over`).
+pub(crate) const NUMBERS_TAKEN: &str = "accounts.numbers_taken";
+
+/// The number a new account gets: the one above every account's, as SQLite
+/// would give it, above every number of an account that a start over could
+/// not keep, and above that of every account whose removal has not come to
+/// its end. What such an account left outside the store is named by its
+/// number until a launch has removed it, and what is left to do of a removal
+/// is done to whatever account has the number then.
+pub(super) fn next_id(conn: &Connection) -> Result<i64> {
+    Ok(conn.query_row(
+        "SELECT MAX(COALESCE((SELECT MAX(id) FROM accounts), 0),
+                    COALESCE((SELECT CAST(value AS INTEGER) FROM app_settings
+                              WHERE key = ?1), 0),
+                    COALESCE((SELECT MAX(account_id) FROM cross_store_operations
+                              WHERE kind = 'remove_account'), 0)) + 1",
+        [NUMBERS_TAKEN],
+        |row| row.get(0),
+    )?)
+}
+
+/// No new account gets a number up to `number` from now on.
+pub(crate) fn numbers_taken_up_to(conn: &Connection, number: i64) -> Result<()> {
+    conn.execute(
+        "INSERT INTO app_settings (key, value) VALUES (?1, ?2)
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value
+         WHERE CAST(excluded.value AS INTEGER) > CAST(app_settings.value AS INTEGER)",
+        params![NUMBERS_TAKEN, number.to_string()],
+    )?;
+    Ok(())
+}
+
 pub fn insert(conn: &Connection, a: &NewAccount, settings: &AccountSettings) -> Result<i64> {
     insert_with_sync_state(conn, a, settings, "idle")
 }
@@ -218,9 +271,11 @@ pub fn insert_with_sync_state(
     // the UI must not offer a mutation the server may reject. Other
     // protocols validate the operation when it is attempted.
     let can_create_top_level_mailbox = match a.mail_protocol {
-        MailProtocol::Gmail | MailProtocol::Imap | MailProtocol::Pop3 | MailProtocol::Exchange => {
-            true
-        }
+        MailProtocol::Gmail
+        | MailProtocol::Imap
+        | MailProtocol::Pop3
+        | MailProtocol::Exchange
+        | MailProtocol::Graph => true,
         MailProtocol::Jmap => false,
         MailProtocol::Local => {
             return Err(crate::error::CoreError::Other(
@@ -228,14 +283,15 @@ pub fn insert_with_sync_state(
             ));
         }
     };
+    let id = next_id(conn)?;
     conn.execute(
         "INSERT INTO accounts (email, display_name, avatar_url, provider, auth_kind, mail_protocol, username,
                                jmap_url, jmap_account_id, ews_url,
                                incoming_host, incoming_port, smtp_host, smtp_port, created_at,
                                sort_order, settings_json, sync_state,
-                               can_create_top_level_mailbox)
+                               can_create_top_level_mailbox, id)
          VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,
-                 COALESCE((SELECT MAX(sort_order) + 1 FROM accounts), 0), ?16, ?17, ?18)",
+                 COALESCE((SELECT MAX(sort_order) + 1 FROM accounts), 0), ?16, ?17, ?18, ?19)",
         params![
             a.email,
             a.display_name,
@@ -255,6 +311,7 @@ pub fn insert_with_sync_state(
             settings_json,
             sync_state,
             can_create_top_level_mailbox,
+            id,
         ],
     )?;
     let account_id = conn.last_insert_rowid();
@@ -268,7 +325,11 @@ pub fn insert_with_sync_state(
     match a.mail_protocol {
         MailProtocol::Pop3 => super::pop3::create_account_state(conn, account_id)?,
         // Folders come from the server.
-        MailProtocol::Gmail | MailProtocol::Imap | MailProtocol::Jmap | MailProtocol::Exchange => {}
+        MailProtocol::Gmail
+        | MailProtocol::Imap
+        | MailProtocol::Jmap
+        | MailProtocol::Exchange
+        | MailProtocol::Graph => {}
         MailProtocol::Local => unreachable!("refused above"),
     }
     Ok(account_id)
@@ -332,6 +393,11 @@ pub fn update_password(conn: &Connection, id: i64, a: &NewAccount) -> Result<()>
     if (old_protocol == MailProtocol::Exchange) != (a.mail_protocol == MailProtocol::Exchange) {
         return Err(crate::error::CoreError::Other(
             "an account can't switch between Exchange and other protocols yet".into(),
+        ));
+    }
+    if (old_protocol == MailProtocol::Graph) != (a.mail_protocol == MailProtocol::Graph) {
+        return Err(crate::error::CoreError::Other(
+            "an account can't switch between Microsoft Graph and other protocols".into(),
         ));
     }
     let jmap_identity_changed = (old_protocol == MailProtocol::Jmap
@@ -529,6 +595,8 @@ pub fn set_microsoft_tenant(conn: &Connection, id: i64, tenant: Option<&str>) ->
     if config.settings.microsoft_tenant.as_deref() == Some(tenant) {
         return Ok(());
     }
+    // Permission to send searches to one organization never carries over.
+    config.settings.company_directory = false;
     config.settings.microsoft_tenant = Some(tenant.to_owned());
     set_settings(conn, id, &config.settings)
 }
@@ -605,6 +673,7 @@ pub fn delete(conn: &Connection, id: i64) -> Result<()> {
     // Its address books go with it, and their contacts stay on this device.
     super::carddav::note_kept_contacts(conn, id)?;
     super::jmap_contacts::note_kept_contacts(conn, id)?;
+    super::graph_sends::forget(conn, id)?;
     conn.execute("DELETE FROM accounts WHERE id = ?1", params![id])?;
     Ok(())
 }

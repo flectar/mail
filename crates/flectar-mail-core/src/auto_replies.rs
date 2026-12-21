@@ -125,13 +125,9 @@ impl Core {
                 }
             }
             Provider::Generic if account.mail_protocol == MailProtocol::Jmap => {
-                let secret = credentials::load_async(
-                    self.credentials.clone(),
-                    account_id,
-                    credentials::Slot::Password,
-                )
-                .await?;
-                let connected = crate::jmap::client::connect(&config, &secret).await?;
+                let connected =
+                    crate::jmap::client::connect_signed_in(&self.db, &self.credentials, &config)
+                        .await?;
                 // A server that runs Sieve scripts keeps them in the app's
                 // script, as over ManageSieve.
                 if let Some(mut scripts) = crate::jmap::sieve::replies(&connected) {

@@ -266,6 +266,13 @@ pub fn save_discovery(
     config: &CardDavConfig,
     books: &[DiscoveredAddressBook],
 ) -> Result<()> {
+    // Check inside the same transaction. A different provider may have
+    // connected while discovery or a browser consent prompt was in flight.
+    if get_config(conn, config.account_id)?.is_some_and(|old| old.kind != config.kind) {
+        return Err(CoreError::Other(
+            "Disconnect the current contacts provider first".into(),
+        ));
+    }
     upsert_config(conn, config)?;
     let mut first = None;
     for book in books {
@@ -363,7 +370,7 @@ pub fn pending_uploads(conn: &Connection, account_id: i64) -> Result<Vec<Pending
          LEFT JOIN contact_entries e ON e.id=o.entry_id
          WHERE b.account_id=?1 AND b.enabled=1 AND b.available=1 AND b.read_only=0
            AND o.dirty=1 AND o.last_error IS NULL AND o.conflict_vcard IS NULL
-           AND o.conflict_deleted=0
+           AND o.conflict_deleted=0 AND o.graph_refused IS NULL AND o.graph_create_id IS NULL
          ORDER BY o.id",
     )?;
     Ok(stmt
@@ -397,6 +404,26 @@ fn bump_entry_revision(conn: &Connection, entry: Option<i64>) -> Result<()> {
         )?;
     }
     Ok(())
+}
+
+/// A contact saved on this device when this account previously disconnected.
+pub(super) fn kept_contact(
+    conn: &Connection,
+    book_id: i64,
+    uid: &str,
+) -> Result<Option<(i64, String)>> {
+    Ok(conn
+        .query_row(
+            "SELECT id,document FROM contact_entries e WHERE uid=?1
+                   AND detached_from=(SELECT a.email FROM carddav_addressbooks b
+                                      JOIN accounts a ON a.id=b.account_id WHERE b.id=?2)
+                                     COLLATE NOCASE
+                   AND NOT EXISTS(SELECT 1 FROM carddav_objects o WHERE o.entry_id=e.id)
+                 ORDER BY id LIMIT 1",
+            params![uid, book_id],
+            |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)),
+        )
+        .optional()?)
 }
 
 /// Apply the server's version of a resource. A pending local change is never
@@ -482,18 +509,7 @@ pub fn apply_remote(
         return bump_entry_revision(conn, object.entry);
     }
     let kept = match (&existing, vcard::uid(card.document())) {
-        (None, Some(uid)) => conn
-            .query_row(
-                "SELECT id,document FROM contact_entries e WHERE uid=?1
-                   AND detached_from=(SELECT a.email FROM carddav_addressbooks b
-                                      JOIN accounts a ON a.id=b.account_id WHERE b.id=?2)
-                                     COLLATE NOCASE
-                   AND NOT EXISTS(SELECT 1 FROM carddav_objects o WHERE o.entry_id=e.id)
-                 ORDER BY id LIMIT 1",
-                params![uid, book_id],
-                |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)),
-            )
-            .optional()?,
+        (None, Some(uid)) => kept_contact(conn, book_id, &uid)?,
         _ => None,
     };
     if let Some((entry, document)) = &kept
@@ -759,7 +775,7 @@ pub fn resolve_conflict(
         conn.execute(
             "UPDATE carddav_objects SET etag=conflict_etag,remote_exists=1-conflict_deleted,
                conflict_vcard=NULL,conflict_etag=NULL,conflict_deleted=0,dirty=1,
-               revision=revision+1,last_error=NULL
+               revision=revision+1,last_error=NULL,graph_refused=NULL
              WHERE id=?1",
             [id],
         )?;
@@ -770,7 +786,7 @@ pub fn resolve_conflict(
     };
     conn.execute(
         "UPDATE carddav_objects SET dirty=0,deleted=0,conflict_vcard=NULL,conflict_etag=NULL,
-           conflict_deleted=0,last_error=NULL
+           conflict_deleted=0,last_error=NULL,graph_refused=NULL
          WHERE id=?1",
         [id],
     )?;

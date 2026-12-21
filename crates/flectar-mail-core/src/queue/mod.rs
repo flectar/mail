@@ -64,7 +64,7 @@ enum ActionTarget<'a> {
     /// The account's IMAP mailbox.
     Imap(&'a AccountConfig, &'a mut Session),
     /// The account's Exchange mailbox, over its web services.
-    Exchange(&'a AccountConfig, &'a crate::exchange::Client),
+    Exchange(&'a AccountConfig, &'a crate::sync::exchange::Mailbox),
     /// The SMTP submission worker, which only sends.
     Submission(&'a AccountConfig),
     /// Mail that exists only on this device.
@@ -84,7 +84,7 @@ pub async fn execute_due(
 pub(crate) async fn execute_due_on_exchange(
     ctx: &SyncCtx,
     config: &AccountConfig,
-    client: &crate::exchange::Client,
+    client: &crate::sync::exchange::Mailbox,
 ) -> Result<ActionSliceResult> {
     execute_due_except_send(ctx, config.id, ActionTarget::Exchange(config, client)).await
 }
@@ -117,9 +117,9 @@ async fn execute_due_except_send(
     })
 }
 
-/// Execute SMTP submissions independently of the IMAP synchronization actor.
-/// This worker owns only `send` actions; remote Sent filing is enqueued as a
-/// separate IMAP action after the relay has accepted the message.
+/// Execute SMTP, EWS and Graph submissions independently of mailbox sync.
+/// IMAP filing is a separate action after SMTP accepts the message.
+/// EWS and Graph file the sent copy on the server.
 pub async fn execute_due_sends(ctx: &SyncCtx, config: &AccountConfig) -> Result<ActionSliceResult> {
     let account_id = config.id;
     let due = ctx
@@ -203,6 +203,9 @@ async fn execute_actions(
                     .await?;
                 return Err(CoreError::NeedsReauth);
             }
+            Err(CoreError::NeedsSendPermission(permission)) => {
+                crate::graph_send::pause(ctx, account_id, action_id, permission).await?;
+            }
             Err(e @ CoreError::RateLimited { .. }) => {
                 // This slice stops so the account backs off as a whole.
                 let until = defer_limited(ctx, action_id, &e).await?;
@@ -231,7 +234,10 @@ async fn execute_actions(
             }
             Err(e) => {
                 let msg = e.to_string();
-                if action.kind == "send" && is_connection_failure(&msg) {
+                if action.kind == "send"
+                    && !matches!(e, CoreError::ExchangeRefused(_))
+                    && (matches!(e, CoreError::Offline) || is_connection_failure(&msg))
+                {
                     // SMTP has no shared session whose successful connection
                     // can gate this independent worker. A refused/timed-out
                     // connection means the transport is unavailable, not that
@@ -337,6 +343,7 @@ fn is_permanent(error: &CoreError) -> bool {
             .to_ascii_lowercase()
             .starts_with("this imap server does not support safe permanent deletion"),
         // All SMTP 5xx replies are permanent failures of the current request.
+        CoreError::SmtpAuthPolicy { .. } => true,
         CoreError::Smtp(message) => has_permanent_smtp_reply(message),
         _ => false,
     }
@@ -1331,6 +1338,7 @@ pub(crate) struct Outgoing {
     pub recipients: Vec<String>,
     /// Whom mail security encrypts for.
     pub security_recipients: Vec<Address>,
+    graph_upload: Option<crate::graph::mail::Upload>,
     attachment_count: usize,
 }
 
@@ -1341,10 +1349,17 @@ pub(crate) async fn build_outgoing(
     account_id: i64,
     draft_id: i64,
 ) -> Result<Outgoing> {
-    let (detail, references) = db
+    let (detail, references, graph) = db
         .read(move |conn| {
             let detail = repo::messages::detail(conn, draft_id)?;
-            Ok((detail, repo::messages::draft_reply_headers(conn, draft_id)?))
+            let graph = repo::accounts::get_config(conn, account_id)?.is_some_and(|config| {
+                config.mail_protocol == MailProtocol::Graph || crate::graph_send::applies(&config)
+            });
+            Ok((
+                detail,
+                repo::messages::draft_reply_headers(conn, draft_id)?,
+                graph,
+            ))
         })
         .await?;
 
@@ -1459,7 +1474,12 @@ pub(crate) async fn build_outgoing(
         .chain(out.bcc)
         .cloned()
         .collect();
-    let (message_id, raw) = crate::mime::build_message_owned(out)?;
+    let (message_id, raw, graph_upload) = if graph {
+        crate::graph::mail::prepare(out)?
+    } else {
+        let (id, raw) = crate::mime::build_message_owned(out)?;
+        (id, raw, None)
+    };
     let recipients = detail
         .to
         .iter()
@@ -1473,6 +1493,7 @@ pub(crate) async fn build_outgoing(
         from: from.email,
         recipients,
         security_recipients,
+        graph_upload,
         attachment_count,
     })
 }
@@ -1523,6 +1544,7 @@ async fn shared_outgoing(db: &crate::db::Db, account_id: i64, sync_id: &str) -> 
         from,
         recipients,
         security_recipients: Vec::new(),
+        graph_upload: None,
         attachment_count,
     })
 }
@@ -1550,8 +1572,13 @@ async fn send_action(
             config.email
         )));
     }
-    tracing::info!(account_id = config.id, draft_id, "smtp send: starting");
     let account_id = config.id;
+    let transport = match config.mail_protocol {
+        MailProtocol::Exchange => "ews",
+        MailProtocol::Graph => "graph",
+        _ => "smtp",
+    };
+    tracing::info!(account_id, draft_id, transport, "send: starting");
     // Another device's message, kept here as a draft: it goes out as that
     // device built it, protected there if at all.
     let shared = action.payload["asIs"].as_bool() == Some(true);
@@ -1565,6 +1592,7 @@ async fn send_action(
         from,
         recipients,
         security_recipients,
+        graph_upload,
         attachment_count,
     } = outgoing;
     let raw = if shared {
@@ -1573,7 +1601,7 @@ async fn send_action(
         crate::mail_security::protect_draft(&ctx.db, config.id, draft_id, raw, security_recipients)
             .await?
     };
-    // Persist the exact protected MIME before SMTP. It gives retries a stable
+    // Persist the exact protected MIME before submission. It gives retries a stable
     // Message-ID and lets Sent filing run independently after delivery without
     // retaining composer attachments or rebuilding encrypted content.
     let msg_id_bare = msg_id.trim_matches(['<', '>']).to_string();
@@ -1600,21 +1628,18 @@ async fn send_action(
     tracing::debug!(
         account_id = config.id,
         draft_id,
-        message_id = %msg_id,
+        transport,
         bytes = raw.len(),
         attachments = attachment_count,
         recipients = recipients.len(),
-        "smtp send: message built",
+        "send: message built",
     );
 
-    // Exchange takes the message over its web services, which file it in
-    // Sent Items; the others hand it to an SMTP server.
-    let exchange = config.mail_protocol == MailProtocol::Exchange;
-    let auth = if exchange {
-        None
-    } else {
-        Some(smtp::account_auth(ctx, config).await?)
-    };
+    // Both Exchange transports file messages in Sent Items on the server.
+    let exchange = matches!(
+        config.mail_protocol,
+        MailProtocol::Exchange | MailProtocol::Graph
+    );
     // A draft the Exchange server has, as one written in Outlook, is a
     // message of its own there, which goes once this one is sent.
     let server_draft = if exchange {
@@ -1664,53 +1689,35 @@ async fn send_action(
     };
     tracing::info!(
         account_id = config.id,
-        host = %config.smtp_host,
-        port = config.smtp_port,
+        transport,
         recipients = recipients.len(),
         already_sent,
-        "smtp send: dispatching",
+        "send: dispatching",
     );
+    let message = crate::graph_send::Message {
+        from: &from,
+        recipients: &recipients,
+        raw: &raw,
+        deadline,
+        action,
+        upload: graph_upload.as_ref(),
+    };
+    let mut uploaded = None;
+    let mut through_graph = config.mail_protocol == MailProtocol::Graph;
     let submitted = if already_sent {
         Ok(())
-    } else if let Some(auth) = &auth {
-        match smtp::send_raw_before(
-            config,
-            auth,
-            &from,
-            &recipients,
-            &raw,
-            deadline,
-            end_of_data(),
-        )
-        .await
-        {
-            Err(CoreError::Auth(_)) if config.auth_kind == AuthKind::Oauth2 => {
-                // AUTH rejection happens before MAIL FROM/DATA, so it is safe
-                // to invalidate an unexpectedly stale provider token and retry
-                // the connection once without risking a duplicate delivery.
-                tracing::info!(
-                    account_id = config.id,
-                    provider = ?config.provider,
-                    "SMTP rejected cached OAuth token; refreshing once"
-                );
-                if let smtp::SmtpAuth::XOAuth2(rejected) = auth {
-                    crate::sync::engine::invalidate_rejected(ctx, config, rejected).await?;
-                }
-                let retry_auth =
-                    smtp::SmtpAuth::XOAuth2(crate::sync::engine::access_token(ctx, config).await?);
-                smtp::send_raw_before(
-                    config,
-                    &retry_auth,
-                    &from,
-                    &recipients,
-                    &raw,
-                    deadline,
-                    end_of_data(),
-                )
-                .await
+    } else if !exchange {
+        match crate::graph_send::submit(ctx, config, &message, &end_of_data).await? {
+            crate::graph_send::Submission::Smtp(result) => result,
+            crate::graph_send::Submission::Graph => {
+                through_graph = true;
+                Ok(())
             }
-            result => result,
         }
+    } else if through_graph {
+        let mail = crate::sync::exchange::graph_mail(ctx, config).await?;
+        uploaded = message.graph(ctx, mail, &end_of_data).await?;
+        Ok(())
     } else {
         // A sender the server refused shows next to the identity, as over
         // SMTP. What else it turns down fails the send as it is.
@@ -1785,15 +1792,18 @@ async fn send_action(
     if let Some((_, error)) = error {
         return Err(error);
     }
-    tracing::info!(account_id = config.id, "smtp send: accepted by server");
+    let transport = if through_graph { "graph" } else { transport };
+    tracing::info!(account_id, transport, "send: accepted by server");
 
-    let sent_folder_id = ctx
-        .db
-        .read({
-            let account_id = config.id;
-            move |conn| Ok(repo::folders::by_role(conn, account_id, roles::SENT)?.map(|f| f.id))
-        })
-        .await?;
+    // Once Graph accepts a send, a local failure must never cause redelivery.
+    let filing_error = |error: CoreError| {
+        if through_graph {
+            tracing::warn!(account_id, %error, "could not file the accepted Graph submission");
+            CoreError::SendUncertain("Microsoft Graph accepted this message but the local copy could not be saved. Check Sent Items before sending again.".into())
+        } else {
+            error
+        }
+    };
     // mail-parser strips angle brackets from Message-IDs; store the same form
     // so the Sent-folder sync dedupes against this row instead of duplicating.
     let sent_at = now_ms();
@@ -1812,8 +1822,9 @@ async fn send_action(
             tracing::warn!(
                 account_id,
                 draft_id,
+                transport,
                 %error,
-                "smtp send: could not parse sent MIME attachments"
+                "send: could not parse sent MIME attachments"
             );
             (Vec::new(), None)
         }
@@ -1827,22 +1838,27 @@ async fn send_action(
         .db
         .write(move |conn| {
             let tx = conn.transaction()?;
+            let sent_folder_id =
+                repo::folders::by_role(&tx, account_id, roles::SENT)?.map(|f| f.id);
             // The dedicated SMTP worker outlives settings edits. Read the
             // latest policy at completion instead of its startup snapshot.
             let current = repo::accounts::get_config(&tx, account_id)?
                 .ok_or_else(|| CoreError::NotFound(format!("account {account_id}")))?;
             let should_append_sent = match current.mail_protocol {
-                MailProtocol::Imap => current.appends_sent_copies(),
+                MailProtocol::Imap => !already_sent && !through_graph && current.appends_sent_copies(),
                 // The local Sent folder is the only one a POP3 account has.
                 MailProtocol::Pop3 => false,
                 // Mail kept on this device is never sent.
                 MailProtocol::Local => false,
                 // These submit through their own APIs, which file sent mail.
-                MailProtocol::Gmail | MailProtocol::Jmap | MailProtocol::Exchange => false,
+                MailProtocol::Gmail
+                | MailProtocol::Jmap
+                | MailProtocol::Exchange
+                | MailProtocol::Graph => false,
             };
 
             tx.execute(
-                "UPDATE messages SET is_draft = 0, is_outgoing = 1, is_read = 1,
+                "UPDATE messages SET is_draft = 0, graph_draft_key = NULL, is_outgoing = 1, is_read = 1,
                         message_id = ?2, raw_path = ?3,
                         folder_id = COALESCE(?4, folder_id),
                         uid = CASE WHEN folder_id = ?4 THEN uid ELSE NULL END,
@@ -1929,6 +1945,13 @@ async fn send_action(
                     )?;
                 }
             }
+            // A Graph upload draft keeps its immutable ID in Sent Items,
+            // even if Exchange rewrites the Internet Message-ID.
+            if let Some(id) = uploaded
+                && repo::ews::message(&tx, account_id, &id)?.is_none()
+            {
+                repo::ews::set_message_id(&tx, draft_id, &id)?;
+            }
             // Commit delivery and its follow-up atomically. This narrows the
             // unavoidable SMTP/SQLite crash window and prevents a restart from
             // resubmitting a message after local completion was recorded.
@@ -1936,7 +1959,8 @@ async fn send_action(
             tx.commit()?;
             Ok((tid, staged_paths))
         })
-        .await?;
+        .await
+        .map_err(filing_error)?;
 
     for path in staged_paths {
         crate::remove_staged_attachment(&ctx.paths.draft_attachments_dir(), &path).await;
@@ -1951,7 +1975,8 @@ async fn send_action(
         account_id = config.id,
         draft_id,
         thread_id = ?thread_id,
-        "smtp send: complete",
+        transport,
+        "send: complete",
     );
     Ok(())
 }

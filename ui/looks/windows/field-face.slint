@@ -2,9 +2,10 @@ import { AppTheme } from "../../design-system.slint";
 import { EdgeLine, Win } from "win.slint";
 
 // What a text field looks like in the Windows look (docs/design-system.md,
-// Looks): WinUI's TextBox. A box with a strong line under it, which turns
-// into the accent, twice as thick, while the field has the focus. LineEdit,
-// TextEdit and AddressField put their text, placeholder and buttons on it.
+// Looks): WinUI's TextBox. A box with a strong line along its last row,
+// which turns into the accent, two rows thick, while the field has the focus.
+// LineEdit, TextEdit and AddressField put their text, placeholder and buttons
+// on it.
 export component FieldFace inherits Rectangle {
     // The variant. A search field is a box like any other here; `flat` is no
     // field at all, for text read like a document.
@@ -36,12 +37,17 @@ export component FieldFace inherits Rectangle {
         : root.focused ? Win.input-active : root.fill;
     opacity: root.enabled ? 1 : 0.5;
 
-    // TextControlElevationBorderBrush, and its focused one.
+    // TextControlElevationBorderBrush: the strong stroke over the last row,
+    // and back at the box's own stroke a row further in. Its focused one has
+    // the accent over the last two rows, which are the outline's own there
+    // (TextControlBorderThemeThicknessFocused), and ends at once.
     EdgeLine {
         radius: root.border-radius;
         around-width: root.width;
         around-height: root.height;
         thickness: root.focused ? 2px : 1px;
+        solid: root.focused ? 2px : 1px;
+        fade: root.focused ? 0px : 1px;
         edge: !root.boxed || root.invalid || !root.enabled ? transparent
             : root.focused ? AppTheme.accent : Win.strong-stroke;
     }

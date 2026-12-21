@@ -89,7 +89,9 @@ fn backend(config: &AccountConfig) -> Option<Backend> {
     match (config.provider, config.mail_protocol) {
         (Provider::Generic, MailProtocol::Imap | MailProtocol::Jmap) => Some(Backend::Sieve),
         (Provider::Gmail, MailProtocol::Gmail) => Some(Backend::Gmail),
-        (Provider::Microsoft, MailProtocol::Imap) if !config.is_shared_mailbox() => {
+        (Provider::Microsoft, MailProtocol::Imap | MailProtocol::Graph)
+            if !config.is_shared_mailbox() =>
+        {
             Some(Backend::Outlook)
         }
         _ => None,
@@ -339,15 +341,16 @@ pub(crate) async fn mirror_now(
             }
         };
     }
-    let password =
-        credentials::load_async(ctx.credentials.clone(), config.id, Slot::Password).await?;
     let mirrored = if config.mail_protocol == MailProtocol::Jmap {
-        let connected = crate::jmap::client::connect(config, &password).await?;
+        let connected =
+            crate::jmap::client::connect_signed_in(&ctx.db, &ctx.credentials, config).await?;
         match crate::jmap::sieve::scripts(&connected) {
             Some(mut scripts) => Some(mirror(ctx, config.id, &mut scripts, answer).await),
             None => None,
         }
     } else {
+        let password =
+            credentials::load_async(ctx.credentials.clone(), config.id, Slot::Password).await?;
         match sieve::open(
             &sieve::server(config),
             &config.username,

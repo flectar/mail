@@ -251,6 +251,32 @@ pub fn due_calendar(
     Ok(rows)
 }
 
+/// Due actions of the kind `kind` in every account, oldest first.
+pub fn due_kind(conn: &Connection, kind: &str, now: i64, limit: i64) -> Result<Vec<PendingAction>> {
+    let mut stmt = conn.prepare(
+        "SELECT id, account_id, kind, message_id, thread_id, payload, state,
+                attempts, not_before, created_at
+         FROM pending_actions
+         WHERE kind = ?1 AND state = 'pending' AND (not_before IS NULL OR not_before <= ?2)
+         ORDER BY created_at ASC, id ASC LIMIT ?3",
+    )?;
+    let rows = stmt
+        .query_map(params![kind, now, limit], from_row)?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(rows)
+}
+
+/// Whether an action of the kind `kind` is due in the account `account_id`.
+pub fn has_due_kind(conn: &Connection, account_id: i64, kind: &str, now: i64) -> Result<bool> {
+    Ok(conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM pending_actions
+                        WHERE account_id = ?1 AND kind = ?2 AND state = 'pending'
+                          AND (not_before IS NULL OR not_before <= ?3))",
+        params![account_id, kind, now],
+        |row| row.get(0),
+    )?)
+}
+
 /// How many of these actions are still to be tried, or being tried: waiting
 /// without an error from an earlier try, or in flight. One that is gone
 /// counts as tried.
@@ -576,13 +602,15 @@ pub fn try_claim(conn: &Connection, id: i64) -> Result<bool> {
         )
         .optional()?
         .unwrap_or(false);
+    // A device-sync claim or an older due snapshot cannot grant permission.
     if send
         && conn.execute(
             "UPDATE pending_actions SET not_before = ?2
-             WHERE id = ?1 AND state = 'pending' AND EXISTS (
-               SELECT 1 FROM synced_sends s
-               WHERE s.action_id = ?1
-                 AND NOT (s.state = 'scheduled' AND COALESCE(s.may_send_until, 0) > ?3))",
+             WHERE id = ?1 AND state = 'pending' AND (
+               json_extract(payload, '$.needsSendPermission') IS NOT NULL OR EXISTS (
+                 SELECT 1 FROM synced_sends s
+                 WHERE s.action_id = ?1
+                   AND NOT (s.state = 'scheduled' AND COALESCE(s.may_send_until, 0) > ?3)))",
             params![id, HELD, now_ms().saturating_add(CLAIM_MARGIN_MS)],
         )? > 0
     {
@@ -820,6 +848,47 @@ pub fn request_unsend(conn: &Connection, id: i64, now_ms: i64) -> Result<bool> {
            AND json_extract(payload, '$.jmapHeld.submissionId') IS NOT NULL",
         params![id, now_ms],
     )? == 1)
+}
+
+/// A cancel of a held send that the store no longer has: the store was made
+/// anew after the user asked for it (`crate::start_over`), and the server
+/// has yet to hear of it. It names no message here, and comes due at once
+/// for the account's JMAP actor like one asked for just now
+/// ([`request_unsend`]). Returns the send, unless one of the submission is
+/// here already.
+pub fn unsend_held_again(
+    conn: &Connection,
+    account_id: i64,
+    submission_id: &str,
+    email_id: &str,
+    send_at: i64,
+    now_ms: i64,
+) -> Result<Option<i64>> {
+    let known: bool = conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM pending_actions
+           WHERE account_id = ?1 AND kind = 'send'
+             AND json_extract(payload, '$.jmapHeld.submissionId') = ?2)",
+        params![account_id, submission_id],
+        |row| row.get(0),
+    )?;
+    if known {
+        return Ok(None);
+    }
+    let payload = serde_json::json!({
+        "scheduled": true,
+        "sendAt": send_at,
+        "jmapHeld": {"submissionId": submission_id, "emailId": email_id},
+        "unsend": true,
+    });
+    Ok(Some(enqueue(
+        conn,
+        account_id,
+        "send",
+        None,
+        None,
+        &payload,
+        Some(now_ms),
+    )?))
 }
 
 /// The cancel did not reach the server: the send stays held. Returns whether

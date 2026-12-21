@@ -65,11 +65,7 @@ slint::slint! {
             enabled: false;
             text: "Gmail";
             tooltip-text: "Add app keys";
-            foreground: black;
-            muted: gray;
-            surface: white;
-            hover-surface: #eeeeee;
-            button-border: #cccccc;
+            height: 48px;
         }
         // The pane below the first button, drawn after it, like the message
         // below the reader's toolbar.

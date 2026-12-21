@@ -26,7 +26,9 @@ mod bridge;
 mod device;
 mod documents;
 mod metered;
+mod oauth;
 mod proxy;
+mod trust;
 
 /// NAPI module name; must match the XComponent `libraryname` in the ArkTS page
 /// (the loader resolves it to `libflectar_mail_ohos.so`).
@@ -238,6 +240,18 @@ unsafe fn register_module_functions(env: napi_env, exports: napi_value) {
                 &b"notificationResponse\0"[..],
                 bridge::notification_response_napi as ffi::napi_callback,
             ),
+            (
+                &b"mailtoLink\0"[..],
+                bridge::mailto_link_napi as ffi::napi_callback,
+            ),
+            (
+                &b"oauthRedirect\0"[..],
+                bridge::oauth_redirect_napi as ffi::napi_callback,
+            ),
+            (
+                &b"appSetActive\0"[..],
+                bridge::app_set_active as ffi::napi_callback,
+            ),
         ] {
             let mut function: napi_value = core::ptr::null_mut();
             let rc = ffi::napi_create_function(
@@ -323,11 +337,23 @@ fn run_mail() -> std::result::Result<(), Box<dyn std::error::Error + Send + Sync
     }));
 
     configure_native_libraries()?;
+    // Install the system certificate checks before the first connection.
+    trust::install();
 
     let internal = PathBuf::from(APP_DATA_ROOT);
     let cache = PathBuf::from(APP_CACHE_ROOT);
     fs::create_dir_all(&internal)?;
     fs::create_dir_all(&cache)?;
+    // Apps may switch to the alternate icons app.json5 declares from API 26,
+    // so Settings offers the choice only there.
+    if device::sdk_api_version() >= 26 {
+        flectar_mail::platform::configure_app_icon(|icon| {
+            if let Err(error) = bridge::set_app_icon(icon.as_str()) {
+                tracing::warn!(%error, icon = icon.as_str(), "could not switch the app icon");
+            }
+        });
+    }
+    flectar_mail::platform::configure_installed_fonts(device::lists_installed_fonts());
 
     // Credentials live in the system Asset Store. Debug builds may opt into a
     // plaintext file store on devices where the asset service is unavailable;
@@ -345,9 +371,9 @@ fn run_mail() -> std::result::Result<(), Box<dyn std::error::Error + Send + Sync
         slint_ohos_backend::ohos_info!("mail: using the OHOS Asset Store credential backend");
         Arc::new(OhosAssetCredentialStore)
     };
-    let oauth = Arc::new(
-        flectar_mail::flectar_mail_core::oauth::redirect::LoopbackRedirectBroker::default(),
-    );
+    // Gmail uses the desktop registration's loopback listener; Outlook's
+    // iOS custom-scheme redirect comes back through the ability.
+    let oauth = oauth::broker();
 
     // Import/export go through the system document picker; authorization and
     // external addresses go through the ArkTS bridge (OHOS reaches the system

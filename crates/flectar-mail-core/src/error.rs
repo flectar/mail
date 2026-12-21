@@ -47,12 +47,22 @@ pub enum CoreError {
     /// again gets the same answer.
     #[error("exchange error: {0}")]
     ExchangeRefused(String),
+    /// Only an explicit rejection of AUTH, before MAIL FROM, is eligible.
+    #[error("smtp error: {detail}")]
+    SmtpAuthPolicy { detail: String, refresh: bool },
+    #[error("Microsoft needs permission to {0}")]
+    NeedsSendPermission(crate::SendPermission),
     #[error("send status uncertain: {0}")]
     SendUncertain(String),
     #[error("smtp error: {0}")]
     Smtp(String),
     #[error("tls error: {0}")]
     Tls(String),
+    /// A server's certificate passed every check but the name: it is issued
+    /// for other names, and the account holds no exception that accepts it
+    /// for this server. Its owner may accept it (#891).
+    #[error("tls error: {0}")]
+    CertificateNameMismatch(Box<crate::net::tls::CertificateMismatch>),
     #[error("auth failed: {0}")]
     Auth(String),
     #[error("account needs re-authentication")]
@@ -106,9 +116,10 @@ impl CoreError {
             CoreError::Jmap(_) => "jmap",
             CoreError::Pop3(_) => "pop3",
             CoreError::Exchange(_) | CoreError::ExchangeRefused(_) => "exchange",
+            CoreError::NeedsSendPermission(_) => "needs_send_permission",
             CoreError::SendUncertain(_) => "send_uncertain",
-            CoreError::Smtp(_) => "smtp",
-            CoreError::Tls(_) => "tls",
+            CoreError::Smtp(_) | CoreError::SmtpAuthPolicy { .. } => "smtp",
+            CoreError::Tls(_) | CoreError::CertificateNameMismatch(_) => "tls",
             CoreError::Auth(_) => "auth",
             CoreError::NeedsReauth => "needs_reauth",
             CoreError::CredentialStoreUnavailable(_) => "credential_store_unavailable",

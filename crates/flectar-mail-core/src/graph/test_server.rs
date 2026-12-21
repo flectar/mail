@@ -15,6 +15,41 @@ pub(super) fn endpoint(token: &str) -> Option<String> {
     endpoints().lock().unwrap().get(token).cloned()
 }
 
+/// From here on, a request with `token` goes to `origin`.
+pub(crate) fn route(token: &str, origin: String) {
+    endpoints().lock().unwrap().insert(token.to_owned(), origin);
+}
+
+/// From here on, a request with `token` has no route.
+pub(crate) fn unroute(token: &str) {
+    endpoints().lock().unwrap().remove(token);
+}
+
+type Grants = HashMap<(String, String), Option<String>>;
+
+/// The token each stand-in sign-in gets, by its refresh token and the scope,
+/// or none while the user hasn't allowed it.
+fn grants() -> &'static Mutex<Grants> {
+    static GRANTS: OnceLock<Mutex<Grants>> = OnceLock::new();
+    GRANTS.get_or_init(Default::default)
+}
+
+/// From here on, the sign-in with `refresh_token` gets `token` for `scope`,
+/// which is empty for the mail scopes. With None it's told that the user must
+/// allow it.
+pub(crate) fn grant(refresh_token: &str, scope: &str, token: Option<&str>) {
+    grants().lock().unwrap().insert(
+        (refresh_token.to_owned(), scope.to_owned()),
+        token.map(str::to_owned),
+    );
+}
+
+pub(crate) fn granted(refresh_token: &str, scope: &str) -> Option<crate::error::Result<String>> {
+    let key = (refresh_token.to_owned(), scope.to_owned());
+    let token = grants().lock().unwrap().get(&key)?.clone();
+    Some(token.ok_or(crate::error::CoreError::NeedsReauth))
+}
+
 #[derive(Debug)]
 pub(crate) struct Request {
     pub method: String,
@@ -89,18 +124,43 @@ impl MockGraph {
                     path: request_line.next().unwrap().into(),
                     body: if length == 0 {
                         serde_json::Value::Null
+                    } else if headers
+                        .to_ascii_lowercase()
+                        .contains("content-type: application/octet-stream")
+                    {
+                        use base64::Engine;
+                        base64::engine::general_purpose::STANDARD
+                            .encode(&bytes[header_end..header_end + length])
+                            .into()
+                    } else if headers
+                        .to_ascii_lowercase()
+                        .contains("content-type: text/plain")
+                    {
+                        String::from_utf8(bytes[header_end..header_end + length].to_vec())
+                            .unwrap()
+                            .into()
                     } else {
                         serde_json::from_slice(&bytes[header_end..header_end + length]).unwrap()
                     },
                     headers,
                 });
-                let body = if response.status == 204 {
+                if response.status == 0 {
+                    continue;
+                }
+                let body = if matches!(response.status, 202 | 204) {
                     String::new()
+                } else if let Some(raw) = response.body.as_str() {
+                    raw.to_owned()
                 } else {
                     response.body.to_string()
                 };
+                let wait = if response.status == 429 {
+                    "Retry-After: 37\r\n"
+                } else {
+                    ""
+                };
                 let reply = format!(
-                    "HTTP/1.1 {} Mock\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    "HTTP/1.1 {} Mock\r\n{wait}Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
                     response.status,
                     body.len(),
                     body,
@@ -114,6 +174,20 @@ impl MockGraph {
             token,
             task: Some(task),
         }
+    }
+
+    pub async fn sign_in(&self, tokens: &crate::oauth::tokens::TokenProvider, account: i64) {
+        tokens
+            .store_initial(
+                account,
+                self.token.clone(),
+                Some(3600),
+                Some("test-refresh".into()),
+                "11111111-2222-4333-8444-555555555555".into(),
+                None,
+            )
+            .await
+            .unwrap();
     }
 
     pub async fn finish(&mut self) -> Vec<Request> {

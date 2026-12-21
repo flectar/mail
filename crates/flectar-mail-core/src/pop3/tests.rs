@@ -37,7 +37,7 @@ fn capa(lines: &[&str]) -> String {
     reply
 }
 
-fn acceptor() -> tokio_rustls::TlsAcceptor {
+fn acceptor_for(certificate: &str) -> tokio_rustls::TlsAcceptor {
     let config = rustls::ServerConfig::builder_with_provider(Arc::new(
         rustls::crypto::ring::default_provider(),
     ))
@@ -45,7 +45,7 @@ fn acceptor() -> tokio_rustls::TlsAcceptor {
     .unwrap()
     .with_no_client_auth()
     .with_single_cert(
-        vec![CertificateDer::from_pem_slice(CERT.as_bytes()).unwrap()],
+        vec![CertificateDer::from_pem_slice(certificate.as_bytes()).unwrap()],
         PrivateKeyDer::from_pem_slice(KEY.as_bytes()).unwrap(),
     )
     .unwrap();
@@ -76,6 +76,15 @@ async fn server(
     tls: bool,
     steps: Vec<Step>,
 ) -> (u16, Arc<Mutex<Vec<String>>>, tokio::task::JoinHandle<()>) {
+    server_with(tls, steps, CERT).await
+}
+
+/// `server` presenting `certificate`.
+async fn server_with(
+    tls: bool,
+    steps: Vec<Step>,
+    certificate: &'static str,
+) -> (u16, Arc<Mutex<Vec<String>>>, tokio::task::JoinHandle<()>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
     let received = Arc::new(Mutex::new(Vec::new()));
@@ -83,7 +92,9 @@ async fn server(
     let task = tokio::spawn(async move {
         let (tcp, _) = listener.accept().await.unwrap();
         let mut socket: BufReader<Box<dyn Socket>> = if tls {
-            BufReader::new(Box::new(acceptor().accept(tcp).await.unwrap()))
+            BufReader::new(Box::new(
+                acceptor_for(certificate).accept(tcp).await.unwrap(),
+            ))
         } else {
             BufReader::new(Box::new(tcp))
         };
@@ -108,7 +119,10 @@ async fn server(
                         .write_all(b"+OK begin TLS\r\n")
                         .await
                         .unwrap();
-                    let tls = acceptor().accept(socket.into_inner()).await.unwrap();
+                    let Ok(tls) = acceptor_for(certificate).accept(socket.into_inner()).await
+                    else {
+                        return;
+                    };
                     socket = BufReader::new(Box::new(tls));
                 }
                 Step::Close => return,
@@ -127,6 +141,7 @@ fn server_at(port: u16, security: ConnectionSecurity) -> Server<'static> {
         port,
         security,
         trusted_certificate_pem: CERT,
+        certificate_exceptions: &[],
         login: crate::models::LoginMethod::Automatic,
         timeout: crate::net::timeouts::STANDARD,
     }
@@ -198,6 +213,24 @@ async fn per_user_capabilities_come_from_the_second_capa() {
         session.capabilities().login_delay,
         Some(Duration::from_secs(300))
     );
+}
+
+#[tokio::test]
+async fn expire_left_out_after_sign_in_still_holds() {
+    let (port, _, _task) = server(
+        false,
+        vec![
+            send("+OK ready\r\n"),
+            reply("CAPA", capa(&["USER", "EXPIRE 0", "TOP", "UIDL"])),
+            reply("USER me", "+OK\r\n"),
+            reply("PASS pw", "+OK\r\n"),
+            reply("CAPA", capa(&["USER", "TOP", "UIDL"])),
+        ],
+    )
+    .await;
+    let session = connect(port).await;
+    assert_eq!(session.capabilities().expire, Some(Expire::Days(0)));
+    assert!(session.capabilities().keeps_no_mail());
 }
 
 #[tokio::test]
@@ -459,6 +492,7 @@ async fn implicit_tls_verifies_the_account_certificate() {
     let (port, _, _task) = server(true, signed_in(&["USER"])).await;
     let untrusted = Server {
         trusted_certificate_pem: "",
+        certificate_exceptions: &[],
         ..server_at(port, ConnectionSecurity::Tls)
     };
     assert!(matches!(
@@ -477,6 +511,40 @@ async fn stls_upgrades_before_any_credentials() {
         .unwrap();
     task.await.unwrap();
     assert_eq!(received.lock().unwrap()[0], "STLS");
+}
+
+#[tokio::test]
+async fn stls_uses_the_accounts_certificate_exceptions() {
+    const WRONG: &str = include_str!("../../tests/fixtures/tls/wrong-host.pem");
+    let upgrade = || {
+        let mut steps = vec![send("+OK ready\r\n"), Step::StartTls];
+        steps.extend(signed_in(&["USER"]).into_iter().skip(1));
+        steps
+    };
+    let (port, received, task) = server_with(false, upgrade(), WRONG).await;
+    let untrusted = Server {
+        trusted_certificate_pem: WRONG,
+        ..server_at(port, ConnectionSecurity::Starttls)
+    };
+    let error = Session::connect(&untrusted, "me", "pw")
+        .await
+        .err()
+        .unwrap();
+    let Error::CertificateName(mismatch) = &error else {
+        panic!("{error}");
+    };
+    assert_eq!(mismatch.certificate.names, ["wrong.example"]);
+    task.await.unwrap();
+    assert_eq!(received.lock().unwrap().as_slice(), ["STLS"]);
+    let (port, _, task) = server_with(false, upgrade(), WRONG).await;
+    let exceptions = [mismatch.certificate.exception("127.0.0.1", port)];
+    let trusted = Server {
+        trusted_certificate_pem: WRONG,
+        certificate_exceptions: &exceptions,
+        ..server_at(port, ConnectionSecurity::Starttls)
+    };
+    Session::connect(&trusted, "me", "pw").await.unwrap();
+    task.abort();
 }
 
 #[tokio::test]

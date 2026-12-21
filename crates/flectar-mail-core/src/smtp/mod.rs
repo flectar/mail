@@ -397,6 +397,20 @@ fn map_smtp_sign_in_error(
 ) -> CoreError {
     let (host, port, user) = (&cfg.smtp_host, cfg.smtp_port, cfg.smtp_username());
     match error.status().map(u16::from) {
+        // Only this AUTH reply can trigger the Microsoft fallback. A reply
+        // quoting the same code during RCPT or DATA must never switch transports.
+        Some(535)
+            if matches!(auth, SmtpAuth::XOAuth2(_))
+                && crate::graph_send::applies(cfg)
+                && std::error::Error::source(&error).is_some_and(|reply| {
+                    reply.to_string().split_ascii_whitespace().next() == Some("5.7.139")
+                }) =>
+        {
+            CoreError::SmtpAuthPolicy {
+                detail: format!("{host} refused Authenticated SMTP ({error})"),
+                refresh: !smtp_auth_turned_off(&error),
+            }
+        }
         // Not an Auth error, which holds a send until the account signs in
         // again. The 535 in its text fails the send for good instead.
         Some(535) if smtp_auth_turned_off(&error) => {
@@ -472,16 +486,17 @@ fn smtp_auth(auth: &SmtpAuth, cfg: &AccountConfig) -> Option<(Credentials, Vec<M
 }
 
 async fn tls_handshake(cfg: &AccountConfig, tcp: TcpStream) -> Result<MailStream> {
-    let connector = net::tls::connector(&cfg.settings.connection.trusted_certificate_pem)?;
+    let connection = &cfg.settings.connection;
+    let connector = net::tls::connector(
+        &connection.trusted_certificate_pem,
+        &connection.certificate_exceptions,
+        &cfg.smtp_host,
+        cfg.smtp_port,
+    )?;
     let tls = net::tls::handshake(&connector, tcp, &cfg.smtp_host)
         .await
         .map_err(|error| {
-            CoreError::Tls(format!(
-                "SMTP {}:{}: {error}. {}",
-                cfg.smtp_host,
-                cfg.smtp_port,
-                net::tls::handshake_advice(&error)
-            ))
+            net::tls::handshake_error("SMTP", &cfg.smtp_host, cfg.smtp_port, &error)
         })?;
     Ok(MailStream::Tls(Box::new(tls)))
 }
