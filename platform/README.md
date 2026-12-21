@@ -32,6 +32,8 @@ these aliases with [`cfg_aliases`](https://crates.io/crates/cfg_aliases):
 | `system_symbols` | The build's look shows the system's own symbols as its icons: the Apple-style look, `look-apple`, on macOS and iOS. |
 | `system_material` | The build's look stands on a material the system draws behind the window: the Windows-style look, `look-windows`, on Windows. |
 | `look_flectar` | The build's look is Flectar Mail's own, `ui/looks/flectar`: no `look-*` feature names another. |
+| `look_host` | The program can start in the look of its system, which ships beside it as a library, `src/system_look.rs` (Windows). |
+| `look_library` | The build is in the look of its system and can be that library: `look-windows` on Windows. |
 | `rename_noreplace` | Core only: kernels with an atomic no-replace directory rename. |
 | `secret_service` | Core only: desktops where `keyring` stores secrets through the freedesktop Secret Service (Linux, FreeBSD and OpenBSD, not OpenHarmony). |
 

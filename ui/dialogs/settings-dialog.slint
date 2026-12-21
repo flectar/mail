@@ -1179,7 +1179,10 @@ export component SettingsDialog inherits Rectangle {
     // settings, and words for what they do. A card the platform doesn't
     // show has none.
     pure function general-card-terms(card: int) -> string {
-        return card == 0 ? @tr("Message appearance") + (LookSettings.omarchy-available ? " " + @tr("Look") + " Omarchy" : "")
+        return card == 0 ? @tr("Message appearance")
+                + (LookSettings.omarchy-available || LookSettings.system-look != "" ? " " + @tr("Look") : "")
+                + (LookSettings.omarchy-available ? " Omarchy" : "")
+                + (LookSettings.system-look != "" ? " " + LookSettings.system-look-name : "")
             : card == 1 ? (LookSettings.follows-system-theme ? ""
                 : SettingsMetrics.offers-palette ? @tr("Theme") + " " + @tr("Color scheme") + " " + @tr("Palette")
                 : @tr("Theme") + " " + @tr("Color scheme"))
@@ -2054,6 +2057,27 @@ export component SettingsDialog inherits Rectangle {
                                             }
                                         }
                                         if LookSettings.omarchy-available : Rectangle { height: SettingsMetrics.row-line-width; background: root.border-subtle; }
+                                        // The look of the system, which starts in place
+                                        // of Flectar Mail's own (src/system_look.rs).
+                                        if LookSettings.system-look != "" : SettingsSelectRow {
+                                            compact: root.compact;
+                                            title: @tr("Look");
+                                            description: LookSettings.system-look-failed ? @tr("This look couldn't start. Install Flectar Mail again to repair it.")
+                                                : LookSettings.start-look != LookSettings.shown-look ? @tr("Changes take effect after restarting Flectar Mail.")
+                                                : LookSettings.system-look == "windows" ? @tr("Windows shows the app in the style of Windows 11.")
+                                                : LookSettings.system-look == "material" ? @tr("Material shows the app in the style of Android.")
+                                                : @tr("Apple shows the app in the style of macOS and iOS.");
+                                            choices: [@tr("Default"), LookSettings.system-look-name];
+                                            selected-index: LookSettings.start-look == "flectar" ? 0 : 1;
+                                            title-color: root.body-text;
+                                            description-color: root.secondary-text;
+                                            selected(index, value) => {
+                                                LookSettings.choose-start(index == 1 ? LookSettings.system-look : "flectar");
+                                                // A look that could not be saved doesn't show.
+                                                self.selected-index = LookSettings.start-look == "flectar" ? 0 : 1;
+                                            }
+                                        }
+                                        if LookSettings.system-look != "" : Rectangle { height: SettingsMetrics.row-line-width; background: root.border-subtle; }
                                         SettingsSelectRow {
                                             compact: root.compact;
                                             title: @tr("Message appearance");

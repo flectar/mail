@@ -752,6 +752,22 @@ jobs:
           PY
           exit 1
 
+      # The Windows-style look is the app built again in that look. It ships
+      # beside the program as a library, which the program loads when
+      # Settings chose it (src/system_look.rs). The flags are the program's,
+      # so the two share every dependency that is built the same. No crate of
+      # its own builds it: the workspace's checks and tests would then build
+      # the app in that look on Windows.
+      - name: Build the Windows-style look
+        shell: bash
+        env:
+          RUSTFLAGS: "-C target-feature=+crt-static -C link-arg=/STACK:8000000"
+          FLECTAR_GOOGLE_DESKTOP_CLIENT_ID: ${{ secrets.FLECTAR_GOOGLE_DESKTOP_CLIENT_ID }}
+          FLECTAR_GOOGLE_DESKTOP_CLIENT_SECRET: ${{ secrets.FLECTAR_GOOGLE_DESKTOP_CLIENT_SECRET }}
+          FLECTAR_MICROSOFT_DESKTOP_CLIENT_ID: ${{ secrets.FLECTAR_MICROSOFT_DESKTOP_CLIENT_ID }}
+          FLECTAR_UPDATE_CHECKS: github
+        run: cargo rustc --locked --release --lib --crate-type cdylib --no-default-features --features remote-content,gpu-renderer,look-windows
+
       - name: Package executable
         shell: pwsh
         env:
@@ -765,6 +781,7 @@ jobs:
           python scripts/stage-dxc.py $env:ARCH target/package/windows
           if ($LASTEXITCODE -ne 0) { throw "DirectX Shader Compiler staging failed" }
           Copy-Item target/release/flectar-mail.exe target/package/windows/
+          Copy-Item target/release/flectar_mail.dll target/package/windows/flectar-mail-look.dll
           Copy-Item README.md target/package/windows/
           Copy-Item LICENSE target/package/windows/
           Copy-Item LICENSES/* target/package/windows/LICENSES/ -Recurse -Force
@@ -788,6 +805,9 @@ jobs:
           # GPU mode, on Windows' software adapter, with the shader compiler the package ships.
           python scripts/test-clean-exit.py target/package/windows/flectar-mail.exe --gpu
           if ($LASTEXITCODE -ne 0) { throw "The packaged app did not exit cleanly in GPU mode" }
+          # The Windows-style look, from the library beside the program.
+          python scripts/test-clean-exit.py target/package/windows/flectar-mail.exe --look
+          if ($LASTEXITCODE -ne 0) { throw "The packaged app did not exit cleanly in the Windows-style look" }
 
       - name: Install pinned Inno Setup compiler
         shell: pwsh
@@ -808,6 +828,12 @@ jobs:
         run: |
           $compiler = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
           if (-not (Test-Path $compiler)) { throw "Inno Setup 6 is missing from the runner" }
+          # The installer stores what the program and the library of the
+          # Windows-style look share once, while one of them fits in the
+          # compressor's dictionary with room to spare (installer.iss).
+          $dictionary = [int64](Select-String -Path platform/windows/installer.iss -Pattern '^LZMADictionarySize=(\d+)$').Matches[0].Groups[1].Value * 1KB
+          $largest = (Get-Item target/package/windows/flectar-mail.exe, target/package/windows/flectar-mail-look.dll | Measure-Object Length -Maximum).Maximum
+          if ($largest + 16MB -gt $dictionary) { throw "The app is $largest bytes, too large for the installer's $dictionary byte dictionary. Raise LZMADictionarySize in platform/windows/installer.iss." }
           & $compiler "/DAppVersion=$env:APP_VERSION" "/DNativeVersion=$env:NATIVE_VERSION" "/DArch=$env:ARCH" platform/windows/installer.iss
           if ($LASTEXITCODE -ne 0) { throw "Inno Setup failed with exit code $LASTEXITCODE" }
 
@@ -822,6 +848,7 @@ jobs:
           $process = Start-Process $installer -ArgumentList $arguments -Wait -PassThru
           if ($process.ExitCode -ne 0) { throw "Installation failed: $($process.ExitCode)" }
           if (-not (Test-Path "$destination/flectar-mail.exe")) { throw 'Installed executable is missing' }
+          if (-not (Test-Path "$destination/flectar-mail-look.dll")) { throw 'Installed Windows-style look is missing' }
           $process = Start-Process "$destination/unins000.exe" -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART' -Wait -PassThru
           if ($process.ExitCode -ne 0) { throw "Uninstall failed: $($process.ExitCode)" }
           if (Test-Path "$destination/flectar-mail.exe") { throw 'Uninstall left the executable behind' }

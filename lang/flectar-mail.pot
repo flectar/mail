@@ -11594,6 +11594,26 @@ msgid ""
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
+msgid "This look couldn't start. Install Flectar Mail again to repair it."
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
+msgid "Changes take effect after restarting Flectar Mail."
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
+msgid "Windows shows the app in the style of Windows 11."
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
+msgid "Material shows the app in the style of Android."
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
+msgid "Apple shows the app in the style of macOS and iOS."
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
 msgid "Choose the background and text colors used to read messages."
 msgstr ""
 
@@ -11944,10 +11964,6 @@ msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Provider synchronization is ready."
-msgstr ""
-
-#: ui/dialogs/settings-dialog.slint
-msgid "Changes take effect after restarting Flectar Mail."
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint

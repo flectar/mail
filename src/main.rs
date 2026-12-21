@@ -189,6 +189,7 @@ mod store_damage;
 #[cfg(test)]
 mod svg_cache_tests;
 mod sync_controller;
+pub mod system_look;
 mod tabs;
 #[cfg(test)]
 mod tall_surface_tests;
@@ -2139,6 +2140,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     };
 
     let renderer_preference_path = platform.paths.data_dir.join("renderer.json");
+    let look_choice_path = system_look::choice_file(&platform.paths.data_dir);
     let tabs_path = platform.paths.data_dir.join("tabs.json");
     let preferred_renderer = renderer_preferences::load(&renderer_preference_path);
     // A GPU start that never finished put an end to GPU mode.
@@ -2281,6 +2283,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         renderer_preferences::GPU_SUPPORTED,
         !use_wgpu && (renderer_preferences::gpu_startup_failed() || gpu_start_unfinished),
     );
+    system_look::register(&app, look_choice_path);
     app.global::<ZoomApi>()
         .on_resolve(|action, current, minimum, maximum| {
             crate::preview_controls::zoom_or_invalid(&action, current, minimum, maximum)

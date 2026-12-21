@@ -695,6 +695,64 @@ both. The files view keeps the line about its list above the capsule and its
 button over that line, so the capsule stands on the content's color there. A
 phone's layout keeps its toolbars and the raised ground under a message.
 
+### The system's look in the downloads
+
+A download carries the look of its system beside Flectar Mail's own, and
+**Look** in Settings chooses between the two. A build has one look, so the
+second is the same app built again with that look's Cargo feature, as a
+library beside the program:
+
+| System | Look | The library |
+| --- | --- | --- |
+| Windows | Windows-style, `look-windows` | `flectar-mail-look.dll`, beside `flectar-mail.exe` |
+
+`src/system_look.rs` keeps the choice in `look.json` in the data folder. It is
+this device's and must be known before the window and the databases exist, as
+the renderer's is. The program reads it once its own start is set up. When it
+names the system's look, the program loads the library and calls its entry,
+`flectar_mail_look_main`, which starts the app in the program's place.
+Otherwise the library is never opened. The program hands the entry its
+version, and a library of another version answers that it won't start. The
+program then starts in its own look, and **Look** says that the other
+couldn't start. A choice takes effect at the next start. For one start,
+`FLECTAR_LOOK` stands in for the saved choice, as `flectar` or the system's
+look, which the tests use.
+
+The program keeps what the system reads from a program, such as the icons and
+the manifest on Windows. The processes the app starts itself as, the PDF
+worker and the agents' bridge, run from the program and never load the
+library.
+
+Only the release jobs build the library, with `cargo rustc --lib
+--crate-type cdylib` and the look's feature. A crate of its own for it would
+have the workspace's checks and tests build the app in that look.
+
+It was measured on Windows on x64 on 2026-12-20, with 12 starts of each side
+by turns, each on a fresh profile. Flectar Mail's own look with the check
+showed its window 0.0 ms apart from the same commit without it (8.8 ms sooner
+to 7.4 ms later) and took 6 KiB more private memory (188 KiB less to 236 KiB
+more). It never loaded the library, and its first screen was the same pixel
+for pixel. The Windows-style look from the library showed its window 2.7 ms
+later than the same look built as a program (4.2 ms sooner to 66.4 ms later)
+and took 712 KiB more private memory (580 to 1,032 KiB).
+
+What the second build costs is size. Most of the code of the two files is the
+same byte for byte, 70% of it in the Linux builds that were compared, and
+only an archive that packs its files as one stream stores that once:
+
+| Windows, x64 | One look | Both |
+| --- | --- | --- |
+| Installer | 54,982,355 bytes | 70,748,589 bytes |
+| Portable ZIP | 82,076,585 bytes | 150,042,164 bytes |
+| Store package | 81,447,395 bytes | 148,665,140 bytes |
+| Installed | 218.7 MB | 406.7 MB |
+
+The installer stores the shared code once because its dictionary is larger
+than either file (`LZMADictionarySize` in `platform/windows/installer.iss`,
+which the Windows job checks). With the default dictionary it is 98,763,702
+bytes. Setup then takes 9.0 s and 289 MiB of memory to install, where it took
+5.8 s and 41 MiB.
+
 ### A look's pictures
 
 The README shows each look on the system it is made for, since a look's font,
