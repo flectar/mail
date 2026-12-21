@@ -15,6 +15,41 @@ pub(super) fn endpoint(token: &str) -> Option<String> {
     endpoints().lock().unwrap().get(token).cloned()
 }
 
+/// From here on, a request with `token` goes to `origin`.
+pub(crate) fn route(token: &str, origin: String) {
+    endpoints().lock().unwrap().insert(token.to_owned(), origin);
+}
+
+/// From here on, a request with `token` has no route.
+pub(crate) fn unroute(token: &str) {
+    endpoints().lock().unwrap().remove(token);
+}
+
+type Grants = HashMap<(String, String), Option<String>>;
+
+/// The token each stand-in sign-in gets, by its refresh token and the scope,
+/// or none while the user hasn't allowed it.
+fn grants() -> &'static Mutex<Grants> {
+    static GRANTS: OnceLock<Mutex<Grants>> = OnceLock::new();
+    GRANTS.get_or_init(Default::default)
+}
+
+/// From here on, the sign-in with `refresh_token` gets `token` for `scope`,
+/// which is empty for the mail scopes. With None it's told that the user must
+/// allow it.
+pub(crate) fn grant(refresh_token: &str, scope: &str, token: Option<&str>) {
+    grants().lock().unwrap().insert(
+        (refresh_token.to_owned(), scope.to_owned()),
+        token.map(str::to_owned),
+    );
+}
+
+pub(crate) fn granted(refresh_token: &str, scope: &str) -> Option<crate::error::Result<String>> {
+    let key = (refresh_token.to_owned(), scope.to_owned());
+    let token = grants().lock().unwrap().get(&key)?.clone();
+    Some(token.ok_or(crate::error::CoreError::NeedsReauth))
+}
+
 #[derive(Debug)]
 pub(crate) struct Request {
     pub method: String,
@@ -109,7 +144,10 @@ impl MockGraph {
                     },
                     headers,
                 });
-                let body = if response.status == 204 {
+                if response.status == 0 {
+                    continue;
+                }
+                let body = if matches!(response.status, 202 | 204) {
                     String::new()
                 } else if let Some(raw) = response.body.as_str() {
                     raw.to_owned()
