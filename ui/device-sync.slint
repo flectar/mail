@@ -700,10 +700,10 @@ export component SyncSettingsPage inherits VerticalBox {
             if SyncUi.qr-pairing && !SyncUi.can-scan : Button { height: LayoutMetrics.small-control-height; text: @tr("Show QR code"); enabled: !SyncUi.busy; clicked => { SyncUi.open-join("qr"); } }
             Button { height: LayoutMetrics.small-control-height; text: @tr("Recovery code"); enabled: !SyncUi.busy; clicked => { SyncUi.open-join("recovery"); } }
         }
-        if !root.compact : Button { height: LayoutMetrics.medium-control-height; min-width: max(138px, self.content-width); text: @tr("Enter code"); enabled: !SyncUi.busy; clicked => { SyncUi.open-join("code"); } }
-        if !root.compact && SyncUi.can-scan : Button { height: LayoutMetrics.medium-control-height; min-width: max(138px, self.content-width); text: @tr("Scan QR code"); enabled: !SyncUi.busy; clicked => { SyncUi.open-join("scan"); } }
-        if !root.compact && SyncUi.qr-pairing && !SyncUi.can-scan : Button { height: LayoutMetrics.medium-control-height; min-width: max(138px, self.content-width); text: @tr("Show QR code"); enabled: !SyncUi.busy; clicked => { SyncUi.open-join("qr"); } }
-        if !root.compact : Button { height: LayoutMetrics.medium-control-height; min-width: max(138px, self.content-width); text: @tr("Recovery code"); enabled: !SyncUi.busy; clicked => { SyncUi.open-join("recovery"); } }
+        if !root.compact : Button { height: LayoutMetrics.medium-control-height; min-width: max(120px, self.content-width); text: @tr("Enter code"); enabled: !SyncUi.busy; clicked => { SyncUi.open-join("code"); } }
+        if !root.compact && SyncUi.can-scan : Button { height: LayoutMetrics.medium-control-height; min-width: max(120px, self.content-width); text: @tr("Scan QR code"); enabled: !SyncUi.busy; clicked => { SyncUi.open-join("scan"); } }
+        if !root.compact && SyncUi.qr-pairing && !SyncUi.can-scan : Button { height: LayoutMetrics.medium-control-height; min-width: max(120px, self.content-width); text: @tr("Show QR code"); enabled: !SyncUi.busy; clicked => { SyncUi.open-join("qr"); } }
+        if !root.compact : Button { height: LayoutMetrics.medium-control-height; min-width: max(120px, self.content-width); text: @tr("Recovery code"); enabled: !SyncUi.busy; clicked => { SyncUi.open-join("recovery"); } }
     }
 
     if root.on : ActionCard {
@@ -781,14 +781,14 @@ export component SyncSettingsPage inherits VerticalBox {
         faint-text: root.faint-text;
         if SyncUi.can-buy : Button {
             height: LayoutMetrics.medium-control-height;
-            min-width: max(141px, self.content-width);
+            min-width: max(122px, self.content-width);
             text: @tr("Redeem a code");
             enabled: !SyncUi.busy;
             clicked => { SyncUi.dialog = "redeem"; }
         }
         if root.can-manage : Button {
             height: LayoutMetrics.medium-control-height;
-            min-width: max(141px, self.content-width);
+            min-width: max(122px, self.content-width);
             text: @tr("Manage");
             primary: SyncUi.billing == "past-due";
             enabled: !SyncUi.busy;
@@ -884,7 +884,7 @@ export component SyncSettingsPage inherits VerticalBox {
             : @tr("Passwords go to all your devices. Google and Microsoft sign-ins and your own app keys go to your devices of the same kind. Anyone with your recovery code can sign in to your accounts.");
         icon: Icons.key;
         icon-color: root.accent;
-        actions-width: root.asking-sign-ins ? 160px : 38px;
+        actions-width: root.asking-sign-ins ? 170px : 38px;
         surface: root.surface;
         card-border-color: root.card-border-color;
         heading: root.heading;
@@ -928,8 +928,8 @@ export component SyncSettingsPage inherits VerticalBox {
         heading: root.heading;
         secondary-text: root.secondary-text;
         faint-text: root.faint-text;
-        Button { height: LayoutMetrics.medium-control-height; min-width: max(128px, self.content-width); text: @tr("Turn off"); enabled: !SyncUi.busy; clicked => { SyncUi.turn-off(); } }
-        Button { height: LayoutMetrics.medium-control-height; min-width: max(128px, self.content-width); text: @tr("Delete…"); destructive: true; enabled: !SyncUi.busy; clicked => { root.confirm-delete(); } }
+        Button { height: LayoutMetrics.medium-control-height; min-width: max(110px, self.content-width); text: @tr("Turn off"); enabled: !SyncUi.busy; clicked => { SyncUi.turn-off(); } }
+        Button { height: LayoutMetrics.medium-control-height; min-width: max(110px, self.content-width); text: @tr("Delete…"); destructive: true; enabled: !SyncUi.busy; clicked => { root.confirm-delete(); } }
     }
 }
 
