@@ -100,9 +100,10 @@ provides these crate-internal items, which shared code calls without a `cfg`:
 | `lower_current_thread_priority()` | Run the PDF worker thread at background priority. |
 | `install_preview_lifecycle()` | Register for background/memory-pressure notifications, which must call `flectar_mail::suspend_file_preview()`. |
 | `NAME` | The platform's name, which Settings uses to describe where the app icon appears. |
-| `SWITCHES_APP_ICON` | Whether apps may switch their home screen icon. Settings offers the choice only where they may. |
-| `show_app_icon(icon)` | Show the app icon chosen in Settings on the home screen. Android forwards it to the bridge its host registers with `configure_launcher_icon`; iOS switches to the alternate icon sets declared in `platform/ios/project.yml`. |
+| `switches_app_icon()` | Whether apps may switch their home screen icon. Settings offers the choice only where they may. OpenHarmony says so once its host supplies `configure_app_icon`, which it does from API 26. |
+| `show_app_icon(icon)` | Show the app icon chosen in Settings on the home screen. Android forwards it to the bridge its host registers with `configure_launcher_icon`; iOS switches to the alternate icon sets declared in `platform/ios/project.yml`; OpenHarmony forwards it to `configure_app_icon` and `bundleManager.setAlternateIcon`. |
 | `email_fonts()` | Platform font directory and fallback policy for the email (Blitz/Parley) renderer and the composer on hosts without Fontconfig; `None` when the fontique system backend provides the fonts. The OpenHarmony host supplies its backend's policy with `configure_email_fonts`. |
+| `lists_installed_fonts()` | Whether Settings and the composer offer the device's installed font families by name: true on desktop and the OpenHarmony 2in1 form factor, false on phones and tablets. OpenHarmony sets it with `configure_installed_fonts`. |
 | `clipboard_html()` | The HTML on the clipboard, which a formatted paste in the composer uses. It is called only when the user pastes, and returns `None` where the host has no reader, so the paste is plain text. The OpenHarmony host supplies its reader with `configure_clipboard_html`, which leaves out HTML longer than `platform::MAX_CLIPBOARD_HTML_BYTES`, since a paste doesn't use it. |
 
 Hosts that launch through `src/desktop.rs` (`app_executable`: desktop and
@@ -117,6 +118,10 @@ engine apart from the window's (`background_checks` without
 `background_engine`: iOS), provides `platform::in_background()`: whether the
 app runs with nobody to see its window. The guard of a start in the system's
 look asks it as the event loop starts (`src/system_look.rs`).
+
+Hosts that receive mail links on another thread can pass them to
+`flectar_mail::open_external_links`; links wait until the app and its
+composers are ready.
 
 `DocumentProvider::export()` receives files from two app-private places:
 generated files below the cache directory, and database snapshots, which are
@@ -168,6 +173,14 @@ list in `.github/workflows/apple-lints.yml` says exactly which. Main lints them
 after every merge and release tags before they build, so a break that gets
 past a pull request shows on main and is fixed there. To lint them on a branch,
 run the Apple lints workflow on it by hand.
+
+Android's instrumented tests run its Rust library's Java callbacks on an
+emulator. A pull request runs them when it changes the Android host or the
+Android-specific Rust code those tests reach, as the paths list in
+`.github/workflows/android-tests.yml` says, with debug builds of the app's
+libraries for the emulator's x86_64, made by the release builds' own script,
+on the app's target API level. Main runs them every
+night, and release builds run them on the signed arm64 library.
 
 New platforms start at tier 3. A maintainer may promote a platform once it has
 been kept green for several releases and has an owner for its release builds.

@@ -10,12 +10,18 @@ on:
       - ".github/workflows/macos-signing.yml"
       - "platform/macos/developer-id-g2-ca.pem"
       - "platform/macos/flectar-mail.entitlements"
+      - "platform/ios/apple-wwdr-intermediates.pem"
+      - "scripts/apple_signing_setup.py"
+      - "scripts/check-ios-export-options.sh"
+      - "scripts/configure-app-store-signing.py"
       - "scripts/configure-macos-signing.py"
+      - "scripts/ios-app-store.py"
       - "scripts/macos-disk-image.sh"
       - "scripts/macos-signing-keychain.sh"
       - "scripts/sign-macos-app.sh"
       - "scripts/sign-macos-release.sh"
       - "scripts/test-macos-signing.sh"
+      - "scripts/upload-ios-app-store.sh"
   workflow_dispatch:
 
 permissions:
@@ -34,3 +40,15 @@ jobs:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
       - name: Import, sign nested code first, verify and remove the keychain
         run: bash scripts/test-macos-signing.sh
+
+  app-store-export-options:
+    name: App Store export options against xcodebuild
+    # The macOS image and Xcode the ios-app-store job uses.
+    runs-on: macos-26
+    timeout-minutes: 15
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - name: Check the options with xcodebuild -help
+        run: bash scripts/check-ios-export-options.sh

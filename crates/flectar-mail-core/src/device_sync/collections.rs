@@ -280,6 +280,7 @@ const PER_DEVICE_ACCOUNT_SETTINGS: &[&str] = &[
     "mailHistory",
     "download",
     "unsyncedFolders",
+    "companyDirectory",
     "keepOnServer",
     "checkInterval",
     "push",
@@ -1117,6 +1118,7 @@ fn apply_account(
             // A new POP3 account keeps all mail on the server until the user
             // chooses otherwise here: another device may still need it.
             let mut account_settings = config.settings.clone();
+            account_settings.company_directory = false;
             account_settings.keep_on_server = Default::default();
             // Signing and encrypting need this device's own keys.
             account_settings.security = Default::default();
@@ -1584,6 +1586,8 @@ fn merged_account_settings(current: &AccountSettings, synced: &AccountSettings) 
         mail_history: current.mail_history,
         download: current.download,
         unsynced_folders: current.unsynced_folders.clone(),
+        company_directory: current.company_directory
+            && current.microsoft_tenant == synced.microsoft_tenant,
         keep_on_server: current.keep_on_server,
         check_interval: current.check_interval,
         push: current.push,
@@ -3425,10 +3429,12 @@ mod tests {
         config.settings.connection.server_timeout_secs = Some(120);
         config.settings.download = crate::models::DownloadPolicy::Everything;
         config.settings.unsynced_folders.insert("Archive".into());
+        config.settings.company_directory = true;
         let body = account_body(&config, &Settings::default(), 0).unwrap();
         assert!(body["settings"].get("checkInterval").is_none(), "{body}");
         assert!(body["settings"].get("download").is_none(), "{body}");
         assert!(body["settings"].get("unsyncedFolders").is_none(), "{body}");
+        assert!(body["settings"].get("companyDirectory").is_none());
         assert!(body["settings"].get("push").is_none(), "{body}");
         assert!(
             body["settings"]["connection"].get("proxy").is_none(),
@@ -3449,9 +3455,15 @@ mod tests {
         synced.connection.server_timeout_secs = None;
         synced.download = crate::models::DownloadPolicy::Headers;
         synced.unsynced_folders.clear();
+        synced.company_directory = false;
         let merged = merged_account_settings(&config.settings, &synced);
         assert_eq!(merged.download, crate::models::DownloadPolicy::Everything);
         assert_eq!(merged.unsynced_folders, config.settings.unsynced_folders);
+        assert!(merged.company_directory);
+        let mut other = synced.clone();
+        other.microsoft_tenant = Some("another-tenant".into());
+        assert!(!merged_account_settings(&config.settings, &other).company_directory);
+        assert!(!merged_account_settings(&synced, &config.settings).company_directory);
         assert_eq!(merged.check_interval, CheckInterval::Minutes(30));
         assert!(!merged.push);
         assert_eq!(merged.connection.proxy, AccountProxy::Direct);

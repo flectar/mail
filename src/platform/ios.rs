@@ -277,7 +277,9 @@ pub(crate) fn install_preview_lifecycle() {
 }
 
 /// iOS apps may switch to alternate icons, so Settings offers the choice.
-pub(crate) const SWITCHES_APP_ICON: bool = true;
+pub(crate) fn switches_app_icon() -> bool {
+    true
+}
 
 /// Show the alternate icon set declared in project.yml, or the primary icon.
 pub(crate) fn show_app_icon(icon: AppIcon) {
@@ -297,6 +299,11 @@ pub(crate) fn show_app_icon(icon: AppIcon) {
 /// iOS reaches system fonts through the fontique system backend.
 pub(crate) fn email_fonts() -> Option<&'static super::EmailFonts> {
     None
+}
+
+/// iOS's fonts aren't files the composer reads by family name.
+pub(crate) fn lists_installed_fonts() -> bool {
+    false
 }
 
 /// Google sign-in here names its OAuth client by client ID, whatever key

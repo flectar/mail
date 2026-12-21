@@ -47,4 +47,46 @@ export global FileWords {
         if date == "" { return FileWords.kind(kind, format); }
         return @tr("what a file or folder is, then when it last changed" => "{0} · {1}", FileWords.kind(kind, format), FileWords.modified(day, date));
     }
+
+    // A change to stored files, as Transfers lists it. `action` is the
+    // change's code in crates/flectar-mail-core/src/files/service.rs.
+    public pure function operation(action: string) -> string {
+        if action == "upload" { return @tr("a change to stored files, in the list of transfers" => "Upload"); }
+        if action == "replace" { return @tr("a change to stored files, in the list of transfers" => "Replace"); }
+        if action == "folder" { return @tr("a change to stored files, in the list of transfers" => "New folder"); }
+        if action == "rename" { return @tr("a change to stored files, in the list of transfers" => "Rename"); }
+        if action == "move" { return @tr("a change to stored files, in the list of transfers" => "Move"); }
+        if action == "copy" { return @tr("a change to stored files, in the list of transfers" => "Copy"); }
+        if action == "copy-space" { return @tr("a change to stored files, in the list of transfers" => "Copy to another storage space"); }
+        if action == "delete" { return @tr("a change to stored files, in the list of transfers" => "Delete"); }
+        if action == "share" { return @tr("a change to stored files, in the list of transfers" => "Share"); }
+        if action == "unshare" { return @tr("a change to stored files, in the list of transfers" => "Stop sharing"); }
+        if action == "metadata" { return @tr("a change to stored files, in the list of transfers" => "Change properties"); }
+        if action == "remove-property" { return @tr("a change to stored files, in the list of transfers" => "Remove a property"); }
+        if action == "lock" { return @tr("a change to stored files, in the list of transfers" => "Lock"); }
+        if action == "unlock" { return @tr("a change to stored files, in the list of transfers" => "Unlock"); }
+        return action;
+    }
+
+    // Where a change to stored files stands, as Transfers lists it.
+    public pure function operation-state(state: string) -> string {
+        if state == "queued" { return @tr("where a change to stored files stands" => "Queued"); }
+        if state == "preparing" { return @tr("where a change to stored files stands" => "Preparing"); }
+        if state == "running" { return @tr("where a change to stored files stands" => "In progress"); }
+        if state == "completed" { return @tr("where a change to stored files stands" => "Completed"); }
+        // Interrupted while the server worked on it, so it may have happened.
+        if state == "uncertain" { return @tr("where a change to stored files stands" => "Needs review"); }
+        if state == "failed" { return @tr("where a change to stored files stands" => "Failed"); }
+        if state == "cancelled" { return @tr("where a change to stored files stands" => "Cancelled"); }
+        return state;
+    }
+
+    // A change's line in Transfers: its number, what it is, the folder and
+    // the file, where it stands, and how much of it was sent (`bytes` is
+    // empty before any was).
+    public pure function operation-line(id: string, action: string, description: string, state: string, bytes: string) -> string {
+        let line = @tr("a change to stored files in the list of transfers: its number, what it is, the file, and where it stands" => "#{0} · {1} · {2} · {3}", id, FileWords.operation(action), description, FileWords.operation-state(state));
+        if bytes == "" { return line; }
+        return @tr("a change's line in the list of transfers, then how much of it was sent" => "{0} · {1}", line, bytes);
+    }
 }

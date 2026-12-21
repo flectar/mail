@@ -139,13 +139,23 @@ actions. Slint's default menu bar has only the application menu. Dictation
 also needs winit to report where the cursor is, which the patched winit does
 (Mail #761).
 
+## Line ends on the Windows clipboard
+
+Text on the Windows clipboard ends its lines with CRLF, as the system's
+standard clipboard formats have it, and Slint took it as it was. Text pasted
+into a text input kept a CR at the end of each line. Flectar Mail's composer
+laid out each CR as a line end of its own, so the caret and clicks landed on
+the wrong lines. Text copied from a text input had only LF line ends, without
+the CRs Windows apps expect. Qt's Windows clipboard support converts the line
+ends in both directions.
+
 ## Sources and adaptation
 
 `crates/i-slint-backend-winit` is the published 1.19.1 archive, revision
-`5d235f5fbf237c74d18c1c6af4dd1821fe46acd0`, plus fifteen patches.
+`5d235f5fbf237c74d18c1c6af4dd1821fe46acd0`, plus sixteen patches.
 `0001-dependency-scanner.patch` lists five dependencies that the release
 declares but does not import, so `cargo machete` can scan the crate. The other
-fourteen are ours.
+fifteen are ours.
 
 `0002-wayland-file-drops.patch` gives the clipboard a drop handler that sends
 each drag to the event loop, which finds the window by its Wayland surface and
@@ -296,6 +306,10 @@ password changes the input type to text, so `LineEdit` keeps correction and
 completion off. The backend treats single-line text fields that opt out of
 both as private.
 
+`0016-windows-clipboard-line-ends.patch` turns each CRLF, and each CR on its
+own, into an LF in text read from the Windows clipboard, and each line end
+into a CRLF in text written to it. The macOS clipboard is left as it was.
+
 `Cargo.toml.orig` is kept unchanged for provenance. The standalone lockfile is
 omitted, and the application lockfiles resolve the patched manifest.
 
@@ -307,7 +321,8 @@ pinned to 0.7.2, which uses SCTK 0.19 like winit 0.30. Version 0.7.3 moved to
 SCTK 0.20 and would build a second copy.
 
 The reader's rich-text copy and primary selection still go through arboard
-(`src/reader_clipboard.rs`). Where arboard has no backend, rich copy falls back
+(`src/reader_clipboard.rs`), which gives the copied text CRLF line ends on
+Windows as patch 0016 does. Where arboard has no backend, rich copy falls back
 to plain text through Slint.
 
 ## Verification and removal
@@ -315,6 +330,7 @@ to plain text through Slint.
 ```sh
 python3 scripts/verify-slint-winit.py
 cargo test --locked --test password_field
+cargo test --locked --test windows_clipboard
 ```
 
 The verifier downloads the checksum-pinned archive, checks its revision,
@@ -348,5 +364,7 @@ presents a transparent window's software frames with their alpha on Windows.
 Patch 0014 stays until Slint's default menu bar has an Edit menu.
 Patch 0015 stays until the backend protects both masked and revealed passwords
 on macOS. Its input method tests in `tests/password_field.rs` use the patched
-module directly.
+module directly. Patch 0016 stays until a Slint release converts line ends on
+the Windows clipboard, and its tests in `tests/windows_clipboard.rs` use the
+patched module directly too.
 Remove the vendored crate when none is left.

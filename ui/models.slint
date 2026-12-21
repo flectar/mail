@@ -512,6 +512,8 @@ export struct AccountRow {
     carddav_google: bool,
     // This account can connect, or has already connected, Outlook contacts.
     outlook_contacts: bool,
+    directory_available: bool,
+    directory_enabled: bool,
     carddav_enabled: bool,
     carddav_status: string,
     carddav_url: string,
@@ -733,6 +735,7 @@ export struct ComposeLink {
 // A deliberately small contact shape for compose autocomplete. The core
 // keeps affinity/account scoping private and only exposes what the menu needs.
 export struct ComposeContact {
+    directory: bool,
     name: string,
     email: string,
     initials: string,

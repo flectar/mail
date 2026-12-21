@@ -152,6 +152,33 @@ with free-form text. Other addresses and Outlook-only fields stay on the
 server. Favorites, embedded vCard photos and custom vCard properties stay
 local. The connection does not transfer Outlook contact photos.
 
+## Microsoft 365 company directory
+
+Flectar Mail searches the signed-in work or school account's Microsoft Entra
+[users](https://learn.microsoft.com/en-us/graph/api/user-list?view=graph-rest-1.0).
+This covers Microsoft sign-in for Graph and IMAP mail. Personal accounts and
+shared mailboxes have no directory option. Guest users can be denied access.
+The results can differ from Exchange's global address list and its address
+book policies. The search covers user records with an email address and
+excludes distribution lists and organizational contacts.
+
+Enabling search requests delegated
+[`User.ReadBasic.All`](https://learn.microsoft.com/en-us/graph/permissions-reference#userreadbasicall)
+and checks access before saving the setting. The basic grant covers names,
+email addresses and [photos](https://learn.microsoft.com/en-us/graph/api/profilephoto-get?view=graph-rest-1.0).
+Contacts shows job title and department only if the service returns them.
+Turning search off stops lookups on this device and clears the cached
+directory token. It leaves the consent recorded by Microsoft in place.
+
+Searches match the beginning of a display name, given name, surname or
+email address. Contacts requests up to 20 results at a time. Type more
+to narrow the list. With avatars enabled, Contacts requests small photos
+for the results. The composer searches only the unfinished entry in the
+active field and makes room for up to six suggestions including local
+matches. Flectar Mail keeps directory results in memory and discards them
+when the search closes. Saving a contact or using an address in a message
+follows the usual contact and mail storage rules.
+
 ## JMAP
 
 A JMAP account whose server offers contacts (RFC 9610) syncs them over its

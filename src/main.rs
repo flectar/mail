@@ -36,6 +36,7 @@ mod calendar_form;
 mod calendar_layout;
 mod calendars;
 mod certificate_trust;
+mod company_directory;
 mod compose_controller;
 mod compose_editor;
 mod compose_paste;
@@ -177,6 +178,7 @@ mod shortcuts;
 #[cfg(feature = "remote-content")]
 mod signature_pictures;
 pub mod spelling;
+pub use mailto_links::open_external_links;
 pub use spelling::{SpellingHost, SpellingSession};
 mod sidebar_drag;
 mod sidebar_model;
@@ -3592,7 +3594,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             Local::now().date_naive(),
         );
         apply_contact_rows(&app, &contacts_for_dates);
-        files_controller::refresh_dates(&app);
+        files_controller::refresh_words(&app);
         #[cfg(desktop)]
         {
             let today = Local::now().date_naive();
@@ -7953,6 +7955,14 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     );
     mail_setup::register(&app, &runtime, &platform.documents);
     certificate_trust::register(&app);
+    company_directory::install(
+        &app,
+        &state,
+        &contact_state,
+        &runtime,
+        ui_task_tx.clone(),
+        platform.external_urls.clone(),
+    );
     contact_import::install(
         &app,
         &state,

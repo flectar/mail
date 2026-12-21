@@ -43,6 +43,10 @@ static OPEN_NOTIFICATION_SETTINGS: AtomicUsize = AtomicUsize::new(0);
 static NOTIFICATION_AVAILABILITY: AtomicI32 = AtomicI32::new(0);
 static SET_APP_LANGUAGE: AtomicUsize = AtomicUsize::new(0);
 static APP_LANGUAGE: OnceLock<flectar_mail::AppLanguage> = OnceLock::new();
+static SET_APP_ICON: AtomicUsize = AtomicUsize::new(0);
+/// The last icon the shared app chose, replayed once the page installs its
+/// bridge: startup applies the saved icon before the page has loaded.
+static APP_ICON: Mutex<Option<String>> = Mutex::new(None);
 
 /// Request ids for the callback-based picker flows.
 static NEXT_REQUEST: AtomicI64 = AtomicI64::new(1);
@@ -186,11 +190,13 @@ pub(super) unsafe extern "C" fn set_bridge(
             &SET_APP_LANGUAGE,
             call_app_language,
         );
-        // The shared app may apply the saved language before ArkTS installs
-        // its callback. Flush the host hook's last value now.
+        install_property(env, argv[0], b"setAppIcon\0", &SET_APP_ICON, call_app_icon);
+        // The shared app may apply the saved language or icon before ArkTS
+        // installs its callbacks. Flush the host's last values now.
         if let Some(language) = APP_LANGUAGE.get() {
             language.replay();
         }
+        replay_app_icon();
         undefined(env)
     }
 }
@@ -577,6 +583,59 @@ pub(super) fn set_app_language(mode: &str, selected: &str) -> Result<(), String>
     };
     let language = CString::new(language).map_err(|_| "app language is malformed".to_owned())?;
     call_closure(&SET_APP_LANGUAGE, "setAppPreferredLanguage", language)
+}
+
+/// `mailtoLink(uri)` from the ArkTS page: a mailto: link that launched the
+/// app or arrived while it was running, queued for the shared composer.
+pub(super) unsafe extern "C" fn mailto_link_napi(
+    env: napi_env,
+    info: ffi::napi_callback_info,
+) -> napi_value {
+    // SAFETY: live `env`/`info` from the NAPI runtime; `argv` holds the one
+    // expected argument.
+    unsafe {
+        let mut argc: usize = 1;
+        let mut argv: [napi_value; 1] = [core::ptr::null_mut()];
+        let rc = ffi::napi_get_cb_info(
+            env,
+            info,
+            &mut argc,
+            argv.as_mut_ptr(),
+            core::ptr::null_mut(),
+            core::ptr::null_mut(),
+        );
+        if rc == ffi::NAPI_OK
+            && argc >= 1
+            && let Some(link) = read_string(env, argv[0])
+            && !link.is_empty()
+        {
+            flectar_mail::open_external_links(std::iter::once(link));
+        }
+        undefined(env)
+    }
+}
+
+/// Apply the icon chosen in Settings through the page's `setAppIcon` closure.
+pub(super) fn set_app_icon(icon: &str) -> Result<(), String> {
+    *APP_ICON.lock().unwrap_or_else(|e| e.into_inner()) = Some(icon.to_owned());
+    call_app_icon_closure(icon)
+}
+
+fn call_app_icon_closure(icon: &str) -> Result<(), String> {
+    if SET_APP_ICON.load(Ordering::SeqCst) == 0 {
+        return Ok(());
+    }
+    let icon = CString::new(icon).map_err(|_| "app icon name is malformed".to_owned())?;
+    call_closure(&SET_APP_ICON, "setAppIcon", icon)
+}
+
+fn replay_app_icon() {
+    let icon = APP_ICON.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    if let Some(icon) = icon
+        && let Err(error) = call_app_icon_closure(&icon)
+    {
+        tracing::warn!(%error, "mail: could not replay app icon");
+    }
 }
 
 /// Arguments of one `imeUpdateCursor` call.
@@ -1064,6 +1123,25 @@ unsafe extern "C" fn call_app_language(
             return;
         };
         call_with_args(env, js_callback, &[argument], "setAppPreferredLanguage");
+    }
+}
+
+/// JS-thread half of [`set_app_icon`].
+unsafe extern "C" fn call_app_icon(
+    env: napi_env,
+    js_callback: napi_value,
+    _context: *mut c_void,
+    data: *mut c_void,
+) {
+    // SAFETY: `data` is the `CString` boxed in `call_app_icon_closure`; this
+    // callback owns it.
+    let icon = unsafe { Box::from_raw(data.cast::<CString>()) };
+    // SAFETY: NAPI calls are made on the JS thread with live handles.
+    unsafe {
+        let Some(argument) = string_value(env, icon.as_bytes()) else {
+            return;
+        };
+        call_with_args(env, js_callback, &[argument], "setAppIcon");
     }
 }
 

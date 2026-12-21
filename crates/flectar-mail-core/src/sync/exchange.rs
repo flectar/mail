@@ -1969,9 +1969,7 @@ async fn body_actor(ctx: SyncCtx, config: AccountConfig, mut rx: mpsc::Receiver<
                         tracing::warn!(account_id = config.id, message_id, %error, "Exchange body fetch failed");
                         let _ = ctx
                             .db
-                            .write(move |conn| {
-                                repo::messages::set_body_state(conn, message_id, "none")
-                            })
+                            .write(move |conn| repo::messages::cancel_body_fetch(conn, message_id))
                             .await;
                     }
                 }

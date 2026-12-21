@@ -595,6 +595,8 @@ pub fn set_microsoft_tenant(conn: &Connection, id: i64, tenant: Option<&str>) ->
     if config.settings.microsoft_tenant.as_deref() == Some(tenant) {
         return Ok(());
     }
+    // Permission to send searches to one organization never carries over.
+    config.settings.company_directory = false;
     config.settings.microsoft_tenant = Some(tenant.to_owned());
     set_settings(conn, id, &config.settings)
 }
