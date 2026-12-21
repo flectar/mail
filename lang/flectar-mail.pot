@@ -6418,6 +6418,16 @@ msgid "Redo · Ctrl+Shift+Z"
 msgstr ""
 
 #: ui/components/composer-actions.slint
+msgctxt "an attached file's format, such as PDF, then its size"
+msgid "{0} · {1}"
+msgstr ""
+
+#: ui/components/composer-actions.slint
+msgctxt "an attached file without an extension, in capitals like PDF"
+msgid "FILE"
+msgstr ""
+
+#: ui/components/composer-actions.slint
 msgid "Remove attachment"
 msgstr ""
 
@@ -6467,6 +6477,13 @@ msgstr ""
 #: ui/dialogs/when-dialog.slint
 msgid "Remind me if no reply"
 msgstr ""
+
+#. How many files are attached, then their size in all.
+#: ui/components/composer-actions.slint
+msgid "{n} file · {0}"
+msgid_plural "{n} files · {0}"
+msgstr[0] ""
+msgstr[1] ""
 
 #: ui/components/composer-actions.slint
 msgid "Save draft"

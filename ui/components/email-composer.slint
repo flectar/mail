@@ -50,7 +50,9 @@ export component EmailComposer inherits Rectangle {
     in property <[ComposeLink]> links: [];
     in property <bool> link-sharing: false;
     in property <[EmailTemplateRow]> templates: [];
-    in property <string> attachment-summary: "";
+    // How many files are attached, and their size in all.
+    in property <int> attachment-count: 0;
+    in property <string> attachment-size: "";
     // JPEG photos large enough to go out shrunk, in the text and attached: how many, their
     // size as they go out and at full size, whether they go out shrunk, and whether they're
     // being shrunk.
@@ -1381,7 +1383,8 @@ export component EmailComposer inherits Rectangle {
         ComposerFooter {
             compact: root.compact;
             attachment-picker-supported: root.attachment-picker-supported;
-            attachment-summary: root.attachment-summary;
+            attachment-count: root.attachment-count;
+            attachment-size: root.attachment-size;
             can-send: root.can-send;
             has-content: root.has-content;
             sending: root.sending;

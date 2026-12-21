@@ -2937,7 +2937,7 @@ export component SettingsDialog inherits Rectangle {
                                             padding: 0px;
                                             padding-left: root.compact ? 8px : 16px;
                                             Text {
-                                                text: RendererSettings.error != "" ? RendererSettings.error : RendererSettings.gpu-failed && RendererSettings.preferred == "gpu" ? @tr("GPU — WGPU could not start, so CPU — Low Memory is active.") : RendererSettings.restart-required ? @tr("Restart required. Your current renderer is still active.") : RendererSettings.active == "gpu" ? @tr("Active: GPU — WGPU") : @tr("Active: CPU — Low Memory");
+                                                text: RendererSettings.error != "" ? RendererSettings.error : RendererSettings.gpu-failed ? @tr("GPU — WGPU could not start, so CPU — Low Memory is active.") : RendererSettings.restart-required ? @tr("Restart required. Your current renderer is still active.") : RendererSettings.active == "gpu" ? @tr("Active: GPU — WGPU") : @tr("Active: CPU — Low Memory");
                                                 color: root.faint-text;
                                                 font-size: TypeScale.caption;
                                                 overflow: elide;
