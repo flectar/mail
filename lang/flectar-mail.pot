@@ -4197,6 +4197,16 @@ msgid "This file is too large to preview. Download it to view locally."
 msgstr ""
 
 #: ui/app.slint
+msgid "This image is too large to preview. Download it to view locally."
+msgstr ""
+
+#: ui/app.slint
+msgid ""
+"Preview is available for PDF, images and text files. Download this file to "
+"view it in a local application."
+msgstr ""
+
+#: ui/app.slint
 msgid "No sharing notifications."
 msgstr ""
 

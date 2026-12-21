@@ -447,6 +447,10 @@ pub(crate) fn register(
                             ui.set_preview_text(text.into());
                             ui.set_preview_is_image(false);
                         }
+                        Preview::Notice(message) => {
+                            ui.set_preview_text(translated(&app, &message));
+                            ui.set_preview_is_image(false);
+                        }
                         Preview::Pdf(data, page) => {
                             *pdf_document.lock().unwrap() = Some(data);
                             ui.set_pdf_page(page.index as i32);

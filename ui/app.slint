@@ -1161,8 +1161,9 @@ export global I18n {
         return "";
     }
 
-    // Files (src/files_controller.rs). Its "All accounts", "Folder
-    // created.", "From: {}" and "Subject: {}" are the ones above.
+    // Files (src/files_controller.rs), and the previews it shares with Mail
+    // (src/document_preview.rs). Its "All accounts", "Folder created.",
+    // "From: {}" and "Subject: {}" are the ones above.
     ui-message-files(key, argument, second-argument, third-argument) => {
         if (key == "Uploading · {} of {}") { return @tr("a file's transfer, then how much of it is done" => "Uploading · {} of {}", argument, second-argument); }
         if (key == "Uploading · {}") { return @tr("a file's transfer, then how much of it is done" => "Uploading · {}", argument); }
@@ -1189,6 +1190,8 @@ export global I18n {
         if (key == "Mail is still starting. Try again shortly.") { return @tr("Mail is still starting. Try again shortly."); }
         if (key == "Enter file sizes as whole bytes between 0 and 4294967295.") { return @tr("Enter file sizes as whole bytes between 0 and 4294967295."); }
         if (key == "This file is too large to preview. Download it to view locally.") { return @tr("This file is too large to preview. Download it to view locally."); }
+        if (key == "This image is too large to preview. Download it to view locally.") { return @tr("This image is too large to preview. Download it to view locally."); }
+        if (key == "Preview is available for PDF, images and text files. Download this file to view it in a local application.") { return @tr("Preview is available for PDF, images and text files. Download this file to view it in a local application."); }
         if (key == "No sharing notifications.") { return @tr("No sharing notifications."); }
         if (key == "Access removed") { return @tr("a change to who may use a shared file" => "Access removed"); }
         if (key == "Permissions updated") { return @tr("a change to who may use a shared file" => "Permissions updated"); }
