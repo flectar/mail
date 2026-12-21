@@ -56,6 +56,7 @@ pub mod net;
 mod network;
 pub mod new_file;
 pub mod oauth;
+mod open_drafts;
 pub mod pop3;
 mod prefetch;
 pub mod queue;
@@ -491,6 +492,7 @@ pub use crate::event_reminders::{
 };
 pub use crate::graph_send::{SendPermission, SendPermissionRequest};
 pub use crate::network::{AccountNetwork, NetworkCheck, NetworkSettings, ProxyPassword};
+pub use crate::open_drafts::DraftHold;
 
 /// Read the presentation state needed to lay out the first application frame.
 ///
@@ -568,15 +570,30 @@ pub(crate) fn validate_portable_account(config: &PortableAccountConfig) -> Resul
         .map(str::trim)
         .filter(|login| !login.is_empty())
     {
-        if config.provider != Provider::Microsoft
-            || config.auth_kind != AuthKind::Oauth2
-            || !matches!(
+        let jmap_shared = config.mail_protocol == MailProtocol::Jmap
+            && config.provider == Provider::Generic
+            && config.auth_kind == AuthKind::Password;
+        let microsoft_shared = config.provider == Provider::Microsoft
+            && config.auth_kind == AuthKind::Oauth2
+            && matches!(
                 config.mail_protocol,
                 MailProtocol::Imap | MailProtocol::Graph
-            )
+            );
+        if !jmap_shared && !microsoft_shared {
+            return Err(CoreError::Other(format!(
+                "delegated sign-in is only supported for Microsoft 365 and JMAP shared mailboxes ({email})"
+            )));
+        }
+        // Without its account in the owner's Session, a JMAP shared mailbox
+        // would open the owner's own mail.
+        if jmap_shared
+            && config
+                .jmap_account_id
+                .as_deref()
+                .is_none_or(|id| id.trim().is_empty() || id.len() > 255)
         {
             return Err(CoreError::Other(format!(
-                "delegated OAuth sign-in is only supported for Microsoft 365 accounts ({email})"
+                "the JMAP shared mailbox {email} doesn't name its shared account"
             )));
         }
         if normalize_account_email(login).is_none() {
@@ -1368,6 +1385,9 @@ pub struct Core {
     /// What each account's server asked of sync, kept while the app runs
     /// and across restarts of an account's worker.
     pace: Arc<sync::pacing::Pace>,
+    /// The push connections of JMAP sign-ins, which the workers of an
+    /// account and of its shared mailboxes share.
+    push_hubs: Arc<jmap::push::PushHubs>,
     cal_tasks: caldav::task::CalTasks,
     card_handles: Arc<RwLock<HashMap<i64, carddav::task::CardDavTaskHandle>>>,
     /// Per-attachment single-flight locks. Concurrent preview/open/save calls
@@ -1411,6 +1431,9 @@ pub struct Core {
     /// Set while the calendar store may name messages of a mail store that
     /// started over ([`Core::mail_links_are_stale`]).
     stale_mail_links: Arc<std::sync::atomic::AtomicBool>,
+    /// The drafts that a composer or an agent's call has open, and the files
+    /// that saves replaced meanwhile ([`Core::hold_draft`]).
+    open_drafts: Arc<open_drafts::OpenDrafts>,
 }
 
 /// Searches of the servers and the messages each found, newest search first.
@@ -1571,6 +1594,7 @@ impl Core {
             oauth_redirects,
             handles: Arc::new(RwLock::new(HashMap::new())),
             pace: Arc::default(),
+            push_hubs: Arc::default(),
             cal_tasks,
             card_handles: Arc::new(RwLock::new(HashMap::new())),
             attachment_locks: Arc::new(tokio::sync::Mutex::new(HashMap::new())),
@@ -1587,6 +1611,7 @@ impl Core {
             missed_since: Arc::new(std::sync::Mutex::new(Some(missed_since))),
             server_found: Arc::default(),
             stale_mail_links: Arc::default(),
+            open_drafts: Arc::default(),
         };
 
         // Finish any destructive operation interrupted between the mail and
@@ -1837,6 +1862,12 @@ impl Core {
             tokio::spawn(async move { c.code_body_loop().await });
         }
 
+        // JMAP shared mailboxes come and go as their servers share them.
+        {
+            let c = core.clone();
+            tokio::spawn(async move { c.shared_mailboxes_loop().await });
+        }
+
         // Copies and moves of mail to other accounts, including those a
         // restart interrupted.
         {
@@ -1975,6 +2006,7 @@ impl Core {
             pace: self.pace.clone(),
             metered: self.metered.clone(),
             calendars: self.cal_tasks.clone(),
+            push_hubs: self.push_hubs.clone(),
         }
     }
 
@@ -2223,7 +2255,7 @@ impl Core {
                             mail_protocol: config.mail_protocol,
                             username: config.username.trim(),
                             jmap_url: config.jmap_url.trim(),
-                            jmap_account_id: None,
+                            jmap_account_id: config.jmap_account_id.as_deref(),
                             ews_url: config.ews_url.trim(),
                             incoming_host: config.incoming_host.trim(),
                             incoming_port: config.incoming_port,
@@ -3219,6 +3251,25 @@ impl Core {
                 existing.email
             )));
         }
+        // A shared mailbox has no sign-in of its own to edit: it opens with
+        // the account it was added from. Signing in to its address would
+        // open that account's own mail under it instead.
+        if let Some(existing) = &existing {
+            let id = existing.id;
+            let owner = self
+                .db
+                .read(move |conn| {
+                    Ok(repo::accounts::get_config(conn, id)?
+                        .and_then(|config| config.shared_mailbox_owner().map(str::to_owned)))
+                })
+                .await?;
+            if let Some(owner) = owner {
+                return Err(CoreError::Auth(format!(
+                    "{} opens with the sign-in of {owner}. Edit {owner} instead.",
+                    existing.email
+                )));
+            }
+        }
         // An edit that leaves the password blank keeps the one saved (#584).
         if args.password.is_empty()
             && let Some(existing) = &existing
@@ -3549,6 +3600,11 @@ impl Core {
             .await?
             .ok_or_else(|| CoreError::NotFound("account".into()))?;
         self.spawn_actor(cfg).await;
+        // The JMAP shared mailboxes that open with its password, waiting for
+        // it, go on with it.
+        if let Err(error) = self.wake_shared_mailboxes().await {
+            tracing::warn!(account_id = id, %error, "shared mailboxes didn't resume");
+        }
 
         self.db
             .read(move |conn| repo::accounts::get(conn, id))
@@ -4980,16 +5036,23 @@ impl Core {
     }
 
     pub async fn remove_account(&self, account_id: i64) -> Result<()> {
+        let config = self
+            .db
+            .read(move |conn| repo::accounts::get_config(conn, account_id))
+            .await?;
+        // A JMAP shared mailbox removed here isn't added again by itself
+        // while its server shares it.
+        if let Some(config) = &config {
+            self.decline_shared_mailbox(config).await?;
+        }
         // Shared mailboxes open with the account's sign-in, so they go with
         // it, first, so that none is left without one.
         let shared = self
             .db
-            .read(
-                move |conn| match repo::accounts::get_config(conn, account_id)? {
-                    Some(config) => repo::accounts::shared_mailboxes_of(conn, &config),
-                    None => Ok(Vec::new()),
-                },
-            )
+            .read(move |conn| match config {
+                Some(config) => repo::accounts::shared_mailboxes_of(conn, &config),
+                None => Ok(Vec::new()),
+            })
             .await?;
         for mailbox in shared {
             self.remove_one_account(mailbox.id).await?;
@@ -7216,10 +7279,8 @@ impl Core {
             }
             MailProtocol::Jmap => {
                 let config = self.folder_account_config(account_id).await?;
-                let secret =
-                    credentials::load_async(self.credentials.clone(), config.id, Slot::Password)
-                        .await?;
-                let connected = jmap::client::connect(&config, &secret).await?;
+                let connected =
+                    jmap::client::connect_signed_in(&self.db, &self.credentials, &config).await?;
                 if parent.is_none() && !connected.may_create_top_level_mailbox {
                     return Err(CoreError::Other(
                         "the server does not allow creating top-level mailboxes".into(),
@@ -7484,10 +7545,8 @@ impl Core {
             }
             MailProtocol::Jmap => {
                 let config = self.folder_account_config(account_id).await?;
-                let secret =
-                    credentials::load_async(self.credentials.clone(), config.id, Slot::Password)
-                        .await?;
-                let connected = jmap::client::connect(&config, &secret).await?;
+                let connected =
+                    jmap::client::connect_signed_in(&self.db, &self.credentials, &config).await?;
                 let remote_id = folder
                     .jmap_id
                     .as_deref()
@@ -7623,10 +7682,8 @@ impl Core {
             }
             MailProtocol::Jmap => {
                 let config = self.folder_account_config(account_id).await?;
-                let secret =
-                    credentials::load_async(self.credentials.clone(), config.id, Slot::Password)
-                        .await?;
-                let connected = jmap::client::connect(&config, &secret).await?;
+                let connected =
+                    jmap::client::connect_signed_in(&self.db, &self.credentials, &config).await?;
                 for candidate in &tree {
                     let remote_id = candidate.jmap_id.as_deref().ok_or_else(|| {
                         CoreError::NotFound(format!("remote folder {}", candidate.id))
@@ -8928,7 +8985,6 @@ impl Core {
             .iter()
             .map(|attachment| attachment.file_path.clone())
             .collect();
-        let by_agent = agent.is_some();
         let save_result = self
             .db
             .write(move |conn| {
@@ -9218,16 +9274,16 @@ impl Core {
                 return Err(error);
             }
         };
-        // An agent saves while the draft can be open in a composer, or in
-        // another call of the agent, that still uses the old files. Thus an
-        // agent's save keeps them, and the cleanup at the next start removes
-        // the files that no draft uses.
-        if !by_agent {
-            for path in old_paths {
-                if !retained_paths.contains(&path) {
-                    remove_staged_attachment(&staging_root, &path).await;
-                }
-            }
+        // A composer or another call of an agent that has the draft open may
+        // still save the files it opened, which copies them again. Thus the
+        // files this save replaced stay until the last of them lets go of
+        // the draft (#1023).
+        let replaced_files = old_paths
+            .into_iter()
+            .filter(|path| !retained_paths.contains(path))
+            .collect();
+        for path in self.open_drafts.unless_open(draft_id, replaced_files) {
+            remove_staged_attachment(&staging_root, &path).await;
         }
         let thread_ids: Vec<i64> = thread_id.into_iter().chain(left_thread).collect();
         if !thread_ids.is_empty() {
@@ -10802,9 +10858,7 @@ impl Core {
             return Err(CoreError::NotFound("JMAP contacts".into()));
         }
         let config = self.folder_account_config(account_id).await?;
-        let secret =
-            credentials::load_async(self.credentials.clone(), account_id, Slot::Password).await?;
-        jmap::client::connect(&config, &secret).await
+        jmap::client::connect_signed_in(&self.db, &self.credentials, &config).await
     }
 
     /// Google Contacts over CardDAV (#423): re-run the account's Google
@@ -13141,9 +13195,7 @@ impl Core {
         if config.mail_protocol != MailProtocol::Jmap {
             return Err(not_offered());
         }
-        let secret =
-            credentials::load_async(self.credentials.clone(), account_id, Slot::Password).await?;
-        jmap::client::connect(&config, &secret).await
+        jmap::client::connect_signed_in(&self.db, &self.credentials, &config).await
     }
 
     /// Stop syncing a calendar connection and forget its calendars here (see
@@ -16882,19 +16934,25 @@ async fn pass_on_draft_files(paths: &Paths, earlier: i64, draft_id: i64) -> std:
 }
 
 pub(crate) async fn remove_staged_attachment(root: &std::path::Path, path: &str) {
-    let (Ok(root), Ok(path)) = (
-        tokio::fs::canonicalize(root).await,
-        tokio::fs::canonicalize(path).await,
-    ) else {
+    let (root, path) = (root.to_path_buf(), std::path::PathBuf::from(path));
+    let _ = tokio::task::spawn_blocking(move || remove_staged_file(&root, &path)).await;
+}
+
+/// Removes the file at `path`, and its folder once empty, when the file is in
+/// the staging area at `root`.
+pub(crate) fn remove_staged_file(root: &std::path::Path, path: &std::path::Path) {
+    let (Ok(root), Ok(path)) = (std::fs::canonicalize(root), std::fs::canonicalize(path)) else {
         return;
     };
     if !path.starts_with(&root) || path == root {
         return;
     }
-    let parent = path.parent().map(std::path::Path::to_path_buf);
-    let _ = tokio::fs::remove_file(&path).await;
-    if let Some(parent) = parent.filter(|parent| parent.starts_with(&root) && parent != &root) {
-        let _ = tokio::fs::remove_dir(parent).await;
+    let _ = std::fs::remove_file(&path);
+    if let Some(parent) = path.parent()
+        && parent.starts_with(&root)
+        && parent != root
+    {
+        let _ = std::fs::remove_dir(parent);
     }
 }
 
@@ -20190,14 +20248,11 @@ mod draft_staging_tests {
         assert_eq!(std::fs::read(second_staged).unwrap(), b"second");
     }
 
-    /// An agent's save keeps the files that it replaces, because a composer
-    /// can still use them. The cleanup at the next start removes them.
-    #[tokio::test]
-    async fn the_cleanup_removes_the_files_that_an_agent_replaced() {
-        let temp = tempfile::tempdir().unwrap();
-        let core = Core::start_mail_ui(Paths::for_tests(temp.path()))
-            .await
-            .unwrap();
+    /// A core with one account, and the files first.txt and second.txt.
+    async fn core_with_two_files(
+        temp: &std::path::Path,
+    ) -> (Core, std::path::PathBuf, std::path::PathBuf) {
+        let core = Core::start_mail_ui(Paths::for_tests(temp)).await.unwrap();
         core.db
             .write(|conn| {
                 db::testutil::seed_account(conn);
@@ -20205,10 +20260,19 @@ mod draft_staging_tests {
             })
             .await
             .unwrap();
-        let first_source = temp.path().join("first.txt");
-        let second_source = temp.path().join("second.txt");
+        let first_source = temp.join("first.txt");
+        let second_source = temp.join("second.txt");
         tokio::fs::write(&first_source, b"first").await.unwrap();
         tokio::fs::write(&second_source, b"second").await.unwrap();
+        (core, first_source, second_source)
+    }
+
+    /// Nobody else has the draft open, so the file an agent's save replaced
+    /// goes as soon as its call ends (#1023).
+    #[tokio::test]
+    async fn an_agents_save_removes_the_files_it_replaced() {
+        let temp = tempfile::tempdir().unwrap();
+        let (core, first_source, second_source) = core_with_two_files(temp.path()).await;
 
         let draft_id = core
             .save_agent_draft(
@@ -20218,19 +20282,65 @@ mod draft_staging_tests {
             .await
             .unwrap();
         let first_staged = staged_path(&core, draft_id).await;
+        let call = core.hold_draft(draft_id);
         core.save_agent_draft(
             draft_args(Some(draft_id), &second_source, "second.txt"),
             "Test agent".into(),
         )
         .await
         .unwrap();
+        drop(call);
         let second_staged = staged_path(&core, draft_id).await;
         assert_ne!(first_staged, second_staged);
+        assert!(!std::path::Path::new(&first_staged).exists());
+        assert_eq!(std::fs::read(&second_staged).unwrap(), b"second");
+        assert_eq!(core.cleanup_orphaned_draft_files().await.unwrap(), 0);
+    }
+
+    /// The draft is open in a composer when an agent replaces its file. The
+    /// composer's own save still has the file it opened, and the replaced
+    /// files go when the composer lets go of the draft (#1023).
+    #[tokio::test]
+    async fn the_files_a_save_replaced_stay_while_a_composer_has_the_draft() {
+        let temp = tempfile::tempdir().unwrap();
+        let (core, first_source, second_source) = core_with_two_files(temp.path()).await;
+
+        let draft_id = core
+            .save_agent_draft(
+                draft_args(None, &first_source, "first.txt"),
+                "Test agent".into(),
+            )
+            .await
+            .unwrap();
+        let composer = core.hold_draft(draft_id);
+        let opened = core.get_draft(draft_id).await.unwrap();
+        let first_staged = staged_path(&core, draft_id).await;
+        assert_eq!(opened.attachments[0].file_path, first_staged);
+
+        let call = core.hold_draft(draft_id);
+        core.save_agent_draft(
+            draft_args(Some(draft_id), &second_source, "second.txt"),
+            "Test agent".into(),
+        )
+        .await
+        .unwrap();
+        drop(call);
+        let second_staged = staged_path(&core, draft_id).await;
         assert_eq!(std::fs::read(&first_staged).unwrap(), b"first");
 
-        assert_eq!(core.cleanup_orphaned_draft_files().await.unwrap(), 1);
+        // The user saves what the composer shows, which drops the agent's
+        // change.
+        core.save_draft(opened).await.unwrap();
+        let saved = staged_path(&core, draft_id).await;
+        assert_ne!(saved, first_staged);
+        assert_eq!(std::fs::read(&saved).unwrap(), b"first");
+        assert!(std::path::Path::new(&second_staged).exists());
+
+        drop(composer);
         assert!(!std::path::Path::new(&first_staged).exists());
-        assert_eq!(std::fs::read(second_staged).unwrap(), b"second");
+        assert!(!std::path::Path::new(&second_staged).exists());
+        assert_eq!(std::fs::read(&saved).unwrap(), b"first");
+        assert_eq!(core.cleanup_orphaned_draft_files().await.unwrap(), 0);
     }
 
     async fn staged_path(core: &Core, draft_id: i64) -> String {
@@ -21117,6 +21227,7 @@ mod account_backup_import_tests {
             mail_protocol: MailProtocol::Imap,
             username: email.into(),
             jmap_url: String::new(),
+            jmap_account_id: None,
             ews_url: String::new(),
             incoming_host: "imap.example.com".into(),
             incoming_port: 993,

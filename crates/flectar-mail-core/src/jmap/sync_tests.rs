@@ -1,5 +1,7 @@
 use super::*;
-use crate::accounts::credentials::{CredentialStoreHandle, DevelopmentFileCredentialStore};
+use crate::accounts::credentials::{
+    self, CredentialStoreHandle, DevelopmentFileCredentialStore, Slot,
+};
 use crate::config::Paths;
 use crate::db::Db;
 use crate::models::{ActionKind, ActionParams, MailHistory};
@@ -150,6 +152,12 @@ struct MockJmap {
     contacts: Option<Arc<std::sync::Mutex<MockContacts>>>,
     /// The calendars the server keeps, when it offers JMAP Calendars.
     calendars: Option<Arc<std::sync::Mutex<MockCalendars>>>,
+    /// Mail accounts the Session lists besides the user's, which a test may
+    /// change while the server runs. The Session keeps its state, as Apache
+    /// James's does.
+    shared_accounts: Arc<std::sync::Mutex<serde_json::Map<String, Value>>>,
+    /// While set, the Session isn't served.
+    session_down: Arc<AtomicBool>,
 }
 
 impl Default for MockJmap {
@@ -178,6 +186,8 @@ impl Default for MockJmap {
             guard_scheduled: false,
             contacts: None,
             calendars: None,
+            shared_accounts: Arc::default(),
+            session_down: Arc::default(),
         }
     }
 }
@@ -371,7 +381,16 @@ impl MockJmap {
                         .to_owned(),
                 }
             } else if get {
-                session.to_string()
+                if self.session_down.load(Ordering::SeqCst) {
+                    status = "500 Internal Server Error";
+                    json!({"type": "about:blank", "status": 500}).to_string()
+                } else {
+                    let mut session = session.clone();
+                    for (id, account) in self.shared_accounts.lock().unwrap().iter() {
+                        session["accounts"][id] = account.clone();
+                    }
+                    session.to_string()
+                }
             } else if upload {
                 let mut calls = calls.lock().unwrap();
                 calls.push(("upload".to_owned(), json!(body.len())));
@@ -3264,6 +3283,83 @@ async fn mailboxes_within_the_get_limit_take_one_request() {
     );
     assert_eq!(mock.calls("Mailbox/get").len(), 1);
     assert!(mock.calls("Mailbox/query").is_empty());
+    mock.task.abort();
+}
+
+/// A Session is read again after a while, as a server such as Apache James
+/// lists the accounts it delegates under the same state. Read lately, it
+/// isn't. Changed, its connection gives way, so the pass connects again and
+/// takes the change. One that can't be read leaves the connection as it is.
+#[tokio::test]
+async fn a_session_is_read_again_after_a_while() {
+    let shared = Arc::new(std::sync::Mutex::new(serde_json::Map::new()));
+    let down = Arc::new(AtomicBool::new(false));
+    let mock = MockJmap {
+        shared_accounts: shared.clone(),
+        session_down: down.clone(),
+        ..MockJmap::default()
+    }
+    .start()
+    .await;
+    let base = mock.connected.base_url.clone();
+    shared.lock().unwrap().insert(
+        "team-account".into(),
+        json!({
+            "name": "team@mail.example", "isPersonal": false, "isReadOnly": false,
+            "accountCapabilities": {
+                "urn:ietf:params:jmap:mail": {
+                    "maxMailboxesPerEmail": null, "maxMailboxDepth": 10,
+                    "maxSizeMailboxName": 255, "maxSizeAttachmentsPerEmail": 50_000_000,
+                    "emailQuerySortOptions": ["receivedAt"], "mayCreateTopLevelMailbox": true
+                },
+                "urn:ietf:params:jmap:submission": {
+                    "maxDelayedSend": 0, "submissionExtensions": {}
+                }
+            }
+        }),
+    );
+    let read = std::time::Instant::now();
+    let later = read + SESSION_REREAD_INTERVAL;
+
+    // Read lately, the Session isn't read again, so the change doesn't show.
+    let mut read_at = read;
+    let kept = session_to_reuse(1, Some(mock.connected), &mut read_at, read).await;
+    assert!(kept.is_some());
+    assert_eq!(read_at, read);
+    // A while on it is, and the connection gives way.
+    assert!(
+        session_to_reuse(1, kept, &mut read_at, later)
+            .await
+            .is_none()
+    );
+    assert_eq!(read_at, read);
+
+    // The next connection has the account, and goes on while nothing
+    // changes.
+    let connected = client::connect_with(
+        "reader@mail.example",
+        "reader@mail.example",
+        "example-password",
+        &base,
+        None,
+    )
+    .await
+    .unwrap();
+    assert!(connected.client.session().account("team-account").is_some());
+    let kept = session_to_reuse(1, Some(connected), &mut read_at, later).await;
+    assert!(kept.is_some());
+    assert_eq!(read_at, later);
+
+    // A Session that can't be read leaves the connection, and is tried again
+    // after another while.
+    down.store(true, Ordering::SeqCst);
+    let last = later + SESSION_REREAD_INTERVAL;
+    assert!(
+        session_to_reuse(1, kept, &mut read_at, last)
+            .await
+            .is_some()
+    );
+    assert_eq!(read_at, last);
     mock.task.abort();
 }
 
@@ -7758,6 +7854,29 @@ async fn real_server_contacts_switch_from_carddav_without_copies() {
     assert_eq!(rest(&edited), rest(&card));
 }
 
+/// A shared mailbox opens with the sign-in of the account it was added from,
+/// whose session offers that account's own contacts and calendars: that
+/// account syncs them, and the shared mailbox none.
+#[tokio::test]
+async fn shared_mailboxes_keep_no_contacts_or_calendars_of_their_session() {
+    let (_dir, _ctx, config) = fixture().await;
+    let (mut mock, _) = contacts_server(Vec::new(), Vec::new());
+    mock.calendars = calendars_server(Vec::new(), Vec::new()).0.calendars;
+    let mock = mock.start().await;
+    assert!(keeps_calendars_and_contacts(&config));
+    assert_eq!(
+        own_contacts(&config, &mock.connected).as_deref(),
+        Some("mail-account")
+    );
+
+    let mut shared = config.clone();
+    shared.settings.connection.oauth_login_email = Some("owner@mail.example".into());
+    shared.jmap_account_id = Some("team-account".into());
+    assert!(shared.jmap_shared_mailbox());
+    assert!(!keeps_calendars_and_contacts(&shared));
+    assert_eq!(own_contacts(&shared, &mock.connected), None);
+}
+
 fn push(changed: Value) -> jmap_client::event_source::Changes {
     match serde_json::from_value(json!({"@type": "StateChange", "changed": changed})).unwrap() {
         jmap_client::PushObject::StateChange { changed } => {
@@ -7781,28 +7900,34 @@ async fn wakes_tell_whether_contacts_sync() {
     let mut waiters = Vec::new();
     let deadline = tokio::time::sleep(Duration::from_secs(3600));
     tokio::pin!(deadline);
-    let mut pushes = futures::stream::iter(
-        [
-            json!({"a": {"ContactCard": "s1", "AddressBook": "s2"}}),
-            json!({"a": {"ContactCard": "s3"}, "b": {"Email": "s4"}}),
-            json!({"a": {"Email": "s5", "Mailbox": "s6"}}),
-            json!({"a": {"CalendarEvent": "s7"}}),
-            json!({"a": {"Calendar": "s8", "Email": "s9"}}),
-            json!({"a": {"CalendarEvent": "s10", "ContactCard": "s11"}}),
-        ]
-        .map(|changed| Ok::<_, jmap_client::Error>(PushNotification::StateChange(push(changed)))),
-    );
-    let mut quiet = futures::stream::pending::<jmap_client::Result<PushNotification>>();
+    let (hub, mut listener) = super::super::push::stand_in();
+    // The worker of account "a" follows its mail, contacts and calendars.
+    // "b" is another account of the same sign-in, such as a shared
+    // mailbox, which has a worker of its own.
+    let interest = Interest {
+        mail: Some("a".into()),
+        contacts: Some("a".into()),
+        calendars: Some("a".into()),
+    };
+    let pass_started = tokio::time::Instant::now();
+    let changed = |changed: Value| {
+        hub.send(super::super::push::Heard::Changed(Arc::new(push(changed))))
+            .unwrap();
+    };
     // Calendar tasks are woken on tasks of their own, which run while the
     // test yields.
     macro_rules! wake {
-        ($push:expr) => {{
+        ($listener:expr) => {{
             let wake = next_wake(
                 &mut rx,
                 &mut contacts,
                 &mut settings,
                 &mut waiters,
-                Some($push),
+                Pushes {
+                    listener: $listener,
+                    interest: &interest,
+                    since: pass_started,
+                },
                 deadline.as_mut(),
                 &ctx.calendars,
                 1,
@@ -7813,26 +7938,54 @@ async fn wakes_tell_whether_contacts_sync() {
         }};
     }
     // A push of contacts alone leaves mail be, one of both syncs both, and
-    // one of mail leaves contacts be.
-    assert_eq!(wake!(&mut pushes), Wake::Contacts);
-    assert_eq!(wake!(&mut pushes), Wake::Sync { contacts: true });
-    assert_eq!(wake!(&mut pushes), Wake::Sync { contacts: false });
+    // one of mail leaves contacts be. Mail of the other account is for its
+    // own worker.
+    changed(json!({"a": {"ContactCard": "s1", "AddressBook": "s2"}}));
+    assert_eq!(wake!(Some(&mut listener)), Wake::Contacts);
+    changed(json!({"a": {"ContactCard": "s3"}, "b": {"Email": "s4"}}));
+    assert_eq!(wake!(Some(&mut listener)), Wake::Contacts);
+    changed(json!({"a": {"ContactCard": "s5", "Email": "s6"}}));
+    assert_eq!(wake!(Some(&mut listener)), Wake::Sync { contacts: true });
+    changed(json!({"a": {"Email": "s7", "Mailbox": "s8"}}));
+    assert_eq!(wake!(Some(&mut listener)), Wake::Sync { contacts: false });
+    assert!(nudged.try_recv().is_err());
+    // One of the other account alone wakes nothing, not even the calendar
+    // task.
+    changed(json!({"b": {"Email": "s9", "ContactCard": "s10", "CalendarEvent": "s11"}}));
+    changed(json!({"a": {"Email": "s12"}}));
+    assert_eq!(wake!(Some(&mut listener)), Wake::Sync { contacts: false });
     assert!(nudged.try_recv().is_err());
     // One of calendars alone wakes their task and waits on, so the push of
     // calendars and mail after it is the one that wakes the worker.
-    assert_eq!(wake!(&mut pushes), Wake::Sync { contacts: false });
+    changed(json!({"a": {"CalendarEvent": "s13"}}));
+    changed(json!({"a": {"Calendar": "s14", "Email": "s15"}}));
+    assert_eq!(wake!(Some(&mut listener)), Wake::Sync { contacts: false });
     nudged.try_recv().unwrap();
     nudged.try_recv().unwrap_err();
-    assert_eq!(wake!(&mut pushes), Wake::Contacts);
+    changed(json!({"a": {"CalendarEvent": "s15", "ContactCard": "s16"}}));
+    assert_eq!(wake!(Some(&mut listener)), Wake::Contacts);
     nudged.try_recv().unwrap();
-    // Pushes that stop may have left changes of contacts and calendars
-    // untold.
-    assert_eq!(wake!(&mut pushes), Wake::Sync { contacts: true });
+    // A connection opened before the pass began told of everything since.
+    // One opened later may have left changes of all kinds untold, and so
+    // may pushes the worker fell behind on.
+    hub.send(super::super::push::Heard::Opened { at: pass_started })
+        .unwrap();
+    tokio::time::advance(Duration::from_secs(1)).await;
+    hub.send(super::super::push::Heard::Opened {
+        at: tokio::time::Instant::now(),
+    })
+    .unwrap();
+    assert_eq!(wake!(Some(&mut listener)), Wake::Sync { contacts: true });
+    nudged.try_recv().unwrap();
+    for state in 0..100 {
+        changed(json!({"b": {"Email": format!("t{state}")}}));
+    }
+    assert_eq!(wake!(Some(&mut listener)), Wake::Sync { contacts: true });
     nudged.try_recv().unwrap();
     // A request for contacts is answered once they synced.
     let (done, answered) = oneshot::channel();
     requests.try_send(done).unwrap();
-    assert_eq!(wake!(&mut quiet), Wake::Contacts);
+    assert_eq!(wake!(None), Wake::Contacts);
     contacts.answer();
     answered.await.unwrap();
     // A check asked for syncs contacts too, unlike queued actions or new
@@ -7840,14 +7993,36 @@ async fn wakes_tell_whether_contacts_sync() {
     commands
         .try_send(SyncCmd::SyncNow { complete: None })
         .unwrap();
-    assert_eq!(wake!(&mut quiet), Wake::Sync { contacts: true });
+    assert_eq!(wake!(None), Wake::Sync { contacts: true });
     commands.try_send(SyncCmd::RunActions).unwrap();
-    assert_eq!(wake!(&mut quiet), Wake::Sync { contacts: false });
+    assert_eq!(wake!(None), Wake::Sync { contacts: false });
     settings_tx.send_modify(|_| {});
-    assert_eq!(wake!(&mut quiet), Wake::Sync { contacts: false });
-    assert_eq!(wake!(&mut quiet), Wake::Sync { contacts: true });
+    assert_eq!(wake!(None), Wake::Sync { contacts: false });
+    assert_eq!(wake!(None), Wake::Sync { contacts: true });
     assert!(waiters.is_empty());
     assert!(nudged.try_recv().is_err());
+}
+
+/// Before the worker first connected, it doesn't know which account it
+/// follows: mail of any wakes it, and contacts and calendars of none.
+#[test]
+fn a_worker_that_never_connected_follows_all_mail() {
+    let unknown = Interest::default();
+    let pushed = Pushed::of(
+        &push(json!({"b": {"Email": "s1", "ContactCard": "s2", "CalendarEvent": "s3"}})),
+        &unknown,
+    );
+    assert_eq!(
+        pushed,
+        Pushed {
+            mail: true,
+            contacts: false,
+            calendars: false
+        }
+    );
+    assert_eq!(pushed.wake(), Some(Wake::Sync { contacts: false }));
+    let quiet = Pushed::of(&push(json!({})), &unknown);
+    assert_eq!(quiet.wake(), None);
 }
 
 fn jmap_calendar(id: &str, name: &str, order: u64) -> Value {

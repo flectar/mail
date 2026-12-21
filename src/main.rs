@@ -64,6 +64,8 @@ mod files_controller;
 mod flatpak_secrets;
 mod folder_roles;
 mod folder_visibility;
+#[cfg(desktop)]
+mod gpu_start;
 mod han_fallback;
 mod import_controller;
 mod installed_fonts;
@@ -187,6 +189,7 @@ mod store_damage;
 #[cfg(test)]
 mod svg_cache_tests;
 mod sync_controller;
+pub mod system_look;
 mod tabs;
 #[cfg(test)]
 mod tall_surface_tests;
@@ -2050,13 +2053,30 @@ pub unsafe fn take_launch_activation_token() {
 
 /// Slint installs one backend per process. Retry failed GPU startup in a fresh
 /// CPU process, releasing the failed device and keeping the saved choice intact.
+/// A graphics device lost later, while the window is shown, gets the same
+/// answer: Slint cannot draw with it again, and ends the event loop.
+/// A panic that ends the app before the GPU window's first frame is a failed
+/// startup too, as the graphics stack reports some driver faults that way.
+/// Its guard file stays (`gpu_start`), so GPU mode is off from then on.
 pub fn run_desktop(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> {
+    #[cfg(desktop)]
+    let result = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(platform))) {
+        Ok(result) => result,
+        Err(_) if gpu_start::failed() => Err(renderer_preferences::startup_error(
+            "GPU startup panicked",
+            true,
+        )),
+        Err(panic) => std::panic::resume_unwind(panic),
+    };
+    #[cfg(not(desktop))]
     let result = run(platform);
     #[cfg(desktop)]
     if let Err(error) = &result
         && error.is::<renderer_preferences::GpuStartupError>()
         && !renderer_preferences::gpu_startup_failed()
     {
+        // The GPU failed, not the look the app started in.
+        system_look::starting_again();
         return renderer_preferences::restart_cpu(error.as_ref());
     }
     result
@@ -2122,8 +2142,25 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     };
 
     let renderer_preference_path = platform.paths.data_dir.join("renderer.json");
+    let look_choice_path = system_look::choice_file(&platform.paths.data_dir);
+    // Before anything of the window exists: a start in the system's look is
+    // guarded from here until the window has been in front of the user for a
+    // while (src/system_look/guard.rs). An error that ends the app before
+    // then leaves the guard for the next launch to find.
+    let look_start = system_look::starting(&platform.paths.data_dir);
     let tabs_path = platform.paths.data_dir.join("tabs.json");
     let preferred_renderer = renderer_preferences::load(&renderer_preference_path);
+    // A GPU start that never finished put an end to GPU mode.
+    #[cfg(desktop)]
+    let gpu_guard_path = gpu_start::guard_path(&platform.paths.data_dir);
+    #[cfg(desktop)]
+    let (preferred_renderer, gpu_start_unfinished) = renderer_preferences::recover(
+        &renderer_preference_path,
+        &gpu_guard_path,
+        preferred_renderer,
+    );
+    #[cfg(not(desktop))]
+    let gpu_start_unfinished = false;
     let requested_renderer = renderer_preferences::requested(preferred_renderer);
     eprintln!(
         "FLECTAR_RENDERER {}",
@@ -2131,6 +2168,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             "event": "requested", "pid": std::process::id(),
             "preferred": preferred_renderer.key(), "requested": requested_renderer.key(),
             "gpu_supported": renderer_preferences::GPU_SUPPORTED,
+            "last_gpu_start_unfinished": gpu_start_unfinished,
         })
     );
     // Read before the backend is selected: native frame attributes are fixed
@@ -2141,11 +2179,22 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         window_chrome::WindowFrame::default,
         window_chrome::WindowFrame::parse,
     );
+    // A GPU start calls the graphics driver from here on: selecting the
+    // backend already looks for a GPU. Until the window's first frame is on
+    // screen, a driver can end the process or never return.
+    #[cfg(desktop)]
+    let _gpu_start = (requested_renderer == renderer_preferences::RendererMode::Gpu
+        && renderer_preferences::GPU_SUPPORTED)
+        .then(|| gpu_start::guard(gpu_guard_path));
+    #[cfg(desktop)]
+    gpu_start::calling();
     #[cfg(desktop)]
     let (use_wgpu, cpu_renderer) = (
         renderer_preferences::select_backend(requested_renderer, window_frame)?,
         "software",
     );
+    #[cfg(desktop)]
+    gpu_start::returned();
     // The platform layer installs the mobile backend and names its renderer.
     #[cfg(mobile)]
     let (use_wgpu, cpu_renderer) = (false, platform::select_renderer()?);
@@ -2182,7 +2231,12 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     // saved list width and window frame. Full settings validation still
     // happens during normal background startup.
     window_chrome::prepare(window_frame);
+    // In GPU mode the window looks for a GPU again as it is created.
+    #[cfg(desktop)]
+    gpu_start::calling();
     let app = renderer_preferences::initialize_step(use_wgpu, AppWindow::new)?;
+    #[cfg(desktop)]
+    gpu_start::returned();
     #[cfg(system_symbols)]
     look::apple::show(&app);
     #[cfg(system_material)]
@@ -2234,8 +2288,9 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         preferred_renderer,
         use_wgpu,
         renderer_preferences::GPU_SUPPORTED,
-        renderer_preferences::gpu_startup_failed(),
+        !use_wgpu && (renderer_preferences::gpu_startup_failed() || gpu_start_unfinished),
     );
+    system_look::register(&app, look_choice_path);
     app.global::<ZoomApi>()
         .on_resolve(|action, current, minimum, maximum| {
             crate::preview_controls::zoom_or_invalid(&action, current, minimum, maximum)
@@ -2279,6 +2334,11 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     #[cfg(mobile)]
     let (start_in_background, start_for_reader) = (false, false);
     let start_hidden = start_in_background || start_for_reader;
+    // A window that stays hidden starts its GPU when it is first shown.
+    #[cfg(desktop)]
+    if start_hidden {
+        gpu_start::abandoned();
+    }
     if start_in_background {
         startup_metrics.emit("started_in_tray", serde_json::Value::Null);
     } else if !start_for_reader {
@@ -2393,7 +2453,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     }
     let email_renderer = Rc::clone(&initial_state.email_renderer);
 
-    let gpu_startup_error = Rc::new(RefCell::new(None::<String>));
+    #[cfg(any(desktop, feature = "gpu-renderer"))]
     let gpu_startup_completed = Rc::new(Cell::new(false));
     #[cfg(feature = "gpu-renderer")]
     if use_wgpu {
@@ -2417,6 +2477,13 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                 let slint::GraphicsAPI::WGPU30 { device, queue, .. } = graphics_api else {
                     return;
                 };
+                // The first frame's calls into the driver are the last that
+                // a GPU start can end in.
+                #[cfg(desktop)]
+                if gpu_start::frame() {
+                    // Runs once this frame is presented.
+                    Timer::single_shot(Duration::ZERO, gpu_start::presented);
+                }
                 if !reported_device {
                     // A layer (a rounded clip, for example) must not ask the
                     // GPU for a texture larger than the device supports.
@@ -9393,20 +9460,19 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             }
         });
 
+    #[cfg(desktop)]
     if use_wgpu {
         // Slint can retain a deferred window-surface error without
         // immediately exiting its event loop. Bound that otherwise blank-window
         // startup; normal GPU rendering marks completion in the notifier above.
         // A background start creates the surface when the window first opens.
         let completed = gpu_startup_completed.clone();
-        let error = gpu_startup_error.clone();
         window_controller::when_first_shown(&app, move || {
             Timer::single_shot(Duration::from_secs(15), move || {
                 if !completed.get() {
-                    error.borrow_mut().get_or_insert_with(|| {
-                        "GPU did not produce its first frame within 15 seconds".into()
-                    });
-                    let _ = slint::quit_event_loop();
+                    gpu_start::refused(
+                        "GPU did not produce its first frame within 15 seconds".into(),
+                    );
                 }
             });
         });
@@ -9475,7 +9541,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         }
         composer::main_window_suspended(suspended);
         if suspended {
-            app.global::<ReaderUi>().set_email_tiles(ModelRc::default());
+            release_email_tiles(&ReaderRef::main(&app));
         } else {
             if !use_wgpu {
                 let (width, height) = email_viewport_size(&ReaderRef::main(&app));
@@ -9541,7 +9607,16 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     if start_hidden {
         app.invoke_suspend_rendering(true);
     }
+    // `show` only asked for the window. The event loop creates it on its
+    // first turn, and in GPU mode the device it draws with.
+    #[cfg(desktop)]
+    if !start_hidden {
+        gpu_start::showing(&app);
+    }
 
+    // iOS may keep the app waiting here before it runs it, with nothing
+    // guarded meanwhile (src/system_look.rs).
+    system_look::entering_event_loop();
     // On desktop the last window can close without ending the app, even
     // without a tray icon. The close and quit handlers end the loop.
     startup_metrics.emit("event_loop_entered", serde_json::Value::Null);
@@ -9566,12 +9641,16 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     notifications::withdraw_before_exit(&runtime, core, platform.notifications.clone());
     // The runtime ends with this function.
     notifications::core_closed();
-    event_loop_result.map_err(|error| {
-        renderer_preferences::startup_error(error, use_wgpu && !gpu_startup_completed.get())
-    })?;
-    if let Some(error) = gpu_startup_error.borrow_mut().take() {
+    // In GPU mode the event loop ends with the error of a window it could
+    // not create or draw: at the start, on a return from the background, and
+    // when the graphics device is lost while the window is shown (#1280).
+    // A CPU process takes over for this run each time.
+    event_loop_result.map_err(|error| renderer_preferences::startup_error(error, use_wgpu))?;
+    #[cfg(desktop)]
+    if let Some(error) = gpu_start::take_error() {
         return Err(Box::new(renderer_preferences::GpuStartupError(error)));
     }
+    look_start.ended();
     Ok(())
 }
 

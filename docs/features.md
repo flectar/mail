@@ -565,6 +565,35 @@ mailboxes go on with it. Removing the Outlook account removes its shared
 mailboxes from the device too. Flectar Mail Sync takes them to your other
 devices, where they open once the Outlook account is signed in there.
 
+### JMAP shared mailboxes
+
+A JMAP server can share other mail accounts with yours, such as a team's
+address that Stalwart shares with the members of a group. Flectar Mail adds
+them by itself: each time it reads the JMAP account's session from the server,
+every mailbox shared with it gets a card and a place in the sidebar like any
+other account, and one the server no longer shares, or deleted, goes with its
+mail on this device. A new share shows at one of the account's next checks of
+its mail, as Flectar Mail reads the session again whenever the server says it
+changed, and after 15 minutes otherwise. The mailbox opens with the JMAP
+account's password and keeps none of its own, and its mail, folders and sent
+mail stay apart from the account's own. Flectar Mail opens a shared mailbox the
+server lets the account change and send from, not one shared for reading only.
+It takes the address the server lets you send from there, which is usually the
+one the server names it by. Only its mail opens here, not the calendars or
+address books of its account on the server.
+
+A shared mailbox you remove isn't added again by itself. To bring it back,
+choose **Add…** next to **Shared mailboxes** on the JMAP account's card, or
+**Add shared mailbox…** in its menu in the sidebar, and type an address you
+send from in it. When the server shares no mailbox at that address, Flectar
+Mail lists the ones it does share.
+
+**Edit** on the shared mailbox's card edits the JMAP account it opens with: a
+new password there opens the shared mailboxes too. Removing the JMAP account
+removes its shared mailboxes from the device, and Flectar Mail Sync takes them
+to your other devices, where they open once the JMAP account has its password
+there.
+
 ## Automatic Cc and Bcc
 
 Every message you write from an account can start with copies to the same
@@ -799,6 +828,19 @@ color, and follows the theme as soon as you change it. Your own theme, corners
 and icon style stay saved and show again with **Default**, and each device
 keeps its own look. It needs Omarchy 3.3 or later, whose themes name their
 colors, and the Flatpak, which can't read them, doesn't offer it.
+
+On Windows, **Look** offers **Windows** beside **Default**. It shows the app
+in the style of Windows 11, with the system's font, its icons, its accent
+color and its material behind the window. On a Mac it offers **Apple**, in
+the style of macOS, with the system's font, its symbols and its accent color,
+and on an iPhone or iPad the same look in the style of iOS. On Android it
+offers **Material**, in the style of Android. Such a look is a second build
+of the app that comes with the download, so it starts the next time Flectar
+Mail does, and each device keeps its own choice. On Android that is once you
+have closed the app, with Back or from the recent apps, and opened it again,
+and on an iPhone or iPad once you have closed it from the app switcher. Should
+Flectar Mail not finish starting in such a look, it opens in its own look the
+next time and **Look** says so. Choosing the look again tries it again.
 
 **Message list density**, also there, makes the list's rows **Compact** to fit
 more messages on the screen, and **Message preview** shows up to three lines of
@@ -1771,10 +1813,12 @@ you to sign in again.
 POP3 accounts download mail to this device and leave it on the server unless
 you choose otherwise: each account can remove mail from the server after 7, 14,
 or 30 days, once you delete it here, or as soon as it's downloaded, but never
-before it's stored on this device. Their folders exist only on this device, so
-snapshots include that mail, and removing a POP3 account or deleting all data
-offers to export it first as mbox files, one per folder, which other mail apps
-can import.
+before it's stored on this device. A server that doesn't allow leaving mail
+there gets all of it downloaded, whatever the account's mail history, as mail
+left there could keep newer mail from arriving. Their folders exist only on
+this device, so snapshots include that mail, and removing a POP3 account or
+deleting all data offers to export it first as mbox files, one per folder,
+which other mail apps can import.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="../resources/screenshots/desktop-storage-dark.png">
@@ -1869,6 +1913,14 @@ Desktop builds offer two renderers in Settings → General → System:
 | **GPU — WGPU** | Slint and Vello on a shared WGPU 30 device. A failed GPU startup falls back to CPU automatically. |
 
 Changing the renderer takes effect after restarting the app.
+
+When the graphics stack reports that it can't start, the app uses CPU for that
+run and tries the GPU again at the next launch. It does the same when the
+graphics device is lost while the window is open, as a driver update can cause.
+A graphics driver can also end the app or never show its window. The app then
+goes back to **CPU — Low Memory** at the next launch, or by itself after 30
+seconds without an answer from the driver, and Settings says that GPU mode
+could not start. Choose GPU again to retry, for example after a driver update.
 
 ## Smaller screens
 

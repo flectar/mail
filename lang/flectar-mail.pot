@@ -2356,7 +2356,8 @@ msgid "Enter the shared mailbox's email address."
 msgstr ""
 
 #: ui/app.slint
-msgid "Only work or school Outlook accounts open shared mailboxes."
+msgid ""
+"Only work or school Outlook accounts and JMAP accounts open shared mailboxes."
 msgstr ""
 
 #: ui/app.slint
@@ -2393,6 +2394,23 @@ msgstr ""
 
 #: ui/app.slint
 msgid "Could not add the shared mailbox: {}"
+msgstr ""
+
+#: ui/app.slint
+msgid ""
+"The server doesn't share a mailbox at {} with {}. Check the address, or ask "
+"the server's administrator to share it."
+msgstr ""
+
+#: ui/app.slint
+msgid ""
+"The server doesn't share a mailbox at {} with this account. It shares {}."
+msgstr ""
+
+#: ui/app.slint
+msgid ""
+"The server shares {} with this account but doesn't let it send from that "
+"mailbox. Ask the server's administrator to allow sending from it."
 msgstr ""
 
 #: ui/app.slint
@@ -6400,6 +6418,16 @@ msgid "Redo · Ctrl+Shift+Z"
 msgstr ""
 
 #: ui/components/composer-actions.slint
+msgctxt "an attached file's format, such as PDF, then its size"
+msgid "{0} · {1}"
+msgstr ""
+
+#: ui/components/composer-actions.slint
+msgctxt "an attached file without an extension, in capitals like PDF"
+msgid "FILE"
+msgstr ""
+
+#: ui/components/composer-actions.slint
 msgid "Remove attachment"
 msgstr ""
 
@@ -6449,6 +6477,13 @@ msgstr ""
 #: ui/dialogs/when-dialog.slint
 msgid "Remind me if no reply"
 msgstr ""
+
+#. How many files are attached, then their size in all.
+#: ui/components/composer-actions.slint
+msgid "{n} file · {0}"
+msgid_plural "{n} files · {0}"
+msgstr[0] ""
+msgstr[1] ""
 
 #: ui/components/composer-actions.slint
 msgid "Save draft"
@@ -11559,6 +11594,32 @@ msgid ""
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
+msgid "This look couldn't start. Install Flectar Mail again to repair it."
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
+msgid ""
+"Flectar Mail didn't finish starting in the {} look last time. Choose it "
+"again to retry."
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
+msgid "Changes take effect after restarting Flectar Mail."
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
+msgid "Windows shows the app in the style of Windows 11."
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
+msgid "Material shows the app in the style of Android."
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
+msgid "Apple shows the app in the style of macOS and iOS."
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
 msgid "Choose the background and text colors used to read messages."
 msgstr ""
 
@@ -11909,10 +11970,6 @@ msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Provider synchronization is ready."
-msgstr ""
-
-#: ui/dialogs/settings-dialog.slint
-msgid "Changes take effect after restarting Flectar Mail."
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
@@ -14557,6 +14614,12 @@ msgstr ""
 msgid ""
 "This account needs Full Access to the mailbox, and Send As to send from it. "
 "New permissions can take up to an hour to apply."
+msgstr ""
+
+#: ui/shared-mailboxes.slint
+msgid ""
+"Type the address your server shares the mailbox under, such as a team's. The "
+"server must let this account change it and send from it."
 msgstr ""
 
 #: ui/shared-mailboxes.slint

@@ -1025,7 +1025,10 @@ export component ComposerAttachments inherits Rectangle {
                             y: attachment-name.y + attachment-name.height - 1px;
                             width: parent.width - 64px;
                             height: max(13px, self.preferred-height);
-                            text: attachment.detail;
+                            text: @tr("an attached file's format, such as PDF, then its size" => "{0} · {1}",
+                                attachment.format != "" ? attachment.format
+                                    : @tr("an attached file without an extension, in capitals like PDF" => "FILE"),
+                                attachment.size);
                             color: root.muted-color;
                             font-size: TypeScale.caption;
                             overflow: elide;
@@ -1191,7 +1194,10 @@ export component ComposerPhotos inherits Rectangle {
 export component ComposerFooter inherits Rectangle {
     in property <bool> compact: false;
     in property <bool> attachment-picker-supported: true;
-    in property <string> attachment-summary: "";
+    // How many files are attached, and their size in all, which the label beside the
+    // paperclip gives.
+    in property <int> attachment-count: 0;
+    in property <string> attachment-size: "";
     in property <bool> can-send: false;
     in property <bool> has-content: false;
     in property <bool> sending: false;
@@ -1355,7 +1361,10 @@ export component ComposerFooter inherits Rectangle {
                 x: (link-button.visible ? link-button.x + link-button.width : attach-button.x + attach-button.width) + 8px;
                 width: max(0px, root.attach-label-room);
                 height: parent.height;
-                text: root.attachment-summary == "" ? @tr("Attach files") : root.attachment-summary;
+                text: root.attachment-count == 0
+                    ? @tr("Attach files")
+                    // How many files are attached, then their size in all.
+                    : @tr("{n} file · {0}" | "{n} files · {0}" % root.attachment-count, root.attachment-size);
                 color: root.muted-color;
                 font-size: TypeScale.caption;
                 vertical-alignment: center;
