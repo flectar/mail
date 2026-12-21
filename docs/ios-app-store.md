@@ -14,7 +14,9 @@ in `docs/app-store.md`.
 The `ios-app` and `ios-look` jobs in `.github/workflows/native-platforms.yml`
 build the app and its Apple-style look, unsigned. The `ios` job puts the look
 into the app and packages both the sideloading IPA and the Xcode archive it
-came from (`flectar-mail-ios-archive.zip`). None of them sees a secret.
+came from (`flectar-mail-ios-archive.zip`). None of them sees a signing or
+upload credential; `ios-app` and `ios-look` get only the OAuth client IDs the
+app is built with.
 
 The `ios-app-store` job runs for release tags and for runs dispatched on
 `main` with iOS included. It uses the `app-store-release` environment, which
