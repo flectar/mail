@@ -477,6 +477,8 @@ pub struct SyncCtx {
     /// The accounts' calendar tasks: a JMAP account's worker starts one for
     /// the calendars its server offers, and passes their pushes on to it.
     pub calendars: crate::caldav::task::CalTasks,
+    /// The push connections of JMAP sign-ins, one for each.
+    pub(crate) push_hubs: Arc<crate::jmap::push::PushHubs>,
 }
 
 #[cfg(test)]
@@ -511,6 +513,7 @@ impl SyncCtx {
             pace: Default::default(),
             metered: Default::default(),
             calendars,
+            push_hubs: Default::default(),
         }
     }
 }

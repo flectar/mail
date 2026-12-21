@@ -213,5 +213,9 @@ if [[ $# -ge 2 ]]; then
   codesign --verify --deep --strict "$work/downloaded/Flectar Mail.app"
   python3 "$scripts/test-pdf-preview.py" "$work/downloaded/Flectar Mail.app/Contents/MacOS/flectar-mail"
   printf 'The PDF preview test passed on the re-signed app from the ZIP.\n'
+  if [[ -f "$work/downloaded/Flectar Mail.app/Contents/Frameworks/libflectar-mail-look.dylib" ]]; then
+    python3 "$scripts/test-macos-look.py" "$work/downloaded/Flectar Mail.app"
+    printf 'Both looks started on the re-signed app from the ZIP.\n'
+  fi
 fi
 printf 'The macOS signing path works with a throwaway identity.\n'

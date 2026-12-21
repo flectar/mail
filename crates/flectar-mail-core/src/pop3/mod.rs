@@ -133,6 +133,13 @@ pub struct Capabilities {
 }
 
 impl Capabilities {
+    /// The server lets go of what a session retrieved once the session ends
+    /// with QUIT, as EXPIRE 0 announces: a client may not leave mail there
+    /// (RFC 2449 section 6.7).
+    pub fn keeps_no_mail(&self) -> bool {
+        self.expire == Some(Expire::Days(0))
+    }
+
     fn parse(lines: &[Vec<u8>]) -> Self {
         let mut capabilities = Self {
             announced: true,
@@ -248,10 +255,15 @@ impl Session {
         session.capabilities = session.query_capabilities().await?;
         session.sign_in(user, password, server.login).await?;
         // Values such as EXPIRE can depend on the user and are only final
-        // after sign-in.
+        // after sign-in. The EXPIRE before sign-in is the least any user has,
+        // and a server announces it after sign-in too (RFC 2449 sections 5
+        // and 6.7), so one that leaves it out then still has it.
         let capabilities = session.query_capabilities().await?;
         if capabilities.announced {
-            session.capabilities = capabilities;
+            session.capabilities = Capabilities {
+                expire: capabilities.expire.or(session.capabilities.expire),
+                ..capabilities
+            };
         }
         Ok(session)
     }

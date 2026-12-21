@@ -1168,14 +1168,7 @@ unsafe extern "C" fn call_show_ime(
         && let Some(reason_value) = reason_value
     {
         // SAFETY: NAPI call on the JS thread with live handles.
-        unsafe {
-            call_with_args(
-                env,
-                js_callback,
-                &[password_value, reason_value],
-                "showIme",
-            )
-        };
+        unsafe { call_with_args(env, js_callback, &[password_value, reason_value], "showIme") };
     }
 }
 

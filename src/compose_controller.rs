@@ -371,53 +371,30 @@ pub(super) fn perform_selected_action(
     )
 }
 
-pub(super) fn format_file_size(size: u64) -> String {
-    const KB: f64 = 1024.0;
-    const MB: f64 = 1024.0 * 1024.0;
-    const GB: f64 = 1024.0 * 1024.0 * 1024.0;
-    if size < 1024 {
-        format!("{size} B")
-    } else if (size as f64) < MB {
-        format!("{:.1} KB", size as f64 / KB)
-    } else if (size as f64) < GB {
-        format!("{:.1} MB", size as f64 / MB)
-    } else {
-        format!("{:.1} GB", size as f64 / GB)
+/// A file's chip: its name, its format as its extension says it, such as "PDF", and its
+/// size as the UI's language writes it. The chip words a file without an extension.
+fn attachment_row(file: &ComposeFile) -> ComposeAttachment {
+    ComposeAttachment {
+        name: file.filename.clone().into(),
+        format: file
+            .path
+            .extension()
+            .and_then(|extension| extension.to_str())
+            .map(str::to_uppercase)
+            .unwrap_or_default()
+            .into(),
+        size: crate::number_format::bytes(file.size).into(),
     }
 }
 
+/// Show the message's files as chips, and how many there are and their size in all beside
+/// the paperclip, which the footer words.
 pub(super) fn apply_compose_files(ui: &ComposerUi<'_>, files: &[ComposeFile]) {
-    let rows = files
-        .iter()
-        .map(|file| {
-            let kind = file
-                .path
-                .extension()
-                .and_then(|extension| extension.to_str())
-                .filter(|extension| !extension.is_empty())
-                .map(str::to_uppercase)
-                .unwrap_or_else(|| "FILE".to_owned());
-            ComposeAttachment {
-                name: file.filename.clone().into(),
-                detail: format!("{kind} · {}", format_file_size(file.size)).into(),
-            }
-        })
-        .collect::<Vec<_>>();
+    let rows = files.iter().map(attachment_row).collect::<Vec<_>>();
     let total = files.iter().map(|file| file.size).sum::<u64>();
     ui.set_attachments(ModelRc::new(VecModel::from(rows)));
-    ui.set_attachment_summary(
-        if files.is_empty() {
-            "".to_owned()
-        } else {
-            format!(
-                "{} {} · {}",
-                files.len(),
-                if files.len() == 1 { "file" } else { "files" },
-                format_file_size(total),
-            )
-        }
-        .into(),
-    );
+    ui.set_attachment_count(i32::try_from(files.len()).unwrap_or(i32::MAX));
+    ui.set_attachment_size(crate::number_format::bytes(total).into());
 }
 
 /// Where a composer is shown: its window's `ComposerUi`, the window itself
@@ -554,6 +531,9 @@ pub(super) fn apply_rich_compose_state(
             .into(),
     );
     ui.set_active_align(active.align.name().into());
+    ui.set_active_list(active.list);
+    ui.set_active_indent(i32::try_from(active.indent).unwrap_or(0));
+    ui.set_active_heading(i32::from(active.heading));
     let image = document.selected_image();
     ui.set_active_image_size(
         match image {
@@ -1114,5 +1094,27 @@ mod tests {
             completed,
             "ada@example.com, Grace <grace@example.com>, "
         );
+    }
+
+    #[test]
+    fn a_file_chip_gives_its_format_and_its_size_as_the_language_writes_it() {
+        let file = |name: &str| ComposeFile {
+            path: std::path::Path::new("/imports").join(name),
+            filename: name.to_owned(),
+            size: 3 * 1024 * 1024 / 2,
+            _import: None,
+            shrinkable: false,
+            original: None,
+        };
+        crate::number_format::set_language("en");
+        let report = attachment_row(&file("report.pdf"));
+        assert_eq!(report.name, "report.pdf");
+        assert_eq!(report.format, "PDF");
+        assert_eq!(report.size, "1.5\u{a0}MB");
+        // Without an extension there's no format to show, and the chip words the file.
+        assert_eq!(attachment_row(&file("README")).format, "");
+        assert_eq!(attachment_row(&file("notes.")).format, "");
+        crate::number_format::set_language("fr");
+        assert_eq!(attachment_row(&file("report.pdf")).size, "1,5\u{a0}Mo");
     }
 }
