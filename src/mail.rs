@@ -2,7 +2,7 @@ use crate::favicon::domain_from_address;
 use crate::mail_scope::{LabelKind, Scope, StandardMailbox};
 use crate::recipient_field::{parse_address, recipient_entries};
 use flectar_mail_core::{
-    Core, ReminderChoice,
+    Core, DraftHold, ReminderChoice,
     config::Paths,
     events::CoreEvent,
     models::{
@@ -2180,14 +2180,15 @@ impl CoreMailSource {
             .ok_or_else(|| "no account can send mail".to_owned())
     }
 
-    pub async fn load_draft(&self, row: &MailMessage) -> Result<SaveDraftArgs, String> {
+    /// The draft that `row` lists, to edit in a composer, as `draft_to_edit`
+    /// gives it.
+    pub async fn load_draft(
+        &self,
+        row: &MailMessage,
+    ) -> Result<(SaveDraftArgs, DraftHold), String> {
         // A draft listed on its own is the one to edit.
         if let Some(draft_id) = row.message_id {
-            return self
-                .core
-                .get_draft(draft_id)
-                .await
-                .map_err(|error| error.to_string());
+            return self.draft_to_edit(draft_id).await;
         }
         let thread_id = row
             .thread_id
@@ -2204,10 +2205,7 @@ impl CoreMailSource {
             .find(|message| message.is_draft)
             .map(|message| message.id)
             .ok_or_else(|| "thread has no editable draft".to_owned())?;
-        self.core
-            .get_draft(draft_id)
-            .await
-            .map_err(|error| error.to_string())
+        self.draft_to_edit(draft_id).await
     }
 
     /// Subscribe before opening a message so the native shell can replace the
@@ -4233,11 +4231,17 @@ impl CoreMailSource {
             .map_err(|error| error.to_string())
     }
 
-    pub async fn get_draft(&self, draft_id: i64) -> Result<SaveDraftArgs, String> {
-        self.core
+    /// Draft `draft_id`, to edit in a composer. An AI agent may replace the
+    /// draft's files meanwhile, so the hold keeps the files it names until
+    /// the composer holds the draft itself (#1023).
+    pub async fn draft_to_edit(&self, draft_id: i64) -> Result<(SaveDraftArgs, DraftHold), String> {
+        let hold = self.core.hold_draft(draft_id);
+        let draft = self
+            .core
             .get_draft(draft_id)
             .await
-            .map_err(|error| error.to_string())
+            .map_err(|error| error.to_string())?;
+        Ok((draft, hold))
     }
 
     pub async fn set_compose_text_style(&self, font: String, size: String) -> Result<(), String> {

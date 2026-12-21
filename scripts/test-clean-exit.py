@@ -22,6 +22,11 @@ runners have no GPU, so SLINT_WGPU_CPU lets the renderer take Windows' software
 adapter. The result line includes the app's memory once it is ready, so the
 modes can be compared.
 
+With --gpu the app also closes its window to the tray and brings it back by
+itself, the way it does for a user. The window is destroyed in the tray, so
+the return sets the GPU up again. It must do that in the same process: when
+it cannot, the app goes on in CPU mode in a new one (#738).
+
 Without --gdi it also maximizes the window and changes the display scale up a
 step and back, as Settings does. The app must keep running and the window must
 stay maximized (#777).
@@ -44,6 +49,10 @@ GDI_FALLBACK = "Presenting through DXGI"
 READY_EVENT = "core_ready_frame"
 READY_SECONDS = 180
 GPU_READY_SECONDS = 60
+# How long after its data is ready the app closes its window to the tray, and
+# how long after that it shows it again. Its memory is measured before.
+TRAY_SECONDS = 10
+TRAY_RETURN_SECONDS = 60
 SHADER_COMPILER = "dxcompiler.dll"
 SYSTEM_SHADER_COMPILER = "d3dcompiler_47.dll"
 SETTLE_SECONDS = 2
@@ -108,6 +117,48 @@ def renderer_event(output, name):
             if payload.get("event") == name:
                 return payload
     return None
+
+
+def event_line(output, prefix, name, start=0):
+    """The index of the first line from `start` on that reports this event
+    after `prefix`, or None."""
+    for index in range(start, len(output)):
+        line = output[index]
+        if line.startswith(prefix):
+            try:
+                if json.loads(line[len(prefix):]).get("event") == name:
+                    return index
+            except ValueError:
+                continue
+    return None
+
+
+def tray_return(process, lines, output):
+    """Wait until the app has closed its window to the tray and shown it again.
+
+    GPU mode must be ready again after the window was hidden, with a window
+    of the same process.
+    """
+    deadline = time.monotonic() + TRAY_RETURN_SECONDS
+    hidden = None
+    while time.monotonic() < deadline:
+        drain(lines, output, 0.5)
+        if process.poll() is not None:
+            drain(lines, output, 5)
+            fail(f"the app exited with {exit_code(process.returncode)} on its way to the tray and back", output)
+        if hidden is None:
+            hidden = event_line(output, METRIC_PREFIX, "tray_hidden")
+        if (
+            hidden is not None
+            and event_line(output, RENDERER_PREFIX, "gpu_ready", hidden) is not None
+            and app_windows(process.pid)
+        ):
+            break
+    else:
+        stage = "it never went there" if hidden is None else "after it was hidden"
+        fail(f"the window did not come back from the tray within {TRAY_RETURN_SECONDS} s ({stage})", output)
+    # The first frames after a return settle before the window is measured.
+    drain(lines, output, SETTLE_SECONDS)
 
 
 def loaded_modules(pid):
@@ -445,7 +496,11 @@ def main(binary, mode):
     if mode == "GDI":
         environment["SLINT_SOFTWARE_GDI"] = "1"
     if mode == "GPU":
-        environment.update(FLECTAR_RENDERER="gpu", SLINT_WGPU_CPU="1")
+        environment.update(
+            FLECTAR_RENDERER="gpu",
+            SLINT_WGPU_CPU="1",
+            FLECTAR_BENCHMARK_TRAY_INTERVAL_MS=str(TRAY_SECONDS * 1000),
+        )
     # Only a profile this run creates is removed, never one that was there.
     created = [path for path in profile_dirs() if not path.exists()]
     process = subprocess.Popen(
@@ -479,6 +534,10 @@ def main(binary, mode):
                 compilers = sorted(modules & {SHADER_COMPILER, SYSTEM_SHADER_COMPILER}) or ["none"]
                 fail(f"GPU mode compiled its shaders with {', '.join(compilers)}, not {SHADER_COMPILER} alone", output)
         private, working_set = memory(process.pid)
+        tray = ""
+        if mode == "GPU":
+            tray_return(process, lines, output)
+            tray = "came back from the tray, "
         for window, work in windows_outside_work_area(process.pid):
             fail(f"a window at {window} reaches beyond its monitor's work area {work}", output)
         scale = "" if mode == "GDI" else maximized_scale_change(process, lines, output)
@@ -503,7 +562,7 @@ def main(binary, mode):
             fail("CPU mode did not present its frames through DXGI", output)
         print(
             f"PASS ({mode}): ready after {ready:.1f} s with {private:.1f} MiB private, "
-            f"{working_set:.1f} MiB working set, {scale}exited cleanly {exited:.1f} s after "
+            f"{working_set:.1f} MiB working set, {tray}{scale}exited cleanly {exited:.1f} s after "
             "WM_CLOSE"
         )
     finally:
