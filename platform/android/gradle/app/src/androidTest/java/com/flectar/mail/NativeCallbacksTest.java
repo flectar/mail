@@ -19,7 +19,8 @@ public final class NativeCallbacksTest {
     // No Activity is launched: no mailbox, renderer or OAuth session is started.
     // An unknown request is safely ignored by the Rust callbacks. In particular,
     // do NOT load the library in this test: FlectarApplication loads it for
-    // every class, and a load here would conceal that it didn't.
+    // every class as the process starts, FlectarActivity asks it to where it
+    // didn't, and a load here would conceal that neither did.
     private static final long UNKNOWN_REQUEST = -1;
 
     private static Object invoke(String name, Class<?>[] types, Object... args)

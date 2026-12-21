@@ -838,7 +838,9 @@ offers **Material**, in the style of Android. Such a look is a second build
 of the app that comes with the download, so it starts the next time Flectar
 Mail does, and each device keeps its own choice. On Android that is once you
 have closed the app, with Back or from the recent apps, and opened it again,
-and on an iPhone or iPad once you have closed it from the app switcher.
+and on an iPhone or iPad once you have closed it from the app switcher. Should
+Flectar Mail not finish starting in such a look, it opens in its own look the
+next time and **Look** says so. Choosing the look again tries it again.
 
 **Message list density**, also there, makes the list's rows **Compact** to fit
 more messages on the screen, and **Message preview** shows up to three lines of

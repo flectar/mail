@@ -126,6 +126,8 @@ if [[ -n "$look_library" ]]; then
   # Each look starts from its own code, and the hardened runtime lets the
   # program load the library.
   python3 "$project_dir/scripts/test-macos-look.py" "$app_dir"
+  # A start in the look that doesn't finish goes back to Flectar Mail's own.
+  python3 "$project_dir/scripts/test-look-start-guard.py" "$app_dir"
 fi
 
 mkdir -p "$output_dir"

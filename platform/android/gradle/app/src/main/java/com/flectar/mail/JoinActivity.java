@@ -14,6 +14,10 @@ import android.os.Bundle;
  * reminder and opens the meeting link the event has now.
  */
 public final class JoinActivity extends Activity {
+    static {
+        FlectarApplication.loadIfNone();
+    }
+
     /** Dismiss the reminder {@code request} is from; the link to open, or null. */
     private static native String nativeJoin(Context context, String request);
 
