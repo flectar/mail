@@ -175,14 +175,17 @@ pub(super) fn failed() {
     }
 }
 
-/// The start failed for something other than the look, and the app starts
-/// again in the same look, as after a GPU that didn't start. The guard goes,
-/// and the new start keeps one of its own.
+/// Something other than the look ends the start, and the app starts again
+/// in the same look, as after a GPU that didn't start. The guard goes, and
+/// the new start keeps one of its own. The start has failed by then where
+/// the app got to end on an error. It is still under way where the window's
+/// thread never came back from the graphics driver and another thread ends
+/// the process.
 #[cfg(any(desktop, test))]
 pub(super) fn starting_again() {
     let mut start = start();
     match std::mem::replace(&mut *start, Start::Over) {
-        Start::Failed { path, held } => release(&path, held),
+        Start::Failed { path, held } | Start::Guarded { path, held } => release(&path, held),
         other => *start = other,
     }
 }
@@ -317,14 +320,28 @@ mod tests {
         assert!(!watched());
         assert!(!left_behind(&path));
 
-        // Only a start that failed has a guard to take along.
+        // The graphics driver never returns, and the app ends its process
+        // from another thread while the start is under way.
         begin(path.clone());
-        starting_again();
-        assert!(watched());
         assert!(path.exists());
+        std::thread::spawn(starting_again).join().unwrap();
+        assert!(!path.exists());
+        assert!(!watched());
+        process_ends();
+        assert!(!left_behind(&path));
+
+        // A start that is over, or whose window is yet to show, has no
+        // guard to take along.
+        begin(path.clone());
         over();
         starting_again();
         assert!(!path.exists());
+        begin(path.clone());
+        hidden();
+        starting_again();
+        assert!(watched());
+        assert!(!path.exists());
+        process_ends();
     }
 
     #[test]
