@@ -26,8 +26,8 @@ these aliases with [`cfg_aliases`](https://crates.io/crates/cfg_aliases):
 | `linux_desktop` | A Linux desktop session (portals, X11/Wayland, Secret Service). Excludes OpenHarmony, which also reports `target_os = "linux"`. |
 | `glibc` | Linux with the GNU C library. |
 | `user_notifications` | New-mail notifications through Apple's User Notifications framework (macOS, iOS). |
-| `background_checks` | The system suspends the app in the background and wakes it to check for new mail (iOS, Android). |
-| `background_engine` | The system may start the app without its window, for a check for new mail or a button on a notification (Android). |
+| `background_checks` | The system suspends the app in the background and wakes it to check for new mail (iOS, Android, OpenHarmony). |
+| `background_engine` | The system may start the app without its window, for a check for new mail or a button on a notification (Android, OpenHarmony). |
 | `app_executable` | The system starts the app by running the `flectar-mail` binary, `src/desktop.rs` (desktop, iOS). Android and OpenHarmony load the library into a host of their own. |
 | `system_symbols` | The build's look shows the system's own symbols as its icons: the Apple-style look, `look-apple`, on macOS and iOS. |
 | `system_material` | The build's look stands on a material the system draws behind the window: the Windows-style look, `look-windows`, on Windows. |

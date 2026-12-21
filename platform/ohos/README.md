@@ -229,6 +229,24 @@ handled (and asserted) in the script, do not "simplify" them away:
   environment, so the fallback is the safety net. The wgpu GL-backend
   subtleties (why `Backends::GL` must be requested explicitly) are documented
   in `backend/src/gpu.rs`.
+- **Background checks**: `workScheduler.startWork` accepts a repeat no
+  shorter than 20 minutes, but the system, not the app, chooses how often the
+  `WorkSchedulerExtensionAbility` actually runs: at least two hours for most
+  apps, and 30 minutes, or 20 while charging, for apps the system classes as
+  email and keeps in its active group. Each run has about two minutes to
+  finish; the extension stops the run as soon as its check ends, without
+  cancelling the repeating schedule, so it doesn't sit idle for the rest of
+  that budget. The check runs in its own process, so a lock file serializes
+  it with the window's store. Before the window waits for that lock it takes
+  a second one, and a running check stops as soon as it sees it, even when
+  the system drops the window's request to stop the check, as it does while
+  the check's process is still starting. The window keeps both locks until
+  its process ends, so while the app stays in the background the system's
+  checks find the store taken and skip. Checks run only once the app's
+  process has ended.
+- **Notification actions**: a button starts the app's `EntryAbility` with the
+  action payload; OHOS has no public static-subscriber API to run it without
+  the window, so the action is performed as the window opens.
 - **System pickers**: the document picker opens in a window over the
   XComponent without hiding it, and frames presented into the covered surface
   leave the window unresponsive once the picker closes. Each pending picker
@@ -399,6 +417,10 @@ HarmonyOS 7.0.0.111 (API 26), 2-in-1 (HUAWEI MateBook Pro):
   desktop).
 - On 2in1, Settings and the composer offer only the fonts in `/system/fonts`,
   so a font the user installed isn't listed.
+- New mail is checked in the background only once the app's process has
+  ended (see Background checks above).
+- Event reminders aren't offered yet, since notifications here show only new
+  mail.
 
 ## Tests
 

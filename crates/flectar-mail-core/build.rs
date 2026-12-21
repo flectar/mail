@@ -68,7 +68,7 @@ fn main() {
         desktop: { not(mobile) },
         // The system suspends the app in the background and wakes it to
         // check for new mail.
-        background_checks: { any(target_os = "ios", target_os = "android") },
+        background_checks: { any(target_os = "ios", target_os = "android", target_env = "ohos") },
         // rustix exposes renameat2/renameatx_np with RENAME_NOREPLACE here.
         rename_noreplace: { any(target_os = "linux", target_os = "android", target_os = "macos", target_os = "ios") },
         // keyring stores secrets through the freedesktop Secret Service.
