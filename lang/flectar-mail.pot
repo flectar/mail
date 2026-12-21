@@ -12412,6 +12412,11 @@ msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
 msgid ""
+"This server doesn't allow leaving mail there, so all of it is downloaded."
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
+msgid ""
 "Download the full mailbox. Large accounts can take considerable time and "
 "storage."
 msgstr ""
