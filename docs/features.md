@@ -331,8 +331,8 @@ over HTTPS. Only servers that use TLS are filled in, and the DNS step is skipped
 while a proxy is set. A DNS record that points to a server outside the
 address's domain could have been forged, so **Connect** waits until you tick
 **I checked this server and trust it**. Google and Microsoft accounts reach
-their own calendars through their sign-in, and Google accounts their contacts
-as well, so their dialogs stay empty.
+their own calendars and contacts through their sign-in, so their CalDAV and
+CardDAV dialogs stay empty.
 
 ## Editing an account
 
@@ -463,6 +463,13 @@ all when every account is collapsed. Its tooltip reads **Collapse all accounts**
 or **Expand all accounts**. Expanding brings back each account's previous labels
 and **More** rows; accounts still start expanded.
 
+A collapsed account shows the sum of its folders' unread counts, except for
+Starred and Drafts. To leave out Spam and Trash too, turn off **Include Spam
+and Trash in account unread counts** in Settings → General → Appearance →
+Sidebar. This also leaves out conversations whose only unread mail is in Spam
+or Trash. Each folder keeps its own count when you expand the account. The
+choice syncs across devices and is included in account backups.
+
 Mail dragged from the list to a mailbox, folder or label in the sidebar goes
 there. Held for a second over a closed row, such as **More**, an account, or a
 folder or label with others in it, the mail opens the row, so it can go to one
@@ -500,6 +507,19 @@ attachments** to download whole messages up to 25 MiB ahead of time. Drafts
 you compose stay on this device until you send. You can move mail between
 folders in the mailbox, but you can't import messages or copy them from
 another account into a Graph mailbox.
+
+If you already use IMAP with a Microsoft sign-in, Flectar keeps reading mail
+over IMAP. When Microsoft refuses SMTP sign-in with `535 5.7.139`, Flectar
+tries [sending through Graph](https://learn.microsoft.com/en-us/graph/api/user-sendmail?view=graph-rest-1.0).
+If Microsoft requires permission, choose **Allow** and finish signing in to
+send the waiting messages. Closing the request leaves unsent mail in Drafts.
+Scheduled messages stay in Scheduled. Choose **Send now** to reopen the request.
+
+Direct sends use `Mail.Send`. Uploading large attachments to a temporary
+draft also needs `Mail.ReadWrite`. After a successful Graph send, Flectar
+remembers that choice for this account on this device. Shared IMAP mailboxes
+and read receipts still use SMTP. Your organization must allow the app to
+use Graph, and IMAP must still be available to receive mail.
 
 For large files, Flectar can [upload attachments to a temporary draft](https://learn.microsoft.com/en-us/graph/outlook-large-attachments)
 before sending. Microsoft documents a limitation with large uploads in
@@ -933,12 +953,19 @@ does, and a forward sends it with those files inside it. A reply quotes only
 the mail's own text. Search finds the message's text. One that isn't an
 Outlook message stays a file.
 
-[Contacts, CardDAV and JMAP](carddav-contacts.md) describes how contacts are
+[Contact storage and sync](carddav-contacts.md) describes how contacts are
 stored and synced. To sync an account's contacts with a CardDAV server, open its
 card in Settings → Accounts and choose **Connect** under Contacts. A Gmail
 account that signs in with Google can sync its Google Contacts instead. Choose
 **Connect Google Contacts** there and allow contacts access when Google asks in
 the browser.
+
+For Outlook.com and Microsoft 365, choose **Connect Outlook Contacts** under
+**Settings → Accounts → Contacts** and allow access when Microsoft asks. Changes
+sync both ways with your personal contact folders, even if you connected the
+account using Microsoft sign-in for IMAP. New contacts go to the default
+Outlook folder. Pause sync with the switch or choose **Disconnect** to keep
+local copies. Each account can use one contacts provider at a time.
 
 A JMAP account whose server offers contacts syncs them with nothing to set up,
 and the **Contacts** switch on its card turns that off on this device.
@@ -1054,6 +1081,18 @@ the keyboard, Ctrl+Shift+L, Ctrl+Shift+E and Ctrl+Shift+R align paragraphs
 left, center and right, and Ctrl+\\ removes formatting (Command instead of
 Ctrl on a Mac).
 
+**Paragraph style** in the toolbar makes a paragraph a heading in one of three
+sizes, or body text again, and so do Ctrl+Alt+1, 2, 3 and 0. Enter at the end
+of a heading goes on in body text. **Increase indent** and **Decrease indent**
+in the same menu, or Ctrl+] and Ctrl+[, move a paragraph in or out one step,
+up to eight steps. In a list, Tab and Shift+Tab do the same: an item moved in
+becomes a list of its own under the one above, numbered from 1, and Enter on
+an empty item moves it back out one step, as the next item of the list around
+it. Where Tab or Shift+Tab would change nothing, they move the focus as
+elsewhere, and Esc followed by Tab or Shift+Tab always moves the focus out of
+the text. **Horizontal line** under **Insert** in the toolbar puts a line
+across the message on a line of its own.
+
 Text pasted from web pages, documents and other messages keeps the formatting
 the composer has: bold and the other marks, links, lists, quotes, headings,
 colors and highlights. Its usual font, size and color give way to the message's,
@@ -1062,7 +1101,7 @@ message keeps its formatting exactly. Ctrl+Shift+V (Command-Shift-V on a Mac),
 or **Paste as plain text** in the editor menu, pastes the text alone, in the
 style of the text around it. On phones, text pastes as plain text.
 
-**Insert image** in the toolbar puts pictures in the text at the cursor, and
+**Image…** under **Insert** puts pictures in the text at the cursor, and
 pasting a screenshot or a picture copied from another app does the same on the
 desktop. Files dropped on a message go in too, pictures in the text and other
 files as attachments. Dropped on the window with no message open, they start a
@@ -1837,6 +1876,13 @@ Desktop builds offer two renderers in Settings → General → System:
 | **GPU — WGPU** | Slint and Vello on a shared WGPU 30 device. A failed GPU startup falls back to CPU automatically. |
 
 Changing the renderer takes effect after restarting the app.
+
+When the graphics stack reports that it can't start, the app uses CPU for that
+run and tries the GPU again at the next launch. A graphics driver can also end
+the app or never show its window. The app then goes back to **CPU — Low
+Memory** at the next launch, or by itself after 30 seconds without an answer
+from the driver, and Settings says that GPU mode could not start. Choose GPU
+again to retry, for example after a driver update.
 
 ## Smaller screens
 

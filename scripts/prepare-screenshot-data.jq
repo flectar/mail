@@ -96,6 +96,7 @@ def event_defaults:
     | .provider_calendar_error = (.provider_calendar_error // "")
     | .carddav_connected = (.carddav_connected // false)
     | .carddav_google = (.carddav_google // false)
+    | .outlook_contacts = (.outlook_contacts // (.provider == "microsoft" and (.opened_with // "") == "" and (.carddav_connected | not)))
     | .carddav_enabled = (.carddav_enabled // false)
     | .carddav_status = (.carddav_status // "")
     | .carddav_url = (.carddav_url // "")

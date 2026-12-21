@@ -49,6 +49,8 @@ pub(crate) struct Mail {
     route: Owner,
     shared: Option<String>,
     tokens: TokenProvider,
+    submission: Option<crate::SendPermission>,
+    deadline: Option<i64>,
 }
 
 fn invalid(what: &str) -> CoreError {
@@ -82,6 +84,8 @@ impl Mail {
             route: Owner::Account(account_id),
             tokens,
             shared: None,
+            submission: None,
+            deadline: None,
         }
     }
 
@@ -97,12 +101,47 @@ impl Mail {
             owner,
             route,
             shared: Some(address),
+            submission: None,
+            deadline: None,
             tokens,
         })
     }
 
+    /// Only for a queued submission by a Microsoft IMAP account. Its primary
+    /// token is for Exchange protocols and must never be sent to Graph.
+    pub(crate) fn for_submission(
+        account_id: i64,
+        tokens: TokenProvider,
+        permission: crate::SendPermission,
+    ) -> Self {
+        Self {
+            submission: Some(permission),
+            ..Self::new(account_id, tokens)
+        }
+    }
+
+    pub(crate) fn with_deadline(mut self, deadline: Option<i64>) -> Self {
+        self.deadline = deadline;
+        self
+    }
+
     async fn token(&self) -> Result<String> {
-        if self.shared.is_some() {
+        if let Some(permission) = self.submission {
+            self.tokens
+                .graph_submission_token(self.owner, permission)
+                .await
+                .map_err(|error| match error {
+                    CoreError::NeedsReauth => CoreError::NeedsSendPermission(permission),
+                    // A rejected optional grant must not suspend IMAP sync.
+                    CoreError::Auth(_) => CoreError::ExchangeRefused(
+                        "Microsoft rejected Graph authorization. Check the app registration and your organization's permissions.".into(),
+                    ),
+                    CoreError::Offline => {
+                        CoreError::Network("could not connect to Microsoft's sign-in".into())
+                    }
+                    other => other,
+                })
+        } else if self.shared.is_some() {
             self.tokens.shared_graph_token(self.owner).await
         } else {
             self.tokens.graph_mail_token(self.owner).await
@@ -148,11 +187,24 @@ impl Mail {
                     .body(STANDARD.encode(raw)),
                 None => request,
             };
-            let request = request.build().map_err(transport_error)?;
+            let mut request = request.build().map_err(transport_error)?;
             if attempt == 0
                 && let Some(before) = before
             {
                 before().await?;
+            }
+            // The durable write and a 401 refresh can outlast this device's
+            // claim. Recheck immediately before *each* submission, and bound
+            // the HTTP exchange itself by the time left on the claim.
+            if before.is_some()
+                && let Some(until) = self.deadline
+            {
+                let left = until.saturating_sub(crate::models::now_ms());
+                if left <= 0 {
+                    return Err(CoreError::Network("scheduled send claim expired".into()));
+                }
+                let remaining = std::time::Duration::from_millis(left as u64);
+                *request.timeout_mut() = Some(remaining.min(timeouts::scaled(timeouts::STANDARD)));
             }
             let response = match http.execute(request).await {
                 Ok(response) => response,
@@ -164,6 +216,9 @@ impl Mail {
                 self.tokens.invalidate_rejected(self.owner, &token).await;
                 if attempt == 0 {
                     continue;
+                }
+                if self.submission.is_some() {
+                    return Err(CoreError::ExchangeRefused("Microsoft rejected the Graph sign-in. Check the account's sending permissions.".into()));
                 }
                 return Err(CoreError::NeedsReauth);
             }

@@ -1,4 +1,4 @@
-//! Per-account CardDAV polling task.
+//! Per-account address book polling task for CardDAV and Outlook contacts.
 
 use super::{
     http::{DavAuth, HttpTransport, Transport},
@@ -89,17 +89,39 @@ pub fn spawn(
             if result.is_ok() && refresh_collections {
                 last_collection_refresh_ms = crate::models::now_ms();
             }
+            let retry = match &result {
+                Err(CoreError::RateLimited { retry_after, .. }) => {
+                    Some(retry_after.unwrap_or(std::time::Duration::from_secs(60)))
+                }
+                _ => None,
+            };
             let error = result.err().map(|error| match error {
                 CoreError::NeedsReauth => "needs_reauth".into(),
                 other => {
-                    tracing::warn!(account_id, %other, "CardDAV cycle failed");
+                    tracing::warn!(account_id, %other, "contacts sync failed");
                     other.to_string()
                 }
             });
-            let _ = db
-                .write(move |conn| repo::carddav::set_error(conn, account_id, error.as_deref()))
+            let updated = db
+                .write(move |conn| {
+                    let Some(config) = repo::carddav::get_config(conn, account_id)? else {
+                        return Ok(false);
+                    };
+                    if !config.enabled || config.last_error == error {
+                        return Ok(false);
+                    }
+                    repo::carddav::set_error(conn, account_id, error.as_deref())?;
+                    Ok(true)
+                })
                 .await;
+            if matches!(updated, Ok(true)) {
+                bus.emit(crate::events::CoreEvent::ContactsUpdated { account_id });
+            }
             cycles.send_modify(|cycles| cycles.finished += 1);
+            // Coalesce any nudges during Retry-After.
+            if let Some(wait) = retry {
+                tokio::time::sleep(wait).await;
+            }
         }
     });
     CardDavTaskHandle {
@@ -119,6 +141,7 @@ async fn sign_in(
 ) -> Result<Box<dyn Transport>> {
     let owner = Owner::Account(config.account_id);
     let auth = match config.kind {
+        CardDavKind::Microsoft => return Err(super::err("Outlook contacts use Microsoft Graph")),
         CardDavKind::Generic => DavAuth::Basic(
             config.username.clone(),
             credentials::load_async(credentials, config.account_id, Slot::CarddavPassword).await?,
@@ -151,6 +174,9 @@ async fn run_cycle(
     let Some(config) = config.filter(|config| config.enabled) else {
         return Ok(());
     };
+    if config.kind == CardDavKind::Microsoft {
+        return crate::graph::contacts::sync(db, bus, tokens, account_id).await;
+    }
     let transport = sign_in(&config, credentials, tokens).await?;
     if refresh_collections {
         let discovered =
