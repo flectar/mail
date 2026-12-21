@@ -6033,9 +6033,11 @@ export component SettingsDialog inherits Rectangle {
                         // and stack them when a label does not fit in half of
                         // it, the main one on top and Cancel at the bottom.
                         // Signing in through the organization's sign-in page
-                        // takes a row of its own above them there. On a desktop
-                        // it starts the row and wraps its label before Cancel
-                        // and Connect account would lose theirs.
+                        // takes a row of its own above them when they fit side
+                        // by side, and goes between the main one and Cancel
+                        // when they stack. On a desktop it starts the row and
+                        // wraps its label before Cancel and Connect account
+                        // would lose theirs.
                         if !account-panel.buttons-stacked : account-buttons := GridLayout {
                             property <bool> leading: !root.compact && root.account_offers_organization_sign_in;
                             property <int> first-row: root.compact && root.account_offers_organization_sign_in ? 1 : 0;
@@ -6090,6 +6092,17 @@ export component SettingsDialog inherits Rectangle {
                         }
                         if account-panel.buttons-stacked : VerticalLayout {
                             spacing: 8px;
+                            Button {
+                                height: max(LayoutMetrics.touch-target, self.label-height);
+                                wrap-label: true;
+                                text: root.account_setup_in_progress ? @tr("Connecting…") : root.account_editing ? @tr("Save account") : @tr("Connect account");
+                                primary: true;
+                                enabled: root.account_form_valid && !root.account_setup_in_progress;
+                                clicked => {
+                                    root.show_account_status = true;
+                                    root.add_password_account(root.account_protocol, root.account_email, root.account_username, root.account_password, root.jmap_url, root.incoming_host, root.incoming_port, root.smtp_host, root.smtp_port);
+                                }
+                            }
                             // It cancels the sign-in once the browser has the page.
                             if root.account_offers_organization_sign_in : Button {
                                 height: max(LayoutMetrics.touch-target, self.label-height + 8px);
@@ -6103,17 +6116,6 @@ export component SettingsDialog inherits Rectangle {
                                     }
                                     root.show_account_status = true;
                                     root.add_exchange_oauth_account();
-                                }
-                            }
-                            Button {
-                                height: max(LayoutMetrics.touch-target, self.label-height);
-                                wrap-label: true;
-                                text: root.account_setup_in_progress ? @tr("Connecting…") : root.account_editing ? @tr("Save account") : @tr("Connect account");
-                                primary: true;
-                                enabled: root.account_form_valid && !root.account_setup_in_progress;
-                                clicked => {
-                                    root.show_account_status = true;
-                                    root.add_password_account(root.account_protocol, root.account_email, root.account_username, root.account_password, root.jmap_url, root.incoming_host, root.incoming_port, root.smtp_host, root.smtp_port);
                                 }
                             }
                             Button { height: max(LayoutMetrics.touch-target, self.label-height); wrap-label: true; text: @tr("Cancel"); clicked => { root.account_form_open = false; } }

@@ -219,6 +219,23 @@ fn phone_dialogs_stack_the_main_action_first_and_cancel_last() {
         &["Connect account", "Cancel"],
     );
     app.set_account_form_open(false);
+    draw();
+    // A new Exchange account can also sign in through its organization,
+    // which goes between the main action and Cancel.
+    app.set_account_protocol("exchange".into());
+    app.set_account_form_open(true);
+    draw();
+    assert_stack(
+        &app,
+        "Connect a mail account",
+        &[
+            "Connect account",
+            "Sign in through your organization",
+            "Cancel",
+        ],
+    );
+    app.set_account_form_open(false);
+    app.set_account_protocol("imap".into());
     WindowInner::from_pub(app.window())
         .context()
         .set_platform_default_font_size(None);
