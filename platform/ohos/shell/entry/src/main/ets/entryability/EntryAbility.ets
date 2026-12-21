@@ -2,21 +2,53 @@ import { AbilityConstant, Configuration, ConfigurationConstant, UIAbility, Want 
 import { window } from '@kit.ArkUI';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { BusinessError } from '@kit.BasicServicesKit';
+import { keepMailtoLink } from '../common/MailtoLinks';
 import { storedActionToken } from '../common/NotificationPublisher';
 
 const TAG = 'FlectarOhos';
 
 export default class EntryAbility extends UIAbility {
   onCreate(want: Want, launchParam: AbilityConstant.LaunchParam): void {
+    this.deliverMailto(want);
     this.deliverNotification(want).catch((error: BusinessError): void => {
       hilog.error(0x0000, TAG, 'notification payload failed: %{public}s', error.message);
     });
+    this.deliverOAuth(want);
   }
 
   onNewWant(want: Want, launchParam: AbilityConstant.LaunchParam): void {
+    this.deliverMailto(want);
     this.deliverNotification(want).catch((error: BusinessError): void => {
       hilog.error(0x0000, TAG, 'notification payload failed: %{public}s', error.message);
     });
+    this.deliverOAuth(want);
+  }
+
+  // The browser returns a Microsoft sign-in to the app's custom scheme. Keep
+  // it for a page still loading, and hand it to one already listening. The
+  // broker checks the state, so another app sending this URI cannot finish a
+  // sign-in it does not know.
+  private deliverOAuth(want: Want): void {
+    const uri = want.uri;
+    if (typeof uri !== 'string' || !uri.startsWith('msauth.com.flectar.mail://auth')) {
+      return;
+    }
+    AppStorage.setOrCreate('flectarOAuthRedirect', uri);
+    this.context.eventHub.emit('flectarOAuthRedirect', uri);
+  }
+
+  // A mailto: link from another app or the system browser reaches the
+  // ability as its Want URI. Keep it for a page that is still loading and
+  // emit it to one already listening; the native side validates and parses
+  // it before opening the composer.
+  private deliverMailto(want: Want): void {
+    const uri = want.uri;
+    if (typeof uri !== 'string' || !uri.toLowerCase().startsWith('mailto:')) {
+      return;
+    }
+    hilog.info(0x0000, TAG, 'mailto link received');
+    keepMailtoLink(uri);
+    this.context.eventHub.emit('flectarMailtoLink', uri);
   }
 
   // A notification's tap or button carries the shared app's payload in the
@@ -45,6 +77,12 @@ export default class EntryAbility extends UIAbility {
     AppStorage.setOrCreate('flectarNotificationPayload', payload);
     AppStorage.setOrCreate('flectarNotificationOpenOnly', openOnly);
     this.context.eventHub.emit('flectarNotificationPayload', payload, openOnly);
+  }
+
+  onForeground(): void {
+    // The page reports the active state to Rust and refreshes what the system
+    // allows while the app is in front.
+    this.context.eventHub.emit('flectarForeground');
   }
 
   onBackground(): void {

@@ -389,6 +389,11 @@ impl CalTasks {
         self.handles.read().await.values().cloned().collect()
     }
 
+    /// The account's calendar task, while one runs.
+    pub async fn handle(&self, account_id: i64) -> Option<CalTaskHandle> {
+        self.handles.read().await.get(&account_id).cloned()
+    }
+
     pub async fn is_running(&self, account_id: i64) -> bool {
         self.handles.read().await.contains_key(&account_id)
     }
@@ -529,10 +534,8 @@ async fn sign_in(
                 .ok_or_else(|| {
                     CoreError::Jmap("the account no longer reads its mail over JMAP".into())
                 })?;
-            let password =
-                credentials::load_async(credentials.clone(), account_id, Slot::Password).await?;
             // The account's mail asks for the password again.
-            let client = crate::jmap::client::connect(&config, &password)
+            let client = crate::jmap::client::connect_signed_in(mail_db, credentials, &config)
                 .await
                 .map_err(|error| match error {
                     CoreError::Auth(_) => CoreError::NeedsReauth,

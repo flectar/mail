@@ -1384,7 +1384,7 @@ mod tests {
             false,
             WarmStartCacheWriter::spawn(runtime.handle(), dir.path().join("warm.json")),
         )));
-        crate::undo::install(&app, &state, runtime.handle());
+        crate::undo::install(&app, &state, runtime.handle(), ExternalUrlOpener::default());
         let notice = app.global::<Notice>();
 
         for message in [
@@ -1578,7 +1578,7 @@ mod tests {
             pending: HashSet::new(),
             asking: None,
         });
-        crate::undo::install(&app, &state, runtime.handle());
+        crate::undo::install(&app, &state, runtime.handle(), ExternalUrlOpener::default());
         answer_send_trash(&app, &state);
         let notice = app.global::<Notice>();
         let thread = MailTarget::Thread(thread_id);

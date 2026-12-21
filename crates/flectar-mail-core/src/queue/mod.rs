@@ -203,6 +203,9 @@ async fn execute_actions(
                     .await?;
                 return Err(CoreError::NeedsReauth);
             }
+            Err(CoreError::NeedsSendPermission(permission)) => {
+                crate::graph_send::pause(ctx, account_id, action_id, permission).await?;
+            }
             Err(e @ CoreError::RateLimited { .. }) => {
                 // This slice stops so the account backs off as a whole.
                 let until = defer_limited(ctx, action_id, &e).await?;
@@ -232,6 +235,7 @@ async fn execute_actions(
             Err(e) => {
                 let msg = e.to_string();
                 if action.kind == "send"
+                    && !matches!(e, CoreError::ExchangeRefused(_))
                     && (matches!(e, CoreError::Offline) || is_connection_failure(&msg))
                 {
                     // SMTP has no shared session whose successful connection
@@ -339,6 +343,7 @@ fn is_permanent(error: &CoreError) -> bool {
             .to_ascii_lowercase()
             .starts_with("this imap server does not support safe permanent deletion"),
         // All SMTP 5xx replies are permanent failures of the current request.
+        CoreError::SmtpAuthPolicy { .. } => true,
         CoreError::Smtp(message) => has_permanent_smtp_reply(message),
         _ => false,
     }
@@ -1347,7 +1352,9 @@ pub(crate) async fn build_outgoing(
     let (detail, references, graph) = db
         .read(move |conn| {
             let detail = repo::messages::detail(conn, draft_id)?;
-            let graph = repo::accounts::protocol(conn, account_id)? == Some(MailProtocol::Graph);
+            let graph = repo::accounts::get_config(conn, account_id)?.is_some_and(|config| {
+                config.mail_protocol == MailProtocol::Graph || crate::graph_send::applies(&config)
+            });
             Ok((
                 detail,
                 repo::messages::draft_reply_headers(conn, draft_id)?,
@@ -1542,54 +1549,6 @@ async fn shared_outgoing(db: &crate::db::Db, account_id: i64, sync_id: &str) -> 
     })
 }
 
-/// Keep the in-progress server draft out of normal sync. A crash before
-/// the send boundary can leave an incomplete upload. Retrying starts with
-/// a clean draft and never deletes anything outside the Drafts folder.
-async fn send_graph_upload(
-    ctx: &SyncCtx,
-    action: &repo::actions::PendingAction,
-    mail: &crate::graph::mail::Mail,
-    raw: &[u8],
-    upload: &crate::graph::mail::Upload,
-    before: crate::exchange::BeforeSend<'_>,
-) -> Result<String> {
-    if let Some(previous) = action.payload["graphDraftId"].as_str() {
-        mail.delete_draft(previous).await?;
-    }
-    let id = mail.create_upload_draft(raw, upload).await?;
-    let saved = id.clone();
-    let action_id = action.id;
-    let sent = async {
-        ctx.db
-            .write_durable(move |tx| {
-                let changed = tx.execute(
-                    "UPDATE pending_actions SET payload = json_set(payload, '$.graphDraftId', ?2)
-                 WHERE id = ?1 AND state = 'inflight' AND kind = 'send'",
-                    rusqlite::params![action_id, saved],
-                )?;
-                if changed != 1 {
-                    return Err(CoreError::NotFound("queued Graph submission".into()));
-                }
-                Ok(())
-            })
-            .await?;
-        mail.upload_and_send(&id, upload, before).await
-    }
-    .await;
-    if let Err(error) = sent {
-        // An ambiguous send may still be using this draft. Leave throttled
-        // sessions alone, too. The next attempt handles their cleanup.
-        if !matches!(
-            error,
-            CoreError::SendUncertain(_) | CoreError::RateLimited { .. }
-        ) {
-            let _ = mail.delete_draft(&id).await;
-        }
-        return Err(error);
-    }
-    Ok(id)
-}
-
 async fn send_action(
     ctx: &SyncCtx,
     config: &AccountConfig,
@@ -1681,11 +1640,6 @@ async fn send_action(
         config.mail_protocol,
         MailProtocol::Exchange | MailProtocol::Graph
     );
-    let auth = if exchange {
-        None
-    } else {
-        Some(smtp::account_auth(ctx, config).await?)
-    };
     // A draft the Exchange server has, as one written in Outlook, is a
     // message of its own there, which goes once this one is sent.
     let server_draft = if exchange {
@@ -1740,58 +1694,29 @@ async fn send_action(
         already_sent,
         "send: dispatching",
     );
+    let message = crate::graph_send::Message {
+        from: &from,
+        recipients: &recipients,
+        raw: &raw,
+        deadline,
+        action,
+        upload: graph_upload.as_ref(),
+    };
     let mut uploaded = None;
+    let mut through_graph = config.mail_protocol == MailProtocol::Graph;
     let submitted = if already_sent {
         Ok(())
-    } else if let Some(auth) = &auth {
-        match smtp::send_raw_before(
-            config,
-            auth,
-            &from,
-            &recipients,
-            &raw,
-            deadline,
-            end_of_data(),
-        )
-        .await
-        {
-            Err(CoreError::Auth(_)) if config.auth_kind == AuthKind::Oauth2 => {
-                // AUTH rejection happens before MAIL FROM/DATA, so it is safe
-                // to invalidate an unexpectedly stale provider token and retry
-                // the connection once without risking a duplicate delivery.
-                tracing::info!(
-                    account_id = config.id,
-                    provider = ?config.provider,
-                    "SMTP rejected cached OAuth token; refreshing once"
-                );
-                if let smtp::SmtpAuth::XOAuth2(rejected) = auth {
-                    crate::sync::engine::invalidate_rejected(ctx, config, rejected).await?;
-                }
-                let retry_auth =
-                    smtp::SmtpAuth::XOAuth2(crate::sync::engine::access_token(ctx, config).await?);
-                smtp::send_raw_before(
-                    config,
-                    &retry_auth,
-                    &from,
-                    &recipients,
-                    &raw,
-                    deadline,
-                    end_of_data(),
-                )
-                .await
+    } else if !exchange {
+        match crate::graph_send::submit(ctx, config, &message, &end_of_data).await? {
+            crate::graph_send::Submission::Smtp(result) => result,
+            crate::graph_send::Submission::Graph => {
+                through_graph = true;
+                Ok(())
             }
-            result => result,
         }
-    } else if config.mail_protocol == MailProtocol::Graph {
-        // Graph determines Bcc from the original MIME. A generic refusal
-        // does not imply anything about the identity's Send As rights.
+    } else if through_graph {
         let mail = crate::sync::exchange::graph_mail(ctx, config).await?;
-        if let Some(upload) = graph_upload {
-            uploaded =
-                Some(send_graph_upload(ctx, action, &mail, &raw, &upload, &end_of_data).await?);
-        } else {
-            mail.send(&raw, &end_of_data).await?;
-        }
+        uploaded = message.graph(ctx, mail, &end_of_data).await?;
         Ok(())
     } else {
         // A sender the server refused shows next to the identity, as over
@@ -1867,11 +1792,12 @@ async fn send_action(
     if let Some((_, error)) = error {
         return Err(error);
     }
+    let transport = if through_graph { "graph" } else { transport };
     tracing::info!(account_id, transport, "send: accepted by server");
 
     // Once Graph accepts a send, a local failure must never cause redelivery.
     let filing_error = |error: CoreError| {
-        if config.mail_protocol == MailProtocol::Graph {
+        if through_graph {
             tracing::warn!(account_id, %error, "could not file the accepted Graph submission");
             CoreError::SendUncertain("Microsoft Graph accepted this message but the local copy could not be saved. Check Sent Items before sending again.".into())
         } else {
@@ -1919,7 +1845,7 @@ async fn send_action(
             let current = repo::accounts::get_config(&tx, account_id)?
                 .ok_or_else(|| CoreError::NotFound(format!("account {account_id}")))?;
             let should_append_sent = match current.mail_protocol {
-                MailProtocol::Imap => current.appends_sent_copies(),
+                MailProtocol::Imap => !already_sent && !through_graph && current.appends_sent_copies(),
                 // The local Sent folder is the only one a POP3 account has.
                 MailProtocol::Pop3 => false,
                 // Mail kept on this device is never sent.

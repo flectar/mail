@@ -347,13 +347,15 @@ unsafe extern "C" fn dispatch_touch_event(
     };
     INPUT_REASON.store(INPUT_REASON_TOUCH, Ordering::Relaxed);
     let seen = TOUCH_LOGGED.fetch_add(1, Ordering::Relaxed);
+    let id = touch.id.max(0);
     if seen < TOUCH_LOG_LIMIT {
         crate::log::info(&format!(
-            "touch #{seen}: {phase:?} at ({:.0}, {:.0})",
+            "touch #{seen}: id {id} {phase:?} at ({:.0}, {:.0})",
             touch.x, touch.y
         ));
     }
     send(BackendEvent::Touch {
+        id,
         x: touch.x,
         y: touch.y,
         phase,

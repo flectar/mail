@@ -19,6 +19,7 @@ import { SharedMailboxes } from "shared-mailboxes.slint";
 export { MessageSource } from "message-source.slint";
 export { FolderVisibility, FolderShownRow } from "folder-visibility.slint";
 export { AddressBooksUi, AddressBookRow } from "address-books.slint";
+export { CalendarsUi, CalendarRow } from "calendars.slint";
 export { Translation, TranslationLanguage } from "translation.slint";
 export { Ai, AiPromptRow } from "ai.slint";
 export { AiSummary } from "ai-summary.slint";
@@ -40,6 +41,9 @@ export { Unsubscribe } from "unsubscribe.slint";
 export { AccountDiscovery, DavLookup } from "account-discovery.slint";
 export { BlockSender } from "block-sender.slint";
 export { ContactImport } from "contact-import.slint";
+export { CompanyDirectory, DirectoryStatus, DirectoryRow } from "company-directory.slint";
+import { CompanyDirectory } from "company-directory.slint";
+import { CompanyDirectoryDialog } from "dialogs/company-directory-dialog.slint";
 export { MailRules, RuleActionRow, RuleConditionRow, RuleRow } from "rules.slint";
 import { MailRules } from "rules.slint";
 export { Invitation } from "invitation.slint";
@@ -664,16 +668,22 @@ export global I18n {
         if (key == "Could not connect CalDAV: {}") { return @tr("Could not connect CalDAV: {}", argument); }
         if (key == "Calendar removed.") { return @tr("Calendar removed."); }
         if (key == "Could not remove calendar: {}") { return @tr("Could not remove calendar: {}", argument); }
+        if (key == "Calendars now sync over JMAP.") { return @tr("Calendars now sync over JMAP."); }
+        if (key == "Could not switch calendars to JMAP: {}") { return @tr("Could not switch calendars to JMAP: {}", argument); }
         if (key == "CardDAV connected and initial sync started.") { return @tr("CardDAV connected and initial sync started."); }
         if (key == "Could not connect CardDAV: {}") { return @tr("Could not connect CardDAV: {}", argument); }
         if (key == "Authorize contacts access in your browser.") { return @tr("Authorize contacts access in your browser."); }
+        if (key == "Company directory search enabled.") { return @tr("Company directory search enabled."); }
+        if (key == "Company directory search turned off.") { return @tr("Company directory search turned off."); }
+        if (key == "Outlook Contacts connected and initial sync started.") { return @tr("Outlook Contacts connected and initial sync started."); }
+        if (key == "Could not connect Outlook Contacts: {}") { return @tr("Could not connect Outlook Contacts: {}", argument); }
         if (key == "Google Contacts connected and initial sync started.") { return @tr("Google Contacts connected and initial sync started."); }
         if (key == "Could not connect Google Contacts: {}") { return @tr("Could not connect Google Contacts: {}", argument); }
-        if (key == "CardDAV sync enabled.") { return @tr("CardDAV sync enabled."); }
-        if (key == "CardDAV sync paused.") { return @tr("CardDAV sync paused."); }
-        if (key == "Could not update CardDAV sync: {}") { return @tr("Could not update CardDAV sync: {}", argument); }
-        if (key == "CardDAV disconnected.") { return @tr("CardDAV disconnected."); }
-        if (key == "Could not disconnect CardDAV: {}") { return @tr("Could not disconnect CardDAV: {}", argument); }
+        if (key == "Contacts sync enabled.") { return @tr("Contacts sync enabled."); }
+        if (key == "Contacts sync paused.") { return @tr("Contacts sync paused."); }
+        if (key == "Could not update contacts sync: {}") { return @tr("Could not update contacts sync: {}", argument); }
+        if (key == "Contacts disconnected.") { return @tr("Contacts disconnected."); }
+        if (key == "Could not disconnect contacts: {}") { return @tr("Could not disconnect contacts: {}", argument); }
         if (key == "JMAP contacts sync enabled.") { return @tr("JMAP contacts sync enabled."); }
         if (key == "JMAP contacts sync paused.") { return @tr("JMAP contacts sync paused."); }
         if (key == "Could not update JMAP contacts sync: {}") { return @tr("Could not update JMAP contacts sync: {}", argument); }
@@ -687,6 +697,16 @@ export global I18n {
         if (key == "Could not stop syncing the address book: {}") { return @tr("Could not stop syncing the address book: {}", argument); }
         if (key == "Could not make the address book the default: {}") { return @tr("Could not make the address book the default: {}", argument); }
         if (key == "The server kept its default address book.") { return @tr("The server kept its default address book."); }
+        // The calendars of JMAP accounts (#910).
+        if (key == "Could not read the calendars: {}") { return @tr("Could not read the calendars: {}", argument); }
+        if (key == "Could not create the calendar: {}") { return @tr("Could not create the calendar: {}", argument); }
+        if (key == "Could not rename the calendar: {}") { return @tr("Could not rename the calendar: {}", argument); }
+        if (key == "Could not change the calendar's color: {}") { return @tr("Could not change the calendar's color: {}", argument); }
+        if (key == "Could not delete the calendar: {}") { return @tr("Could not delete the calendar: {}", argument); }
+        if (key == "Could not sync the calendar: {}") { return @tr("Could not sync the calendar: {}", argument); }
+        if (key == "Could not stop syncing the calendar: {}") { return @tr("Could not stop syncing the calendar: {}", argument); }
+        if (key == "Could not make the calendar the default: {}") { return @tr("Could not make the calendar the default: {}", argument); }
+        if (key == "The server kept its default calendar.") { return @tr("The server kept its default calendar."); }
         // What an account downloads ahead of time (#253).
         if (key == "Updating download settings…") { return @tr("Updating download settings…"); }
         if (key == "Download settings updated.") { return @tr("Download settings updated."); }
@@ -702,9 +722,9 @@ export global I18n {
         if (key == "No folder") { return @tr("special folder" => "No folder"); }
         if (key == "Could not read the folders: {}") { return @tr("Could not read the folders: {}", argument); }
         if (key == "Could not choose the folder: {}") { return @tr("Could not choose the folder: {}", argument); }
-        // Adding a Microsoft 365 shared mailbox to an Outlook account.
+        // Adding a shared mailbox to an Outlook or JMAP account.
         if (key == "Enter the shared mailbox's email address.") { return @tr("Enter the shared mailbox's email address."); }
-        if (key == "Only work or school Outlook accounts open shared mailboxes.") { return @tr("Only work or school Outlook accounts open shared mailboxes."); }
+        if (key == "Only work or school Outlook accounts and JMAP accounts open shared mailboxes.") { return @tr("Only work or school Outlook accounts and JMAP accounts open shared mailboxes."); }
         if (key == "That's this account's own address. Enter the shared mailbox's.") { return @tr("That's this account's own address. Enter the shared mailbox's."); }
         if (key == "{} is added already.") { return @tr("{} is added already.", argument); }
         if (key == "{} is already an account on this device. Remove it first to add it as a shared mailbox.") { return @tr("{} is already an account on this device. Remove it first to add it as a shared mailbox.", argument); }
@@ -712,6 +732,9 @@ export global I18n {
         if (key == "Microsoft signed in {} but didn't open {}. Check that it's the mailbox's main address, not an alias, and that this account has Full Access to it.") { return @tr("Microsoft signed in {} but didn't open {}. Check that it's the mailbox's main address, not an alias, and that this account has Full Access to it.", argument, second-argument); }
         if (key == "Microsoft refused to open {}. Check the address, and that this account has Full Access to it.") { return @tr("Microsoft refused to open {}. Check the address, and that this account has Full Access to it.", argument); }
         if (key == "Could not add the shared mailbox: {}") { return @tr("Could not add the shared mailbox: {}", argument); }
+        if (key == "The server doesn't share a mailbox at {} with {}. Check the address, or ask the server's administrator to share it.") { return @tr("The server doesn't share a mailbox at {} with {}. Check the address, or ask the server's administrator to share it.", argument, second-argument); }
+        if (key == "The server doesn't share a mailbox at {} with this account. It shares {}.") { return @tr("The server doesn't share a mailbox at {} with this account. It shares {}.", argument, second-argument); }
+        if (key == "The server shares {} with this account but doesn't let it send from that mailbox. Ask the server's administrator to allow sending from it.") { return @tr("The server shares {} with this account but doesn't let it send from that mailbox. Ask the server's administrator to allow sending from it.", argument); }
         return "";
     }
 
@@ -1036,6 +1059,10 @@ export global I18n {
         if (key == "Could not take the message back: {}") { return @tr("Could not take the message back: {}", argument); }
         if (key == "Message sent.") { return @tr("Message sent."); }
         if (key == "Message was not sent: {} Your draft is preserved.") { return @tr("Message was not sent: {} Your draft is preserved.", argument); }
+        if (key == "Microsoft blocked SMTP for {}. Allow Flectar Mail to send queued messages through Microsoft Graph?") { return @tr("Microsoft blocked SMTP for {}. Allow Flectar Mail to send queued messages through Microsoft Graph?", argument); }
+        if (key == "Large attachments from {} need a draft in Microsoft 365. Allow Flectar Mail to read, write and send mail?") { return @tr("Large attachments from {} need a draft in Microsoft 365. Allow Flectar Mail to read, write and send mail?", argument); }
+        if (key == "Finish signing in to {} in your browser to send your queued mail.") { return @tr("Finish signing in to {} in your browser to send your queued mail.", argument); }
+        if (key == "Microsoft did not grant permission for {}. Try again or contact your administrator.") { return @tr("Microsoft did not grant permission for {}. Try again or contact your administrator.", argument); }
         if (key == "Draft saved locally (#{}).") { return @tr("Draft saved locally (#{}).", argument); }
         if (key == "Compose failed: {}") { return @tr("Compose failed: {}", argument); }
         if (key == "Could not open the message in its own window.") { return @tr("Could not open the message in its own window."); }
@@ -1077,6 +1104,8 @@ export global I18n {
         if (key == "Signing in to Exchange…") { return @tr("Signing in to Exchange…"); }
         if (key == "No Exchange server was found for {}. Enter its server address.") { return @tr("No Exchange server was found for {}. Enter its server address.", argument); }
         if (key == "Autodiscover signs in with your password. Enter it to find the Exchange server.") { return @tr("Autodiscover signs in with your password. Enter it to find the Exchange server."); }
+        if (key == "Finding your organization's sign-in page…") { return @tr("Finding your organization's sign-in page…"); }
+        if (key == "Complete sign-in in your browser, or choose Cancel here. If the sign-in page shows an error, your organization's administrator may need to set up Flectar Mail first.") { return @tr("Complete sign-in in your browser, or choose Cancel here. If the sign-in page shows an error, your organization's administrator may need to set up Flectar Mail first."); }
         if (key == "Certificate imported. Connect to verify the server.") { return @tr("Certificate imported. Connect to verify the server."); }
         if (key == "Could not load account preferences: {}") { return @tr("Could not load account preferences: {}", argument); }
         if (key == "Your edited signature was preserved. Choose No signature to keep it as message text before inserting another.") { return @tr("Your edited signature was preserved. Choose No signature to keep it as message text before inserting another."); }
@@ -1366,6 +1395,9 @@ export component AppWindow inherits Window {
     // A new message, to the recipients given, if any.
     callback open_compose(string);
     callback add_password_account(string, string, string, string, string, string, string, string, string);
+    // The account forms' Exchange account that signs in through its
+    // organization's sign-in page (src/exchange_setup.rs).
+    callback add_exchange_oauth_account();
     callback suggest_account_settings(string);
     callback start_oauth(string);
     callback reauth_account(int);
@@ -1390,8 +1422,9 @@ export component AppWindow inherits Window {
     callback connect_caldav(int, int, string, string, string);
     callback set_calendar_connection_enabled(int, bool);
     callback remove_calendar_connection(int);
+    callback use_jmap_calendars(int);
     callback connect_carddav(int, string, string, string);
-    callback connect_google_contacts(int);
+    callback connect_provider_contacts(int, bool);
     callback set_account_carddav_enabled(int, bool);
     callback disconnect_carddav(int);
     callback set_account_jmap_contacts_enabled(int, bool);
@@ -1723,6 +1756,7 @@ export component AppWindow inherits Window {
     private property <string> mail-compact-page: "list";
     private property <bool> mail-folders-open: false;
     private property <bool> contacts-detail-visible: false;
+    public function show-contact-editor() { root.contacts-detail-visible = true; }
     // A tab shown in a single-pane layout opens on its list or its reader.
     private property <int> tab-shown: TabsUi.shown;
     changed tab-shown => {
@@ -1731,6 +1765,7 @@ export component AppWindow inherits Window {
         root.contacts-detail-visible = false;
     }
     changed active_view => {
+        if CompanyDirectory.account-id > 0 { CompanyDirectory.close(); }
         if root.active_view != "mail" { MailAttachments.command("close", ""); }
         root.product-changed(root.active_view);
         TabsUi.navigated();
@@ -1744,7 +1779,7 @@ export component AppWindow inherits Window {
     private property <int> settings-sign-in-account: -1;
     // The account whose card Settings shows open, or -1 for none.
     in-out property <int> settings-open-account: -1;
-    // A work Outlook account the sidebar asked to add a shared mailbox to,
+    // An Outlook or JMAP account the sidebar asked to add a shared mailbox to,
     // until Settings shows it.
     private property <int> settings-add-shared-account: -1;
     changed settings_tab => { TabsUi.navigated(); }
@@ -1879,7 +1914,7 @@ export component AppWindow inherits Window {
     in-out property <string> carddav_password: "";
     in-out property <bool> carddav_manage_existing: false;
     in property <bool> carddav_connecting: false;
-    // The account whose Google Contacts last failed to connect, and why.
+    // The account whose contacts last failed to connect, and why.
     in property <int> contacts_connect_error_account: -1;
     in property <string> contacts_connect_error: "";
     in-out property <string> incoming_security: "tls";
@@ -1991,6 +2026,7 @@ export component AppWindow inherits Window {
     // The questions, pickers and forms placed over the content area.
     private property <bool> question-open: Unsubscribe.stage != ""
         || BlockSender.stage != ""
+        || CompanyDirectory.account-id > 0
         || ContactImport.stage != ""
         || root.trash-delete-open
         || root.send-trash-open
@@ -3177,6 +3213,7 @@ export component AppWindow inherits Window {
             add_password_account(protocol, email, username, password, jmap-url, incoming-host, incoming-port, smtp-host, smtp-port) => {
                 root.add_password_account(protocol, email, username, password, jmap-url, incoming-host, incoming-port, smtp-host, smtp-port);
             }
+            add_exchange_oauth_account => { root.add_exchange_oauth_account(); }
             suggest_account_settings(email) => { root.suggest_account_settings(email); }
             start_oauth(provider) => { root.start_oauth(provider); }
             reauth_account(account-id) => { root.reauth_account(account-id); }
@@ -3207,8 +3244,9 @@ export component AppWindow inherits Window {
             connect_caldav(account-id, connection-id, url, username, password) => { root.connect_caldav(account-id, connection-id, url, username, password); }
             set_calendar_connection_enabled(connection-id, enabled) => { root.set_calendar_connection_enabled(connection-id, enabled); }
             remove_calendar_connection(connection-id) => { root.remove_calendar_connection(connection-id); }
+            use_jmap_calendars(account-id) => { root.use_jmap_calendars(account-id); }
             connect_carddav(account-id, url, username, password) => { root.connect_carddav(account-id, url, username, password); }
-            connect_google_contacts(account-id) => { root.connect_google_contacts(account-id); }
+            connect_provider_contacts(account-id, outlook) => { root.connect_provider_contacts(account-id, outlook); }
             set_account_carddav_enabled(account-id, enabled) => { root.set_account_carddav_enabled(account-id, enabled); }
             disconnect_carddav(account-id) => { root.disconnect_carddav(account-id); }
             set_account_jmap_contacts_enabled(account-id, enabled) => { root.set_account_jmap_contacts_enabled(account-id, enabled); }
@@ -3421,6 +3459,20 @@ export component AppWindow inherits Window {
         width: root.content-width;
         height: root.content-height;
         z: 16000;
+    }
+
+    if CompanyDirectory.account-id > 0 : CompanyDirectoryDialog {
+        x: root.content-x;
+        y: root.content-y;
+        width: root.content-width;
+        height: root.content-height;
+        z: 16000;
+        settings: root.active_view == "settings";
+        compact: root.compact-layout;
+        oauth-busy: root.oauth_in_progress;
+        browser-error: root.oauth_browser_error;
+        cancel-sign-in => { root.cancel_oauth(); }
+        copy-link => { root.copy_oauth_authorization_url(); }
     }
 
     if ContactImport.stage != "" : ContactImportDialog {
@@ -3748,6 +3800,7 @@ export component AppWindow inherits Window {
         add-password-account(protocol, email, username, password, jmap-url, incoming-host, incoming-port, smtp-host, smtp-port) => {
             root.add_password_account(protocol, email, username, password, jmap-url, incoming-host, incoming-port, smtp-host, smtp-port);
         }
+        add-exchange-oauth-account => { root.add_exchange_oauth_account(); }
         suggest-account-settings(email) => { root.suggest_account_settings(email); }
         start-oauth(provider) => {
             root.connect_calendar_on_add = false;

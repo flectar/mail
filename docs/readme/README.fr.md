@@ -41,7 +41,7 @@ Flectar Mail est une application native et légère pour vos e-mails, calendrier
 
 ## 🎨 Styles
 
-Flectar Mail a son propre style, celui de l’image ci-dessus et des autres images de cette page. Sous Omarchy, il peut suivre le thème du système, depuis **Style** dans ses [paramètres d’apparence](../features.md#appearance). Il peut aussi être compilé dans le design de Windows 11, d’Android ou des systèmes d’Apple, chacun avec la police, les icônes et la fenêtre de ce système. Pour l’instant, ces trois styles sont des [options de compilation](../design-system.md#looks) et ne figurent pas encore dans les téléchargements.
+Flectar Mail a son propre style, celui de l’image ci-dessus et des autres images de cette page. Sous Omarchy, il peut suivre le thème du système, depuis **Style** dans ses [paramètres d’apparence](../features.md#appearance). À partir de la version 0.1.0-beta.2, les téléchargements pour Windows, macOS, iOS et Android contiennent aussi le style de leur propre système, dans le design de Windows 11, des systèmes d’Apple ou d’Android, chacun avec la police, les icônes et la fenêtre de ce système. **Style** permet de le choisir là aussi, et le style propre à Flectar Mail reste celui par défaut. Une compilation depuis les sources n’a qu’un style, que fixe une [option de compilation](../design-system.md#looks).
 
 <table>
   <thead>
@@ -428,7 +428,7 @@ Le [guide d’installation](../install.md) couvre les commandes d’installation
 | 🌍 **Traduire** | Traduisez l’application, améliorez une traduction ou relisez des textes traduits sur [Weblate](https://translate.flectar.com/) : aucune connaissance en programmation ou expérience de GitHub n’est nécessaire. Les traductions arrivent dans ce dépôt sous forme de pull requests, et les personnes qui contribuent sont créditées sur GitHub. Les traductions du README sont maintenues ici ; consultez [Contribuer aux traductions](../../CONTRIBUTING.md#translations). |
 | ♿ **Accessibilité** | Navigation au clavier, thèmes clairs et sombres et dispositions flexibles ; le travail sur l’accessibilité se poursuit. Consultez [ACCESSIBILITY.md](../../ACCESSIBILITY.md) pour les fonctions actuelles, les limites des tests et la manière de signaler un obstacle. |
 | 🔒 **Sécurité** | Signalez les vulnérabilités en privé en suivant [SECURITY.md](../../SECURITY.md), et n’en publiez pas les détails dans les signalements publics. |
-| 🌐 **Logiciel libre** | Une seule application libre, sans édition communautaire séparée, distribuée sous [GNU Affero General Public License v3](../../LICENSE). La [présentation des licences](../../LICENSING.md) en donne les détails pratiques. |
+| 🌐 **Logiciel libre** | Une seule application libre, sans édition communautaire séparée, distribuée sous [GNU Affero General Public License v3](../../LICENSE), avec des [autorisations supplémentaires](../../LICENSING.md#additional-permissions) pour l’App Store d’Apple et Slint. La [présentation des licences](../../LICENSING.md) en donne les détails pratiques. |
 | 🛠️ **Contribuer** | [CONTRIBUTING.md](../../CONTRIBUTING.md) explique comment participer au projet. |
 | 💬 **Discuter** | Posez vos questions, partagez vos idées et échangez avec l’équipe de développement et la communauté sur [Discord](https://discord.gg/Jk5TUhwdUx). |
 

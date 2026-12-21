@@ -1,0 +1,314 @@
+import { ScrollView } from "std-widgets.slint";
+import { CompanyDirectory, DirectoryStatus } from "../company-directory.slint";
+import { DialogBack } from "../dialog-back.slint";
+import { AppTheme, LayoutMetrics } from "../design-system.slint";
+import { TypeScale } from "../typography.slint";
+import { LineEdit, ToolbarIconButton } from "../components/controls.slint";
+import { Avatar } from "../components/avatar.slint";
+import { Button } from "../components/button.slint";
+import { SettingsSelect } from "../components/settings-components.slint";
+import { Icons } from "../look.slint";
+
+export component CompanyDirectoryDialog inherits Rectangle {
+    in property <bool> settings;
+    in property <bool> compact;
+    in property <bool> oauth-busy;
+    in property <bool> browser-error;
+    callback cancel-sign-in();
+    callback copy-link();
+
+    private property <bool> lookup: !root.settings && CompanyDirectory.connected;
+    private property <bool> working: CompanyDirectory.saving;
+    private property <bool> reconnect: CompanyDirectory.status == DirectoryStatus.sign-in;
+    private property <length> control: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.control-height;
+    private property <int> back-presses: DialogBack.presses;
+    private property <string> notice: root.working ? (root.oauth-busy
+        ? (root.browser-error ? @tr("Copy the sign-in link and open it in your browser.") : @tr("Finish signing in with Microsoft in your browser."))
+        : @tr("Updating directory access…"))
+        : CompanyDirectory.status == DirectoryStatus.denied ? @tr("Microsoft denied directory access. Your organization may require administrator approval.")
+        : root.reconnect ? @tr("Sign in again to search this directory.")
+        : CompanyDirectory.status == DirectoryStatus.offline ? @tr("Connect to the internet to search the directory.")
+        : CompanyDirectory.status == DirectoryStatus.busy ? @tr("Microsoft is limiting requests. Try again later.")
+        : CompanyDirectory.status == DirectoryStatus.failed ? @tr("Could not reach the company directory. Try again.")
+        : CompanyDirectory.status == DirectoryStatus.unsaved ? @tr("Save your current contact before adding another one.")
+        : CompanyDirectory.status == DirectoryStatus.composing ? @tr("Finish your current message before starting another one.")
+        : "";
+    private property <int> highlighted: 0;
+    private property <length> row-height: max(72px, 16px + 3 * line-probe.preferred-height);
+    private property <length> scroll-y: 0px;
+
+    background: AppTheme.scrim;
+    accessible-role: groupbox;
+    accessible-label: @tr("Company directory");
+    changed back-presses => { root.dismiss(); }
+    function dismiss() {
+        if root.working && root.oauth-busy {
+            root.cancel-sign-in();
+        } else if !root.working {
+            CompanyDirectory.close();
+        }
+    }
+
+    function highlight(index: int) {
+        root.highlighted = max(0, min(index, CompanyDirectory.rows.length - 1));
+        let y = root.highlighted * root.row-height;
+        if y + root.scroll-y < 0px {
+            root.scroll-y = -y;
+        } else if y + root.row-height + root.scroll-y > results.visible-height {
+            root.scroll-y = results.visible-height - y - root.row-height;
+        }
+    }
+
+    init => {
+        if root.lookup { field.focus(); } else { dialog-focus.focus(); }
+    }
+    changed lookup => { if root.lookup { field.focus(); } }
+    TouchArea { clicked => { root.dismiss(); } }
+    line-probe := Text { visible: false; text: "Ag"; font-size: TypeScale.secondary; }
+    card := Rectangle {
+        width: min(520px, parent.width - (root.compact ? 24px : 40px));
+        height: min(parent.height - 24px, root.lookup ? 540px : content.preferred-height);
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        border-radius: LayoutMetrics.corner-base * 1.2;
+        border-width: 1px;
+        border-color: AppTheme.border;
+        background: AppTheme.surface-raised;
+        drop-shadow-blur: 18px;
+        drop-shadow-offset-y: 5px;
+        drop-shadow-color: #0000002e;
+        clip: true;
+        TouchArea { }
+        dialog-focus := FocusScope {
+            capture-key-pressed(event) => {
+                if event.text == Key.Escape && (!field.has-focus || CompanyDirectory.query == "") {
+                    root.dismiss();
+                    return accept;
+                }
+                if field.has-focus && CompanyDirectory.rows.length > 0 {
+                    if event.text == Key.DownArrow { root.highlight(root.highlighted + 1); return accept; }
+                    if event.text == Key.UpArrow { root.highlight(root.highlighted - 1); return accept; }
+                    if event.text == Key.Return && CompanyDirectory.can-compose {
+                        CompanyDirectory.compose(root.highlighted);
+                        return accept;
+                    }
+                }
+                reject
+            }
+            content := VerticalLayout {
+                padding: 16px;
+                spacing: 12px;
+                HorizontalLayout {
+                    spacing: 8px;
+                    Text {
+                        horizontal-stretch: 1;
+                        min-width: 0px;
+                        text: @tr("Company directory");
+                        font-size: TypeScale.heading;
+                        font-weight: 700;
+                        color: AppTheme.title;
+                        vertical-alignment: center;
+                        overflow: elide;
+                    }
+                    ToolbarIconButton {
+                        width: root.control;
+                        height: root.control;
+                        icon: Icons.x;
+                        icon-color: AppTheme.secondary;
+                        hover-background: AppTheme.muted-control-bg;
+                        tooltip-text: @tr("Close");
+                        clicked => { root.dismiss(); }
+                    }
+                }
+                if CompanyDirectory.accounts.length > 1 && !root.settings : SettingsSelect {
+                    height: root.control;
+                    choices: CompanyDirectory.accounts;
+                    enabled: !root.working;
+                    compact: root.compact;
+                    selected-index <=> CompanyDirectory.account-index;
+                    selection-changed(index, label) => {
+                        root.highlighted = 0;
+                        root.scroll-y = 0px;
+                        CompanyDirectory.switch-account(index);
+                    }
+                }
+                if CompanyDirectory.accounts.length == 1 || root.settings : Text {
+                    text: CompanyDirectory.accounts[CompanyDirectory.account-index];
+                    font-size: TypeScale.secondary;
+                    color: AppTheme.secondary;
+                    overflow: elide;
+                }
+                if !root.lookup : Text {
+                    text: @tr("Search your organization in Contacts and when addressing mail. Flectar Mail sends the name or address you type to Microsoft after two characters. Results stay separate from saved contacts.");
+                    font-size: TypeScale.body;
+                    color: AppTheme.body;
+                    wrap: word-wrap;
+                }
+                field := LineEdit {
+                    visible: root.lookup;
+                    enabled: root.lookup && !root.working;
+                    height: self.visible ? root.control : 0px;
+                    placeholder-text: @tr("Search by name or email");
+                    input-label: @tr("Search company directory");
+                    clearable: true;
+                    show-leading-icon: true;
+                    leading-icon: Icons.search;
+                    text <=> CompanyDirectory.query;
+                    edited(value) => {
+                        root.highlighted = 0;
+                        root.scroll-y = 0px;
+                        CompanyDirectory.search(value);
+                    }
+                }
+                if root.notice != "" : Text {
+                    text: root.notice;
+                    accessible-live-region: polite;
+                    font-size: TypeScale.secondary;
+                    color: AppTheme.secondary;
+                    wrap: word-wrap;
+                }
+                results := ScrollView {
+                    visible: root.lookup;
+                    vertical-stretch: root.lookup ? 1 : 0;
+                    min-height: 0px;
+                    max-height: root.lookup ? 10000px : 0px;
+                    content-y <=> root.scroll-y;
+                    content-width: self.visible-width;
+                    content-height: CompanyDirectory.rows.length * root.row-height;
+                    if CompanyDirectory.rows.length == 0 && root.notice == "" : Text {
+                        width: results.visible-width;
+                        height: results.visible-height;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                        wrap: word-wrap;
+                        accessible-live-region: polite;
+                        text: CompanyDirectory.status == DirectoryStatus.searching ? @tr("Searching the directory…")
+                            : CompanyDirectory.status == DirectoryStatus.ready && CompanyDirectory.more ? @tr("No email addresses on this page.")
+                            : CompanyDirectory.status == DirectoryStatus.ready ? @tr("No matches in this directory.")
+                            : @tr("Enter at least two characters to find a colleague.");
+                        color: AppTheme.secondary;
+                        font-size: TypeScale.body;
+                    }
+                    for row[index] in CompanyDirectory.rows : Rectangle {
+                        y: index * root.row-height;
+                        width: results.visible-width;
+                        height: root.row-height - 4px;
+                        border-radius: LayoutMetrics.small-radius;
+                        background: index == root.highlighted || hit.has-hover ? AppTheme.muted-control-bg : transparent;
+                        hit := TouchArea {
+                            mouse-cursor: pointer;
+                            accessible-role: button;
+                            accessible-label: row.name + ", " + row.email + ", " + row.detail;
+                            accessible-action-default => { root.highlight(index); }
+                            clicked => { root.highlight(index); }
+                        }
+                        HorizontalLayout {
+                            padding-left: 10px;
+                            padding-right: 10px;
+                            spacing: 12px;
+                            Rectangle {
+                                width: 36px;
+                                Avatar {
+                                    size: 36px;
+                                    y: (parent.height - self.height) / 2;
+                                    fallback: row.initials;
+                                    color-tone: row.avatar-tone;
+                                    has-source: row.has-avatar;
+                                    source: row.avatar;
+                                }
+                            }
+                            VerticalLayout {
+                                alignment: center;
+                                spacing: 2px;
+                                min-width: 0px;
+                                horizontal-stretch: 1;
+                                Text {
+                                    text: row.name == "" ? row.email : row.name;
+                                    color: AppTheme.title;
+                                    font-size: TypeScale.secondary;
+                                    font-weight: 600;
+                                    overflow: elide;
+                                }
+                                if row.name != "" : Text {
+                                    text: row.email;
+                                    color: AppTheme.secondary;
+                                    font-size: TypeScale.secondary;
+                                    overflow: elide;
+                                }
+                                if row.detail != "" : Text {
+                                    text: row.detail;
+                                    color: AppTheme.secondary;
+                                    font-size: TypeScale.caption;
+                                    overflow: elide;
+                                }
+                            }
+                            if index == root.highlighted : Image {
+                                width: LayoutMetrics.icon-size;
+                                source: Icons.check;
+                                colorize: AppTheme.accent;
+                                image-fit: contain;
+                            }
+                        }
+                    }
+                }
+                if root.lookup && CompanyDirectory.more : Text {
+                    text: @tr("More matches are available. Refine your search.");
+                    color: AppTheme.secondary;
+                    font-size: TypeScale.caption;
+                    wrap: word-wrap;
+                }
+                HorizontalLayout {
+                    spacing: 8px;
+                    alignment: end;
+                    if root.working && root.browser-error : Button {
+                        preferred-width: self.content-width;
+                        label-overflow: elide;
+                        text: @tr("Copy link");
+                        height: root.control;
+                        clicked => { root.copy-link(); }
+                    }
+                    if root.working && root.oauth-busy : Button {
+                        preferred-width: self.content-width;
+                        label-overflow: elide;
+                        text: @tr("Cancel");
+                        height: root.control;
+                        clicked => { root.cancel-sign-in(); }
+                    }
+                    if !root.working && !root.lookup && CompanyDirectory.connected : Button {
+                        preferred-width: self.content-width;
+                        label-overflow: elide;
+                        text: @tr("Turn off");
+                        height: root.control;
+                        clicked => { CompanyDirectory.set-enabled(false); }
+                    }
+                    if !root.working && (!CompanyDirectory.connected || root.reconnect) : Button {
+                        preferred-width: self.content-width;
+                        label-overflow: elide;
+                        text: root.reconnect ? @tr("Reconnect") : @tr("Enable directory search");
+                        primary: true;
+                        enabled: !root.oauth-busy;
+                        height: root.control;
+                        clicked => { CompanyDirectory.set-enabled(true); }
+                    }
+                    if root.lookup && !root.working && !root.reconnect : Button {
+                        preferred-width: self.content-width;
+                        label-overflow: elide;
+                        text: @tr("Add to contacts");
+                        height: root.control;
+                        enabled: CompanyDirectory.rows.length > root.highlighted;
+                        clicked => { CompanyDirectory.add(root.highlighted); }
+                    }
+                    if root.lookup && !root.working && !root.reconnect && CompanyDirectory.can-compose : Button {
+                        preferred-width: self.content-width;
+                        label-overflow: elide;
+                        text: @tr("Write email");
+                        primary: true;
+                        height: root.control;
+                        enabled: CompanyDirectory.rows.length > root.highlighted;
+                        clicked => { CompanyDirectory.compose(root.highlighted); }
+                    }
+                }
+            }
+        }
+    }
+}

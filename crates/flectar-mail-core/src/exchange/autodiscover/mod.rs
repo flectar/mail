@@ -15,14 +15,20 @@
 //! in any other domain gets it only once the user agrees, as MS-OXDISCO
 //! 3.1.5.4 asks. The user is asked about one domain at most.
 //!
+//! An account that signs in through its organization's sign-in page has
+//! no password to give, and finds its server with [`v2`] instead.
+//!
 //! [MS-OXDISCO]: https://learn.microsoft.com/en-us/openspecs/exchange_server_protocols/ms-oxdisco/
 //! [MS-OXDSCLI]: https://learn.microsoft.com/en-us/openspecs/exchange_server_protocols/ms-oxdscli/
 
 mod pox;
 #[cfg(test)]
 mod tests;
+pub mod v2;
+#[cfg(test)]
+mod v2_tests;
 
-use super::{Client, Credentials, Endpoint, auth, lock};
+use super::{Client, Credentials, Endpoint, Read, auth, lock};
 use crate::accounts::autoconfig::split_address;
 use crate::error::{CoreError, Result};
 use crate::net::dns;
@@ -438,7 +444,11 @@ impl Transport for Wire<'_> {
     async fn post(&self, url: &Url, body: &str) -> Result<Reply> {
         let client = self.client(url)?;
         let answer = client
-            .post(&Bytes::from(body.to_owned()), MAX_ANSWER_BYTES, None)
+            .post(
+                &Bytes::from(body.to_owned()),
+                Read::Whole(MAX_ANSWER_BYTES),
+                None,
+            )
             .await?;
         if answer.status.is_success() {
             return Ok(String::from_utf8(answer.body).map_or(Reply::Other, Reply::Answer));
