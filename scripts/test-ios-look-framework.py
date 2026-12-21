@@ -24,6 +24,9 @@ SCRIPT = SCRIPTS / "ios-look-framework.py"
 spec = importlib.util.spec_from_file_location("ios_look_framework", SCRIPT)
 look = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(look)
+release_spec = importlib.util.spec_from_file_location("ios_release", SCRIPTS / "ios-release.py")
+ios_release = importlib.util.module_from_spec(release_spec)
+release_spec.loader.exec_module(ios_release)
 
 # Print what the test says of a binary of this name, as otool would for one
 # flag.
@@ -292,6 +295,10 @@ class LookInTheApp(unittest.TestCase):
         app.mkdir(parents=True)
         describe(self.fakes, app / "FlectarMail", self.classes)
         shutil.copy(ROOT / "platform/ios" / look.PRIVACY_MANIFEST, app / look.PRIVACY_MANIFEST)
+        # The notices platform/ios/project.yml copies in, which packaging requires.
+        for name in ios_release.LICENSE_FILES:
+            (app / name).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy(ROOT / name.removeprefix("Licenses/Flectar Mail/"), app / name)
         version = (self.root / "Cargo.toml").read_text().split('version = "')[1].split('"')[0]
         code = subprocess.run([sys.executable, "scripts/android-version-code.py", version], cwd=self.root,
                               capture_output=True, text=True, check=True).stdout.strip()

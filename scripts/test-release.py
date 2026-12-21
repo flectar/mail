@@ -1240,7 +1240,7 @@ else:
             root = Path(directory)
             app = root / "FlectarMail.app"
             (app / "Frameworks/PDFium.framework").mkdir(parents=True)
-            (app / "Licenses/Flectar Mail").mkdir(parents=True)
+            (app / "Licenses/Flectar Mail/LICENSES").mkdir(parents=True)
             info = {
                 "CFBundleExecutable": "FlectarMail",
                 "CFBundleIdentifier": "com.flectar.mail",
@@ -1253,7 +1253,7 @@ else:
             for name, mode in (
                 ("FlectarMail", 0o755),
                 ("Frameworks/PDFium.framework/PDFium", 0o755),
-                ("Licenses/Flectar Mail/LICENSE", 0o644),
+                *((name, 0o644) for name in ios_release.LICENSE_FILES),
             ):
                 (app / name).write_bytes(name.encode())
                 (app / name).chmod(mode)
@@ -1280,6 +1280,10 @@ else:
                 "Payload/FlectarMail.app/Licenses/",
                 "Payload/FlectarMail.app/Licenses/Flectar Mail/",
                 "Payload/FlectarMail.app/Licenses/Flectar Mail/LICENSE",
+                "Payload/FlectarMail.app/Licenses/Flectar Mail/LICENSES/",
+                "Payload/FlectarMail.app/Licenses/Flectar Mail/LICENSES/LicenseRef-Slint-Royalty-free-2.0.md",
+                "Payload/FlectarMail.app/Licenses/Flectar Mail/LICENSING.md",
+                "Payload/FlectarMail.app/Licenses/Flectar Mail/THIRD_PARTY_NOTICES.md",
             ])
             # Executables stay executable.
             for name, mode in (
@@ -1309,6 +1313,14 @@ else:
             with self.assertRaises(ValueError):
                 ios_release.write_ipa(app, root / "refused.ipa", "0.1.0", "1000008")
             (app / "FlectarMail").chmod(0o755)
+            # An app without one of its license notices is refused.
+            for name in ios_release.LICENSE_FILES:
+                with self.subTest(name=name):
+                    notice = (app / name).read_bytes()
+                    (app / name).unlink()
+                    with self.assertRaisesRegex(ValueError, "lacks"):
+                        ios_release.write_ipa(app, root / "refused.ipa", "0.1.0", "1000008")
+                    (app / name).write_bytes(notice)
             # Sideloading tools sign the app; signing material and symbolic
             # links would not survive that.
             for name in ("_CodeSignature", "Frameworks/PDFium.framework/_CodeSignature", "embedded.mobileprovision"):
@@ -1323,6 +1335,21 @@ else:
             (app / "Frameworks/link").unlink()
             self.assertFalse((root / "refused.ipa").exists())
             ios_release.write_ipa(app, root / "accepted.ipa", "0.1.0", "1000008")
+
+    def test_ios_license_check_matches_what_the_project_bundles(self):
+        # check_app's notices are the ones the Xcode project copies into the
+        # app, so a notice added to or dropped from one is caught in the other.
+        project = (SCRIPTS.parent / "platform/ios/project.yml").read_text()
+        bundled = set(re.findall(r'cp (?:-R )?"\$SRCROOT/\.\./\.\./([^"]+)" "\$app_license_dir/\1"', project))
+        prefix = "Licenses/Flectar Mail/"
+        checked = set()
+        for name in ios_release.LICENSE_FILES:
+            self.assertTrue(name.startswith(prefix), name)
+            source = name.removeprefix(prefix)
+            checked.add(source.split("/")[0])
+            # The source exists, so the copy can produce the checked file.
+            self.assertTrue((SCRIPTS.parent / source).is_file(), source)
+        self.assertEqual(checked, bundled)
 
     def test_ios_packaging_stamps_the_release_version(self):
         # Run the real script with stand-ins for the Xcode tools, which only
@@ -1352,6 +1379,9 @@ app = Path(arguments[arguments.index("-archivePath") + 1], "Products/Application
 for name in ("FlectarMail", "Frameworks/PDFium.framework/PDFium"):
     (app / name).write_bytes(b"binary")
     (app / name).chmod(0o755)
+for name in {ios_release.LICENSE_FILES!r}:
+    (app / name).parent.mkdir(parents=True, exist_ok=True)
+    (app / name).write_text("notice")
 (app / "PrivacyInfo.xcprivacy").write_bytes(Path({str(manifest)!r}).read_bytes())
 (app / "Info.plist").write_bytes(plistlib.dumps({{
     "CFBundleExecutable": "FlectarMail",

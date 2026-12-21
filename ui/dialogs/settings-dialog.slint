@@ -21,7 +21,7 @@ import { MessageColors } from "../message-colors.slint";
 import { MailAdvancedFields, MailPorts, MailSecurityFields, TrustedCertificateFields } from "../components/mail-security-fields.slint";
 import { OAuthBrowserHelp } from "../components/oauth-browser-help.slint";
 import { OAuthSetupDialog } from "oauth-setup-dialog.slint";
-import { HorizontalBox, ScrollView, VerticalBox } from "std-widgets.slint";
+import { AboutSlint, HorizontalBox, ScrollView, VerticalBox } from "std-widgets.slint";
 import { AccountProblem, AccountRow, CalendarConnectionRow, MailProfileRow, ProfileMemberRow, StorageUsageRow } from "../models.slint";
 import { AccountCalendars } from "../components/account-calendars.slint";
 import { InviteDeviceDialog, JoinDeviceDialog, RecoveryWordsDialog, RedeemCodeDialog, SyncSettingsPage, SyncUi } from "../device-sync.slint";
@@ -5317,6 +5317,11 @@ export component SettingsDialog inherits Rectangle {
                                         muted-text: root.faint-text;
                                         hover-background: root.accent-soft;
                                         clicked => { root.open-link("https://github.com/flectar/mail/graphs/contributors"); }
+                                    }
+                                    // Slint's own credit, which its Royalty-free license asks
+                                    // for in an About screen.
+                                    AboutSlint {
+                                        height: self.min-height;
                                     }
                                 }
                             }
