@@ -76,6 +76,14 @@ pub struct AndroidWindowAdapter {
     /// Pending dead-key accent from `KeyMapChar::CombiningAccent`, composed with
     /// the next Unicode key.
     pending_dead_key: Cell<Option<char>>,
+
+    /// The focused text input and whether it only supplies a selection for the text menu.
+    #[cfg(feature = "native-activity")]
+    ime_client: RefCell<Option<(i_slint_core::item_tree::ItemWeak, bool)>>,
+    /// The latest input method update, sent once the current events are processed so the input
+    /// method never sees the intermediate states of an edit.
+    #[cfg(feature = "native-activity")]
+    pending_ime_update: RefCell<Option<i_slint_core::window::InputMethodProperties>>,
 }
 
 impl WindowAdapter for AndroidWindowAdapter {
@@ -129,42 +137,57 @@ impl WindowAdapter for AndroidWindowAdapter {
 impl i_slint_core::window::WindowAdapterInternal for AndroidWindowAdapter {
     #[cfg(feature = "native-activity")]
     fn input_method_request(&self, request: InputMethodRequest) {
+        let set_client = |props: &i_slint_core::window::InputMethodProperties| {
+            self.pending_ime_update.take();
+            let focus_item = WindowInner::from_pub(&self.window).focus_item.borrow().clone();
+            let client = Some((focus_item, props.read_only));
+            let new_client = self.ime_client.replace(client.clone()) != client;
+            self.java_helper
+                .set_imm_data(
+                    props,
+                    self.window.scale_factor(),
+                    self.show_cursor_handles.get(),
+                    new_client,
+                )
+                .unwrap_or_else(|e| print_jni_error(&self.app, e));
+        };
         match request {
             InputMethodRequest::Enable(props) => {
-                self.java_helper
-                    .set_imm_data(
-                        &props,
-                        self.window.scale_factor(),
-                        self.show_cursor_handles.get(),
-                    )
-                    .unwrap_or_else(|e| print_jni_error(&self.app, e));
+                self.read_only_idle.set(false);
+                set_client(&props);
                 self.java_helper
                     .show_or_hide_soft_input(true)
                     .unwrap_or_else(|e| print_jni_error(&self.app, e));
                 self.set_focus_handle_color();
             }
-            InputMethodRequest::Update(props) => {
+            InputMethodRequest::Update(props) if props.read_only => {
                 // Read-only text sends updates but never an Enable. Without a selection it has
                 // nothing to place, and a scrolled text sends an update for every move, so only
                 // the first of these goes through.
-                let idle = props.read_only && props.anchor_position.is_none();
+                let idle = props.anchor_position.is_none();
                 if idle && self.read_only_idle.get() {
                     return;
                 }
                 self.read_only_idle.set(idle);
-                if props.read_only {
-                    self.set_focus_handle_color();
+                self.set_focus_handle_color();
+                set_client(&props);
+            }
+            InputMethodRequest::Update(props) => {
+                if self.pending_ime_update.replace(Some(props)).is_none() {
+                    let _ = i_slint_core::api::invoke_from_event_loop(|| {
+                        if let Some(adaptor) = CURRENT_WINDOW.with_borrow(|x| x.upgrade()) {
+                            adaptor.flush_ime_update();
+                        }
+                    });
                 }
-                self.java_helper
-                    .set_imm_data(
-                        &props,
-                        self.window.scale_factor(),
-                        self.show_cursor_handles.get(),
-                    )
-                    .unwrap_or_else(|e| print_jni_error(&self.app, e));
             }
             InputMethodRequest::Disable => {
                 self.read_only_idle.set(false);
+                self.pending_ime_update.take();
+                self.ime_client.take();
+                self.java_helper
+                    .clear_text_input_client()
+                    .unwrap_or_else(|e| print_jni_error(&self.app, e));
                 self.java_helper
                     .show_or_hide_soft_input(false)
                     .unwrap_or_else(|e| print_jni_error(&self.app, e));
@@ -243,6 +266,20 @@ impl AndroidWindowAdapter {
         }
     }
 
+    #[cfg(feature = "native-activity")]
+    fn flush_ime_update(&self) {
+        if let Some(props) = self.pending_ime_update.take() {
+            self.java_helper
+                .set_imm_data(
+                    &props,
+                    self.window.scale_factor(),
+                    self.show_cursor_handles.get(),
+                    false,
+                )
+                .unwrap_or_else(|e| print_jni_error(&self.app, e));
+        }
+    }
+
     pub fn new(app: AndroidApp) -> Rc<Self> {
         // GameActivity only reports the axes that are enabled, which by default are X and Y.
         app.enable_motion_axis(Axis::Vscroll);
@@ -274,6 +311,10 @@ impl AndroidWindowAdapter {
             last_pressed_state: Cell::new(ButtonState(0)),
             held_touch: Cell::new(None),
             pending_dead_key: Cell::new(None),
+            #[cfg(feature = "native-activity")]
+            ime_client: Default::default(),
+            #[cfg(feature = "native-activity")]
+            pending_ime_update: Default::default(),
         })
     }
 
@@ -992,14 +1033,32 @@ impl AndroidWindowAdapter {
             LayoutKey::Consumed => return None,
             LayoutKey::Fallback => map_key_code(key_event.key_code())?,
         };
-        let repeat = key_event.repeat_count() > 0;
-        match key_event.action() {
-            KeyAction::Down if repeat => Some(WindowEvent::KeyPressRepeated { text }),
-            KeyAction::Down => Some(WindowEvent::KeyPressed { text }),
-            KeyAction::Up => Some(WindowEvent::KeyReleased { text }),
-            KeyAction::Multiple if repeat => Some(WindowEvent::KeyPressRepeated { text }),
-            KeyAction::Multiple => Some(WindowEvent::KeyPressed { text }),
-            _ => None,
+        key_window_event(text, key_event.action(), key_event.repeat_count() > 0)
+    }
+
+    /// Dispatches a key that the input method sent through `InputConnection.sendKeyEvent()`.
+    /// `unicode_char` is `KeyEvent.getUnicodeChar()`, which already honors the meta state
+    /// (so Shift+A gives "A"), or 0 if the key produces no character.
+    pub(crate) fn dispatch_input_method_key(
+        &self,
+        key_code: u32,
+        unicode_char: u32,
+        action: u32,
+        repeat: bool,
+    ) {
+        let text = char::from_u32(unicode_char)
+            .filter(|c| *c != '\0' && (!c.is_control() || matches!(c, '\t' | '\n' | '\r')))
+            .map(SharedString::from)
+            .or_else(|| map_key_code(Keycode::from(key_code)));
+        let Some(event) =
+            text.and_then(|text| key_window_event(text, KeyAction::from(action), repeat))
+        else {
+            return;
+        };
+        if let Ok(WindowEventDispatchResult::Accepted) =
+            self.window.dispatch_event_with_result(event)
+        {
+            self.show_cursor_handles.set(false);
         }
     }
 
@@ -1061,6 +1120,17 @@ enum LayoutKey {
     Consumed,
     /// The layout has no Unicode for this key; use [`map_key_code`] instead.
     Fallback,
+}
+
+fn key_window_event(text: SharedString, action: KeyAction, repeat: bool) -> Option<WindowEvent> {
+    match action {
+        KeyAction::Down if repeat => Some(WindowEvent::KeyPressRepeated { text }),
+        KeyAction::Down => Some(WindowEvent::KeyPressed { text }),
+        KeyAction::Up => Some(WindowEvent::KeyReleased { text }),
+        KeyAction::Multiple if repeat => Some(WindowEvent::KeyPressRepeated { text }),
+        KeyAction::Multiple => Some(WindowEvent::KeyPressed { text }),
+        _ => None,
+    }
 }
 
 fn map_key_code(code: android_activity::input::Keycode) -> Option<SharedString> {

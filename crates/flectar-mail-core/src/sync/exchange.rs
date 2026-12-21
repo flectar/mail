@@ -14,6 +14,12 @@
 //! an item a new id when it moves to another folder, so a move reads as a
 //! deletion in one folder and a new message in the other. Messages are never
 //! matched by their Message-ID, which copies of one message share.
+//!
+//! With EWS, the server's streaming notifications start a pass of the
+//! folders they name while the account's push setting is on (see
+//! [`push`]).
+
+mod push;
 
 use crate::accounts::credentials::{self, Slot};
 use crate::db::repo::{
@@ -37,6 +43,7 @@ use crate::sync::engine::{
 use crate::sync::ingest::{self, Delivery, Importer};
 use crate::sync::pacing;
 use futures::FutureExt;
+use push::Scope;
 use rusqlite::{OptionalExtension, params};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::pin::Pin;
@@ -88,16 +95,52 @@ pub(crate) fn spawn(
         config.mail_protocol,
         MailProtocol::Exchange | MailProtocol::Graph
     ));
-    vec![
-        crate::net::timeouts::spawn(actor(
+    let (signed_in_tx, signed_in_rx) = watch::channel(false);
+    // One waiting signal stands for every newer one.
+    let (woken_tx, woken_rx) = mpsc::channel(1);
+    let pushed = push::Shared::default();
+    let mut tasks = Vec::new();
+    // New mail in seconds: the server's streaming notifications wake the
+    // sync. Graph's mail has no such signal here.
+    if config.mail_protocol == MailProtocol::Exchange {
+        tasks.push(crate::net::timeouts::spawn(push::run(
             ctx.clone(),
             config.clone(),
-            rx,
-            settings_rx,
-            folder_checks,
-        )),
-        crate::net::timeouts::spawn(body_actor(ctx, config, body_rx)),
-    ]
+            settings_rx.clone(),
+            signed_in_rx,
+            woken_tx,
+            Arc::clone(&pushed),
+        )));
+    }
+    let signal = Signal {
+        signed_in: signed_in_tx,
+        woken: woken_rx,
+        pushed,
+    };
+    tasks.push(crate::net::timeouts::spawn(actor(
+        ctx.clone(),
+        config.clone(),
+        rx,
+        settings_rx,
+        folder_checks,
+        signal,
+    )));
+    tasks.push(crate::net::timeouts::spawn(body_actor(
+        ctx, config, body_rx,
+    )));
+    tasks
+}
+
+/// How the sync and its push signal tell each other what happened.
+struct Signal {
+    /// Tells the signal, which needs a sign-in that works, that a pass
+    /// reached the server (true) or that the account needs a new sign-in
+    /// (false).
+    signed_in: watch::Sender<bool>,
+    /// Wakes the sync once the server's events named folders, which
+    /// `pushed` holds.
+    woken: mpsc::Receiver<()>,
+    pushed: push::Shared,
 }
 
 /// The two Exchange transports share the offline store, scheduling and
@@ -229,6 +272,7 @@ async fn actor(
     mut rx: mpsc::Receiver<SyncCmd>,
     mut settings: watch::Receiver<crate::models::AccountSettings>,
     folder_checks: FolderChecks,
+    mut signal: Signal,
 ) {
     let mut waiters = Vec::new();
     // Waits after failures other than the server asking to wait. Those the
@@ -241,6 +285,11 @@ async fn actor(
     // Kept from one pass to the next. A failed pass makes the next one
     // connect again.
     let mut session: Option<Session> = None;
+    // What the next pass syncs.
+    let mut scope = Scope::Everything;
+    // When the account's interval has the next pass of everything start,
+    // which passes of what events named leave as it is.
+    let mut due: Option<tokio::time::Instant> = None;
     // Accounts that start together take turns.
     if !wait_for_turn(&ctx, config.id, &mut rx, &mut waiters).await {
         return;
@@ -256,8 +305,20 @@ async fn actor(
                 SyncCmd::SyncNow {
                     complete: Some(done),
                 } => waiters.push(done),
-                _ => {}
+                SyncCmd::RunActions => {}
+                _ => scope = Scope::Everything,
             }
+        }
+        // A check someone asked for looks at everything.
+        if !waiters.is_empty() {
+            scope = Scope::Everything;
+        }
+        let this = std::mem::replace(&mut scope, Scope::Everything);
+        // What this pass leaves to read, which the next one reads at once.
+        let mut unfinished: Option<Scope> = None;
+        // A pass of everything covers what events told so far.
+        if this == Scope::Everything {
+            push::forget(&signal.pushed);
         }
         // The account's settings as they are now. A folder synced again
         // goes on from where it was, so nothing more is needed for one.
@@ -289,6 +350,7 @@ async fn actor(
                 &ctx,
                 &config,
                 &mut session,
+                &this,
                 live_since,
                 &checks,
                 &mut counted,
@@ -311,6 +373,9 @@ async fn actor(
             Ok((session, pass)) => {
                 backoff.reset();
                 ctx.pace.account(config.id).reached();
+                signal
+                    .signed_in
+                    .send_if_modified(|signed_in| !std::mem::replace(signed_in, true));
                 set_state(&ctx, config.id, "idle").await;
                 ctx.bus.emit(CoreEvent::NetworkState { online: true });
                 finish_waiters(&mut waiters, Ok(()));
@@ -320,10 +385,22 @@ async fn actor(
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
                     .extend(pass.unfinished_checks);
+                if this == Scope::Everything {
+                    due = interval
+                        .map(|interval| tokio::time::Instant::now() + pacing::varied(interval));
+                }
                 let delay = if pass.more {
+                    // The tree was read.
+                    unfinished = Some(match this {
+                        Scope::Everything => Scope::Everything,
+                        Scope::Pushed(mut changes) => {
+                            changes.tree = false;
+                            Scope::Pushed(changes)
+                        }
+                    });
                     Some(std::time::Duration::ZERO)
                 } else {
-                    interval.map(pacing::varied)
+                    due.map(|due| due.saturating_duration_since(tokio::time::Instant::now()))
                 };
                 (Some(session), delay)
             }
@@ -336,14 +413,20 @@ async fn actor(
                 match error {
                     error @ (CoreError::Auth(_) | CoreError::NeedsReauth) => {
                         set_state(&ctx, config.id, "needs_reauth").await;
+                        // The push signal stops until the account signs in
+                        // again.
+                        signal
+                            .signed_in
+                            .send_if_modified(|signed_in| std::mem::replace(signed_in, false));
                         finish_waiters(&mut waiters, Err(error.to_string()));
                         (None, interval.map(pacing::varied))
                     }
                     error @ CoreError::RateLimited { .. } => {
                         // The wait at the top answers the checks waiting for
-                        // this one.
+                        // this one. The same pass follows it.
                         tracing::warn!(account_id = config.id, %error, "Exchange: the server asked to wait");
                         note_limit(&ctx, config.id, &error);
+                        scope = this;
                         continue;
                     }
                     error => {
@@ -367,7 +450,13 @@ async fn actor(
         // as anything else needs the worker.
         let mut downloading = connected.is_some();
         loop {
-            let wake = next_wake(&mut rx, &mut settings, &mut waiters, deadline.as_mut());
+            let wake = next_wake(
+                &mut rx,
+                &mut settings,
+                &mut waiters,
+                deadline.as_mut(),
+                &mut signal.woken,
+            );
             let wake = match &connected {
                 Some(session) if downloading => match wake.now_or_never() {
                     Some(wake) => wake,
@@ -388,6 +477,24 @@ async fn actor(
             match wake {
                 Wake::Shutdown => return,
                 Wake::Sync => break,
+                // What the last pass left to read, or everything when the
+                // account's interval is up.
+                Wake::Due => {
+                    scope = unfinished.take().unwrap_or(Scope::Everything);
+                    break;
+                }
+                Wake::Pushed => {
+                    let pushed = push::take(&signal.pushed);
+                    // A pass of everything since covered them.
+                    if pushed.is_empty() {
+                        continue;
+                    }
+                    scope = match unfinished.take() {
+                        Some(unfinished) => unfinished.and(pushed),
+                        None => pushed,
+                    };
+                    break;
+                }
                 // Changes made here go out at once, without a pass, over the
                 // pass's connection. A failure leaves them to the next pass,
                 // which starts with them.
@@ -408,7 +515,12 @@ async fn actor(
 
 enum Wake {
     Shutdown,
+    /// Someone asked for a check, or the account's settings changed.
     Sync,
+    /// The time the last pass set for the next one came.
+    Due,
+    /// The server's events named folders that changed.
+    Pushed,
     /// Changes were queued here.
     Actions,
 }
@@ -424,13 +536,14 @@ async fn run_actions(ctx: &SyncCtx, config: &AccountConfig, client: &Mailbox) ->
     }
 }
 
-/// Waits for the next reason to sync: a command, a settings change or the
-/// sync interval.
+/// Waits for the next reason to sync: a command, a settings change, the
+/// time the last pass set, or the push signal.
 async fn next_wake(
     rx: &mut mpsc::Receiver<SyncCmd>,
     settings: &mut watch::Receiver<crate::models::AccountSettings>,
     waiters: &mut Vec<oneshot::Sender<std::result::Result<(), String>>>,
     deadline: Pin<&mut tokio::time::Sleep>,
+    woken: &mut mpsc::Receiver<()>,
 ) -> Wake {
     tokio::select! {
         command = rx.recv() => match command {
@@ -443,7 +556,9 @@ async fn next_wake(
             Some(_) => Wake::Sync,
         },
         _ = settings.changed() => Wake::Sync,
-        _ = deadline => Wake::Sync,
+        _ = deadline => Wake::Due,
+        // Without a signal, as for Graph, its sender is gone.
+        Some(()) = woken.recv() => Wake::Pushed,
     }
 }
 
@@ -469,11 +584,14 @@ struct Pass {
 
 /// One pass: the folder tree, then each folder this device syncs, the Inbox
 /// first, and those left out that `checks` names (#253), then the unread
-/// counts of the folders that changed.
+/// counts of the folders that changed. A pass of what the server's events
+/// named reads the tree only when they said it changed, and only the
+/// folders they named of those.
 async fn sync_mail(
     ctx: &SyncCtx,
     config: &AccountConfig,
     session: &mut Session,
+    scope: &Scope,
     live_since: i64,
     checks: &HashSet<i64>,
     counted: &mut HashSet<i64>,
@@ -491,7 +609,8 @@ async fn sync_mail(
     };
     let client = &session.client;
     match client {
-        Mailbox::Ews(client) => sync_folders(ctx, config, client, &known).await?,
+        Mailbox::Ews(client) if scope.tree() => sync_folders(ctx, config, client, &known).await?,
+        Mailbox::Ews(_) => {}
         Mailbox::Graph(client) => graph_folders(ctx, config.id, client, &known).await?,
     }
     let account_id = config.id;
@@ -509,7 +628,8 @@ async fn sync_mail(
     for folder in folders {
         let synced = repo::folders::always_synced(&folder.path, folder.role.as_deref())
             || !config.settings.unsynced_folders.contains(&folder.path);
-        if !synced && !checks.contains(&folder.id) {
+        let checked = checks.contains(&folder.id);
+        if !(synced || checked) || !(checked || scope.covers(&folder.ews_id)) {
             continue;
         }
         let read = sync_items(
@@ -1844,9 +1964,7 @@ async fn body_actor(ctx: SyncCtx, config: AccountConfig, mut rx: mpsc::Receiver<
                         tracing::warn!(account_id = config.id, message_id, %error, "Exchange body fetch failed");
                         let _ = ctx
                             .db
-                            .write(move |conn| {
-                                repo::messages::set_body_state(conn, message_id, "none")
-                            })
+                            .write(move |conn| repo::messages::cancel_body_fetch(conn, message_id))
                             .await;
                     }
                 }

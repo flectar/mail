@@ -93,17 +93,20 @@ def rust_calls_into_java():
 
 
 class JniExportsTests(unittest.TestCase):
-    def build_library(self, directory, replacement=None, stripped=True):
+    def build_library(self, directory, replacement=None, stripped=True, soname=None,
+                      exports=native.REQUIRED_EXPORTS):
         source = Path(directory) / "fixture.c"
         library = Path(directory) / "fixture.so"
         source.write_text("\n".join(
             replacement[1] if replacement and name == replacement[0]
             else f"void {name}(void) {{}}"
-            for name in sorted(native.REQUIRED_EXPORTS)
+            for name in sorted(exports)
         ))
         command = ["cc", "-shared", "-fPIC", "-Wl,-z,max-page-size=16384"]
         if stripped:
             command.append("-s")
+        if soname:
+            command.append(f"-Wl,-soname,{soname}")
         subprocess.run(command + [str(source), "-o", str(library)],
                        check=True, capture_output=True, text=True)
         return library.read_bytes()
@@ -166,27 +169,82 @@ class JniExportsTests(unittest.TestCase):
                     with self.assertRaisesRegex(ValueError, name):
                         native.verify_jni_exports(data, "fixture.so")
 
+    def write_apk(self, apk, libraries):
+        """A package with `libraries` (ABI, file name and bytes) and PDFium for each ABI."""
+        with zipfile.ZipFile(apk, "w") as archive:
+            for abi, library, data in libraries:
+                # Host ELF fixtures represent each packaging location; they
+                # are never executed as Android code.
+                archive.writestr(f"lib/{abi}/{library}", data)
+            for abi in {abi for abi, _, _ in libraries}:
+                archive.writestr(f"lib/{abi}/libpdfium.so", libraries[0][2])
+                notices = f"assets/licenses/PDFium/{abi}/pdfium-licenses"
+                archive.writestr(f"{notices}/build.json", "{}")
+                archive.writestr(f"{notices}/LICENSE", "fixture")
+
+    def app_libraries(self, directory, abi, **changed):
+        """One ABI's three libraries as built, or as `changed` gives one; None leaves it out."""
+        own, look = native.APP_LIBRARIES
+        entry = native.ENTRY_LIBRARY
+        libraries = []
+        for key, library in (("own", own), ("look", look), ("entry", entry)):
+            if key in changed:
+                data = changed[key]
+            elif library == entry:
+                data = self.build_library(
+                    directory, soname=entry, exports={native.NATIVE_ENTRY})
+            else:
+                data = self.build_library(directory, soname=library)
+            if data is not None:
+                libraries.append((abi, library, data))
+        return libraries
+
     def test_apk_checks_each_packaged_abi(self):
         with tempfile.TemporaryDirectory() as directory:
-            complete = self.build_library(directory)
             name = "Java_com_flectar_mail_FlectarActivity_nativeGoogleAuthorizationResult"
-            incomplete = self.build_library(directory, (name, ""))
             apk = Path(directory) / "fixture.apk"
-            for second_library in (complete, incomplete):
-                with zipfile.ZipFile(apk, "w") as archive:
-                    for abi, app in (("arm64-v8a", complete), ("x86_64", second_library)):
-                        # Host ELF fixtures represent each packaging location;
-                        # they are never executed as Android code.
-                        archive.writestr(f"lib/{abi}/libflectar_mail_android.so", app)
-                        archive.writestr(f"lib/{abi}/libpdfium.so", complete)
-                        notices = f"assets/licenses/PDFium/{abi}/pdfium-licenses"
-                        archive.writestr(f"{notices}/build.json", "{}")
-                        archive.writestr(f"{notices}/LICENSE", "fixture")
-                if second_library == complete:
+            complete = self.app_libraries(directory, "arm64-v8a")
+            self.write_apk(apk, complete + self.app_libraries(directory, "x86_64"))
+            native.verify_apk(apk)
+            # Each look's library has every callback: a process runs either.
+            for look, library in zip(("own", "look"), native.APP_LIBRARIES):
+                incomplete = self.build_library(directory, (name, ""), soname=library)
+                self.write_apk(apk, complete + self.app_libraries(
+                    directory, "x86_64", **{look: incomplete}))
+                with self.assertRaisesRegex(ValueError, f"x86_64/{library}.*{name}"):
                     native.verify_apk(apk)
-                else:
-                    with self.assertRaisesRegex(ValueError, f"x86_64/.*{name}"):
+
+    def test_apk_holds_both_looks_and_what_starts_them(self):
+        own, look = native.APP_LIBRARIES
+        entry = native.ENTRY_LIBRARY
+        with tempfile.TemporaryDirectory() as directory:
+            apk = Path(directory) / "fixture.apk"
+            for missing, library in (("look", look), ("entry", entry)):
+                with self.subTest(missing=library):
+                    self.write_apk(apk, self.app_libraries(
+                        directory, "arm64-v8a", **{missing: None}))
+                    with self.assertRaisesRegex(ValueError, f"missing lib/arm64-v8a/{library}"):
                         native.verify_apk(apk)
+            # The entry finds the loaded library by the name of its file,
+            # which Android's loader knows only as the library's SONAME.
+            unnamed = self.build_library(directory)
+            renamed = self.build_library(directory, soname=own)
+            for changed, library, found in (
+                    ({"own": unnamed}, own, "missing"),
+                    ({"look": renamed}, look, own),
+                    ({"entry": self.build_library(
+                        directory, exports={native.NATIVE_ENTRY})}, entry, "missing")):
+                with self.subTest(soname=library):
+                    self.write_apk(apk, self.app_libraries(directory, "arm64-v8a", **changed))
+                    with self.assertRaisesRegex(
+                            ValueError, f"{library}: SONAME is {found}, expected {library}"):
+                        native.verify_apk(apk)
+            # What NativeActivity loads must have the start it looks for.
+            self.write_apk(apk, self.app_libraries(
+                directory, "arm64-v8a",
+                entry=self.build_library(directory, soname=entry, exports={"other"})))
+            with self.assertRaisesRegex(ValueError, f"{entry}.*{native.NATIVE_ENTRY}"):
+                native.verify_apk(apk)
 
 
 if __name__ == "__main__":

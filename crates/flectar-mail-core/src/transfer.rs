@@ -494,13 +494,9 @@ impl crate::Core {
             std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
             std::collections::hash_map::Entry::Vacant(entry) => {
                 let config = self.folder_account_config(source.account_id).await?;
-                let secret = crate::accounts::credentials::load_async(
-                    self.credentials.clone(),
-                    config.id,
-                    crate::accounts::credentials::Slot::Password,
+                entry.insert(
+                    jmap::client::connect_signed_in(&self.db, &self.credentials, &config).await?,
                 )
-                .await?;
-                entry.insert(jmap::client::connect(&config, &secret).await?)
             }
         };
         jmap::sync::download_message_bounded(client, &blob_id).await

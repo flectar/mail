@@ -45,11 +45,14 @@ una fracción de la memoria de un cliente de correo típico basado en tecnologí
 
 Flectar Mail tiene un estilo propio, el de la imagen de arriba y el de las demás
 imágenes de esta página. En Omarchy puede seguir el tema del sistema, desde
-**Estilo** en sus [ajustes de apariencia](../features.md#appearance). También se
-puede compilar con el diseño de Windows 11, de Android o de los sistemas de
-Apple, cada uno con la fuente, los iconos y la ventana de ese sistema. Por ahora
-esos tres son [opciones de compilación](../design-system.md#looks) y todavía no
-están en las descargas.
+**Estilo** en sus [ajustes de apariencia](../features.md#appearance). Desde la
+versión 0.1.0-beta.2, las descargas para Windows, macOS, iOS y Android incluyen
+además el estilo de su propio sistema, con el diseño de Windows 11, de los
+sistemas de Apple o de Android, cada uno con la fuente, los iconos y la ventana
+de ese sistema. **Estilo** también lo elige allí, y el estilo propio de Flectar
+Mail sigue siendo el predeterminado. Una compilación desde el código fuente
+tiene un solo estilo, que fija una
+[opción de compilación](../design-system.md#looks).
 
 <table>
   <thead>
@@ -474,7 +477,7 @@ compilar desde el código fuente con `cargo run --bin flectar-mail`.
 | 🌍 **Traducir** | Traduce la aplicación, mejora una traducción o revisa textos traducidos en [Weblate](https://translate.flectar.com/), sin necesidad de saber programar ni de tener experiencia con GitHub. Las traducciones llegan a este repositorio como solicitudes de cambios, con reconocimiento en GitHub para quienes contribuyen. Las traducciones del README se mantienen aquí; consulta la [guía para contribuir traducciones](../../CONTRIBUTING.md#translations). |
 | ♿ **Accesibilidad** | Navegación con teclado, temas claros y oscuros y diseños flexibles; seguimos trabajando en la accesibilidad. [ACCESSIBILITY.md](../../ACCESSIBILITY.md) explica las funciones actuales, las limitaciones de las pruebas y cómo informar de una barrera de accesibilidad. |
 | 🔒 **Seguridad** | Informa de las vulnerabilidades de forma privada como se indica en [SECURITY.md](../../SECURITY.md) y no publiques sus detalles en informes de problemas públicos. |
-| 🌐 **Código abierto** | Una única aplicación de código abierto, sin una edición comunitaria separada, distribuida bajo la [Licencia Pública General Affero de GNU v3](../../LICENSE). La [descripción de las licencias](../../LICENSING.md) recoge los detalles prácticos. |
+| 🌐 **Código abierto** | Una única aplicación de código abierto, sin una edición comunitaria separada, distribuida bajo la [Licencia Pública General Affero de GNU v3](../../LICENSE), con [permisos adicionales](../../LICENSING.md#additional-permissions) para la App Store de Apple y Slint. La [descripción de las licencias](../../LICENSING.md) recoge los detalles prácticos. |
 | 🛠️ **Contribuir** | [CONTRIBUTING.md](../../CONTRIBUTING.md) explica cómo ayudar a dar forma al proyecto. |
 | 💬 **Chat** | Haz preguntas, comparte ideas y conversa con el equipo de desarrollo y la comunidad en [Discord](https://discord.gg/Jk5TUhwdUx). |
 

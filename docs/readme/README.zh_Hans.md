@@ -41,7 +41,7 @@ Flectar Mail 是一个轻量、原生的客户端，用来承载你的邮件、�
 
 ## 🎨 风格
 
-Flectar Mail 有自己的风格，也就是上图和本页其他图片中的样子。在 Omarchy 上，它可以跟随系统主题，在[外观设置](../features.md#appearance)的**风格**中选择即可。它也可以按 Windows 11、Android 或 Apple 系统的设计来构建，并采用对应系统的字体、图标和窗口。这三种目前只是[构建选项](../design-system.md#looks)，尚未包含在下载中。
+Flectar Mail 有自己的风格，也就是上图和本页其他图片中的样子。在 Omarchy 上，它可以跟随系统主题，在[外观设置](../features.md#appearance)的**风格**中选择即可。从 0.1.0-beta.2 起，Windows、macOS、iOS 和 Android 的下载包还自带各自系统的风格，分别采用 Windows 11、Apple 系统或 Android 的设计，并使用对应系统的字体、图标和窗口。同样在**风格**中选择即可，Flectar Mail 自己的风格仍是默认。从源代码构建时只有一种风格，由[构建选项](../design-system.md#looks)决定。
 
 <table>
   <thead>
@@ -428,7 +428,7 @@ Gmail，以及未包含 Flectar Mail 注册的构建版本中的 Outlook，需�
 | 🌍 **翻译** | 在 [Weblate](https://translate.flectar.com/) 上翻译应用、改进现有译文或参与审校，无需编程或 GitHub 使用经验。译文会以拉取请求的形式提交到本仓库，贡献者可在 GitHub 上获得署名。README 译文在本仓库中维护，详见[翻译贡献指南](../../CONTRIBUTING.md#translations)。 |
 | ♿ **无障碍** | 提供键盘导航、浅色和深色主题以及灵活的布局，无障碍支持仍在持续改进。有关现有功能、测试局限以及如何报告使用障碍，请参阅 [ACCESSIBILITY.md](../../ACCESSIBILITY.md)。 |
 | 🔒 **安全** | 如需私下报告安全漏洞，请遵循 [SECURITY.md](../../SECURITY.md)。请勿在公开的问题报告中披露漏洞细节。 |
-| 🌐 **开源** | Flectar Mail 只有一个开源版本，没有单独划分的社区版，采用 [GNU Affero 通用公共许可证 v3](../../LICENSE) 授权。实际细节请阅读[许可说明](../../LICENSING.md)。 |
+| 🌐 **开源** | Flectar Mail 只有一个开源版本，没有单独划分的社区版，采用 [GNU Affero 通用公共许可证 v3](../../LICENSE) 授权，并附有适用于 Apple App Store 和 Slint 的[额外许可](../../LICENSING.md#additional-permissions)。实际细节请阅读[许可说明](../../LICENSING.md)。 |
 | 🛠️ **参与贡献** | 如需参与项目建设，请参阅 [CONTRIBUTING.md](../../CONTRIBUTING.md)。 |
 | 💬 **交流** | 在 [Discord](https://discord.gg/Jk5TUhwdUx) 上提问、分享想法，与开发团队和社区成员互动。 |
 

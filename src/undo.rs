@@ -4,6 +4,11 @@
 //! starred (#226). Without a delay the composer waits for a message itself
 //! (src/composer.rs).
 
+mod permission;
+
+use permission::Request;
+pub(super) use permission::set_permissions;
+
 use super::*;
 use crate::mail_work::UndoableBatch;
 use flectar_mail_core::models::QueueSendResult;
@@ -25,6 +30,31 @@ struct Pending {
     draft_id: i64,
     /// Taken back: how it ended is no news.
     undone: bool,
+    /// Waits for the user to let the app send for this account.
+    needs_permission: Option<Request>,
+    awake: Awake,
+}
+
+/// Keeps a phone's app running while it holds something.
+#[derive(Clone, Default)]
+struct Awake(Arc<Mutex<Option<Box<dyn std::any::Any + Send>>>>);
+
+impl Awake {
+    fn hold(&self) {
+        #[cfg(background_checks)]
+        self.set(Some(Box::new(crate::platform::stay_awake())));
+    }
+
+    fn release(&self) {
+        self.set(None);
+    }
+
+    fn set(&self, held: Option<Box<dyn std::any::Any + Send>>) {
+        *self
+            .0
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = held;
+    }
 }
 
 /// What the notice tells of.
@@ -39,6 +69,8 @@ enum Shown {
         address: String,
         action_ids: Vec<i64>,
     },
+    /// The mail of an account waits for the user's permission to send it.
+    Permission(Request),
     /// News with nothing to take back.
     Note,
 }
@@ -47,6 +79,14 @@ struct Undo {
     app: slint::Weak<AppWindow>,
     state: Rc<RefCell<InboxState>>,
     runtime: tokio::runtime::Handle,
+    /// Opens the page where Microsoft asks for a permission.
+    opener: ExternalUrlOpener,
+    /// The accounts whose mail waits for a permission to send it. Their
+    /// notice comes back after others, until the user decides.
+    asking: RefCell<std::collections::BTreeMap<i64, Request>>,
+    /// The browser asks for one now.
+    consenting: Cell<Option<Request>>,
+    cancel_consent: RefCell<Option<tokio::sync::oneshot::Sender<()>>>,
     pending: RefCell<Vec<Pending>>,
     shown: RefCell<Option<Shown>>,
     /// Counts the notices shown, so that a timer hides only its own.
@@ -71,12 +111,17 @@ pub(super) fn install(
     app: &AppWindow,
     state: &Rc<RefCell<InboxState>>,
     runtime: &tokio::runtime::Handle,
+    opener: ExternalUrlOpener,
 ) {
     UNDO.with(|slot| {
         *slot.borrow_mut() = Some(Rc::new(Undo {
             app: app.as_weak(),
             state: Rc::clone(state),
             runtime: runtime.clone(),
+            opener,
+            asking: RefCell::default(),
+            consenting: Cell::new(None),
+            cancel_consent: RefCell::default(),
             pending: RefCell::default(),
             shown: RefCell::default(),
             serial: Cell::new(0),
@@ -85,7 +130,7 @@ pub(super) fn install(
     });
     let notice = app.global::<Notice>();
     notice.on_act(|| with_undo(|undo| undo.act()));
-    notice.on_dismiss(|| with_undo(|undo| undo.hide_notice()));
+    notice.on_dismiss(|| with_undo(|undo| undo.dismiss()));
 }
 
 /// Whether a queued message waits out an undo delay before it leaves.
@@ -96,14 +141,9 @@ pub(super) fn holds(queued: &QueueSendResult) -> bool {
 /// A message left its composer and waits out its delay.
 pub(super) fn sending(app: &AppWindow, queued: QueueSendResult) {
     with_undo(|undo| {
-        let Some(core) = undo.state.borrow().core.clone() else {
+        if !undo.watch(queued.action_id, queued.draft_id) {
             return;
-        };
-        undo.pending.borrow_mut().push(Pending {
-            action_id: queued.action_id,
-            draft_id: queued.draft_id,
-            undone: false,
-        });
+        }
         undo.show(
             app,
             Shown::Send {
@@ -114,16 +154,6 @@ pub(super) fn sending(app: &AppWindow, queued: QueueSendResult) {
             "undo",
             None,
         );
-        let action_id = queued.action_id;
-        undo.runtime.spawn(async move {
-            // A phone keeps the app running until the message is out.
-            #[cfg(background_checks)]
-            let _awake = crate::platform::stay_awake();
-            let result = core.wait_for_send(action_id).await;
-            let _ = slint::invoke_from_event_loop(move || {
-                with_undo(|undo| undo.finished(action_id, result));
-            });
-        });
     });
 }
 
@@ -216,7 +246,7 @@ pub(super) fn send_before_exit(runtime: &tokio::runtime::Handle) {
             .pending
             .borrow()
             .iter()
-            .filter(|pending| !pending.undone)
+            .filter(|pending| !pending.undone && pending.needs_permission.is_none())
             .map(|pending| pending.action_id)
             .collect::<Vec<_>>();
         let Some(core) = undo.state.borrow().core.clone() else {
@@ -240,7 +270,37 @@ pub(super) fn send_before_exit(runtime: &tokio::runtime::Handle) {
     });
 }
 
+pub(super) fn handed_over_finished(action_id: i64, result: Result<(), String>) {
+    with_undo(|undo| undo.finished(action_id, result));
+}
+
 impl Undo {
+    /// Follow the send `action_id` of draft `draft_id` to its end. False
+    /// without a mail store.
+    fn watch(&self, action_id: i64, draft_id: i64) -> bool {
+        let Some(core) = self.state.borrow().core.clone() else {
+            return false;
+        };
+        // A phone keeps the app running until the message is out.
+        let awake = Awake::default();
+        awake.hold();
+        self.pending.borrow_mut().push(Pending {
+            action_id,
+            draft_id,
+            undone: false,
+            needs_permission: None,
+            awake: awake.clone(),
+        });
+        self.runtime.spawn(async move {
+            let result = core.wait_for_send(action_id).await;
+            awake.release();
+            let _ = slint::invoke_from_event_loop(move || {
+                with_undo(|undo| undo.finished(action_id, result));
+            });
+        });
+        true
+    }
+
     /// Show `message` about `shown`; `action` is what its button does.
     fn show(
         self: &Rc<Self>,
@@ -274,11 +334,24 @@ impl Undo {
         }
     }
 
-    fn hide_notice(&self) {
+    fn hide_notice(self: &Rc<Self>) {
         self.hide.stop();
         *self.shown.borrow_mut() = None;
         if let Some(app) = self.app.upgrade() {
             app.global::<Notice>().set_shown(false);
+            self.ask_again(&app);
+        }
+    }
+
+    /// The notice's Close button.
+    fn dismiss(self: &Rc<Self>) {
+        let shown = self.shown.borrow().clone();
+        match shown {
+            Some(Shown::Permission(request)) if self.consenting.get() == Some(request) => {
+                self.cancel_allow()
+            }
+            Some(Shown::Permission(request)) => self.decline(request),
+            _ => self.hide_notice(),
         }
     }
 
@@ -309,6 +382,8 @@ impl Undo {
                 self.hide_notice();
                 composer::reopen_draft(draft_id);
             }
+            ("allow-send", Shown::Permission(request)) => self.allow(&app, request),
+            ("cancel-allow", Shown::Permission(_)) => self.cancel_allow(),
             _ => {}
         }
     }
@@ -427,6 +502,11 @@ impl Undo {
         let (Some(ended), Some(app)) = (ended, self.app.upgrade()) else {
             return;
         };
+        // It went out after all, as with a permission given on another device,
+        // or it won't.
+        let asked = ended
+            .needs_permission
+            .is_some_and(|request| self.stop_asking(action_id, request));
         if ended.undone {
             return;
         }
@@ -435,7 +515,7 @@ impl Undo {
             action_id,
             draft_id: ended.draft_id,
         };
-        let showing = self.shown.borrow().as_ref() == Some(&shown);
+        let showing = asked || self.shown.borrow().as_ref() == Some(&shown);
         match result {
             Ok(()) if showing => self.show(
                 &app,

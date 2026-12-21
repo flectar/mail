@@ -259,7 +259,8 @@ rm -rf "$WORK_SHELL/entry/build" "$WORK_SHELL/.hvigor"
 # The pages folder only holds the pages generated below, so a fresh checkout
 # has none, and an IDE build's copies must not come along.
 rm -f "$WORK_SHELL/entry/src/main/ets/pages/Index.ets" \
-    "$WORK_SHELL/entry/src/main/ets/pages/ScanQr.ets"
+    "$WORK_SHELL/entry/src/main/ets/pages/ScanQr.ets" \
+    "$WORK_SHELL/entry/src/main/ets/pages/FileStaging.ets"
 mkdir -p "$WORK_SHELL/entry/src/main/ets/pages"
 SHELL_DIR="$WORK_SHELL"
 
@@ -311,11 +312,13 @@ SO="$REPO_DIR/target/$SO_DIR/lib$LIB.so"
 # from the shared hvigor install (this project is not nested under its
 # node_modules directory).
 # The XComponent page pins the `libraryname`; pick the template for this APP.
-# The mail page imports ScanQr, the one module that differs by flavour:
-# HarmonyOS uses Scan Kit, OpenHarmony reports it unavailable.
+# The mail page imports ScanQr, the one module that differs by flavour
+# (HarmonyOS uses Scan Kit, OpenHarmony reports it unavailable), and the
+# shared bounded-copy helper.
 cp "$SHELL_DIR/page-templates/Index.$APP.ets" "$SHELL_DIR/entry/src/main/ets/pages/Index.ets"
 if [ "$APP" = mail ]; then
     cp "$SHELL_DIR/page-templates/ScanQr.$SCAN_KIT.ets" "$SHELL_DIR/entry/src/main/ets/pages/ScanQr.ets"
+    cp "$SHELL_DIR/page-templates/FileStaging.ets" "$SHELL_DIR/entry/src/main/ets/pages/FileStaging.ets"
 fi
 # Align AppScope/app.json5 with the selected bundle for this build: hvigor
 # generates the ArkTS BuildProfile from it, so a BUNDLE override must reach
@@ -537,6 +540,18 @@ def put(target, field, key):
 
 put(app, "labelId", "string:app_name")
 put(app, "iconId", "media:app_icon")
+# Alternate icons name their media at build time; the runtime bundle manager
+# looks up the numeric iconId, as it does for the primary app icon.
+for alternate in app.get("alternateIcons", []):
+    if not isinstance(alternate, dict):
+        continue
+    icon = alternate.get("icon")
+    if isinstance(icon, str) and icon.startswith("$media:"):
+        key = "media:" + icon[len("$media:"):]
+        # Without its id the system keeps the icon but can't switch to it.
+        if key not in ids:
+            sys.exit(f"alternate icon {alternate.get('name')!r}: {icon} is not a resource")
+        alternate["iconId"] = ids[key]
 put(module, "descriptionId", "string:module_desc")
 for ability in module.get("abilities", []):
     put(ability, "descriptionId", "string:EntryAbility_desc")

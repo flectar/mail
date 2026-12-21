@@ -217,6 +217,24 @@ async fn per_user_capabilities_come_from_the_second_capa() {
 }
 
 #[tokio::test]
+async fn expire_left_out_after_sign_in_still_holds() {
+    let (port, _, _task) = server(
+        false,
+        vec![
+            send("+OK ready\r\n"),
+            reply("CAPA", capa(&["USER", "EXPIRE 0", "TOP", "UIDL"])),
+            reply("USER me", "+OK\r\n"),
+            reply("PASS pw", "+OK\r\n"),
+            reply("CAPA", capa(&["USER", "TOP", "UIDL"])),
+        ],
+    )
+    .await;
+    let session = connect(port).await;
+    assert_eq!(session.capabilities().expire, Some(Expire::Days(0)));
+    assert!(session.capabilities().keeps_no_mail());
+}
+
+#[tokio::test]
 async fn short_sasl_plain_credentials_travel_with_the_command() {
     let encoded = base64::engine::general_purpose::STANDARD.encode("\0me\0pw");
     let (port, received, task) = server(

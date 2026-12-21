@@ -6,6 +6,7 @@ import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
+import android.Manifest;
 import android.app.Notification;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
@@ -13,6 +14,7 @@ import android.app.PendingIntent;
 import android.content.Context;
 import android.content.Intent;
 import android.net.Uri;
+import android.os.Build;
 import android.os.SystemClock;
 import android.service.notification.StatusBarNotification;
 
@@ -39,12 +41,23 @@ public final class NotificationsTest {
     private static final String JOIN = "flectar-mail-notification:1;join;1;;" + EVENT;
     private static final String SNOOZE = "flectar-mail-notification:1;snooze;1;;" + EVENT;
     private static final String DISMISS = "flectar-mail-notification:1;dismiss;1;;" + EVENT;
+    // Mail that came a minute ago and an event that starts in ten. Newer
+    // Android drops a notification whose time is weeks in the past.
+    private static final long RECEIVED = System.currentTimeMillis() - 60_000L;
+    private static final long STARTS = System.currentTimeMillis() + 600_000L;
 
     private final Context context = InstrumentationRegistry.getInstrumentation().getTargetContext();
     private final NotificationManager manager = context.getSystemService(NotificationManager.class);
 
     @Before
     public void nameChannels() {
+        // From API 33 the user grants notifications at runtime, as the app
+        // asks them to. The tests grant it as that user would.
+        if (Build.VERSION.SDK_INT >= 33) {
+            InstrumentationRegistry.getInstrumentation().getUiAutomation()
+                    .grantRuntimePermission(context.getPackageName(),
+                            Manifest.permission.POST_NOTIFICATIONS);
+        }
         Notifications.nameChannels(context, "New mail", "New mail without sound",
                 "Event reminders", "Event reminders without sound");
     }
@@ -78,7 +91,7 @@ public final class NotificationsTest {
                 "Lunch?",
                 "Lunch?\nShall we meet at noon?",
                 "me@example.com",
-                1_700_000_000_000L,
+                RECEIVED,
                 0,
                 1,
                 OPEN,
@@ -98,7 +111,7 @@ public final class NotificationsTest {
                 "Today 10:00 \u2013 10:30",
                 "Today 10:00 \u2013 10:30\nRoom 4",
                 "me@example.com",
-                1_764_068_400_000L,
+                STARTS,
                 endsAt,
                 1,
                 OPEN_EVENT,
@@ -248,7 +261,7 @@ public final class NotificationsTest {
                 "Ana, Bo",
                 "",
                 "",
-                1_700_000_000_000L,
+                RECEIVED,
                 0,
                 5,
                 "flectar-mail-notification:1;open;1;;",
@@ -291,7 +304,7 @@ public final class NotificationsTest {
 
     @Test
     public void notificationsShowOnThisEmulator() {
-        // API 30 grants notifications without asking.
+        // Granted above, or without asking before API 33.
         assertEquals(0, Notifications.availability(context));
         assertEquals(0, Notifications.backgroundChecks(context));
     }
