@@ -1,5 +1,6 @@
 import { AccountMailPreferences, AccountMailSection } from "../components/account-mail-preferences.slint";
 import { Tabs } from "../components/tabs.slint";
+import { CompanyDirectory } from "../company-directory.slint";
 import { LargeFilesCard } from "../link-services.slint";
 import { TranslationPage } from "../translation.slint";
 import { AiPage } from "../ai.slint";
@@ -3880,6 +3881,7 @@ export component SettingsDialog inherits Rectangle {
                                 private property <length> shown-end: self.has-shown-folders ? shown-row.y + shown-row.height - self.plain-end : self.kind-end;
                                 private property <length> shared-end: self.has-shared-mailboxes ? shared-row.y + shared-row.height - self.plain-end : self.shown-end;
                                 private property <length> contacts-end: contacts-row.y + contacts-row.height - self.plain-end;
+                                private property <length> directory-end: account.directory_available ? directory-row.y + directory-row.height - self.plain-end : self.contacts-end;
                                 // Where the tabs end, and the settings of the chosen one.
                                 private property <length> tabs-end: account-tabs.y + account-tabs.height;
                                 private property <length> expanded-height: (root.account-tab == 0 ? calendars.y + calendars.height : mail-settings.y + mail-settings.height)
@@ -4531,9 +4533,44 @@ export component SettingsDialog inherits Rectangle {
                                                     }
                                                 }
                                             }
+                                            directory-row := Rectangle {
+                                                visible: account.directory_available;
+                                                x: drop-target.content-x;
+                                                y: drop-target.contacts-end + drop-target.gap - drop-target.plain-lead;
+                                                width: parent.width - self.x - 16px;
+                                                height: 12px + directory-label.height + directory-description.height;
+                                                directory-label := Text {
+                                                    x: 0px; y: drop-target.plain-top;
+                                                    width: parent.width - directory-button.width - 16px; height: max(20px, self.preferred-height);
+                                                    text: @tr("Company directory");
+                                                    wrap: word-wrap;
+                                                    color: root.body-text;
+                                                    font-size: TypeScale.body;
+                                                    font-weight: 600;
+                                                    vertical-alignment: center;
+                                                }
+                                                directory-description := Text {
+                                                    x: 0px; y: directory-label.y + directory-label.height + 1px;
+                                                    width: directory-label.width; height: max(18px, self.preferred-height);
+                                                    text: account.directory_enabled ? @tr("Search Microsoft 365 in Contacts and when addressing mail.") : @tr("Find people in your Microsoft 365 organization.");
+                                                    color: root.faint-text;
+                                                    font-size: TypeScale.caption;
+                                                    wrap: word-wrap;
+                                                    vertical-alignment: center;
+                                                }
+                                                directory-button := Button {
+                                                    x: parent.width - self.width;
+                                                    y: drop-target.plain-control-y;
+                                                    width: 136px;
+                                                    height: LayoutMetrics.medium-control-height;
+                                                    text: account.directory_enabled ? @tr("Manage…") : @tr("Set up…");
+                                                    accessible-label: @tr("Manage company directory");
+                                                    clicked => { CompanyDirectory.open-for(account.id); }
+                                                }
+                                            }
                                             profile-row := Rectangle {
                                                 x: drop-target.content-x;
-                                                y: drop-target.contacts-end + drop-target.gap - (root.compact ? drop-target.plain-lead : 5px);
+                                                y: drop-target.directory-end + drop-target.gap - (root.compact ? drop-target.plain-lead : 5px);
                                                 width: parent.width - self.x - 16px;
                                                 height: 12px + profile-label.height + profile-description.height;
                                                 background: transparent;

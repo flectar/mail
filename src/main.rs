@@ -36,6 +36,7 @@ mod calendar_form;
 mod calendar_layout;
 mod calendars;
 mod certificate_trust;
+mod company_directory;
 mod compose_controller;
 mod compose_editor;
 mod compose_paste;
@@ -7953,6 +7954,14 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     );
     mail_setup::register(&app, &runtime, &platform.documents);
     certificate_trust::register(&app);
+    company_directory::install(
+        &app,
+        &state,
+        &contact_state,
+        &runtime,
+        ui_task_tx.clone(),
+        platform.external_urls.clone(),
+    );
     contact_import::install(
         &app,
         &state,

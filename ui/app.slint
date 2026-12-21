@@ -41,6 +41,9 @@ export { Unsubscribe } from "unsubscribe.slint";
 export { AccountDiscovery, DavLookup } from "account-discovery.slint";
 export { BlockSender } from "block-sender.slint";
 export { ContactImport } from "contact-import.slint";
+export { CompanyDirectory, DirectoryStatus, DirectoryRow } from "company-directory.slint";
+import { CompanyDirectory } from "company-directory.slint";
+import { CompanyDirectoryDialog } from "dialogs/company-directory-dialog.slint";
 export { MailRules, RuleActionRow, RuleConditionRow, RuleRow } from "rules.slint";
 import { MailRules } from "rules.slint";
 export { Invitation } from "invitation.slint";
@@ -670,6 +673,8 @@ export global I18n {
         if (key == "CardDAV connected and initial sync started.") { return @tr("CardDAV connected and initial sync started."); }
         if (key == "Could not connect CardDAV: {}") { return @tr("Could not connect CardDAV: {}", argument); }
         if (key == "Authorize contacts access in your browser.") { return @tr("Authorize contacts access in your browser."); }
+        if (key == "Company directory search enabled.") { return @tr("Company directory search enabled."); }
+        if (key == "Company directory search turned off.") { return @tr("Company directory search turned off."); }
         if (key == "Outlook Contacts connected and initial sync started.") { return @tr("Outlook Contacts connected and initial sync started."); }
         if (key == "Could not connect Outlook Contacts: {}") { return @tr("Could not connect Outlook Contacts: {}", argument); }
         if (key == "Google Contacts connected and initial sync started.") { return @tr("Google Contacts connected and initial sync started."); }
@@ -1751,6 +1756,7 @@ export component AppWindow inherits Window {
     private property <string> mail-compact-page: "list";
     private property <bool> mail-folders-open: false;
     private property <bool> contacts-detail-visible: false;
+    public function show-contact-editor() { root.contacts-detail-visible = true; }
     // A tab shown in a single-pane layout opens on its list or its reader.
     private property <int> tab-shown: TabsUi.shown;
     changed tab-shown => {
@@ -1759,6 +1765,7 @@ export component AppWindow inherits Window {
         root.contacts-detail-visible = false;
     }
     changed active_view => {
+        if CompanyDirectory.account-id > 0 { CompanyDirectory.close(); }
         if root.active_view != "mail" { MailAttachments.command("close", ""); }
         root.product-changed(root.active_view);
         TabsUi.navigated();
@@ -2019,6 +2026,7 @@ export component AppWindow inherits Window {
     // The questions, pickers and forms placed over the content area.
     private property <bool> question-open: Unsubscribe.stage != ""
         || BlockSender.stage != ""
+        || CompanyDirectory.account-id > 0
         || ContactImport.stage != ""
         || root.trash-delete-open
         || root.send-trash-open
@@ -3451,6 +3459,20 @@ export component AppWindow inherits Window {
         width: root.content-width;
         height: root.content-height;
         z: 16000;
+    }
+
+    if CompanyDirectory.account-id > 0 : CompanyDirectoryDialog {
+        x: root.content-x;
+        y: root.content-y;
+        width: root.content-width;
+        height: root.content-height;
+        z: 16000;
+        settings: root.active_view == "settings";
+        compact: root.compact-layout;
+        oauth-busy: root.oauth_in_progress;
+        browser-error: root.oauth_browser_error;
+        cancel-sign-in => { root.cancel_oauth(); }
+        copy-link => { root.copy_oauth_authorization_url(); }
     }
 
     if ContactImport.stage != "" : ContactImportDialog {

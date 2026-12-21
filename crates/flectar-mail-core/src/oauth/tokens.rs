@@ -28,6 +28,7 @@ enum MailGrant {
     Primary,
     GraphShared,
     GraphContacts,
+    GraphDirectory,
     GraphSubmission(crate::SendPermission),
 }
 
@@ -403,6 +404,15 @@ impl TokenProvider {
             .remove(&(account_id, MailGrant::GraphContacts));
     }
 
+    pub(crate) async fn forget_graph_directory(&self, account_id: i64) {
+        let lock = self.refresh_lock(account_id).await;
+        let _guard = lock.lock().await;
+        self.cache
+            .lock()
+            .await
+            .remove(&(account_id, MailGrant::GraphDirectory));
+    }
+
     pub(crate) async fn shared_graph_token(&self, owner: i64) -> Result<String> {
         self.cached_mail_token(
             owner,
@@ -453,6 +463,10 @@ impl TokenProvider {
             }
         }
         let refreshed = match grant {
+            MailGrant::GraphDirectory => {
+                self.refresh_scoped(account_id, provider, providers::MS_DIRECTORY_SCOPE)
+                    .await?
+            }
             MailGrant::GraphContacts => {
                 self.refresh_scoped(account_id, provider, providers::MS_CONTACTS_SCOPE)
                     .await?
@@ -483,11 +497,17 @@ impl TokenProvider {
         provider: Provider,
         scope: &str,
     ) -> Result<String> {
-        // Contacts poll and also sync after each local edit. Reuse this
-        // narrow grant independently of the primary mailbox access token.
-        if provider == Provider::Microsoft && scope == providers::MS_CONTACTS_SCOPE {
+        // Frequent lookups and contact sync use independent, narrow grants.
+        let grant = match scope {
+            providers::MS_DIRECTORY_SCOPE => Some(MailGrant::GraphDirectory),
+            providers::MS_CONTACTS_SCOPE => Some(MailGrant::GraphContacts),
+            _ => None,
+        };
+        if provider == Provider::Microsoft
+            && let Some(grant) = grant
+        {
             return self
-                .cached_mail_token(account_id, MailGrant::GraphContacts, provider, None)
+                .cached_mail_token(account_id, grant, provider, None)
                 .await;
         }
         let refresh_lock = self.refresh_lock(account_id).await;
