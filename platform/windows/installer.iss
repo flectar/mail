@@ -37,6 +37,14 @@ OutputDir=..\..\target
 OutputBaseFilename=flectar-mail-windows-{#Arch}-setup
 Compression=lzma2
 SolidCompression=yes
+; The library of the Windows-style look is the app built again, and most of
+; its bytes are the program's. The compressor finds them only while the
+; program's start is still in its dictionary, so the dictionary is larger
+; than either file. The Windows job checks that it still is. Setup then
+; takes this much memory while it installs, and the compiler, a 32-bit
+; program, compresses in a process of its own to have the memory.
+LZMADictionarySize=262144
+LZMAUseSeparateProcess=yes
 WizardStyle=modern
 CloseApplications=yes
 ; Tell Windows about the mail link handler below on install and uninstall.

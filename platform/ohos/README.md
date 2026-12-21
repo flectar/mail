@@ -308,6 +308,31 @@ handled (and asserted) in the script, do not "simplify" them away:
   (`OH_GetMarketName`, or `OH_GetProductModel` when there is none), so Flectar
   Mail Sync lists this device by a name people know instead of "Unnamed
   device".
+- **App icon**: API 26 exposes alternate app icons
+  (`bundleManager.setAlternateIcon`), so the host offers the Settings picker
+  from API 26 only. `AppScope/app.json5` declares the five alternate icons;
+  the host resolves their `iconId`s while packaging, and the Settings picker
+  switches the launcher/taskbar icon, cancelling the alternate icon for
+  Orange (API 26 reports error 17700309 when Orange is already the active
+  icon). The page asks the system which icon it shows
+  (`bundleManager.getAlternateIcons`) and switches only to a different one,
+  one call at a time, since the system sets and announces an icon again even
+  when it already shows it. `resources/app-icon/generate.py` renders the
+  alternate PNGs full bleed, like `app_icon.png`. The saved choice is stored
+  by the shared app and replayed at startup.
+- **Mail links**: `EntryAbility` declares `mailto` URI skills for
+  `ohos.want.action.viewData` and `ohos.want.action.sendToData`. A cold or
+  warm `mailto:` Want is passed through the ArkTS page to Rust and opens the
+  composer pre-filled for review, with the same limits and notices as a link
+  on desktop. Selecting the default email app remains a system setting
+  (`defaultAppManager` only offers a query API).
+- **Installed fonts**: on the 2in1 form factor, Settings → General → Writing →
+  Font and the composer's Font menu list the system font families read from
+  `/system/fonts` with cosmic-text's fontdb. Choosing one names it in
+  `FontFamily::Named`, writes it into the message CSS with a generic fallback
+  (`'Family', sans-serif|serif|monospace`), and renders it in the composer.
+  Other form factors keep the default/serif/fixed-width choices and preserve a
+  named font chosen on another device.
 
 ## Lint
 
@@ -337,6 +362,14 @@ HarmonyOS 7.0.0.111 (API 26), 2-in-1 (HUAWEI MateBook Pro):
   attachment preview through the bundled PDFium.
 - Fresh install signed with the AGC release and debug profiles under the AGC
   bundle.
+- Alternate app icon switching in Settings General, including persistence
+  across a cold start and restoring the default icon.
+- Cold and warm `mailto:` Want launches opening the composer with recipient,
+  subject and body filled in.
+- Installed font selection in Settings and the composer: the system font list
+  populates from `/system/fonts`, the chosen font is saved as the new-message
+  default, and the composer Font menu applies a system family to selected
+  text (verified with FT GreisSans and FT KliphSerif).
 - NetStack's system certificate checks on API 26 (`backend=system`), the
   foreground state flipping on Home and return, and a custom-scheme callback
   reaching the broker (a callback with no waiting sign-in is rejected).
@@ -352,8 +385,20 @@ HarmonyOS 7.0.0.111 (API 26), 2-in-1 (HUAWEI MateBook Pro):
   nothing can be dragged in.
 - The soft keyboard is summoned explicitly (Alt+Shift on 2-in-1) because the
   system suppresses it for native surfaces with a physical keyboard.
+- Alternate app icons need API 26, so Settings offers them only from there,
+  and the window title bar keeps the primary icon while the launcher/taskbar
+  uses the alternate one. The system refuses a switch while a theme from its
+  theme store styles the app's icon, and in an app clone, and Settings still
+  shows the chosen icon then.
+- Choosing Flectar Mail as the default email app is left to system Settings;
+  `defaultAppManager` provides only `isDefaultApplication`.
+- Apps that open the system's email panel (`startAbilityByType('mail')`)
+  don't list Flectar Mail. That needs the `ComposeMail` link feature, which
+  AppGallery reviews, and reading the panel's fields from the Want.
 - The email renderer runs on the CPU (upstream enables the GPU path only on
   desktop).
+- On 2in1, Settings and the composer offer only the fonts in `/system/fonts`,
+  so a font the user installed isn't listed.
 
 ## Tests
 

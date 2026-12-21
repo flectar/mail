@@ -464,6 +464,9 @@ pub(crate) enum Request {
     /// Join button joins, as the window opens links.
     #[cfg_attr(not(any(desktop, background_checks)), allow(dead_code))]
     OpenLink(String),
+    /// Open mailto links the system handed the app, as the desktop's link
+    /// handler opens them.
+    OpenMailLinks(Vec<String>),
 }
 
 type RequestHandler = Arc<dyn Fn(Request) + Send + Sync>;
@@ -726,6 +729,7 @@ fn core_opened(runtime: &tokio::runtime::Handle, core: &Arc<Core>) {
 #[cfg(background_checks)]
 pub(crate) fn app_became_active() {
     flectar_mail_core::foreground::set_in_front(true);
+    crate::system_look::came_to_front();
     FORGET_WHEN_THE_WINDOW_OPENS.store(true, Ordering::Relaxed);
     let ready = ERRANDS
         .lock()
@@ -742,6 +746,7 @@ pub(crate) fn app_became_active() {
 #[cfg(background_checks)]
 pub(crate) fn app_left_the_front() {
     flectar_mail_core::foreground::set_in_front(false);
+    crate::system_look::left_the_front();
 }
 
 /// The app came to the front before the window's store opened.
@@ -847,6 +852,12 @@ pub(crate) fn raise(activation_token: Option<String>) {
 #[cfg_attr(not(all(linux_desktop, feature = "flatpak")), allow(dead_code))]
 pub(crate) fn quit() {
     request(Request::Quit);
+}
+
+/// Open mailto links in the composer, from any thread. They wait for the
+/// window, like the click that launched the app.
+pub(crate) fn open_mail_links(links: Vec<String>) {
+    request(Request::OpenMailLinks(links));
 }
 
 /// Take the requests from now on, starting with the ones that waited.

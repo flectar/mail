@@ -32,10 +32,10 @@ import java.security.NoSuchAlgorithmException;
 /** NativeActivity host plus the supported Google AuthorizationClient bridge. */
 public final class FlectarActivity extends NativeActivity {
     static {
-        // NativeActivity loads the library for ANativeActivity_onCreate, but
-        // Java's native-method lookup also needs it registered with this class
-        // loader. Load before any OAuth, document or lifecycle callback runs.
-        System.loadLibrary("flectar_mail_android");
+        // FlectarApplication has loaded the app's library by now, in the
+        // look to start in. Only a process that Android started without it
+        // loads one here.
+        FlectarApplication.loadIfNone();
     }
 
     private static native void nativeSuspendPdfPreview();
@@ -68,7 +68,9 @@ public final class FlectarActivity extends NativeActivity {
     protected void onDestroy() {
         dismissMagnifierNow();
         selectionMagnifier = null;
+        // NativeActivity waits here until Rust has closed the window.
         super.onDestroy();
+        FlectarApplication.windowClosed(getApplicationContext());
     }
 
     /** A tap on a new-mail notification, which opens what it is about. */
@@ -406,6 +408,7 @@ public final class FlectarActivity extends NativeActivity {
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
+        FlectarApplication.windowOpened();
         super.onCreate(savedInstanceState);
         if (savedInstanceState != null) {
             pendingDocumentRequest=savedInstanceState.getLong("pendingDocumentRequest",-1);

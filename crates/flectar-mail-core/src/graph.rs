@@ -25,6 +25,7 @@ fn graph_http_client(owner: Owner) -> Result<reqwest::Client> {
 }
 
 pub(crate) mod contacts;
+pub mod directory;
 pub(crate) mod mail;
 
 /// Requests always validate the destination before a test can substitute

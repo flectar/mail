@@ -3713,6 +3713,20 @@ async fn folder_role_of(ctx: &SyncCtx, message: i64) -> Option<String> {
         .unwrap()
 }
 
+/// Whether message `message` is a draft here.
+async fn is_draft(ctx: &SyncCtx, message: i64) -> bool {
+    ctx.db
+        .read(move |conn| {
+            Ok(conn.query_row(
+                "SELECT is_draft FROM messages WHERE id = ?1",
+                [message],
+                |row| row.get(0),
+            )?)
+        })
+        .await
+        .unwrap()
+}
+
 #[tokio::test]
 async fn a_server_that_holds_mail_keeps_a_scheduled_message_until_its_time() {
     let (_dir, ctx, config, mock, draft) = holding(30 * 86_400).await;
@@ -4274,6 +4288,48 @@ async fn a_send_the_server_filed_in_sent_is_sent() {
         .find(|identity| identity.email == "reader@mail.example")
         .unwrap();
     assert_eq!(reader.delivery_status, SenderDeliveryStatus::Confirmed);
+}
+
+/// A message sent leaves Drafts for Sent and is no longer a draft, on the
+/// server and here after the next sync, where the server takes a keyword
+/// off only with null (RFC 8620 section 5.3), as Cyrus does (#876).
+#[tokio::test]
+async fn a_sent_message_leaves_drafts_for_sent() {
+    let (_dir, ctx, config, mock, draft) = with_draft(MockJmap {
+        emails: vec![plans_draft("E1")],
+        places: draft_e1(),
+        changes: Some(json!({"created": [], "updated": ["E1"], "destroyed": []})),
+        ..MockJmap::default()
+    })
+    .await;
+    let send = send_of(&ctx, draft, json!({"jmapPreparedEmailId": "E1"})).await;
+    execute_actions(&ctx, &config, &mock.connected)
+        .await
+        .unwrap();
+    assert_eq!(action(&ctx, send).await.0, "done");
+    assert_eq!(
+        mock.places.lock().unwrap()["E1"],
+        json!({"mailboxIds": {"sent-remote": true}, "keywords": {"$seen": true}})
+    );
+    // The next sync reads it where the server keeps it.
+    ctx.db
+        .write(|conn| {
+            conn.execute(
+                "INSERT INTO jmap_sync_state (account_id, email_state) VALUES (1, 'state-0')
+                 ON CONFLICT(account_id) DO UPDATE SET email_state = excluded.email_state",
+                [],
+            )?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    run_sync(&ctx, &config, &mock.connected).await.unwrap();
+    assert_eq!(
+        folder_role_of(&ctx, draft).await.as_deref(),
+        Some(roles::SENT)
+    );
+    assert!(!is_draft(&ctx, draft).await);
+    mock.task.abort();
 }
 
 /// A message carried by the mail sent shows below its text once the sent
@@ -10918,3 +10974,6 @@ async fn jmap_calendar_colors_and_defaults_chosen_elsewhere_follow() {
 
 #[path = "calendar_live_tests.rs"]
 mod calendar_live_tests;
+
+#[path = "mail_live_tests.rs"]
+mod mail_live_tests;

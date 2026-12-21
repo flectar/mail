@@ -143,10 +143,13 @@ jobs:
           python3 scripts/test-android-signing.py
           python3 scripts/test-macos-signing-setup.py
           python3 scripts/test-check-macos-app-zip.py
+          python3 scripts/test-app-store-signing-setup.py
+          python3 scripts/test-ios-app-store.py
           python3 scripts/test-check-required-checks.py
           python3 scripts/test-store-listing.py
           python3 scripts/test-google-play.py
           python3 scripts/test-ios-privacy-manifest.py
+          python3 scripts/test-ios-look-framework.py
           python3 scripts/check-store-listing.py
       - name: Validate Android workspace lockfile
         run: cargo metadata --manifest-path platform/android/Cargo.toml --locked --format-version 1 > /dev/null

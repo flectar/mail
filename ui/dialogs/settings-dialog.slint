@@ -1,5 +1,6 @@
 import { AccountMailPreferences, AccountMailSection } from "../components/account-mail-preferences.slint";
 import { Tabs } from "../components/tabs.slint";
+import { CompanyDirectory } from "../company-directory.slint";
 import { LargeFilesCard } from "../link-services.slint";
 import { TranslationPage } from "../translation.slint";
 import { AiPage } from "../ai.slint";
@@ -21,7 +22,7 @@ import { MessageColors } from "../message-colors.slint";
 import { MailAdvancedFields, MailPorts, MailSecurityFields, TrustedCertificateFields } from "../components/mail-security-fields.slint";
 import { OAuthBrowserHelp } from "../components/oauth-browser-help.slint";
 import { OAuthSetupDialog } from "oauth-setup-dialog.slint";
-import { HorizontalBox, ScrollView, VerticalBox } from "std-widgets.slint";
+import { AboutSlint, HorizontalBox, ScrollView, VerticalBox } from "std-widgets.slint";
 import { AccountProblem, AccountRow, CalendarConnectionRow, MailProfileRow, ProfileMemberRow, StorageUsageRow } from "../models.slint";
 import { AccountCalendars } from "../components/account-calendars.slint";
 import { InviteDeviceDialog, JoinDeviceDialog, RecoveryWordsDialog, RedeemCodeDialog, SyncSettingsPage, SyncUi } from "../device-sync.slint";
@@ -1041,9 +1042,10 @@ export component SettingsDialog inherits Rectangle {
         && root.compose_font != "monospace";
     private property <bool> choosing-installed-font: false;
     private property <bool> font-picker-open: false;
-    private property <int> compose-font-index: root.compose_font == "serif" ? 1
+    private property <int> compose-font-index: root.choosing-installed-font ? 3
+        : root.compose_font == "serif" ? 1
         : root.compose_font == "monospace" ? 2
-        : root.compose-font-named || root.choosing-installed-font ? 3 : 0;
+        : root.compose-font-named ? 3 : 0;
     private property <[string]> compose-size-options: [
         @tr("text size" => "Small"),
         @tr("text size" => "Normal"),
@@ -1179,7 +1181,10 @@ export component SettingsDialog inherits Rectangle {
     // settings, and words for what they do. A card the platform doesn't
     // show has none.
     pure function general-card-terms(card: int) -> string {
-        return card == 0 ? @tr("Message appearance") + (LookSettings.omarchy-available ? " " + @tr("Look") + " Omarchy" : "")
+        return card == 0 ? @tr("Message appearance")
+                + (LookSettings.omarchy-available || LookSettings.system-look != "" ? " " + @tr("Look") : "")
+                + (LookSettings.omarchy-available ? " Omarchy" : "")
+                + (LookSettings.system-look != "" ? " " + LookSettings.system-look-name : "")
             : card == 1 ? (LookSettings.follows-system-theme ? ""
                 : SettingsMetrics.offers-palette ? @tr("Theme") + " " + @tr("Color scheme") + " " + @tr("Palette")
                 : @tr("Theme") + " " + @tr("Color scheme"))
@@ -2054,6 +2059,28 @@ export component SettingsDialog inherits Rectangle {
                                             }
                                         }
                                         if LookSettings.omarchy-available : Rectangle { height: SettingsMetrics.row-line-width; background: root.border-subtle; }
+                                        // The look of the system, which starts in place
+                                        // of Flectar Mail's own (src/system_look.rs).
+                                        if LookSettings.system-look != "" : SettingsSelectRow {
+                                            compact: root.compact;
+                                            title: @tr("Look");
+                                            description: LookSettings.system-look-failed ? @tr("This look couldn't start. Install Flectar Mail again to repair it.")
+                                                : LookSettings.system-look-stopped ? @tr("Flectar Mail didn't finish starting in the {} look last time. Choose it again to retry.", LookSettings.system-look-name)
+                                                : LookSettings.start-look != LookSettings.shown-look ? @tr("Changes take effect after restarting Flectar Mail.")
+                                                : LookSettings.system-look == "windows" ? @tr("Windows shows the app in the style of Windows 11.")
+                                                : LookSettings.system-look == "material" ? @tr("Material shows the app in the style of Android.")
+                                                : @tr("Apple shows the app in the style of macOS and iOS.");
+                                            choices: [@tr("Default"), LookSettings.system-look-name];
+                                            selected-index: LookSettings.start-look == "flectar" ? 0 : 1;
+                                            title-color: root.body-text;
+                                            description-color: root.secondary-text;
+                                            selected(index, value) => {
+                                                LookSettings.choose-start(index == 1 ? LookSettings.system-look : "flectar");
+                                                // A look that could not be saved doesn't show.
+                                                self.selected-index = LookSettings.start-look == "flectar" ? 0 : 1;
+                                            }
+                                        }
+                                        if LookSettings.system-look != "" : Rectangle { height: SettingsMetrics.row-line-width; background: root.border-subtle; }
                                         SettingsSelectRow {
                                             compact: root.compact;
                                             title: @tr("Message appearance");
@@ -3855,6 +3882,7 @@ export component SettingsDialog inherits Rectangle {
                                 private property <length> shown-end: self.has-shown-folders ? shown-row.y + shown-row.height - self.plain-end : self.kind-end;
                                 private property <length> shared-end: self.has-shared-mailboxes ? shared-row.y + shared-row.height - self.plain-end : self.shown-end;
                                 private property <length> contacts-end: contacts-row.y + contacts-row.height - self.plain-end;
+                                private property <length> directory-end: account.directory_available ? directory-row.y + directory-row.height - self.plain-end : self.contacts-end;
                                 // Where the tabs end, and the settings of the chosen one.
                                 private property <length> tabs-end: account-tabs.y + account-tabs.height;
                                 private property <length> expanded-height: (root.account-tab == 0 ? calendars.y + calendars.height : mail-settings.y + mail-settings.height)
@@ -4089,7 +4117,11 @@ export component SettingsDialog inherits Rectangle {
                                                 compact: root.compact;
                                                 title: @tr("Mail history");
                                                 compact-description-height: 51px;
-                                                description: account.mail_history == "all"
+                                                // A server that announces EXPIRE 0 doesn't let mail stay,
+                                                // so the history can't apply (#1282).
+                                                description: drop-target.has-server-copies && account.server_keeps_mail_days == 0
+                                                    ? @tr("This server doesn't allow leaving mail there, so all of it is downloaded.")
+                                                    : account.mail_history == "all"
                                                     ? @tr("Download the full mailbox. Large accounts can take considerable time and storage.")
                                                     : @tr("How far back to download. Mail already stored on this device is kept.");
                                                 choices: root.mail-history-options;
@@ -4506,9 +4538,44 @@ export component SettingsDialog inherits Rectangle {
                                                     }
                                                 }
                                             }
+                                            directory-row := Rectangle {
+                                                visible: account.directory_available;
+                                                x: drop-target.content-x;
+                                                y: drop-target.contacts-end + drop-target.gap - drop-target.plain-lead;
+                                                width: parent.width - self.x - 16px;
+                                                height: 12px + directory-label.height + directory-description.height;
+                                                directory-label := Text {
+                                                    x: 0px; y: drop-target.plain-top;
+                                                    width: parent.width - directory-button.width - 16px; height: max(20px, self.preferred-height);
+                                                    text: @tr("Company directory");
+                                                    wrap: word-wrap;
+                                                    color: root.body-text;
+                                                    font-size: TypeScale.body;
+                                                    font-weight: 600;
+                                                    vertical-alignment: center;
+                                                }
+                                                directory-description := Text {
+                                                    x: 0px; y: directory-label.y + directory-label.height + 1px;
+                                                    width: directory-label.width; height: max(18px, self.preferred-height);
+                                                    text: account.directory_enabled ? @tr("Search Microsoft 365 in Contacts and when addressing mail.") : @tr("Find people in your Microsoft 365 organization.");
+                                                    color: root.faint-text;
+                                                    font-size: TypeScale.caption;
+                                                    wrap: word-wrap;
+                                                    vertical-alignment: center;
+                                                }
+                                                directory-button := Button {
+                                                    x: parent.width - self.width;
+                                                    y: drop-target.plain-control-y;
+                                                    width: 136px;
+                                                    height: LayoutMetrics.medium-control-height;
+                                                    text: account.directory_enabled ? @tr("Manage…") : @tr("Set up…");
+                                                    accessible-label: @tr("Manage company directory");
+                                                    clicked => { CompanyDirectory.open-for(account.id); }
+                                                }
+                                            }
                                             profile-row := Rectangle {
                                                 x: drop-target.content-x;
-                                                y: drop-target.contacts-end + drop-target.gap - (root.compact ? drop-target.plain-lead : 5px);
+                                                y: drop-target.directory-end + drop-target.gap - (root.compact ? drop-target.plain-lead : 5px);
                                                 width: parent.width - self.x - 16px;
                                                 height: 12px + profile-label.height + profile-description.height;
                                                 background: transparent;
@@ -5292,6 +5359,11 @@ export component SettingsDialog inherits Rectangle {
                                         muted-text: root.faint-text;
                                         hover-background: root.accent-soft;
                                         clicked => { root.open-link("https://github.com/flectar/mail/graphs/contributors"); }
+                                    }
+                                    // Slint's own credit, which its Royalty-free license asks
+                                    // for in an About screen.
+                                    AboutSlint {
+                                        height: self.min-height;
                                     }
                                 }
                             }
