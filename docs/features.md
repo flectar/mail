@@ -1871,11 +1871,12 @@ Desktop builds offer two renderers in Settings → General → System:
 Changing the renderer takes effect after restarting the app.
 
 When the graphics stack reports that it can't start, the app uses CPU for that
-run and tries the GPU again at the next launch. A graphics driver can also end
-the app or never show its window. The app then goes back to **CPU — Low
-Memory** at the next launch, or by itself after 30 seconds without an answer
-from the driver, and Settings says that GPU mode could not start. Choose GPU
-again to retry, for example after a driver update.
+run and tries the GPU again at the next launch. It does the same when the
+graphics device is lost while the window is open, as a driver update can cause.
+A graphics driver can also end the app or never show its window. The app then
+goes back to **CPU — Low Memory** at the next launch, or by itself after 30
+seconds without an answer from the driver, and Settings says that GPU mode
+could not start. Choose GPU again to retry, for example after a driver update.
 
 ## Smaller screens
 

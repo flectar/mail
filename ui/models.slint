@@ -704,10 +704,13 @@ export struct CalendarSourceRow {
 
 // Compose attachments intentionally expose display metadata only. Absolute
 // paths stay in Rust so the UI cannot accidentally render or persist local
-// filesystem details in a message.
+// filesystem details in a message. `format` is the name's extension in
+// capitals, such as "PDF", or empty without one, and `size` is written the
+// way the UI's language writes sizes.
 export struct ComposeAttachment {
     name: string,
-    detail: string,
+    format: string,
+    size: string,
 }
 
 // A file the message sends by link: its name, and how its upload went.

@@ -252,7 +252,7 @@ fn gpu_backends(
 
 #[cfg(desktop)]
 pub(crate) fn restart_cpu(error: &dyn std::error::Error) -> Result<(), Box<dyn std::error::Error>> {
-    eprintln!("GPU initialization failed; restarting once in CPU / Low Memory mode: {error}");
+    eprintln!("GPU rendering failed; restarting once in CPU / Low Memory mode: {error}");
     let mut command = std::process::Command::new(std::env::current_exe()?);
     // The fallback reopens the window rather than the tray: GPU failures
     // surface while the window is being created or shown, and a hidden
