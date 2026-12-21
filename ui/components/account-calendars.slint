@@ -46,7 +46,8 @@ component ConnectionActions inherits HorizontalLayout {
 // One calendar server in an account card: what it syncs, whether it syncs
 // now, and why not. Phones give the explanation and the actions rows of
 // their own, so the name keeps its width. A CalDAV server syncing what the
-// account's JMAP server offers can hand its calendars over to it.
+// account's JMAP server offers can hand its calendars over to it, and that
+// server's calendars open for the user to manage.
 component CalendarConnectionItem inherits Rectangle {
     in property <CalendarConnectionRow> connection;
     in property <bool> compact;
@@ -59,6 +60,7 @@ component CalendarConnectionItem inherits Rectangle {
     callback remove();
     callback toggled(bool);
     callback use-jmap();
+    callback manage();
 
     private property <bool> provider: root.connection.kind == "google" || root.connection.kind == "microsoft";
     // A JMAP account's server offers its calendars with its mail, so they
@@ -166,6 +168,12 @@ component CalendarConnectionItem inherits Rectangle {
                     text: @tr("Switch to JMAP");
                     clicked => { root.use-jmap(); }
                 }
+                if !root.compact && root.jmap : Button {
+                    width: max(64px, self.content-width);
+                    height: LayoutMetrics.medium-control-height;
+                    text: @tr("Calendars");
+                    clicked => { root.manage(); }
+                }
                 if !root.compact && !root.jmap : ConnectionActions {
                     provider: root.provider;
                     provider-actions-enabled: root.provider-actions-enabled;
@@ -224,6 +232,18 @@ component CalendarConnectionItem inherits Rectangle {
                 remove => { root.remove(); }
             }
         }
+        // As the switch to JMAP lines up on a CalDAV server's row.
+        if root.compact && root.jmap : HorizontalLayout {
+            padding-top: 8px;
+            padding-left: root.text-inset;
+            alignment: start;
+            Button {
+                width: max(64px, self.content-width);
+                height: LayoutMetrics.touch-target;
+                text: @tr("Calendars");
+                clicked => { root.manage(); }
+            }
+        }
     }
 }
 
@@ -246,6 +266,8 @@ export component AccountCalendars inherits VerticalLayout {
     callback remove(CalendarConnectionRow);
     callback set-enabled(int, bool);
     callback use-jmap();
+    // Open the calendars of the account's JMAP server.
+    callback manage-calendars();
 
     // A shared mailbox opens for mail only: its Outlook calendar would be
     // the calendar of the account it opens with.
@@ -323,6 +345,7 @@ export component AccountCalendars inherits VerticalLayout {
         remove => { root.remove(connection); }
         toggled(enabled) => { root.set-enabled(connection.id, enabled); }
         use-jmap => { root.use-jmap(); }
+        manage => { root.manage-calendars(); }
     }
 
     if root.compact && root.can-connect-provider : Button {

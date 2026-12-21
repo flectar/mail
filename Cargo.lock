@@ -2508,6 +2508,7 @@ dependencies = [
  "futures-util",
  "html5ever",
  "i-slint-backend-winit",
+ "i-slint-common",
  "i-slint-core",
  "image",
  "image-webp",

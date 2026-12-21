@@ -486,6 +486,7 @@ mod tests {
                 mail_protocol: MailProtocol::Imap,
                 username: "alex@example.com".into(),
                 jmap_url: String::new(),
+                jmap_account_id: None,
                 ews_url: String::new(),
                 incoming_host: "imap.example.com".into(),
                 incoming_port: 993,
@@ -637,6 +638,7 @@ mod tests {
         let text = created["text"].as_str().unwrap();
         assert!(text.contains("Attached plan.txt."), "{text}");
         // The user opens the draft in a composer, which keeps it as it is now.
+        let composer = host.core.hold_draft(draft_id);
         let open = host.core.get_draft(draft_id).await.unwrap();
         // The draft has its own copy of the file, made at the call. The copy
         // that the call read goes after it.
@@ -703,6 +705,17 @@ mod tests {
         // The user can still save what the composer shows.
         host.core.save_draft(open).await.unwrap();
         assert_eq!(host.files(draft_id).await, [file("plan.txt", "first plan")]);
+        // The composer closes once it has saved. The draft keeps its own copy
+        // of the file, and the copies that it no longer has go.
+        drop(composer);
+        assert_eq!(host.files(draft_id).await, [file("plan.txt", "first plan")]);
+        let staging =
+            flectar_mail_core::config::Paths::for_tests(profile.path()).draft_attachments_dir();
+        let copies: Vec<_> = std::fs::read_dir(&staging)
+            .unwrap()
+            .flat_map(|folder| std::fs::read_dir(folder.unwrap().path()).unwrap())
+            .collect();
+        assert_eq!(copies.len(), 1, "{copies:?}");
         // After the user saves the draft, agents cannot remove its files.
         let refused = host
             .call(

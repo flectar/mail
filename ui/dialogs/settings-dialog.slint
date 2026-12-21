@@ -21,7 +21,7 @@ import { MessageColors } from "../message-colors.slint";
 import { MailAdvancedFields, MailPorts, MailSecurityFields, TrustedCertificateFields } from "../components/mail-security-fields.slint";
 import { OAuthBrowserHelp } from "../components/oauth-browser-help.slint";
 import { OAuthSetupDialog } from "oauth-setup-dialog.slint";
-import { HorizontalBox, ScrollView, VerticalBox } from "std-widgets.slint";
+import { AboutSlint, HorizontalBox, ScrollView, VerticalBox } from "std-widgets.slint";
 import { AccountProblem, AccountRow, CalendarConnectionRow, MailProfileRow, ProfileMemberRow, StorageUsageRow } from "../models.slint";
 import { AccountCalendars } from "../components/account-calendars.slint";
 import { InviteDeviceDialog, JoinDeviceDialog, RecoveryWordsDialog, RedeemCodeDialog, SyncSettingsPage, SyncUi } from "../device-sync.slint";
@@ -49,6 +49,7 @@ import { AccountProfilePicker, ProfileColorChoice, ProfileMemberChoice, ProfileP
 import { FolderRoles, FolderRolesDialog } from "../folder-roles.slint";
 import { FolderVisibility, FoldersDialog } from "../folder-visibility.slint";
 import { AddressBooksDialog, AddressBooksUi } from "../address-books.slint";
+import { CalendarColorDialog, CalendarsDialog, CalendarsUi } from "../calendars.slint";
 import { FolderDialog } from "folder-dialog.slint";
 import { SharedMailboxes, SharedMailboxDialog } from "../shared-mailboxes.slint";
 import { SenderPicker } from "../components/search-picker.slint";
@@ -676,7 +677,7 @@ export component SettingsDialog inherits Rectangle {
     in-out property <string> carddav_password: "";
     in-out property <bool> carddav_manage_existing: false;
     in property <bool> carddav_connecting: false;
-    // The account whose Google Contacts last failed to connect, and why.
+    // The account whose contacts last failed to connect, and why.
     in property <int> contacts_connect_error_account: -1;
     in property <string> contacts_connect_error: "";
     in-out property <string> incoming_security: "tls";
@@ -762,6 +763,9 @@ export component SettingsDialog inherits Rectangle {
     private property <int> address-books-id: -1;
     private property <int> address-books-index: -1;
     private property <AccountRow> address-books-account: root.connected_accounts[root.address-books-index];
+    private property <int> calendars-id: -1;
+    private property <int> calendars-index: -1;
+    private property <AccountRow> calendars-account: root.connected_accounts[root.calendars-index];
     private property <string> profile-editor-error: "";
     callback save_theme(string);
     callback save_theme_preset(string);
@@ -812,6 +816,9 @@ export component SettingsDialog inherits Rectangle {
     callback sync_account(int);
     callback delete_account(int);
     callback add_password_account(string, string, string, string, string, string, string, string, string);
+    // Adds the Exchange account at the form's address, which signs in
+    // through its organization's sign-in page (#809).
+    callback add_exchange_oauth_account();
     callback suggest_account_settings(string);
     callback start_oauth(string);
     callback reauth_account(int);
@@ -880,7 +887,7 @@ export component SettingsDialog inherits Rectangle {
     callback remove_calendar_connection(int);
     callback use_jmap_calendars(int);
     callback connect_carddav(int, string, string, string);
-    callback connect_google_contacts(int);
+    callback connect_provider_contacts(int, bool);
     callback set_account_carddav_enabled(int, bool);
     callback disconnect_carddav(int);
     callback set_account_jmap_contacts_enabled(int, bool);
@@ -927,6 +934,7 @@ export component SettingsDialog inherits Rectangle {
         || root.font-picker-open
         || (root.folders-id >= 0 && root.folders-account.id == root.folders-id)
         || (root.address-books-id >= 0 && root.address-books-account.id == root.address-books-id)
+        || (root.calendars-id >= 0 && root.calendars-account.id == root.calendars-id)
         || (root.folder-roles-id >= 0 && root.folder-roles-account.id == root.folder-roles-id)
         || SharedMailboxes.account-id >= 0
         || root.delete_data_confirmation
@@ -1171,7 +1179,10 @@ export component SettingsDialog inherits Rectangle {
     // settings, and words for what they do. A card the platform doesn't
     // show has none.
     pure function general-card-terms(card: int) -> string {
-        return card == 0 ? @tr("Message appearance") + (LookSettings.omarchy-available ? " " + @tr("Look") + " Omarchy" : "")
+        return card == 0 ? @tr("Message appearance")
+                + (LookSettings.omarchy-available || LookSettings.system-look != "" ? " " + @tr("Look") : "")
+                + (LookSettings.omarchy-available ? " Omarchy" : "")
+                + (LookSettings.system-look != "" ? " " + LookSettings.system-look-name : "")
             : card == 1 ? (LookSettings.follows-system-theme ? ""
                 : SettingsMetrics.offers-palette ? @tr("Theme") + " " + @tr("Color scheme") + " " + @tr("Palette")
                 : @tr("Theme") + " " + @tr("Color scheme"))
@@ -1187,6 +1198,8 @@ export component SettingsDialog inherits Rectangle {
                 + " " + @tr("message list density compact comfortable rows preview lines")
             : card == 4 ? @tr("Sidebar")
                 + " " + @tr("sidebar mailboxes show hide more if not empty starred snoozed sent scheduled archive spam junk trash drafts")
+                + " " + @tr("Include Spam and Trash in account unread counts")
+                + " " + @tr("spam trash unread count collapsed account badge exclude")
             : card == 5 ? @tr("Inbox behavior") + " " + @tr("Unified Inbox") + " " + @tr("Group messages by date")
                 + " " + @tr("Conversation view") + " " + @tr("Keep messages open") + " " + @tr("Mark messages as read")
                 + " " + @tr("Show messages as") + " " + @tr("Plain text in a fixed-width font") + " " + @tr("Read receipts")
@@ -1278,6 +1291,8 @@ export component SettingsDialog inherits Rectangle {
             : section == "Accounts"
             ? @tr("accounts profiles personal work colors providers gmail outlook imap pop3 jmap caldav carddav mail history server oauth security signatures")
                 + " " + @tr("signature separator line dashes --")
+                + " " + @tr("Connect Google Contacts") + " " + @tr("Connect Outlook Contacts")
+                + " Microsoft 365 Microsoft Graph"
             : section == "Sync"
             ? @tr("sync devices phone computer pair qr code recovery code encrypted backup setup server subscription billing trial plan price redeem passwords sign-ins")
             : section == "Contacts"
@@ -1481,6 +1496,10 @@ export component SettingsDialog inherits Rectangle {
     private property <bool> account_has_servers: root.account_protocol == "imap" || root.account_protocol == "pop3";
     // Exchange shows among the types of a new account for testers (#809).
     private property <bool> account_offers_exchange: !root.account_editing && ExchangeSetup.available;
+    // A new Exchange account can sign in through its organization's sign-in
+    // page instead of with a password, which takes the address alone.
+    private property <bool> account_offers_organization_sign_in: !root.account_editing && root.account_protocol == "exchange";
+    private property <bool> organization_sign_in_ready: root.account_email != "" && AccountDiscovery.ready;
     private property <bool> account_form_valid: root.account_email != ""
         && (root.account_password != "" || root.keeps_account_password)
         && AccountDiscovery.ready
@@ -1489,8 +1508,20 @@ export component SettingsDialog inherits Rectangle {
             && root.incoming_port != ""
             && (!root.account_sends_mail || (root.smtp_host != "" && root.smtp_port != ""))));
 
+    // Accounts that sign in with a password edit it with their servers. The
+    // others sign in again in the browser.
+    pure function edits-password(account: AccountRow) -> bool {
+        return account.provider == "generic" && !account.organization_sign_in;
+    }
+
     function edit-account(account: AccountRow) {
-        if account.provider == "generic" {
+        // A JMAP shared mailbox opens with the password of the account it
+        // was added from, whose card edits it.
+        if account.provider == "generic" && account.opened_with != "" && account.opened_with_id > 0 {
+            root.sign-in-account = account.opened_with_id;
+            return;
+        }
+        if root.edits-password(account) {
             root.account_email = account.email;
             root.account_username = account.username;
             root.account_protocol = account.mail_protocol;
@@ -1655,6 +1686,7 @@ export component SettingsDialog inherits Rectangle {
         SharedMailboxes.address = "";
         SharedMailboxes.error = "";
         SharedMailboxes.account-email = account.email;
+        SharedMailboxes.microsoft = account.provider == "microsoft";
         SharedMailboxes.account-id = account.id;
     }
 
@@ -1683,6 +1715,18 @@ export component SettingsDialog inherits Rectangle {
         root.address-books-id = -1;
         root.address-books-index = -1;
         AddressBooksUi.step = "";
+    }
+
+    function open-calendars(account: AccountRow, index: int) {
+        root.calendars-id = account.id;
+        root.calendars-index = index;
+        CalendarsUi.load(account.id);
+    }
+
+    function close-calendars() {
+        root.calendars-id = -1;
+        root.calendars-index = -1;
+        CalendarsUi.step = "";
     }
 
     function add-caldav(account: AccountRow) {
@@ -1773,6 +1817,7 @@ export component SettingsDialog inherits Rectangle {
         || root.font-picker-open
         || root.folders-id >= 0
         || root.address-books-id >= 0
+        || root.calendars-id >= 0
         || root.folder-roles-id >= 0
         || SharedMailboxes.account-id >= 0
         || root.question-open
@@ -1820,6 +1865,13 @@ export component SettingsDialog inherits Rectangle {
                 if !AddressBooksUi.busy { AddressBooksUi.step = ""; }
             } else {
                 root.close-address-books();
+            }
+        } else if root.calendars-id >= 0 {
+            // So do a name, a color or a deletion over the calendars.
+            if CalendarsUi.step != "" {
+                if !CalendarsUi.busy { CalendarsUi.step = ""; }
+            } else {
+                root.close-calendars();
             }
         } else if root.folder-roles-id >= 0 {
             root.close-folder-roles();
@@ -2005,6 +2057,28 @@ export component SettingsDialog inherits Rectangle {
                                             }
                                         }
                                         if LookSettings.omarchy-available : Rectangle { height: SettingsMetrics.row-line-width; background: root.border-subtle; }
+                                        // The look of the system, which starts in place
+                                        // of Flectar Mail's own (src/system_look.rs).
+                                        if LookSettings.system-look != "" : SettingsSelectRow {
+                                            compact: root.compact;
+                                            title: @tr("Look");
+                                            description: LookSettings.system-look-failed ? @tr("This look couldn't start. Install Flectar Mail again to repair it.")
+                                                : LookSettings.system-look-stopped ? @tr("Flectar Mail didn't finish starting in the {} look last time. Choose it again to retry.", LookSettings.system-look-name)
+                                                : LookSettings.start-look != LookSettings.shown-look ? @tr("Changes take effect after restarting Flectar Mail.")
+                                                : LookSettings.system-look == "windows" ? @tr("Windows shows the app in the style of Windows 11.")
+                                                : LookSettings.system-look == "material" ? @tr("Material shows the app in the style of Android.")
+                                                : @tr("Apple shows the app in the style of macOS and iOS.");
+                                            choices: [@tr("Default"), LookSettings.system-look-name];
+                                            selected-index: LookSettings.start-look == "flectar" ? 0 : 1;
+                                            title-color: root.body-text;
+                                            description-color: root.secondary-text;
+                                            selected(index, value) => {
+                                                LookSettings.choose-start(index == 1 ? LookSettings.system-look : "flectar");
+                                                // A look that could not be saved doesn't show.
+                                                self.selected-index = LookSettings.start-look == "flectar" ? 0 : 1;
+                                            }
+                                        }
+                                        if LookSettings.system-look != "" : Rectangle { height: SettingsMetrics.row-line-width; background: root.border-subtle; }
                                         SettingsSelectRow {
                                             compact: root.compact;
                                             title: @tr("Message appearance");
@@ -2238,6 +2312,18 @@ export component SettingsDialog inherits Rectangle {
                                                 monochrome: root.monochrome_sidebar_icons;
                                                 title-color: root.body-text;
                                                 neutral-icon-color: root.secondary-text;
+                                            }
+                                        }
+                                        Rectangle { height: SettingsMetrics.row-line-width; background: root.border-subtle; }
+                                        SettingsSwitchRow {
+                                            compact: root.compact;
+                                            title: @tr("Include Spam and Trash in account unread counts");
+                                            description: @tr("This changes the total beside a collapsed account. Each folder keeps its own count.");
+                                            checked <=> SidebarViewsUi.include-spam-trash;
+                                            title-color: root.body-text;
+                                            description-color: root.faint-text;
+                                            toggled(checked) => {
+                                                SidebarViewsUi.choose-spam-trash(checked);
                                             }
                                         }
                                     }
@@ -2876,7 +2962,7 @@ export component SettingsDialog inherits Rectangle {
                                             padding: 0px;
                                             padding-left: root.compact ? 8px : 16px;
                                             Text {
-                                                text: RendererSettings.error != "" ? RendererSettings.error : RendererSettings.gpu-failed && RendererSettings.preferred == "gpu" ? @tr("GPU — WGPU could not start, so CPU — Low Memory is active.") : RendererSettings.restart-required ? @tr("Restart required. Your current renderer is still active.") : RendererSettings.active == "gpu" ? @tr("Active: GPU — WGPU") : @tr("Active: CPU — Low Memory");
+                                                text: RendererSettings.error != "" ? RendererSettings.error : RendererSettings.gpu-failed ? @tr("GPU — WGPU could not start, so CPU — Low Memory is active.") : RendererSettings.restart-required ? @tr("Restart required. Your current renderer is still active.") : RendererSettings.active == "gpu" ? @tr("Active: GPU — WGPU") : @tr("Active: CPU — Low Memory");
                                                 color: root.faint-text;
                                                 font-size: TypeScale.caption;
                                                 overflow: elide;
@@ -3716,15 +3802,18 @@ export component SettingsDialog inherits Rectangle {
                                 private property <bool> has-server-copies: account.mail_protocol == "pop3";
                                 private property <bool> has-subscriptions: account.mail_protocol == "imap";
                                 // IMAP IDLE and JMAP's event source. A Gmail account waits in
-                                // IMAP IDLE too, then syncs through its API (#677). POP3 servers don't push.
-                                private property <bool> has-push: account.mail_protocol == "imap" || account.mail_protocol == "jmap" || account.mail_protocol == "gmail";
+                                // IMAP IDLE too, then syncs through its API (#677), and an
+                                // Exchange account for its server's streaming notifications
+                                // (#809). POP3 servers don't push.
+                                private property <bool> has-push: account.mail_protocol == "imap" || account.mail_protocol == "jmap" || account.mail_protocol == "gmail" || account.mail_protocol == "exchange";
                                 // IMAP and JMAP accounts download messages ahead of time
                                 // in the background, which this turns down or up (#253).
                                 private property <bool> has-download: account.mail_protocol == "imap" || account.mail_protocol == "jmap" || account.mail_protocol == "gmail" || account.mail_protocol == "exchange" || account.mail_protocol == "graph";
                                 // Which folders show (#253): Gmail's labels are its own.
                                 private property <bool> has-shown-folders: account.mail_protocol == "imap" || account.mail_protocol == "jmap" || account.mail_protocol == "pop3" || account.mail_protocol == "exchange" || account.mail_protocol == "graph";
                                 // Work and school Outlook accounts add the shared mailboxes
-                                // they have Full Access to.
+                                // they have Full Access to, and JMAP accounts those their
+                                // server shares with them.
                                 private property <bool> has-shared-mailboxes: account.opens_shared_mailboxes;
                                 // Gmail's servers keep the standard wait.
                                 private property <bool> has-timeout: account.mail_protocol == "imap" || account.mail_protocol == "pop3" || account.mail_protocol == "jmap" || account.mail_protocol == "exchange" || account.mail_protocol == "graph";
@@ -3893,9 +3982,9 @@ export component SettingsDialog inherits Rectangle {
                                             height: 32px;
                                             spacing: 6px;
                                             if !root.compact : AccountActions {
-                                                edit-label: account.provider == "generic" ? @tr("Edit") : @tr("Reconnect");
-                                                reconnect: account.provider != "generic";
-                                                edit-enabled: !root.account_setup_in_progress && (account.provider == "generic" || !root.oauth_in_progress) && !root.oauth_settings_saving;
+                                                edit-label: root.edits-password(account) ? @tr("Edit") : @tr("Reconnect");
+                                                reconnect: !root.edits-password(account);
+                                                edit-enabled: !root.account_setup_in_progress && (root.edits-password(account) || !root.oauth_in_progress) && !root.oauth_settings_saving;
                                                 remove-enabled: !root.account_setup_in_progress && !root.oauth_in_progress && !root.oauth_settings_saving;
                                                 sync-enabled: !root.account_setup_in_progress && !root.sync_in_progress && !root.oauth_settings_saving;
                                                 edit => { root.edit-account(account); }
@@ -3948,9 +4037,9 @@ export component SettingsDialog inherits Rectangle {
                                         if root.compact : AccountActions {
                                             x: parent.width - self.width - 16px;
                                             y: drop-target.collapsed-height + 12px;
-                                            edit-label: account.provider == "generic" ? @tr("Edit") : @tr("Reconnect");
-                                            reconnect: account.provider != "generic";
-                                            edit-enabled: !root.account_setup_in_progress && (account.provider == "generic" || !root.oauth_in_progress) && !root.oauth_settings_saving;
+                                            edit-label: root.edits-password(account) ? @tr("Edit") : @tr("Reconnect");
+                                            reconnect: !root.edits-password(account);
+                                            edit-enabled: !root.account_setup_in_progress && (root.edits-password(account) || !root.oauth_in_progress) && !root.oauth_settings_saving;
                                             remove-enabled: !root.account_setup_in_progress && !root.oauth_in_progress && !root.oauth_settings_saving;
                                             sync-enabled: !root.account_setup_in_progress && !root.sync_in_progress && !root.oauth_settings_saving;
                                             edit => { root.edit-account(account); }
@@ -4243,8 +4332,8 @@ export component SettingsDialog inherits Rectangle {
                                                     clicked => { root.open-folders(account, account-index); }
                                                 }
                                             }
-                                            // Microsoft 365 shared mailboxes, which open with this
-                                            // account's sign-in.
+                                            // Shared mailboxes, which open with this account's
+                                            // sign-in.
                                             shared-row := Rectangle {
                                                 visible: drop-target.has-shared-mailboxes;
                                                 x: drop-target.content-x;
@@ -4279,14 +4368,13 @@ export component SettingsDialog inherits Rectangle {
                                                     clicked => { root.open-shared-mailbox(account); }
                                                 }
                                             }
-                                            // Contacts from the account's CardDAV server, or a Gmail
-                                            // account's Google Contacts (#423).
+                                            // An account syncs with one contacts provider at a time.
                                             contacts-row := Rectangle {
-                                                // Gmail accounts offer their Google Contacts first. An
-                                                // account syncs one contacts server, so a connected one
-                                                // decides.
-                                                property <bool> offers-google: !account.carddav_connected && account.provider == "gmail";
-                                                property <bool> google: account.carddav_connected && account.carddav_google;
+                                                property <bool> outlook: account.outlook_contacts;
+                                                property <bool> offers-provider: !account.carddav_connected && (account.provider == "gmail" || self.outlook);
+                                                property <bool> connected-provider: account.carddav_connected && (account.carddav_google || self.outlook);
+                                                property <string> connect-label: !self.offers-provider ? @tr("Reconnect")
+                                                    : self.outlook ? @tr("Connect Outlook Contacts") : @tr("Connect Google Contacts");
                                                 // A JMAP server that offers contacts syncs them, unless
                                                 // CardDAV does; then it offers to take over.
                                                 property <bool> jmap: account.jmap_contacts && !account.carddav_connected;
@@ -4294,8 +4382,8 @@ export component SettingsDialog inherits Rectangle {
                                                 // Turned off, it offers CardDAV in its place.
                                                 property <bool> jmap-syncs: self.jmap && account.jmap_contacts_enabled;
                                                 property <bool> needs-sign-in: account.carddav_connected && account.carddav_status == "needs_reauth";
-                                                // The button that asks Google: to connect, or to sign in again.
-                                                property <bool> asks-google: self.offers-google || (self.google && self.needs-sign-in);
+                                                // The provider can ask for consent again if the grant expired.
+                                                property <bool> asks-provider: self.offers-provider || (self.connected-provider && self.needs-sign-in);
                                                 // Browser sign-ins run one at a time.
                                                 property <bool> sign-in-free: !root.oauth_in_progress && !root.oauth_settings_saving;
                                                 property <string> connect-error: root.contacts_connect_error_account == account.id ? root.contacts_connect_error : "";
@@ -4324,16 +4412,20 @@ export component SettingsDialog inherits Rectangle {
                                                 contacts-description := Text {
                                                     x: 0px; y: contacts-label.y + contacts-label.height + 1px;
                                                     width: root.compact ? parent.width : contacts-label.width; height: max(18px, self.preferred-height);
-                                                    text: contacts-row.offers-google ? @tr("Sync contacts with your Google account.")
+                                                    text: contacts-row.offers-provider ? (contacts-row.outlook
+                                                            ? @tr("Sync personal contacts with Outlook and Microsoft 365.")
+                                                            : @tr("Sync contacts with your Google account."))
                                                         : contacts-row.jmap ? @tr("From this account's JMAP server")
                                                         : !account.carddav_connected ? @tr("Sync contacts with a standards-compliant CardDAV server.")
                                                         : contacts-row.needs-sign-in
-                                                            ? (contacts-row.google ? @tr("Sign-in required") : @tr("The server did not accept the username or app password."))
+                                                            ? (contacts-row.connected-provider ? @tr("Sign-in required") : @tr("The server did not accept the username or app password."))
                                                         : account.carddav_status == "offline" ? @tr("Offline · retrying automatically")
-                                                        : contacts-row.google ? @tr("Google Contacts")
+                                                        : contacts-row.outlook ? @tr("Outlook Contacts")
+                                                        : account.carddav_google ? @tr("Google Contacts")
                                                         : account.carddav_url;
                                                     color: contacts-row.needs-sign-in ? AppTheme.destructive : root.faint-text;
                                                     font-size: TypeScale.caption;
+                                                    wrap: contacts-row.offers-provider ? TextWrap.word-wrap : TextWrap.no-wrap;
                                                     overflow: elide;
                                                     vertical-alignment: center;
                                                 }
@@ -4356,23 +4448,23 @@ export component SettingsDialog inherits Rectangle {
                                                         control-label: @tr("Contacts");
                                                         toggled => { root.set_account_jmap_contacts_enabled(account.id, self.checked); }
                                                     }
-                                                    if !root.compact && contacts-row.asks-google : Button {
+                                                    if !root.compact && contacts-row.asks-provider : Button {
                                                         width: max(136px, self.content-width);
                                                         height: LayoutMetrics.medium-control-height;
-                                                        text: contacts-row.offers-google ? @tr("Connect Google Contacts") : @tr("Reconnect");
+                                                        text: contacts-row.connect-label;
                                                         enabled: contacts-row.sign-in-free;
-                                                        clicked => { root.connect_google_contacts(account.id); }
+                                                        clicked => { root.connect_provider_contacts(account.id, contacts-row.outlook); }
                                                     }
-                                                    if !root.compact && contacts-row.google && !contacts-row.needs-sign-in : Button {
+                                                    if !root.compact && contacts-row.connected-provider : Button {
                                                         width: max(136px, self.content-width);
                                                         height: LayoutMetrics.medium-control-height;
                                                         text: @tr("Disconnect");
                                                         clicked => { root.disconnect_carddav(account.id); }
                                                     }
-                                                    if !root.compact && !contacts-row.google && !contacts-row.jmap-syncs : Button {
+                                                    if !root.compact && !contacts-row.connected-provider && !contacts-row.jmap-syncs : Button {
                                                         width: max(136px, self.content-width);
                                                         height: LayoutMetrics.medium-control-height;
-                                                        text: contacts-row.offers-google || contacts-row.jmap ? @tr("Connect CardDAV")
+                                                        text: contacts-row.offers-provider || contacts-row.jmap ? @tr("Connect CardDAV")
                                                             : !account.carddav_connected ? @tr("Connect")
                                                             : account.carddav_status == "" ? @tr("Manage") : @tr("Fix CardDAV");
                                                         clicked => { root.open-carddav-settings(account); }
@@ -4394,7 +4486,9 @@ export component SettingsDialog inherits Rectangle {
                                                     visible: contacts-row.shows-error;
                                                     x: 0px; y: contacts-row.texts-end + 6px;
                                                     width: parent.width;
-                                                    text: contacts-row.connect-error != "" ? @tr("Could not connect Google Contacts: {}", contacts-row.connect-error)
+                                                    text: contacts-row.connect-error != "" ? (contacts-row.outlook
+                                                        ? @tr("Could not connect Outlook Contacts: {}", contacts-row.connect-error)
+                                                        : @tr("Could not connect Google Contacts: {}", contacts-row.connect-error))
                                                         : @tr("Contacts sync error: {}", contacts-row.sync-error);
                                                     text-color: AppTheme.destructive;
                                                     font-size: TypeScale.caption;
@@ -4407,20 +4501,20 @@ export component SettingsDialog inherits Rectangle {
                                                     width: parent.width;
                                                     height: self.preferred-height;
                                                     spacing: 8px;
-                                                    if contacts-row.asks-google : Button {
+                                                    if contacts-row.asks-provider : Button {
                                                         height: LayoutMetrics.touch-target;
-                                                        text: contacts-row.offers-google ? @tr("Connect Google Contacts") : @tr("Reconnect");
+                                                        text: contacts-row.connect-label;
                                                         enabled: contacts-row.sign-in-free;
-                                                        clicked => { root.connect_google_contacts(account.id); }
+                                                        clicked => { root.connect_provider_contacts(account.id, contacts-row.outlook); }
                                                     }
-                                                    if contacts-row.google && !contacts-row.needs-sign-in : Button {
+                                                    if contacts-row.connected-provider : Button {
                                                         height: LayoutMetrics.touch-target;
                                                         text: @tr("Disconnect");
                                                         clicked => { root.disconnect_carddav(account.id); }
                                                     }
-                                                    if !contacts-row.google && !contacts-row.jmap-syncs : Button {
+                                                    if !contacts-row.connected-provider && !contacts-row.jmap-syncs : Button {
                                                         height: LayoutMetrics.touch-target;
-                                                        text: contacts-row.offers-google || contacts-row.jmap ? @tr("Connect CardDAV")
+                                                        text: contacts-row.offers-provider || contacts-row.jmap ? @tr("Connect CardDAV")
                                                             : !account.carddav_connected ? @tr("Connect")
                                                             : account.carddav_status == "" ? @tr("Manage") : @tr("Fix CardDAV");
                                                         clicked => { root.open-carddav-settings(account); }
@@ -4499,6 +4593,7 @@ export component SettingsDialog inherits Rectangle {
                                                 remove(connection) => { root.confirm-calendar-removal(account, connection); }
                                                 set-enabled(connection-id, enabled) => { root.set_calendar_connection_enabled(connection-id, enabled); }
                                                 use-jmap => { root.use_jmap_calendars(account.id); }
+                                                manage-calendars => { root.open-calendars(account, account-index); }
                                             }
                                         }
                                     }
@@ -5223,6 +5318,11 @@ export component SettingsDialog inherits Rectangle {
                                         hover-background: root.accent-soft;
                                         clicked => { root.open-link("https://github.com/flectar/mail/graphs/contributors"); }
                                     }
+                                    // Slint's own credit, which its Royalty-free license asks
+                                    // for in an About screen.
+                                    AboutSlint {
+                                        height: self.min-height;
+                                    }
                                 }
                             }
 
@@ -5877,17 +5977,62 @@ export component SettingsDialog inherits Rectangle {
                             }
                         }
 
+                        if root.account_offers_organization_sign_in && root.oauth_in_progress && root.oauth_authorization_url != "" : OAuthBrowserHelp {
+                            launch-failed: root.oauth_browser_error;
+                            retry => { root.retry_oauth_browser(); }
+                            copy-link => { root.copy_oauth_link(); }
+                            submit-redirect(address) => { root.submit_oauth_redirect(address); }
+                        }
+
                         // Phone-width dialogs give the whole row to the buttons
                         // and stack them when a label does not fit in half of it.
-                        GridLayout {
+                        // Signing in through the organization's sign-in page
+                        // takes a row of its own above them there. On a desktop
+                        // it starts the row and wraps its label before Cancel
+                        // and Connect account would lose theirs.
+                        account-buttons := GridLayout {
                             property <bool> stacked: root.compact && max(cancel-account.content-width, save-account.content-width) * 2 + self.spacing
                                 > account-panel.width - account-content.padding-left - account-content.padding-right;
+                            property <bool> leading: !root.compact && root.account_offers_organization_sign_in;
+                            property <int> first-row: root.compact && root.account_offers_organization_sign_in ? 1 : 0;
+                            property <int> first-col: self.leading ? 1 : 0;
                             spacing: 8px;
-                            if !root.compact : Rectangle { row: 0; col: 0; horizontal-stretch: 1; }
-                            cancel-account := Button { row: 0; col: root.compact ? 0 : 1; height: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.medium-control-height; label-overflow: elide; text: @tr("Cancel"); clicked => { root.account_form_open = false; } }
+                            // It cancels the sign-in once the browser has the page.
+                            if root.account_offers_organization_sign_in : Button {
+                                row: 0;
+                                col: 0;
+                                colspan: root.compact ? 2 : 1;
+                                horizontal-stretch: root.compact ? 1 : 0;
+                                preferred-width: max(64px, self.content-width);
+                                height: root.compact ? max(LayoutMetrics.touch-target, self.label-height + 8px) : max(LayoutMetrics.medium-control-height, self.label-height);
+                                wrap-label: true;
+                                text: root.oauth_in_progress ? @tr("Cancel sign-in") : @tr("Sign in through your organization");
+                                enabled: root.oauth_in_progress || (root.organization_sign_in_ready && !root.account_setup_in_progress);
+                                clicked => {
+                                    if root.oauth_in_progress {
+                                        root.cancel_oauth();
+                                        return;
+                                    }
+                                    root.show_account_status = true;
+                                    root.add_exchange_oauth_account();
+                                }
+                            }
+                            if !root.compact : Rectangle { row: 0; col: account-buttons.first-col; horizontal-stretch: 1; }
+                            cancel-account := Button {
+                                row: account-buttons.first-row;
+                                col: root.compact ? 0 : account-buttons.first-col + 1;
+                                horizontal-stretch: account-buttons.leading ? 0 : 1;
+                                min-width: account-buttons.leading ? max(64px, self.content-width) : 64px;
+                                height: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.medium-control-height;
+                                label-overflow: elide;
+                                text: @tr("Cancel");
+                                clicked => { root.account_form_open = false; }
+                            }
                             save-account := Button {
-                                row: parent.stacked ? 1 : 0;
-                                col: parent.stacked ? 0 : root.compact ? 1 : 2;
+                                row: account-buttons.first-row + (parent.stacked ? 1 : 0);
+                                col: parent.stacked ? 0 : root.compact ? 1 : account-buttons.first-col + 2;
+                                horizontal-stretch: account-buttons.leading ? 0 : 1;
+                                min-width: account-buttons.leading ? max(64px, self.content-width) : 64px;
                                 height: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.medium-control-height;
                                 label-overflow: elide;
                                 text: root.account_setup_in_progress ? @tr("Connecting…") : root.account_editing ? @tr("Save account") : @tr("Connect account");
@@ -6235,6 +6380,54 @@ export component SettingsDialog inherits Rectangle {
                 cancel => { AddressBooksUi.step = ""; }
                 submit(name) => { AddressBooksUi.submit-step(root.address-books-id, name); }
                 confirm-delete => { AddressBooksUi.submit-step(root.address-books-id, ""); }
+            }
+        }
+
+        if root.calendars-id >= 0
+            && root.calendars-account.id == root.calendars-id : Rectangle {
+            width: parent.width;
+            height: parent.height;
+            background: AppTheme.scrim;
+            z: 950;
+            accessible-role: groupbox;
+            accessible-label: @tr("Calendars of {}", root.calendars-account.email);
+
+            TouchArea { clicked => { root.close-calendars(); } }
+            CalendarsDialog {
+                x: (parent.width - self.width) / 2;
+                y: (parent.height - self.height) / 2;
+                width: min(480px, parent.width - 24px);
+                height: min(self.content-height, parent.height - 24px);
+                compact: root.compact;
+                account: root.calendars-account;
+                close => { root.close-calendars(); }
+            }
+            // Names a new calendar or another name for one, or deletes one,
+            // over the list.
+            if CalendarsUi.step != "" && CalendarsUi.step != "color" : FolderDialog {
+                backdrop: transparent;
+                item-kind: "calendar";
+                mode: CalendarsUi.step;
+                name <=> CalendarsUi.step-name;
+                parent-name: root.calendars-account.email;
+                shared: CalendarsUi.step-shared;
+                error: CalendarsUi.step-error;
+                busy: CalendarsUi.busy;
+                surface-color: AppTheme.surface;
+                ui-border-color: AppTheme.border;
+                title-color: AppTheme.title;
+                muted-color: AppTheme.muted;
+                cancel => { CalendarsUi.step = ""; }
+                submit(name) => { CalendarsUi.submit-step(root.calendars-id, name); }
+                confirm-delete => { CalendarsUi.submit-step(root.calendars-id, ""); }
+            }
+            if CalendarsUi.step == "color" : CalendarColorDialog {
+                name: CalendarsUi.step-name;
+                color-index <=> CalendarsUi.step-color;
+                error: CalendarsUi.step-error;
+                busy: CalendarsUi.busy;
+                cancel => { CalendarsUi.step = ""; }
+                submit => { CalendarsUi.submit-step(root.calendars-id, ""); }
             }
         }
 

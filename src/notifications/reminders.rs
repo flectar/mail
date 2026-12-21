@@ -948,7 +948,7 @@ mod tests {
         let profile = tempfile::tempdir().unwrap();
         let paths = flectar_mail_core::config::Paths::for_tests(profile.path());
         let calendar_file = paths.calendar_db_file();
-        let core = Core::start(paths).await.unwrap();
+        let core = crate::test_support::start_core(paths).await;
         let minute = 60_000;
         let make = |summary: &str, starts_at: i64| {
             core.create_event(flectar_mail_core::models::CreateEventArgs {
@@ -1025,9 +1025,10 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn a_reminder_the_system_dropped_shows_from_the_app() {
         let profile = tempfile::tempdir().unwrap();
-        let core = Core::start(flectar_mail_core::config::Paths::for_tests(profile.path()))
-            .await
-            .unwrap();
+        let core = crate::test_support::start_core(flectar_mail_core::config::Paths::for_tests(
+            profile.path(),
+        ))
+        .await;
         let minute = 60_000;
         let starts_at = now_ms() + 10 * minute;
         let make = |summary: &str| {
@@ -1104,9 +1105,10 @@ mod tests {
     async fn a_meeting_reminds_and_comes_down_once_dismissed() {
         let profile = tempfile::tempdir().unwrap();
         let core = Arc::new(
-            Core::start(flectar_mail_core::config::Paths::for_tests(profile.path()))
-                .await
-                .unwrap(),
+            crate::test_support::start_core(flectar_mail_core::config::Paths::for_tests(
+                profile.path(),
+            ))
+            .await,
         );
         let minute = 60_000;
         let starts_at = now_ms() + 10 * minute;

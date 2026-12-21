@@ -132,6 +132,8 @@ const MIGRATIONS: &[Migration] = &[
     Migration::Plain(include_str!(
         "migrations/107_notification_preview_waited.sql"
     )),
+    Migration::Plain(include_str!("migrations/108_graph_contacts.sql")),
+    Migration::Plain(include_str!("migrations/109_pop3_retrieved_in.sql")),
 ];
 pub const LATEST_VERSION: i64 = MIGRATIONS.len() as i64;
 
@@ -2150,6 +2152,49 @@ mod tests {
             .unwrap();
         assert_eq!(recipient, "team@example.test");
         conn.prepare("SELECT * FROM directory_accounts").unwrap();
+    }
+
+    #[test]
+    fn graph_contacts_upgrade_keeps_dav_credentials_settings_and_pending_work() {
+        let mut conn = staged(107);
+        seed_mail_graph(&conn);
+        conn.execute_batch(
+            "INSERT INTO carddav_config
+                (account_id,base_url,username,principal_url,home_set_url,enabled,last_error,kind)
+             VALUES (1,'https://dav.example/','me','/me','/books',0,'offline','google');
+             INSERT INTO carddav_addressbooks (id,account_id,url,sync_token,is_default)
+             VALUES (1,1,'https://dav.example/book','cursor',1);
+             INSERT INTO carddav_objects (id,addressbook_id,href,etag,dirty,revision)
+             VALUES (1,1,'contact.vcf','tag',1,3);",
+        )
+        .unwrap();
+        run(&mut conn).unwrap();
+        let config = crate::db::repo::carddav::get_config(&conn, 1)
+            .unwrap()
+            .unwrap();
+        assert_eq!(config.kind, crate::models::CardDavKind::Google);
+        assert!(!config.enabled);
+        assert_eq!(config.last_error.as_deref(), Some("offline"));
+        assert_eq!(config.principal_url.as_deref(), Some("/me"));
+        assert_eq!(
+            crate::db::repo::carddav::sync_state(&conn, 1)
+                .unwrap()
+                .1
+                .as_deref(),
+            Some("cursor")
+        );
+        let work = crate::db::repo::carddav::pending_uploads(&conn, 1).unwrap();
+        assert_eq!(work[0].revision, 3);
+        assert!(
+            conn.execute("UPDATE carddav_config SET kind='unknown'", [])
+                .is_err()
+        );
+        conn.execute("DELETE FROM accounts WHERE id=1", []).unwrap();
+        assert!(
+            crate::db::repo::carddav::get_config(&conn, 1)
+                .unwrap()
+                .is_none()
+        );
     }
 
     #[test]
