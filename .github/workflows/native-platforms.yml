@@ -924,10 +924,17 @@ jobs:
           path: target/flectar-mail-${{ needs.metadata.outputs.version }}.msixbundle
           if-no-files-found: error
 
-  macos:
+  # The app is built twice on a Mac, once for each of its two looks. On Intel
+  # the two take most of the six hours a job gets when one job makes both, so
+  # each has a job of its own and they build at once. Apple silicon builds
+  # both in one job with hours to spare, the second from the crates the first
+  # compiled, and stays one job: the organization runs five macOS jobs at
+  # once, and a release needs the others for the iOS builds. The macos job
+  # packages what these made.
+  macos-build:
     needs: metadata
     if: github.event_name == 'push' || inputs.include_macos
-    name: macOS application (${{ matrix.name }})
+    name: macOS build (${{ matrix.name }})
     strategy:
       fail-fast: false
       matrix:
@@ -935,9 +942,15 @@ jobs:
           - name: Apple silicon
             runner: macos-15
             architecture: arm64
-          - name: Intel
+            builds: both
+          - name: Intel, app
             runner: macos-15-intel
             architecture: x64
+            builds: app
+          - name: Intel, Apple-style look
+            runner: macos-15-intel
+            architecture: x64
+            builds: look
     runs-on: ${{ matrix.runner }}
     env:
       MACOSX_DEPLOYMENT_TARGET: "14.0"
@@ -950,10 +963,14 @@ jobs:
         if: github.ref_type != 'tag'
         with:
           cache-on-failure: true
-          key: native-macos-${{ matrix.architecture }}
+          key: native-macos-${{ matrix.architecture }}-${{ matrix.builds }}
+          # A job that builds the look alone keeps only the registry: its
+          # build folder would add gigabytes to a store that is full.
+          cache-targets: ${{ matrix.builds != 'look' }}
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Build release application
+        if: matrix.builds != 'look'
         env:
           FLECTAR_GOOGLE_DESKTOP_CLIENT_ID: ${{ secrets.FLECTAR_GOOGLE_DESKTOP_CLIENT_ID }}
           FLECTAR_GOOGLE_DESKTOP_CLIENT_SECRET: ${{ secrets.FLECTAR_GOOGLE_DESKTOP_CLIENT_SECRET }}
@@ -967,6 +984,7 @@ jobs:
       # (src/system_look.rs). No crate of its own builds it: the workspace's
       # checks and tests would then build the app in that look on a Mac.
       - name: Build the Apple-style look
+        if: matrix.builds != 'app'
         env:
           FLECTAR_GOOGLE_DESKTOP_CLIENT_ID: ${{ secrets.FLECTAR_GOOGLE_DESKTOP_CLIENT_ID }}
           FLECTAR_GOOGLE_DESKTOP_CLIENT_SECRET: ${{ secrets.FLECTAR_GOOGLE_DESKTOP_CLIENT_SECRET }}
@@ -979,9 +997,53 @@ jobs:
           --no-default-features --features remote-content,gpu-renderer,look-apple
           -- -C link-arg=-Wl,-install_name,@executable_path/../Frameworks/libflectar-mail-look.dylib
 
+      # An artifact keeps no file modes, and the program must stay one
+      # (actions/upload-artifact, Permission Loss).
+      - name: Pack the program
+        if: matrix.builds != 'look'
+        run: tar -C target/release -cf target/release/flectar-mail.tar flectar-mail
+      - name: Pack the look
+        if: matrix.builds != 'app'
+        run: tar -C target/release -cf target/release/libflectar_mail.tar libflectar_mail.dylib
+      # Its name keeps it out of the release's flectar-mail-* downloads.
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: macos-build-${{ matrix.architecture }}-${{ matrix.builds }}
+          path: |
+            target/release/flectar-mail.tar
+            target/release/libflectar_mail.tar
+          if-no-files-found: error
+          # Long enough to run a failed packaging again.
+          retention-days: 7
+
+  macos:
+    needs: [metadata, macos-build]
+    if: github.event_name == 'push' || inputs.include_macos
+    name: macOS application (${{ matrix.name }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Apple silicon
+            runner: macos-15
+            architecture: arm64
+          - name: Intel
+            runner: macos-15-intel
+            architecture: x64
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          pattern: macos-build-${{ matrix.architecture }}-*
+          path: target/macos-build
+          merge-multiple: true
+
       - name: Create ad-hoc signed app bundle
         run: |
-          mkdir -p target/macos
+          mkdir -p target/release target/macos
+          tar -C target/release -xf target/macos-build/flectar-mail.tar
+          tar -C target/release -xf target/macos-build/libflectar_mail.tar
           if ./scripts/package-macos.sh \
             target/release/flectar-mail target/macos \
             "${{ matrix.architecture }}" target/release/libflectar_mail.dylib 2>&1 | tee target/macos/package.log; then
