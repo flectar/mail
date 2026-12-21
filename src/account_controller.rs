@@ -517,6 +517,12 @@ pub(super) fn apply_connected_accounts(
                     .unwrap_or_default()
                     .into(),
                 carddav_connected: carddav.is_some(),
+                outlook_contacts: carddav.map_or_else(
+                    || config.can_sync_outlook_contacts(),
+                    |connection| {
+                        connection.kind == flectar_mail_core::models::CardDavKind::Microsoft
+                    },
+                ),
                 carddav_google: carddav.is_some_and(|connection| {
                     connection.kind == flectar_mail_core::models::CardDavKind::Google
                 }),

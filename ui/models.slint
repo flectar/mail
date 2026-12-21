@@ -504,6 +504,8 @@ export struct AccountRow {
     // The connection is the Gmail account's Google Contacts, signed in with
     // its Google sign-in rather than a CardDAV app password.
     carddav_google: bool,
+    // This account can connect, or has already connected, Outlook contacts.
+    outlook_contacts: bool,
     carddav_enabled: bool,
     carddav_status: string,
     carddav_url: string,

@@ -10556,6 +10556,16 @@ impl Core {
         let account_id = args.account_id;
         if self
             .db
+            .read(move |conn| repo::carddav::get_config(conn, account_id))
+            .await?
+            .is_some_and(|c| c.kind != CardDavKind::Generic)
+        {
+            return Err(CoreError::Other(
+                "Disconnect the current contacts provider first".into(),
+            ));
+        }
+        if self
+            .db
             .read(move |conn| repo::accounts::get(conn, account_id))
             .await?
             .is_none()
@@ -10687,6 +10697,7 @@ impl Core {
         let _ =
             credentials::delete_async(self.credentials.clone(), account_id, Slot::CarddavPassword)
                 .await;
+        self.tokens.forget_graph_contacts(account_id).await;
         self.bus.emit(CoreEvent::ContactsUpdated { account_id });
         Ok(())
     }
@@ -10895,6 +10906,35 @@ impl Core {
                 let tx = conn.transaction()?;
                 repo::carddav::save_discovery(&tx, &config, &found)?;
                 let books = repo::carddav::list_addressbooks(&tx, Some(account_id))?;
+                tx.commit()?;
+                Ok(books)
+            })
+            .await?;
+        self.spawn_card_task(account_id).await;
+        self.nudge_card(Some(account_id)).await;
+        Ok(books)
+    }
+
+    /// Connect the signed-in user's personal Outlook folders, with delegated
+    /// Contacts.ReadWrite consent independent of both Graph and IMAP mail.
+    pub async fn connect_outlook_contacts(
+        &self,
+        account_id: i64,
+        open_url: impl FnOnce(String) -> std::result::Result<(), String> + Send,
+    ) -> Result<Vec<AddressBook>> {
+        let email = self
+            .db
+            .read(move |conn| repo::graph_contacts::owner(conn, account_id))
+            .await?;
+        let token = self
+            .graph_token_with_consent(account_id, oauth::providers::MS_CONTACTS_SCOPE, open_url)
+            .await?;
+        graph::contacts::probe(account_id, &self.tokens, token).await?;
+        let books = self
+            .db
+            .write(move |conn| {
+                let tx = conn.transaction()?;
+                let books = repo::graph_contacts::connect(&tx, account_id, email)?;
                 tx.commit()?;
                 Ok(books)
             })
