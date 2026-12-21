@@ -4075,6 +4075,208 @@ msgid "Loading message…"
 msgstr ""
 
 #: ui/app.slint
+msgctxt "a file's transfer, then how much of it is done"
+msgid "Uploading · {} of {}"
+msgstr ""
+
+#: ui/app.slint
+msgctxt "a file's transfer, then how much of it is done"
+msgid "Uploading · {}"
+msgstr ""
+
+#: ui/app.slint
+msgctxt "a file's transfer, then how much of it is done"
+msgid "Downloading · {} of {}"
+msgstr ""
+
+#: ui/app.slint
+msgctxt "a file's transfer, then how much of it is done"
+msgid "Downloading · {}"
+msgstr ""
+
+#: ui/app.slint
+msgctxt "a file's transfer, then how much of it is done"
+msgid "Copying · {} of {}"
+msgstr ""
+
+#: ui/app.slint
+msgctxt "a file's transfer, then how much of it is done"
+msgid "Copying · {}"
+msgstr ""
+
+#: ui/app.slint
+msgctxt "a file's transfer, then how much of it is done"
+msgid "Working · {} of {}"
+msgstr ""
+
+#: ui/app.slint
+msgctxt "a file's transfer, then how much of it is done"
+msgid "Working · {}"
+msgstr ""
+
+#: ui/app.slint
+msgid "{n} attachment · synchronized mail"
+msgid_plural "{n} attachments · synchronized mail"
+msgstr[0] ""
+msgstr[1] ""
+
+#: ui/app.slint
+msgid "{n} item · search covers this folder"
+msgid_plural "{n} items · search covers this folder"
+msgstr[0] ""
+msgstr[1] ""
+
+#: ui/app.slint
+msgid "{n} item"
+msgid_plural "{n} items"
+msgstr[0] ""
+msgstr[1] ""
+
+#: ui/app.slint
+msgid "Queued operation #{}. Reconnect and review it in Transfers."
+msgstr ""
+
+#: ui/app.slint
+msgid ""
+"Indexed {n} cached text attachment. Text, JSON and XML up to 1 MiB are "
+"supported; other formats remain searchable by metadata."
+msgid_plural ""
+"Indexed {n} cached text attachments. Text, JSON and XML up to 1 MiB are "
+"supported; other formats remain searchable by metadata."
+msgstr[0] ""
+msgstr[1] ""
+
+#: ui/app.slint
+msgid "Offline copy may now be removed when cache space is needed."
+msgstr ""
+
+#: ui/app.slint
+msgid "File is available offline."
+msgstr ""
+
+#: ui/app.slint
+msgid "File downloaded."
+msgstr ""
+
+#: ui/app.slint
+msgid "Export cancelled; the cached file is still available."
+msgstr ""
+
+#: ui/app.slint
+msgid "File uploaded."
+msgstr ""
+
+#: ui/app.slint
+msgid "File selection cancelled."
+msgstr ""
+
+#: ui/app.slint
+msgid "File copied to the selected storage space."
+msgstr ""
+
+#: ui/app.slint
+msgid "File updated."
+msgstr ""
+
+#: ui/app.slint
+msgid ""
+"Cancelled. Refresh storage before retrying; a server change may have "
+"completed."
+msgstr ""
+
+#: ui/app.slint
+msgid "Mail is still starting. Try again shortly."
+msgstr ""
+
+#: ui/app.slint
+msgid "Enter file sizes as whole bytes between 0 and 4294967295."
+msgstr ""
+
+#: ui/app.slint
+msgid "This file is too large to preview. Download it to view locally."
+msgstr ""
+
+#: ui/app.slint
+msgid "No sharing notifications."
+msgstr ""
+
+#: ui/app.slint
+msgctxt "a change to who may use a shared file"
+msgid "Access removed"
+msgstr ""
+
+#: ui/app.slint
+msgctxt "a change to who may use a shared file"
+msgid "Permissions updated"
+msgstr ""
+
+#: ui/app.slint
+msgctxt "an email attachment in Files"
+msgid "Available offline"
+msgstr ""
+
+#: ui/app.slint
+msgctxt "an email attachment in Files"
+msgid "Downloads on demand"
+msgstr ""
+
+#: ui/app.slint
+msgctxt "a stored file's details, then a date"
+msgid "Created: {}"
+msgstr ""
+
+#: ui/app.slint
+msgctxt "a stored file's details, then a date"
+msgid "Modified: {}"
+msgstr ""
+
+#: ui/app.slint
+msgctxt "a stored file's details, then a date"
+msgid "Accessed: {}"
+msgstr ""
+
+#: ui/app.slint
+msgctxt ""
+"a stored file's details, then the folder's role on the server, such as trash"
+msgid "Role: {}"
+msgstr ""
+
+#: ui/app.slint
+msgctxt "a stored file's details"
+msgid "Executable: Yes"
+msgstr ""
+
+#: ui/app.slint
+msgctxt "a stored file's details"
+msgid "Executable: No"
+msgstr ""
+
+#: ui/app.slint
+msgctxt "a stored file's details"
+msgid "Subscribed: Yes"
+msgstr ""
+
+#: ui/app.slint
+msgctxt "a stored file's details"
+msgid "Subscribed: No"
+msgstr ""
+
+#: ui/app.slint
+msgctxt "a stored file's details, before who it is shared with"
+msgid "Sharing:"
+msgstr ""
+
+#: ui/app.slint
+msgctxt "a stored file's details"
+msgid "No sharing details returned"
+msgstr ""
+
+#: ui/app.slint
+msgctxt "a stored file's details, before the properties its server keeps"
+msgid "WebDAV properties:"
+msgstr ""
+
+#: ui/app.slint
 #: ui/components/workspace-navigation.slint
 #: ui/dialogs/settings-dialog.slint
 #: ui/tray.slint
@@ -14174,6 +14376,123 @@ msgstr ""
 
 #: ui/file-words.slint
 msgctxt "what a file or folder is, then when it last changed"
+msgid "{0} · {1}"
+msgstr ""
+
+#: ui/file-words.slint
+msgctxt "a change to stored files, in the list of transfers"
+msgid "Upload"
+msgstr ""
+
+#: ui/file-words.slint
+msgctxt "a change to stored files, in the list of transfers"
+msgid "Replace"
+msgstr ""
+
+#: ui/file-words.slint
+msgctxt "a change to stored files, in the list of transfers"
+msgid "New folder"
+msgstr ""
+
+#: ui/file-words.slint
+msgctxt "a change to stored files, in the list of transfers"
+msgid "Rename"
+msgstr ""
+
+#: ui/file-words.slint
+msgctxt "a change to stored files, in the list of transfers"
+msgid "Move"
+msgstr ""
+
+#: ui/file-words.slint
+msgctxt "a change to stored files, in the list of transfers"
+msgid "Copy"
+msgstr ""
+
+#: ui/file-words.slint
+msgctxt "a change to stored files, in the list of transfers"
+msgid "Copy to another storage space"
+msgstr ""
+
+#: ui/file-words.slint
+msgctxt "a change to stored files, in the list of transfers"
+msgid "Delete"
+msgstr ""
+
+#: ui/file-words.slint
+msgctxt "a change to stored files, in the list of transfers"
+msgid "Share"
+msgstr ""
+
+#: ui/file-words.slint
+msgctxt "a change to stored files, in the list of transfers"
+msgid "Stop sharing"
+msgstr ""
+
+#: ui/file-words.slint
+msgctxt "a change to stored files, in the list of transfers"
+msgid "Change properties"
+msgstr ""
+
+#: ui/file-words.slint
+msgctxt "a change to stored files, in the list of transfers"
+msgid "Remove a property"
+msgstr ""
+
+#: ui/file-words.slint
+msgctxt "a change to stored files, in the list of transfers"
+msgid "Lock"
+msgstr ""
+
+#: ui/file-words.slint
+msgctxt "a change to stored files, in the list of transfers"
+msgid "Unlock"
+msgstr ""
+
+#: ui/file-words.slint
+msgctxt "where a change to stored files stands"
+msgid "Queued"
+msgstr ""
+
+#: ui/file-words.slint
+msgctxt "where a change to stored files stands"
+msgid "Preparing"
+msgstr ""
+
+#: ui/file-words.slint
+msgctxt "where a change to stored files stands"
+msgid "In progress"
+msgstr ""
+
+#: ui/file-words.slint
+msgctxt "where a change to stored files stands"
+msgid "Completed"
+msgstr ""
+
+#: ui/file-words.slint
+msgctxt "where a change to stored files stands"
+msgid "Needs review"
+msgstr ""
+
+#: ui/file-words.slint
+msgctxt "where a change to stored files stands"
+msgid "Failed"
+msgstr ""
+
+#: ui/file-words.slint
+msgctxt "where a change to stored files stands"
+msgid "Cancelled"
+msgstr ""
+
+#: ui/file-words.slint
+msgctxt ""
+"a change to stored files in the list of transfers: its number, what it is, "
+"the file, and where it stands"
+msgid "#{0} · {1} · {2} · {3}"
+msgstr ""
+
+#: ui/file-words.slint
+msgctxt "a change's line in the list of transfers, then how much of it was sent"
 msgid "{0} · {1}"
 msgstr ""
 

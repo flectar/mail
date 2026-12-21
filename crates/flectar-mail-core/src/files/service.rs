@@ -37,7 +37,8 @@ pub enum Status {
     Updated,
 }
 pub enum Preview {
-    Text(String),
+    /// What the host writes out in its own language.
+    Described(Description),
     /// A file's bytes, its declared media type and its name. The host decides
     /// from the type and name, never from the bytes alone, how to show it.
     Data {
@@ -45,6 +46,30 @@ pub enum Preview {
         media: String,
         name: String,
     },
+}
+/// A preview the host writes out in its own language.
+pub enum Description {
+    /// What the storage says about a file or an attachment, and a WebDAV
+    /// file's own properties as its server described them.
+    Details {
+        entry: Box<Entry>,
+        properties: Option<String>,
+    },
+    /// Changes to who may use which files, as the server reported them.
+    Notifications(Vec<SharingChange>),
+    /// The file is too large to preview.
+    TooLarge,
+}
+/// A change to who may use a file.
+pub struct SharingChange {
+    /// The file's name, where the server gives it.
+    pub name: Option<String>,
+    /// Who changed it.
+    pub changed_by: String,
+    /// When, as the server wrote it.
+    pub created: String,
+    /// Access was taken away rather than changed.
+    pub access_removed: bool,
 }
 #[derive(Clone)]
 pub enum Entry {
@@ -1010,29 +1035,20 @@ async fn perform(
                 .iter()
                 .filter_map(|n| n["id"].as_str().map(str::to_owned))
                 .collect();
-            let messages = result["list"]
+            let changes = result["list"]
                 .as_array()
                 .ok_or("Invalid sharing notifications.")?
                 .iter()
-                .map(|n| {
-                    format!(
-                        "{}\n{} · {}\n{}",
-                        n["name"].as_str().unwrap_or("File"),
-                        n["changedBy"]["name"].as_str().unwrap_or(""),
-                        n["created"].as_str().unwrap_or(""),
-                        if n["newRights"].is_null() {
-                            "Access removed"
-                        } else {
-                            "Permissions updated"
-                        }
-                    )
+                .map(|n| SharingChange {
+                    name: n["name"].as_str().map(str::to_owned),
+                    changed_by: n["changedBy"]["name"].as_str().unwrap_or("").to_owned(),
+                    created: n["created"].as_str().unwrap_or("").to_owned(),
+                    access_removed: n["newRights"].is_null(),
                 })
-                .collect::<Vec<_>>();
-            return Ok(Output::Preview(Preview::Text(if messages.is_empty() {
-                "No sharing notifications.".into()
-            } else {
-                messages.join("\n\n")
-            })));
+                .collect();
+            return Ok(Output::Preview(Preview::Described(
+                Description::Notifications(changes),
+            )));
         }
         "poll" => {
             if dir.attachments {
@@ -1051,19 +1067,21 @@ async fn perform(
         "preview" | "download" | "details" | "keep-offline" | "release-offline" => {
             let entry = dir.selected(selected)?;
             if action == "details" {
-                let mut text = details(&entry);
+                let mut properties = None;
                 if let (Entry::Remote(node), Some(FileClient::Dav(c))) = (&entry, &dir.client)
                     && !dir.offline
                 {
-                    text.push_str("\n\nWebDAV properties:\n");
-                    text.push_str(
-                        &c.properties(&node.id)
+                    properties = Some(
+                        c.properties(&node.id)
                             .await
                             .map_err(|e| e.to_string())?
                             .describe(),
                     );
                 }
-                return Ok(Output::Preview(Preview::Text(text)));
+                return Ok(Output::Preview(Preview::Described(Description::Details {
+                    entry: Box::new(entry),
+                    properties,
+                })));
             }
             if action == "release-offline" {
                 let Entry::Remote(node) = &entry else {
@@ -1155,10 +1173,7 @@ async fn perform(
                 }
                 Entry::Remote(n) => {
                     if n.size.is_some_and(|n| n > 16 * 1024 * 1024) {
-                        return Ok(Output::Preview(Preview::Text(
-                            "This file is too large to preview. Download it to view locally."
-                                .into(),
-                        )));
+                        return Ok(Output::Preview(Preview::Described(Description::TooLarge)));
                     }
                     let path = super::cache::content(
                         core,
@@ -1447,15 +1462,6 @@ async fn read_bounded(path: &Path, limit: usize) -> Result<Vec<u8>> {
     }
     Ok(data)
 }
-fn size(bytes: u64) -> String {
-    if bytes < 1024 {
-        format!("{bytes} B")
-    } else if bytes < 1024 * 1024 {
-        format!("{:.1} KB", bytes as f64 / 1024.)
-    } else {
-        format!("{:.1} MB", bytes as f64 / (1024. * 1024.))
-    }
-}
 fn safe_name(name: &str) -> String {
     if files::validate_name(name).is_ok() {
         name.into()
@@ -1474,39 +1480,6 @@ fn upload_name<'a>(source: &'a Path, picked: Option<&'a str>) -> Result<&'a std:
         None => source
             .file_name()
             .ok_or_else(|| "Invalid file name.".into()),
-    }
-}
-fn details(entry: &Entry) -> String {
-    match entry {
-        Entry::Attachment(a) => format!(
-            "{}\n{} · {}\n\nFrom: {}\nSubject: {}\n\n{}",
-            a.filename,
-            a.media_type,
-            size(a.size),
-            a.sender,
-            a.subject,
-            if a.cached {
-                "Available offline"
-            } else {
-                "Downloads on demand"
-            }
-        ),
-        Entry::Remote(n) => format!(
-            "{}\n{} · {}\n\nCreated: {}\nModified: {}\nAccessed: {}\nRole: {}\nExecutable: {}\nSubscribed: {}\n\nSharing:\n{}",
-            n.name,
-            n.media_type.as_deref().unwrap_or("Folder"),
-            n.size.map(size).unwrap_or_default(),
-            n.created.as_deref().unwrap_or("—"),
-            n.modified.as_deref().unwrap_or("—"),
-            n.accessed.as_deref().unwrap_or("—"),
-            n.role.as_deref().unwrap_or("—"),
-            n.executable,
-            n.is_subscribed.unwrap_or(true),
-            n.share_with
-                .as_ref()
-                .map(|v| serde_json::to_string_pretty(v).unwrap_or_default())
-                .unwrap_or_else(|| "No sharing details returned".into())
-        ),
     }
 }
 

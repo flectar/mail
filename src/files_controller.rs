@@ -10,8 +10,8 @@ use chrono::{Datelike, NaiveDate};
 use flectar_mail_core::files::{
     self, FileClient,
     service::{
-        Entry, FilesService as Directory, Output as ServiceOutput, Preview as ServicePreview,
-        Status,
+        Description, Entry, FilesService as Directory, Output as ServiceOutput,
+        Preview as ServicePreview, Status,
     },
 };
 use slint::{
@@ -375,8 +375,8 @@ pub(crate) fn register(
                     match files::progress::track(progress, dir.execute(&core, &action, &a, &b, selected, path, name.as_deref())).await {
                         Ok(ServiceOutput::Operations(rows)) => Ok(Output::Operations(rows)),
                         Ok(ServiceOutput::Status(status)) => Ok(Output::Status(status_message(status))),
-                        Ok(ServiceOutput::Preview(ServicePreview::Text(s))) => {
-                            Ok(Output::Preview(Preview::Text(s)))
+                        Ok(ServiceOutput::Preview(ServicePreview::Described(description))) => {
+                            Ok(Output::Described(description))
                         }
                         Ok(ServiceOutput::Preview(ServicePreview::Data { data, media, name })) => {
                             preview(data, &media, &name).await.map(Output::Preview)
@@ -437,6 +437,33 @@ pub(crate) fn register(
                 if reset_selection {
                     ui.set_selected(-1);
                 }
+                let show_preview = |preview: Preview| {
+                    ui.set_activity_open(matches!(
+                        action.as_str(),
+                        "notifications" | "clear-notifications"
+                    ));
+                    match preview {
+                        Preview::Text(text) => {
+                            ui.set_preview_text(text.into());
+                            ui.set_preview_is_image(false);
+                        }
+                        Preview::Pdf(data, page) => {
+                            *pdf_document.lock().unwrap() = Some(data);
+                            ui.set_pdf_page(page.index as i32);
+                            ui.set_pdf_pages(page.count as i32);
+                            let buffer = SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(&page.pixels, page.width, page.height);
+                            ui.set_preview_image(slint::Image::from_rgba8(buffer));
+                            ui.set_preview_is_image(true);
+                        }
+                        Preview::Image(data, w, h) => {
+                            let buffer =
+                                SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(&data, w, h);
+                            ui.set_preview_image(slint::Image::from_rgba8(buffer));
+                            ui.set_preview_is_image(true);
+                        }
+                    }
+                    ui.set_preview_open(true);
+                };
                 match result {
                     Ok(Output::Operations(rows)) => {
                         ui.set_operations(ModelRc::new(VecModel::from(
@@ -453,32 +480,11 @@ pub(crate) fn register(
                         )));
                         ui.set_transfers_open(true);
                     }
-                    Ok(Output::Preview(preview)) => {
-                        ui.set_activity_open(matches!(
-                            action.as_str(),
-                            "notifications" | "clear-notifications"
-                        ));
-                        match preview {
-                            Preview::Text(text) => {
-                                ui.set_preview_text(text.into());
-                                ui.set_preview_is_image(false);
-                            }
-                            Preview::Pdf(data, page) => {
-                                *pdf_document.lock().unwrap() = Some(data);
-                                ui.set_pdf_page(page.index as i32);
-                                ui.set_pdf_pages(page.count as i32);
-                                let buffer = SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(&page.pixels, page.width, page.height);
-                                ui.set_preview_image(slint::Image::from_rgba8(buffer));
-                                ui.set_preview_is_image(true);
-                            }
-                            Preview::Image(data, w, h) => {
-                                let buffer =
-                                    SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(&data, w, h);
-                                ui.set_preview_image(slint::Image::from_rgba8(buffer));
-                                ui.set_preview_is_image(true);
-                            }
-                        }
-                        ui.set_preview_open(true);
+                    Ok(Output::Preview(preview)) => show_preview(preview),
+                    // What the storage described is written out here, where
+                    // the UI language is known.
+                    Ok(Output::Described(description)) => {
+                        show_preview(Preview::Text(described(&app, description)))
                     }
                     Ok(Output::Status(message)) => ui.set_status(translated(&app, &message)),
                     // Errors stay in English, as elsewhere in the app.
@@ -496,6 +502,8 @@ enum Output {
     Operations(Vec<files::store::Operation>),
     Status(UiMessage),
     Preview(Preview),
+    /// A preview the UI thread writes out in the UI language.
+    Described(Description),
 }
 
 /// How far a transfer has come, such as "Uploading · 1.5 MB of 4 MB".
@@ -543,6 +551,114 @@ fn status_message(status: Status) -> UiMessage {
         Status::Uploaded => UiMessage::plain("File uploaded."),
         Status::CopiedToSpace => UiMessage::plain("File copied to the selected storage space."),
         Status::Updated => UiMessage::plain("File updated."),
+    }
+}
+
+/// A preview the storage described, written out in the UI language. What
+/// the storage defines itself, such as media types, roles and sharing
+/// rights, stays as it wrote it.
+fn described(app: &AppWindow, description: Description) -> String {
+    let say = |message: UiMessage| translated(app, &message).to_string();
+    let words = app.global::<crate::FileWords>();
+    let kind =
+        |(kind, format): (&str, String)| words.invoke_kind(kind.into(), format.into()).to_string();
+    let formats = date_format::current();
+    let time = |value: &str| {
+        stored_time(value).map_or_else(
+            || value.to_owned(),
+            |time| formats.date_time(DateStyle::Medium, time.naive_local()),
+        )
+    };
+    match description {
+        Description::TooLarge => say(UiMessage::plain(
+            "This file is too large to preview. Download it to view locally.",
+        )),
+        Description::Notifications(changes) if changes.is_empty() => {
+            say(UiMessage::plain("No sharing notifications."))
+        }
+        Description::Notifications(changes) => changes
+            .iter()
+            .map(|change| {
+                format!(
+                    "{}\n{} · {}\n{}",
+                    change
+                        .name
+                        .clone()
+                        .unwrap_or_else(|| kind(("file", String::new()))),
+                    change.changed_by,
+                    time(&change.created),
+                    say(if change.access_removed {
+                        UiMessage::plain("Access removed")
+                    } else {
+                        UiMessage::plain("Permissions updated")
+                    }),
+                )
+            })
+            .collect::<Vec<_>>()
+            .join("\n\n"),
+        Description::Details { entry, properties } => match *entry {
+            Entry::Attachment(a) => format!(
+                "{}\n{} · {}\n\n{}\n{}\n\n{}",
+                a.filename,
+                a.media_type,
+                crate::number_format::bytes(a.size),
+                say(UiMessage::detail("From: {}", &a.sender)),
+                say(UiMessage::detail("Subject: {}", &a.subject)),
+                say(if a.cached {
+                    UiMessage::plain("Available offline")
+                } else {
+                    UiMessage::plain("Downloads on demand")
+                }),
+            ),
+            Entry::Remote(n) => {
+                let what = n
+                    .media_type
+                    .clone()
+                    .unwrap_or_else(|| kind(stored_kind(n.is_directory(), &n.name, None)));
+                let what = match n.size {
+                    Some(size) => format!("{what} · {}", crate::number_format::bytes(size)),
+                    None => what,
+                };
+                let date =
+                    |value: &Option<String>| value.as_deref().map_or_else(|| "—".into(), time);
+                let facts = [
+                    say(UiMessage::detail("Created: {}", date(&n.created))),
+                    say(UiMessage::detail("Modified: {}", date(&n.modified))),
+                    say(UiMessage::detail("Accessed: {}", date(&n.accessed))),
+                    say(UiMessage::detail(
+                        "Role: {}",
+                        n.role.as_deref().unwrap_or("—"),
+                    )),
+                    say(if n.executable {
+                        UiMessage::plain("Executable: Yes")
+                    } else {
+                        UiMessage::plain("Executable: No")
+                    }),
+                    say(if n.is_subscribed.unwrap_or(true) {
+                        UiMessage::plain("Subscribed: Yes")
+                    } else {
+                        UiMessage::plain("Subscribed: No")
+                    }),
+                ];
+                let sharing = n.share_with.as_ref().map_or_else(
+                    || say(UiMessage::plain("No sharing details returned")),
+                    |rights| serde_json::to_string_pretty(rights).unwrap_or_default(),
+                );
+                let mut text = format!(
+                    "{}\n{what}\n\n{}\n\n{}\n{sharing}",
+                    n.name,
+                    facts.join("\n"),
+                    say(UiMessage::plain("Sharing:")),
+                );
+                if let Some(properties) = properties {
+                    text.push_str("\n\n");
+                    text.push_str(&say(UiMessage::plain("WebDAV properties:")));
+                    text.push('\n');
+                    text.push_str(&properties);
+                }
+                text
+            }
+        },
     }
 }
 
@@ -615,12 +731,18 @@ fn iso_day(date: chrono::DateTime<chrono::Local>) -> String {
     date.format("%Y-%m-%d").to_string()
 }
 
-/// JMAP stores RFC 3339 times and WebDAV reports RFC 2822 ones.
-fn modified_day(modified: &str) -> Option<String> {
-    chrono::DateTime::parse_from_rfc3339(modified)
-        .or_else(|_| chrono::DateTime::parse_from_rfc2822(modified))
+/// A time as a storage writes it. JMAP stores RFC 3339 times and WebDAV
+/// reports RFC 2822 ones.
+fn stored_time(value: &str) -> Option<chrono::DateTime<chrono::Local>> {
+    chrono::DateTime::parse_from_rfc3339(value)
+        .or_else(|_| chrono::DateTime::parse_from_rfc2822(value))
         .ok()
-        .map(|date| iso_day(date.with_timezone(&chrono::Local)))
+        .map(|time| time.with_timezone(&chrono::Local))
+}
+
+/// The local day a file last changed.
+fn modified_day(modified: &str) -> Option<String> {
+    stored_time(modified).map(iso_day)
 }
 
 /// Which day a file last changed, as its row words it, and that day written
@@ -1092,6 +1214,93 @@ mod tests {
         );
         assert_eq!(said(Status::FolderCreated), "Folder created.");
         assert_eq!(said(Status::Quiet), "");
+    }
+
+    /// Details and sharing activity are written out in the UI language. What
+    /// the storage defines itself stays as it wrote it.
+    #[test]
+    fn details_are_written_out_in_the_ui_language() {
+        let app = headless_app();
+        slint::select_bundled_translation("en").unwrap();
+        crate::number_format::set_language("en");
+        let attachment = files::AttachmentFile {
+            remote: None,
+            id: 1,
+            account_id: 1,
+            thread_id: None,
+            filename: "Report.pdf".into(),
+            media_type: "application/pdf".into(),
+            size: 1536,
+            sender: "Ana Silva".into(),
+            subject: "Quarterly report".into(),
+            date: 0,
+            cached: true,
+        };
+        assert_eq!(
+            described(
+                &app,
+                Description::Details {
+                    entry: Box::new(Entry::Attachment(attachment)),
+                    properties: None,
+                },
+            ),
+            "Report.pdf\napplication/pdf · 1.5\u{a0}kB\n\nFrom: Ana Silva\n\
+             Subject: Quarterly report\n\nAvailable offline"
+        );
+        let created = "2026-10-22T12:00:00Z";
+        let at = date_format::current().date_time(
+            DateStyle::Medium,
+            stored_time(created).unwrap().naive_local(),
+        );
+        // A time it can't read stays as the storage wrote it.
+        let folder = files::FileNode {
+            name: "Research".into(),
+            node_type: Some("directory".into()),
+            created: Some(created.into()),
+            modified: Some("yesterday".into()),
+            ..Default::default()
+        };
+        assert_eq!(
+            described(
+                &app,
+                Description::Details {
+                    entry: Box::new(Entry::Remote(folder)),
+                    properties: Some("getetag: 1".into()),
+                },
+            ),
+            format!(
+                "Research\nFolder\n\nCreated: {at}\nModified: yesterday\nAccessed: —\n\
+                 Role: —\nExecutable: No\nSubscribed: Yes\n\nSharing:\n\
+                 No sharing details returned\n\nWebDAV properties:\ngetetag: 1"
+            )
+        );
+        let change = |name: Option<&str>, access_removed| files::service::SharingChange {
+            name: name.map(str::to_owned),
+            changed_by: "Ana Silva".into(),
+            created: created.into(),
+            access_removed,
+        };
+        assert_eq!(
+            described(
+                &app,
+                Description::Notifications(vec![
+                    change(Some("Plan.pdf"), false),
+                    change(None, true),
+                ]),
+            ),
+            format!(
+                "Plan.pdf\nAna Silva · {at}\nPermissions updated\n\n\
+                 File\nAna Silva · {at}\nAccess removed"
+            )
+        );
+        assert_eq!(
+            described(&app, Description::Notifications(Vec::new())),
+            "No sharing notifications."
+        );
+        assert_eq!(
+            described(&app, Description::TooLarge),
+            "This file is too large to preview. Download it to view locally."
+        );
     }
 
     /// Each change's line in Transfers, in the words of ui/file-words.slint.
