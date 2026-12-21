@@ -4114,7 +4114,11 @@ export component SettingsDialog inherits Rectangle {
                                                 compact: root.compact;
                                                 title: @tr("Mail history");
                                                 compact-description-height: 51px;
-                                                description: account.mail_history == "all"
+                                                // A server that announces EXPIRE 0 doesn't let mail stay,
+                                                // so the history can't apply (#1282).
+                                                description: drop-target.has-server-copies && account.server_keeps_mail_days == 0
+                                                    ? @tr("This server doesn't allow leaving mail there, so all of it is downloaded.")
+                                                    : account.mail_history == "all"
                                                     ? @tr("Download the full mailbox. Large accounts can take considerable time and storage.")
                                                     : @tr("How far back to download. Mail already stored on this device is kept.");
                                                 choices: root.mail-history-options;
