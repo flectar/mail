@@ -248,6 +248,8 @@ component MessageLoadingSkeleton inherits Rectangle {
 // One line of a message's details: what it is, and each person or date.
 component MessageDetailRow inherits HorizontalLayout {
     in property <string> label;
+    // The width of the labels' column, which every row shares.
+    in property <length> label-width;
     in property <[string]> values;
     in property <color> label-color;
     in property <color> value-color;
@@ -255,10 +257,11 @@ component MessageDetailRow inherits HorizontalLayout {
     spacing: 12px;
 
     Text {
-        width: 52px;
+        width: root.label-width;
         text: root.label;
         color: root.label-color;
         font-size: TypeScale.secondary;
+        wrap: word-wrap;
         vertical-alignment: top;
     }
     VerticalLayout {
@@ -393,7 +396,17 @@ component MessageDetailsPopup {
         height: root.fitted-height(rows.preferred-height + 2px);
         close-policy: close-on-click-outside;
 
-        Rectangle {
+        card := Rectangle {
+            // The labels line up in one column, as wide as the widest that
+            // shows. It takes at most half of the room, where a longer label
+            // wraps, so that a narrow window keeps the rest for the addresses.
+            property <length> label-width: min(
+                (self.width - 2px - 2 * rows.padding) / 2,
+                max(52px, from-label.preferred-width, date-label.preferred-width,
+                    root.details.to.length > 0 ? to-label.preferred-width : 0px,
+                    root.details.cc.length > 0 ? cc-label.preferred-width : 0px,
+                    root.details.reply_to.length > 0 ? reply-to-label.preferred-width : 0px));
+
             background: AppTheme.surface;
             border-radius: LayoutMetrics.container-radius;
             border-width: 1px;
@@ -402,6 +415,13 @@ component MessageDetailsPopup {
             drop-shadow-offset-y: 6px;
             drop-shadow-color: #00000040;
             clip: true;
+
+            from-label := Text { visible: false; text: @tr("From"); font-size: TypeScale.secondary; }
+            to-label := Text { visible: false; text: @tr("To"); font-size: TypeScale.secondary; }
+            cc-label := Text { visible: false; text: @tr("Cc"); font-size: TypeScale.secondary; }
+            // A label: the addresses Reply sends an answer to.
+            reply-to-label := Text { visible: false; text: @tr("Reply to"); font-size: TypeScale.secondary; }
+            date-label := Text { visible: false; text: @tr("Date"); font-size: TypeScale.secondary; }
 
             ScrollView {
                 x: 1px;
@@ -417,36 +437,40 @@ component MessageDetailsPopup {
                     spacing: 8px;
 
                     MessageDetailRow {
-                        label: @tr("From");
+                        label: from-label.text;
+                        label-width: card.label-width;
                         values: [root.details.from];
                         label-color: root.secondary-text;
                         value-color: root.heading;
                         compact: root.compact;
                     }
                     if root.details.to.length > 0 : MessageDetailRow {
-                        label: @tr("To");
+                        label: to-label.text;
+                        label-width: card.label-width;
                         values: root.details.to;
                         label-color: root.secondary-text;
                         value-color: root.heading;
                         compact: root.compact;
                     }
                     if root.details.cc.length > 0 : MessageDetailRow {
-                        label: @tr("Cc");
+                        label: cc-label.text;
+                        label-width: card.label-width;
                         values: root.details.cc;
                         label-color: root.secondary-text;
                         value-color: root.heading;
                         compact: root.compact;
                     }
                     if root.details.reply_to.length > 0 : MessageDetailRow {
-                        // A label: the addresses Reply sends an answer to.
-                        label: @tr("Reply to");
+                        label: reply-to-label.text;
+                        label-width: card.label-width;
                         values: root.details.reply_to;
                         label-color: root.secondary-text;
                         value-color: root.heading;
                         compact: root.compact;
                     }
                     MessageDetailRow {
-                        label: @tr("Date");
+                        label: date-label.text;
+                        label-width: card.label-width;
                         values: [root.details.date];
                         label-color: root.secondary-text;
                         value-color: root.heading;
