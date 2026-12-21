@@ -717,9 +717,9 @@ export global I18n {
         if (key == "No folder") { return @tr("special folder" => "No folder"); }
         if (key == "Could not read the folders: {}") { return @tr("Could not read the folders: {}", argument); }
         if (key == "Could not choose the folder: {}") { return @tr("Could not choose the folder: {}", argument); }
-        // Adding a Microsoft 365 shared mailbox to an Outlook account.
+        // Adding a shared mailbox to an Outlook or JMAP account.
         if (key == "Enter the shared mailbox's email address.") { return @tr("Enter the shared mailbox's email address."); }
-        if (key == "Only work or school Outlook accounts open shared mailboxes.") { return @tr("Only work or school Outlook accounts open shared mailboxes."); }
+        if (key == "Only work or school Outlook accounts and JMAP accounts open shared mailboxes.") { return @tr("Only work or school Outlook accounts and JMAP accounts open shared mailboxes."); }
         if (key == "That's this account's own address. Enter the shared mailbox's.") { return @tr("That's this account's own address. Enter the shared mailbox's."); }
         if (key == "{} is added already.") { return @tr("{} is added already.", argument); }
         if (key == "{} is already an account on this device. Remove it first to add it as a shared mailbox.") { return @tr("{} is already an account on this device. Remove it first to add it as a shared mailbox.", argument); }
@@ -727,6 +727,9 @@ export global I18n {
         if (key == "Microsoft signed in {} but didn't open {}. Check that it's the mailbox's main address, not an alias, and that this account has Full Access to it.") { return @tr("Microsoft signed in {} but didn't open {}. Check that it's the mailbox's main address, not an alias, and that this account has Full Access to it.", argument, second-argument); }
         if (key == "Microsoft refused to open {}. Check the address, and that this account has Full Access to it.") { return @tr("Microsoft refused to open {}. Check the address, and that this account has Full Access to it.", argument); }
         if (key == "Could not add the shared mailbox: {}") { return @tr("Could not add the shared mailbox: {}", argument); }
+        if (key == "The server doesn't share a mailbox at {} with {}. Check the address, or ask the server's administrator to share it.") { return @tr("The server doesn't share a mailbox at {} with {}. Check the address, or ask the server's administrator to share it.", argument, second-argument); }
+        if (key == "The server doesn't share a mailbox at {} with this account. It shares {}.") { return @tr("The server doesn't share a mailbox at {} with this account. It shares {}.", argument, second-argument); }
+        if (key == "The server shares {} with this account but doesn't let it send from that mailbox. Ask the server's administrator to allow sending from it.") { return @tr("The server shares {} with this account but doesn't let it send from that mailbox. Ask the server's administrator to allow sending from it.", argument); }
         return "";
     }
 
@@ -1769,7 +1772,7 @@ export component AppWindow inherits Window {
     private property <int> settings-sign-in-account: -1;
     // The account whose card Settings shows open, or -1 for none.
     in-out property <int> settings-open-account: -1;
-    // A work Outlook account the sidebar asked to add a shared mailbox to,
+    // An Outlook or JMAP account the sidebar asked to add a shared mailbox to,
     // until Settings shows it.
     private property <int> settings-add-shared-account: -1;
     changed settings_tab => { TabsUi.navigated(); }

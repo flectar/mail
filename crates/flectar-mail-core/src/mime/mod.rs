@@ -42,6 +42,11 @@ pub struct ParsedHeaders {
     /// place of From. Empty when the message names none.
     pub reply_to: Vec<Address>,
     pub date_ms: Option<i64>,
+    /// The date of the topmost Received field: when the last server on the
+    /// way, normally the recipient's own, took the message in (RFC 5322
+    /// section 3.6.7). It is the closest the message comes to recording its
+    /// arrival, as that server adds it on top of any a sender wrote.
+    pub received_ms: Option<i64>,
     /// The Message-IDs of In-Reply-To, then those of References it lacks, in
     /// the order threading looks for them.
     pub references: Vec<String>,
@@ -4145,6 +4150,11 @@ fn parse_headers(msg: &mail_parser::Message) -> ParsedHeaders {
         bcc: collect_addrs(msg.bcc()),
         reply_to: collect_addrs(msg.reply_to()),
         date_ms: msg.date().map(|d| d.to_timestamp() * 1000),
+        received_ms: msg
+            .received_all()
+            .next()
+            .and_then(|received| received.date.as_ref())
+            .map(|date| date.to_timestamp() * 1000),
         references: refs,
         reference_chain,
         is_automated,
@@ -7154,6 +7164,24 @@ mod tests {
         let headers =
             parse_header_block(b"Subject: Now\r\nX-Priority: 1 (Highest)\r\n\r\n").unwrap();
         assert_eq!(headers.importance, Importance::High);
+    }
+
+    #[test]
+    fn the_topmost_received_field_dates_the_arrival() {
+        let headers = parse_header_block(
+            b"Received: from mx.example.net by mail.example.org with LMTP;\r\n \
+              Tue, 15 Dec 2026 10:00:05 +0100\r\n\
+              Received: from sender.example.com by mx.example.net;\r\n \
+              Mon, 14 Dec 2026 09:00:00 +0000\r\n\
+              Date: Sun, 13 Dec 2026 08:00:00 +0000\r\n\
+              Subject: Late\r\n\r\n",
+        )
+        .unwrap();
+        assert_eq!(headers.received_ms, Some(1_797_325_205_000));
+        assert_eq!(headers.date_ms, Some(1_797_148_800_000));
+        // A message that never passed a server records no arrival.
+        let headers = parse_header_block(b"Subject: Draft\r\n\r\n").unwrap();
+        assert_eq!(headers.received_ms, None);
     }
 
     #[test]

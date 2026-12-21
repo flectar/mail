@@ -519,6 +519,8 @@ pub struct SyncCtx {
     pub calendars: crate::caldav::task::CalTasks,
     /// The bodies the reader asked for that couldn't be downloaded (#1116).
     pub body_failures: Arc<super::body_failures::BodyFailures>,
+    /// The push connections of JMAP sign-ins, one for each.
+    pub(crate) push_hubs: Arc<crate::jmap::push::PushHubs>,
 }
 
 #[cfg(test)]
@@ -554,6 +556,7 @@ impl SyncCtx {
             metered: Default::default(),
             calendars,
             body_failures: Default::default(),
+            push_hubs: Default::default(),
         }
     }
 }

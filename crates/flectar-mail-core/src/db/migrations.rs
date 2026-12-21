@@ -133,6 +133,7 @@ const MIGRATIONS: &[Migration] = &[
         "migrations/107_notification_preview_waited.sql"
     )),
     Migration::Plain(include_str!("migrations/108_graph_contacts.sql")),
+    Migration::Plain(include_str!("migrations/109_pop3_retrieved_in.sql")),
 ];
 pub const LATEST_VERSION: i64 = MIGRATIONS.len() as i64;
 
