@@ -62,6 +62,9 @@ const TRY_AGAIN: &str = "Try again";
 const ZOOM_IN: &str = "Zoom in";
 const FIT: &str = "Fit to width";
 const FIND: &str = "Find in message";
+/// The message's text, which the reading pane's focus scope for the
+/// message is labeled with.
+const MESSAGE: &str = "Hello from the preview";
 
 struct Headless {
     window: Rc<MinimalSoftwareWindow>,
@@ -176,6 +179,7 @@ fn a_body_that_failed_to_download_says_so_and_asks_again() {
     let reader = ui.global::<ReaderUi>();
     reader.set_selected_sender("Sender".into());
     reader.set_selected_subject("Hello".into());
+    reader.set_selected_plain_text(MESSAGE.into());
     let email = ui.global::<EmailReader>();
     email.set_available(true);
     email.set_message_id(7);
@@ -201,17 +205,22 @@ fn a_body_that_failed_to_download_says_so_and_asks_again() {
     settle();
     assert!(email.get_find_open());
     assert!(inner_focus_exists(ui.window()));
+    assert!(!focused_in(ui.window(), MESSAGE));
 
     // Offline, it asks for a connection.
     email.set_body_failure("unreachable".into());
     settle();
     assert!(find(ui.window(), UNREACHABLE).is_some());
     // The failure closes find, as its button hides, and the focus leaves
-    // its field.
+    // its field for the message.
     assert!(!email.get_find_open(), "find closes when the failure shows");
     assert!(
         focus_shows(ui.window()),
         "focus isn't left on the hidden field"
+    );
+    assert!(
+        focused_in(ui.window(), MESSAGE),
+        "focus goes back to the message"
     );
 
     // Any other failure only says the message couldn't be downloaded.
