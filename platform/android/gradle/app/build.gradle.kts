@@ -29,6 +29,9 @@ android {
     }
 
     sourceSets["main"].jniLibs.srcDir(repositoryAndroidTarget.dir("gradle-jni"))
+    // Rust embeds Slint's input view in its own DEX. Compile the same source
+    // in the test APK so we can exercise its InputConnection without an account.
+    sourceSets["androidTest"].java.srcDir("../../../../crates/i-slint-backend-android-activity/java")
     sourceSets["main"].res.srcDir(layout.buildDirectory.dir("generated/flectar-res"))
     sourceSets["main"].assets.srcDirs(
         "../../assets",
