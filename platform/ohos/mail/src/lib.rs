@@ -343,6 +343,7 @@ fn run_mail() -> std::result::Result<(), Box<dyn std::error::Error + Send + Sync
             }
         });
     }
+    flectar_mail::platform::configure_installed_fonts(device::lists_installed_fonts());
 
     // Credentials live in the system Asset Store. Debug builds may opt into a
     // plaintext file store on devices where the asset service is unavailable;
