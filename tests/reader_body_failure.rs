@@ -65,6 +65,7 @@ const TRY_AGAIN: &str = "Try again";
 const ZOOM_IN: &str = "Zoom in";
 const FIT: &str = "Fit to width";
 const FIND: &str = "Find in message";
+const MORE: &str = "More message actions";
 /// The message's text, which the reading pane's focus scope for the
 /// message is labeled with.
 const MESSAGE: &str = "Hello from the preview";
@@ -235,6 +236,29 @@ fn ring_width(window: &slint::Window) -> Option<f32> {
     None
 }
 
+/// The focused item's own text for a screen reader, its label or, for a
+/// text field, its value.
+fn focused_text(window: &slint::Window, property: AccessibleStringProperty) -> Option<String> {
+    let focused = WindowInner::from_pub(window)
+        .focus_item
+        .borrow()
+        .upgrade()?;
+    focused
+        .accessible_string_property(property)
+        .map(|text| text.to_string())
+}
+
+/// Tab until the keyboard reaches Try again.
+fn tab_to_try_again(window: &slint::Window) {
+    for _ in 0..400 {
+        press(window, slint::platform::Key::Tab);
+        if focused_in(window, TRY_AGAIN) {
+            return;
+        }
+    }
+    panic!("Tab reaches the button");
+}
+
 fn press(window: &slint::Window, key: slint::platform::Key) {
     let text = SharedString::from(key);
     window.dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
@@ -321,7 +345,20 @@ fn a_body_that_failed_to_download_says_so_and_asks_again() {
     assert_eq!(body_controls(ui.window()), [false, false, false]);
 
     // The button asks again for the open message, for a screen reader too.
-    // The bar also holds a hidden copy of it that measures its width.
+    // The bar also holds a hidden copy of it that measures its width. A
+    // screen reader can press it without focusing it, and the focus, here
+    // on the toolbar's More button, then stays where it is.
+    let more = find_all(ui.window(), MORE)
+        .into_iter()
+        .find(|item| shown(item) && item.is_visible())
+        .expect("More message actions shows");
+    WindowInner::from_pub(ui.window()).set_focus_item(&more, true, FocusReason::TabNavigation);
+    let held = WindowInner::from_pub(ui.window())
+        .focus_item
+        .borrow()
+        .upgrade()
+        .expect("More takes the focus");
+    assert!(!focused_in(ui.window(), MESSAGE));
     for button in find_all(ui.window(), TRY_AGAIN) {
         button.accessible_action(&AccessibilityAction::Default);
         if !asked.borrow().is_empty() {
@@ -331,9 +368,14 @@ fn a_body_that_failed_to_download_says_so_and_asks_again() {
     assert_eq!(*asked.borrow(), [7]);
     settle();
     assert!(find(ui.window(), TRY_AGAIN).is_none());
-    // That press didn't focus the button, so the focus stays on the message,
-    // where closing find put it.
-    assert!(focused_in(ui.window(), MESSAGE));
+    assert!(
+        WindowInner::from_pub(ui.window())
+            .focus_item
+            .borrow()
+            .upgrade()
+            == Some(held),
+        "a press on a button without the focus moves nothing"
+    );
 
     // A pointer press focuses the button too. It goes away as it asks, and
     // its focus goes to the message.
@@ -425,9 +467,49 @@ fn a_body_that_failed_to_download_says_so_and_asks_again() {
         focused_in(ui.window(), MESSAGE),
         "a pointer press's focus goes to the message in reader mode"
     );
+    // The focus is on the message's own scope, the only one labeled with
+    // its text that takes the focus in reader mode, so the ring read is its.
+    assert_eq!(
+        focused_text(ui.window(), AccessibleStringProperty::Label).as_deref(),
+        Some(MESSAGE)
+    );
     assert_eq!(
         ring_width(ui.window()),
         Some(0.0),
         "a pointer press shows no ring"
+    );
+
+    // A press from the keyboard moves the focus there with the ring.
+    email.set_body_failure("failed".into());
+    settle();
+    tab_to_try_again(ui.window());
+    press(ui.window(), slint::platform::Key::Return);
+    assert_eq!(asked.borrow().len(), 7);
+    settle();
+    assert!(find(ui.window(), TRY_AGAIN).is_none());
+    assert_eq!(
+        focused_text(ui.window(), AccessibleStringProperty::Label).as_deref(),
+        Some(MESSAGE),
+        "a keyboard press's focus goes to the message in reader mode"
+    );
+    assert_eq!(
+        ring_width(ui.window()),
+        Some(2.0),
+        "a keyboard press shows the ring"
+    );
+
+    // In the text view the focus goes to the text, after a pointer press too.
+    email.set_reader_mode(false);
+    reader.set_text_mode(true);
+    email.set_body_failure("failed".into());
+    settle();
+    click(ui.window(), &try_again(ui.window()));
+    assert_eq!(asked.borrow().len(), 8);
+    settle();
+    assert!(find(ui.window(), TRY_AGAIN).is_none());
+    assert_eq!(
+        focused_text(ui.window(), AccessibleStringProperty::Value).as_deref(),
+        Some(MESSAGE),
+        "a pointer press's focus goes to the text"
     );
 }
