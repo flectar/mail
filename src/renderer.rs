@@ -10,6 +10,7 @@ mod layout_block;
 #[cfg(test)]
 mod regression;
 mod semantics;
+use crate::email_document::ScannedHtml;
 use crate::message_appearance::{AppearanceDocument, EmailAppearance};
 #[cfg(test)]
 use anyrender::render_to_buffer;
@@ -499,6 +500,14 @@ impl GpuEmailRenderer {
     pub fn prepare_email_html(
         &self,
         html: &str,
+        allow_remote_override: bool,
+    ) -> Result<PreparedEmail, String> {
+        self.prepare_scanned_html(&ScannedHtml::new(html), allow_remote_override)
+    }
+
+    pub fn prepare_scanned_html(
+        &self,
+        html: &ScannedHtml<'_>,
         allow_remote_override: bool,
     ) -> Result<PreparedEmail, String> {
         let _runtime = self
@@ -2645,7 +2654,7 @@ pub(crate) fn render_screenshot_email(
     appearance: EmailAppearance,
 ) -> Result<RenderedEmail, String> {
     let mut email = prepare_email_html_at_with_font_ctx(
-        html,
+        &ScannedHtml::new(html),
         Some(Arc::new(layout_block::EmbeddedPictures)),
         cpu_layout_size(logical_width, INITIAL_HEIGHT, scale_factor, 1.0),
         create_email_font_ctx_with_system_fonts(false),
@@ -2662,7 +2671,7 @@ fn prepare_email_html_with_provider(
     net_provider: Option<Arc<dyn NetProvider>>,
 ) -> Result<PreparedEmail, String> {
     prepare_email_html_at(
-        html,
+        &ScannedHtml::new(html),
         net_provider,
         cpu_layout_size(INITIAL_WIDTH, INITIAL_HEIGHT, 1.0, 1.0),
         EmailAppearance::default(),
@@ -2670,7 +2679,7 @@ fn prepare_email_html_with_provider(
 }
 /// Read a message and lay it out at `size`, as `cpu_layout_size` gives it.
 fn prepare_email_html_at(
-    html: &str,
+    html: &ScannedHtml<'_>,
     net_provider: Option<Arc<dyn NetProvider>>,
     size: (u32, u32, u32, u32, u32),
     appearance: EmailAppearance,
@@ -2690,7 +2699,7 @@ fn prepare_email_html_with_font_ctx(
     font_ctx: parley::FontContext,
 ) -> Result<PreparedEmail, String> {
     prepare_email_html_at_with_font_ctx(
-        html,
+        &ScannedHtml::new(html),
         None,
         cpu_layout_size(INITIAL_WIDTH, INITIAL_HEIGHT, 1.0, 1.0),
         font_ctx,
@@ -2699,14 +2708,14 @@ fn prepare_email_html_with_font_ctx(
 }
 
 fn prepare_email_html_at_with_font_ctx(
-    html: &str,
+    html: &ScannedHtml<'_>,
     net_provider: Option<Arc<dyn NetProvider>>,
     size: (u32, u32, u32, u32, u32),
     font_ctx: parley::FontContext,
     appearance: EmailAppearance,
 ) -> Result<PreparedEmail, String> {
     let started = render_timings_enabled().then(Instant::now);
-    let (html, notice) = crate::email_document::bounded_html(html);
+    let (html, notice) = html.bounded();
     let html = html_parser_input(&html);
     struct PreparationAbort(Option<blitz_traits::net::AbortController>);
     impl Drop for PreparationAbort {
@@ -2776,13 +2785,6 @@ fn prepare_email_html_at_with_font_ctx(
 
 fn collect_plain_text(document: &HtmlDocument) -> String {
     semantics::plain_text(document)
-}
-
-/// Detect network-backed image references without treating ordinary links as
-/// blocked content. This drives the privacy banner; the provider remains the
-/// authoritative enforcement boundary.
-pub fn has_remote_images(html: &str) -> bool {
-    crate::email_document::has_remote_images(html)
 }
 
 /// Mail is `text/html`, which browsers parse as HTML whatever its doctype.
@@ -3011,6 +3013,7 @@ mod tests {
         GpuEmailRenderer, InputModifiers, VelloCpuImageRenderer, paint_scene, prepare_email_html,
         render_prepared_cpu, render_to_buffer,
     };
+    use crate::email_document::ScannedHtml;
     use crate::mail::fixtures;
 
     #[test]
@@ -3250,13 +3253,12 @@ mod tests {
 
     #[test]
     fn remote_image_detection_ignores_links_and_finds_image_sources() {
-        assert!(!super::has_remote_images(
-            r#"<p><a href="https://example.com">Open</a></p>"#
-        ));
-        assert!(super::has_remote_images(
+        let remote = |html| ScannedHtml::new(html).has_remote_images();
+        assert!(!remote(r#"<p><a href="https://example.com">Open</a></p>"#));
+        assert!(remote(
             r#"<img alt="logo" src="https://cdn.example.com/logo.png">"#
         ));
-        assert!(super::has_remote_images(
+        assert!(remote(
             r#"<div style="background-image: url( 'https://cdn.example.com/hero.jpg' )"></div>"#
         ));
     }

@@ -1192,6 +1192,7 @@ export component MailReadingPane inherits FocusScope {
 
     function toggle-reader-mode() {
         EmailReader.reader-mode = !EmailReader.reader-mode;
+        EmailReader.command("reader-mode");
         if EmailReader.reader-mode {
             root.text_mode = false;
             root.source_mode = false;

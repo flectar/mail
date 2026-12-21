@@ -1,6 +1,7 @@
 //! Slint projection for mailbox fixtures and rendered message frames.
 
 use super::*;
+use crate::email_document::ScannedHtml;
 
 /// Account headings and standard mailboxes for fixture rows. Fixtures carry
 /// folder names rather than folder ids, so custom folders are not projected.
@@ -354,11 +355,15 @@ pub(super) fn apply_email(
     html.hash(&mut hash);
     let key = (hash.finish(), allow_remote_images);
     if same_message && email_renderer.borrow().loaded_key == Some(key) {
+        // Reader mode came on just now if the body reads as its preview did.
+        if reader.get_reader_mode() && reader.get_items().row_count() == 0 {
+            publish_reader_items(host, &email_renderer.borrow());
+        }
         return Ok(());
     }
-    let blocked = cfg!(feature = "remote-content")
-        && !allow_remote_images
-        && renderer::has_remote_images(html);
+    let scanned = ScannedHtml::new(html);
+    let blocked =
+        cfg!(feature = "remote-content") && !allow_remote_images && scanned.has_remote_images();
     if same_message && scroll < 0.0 && ui.get_remote_images_blocked() != blocked {
         // The pane measures the banner even while it's hidden, so this is
         // the room it takes or gives back above the text being read. At the
@@ -370,8 +375,6 @@ pub(super) fn apply_email(
     ui.set_selected_source(email.html.as_deref().unwrap_or(&fallback_html).into());
     ui.set_remote_images_blocked(blocked);
     ui.set_email_scroll_y(scroll);
-    // Store readable recovery content before entering any renderer code.
-    ui.set_selected_plain_text(crate::email_document::fallback(html).into());
     let (viewport_width, viewport_height) = email_viewport_size(host);
     let scale = host.window().scale_factor();
     email_renderer
@@ -410,20 +413,21 @@ pub(super) fn apply_email(
     reader.set_images(ModelRc::default());
     let prepare_result = email_renderer
         .borrow()
-        .prepare_email_html(html, allow_remote_images);
+        .prepare_scanned_html(&scanned, allow_remote_images);
     let prepared = match prepare_result {
         Ok(prepared) => prepared,
         Err(error) => {
             email_renderer.borrow_mut().clear();
             clear_reader_projection(host);
+            ui.set_selected_plain_text(scanned.text().into());
             reader.set_notice(error.into());
             ui.set_text_mode(true);
             return Ok(());
         }
     };
     reader.set_available(true);
-    // Publish readable text independently of the raster surface.
-    let plain_text = prepared.plain_text.clone();
+    // Publish readable text before it is painted, for a message that can't be.
+    ui.set_selected_plain_text(prepared.plain_text.as_str().into());
 
     if !use_wgpu {
         // Release the previous tile model before allocating the first
@@ -435,6 +439,7 @@ pub(super) fn apply_email(
         renderer.restore_selection(bookmark);
         renderer.loaded_key = Some(key);
         renderer.set_visible_region(top, height);
+        let layouts = renderer.layout_count;
         let (width, height) = email_viewport_size(host);
         let rendered =
             match renderer.render_cpu(width, height, scale, renderer::PaintExtent::InView) {
@@ -449,12 +454,17 @@ pub(super) fn apply_email(
             };
         reader.set_zoom(renderer.zoom);
         reader.set_width_ratio((renderer.layout_width / width.max(1) as f32).max(1.0));
-        reader.set_items(ModelRc::new(VecModel::from(renderer.reader_items())));
+        // Fitting it to the reader can bring in the sender's styles for
+        // another width, which may hide or show text.
+        if renderer.layout_count != layouts {
+            ui.set_selected_plain_text(renderer.plain_text().into());
+        }
+        publish_reader_items(host, &renderer);
         reader.set_images(ModelRc::new(VecModel::from(renderer.image_placeholders())));
         reader.set_failed_images(renderer.failed_images());
         reader.set_notice(renderer.notice.clone().unwrap_or_default().into());
+        reader.set_revision(renderer.metadata_revision as i32);
         drop(renderer);
-        ui.set_selected_plain_text(plain_text.into());
         update_email_selection(host, email_renderer);
         apply_cpu_frame(host, rendered);
         paint_margin_later(host, email_renderer);
@@ -470,7 +480,6 @@ pub(super) fn apply_email(
     ui.set_email_links(ModelRc::new(VecModel::from(
         links.into_iter().map(slint_email_link).collect::<Vec<_>>(),
     )));
-    ui.set_selected_plain_text(plain_text.into());
     update_email_selection(host, email_renderer);
     host.app()
         .set_render_status(UiMessage::plain("Message ready."));
@@ -579,6 +588,17 @@ pub(crate) fn external_link(url: &str) -> Option<&str> {
     }
 }
 
+/// Hand Reader mode the message as it lists it. Only that mode shows the list,
+/// which holds the message's text over again, so it's made while the mode is on.
+pub(super) fn publish_reader_items(host: &ReaderRef, renderer: &GpuEmailRenderer) {
+    let reader = host.email();
+    reader.set_items(if reader.get_reader_mode() {
+        ModelRc::new(VecModel::from(renderer.reader_items()))
+    } else {
+        ModelRc::default()
+    });
+}
+
 pub(super) fn sync_reader_metadata(host: &ReaderRef, renderer: &Rc<RefCell<GpuEmailRenderer>>) {
     let ui = host.ui();
     let renderer = renderer.borrow();
@@ -612,7 +632,7 @@ pub(super) fn sync_reader_metadata(host: &ReaderRef, renderer: &Rc<RefCell<GpuEm
     }
     reader.set_revision(renderer.metadata_revision as i32);
     reader.set_failed_images(renderer.failed_images());
-    reader.set_items(ModelRc::new(VecModel::from(renderer.reader_items())));
+    publish_reader_items(host, &renderer);
     reader.set_images(ModelRc::new(VecModel::from(renderer.image_placeholders())));
     if let Some(notice) = &renderer.notice {
         reader.set_notice(notice.clone().into());
