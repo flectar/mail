@@ -434,19 +434,32 @@ enum Synced {
     NotBefore(i64),
 }
 
-/// `catch_up` holds the UIDLs the server listed when this worker first
-/// reached it: mail that came in while Flectar Mail wasn't following the
-/// account. Catching up with it stays silent, as IMAP's Inbox baseline and the
-/// Gmail and JMAP live cutoffs keep it.
+/// What a worker found when it first reached the server: mail that came in
+/// while Flectar Mail wasn't following the account. Catching up with it stays
+/// silent, as IMAP's Inbox baseline and the Gmail and JMAP live cutoffs keep
+/// it.
+#[derive(Debug)]
+struct CatchUp {
+    /// When that session signed in.
+    since: i64,
+    /// The UIDLs the server listed then.
+    listed: HashSet<String>,
+}
+
 async fn sync(
     ctx: &SyncCtx,
     config: &AccountConfig,
-    catch_up: &mut Option<HashSet<String>>,
+    catch_up: &mut Option<CatchUp>,
 ) -> std::result::Result<Synced, Failure> {
     let account_id = config.id;
-    let state = ctx
+    let (state, account_created_at) = ctx
         .db
-        .read(move |conn| repo::pop3::sync_state(conn, account_id))
+        .read(move |conn| {
+            Ok((
+                repo::pop3::sync_state(conn, account_id)?,
+                repo::accounts::created_at(conn, account_id)?,
+            ))
+        })
         .await?;
     if let Some(at) = state.next_sign_in_at()
         && at > now_ms()
@@ -471,19 +484,25 @@ async fn sync(
         .await?;
 
     let listing = list(&mut session, config).await?;
-    let catch_up = catch_up
-        .get_or_insert_with(|| listing.iter().map(|message| message.uidl.clone()).collect());
+    let catch_up = catch_up.get_or_insert_with(|| CatchUp {
+        since: signed_in_at,
+        listed: listing.iter().map(|message| message.uidl.clone()).collect(),
+    });
     let known = ctx
         .db
         .read(move |conn| repo::pop3::known_uidls(conn, account_id))
         .await?;
-    let cutoff = config.settings.mail_history.cutoff_ms_at(signed_in_at);
+    let cutoff = history_cutoff(config, &capabilities, signed_in_at);
     let mut planned = plan(&listing, &known, cutoff, signed_in_at);
-    // Mail found by the first complete download is history, not news.
+    // Mail found by the first complete download is history, not news, and so
+    // is mail that reached the server before the account was added.
     let first_synced = state.first_synced_at.is_some();
     for candidate in &mut planned {
-        candidate.live = first_synced && !catch_up.contains(&candidate.uidl);
-        candidate.arrival = first_synced;
+        candidate.news = News {
+            arrival_since: first_synced.then(|| ingest::live_since(account_created_at)),
+            live_since: (!catch_up.listed.contains(&candidate.uidl))
+                .then(|| ingest::live_since(catch_up.since)),
+        };
     }
     let listed: HashSet<String> = listing.iter().map(|message| message.uidl.clone()).collect();
     ctx.db
@@ -566,12 +585,63 @@ struct Candidate {
     /// The message's date, when already known.
     sent_at: Option<i64>,
     attempts: i64,
-    /// Whether it arrived while Flectar Mail followed the account, so that
-    /// it may notify. The session settles it.
-    live: bool,
-    /// Whether it is new mail that rules sort (#238): anything after the
-    /// first complete download. The session settles it.
-    arrival: bool,
+    /// What it counts as once it's here. The session settles it.
+    news: News,
+}
+
+/// Whether a downloaded message is news: new mail that rules sort (#238),
+/// and that may notify when it came while Flectar Mail followed the account.
+/// The session settles that from what the server listed, and the message
+/// from when it reached the server: its topmost Received field, or else its
+/// date. A server may list only its oldest messages until they are
+/// retrieved, as Gmail's does, and so hand over mail from before the account
+/// was added, or from while the app was closed, long after its first listing.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct News {
+    /// Rules sort mail that reached the server from this time on. None until
+    /// the first complete download, whose mail is all history.
+    arrival_since: Option<i64>,
+    /// Mail that reached the server from this time on may notify. None for
+    /// mail the server listed when this worker first reached it.
+    live_since: Option<i64>,
+}
+
+impl News {
+    /// Whether rules sort a message that reached the server at `reached`.
+    fn arrival(self, reached: Option<i64>) -> bool {
+        self.arrival_since
+            .is_some_and(|since| reached.is_none_or(|at| at >= since))
+    }
+
+    /// Whether a message that reached the server at `reached` may notify.
+    fn live(self, reached: Option<i64>) -> bool {
+        self.arrival(reached)
+            && self
+                .live_since
+                .is_some_and(|since| reached.is_none_or(|at| at >= since))
+    }
+}
+
+/// How far back the session downloads: the account's mail history, unless
+/// it can't apply. Mail older than the history stays on the server, which a
+/// server that announces EXPIRE 0 doesn't permit (RFC 2449 section 6.7). Such
+/// a server may also list only its oldest messages until they are retrieved,
+/// as Gmail's lists about 250 at a time, so mail left there would keep newer
+/// mail from ever arriving. Without TOP a message's date is only known once
+/// it is retrieved, and a retrieved message must be kept, so the history
+/// can't apply then either.
+fn history_cutoff(
+    config: &AccountConfig,
+    capabilities: &pop3::Capabilities,
+    now: i64,
+) -> Option<i64> {
+    let dated_ahead = capabilities.top || !capabilities.announced;
+    let may_stay = !capabilities.keeps_no_mail();
+    config
+        .settings
+        .mail_history
+        .cutoff_ms_at(now)
+        .filter(|_| dated_ahead && may_stay)
 }
 
 /// The listed messages to download, newest first. A server numbers its
@@ -618,8 +688,7 @@ fn plan(
             size: message.size,
             sent_at,
             attempts,
-            live: false,
-            arrival: false,
+            news: News::default(),
         });
     }
     candidates
@@ -647,10 +716,6 @@ async fn download(
 ) -> std::result::Result<Downloaded, Failure> {
     let account_id = config.id;
     let deadline = Instant::now() + SESSION_BUDGET;
-    // Without TOP a message's date is only known once it is retrieved, and
-    // a retrieved message must be kept, so the mail history can't apply.
-    let capabilities = session.capabilities();
-    let cutoff = cutoff.filter(|_| capabilities.top || !capabilities.announced);
     let mut downloaded = 0;
     for batch in candidates.chunks(DATE_BATCH) {
         let dates = match cutoff {
@@ -885,15 +950,16 @@ async fn store(
     let path = originals
         .write(&new_original_name(), &raw, "POP3 message")
         .await?;
+    let reached = parsed.headers.received_ms.or(parsed.headers.date_ms);
+    let arrival = candidate.news.arrival(reached);
+    let live = candidate.news.live(reached);
     // Rules on any header read them from the original (#238).
-    let header_fields = candidate.arrival.then(|| crate::mime::header_fields(&raw));
+    let header_fields = arrival.then(|| crate::mime::header_fields(&raw));
     drop(raw);
     let calendar_events = ingest::calendar_parts(&parsed);
     let path_string = path.to_string_lossy().into_owned();
     let uidl = candidate.uidl.clone();
     let size = candidate.size;
-    let live = candidate.live;
-    let arrival = candidate.arrival;
     let committed = ctx
         .db
         .write_durable(move |tx| {
