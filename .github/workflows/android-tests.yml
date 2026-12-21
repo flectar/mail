@@ -2,7 +2,7 @@ name: Android emulator tests
 
 on:
   # The instrumented tests of the Rust library's Java callbacks take a Linux
-  # machine for a quarter of an hour, so a pull request runs them only when it
+  # machine for about twenty minutes, so a pull request runs them only when it
   # changes the app's Java, the Rust library, the Android-specific Rust code,
   # or the Rust code its tested callbacks reach. Main runs them every night
   # through native-platforms.yml, and release builds run them on the signed
@@ -62,9 +62,9 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     env:
-      # The library builds by itself, so it can use every core
+      # The libraries build by themselves, so they can use every core
       # (.cargo/config.toml). Debug info would only make the APK bigger, and
-      # nothing builds this tree again.
+      # nothing else builds this tree.
       CARGO_BUILD_JOBS: "4"
       CARGO_INCREMENTAL: "0"
       CARGO_PROFILE_DEV_DEBUG: "0"

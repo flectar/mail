@@ -172,8 +172,9 @@ run the Apple lints workflow on it by hand.
 Android's instrumented tests run its Rust library's Java callbacks on an
 emulator. A pull request runs them when it changes the Android host or the
 Android-specific Rust code those tests reach, as the paths list in
-`.github/workflows/android-tests.yml` says, with a debug build of the library
-for the emulator's x86_64 on the app's target API level. Main runs them every
+`.github/workflows/android-tests.yml` says, with debug builds of the app's
+libraries for the emulator's x86_64, made by the release builds' own script,
+on the app's target API level. Main runs them every
 night, and release builds run them on the signed arm64 library.
 
 New platforms start at tier 3. A maintainer may promote a platform once it has

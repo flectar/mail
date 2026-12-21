@@ -64,8 +64,8 @@ Both Android release workflows run these tests on the API 30 Google APIs x86_64
 image, which supports ARM64 translation, and retain the instrumentation reports.
 Pull requests that change the Android host or the Android-specific Rust code
 those tests reach, and main every night, run them on the API 36 default x86_64
-image with a debug build of the library for x86_64
-(`.github/workflows/android-tests.yml`). API 36 is the app's target, so its
+image with debug builds of the app's libraries for x86_64, made by the release
+builds' own script (`.github/workflows/android-tests.yml`). API 36 is the app's target, so its
 code for the newest systems runs there.
 
 `NativeCallbacksTest` invokes all five native callbacks through the real
