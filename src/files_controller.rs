@@ -167,9 +167,13 @@ pub(crate) fn register(
                 if p.phase == 0 {
                     String::new()
                 } else if p.total > 0 {
-                    format!("{phase} · {} of {}", size(p.done), size(p.total))
+                    format!(
+                        "{phase} · {} of {}",
+                        crate::number_format::bytes(p.done),
+                        crate::number_format::bytes(p.total)
+                    )
                 } else {
-                    format!("{phase} · {}", size(p.done))
+                    format!("{phase} · {}", crate::number_format::bytes(p.done))
                 }
                 .into(),
             );
@@ -459,7 +463,7 @@ pub(crate) fn register(
                                     action: format!("#{} · {} · {}",r.id,r.action,r.description).into(),
                                     state: r.state.into(),
                                     error: r.error.into(),
-                                    bytes: if r.bytes>0 {size(r.bytes).into()}else{slint::SharedString::default()},
+                                    bytes: if r.bytes>0 {crate::number_format::bytes(r.bytes).into()}else{slint::SharedString::default()},
                                 })
                                 .collect::<Vec<_>>(),
                         )));
@@ -544,16 +548,6 @@ fn reset_profile(ui: &FilesUi) {
     ui.set_quota_fraction(-1.0);
     ui.set_status("".into());
 }
-fn size(bytes: u64) -> String {
-    if bytes < 1024 {
-        format!("{bytes} B")
-    } else if bytes < 1024 * 1024 {
-        format!("{:.1} KB", bytes as f64 / 1024.)
-    } else {
-        format!("{:.1} MB", bytes as f64 / (1024. * 1024.))
-    }
-}
-
 struct Snapshot {
     rows: Vec<FileRow>,
     accounts: Vec<String>,
@@ -625,17 +619,30 @@ fn stored_kind(directory: bool, name: &str, media_type: Option<&str>) -> (&'stat
     }
 }
 
-/// Words the listed files' days again after the date formats changed.
-pub(crate) fn refresh_dates(app: &AppWindow) {
+/// A file's size in the UI language, from the bytes its row keeps. A
+/// folder, or a file whose storage doesn't say, has none.
+fn size_words(bytes: &str) -> SharedString {
+    bytes
+        .parse()
+        .map(crate::number_format::bytes)
+        .unwrap_or_default()
+        .into()
+}
+
+/// Words the listed files' sizes and days again after the language or the
+/// date formats changed.
+pub(crate) fn refresh_words(app: &AppWindow) {
     let rows = app.global::<FilesUi>().get_rows();
     let formats = date_format::current();
     let today = chrono::Local::now().date_naive();
     for index in 0..rows.row_count() {
         if let Some(mut row) = rows.row_data(index) {
             let (day, date) = modified_words(&formats, &row.iso_date, today);
-            if row.day != day || row.date != date {
+            let size = size_words(&row.bytes);
+            if row.day != day || row.date != date || row.size != size {
                 row.day = day;
                 row.date = date;
+                row.size = size;
                 rows.set_row_data(index, row);
             }
         }
@@ -659,7 +666,7 @@ impl Snapshot {
                     .into(),
                     name: a.filename.clone().into(),
                     detail: format!("{} · {}", a.sender, a.subject).into(),
-                    size: size(a.size).into(),
+                    bytes: a.size.to_string().into(),
                     iso_date: chrono::DateTime::from_timestamp_millis(a.date)
                         .map(|date| iso_day(date.with_timezone(&chrono::Local)))
                         .unwrap_or_default()
@@ -685,7 +692,11 @@ impl Snapshot {
                         name: n.name.clone().into(),
                         kind: kind.into(),
                         format: format.into(),
-                        size: n.size.map(size).unwrap_or_default().into(),
+                        bytes: n
+                            .size
+                            .map(|size| size.to_string())
+                            .unwrap_or_default()
+                            .into(),
                         iso_date: n
                             .modified
                             .as_deref()
@@ -774,6 +785,7 @@ impl Snapshot {
         let today = chrono::Local::now().date_naive();
         for row in &mut self.rows {
             (row.day, row.date) = modified_words(&formats, &row.iso_date, today);
+            row.size = size_words(&row.bytes);
         }
         // Reuse Mail's reconciliation so appending pages retains the viewport
         // and existing row delegates instead of rebuilding the entire list.
@@ -951,10 +963,7 @@ mod tests {
         }
     }
 
-    /// The line under a stored file's name, in the words of
-    /// ui/file-words.slint.
-    #[test]
-    fn a_row_says_what_a_file_is_and_when_it_changed() {
+    fn headless_app() -> AppWindow {
         use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
         struct Headless(Rc<MinimalSoftwareWindow>);
         impl slint::platform::Platform for Headless {
@@ -966,7 +975,45 @@ mod tests {
         }
         let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
         slint::platform::set_platform(Box::new(Headless(window))).unwrap();
-        let app = AppWindow::new().unwrap();
+        AppWindow::new().unwrap()
+    }
+
+    /// A row keeps its size in bytes, to write it in the UI language again
+    /// when that changes.
+    #[test]
+    fn sizes_follow_the_ui_language() {
+        let app = headless_app();
+        let ui = app.global::<FilesUi>();
+        crate::number_format::set_language("en");
+        let row = |bytes: &str| FileRow {
+            bytes: bytes.into(),
+            size: size_words(bytes),
+            ..Default::default()
+        };
+        // A folder has no size.
+        ui.set_rows(ModelRc::new(VecModel::from(vec![
+            row("1536"),
+            row("2576980378"),
+            row(""),
+        ])));
+        let sizes = || {
+            let rows = ui.get_rows();
+            (0..rows.row_count())
+                .map(|index| rows.row_data(index).unwrap().size.to_string())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(sizes(), ["1.5\u{a0}kB", "2.4\u{a0}GB", ""]);
+        crate::number_format::set_language("fr");
+        refresh_words(&app);
+        assert_eq!(sizes(), ["1,5\u{a0}ko", "2,4\u{a0}Go", ""]);
+        crate::number_format::set_language("en");
+    }
+
+    /// The line under a stored file's name, in the words of
+    /// ui/file-words.slint.
+    #[test]
+    fn a_row_says_what_a_file_is_and_when_it_changed() {
+        let app = headless_app();
         slint::select_bundled_translation("en").unwrap();
         let words = app.global::<crate::FileWords>();
         let formats = DateFormats::english(HourCycle::Twelve);

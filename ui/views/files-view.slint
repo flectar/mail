@@ -23,6 +23,9 @@ import { FileDay, FileWords } from "../file-words.slint";
 
 export struct FileRow {
     identity: string, name: string, size: string, directory: bool,
+    // The bytes `size` writes out, kept to write them again in another
+    // language. Empty for a folder, or a file whose storage doesn't say.
+    bytes: string,
     // Who sent a file from mail, and under which subject.
     detail: string,
     // A stored file says what it is and when it last changed instead, in
