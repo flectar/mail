@@ -9,7 +9,13 @@ authors.
 Slint 1.19 is copyright © SixtyFPS GmbH and Slint contributors. Flectar Mail
 uses Slint under the `GPL-3.0-only` option offered by the Slint crates. The
 license text is in [`LICENSES/GPL-3.0-only.txt`](LICENSES/GPL-3.0-only.txt), and
-the upstream source is <https://github.com/slint-ui/slint>. The locally patched
+the upstream source is <https://github.com/slint-ui/slint>. The iPhone and iPad
+app uses Slint under the `LicenseRef-Slint-Royalty-free-2.0` option instead,
+the Slint Royalty-free Desktop, Mobile, and Web Applications License, because
+the GPL doesn't allow the terms of Apple's App Store. Its text is in
+[`LICENSES/LicenseRef-Slint-Royalty-free-2.0.md`](LICENSES/LicenseRef-Slint-Royalty-free-2.0.md),
+and [`LICENSING.md`](LICENSING.md#additional-permissions) gives the permission
+that combines it with Flectar Mail's code. The locally patched
 `i-slint-backend-winit` 1.19.1 crate retains its upstream license texts in
 [`crates/i-slint-backend-winit/LICENSES`](crates/i-slint-backend-winit/LICENSES).
 Its Wayland file drop patch, source checksum, and removal condition are
@@ -17,8 +23,8 @@ documented in [`patches/slint-winit/README.md`](patches/slint-winit/README.md).
 The locally patched `i-slint-backend-android-activity` 1.19.1 crate likewise
 retains its upstream license texts in
 [`crates/i-slint-backend-android-activity/LICENSES`](crates/i-slint-backend-android-activity/LICENSES),
-and its patches, Back as a close request, the text menu of read-only text, and
-a touch held back outside an open popup, are documented in
+and its patches for Back, read-only text menus, touches outside popups,
+text composition and keyboard event ordering are documented in
 [`patches/slint-android-activity/README.md`](patches/slint-android-activity/README.md).
 The locally patched `i-slint-renderer-software` 1.19.1 crate retains its
 upstream license texts in
@@ -282,6 +288,14 @@ from [android/android-test](https://github.com/android/android-test), under
 Apache-2.0. The license text is included in
 [`LICENSES/Apache-2.0.txt`](LICENSES/Apache-2.0.txt). These dependencies are
 included only in the test APK, not the application APK.
+
+## Mail providers
+
+The [provider icons](ui/icons/brand/README.md) identify services that
+Flectar Mail can connect to. Third-party names and marks belong to their
+respective owners. Their appearance does not imply affiliation or endorsement.
+Zoho and Zoho Mail are trademarks of Zoho Corporation Private Limited and/or
+its affiliates.
 
 ## Screenshot examples
 

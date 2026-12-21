@@ -3,6 +3,7 @@
 import argparse
 import os
 from pathlib import Path
+import re
 import shutil
 import struct
 import subprocess
@@ -34,37 +35,77 @@ NATIVE_METHODS = {
     "ReminderReceiver": ("nativeRemind",),
 }
 
+NATIVE_ENTRY = "ANativeActivity_onCreate"
 REQUIRED_EXPORTS = {
-    "ANativeActivity_onCreate",
+    NATIVE_ENTRY,
     *(f"Java_com_flectar_mail_{class_name}_{method}"
       for class_name, methods in NATIVE_METHODS.items() for method in methods),
 }
 
+# The app in Flectar Mail's own look and in the Material look. A process loads
+# one of the two (FlectarApplication), so each has every export.
+APP_LIBRARIES = ("libflectar_mail_android.so", "libflectar_mail_android_look.so")
+# What NativeActivity starts, which passes the start on to the loaded one of
+# those two (platform/android/entry.c).
+ENTRY_LIBRARY = "libflectar_mail_entry.so"
 
-def verify_jni_exports(data, name):
-    # Inspect the dynamic symbol table: strings or a debug symbol table do not
-    # prove that ART can find these functions after release stripping/LTO.
-    readelf = os.environ.get("READELF") or shutil.which("llvm-readelf") or shutil.which("readelf")
-    if not readelf:
+
+def readelf(data, table):
+    tool = os.environ.get("READELF") or shutil.which("llvm-readelf") or shutil.which("readelf")
+    if not tool:
         raise ValueError("JNI verification requires llvm-readelf or readelf (or set READELF)")
     with tempfile.TemporaryDirectory(prefix="flectar-jni-") as directory:
         library = Path(directory) / "library.so"
         library.write_bytes(data)
-        result = subprocess.run(
-            [readelf, "--dyn-syms", "--wide", str(library)],
+        return subprocess.run(
+            [tool, table, "--wide", str(library)],
             check=True, capture_output=True, text=True,
             env={**os.environ, "LC_ALL": "C"},
-        )
+        ).stdout
+
+
+def verify_exports(data, name, required):
+    # Inspect the dynamic symbol table: strings or a debug symbol table do not
+    # prove that ART can find these functions after release stripping/LTO.
     exported = set()
-    for line in result.stdout.splitlines():
+    for line in readelf(data, "--dyn-syms").splitlines():
         fields = line.split()
         if (len(fields) >= 8 and fields[3] == "FUNC"
                 and fields[4] in {"GLOBAL", "WEAK"}
                 and fields[5] in {"DEFAULT", "PROTECTED"} and fields[6] != "UND"):
             exported.add(fields[7])
-    missing = REQUIRED_EXPORTS - exported
+    missing = required - exported
     if missing:
         raise ValueError(f"{name}: missing native exports: {', '.join(sorted(missing))}")
+
+
+def verify_jni_exports(data, name):
+    verify_exports(data, name, REQUIRED_EXPORTS)
+
+
+def verify_soname(data, name):
+    # The entry asks Android's loader which of the app's libraries is loaded,
+    # by the names of their files. The loader knows a loaded library by its
+    # SONAME, and rustc gives a library none unless asked.
+    expected = name.rsplit("/", 1)[-1]
+    found = re.search(r"\(SONAME\).*\[(.*)\]", readelf(data, "--dynamic"))
+    if not found or found[1] != expected:
+        raise ValueError(
+            f"{name}: SONAME is {found[1] if found else 'missing'}, expected {expected}")
+
+
+def verify_app_libraries(archive, abi):
+    names = {library: f"lib/{abi}/{library}" for library in (*APP_LIBRARIES, ENTRY_LIBRARY)}
+    missing = sorted(set(names.values()) - set(archive.namelist()))
+    if missing:
+        raise ValueError(f"{abi}: missing {', '.join(missing)}")
+    for library, name in names.items():
+        data = archive.read(name)
+        verify_soname(data, name)
+        if library == ENTRY_LIBRARY:
+            verify_exports(data, name, {NATIVE_ENTRY})
+        else:
+            verify_jni_exports(data, name)
 
 
 def verify_elf(data, name):
@@ -105,8 +146,9 @@ def verify_apk(path):
             if name.startswith("lib/") and name.endswith(".so"):
                 verify_elf(archive.read(name), name)
         for app in app_libraries:
-            verify_jni_exports(archive.read(app), app)
-    print("PASS: native libraries include JNI exports, PDFium and licenses, with 16 KiB ELF alignment")
+            verify_app_libraries(archive, app.split("/")[1])
+    print("PASS: native libraries include both looks with their JNI exports, PDFium and licenses, "
+          "with 16 KiB ELF alignment")
 
 
 if __name__ == "__main__":

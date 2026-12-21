@@ -47,6 +47,11 @@ pub enum CoreError {
     /// again gets the same answer.
     #[error("exchange error: {0}")]
     ExchangeRefused(String),
+    /// Only an explicit rejection of AUTH, before MAIL FROM, is eligible.
+    #[error("smtp error: {detail}")]
+    SmtpAuthPolicy { detail: String, refresh: bool },
+    #[error("Microsoft needs permission to {0}")]
+    NeedsSendPermission(crate::SendPermission),
     #[error("send status uncertain: {0}")]
     SendUncertain(String),
     #[error("smtp error: {0}")]
@@ -111,8 +116,9 @@ impl CoreError {
             CoreError::Jmap(_) => "jmap",
             CoreError::Pop3(_) => "pop3",
             CoreError::Exchange(_) | CoreError::ExchangeRefused(_) => "exchange",
+            CoreError::NeedsSendPermission(_) => "needs_send_permission",
             CoreError::SendUncertain(_) => "send_uncertain",
-            CoreError::Smtp(_) => "smtp",
+            CoreError::Smtp(_) | CoreError::SmtpAuthPolicy { .. } => "smtp",
             CoreError::Tls(_) | CoreError::CertificateNameMismatch(_) => "tls",
             CoreError::Auth(_) => "auth",
             CoreError::NeedsReauth => "needs_reauth",

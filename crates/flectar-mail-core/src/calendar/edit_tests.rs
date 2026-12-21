@@ -542,6 +542,14 @@ fn occurrences_changed_apart_get_the_reminders_too() {
     assert_eq!(leads(found.series.as_deref().unwrap()), [5]);
     assert_eq!(found.occurrences.len(), 1);
     assert_eq!(leads(&found.occurrences[0].1), [5]);
+    // The same new alarm in each, by its UID, as JSCalendar keeps one alert
+    // of the series for its occurrences.
+    let uids: Vec<String> = lines(&out)
+        .into_iter()
+        .filter(|line| line.starts_with("UID:") && line != "UID:a@example.com")
+        .collect();
+    assert_eq!(uids.len(), 2, "{out}");
+    assert_eq!(uids[0], uids[1]);
 }
 
 #[test]
@@ -709,7 +717,7 @@ fn a_snooze_brings_the_reminder_back_by_an_alarm_of_its_own() {
     // It reminds then, before the alarm at the start.
     let reminding = |raw: &str| {
         crate::calendar::alarms::parse(raw)
-            .of(None)
+            .of(None, None)
             .unwrap()
             .into_iter()
             .filter_map(|alarm| {
@@ -759,7 +767,7 @@ fn a_snooze_of_one_occurrence_of_a_series_goes_on_the_series_as_thunderbird_writ
     // The reminder of the occurrence, as a device reads the copy.
     let reminds = |raw: &str| {
         let alarm = crate::calendar::alarms::parse(raw)
-            .of(Some(day_three))
+            .of(Some(day_three), None)
             .unwrap()
             .remove(0);
         let first = alarm.first(day_three, day_three);
@@ -1652,6 +1660,7 @@ fn a_description_goes_back_as_html_only_where_it_keeps_its_text() {
             editor: Some(html_patch(html)),
             ..Default::default()
         }),
+        schedule: false,
     };
     let override_description = |raw: &str| {
         parse_ics(raw)

@@ -39,7 +39,7 @@ struct Run {
     imap: HashMap<i64, ImapSource>,
     jmap: HashMap<i64, jmap::client::ConnectedClient>,
     gmail: HashMap<i64, sync::gmail::Uploader>,
-    exchange: HashMap<i64, crate::exchange::Client>,
+    exchange: HashMap<i64, sync::exchange::Mailbox>,
     /// The originals written to the accounts that keep their mail on this
     /// device, ahead of the transactions that refer to them.
     originals: HashMap<i64, crate::mail_files::Originals>,
@@ -87,6 +87,13 @@ impl crate::Core {
                         "{} is a folder for other folders",
                         folder.path
                     )));
+                }
+                // Graph's create-message endpoint creates drafts. It can't
+                // preserve an imported message as received or sent mail.
+                if repo::accounts::protocol(&tx, folder.account_id)? == Some(MailProtocol::Graph) {
+                    return Err(CoreError::Other(
+                        "Copying messages from another account into a Microsoft Graph mailbox isn't supported.".into(),
+                    ));
                 }
                 let mut started = 0;
                 for mut source in transfer_sources(&tx, &target)? {
@@ -390,7 +397,9 @@ impl crate::Core {
                 MailProtocol::Pop3 | MailProtocol::Local => {
                     return Err(CoreError::NotFound("the message's original".into()));
                 }
-                MailProtocol::Exchange => self.fetch_from_exchange(run, source).await?,
+                MailProtocol::Exchange | MailProtocol::Graph => {
+                    self.fetch_from_exchange(run, source).await?
+                }
             },
         };
         if raw.len() > crate::MAX_CACHED_MESSAGE_BYTES {
@@ -485,13 +494,9 @@ impl crate::Core {
             std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
             std::collections::hash_map::Entry::Vacant(entry) => {
                 let config = self.folder_account_config(source.account_id).await?;
-                let secret = crate::accounts::credentials::load_async(
-                    self.credentials.clone(),
-                    config.id,
-                    crate::accounts::credentials::Slot::Password,
+                entry.insert(
+                    jmap::client::connect_signed_in(&self.db, &self.credentials, &config).await?,
                 )
-                .await?;
-                entry.insert(jmap::client::connect(&config, &secret).await?)
             }
         };
         jmap::sync::download_message_bounded(client, &blob_id).await
@@ -506,7 +511,7 @@ impl crate::Core {
             std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
             std::collections::hash_map::Entry::Vacant(entry) => {
                 let config = self.folder_account_config(source.account_id).await?;
-                entry.insert(sync::exchange::connect(&self.sync_ctx(), &config).await?)
+                entry.insert(sync::exchange::Mailbox::open(&self.sync_ctx(), &config).await?)
             }
         };
         sync::exchange::download(client, &ews_id, source.size).await
@@ -568,7 +573,8 @@ impl crate::Core {
             MailProtocol::Imap
             | MailProtocol::Jmap
             | MailProtocol::Gmail
-            | MailProtocol::Exchange => {
+            | MailProtocol::Exchange
+            | MailProtocol::Graph => {
                 match self
                     .upload_to_folder(
                         &mut run.uploads,
@@ -608,7 +614,10 @@ impl crate::Core {
             return Ok(());
         };
         match source.protocol {
-            MailProtocol::Imap | MailProtocol::Jmap | MailProtocol::Exchange => {
+            MailProtocol::Imap
+            | MailProtocol::Jmap
+            | MailProtocol::Exchange
+            | MailProtocol::Graph => {
                 let account_id = source.account_id;
                 let queued = self
                     .db

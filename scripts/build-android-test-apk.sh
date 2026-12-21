@@ -85,17 +85,8 @@ fi
 export ANDROID_HOME="$android_sdk"
 export CARGO_TARGET_DIR="$target_dir"
 
-cargo build \
-  --locked \
-  --manifest-path "$project_dir/platform/android/Cargo.toml" \
-  --target aarch64-linux-android \
-  --release \
-  --lib
-
-native_lib="$target_dir/aarch64-linux-android/release/libflectar_mail_android.so"
 jni_dir="$target_dir/android/gradle-jni/arm64-v8a"
-mkdir -p "$jni_dir"
-cp "$native_lib" "$jni_dir/libflectar_mail_android.so"
+bash "$project_dir/scripts/build-android-libraries.sh" "$toolchain" "$jni_dir"
 python3 "$project_dir/scripts/stage-pdfium.py" android-arm64 "$jni_dir" \
   --cache "$target_dir/pdfium-downloads"
 

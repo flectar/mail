@@ -1,4 +1,5 @@
 //! Shared bounded file decoding used by Mail attachment dialogs and Files.
+use crate::ui_message::UiMessage;
 use image::{ImageDecoder, metadata::Orientation};
 use std::sync::Arc;
 // Cancelling spawn_blocking does not stop an active decoder. Keep admission
@@ -8,6 +9,8 @@ static THUMBNAIL_SLOT: tokio::sync::Semaphore = tokio::sync::Semaphore::const_ne
 type Result<T> = std::result::Result<T, String>;
 pub(crate) enum Preview {
     Text(String),
+    /// What is shown instead of a preview, written out on the UI thread.
+    Notice(UiMessage),
     Image(Vec<u8>, u32, u32),
     Pdf(Arc<Vec<u8>>, crate::pdf_preview::Page),
 }
@@ -55,9 +58,9 @@ pub(crate) async fn preview(data: Vec<u8>, media: &str, name: &str) -> Result<Pr
     }
     if media.starts_with("image/") && media != "image/svg+xml" {
         if data.len() > 16 * 1024 * 1024 {
-            return Ok(Preview::Text(
-                "This image is too large to preview. Download it to view locally.".into(),
-            ));
+            return Ok(Preview::Notice(UiMessage::plain(
+                "This image is too large to preview. Download it to view locally.",
+            )));
         }
         return decode_image(move || {
             let image = decode_within(
@@ -80,7 +83,9 @@ pub(crate) async fn preview(data: Vec<u8>, media: &str, name: &str) -> Result<Pr
     {
         return Ok(Preview::Text(String::from_utf8_lossy(&data).into_owned()));
     }
-    Ok(Preview::Text("Preview is available for PDF, images and text files. Download this file to view it in a local application.".into()))
+    Ok(Preview::Notice(UiMessage::plain(
+        "Preview is available for PDF, images and text files. Download this file to view it in a local application.",
+    )))
 }
 
 /// A picture preview holds at most as many pixels as one of 1800 by 1400, about
@@ -225,6 +230,10 @@ mod tests {
             Ok(Preview::Text(text)) => text,
             _ => String::new(),
         };
+        let notice = |result: Result<Preview>| match result {
+            Ok(Preview::Notice(message)) => message.key(),
+            _ => "",
+        };
         runtime.block_on(async {
             // An image decoder, not PDFium, rejects it.
             let image = preview(pdf.clone(), "image/png", "photo.png").await;
@@ -241,7 +250,7 @@ mod tests {
                 ("application/octet-stream", "report.bin"),
                 ("application/octet-stream", ""),
             ] {
-                let shown = text(preview(pdf.clone(), media, name).await);
+                let shown = notice(preview(pdf.clone(), media, name).await);
                 assert!(
                     shown.starts_with("Preview is available for PDF"),
                     "{media} {name}"

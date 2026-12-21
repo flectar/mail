@@ -37,7 +37,7 @@ strip = "symbols"
 name = "flectar-mail-android"
 version = "0.1.0"
 edition = "2024"
-rust-version = "1.95"
+rust-version = "1.97"
 license = "AGPL-3.0-only"
 repository = "https://github.com/flectar/mail"
 homepage = "https://flectar.com"
@@ -45,6 +45,12 @@ publish = false
 
 [lib]
 crate-type = ["cdylib"]
+
+[features]
+# The app in the Material look. The package holds it as a second library
+# beside the app in Flectar Mail's own look
+# (scripts/build-android-libraries.sh).
+look-material = ["flectar-mail/look-material"]
 
 [dependencies]
 flectar-mail = { path = "../..", default-features = false, features = ["remote-content"] }

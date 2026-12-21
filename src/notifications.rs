@@ -31,6 +31,7 @@ use std::{
 
 use flectar_mail_core::{
     Core,
+    db::repo::notifications::PREVIEW_WAIT_MS,
     events::CoreEvent,
     models::{ActionKind, ActionTarget, MailGrouping, PerformActionArgs, now_ms},
 };
@@ -463,6 +464,9 @@ pub(crate) enum Request {
     /// Join button joins, as the window opens links.
     #[cfg_attr(not(any(desktop, background_checks)), allow(dead_code))]
     OpenLink(String),
+    /// Open mailto links the system handed the app, as the desktop's link
+    /// handler opens them.
+    OpenMailLinks(Vec<String>),
 }
 
 type RequestHandler = Arc<dyn Fn(Request) + Send + Sync>;
@@ -725,6 +729,7 @@ fn core_opened(runtime: &tokio::runtime::Handle, core: &Arc<Core>) {
 #[cfg(background_checks)]
 pub(crate) fn app_became_active() {
     flectar_mail_core::foreground::set_in_front(true);
+    crate::system_look::came_to_front();
     FORGET_WHEN_THE_WINDOW_OPENS.store(true, Ordering::Relaxed);
     let ready = ERRANDS
         .lock()
@@ -741,6 +746,7 @@ pub(crate) fn app_became_active() {
 #[cfg(background_checks)]
 pub(crate) fn app_left_the_front() {
     flectar_mail_core::foreground::set_in_front(false);
+    crate::system_look::left_the_front();
 }
 
 /// The app came to the front before the window's store opened.
@@ -846,6 +852,12 @@ pub(crate) fn raise(activation_token: Option<String>) {
 #[cfg_attr(not(all(linux_desktop, feature = "flatpak")), allow(dead_code))]
 pub(crate) fn quit() {
     request(Request::Quit);
+}
+
+/// Open mailto links in the composer, from any thread. They wait for the
+/// window, like the click that launched the app.
+pub(crate) fn open_mail_links(links: Vec<String>) {
+    request(Request::OpenMailLinks(links));
 }
 
 /// Take the requests from now on, starting with the ones that waited.
@@ -1008,6 +1020,11 @@ fn dispatch_through(
                 pruned_at = Some(tokio::time::Instant::now());
             }
             let wait = dispatch(&core, host.as_deref(), &window).await;
+            // A preview wait postpones a notification by at most two seconds.
+            // Keep a flush unfinished until the next pass has shown it, so a
+            // background check doesn't report done before its notification is up.
+            let preview_pending = wait
+                .is_some_and(|wait| wait <= Duration::from_millis(PREVIEW_WAIT_MS.unsigned_abs()));
             let mut counting = false;
             if let Some(host) = host.as_deref()
                 && host.controls().badge
@@ -1034,13 +1051,20 @@ fn dispatch_through(
                 host.checks_wanted(wanted);
                 told_wanted = Some(wanted);
             }
-            flushed = flushing;
-            FLUSHES_SERVED.send_replace(flushed);
+            if !preview_pending {
+                flushed = flushing;
+                FLUSHES_SERVED.send_replace(flushed);
+            }
             tokio::select! {
                 event = next_event(&mut events) => match event {
                     Event::NewMail => {}
                     Event::MailChanged => {
-                        tokio::time::sleep(WITHDRAW_SETTLE).await;
+                        // A body landing while a preview wait is pending makes
+                        // the notification due now; don't hold it for the
+                        // withdraw settle.
+                        if !preview_pending {
+                            tokio::time::sleep(WITHDRAW_SETTLE).await;
+                        }
                         drain_changes(&mut events);
                         withdraw(&core, host.as_deref(), Withdraw::Stale).await;
                     }

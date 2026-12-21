@@ -21,6 +21,7 @@ mod message_spelling;
 mod photos;
 mod placeholders;
 mod plain_text;
+mod suggestions;
 pub(crate) use message_spelling::spelling_changed;
 use message_spelling::{MessageSpelling, apply_spelling_state};
 use photos::MessagePhotos;
@@ -89,7 +90,11 @@ pub(super) struct ComposeSession {
     pub(super) document: RefCell<RichComposeDocument>,
     pub(super) editor: RefCell<LazyComposeEditor>,
     contacts: RefCell<Vec<Address>>,
+    contact_lookup: company_directory::Lookup,
     pub(super) intent: RefCell<ComposeIntent>,
+    /// Keeps the saved draft this composer edits open, so that the files it
+    /// opened stay for its own save when an agent replaces them (#1023).
+    draft_hold: RefCell<Option<flectar_mail_core::DraftHold>>,
     /// The original a reply or forward carries below the editor.
     quote: RefCell<Option<ComposeQuote>>,
     /// Draws the original read-only while it is shown, as the reader does.
@@ -485,6 +490,13 @@ pub(super) fn accounts_changed(app: &AppWindow) {
             let kept = (0..accounts.row_count())
                 .filter_map(|index| accounts.row_data(index))
                 .any(|account| account.id == ui.get_account_id());
+            let id = ui.get_account_id();
+            if !kept
+                || (suggestions::enabled(&ui.get_accounts(), id)
+                    && !suggestions::enabled(&accounts, id))
+            {
+                session.clear_contacts(&ui);
+            }
             ui.set_accounts(accounts);
             if kept || session.disposed.get() {
                 continue;
@@ -502,14 +514,39 @@ pub(super) fn accounts_changed(app: &AppWindow) {
     });
 }
 
+/// The composers that wait for one of the sends `action_ids` close, and the
+/// main window follows the messages instead. Returns each send and its draft.
+pub(super) fn hand_over_sends(action_ids: &[i64]) -> Vec<(i64, i64)> {
+    with_composers(|composers| {
+        let sessions = composers.sessions.borrow().clone();
+        sessions
+            .iter()
+            .filter_map(|session| {
+                let action_id = session.send_action.get()?;
+                let draft_id = session.intent.borrow().draft_id?;
+                action_ids.contains(&action_id).then(|| {
+                    session.send_action.set(None);
+                    if let Some(host) = session.host() {
+                        host.ui().set_sending(false);
+                    }
+                    session.dispose();
+                    (action_id, draft_id)
+                })
+            })
+            .collect()
+    })
+    .unwrap_or_default()
+}
+
 /// Open the draft `draft_id` again, as when its sending was taken back.
 pub(super) fn reopen_draft(draft_id: i64) {
     with_composers(|composers| {
         let (Some(app), Some(core)) = (composers.app.upgrade(), composers.core()) else {
             return;
         };
-        match composers.runtime.block_on(core.get_draft(draft_id)) {
-            Ok(draft) => composers.show_draft(&app, draft),
+        // The hold lasts until the composer holds the draft itself.
+        match composers.runtime.block_on(core.draft_to_edit(draft_id)) {
+            Ok((draft, _opening)) => composers.show_draft(&app, draft),
             Err(error) => {
                 app.set_render_status(UiMessage::detail("Could not open draft: {}", error));
             }
@@ -614,7 +651,7 @@ pub(super) fn main_window_suspended(suspended: bool) {
                 continue;
             };
             if suspended {
-                host.ui().set_editor_tiles(ModelRc::default());
+                release_tiles(&host.ui().get_editor_tiles());
                 session.editor.borrow_mut().release();
                 // A hidden window keeps no quoted pixels either.
                 session.render_quote(&host);
@@ -623,6 +660,16 @@ pub(super) fn main_window_suspended(suspended: bool) {
             }
         }
     });
+}
+
+/// Give back the tiles of a composer that stops showing them. The model is
+/// emptied in place: a hidden or minimized window lays nothing out, and until
+/// its next layout Slint keeps the rows of a model that was only replaced,
+/// and with them the pixels of their images.
+fn release_tiles(tiles: &ModelRc<ComposeEditorTile>) {
+    if let Some(rows) = tiles.as_any().downcast_ref::<VecModel<ComposeEditorTile>>() {
+        rows.clear();
+    }
 }
 
 #[cfg(desktop)]
@@ -635,11 +682,19 @@ fn new_window(app: &AppWindow) -> Option<Host> {
         }
     };
     copy_appearance(app, &window);
+    // Menus show their keys as this platform names them.
+    window
+        .global::<crate::KeyboardKeys>()
+        .on_chord(crate::keyboard_keys::chord);
     #[cfg(system_symbols)]
     crate::look::apple::show(&window);
     crate::date_fields_ui::install(&window, crate::date_format::current);
     crate::date_fields_ui::set_today(&window, chrono::Local::now().date_naive());
     crate::installed_fonts::connect(&window);
+    // The toolbar's More tools names keys as the platform does.
+    window
+        .global::<KeyboardKeys>()
+        .on_chord(crate::keyboard_keys::chord);
     // At the size the last message's window had (#254).
     crate::window_places::restore(crate::window_places::Kind::Composer, &window);
     window.set_attachment_picker_supported(app.get_document_apis_supported());
@@ -712,7 +767,8 @@ fn copy_composer(from: &ComposerUi<'_>, to: &ComposerUi<'_>) {
     to.set_account_id(from.get_account_id());
     to.set_from_label(from.get_from_label());
     to.set_attachments(from.get_attachments());
-    to.set_attachment_summary(from.get_attachment_summary());
+    to.set_attachment_count(from.get_attachment_count());
+    to.set_attachment_size(from.get_attachment_size());
     to.set_attaching_files(from.get_attaching_files());
     to.set_links(from.get_links());
     to.set_link_sharing(from.get_link_sharing());
@@ -741,6 +797,9 @@ fn copy_composer(from: &ComposerUi<'_>, to: &ComposerUi<'_>) {
     to.set_active_size(from.get_active_size());
     to.set_active_family(from.get_active_family());
     to.set_active_align(from.get_active_align());
+    to.set_active_list(from.get_active_list());
+    to.set_active_indent(from.get_active_indent());
+    to.set_active_heading(from.get_active_heading());
     to.set_active_image_size(from.get_active_image_size());
     to.set_active_image_alt(from.get_active_image_alt());
     to.set_active_image_width(from.get_active_image_width());
@@ -887,7 +946,9 @@ impl Composers {
             document: RefCell::default(),
             editor: RefCell::default(),
             contacts: RefCell::default(),
+            contact_lookup: company_directory::Lookup::default(),
             intent: RefCell::default(),
+            draft_hold: RefCell::default(),
             quote: RefCell::default(),
             quote_renderer: RefCell::default(),
             quote_unavailable: Cell::new(false),
@@ -969,6 +1030,43 @@ impl Composers {
         if let Some(session) = session {
             session.start_signature(account_id, signature, !self.pop_out);
         }
+    }
+
+    /// Directory recipients belong to the selected organization. Never
+    /// replace an existing draft or silently use a different From address.
+    pub(super) fn open_directory_message(
+        self: &Rc<Self>,
+        app: &AppWindow,
+        id: i32,
+        email: &str,
+    ) -> bool {
+        if !self.writes_in_windows(app) && self.in_app().is_some() {
+            return false;
+        }
+        let Some(account) = account_controller::sending_accounts(app)
+            .iter()
+            .find(|a| a.id == id && a.directory_enabled)
+        else {
+            return false;
+        };
+        let Some(session) = self.start(app) else {
+            return false;
+        };
+        let Some(host) = session.host() else {
+            return false;
+        };
+        let ui = host.ui();
+        ui.set_account_id(id);
+        ui.set_from_label(if account.name == account.email {
+            account.email
+        } else {
+            format!("{}  <{}>", account.name, account.email).into()
+        });
+        ui.set_to(email.into());
+        session.show("new", None);
+        #[cfg(desktop)]
+        session.show_window();
+        true
     }
 
     /// A new message to `to`, which may be empty. A message the main window
@@ -1309,8 +1407,9 @@ impl Composers {
         row: &MailMessage,
         reader: ReaderKey,
     ) {
+        // The hold lasts until the composer holds the draft itself.
         match self.runtime.block_on(core.load_draft(row)) {
-            Ok(draft) => match reader {
+            Ok((draft, _opening)) => match reader {
                 ReaderKey::Main => self.show_draft(app, draft),
                 #[cfg(desktop)]
                 ReaderKey::Window(_) => {
@@ -1337,7 +1436,8 @@ impl Composers {
         let Some(core) = self.core() else {
             return false;
         };
-        let Ok(draft) = self.runtime.block_on(core.file_core().get_draft(draft_id)) else {
+        // The hold lasts until the composer holds the draft itself.
+        let Ok((draft, _opening)) = self.runtime.block_on(core.draft_to_edit(draft_id)) else {
             return false;
         };
         self.show_review(draft, agent)
@@ -1512,6 +1612,10 @@ impl Composers {
             in_reply_to_header: draft.in_reply_to_header,
             draft_id: draft.draft_id,
         };
+        *session.draft_hold.borrow_mut() = draft
+            .draft_id
+            .zip(self.core())
+            .map(|(draft_id, core)| core.file_core().hold_draft(draft_id));
         session.show(mode, Some(draft_sender_email));
         #[cfg(desktop)]
         session.show_window();
@@ -1528,6 +1632,9 @@ impl Composers {
             .find(|session| session.send_action.get() == Some(update.action_id))
             .cloned()
         else {
+            // A permission request may have transferred this composer to
+            // the main window. Reuse its original delivery monitor.
+            crate::undo::handed_over_finished(update.action_id, update.result);
             return;
         };
         let Some(app) = self.app.upgrade() else {
@@ -1671,7 +1778,7 @@ impl ComposeSession {
             .filter(|_| ui.get_quote_expanded() && !view.suspended)
         else {
             if self.quote_renderer.borrow_mut().take().is_some() {
-                ui.set_quote_tiles(ModelRc::default());
+                release_tiles(&ui.get_quote_tiles());
             }
             return;
         };
@@ -1821,7 +1928,7 @@ impl ComposeSession {
         ui.set_improve_shown(crate::ai_features::ready());
         ui.set_ai_prompts(crate::ai_features::prompt_names());
         ui.set_improving(false);
-        apply_compose_contacts(&ui, &[]);
+        self.clear_contacts(&ui);
         ui.set_sending(false);
         ui.set_mode("new".into());
         ui.set_importance(0);
@@ -2085,7 +2192,7 @@ impl ComposeSession {
         }
         window.set_render_suspended(minimized);
         if minimized {
-            host.ui().set_editor_tiles(ModelRc::default());
+            release_tiles(&host.ui().get_editor_tiles());
             self.editor.borrow_mut().release();
             self.render_quote(&host);
         } else if host.ui().get_open() {
@@ -2118,8 +2225,10 @@ impl ComposeSession {
         self.clear_spelling();
         self.document.borrow_mut().reset();
         self.editor.borrow_mut().release();
+        self.contact_lookup.cancel();
         self.contacts.borrow_mut().clear();
         *self.intent.borrow_mut() = ComposeIntent::default();
+        *self.draft_hold.borrow_mut() = None;
         *self.quote.borrow_mut() = None;
         *self.quote_renderer.borrow_mut() = None;
         *self.left_out_quote.borrow_mut() = None;
@@ -2441,9 +2550,9 @@ impl ComposeSession {
             }
         });
         let weak = self.reference();
-        ui.on_search_contacts(move |recipients, account_id| {
+        ui.on_search_contacts(move |recipients, account_id, typed| {
             if let Some(session) = weak.upgrade() {
-                session.search_contacts(&recipients, account_id);
+                session.search_contacts(&recipients, account_id, typed);
             }
         });
         let weak = self.reference();
@@ -4056,40 +4165,6 @@ impl ComposeSession {
         }
     }
 
-    fn search_contacts(&self, recipients: &str, account_id: i32) {
-        let (Some(composers), Some(host)) = (self.composers(), self.host()) else {
-            return;
-        };
-        let ui = host.ui();
-        let query = compose_recipient_query(recipients);
-        let core = composers.core();
-        let (false, Some(core)) = (query.is_empty(), core) else {
-            self.contacts.borrow_mut().clear();
-            apply_compose_contacts(&ui, &[]);
-            return;
-        };
-        let account_id = (account_id > 0).then_some(i64::from(account_id));
-        match composers
-            .runtime
-            .block_on(core.list_contacts(query, account_id, 6))
-        {
-            Ok(mut contacts) => {
-                let existing = recipients.to_lowercase();
-                contacts.retain(|contact| !existing.contains(&contact.email.to_lowercase()));
-                *self.contacts.borrow_mut() = contacts;
-                apply_compose_contacts(&ui, &self.contacts.borrow());
-            }
-            Err(error) => {
-                self.contacts.borrow_mut().clear();
-                apply_compose_contacts(&ui, &[]);
-                ui.set_notice(
-                    UiMessage::detail("Could not load contacts: {}", error),
-                    true,
-                );
-            }
-        }
-    }
-
     fn select_contact(&self, index: i32, current_recipients: SharedString) -> SharedString {
         let Some(host) = self.host() else {
             return current_recipients;
@@ -4101,8 +4176,7 @@ impl ComposeSession {
             return current_recipients;
         };
         let recipients = complete_compose_recipient(current_recipients.as_str(), &contact);
-        self.contacts.borrow_mut().clear();
-        apply_compose_contacts(&host.ui(), &[]);
+        self.clear_contacts(&host.ui());
         recipients.into()
     }
 
@@ -4335,6 +4409,8 @@ impl ComposeSession {
                     // Keep the exact saved draft attached to this composer so
                     // a failed submission can be edited and retried in place.
                     self.intent.borrow_mut().draft_id = Some(queued.draft_id);
+                    *self.draft_hold.borrow_mut() =
+                        Some(core.file_core().hold_draft(queued.draft_id));
                     self.send_action.set(Some(queued.action_id));
                     ui.set_sending(true);
                     ui.set_notice(UiMessage::plain("Sending message…"), false);
@@ -4798,7 +4874,8 @@ impl ComposeSession {
         names.extend(signatures.iter().map(|s| SharedString::from(&s.name)));
         preferences.set_composer_signature_names(ModelRc::new(VecModel::from(names)));
         *self.signatures.borrow_mut() = signatures.clone();
-        self.signature_separator.set(config.settings.signature_separator);
+        self.signature_separator
+            .set(config.settings.signature_separator);
         preferences.set_composer_security(
             account_mail_preferences::security_state(&config.settings.security).into(),
         );
@@ -6190,6 +6267,47 @@ mod tests {
         assert_eq!(ui.get_quote(), "reply");
         assert_eq!(ui.get_quote_left_out(), "");
         assert_eq!(session.quote.borrow().as_ref(), Some(&original()));
+    }
+
+    /// A window out of sight lays nothing out, and Slint keeps the rows of a
+    /// model that was only replaced until the next layout. So the models the
+    /// rows were made from are the ones emptied.
+    #[test]
+    fn a_composer_out_of_sight_gives_its_tiles_back_at_once() {
+        let Setup {
+            app,
+            composers,
+            _runtime,
+            _dir,
+        } = setup();
+        app.invoke_open_compose("".into());
+        let session = composers.in_app().unwrap();
+        let host = session.host().unwrap();
+        let ui = host.ui();
+        ui.set_editor_width(600.0);
+        ui.set_editor_viewport_height(400.0);
+        let forward =
+            ComposeQuote::forward(&["Forwarded".to_owned()], "Hello", Some("<p>Hello</p>"));
+        session.set_quote(&ui, Some(forward));
+        session.layout_changed();
+        ui.set_editor_tiles(ModelRc::new(VecModel::from(vec![ComposeEditorTile {
+            image: Default::default(),
+            y: 0.0,
+            height: 20.0,
+        }])));
+        let editor = ui.get_editor_tiles();
+        let quote = ui.get_quote_tiles();
+        assert!(quote.row_count() > 0);
+
+        app.set_render_suspended(true);
+        main_window_suspended(true);
+        assert_eq!(editor.row_count(), 0);
+        assert_eq!(quote.row_count(), 0);
+
+        // Back in sight, the original is drawn again.
+        app.set_render_suspended(false);
+        main_window_suspended(false);
+        assert!(ui.get_quote_tiles().row_count() > 0);
     }
 
     #[test]

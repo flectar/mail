@@ -25,6 +25,9 @@ another year.
 ## Translations
 
 Translate the application through [Weblate](https://translate.flectar.com/).
+Translations come with the same
+[additional permissions](LICENSING.md#additional-permissions) as code, and
+Weblate asks you to accept them before you translate.
 Weblate owns the catalogs in `lang/*/LC_MESSAGES/` and sends them back as pull
 requests, so other pull requests must not edit them. When a change adds, edits
 or moves translatable strings in `.slint` files, run
@@ -68,8 +71,12 @@ ports.
 ## Contribution licensing
 
 Contributions are licensed under the same license that applies to the files
-being changed, usually `AGPL-3.0-only`. Contributors retain copyright and must
-have the right to submit their work under that license. If an employer or
+being changed, usually `AGPL-3.0-only`. By submitting a contribution to files
+under the AGPL, you give it the two
+[additional permissions](LICENSING.md#additional-permissions) in
+`LICENSING.md`, which let the iPhone and iPad app be offered through Apple's App
+Store and TestFlight. Contributors retain copyright and must have the right to
+submit their work under those terms. If an employer or
 another organization owns your work, obtain its authorization before
 contributing.
 
@@ -122,5 +129,6 @@ Icon sources, generation and sizing are documented in
 ## Licensing of accepted contributions
 
 Accepted contributions are published as part of Flectar Mail under
-`AGPL-3.0-only`, unless a file is explicitly identified as third-party material
-under another compatible license.
+`AGPL-3.0-only` with the additional permissions in `LICENSING.md`, unless a file
+is explicitly identified as third-party material under another compatible
+license.

@@ -37,6 +37,7 @@
 //! such as `id`, `calendarIds` or `utcStart`; [`to_icalendar`] keeps them
 //! like any other member, so take them out first.
 
+pub mod alerts;
 pub mod changes;
 mod export;
 mod ical;

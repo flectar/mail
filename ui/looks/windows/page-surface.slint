@@ -8,9 +8,9 @@ import { Win } from "win.slint";
 // NavigationViewContentGridCornerRadius 8,0,0,0). The layer is the window's,
 // there whichever workspace is open, and so is its stroke, which lies around
 // it: the slot around the workspaces draws both (switcher.slint), but for the
-// line along the top, which is the tab strip's (TabStripSurface). A
-// workspace keeps to the layer's shape, so that the window shows around the
-// corner, which may be Windows' own material (WindowMaterial).
+// line along the top, which is the tab strip's (TabStripSurface, ActiveTab).
+// A workspace keeps to the layer's shape, so that the window shows around
+// the corner, which may be Windows' own material (WindowMaterial).
 export component PageSurface inherits Rectangle {
     // The page is the whole window, as on a phone, and has no corner.
     in property <bool> flat;

@@ -41,6 +41,14 @@ use tokio::sync::{mpsc, oneshot, watch};
 use super::pacing::{self, Pause};
 
 const HEADER_CHUNK: usize = 200;
+/// How many times in all new Inbox mail the scan left to the failure ledger
+/// may fail before a check leaves it to the history worker, so a message the
+/// server can't send doesn't keep closing the connection new mail comes on.
+const LIVE_HEADER_TRIES: i64 = 3;
+/// The most of that mail a check fetches again, one FETCH each, before it
+/// goes on. The rest comes in a follow-up straight after, as with queued
+/// actions.
+const LIVE_HEADER_RETRIES: usize = 20;
 /// Priority reads stay small so opening one thread never monopolizes the
 /// dedicated reader connection.
 const PRIORITY_BODY_FETCH_CHUNK: usize = 25;
@@ -192,7 +200,9 @@ pub struct AccountHandle {
     /// JMAP accounts, whose worker syncs their contacts: requests to sync
     /// them now.
     contacts_tx: Option<mpsc::Sender<oneshot::Sender<()>>>,
-    tasks: Vec<tokio::task::AbortHandle>,
+    /// The account's tasks, shared by the handle's clones. [`Self::stop`]
+    /// takes them to wait for them to end.
+    tasks: Arc<std::sync::Mutex<Vec<tokio::task::JoinHandle<()>>>>,
 }
 
 /// Folders an IMAP, JMAP or Exchange account's worker checks in its next
@@ -290,8 +300,30 @@ impl AccountHandle {
     /// worker cannot commit data from the previous server after replacement.
     pub fn abort(&self) {
         let _ = self.tx.try_send(SyncCmd::Shutdown);
-        for task in &self.tasks {
+        for task in self
+            .tasks
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .iter()
+        {
             task.abort();
+        }
+    }
+
+    /// As [`Self::abort`], and return once every task has ended. Aborting
+    /// only cancels a task at its next await, so until then it may still
+    /// queue a database write. Once this returns none can, and the writes it
+    /// queued run before any queued after (the database has one writer).
+    pub async fn stop(&self) {
+        self.abort();
+        let tasks = std::mem::take(
+            &mut *self
+                .tasks
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        );
+        for task in tasks {
+            let _ = task.await;
         }
     }
 
@@ -418,7 +450,22 @@ impl AccountHandle {
             server_timeout: crate::net::timeouts::STANDARD,
             folder_checks: Some(FolderChecks::default()),
             contacts_tx: None,
-            tasks: Vec::new(),
+            tasks: Default::default(),
+        }
+    }
+
+    /// A handle whose body requests go to `body_tx`, with `task` as its
+    /// worker.
+    pub(crate) fn for_test_bodies(
+        account_id: i64,
+        body_tx: mpsc::Sender<PriorityFetchCmd>,
+        task: tokio::task::JoinHandle<()>,
+    ) -> Self {
+        let (tx, _) = mpsc::channel(1);
+        Self {
+            body_tx,
+            tasks: Arc::new(std::sync::Mutex::new(vec![task])),
+            ..Self::for_test(account_id, tx)
         }
     }
 }
@@ -443,7 +490,7 @@ mod account_handle_tests {
             server_timeout: crate::net::timeouts::STANDARD,
             folder_checks: None,
             contacts_tx: None,
-            tasks: Vec::new(),
+            tasks: Default::default(),
         };
 
         assert!(handle.send(SyncCmd::RunActions));
@@ -469,6 +516,8 @@ pub struct SyncCtx {
     /// The accounts' calendar tasks: a JMAP account's worker starts one for
     /// the calendars its server offers, and passes their pushes on to it.
     pub calendars: crate::caldav::task::CalTasks,
+    /// The push connections of JMAP sign-ins, one for each.
+    pub(crate) push_hubs: Arc<crate::jmap::push::PushHubs>,
 }
 
 #[cfg(test)]
@@ -503,6 +552,7 @@ impl SyncCtx {
             pace: Default::default(),
             metered: Default::default(),
             calendars,
+            push_hubs: Default::default(),
         }
     }
 }
@@ -521,7 +571,7 @@ pub fn spawn_account(ctx: SyncCtx, config: AccountConfig) -> AccountHandle {
     let server_timeout = config.settings.connection.server_timeout();
     let folder_checks = matches!(
         config.mail_protocol,
-        MailProtocol::Imap | MailProtocol::Jmap | MailProtocol::Exchange
+        MailProtocol::Imap | MailProtocol::Jmap | MailProtocol::Exchange | MailProtocol::Graph
     )
     .then(FolderChecks::default);
     // A JMAP account's worker syncs its contacts too.
@@ -645,7 +695,7 @@ pub fn spawn_account(ctx: SyncCtx, config: AccountConfig) -> AccountHandle {
             ),
             // Its sends go out through a submission worker of their own, as
             // SMTP ones do, so they never wait behind the mailbox's sync.
-            MailProtocol::Exchange => {
+            MailProtocol::Exchange | MailProtocol::Graph => {
                 let (send_tx, send_rx) = mpsc::channel(1);
                 let mut joins = vec![crate::net::timeouts::spawn(run_send_dispatcher(
                     ctx.clone(),
@@ -653,6 +703,12 @@ pub fn spawn_account(ctx: SyncCtx, config: AccountConfig) -> AccountHandle {
                     send_rx,
                     tx.clone(),
                 ))];
+                if config.mail_protocol == MailProtocol::Graph {
+                    joins.push(crate::net::timeouts::spawn(crate::server_rules::watch(
+                        ctx.clone(),
+                        config.clone(),
+                    )));
+                }
                 joins.extend(crate::sync::exchange::spawn(
                     ctx,
                     config,
@@ -674,10 +730,7 @@ pub fn spawn_account(ctx: SyncCtx, config: AccountConfig) -> AccountHandle {
         server_timeout,
         folder_checks,
         contacts_tx,
-        tasks: joins
-            .iter()
-            .map(tokio::task::JoinHandle::abort_handle)
-            .collect(),
+        tasks: Arc::new(std::sync::Mutex::new(joins)),
     }
 }
 
@@ -696,7 +749,7 @@ pub fn spawn_local(ctx: SyncCtx, account_id: i64) -> AccountHandle {
         server_timeout: crate::net::timeouts::STANDARD,
         folder_checks: None,
         contacts_tx: None,
-        tasks: vec![join.abort_handle()],
+        tasks: Arc::new(std::sync::Mutex::new(vec![join])),
     }
 }
 
@@ -1982,6 +2035,7 @@ pub async fn status_for_account(db: &Db, account_id: i64) -> Result<SyncStatus> 
             MailProtocol::Jmap
             | MailProtocol::Pop3
             | MailProtocol::Exchange
+            | MailProtocol::Graph
             | MailProtocol::Local => repo::messages::ContentProgress {
                 done: 0,
                 total: 0,
@@ -2011,7 +2065,7 @@ pub async fn status_for_account(db: &Db, account_id: i64) -> Result<SyncStatus> 
                 |row| Ok((row.get(0)?, row.get(1)?)),
             )?,
             // The folders whose listing is done, of those the account syncs.
-            MailProtocol::Exchange => {
+            MailProtocol::Exchange | MailProtocol::Graph => {
                 let unsynced = repo::accounts::get_config(conn, account_id)?
                     .map(|config| config.settings.unsynced_folders)
                     .unwrap_or_default();
@@ -2263,6 +2317,7 @@ async fn run_cycle(
     };
 
     let mut inbox_forward_remaining = false;
+    let mut retries_remaining = false;
     let inbox = ordered
         .iter()
         .copied()
@@ -2287,6 +2342,8 @@ async fn run_cycle(
         .await?;
         if !inbox_forward_remaining {
             caught_up(ctx, account_id, started).await;
+            // Then the new mail the scan left to the failure ledger (#1080).
+            retries_remaining = retry_new_mail(ctx, config, session, inbox).await?;
         }
     }
 
@@ -2304,7 +2361,8 @@ async fn run_cycle(
 
     // A manual Sync Now resolves at the foreground Inbox boundary. Finish any
     // remaining bounded action/Inbox work in an immediate normal pass.
-    if foreground_only || action_slice.due_remaining || inbox_forward_remaining {
+    if foreground_only || action_slice.due_remaining || inbox_forward_remaining || retries_remaining
+    {
         return Ok(true);
     }
 
@@ -3461,6 +3519,8 @@ async fn fetch_listed_headers(
 /// forward scan watermark is allowed to advance because this durable ledger
 /// keeps the UID independently retryable. New Inbox mail the scan left here
 /// is sorted by the rules and may notify, as the scan would have done (#995).
+/// Each check fetches that mail too, so it doesn't wait for this worker
+/// (see [`retry_new_mail`]).
 async fn retry_one_header_failure(
     ctx: &SyncCtx,
     config: &AccountConfig,
@@ -3502,8 +3562,7 @@ async fn retry_one_header_failure(
     }
     // New Inbox mail comes with the headers the rules test, as from the scan.
     let kept_notify_min_uid = failure.notify_min_uid;
-    let notify_min_uid = kept_notify_min_uid.and_then(|min_uid| u32::try_from(min_uid).ok());
-    let rule_headers = if notify_min_uid.is_some() {
+    let rule_headers = if kept_notify_min_uid.is_some() {
         ctx.db
             .read(move |conn| crate::rules::header_names(conn, account_id))
             .await?
@@ -3521,8 +3580,93 @@ async fn retry_one_header_failure(
         imap::fetch_headers_with(s, &uid.to_string(), &rule_headers).await
     }
     .await;
+    // A rule on the body holds the message until its body comes, which the
+    // scan fetches straight after storing new mail.
+    if store_retried_header(ctx, config, &folder, uid, kept_notify_min_uid, fetched).await?
+        && kept_notify_min_uid.is_some()
+    {
+        fetch_waiting_bodies(ctx, config, s, &folder).await?;
+    }
+    Ok(true)
+}
+
+/// Fetch again on this connection, once due, the new mail the failure
+/// ledger holds for the Inbox `inbox`, as the history worker does, so it
+/// waits for neither the account's turn at older mail nor an unmetered
+/// network (#1080). Each message comes alone, as there, so one the server
+/// can't send holds up none of the rest. Returns whether more is due than
+/// one check takes.
+async fn retry_new_mail(
+    ctx: &SyncCtx,
+    config: &AccountConfig,
+    session: &mut Session,
+    inbox: &Folder,
+) -> Result<bool> {
+    let (account_id, folder_id) = (config.id, inbox.id);
+    let mut due = ctx
+        .db
+        .read(move |conn| {
+            repo::sync_failures::due_new_mail(
+                conn,
+                folder_id,
+                now_ms(),
+                LIVE_HEADER_TRIES,
+                LIVE_HEADER_RETRIES as i64 + 1,
+            )
+        })
+        .await?;
+    if due.is_empty() {
+        return Ok(false);
+    }
+    let more = due.len() > LIVE_HEADER_RETRIES;
+    due.truncate(LIVE_HEADER_RETRIES);
+    // It comes with the headers the rules test, as from the scan.
+    let (folder, rule_headers) = ctx
+        .db
+        .read(move |conn| {
+            let folder = repo::folders::get(conn, folder_id)?
+                .ok_or_else(|| CoreError::NotFound(format!("folder {folder_id}")))?;
+            Ok((folder, crate::rules::header_names(conn, account_id)?))
+        })
+        .await?;
+    imap::select(session, &folder.path).await?;
+    let mut came = false;
+    for failure in due {
+        let Some(uid) = failure.uid else {
+            continue;
+        };
+        let fetched = imap::fetch_headers_with(session, &uid.to_string(), &rule_headers).await;
+        came |= store_retried_header(ctx, config, &folder, uid, failure.notify_min_uid, fetched)
+            .await?;
+    }
+    // A rule on the body holds new mail until its body comes, which the scan
+    // fetches straight after storing new mail.
+    if came {
+        fetch_waiting_bodies(ctx, config, session, &folder).await?;
+    }
+    Ok(more)
+}
+
+/// Take what fetching `uid` of `folder` again from the failure ledger
+/// brought. The header is stored, and the rules sort it and it may notify as
+/// the scan would have, by the notify point the ledger kept (#995). A FETCH
+/// that failed waits its turn again. Returns whether the header came.
+async fn store_retried_header(
+    ctx: &SyncCtx,
+    config: &AccountConfig,
+    folder: &Folder,
+    uid: i64,
+    kept_notify_min_uid: Option<i64>,
+    fetched: Result<Vec<FetchedHeader>>,
+) -> Result<bool> {
+    let folder_id = folder.id;
     let headers = match fetched {
-        Ok(headers) => headers,
+        // Only the message asked for counts. The server may send changes to
+        // others along with it, which the sync picks up by itself.
+        Ok(headers) => headers
+            .into_iter()
+            .filter(|header| i64::from(header.uid) == uid)
+            .collect::<Vec<_>>(),
         // Try again later, by when the folder list may no longer have a
         // folder deleted on the server. A message that makes the server close
         // the session waits its turn too, rather than coming first again and
@@ -3548,7 +3692,7 @@ async fn retry_one_header_failure(
                 })
                 .await?;
             return match error {
-                CoreError::ImapRefused(_) => Ok(true),
+                CoreError::ImapRefused(_) => Ok(false),
                 error => Err(error),
             };
         }
@@ -3563,12 +3707,13 @@ async fn retry_one_header_failure(
                 Ok(())
             })
             .await?;
-        return Ok(true);
+        return Ok(false);
     }
+    let notify_min_uid = kept_notify_min_uid.and_then(|min_uid| u32::try_from(min_uid).ok());
     let (thread_ids, fresh) = store_headers(
         ctx,
         config,
-        &folder,
+        folder,
         headers,
         notify_min_uid,
         NewHeaders::Insert,
@@ -3579,14 +3724,9 @@ async fn retry_one_header_failure(
     }
     if !fresh.is_empty() {
         ctx.bus.emit(CoreEvent::MailNew {
-            account_id,
+            account_id: config.id,
             thread_ids: fresh,
         });
-    }
-    // A rule on the body holds the message until its body comes, which the
-    // scan fetches straight after storing new mail.
-    if notify_min_uid.is_some() {
-        fetch_waiting_bodies(ctx, config, s, &folder).await?;
     }
     Ok(true)
 }

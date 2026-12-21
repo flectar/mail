@@ -1,6 +1,8 @@
 //! A fake Exchange server for tests: HTTPS with the test certificate, on
 //! HTTP/1.1, signing connections in with NTLM as IIS does with Extended
-//! Protection, or requests with Basic or a Bearer token.
+//! Protection, requests with a Kerberos ticket from a test KDC, or with
+//! Basic or a Bearer token. An answer may come in parts over time, as
+//! streaming notifications do.
 
 use super::ntlm::server::{
     SignedIn, WINDOWS_FLAGS, challenge_message, message_type, verify, windows_target_info,
@@ -8,11 +10,13 @@ use super::ntlm::server::{
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use md5::{Digest as _, Md5};
+use negotiate_auth::testing::TestKdc;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, pem::PemObject};
 use sha2::{Digest as _, Sha256};
 use std::sync::{Arc, Mutex};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::TcpListener;
+use tokio::sync::mpsc;
 
 pub(crate) const CERT: &str = crate::sieve::test_server::CERT;
 const KEY: &str = include_str!("../../tests/fixtures/tls/server-key.pem");
@@ -73,7 +77,25 @@ pub(crate) struct Reply {
     pub(crate) status: u16,
     pub(crate) headers: Vec<(&'static str, String)>,
     pub(crate) body: String,
+    /// The parts of a body sent as they come, with chunked transfer coding,
+    /// in place of `body`.
+    pub(crate) chunks: Option<Chunks>,
 }
+
+/// A part of a body sent as it comes.
+#[derive(Debug)]
+pub(crate) enum Chunk {
+    /// These bytes, as one chunk.
+    Data(String),
+    /// The end of the body. The connection stays open for the next request.
+    End,
+    /// The connection closes before the body ends.
+    HangUp,
+}
+
+/// The parts of a body, as the test hands them over, which the connection
+/// that sends it takes.
+pub(crate) type Chunks = Arc<Mutex<Option<mpsc::UnboundedReceiver<Chunk>>>>;
 
 impl Reply {
     pub(crate) fn new(status: u16, body: &str) -> Self {
@@ -81,6 +103,16 @@ impl Reply {
             status,
             headers: Vec::new(),
             body: body.to_owned(),
+            chunks: None,
+        }
+    }
+
+    /// A success whose body comes in the parts `chunks` hands over. The body
+    /// ends once its sender is dropped.
+    pub(crate) fn streamed(chunks: mpsc::UnboundedReceiver<Chunk>) -> Self {
+        Self {
+            chunks: Some(Arc::new(Mutex::new(Some(chunks)))),
+            ..Self::new(200, "")
         }
     }
 
@@ -104,6 +136,10 @@ pub(crate) struct Setup {
     pub(crate) offers: Vec<&'static str>,
     /// The password it takes, for any user.
     pub(crate) password: &'static str,
+    /// Whether it takes NTLM, under its own name or Negotiate's. Without
+    /// it, Negotiate takes Kerberos tickets alone, as on a server whose
+    /// administrator turned NTLM off.
+    pub(crate) ntlm: bool,
     /// Whether NTLM signs in the connection, as IIS does by default, or
     /// only the request that carried the last message.
     pub(crate) keep_sign_in: bool,
@@ -114,6 +150,16 @@ pub(crate) struct Setup {
     pub(crate) answer: Answer,
     /// The access tokens it takes as Bearer, when it offers Bearer.
     pub(crate) bearer: Option<Taken>,
+    /// The KDC whose tickets it takes under Negotiate.
+    pub(crate) kerberos: Option<Arc<TestKdc>>,
+    /// What a success after a ticket says in `Persistent-Auth`, if
+    /// anything: `true` keeps the connection signed in.
+    pub(crate) persistent_auth: Option<&'static str>,
+    /// Whether a success after a ticket carries the AP-REP.
+    pub(crate) mutual: bool,
+    /// Whether each success after a ticket carries the first AP-REP it
+    /// sent, which answers none of the later tickets.
+    pub(crate) replay_ap_rep: bool,
 }
 
 /// Access tokens a fake server takes, which tests hand out and take back.
@@ -129,10 +175,15 @@ impl Setup {
         Self {
             offers: vec!["Negotiate", "NTLM"],
             password: "s3cret",
+            ntlm: true,
             keep_sign_in: true,
             close_after_answer: false,
             answer: Arc::new(|_| Reply::new(200, INBOX)),
             bearer: None,
+            kerberos: None,
+            persistent_auth: None,
+            mutual: true,
+            replay_ap_rep: false,
         }
     }
 }
@@ -143,7 +194,8 @@ pub(crate) struct Seen {
     /// The connection it came on, counted from 1.
     pub(crate) connection: usize,
     /// The Authorization header's scheme, and the type of an NTLM message,
-    /// as in `NTLM 1`, `Negotiate 3` or `Basic`. Empty without one.
+    /// as in `NTLM 1`, `Negotiate 3` or `Basic`, or `Negotiate ticket` for
+    /// a Kerberos ticket. Empty without one.
     pub(crate) authorization: String,
     /// What Basic credentials said.
     pub(crate) basic: Option<String>,
@@ -156,6 +208,11 @@ pub(crate) struct Seen {
     pub(crate) user_agent: Option<String>,
     pub(crate) content_type: Option<String>,
     pub(crate) content_length: Option<usize>,
+    /// The mailbox `X-AnchorMailbox` names.
+    pub(crate) anchor_mailbox: Option<String>,
+    /// What `X-PreferServerAffinity` says.
+    pub(crate) prefer_affinity: Option<String>,
+    pub(crate) cookie: Option<String>,
     pub(crate) body: String,
 }
 
@@ -174,6 +231,7 @@ impl FakeExchange {
         let alpn = Arc::new(Mutex::new(Vec::new()));
         let acceptor = acceptor();
         let (kept_seen, kept_alpn) = (Arc::clone(&seen), Arc::clone(&alpn));
+        let first_ap_rep: Arc<Mutex<Option<String>>> = Arc::default();
         tokio::spawn(async move {
             let mut connections = 0;
             loop {
@@ -183,13 +241,14 @@ impl FakeExchange {
                 connections += 1;
                 let (acceptor, setup) = (acceptor.clone(), setup.clone());
                 let (seen, alpn) = (Arc::clone(&kept_seen), Arc::clone(&kept_alpn));
+                let first_ap_rep = Arc::clone(&first_ap_rep);
                 tokio::spawn(async move {
                     let Ok(tls) = acceptor.accept(tcp).await else {
                         return;
                     };
                     let protocol = tls.get_ref().1.alpn_protocol().map(<[u8]>::to_vec);
                     alpn.lock().unwrap().push(protocol);
-                    serve(tls, connections, &setup, &seen).await;
+                    serve(tls, connections, &setup, &seen, &first_ap_rep).await;
                 });
             }
         });
@@ -225,7 +284,7 @@ impl FakeExchange {
     }
 }
 
-fn acceptor() -> tokio_rustls::TlsAcceptor {
+pub(crate) fn acceptor() -> tokio_rustls::TlsAcceptor {
     let mut config = rustls::ServerConfig::builder_with_provider(Arc::new(
         rustls::crypto::ring::default_provider(),
     ))
@@ -243,8 +302,13 @@ fn acceptor() -> tokio_rustls::TlsAcceptor {
 }
 
 /// Answer the requests of one connection.
-async fn serve<S>(stream: S, connection: usize, setup: &Setup, seen: &Mutex<Vec<Seen>>)
-where
+async fn serve<S>(
+    stream: S,
+    connection: usize,
+    setup: &Setup,
+    seen: &Mutex<Vec<Seen>>,
+    first_ap_rep: &Mutex<Option<String>>,
+) where
     S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
 {
     let mut stream = BufReader::new(stream);
@@ -267,6 +331,8 @@ where
         };
         let mut authorized = signed_in || setup.offers.is_empty();
         let mut reply = None;
+        // The AP-REP that answers an accepted ticket.
+        let mut ap_rep = None;
         // An empty Bearer header asks how to sign in with OAuth.
         if !authorized && authorization.as_deref() == Some("Bearer") {
             request.authorization = "Bearer".into();
@@ -290,7 +356,23 @@ where
                     .as_ref()
                     .is_some_and(|taken| taken.lock().unwrap().iter().any(|taken| taken == token));
                 request.bearer = Some(token.to_owned());
-            } else if (scheme == "NTLM" || scheme == "Negotiate") && offered(scheme) {
+            } else if scheme == "Negotiate" && offered(scheme) && is_kerberos(token) {
+                request.authorization = "Negotiate ticket".into();
+                let accepted = setup
+                    .kerberos
+                    .as_ref()
+                    .and_then(|kdc| kdc.accept(&format!("Negotiate {token}")));
+                if let Some(answer) = accepted {
+                    authorized = true;
+                    signed_in = setup.persistent_auth == Some("true");
+                    let first = first_ap_rep
+                        .lock()
+                        .unwrap()
+                        .get_or_insert_with(|| answer.clone())
+                        .clone();
+                    ap_rep = Some(if setup.replay_ap_rep { first } else { answer });
+                }
+            } else if (scheme == "NTLM" || scheme == "Negotiate") && offered(scheme) && setup.ntlm {
                 let message = BASE64.decode(token).unwrap();
                 let kind = message_type(&message).unwrap();
                 request.authorization = format!("{scheme} {kind}");
@@ -325,11 +407,19 @@ where
         }
         let body = request.body.clone();
         seen.lock().unwrap().push(request);
-        let reply = match reply {
+        let mut reply = match reply {
             Some(reply) => reply,
             None if authorized => (setup.answer)(&body),
             None => unauthorized(&setup.offers),
         };
+        if let Some(ap_rep) = ap_rep {
+            if setup.mutual {
+                reply = reply.header("WWW-Authenticate", &ap_rep);
+            }
+            if let Some(persistent) = setup.persistent_auth {
+                reply = reply.header("Persistent-Auth", persistent);
+            }
+        }
         if reply.status == 0 {
             return;
         }
@@ -340,6 +430,22 @@ where
         }
         if close {
             head.push_str("Connection: close\r\n");
+        }
+        let chunks = reply
+            .chunks
+            .as_ref()
+            .and_then(|chunks| chunks.lock().unwrap().take());
+        if let Some(chunks) = chunks {
+            head.push_str(
+                "Content-Type: text/xml; charset=utf-8\r\nTransfer-Encoding: chunked\r\n\r\n",
+            );
+            match send_chunks(stream, &head, chunks).await {
+                Some(kept) => {
+                    stream = kept;
+                    continue;
+                }
+                None => return,
+            }
         }
         head.push_str(&format!(
             "Content-Type: text/xml; charset=utf-8\r\nContent-Length: {}\r\n\r\n",
@@ -357,6 +463,56 @@ where
             return;
         }
     }
+}
+
+/// Send the head of an answer, then its body in the parts `chunks` hands
+/// over (RFC 9112 7.1), until the client closes the connection. The
+/// connection back once the body ended, or `None` when it's done with.
+async fn send_chunks<S>(
+    stream: BufReader<S>,
+    head: &str,
+    mut chunks: mpsc::UnboundedReceiver<Chunk>,
+) -> Option<BufReader<S>>
+where
+    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
+{
+    let (mut reader, mut writer) = tokio::io::split(stream);
+    let ended = async {
+        if writer.write_all(head.as_bytes()).await.is_err() || writer.flush().await.is_err() {
+            return false;
+        }
+        let mut byte = [0; 1];
+        loop {
+            // The client sends nothing while the body comes, so anything
+            // read is the connection's end.
+            let chunk = tokio::select! {
+                chunk = chunks.recv() => chunk,
+                _ = reader.read(&mut byte) => return false,
+            };
+            let bytes = match chunk {
+                Some(Chunk::Data(data)) if data.is_empty() => continue,
+                Some(Chunk::Data(data)) => format!("{:x}\r\n{data}\r\n", data.len()),
+                Some(Chunk::End) | None => "0\r\n\r\n".to_owned(),
+                Some(Chunk::HangUp) => return false,
+            };
+            if writer.write_all(bytes.as_bytes()).await.is_err() || writer.flush().await.is_err() {
+                return false;
+            }
+            if bytes.starts_with("0\r\n") {
+                return true;
+            }
+        }
+    }
+    .await;
+    ended.then(|| reader.unsplit(writer))
+}
+
+/// Whether a Negotiate token is a GSS-API initial token (RFC 2743 3.1), as a
+/// Kerberos ticket goes, rather than an NTLM message.
+fn is_kerberos(token: &str) -> bool {
+    BASE64
+        .decode(token)
+        .is_ok_and(|token| token.first() == Some(&0x60))
 }
 
 /// A 401 with these WWW-Authenticate values and a page, as IIS sends.
@@ -418,6 +574,9 @@ where
             "user-agent" => request.user_agent = Some(value),
             "content-type" => request.content_type = Some(value),
             "content-length" => request.content_length = value.parse().ok(),
+            "x-anchormailbox" => request.anchor_mailbox = Some(value),
+            "x-preferserveraffinity" => request.prefer_affinity = Some(value),
+            "cookie" => request.cookie = Some(value),
             _ => {}
         }
     }

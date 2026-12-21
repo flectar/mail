@@ -244,7 +244,7 @@ export component RecipientRow inherits Rectangle {
         field.set-selection-offsets(2147483647, 2147483647);
     }
 
-    height: max(40px, min(flow.preferred-height, root.max-content-height) + 12px);
+    height: root.visible ? max(40px, min(flow.preferred-height, root.max-content-height) + 12px) : 0px;
     background: root.background-color;
 
     body-line := Text {

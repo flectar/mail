@@ -49,8 +49,12 @@
     "outline/gear.svg": "settings_16_regular.svg",
     "outline/globe.svg": "globe_16_regular.svg",
     "outline/grip-vertical.svg": "re_order_dots_vertical_16_regular.svg",
+    "outline/heading.svg": "text_edit_style_16_regular.svg",
     "outline/highlight.svg": "highlight_16_regular.svg",
     "outline/history.svg": "history_16_regular.svg",
+    "outline/horizontal-rule.svg": "line_horizontal_1_16_regular.svg",
+    "outline/indent-decrease.svg": "text_indent_decrease_ltr_16_regular.svg",
+    "outline/indent-increase.svg": "text_indent_increase_ltr_16_regular.svg",
     "outline/info.svg": "info_16_regular.svg",
     "outline/insert-image.svg": "image_16_regular.svg",
     "outline/italic.svg": "text_italic_16_regular.svg",
@@ -95,7 +99,7 @@
     "outline/text-color.svg": "text_color_16_regular.svg",
     "outline/text-size.svg": "text_font_size_16_regular.svg",
     "outline/trash.svg": "delete_16_regular.svg",
-    "outline/typography.svg": "text_t_16_regular.svg",
+    "outline/underline.svg": "text_underline_16_regular.svg",
     "outline/undo.svg": "arrow_undo_16_regular.svg",
     "outline/upload.svg": "arrow_upload_16_regular.svg",
     "outline/x.svg": "dismiss_16_regular.svg",
@@ -142,6 +146,6 @@
     "filled/star.svg": "star_16_filled.svg",
     "filled/strikethrough.svg": "text_strikethrough_16_filled.svg",
     "filled/tag.svg": "tag_16_regular.svg",
-    "filled/typography.svg": "text_t_16_filled.svg"
+    "filled/underline.svg": "text_underline_16_filled.svg"
   }
 }

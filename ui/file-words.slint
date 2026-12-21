@@ -1,0 +1,92 @@
+// Which day a stored file last changed, as its row words it: today and
+// yesterday by name, and any other day by its date.
+export enum FileDay { dated, yesterday, today }
+
+// What a file list calls its files, in the interface's language.
+export global FileWords {
+    // What a file is. `kind` is "folder", "text" for plain text, or one of
+    // FileTypeIcon's kinds, and `format` is the format's own name, such as
+    // "PNG" or "Word", where it has one (src/file_kinds.rs).
+    public pure function kind(kind: string, format: string) -> string {
+        if kind == "folder" { return @tr("kind of file" => "Folder"); }
+        if kind == "text" { return @tr("kind of file" => "Text document"); }
+        if kind == "pdf" { return @tr("kind of file" => "PDF document"); }
+        if kind == "message" { return @tr("kind of file" => "Email message"); }
+        if kind == "calendar" { return @tr("kind of file" => "Calendar file"); }
+        if format == "" {
+            if kind == "document" { return @tr("kind of file" => "Document"); }
+            if kind == "spreadsheet" { return @tr("kind of file" => "Spreadsheet"); }
+            if kind == "presentation" { return @tr("kind of file" => "Presentation"); }
+            if kind == "image" { return @tr("kind of file" => "Image"); }
+            if kind == "video" { return @tr("kind of file" => "Video"); }
+            if kind == "audio" { return @tr("kind of file" => "Audio"); }
+            if kind == "archive" { return @tr("kind of file" => "Archive"); }
+            return @tr("kind of file" => "File");
+        }
+        if kind == "document" { return @tr("kind of file, after its format's name, such as Word" => "{} document", format); }
+        if kind == "spreadsheet" { return @tr("kind of file, after its format's name, such as Excel" => "{} spreadsheet", format); }
+        if kind == "presentation" { return @tr("kind of file, after its format's name, such as PowerPoint" => "{} presentation", format); }
+        if kind == "image" { return @tr("kind of file, after its format's name, such as PNG" => "{} image", format); }
+        if kind == "video" { return @tr("kind of file, after its format's name, such as MP4" => "{} video", format); }
+        if kind == "audio" { return @tr("kind of file, after its format's name, such as MP3" => "{} audio", format); }
+        if kind == "archive" { return @tr("kind of file, after its format's name, such as ZIP" => "{} archive", format); }
+        return @tr("kind of file, after its format's name, such as JSON" => "{} file", format);
+    }
+
+    // When a file or a folder last changed. `date` is that day written out.
+    public pure function modified(day: FileDay, date: string) -> string {
+        if day == FileDay.today { return @tr("when a file or folder last changed" => "Modified today"); }
+        if day == FileDay.yesterday { return @tr("when a file or folder last changed" => "Modified yesterday"); }
+        return @tr("when a file or folder last changed, on a date such as Sep 7" => "Modified {}", date);
+    }
+
+    // The line under a stored file's name: what it is and when it last
+    // changed, or only what it is when the storage doesn't say when (`date`
+    // is empty then).
+    public pure function summary(kind: string, format: string, day: FileDay, date: string) -> string {
+        if date == "" { return FileWords.kind(kind, format); }
+        return @tr("what a file or folder is, then when it last changed" => "{0} · {1}", FileWords.kind(kind, format), FileWords.modified(day, date));
+    }
+
+    // A change to stored files, as Transfers lists it. `action` is the
+    // change's code in crates/flectar-mail-core/src/files/service.rs.
+    public pure function operation(action: string) -> string {
+        if action == "upload" { return @tr("a change to stored files, in the list of transfers" => "Upload"); }
+        if action == "replace" { return @tr("a change to stored files, in the list of transfers" => "Replace"); }
+        if action == "folder" { return @tr("a change to stored files, in the list of transfers" => "New folder"); }
+        if action == "rename" { return @tr("a change to stored files, in the list of transfers" => "Rename"); }
+        if action == "move" { return @tr("a change to stored files, in the list of transfers" => "Move"); }
+        if action == "copy" { return @tr("a change to stored files, in the list of transfers" => "Copy"); }
+        if action == "copy-space" { return @tr("a change to stored files, in the list of transfers" => "Copy to another storage space"); }
+        if action == "delete" { return @tr("a change to stored files, in the list of transfers" => "Delete"); }
+        if action == "share" { return @tr("a change to stored files, in the list of transfers" => "Share"); }
+        if action == "unshare" { return @tr("a change to stored files, in the list of transfers" => "Stop sharing"); }
+        if action == "metadata" { return @tr("a change to stored files, in the list of transfers" => "Change properties"); }
+        if action == "remove-property" { return @tr("a change to stored files, in the list of transfers" => "Remove a property"); }
+        if action == "lock" { return @tr("a change to stored files, in the list of transfers" => "Lock"); }
+        if action == "unlock" { return @tr("a change to stored files, in the list of transfers" => "Unlock"); }
+        return action;
+    }
+
+    // Where a change to stored files stands, as Transfers lists it.
+    public pure function operation-state(state: string) -> string {
+        if state == "queued" { return @tr("where a change to stored files stands" => "Queued"); }
+        if state == "preparing" { return @tr("where a change to stored files stands" => "Preparing"); }
+        if state == "running" { return @tr("where a change to stored files stands" => "In progress"); }
+        if state == "completed" { return @tr("where a change to stored files stands" => "Completed"); }
+        // Interrupted while the server worked on it, so it may have happened.
+        if state == "uncertain" { return @tr("where a change to stored files stands" => "Needs review"); }
+        if state == "failed" { return @tr("where a change to stored files stands" => "Failed"); }
+        if state == "cancelled" { return @tr("where a change to stored files stands" => "Cancelled"); }
+        return state;
+    }
+
+    // A change's line in Transfers: its number, what it is, the folder and
+    // the file, where it stands, and how much of it was sent (`bytes` is
+    // empty before any was).
+    public pure function operation-line(id: string, action: string, description: string, state: string, bytes: string) -> string {
+        let line = @tr("a change to stored files in the list of transfers: its number, what it is, the file, and where it stands" => "#{0} · {1} · {2} · {3}", id, FileWords.operation(action), description, FileWords.operation-state(state));
+        if bytes == "" { return line; }
+        return @tr("a change's line in the list of transfers, then how much of it was sent" => "{0} · {1}", line, bytes);
+    }
+}

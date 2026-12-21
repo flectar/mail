@@ -83,11 +83,15 @@ gear-filled	gearshape 2020
 globe	globe 2019
 globe-filled	globe 2019
 grip-vertical	line.3.horizontal 2021
+heading	h.square 2019
 highlight	highlighter 2020
 history	clock.arrow.circlepath 2020
+horizontal-rule	minus 2019
 inbox-filled	tray 2019
 inbox-flectar-filled	tray.2 2019
 inbox-flectar-old-filled	tray.full 2019
+indent-decrease	decrease.indent 2019
+indent-increase	increase.indent 2019
 info	info.circle 2019
 info-filled	info.circle 2019
 insert-image	photo 2019
@@ -157,8 +161,8 @@ text-color	paintpalette 2020
 text-size	textformat.size 2019
 trash	trash 2019
 trash-filled	trash 2019
-typography	textformat.alt 2019
-typography-filled	textformat.alt 2019
+underline	underline 2019
+underline-filled	underline 2019
 undo	arrow.uturn.backward 2020
 upload	arrow.up.to.line 2019
 x	xmark 2019

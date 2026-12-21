@@ -143,6 +143,8 @@ impl From<WarmStartMessage> for mail::MailMessage {
             to: String::new(),
             to_people: Vec::new(),
             cc_people: Vec::new(),
+            reply_to_people: Vec::new(),
+            reply_to_line: None,
             label: message.label,
             unread: message.unread,
             starred: message.starred,
@@ -209,6 +211,8 @@ pub(crate) struct WarmStartMailbox {
     pub(crate) detail: String,
     pub(crate) avatar: String,
     pub(crate) is_account: bool,
+    #[serde(default)]
+    pub(crate) spam_trash_overlap: u32,
     pub(crate) count: u32,
 }
 
@@ -240,6 +244,7 @@ impl From<&mail::MailboxEntry> for WarmStartMailbox {
             detail: mailbox.detail.clone(),
             avatar: mailbox.avatar.clone(),
             is_account: mailbox.is_account,
+            spam_trash_overlap: mailbox.spam_trash_overlap,
             count: mailbox.count,
         }
     }
@@ -265,6 +270,7 @@ impl From<WarmStartMailbox> for mail::MailboxEntry {
             detail: mailbox.detail,
             avatar: mailbox.avatar,
             is_account: mailbox.is_account,
+            spam_trash_overlap: mailbox.spam_trash_overlap,
             count: mailbox.count,
         }
     }
@@ -662,6 +668,7 @@ pub(crate) struct PendingCoreUpdates {
     pub(crate) send_uncertain: bool,
     /// A send was tried, so the Scheduled view shows how it went.
     pub(crate) send_tried: bool,
+    pub(crate) send_permissions: Option<Vec<flectar_mail_core::SendPermissionRequest>>,
     /// What became of the latest mail copied or moved to other accounts.
     pub(crate) transfers: Option<TransferReport>,
     /// A sync counted older unread mail only on the server again.
@@ -690,8 +697,9 @@ pub(crate) struct DeviceSyncUpdates {
     pub(crate) accounts_changed: bool,
     /// Another device blocked a sender, or stopped blocking one.
     pub(crate) blocked_changed: bool,
-    /// Events were lost, so the accounts are read again, without saying
-    /// another device changed them.
+    /// Events were lost, or shared mailboxes came or went as their server
+    /// shares them, so the accounts are read again, without saying another
+    /// device changed them.
     pub(crate) accounts_reread: bool,
 }
 
@@ -851,6 +859,26 @@ pub(crate) fn spawn_core_event_listener(
     runtime.spawn(async move {
         use tokio::sync::broadcast::error::RecvError;
 
+        // Subscribe first, then recover requests from before startup. A burst
+        // of events always collapses to the latest durable list.
+        let permissions = async || {
+            if let Some(core) = stores.upgrade() {
+                match core.waiting_send_permissions().await {
+                    Ok(requests) => {
+                        pending
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .send_permissions = Some(requests)
+                    }
+                    Err(error) => {
+                        tracing::warn!(%error, "could not load waiting Microsoft submissions")
+                    }
+                }
+            }
+        };
+        permissions().await;
+        wake.wake();
+
         // Core events come from database work: sync steps, new and changed
         // mail, actions, calendar and contact pulls. A sync leaves the page
         // caches full and the freed pages with the allocator, so hand both
@@ -942,6 +970,10 @@ pub(crate) fn spawn_core_event_listener(
                         .send_tried = true;
                     true
                 }
+                Ok(CoreEvent::SendPermissionsChanged) => {
+                    permissions().await;
+                    true
+                }
                 Ok(CoreEvent::TransfersFinished(report)) => {
                     pending
                         .lock()
@@ -1015,6 +1047,17 @@ pub(crate) fn spawn_core_event_listener(
                         .blocked_changed = true;
                     true
                 }
+                // Shared mailboxes their server started or stopped sharing:
+                // the accounts and the mail lists are read again, quietly.
+                Ok(CoreEvent::SharedMailboxesChanged) => {
+                    accounts_changed.note();
+                    let mut pending = pending
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    pending.all_mail_changed = true;
+                    pending.device_sync.accounts_reread = true;
+                    true
+                }
                 Ok(CoreEvent::StoreDamaged { .. }) => {
                     let damaged = stores
                         .upgrade()
@@ -1038,6 +1081,7 @@ pub(crate) fn spawn_core_event_listener(
                     true
                 }
                 Err(RecvError::Lagged(_)) => {
+                    permissions().await;
                     // Settings and accounts may have changed by sync, and
                     // the status it reported is lost: read them again.
                     accounts_changed.note();
@@ -1167,6 +1211,8 @@ pub(crate) fn apply_presentation(app: &AppWindow, settings: &Settings, change: S
     app.set_show_avatars(settings.show_avatars);
     crate::apply_list_rows(app, settings);
     app.set_group_mail_by_date(settings.group_mail_by_date);
+    app.global::<crate::SidebarViewsUi>()
+        .set_include_spam_trash(!settings.exclude_spam_trash_from_account_unread);
     app.set_show_tabs(settings.show_tabs);
     app.set_conversation_view(settings.conversation_view);
     app.set_show_account_markers(settings.show_account_badges);
@@ -1241,7 +1287,12 @@ pub(crate) fn apply_settings(
         apply_device_settings(app, settings);
     }
 
-    crate::sidebar_views::apply(app, state, &settings.sidebar_views);
+    crate::sidebar_views::apply(
+        app,
+        state,
+        &settings.sidebar_views,
+        settings.exclude_spam_trash_from_account_unread,
+    );
     state.borrow_mut().mark_read = settings.mark_read;
     if regroup_by_date {
         state.borrow_mut().mail_groups.clear();
@@ -1495,6 +1546,55 @@ mod warm_start_tests {
                 .iter()
                 .any(|row| row.kind == crate::SidebarRowKind::UnifiedInbox)
         }
+    }
+
+    #[test]
+    fn collapsed_account_counts_follow_the_switch_and_synced_settings() {
+        let harness = Harness::new();
+        let app = &harness.app;
+        crate::sidebar_views::install(app, &harness.state, harness.runtime.handle());
+        let ui = app.global::<crate::SidebarViewsUi>();
+        let mut snapshot = single_account_snapshot();
+        for row in &mut snapshot.mailboxes {
+            if let Some(Scope::Account { mailbox, .. }) = row.scope {
+                match mailbox {
+                    // All three Inbox conversations are unread only in Trash.
+                    crate::StandardMailbox::Inbox => row.spam_trash_overlap = 3,
+                    crate::StandardMailbox::Trash => row.count = 3,
+                    crate::StandardMailbox::Spam => row.count = 2,
+                    _ => {}
+                }
+            }
+        }
+        apply_warm_start_snapshot(app, &harness.state, harness.runtime.handle(), snapshot);
+        crate::sidebar_model::toggle_all_accounts(&mut harness.state.borrow_mut());
+        crate::refresh_sidebar(&harness.state);
+        let total = || {
+            harness
+                .state
+                .borrow()
+                .sidebar_rows
+                .iter()
+                .find(|row| row.kind == crate::SidebarRowKind::Account)
+                .unwrap()
+                .mailbox
+                .count
+        };
+        assert!(ui.get_include_spam_trash());
+        assert_eq!(total(), "8");
+        ui.set_include_spam_trash(false);
+        ui.invoke_choose_spam_trash(false);
+        assert_eq!(total(), "");
+        harness.apply(&Settings::default(), SettingsChange::Synced);
+        assert!(ui.get_include_spam_trash());
+        assert_eq!(total(), "8");
+        let restored = Settings {
+            exclude_spam_trash_from_account_unread: true,
+            ..Settings::default()
+        };
+        harness.apply(&restored, SettingsChange::Restored);
+        assert!(!ui.get_include_spam_trash());
+        assert_eq!(total(), "");
     }
 
     /// One account whose cache was written while the unified inbox was
@@ -1751,6 +1851,8 @@ mod warm_start_tests {
             to: "secret-recipient@example.com".into(),
             to_people: Vec::new(),
             cc_people: Vec::new(),
+            reply_to_people: Vec::new(),
+            reply_to_line: None,
             label: "UNREAD".into(),
             unread: true,
             starred: false,
@@ -1808,6 +1910,7 @@ mod warm_start_tests {
             detail: "person@example.com".into(),
             avatar: "P".into(),
             is_account: false,
+            spam_trash_overlap: 0,
             count: 3,
         }
     }
