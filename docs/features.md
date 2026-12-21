@@ -99,8 +99,17 @@ device shows. It can't be undone, so it asks first.
 | **Page Up/Page Down** | Move a page at a time |
 | **Enter** | Open the current message and focus its content |
 | **Space** | Check or uncheck the message for bulk actions |
+| **Shift+Up/Down** | Check every message from where you started to the next one |
+| **Shift+Home/End** and **Shift+Page Up/Page Down** | Check every message from where you started to the first, the last, or a page away |
+| **Ctrl+A** (**⌘A** on a Mac) | Check every loaded message |
 | **Tab/Shift+Tab** | Move between controls |
 | **F6** | In the full workspace, move focus between the message list and reader |
+
+With the mouse, **Ctrl+click** (**⌘-click** on a Mac) checks or unchecks a
+message, and the first one also checks the message you have open. **Shift+click**
+a message or its checkbox to check every message from the one you last clicked
+or checked to it. Going back toward that message unchecks what's past it again,
+with the mouse or the keyboard.
 
 In the minimal layout, arrow keys highlight messages and **Enter** opens them;
 **Escape** or **F6** returns to the list.
@@ -133,8 +142,8 @@ Flectar Mail.
 
 | Action | How |
 | --- | --- |
-| Open a message in a background tab | Middle-click or Ctrl/⌘-click it, or choose **Open in new tab** from its menu |
-| Open it and switch to it | Add Shift to the click |
+| Open a message in a background tab | Middle-click it, or choose **Open in new tab** from its menu |
+| Open it and switch to it | Add Shift to the middle-click |
 | New tab | **Ctrl/⌘+T** |
 | Close the current tab | **Ctrl/⌘+W**, or middle-click the tab |
 | Reopen the last closed tab | **Ctrl/⌘+Shift+T** |
