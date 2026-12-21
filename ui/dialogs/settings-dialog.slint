@@ -677,7 +677,7 @@ export component SettingsDialog inherits Rectangle {
     in-out property <string> carddav_password: "";
     in-out property <bool> carddav_manage_existing: false;
     in property <bool> carddav_connecting: false;
-    // The account whose Google Contacts last failed to connect, and why.
+    // The account whose contacts last failed to connect, and why.
     in property <int> contacts_connect_error_account: -1;
     in property <string> contacts_connect_error: "";
     in-out property <string> incoming_security: "tls";
@@ -816,6 +816,9 @@ export component SettingsDialog inherits Rectangle {
     callback sync_account(int);
     callback delete_account(int);
     callback add_password_account(string, string, string, string, string, string, string, string, string);
+    // Adds the Exchange account at the form's address, which signs in
+    // through its organization's sign-in page (#809).
+    callback add_exchange_oauth_account();
     callback suggest_account_settings(string);
     callback start_oauth(string);
     callback reauth_account(int);
@@ -884,7 +887,7 @@ export component SettingsDialog inherits Rectangle {
     callback remove_calendar_connection(int);
     callback use_jmap_calendars(int);
     callback connect_carddav(int, string, string, string);
-    callback connect_google_contacts(int);
+    callback connect_provider_contacts(int, bool);
     callback set_account_carddav_enabled(int, bool);
     callback disconnect_carddav(int);
     callback set_account_jmap_contacts_enabled(int, bool);
@@ -1285,6 +1288,8 @@ export component SettingsDialog inherits Rectangle {
             : section == "Accounts"
             ? @tr("accounts profiles personal work colors providers gmail outlook imap pop3 jmap caldav carddav mail history server oauth security signatures")
                 + " " + @tr("signature separator line dashes --")
+                + " " + @tr("Connect Google Contacts") + " " + @tr("Connect Outlook Contacts")
+                + " Microsoft 365 Microsoft Graph"
             : section == "Sync"
             ? @tr("sync devices phone computer pair qr code recovery code encrypted backup setup server subscription billing trial plan price redeem passwords sign-ins")
             : section == "Contacts"
@@ -1488,6 +1493,10 @@ export component SettingsDialog inherits Rectangle {
     private property <bool> account_has_servers: root.account_protocol == "imap" || root.account_protocol == "pop3";
     // Exchange shows among the types of a new account for testers (#809).
     private property <bool> account_offers_exchange: !root.account_editing && ExchangeSetup.available;
+    // A new Exchange account can sign in through its organization's sign-in
+    // page instead of with a password, which takes the address alone.
+    private property <bool> account_offers_organization_sign_in: !root.account_editing && root.account_protocol == "exchange";
+    private property <bool> organization_sign_in_ready: root.account_email != "" && AccountDiscovery.ready;
     private property <bool> account_form_valid: root.account_email != ""
         && (root.account_password != "" || root.keeps_account_password)
         && AccountDiscovery.ready
@@ -1496,8 +1505,14 @@ export component SettingsDialog inherits Rectangle {
             && root.incoming_port != ""
             && (!root.account_sends_mail || (root.smtp_host != "" && root.smtp_port != ""))));
 
+    // Accounts that sign in with a password edit it with their servers. The
+    // others sign in again in the browser.
+    pure function edits-password(account: AccountRow) -> bool {
+        return account.provider == "generic" && !account.organization_sign_in;
+    }
+
     function edit-account(account: AccountRow) {
-        if account.provider == "generic" {
+        if root.edits-password(account) {
             root.account_email = account.email;
             root.account_username = account.username;
             root.account_protocol = account.mail_protocol;
@@ -3934,9 +3949,9 @@ export component SettingsDialog inherits Rectangle {
                                             height: 32px;
                                             spacing: 6px;
                                             if !root.compact : AccountActions {
-                                                edit-label: account.provider == "generic" ? @tr("Edit") : @tr("Reconnect");
-                                                reconnect: account.provider != "generic";
-                                                edit-enabled: !root.account_setup_in_progress && (account.provider == "generic" || !root.oauth_in_progress) && !root.oauth_settings_saving;
+                                                edit-label: root.edits-password(account) ? @tr("Edit") : @tr("Reconnect");
+                                                reconnect: !root.edits-password(account);
+                                                edit-enabled: !root.account_setup_in_progress && (root.edits-password(account) || !root.oauth_in_progress) && !root.oauth_settings_saving;
                                                 remove-enabled: !root.account_setup_in_progress && !root.oauth_in_progress && !root.oauth_settings_saving;
                                                 sync-enabled: !root.account_setup_in_progress && !root.sync_in_progress && !root.oauth_settings_saving;
                                                 edit => { root.edit-account(account); }
@@ -3989,9 +4004,9 @@ export component SettingsDialog inherits Rectangle {
                                         if root.compact : AccountActions {
                                             x: parent.width - self.width - 16px;
                                             y: drop-target.collapsed-height + 12px;
-                                            edit-label: account.provider == "generic" ? @tr("Edit") : @tr("Reconnect");
-                                            reconnect: account.provider != "generic";
-                                            edit-enabled: !root.account_setup_in_progress && (account.provider == "generic" || !root.oauth_in_progress) && !root.oauth_settings_saving;
+                                            edit-label: root.edits-password(account) ? @tr("Edit") : @tr("Reconnect");
+                                            reconnect: !root.edits-password(account);
+                                            edit-enabled: !root.account_setup_in_progress && (root.edits-password(account) || !root.oauth_in_progress) && !root.oauth_settings_saving;
                                             remove-enabled: !root.account_setup_in_progress && !root.oauth_in_progress && !root.oauth_settings_saving;
                                             sync-enabled: !root.account_setup_in_progress && !root.sync_in_progress && !root.oauth_settings_saving;
                                             edit => { root.edit-account(account); }
@@ -4320,14 +4335,13 @@ export component SettingsDialog inherits Rectangle {
                                                     clicked => { root.open-shared-mailbox(account); }
                                                 }
                                             }
-                                            // Contacts from the account's CardDAV server, or a Gmail
-                                            // account's Google Contacts (#423).
+                                            // An account syncs with one contacts provider at a time.
                                             contacts-row := Rectangle {
-                                                // Gmail accounts offer their Google Contacts first. An
-                                                // account syncs one contacts server, so a connected one
-                                                // decides.
-                                                property <bool> offers-google: !account.carddav_connected && account.provider == "gmail";
-                                                property <bool> google: account.carddav_connected && account.carddav_google;
+                                                property <bool> outlook: account.outlook_contacts;
+                                                property <bool> offers-provider: !account.carddav_connected && (account.provider == "gmail" || self.outlook);
+                                                property <bool> connected-provider: account.carddav_connected && (account.carddav_google || self.outlook);
+                                                property <string> connect-label: !self.offers-provider ? @tr("Reconnect")
+                                                    : self.outlook ? @tr("Connect Outlook Contacts") : @tr("Connect Google Contacts");
                                                 // A JMAP server that offers contacts syncs them, unless
                                                 // CardDAV does; then it offers to take over.
                                                 property <bool> jmap: account.jmap_contacts && !account.carddav_connected;
@@ -4335,8 +4349,8 @@ export component SettingsDialog inherits Rectangle {
                                                 // Turned off, it offers CardDAV in its place.
                                                 property <bool> jmap-syncs: self.jmap && account.jmap_contacts_enabled;
                                                 property <bool> needs-sign-in: account.carddav_connected && account.carddav_status == "needs_reauth";
-                                                // The button that asks Google: to connect, or to sign in again.
-                                                property <bool> asks-google: self.offers-google || (self.google && self.needs-sign-in);
+                                                // The provider can ask for consent again if the grant expired.
+                                                property <bool> asks-provider: self.offers-provider || (self.connected-provider && self.needs-sign-in);
                                                 // Browser sign-ins run one at a time.
                                                 property <bool> sign-in-free: !root.oauth_in_progress && !root.oauth_settings_saving;
                                                 property <string> connect-error: root.contacts_connect_error_account == account.id ? root.contacts_connect_error : "";
@@ -4365,16 +4379,20 @@ export component SettingsDialog inherits Rectangle {
                                                 contacts-description := Text {
                                                     x: 0px; y: contacts-label.y + contacts-label.height + 1px;
                                                     width: root.compact ? parent.width : contacts-label.width; height: max(18px, self.preferred-height);
-                                                    text: contacts-row.offers-google ? @tr("Sync contacts with your Google account.")
+                                                    text: contacts-row.offers-provider ? (contacts-row.outlook
+                                                            ? @tr("Sync personal contacts with Outlook and Microsoft 365.")
+                                                            : @tr("Sync contacts with your Google account."))
                                                         : contacts-row.jmap ? @tr("From this account's JMAP server")
                                                         : !account.carddav_connected ? @tr("Sync contacts with a standards-compliant CardDAV server.")
                                                         : contacts-row.needs-sign-in
-                                                            ? (contacts-row.google ? @tr("Sign-in required") : @tr("The server did not accept the username or app password."))
+                                                            ? (contacts-row.connected-provider ? @tr("Sign-in required") : @tr("The server did not accept the username or app password."))
                                                         : account.carddav_status == "offline" ? @tr("Offline · retrying automatically")
-                                                        : contacts-row.google ? @tr("Google Contacts")
+                                                        : contacts-row.outlook ? @tr("Outlook Contacts")
+                                                        : account.carddav_google ? @tr("Google Contacts")
                                                         : account.carddav_url;
                                                     color: contacts-row.needs-sign-in ? AppTheme.destructive : root.faint-text;
                                                     font-size: TypeScale.caption;
+                                                    wrap: contacts-row.offers-provider ? TextWrap.word-wrap : TextWrap.no-wrap;
                                                     overflow: elide;
                                                     vertical-alignment: center;
                                                 }
@@ -4397,23 +4415,23 @@ export component SettingsDialog inherits Rectangle {
                                                         control-label: @tr("Contacts");
                                                         toggled => { root.set_account_jmap_contacts_enabled(account.id, self.checked); }
                                                     }
-                                                    if !root.compact && contacts-row.asks-google : Button {
+                                                    if !root.compact && contacts-row.asks-provider : Button {
                                                         width: max(136px, self.content-width);
                                                         height: LayoutMetrics.medium-control-height;
-                                                        text: contacts-row.offers-google ? @tr("Connect Google Contacts") : @tr("Reconnect");
+                                                        text: contacts-row.connect-label;
                                                         enabled: contacts-row.sign-in-free;
-                                                        clicked => { root.connect_google_contacts(account.id); }
+                                                        clicked => { root.connect_provider_contacts(account.id, contacts-row.outlook); }
                                                     }
-                                                    if !root.compact && contacts-row.google && !contacts-row.needs-sign-in : Button {
+                                                    if !root.compact && contacts-row.connected-provider : Button {
                                                         width: max(136px, self.content-width);
                                                         height: LayoutMetrics.medium-control-height;
                                                         text: @tr("Disconnect");
                                                         clicked => { root.disconnect_carddav(account.id); }
                                                     }
-                                                    if !root.compact && !contacts-row.google && !contacts-row.jmap-syncs : Button {
+                                                    if !root.compact && !contacts-row.connected-provider && !contacts-row.jmap-syncs : Button {
                                                         width: max(136px, self.content-width);
                                                         height: LayoutMetrics.medium-control-height;
-                                                        text: contacts-row.offers-google || contacts-row.jmap ? @tr("Connect CardDAV")
+                                                        text: contacts-row.offers-provider || contacts-row.jmap ? @tr("Connect CardDAV")
                                                             : !account.carddav_connected ? @tr("Connect")
                                                             : account.carddav_status == "" ? @tr("Manage") : @tr("Fix CardDAV");
                                                         clicked => { root.open-carddav-settings(account); }
@@ -4435,7 +4453,9 @@ export component SettingsDialog inherits Rectangle {
                                                     visible: contacts-row.shows-error;
                                                     x: 0px; y: contacts-row.texts-end + 6px;
                                                     width: parent.width;
-                                                    text: contacts-row.connect-error != "" ? @tr("Could not connect Google Contacts: {}", contacts-row.connect-error)
+                                                    text: contacts-row.connect-error != "" ? (contacts-row.outlook
+                                                        ? @tr("Could not connect Outlook Contacts: {}", contacts-row.connect-error)
+                                                        : @tr("Could not connect Google Contacts: {}", contacts-row.connect-error))
                                                         : @tr("Contacts sync error: {}", contacts-row.sync-error);
                                                     text-color: AppTheme.destructive;
                                                     font-size: TypeScale.caption;
@@ -4448,20 +4468,20 @@ export component SettingsDialog inherits Rectangle {
                                                     width: parent.width;
                                                     height: self.preferred-height;
                                                     spacing: 8px;
-                                                    if contacts-row.asks-google : Button {
+                                                    if contacts-row.asks-provider : Button {
                                                         height: LayoutMetrics.touch-target;
-                                                        text: contacts-row.offers-google ? @tr("Connect Google Contacts") : @tr("Reconnect");
+                                                        text: contacts-row.connect-label;
                                                         enabled: contacts-row.sign-in-free;
-                                                        clicked => { root.connect_google_contacts(account.id); }
+                                                        clicked => { root.connect_provider_contacts(account.id, contacts-row.outlook); }
                                                     }
-                                                    if contacts-row.google && !contacts-row.needs-sign-in : Button {
+                                                    if contacts-row.connected-provider : Button {
                                                         height: LayoutMetrics.touch-target;
                                                         text: @tr("Disconnect");
                                                         clicked => { root.disconnect_carddav(account.id); }
                                                     }
-                                                    if !contacts-row.google && !contacts-row.jmap-syncs : Button {
+                                                    if !contacts-row.connected-provider && !contacts-row.jmap-syncs : Button {
                                                         height: LayoutMetrics.touch-target;
-                                                        text: contacts-row.offers-google || contacts-row.jmap ? @tr("Connect CardDAV")
+                                                        text: contacts-row.offers-provider || contacts-row.jmap ? @tr("Connect CardDAV")
                                                             : !account.carddav_connected ? @tr("Connect")
                                                             : account.carddav_status == "" ? @tr("Manage") : @tr("Fix CardDAV");
                                                         clicked => { root.open-carddav-settings(account); }
@@ -5919,17 +5939,62 @@ export component SettingsDialog inherits Rectangle {
                             }
                         }
 
+                        if root.account_offers_organization_sign_in && root.oauth_in_progress && root.oauth_authorization_url != "" : OAuthBrowserHelp {
+                            launch-failed: root.oauth_browser_error;
+                            retry => { root.retry_oauth_browser(); }
+                            copy-link => { root.copy_oauth_link(); }
+                            submit-redirect(address) => { root.submit_oauth_redirect(address); }
+                        }
+
                         // Phone-width dialogs give the whole row to the buttons
                         // and stack them when a label does not fit in half of it.
-                        GridLayout {
+                        // Signing in through the organization's sign-in page
+                        // takes a row of its own above them there. On a desktop
+                        // it starts the row and wraps its label before Cancel
+                        // and Connect account would lose theirs.
+                        account-buttons := GridLayout {
                             property <bool> stacked: root.compact && max(cancel-account.content-width, save-account.content-width) * 2 + self.spacing
                                 > account-panel.width - account-content.padding-left - account-content.padding-right;
+                            property <bool> leading: !root.compact && root.account_offers_organization_sign_in;
+                            property <int> first-row: root.compact && root.account_offers_organization_sign_in ? 1 : 0;
+                            property <int> first-col: self.leading ? 1 : 0;
                             spacing: 8px;
-                            if !root.compact : Rectangle { row: 0; col: 0; horizontal-stretch: 1; }
-                            cancel-account := Button { row: 0; col: root.compact ? 0 : 1; height: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.medium-control-height; label-overflow: elide; text: @tr("Cancel"); clicked => { root.account_form_open = false; } }
+                            // It cancels the sign-in once the browser has the page.
+                            if root.account_offers_organization_sign_in : Button {
+                                row: 0;
+                                col: 0;
+                                colspan: root.compact ? 2 : 1;
+                                horizontal-stretch: root.compact ? 1 : 0;
+                                preferred-width: max(64px, self.content-width);
+                                height: root.compact ? max(LayoutMetrics.touch-target, self.label-height + 8px) : max(LayoutMetrics.medium-control-height, self.label-height);
+                                wrap-label: true;
+                                text: root.oauth_in_progress ? @tr("Cancel sign-in") : @tr("Sign in through your organization");
+                                enabled: root.oauth_in_progress || (root.organization_sign_in_ready && !root.account_setup_in_progress);
+                                clicked => {
+                                    if root.oauth_in_progress {
+                                        root.cancel_oauth();
+                                        return;
+                                    }
+                                    root.show_account_status = true;
+                                    root.add_exchange_oauth_account();
+                                }
+                            }
+                            if !root.compact : Rectangle { row: 0; col: account-buttons.first-col; horizontal-stretch: 1; }
+                            cancel-account := Button {
+                                row: account-buttons.first-row;
+                                col: root.compact ? 0 : account-buttons.first-col + 1;
+                                horizontal-stretch: account-buttons.leading ? 0 : 1;
+                                min-width: account-buttons.leading ? max(64px, self.content-width) : 64px;
+                                height: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.medium-control-height;
+                                label-overflow: elide;
+                                text: @tr("Cancel");
+                                clicked => { root.account_form_open = false; }
+                            }
                             save-account := Button {
-                                row: parent.stacked ? 1 : 0;
-                                col: parent.stacked ? 0 : root.compact ? 1 : 2;
+                                row: account-buttons.first-row + (parent.stacked ? 1 : 0);
+                                col: parent.stacked ? 0 : root.compact ? 1 : account-buttons.first-col + 2;
+                                horizontal-stretch: account-buttons.leading ? 0 : 1;
+                                min-width: account-buttons.leading ? max(64px, self.content-width) : 64px;
                                 height: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.medium-control-height;
                                 label-overflow: elide;
                                 text: root.account_setup_in_progress ? @tr("Connecting…") : root.account_editing ? @tr("Save account") : @tr("Connect account");

@@ -1099,6 +1099,10 @@ fn contacts(conn: &Connection, taken: &Taken, now: i64) -> Result<()> {
         [],
     )?;
     conn.execute(
+        "UPDATE carddav_config SET graph_folder_delta = NULL WHERE kind='microsoft'",
+        [],
+    )?;
+    conn.execute(
         "UPDATE jmap_contact_accounts SET book_state = NULL, card_state = NULL",
         [],
     )?;

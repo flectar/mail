@@ -6,18 +6,18 @@ use flectar_mail_core::{
     config::Paths,
     events::CoreEvent,
     models::{
-        Account, AccountConfig, ActionKind, ActionParams, ActionTarget, AddPasswordAccountArgs,
-        Address, AddressBookChange, BlockOffer, BlockResult, CalendarChange, CalendarConnection,
-        CalendarEvent, CancelledSend, CardDavConnection, ConnectCaldavArgs, ConnectCardDavArgs,
-        ContactRecordCursor, ContactRecordPage, CreateEventArgs, CustomTheme, DraftAttachmentIn,
-        FolderInfo, ForwardedMessage, Importance, InvitationCard, JmapAddressBooks, JmapCalendars,
-        JmapContacts, KeptForSending, Label, ListOrder, ListOwner, MailGrouping, MailHistory,
-        MailProfile, MailProtocol, MailRule, MailboxBadgeCounts, MessageCursor, MessageDetail,
-        MessageSearchCursor, MessageSummary, PerformActionArgs, PortableAccountConfig, Provider,
-        QueueSendArgs, QueueSendResult, RsvpEventArgs, SaveDraftArgs, ScheduledSend, SearchCursor,
-        SenderIdentity, ServerRules, ServerRulesAnswer, ServerSearchCursor, Settings, Snippet,
-        ThreadCursor, ThreadSummary, UnsubscribeOffer, UnsubscribeOutcome, View,
-        normalized_workspace_list_pane_width, roles,
+        Account, AccountConfig, ActionKind, ActionParams, ActionTarget, AddExchangeOAuthArgs,
+        AddPasswordAccountArgs, Address, AddressBookChange, BlockOffer, BlockResult,
+        CalendarChange, CalendarConnection, CalendarEvent, CancelledSend, CardDavConnection,
+        ConnectCaldavArgs, ConnectCardDavArgs, ContactRecordCursor, ContactRecordPage,
+        CreateEventArgs, CustomTheme, DraftAttachmentIn, FolderInfo, ForwardedMessage, Importance,
+        InvitationCard, JmapAddressBooks, JmapCalendars, JmapContacts, KeptForSending, Label,
+        ListOrder, ListOwner, MailGrouping, MailHistory, MailProfile, MailProtocol, MailRule,
+        MailboxBadgeCounts, MessageCursor, MessageDetail, MessageSearchCursor, MessageSummary,
+        PerformActionArgs, PortableAccountConfig, Provider, QueueSendArgs, QueueSendResult,
+        RsvpEventArgs, SaveDraftArgs, ScheduledSend, SearchCursor, SenderIdentity, ServerRules,
+        ServerRulesAnswer, ServerSearchCursor, Settings, Snippet, ThreadCursor, ThreadSummary,
+        UnsubscribeOffer, UnsubscribeOutcome, View, normalized_workspace_list_pane_width, roles,
     },
 };
 #[cfg(test)]
@@ -3246,21 +3246,27 @@ impl CoreMailSource {
             .map_err(|error| error.to_string())
     }
 
-    /// Sync the Gmail account's Google Contacts, after Google asks in the
-    /// browser that `open_url` opens.
-    pub async fn connect_google_contacts<F>(
+    /// Ask the account's provider for delegated contacts access.
+    pub async fn connect_provider_contacts<F>(
         &self,
         account_id: i64,
+        outlook: bool,
         open_url: F,
     ) -> Result<(), String>
     where
         F: FnOnce(String) -> Result<(), String> + Send + 'static,
     {
-        self.core
-            .connect_google_contacts(account_id, open_url)
-            .await
-            .map(|_| ())
-            .map_err(|error| error.to_string())
+        if outlook {
+            self.core
+                .connect_outlook_contacts(account_id, open_url)
+                .await
+        } else {
+            self.core
+                .connect_google_contacts(account_id, open_url)
+                .await
+        }
+        .map(|_| ())
+        .map_err(|error| error.to_string())
     }
 
     /// Act on mail, returning the actions queued for it, which
@@ -3769,6 +3775,22 @@ impl CoreMailSource {
         args: AddPasswordAccountArgs,
     ) -> Result<Account, flectar_mail_core::error::CoreError> {
         self.core.add_account_password(args).await
+    }
+
+    /// Add an Exchange account that signs in through its organization's
+    /// sign-in page, which `open_url` opens (#809).
+    pub async fn add_exchange_account_oauth<F>(
+        &self,
+        args: AddExchangeOAuthArgs,
+        open_url: F,
+    ) -> Result<Account, String>
+    where
+        F: FnOnce(String) -> Result<(), String> + Send + 'static,
+    {
+        self.core
+            .add_exchange_account_oauth(args, open_url)
+            .await
+            .map_err(|error| error.to_string())
     }
 
     pub async fn start_oauth_with_calendar<F>(

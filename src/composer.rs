@@ -502,6 +502,30 @@ pub(super) fn accounts_changed(app: &AppWindow) {
     });
 }
 
+/// The composers that wait for one of the sends `action_ids` close, and the
+/// main window follows the messages instead. Returns each send and its draft.
+pub(super) fn hand_over_sends(action_ids: &[i64]) -> Vec<(i64, i64)> {
+    with_composers(|composers| {
+        let sessions = composers.sessions.borrow().clone();
+        sessions
+            .iter()
+            .filter_map(|session| {
+                let action_id = session.send_action.get()?;
+                let draft_id = session.intent.borrow().draft_id?;
+                action_ids.contains(&action_id).then(|| {
+                    session.send_action.set(None);
+                    if let Some(host) = session.host() {
+                        host.ui().set_sending(false);
+                    }
+                    session.dispose();
+                    (action_id, draft_id)
+                })
+            })
+            .collect()
+    })
+    .unwrap_or_default()
+}
+
 /// Open the draft `draft_id` again, as when its sending was taken back.
 pub(super) fn reopen_draft(draft_id: i64) {
     with_composers(|composers| {
@@ -614,7 +638,7 @@ pub(super) fn main_window_suspended(suspended: bool) {
                 continue;
             };
             if suspended {
-                host.ui().set_editor_tiles(ModelRc::default());
+                release_tiles(&host.ui().get_editor_tiles());
                 session.editor.borrow_mut().release();
                 // A hidden window keeps no quoted pixels either.
                 session.render_quote(&host);
@@ -623,6 +647,16 @@ pub(super) fn main_window_suspended(suspended: bool) {
             }
         }
     });
+}
+
+/// Give back the tiles of a composer that stops showing them. The model is
+/// emptied in place: a hidden or minimized window lays nothing out, and until
+/// its next layout Slint keeps the rows of a model that was only replaced,
+/// and with them the pixels of their images.
+fn release_tiles(tiles: &ModelRc<ComposeEditorTile>) {
+    if let Some(rows) = tiles.as_any().downcast_ref::<VecModel<ComposeEditorTile>>() {
+        rows.clear();
+    }
 }
 
 #[cfg(desktop)]
@@ -635,6 +669,10 @@ fn new_window(app: &AppWindow) -> Option<Host> {
         }
     };
     copy_appearance(app, &window);
+    // Menus show their keys as this platform names them.
+    window
+        .global::<crate::KeyboardKeys>()
+        .on_chord(crate::keyboard_keys::chord);
     #[cfg(system_symbols)]
     crate::look::apple::show(&window);
     crate::date_fields_ui::install(&window, crate::date_format::current);
@@ -745,6 +783,9 @@ fn copy_composer(from: &ComposerUi<'_>, to: &ComposerUi<'_>) {
     to.set_active_size(from.get_active_size());
     to.set_active_family(from.get_active_family());
     to.set_active_align(from.get_active_align());
+    to.set_active_list(from.get_active_list());
+    to.set_active_indent(from.get_active_indent());
+    to.set_active_heading(from.get_active_heading());
     to.set_active_image_size(from.get_active_image_size());
     to.set_active_image_alt(from.get_active_image_alt());
     to.set_active_image_width(from.get_active_image_width());
@@ -1532,6 +1573,9 @@ impl Composers {
             .find(|session| session.send_action.get() == Some(update.action_id))
             .cloned()
         else {
+            // A permission request may have transferred this composer to
+            // the main window. Reuse its original delivery monitor.
+            crate::undo::handed_over_finished(update.action_id, update.result);
             return;
         };
         let Some(app) = self.app.upgrade() else {
@@ -1675,7 +1719,7 @@ impl ComposeSession {
             .filter(|_| ui.get_quote_expanded() && !view.suspended)
         else {
             if self.quote_renderer.borrow_mut().take().is_some() {
-                ui.set_quote_tiles(ModelRc::default());
+                release_tiles(&ui.get_quote_tiles());
             }
             return;
         };
@@ -2089,7 +2133,7 @@ impl ComposeSession {
         }
         window.set_render_suspended(minimized);
         if minimized {
-            host.ui().set_editor_tiles(ModelRc::default());
+            release_tiles(&host.ui().get_editor_tiles());
             self.editor.borrow_mut().release();
             self.render_quote(&host);
         } else if host.ui().get_open() {
@@ -4802,7 +4846,8 @@ impl ComposeSession {
         names.extend(signatures.iter().map(|s| SharedString::from(&s.name)));
         preferences.set_composer_signature_names(ModelRc::new(VecModel::from(names)));
         *self.signatures.borrow_mut() = signatures.clone();
-        self.signature_separator.set(config.settings.signature_separator);
+        self.signature_separator
+            .set(config.settings.signature_separator);
         preferences.set_composer_security(
             account_mail_preferences::security_state(&config.settings.security).into(),
         );
@@ -6194,6 +6239,47 @@ mod tests {
         assert_eq!(ui.get_quote(), "reply");
         assert_eq!(ui.get_quote_left_out(), "");
         assert_eq!(session.quote.borrow().as_ref(), Some(&original()));
+    }
+
+    /// A window out of sight lays nothing out, and Slint keeps the rows of a
+    /// model that was only replaced until the next layout. So the models the
+    /// rows were made from are the ones emptied.
+    #[test]
+    fn a_composer_out_of_sight_gives_its_tiles_back_at_once() {
+        let Setup {
+            app,
+            composers,
+            _runtime,
+            _dir,
+        } = setup();
+        app.invoke_open_compose("".into());
+        let session = composers.in_app().unwrap();
+        let host = session.host().unwrap();
+        let ui = host.ui();
+        ui.set_editor_width(600.0);
+        ui.set_editor_viewport_height(400.0);
+        let forward =
+            ComposeQuote::forward(&["Forwarded".to_owned()], "Hello", Some("<p>Hello</p>"));
+        session.set_quote(&ui, Some(forward));
+        session.layout_changed();
+        ui.set_editor_tiles(ModelRc::new(VecModel::from(vec![ComposeEditorTile {
+            image: Default::default(),
+            y: 0.0,
+            height: 20.0,
+        }])));
+        let editor = ui.get_editor_tiles();
+        let quote = ui.get_quote_tiles();
+        assert!(quote.row_count() > 0);
+
+        app.set_render_suspended(true);
+        main_window_suspended(true);
+        assert_eq!(editor.row_count(), 0);
+        assert_eq!(quote.row_count(), 0);
+
+        // Back in sight, the original is drawn again.
+        app.set_render_suspended(false);
+        main_window_suspended(false);
+        assert!(ui.get_quote_tiles().row_count() > 0);
     }
 
     #[test]
