@@ -14,6 +14,7 @@ on:
       - ".github/workflows/android-tests.yml"
       - "scripts/ci-build-scope.sh"
       - "scripts/ci-protect-runner.sh"
+      - "scripts/build-android-libraries.sh"
       - "scripts/stage-pdfium.py"
       # The Java app and its tests, the Rust library and its lockfile.
       - "platform/android/**"
@@ -101,6 +102,7 @@ jobs:
           {
             echo "ANDROID_NDK_ROOT=$ndk"
             echo "ANDROID_NDK_HOME=$ndk"
+            echo "ANDROID_NDK_TOOLCHAIN=$toolchain"
             echo "CC_x86_64_linux_android=$toolchain/x86_64-linux-android26-clang"
             echo "CXX_x86_64_linux_android=$toolchain/x86_64-linux-android26-clang++"
             echo "AR_x86_64_linux_android=$toolchain/llvm-ar"
@@ -110,14 +112,16 @@ jobs:
       # From scratch, in about 10 minutes: a cache of this tree would push the
       # caches the other pull request jobs restore out of the repository's
       # 10 GB.
-      - name: Build the Rust library
+      #
+      # The release builds' own script builds the libraries the package loads,
+      # in both looks, and the one NativeActivity starts, so the two can't
+      # differ in what they place in the jni folder.
+      - name: Build the Rust libraries
         run: |
-          ./scripts/ci-build-scope.sh cargo build --locked \
-            --manifest-path platform/android/Cargo.toml \
-            --target x86_64-linux-android --lib
           jni_dir=target/android/gradle-jni/x86_64
-          mkdir -p "$jni_dir"
-          cp target/x86_64-linux-android/debug/libflectar_mail_android.so "$jni_dir/"
+          ./scripts/ci-build-scope.sh bash scripts/build-android-libraries.sh \
+            "$ANDROID_NDK_TOOLCHAIN" "$jni_dir" \
+            --target x86_64-linux-android --debug
           python3 scripts/stage-pdfium.py android-x64 "$jni_dir" \
             --cache target/pdfium-downloads
 
