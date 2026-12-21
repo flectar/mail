@@ -109,9 +109,9 @@ jobs:
             echo "CARGO_TARGET_X86_64_LINUX_ANDROID_LINKER=$toolchain/x86_64-linux-android26-clang"
           } >> "$GITHUB_ENV"
 
-      # From scratch, in about 10 minutes: a cache of this tree would push the
-      # caches the other pull request jobs restore out of the repository's
-      # 10 GB.
+      # From scratch, in about 19 minutes of the job's 22: a cache of this tree
+      # would push the caches the other pull request jobs restore out of the
+      # repository's 10 GB.
       #
       # The release builds' own script builds the libraries the package loads,
       # in both looks, and the one NativeActivity starts, so the two can't
