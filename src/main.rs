@@ -267,7 +267,9 @@ use mail_scope::{Scope, StandardMailbox, accounts_to_check, spans_accounts};
 use mail_view_model::*;
 use reader_host::{PerReader, ReaderHost, ReaderKey, ReaderRef};
 use renderer::{GpuEmailRenderer, RenderedEmail};
-use renderer_input_controller::register_renderer_input_callbacks;
+use renderer_input_controller::{
+    paint_margin_later, paint_reader, register_renderer_input_callbacks,
+};
 use rich_compose::{ComposeSelection, RichComposeDocument};
 use settings_controller::register_settings_preference_callbacks;
 use sidebar_model::{SidebarAnimation, SidebarModel, refresh_sidebar, refresh_sidebar_with_motion};
@@ -4415,24 +4417,10 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             let Some(app) = app.upgrade() else {
                 return;
             };
-            if !use_wgpu {
-                let (width, height) = email_viewport_size(&ReaderRef::main(&app));
-                match renderer.borrow_mut().render_cpu_if_needed(
-                    width,
-                    height,
-                    app.window().scale_factor(),
-                ) {
-                    Ok(Some(frame)) => apply_cpu_frame(&ReaderRef::main(&app), frame),
-                    Ok(None) => {}
-                    Err(error) => {
-                        app.global::<EmailReader>().set_notice(error.clone().into());
-                        app.global::<ReaderUi>().set_text_mode(true);
-                        app.set_render_status(UiMessage::detail(
-                            "Email resource render failed: {}",
-                            error,
-                        ));
-                    }
-                }
+            if !use_wgpu && let Err(error) = paint_reader(&ReaderRef::main(&app), &renderer) {
+                app.global::<EmailReader>().set_notice(error.clone().into());
+                app.global::<ReaderUi>().set_text_mode(true);
+                app.set_render_status(UiMessage::detail("Email resource render failed: {}", error));
             }
             sync_reader_metadata(&ReaderRef::main(&app), &renderer);
             app.window().request_redraw();
@@ -9709,22 +9697,10 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         composer::main_window_suspended(suspended);
         if suspended {
             release_email_tiles(&ReaderRef::main(&app));
-        } else {
-            if !use_wgpu {
-                let (width, height) = email_viewport_size(&ReaderRef::main(&app));
-                match visibility_renderer.borrow_mut().render_cpu_if_needed(
-                    width,
-                    height,
-                    app.window().scale_factor(),
-                ) {
-                    Ok(Some(frame)) => apply_cpu_frame(&ReaderRef::main(&app), frame),
-                    Ok(None) => {}
-                    Err(error) => app.set_render_status(UiMessage::detail(
-                        "Email resource render failed: {}",
-                        error,
-                    )),
-                }
-            }
+        } else if !use_wgpu
+            && let Err(error) = paint_reader(&ReaderRef::main(&app), &visibility_renderer)
+        {
+            app.set_render_status(UiMessage::detail("Email resource render failed: {}", error));
         }
     });
 

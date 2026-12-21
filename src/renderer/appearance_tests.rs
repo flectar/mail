@@ -52,10 +52,7 @@ fn assert_color(actual: Color, expected: Color) {
 }
 
 fn pixels(email: &mut PreparedEmail) -> slint::SharedPixelBuffer<slint::Rgba8Pixel> {
-    render_prepared_cpu(email, 520, 900, 1.0).unwrap().tiles[0]
-        .image
-        .to_rgba8()
-        .unwrap()
+    render_prepared_cpu(email, 520, 900, 1.0).unwrap().picture()
 }
 
 #[test]
