@@ -781,6 +781,10 @@ order: its process is ended or dies, it panics, or it gives up with an error
 (`Start` in `src/system_look.rs`). One such error is no fault of the look. A
 GPU that doesn't start ends the app, which starts again without it, and that
 start takes the old guard along and keeps one of its own (`starting_again`).
+The same goes for a graphics driver that never returns, where the app ends
+its own process after 30 seconds and starts again (`src/gpu_start.rs`). A
+driver that ends the process outright leaves both its own guard and the
+look's, and the next launch goes back to CPU and to Flectar Mail's own look.
 An app that is ended from outside within those 10 seconds, as by signing out
 of Windows, can't be told from one that failed, and the next launch goes back
 as well. So does a second launch within them where the data folder's file
