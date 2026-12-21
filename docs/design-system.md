@@ -751,11 +751,72 @@ so holds the app once, and a check for new mail in the background runs from
 the same library as the window. `NativeActivity` takes the name of the
 library it starts from the manifest, where every launcher entry names
 `libflectar_mail_entry.so`. That one passes the start on to whichever of the
-two is loaded (`platform/android/entry.c`). When the window closes and the
-saved look is not the one the process runs, the process ends, since only a
-new one loads the other library. The two come from one package, so no
+two is loaded (`platform/android/entry.c`). When the last window has closed
+and the saved look is not the one the process runs, the process ends, since
+only a new one loads the other library. The two come from one package, so no
 version is handed over. When the Material library doesn't load, the app
 starts in its own look and **Look** says that the other couldn't start.
+Android runs no `FlectarApplication` in a process it starts for a backup or
+a transfer to another device
+([restricted backup mode](https://developer.android.com/identity/data/autobackup)).
+So every class that Android starts asks for the app as the class loads
+(`loadIfNone`), and such a process gets Flectar Mail's own look.
+
+A look that ended the app as it starts would do so at every launch, and
+**Look**, where another is chosen, could not be reached. So a start in the
+system's look is guarded (`src/system_look/guard.rs`). From before its window
+exists until the window has been in front of the user for 10 seconds, the app
+keeps a file, `look.guard`, beside the choice. It holds a lock on the file,
+which the system releases when the process ends, however it ends. A launch
+that finds the file with nothing holding it knows that the last such start
+didn't get that far. It saves Flectar Mail's own look as the choice, with the
+look that stopped, and starts in its own look. The program does that on
+Windows, macOS and iOS, and `FlectarApplication` on Android. **Look** then
+says that Flectar Mail didn't finish starting in that look, and choosing the
+look again tries it again. One such start is enough, where browsers count
+several before their safe mode, since going back takes nothing from the user.
+
+The guard stays behind whenever the app ends within that time other than in
+order: its process is ended or dies, it panics, or it gives up with an error
+(`Start` in `src/system_look.rs`). One such error is no fault of the look. A
+GPU that doesn't start ends the app, which starts again without it, and that
+start takes the old guard along and keeps one of its own (`starting_again`).
+The same goes for a graphics driver that never returns, where the app ends
+its own process after 30 seconds and starts again (`src/gpu_start.rs`). A
+driver that ends the process outright leaves both its own guard and the
+look's, and the next launch goes back to CPU and to Flectar Mail's own look.
+An app that is ended from outside within those 10 seconds, as by signing out
+of Windows, can't be told from one that failed, and the next launch goes back
+as well. So does a second launch within them where the data folder's file
+system has no locks, since the file alone tells of the start there.
+
+An app that ends in order takes its guard along, and so does one that the
+user leaves for another app on a phone, which the system may end at any time
+from then on. Android says so on a thread of its own, and the guard goes from
+the window's thread, so a window that is stuck keeps it. A start without the
+window, in the background at sign-in or for a check for mail on iOS, guards
+the first time the window shows instead. iOS may also start the app ahead of
+its use and keep the process waiting where it hands its start to the event
+loop, or end it there, which Apple calls prewarming. No guard is kept across
+that wait (`entering_event_loop`), and the guard is back on the loop's first
+turn. A look that `FLECTAR_LOOK` names for one start isn't guarded, and
+starts whatever became of the last one.
+
+On Android an error or a panic closes the window and keeps the process,
+which would start the same library the next time. `FlectarApplication`
+therefore ends a process in the Material look once its last window has
+closed with the guard still there, as it ends one whose saved look is no
+longer the one it runs, and the next start finds the guard as on the other
+systems.
+
+The guard can't tell of a look that runs and shows a window nobody can use,
+which only the person in front of it knows. On a desktop, starting the app
+with `FLECTAR_LOOK=flectar` opens it in its own look, where **Look** is
+within reach. A phone has no such way short of clearing the app's data.
+
+`scripts/test-look-start-guard.py` takes the packaged app through the guard
+on Windows and macOS: ended as it starts, the next launch in its own look,
+the look chosen again with a second launch beside it, and closed in order.
 
 Only the release jobs build the library, with `cargo rustc --lib
 --crate-type cdylib` and the look's feature. A crate of its own for it would

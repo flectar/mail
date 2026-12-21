@@ -11,6 +11,7 @@ import dalvik.system.BaseDexClassLoader;
 
 import java.io.File;
 import java.io.FileInputStream;
+import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
@@ -26,6 +27,16 @@ import org.json.JSONObject;
  * resolves in the one loaded here. NativeActivity starts the window through
  * libflectar_mail_entry.so, which passes the start on to that library
  * (platform/android/entry.c).
+ *
+ * <p>A start in the Material look that didn't finish takes the choice back
+ * to Flectar Mail's own look here, so that no look can keep the app from
+ * opening (src/system_look/guard.rs).
+ *
+ * <p>Android runs no onCreate of this class in a process it starts for a
+ * backup or a transfer to another device (restricted backup mode,
+ * https://developer.android.com/identity/data/autobackup). Whatever of the app
+ * starts in such a process loads Flectar Mail's own look for itself
+ * ({@link #loadIfNone}).
  */
 public final class FlectarApplication extends Application {
     private static final String TAG = "flectar-mail";
@@ -38,15 +49,36 @@ public final class FlectarApplication extends Application {
 
     private static volatile boolean runsMaterialLook;
     private static volatile boolean materialLookFailed;
+    /** Whether this process has loaded the app. Guarded by the class. */
+    private static boolean loaded;
+    /** Whether onCreate loaded it, as in every process that ran one. */
+    private static volatile boolean loadedAsItStarted;
+    /** How many windows of the app this process has open. The main thread's. */
+    private static int windows;
 
     @Override
     public void onCreate() {
         super.onCreate();
-        if (materialLookSaved(choiceFile(this)) && materialLookPackaged()) {
+        loadedAsItStarted = loadLook(this);
+    }
+
+    /**
+     * Load the app in the look to start in. Returns whether it did, which it
+     * does unless the process has loaded the app already.
+     */
+    private static synchronized boolean loadLook(Context context) {
+        if (loaded) {
+            return false;
+        }
+        File choice = choiceFile(context);
+        if (materialLookSaved(choice)
+                && materialLookPackaged()
+                && !wentBack(choice, guardFile(context))) {
             try {
                 System.loadLibrary(MATERIAL_LOOK);
                 runsMaterialLook = true;
-                return;
+                loaded = true;
+                return true;
             } catch (UnsatisfiedLinkError error) {
                 // The app starts in its own look, and Settings says why.
                 Log.e(TAG, "the Material look didn't load", error);
@@ -54,11 +86,76 @@ public final class FlectarApplication extends Application {
             }
         }
         System.loadLibrary(OWN_LOOK);
+        loaded = true;
+        return true;
+    }
+
+    /** Whether the app was loaded as the process started, in the look to start in. */
+    static boolean loadedAsItStarted() {
+        return loadedAsItStarted;
+    }
+
+    /**
+     * For every class that Android starts and that calls into the app, as the
+     * class loads: the app in Flectar Mail's own look, if this process has
+     * loaded none. onCreate has loaded one in every process but one that
+     * Android started in restricted backup mode.
+     */
+    static synchronized void loadIfNone() {
+        if (!loaded) {
+            System.loadLibrary(OWN_LOOK);
+            loaded = true;
+        }
     }
 
     /** Where Settings saves the look to start in. */
     static File choiceFile(Context context) {
         return new File(new File(context.getFilesDir(), "data"), "look.json");
+    }
+
+    /**
+     * Where the app in the Material look keeps the guard of its start:
+     * beside the choice, from before its window exists until the window has
+     * been in front of the user for a while.
+     */
+    static File guardFile(Context context) {
+        return new File(new File(context.getFilesDir(), "data"), "look.guard");
+    }
+
+    /**
+     * Whether the choice is back at Flectar Mail's own look because the last
+     * start in the Material look didn't finish: it left its guard behind.
+     * This process is new and the app runs in one, so the start that wrote
+     * the guard is gone. The choice then says what happened, for Settings to
+     * tell, as src/system_look.rs writes it where the program picks the look.
+     */
+    static boolean wentBack(File choice, File guard) {
+        if (!guard.exists()) {
+            return false;
+        }
+        // A choice that can't be saved keeps its guard, and the next start
+        // comes here again.
+        File saving = new File(choice.getPath() + ".tmp");
+        try (FileOutputStream output = new FileOutputStream(saving)) {
+            String saved = new JSONObject()
+                    .put("look", "flectar")
+                    .put("stopped", "material")
+                    .toString();
+            output.write((saved + "\n").getBytes(StandardCharsets.UTF_8));
+            output.getFD().sync();
+        } catch (IOException | JSONException error) {
+            Log.w(TAG, "the look to start in can't be saved", error);
+            saving.delete();
+            return true;
+        }
+        if (saving.renameTo(choice)) {
+            guard.delete();
+        } else {
+            Log.w(TAG, "the look to start in can't be saved");
+            saving.delete();
+        }
+        Log.w(TAG, "the last start in the Material look didn't finish");
+        return true;
     }
 
     /**
@@ -109,18 +206,43 @@ public final class FlectarApplication extends Application {
         return runsMaterialLook;
     }
 
+    /** A window of the app opens: FlectarActivity is created. */
+    static void windowOpened() {
+        windows += 1;
+    }
+
     /**
-     * The window closed. A saved look other than the one this process runs
-     * is another library, which only a new process loads, so this process
-     * ends here and the app next opens in the saved look. Android ends a
-     * process without a window whenever it likes as well.
+     * A window of the app closed: FlectarActivity is gone, and so is its
+     * thread. With no window left, a saved look other than the one this
+     * process runs is another library, which only a new process loads, so
+     * this process ends here and the app next opens in the saved look.
+     * Android ends a process without a window whenever it likes as well.
+     *
+     * <p>So does a process whose start in the Material look failed. The app
+     * takes its guard along when its window closes in order, so with no
+     * window left a guard that is still there was left by an error or a
+     * panic, which closes the window and keeps the process. The next start
+     * then is a new process, which finds the guard and goes back to Flectar
+     * Mail's own look.
+     *
+     * <p>Android may take a closed window away only after the next one
+     * opened. That one keeps the process, and decides when it closes.
      */
     static void windowClosed(Context context) {
+        windows -= 1;
+        if (windows > 0) {
+            return;
+        }
         boolean material = materialLookSaved(choiceFile(context)) && materialLookPackaged();
-        if (material != runsMaterialLook) {
-            // Once Android has heard that the activity is gone.
-            new Handler(Looper.getMainLooper())
-                    .post(() -> Process.killProcess(Process.myPid()));
+        boolean failed = runsMaterialLook && guardFile(context).exists();
+        if (material != runsMaterialLook || failed) {
+            // Once Android has heard that the activity is gone, and unless a
+            // window opened meanwhile.
+            new Handler(Looper.getMainLooper()).post(() -> {
+                if (windows == 0) {
+                    Process.killProcess(Process.myPid());
+                }
+            });
         }
     }
 }

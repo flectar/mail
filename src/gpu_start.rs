@@ -352,6 +352,9 @@ fn give_up() -> ! {
     ));
     // This process cannot end in order, and owns the profile until it does.
     crate::single_instance::release();
+    // The GPU failed, not the look the app started in: the process that
+    // takes over starts in that look again, with a guard of its own.
+    crate::system_look::starting_again();
     if let Err(error) = crate::renderer_preferences::restart_cpu(&error) {
         eprintln!("could not restart in CPU / Low Memory mode: {error}");
     }

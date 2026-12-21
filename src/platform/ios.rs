@@ -24,6 +24,7 @@ unsafe extern "C" {
     fn flectar_register_background_checks();
     fn flectar_check_finished(context: *mut c_void, checked: bool);
     fn flectar_app_is_active() -> bool;
+    fn flectar_app_in_background() -> bool;
     fn flectar_background_refresh_state() -> std::ffi::c_int;
     fn flectar_open_notification_settings();
     fn flectar_open_app_settings();
@@ -148,6 +149,13 @@ extern "C" fn flectar_reduce_motion_changed() {
 pub(crate) fn app_is_active() -> bool {
     // SAFETY: called on the main thread, as the Objective-C side requires.
     unsafe { flectar_app_is_active() }
+}
+
+/// Whether the app runs in the background, as when iOS started all of it
+/// for a check for mail. Main thread only.
+pub(crate) fn in_background() -> bool {
+    // SAFETY: called on the main thread, as the Objective-C side requires.
+    unsafe { flectar_app_in_background() }
 }
 
 /// Whether iOS checks for new mail in the background now.

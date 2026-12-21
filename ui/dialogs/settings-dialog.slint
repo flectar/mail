@@ -2063,6 +2063,7 @@ export component SettingsDialog inherits Rectangle {
                                             compact: root.compact;
                                             title: @tr("Look");
                                             description: LookSettings.system-look-failed ? @tr("This look couldn't start. Install Flectar Mail again to repair it.")
+                                                : LookSettings.system-look-stopped ? @tr("Flectar Mail didn't finish starting in the {} look last time. Choose it again to retry.", LookSettings.system-look-name)
                                                 : LookSettings.start-look != LookSettings.shown-look ? @tr("Changes take effect after restarting Flectar Mail.")
                                                 : LookSettings.system-look == "windows" ? @tr("Windows shows the app in the style of Windows 11.")
                                                 : LookSettings.system-look == "material" ? @tr("Material shows the app in the style of Android.")
