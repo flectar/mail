@@ -31,8 +31,12 @@ can require an administrator to approve the app. Switching to Graph doesn't
 override that policy. For mail, Flectar requests the delegated Microsoft Graph
 permissions [`Mail.ReadWrite` and `Mail.Send`](https://learn.microsoft.com/en-us/graph/permissions-reference)
 and the sign-in scopes `openid`, `profile`, `email` and `offline_access`.
+**Connect Outlook Contacts** requests the delegated Microsoft Graph permission
+[`Contacts.ReadWrite`](https://learn.microsoft.com/en-us/graph/permissions-reference#contactsreadwrite)
+separately. If your organization manages consent centrally, include it in the
+app registration's delegated API permissions for users who need contact sync.
 Connecting a calendar or [a shared mailbox](features.md#shared-mailboxes)
-can ask for additional permissions.
+can also ask for additional permissions.
 
 If you supply a Microsoft client ID, use an app registration you or your
 organization set up for Flectar Mail. On desktop, register

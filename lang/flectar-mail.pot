@@ -2181,6 +2181,15 @@ msgid "Authorize contacts access in your browser."
 msgstr ""
 
 #: ui/app.slint
+msgid "Outlook Contacts connected and initial sync started."
+msgstr ""
+
+#: ui/app.slint
+#: ui/dialogs/settings-dialog.slint
+msgid "Could not connect Outlook Contacts: {}"
+msgstr ""
+
+#: ui/app.slint
 msgid "Google Contacts connected and initial sync started."
 msgstr ""
 
@@ -2190,23 +2199,23 @@ msgid "Could not connect Google Contacts: {}"
 msgstr ""
 
 #: ui/app.slint
-msgid "CardDAV sync enabled."
+msgid "Contacts sync enabled."
 msgstr ""
 
 #: ui/app.slint
-msgid "CardDAV sync paused."
+msgid "Contacts sync paused."
 msgstr ""
 
 #: ui/app.slint
-msgid "Could not update CardDAV sync: {}"
+msgid "Could not update contacts sync: {}"
 msgstr ""
 
 #: ui/app.slint
-msgid "CardDAV disconnected."
+msgid "Contacts disconnected."
 msgstr ""
 
 #: ui/app.slint
-msgid "Could not disconnect CardDAV: {}"
+msgid "Could not disconnect contacts: {}"
 msgstr ""
 
 #: ui/app.slint
@@ -3812,6 +3821,17 @@ msgstr ""
 msgid ""
 "Autodiscover signs in with your password. Enter it to find the Exchange "
 "server."
+msgstr ""
+
+#: ui/app.slint
+msgid "Finding your organization's sign-in page…"
+msgstr ""
+
+#: ui/app.slint
+msgid ""
+"Complete sign-in in your browser, or choose Cancel here. If the sign-in page "
+"shows an error, your organization's administrator may need to set up Flectar "
+"Mail first."
 msgstr ""
 
 #: ui/app.slint
@@ -6256,6 +6276,34 @@ msgid "Align right"
 msgstr ""
 
 #: ui/components/composer-actions.slint
+msgid "Paragraph style"
+msgstr ""
+
+#: ui/components/composer-actions.slint
+msgid "Normal text"
+msgstr ""
+
+#: ui/components/composer-actions.slint
+msgid "Heading 1"
+msgstr ""
+
+#: ui/components/composer-actions.slint
+msgid "Heading 2"
+msgstr ""
+
+#: ui/components/composer-actions.slint
+msgid "Heading 3"
+msgstr ""
+
+#: ui/components/composer-actions.slint
+msgid "Decrease indent"
+msgstr ""
+
+#: ui/components/composer-actions.slint
+msgid "Increase indent"
+msgstr ""
+
+#: ui/components/composer-actions.slint
 msgid "Bulleted list"
 msgstr ""
 
@@ -6280,7 +6328,20 @@ msgid "Select text to add a link"
 msgstr ""
 
 #: ui/components/composer-actions.slint
-msgid "Insert image"
+#: ui/components/email-templates.slint
+msgid "Insert"
+msgstr ""
+
+#: ui/components/composer-actions.slint
+msgid "Image…"
+msgstr ""
+
+#: ui/components/composer-actions.slint
+msgid "Horizontal line"
+msgstr ""
+
+#: ui/components/composer-actions.slint
+msgid "Email template…"
 msgstr ""
 
 #: ui/components/composer-actions.slint
@@ -6311,10 +6372,6 @@ msgstr ""
 
 #: ui/components/composer-actions.slint
 msgid "Remove formatting"
-msgstr ""
-
-#: ui/components/composer-actions.slint
-msgid "Insert image…"
 msgstr ""
 
 #: ui/components/composer-actions.slint
@@ -6918,10 +6975,6 @@ msgstr ""
 
 #: ui/components/email-templates.slint
 msgid "Insert template {}"
-msgstr ""
-
-#: ui/components/email-templates.slint
-msgid "Insert"
 msgstr ""
 
 #: ui/components/email-templates.slint
@@ -11344,6 +11397,14 @@ msgid "signature separator line dashes --"
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
+msgid "Connect Google Contacts"
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
+msgid "Connect Outlook Contacts"
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
 msgid ""
 "sync devices phone computer pair qr code recovery code encrypted backup "
 "setup server subscription billing trial plan price redeem passwords sign-ins"
@@ -12453,6 +12514,10 @@ msgid "Add a shared mailbox"
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
+msgid "Sync personal contacts with Outlook and Microsoft 365."
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
 msgid "Sync contacts with your Google account."
 msgstr ""
 
@@ -12465,11 +12530,11 @@ msgid "Sync contacts with a standards-compliant CardDAV server."
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
-msgid "Google Contacts"
+msgid "Outlook Contacts"
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
-msgid "Connect Google Contacts"
+msgid "Google Contacts"
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
@@ -13018,6 +13083,11 @@ msgstr ""
 msgid ""
 "Proton Bridge: use the local servers, ports and password shown in Bridge, "
 "and match its encryption settings."
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
+#: ui/views/onboarding-view.slint
+msgid "Sign in through your organization"
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint

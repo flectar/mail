@@ -207,6 +207,12 @@ fn granted(body: &str) -> Result<Granted> {
     })
 }
 
+/// Whether `page`, the sign-in page a Bearer challenge names, is one of
+/// AD FS, where accounts sign in through the organization's sign-in page.
+pub(super) fn is_adfs_page(page: &str) -> bool {
+    adfs_authority(page, "").is_ok()
+}
+
 /// The AD FS service the sign-in page `page`, which `server` named, is part
 /// of: the address its endpoints are under, `https://adfs.example.com/adfs/`.
 fn adfs_authority(page: &str, server: &str) -> Result<Url> {

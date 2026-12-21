@@ -5217,7 +5217,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         {
             store_damage.tell(&app, pending.damaged_stores);
         }
-        if pending.calendar_changed
+        if (pending.calendar_changed || pending.contacts_changed)
             && let Some(app) = mail_update_app.upgrade()
             && app.get_active_view() == "settings"
         {
@@ -7849,7 +7849,13 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     invitation::install(&app, &state, &calendar_state, &runtime);
     event_from_message::install(&app, &state, &calendar_state, &runtime);
     event_reminder_choice::install(&app, &state, &runtime);
-    exchange_setup::install(&app);
+    exchange_setup::install(
+        &app,
+        &state,
+        &runtime,
+        &ui_task_tx,
+        platform.external_urls.clone(),
+    );
     #[cfg(target_os = "macos")]
     mailto_links::receive_from_macos(&app);
     notifications::ui::attach(
@@ -8641,9 +8647,9 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                 .set_account_carddav_enabled(i64::from(account_id), enabled)
                 .await
             {
-                Ok(()) if enabled => UiMessage::plain("CardDAV sync enabled."),
-                Ok(()) => UiMessage::plain("CardDAV sync paused."),
-                Err(error) => UiMessage::detail("Could not update CardDAV sync: {}", error),
+                Ok(()) if enabled => UiMessage::plain("Contacts sync enabled."),
+                Ok(()) => UiMessage::plain("Contacts sync paused."),
+                Err(error) => UiMessage::detail("Could not update contacts sync: {}", error),
             };
             let connections = core.load_carddav_connections().await.ok();
             let _ = updates
@@ -8672,8 +8678,8 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         let updates = updates_for_carddav_disconnect.clone();
         runtime_for_carddav_disconnect.spawn(async move {
             let message = match core.disconnect_carddav(i64::from(account_id)).await {
-                Ok(()) => UiMessage::plain("CardDAV disconnected."),
-                Err(error) => UiMessage::detail("Could not disconnect CardDAV: {}", error),
+                Ok(()) => UiMessage::plain("Contacts disconnected."),
+                Err(error) => UiMessage::detail("Could not disconnect contacts: {}", error),
             };
             let connections = core.load_carddav_connections().await.ok();
             let _ = updates
@@ -8760,13 +8766,13 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         });
     });
 
-    let app_for_google_contacts = app.as_weak();
-    let state_for_google_contacts = Rc::clone(&state);
-    let runtime_for_google_contacts = runtime.clone();
-    let updates_for_google_contacts = ui_task_tx.clone();
-    let opener_for_google_contacts = platform.external_urls.clone();
-    app.on_connect_google_contacts(move |account_id| {
-        let Some(app) = app_for_google_contacts.upgrade() else {
+    let app_for_provider_contacts = app.as_weak();
+    let state_for_provider_contacts = Rc::clone(&state);
+    let runtime_for_provider_contacts = runtime.clone();
+    let updates_for_provider_contacts = ui_task_tx.clone();
+    let opener_for_provider_contacts = platform.external_urls.clone();
+    app.on_connect_provider_contacts(move |account_id, outlook| {
+        let Some(app) = app_for_provider_contacts.upgrade() else {
             return;
         };
         if app.get_oauth_settings_saving() {
@@ -8778,7 +8784,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             ));
             return;
         }
-        let Some(core) = state_for_google_contacts.borrow().core.clone() else {
+        let Some(core) = state_for_provider_contacts.borrow().core.clone() else {
             return;
         };
         app.set_contacts_connect_error_account(-1);
@@ -8789,17 +8795,23 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         app.set_sync_status(UiMessage::plain(
             "Authorize contacts access in your browser.",
         ));
-        let updates = updates_for_google_contacts.clone();
+        let updates = updates_for_provider_contacts.clone();
         let browser_app = app.as_weak();
         let error_app = app.as_weak();
-        let opener = opener_for_google_contacts.clone();
-        runtime_for_google_contacts.spawn(async move {
+        let opener = opener_for_provider_contacts.clone();
+        runtime_for_provider_contacts.spawn(async move {
             let result = core
-                .connect_google_contacts(i64::from(account_id), move |url| {
+                .connect_provider_contacts(i64::from(account_id), outlook, move |url| {
                     oauth_browser::begin(browser_app.clone(), url, opener.clone())
                 })
                 .await;
             let message = match &result {
+                Ok(()) if outlook => {
+                    UiMessage::plain("Outlook Contacts connected and initial sync started.")
+                }
+                Err(error) if outlook => {
+                    UiMessage::detail("Could not connect Outlook Contacts: {}", error)
+                }
                 Ok(()) => UiMessage::plain("Google Contacts connected and initial sync started."),
                 Err(error) => UiMessage::detail("Could not connect Google Contacts: {}", error),
             };

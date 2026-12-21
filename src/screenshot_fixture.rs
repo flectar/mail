@@ -310,6 +310,7 @@ fixture_row!(AccountRow {
     provider_calendar_error,
     carddav_connected,
     carddav_google,
+    outlook_contacts,
     carddav_enabled,
     carddav_status,
     carddav_url,
