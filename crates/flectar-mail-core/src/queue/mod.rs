@@ -14,6 +14,7 @@ use crate::sync::engine::SyncCtx;
 use tokio::time::{Duration, Instant};
 
 pub(crate) mod batch;
+mod imap_changes;
 
 const MAX_ATTEMPTS: i64 = 8;
 const MAX_ACTIONS_PER_SLICE: i64 = 20;
@@ -116,7 +117,7 @@ pub async fn execute_due(
     config: &AccountConfig,
     session: &mut Session,
 ) -> Result<ActionSliceResult> {
-    execute_due_except_send(ctx, config.id, ActionTarget::Imap(config, session)).await
+    imap_changes::execute(ctx, config, session).await
 }
 
 /// Carry out the due actions of an Exchange account, but its sends, which
@@ -146,7 +147,8 @@ async fn execute_due_except_send(
             repo::actions::due_except_send(conn, account_id, now_ms(), MAX_ACTIONS_PER_SLICE)
         })
         .await?;
-    let result = execute_actions(ctx, account_id, target, due).await?;
+    let ends = Instant::now() + MAX_SLICE_DURATION;
+    let result = execute_actions(ctx, account_id, target, due, ends).await?;
     let due_remaining = ctx
         .db
         .read(move |conn| repo::actions::has_due_except_send(conn, account_id, now_ms()))
@@ -168,7 +170,9 @@ pub async fn execute_due_sends(ctx: &SyncCtx, config: &AccountConfig) -> Result<
             repo::actions::due_sends(conn, account_id, now_ms(), MAX_ACTIONS_PER_SLICE)
         })
         .await?;
-    let result = execute_actions(ctx, account_id, ActionTarget::Submission(config), due).await?;
+    let ends = Instant::now() + MAX_SLICE_DURATION;
+    let target = ActionTarget::Submission(config);
+    let result = execute_actions(ctx, account_id, target, due, ends).await?;
     let due_remaining = ctx
         .db
         .read(move |conn| repo::actions::has_due_sends(conn, account_id, now_ms()))
@@ -184,14 +188,14 @@ async fn execute_actions(
     account_id: i64,
     mut target: ActionTarget<'_>,
     due: Vec<repo::actions::PendingAction>,
+    ends: Instant,
 ) -> Result<ActionSliceResult> {
-    let started = Instant::now();
     let mut processed = 0;
 
     for action in due {
         // This is a cooperative budget: never abandon an action midway through
         // an IMAP/SMTP command, but do not start another after the slice expires.
-        if started.elapsed() >= MAX_SLICE_DURATION {
+        if Instant::now() >= ends {
             break;
         }
 

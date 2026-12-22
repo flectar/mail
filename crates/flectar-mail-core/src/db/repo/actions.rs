@@ -1325,6 +1325,18 @@ pub fn note_moved(
     Ok(())
 }
 
+/// Note that the server is about to copy the message of the move `id`, and
+/// the UIDVALIDITY and next UID that the folder has where the copy goes. If the
+/// answer never comes, the copy is found among the mail since then.
+pub fn note_copies_start(conn: &Connection, id: i64, start: (i64, u32)) -> Result<()> {
+    conn.execute(
+        "UPDATE pending_actions
+         SET payload = json_set(payload, '$.copiesStart', json_array(?2, ?3)) WHERE id = ?1",
+        params![id, start.0, start.1],
+    )?;
+    Ok(())
+}
+
 /// Forget the UIDs that mail had in the folder `folder_id` when it was moved
 /// out of there, for the moves that wait. They name other mail there now, so
 /// each finds its message by Message-ID, and one that is taken back leaves
