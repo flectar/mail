@@ -3,6 +3,7 @@ use crate::mime::{MimePlan, PlannedAttachment};
 use crate::models::*;
 use rusqlite::{Connection, OptionalExtension, Row, params};
 
+use super::accounts::IS_SHARED;
 use super::parse_addrs;
 
 /// SQL that holds for a message `m` in a folder this device syncs: one not in
@@ -2040,6 +2041,7 @@ fn detail_from_row(row: &rusqlite::Row) -> rusqlite::Result<MessageDetail> {
         send_state: row.get("send_state")?,
         send_error: row.get("send_error")?,
         in_spam: row.get("in_spam")?,
+        in_shared_mailbox: row.get("in_shared_mailbox")?,
         sender_blocked: row.get("sender_blocked")?,
         receipt_request: receipt_request_from_row(row)?,
         returned_receipts: Vec::new(),
@@ -2157,7 +2159,9 @@ const SEND_STATE_COLS: &str = "
 // paths, and address fields the reader never touches. Besides avoiding large
 // unused text values, the explicit projection keeps decoding independent of
 // the physical table column order.
-const DETAIL_MESSAGE_COLS: &str = "
+fn detail_message_cols() -> String {
+    format!(
+        "
     m.id AS id, m.thread_id AS thread_id, m.account_id AS account_id,
     m.from_name AS from_name, m.from_addr AS from_addr, m.to_json AS to_json,
     m.cc_json AS cc_json, m.reply_to AS reply_to, m.subject AS subject,
@@ -2175,10 +2179,14 @@ const DETAIL_MESSAGE_COLS: &str = "
     EXISTS (SELECT 1 FROM folders f WHERE f.id = m.folder_id AND f.role = 'trash')
         OR EXISTS (SELECT 1 FROM message_folders mf JOIN folders f ON f.id = mf.folder_id
                    WHERE mf.message_id = m.id AND f.role = 'trash') AS in_trash,
+    EXISTS (SELECT 1 FROM accounts a WHERE a.id = m.account_id AND {IS_SHARED})
+        AS in_shared_mailbox,
     EXISTS (SELECT 1 FROM blocked_senders b WHERE b.address = LOWER(m.from_addr))
         AS sender_blocked,
     EXISTS (SELECT 1 FROM written_bodies w WHERE w.message_id = m.id)
-        AS shows_messages_inside";
+        AS shows_messages_inside"
+    )
+}
 
 /// The columns [`attachment_meta_from_row`] reads, of the attachments
 /// table as `a`, and what the reader leaves out and in which order it lists
@@ -2249,8 +2257,9 @@ pub fn in_folder_for_export(conn: &Connection, folder_id: i64) -> Result<Vec<Exp
 }
 
 pub fn detail(conn: &Connection, id: i64) -> Result<MessageDetail> {
+    let columns = detail_message_cols();
     let sql = format!(
-        "SELECT {DETAIL_MESSAGE_COLS}, b.text_body, b.html_body, {SEND_STATE_COLS}
+        "SELECT {columns}, b.text_body, b.html_body, {SEND_STATE_COLS}
          FROM messages m LEFT JOIN message_bodies b ON b.message_id = m.id
          WHERE m.id = ?1"
     );
@@ -2405,8 +2414,9 @@ pub fn agent_folder_ids(conn: &Connection, message_id: i64) -> Result<Vec<i64>> 
 }
 
 pub fn list_for_thread(conn: &Connection, thread_id: i64) -> Result<Vec<MessageDetail>> {
+    let columns = detail_message_cols();
     let sql = format!(
-        "SELECT {DETAIL_MESSAGE_COLS}, b.text_body, b.html_body, {SEND_STATE_COLS}
+        "SELECT {columns}, b.text_body, b.html_body, {SEND_STATE_COLS}
          FROM messages m LEFT JOIN message_bodies b ON b.message_id = m.id
          WHERE m.thread_id = ?1
          ORDER BY m.date ASC"
@@ -2448,8 +2458,9 @@ pub fn list_for_thread(conn: &Connection, thread_id: i64) -> Result<Vec<MessageD
 /// attachment rows. The reader uses this for its virtualized thread timeline
 /// and loads only the expanded message body separately.
 pub fn list_outline_for_thread(conn: &Connection, thread_id: i64) -> Result<Vec<MessageDetail>> {
+    let columns = detail_message_cols();
     let sql = format!(
-        "SELECT {DETAIL_MESSAGE_COLS}, NULL AS text_body, NULL AS html_body, {SEND_STATE_COLS}
+        "SELECT {columns}, NULL AS text_body, NULL AS html_body, {SEND_STATE_COLS}
          FROM messages m
          WHERE m.thread_id = ?1
          ORDER BY m.date ASC, m.id ASC"

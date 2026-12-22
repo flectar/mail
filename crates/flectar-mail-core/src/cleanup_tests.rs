@@ -88,6 +88,19 @@ fn time_in_a_folder_counts_from_when_mail_went_there() {
 }
 
 #[test]
+fn a_shared_mailbox_keeps_its_old_mail() {
+    let conn = conn();
+    let (thread, message) = testutil::seed_message(&conn, "a@example.com", "Old", false);
+    conn.execute("UPDATE messages SET folder_id = 2 WHERE id = ?1", [message])
+        .unwrap();
+    age(&conn, message, 40);
+    let old = || old_mail(&conn, roles::TRASH, now_ms() - 30 * DAY, 10).unwrap();
+    assert_eq!(old(), [(message, thread)]);
+    testutil::share_account(&conn, 1);
+    assert!(old().is_empty());
+}
+
+#[test]
 fn a_folder_a_message_stays_in_keeps_its_time() {
     let conn = conn();
     let (thread, message) = testutil::seed_message(&conn, "a@example.com", "Labeled", false);

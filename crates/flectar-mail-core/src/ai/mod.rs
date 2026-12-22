@@ -1655,6 +1655,7 @@ mod tests {
             send_state: None,
             send_error: None,
             in_spam: false,
+            in_shared_mailbox: false,
             sender_blocked: false,
             receipt_request: None,
             returned_receipts: Vec::new(),

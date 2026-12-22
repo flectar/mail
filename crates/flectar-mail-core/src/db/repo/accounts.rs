@@ -8,6 +8,12 @@ use super::parse_json_column;
 
 pub const CREDENTIAL_SETUP_STATE: &str = "credential_setup";
 
+/// Whether the account `a` is a shared mailbox, as
+/// [`AccountConfig::is_shared_mailbox`] says. Others use it too, so what the
+/// app does by itself to the mail of every account leaves it alone.
+pub(crate) const IS_SHARED: &str =
+    "(COALESCE(TRIM(json_extract(a.settings_json, '$.connection.oauthLoginEmail')), '') <> '')";
+
 fn account_from_row(row: &Row) -> rusqlite::Result<Account> {
     Ok(Account {
         id: row.get("id")?,
