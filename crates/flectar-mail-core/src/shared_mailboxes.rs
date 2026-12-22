@@ -9,15 +9,18 @@
 //! sign-in, refreshed once, serves them all.
 //!
 //! JMAP ones are the mail accounts a JMAP account's Session lists besides its
-//! own (RFC 8620 §2), such as a team's that Stalwart shares with its members.
-//! Each opens over that account's sign-in, pinned to its own account id, so
-//! its mail, folders and sending stay apart from the account's own.
+//! own (RFC 8620 §2), such as a team's that Stalwart shares with its members,
+//! or one whose owner shares some folders. Each opens over that account's
+//! sign-in, pinned to its own account id, so its mail, folders and sending
+//! stay apart from the account's own. What the user may do in one is up to
+//! the server: some only show mail, or can't send.
 
 use crate::Core;
 use crate::accounts::same_mailbox;
 use crate::db::repo;
 use crate::error::{CoreError, Result};
 use crate::imap;
+use crate::jmap::client::{Access, SessionMailAccount};
 use crate::models::*;
 
 /// Why a shared mailbox wasn't added. The app words each one.
@@ -45,8 +48,9 @@ pub enum SharedMailboxRefusal {
     NotOpened,
     /// Microsoft refused the sign-in to the address even with a fresh token.
     Refused,
-    /// The account's JMAP Session lists no mail account at the address. It
-    /// holds the addresses of those it lists that would open, if any.
+    /// The account's JMAP Session lists no mail account at the address, or
+    /// none whose mail it may read. It holds the addresses of those it lists
+    /// that would open, if any.
     NotShared(Vec<String>),
     /// The JMAP server shares the mailbox but doesn't let the account send
     /// from it: the share is read-only, or the server offers no mail
@@ -84,16 +88,14 @@ pub(crate) fn send_as_throttled(message: &str) -> bool {
 /// didn't open the mailbox, so this names what usually causes it.
 pub(crate) fn sync_failure(config: &AccountConfig, error: &CoreError) -> String {
     match config.shared_mailbox_owner() {
-        // The JMAP server no longer lists the mailbox for the account, or
-        // only for reading.
         Some(owner)
             if config.jmap_shared_mailbox()
                 && error
                     .to_string()
-                    .contains("no longer writable or available") =>
+                    .contains(crate::jmap::client::NO_LONGER_SHARED) =>
         {
             format!(
-                "The server no longer shares {} with {owner}, or not for changes and sending. Ask its administrator to share it again, or remove it here.",
+                "The server no longer shares {} with {owner}. Ask its administrator to share it again, or remove it here.",
                 config.email
             )
         }
@@ -160,7 +162,10 @@ impl Core {
         address: &str,
     ) -> Result<std::result::Result<Account, SharedMailboxRefusal>> {
         use SharedMailboxRefusal as Refusal;
-        let Some(address) = crate::normalize_account_email(address) else {
+        // A server without domains names its accounts by their logins.
+        let Some(address) =
+            crate::normalize_account_email(address).or_else(|| clean_account_name(address))
+        else {
             return Ok(Err(Refusal::NotAnAddress));
         };
         let lookup = address.clone();
@@ -202,13 +207,12 @@ impl Core {
                 Err(error) => return Err(error),
             };
         let listed = crate::jmap::client::other_mail_accounts(&connected).await;
-        // An account is found by an address it sends from, or by its name
-        // when it sends from none.
-        let Some(shared) = listed
+        // An account is found by an address it sends from, or by its name.
+        let shared = listed
             .iter()
             .find(|account| {
                 account
-                    .addresses
+                    .addresses()
                     .iter()
                     .any(|sending| same_mailbox(sending, &address))
             })
@@ -216,18 +220,23 @@ impl Core {
                 listed
                     .iter()
                     .find(|account| same_mailbox(&account.name, &address))
-            })
+            });
+        if shared.is_some_and(|account| account.access == Access::Unknown) {
+            return Err(CoreError::Jmap(format!(
+                "the server didn't say what it shares of {address}; try again"
+            )));
+        }
+        let Some((shared, shared_address)) = shared
+            .filter(|account| account.opens())
+            .and_then(|account| Some((account, account.address()?)))
         else {
             return Ok(Err(Refusal::NotShared(
                 listed
                     .iter()
-                    .filter(|account| !account.personal)
-                    .filter_map(|account| account.address().map(str::to_owned))
+                    .filter(|account| !account.personal && account.opens())
+                    .filter_map(SessionMailAccount::address)
                     .collect(),
             )));
-        };
-        let Some(shared_address) = shared.address().map(str::to_owned) else {
-            return Ok(Err(Refusal::CannotSend));
         };
         // Found by another of its addresses, the mailbox still takes its
         // own, which another account here may have.
@@ -259,9 +268,8 @@ impl Core {
             }));
         }
 
-        let jmap_url = connected.base_url.clone();
         let id = self
-            .insert_jmap_shared_mailbox(&owner, &shared_address, &shared.id, &jmap_url)
+            .insert_jmap_shared_mailbox(&owner, &shared_address, shared, &connected.base_url)
             .await?;
         // Added by hand, it's no longer declined.
         self.undecline_shared_account(owner_id, &shared.id).await?;
@@ -274,13 +282,13 @@ impl Core {
     }
 
     /// Add the shared mailbox at `address` that `owner`'s JMAP Session lists
-    /// as `shared_id`, and start it. It's on its account's server, signs in
-    /// as that account, and takes its proxy too.
+    /// as `shared`, and start it. It's on its account's server, signs in as
+    /// that account, and takes its proxy too.
     async fn insert_jmap_shared_mailbox(
         &self,
         owner: &AccountConfig,
         address: &str,
-        shared_id: &str,
+        shared: &SessionMailAccount,
         jmap_url: &str,
     ) -> Result<i64> {
         let mut connection = MailConnectionSettings {
@@ -288,13 +296,13 @@ impl Core {
             ..owner.settings.connection.clone()
         };
         connection.oauth_login_email = Some(owner.email.clone());
-        let settings = AccountSettings::new(connection);
+        let settings = AccountSettings {
+            receives_only: shared.access == Access::Reads,
+            ..AccountSettings::new(connection)
+        };
         let proxy = settings.connection.proxy.clone();
-        let (address, shared_id, jmap_url) = (
-            address.to_owned(),
-            shared_id.to_owned(),
-            jmap_url.to_owned(),
-        );
+        let (address, shared_id, jmap_url) =
+            (address.to_owned(), shared.id.clone(), jmap_url.to_owned());
         let owner_id = owner.id;
         let owner = owner.clone();
         let id = self
@@ -359,13 +367,14 @@ impl Core {
 
     /// Keep the JMAP account `owner_id`'s shared mailboxes as its Session
     /// lists them in `listed`: each mail account shared with it that opens
-    /// and that the user didn't remove gets one, and one whose account the
+    /// and that the user didn't remove gets one. One whose account the
     /// Session no longer lists, as the server stopped sharing it or deleted
-    /// it, goes with its mail on this device. Whether any came or went.
+    /// it, or none of whose mail the user may read any longer, goes with its
+    /// mail on this device. Whether any came, went or changed.
     pub(crate) async fn follow_jmap_shared_accounts(
         &self,
         owner_id: i64,
-        listed: &[crate::jmap::client::SessionMailAccount],
+        listed: &[SessionMailAccount],
     ) -> Result<bool> {
         let (owner, configs) = self
             .db
@@ -386,22 +395,30 @@ impl Core {
             .iter()
             .filter(|config| owner.opens_shared_mailbox(config))
             .collect::<Vec<_>>();
-        let listed_as = |config: &AccountConfig| {
-            listed
-                .iter()
-                .any(|account| config.jmap_account_id.as_deref() == Some(account.id.as_str()))
-        };
         let mut changed = false;
-        for gone in added.iter().filter(|config| !listed_as(config)) {
-            tracing::info!(
-                account_id = gone.id,
-                owner_id,
-                "the server no longer shares a mailbox; removing it"
-            );
-            match self.remove_one_account(gone.id).await {
-                Ok(()) => changed = true,
-                Err(error) => {
-                    tracing::warn!(account_id = gone.id, %error, "an unshared mailbox stayed");
+        for config in &added {
+            let access = listed
+                .iter()
+                .find(|account| config.jmap_account_id.as_deref() == Some(account.id.as_str()))
+                .map(|account| &account.access);
+            match access {
+                Some(Access::Unknown) => {}
+                Some(Access::Sends(addresses)) => {
+                    changed |= self.follow_sending(config, addresses).await?;
+                }
+                Some(Access::Reads) => changed |= self.follow_sending(config, &[]).await?,
+                None | Some(Access::Nothing) => {
+                    tracing::info!(
+                        account_id = config.id,
+                        owner_id,
+                        "the server no longer shares a mailbox; removing it"
+                    );
+                    match self.remove_one_account(config.id).await {
+                        Ok(()) => changed = true,
+                        Err(error) => {
+                            tracing::warn!(account_id = config.id, %error, "an unshared mailbox stayed");
+                        }
+                    }
                 }
             }
         }
@@ -423,12 +440,12 @@ impl Core {
             };
             if configs
                 .iter()
-                .any(|config| same_mailbox(&config.email, address))
+                .any(|config| same_mailbox(&config.email, &address))
             {
                 continue;
             }
             match self
-                .insert_jmap_shared_mailbox(&owner, address, &account.id, &owner.jmap_url)
+                .insert_jmap_shared_mailbox(&owner, &address, account, &owner.jmap_url)
                 .await
             {
                 Ok(id) => {
@@ -452,6 +469,56 @@ impl Core {
             });
         }
         Ok(changed)
+    }
+
+    /// Keep whether the user can send from the shared mailbox `shared`: from
+    /// `addresses`, or not at all without any. One whose address isn't among
+    /// them, as it had only its account's name or the server gave it another,
+    /// takes the first, unless another account here has that. Whether anything
+    /// changed.
+    async fn follow_sending(&self, shared: &AccountConfig, addresses: &[String]) -> Result<bool> {
+        let id = shared.id;
+        let receives_only = addresses.is_empty();
+        let named = addresses
+            .iter()
+            .any(|address| same_mailbox(address, &shared.email));
+        let address = addresses.first().filter(|_| !named).cloned();
+        if shared.settings.receives_only == receives_only && address.is_none() {
+            return Ok(false);
+        }
+        let changed = self
+            .db
+            .write(move |conn| {
+                let tx = conn.transaction()?;
+                let Some(mut config) = repo::accounts::get_config(&tx, id)? else {
+                    return Ok(false);
+                };
+                let mut changed = config.settings.receives_only != receives_only;
+                if changed {
+                    config.settings.receives_only = receives_only;
+                    repo::accounts::set_settings(&tx, id, &config.settings)?;
+                }
+                if let Some(address) = address
+                    && repo::accounts::find_by_mailbox(&tx, &address)?.is_none()
+                {
+                    repo::accounts::set_shared_address(&tx, id, &address)?;
+                    changed = true;
+                }
+                tx.commit()?;
+                Ok(changed)
+            })
+            .await?;
+        if !changed {
+            return Ok(false);
+        }
+        tracing::info!(
+            account_id = id,
+            receives_only,
+            "what a shared mailbox may send changed"
+        );
+        self.restart_actor(id).await;
+        self.device_sync_now();
+        Ok(true)
     }
 
     /// Remember that the user removed the shared mailbox `shared`, so that
@@ -792,7 +859,6 @@ mod tests {
     use super::*;
     use crate::accounts::credentials::{self, DevelopmentFileCredentialStore, Slot};
     use crate::config::Paths;
-    use crate::jmap::client::SessionMailAccount;
     use base64::Engine as _;
     use std::sync::Arc;
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
@@ -1165,10 +1231,7 @@ mod tests {
             jmap_account_id: Some("t1".into()),
             ..shared(Some("me@example.test"))
         };
-        let unshared = CoreError::Auth(
-            "the selected JMAP Mail account is no longer writable or available; reconnect the account"
-                .into(),
-        );
+        let unshared = CoreError::Auth(crate::jmap::client::NO_LONGER_SHARED.into());
         assert!(
             sync_failure(&team, &unshared)
                 .starts_with("The server no longer shares team@example.test with me@example.test")
@@ -1617,9 +1680,9 @@ mod tests {
     }
 
     /// A JMAP Session at `origin` for me@example.test, whose own account is
-    /// "a1". It shares "t1", team@example.test, "n1", named "IT team", and
-    /// "f1", folders@example.test, and for reading only "r1",
-    /// read@example.test.
+    /// "a1". It shares "t1", team@example.test, "n1", named "IT team", "f1",
+    /// folders@example.test, "c1", calendar@example.test, and "u1",
+    /// unsure@example.test, and for reading only "r1", named "read".
     fn sharing_session(origin: &str) -> serde_json::Value {
         let mail = serde_json::json!({
             "maxMailboxesPerEmail": null,
@@ -1661,7 +1724,9 @@ mod tests {
                 "t1": account("team@example.test", false, false),
                 "n1": account("IT team", false, false),
                 "f1": account("folders@example.test", false, false),
-                "r1": account("read@example.test", false, true),
+                "c1": account("calendar@example.test", false, false),
+                "u1": account("unsure@example.test", false, false),
+                "r1": account("read", false, true),
             },
             "primaryAccounts": {
                 "urn:ietf:params:jmap:mail": "a1",
@@ -1677,7 +1742,7 @@ mod tests {
     }
 
     /// A JMAP server with [`sharing_session`], which answers only
-    /// [`sharing_identities`], as the mail of the tests below isn't read.
+    /// [`sharing_access`], as the mail of the tests below isn't read.
     async fn sharing_server() -> String {
         let origin = Arc::new(std::sync::Mutex::new(String::new()));
         let known = Arc::clone(&origin);
@@ -1690,7 +1755,7 @@ mod tests {
                 .as_array()
                 .into_iter()
                 .flatten()
-                .map(sharing_identities)
+                .map(sharing_access)
                 .collect::<Vec<_>>();
             (
                 200,
@@ -1704,24 +1769,42 @@ mod tests {
 
     /// The answer of [`sharing_server`] to `call`. "t1" sends from
     /// Team@example.test and sales@example.test, and "n1" from
-    /// It@Example.test, while "f1" doesn't let the user send at all, as
-    /// Stalwart up to 0.16 answers for an account that only shares folders.
-    /// Every other call is turned down.
-    fn sharing_identities(call: &serde_json::Value) -> serde_json::Value {
+    /// It@Example.test. "f1" and "r1" let the user read one of their folders,
+    /// and "c1" none, as Stalwart answers for an account that shares a
+    /// calendar. "u1" can't tell just now. Every other call is turned down.
+    fn sharing_access(call: &serde_json::Value) -> serde_json::Value {
         let refused = |kind: &str| serde_json::json!(["error", { "type": kind }, call[2]]);
-        if call[0] != "Identity/get" {
-            return refused("unknownMethod");
-        }
-        let addresses: &[&str] = match call[1]["accountId"].as_str() {
-            Some("t1") => &[
+        let account = call[1]["accountId"].as_str().unwrap_or_default();
+        let list = match (call[0].as_str(), account) {
+            (_, "u1") => return refused("serverUnavailable"),
+            (Some("Identity/get"), "t1") => vec![
                 "sales@example.test",
                 "Team@example.test",
                 "sales@example.test",
             ],
-            Some("n1") => &["It@Example.test"],
-            _ => return refused("accountNotSupportedByMethod"),
+            (Some("Identity/get"), "n1") => vec!["It@Example.test"],
+            (Some("Identity/get"), _) => return refused("accountNotSupportedByMethod"),
+            (Some("Mailbox/get"), "f1" | "r1" | "c1")
+                if call[1]["properties"] == serde_json::json!(["myRights"]) =>
+            {
+                let readable = serde_json::json!({ "mayReadItems": account != "c1" });
+                return serde_json::json!([
+                    "Mailbox/get",
+                    {
+                        "accountId": account,
+                        "list": [
+                            { "id": "m1", "myRights": { "mayReadItems": false } },
+                            { "id": "m2", "myRights": readable },
+                        ],
+                        "notFound": [],
+                        "state": "1",
+                    },
+                    call[2]
+                ]);
+            }
+            _ => return refused("unknownMethod"),
         };
-        let list = addresses
+        let list = list
             .iter()
             .enumerate()
             .map(|(index, email)| serde_json::json!({ "id": format!("i{index}"), "email": email }))
@@ -1819,24 +1902,27 @@ mod tests {
         let origin = sharing_server().await;
         let (core, owner) = jmap_owner(&directory, &origin).await;
 
-        // What the server doesn't share with the account, or shares
-        // without letting it send, isn't added, and the refusal names the
-        // addresses of what it shares.
+        // What the server doesn't share with the account, or shares none of
+        // the mail of, isn't added, and the refusal names what it shares.
         use SharedMailboxRefusal::*;
-        assert_eq!(
-            refusal(&core, owner, "nobody@example.test").await,
-            Some(NotShared(vec![
-                "It@example.test".into(),
-                "Team@example.test".into()
-            ]))
-        );
-        for address in ["read@example.test", "folders@example.test"] {
+        for address in ["nobody@example.test", "calendar@example.test"] {
             assert_eq!(
                 refusal(&core, owner, address).await,
-                Some(CannotSend),
+                Some(NotShared(vec![
+                    "It@example.test".into(),
+                    "folders@example.test".into(),
+                    "read".into(),
+                    "Team@example.test".into(),
+                ])),
                 "{address}"
             );
         }
+        // One the server can't tell of just now is asked for again later.
+        let unsure = core
+            .add_shared_mailbox(owner, "unsure@example.test")
+            .await
+            .unwrap_err();
+        assert!(unsure.to_string().contains("try again"), "{unsure}");
         assert_eq!(
             refusal(&core, owner, "Me@example.test").await,
             Some(OwnAddress)
@@ -1860,11 +1946,13 @@ mod tests {
                 .await
                 .is_err()
         );
+        assert!(config.sends_mail());
         let connected =
             crate::jmap::client::connect_signed_in(&core.db, &core.credentials, &config)
                 .await
                 .unwrap();
         assert_eq!(connected.account_id, "t1");
+        assert!(connected.shared && connected.supports_submission);
 
         // Other devices and backups get its account, and need it: without,
         // the owner's own mail would open under its address.
@@ -1901,6 +1989,57 @@ mod tests {
         assert_eq!(
             refusal(&core, added.id, "other@example.test").await,
             Some(NotWorkAccount)
+        );
+        // One the user may only read opens too, but doesn't send. The server
+        // names it by a login, which stands for its address.
+        let read = core
+            .add_shared_mailbox(owner, " Read ")
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(read.email, "read");
+        let config = config_of(&core, read.id).await;
+        assert_eq!(config.jmap_account_id.as_deref(), Some("r1"));
+        assert!(!config.sends_mail());
+        let connected =
+            crate::jmap::client::connect_signed_in(&core.db, &core.credentials, &config)
+                .await
+                .unwrap();
+        assert_eq!(connected.account_id, "r1");
+        assert!(connected.shared && !connected.supports_submission);
+        // So does one the server gives them no address to send from.
+        let folders = core
+            .add_shared_mailbox(owner, "folders@example.test")
+            .await
+            .unwrap()
+            .unwrap();
+        let connected = crate::jmap::client::connect_signed_in(
+            &core.db,
+            &core.credentials,
+            &config_of(&core, folders.id).await,
+        )
+        .await
+        .unwrap();
+        assert_eq!(connected.account_id, "f1");
+        assert!(connected.shared && !connected.supports_submission);
+        let portable = PortableAccountConfig::from(&config);
+        crate::validate_portable_account(&portable).unwrap();
+        let mut unshared = portable;
+        unshared.settings.connection.oauth_login_email = None;
+        assert!(crate::validate_portable_account(&unshared).is_err());
+        // Once the server doesn't list its account, its failure says so.
+        let gone = AccountConfig {
+            jmap_account_id: Some("r2".into()),
+            ..config
+        };
+        let Err(error) =
+            crate::jmap::client::connect_signed_in(&core.db, &core.credentials, &gone).await
+        else {
+            panic!("an account the server doesn't list opened");
+        };
+        assert!(
+            sync_failure(&gone, &error)
+                .starts_with("The server no longer shares read with me@example.test")
         );
         // Its own address can't sign in: it opens with the owner's sign-in.
         let edit = core
@@ -1953,16 +2092,22 @@ mod tests {
         assert!(left.is_empty(), "{left:?}");
     }
 
-    fn listed(id: &str, name: &str, personal: bool, addresses: &[&str]) -> SessionMailAccount {
+    fn listed(id: &str, name: &str, personal: bool, access: Access) -> SessionMailAccount {
         SessionMailAccount {
             id: id.into(),
             name: name.into(),
             personal,
-            addresses: addresses
+            access,
+        }
+    }
+
+    fn sends(addresses: &[&str]) -> Access {
+        Access::Sends(
+            addresses
                 .iter()
                 .map(|address| (*address).to_owned())
                 .collect(),
-        }
+        )
     }
 
     async fn shared_ids(core: &Core, owner: i64) -> Vec<(String, Option<String>)> {
@@ -1981,13 +2126,26 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let origin = sharing_server().await;
         let (core, owner) = jmap_owner(&directory, &origin).await;
-        let team = || listed("t1", "team@example.test", false, &["team@example.test"]);
+        let team = || {
+            listed(
+                "t1",
+                "team@example.test",
+                false,
+                sends(&["team@example.test"]),
+            )
+        };
         let session = [
             team(),
-            // Shared without letting the user send from it, or the user's
-            // own: neither gets a mailbox by itself.
-            listed("r1", "read@example.test", false, &[]),
-            listed("p1", "other@example.test", true, &["other@example.test"]),
+            // Sharing none of its mail, not telling just now, or the user's
+            // own: none gets a mailbox by itself.
+            listed("c1", "calendar@example.test", false, Access::Nothing),
+            listed("u1", "unsure@example.test", false, Access::Unknown),
+            listed(
+                "p1",
+                "other@example.test",
+                true,
+                sends(&["other@example.test"]),
+            ),
         ];
 
         assert!(
@@ -2044,7 +2202,12 @@ mod tests {
 
         // A new share comes, at the address it sends from rather than its
         // name, and one the server stopped sharing goes.
-        let later = [listed("t2", "Help desk", false, &["help@example.test"])];
+        let later = [listed(
+            "t2",
+            "Help desk",
+            false,
+            sends(&["help@example.test"]),
+        )];
         assert!(
             core.follow_jmap_shared_accounts(owner, &later)
                 .await
@@ -2072,8 +2235,71 @@ mod tests {
         );
     }
 
+    /// A shared mailbox stays when the server lets the user send from it, or
+    /// no longer does, and sends or not as it says. It goes once none of its
+    /// mail is shared.
+    #[tokio::test]
+    async fn a_jmap_shared_mailbox_follows_whether_the_user_can_send_from_it() {
+        let directory = tempfile::tempdir().unwrap();
+        let origin = sharing_server().await;
+        let (core, owner) = jmap_owner(&directory, &origin).await;
+        let follow = async |access: Access| {
+            let changed = core
+                .follow_jmap_shared_accounts(owner, &[listed("r1", "read", false, access)])
+                .await
+                .unwrap();
+            let shared = core
+                .db
+                .read(|conn| repo::accounts::list_configs(conn))
+                .await
+                .unwrap()
+                .into_iter()
+                .find(|config| config.jmap_account_id.as_deref() == Some("r1"))
+                .map(|config| (config.id, config.email.clone(), config.sends_mail()));
+            (changed, shared)
+        };
+
+        let (changed, shared) = follow(Access::Reads).await;
+        let (id, email, sends_mail) = shared.unwrap();
+        assert!(changed && !sends_mail);
+        assert_eq!(email, "read");
+        let mailbox = |address: &str, sends_mail| Some((id, address.to_owned(), sends_mail));
+        for access in [Access::Reads, Access::Unknown] {
+            assert_eq!(follow(access).await, (false, mailbox("read", false)));
+        }
+
+        // It takes the address it sends from now, and keeps it.
+        let sending = || sends(&["desk@example.test", "read@example.test"]);
+        assert_eq!(
+            follow(sending()).await,
+            (true, mailbox("desk@example.test", true))
+        );
+        assert_eq!(
+            follow(sending()).await,
+            (false, mailbox("desk@example.test", true))
+        );
+        assert_eq!(
+            follow(Access::Reads).await,
+            (true, mailbox("desk@example.test", false))
+        );
+        assert_eq!(
+            follow(sends(&["read@example.test", "Desk@example.test"])).await,
+            (true, mailbox("desk@example.test", true))
+        );
+        // Renamed on the server, it takes the new address, but not one that
+        // another account here has.
+        let renamed = mailbox("help@example.test", true);
+        assert_eq!(
+            follow(sends(&["help@example.test"])).await,
+            (true, renamed.clone())
+        );
+        assert_eq!(follow(sends(&["me@example.test"])).await, (false, renamed));
+
+        assert_eq!(follow(Access::Nothing).await, (true, None));
+    }
+
     /// The account's worker reads the Session, and the mailboxes it shares
-    /// that the user may send from are added without anyone asking.
+    /// with the user are added without anyone asking.
     #[tokio::test]
     async fn a_jmap_accounts_worker_adds_what_its_session_shares() {
         let directory = tempfile::tempdir().unwrap();
@@ -2088,6 +2314,8 @@ mod tests {
                 == [
                     ("It@example.test".to_owned(), Some("n1".to_owned())),
                     ("Team@example.test".to_owned(), Some("t1".to_owned())),
+                    ("folders@example.test".to_owned(), Some("f1".to_owned())),
+                    ("read".to_owned(), Some("r1".to_owned())),
                 ]
             {
                 break;

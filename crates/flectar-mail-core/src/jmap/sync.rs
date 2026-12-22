@@ -326,9 +326,16 @@ async fn actor(
                 }
             };
             if identities_synced_at.is_none_or(|at| at.elapsed() >= IDENTITY_REFRESH_INTERVAL) {
+                // A shared mailbox the user can't send from has none, and
+                // its server refuses to list them.
+                let identities = if connected.supports_submission {
+                    sync_sender_identities(&ctx, &config, &connected).await
+                } else {
+                    Ok(())
+                };
                 // Identities change rarely and only gate the From picker, so
                 // a failure here must not block mail synchronization.
-                match sync_sender_identities(&ctx, &config, &connected).await {
+                match identities {
                     Ok(()) => identities_synced_at = Some(std::time::Instant::now()),
                     Err(error) => tracing::warn!(
                         account_id = config.id,
@@ -371,7 +378,9 @@ async fn actor(
             let actions_remaining = execute_actions(&ctx, &config, &connected).await?;
             // Scheduled mail the server holds: released, cancelled
             // elsewhere, or new from another device. Never fails a sync.
-            if let Err(error) = super::held::reconcile(&ctx, &config, &connected).await {
+            if connected.supports_submission
+                && let Err(error) = super::held::reconcile(&ctx, &config, &connected).await
+            {
                 tracing::warn!(account_id = config.id, %error, "JMAP held sends could not be followed");
             }
             // The counts only explain the badges, so they never fail a sync.
@@ -782,7 +791,11 @@ pub(crate) async fn persist_session(
     let url = connected.base_url.clone();
     let remote = connected.account_id.clone();
     let can_create_top_level_mailbox = connected.may_create_top_level_mailbox;
-    let max_delayed_send = i64::try_from(connected.max_delayed_send().await).unwrap_or(i64::MAX);
+    let max_delayed_send = if connected.supports_submission {
+        i64::try_from(connected.max_delayed_send().await).unwrap_or(i64::MAX)
+    } else {
+        0
+    };
     ctx.db
         .write(move |conn| {
             conn.execute(
@@ -858,7 +871,7 @@ pub(crate) async fn sync_mailboxes(
     c: &ConnectedClient,
 ) -> Result<()> {
     let (state, mailboxes) = fetch_mailboxes(c).await?;
-    let hierarchy = mailboxes
+    let mut hierarchy = mailboxes
         .iter()
         .map(|mailbox| {
             Ok((
@@ -880,14 +893,19 @@ pub(crate) async fn sync_mailboxes(
             ))
         })
         .collect::<Result<HashMap<_, _>>>()?;
-    for (id, (_, parent)) in &hierarchy {
+    let listed = hierarchy.keys().cloned().collect::<HashSet<_>>();
+    for (id, (_, parent)) in &mut hierarchy {
         if parent
             .as_ref()
-            .is_some_and(|parent| !hierarchy.contains_key(parent))
+            .is_some_and(|parent| !listed.contains(parent))
         {
-            return Err(CoreError::Jmap(format!(
-                "Mailbox {id} references a missing parent"
-            )));
+            if !c.shared {
+                return Err(CoreError::Jmap(format!(
+                    "Mailbox {id} references a missing parent"
+                )));
+            }
+            // The folder is shared, but not the one it's in.
+            *parent = None;
         }
     }
     let mut standard_roles = HashMap::new();
@@ -903,7 +921,6 @@ pub(crate) async fn sync_mailboxes(
             }
         }
     }
-    let seen = hierarchy.keys().cloned().collect::<HashSet<_>>();
     ctx.db
         .write(move |conn| {
             let tx = conn.transaction()?;
@@ -942,7 +959,7 @@ pub(crate) async fn sync_mailboxes(
                 .collect::<rusqlite::Result<Vec<_>>>()?;
             drop(stmt);
             for (id, remote) in current {
-                if !seen.contains(&remote) {
+                if !listed.contains(&remote) {
                     tx.execute(
                         &format!(
                             "UPDATE folders SET {} WHERE id=?1",
@@ -3343,15 +3360,15 @@ async fn record_failure(
 ) -> Result<()> {
     let action_id = action.id;
     let attempts = action.attempts + 1;
-    // Emptying a mailbox gets further with each try, though some of its mail
-    // is refused.
-    let refused = matches!(error, CoreError::JmapRefused(_))
-        && action.message_id.is_some()
-        && action.kind != "send";
-    let most = if refused {
-        MAX_REFUSALS
-    } else {
-        crate::queue::MAX_ATTEMPTS
+    let most = match action.kind.as_str() {
+        "send" if !c.supports_submission => 1,
+        "send" => crate::queue::MAX_ATTEMPTS,
+        // Emptying a mailbox gets further with each try, though some of its
+        // mail is refused.
+        _ if matches!(error, CoreError::JmapRefused(_)) && action.message_id.is_some() => {
+            MAX_REFUSALS
+        }
+        _ => crate::queue::MAX_ATTEMPTS,
     };
     if attempts >= most {
         // Read before the action ends, as it is tried again when the server
@@ -4541,9 +4558,7 @@ pub(super) async fn send_action(
     action: &repo::actions::PendingAction,
 ) -> Result<()> {
     if !c.supports_submission {
-        return Err(CoreError::Jmap(
-            "server does not advertise JMAP EmailSubmission".into(),
-        ));
+        return Err(crate::receive_only_error(config));
     }
     let draft_id = action.payload["draftId"]
         .as_i64()
@@ -4946,10 +4961,14 @@ async fn send_read_receipt(
     let Some(message_id) = action.message_id else {
         return Ok(());
     };
+    // An account that stopped sending after the answer sends no receipt.
     if !c.supports_submission {
-        return Err(CoreError::Jmap(
-            "server does not advertise JMAP EmailSubmission".into(),
-        ));
+        tracing::info!(
+            account_id = config.id,
+            message_id,
+            "read receipt not sent: the account only receives mail"
+        );
+        return Ok(());
     }
     let user_agreed = action.payload["userAgreed"].as_bool().unwrap_or(false);
     let Some(receipt) =

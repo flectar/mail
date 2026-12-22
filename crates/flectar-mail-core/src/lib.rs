@@ -552,7 +552,17 @@ pub(crate) fn validate_portable_account(config: &PortableAccountConfig) -> Resul
     net::tls::validate_exceptions(&config.settings.connection.certificate_exceptions)?;
     net::tls::validate_dhe_servers(&config.settings.connection.dhe_servers)?;
     let email = config.email.trim();
-    if email.len() > 320 || !email.contains('@') {
+    // A JMAP server names what it shares as it likes (RFC 8620 section 2),
+    // such as by a login without a domain.
+    let named = config.mail_protocol == MailProtocol::Jmap
+        && config
+            .settings
+            .connection
+            .oauth_login_email
+            .as_deref()
+            .is_some_and(|login| !login.trim().is_empty())
+        && !email.is_empty();
+    if email.len() > 320 || !(email.contains('@') || named) {
         return Err(CoreError::Other(format!(
             "invalid account email address: {}",
             config.email
@@ -797,6 +807,12 @@ fn not_imap_folder_roles(config: &AccountConfig) -> CoreError {
 
 /// Why account `config` doesn't send mail (#252).
 pub(crate) fn receive_only_error(config: &AccountConfig) -> CoreError {
+    if config.is_shared_mailbox() {
+        return CoreError::Other(format!(
+            "The server doesn't let you send from {}. Its owner or administrator can allow it.",
+            config.email
+        ));
+    }
     CoreError::Other(format!(
         "{} only receives mail. Add an SMTP server to its settings to send from it.",
         config.email
@@ -3563,7 +3579,7 @@ impl Core {
                         &args.username,
                         &args.password,
                         &args.jmap_url,
-                        None,
+                        crate::jmap::client::SessionAccount::Own(None),
                     ),
                 )
                 .await?

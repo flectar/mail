@@ -732,6 +732,12 @@ pub struct AccountSettings {
     /// would come back.
     #[serde(default)]
     pub declined_shared_accounts: std::collections::BTreeSet<String>,
+    /// For a JMAP shared mailbox, that the user can't send from it, as the
+    /// server last said. Always written, `false` too, as Flectar Mail Sync
+    /// keeps the fields a record leaves out as a newer version's. Another
+    /// device's word counts only until this one has asked the server.
+    #[serde(default)]
+    pub receives_only: bool,
 }
 
 /// The tenant of every personal Microsoft account (Outlook.com, Hotmail),
@@ -802,6 +808,7 @@ impl AccountSettings {
             microsoft_tenant: None,
             company_directory: false,
             declined_shared_accounts: std::collections::BTreeSet::new(),
+            receives_only: false,
         }
     }
 
@@ -1406,15 +1413,14 @@ impl AccountConfig {
     }
 
     /// Whether the account sends mail. API accounts send through their API,
-    /// IMAP and POP3 accounts through an SMTP server unless they only
-    /// receive (#252).
+    /// but for the JMAP shared mailboxes the server doesn't let the user send
+    /// from, and IMAP and POP3 accounts through an SMTP server unless they
+    /// only receive (#252).
     pub fn sends_mail(&self) -> bool {
         match self.mail_protocol {
             MailProtocol::Imap | MailProtocol::Pop3 => !self.smtp_host.is_empty(),
-            MailProtocol::Gmail
-            | MailProtocol::Jmap
-            | MailProtocol::Exchange
-            | MailProtocol::Graph => true,
+            MailProtocol::Jmap => !self.settings.receives_only,
+            MailProtocol::Gmail | MailProtocol::Exchange | MailProtocol::Graph => true,
             MailProtocol::Local => false,
         }
     }

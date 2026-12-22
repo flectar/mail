@@ -1,6 +1,6 @@
 use crate::accounts::credentials::{self, CredentialStoreHandle, Slot};
 use crate::error::{CoreError, LimitKind, Result};
-use crate::models::AccountConfig;
+use crate::models::{AccountConfig, clean_account_name};
 use crate::net::{self, proxy::Owner};
 use jmap_client::URI;
 use jmap_client::blob::upload::UploadResponse;
@@ -55,10 +55,33 @@ pub struct ConnectedClient {
     /// fetched again before relying on it.
     session_changed: AtomicBool,
     pub account_id: String,
+    /// Whether the account is one shared with the user, of which they may
+    /// see only some mailboxes, and the mail in those.
+    pub shared: bool,
+    /// For a shared account, the user's own, which may have to take what
+    /// goes up for it (see [`ConnectedClient::upload`]).
+    own_account_id: Option<String>,
+    /// The server took no upload into the shared account.
+    uploads_to_own: AtomicBool,
     pub base_url: String,
+    /// Whether the user can send from the account.
     pub supports_submission: bool,
     pub may_create_top_level_mailbox: bool,
 }
+
+/// Which mail account of its Session a connection opens.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum SessionAccount<'a> {
+    /// The user's own, to change and send from: the one opened before, or
+    /// else the Session's primary one.
+    Own(Option<&'a str>),
+    /// The one a shared mailbox shows, whatever the user may do in it.
+    Shared(&'a str),
+}
+
+/// What a failure to open a shared mailbox says when the Session no longer
+/// lists its mail account.
+pub(crate) const NO_LONGER_SHARED: &str = "the JMAP server no longer shares this mail account";
 
 /// What the server answered to one of [`ConnectedClient::calls`]: the
 /// arguments of its response, or a method error (RFC 8620 section 3.6.2).
@@ -69,6 +92,22 @@ pub enum Answer {
         kind: String,
         description: Option<String>,
     },
+}
+
+impl Answer {
+    /// Whether this is the server's word on what the user may do in the
+    /// account: an answer, or a refusal because the account has none of it
+    /// for them. Any other error may pass, as a client has to take one it
+    /// doesn't know for a failure of the server (RFC 8620 section 3.6.2).
+    fn settles(&self) -> bool {
+        match self {
+            Self::Done(_) => true,
+            Self::Failed { kind, .. } => matches!(
+                kind.as_str(),
+                "accountNotFound" | "accountNotSupportedByMethod" | "forbidden" | "unknownMethod"
+            ),
+        }
+    }
 }
 
 /// Start a request that declares only capabilities the session advertises.
@@ -332,9 +371,74 @@ impl ConnectedClient {
         Ok(answers)
     }
 
-    /// Uploads a blob into the selected account.
+    /// How many calls the server takes in one request.
+    fn calls_per_request(&self) -> usize {
+        self.client
+            .session()
+            .core_capabilities()
+            .map_or(16, |core| core.max_calls_in_request())
+            .max(1)
+    }
+
+    /// Calls `method` on each of `accounts`, by their ids, with `arguments`
+    /// besides the account, as many in a request as the server takes. None
+    /// for the accounts whose request failed.
+    async fn call_each(
+        &self,
+        capabilities: &[&str],
+        accounts: &[String],
+        method: &str,
+        arguments: serde_json::Value,
+    ) -> Vec<Option<Answer>> {
+        let mut answers = Vec::with_capacity(accounts.len());
+        for ids in accounts.chunks(self.calls_per_request()) {
+            let calls = ids
+                .iter()
+                .map(|id| {
+                    let mut arguments = arguments.clone();
+                    arguments["accountId"] = serde_json::json!(id);
+                    (method, arguments)
+                })
+                .collect();
+            match self.calls(capabilities, calls).await {
+                Ok(answered) => answers.extend(answered.into_iter().map(Some)),
+                Err(error) => {
+                    tracing::warn!(%error, method, "JMAP: shared accounts couldn't be read");
+                    answers.extend(ids.iter().map(|_| None));
+                }
+            }
+        }
+        answers
+    }
+
+    /// Uploads a blob for the selected account to use. One shared with the
+    /// user may not take it: Stalwart takes uploads only into the user's own
+    /// account, and lets what they file in a shared one use a blob of theirs.
     pub async fn upload(
         &self,
+        blob: Vec<u8>,
+        content_type: &str,
+    ) -> jmap_client::Result<UploadResponse> {
+        let Some(own) = &self.own_account_id else {
+            return self.upload_into(&self.account_id, blob, content_type).await;
+        };
+        if !self.uploads_to_own.load(Ordering::Relaxed) {
+            match self
+                .upload_into(&self.account_id, blob.clone(), content_type)
+                .await
+            {
+                Err(error) if has_status(&error, 403) => {
+                    self.uploads_to_own.store(true, Ordering::Relaxed);
+                }
+                uploaded => return uploaded,
+            }
+        }
+        self.upload_into(own, blob, content_type).await
+    }
+
+    async fn upload_into(
+        &self,
+        account_id: &str,
         blob: Vec<u8>,
         content_type: &str,
     ) -> jmap_client::Result<UploadResponse> {
@@ -342,7 +446,7 @@ impl ConnectedClient {
         for part in self.client.upload_url() {
             match part {
                 URLPart::Value(value) => url.push_str(value),
-                URLPart::Parameter(_) => url.push_str(&self.account_id),
+                URLPart::Parameter(_) => url.push_str(account_id),
             }
         }
         let response = self
@@ -522,9 +626,13 @@ pub fn normalize_base_url(value: &str, email: &str) -> Result<String> {
 }
 
 pub async fn connect(config: &AccountConfig, secret: &str) -> Result<ConnectedClient> {
+    let account = match config.jmap_account_id.as_deref() {
+        Some(id) if config.is_shared_mailbox() => SessionAccount::Shared(id),
+        opened_before => SessionAccount::Own(opened_before),
+    };
     // Every request waits as long as the account's server timeout says
     // (#252), wherever the client is used.
-    net::timeouts::scope(
+    let mut connected = net::timeouts::scope(
         config.settings.connection.server_timeout(),
         connect_as(
             config.proxy_owner(),
@@ -532,10 +640,14 @@ pub async fn connect(config: &AccountConfig, secret: &str) -> Result<ConnectedCl
             &config.username,
             secret,
             &config.jmap_url,
-            config.jmap_account_id.as_deref(),
+            account,
         ),
     )
-    .await
+    .await?;
+    // A server may let the user submit mail in an account shared with them,
+    // and give them no address there to send from.
+    connected.supports_submission &= config.sends_mail();
+    Ok(connected)
 }
 
 /// Connect `config` with the password it signs in with: its own, or for a
@@ -588,11 +700,9 @@ pub(crate) async fn sign_in(
 
 /// The mail accounts of `connected`'s Session besides the one it opened, such
 /// as a team's, which the server shares with the user who signed in, with
-/// the addresses each lets the user send from. Only those the user may
-/// change and send from are asked for their identities (RFC 8621 section
-/// 6), as many in a request as the server takes: accounts a request fails
-/// for are left without addresses, so none of them opens until the Session
-/// is read again.
+/// what they may do in each. Those they may change and send from are asked
+/// for their identities (RFC 8621 section 6), and those they can't send from
+/// for what they may do in their mailboxes (section 2).
 pub async fn other_mail_accounts(connected: &ConnectedClient) -> Vec<SessionMailAccount> {
     let (mut accounts, sending) = {
         let session = connected.client.session();
@@ -610,50 +720,68 @@ pub async fn other_mail_accounts(connected: &ConnectedClient) -> Vec<SessionMail
             }
             accounts.push(SessionMailAccount {
                 id: id.clone(),
-                name: account.name().trim().to_owned(),
+                name: clean_account_name(account.name()).unwrap_or_default(),
                 personal: account.is_personal(),
-                addresses: Vec::new(),
+                access: Access::Nothing,
             });
         }
         (accounts, sending)
     };
-    let per_request = connected
-        .client
-        .session()
-        .core_capabilities()
-        .map_or(16, |core| core.max_calls_in_request())
-        .max(1);
-    for ids in sending.chunks(per_request) {
-        let calls = ids
-            .iter()
-            .map(|id| {
-                (
-                    "Identity/get",
-                    serde_json::json!({ "accountId": id, "ids": null, "properties": ["email"] }),
-                )
-            })
-            .collect();
-        match connected
-            .calls(
-                &[CORE_CAPABILITY, MAIL_CAPABILITY, SUBMISSION_CAPABILITY],
-                calls,
-            )
-            .await
-        {
-            Ok(answers) => {
-                for (id, answer) in ids.iter().zip(answers) {
-                    if let Some(account) = accounts.iter_mut().find(|account| account.id == *id) {
-                        account.addresses = sending_addresses(&account.name, &answer);
+    let identities = connected
+        .call_each(
+            &[CORE_CAPABILITY, MAIL_CAPABILITY, SUBMISSION_CAPABILITY],
+            &sending,
+            "Identity/get",
+            serde_json::json!({ "ids": null, "properties": ["email"] }),
+        )
+        .await;
+    for (id, answer) in sending.iter().zip(identities) {
+        if let Some(account) = accounts.iter_mut().find(|account| account.id == *id) {
+            account.access = match answer {
+                Some(answer) if answer.settles() => {
+                    match sending_addresses(&account.name, &answer) {
+                        none if none.is_empty() => Access::Nothing,
+                        addresses => Access::Sends(addresses),
                     }
                 }
-            }
-            Err(error) => {
-                tracing::warn!(%error, "JMAP: the identities of shared accounts couldn't be read");
-            }
+                _ => Access::Unknown,
+            };
+        }
+    }
+    let reading = accounts
+        .iter()
+        .filter(|account| account.access == Access::Nothing)
+        .map(|account| account.id.clone())
+        .collect::<Vec<_>>();
+    let rights = connected
+        .call_each(
+            &[CORE_CAPABILITY, MAIL_CAPABILITY],
+            &reading,
+            "Mailbox/get",
+            serde_json::json!({ "ids": null, "properties": ["myRights"] }),
+        )
+        .await;
+    for (id, answer) in reading.iter().zip(rights) {
+        if let Some(account) = accounts.iter_mut().find(|account| account.id == *id) {
+            account.access = match answer {
+                Some(Answer::Done(arguments)) if may_read_any(&arguments) => Access::Reads,
+                Some(answer) if answer.settles() => Access::Nothing,
+                _ => Access::Unknown,
+            };
         }
     }
     accounts.sort_by(|a, b| a.name.cmp(&b.name).then_with(|| a.id.cmp(&b.id)));
     accounts
+}
+
+/// Whether the user may read the mail of any mailbox `Mailbox/get` answered
+/// with.
+fn may_read_any(arguments: &serde_json::Value) -> bool {
+    arguments["list"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .any(|mailbox| mailbox["myRights"]["mayReadItems"] == true)
 }
 
 /// The addresses an account named `name` lets the user send from, as its
@@ -709,23 +837,51 @@ pub struct SessionMailAccount {
     pub name: String,
     /// Whether it's the user's own, rather than shared with them.
     pub personal: bool,
-    /// The addresses the user may send from in it, from its identities: none
-    /// for an account the user may not change and send from, which Flectar
-    /// Mail doesn't open.
-    pub addresses: Vec<String>,
+    /// What the user may do in it.
+    pub access: Access,
+}
+
+/// What the user may do in a mail account a JMAP Session lists.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Access {
+    /// Change it and send from it, from these addresses: at least one, and
+    /// its own first.
+    Sends(Vec<String>),
+    /// Read mail in it, but not send from it.
+    Reads,
+    /// Nothing with its mail: the server shares something else of it, such
+    /// as a calendar.
+    Nothing,
+    /// The server couldn't say just now.
+    Unknown,
 }
 
 impl SessionMailAccount {
-    /// Whether Flectar Mail opens it: the user may change it and send from
-    /// it.
+    /// Whether it can be a shared mailbox here.
     pub fn opens(&self) -> bool {
-        !self.addresses.is_empty()
+        matches!(self.access, Access::Sends(_) | Access::Reads)
     }
 
-    /// The address its shared mailbox has: its name when the user may send
-    /// from that, as on Stalwart, or else its first identity's.
-    pub fn address(&self) -> Option<&str> {
-        self.addresses.first().map(String::as_str)
+    /// The addresses the user may send from in it, its own first.
+    pub fn addresses(&self) -> &[String] {
+        match &self.access {
+            Access::Sends(addresses) => addresses,
+            _ => &[],
+        }
+    }
+
+    /// What its shared mailbox is called here, in place of an account's
+    /// address: the address it sends from, which is its name when the user
+    /// may send from that, as on Stalwart, or else its first identity's. One
+    /// that can't send has only its name, which needn't be an address: that
+    /// of a Cyrus account can be a login such as "user2".
+    pub fn address(&self) -> Option<String> {
+        match self.addresses().first() {
+            Some(address) => Some(address.clone()),
+            None => crate::normalize_account_email(&self.name)
+                .or_else(|| Some(self.name.clone()))
+                .filter(|name| !name.is_empty() && name.len() <= 320),
+        }
     }
 }
 
@@ -743,7 +899,7 @@ pub async fn connect_with(
         username,
         secret,
         server,
-        preferred_account_id,
+        SessionAccount::Own(preferred_account_id),
     )
     .await
 }
@@ -754,7 +910,7 @@ pub(crate) async fn connect_as(
     username: &str,
     secret: &str,
     server: &str,
-    preferred_account_id: Option<&str>,
+    account: SessionAccount<'_>,
 ) -> Result<ConnectedClient> {
     let base_url = normalize_base_url(server, email)?;
     let url = Url::parse(&base_url)
@@ -833,23 +989,28 @@ pub(crate) async fn connect_as(
         ));
     }
     validate_session_endpoints(&session, &session_url)?;
-    if !session.has_capability(SUBMISSION_CAPABILITY) {
-        return Err(CoreError::Jmap(
-            "server does not advertise JMAP EmailSubmission".into(),
-        ));
-    }
-
-    let account_id = if let Some(preferred) = preferred_account_id {
-        if account_is_eligible(&session, preferred) {
-            preferred.to_owned()
-        } else {
-            return Err(CoreError::Auth(
-                "the selected JMAP Mail account is no longer writable or available; reconnect the account"
-                    .into(),
+    let account_id = match account {
+        SessionAccount::Shared(id) => {
+            if !lists_mail(&session, id) {
+                return Err(CoreError::Auth(NO_LONGER_SHARED.into()));
+            }
+            id.to_owned()
+        }
+        SessionAccount::Own(_) if !session.has_capability(SUBMISSION_CAPABILITY) => {
+            return Err(CoreError::Jmap(
+                "server does not advertise JMAP EmailSubmission".into(),
             ));
         }
-    } else {
-        session
+        SessionAccount::Own(Some(preferred)) => {
+            if !account_is_eligible(&session, preferred) {
+                return Err(CoreError::Auth(
+                    "the selected JMAP Mail account is no longer writable or available; reconnect the account"
+                        .into(),
+                ));
+            }
+            preferred.to_owned()
+        }
+        SessionAccount::Own(None) => session
             .primary_accounts()
             .find(|(capability, account_id)| {
                 capability.as_str() == MAIL_CAPABILITY && account_is_eligible(&session, account_id)
@@ -865,8 +1026,19 @@ pub(crate) async fn connect_as(
                 CoreError::Jmap(
                     "no writable JMAP Mail account with EmailSubmission is available".into(),
                 )
-            })?
+            })?,
     };
+    let shared = matches!(account, SessionAccount::Shared(_));
+    let own_account_id = shared
+        .then(|| {
+            session
+                .primary_accounts()
+                .find(|(capability, _)| capability.as_str() == MAIL_CAPABILITY)
+                .map(|(_, own)| own.clone())
+        })
+        .flatten()
+        .filter(|own| *own != account_id);
+    let supports_submission = account_is_eligible(&session, &account_id);
     let may_create_top_level_mailbox = session
         .account(&account_id)
         .and_then(|account| account.capability(MAIL_CAPABILITY))
@@ -908,8 +1080,11 @@ pub(crate) async fn connect_as(
         timeout: net::timeouts::scaled(REQUEST_TIMEOUT),
         session_changed: AtomicBool::new(false),
         account_id,
+        shared,
+        own_account_id,
+        uploads_to_own: AtomicBool::new(false),
         base_url,
-        supports_submission: true,
+        supports_submission,
         may_create_top_level_mailbox,
     })
 }
@@ -1052,11 +1227,14 @@ async fn connect_authenticated(
 }
 
 fn is_authentication_rejection(error: &jmap_client::Error) -> bool {
+    has_status(error, 401) || has_status(error, 403)
+}
+
+/// Whether the server answered a request with the HTTP `status`.
+fn has_status(error: &jmap_client::Error, status: u32) -> bool {
     match error {
-        jmap_client::Error::Problem(problem) => matches!(problem.status(), Some(401 | 403)),
-        jmap_client::Error::Server(message) => {
-            message.starts_with("401 ") || message.starts_with("403 ")
-        }
+        jmap_client::Error::Problem(problem) => problem.status() == Some(status),
+        jmap_client::Error::Server(message) => message.starts_with(&format!("{status} ")),
         _ => false,
     }
 }
@@ -1068,13 +1246,17 @@ pub fn is_timeout(error: &jmap_client::Error) -> bool {
 }
 
 fn is_unauthorized(error: &jmap_client::Error) -> bool {
-    match error {
-        jmap_client::Error::Problem(problem) => problem.status() == Some(401),
-        jmap_client::Error::Server(message) => message.starts_with("401 "),
-        _ => false,
-    }
+    has_status(error, 401)
 }
 
+/// Whether the Session lists the account with its mail.
+fn lists_mail(session: &Session, account_id: &str) -> bool {
+    session
+        .account(account_id)
+        .is_some_and(|account| account.capability(MAIL_CAPABILITY).is_some())
+}
+
+/// Whether the user can change the account's mail and send from it.
 fn account_is_eligible(session: &Session, account_id: &str) -> bool {
     session.account(account_id).is_some_and(|account| {
         !account.is_read_only()
@@ -1336,6 +1518,34 @@ pub(crate) mod tests {
             description: None,
         };
         assert!(sending_addresses("team@example.test", &refused).is_empty());
+    }
+
+    /// A shared mailbox goes with its mail when the server shares nothing in
+    /// it any longer, so an error that may pass never says that.
+    #[test]
+    fn only_a_refusal_settles_what_an_account_allows() {
+        let failed = |kind: &str| Answer::Failed {
+            kind: kind.into(),
+            description: None,
+        };
+        for kind in [
+            "accountNotFound",
+            "accountNotSupportedByMethod",
+            "forbidden",
+            "unknownMethod",
+        ] {
+            assert!(failed(kind).settles(), "{kind}");
+        }
+        assert!(Answer::Done(serde_json::json!({ "list": [] })).settles());
+        for kind in [
+            "serverFail",
+            "serverPartialFail",
+            "serverUnavailable",
+            "requestTooLarge",
+            "aServersOwnError",
+        ] {
+            assert!(!failed(kind).settles(), "{kind}");
+        }
     }
 
     async fn read_request_head(stream: &mut tokio::net::TcpStream) -> String {

@@ -671,6 +671,21 @@ pub fn set_signed_in_address(conn: &Connection, id: i64, email: &str) -> Result<
     Ok(())
 }
 
+/// Gives a shared mailbox the `address` it sends from now, in place of its
+/// account's name on the server or the address it had.
+pub fn set_shared_address(conn: &Connection, id: i64, address: &str) -> Result<()> {
+    conn.execute(
+        "DELETE FROM sender_identities
+         WHERE account_id = ?1 AND email = (SELECT email FROM accounts WHERE id = ?1)",
+        params![id],
+    )?;
+    conn.execute(
+        "UPDATE accounts SET email = ?2 WHERE id = ?1",
+        params![id, address],
+    )?;
+    Ok(())
+}
+
 pub fn delete(conn: &Connection, id: i64) -> Result<()> {
     // Search entries don't cascade, and a message stored later can be given
     // the id of one of these.
