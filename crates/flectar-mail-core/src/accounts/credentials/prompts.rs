@@ -19,7 +19,7 @@ use std::time::{Duration, Instant};
 
 /// Nobody answers a prompt sooner than this. The desktop couldn't show one
 /// then, as while a login is still starting, so the next call may ask.
-const SOONEST_ANSWER: Duration = Duration::from_millis(500);
+pub(super) const SOONEST_ANSWER: Duration = Duration::from_millis(500);
 
 /// The prompts of one credential store.
 #[derive(Debug, Default)]
