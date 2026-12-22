@@ -11,11 +11,18 @@ if [[ "${CONFIGURATION:-Debug}" != "Debug" ]]; then
 fi
 
 export PATH="/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:$PATH:$HOME/.cargo/bin"
-# Line tables give the dSYM what crash reports need, function names and lines.
-# Fuller debug info makes the release compile swap for hours on CI's 7 GB Macs:
-# the iOS job took 5 h 56 min of its 6 h with it, and 3 h 50 min without.
-export CARGO_PROFILE_RELEASE_DEBUG="${CARGO_PROFILE_RELEASE_DEBUG:-line-tables-only}"
+# Without debug info, crash reports get the names of functions but no line
+# numbers. Even line tables make the release compile swap for hours on CI's
+# 7 GB Macs, where a job is stopped at 6 hours. A Mac with more memory can ask
+# for them with CARGO_PROFILE_RELEASE_DEBUG=line-tables-only.
+export CARGO_PROFILE_RELEASE_DEBUG="${CARGO_PROFILE_RELEASE_DEBUG:-none}"
+# scripts/split-ios-symbols.sh strips the program, once the dSYM has its names.
+export CARGO_PROFILE_RELEASE_STRIP=none
 export CARGO_TARGET_DIR="${DERIVED_FILE_DIR:?}/cargo"
+
+if [[ "$profile" == release ]]; then
+  "$project_dir/scripts/split-ios-symbols.sh" check
+fi
 
 is_simulator=0
 if [[ "${PLATFORM_NAME:-}" == "iphonesimulator" || "${LLVM_TARGET_TRIPLE_SUFFIX:-}" == "-simulator" ]]; then
@@ -117,7 +124,10 @@ cp "$project_dir/resources/fonts/google-sans-flex/README.md" "$google_font_licen
 cp "$project_dir/resources/fonts/noto-emoji/OFL.txt" "$emoji_font_license_dir/OFL.txt"
 cp "$project_dir/resources/fonts/noto-emoji/README.md" "$emoji_font_license_dir/README.md"
 
-if [[ -n "${DWARF_DSYM_FOLDER_PATH:-}" && -n "${DWARF_DSYM_FILE_NAME:-}" ]]; then
+if [[ "$profile" == release ]]; then
+  "$project_dir/scripts/split-ios-symbols.sh" program "$TARGET_BUILD_DIR/$EXECUTABLE_PATH" \
+    "${DWARF_DSYM_FOLDER_PATH:?}/${DWARF_DSYM_FILE_NAME:?}"
+elif [[ -n "${DWARF_DSYM_FOLDER_PATH:-}" && -n "${DWARF_DSYM_FILE_NAME:-}" ]]; then
   mkdir -p "$DWARF_DSYM_FOLDER_PATH"
   dsymutil "$TARGET_BUILD_DIR/$EXECUTABLE_PATH" \
     -o "$DWARF_DSYM_FOLDER_PATH/$DWARF_DSYM_FILE_NAME"
