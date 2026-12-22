@@ -4,7 +4,7 @@ msgstr ""
 "Project-Id-Version: flectar-mail 0.1.0\n"
 "POT-Creation-Date: 2026-10-16 12:17+0000\n"
 "PO-Revision-Date: 2026-12-21 21:57+0000\n"
-"Last-Translator: Anonymous <noreply@weblate.org>\n"
+"Last-Translator: MoeShinX <lajimao520@gmail.com>\n"
 "Language-Team: Spanish <https://translate.flectar.com/projects/flectar-mail/"
 "mail/es/>\n"
 "Language: es\n"
@@ -130,8 +130,8 @@ msgstr "La dirección del servidor se ha rellenado desde el sitio web de {}."
 #: ui/account-discovery.slint
 msgid "The server address is filled in from {}'s own configuration."
 msgstr ""
-"La dirección del servidor se ha rellenado desde la propia configuración de "
-"{}."
+"La dirección del servidor se ha rellenado desde la propia configuración de {}"
+"."
 
 #: ui/account-discovery.slint
 msgid "I checked this server and trust it"
@@ -2974,8 +2974,7 @@ msgstr "No se pudo adjuntar los archivos del original: {}"
 
 #: ui/app.slint
 msgid "Some of the original's files are over the 25 MB limit for attachments."
-msgstr ""
-"Algunos archivos del original superan el límite de 25 MB para adjuntos."
+msgstr "Algunos archivos del original superan el límite de 25 MB para adjuntos."
 
 #: ui/app.slint
 msgid "Could not copy mail: {}"
@@ -3605,8 +3604,8 @@ msgid ""
 "letter, .pdf, .doc, .docx, .xls, .xlsx, .ppt, .pptx, .odt, .ods, .odp, .rtf, .zip"
 msgstr ""
 "adjunto, adjuntado, adjuntar, adjuntos, incluido, inclusión, CV, currículum, "
-"carta de "
-"presentación, .pdf, .doc, .docx, .xls, .xlsx, .ppt, .pptx, .odt, .ods, .odp, .rtf, .zip"
+"carta de presentación, .pdf, .doc, .docx, .xls, .xlsx, .ppt, .pptx, .odt, "
+".ods, .odp, .rtf, .zip"
 
 #: ui/app.slint
 msgid "Email template inserted, but its usage could not be saved: {}"
@@ -3781,8 +3780,8 @@ msgstr ""
 #: ui/app.slint
 msgid "Checking whether this account's server can send automatic replies…"
 msgstr ""
-"Comprobando si el servidor de esta cuenta puede enviar respuestas "
-"automáticas…"
+"Comprobando si el servidor de esta cuenta puede enviar respuestas automáticas"
+"…"
 
 #: ui/app.slint
 msgid "Couldn't check this account's server: {}"

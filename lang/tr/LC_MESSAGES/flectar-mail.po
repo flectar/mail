@@ -3,7 +3,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: flectar-mail 0.1.0\n"
 "POT-Creation-Date: 2026-10-16 12:17+0000\n"
-"PO-Revision-Date: 2026-12-07 18:00+0000\n"
+"PO-Revision-Date: 2026-12-21 21:57+0000\n"
 "Last-Translator: MoeShinX <lajimao520@gmail.com>\n"
 "Language-Team: Turkish <https://translate.flectar.com/projects/flectar-mail/"
 "mail/tr/>\n"
@@ -2458,8 +2458,7 @@ msgstr "İstemler kaydedilemedi: {}"
 msgid ""
 "The AI server can't be reached. Check its address in Settings and that it's "
 "running."
-msgstr ""
-"AI sunucusuna ulaşılamıyor. Ayarlar'da adresini ve çalıştığını denetle."
+msgstr "AI sunucusuna ulaşılamıyor. Ayarlar'da adresini ve çalıştığını denetle."
 
 #: ui/app.slint
 msgid ""
@@ -3951,8 +3950,7 @@ msgstr[1] ""
 msgid "Undo brings the mail back, but the send stays cancelled."
 msgid_plural "Undo brings the mail back, but the sends stay cancelled."
 msgstr[0] "Geri al postayı geri getirir, ancak gönderim iptal edilmiş kalır."
-msgstr[1] ""
-"Geri al postayı geri getirir, ancak gönderimler iptal edilmiş kalır."
+msgstr[1] "Geri al postayı geri getirir, ancak gönderimler iptal edilmiş kalır."
 
 #: ui/app.slint
 msgid "Move to Trash"
@@ -11221,8 +11219,7 @@ msgstr "Kompakt satırlar ekrana daha fazla ileti sığdırır."
 
 #: ui/dialogs/settings-dialog.slint
 msgid "How many lines of each message's text the list shows below its subject."
-msgstr ""
-"Listenin, her iletinin metninden konunun altında kaç satır göstereceği."
+msgstr "Listenin, her iletinin metninden konunun altında kaç satır göstereceği."
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Keep several mailboxes, conversations and other places open in tabs."
@@ -11261,8 +11258,7 @@ msgstr "En büyük"
 
 #: ui/dialogs/settings-dialog.slint
 msgid "How round buttons, fields, cards and menus are."
-msgstr ""
-"Düğmelerin, alanların, kartların ve menülerin ne kadar yuvarlak olduğu."
+msgstr "Düğmelerin, alanların, kartların ve menülerin ne kadar yuvarlak olduğu."
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Square"
