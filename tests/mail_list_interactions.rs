@@ -392,6 +392,50 @@ fn a_mail_list_made_again_waits_for_its_rows_before_paging() {
     );
 }
 
+/// Another folder's mail arrives in an empty list, often a while before the
+/// frame that lays it out.
+#[test]
+fn another_folder_lays_out_its_rows_before_paging() {
+    let window = MinimalSoftwareWindow::new(RepaintBufferType::ReusedBuffer);
+    slint::platform::set_platform(Box::new(Desktop(window.clone(), Rc::default()))).unwrap();
+    let ui = MailListHarness::new().unwrap();
+    ui.window().set_size(slint::PhysicalSize::new(397, 480));
+    let pages = Rc::new(Cell::new(0));
+    let count = pages.clone();
+    ui.on_page_requested(move || count.set(count.get() + 1));
+    ui.show().unwrap();
+    settle(&window, Duration::from_millis(2));
+    let emails = (1..=25)
+        .map(|id| EmailRow {
+            id,
+            sender: format!("Sender {id}").into(),
+            ..Default::default()
+        })
+        .collect::<Vec<_>>();
+    let entries = (0..).zip(emails.iter().cloned());
+    ui.set_entries(ModelRc::new(VecModel::from(
+        entries
+            .map(|(email_index, email)| MailListEntry {
+                email_index,
+                email,
+                ..Default::default()
+            })
+            .collect::<Vec<_>>(),
+    )));
+    ui.set_emails(ModelRc::new(VecModel::from(emails)));
+    ui.set_revision(1);
+    ui.set_more(true);
+    for _ in 0..8 {
+        CLOCK.set(CLOCK.get() + Duration::from_millis(2));
+        slint::platform::update_timers_and_animations();
+    }
+    assert_eq!(pages.get(), 0, "no frame has laid out the rows yet");
+    for _ in 0..200 {
+        settle(&window, Duration::from_millis(2));
+    }
+    assert_eq!(pages.get(), 0, "25 rows fill the list");
+}
+
 fn label(id: i32, name: &str) -> MailLabelRow {
     MailLabelRow {
         id,
