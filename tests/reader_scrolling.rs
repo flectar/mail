@@ -19,9 +19,11 @@ slint::slint! {
     export { ReaderUi } from "../ui/reader-ui.slint";
 
     export component ReaderScrollHarness inherits Window {
+        in property <length> text-size;
         out property <length> message-room: mail.email-viewport-height;
         preferred-width: 1200px;
         preferred-height: 600px;
+        default-font-size: root.text-size;
 
         mail := MailView {
             width: parent.width;
@@ -397,6 +399,19 @@ fn the_address_of_a_link_never_covers_what_is_pointed_at() {
     h.ui.window().dispatch_event(WindowEvent::PointerExited);
     h.settle();
     assert_eq!(h.rect(ADDRESS), None);
+}
+
+#[test]
+fn the_address_of_a_link_fits_larger_text() {
+    const ADDRESS: &str = "https://example.com/route-map";
+    let h = Harness::new();
+    let email = h.ui.global::<EmailReader>();
+    email.on_link_at(|_, _| ADDRESS.into());
+    email.on_shown_address(|address| address);
+    h.ui.set_text_size(24.0);
+    h.point_at(LogicalPoint::new(950.0, 380.0));
+    let address = h.rect(ADDRESS).expect("the link's address");
+    assert!(address.height() > 24.0, "24px text in {address:?}");
 }
 
 #[test]

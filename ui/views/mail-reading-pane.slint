@@ -3494,7 +3494,7 @@ export component MailReadingPane inherits FocusScope {
                                     x: self.beside-pointer && self.pointer-x < parent.width / 2 ? parent.width - self.width - root.page-padding : root.page-padding;
                                     y: parent.height - self.height - 4px;
                                     width: min(address.preferred-width + 16px, (self.beside-pointer ? parent.width / 2 : parent.width - root.page-padding) - root.page-padding);
-                                    height: 20px;
+                                    height: max(20px, address.preferred-height + 4px);
                                     background: root.surface-raised;
                                     border-color: root.border;
                                     border-width: 1px;
