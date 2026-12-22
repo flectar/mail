@@ -101,7 +101,7 @@ device shows. It can't be undone, so it asks first.
 | **Space** | Check or uncheck the message for bulk actions |
 | **Shift+Up/Down** | Check every message from where you started to the next one |
 | **Shift+Home/End** and **Shift+Page Up/Page Down** | Check every message from where you started to the first, the last, or a page away |
-| **Ctrl+A** (**⌘A** on a Mac) | Check every loaded message |
+| **Ctrl+A** (**⌘A** on a Mac) | Select the whole list |
 | **Tab/Shift+Tab** | Move between controls |
 | **F6** | In the full workspace, move focus between the message list and reader |
 
@@ -110,6 +110,14 @@ message, and the first one also checks the message you have open. **Shift+click*
 a message or its checkbox to check every message from the one you last clicked
 or checked to it. Going back toward that message unchecks what's past it again,
 with the mouse or the keyboard.
+
+**Ctrl+A** or the checkbox above the list selects the whole list, including
+messages further down that haven't loaded yet, and the toolbar shows how many
+are selected. A search or a filter limits it to what it finds. You can then
+uncheck the messages to leave out. Mail that arrives later isn't selected. When
+the selection goes past the loaded messages, an action asks first and says how
+many it affects, and Undo takes it back where it can. Such a selection can't be
+opened in tabs, forwarded as attachments or snoozed.
 
 In the minimal layout, arrow keys highlight messages and **Enter** opens them;
 **Escape** or **F6** returns to the list.
@@ -363,22 +371,47 @@ school's or company's mail server presents a certificate for the provider's
 name instead of its own. Flectar Mail refuses such a server by default, as
 someone impersonating it would look the same. When connecting fails only for
 that reason, the account form shows the names the certificate is issued for,
-its organization, issuer, validity, SHA-256 fingerprint and certification
-path, with a warning. The focus starts on **Don't trust**, which leaves it
-untrusted, and **Trust this certificate** accepts it for that server and port
-alone. The other checks still apply, so the certificate has to come from an
-authority the device trusts and be within its validity period.
+its organization, issuer, validity, SHA-256 fingerprint and a certification
+path, with a warning. Flectar Mail builds that path from the roots that come
+with the app and the account's imported certificates, and says which of them it
+ends at, or that the rest of the path couldn't be shown. The system's own check
+may have used another path. The focus starts on **Don't trust**, which leaves
+it untrusted, and **Trust this certificate** accepts it for that server and
+port. The other checks still apply, so the certificate has to come from an
+authority the device trusts or from a certificate imported for the account, and
+be within its validity period.
 
 Each trusted certificate is listed in the account's form, where **Remove**
-takes it back. A trusted certificate covers one server and port. When the
-IMAP and SMTP servers present the same certificate, trusting it once covers
-both. When the server presents another certificate later, such as a renewed
-one, the account stops connecting and says the certificate changed. Providers
-renew certificates every few months, and each renewed certificate has to be
-trusted again the same way. Saving the account's form shows the new
-certificate beside the trusted one, with any difference in names,
-organization or issuer marked, and it's trusted only from there. Flectar Mail
-Sync takes trusted certificates to your other devices.
+takes it back. A trusted certificate covers one server and port. The warning
+also names the account's other server, and when that server presents the same
+certificate, trusting it once covers both. When the server presents another
+certificate later, such as a renewed one, the account stops connecting and says
+the certificate changed. Providers renew certificates every few months, and
+each renewed certificate has to be trusted again the same way. Saving the
+account's form shows the new certificate beside the trusted one, with any
+difference in names, organization or issuer marked, and it's trusted only from
+there. Flectar Mail Sync takes trusted certificates to your other devices.
+
+## Servers that offer only older encryption
+
+A few providers' servers, such as Sina's, still offer only an older kind of
+encryption, DHE key exchange, which current standards no longer allow because
+a client usually can't check the parameters a server sends. Flectar Mail
+doesn't offer it by default, so such a server can't connect at first. When
+you set up the account, or save its settings, and a server turns down all the
+encryption Flectar Mail offers, it asks the server once more, before signing
+in, whether it offers DHE with parameters Flectar Mail has checked in
+advance. If it does, the account form explains this and offers **Allow for
+this server**. **Cancel** leaves it off.
+
+An allowed server gets DHE after everything else Flectar Mail offers, so it
+moves to current encryption by itself once the server supports it. The
+server's certificate is checked as for any other server, and DHE is used only
+with the parameters checked in advance: if the server's parameters change, the
+account stops connecting and says so. Each allowed server is listed in the
+account's form, where **Remove** takes it back. It covers one server and port,
+so the incoming and SMTP servers are asked about one by one. Flectar Mail Sync
+takes allowed servers to your other devices.
 
 ## Advanced account settings
 

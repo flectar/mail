@@ -535,6 +535,7 @@ async fn read_contact_file(
 pub(crate) fn validate_portable_account(config: &PortableAccountConfig) -> Result<()> {
     net::tls::trusted_certificates(&config.settings.connection.trusted_certificate_pem)?;
     net::tls::validate_exceptions(&config.settings.connection.certificate_exceptions)?;
+    net::tls::validate_dhe_servers(&config.settings.connection.dhe_servers)?;
     let email = config.email.trim();
     if email.len() > 320 || !email.contains('@') {
         return Err(CoreError::Other(format!(
@@ -704,6 +705,7 @@ fn restored_account(mut config: PortableAccountConfig) -> PortableAccountConfig 
         connection.smtp_security = servers.smtp_security;
         connection.trusted_certificate_pem.clear();
         connection.certificate_exceptions.clear();
+        connection.dhe_servers.clear();
     }
     // A backup cannot opt this device into sending searches to Microsoft.
     config.settings.company_directory = false;
@@ -820,7 +822,14 @@ async fn check_smtp(args: &AddPasswordAccountArgs, id: i64) -> Result<()> {
                 .unwrap_or_else(|| args.password.clone()),
         )
     };
-    smtp::test_connection(&password_account_config(args, id), &auth).await
+    let config = password_account_config(args, id);
+    let checked = smtp::test_connection(&config, &auth).await;
+    // The probe ends after the handshake, before any sign-in, and carries
+    // no password either.
+    net::tls::check_key_exchange(checked, &args.connection.dhe_servers, || {
+        smtp::test_connection(&config, &smtp::SmtpAuth::None)
+    })
+    .await
 }
 
 /// Sign in to the Exchange server at `endpoint` as `principal`, with the
@@ -986,6 +995,15 @@ fn is_apple_mailbox(email: &str, host: &str) -> bool {
     }
     let host = host.trim_end_matches('.').to_ascii_lowercase();
     host == "mail.me.com" || host.ends_with(".mail.me.com")
+}
+
+/// The account an OAuth sign-in for a new account ended with.
+#[derive(Debug, Clone)]
+pub struct OAuthAccountAdded {
+    pub account: Account,
+    /// The person signed in with an account that was here already, which
+    /// signed in again instead of being added a second time.
+    pub already_added: bool,
 }
 
 /// Whether an account stored as `stored` takes the address `signed_in` that
@@ -1439,6 +1457,8 @@ pub struct Core {
     /// Whether downloading ahead of time waits on a metered connection
     /// (#253).
     metered: Arc<net::metered::Metered>,
+    /// The bodies the reader asked for that couldn't be downloaded (#1116).
+    body_failures: Arc<sync::body_failures::BodyFailures>,
     /// Flectar Mail Sync: this device's setup kept the same on the user's other
     /// devices.
     device_sync: Arc<device_sync::Service>,
@@ -1599,7 +1619,8 @@ impl Core {
         // Read before any account worker starts, as each records how far it
         // caught up.
         let missed_since = db.read(|conn| repo::accounts::caught_up(conn)).await?;
-        let tokens = TokenProvider::new(credentials.clone(), oauth_redirects.clone());
+        let tokens = TokenProvider::new(credentials.clone(), oauth_redirects.clone())
+            .with_accounts(db.clone());
         let cal_tasks = caldav::task::CalTasks::new(
             calendar_db.clone(),
             db.clone(),
@@ -1633,6 +1654,7 @@ impl Core {
             transfers: Arc::new(tokio::sync::Notify::new()),
             prefetch: Arc::new(tokio::sync::Notify::new()),
             metered: Arc::default(),
+            body_failures: Arc::default(),
             device_sync: Arc::new(device_sync::Service::new()),
             accounts_started: Arc::new(tokio::sync::watch::Sender::new(false)),
             missed_since: Arc::new(std::sync::Mutex::new(Some(missed_since))),
@@ -1993,7 +2015,7 @@ impl Core {
                         })
                         .take(LIMIT)
                     {
-                        self.request_body(account_id, message_id).await;
+                        let _ = self.request_body(account_id, message_id, false).await;
                     }
                 }
                 Ok(_) => {}
@@ -2033,6 +2055,7 @@ impl Core {
             pace: self.pace.clone(),
             metered: self.metered.clone(),
             calendars: self.cal_tasks.clone(),
+            body_failures: self.body_failures.clone(),
             push_hubs: self.push_hubs.clone(),
         }
     }
@@ -2080,6 +2103,8 @@ impl Core {
         // one after the release. Only claims are released, so a body it
         // stored stays.
         handle.stop().await;
+        // The new worker may well download what the old one couldn't.
+        self.body_failures.forget_account(account_id);
         match self
             .db
             .write(move |conn| repo::messages::release_account_body_fetches(conn, account_id))
@@ -3142,7 +3167,7 @@ impl Core {
     /// Checks the servers of a new account, or of account `id` being edited.
     async fn check_imap_smtp(&self, args: &mut AddPasswordAccountArgs, id: i64) -> Result<()> {
         let owner = password_account_config(args, id).proxy_owner();
-        let mut session = with_username_fallback(
+        let checked = with_username_fallback(
             args,
             owner,
             async |args: &AddPasswordAccountArgs, owner: net::proxy::Owner| {
@@ -3160,8 +3185,25 @@ impl Core {
                 .await
             },
         )
-        .await
-        .map_err(|error| explain_imap_sign_in(args, error))?;
+        .await;
+        // A server that turned every suite down is asked once more whether
+        // it offers DHE, without signing in (#721).
+        let mut session =
+            net::tls::check_key_exchange(checked, &args.connection.dhe_servers, || {
+                let creds = imap::ImapCredentials::Password {
+                    user: String::new(),
+                    password: String::new(),
+                };
+                imap::connect_as(
+                    owner,
+                    &args.incoming_host,
+                    args.incoming_port,
+                    creds,
+                    &args.connection,
+                )
+            })
+            .await
+            .map_err(|error| explain_imap_sign_in(args, error))?;
         let mailbox_result = imap::select(&mut session, "INBOX").await.map(|_| ());
         imap::logout(session).await;
         mailbox_result?;
@@ -3175,11 +3217,18 @@ impl Core {
         args: &mut AddPasswordAccountArgs,
         id: i64,
     ) -> Result<sync::pop3::Probe> {
-        let probe =
+        let checked =
             with_username_fallback(args, id, async |args: &AddPasswordAccountArgs, id: i64| {
                 sync::pop3::probe(&password_account_config(args, id), &args.password).await
             })
-            .await?;
+            .await;
+        // A server that turned every suite down is asked once more whether
+        // it offers DHE, without signing in (#721).
+        let config = password_account_config(args, id);
+        let probe = net::tls::check_key_exchange(checked, &args.connection.dhe_servers, || {
+            sync::pop3::probe(&config, "")
+        })
+        .await?;
         check_smtp(args, id).await?;
         Ok(probe)
     }
@@ -3187,6 +3236,7 @@ impl Core {
     pub async fn add_account_password(&self, args: AddPasswordAccountArgs) -> Result<Account> {
         net::tls::trusted_certificates(&args.connection.trusted_certificate_pem)?;
         net::tls::validate_exceptions(&args.connection.certificate_exceptions)?;
+        net::tls::validate_dhe_servers(&args.connection.dhe_servers)?;
         let email = normalize_account_email(&args.email)
             .ok_or_else(|| CoreError::Auth("enter a valid email address".into()))?;
         let mut args = AddPasswordAccountArgs {
@@ -3237,14 +3287,14 @@ impl Core {
         if args.connection.incoming_login == LoginMethod::None {
             args.connection.incoming_login = LoginMethod::Automatic;
         }
-        // Exceptions are kept for the servers the account still has (#891).
-        net::tls::retain_for_servers(
-            &mut args.connection.certificate_exceptions,
-            &[
-                (&args.incoming_host, args.incoming_port),
-                (&args.smtp_host, args.smtp_port),
-            ],
-        );
+        // Exceptions, and servers allowed older encryption, are kept for the
+        // servers the account still has (#891, #721).
+        let servers = [
+            (args.incoming_host.as_str(), args.incoming_port),
+            (args.smtp_host.as_str(), args.smtp_port),
+        ];
+        net::tls::retain_for_servers(&mut args.connection.certificate_exceptions, &servers);
+        net::tls::retain_dhe_servers(&mut args.connection.dhe_servers, &servers);
         if args.username.len() > 512
             || args
                 .connection
@@ -3788,7 +3838,9 @@ impl Core {
         provider: Provider,
         open_url: impl FnOnce(String) -> std::result::Result<(), String> + Send,
     ) -> Result<Account> {
-        self.start_oauth_with_scopes(provider, &[], open_url).await
+        self.start_oauth_with_scopes(provider, &[], open_url)
+            .await
+            .map(|added| added.account)
     }
 
     /// Connect mail and, when explicitly requested in account settings,
@@ -3799,14 +3851,15 @@ impl Core {
         provider: Provider,
         connect_calendar: bool,
         open_url: F,
-    ) -> Result<Account>
+    ) -> Result<OAuthAccountAdded>
     where
         F: Fn(String) -> std::result::Result<(), String> + Clone + Send + 'static,
     {
         let consent_extra = oauth_calendar_scopes(provider, connect_calendar);
-        let account = self
+        let added = self
             .start_oauth_with_scopes(provider, consent_extra, open_url.clone())
             .await?;
+        let account = &added.account;
         if connect_calendar {
             match provider {
                 Provider::Gmail => {
@@ -3822,7 +3875,7 @@ impl Core {
                 Provider::Generic => {}
             }
         }
-        Ok(account)
+        Ok(added)
     }
 
     async fn start_oauth_with_scopes(
@@ -3830,7 +3883,7 @@ impl Core {
         provider: Provider,
         consent_extra: &[&str],
         open_url: impl FnOnce(String) -> std::result::Result<(), String> + Send,
-    ) -> Result<Account> {
+    ) -> Result<OAuthAccountAdded> {
         let servers = match provider {
             Provider::Gmail => &accounts::providers::GMAIL,
             // New Outlook accounts use Graph. Existing mailboxes select their
@@ -3880,7 +3933,12 @@ impl Core {
                     existing.mail_protocol.as_str()
                 )));
             }
-            return self.reconnect(existing, outcome).await;
+            // The account the person picked is here already: it signs in
+            // again rather than being added twice.
+            return Ok(OAuthAccountAdded {
+                account: self.reconnect(existing, outcome).await?,
+                already_added: true,
+            });
         }
 
         let display_name = outcome.display_name.clone();
@@ -3946,10 +4004,15 @@ impl Core {
             .ok_or_else(|| CoreError::NotFound("account".into()))?;
         self.spawn_actor(cfg).await;
 
-        self.db
+        let account = self
+            .db
             .read(move |conn| repo::accounts::get(conn, id))
             .await?
-            .ok_or_else(|| CoreError::NotFound("account".into()))
+            .ok_or_else(|| CoreError::NotFound("account".into()))?;
+        Ok(OAuthAccountAdded {
+            account,
+            already_added: false,
+        })
     }
 
     /// Re-run the OAuth consent for an existing account whose refresh token was
@@ -4023,6 +4086,15 @@ impl Core {
             Provider::Generic => return Err(CoreError::Auth("not an oauth provider".into())),
         };
         credentials::check_available_async(self.credentials.clone()).await?;
+        // A Google account is named as its refreshes name it.
+        let login_hint = match account.provider {
+            Provider::Gmail => {
+                self.tokens
+                    .google_login_hint(account.id, &account.email)
+                    .await
+            }
+            _ => account.email.clone(),
+        };
         let outcome = tokio::select! {
             // Hint the provider at the account being repaired so the browser
             // preselects it instead of silently reusing whatever session is
@@ -4030,7 +4102,7 @@ impl Core {
             r = oauth::flow::authorize_mail(
                 account.provider, cfg,
                 consent_extra,
-                Some(&account.email),
+                Some(&login_hint),
                 self.oauth_redirects.clone(),
                 open_url,
             ) => r?,
@@ -4656,6 +4728,8 @@ impl Core {
         if let Some(h) = self.handles.write().await.remove(&account_id) {
             h.abort();
         }
+        // Its messages go, and their ids may go to another account's.
+        self.body_failures.forget_account(account_id);
         self.pace.forget(account_id);
         self.cal_tasks.stop(account_id).await;
         if let Some(handle) = self.card_handles.write().await.remove(&account_id) {
@@ -6168,9 +6242,14 @@ impl Core {
         // Kick off priority fetches for unfetched bodies, newest first. The
         // conditional database claim in `request_body` deduplicates repeated
         // thread opens while the request is queued or in flight.
-        for m in detail.messages.iter().rev() {
-            if m.body_state == "none" {
-                self.request_body(m.account_id, m.id).await;
+        // A body already downloading, perhaps in the background, is asked
+        // for too: nothing new is claimed, but its failure is then shown.
+        for m in detail.messages.iter_mut().rev() {
+            if m.body_state == "cached" {
+                // Stored: a later failure is its own.
+                self.body_failures.forget(m.id);
+            } else {
+                m.body_failure = self.request_body(m.account_id, m.id, true).await.err();
             }
         }
         let html_bytes: usize = detail
@@ -6214,7 +6293,17 @@ impl Core {
             .await
     }
 
-    async fn request_body(&self, account_id: i64, message_id: i64) -> bool {
+    /// Ask the account's worker for a body the database doesn't hold.
+    /// Returns whether a fetch is underway, or, when the body couldn't be
+    /// downloaded, why, for the reader to say. Only a failure of a body
+    /// asked for `for_reader` is recorded, so one asked for in the
+    /// background doesn't keep a later open from asking.
+    async fn request_body(
+        &self,
+        account_id: i64,
+        message_id: i64,
+        for_reader: bool,
+    ) -> std::result::Result<bool, sync::body_failures::BodyFailure> {
         // Claim and send while the worker can't be replaced, so that a claim
         // either reaches the worker that runs or is released with the one
         // that stops (#1117). This holds the replacement lock, not the
@@ -6222,18 +6311,32 @@ impl Core {
         // would hold up every reader of it until the write ran. Claims queue
         // on the one database writer anyway, so this costs them nothing.
         let _swap = self.worker_swap_lock.lock().await;
-        if !self.handles.read().await.contains_key(&account_id) {
-            return false;
-        }
+        let has_worker = self.handles.read().await.contains_key(&account_id);
+        // A body that couldn't be downloaded is asked for again only when
+        // the user says so, so an open reader can't retry in a loop (#1116).
+        // Checked as the claim is made, which a failure is recorded with.
+        let failures = self.body_failures.clone();
         let claimed = self
             .db
-            .write(move |conn| repo::messages::begin_body_fetch(conn, message_id))
+            .write(move |conn| {
+                if let Some(failure) = failures.get(conn, message_id)? {
+                    return Ok(Err(failure));
+                }
+                if for_reader {
+                    failures.asked(conn, account_id, message_id)?;
+                }
+                Ok(Ok(
+                    has_worker && repo::messages::begin_body_fetch(conn, message_id)?
+                ))
+            })
             .await
-            .unwrap_or(false);
-        if !claimed {
+            .unwrap_or(Ok(false));
+        match claimed {
+            Ok(true) => {}
             // Another caller already started the fetch, or it finished while
-            // this request was in flight.
-            return true;
+            // this request was in flight. Without a worker none is underway.
+            Ok(false) => return Ok(has_worker),
+            Err(failure) => return Err(failure),
         }
         let sent = self
             .handles
@@ -6247,7 +6350,27 @@ impl Core {
                 .write(move |conn| repo::messages::cancel_body_fetch(conn, message_id))
                 .await;
         }
-        sent
+        Ok(sent)
+    }
+
+    /// Ask again for a body that couldn't be downloaded, as the user asked,
+    /// and have the reader show it loading (#1116).
+    pub async fn retry_body(&self, message_id: i64) -> Result<()> {
+        self.body_failures.forget(message_id);
+        let Some(row) = self
+            .db
+            .read(move |conn| repo::messages::get_row(conn, message_id))
+            .await?
+        else {
+            return Ok(());
+        };
+        let _ = self.request_body(row.account_id, message_id, true).await;
+        if let Some(thread_id) = row.thread_id {
+            self.bus.emit(CoreEvent::MailUpdated {
+                thread_ids: vec![thread_id],
+            });
+        }
+        Ok(())
     }
 
     /// A message to read, with the images its body shows drawn in, each
@@ -6482,8 +6605,14 @@ impl Core {
             .await?;
         self.recover_sender_verification(&mut detail, cached_raw_path)
             .await?;
-        if detail.body_state == "none" {
-            self.request_body(detail.account_id, message_id).await;
+        // As in `get_thread`, a download underway is waited for as asked.
+        if detail.body_state == "cached" {
+            self.body_failures.forget(message_id);
+        } else {
+            detail.body_failure = self
+                .request_body(detail.account_id, message_id, true)
+                .await
+                .err();
         }
         let mut shown = HashSet::new();
         if let Some(html) = detail.html_body.take() {
@@ -8147,95 +8276,159 @@ impl Core {
     }
 
     pub async fn perform_action(&self, args: PerformActionArgs) -> Result<ActionResult> {
-        let mut action_ids: Vec<i64> = Vec::new();
-        let mut touched_accounts: Vec<i64> = Vec::new();
+        self.perform_action_on_each(args.kind, vec![args.target], args.params)
+            .await?
+            .pop()
+            .unwrap_or_else(|| Ok(ActionResult::default()))
+    }
 
-        // Each conversation changes in its own transaction. Single messages
-        // are grouped by their conversation, which keeps its aggregates.
-        let scopes: Vec<(i64, Option<Vec<i64>>)> = match &args.target {
-            ActionTarget::Threads(thread_ids) => thread_ids.iter().map(|id| (*id, None)).collect(),
-            ActionTarget::Messages(message_ids) => {
-                let message_ids = message_ids.clone();
-                self.db
-                    .read(move |conn| messages_by_thread(conn, &message_ids))
-                    .await?
-                    .into_iter()
-                    .map(|(thread_id, messages)| (thread_id, Some(messages)))
-                    .collect()
-            }
-        };
-        let thread_ids = scopes.iter().map(|(id, _)| *id).collect::<Vec<_>>();
+    /// Carry out one action on each of `targets` by itself, many to a
+    /// transaction: what one refuses leaves the others done. Returns what
+    /// came of each, in their order.
+    pub async fn perform_action_on_each(
+        &self,
+        kind: ActionKind,
+        targets: Vec<ActionTarget>,
+        params: Option<ActionParams>,
+    ) -> Result<Vec<Result<ActionResult>>> {
         // Mail that waits to be sent stays where it is as the rest moves, and
         // its send files it. Nor is it deleted for good, as its send needs
         // it. A move or deletion of nothing else is refused before anything
-        // changes, with what to do. A send on its way out cannot be
-        // cancelled, so it is not told to.
-        let waiting = if args.kind.keeps_waiting_mail_out() {
-            self.db
-                .read(|conn| repo::actions::threads_with_waiting_sends(conn))
-                .await?
-        } else {
-            Default::default()
-        };
-        if scopes
-            .iter()
-            .any(|(thread_id, _)| waiting.contains(thread_id))
-        {
-            let kind = args.kind;
-            let params = args.params.clone();
-            let scopes = scopes.clone();
-            let kept = self
-                .db
-                .write(move |conn| kept_in(conn, &waiting, kind, &scopes, params.as_ref()))
-                .await?;
-            if let Some(kept) = kept.filter(|kept| !kept.moves_other_mail) {
-                let deletes = kind == ActionKind::DeletePermanently;
-                return Err(CoreError::Other(
-                    match (kept.scheduled.is_empty(), deletes) {
-                        (true, false) => "a message cannot move while it is being sent",
-                        (false, false) => "a scheduled message cannot move. Cancel send first",
-                        (true, true) => "a message cannot be deleted while it is being sent",
-                        (false, true) => "a scheduled message cannot be deleted. Cancel send first",
-                    }
-                    .into(),
-                ));
-            }
+        // changes, with what to do.
+        let (targets, waiting) = self
+            .db
+            .read(move |conn| {
+                let targets = targets
+                    .iter()
+                    .map(|target| scopes(conn, target))
+                    .collect::<Result<Vec<_>>>()?;
+                let waiting = if kind.keeps_waiting_mail_out() {
+                    repo::actions::threads_with_waiting_sends(conn)?
+                } else {
+                    Default::default()
+                };
+                Ok((targets, waiting))
+            })
+            .await?;
+        let gone = targets.iter().any(Vec::is_empty);
+        let mut results: Vec<Result<ActionResult>> = Vec::with_capacity(targets.len());
+        let mut changes: Vec<(usize, ThreadScope)> = Vec::new();
+        for (at, scopes) in targets.into_iter().enumerate() {
+            let refused = if scopes.iter().any(|(id, _)| waiting.contains(id)) {
+                self.refused_for_sending(&waiting, kind, &scopes, params.as_ref())
+                    .await?
+            } else {
+                None
+            };
+            results.push(match refused {
+                Some(error) => Err(error),
+                None => {
+                    changes.extend(scopes.into_iter().map(|scope| (at, scope)));
+                    Ok(ActionResult::default())
+                }
+            });
         }
-        for (thread_id, messages) in scopes {
-            let kind = args.kind;
-            let params = args.params.clone();
-            let ids = self
-                .db
-                .write(move |conn| {
-                    apply_thread_action(conn, thread_id, messages.as_deref(), kind, params.as_ref())
-                })
-                .await?;
-            for (aid, account_id) in ids {
-                action_ids.push(aid);
-                if !touched_accounts.contains(&account_id) {
-                    touched_accounts.push(account_id);
+        let mut queued = Vec::new();
+        for batch in changes.chunks(CHANGES_AT_ONCE) {
+            let scopes = batch.iter().map(|(_, scope)| scope.clone()).collect();
+            let applied = self.change_threads(kind, scopes, params.clone()).await?;
+            for ((at, _), applied) in batch.iter().zip(applied) {
+                match (applied, &mut results[*at]) {
+                    (Ok(actions), result) => {
+                        queued.extend(&actions);
+                        if let Ok(result) = result {
+                            result.action_ids.extend(actions);
+                        }
+                    }
+                    // The first reason stands for the target.
+                    (Err(error), result @ Ok(_)) => *result = Err(error),
+                    (Err(_), Err(_)) => {}
                 }
             }
         }
-
-        self.bus.emit(CoreEvent::MailUpdated { thread_ids });
-        for acc in touched_accounts {
-            self.nudge(Some(acc), || SyncCmd::RunActions).await;
+        // Mail that is gone by now leaves the lists that still show it.
+        if gone {
+            self.bus.emit(CoreEvent::MailUpdated { thread_ids: vec![] });
         }
         // Snoozes follow the user to their other devices.
-        if matches!(args.kind, ActionKind::Snooze | ActionKind::Unsnooze) {
+        if matches!(kind, ActionKind::Snooze | ActionKind::Unsnooze) {
             self.device_sync_now();
         }
-        if matches!(args.kind, ActionKind::Spam | ActionKind::NotSpam) {
-            let ids = action_ids.clone();
+        if matches!(kind, ActionKind::Spam | ActionKind::NotSpam) {
             let moved = self
                 .db
-                .read(move |conn| repo::actions::message_ids(conn, &ids))
+                .read(move |conn| repo::actions::message_ids(conn, &queued))
                 .await?;
-            self.invitations_follow(moved, args.kind == ActionKind::Spam)
+            self.invitations_follow(moved, kind == ActionKind::Spam)
                 .await;
         }
-        Ok(ActionResult { action_ids })
+        Ok(results)
+    }
+
+    /// Why a move or permanent deletion of `scopes` is refused: it would act
+    /// on nothing but mail that waits to be sent. A send on its way out
+    /// cannot be cancelled, so it is not told to.
+    async fn refused_for_sending(
+        &self,
+        waiting: &std::collections::HashSet<i64>,
+        kind: ActionKind,
+        scopes: &[ThreadScope],
+        params: Option<&ActionParams>,
+    ) -> Result<Option<CoreError>> {
+        let (waiting, scopes, params) = (waiting.clone(), scopes.to_vec(), params.cloned());
+        let kept = self
+            .db
+            .write(move |conn| kept_in(conn, &waiting, kind, &scopes, params.as_ref()))
+            .await?;
+        let deletes = kind == ActionKind::DeletePermanently;
+        Ok(kept.filter(|kept| !kept.moves_other_mail).map(|kept| {
+            CoreError::Other(
+                match (kept.scheduled.is_empty(), deletes) {
+                    (true, false) => "a message cannot move while it is being sent",
+                    (false, false) => "a scheduled message cannot move. Cancel send first",
+                    (true, true) => "a message cannot be deleted while it is being sent",
+                    (false, true) => "a scheduled message cannot be deleted. Cancel send first",
+                }
+                .into(),
+            )
+        }))
+    }
+
+    /// Carry out one action on each of `scopes` by itself in one
+    /// transaction, then tell the mail lists and the accounts' workers.
+    /// Returns the actions queued for each, or why it refused.
+    async fn change_threads(
+        &self,
+        kind: ActionKind,
+        scopes: Vec<ThreadScope>,
+        params: Option<ActionParams>,
+    ) -> Result<Vec<Result<Vec<i64>>>> {
+        let thread_ids = scopes.iter().map(|(id, _)| *id).collect();
+        let (applied, accounts) = self
+            .db
+            .write(move |conn| {
+                let tx = conn.transaction()?;
+                let mut accounts = std::collections::BTreeSet::new();
+                let mut applied = Vec::with_capacity(scopes.len());
+                for (thread_id, messages) in &scopes {
+                    let messages = messages.as_deref();
+                    let actions = by_itself(&tx, || {
+                        apply_thread_action_in(&tx, *thread_id, messages, kind, params.as_ref())
+                    })?;
+                    applied.push(actions.map(|actions| {
+                        accounts.extend(actions.iter().map(|(_, account_id)| *account_id));
+                        actions.into_iter().map(|(id, _)| id).collect()
+                    }));
+                }
+                tx.commit()?;
+                Ok((applied, accounts))
+            })
+            .await?;
+        self.bus.emit(CoreEvent::MailUpdated { thread_ids });
+        for account_id in accounts {
+            self.nudge(Some(account_id), || SyncCmd::RunActions).await;
+        }
+        Ok(applied)
     }
 
     /// What each move or permanent deletion would keep back, before
@@ -8257,13 +8450,7 @@ impl Core {
             .write(move |conn| {
                 let mut kept = vec![None; moves.len()];
                 for ((kind, target, params), kept) in moves.iter().zip(&mut kept) {
-                    let scopes: Vec<(i64, Option<Vec<i64>>)> = match target {
-                        ActionTarget::Threads(ids) => ids.iter().map(|id| (*id, None)).collect(),
-                        ActionTarget::Messages(ids) => messages_by_thread(conn, ids)?
-                            .into_iter()
-                            .map(|(thread_id, messages)| (thread_id, Some(messages)))
-                            .collect(),
-                    };
+                    let scopes = scopes(conn, target)?;
                     *kept = kept_in(conn, &waiting, *kind, &scopes, params.as_ref())?;
                 }
                 Ok(kept)
@@ -8507,47 +8694,33 @@ impl Core {
     /// is reversed. Unlike [`Core::undo_last`], later actions and sends stay.
     /// False when none of them could be taken back.
     pub async fn undo_actions(&self, action_ids: Vec<i64>) -> Result<bool> {
-        let (undone, threads, out_of_spam, into_spam) = self
-            .db
-            .write(move |conn| {
-                let mut undone = false;
-                let mut threads = Vec::new();
-                let (mut out_of_spam, mut into_spam) = (Vec::new(), Vec::new());
-                for id in action_ids {
-                    let Some(action) = repo::actions::get(conn, id)? else {
-                        continue;
-                    };
-                    if action.kind == "send"
-                        || !matches!(action.state.as_str(), "pending" | "inflight" | "done")
-                    {
-                        continue;
-                    }
-                    undone = true;
-                    if let Some(thread_id) = revert_action(conn, &action)?
-                        && !threads.contains(&thread_id)
-                    {
-                        threads.push(thread_id);
-                    }
-                    match (action.kind.as_str(), action.message_id) {
-                        ("spam", Some(message_id)) => out_of_spam.push(message_id),
-                        ("not_spam", Some(message_id)) => into_spam.push(message_id),
-                        _ => {}
-                    }
-                }
-                Ok((undone, threads, out_of_spam, into_spam))
-            })
-            .await?;
+        let (mut undone, mut failed) = (false, None);
+        let (mut out_of_spam, mut into_spam) = (Vec::new(), Vec::new());
+        for batch in action_ids.chunks(CHANGES_AT_ONCE) {
+            let batch = batch.to_vec();
+            let reverted = self
+                .db
+                .write(move |conn| revert_actions(conn, &batch))
+                .await?;
+            undone |= reverted.any;
+            failed = failed.or(reverted.failed);
+            out_of_spam.extend(reverted.out_of_spam);
+            into_spam.extend(reverted.into_spam);
+            if !reverted.threads.is_empty() {
+                self.bus.emit(CoreEvent::MailUpdated {
+                    thread_ids: reverted.threads,
+                });
+            }
+        }
         self.invitations_follow(out_of_spam, false).await;
         self.invitations_follow(into_spam, true).await;
-        if !threads.is_empty() {
-            self.bus.emit(CoreEvent::MailUpdated {
-                thread_ids: threads,
-            });
-        }
         if undone {
             self.nudge(None, || SyncCmd::RunActions).await;
         }
-        Ok(undone)
+        match failed {
+            Some(error) => Err(error),
+            None => Ok(undone),
+        }
     }
 
     pub async fn cancel_send(&self, action_id: i64) -> Result<bool> {
@@ -11143,11 +11316,15 @@ impl Core {
         if !scopes.contains(&oauth::providers::GOOGLE_CONTACTS_SCOPE) {
             scopes.push(oauth::providers::GOOGLE_CONTACTS_SCOPE);
         }
+        let login_hint = self
+            .tokens
+            .google_login_hint(account.id, &account.email)
+            .await;
         let outcome = tokio::select! {
             r = oauth::flow::authorize_with_broker(
                 Provider::Gmail,
                 &scopes,
-                Some(&account.email),
+                Some(&login_hint),
                 self.oauth_redirects.clone(),
                 open_url,
             ) => r?,
@@ -11173,11 +11350,11 @@ impl Core {
             .access_token(account_id, Provider::Gmail)
             .await?;
         let base_url = carddav::google::start_url(&email)?;
-        let transport = carddav::google::transport(
+        let transport = carddav::google::transport(carddav::http::HttpTransport::new(
             net::proxy::Owner::Account(account_id),
             carddav::http::DavAuth::Bearer(token),
             &base_url,
-        )?;
+        )?);
         let discovered =
             carddav::discovery::discover_for(CardDavKind::Google, &transport, &base_url)
                 .await
@@ -12571,9 +12748,13 @@ impl Core {
                     let raw = event_editor::occurrence_copy(conn, &row, occurrence)?;
                     let change = match &saved {
                         Some(saved) => {
-                            let shown =
-                                calendar::edit::occurrence_read(&raw, &row.ical_uid, occurrence)
-                                    .ok_or_else(|| CoreError::NotFound("occurrence".into()))?;
+                            let shown = calendar::edit::occurrence_read_on(
+                                &raw,
+                                &row.ical_uid,
+                                occurrence,
+                                row.on_google,
+                            )
+                            .ok_or_else(|| CoreError::NotFound("occurrence".into()))?;
                             let mut change = occurrence_change(saved, &shown);
                             change.editor = (!details.is_empty()).then_some(details.clone());
                             Some(change)
@@ -13053,11 +13234,15 @@ impl Core {
         if !scopes.contains(&oauth::providers::GOOGLE_CALENDAR_SCOPE) {
             scopes.push(oauth::providers::GOOGLE_CALENDAR_SCOPE);
         }
+        let login_hint = self
+            .tokens
+            .google_login_hint(account.id, &account.email)
+            .await;
         let outcome = tokio::select! {
             r = oauth::flow::authorize_with_broker(
                 Provider::Gmail,
                 &scopes,
-                Some(&account.email),
+                Some(&login_hint),
                 self.oauth_redirects.clone(),
                 open_url,
             ) => r?,
@@ -16134,7 +16319,10 @@ impl Core {
                 for wait in &preview_waits {
                     let fetching = wait.body_state == "fetching"
                         || (wait.body_state == "none"
-                            && self.request_body(wait.account_id, wait.message_id).await);
+                            && self
+                                .request_body(wait.account_id, wait.message_id, false)
+                                .await
+                                == Ok(true));
                     if fetching {
                         waiting.push(wait.outbox_id);
                     }
@@ -17297,11 +17485,9 @@ fn editor_changes(
 ) -> Result<(repo::calendar::EditedFields, Option<calendar::IcsEvent>)> {
     let mut shown = row.event.clone();
     let occurrence = if let Some(original) = args.occurrence.filter(|_| shown.rrule.is_some()) {
-        let Some(copy) = row
-            .ical_raw
-            .as_deref()
-            .and_then(|raw| calendar::edit::occurrence_read(raw, &row.ical_uid, original))
-        else {
+        let Some(copy) = row.ical_raw.as_deref().and_then(|raw| {
+            calendar::edit::occurrence_read_on(raw, &row.ical_uid, original, row.on_google)
+        }) else {
             return Err(CoreError::NotFound("occurrence".into()));
         };
         shown.summary = copy.summary.clone();
@@ -17319,7 +17505,7 @@ fn editor_changes(
     let attendees = guests_after_edit(&shown.attendees, &args.attendees);
     let mut changes = repo::calendar::EditedFields::between(&shown, args, &attendees);
     let copy = caldav::push::build_put_body(row, None);
-    let metadata = calendar::editor::read(&copy, &row.ical_uid, args.occurrence);
+    let metadata = calendar::editor::read_on(&copy, &row.ical_uid, args.occurrence, row.on_google);
     if details
         .categories
         .as_ref()
@@ -17717,6 +17903,22 @@ fn valid_automation_route(conn: &rusqlite::Connection, target: &str) -> Result<b
     )? != 0)
 }
 
+/// A conversation an action changes, and the messages of it the action is
+/// narrowed to, or `None` for all of them.
+type ThreadScope = (i64, Option<Vec<i64>>);
+
+/// The conversations `target` acts on. Single messages are grouped by
+/// theirs, which keeps its aggregates.
+fn scopes(conn: &rusqlite::Connection, target: &ActionTarget) -> Result<Vec<ThreadScope>> {
+    Ok(match target {
+        ActionTarget::Threads(thread_ids) => thread_ids.iter().map(|id| (*id, None)).collect(),
+        ActionTarget::Messages(message_ids) => messages_by_thread(conn, message_ids)?
+            .into_iter()
+            .map(|(thread_id, messages)| (thread_id, Some(messages)))
+            .collect(),
+    })
+}
+
 /// The conversations of `message_ids`, each with its messages, in the order
 /// they first appear. Messages that are gone, or not yet in a conversation,
 /// are left out.
@@ -18048,6 +18250,27 @@ pub(crate) fn turn_away(tx: &rusqlite::Transaction, message_id: i64) -> Result<b
     Ok(true)
 }
 
+/// The changes one transaction holds at most: a commit for each is slow in
+/// bulk, and one for all would keep other writes waiting.
+const CHANGES_AT_ONCE: usize = 100;
+
+/// Run one step of a transaction so that an error undoes only that step. The
+/// outer error is the transaction's own end.
+fn by_itself<T>(tx: &rusqlite::Transaction, step: impl FnOnce() -> Result<T>) -> Result<Result<T>> {
+    tx.execute_batch("SAVEPOINT step")?;
+    match step() {
+        Ok(value) => {
+            tx.execute_batch("RELEASE step")?;
+            Ok(Ok(value))
+        }
+        Err(error) => match tx.execute_batch("ROLLBACK TO step; RELEASE step") {
+            Ok(()) => Ok(Err(error)),
+            // SQLite ended the transaction over it, as when the disk is full.
+            Err(_) => Err(error),
+        },
+    }
+}
+
 /// Optimistic local mutation + enqueue, in one transaction.
 /// Returns (action_id, account_id) pairs.
 ///
@@ -18056,6 +18279,7 @@ pub(crate) fn turn_away(tx: &rusqlite::Transaction, message_id: i64) -> Result<b
 /// actions are marked `messageOnly`, so providers that could change the whole
 /// conversation at once, such as Gmail, change just those messages. Snooze
 /// stays a conversation's.
+#[cfg(test)]
 fn apply_thread_action(
     conn: &mut rusqlite::Connection,
     thread_id: i64,
@@ -18527,6 +18751,10 @@ fn apply_thread_action_keeping(
 }
 
 #[cfg(test)]
+#[path = "bulk_action_tests.rs"]
+mod bulk_action_tests;
+
+#[cfg(test)]
 #[path = "saved_search_tests.rs"]
 mod saved_search_tests;
 
@@ -18590,9 +18818,17 @@ mod replaced_worker_tests {
     use crate::sync::engine::PriorityFetchCmd;
     use tokio::sync::{mpsc, oneshot};
 
-    async fn core_with_message() -> (tempfile::TempDir, Core, i64, i64) {
+    pub(super) async fn core_with_message() -> (tempfile::TempDir, Core, i64, i64) {
         let tmp = tempfile::tempdir().unwrap();
-        let core = Core::start(Paths::for_tests(tmp.path())).await.unwrap();
+        // A file for passwords: removing an account deletes them.
+        let core = Core::start_mail_ui_with_credentials(
+            Paths::for_tests(tmp.path()),
+            Arc::new(credentials::DevelopmentFileCredentialStore::new(
+                tmp.path().join("credentials.json"),
+            )),
+        )
+        .await
+        .unwrap();
         let (thread_id, message_id) = core
             .db
             .write(|conn| {
@@ -18609,7 +18845,7 @@ mod replaced_worker_tests {
         (tmp, core, thread_id, message_id)
     }
 
-    async fn body_state(core: &Core, message_id: i64) -> String {
+    pub(super) async fn body_state(core: &Core, message_id: i64) -> String {
         core.db
             .read(move |conn| {
                 Ok(conn.query_row(
@@ -18651,7 +18887,7 @@ mod replaced_worker_tests {
             let _ = taken_tx.send(());
         })
         .await;
-        core.request_body(1, message_id).await;
+        let _ = core.request_body(1, message_id, true).await;
         taken.await.unwrap();
         assert_eq!(body_state(&core, message_id).await, "fetching");
 
@@ -18664,7 +18900,7 @@ mod replaced_worker_tests {
             1,
             AccountHandle::for_test_bodies(1, body_tx, tokio::spawn(async {})),
         );
-        core.request_body(1, message_id).await;
+        let _ = core.request_body(1, message_id, true).await;
         assert!(matches!(
             body_rx.try_recv(),
             Ok(PriorityFetchCmd::Body(id)) if id == message_id
@@ -18681,7 +18917,7 @@ mod replaced_worker_tests {
         })
         .await;
         let mut events = core.bus.subscribe();
-        core.request_body(1, message_id).await;
+        let _ = core.request_body(1, message_id, true).await;
         taken.await.unwrap();
 
         core.restart_actor(1).await;
@@ -18713,7 +18949,7 @@ mod replaced_worker_tests {
             let _ = stored_tx.send(());
         })
         .await;
-        core.request_body(1, message_id).await;
+        let _ = core.request_body(1, message_id, true).await;
         stored.await.unwrap();
 
         assert!(core.stop_actor(1).await.is_empty());
@@ -18723,8 +18959,254 @@ mod replaced_worker_tests {
     #[tokio::test]
     async fn no_claim_without_a_worker() {
         let (_tmp, core, _, message_id) = core_with_message().await;
-        core.request_body(1, message_id).await;
+        assert_eq!(core.request_body(1, message_id, true).await, Ok(false));
         assert_eq!(body_state(&core, message_id).await, "none");
+    }
+}
+
+#[cfg(test)]
+mod body_failure_tests {
+    use super::replaced_worker_tests::{body_state, core_with_message};
+    use super::*;
+    use crate::sync::body_failures::{self, BodyFailure};
+    use crate::sync::engine::PriorityFetchCmd;
+
+    /// A worker for account 1 whose body requests go to the receiver.
+    async fn worker(core: &Core) -> tokio::sync::mpsc::Receiver<PriorityFetchCmd> {
+        let (body_tx, body_rx) = tokio::sync::mpsc::channel(4);
+        core.handles.write().await.insert(
+            1,
+            AccountHandle::for_test_bodies(1, body_tx, tokio::spawn(async {})),
+        );
+        body_rx
+    }
+
+    /// A body that couldn't be downloaded says so when the message is
+    /// opened, and isn't asked for again until the user does (#1116).
+    #[tokio::test]
+    async fn a_failed_body_is_asked_for_again_only_when_the_user_asks() {
+        let (_tmp, core, thread_id, message_id) = core_with_message().await;
+        let mut requests = worker(&core).await;
+        let _ = core.request_body(1, message_id, true).await;
+        assert!(requests.try_recv().is_ok());
+        body_failures::release_all(&core.sync_ctx(), 1, [message_id], BodyFailure::Unreachable)
+            .await;
+        assert_eq!(body_state(&core, message_id).await, "none");
+
+        // Opening it shows the failure and asks for nothing.
+        let opened = core.get_thread(thread_id).await.unwrap();
+        assert_eq!(
+            opened.messages[0].body_failure,
+            Some(BodyFailure::Unreachable)
+        );
+        let read = core.get_body(message_id).await.unwrap();
+        assert_eq!(read.body_failure, Some(BodyFailure::Unreachable));
+        assert!(requests.try_recv().is_err());
+        assert_eq!(body_state(&core, message_id).await, "none");
+
+        // Trying again asks for it, and has the reader show it loading.
+        let mut events = core.bus.subscribe();
+        core.retry_body(message_id).await.unwrap();
+        assert!(matches!(
+            requests.try_recv(),
+            Ok(PriorityFetchCmd::Body(id)) if id == message_id
+        ));
+        assert_eq!(body_state(&core, message_id).await, "fetching");
+        assert!(matches!(
+            events.try_recv(),
+            Ok(CoreEvent::MailUpdated { thread_ids }) if thread_ids == [thread_id]
+        ));
+        let opened = core.get_thread(thread_id).await.unwrap();
+        assert_eq!(opened.messages[0].body_failure, None);
+    }
+
+    /// A new worker for the account may download what the old one
+    /// couldn't, so replacing it forgets the account's failures.
+    #[tokio::test]
+    async fn replacing_the_worker_forgets_its_failures() {
+        let (_tmp, core, _, message_id) = core_with_message().await;
+        let _requests = worker(&core).await;
+        let _ = core.request_body(1, message_id, true).await;
+        body_failures::release_all(&core.sync_ctx(), 1, [message_id], BodyFailure::Failed).await;
+        core.stop_actor(1).await;
+        assert_eq!(core.body_failures.recorded(message_id), None);
+    }
+
+    /// A removed account's failures go with its messages, whose ids may go
+    /// to another account's.
+    #[tokio::test]
+    async fn removing_the_account_forgets_its_failures() {
+        let (_tmp, core, _, message_id) = core_with_message().await;
+        let _requests = worker(&core).await;
+        let _ = core.request_body(1, message_id, true).await;
+        body_failures::release_all(&core.sync_ctx(), 1, [message_id], BodyFailure::Failed).await;
+        assert!(core.body_failures.recorded(message_id).is_some());
+        core.remove_account(1).await.unwrap();
+        assert_eq!(core.body_failures.recorded(message_id), None);
+    }
+
+    /// A new message stored under a deleted one's id opens and downloads by
+    /// itself, without the deleted one's failure.
+    #[tokio::test]
+    async fn a_new_message_with_a_reused_id_downloads_by_itself() {
+        let (_tmp, core, thread_id, message_id) = core_with_message().await;
+        let mut requests = worker(&core).await;
+        let _ = core.request_body(1, message_id, true).await;
+        assert!(requests.try_recv().is_ok());
+        body_failures::release_all(&core.sync_ctx(), 1, [message_id], BodyFailure::Failed).await;
+        core.db
+            .write(move |conn| {
+                conn.execute(
+                    "UPDATE messages SET message_id = 'other@test.dev', uid = 99
+                     WHERE id = ?1",
+                    [message_id],
+                )?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+
+        let opened = core.get_thread(thread_id).await.unwrap();
+        assert_eq!(opened.messages[0].body_failure, None);
+        assert!(matches!(
+            requests.try_recv(),
+            Ok(PriorityFetchCmd::Body(id)) if id == message_id
+        ));
+    }
+
+    /// A body read in the background for a code that fails is released
+    /// silently: the reader that opens the message later asks for it, and
+    /// doesn't say it failed.
+    #[tokio::test]
+    async fn a_failed_background_request_doesnt_keep_the_reader_from_asking() {
+        let (_tmp, core, thread_id, message_id) = core_with_message().await;
+        let mut requests = worker(&core).await;
+        let subject = "Your verification code";
+        assert!(crate::verification_code::mentioned(subject, ""));
+        core.db
+            .write(move |conn| {
+                conn.execute(
+                    "UPDATE messages SET subject = ?1, snippet = '', date = ?2 WHERE id = ?3",
+                    rusqlite::params![subject, now_ms(), message_id],
+                )?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+        let background = core.clone();
+        let code_bodies = tokio::spawn(async move { background.code_body_loop().await });
+        // Let the loop subscribe before the change it reads.
+        tokio::task::yield_now().await;
+        core.bus.emit(CoreEvent::MailUpdated {
+            thread_ids: vec![thread_id],
+        });
+        let asked = tokio::time::timeout(std::time::Duration::from_secs(5), requests.recv())
+            .await
+            .expect("the code loop asks for the body");
+        assert!(matches!(asked, Some(PriorityFetchCmd::Body(id)) if id == message_id));
+        let mut events = core.bus.subscribe();
+        body_failures::release_all(&core.sync_ctx(), 1, [message_id], BodyFailure::Unreachable)
+            .await;
+        assert_eq!(body_state(&core, message_id).await, "none");
+        assert_eq!(core.body_failures.recorded(message_id), None);
+        // Released silently, so the code loop isn't asked again by it.
+        assert!(events.try_recv().is_err());
+
+        let opened = core.get_thread(thread_id).await.unwrap();
+        assert_eq!(opened.messages[0].body_failure, None);
+        assert!(matches!(
+            requests.try_recv(),
+            Ok(PriorityFetchCmd::Body(id)) if id == message_id
+        ));
+        assert!(requests.try_recv().is_err());
+        assert_eq!(body_state(&core, message_id).await, "fetching");
+        code_bodies.abort();
+    }
+
+    /// The reader's download fails after the open reloaded the message,
+    /// as marking it read does: the reader still says it failed.
+    #[tokio::test]
+    async fn a_reload_during_the_download_keeps_its_failure() {
+        let (_tmp, core, thread_id, message_id) = core_with_message().await;
+        let mut requests = worker(&core).await;
+        let opened = core.get_body(message_id).await.unwrap();
+        assert_eq!(opened.body_failure, None);
+        assert!(requests.try_recv().is_ok());
+        let reloaded = core.get_body(message_id).await.unwrap();
+        assert_eq!(reloaded.body_state, "fetching");
+        assert!(requests.try_recv().is_err());
+
+        let mut events = core.bus.subscribe();
+        body_failures::release_all(&core.sync_ctx(), 1, [message_id], BodyFailure::Unreachable)
+            .await;
+        assert_eq!(
+            core.body_failures.recorded(message_id),
+            Some(BodyFailure::Unreachable)
+        );
+        assert!(matches!(
+            events.try_recv(),
+            Ok(CoreEvent::MailUpdated { thread_ids }) if thread_ids == [thread_id]
+        ));
+        let again = core.get_thread(thread_id).await.unwrap();
+        assert_eq!(
+            again.messages[0].body_failure,
+            Some(BodyFailure::Unreachable)
+        );
+    }
+
+    /// Reading a neighbour ahead from what is stored (#1066) neither asks
+    /// for its body nor drops the reader's wait for it, so the reader still
+    /// learns that its download failed, and a failure stays until the user
+    /// tries again.
+    #[tokio::test]
+    async fn reading_ahead_keeps_the_readers_wait_and_its_failure() {
+        let (_tmp, core, _, message_id) = core_with_message().await;
+        let mut requests = worker(&core).await;
+        assert!(core.get_stored_body(message_id).await.unwrap().is_none());
+        assert!(requests.try_recv().is_err());
+        assert_eq!(body_state(&core, message_id).await, "none");
+
+        let opened = core.get_body(message_id).await.unwrap();
+        assert_eq!(opened.body_failure, None);
+        assert!(requests.try_recv().is_ok());
+        assert!(core.get_stored_body(message_id).await.unwrap().is_none());
+        assert_eq!(body_state(&core, message_id).await, "fetching");
+
+        body_failures::release_all(&core.sync_ctx(), 1, [message_id], BodyFailure::Failed).await;
+        assert_eq!(
+            core.body_failures.recorded(message_id),
+            Some(BodyFailure::Failed)
+        );
+        assert!(core.get_stored_body(message_id).await.unwrap().is_none());
+        assert!(requests.try_recv().is_err());
+        assert_eq!(
+            core.body_failures.recorded(message_id),
+            Some(BodyFailure::Failed)
+        );
+    }
+
+    /// A message opened while a background download of its body runs, as
+    /// from its notification, says so when that download fails.
+    #[tokio::test]
+    async fn an_open_during_a_background_download_gets_its_failure() {
+        let (_tmp, core, thread_id, message_id) = core_with_message().await;
+        let mut requests = worker(&core).await;
+        assert_eq!(core.request_body(1, message_id, false).await, Ok(true));
+        assert!(requests.try_recv().is_ok());
+        let opened = core.get_thread(thread_id).await.unwrap();
+        assert_eq!(opened.messages[0].body_failure, None);
+        assert!(requests.try_recv().is_err());
+
+        let mut events = core.bus.subscribe();
+        body_failures::release_all(&core.sync_ctx(), 1, [message_id], BodyFailure::Failed).await;
+        assert_eq!(
+            core.body_failures.recorded(message_id),
+            Some(BodyFailure::Failed)
+        );
+        assert!(matches!(
+            events.try_recv(),
+            Ok(CoreEvent::MailUpdated { thread_ids }) if thread_ids == [thread_id]
+        ));
     }
 }
 
@@ -19721,8 +20203,71 @@ fn revert_action(
     conn: &mut rusqlite::Connection,
     action: &repo::actions::PendingAction,
 ) -> Result<Option<i64>> {
-    let was_pending = repo::actions::try_cancel(conn, action.id)?;
     let tx = conn.transaction()?;
+    revert_action_in(&tx, action)?;
+    if let Some(thread_id) = action.thread_id {
+        repo::threads::recompute(&tx, thread_id)?;
+    }
+    tx.commit()?;
+    Ok(action.thread_id)
+}
+
+/// What taking actions back did.
+#[derive(Default)]
+struct Reverted {
+    /// Any of them could be.
+    any: bool,
+    /// Their conversations.
+    threads: Vec<i64>,
+    /// The messages that left Spam, and those that went back there.
+    out_of_spam: Vec<i64>,
+    into_spam: Vec<i64>,
+    /// Why the first that could not be taken back was not.
+    failed: Option<CoreError>,
+}
+
+/// Take back each of `ids` by itself in one transaction, but sends and those
+/// already undone or failed.
+fn revert_actions(conn: &mut rusqlite::Connection, ids: &[i64]) -> Result<Reverted> {
+    let tx = conn.transaction()?;
+    let mut reverted = Reverted::default();
+    let mut threads = std::collections::BTreeSet::new();
+    for id in ids {
+        let Some(action) = repo::actions::get(&tx, *id)? else {
+            continue;
+        };
+        if action.kind == "send"
+            || !matches!(action.state.as_str(), "pending" | "inflight" | "done")
+        {
+            continue;
+        }
+        if let Err(error) = by_itself(&tx, || revert_action_in(&tx, &action))? {
+            reverted.failed.get_or_insert(error);
+            continue;
+        }
+        reverted.any = true;
+        threads.extend(action.thread_id);
+        match (action.kind.as_str(), action.message_id) {
+            ("spam", Some(message_id)) => reverted.out_of_spam.push(message_id),
+            ("not_spam", Some(message_id)) => reverted.into_spam.push(message_id),
+            _ => {}
+        }
+    }
+    for &thread_id in &threads {
+        repo::threads::recompute(&tx, thread_id)?;
+    }
+    tx.commit()?;
+    reverted.threads = threads.into_iter().collect();
+    Ok(reverted)
+}
+
+/// [`revert_action`] in a transaction the caller commits, once it has
+/// recomputed the action's conversation.
+fn revert_action_in(
+    tx: &rusqlite::Transaction,
+    action: &repo::actions::PendingAction,
+) -> Result<()> {
+    let was_pending = repo::actions::try_cancel(tx, action.id)?;
     let thread_id = action.thread_id;
     // The inverse of an action on one message changes only that message too.
     let message_only = action.payload["messageOnly"].as_bool() == Some(true);
@@ -19736,7 +20281,7 @@ fn revert_action(
     match action.kind.as_str() {
         "mark_read" | "mark_unread" => {
             if let Some(mid) = action.message_id {
-                repo::messages::set_read(&tx, mid, action.kind == "mark_unread")?;
+                repo::messages::set_read(tx, mid, action.kind == "mark_unread")?;
                 if !was_pending {
                     let inverse = if action.kind == "mark_read" {
                         "mark_unread"
@@ -19744,7 +20289,7 @@ fn revert_action(
                         "mark_read"
                     };
                     repo::actions::enqueue(
-                        &tx,
+                        tx,
                         action.account_id,
                         inverse,
                         Some(mid),
@@ -19757,7 +20302,7 @@ fn revert_action(
         }
         "star" | "unstar" => {
             if let Some(mid) = action.message_id {
-                repo::messages::set_starred(&tx, mid, action.kind == "unstar")?;
+                repo::messages::set_starred(tx, mid, action.kind == "unstar")?;
                 if !was_pending {
                     let inverse = if action.kind == "star" {
                         "unstar"
@@ -19765,7 +20310,7 @@ fn revert_action(
                         "star"
                     };
                     repo::actions::enqueue(
-                        &tx,
+                        tx,
                         action.account_id,
                         inverse,
                         Some(mid),
@@ -19791,22 +20336,22 @@ fn revert_action(
                     )?;
                     if was_pending {
                         // Remote never changed; restore the original mapping.
-                        repo::messages::set_uid_and_folder(&tx, mid, src, src_uid)?;
+                        repo::messages::set_uid_and_folder(tx, mid, src, src_uid)?;
                     } else {
                         // Remote moved; move it back. The message's UID there
                         // is known once that mailbox has synced, and the move
                         // looks it up otherwise.
-                        let current_uid = repo::messages::get_row(&tx, mid)?
+                        let current_uid = repo::messages::get_row(tx, mid)?
                             .filter(|row| row.folder_id == cur_folder)
                             .and_then(|row| row.uid);
-                        repo::messages::set_uid_and_folder(&tx, mid, src, None)?;
+                        repo::messages::set_uid_and_folder(tx, mid, src, None)?;
                         let payload = scoped(serde_json::json!({
                             "srcFolderId": cur_folder,
                             "srcUid": current_uid,
                             "targetFolderId": src,
                         }));
                         repo::actions::enqueue(
-                            &tx,
+                            tx,
                             action.account_id,
                             "move",
                             Some(mid),
@@ -19839,15 +20384,15 @@ fn revert_action(
                 let was_add = action.kind == "add_label";
                 // Restore the local membership to its pre-action state.
                 if was_add {
-                    repo::labels::remove_from_message(&tx, mid, label_id)?;
+                    repo::labels::remove_from_message(tx, mid, label_id)?;
                 } else {
-                    repo::labels::add_to_message(&tx, mid, label_id)?;
+                    repo::labels::add_to_message(tx, mid, label_id)?;
                 }
                 if !was_pending {
                     // Remote already got the keyword; enqueue the inverse push.
                     let inverse = if was_add { "remove_label" } else { "add_label" };
                     repo::actions::enqueue(
-                        &tx,
+                        tx,
                         action.account_id,
                         inverse,
                         Some(mid),
@@ -19860,7 +20405,7 @@ fn revert_action(
         }
         "snooze" => {
             if let Some(tid) = thread_id {
-                repo::snoozes::clear(&tx, tid)?;
+                repo::snoozes::clear(tx, tid)?;
             }
         }
         "unsnooze" => { /* nothing sensible to restore */ }
@@ -19872,18 +20417,14 @@ fn revert_action(
                     "UPDATE threads SET pinned_tab = ?2 WHERE id = ?1",
                     rusqlite::params![thread_id, pinned],
                 )?;
-                route::apply_tab(&tx, thread_id, action.payload["routed"].as_str())?;
+                route::apply_tab(tx, thread_id, action.payload["routed"].as_str())?;
             }
         }
         "send" => { /* cancel already handled if pending; sent mail can't be unsent */ }
         _ => {}
     }
 
-    if let Some(tid) = thread_id {
-        repo::threads::recompute(&tx, tid)?;
-    }
-    tx.commit()?;
-    Ok(thread_id)
+    Ok(())
 }
 
 #[cfg(test)]

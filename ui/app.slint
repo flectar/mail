@@ -25,7 +25,8 @@ export { Ai, AiPromptRow } from "ai.slint";
 export { AiSummary } from "ai-summary.slint";
 export { Network, AccountProxyRow } from "network.slint";
 export { LinkServices, LinkServiceRow } from "link-services.slint";
-export { CertificateTrust, CertificatePathRow, UntrustedCertificate } from "certificate-trust.slint";
+export { CertificateTrust, CertificatePathEnd, CertificatePathRow, UntrustedCertificate } from "certificate-trust.slint";
+export { OlderEncryption } from "older-encryption.slint";
 export { RendererSettings } from "renderer-settings.slint";
 export { WindowChrome } from "window-chrome.slint";
 export { AppIcon, AppIconVariant } from "app-icon.slint";
@@ -134,7 +135,10 @@ import { JoinDeviceDialog, SyncUi } from "device-sync.slint";
 export { AccountImport, ImportAccountRow, ImportFailureRow, ImportFindingRow, ImportMailRow, ImportProfileRow } from "dialogs/import-dialog.slint";
 export { AutoReplies } from "auto-replies.slint";
 export { FolderRefusals } from "folder-refusals.slint";
+export { WholeListUi } from "whole-list.slint";
 import { AutoReplies } from "auto-replies.slint";
+import { WholeListUi } from "whole-list.slint";
+import { Numbers } from "numbers.slint";
 export { ExchangeSetup } from "exchange-setup.slint";
 import { ExchangeSetup } from "exchange-setup.slint";
 export { ThemeDraft } from "components/theme-editor.slint";
@@ -952,22 +956,22 @@ export global I18n {
         if (key == "Could not copy mail: {}") { return @tr("Could not copy mail: {}", argument); }
         if (key == "Moving mail to the other account…") { return @tr("Moving mail to the other account…"); }
         if (key == "Copying mail to the other account…") { return @tr("Copying mail to the other account…"); }
-        if (key == "{} conversations archived.") { return @tr("Conversation archived." | "{0} conversations archived." % round(argument.to-float()), argument); }
-        if (key == "{} messages archived.") { return @tr("Message archived." | "{0} messages archived." % round(argument.to-float()), argument); }
-        if (key == "{} conversations moved to Trash.") { return @tr("Conversation moved to Trash." | "{0} conversations moved to Trash." % round(argument.to-float()), argument); }
-        if (key == "{} messages moved to Trash.") { return @tr("Message moved to Trash." | "{0} messages moved to Trash." % round(argument.to-float()), argument); }
-        if (key == "{} conversations marked as spam.") { return @tr("Conversation marked as spam." | "{0} conversations marked as spam." % round(argument.to-float()), argument); }
-        if (key == "{} messages marked as spam.") { return @tr("Message marked as spam." | "{0} messages marked as spam." % round(argument.to-float()), argument); }
-        if (key == "{} conversations moved.") { return @tr("Conversation moved." | "{0} conversations moved." % round(argument.to-float()), argument); }
-        if (key == "{} messages moved.") { return @tr("Message moved." | "{0} messages moved." % round(argument.to-float()), argument); }
-        if (key == "{} conversations marked as read.") { return @tr("Conversation marked as read." | "{0} conversations marked as read." % round(argument.to-float()), argument); }
-        if (key == "{} messages marked as read.") { return @tr("Message marked as read." | "{0} messages marked as read." % round(argument.to-float()), argument); }
-        if (key == "{} conversations marked as unread.") { return @tr("Conversation marked as unread." | "{0} conversations marked as unread." % round(argument.to-float()), argument); }
-        if (key == "{} messages marked as unread.") { return @tr("Message marked as unread." | "{0} messages marked as unread." % round(argument.to-float()), argument); }
-        if (key == "{} conversations starred.") { return @tr("Conversation starred." | "{0} conversations starred." % round(argument.to-float()), argument); }
-        if (key == "{} messages starred.") { return @tr("Message starred." | "{0} messages starred." % round(argument.to-float()), argument); }
-        if (key == "{} conversations unstarred.") { return @tr("Conversation unstarred." | "{0} conversations unstarred." % round(argument.to-float()), argument); }
-        if (key == "{} messages unstarred.") { return @tr("Message unstarred." | "{0} messages unstarred." % round(argument.to-float()), argument); }
+        if (key == "{} conversations archived.") { return @tr("Conversation archived." | "{0} conversations archived." % round(argument.to-float()), Numbers.count(round(argument.to-float()))); }
+        if (key == "{} messages archived.") { return @tr("Message archived." | "{0} messages archived." % round(argument.to-float()), Numbers.count(round(argument.to-float()))); }
+        if (key == "{} conversations moved to Trash.") { return @tr("Conversation moved to Trash." | "{0} conversations moved to Trash." % round(argument.to-float()), Numbers.count(round(argument.to-float()))); }
+        if (key == "{} messages moved to Trash.") { return @tr("Message moved to Trash." | "{0} messages moved to Trash." % round(argument.to-float()), Numbers.count(round(argument.to-float()))); }
+        if (key == "{} conversations marked as spam.") { return @tr("Conversation marked as spam." | "{0} conversations marked as spam." % round(argument.to-float()), Numbers.count(round(argument.to-float()))); }
+        if (key == "{} messages marked as spam.") { return @tr("Message marked as spam." | "{0} messages marked as spam." % round(argument.to-float()), Numbers.count(round(argument.to-float()))); }
+        if (key == "{} conversations moved.") { return @tr("Conversation moved." | "{0} conversations moved." % round(argument.to-float()), Numbers.count(round(argument.to-float()))); }
+        if (key == "{} messages moved.") { return @tr("Message moved." | "{0} messages moved." % round(argument.to-float()), Numbers.count(round(argument.to-float()))); }
+        if (key == "{} conversations marked as read.") { return @tr("Conversation marked as read." | "{0} conversations marked as read." % round(argument.to-float()), Numbers.count(round(argument.to-float()))); }
+        if (key == "{} messages marked as read.") { return @tr("Message marked as read." | "{0} messages marked as read." % round(argument.to-float()), Numbers.count(round(argument.to-float()))); }
+        if (key == "{} conversations marked as unread.") { return @tr("Conversation marked as unread." | "{0} conversations marked as unread." % round(argument.to-float()), Numbers.count(round(argument.to-float()))); }
+        if (key == "{} messages marked as unread.") { return @tr("Message marked as unread." | "{0} messages marked as unread." % round(argument.to-float()), Numbers.count(round(argument.to-float()))); }
+        if (key == "{} conversations starred.") { return @tr("Conversation starred." | "{0} conversations starred." % round(argument.to-float()), Numbers.count(round(argument.to-float()))); }
+        if (key == "{} messages starred.") { return @tr("Message starred." | "{0} messages starred." % round(argument.to-float()), Numbers.count(round(argument.to-float()))); }
+        if (key == "{} conversations unstarred.") { return @tr("Conversation unstarred." | "{0} conversations unstarred." % round(argument.to-float()), Numbers.count(round(argument.to-float()))); }
+        if (key == "{} messages unstarred.") { return @tr("Message unstarred." | "{0} messages unstarred." % round(argument.to-float()), Numbers.count(round(argument.to-float()))); }
         if (key == "This can no longer be undone.") { return @tr("This can no longer be undone."); }
         if (key == "Could not undo: {}") { return @tr("Could not undo: {}", argument); }
         if (key == "This message names no way to unsubscribe.") { return @tr("This message names no way to unsubscribe."); }
@@ -1058,6 +1062,7 @@ export global I18n {
         if (key == "Connect an account before saving or sending mail.") { return @tr("Connect an account before saving or sending mail."); }
         if (key == "Message queued for delivery (action {}).") { return @tr("Message queued for delivery (action {}).", argument); }
         if (key == "Sending message…") { return @tr("Sending message…"); }
+        if (key == "Working…") { return @tr("Working…"); }
         if (key == "This message has already been sent.") { return @tr("This message has already been sent."); }
         if (key == "Could not take the message back: {}") { return @tr("Could not take the message back: {}", argument); }
         if (key == "Message sent.") { return @tr("Message sent."); }
@@ -2090,6 +2095,7 @@ export component AppWindow inherits Window {
         || root.send-trash-open
         || root.mark-all-read-open
         || MailRules.run-open
+        || WholeListUi.asking
         || AutoReplies.question-open
         || ExchangeSetup.question-open
         || AccountImport.open
@@ -2739,7 +2745,8 @@ export component AppWindow inherits Window {
                 else { root.message_action_for_email(id, action); }
             }
             bulk_message_action(action) => {
-                if action == "delete_permanently" { root.confirm-trash-deletion("bulk", -1); }
+                // A selection past the loaded rows asks with its count instead.
+                if action == "delete_permanently" && !WholeListUi.past-loaded { root.confirm-trash-deletion("bulk", -1); }
                 else { root.bulk_message_action(action); }
             }
             toggle_mail_group(key) => { root.toggle_mail_group(key); }
@@ -3645,6 +3652,65 @@ export component AppWindow inherits Window {
         body-color: root.body-text;
         muted-color: root.muted-text;
         confirmed => { MailRules.confirm-run(); }
+    }
+
+    // An action on a selection past the loaded rows of the mail list says
+    // what it does and to how much mail before it starts (#710).
+    if WholeListUi.asking : ConfirmationDialog {
+        x: root.content-x;
+        y: root.content-y;
+        width: root.content-width;
+        height: root.content-height;
+        z: 16000;
+        open <=> WholeListUi.asking;
+        title: WholeListUi.action == "archive" ? @tr("Archive selected mail?")
+            : WholeListUi.action == "trash" ? @tr("Move selected mail to Trash?")
+            : WholeListUi.action == "spam" ? @tr("Move selected mail to Spam?")
+            : WholeListUi.action == "delete_permanently" ? @tr("Permanently delete selected mail?")
+            : WholeListUi.action == "mark_read" ? @tr("Mark selected mail as read?")
+            : WholeListUi.action == "mark_unread" ? @tr("Mark selected mail as unread?")
+            : WholeListUi.action == "star" ? @tr("Star selected mail?")
+            : WholeListUi.action == "unstar" ? @tr("Remove stars from selected mail?")
+            : WholeListUi.action == "copy" ? @tr("Copy selected mail to {}?", WholeListUi.destination)
+            : WholeListUi.action == "label" ? @tr("Add the label {} to selected mail?", WholeListUi.destination)
+            : @tr("Move selected mail to {}?", WholeListUi.destination);
+        subject: "";
+        description: WholeListUi.narrowed
+            ? WholeListUi.conversations
+                ? @tr("This affects one conversation in this list." | "This affects {} conversations in this list." % WholeListUi.asked-count, Numbers.count(WholeListUi.asked-count))
+                : @tr("This affects one message in this list." | "This affects {} messages in this list." % WholeListUi.asked-count, Numbers.count(WholeListUi.asked-count))
+            : WholeListUi.conversations
+                ? @tr("This affects one conversation in {1}." | "This affects {0} conversations in {1}." % WholeListUi.asked-count, Numbers.count(WholeListUi.asked-count), root.display_scope_title)
+                : @tr("This affects one message in {1}." | "This affects {0} messages in {1}." % WholeListUi.asked-count, Numbers.count(WholeListUi.asked-count), root.display_scope_title);
+        detail: WholeListUi.undoable ? @tr("Undo takes it back.") : @tr("This action cannot be undone.");
+        confirm-label: WholeListUi.action == "archive" ? @tr("Archive")
+            : WholeListUi.action == "trash" ? @tr("Move to trash")
+            : WholeListUi.action == "spam" ? @tr("Move to spam")
+            : WholeListUi.action == "delete_permanently" ? @tr("Delete permanently")
+            : WholeListUi.action == "mark_read" ? @tr("Mark as read")
+            : WholeListUi.action == "mark_unread" ? @tr("Mark as unread")
+            : WholeListUi.action == "star" ? @tr("Star")
+            : WholeListUi.action == "unstar" ? @tr("Remove stars")
+            : WholeListUi.action == "copy" ? @tr("Copy")
+            : WholeListUi.action == "label" ? @tr("Add label")
+            : @tr("Move");
+        destructive: WholeListUi.action == "delete_permanently";
+        icon: WholeListUi.action == "archive" ? Icons.archive
+            : WholeListUi.action == "trash" || WholeListUi.action == "delete_permanently" ? Icons.trash
+            : WholeListUi.action == "spam" ? Icons.alert
+            : WholeListUi.action == "mark_read" ? Icons.mail-open
+            : WholeListUi.action == "mark_unread" ? Icons.mail
+            : WholeListUi.action == "star" || WholeListUi.action == "unstar" ? Icons.star
+            : WholeListUi.action == "copy" ? Icons.copy
+            : WholeListUi.action == "label" ? Icons.tag-filled
+            : Icons.folder-move;
+        surface: root.surface;
+        dialog-border-color: root.border;
+        title-color: root.title-color;
+        body-color: root.body-text;
+        muted-color: root.muted-text;
+        confirmed => { WholeListUi.confirm(); }
+        cancelled => { WholeListUi.cancel(); }
     }
 
     if AutoReplies.question-open : ConfirmationDialog {

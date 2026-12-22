@@ -21,6 +21,7 @@ slint::slint! {
     export { AppTheme, MotionSettings } from "../ui/design-system.slint";
     export { Shortcut, Shortcuts } from "../ui/shortcuts.slint";
     export { TabsUi } from "../ui/components/tabs-ui.slint";
+    export { WholeListUi } from "../ui/whole-list.slint";
     import { AppTheme } from "../ui/design-system.slint";
     import { MailListPane } from "../ui/views/mail-list-pane.slint";
     import { MailView } from "../ui/views/mail-view.slint";
@@ -1031,20 +1032,22 @@ fn six_messages(ui: &MailKeyboardHarness) {
     ui.set_entries(ModelRc::new(VecModel::from(entries)));
 }
 
+/// The shown element whose accessible `property` is `value`, if any.
+fn find(window: &slint::Window, property: AccessibleStringProperty, value: &str) -> Option<ItemRc> {
+    let inner = WindowInner::from_pub(window);
+    ItemRc::new_root(inner.component()).visit_descendants(|item| {
+        if item.is_visible() && item.accessible_string_property(property).as_deref() == Some(value)
+        {
+            std::ops::ControlFlow::Break(item.clone())
+        } else {
+            std::ops::ControlFlow::Continue(())
+        }
+    })
+}
+
 /// The shown element whose accessible `property` is `value`.
 fn shown(window: &slint::Window, property: AccessibleStringProperty, value: &str) -> ItemRc {
-    let inner = WindowInner::from_pub(window);
-    ItemRc::new_root(inner.component())
-        .visit_descendants(|item| {
-            if item.is_visible()
-                && item.accessible_string_property(property).as_deref() == Some(value)
-            {
-                std::ops::ControlFlow::Break(item.clone())
-            } else {
-                std::ops::ControlFlow::Continue(())
-            }
-        })
-        .unwrap_or_else(|| panic!("{value} is shown"))
+    find(window, property, value).unwrap_or_else(|| panic!("{value} is shown"))
 }
 
 /// A point in `item`, `across` of the way along it, in the window.
@@ -1244,4 +1247,53 @@ fn ctrl_and_shift_clicks_check_messages_and_middle_click_opens_a_tab() {
     assert_eq!(opened.get(), 2);
     press(window, row_text(window, 4), PointerEventButton::Left);
     assert_eq!(opened.get(), 4);
+}
+
+/// The toolbar counts the selection, messages the list hasn't loaded yet
+/// included, and its box selects all of the list or clears it (#710).
+#[test]
+fn the_toolbar_counts_the_selection_and_its_box_takes_the_whole_list() {
+    use AccessibleStringProperty::Label;
+    let software = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    slint::platform::set_platform(Box::new(Headless(software.clone()))).unwrap();
+    let ui = MailKeyboardHarness::new().unwrap();
+    ui.global::<MailListNavigation>()
+        .on_target(mail_navigation::target);
+    ui.global::<MotionSettings>().set_enabled(false);
+    ui.window().set_size(slint::PhysicalSize::new(500, 1000));
+    six_messages(&ui);
+    ui.set_more(true);
+    let checks = log_checks(&ui);
+    let whole = ui.global::<WholeListUi>();
+    ui.show().unwrap();
+    let window = ui.window();
+    let press_box = |label: &str| {
+        let select = shown(window, Label, label);
+        press(window, point_in(&select, 0.5), PointerEventButton::Left);
+    };
+
+    // Some messages, or all the loaded ones of a list that goes on.
+    for (count, text) in [(3, "3 selected"), (6, "6 selected")] {
+        ui.set_checked_count(count);
+        render(&software, 500, 1000, "some messages selected");
+        shown(window, Label, text);
+        press_box("Select all");
+    }
+    assert_eq!(*checks.all.borrow(), [true, true]);
+
+    // All of the list.
+    whole.set_all(true);
+    whole.set_past_loaded(true);
+    ui.set_checked_count(2345);
+    render(&software, 500, 1000, "all of the list selected");
+    shown(window, Label, "2345 selected");
+    press_box("Clear selection");
+    assert_eq!(*checks.all.borrow(), [true, true, false]);
+
+    // The count goes with the selection.
+    whole.set_all(false);
+    whole.set_past_loaded(false);
+    ui.set_checked_count(0);
+    render(&software, 500, 1000, "nothing selected");
+    assert!(find(window, Label, "0 selected").is_none());
 }

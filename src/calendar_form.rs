@@ -1457,7 +1457,8 @@ mod tests {
     fn a_description_google_wrote_as_html_opens_formatted() {
         // Google Calendar's own HTML, kept in DESCRIPTION (#1015), as the
         // editor and the event read it.
-        let raw = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:release@example.com\r\n\
+        let raw = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Google Inc//Google Calendar 70.9054//EN\r\n\
+            BEGIN:VEVENT\r\nUID:release@example.com\r\n\
             DTSTART:20261214T090000Z\r\nSUMMARY:Release\r\n\
             DESCRIPTION:<ul><li>Post the scope in <a href=\"https://example.com/release\">Release</a> \
             with <b>expected items</b></li><li>Deploy &amp\\; verify<br><ul><li>Smoke test</li>\

@@ -22,7 +22,6 @@ import com.google.android.gms.auth.api.identity.AuthorizationRequest;
 import com.google.android.gms.auth.api.identity.AuthorizationResult;
 import com.google.android.gms.auth.api.identity.Identity;
 import com.google.android.gms.common.api.ApiException;
-import com.google.android.gms.common.api.Scope;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -477,20 +476,25 @@ public final class FlectarActivity extends NativeActivity {
         openNotification(intent);
     }
 
-    /** Called from Rust. Must return quickly; Play Services completes asynchronously. */
-    public void authorizeGoogle(String[] requestedScopes, long requestId, boolean interactive) {
+    /**
+     * Called from Rust. Must return quickly; Play Services completes
+     * asynchronously. `accountName` names the Google account the token is
+     * for; an empty one, when an account is added, lets the person pick.
+     */
+    public void authorizeGoogle(
+            String[] requestedScopes, String accountName, long requestId, boolean interactive) {
         runOnUiThread(() -> {
-            List<Scope> scopes = new ArrayList<>(requestedScopes.length);
-            for (String scope : requestedScopes) {
-                scopes.add(new Scope(scope));
+            try {
+                AuthorizationRequest request =
+                        GoogleAuthorization.buildRequest(requestedScopes, accountName);
+                Identity.getAuthorizationClient(this)
+                        .authorize(request)
+                        .addOnSuccessListener(
+                                result -> handleAuthorization(result, requestId, interactive))
+                        .addOnFailureListener(error -> deliverFailure(requestId, error));
+            } catch (RuntimeException error) {
+                deliverFailure(requestId, error);
             }
-            AuthorizationRequest request = AuthorizationRequest.builder()
-                    .setRequestedScopes(scopes)
-                    .build();
-            Identity.getAuthorizationClient(this)
-                    .authorize(request)
-                    .addOnSuccessListener(result -> handleAuthorization(result, requestId, interactive))
-                    .addOnFailureListener(error -> deliverFailure(requestId, error));
         });
     }
 
@@ -558,11 +562,7 @@ public final class FlectarActivity extends NativeActivity {
     }
 
     private static void deliverFailure(long requestId, Exception error) {
-        String detail = error.getMessage();
         nativeGoogleAuthorizationResult(
-                requestId,
-                "",
-                0,
-                detail == null || detail.isEmpty() ? error.getClass().getSimpleName() : detail);
+                requestId, "", 0, GoogleAuthorization.failureText(error));
     }
 }
