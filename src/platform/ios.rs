@@ -1,11 +1,13 @@
 //! iOS integration. The Objective-C bridges in platform/ios are compiled by
 //! build.rs; this module owns their Rust side.
 mod documents;
+mod fonts;
 mod oauth;
 mod qr_scanner;
 mod security;
 mod spelling;
 
+pub(crate) use fonts::{bundled_chinese_font, composer_fonts};
 pub(crate) use spelling::spell_checker;
 
 use flectar_mail_core::models::AppIcon;
