@@ -619,20 +619,23 @@ async fn a_turn_that_is_over_gets_somewhere() {
     let server = imap::capabilities(&mut world.session).await.unwrap();
     imap::select(&mut world.session, "INBOX").await.unwrap();
     for left in [4, 2, 1, 0] {
-        let mut turn = Turn {
+        let turn = batch::Turn {
             ctx: &ctx,
             config: &world.config,
+            ends: Instant::now(),
+            processed: 0,
+        };
+        let mut on_imap = OnImap {
+            turn,
             session: &mut world.session,
             server: Some(server),
             away: false,
-            ends: Instant::now(),
-            processed: 0,
         };
         let planned = ctx.db.read(|conn| plan(conn, 1)).await.unwrap().folders;
         for InFolder { folder, changes } in planned {
             for ((change, _), mail) in changes {
-                let mail = turn.claim(mail).await.unwrap();
-                turn.send(&folder, &change, mail).await.unwrap();
+                let mail = on_imap.turn.claim(mail).await.unwrap();
+                on_imap.send(&folder, &change, mail).await.unwrap();
             }
         }
         let waiting = ctx.db.read(|conn| plan(conn, 1)).await.unwrap().folders;

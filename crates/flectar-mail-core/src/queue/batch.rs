@@ -11,6 +11,152 @@ pub(crate) struct Changed<Id> {
     pub(crate) actions: Vec<PendingAction>,
 }
 
+/// A worker's turn to change mail on the account's server, before sync goes on.
+pub(super) struct Turn<'a> {
+    pub(super) ctx: &'a SyncCtx,
+    pub(super) config: &'a AccountConfig,
+    pub(super) ends: Instant,
+    /// How many actions it got to.
+    pub(super) processed: usize,
+}
+
+impl<'a> Turn<'a> {
+    pub(super) fn begin(ctx: &'a SyncCtx, config: &'a AccountConfig) -> Self {
+        Self {
+            ctx,
+            config,
+            ends: Instant::now() + MAX_SLICE_DURATION,
+            processed: 0,
+        }
+    }
+
+    pub(super) fn is_over(&self) -> bool {
+        Instant::now() >= self.ends
+    }
+
+    pub(super) async fn end(self) -> Result<ActionSliceResult> {
+        turn_over(self.ctx, self.config.id, self.processed).await
+    }
+
+    /// Claims the actions of `on` (see [`claim`]).
+    pub(super) async fn claim<Id: Send + 'static>(
+        &mut self,
+        on: Vec<Changed<Id>>,
+    ) -> Result<Vec<Changed<Id>>> {
+        let on = claim(self.ctx, on).await?;
+        self.processed += on.iter().map(|some| some.actions.len()).sum::<usize>();
+        Ok(on)
+    }
+
+    /// Claims `actions`, each by itself.
+    pub(super) async fn claim_each(
+        &mut self,
+        actions: Vec<PendingAction>,
+    ) -> Result<Vec<PendingAction>> {
+        let each = actions.into_iter().map(|action| Changed {
+            id: (),
+            actions: vec![action],
+        });
+        Ok(actions_of(self.claim(each.collect()).await?))
+    }
+
+    /// Carries out `actions` one at a time.
+    pub(super) async fn one_by_one(
+        &mut self,
+        target: ActionTarget<'_>,
+        actions: Vec<PendingAction>,
+    ) -> Result<()> {
+        let ran = execute_actions(self.ctx, self.config.id, target, actions, self.ends).await?;
+        self.processed += ran.processed;
+        Ok(())
+    }
+
+    /// Notes that the claimed `actions` are done. What they deleted for good
+    /// goes here too.
+    pub(super) async fn done(&self, actions: Vec<PendingAction>) -> Result<()> {
+        let deletions = actions.iter().filter(|action| deletes(&action.kind));
+        let gone = deletions.filter_map(|action| action.message_id);
+        crate::sync::finish_permanent_deletes(self.ctx, gone.collect()).await?;
+        let ids = actions.iter().map(|action| action.id).collect::<Vec<_>>();
+        note_each(self.ctx, &ids, |conn, id| {
+            repo::actions::set_state(conn, id, "done", None)
+        })
+        .await
+    }
+
+    /// Notes that the claimed `actions` failed together with `error`. It
+    /// returns an error that ends the pass, as what comes next would meet it
+    /// too.
+    pub(super) async fn failed(&self, actions: Vec<PendingAction>, error: CoreError) -> Result<()> {
+        let ids = actions.iter().map(|action| action.id).collect::<Vec<_>>();
+        let message = error.to_string();
+        match error {
+            // The account waits as a whole.
+            CoreError::RateLimited { .. } => {
+                defer_limited(self.ctx, &ids, &error).await?;
+                return Err(error);
+            }
+            // So it does until the user signs in again.
+            CoreError::NeedsReauth | CoreError::Auth(_) => {
+                let retry_at = now_ms() + 60_000;
+                note_each(self.ctx, &ids, move |conn, id| {
+                    repo::actions::defer_offline(conn, id, retry_at, &message)
+                })
+                .await?;
+                return Err(CoreError::NeedsReauth);
+            }
+            _ => {}
+        }
+        let tries = |action: &PendingAction| action.attempts + 1;
+        let (ended, again) = actions
+            .iter()
+            .partition::<Vec<_>, _>(|action| tries(action) >= MAX_ATTEMPTS || is_permanent(&error));
+        if let Some(action) = actions.first() {
+            tracing::warn!(
+                account_id = action.account_id,
+                kind = %action.kind,
+                ended = ended.len(),
+                again = again.len(),
+                error = %message,
+                "changes failed",
+            );
+        }
+        for action in ended {
+            fail_action(self.ctx, action, message.clone()).await?;
+        }
+        if let Some(first) = again.first() {
+            // At one time, to go out together again.
+            let tries = again.iter().map(|action| tries(action)).max();
+            let retry_at = now_ms() + retry_delay(tries.unwrap_or_default(), first.id);
+            // An IMAP server may have moved the mail, and only its answer got
+            // lost. Undo tells it then, though the move waits.
+            if self.config.mail_protocol == MailProtocol::Imap {
+                let moves = again.iter().filter(|action| is_move_kind(&action.kind));
+                let moved = moves.filter_map(|action| action.message_id);
+                note_each(self.ctx, &moved.collect::<Vec<_>>(), |conn, message_id| {
+                    repo::actions::note_server_moved(conn, message_id)
+                })
+                .await?;
+            }
+            let ids = again.iter().map(|action| action.id).collect::<Vec<_>>();
+            let saved = message.clone();
+            note_each(self.ctx, &ids, move |conn, id| {
+                repo::actions::bump_attempt(conn, id, retry_at, &saved)
+            })
+            .await?;
+        }
+        // Nothing gets through until the account connects again.
+        let answered = matches!(
+            error,
+            CoreError::ImapRefused(_) | CoreError::ExchangeRefused(_)
+        );
+        if !answered && is_connection_failure(&message) {
+            return Err(error);
+        }
+        Ok(())
+    }
+}
+
 /// Claims the actions of `on`, and returns what it got all of. Until then,
 /// Undo can take one back. What lost one that way keeps its others waiting,
 /// and they go out with the next plan.
@@ -66,61 +212,4 @@ pub(crate) fn in_parts<T>(all: Vec<T>, size: usize) -> Vec<Vec<T>> {
     let mut all = all.into_iter();
     let parts = std::iter::from_fn(|| Some(all.by_ref().take(size).collect::<Vec<_>>()));
     parts.take_while(|part| !part.is_empty()).collect()
-}
-
-/// Notes that the claimed `actions` failed together with `error`. It returns an
-/// error that ends the pass, as what comes next would meet it too.
-pub(crate) async fn failed(
-    ctx: &SyncCtx,
-    actions: Vec<PendingAction>,
-    error: CoreError,
-) -> Result<()> {
-    if matches!(error, CoreError::RateLimited { .. }) {
-        // The account waits as a whole.
-        let ids = actions.iter().map(|action| action.id).collect::<Vec<_>>();
-        defer_limited(ctx, &ids, &error).await?;
-        return Err(error);
-    }
-    let message = error.to_string();
-    let tries = |action: &PendingAction| action.attempts + 1;
-    let (ended, again) = actions
-        .iter()
-        .partition::<Vec<_>, _>(|action| tries(action) >= MAX_ATTEMPTS || is_permanent(&error));
-    if let Some(action) = actions.first() {
-        tracing::warn!(
-            account_id = action.account_id,
-            kind = %action.kind,
-            ended = ended.len(),
-            again = again.len(),
-            error = %message,
-            "changes failed",
-        );
-    }
-    for action in ended {
-        fail_action(ctx, action, message.clone()).await?;
-    }
-    if let Some(first) = again.first() {
-        // At one time, to go out together again.
-        let tries = again.iter().map(|action| tries(action)).max();
-        let retry_at = now_ms() + retry_delay(tries.unwrap_or_default(), first.id);
-        // The server may have moved the mail, and only its answer got lost.
-        // Undo tells it then, though the move waits.
-        let moves = again.iter().filter(|action| is_move_kind(&action.kind));
-        let moved = moves.filter_map(|action| action.message_id);
-        note_each(ctx, &moved.collect::<Vec<_>>(), |conn, message_id| {
-            repo::actions::note_server_moved(conn, message_id)
-        })
-        .await?;
-        let ids = again.iter().map(|action| action.id).collect::<Vec<_>>();
-        let saved = message.clone();
-        note_each(ctx, &ids, move |conn, id| {
-            repo::actions::bump_attempt(conn, id, retry_at, &saved)
-        })
-        .await?;
-    }
-    // Nothing gets through until the account connects again.
-    if !matches!(error, CoreError::ImapRefused(_)) && is_connection_failure(&message) {
-        return Err(error);
-    }
-    Ok(())
 }
