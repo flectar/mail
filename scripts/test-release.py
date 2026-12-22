@@ -652,6 +652,19 @@ class ReleaseTests(unittest.TestCase):
             rf'ValueName: ""; ValueData: """{{app}}\flectar-mail.exe"" {argument}"',
             installer,
         )
+        # The app registers its app id at every start and writes the picture
+        # its notifications show, so uninstalling removes both.
+        key = re.search(r'format!\(r"([^"{]+)\{aumid\}"\)', source).group(1)
+        self.assertIn(
+            f'Root: HKCU; Subkey: "{key}{constant("INSTALLED_AUMID")}"; Flags: dontcreatekey uninsdeletekey\n',
+            installer,
+        )
+        folder, picture = re.search(
+            r'var_os\("LOCALAPPDATA"\)\?\)\.join\("([^"]+)"\);\s*let icon = directory\.join\("([^"]+)"\)', source,
+        ).groups()
+        self.assertIn(
+            f'[UninstallDelete]\nType: files; Name: "{{localappdata}}\\{folder}\\{picture}"\n', installer,
+        )
         manifest = ET.parse(root / "platform/windows/msix/AppxManifest.xml.in").getroot()
         com = "{http://schemas.microsoft.com/appx/manifest/com/windows10}"
         desktop = "{http://schemas.microsoft.com/appx/manifest/desktop/windows10}"
