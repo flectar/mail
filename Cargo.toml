@@ -423,6 +423,8 @@ i-slint-common = { version = "=1.19.1", default-features = false }
 tokio = { version = "1", features = ["macros", "test-util"] }
 # src/platform/web_authentication.rs, which only iOS builds otherwise.
 async-trait = "0.1"
+# fontique's Android fonts.xml code in tests/android_font_fallback.rs.
+roxmltree = "0.21.1"
 
 # src/agents/http.rs, which only OpenHarmony builds otherwise, so CI tests
 # the in-app MCP server too. Cargo cannot evaluate build.rs aliases; this is
