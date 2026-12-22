@@ -18,8 +18,11 @@ operating-system name. OpenHarmony is one of the `mobile` platforms:
   target_env = "ohos")` and keeps OHOS out of `desktop`/`linux_desktop`.
 - `src/platform/ohos.rs` is the application-side platform module: the items
   of the host contract in [platform/README.md](../README.md) (PDFium location,
-  renderer name, PDF worker priority, preview lifecycle, app icon) plus the
-  system font directory for the email renderer.
+  renderer name, PDF worker priority, preview lifecycle, app icon, bundled
+  spell checking) plus the system font directory for the email renderer.
+- `src/platform/bundled_spelling.rs` checks spelling with the bundled
+  dictionary. Only its list of files is OpenHarmony's, so every platform's
+  tests build it and run it on the files in `resources/spelling`.
 - This tree is the only place that may name OpenHarmony: the host builds a
   [`PlatformContext`](../README.md) (app-private paths, a document provider, a
   credential store and an OAuth redirect broker) and calls
@@ -351,6 +354,14 @@ handled (and asserted) in the script, do not "simplify" them away:
   (`'Family', sans-serif|serif|monospace`), and renders it in the composer.
   Other form factors keep the default/serif/fixed-width choices and preserve a
   named font chosen on another device.
+- **Spell checking**: OpenHarmony has no system spell-checking service for
+  third-party apps, so the app bundles the `en_US` Hunspell dictionary from
+  `resources/spelling/en_US` and checks with `flectar-spell`. The host names
+  a cache and a data directory with `configure_spelling`, and nothing is
+  written there until a message is checked. The first check after an
+  install, an update or a cleared cache copies the dictionary into the cache
+  and indexes it in the app's own process. Words added to the dictionary
+  persist under the app's private files.
 
 ## Lint
 
@@ -413,6 +424,13 @@ HarmonyOS 7.0.0.111 (API 26), 2-in-1 (HUAWEI MateBook Pro):
 - Apps that open the system's email panel (`startAbilityByType('mail')`)
   don't list Flectar Mail. That needs the `ComposeMail` link feature, which
   AppGallery reviews, and reading the panel's fields from the Want.
+- Spell checking includes only the bundled `en_US` dictionary. Other
+  languages would each need a dictionary bundled the same way.
+- On a phone or tablet with no keyboard or mouse, the **Spelling** submenu
+  that chooses the languages opens only from a tap on an underlined word.
+  With the system in a language no bundled dictionary covers, nothing is
+  underlined, so English can't be turned on unless it's the display language
+  chosen in Settings.
 - The email renderer runs on the CPU (upstream enables the GPU path only on
   desktop).
 - On 2in1, Settings and the composer offer only the fonts in `/system/fonts`,

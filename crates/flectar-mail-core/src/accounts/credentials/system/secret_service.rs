@@ -46,6 +46,19 @@ pub(super) fn create_default_collection() -> keyring::Result<()> {
     }
 }
 
+/// Whether the collection behind the `default` alias exists and is locked.
+/// Neither creates nor unlocks it, so no prompt appears.
+pub(super) fn default_collection_locked() -> keyring::Result<bool> {
+    let service = SecretService::connect(EncryptionType::Plain)
+        .map_err(keyring::secret_service::decode_error)?;
+    let locked = match service.get_default_collection() {
+        Ok(collection) => collection.is_locked(),
+        Err(Error::NoResult) => Ok(false),
+        Err(error) => Err(error),
+    };
+    locked.map_err(keyring::secret_service::decode_error)
+}
+
 /// Explain a Secret Service failure that keyring passed on, keeping the D-Bus
 /// error for bug reports. `None` when the Secret Service client did not raise
 /// `cause`.

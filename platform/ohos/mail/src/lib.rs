@@ -491,6 +491,7 @@ fn run_mail() -> std::result::Result<(), Box<dyn std::error::Error + Send + Sync
         });
     }
     flectar_mail::platform::configure_installed_fonts(device::lists_installed_fonts());
+    flectar_mail::platform::configure_spelling(cache.join("spelling"), internal.join("spelling"));
     // The window asks the system to stop a running WorkScheduler check before
     // loading the page, and its lock stops the check too. Wait for the check's
     // process to close the store and release the store's lock. The window

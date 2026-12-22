@@ -491,6 +491,7 @@ async fn tls_handshake(cfg: &AccountConfig, tcp: TcpStream) -> Result<MailStream
     let connector = net::tls::connector(
         &connection.trusted_certificate_pem,
         &connection.certificate_exceptions,
+        &connection.dhe_servers,
         &cfg.smtp_host,
         cfg.smtp_port,
     )?;

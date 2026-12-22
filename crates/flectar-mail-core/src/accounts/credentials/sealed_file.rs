@@ -40,7 +40,8 @@ pub struct SealedFileCredentialStore {
 
 impl SealedFileCredentialStore {
     /// `master` is the secret the key is derived from. Its bytes are copied,
-    /// so the caller can wipe its own copy.
+    /// so the caller can wipe its own copy. Fails only when `master` is too
+    /// short to be a key.
     pub fn new(path: impl Into<PathBuf>, master: &[u8]) -> Result<Self> {
         if master.len() < MIN_MASTER_LEN {
             return Err(CoreError::CredentialStoreUnavailable(
@@ -220,7 +221,7 @@ fn unreadable(path: &Path) -> CoreError {
 }
 
 /// Overwrites secret bytes before their memory is freed.
-fn wipe(bytes: &mut [u8]) {
+pub(super) fn wipe(bytes: &mut [u8]) {
     bytes.fill(0);
     std::hint::black_box(bytes);
 }

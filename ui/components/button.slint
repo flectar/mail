@@ -39,6 +39,7 @@ export component Button inherits Rectangle {
     // The height the label row needs at the button's width.
     out property <length> label-height: face.label-height();
     out property <bool> focus-visible: keyboard.focus-visible;
+    out property <bool> has-focus: keyboard.has-focus;
     callback clicked;
 
     height: LayoutMetrics.medium-control-height;

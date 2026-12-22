@@ -208,11 +208,15 @@ impl Core {
         if !scopes.contains(&oauth::providers::GMAIL_SETTINGS_SCOPE) {
             scopes.push(oauth::providers::GMAIL_SETTINGS_SCOPE);
         }
+        let login_hint = self
+            .tokens
+            .google_login_hint(account.id, &account.email)
+            .await;
         let outcome = tokio::select! {
             r = oauth::flow::authorize_with_broker(
                 Provider::Gmail,
                 &scopes,
-                Some(&account.email),
+                Some(&login_hint),
                 self.oauth_redirects.clone(),
                 open_url,
             ) => r?,

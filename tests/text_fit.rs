@@ -19,9 +19,9 @@ use flectar_mail::{
     ContactAccountRow, ContactRow, ContactSidebarRow, ContactSidebarRowKind, ContactSyncState,
     ContactValueRow, EmailRow, ImportAccountRow, ImportFailureRow, ImportFindingRow,
     ImportProfileRow, LocalizedMessage, MailAttachment, MailAttachments, MailLabelRow,
-    MailListEntry, MailProfileRow, MailboxRole, MailboxRow, MotionSettings, ProfileMemberRow,
-    ProfileMenu, ReaderUi, SidebarRow, SidebarRowKind, SidebarViewChoice, SidebarViewsUi,
-    SidebarVisibility, StorageUsageRow, ThreadMessageRow,
+    MailListEntry, MailProfileRow, MailboxRole, MailboxRow, MessageDetails, MotionSettings,
+    ProfileMemberRow, ProfileMenu, ReaderUi, SidebarRow, SidebarRowKind, SidebarViewChoice,
+    SidebarViewsUi, SidebarVisibility, StorageUsageRow, TabsUi, ThreadMessageRow,
 };
 use i_slint_core::accessibility::{
     AccessibilityAction, AccessibleStringProperty, SupportedAccessibilityAction,
@@ -458,6 +458,18 @@ fn apply_fixture(app: &AppWindow) {
         "Hi Alex,\n\nHere are the notes from today, including the open questions about the launch.\n\nJamie"
             .into(),
     );
+    // Every row the message's details can have.
+    reader.set_selected_details(MessageDetails {
+        from: "Alex Morgan <alex.morgan@example.com>".into(),
+        to: model(vec![
+            "Jamie Rivera <jamie.rivera@example.com>".into(),
+            "Priya Shah <priya.shah@example.org>".into(),
+        ]),
+        cc: model(vec!["Sam Okafor <sam.okafor@example.net>".into()]),
+        date: "Monday, October 19, 2026 at 9:41 AM".into(),
+        reply_to: model(vec!["Support Team <support@example.org>".into()]),
+        ..Default::default()
+    });
     reader.set_thread_messages(model(vec![
         ThreadMessageRow {
             index: 0,
@@ -776,6 +788,9 @@ fn reset(app: &AppWindow) {
     app.global::<ComposerUi>().set_open(false);
     app.set_calendar_editor_open(false);
     app.global::<ReaderUi>().set_rendering_info_open(false);
+    // The phone goes back to the message list.
+    app.global::<TabsUi>().set_shown_conversation(false);
+    app.global::<TabsUi>().set_shown(0);
     app.set_oauth_setup_open(false);
     app.set_custom_oauth_open(false);
     app.set_account_form_open(false);
@@ -1005,6 +1020,14 @@ fn states() -> Vec<State> {
                 })
                 .collect(),
             ))
+        }),
+        state("message details", |app| {
+            // The phone shows the message on a page of its own.
+            app.global::<TabsUi>().set_shown_conversation(true);
+            app.global::<TabsUi>().set_shown(1);
+            slint::platform::update_timers_and_animations();
+            let label = translate("Message from {}").replace("{}", &translate("You"));
+            press_labelled(app, &format!("{label}, Thanks, I added two questions."));
         }),
         State {
             desktop_only: true,
