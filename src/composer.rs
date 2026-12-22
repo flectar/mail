@@ -5654,6 +5654,120 @@ mod tests {
         assert!(!window.global::<MotionSettings>().get_reduced());
     }
 
+    /// The item of `window` that `wanted` picks.
+    fn find_item(
+        window: &slint::Window,
+        wanted: impl Fn(&i_slint_core::item_tree::ItemRc) -> bool,
+    ) -> Option<i_slint_core::item_tree::ItemRc> {
+        use i_slint_core::{item_tree::ItemRc, window::WindowInner};
+        use std::ops::ControlFlow;
+        ItemRc::new_root(WindowInner::from_pub(window).component()).visit_descendants(|item| {
+            if wanted(item) {
+                ControlFlow::Break(item.clone())
+            } else {
+                ControlFlow::Continue(())
+            }
+        })
+    }
+
+    fn press_key(window: &slint::Window, key: impl Into<slint::SharedString>) {
+        let text = key.into();
+        window.dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
+        window.dispatch_event(WindowEvent::KeyReleased { text });
+        slint::platform::update_timers_and_animations();
+    }
+
+    /// Clicks the toolbar button called `label`.
+    fn click_button(window: &slint::Window, label: &str) {
+        use i_slint_core::accessibility::AccessibleStringProperty;
+        let button = find_item(window, |item| {
+            item.is_visible()
+                && item
+                    .accessible_string_property(AccessibleStringProperty::Label)
+                    .as_deref()
+                    == Some(label)
+        })
+        .unwrap_or_else(|| panic!("no {label} button"));
+        let rect = button.geometry();
+        let middle = button.map_to_native_window(rect.origin) + rect.size.to_vector() / 2.0;
+        let position = slint::LogicalPosition::new(middle.x, middle.y);
+        let button = slint::platform::PointerEventButton::Left;
+        window.dispatch_event(WindowEvent::PointerMoved { position });
+        window.dispatch_event(WindowEvent::PointerPressed { position, button });
+        window.dispatch_event(WindowEvent::PointerReleased { position, button });
+        slint::platform::update_timers_and_animations();
+    }
+
+    #[test]
+    fn typing_goes_on_in_the_line_a_list_or_quote_button_changed() {
+        use i_slint_core::{input::FocusReason, items::TextInput, window::WindowInner};
+        use slint::platform::Key;
+        let Setup {
+            app,
+            composers,
+            _runtime,
+            _dir,
+        } = setup();
+        app.set_compose_in_window(true);
+        app.invoke_open_compose("first@example.com".into());
+        let session = composers.sessions.borrow()[0].clone();
+        let host = session.host().unwrap();
+        let (window, ui) = (host.window(), host.ui());
+        // Wide enough for every button to be in the toolbar itself.
+        window.set_size(slint::PhysicalSize::new(1400, 900));
+        window.take_snapshot().unwrap();
+        ui.invoke_edit_body("Buy milk".into(), 8, 8, "".into());
+        let message = find_item(window, |item| {
+            item.downcast::<TextInput>()
+                .is_some_and(|input| input.as_pin_ref().text() == "Buy milk")
+        })
+        .expect("the message's text input");
+        WindowInner::from_pub(window).set_focus_item(&message, true, FocusReason::PointerClick);
+
+        press_key(window, Key::End);
+        click_button(window, "Bulleted list");
+        for key in " and eggs".chars() {
+            press_key(window, key);
+        }
+        assert_eq!(ui.get_body(), "• Buy milk and eggs");
+        // From one kind to another with the caret within the text.
+        for _ in " eggs".chars() {
+            press_key(window, Key::LeftArrow);
+        }
+        click_button(window, "Numbered list");
+        press_key(window, '!');
+        assert_eq!(ui.get_body(), "1. Buy milk and! eggs");
+        // Off again, at the start of the line.
+        press_key(window, Key::Home);
+        click_button(window, "Numbered list");
+        press_key(window, '>');
+        assert_eq!(ui.get_body(), ">Buy milk and! eggs");
+        // An empty line becomes an item.
+        press_key(window, Key::End);
+        press_key(window, Key::Return);
+        click_button(window, "Quote");
+        press_key(window, 'x');
+        assert_eq!(ui.get_body(), ">Buy milk and! eggs\n│ x");
+        assert_eq!(session.document.borrow().text(), ui.get_body().as_str());
+
+        // A selection stays on its text, in the direction it was made in.
+        window.dispatch_event(WindowEvent::KeyPressed {
+            text: Key::Shift.into(),
+        });
+        press_key(window, Key::LeftArrow);
+        window.dispatch_event(WindowEvent::KeyReleased {
+            text: Key::Shift.into(),
+        });
+        click_button(window, "Bulleted list");
+        let end = ui.get_body().len() as i32;
+        assert_eq!(
+            (ui.get_selection_start(), ui.get_selection_end()),
+            (end, end - 1)
+        );
+        press_key(window, 'y');
+        assert_eq!(ui.get_body(), ">Buy milk and! eggs\n• y");
+    }
+
     #[test]
     fn a_draft_an_agent_asks_to_send_opens_in_a_window_of_its_own() {
         let Setup {
