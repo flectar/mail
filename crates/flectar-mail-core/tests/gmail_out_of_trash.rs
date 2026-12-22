@@ -11,6 +11,7 @@ use gmail_support::{Gmail, start_core, start_gmail, sync, trust_server};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+#[allow(dead_code)]
 #[path = "support/gmail.rs"]
 mod gmail_support;
 
