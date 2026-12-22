@@ -2251,7 +2251,9 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     // Register the deterministic emoji face and the Han fallback before any
     // initial text is measured.
     configure_emoji_font_fallback()?;
-    han_fallback::install_ui(&mut slint::fontique_012::shared_collection());
+    let mut fonts = slint::fontique_012::shared_collection();
+    han_fallback::install_ui(&mut fonts);
+    renderer::share_system_fonts(&fonts);
 
     // Construct the window before opening or migrating either database. Seed
     // the presentation preferences visible in the inert mailbox shell from
