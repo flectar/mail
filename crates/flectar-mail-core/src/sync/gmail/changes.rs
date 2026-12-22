@@ -9,7 +9,11 @@
 
 use super::*;
 use crate::db::repo::actions::PendingAction;
+use crate::queue::batch::{self, actions_of, in_parts, release};
 use std::collections::hash_map::Entry;
+
+/// A message or a conversation on Gmail, with the actions that change it.
+type Changed = batch::Changed<String>;
 
 /// From this many messages on, one messages.batchModify costs no more than a
 /// messages.modify for each.
@@ -71,12 +75,6 @@ enum Ask {
         conversation: String,
         hidden_by: String,
     },
-}
-
-/// A message or a conversation on Gmail, with the actions that change it.
-pub(super) struct Changed {
-    id: String,
-    actions: Vec<PendingAction>,
 }
 
 /// Turns labels on and off in `labels` as `changed` says.
@@ -468,7 +466,7 @@ pub(super) async fn send(
     request: Request,
     left: &mut usize,
 ) -> Result<()> {
-    let on = claim(api, request.on).await?;
+    let on = batch::claim(&api.ctx, request.on).await?;
     let Some(id) = on.first().map(|changed| changed.id.clone()) else {
         return Ok(());
     };
@@ -491,54 +489,6 @@ pub(super) async fn send(
     };
     *left = left.saturating_sub(1);
     settle(api, actions_of(on), result).await
-}
-
-/// Claims the actions of `on`, and returns what it got all of. Until then,
-/// Undo can take one back. What lost one that way keeps its others waiting,
-/// and they go out with the next plan.
-async fn claim(api: &GmailApi, on: Vec<Changed>) -> Result<Vec<Changed>> {
-    let mut claimed = Vec::with_capacity(on.len());
-    for some in in_parts(on, crate::CHANGES_AT_ONCE) {
-        let (got, ended) = api
-            .ctx
-            .db
-            .write(move |conn| {
-                let mut tx = conn.transaction()?;
-                let (mut got, mut ended) = (Vec::new(), Vec::new());
-                for changed in some {
-                    let step = tx.savepoint()?;
-                    let claims = changed
-                        .actions
-                        .iter()
-                        .map(|action| repo::actions::claim(&step, action.id))
-                        .collect::<Result<Option<Vec<_>>>>()?;
-                    if let Some(claims) = claims {
-                        step.commit()?;
-                        ended.extend(claims.into_iter().flatten());
-                        got.push(changed);
-                    }
-                }
-                tx.commit()?;
-                Ok((got, ended))
-            })
-            .await?;
-        crate::queue::tell_ended(&api.ctx.bus, ended);
-        claimed.extend(got);
-    }
-    Ok(claimed)
-}
-
-/// Lets the claimed actions of `on` wait again, as they did.
-async fn release(api: &GmailApi, on: Vec<Changed>) -> Result<()> {
-    let ids = actions_of(on).into_iter().map(|action| action.id);
-    crate::queue::note_each(&api.ctx, &ids.collect::<Vec<_>>(), |conn, id| {
-        repo::actions::set_state(conn, id, "pending", None)
-    })
-    .await
-}
-
-fn actions_of(on: Vec<Changed>) -> Vec<PendingAction> {
-    on.into_iter().flat_map(|changed| changed.actions).collect()
 }
 
 /// Changes the `labels` of `messages`, or deletes them for good without any,
@@ -567,7 +517,7 @@ async fn change_messages(
     while let Some(mut part) = parts.pop() {
         if *left == 0 {
             parts.push(part);
-            return release(api, parts.into_iter().flatten().collect()).await;
+            return release(&api.ctx, parts.into_iter().flatten().collect()).await;
         }
         if (2..worth_a_batch).contains(&part.len()) {
             parts.extend(in_parts(part, 1).into_iter().rev());
@@ -596,7 +546,7 @@ async fn change_messages(
         };
         if let Err(error) = settle(api, actions, result).await {
             // The next request would meet it too.
-            release(api, parts.into_iter().flatten().collect()).await?;
+            release(&api.ctx, parts.into_iter().flatten().collect()).await?;
             return Err(error);
         }
     }

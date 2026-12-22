@@ -13,6 +13,8 @@ use crate::smtp;
 use crate::sync::engine::SyncCtx;
 use tokio::time::{Duration, Instant};
 
+pub(crate) mod batch;
+
 const MAX_ATTEMPTS: i64 = 8;
 const MAX_ACTIONS_PER_SLICE: i64 = 20;
 const MAX_SLICE_DURATION: Duration = Duration::from_secs(2);
@@ -315,8 +317,7 @@ async fn execute_actions(
                         break;
                     }
                 } else {
-                    // Exponential backoff with jitter.
-                    let delay = (1 << attempts.min(8)) * 1000 + (action_id % 997);
+                    let delay = retry_delay(attempts, action_id);
                     let m = msg.clone();
                     // An IMAP server may have moved the message, and only its
                     // answer got lost. Undo tells it then, though this waits.
@@ -350,6 +351,12 @@ async fn execute_actions(
         processed,
         due_remaining: false,
     })
+}
+
+/// How many milliseconds action `id` waits after `attempts` tries: each time
+/// twice as long, and a little apart from others.
+fn retry_delay(attempts: i64, id: i64) -> i64 {
+    (1 << attempts.min(8)) * 1000 + (id % 997)
 }
 
 /// Whether a send refused for its sender holds the account's other sends:

@@ -5513,13 +5513,6 @@ fn refused(error: &CoreError) -> bool {
         || message.contains("invalidArgument")
 }
 
-/// `all` in parts of `size`, and a last one of the rest.
-fn in_parts<T>(all: Vec<T>, size: usize) -> Vec<Vec<T>> {
-    let mut all = all.into_iter();
-    let parts = std::iter::from_fn(|| Some(all.by_ref().take(size).collect::<Vec<_>>()));
-    parts.take_while(|part| !part.is_empty()).collect()
-}
-
 pub(super) fn spawn(
     ctx: SyncCtx,
     config: AccountConfig,
