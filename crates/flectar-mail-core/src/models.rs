@@ -3321,6 +3321,30 @@ pub struct AccountFolder {
     pub syncable: bool,
 }
 
+/// What a folder lets the user do with its mail. One that someone shares over
+/// JMAP may allow less than all of it (RFC 8621 section 2, `myRights`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MailRights {
+    /// Put mail in the folder.
+    pub add: bool,
+    /// Take mail out of it, or delete it there.
+    pub remove: bool,
+    /// Mark its mail read or unread.
+    pub mark_read: bool,
+    /// Star its mail and change its labels.
+    pub set_keywords: bool,
+}
+
+impl MailRights {
+    pub const ALL: Self = Self {
+        add: true,
+        remove: true,
+        mark_read: true,
+        set_keywords: true,
+    };
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FolderInfo {

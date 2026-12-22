@@ -7743,31 +7743,20 @@ impl Core {
                     .mailbox_create(&name, parent_remote, jmap_client::mailbox::Role::None)
                     .await
                     .map_err(jmap::client::map_error)?;
-                let rights = mailbox.my_rights();
-                let permissions = repo::folders::FolderPermissions {
-                    can_create_children: rights.is_some_and(|rights| rights.may_create_child()),
-                    can_rename: rights.is_some_and(|rights| rights.may_rename()),
-                    can_delete: rights.is_some_and(|rights| rights.may_delete()),
-                };
-                let remote_id = mailbox
-                    .id()
-                    .ok_or_else(|| CoreError::Jmap("Mailbox/set returned no id".into()))?
-                    .to_owned();
                 let display_path = parent
                     .as_ref()
                     .map(|parent| format!("{} / {name}", parent.path))
                     .unwrap_or(name);
                 self.db
                     .write(move |conn| {
-                        let folder_id = repo::folders::upsert_jmap(
+                        let folder_id = jmap::sync::keep_mailbox(
                             conn,
                             account_id,
-                            &remote_id,
+                            &mailbox,
                             &display_path,
                             None,
                         )?;
                         repo::folders::set_parent(conn, folder_id, parent_local_id)?;
-                        repo::folders::set_permissions(conn, folder_id, permissions)?;
                         Ok(folder_id)
                     })
                     .await?

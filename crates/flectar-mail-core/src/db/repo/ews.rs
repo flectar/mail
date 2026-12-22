@@ -192,7 +192,9 @@ pub fn place_folders(
                 conn.execute(
                     "UPDATE folders SET path = ?2, delimiter = ?3, role = ?4, detected_role = ?4,
                        ews_id = ?5, selectable = 1, missing_on_server = 0, backfill_done = 1,
-                       can_create_children = 1, can_rename = ?6, can_delete = ?6
+                       can_create_children = 1, can_rename = ?6, can_delete = ?6,
+                       can_add_mail = 1, can_remove_mail = 1, can_mark_read = 1,
+                       can_set_keywords = 1
                      WHERE id = ?1",
                     params![folder_id, path, DELIMITER, folder.role, folder.ews_id, own],
                 )?;

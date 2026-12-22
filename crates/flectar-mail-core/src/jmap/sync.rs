@@ -1,6 +1,7 @@
 //! Durable JMAP Mail synchronization and submission actor.
 
 use crate::db::repo;
+use crate::db::repo::folders::FolderPermissions;
 use crate::db::repo::messages::NewMessage;
 use crate::error::{CoreError, Result};
 use crate::events::CoreEvent;
@@ -8,8 +9,8 @@ use crate::jmap::client::{self, ConnectedClient};
 use crate::jmap::held::Standing;
 use crate::jmap::methods;
 use crate::models::{
-    AccountConfig, Address, DownloadPolicy, MailProtocol, SenderDeliveryStatus, ServerRulesState,
-    ServerSearchCursor, now_ms, roles,
+    AccountConfig, Address, DownloadPolicy, MailProtocol, MailRights, SenderDeliveryStatus,
+    ServerRulesState, ServerSearchCursor, now_ms, roles,
 };
 use crate::sync::engine::{
     FolderChecks, PauseEnd, PriorityFetchCmd, SERVER_SEARCH_PAGES, ServerHits, SyncCmd, SyncCtx,
@@ -812,6 +813,42 @@ fn role(value: Role) -> Option<&'static str> {
     }
 }
 
+/// Keep the server's `mailbox` as the folder `path`, with what the user may do
+/// there (RFC 8621 section 2, `myRights`). One whose mail they may not read
+/// only holds the folders in it. Returns the folder's id.
+pub(crate) fn keep_mailbox(
+    conn: &Connection,
+    account_id: i64,
+    mailbox: &Mailbox,
+    path: &str,
+    role: Option<&str>,
+) -> Result<i64> {
+    let id = mailbox
+        .id()
+        .ok_or_else(|| CoreError::Jmap("the server sent a mailbox without an id".into()))?;
+    let folder_id = repo::folders::upsert_jmap(conn, account_id, id, path, role)?;
+    let rights = mailbox.my_rights();
+    repo::folders::set_permissions(
+        conn,
+        folder_id,
+        FolderPermissions {
+            can_create_children: rights.is_some_and(|rights| rights.may_create_child()),
+            can_rename: rights.is_some_and(|rights| rights.may_rename()),
+            can_delete: rights.is_some_and(|rights| rights.may_delete()),
+            mail: rights.map_or(MailRights::ALL, |rights| MailRights {
+                add: rights.may_add_items(),
+                remove: rights.may_remove_items(),
+                mark_read: rights.may_set_seen(),
+                set_keywords: rights.may_set_keywords(),
+            }),
+        },
+    )?;
+    if rights.is_some_and(|rights| !rights.may_read_items()) {
+        repo::folders::keep_as_container(conn, folder_id)?;
+    }
+    Ok(folder_id)
+}
+
 pub(crate) async fn sync_mailboxes(
     ctx: &SyncCtx,
     local_account: i64,
@@ -873,22 +910,12 @@ pub(crate) async fn sync_mailboxes(
                     CoreError::Jmap("Mailbox/get returned an object without id".into())
                 })?;
                 let display_name = mailbox_path(id, &hierarchy)?;
-                let local_id = repo::folders::upsert_jmap(
+                let local_id = keep_mailbox(
                     &tx,
                     local_account,
-                    id,
+                    &mailbox,
                     &display_name,
                     role(mailbox.role()),
-                )?;
-                let rights = mailbox.my_rights();
-                repo::folders::set_permissions(
-                    &tx,
-                    local_id,
-                    repo::folders::FolderPermissions {
-                        can_create_children: rights.is_some_and(|rights| rights.may_create_child()),
-                        can_rename: rights.is_some_and(|rights| rights.may_rename()),
-                        can_delete: rights.is_some_and(|rights| rights.may_delete()),
-                    },
                 )?;
                 local_ids.insert(id.to_owned(), local_id);
             }
@@ -913,7 +940,13 @@ pub(crate) async fn sync_mailboxes(
             drop(stmt);
             for (id, remote) in current {
                 if !seen.contains(&remote) {
-                    tx.execute("UPDATE folders SET jmap_id=NULL WHERE id=?1", params![id])?;
+                    tx.execute(
+                        &format!(
+                            "UPDATE folders SET {} WHERE id=?1",
+                            repo::folders::OFF_SERVER
+                        ),
+                        params![id],
+                    )?;
                 }
             }
             tx.execute(
@@ -1732,6 +1765,7 @@ async fn check_left_out(
             for folder_id in wanted {
                 if let Some(folder) = repo::folders::get(conn, folder_id)?
                     && folder.account_id == account_id
+                    && folder.selectable
                     && let Some(mailbox) = folder.jmap_id
                 {
                     mailboxes.push((folder.id, mailbox));
@@ -4719,11 +4753,9 @@ pub(super) async fn ensure_role_mailbox(
         .id()
         .ok_or_else(|| CoreError::Jmap(format!("Mailbox/set returned no id for {name}")))?
         .to_owned();
-    let saved_remote = remote.clone();
     ctx.db
         .write(move |conn| {
-            repo::folders::upsert_jmap(conn, account_id, &saved_remote, name, Some(local_role))?;
-            Ok(())
+            keep_mailbox(conn, account_id, &mailbox, name, Some(local_role)).map(|_| ())
         })
         .await?;
     Ok(remote)
