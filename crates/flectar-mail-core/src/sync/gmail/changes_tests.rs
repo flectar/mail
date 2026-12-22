@@ -116,7 +116,7 @@ async fn a_refused_message_does_not_hold_up_the_rest_of_its_batch() {
 }
 
 /// Mail that the user deletes for good goes out together too, also when some
-/// of it is gone on Gmail.
+/// of it is gone on Gmail. The history tells of it, and nothing is read.
 #[tokio::test]
 async fn mail_deleted_for_good_goes_out_in_batches() {
     let (account, ids) = account_with(12).await;
@@ -135,6 +135,7 @@ async fn mail_deleted_for_good_goes_out_in_batches() {
     assert_eq!(account.states([few, many].concat()).await, ["done"; 12]);
     assert!(account.gmail.lock().unwrap().mail.is_empty());
     assert_eq!(account.filed().await, [""; 0]);
+    assert_eq!(account.check().await, [""; 0]);
 }
 
 /// Undo takes a change back until it is claimed, also from a batch that is

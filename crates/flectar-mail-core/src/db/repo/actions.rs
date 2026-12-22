@@ -1322,6 +1322,21 @@ pub fn counts_settling(conn: &Connection, account_id: i64) -> Result<bool> {
     )?)
 }
 
+/// The actions on `message_id` that the server hasn't taken yet, oldest first.
+pub fn waiting_on(conn: &Connection, message_id: i64) -> Result<Vec<PendingAction>> {
+    let mut stmt = conn.prepare_cached(
+        "SELECT id, account_id, kind, message_id, thread_id, payload, state,
+                attempts, not_before, created_at
+         FROM pending_actions
+         WHERE message_id = ?1 AND state IN ('pending', 'inflight')
+         ORDER BY created_at, id",
+    )?;
+    let rows = stmt
+        .query_map(params![message_id], from_row)?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(rows)
+}
+
 /// Is there any pending action referencing this message (local intent wins over remote flags)?
 pub fn has_pending_for_message(conn: &Connection, message_id: i64) -> Result<bool> {
     // Its own actions, or marking its whole folder read, still on the way:

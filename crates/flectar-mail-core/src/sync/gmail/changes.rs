@@ -79,6 +79,36 @@ pub(super) struct Changed {
     actions: Vec<PendingAction>,
 }
 
+/// Turns labels on and off in `labels` as `changed` says.
+pub(super) fn change_labels(labels: &mut BTreeSet<String>, changed: &Labels) {
+    for (label, on) in changed {
+        if *on {
+            labels.insert(label.clone());
+        } else {
+            labels.remove(label);
+        }
+    }
+}
+
+/// The labels of message `message_id` that the user changed here, when Gmail
+/// hasn't heard of it yet.
+pub(super) fn waiting_on(
+    conn: &rusqlite::Connection,
+    account_id: i64,
+    message_id: i64,
+) -> Result<Labels> {
+    let mut labels = Labels::new();
+    for action in repo::actions::waiting_on(conn, message_id)? {
+        match label_change(conn, account_id, &action) {
+            Ok(Some(change)) => labels.extend(change.labels),
+            // It fails once its turn comes.
+            Ok(None) | Err(CoreError::Other(_) | CoreError::NotFound(_)) => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(labels)
+}
+
 /// What `action` changes on Gmail, or None when Gmail doesn't have its
 /// message.
 fn label_change(

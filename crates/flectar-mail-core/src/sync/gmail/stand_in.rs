@@ -6,7 +6,6 @@ use super::label_list_tests::signed_in;
 use super::search_tests::stand_in_answering;
 use super::*;
 use crate::models::{ActionKind, ActionParams};
-use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex};
 
 /// The history id of a mailbox that nothing has changed.
@@ -534,6 +533,19 @@ impl Account {
         let ids = ids.iter().map(String::as_str).collect::<Vec<_>>();
         self.download(&ids).await;
         assert_eq!(filed, self.filed().await);
+    }
+
+    /// The labels message `id` has here, by their ids on Gmail.
+    pub(super) async fn labels_here(&self, id: &str) -> Vec<String> {
+        let id = id.to_owned();
+        self.read(move |conn| {
+            let message = repo::messages::by_gm_msgid(conn, 1, &id)?.unwrap();
+            let mut labels = repo::gmail::labels_of_message(conn, 1, message.id)?;
+            labels.extend((!message.is_read).then(|| "UNREAD".to_owned()));
+            labels.extend(message.is_starred.then(|| "STARRED".to_owned()));
+            Ok(Vec::from_iter(labels))
+        })
+        .await
     }
 
     /// What Gmail was asked for since the last time.

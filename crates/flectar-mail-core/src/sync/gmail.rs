@@ -27,17 +27,21 @@ use futures::{StreamExt, stream};
 use reqwest::{Client, Method, StatusCode, header::CONTENT_TYPE};
 use rusqlite::{OptionalExtension, params};
 use serde_json::{Value, json};
-use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::time::Duration;
 use tokio::sync::{mpsc, oneshot, watch};
 
 mod changes;
+mod filing;
+mod history;
 mod idle;
 mod prefetch;
 #[cfg(test)]
 mod stand_in;
 
 use changes::Labels;
+use filing::LabelMap;
+use history::History;
 
 const GMAIL_API: &str = "https://gmail.googleapis.com/gmail/v1/users/me";
 const GMAIL_BATCH_API: &str = "https://gmail.googleapis.com/batch/gmail/v1";
@@ -68,9 +72,9 @@ const MAX_HISTORY_THREADS_PER_PAGE: usize = 10_000;
 const HISTORY_THREAD_BATCH: usize = 4;
 /// What reading a batch of the history's conversations costs of the quota.
 const HISTORY_BATCH_COST: u32 = HISTORY_THREAD_BATCH as u32 * cost::THREADS_GET;
-/// Pages of history a check reads on with at once. Past them it goes on a
-/// page at each [`BACKFILL_INTERVAL`], so a history that never ends can't
-/// keep the account asking.
+/// Pages of history a check reads on with at once. Past them it goes on with
+/// [`history::PAGES_TOGETHER`] at each [`BACKFILL_INTERVAL`], so a history
+/// that never ends can't keep the account asking.
 const HISTORY_PAGES_AT_ONCE: usize = 100;
 const MAX_HISTORY_MESSAGES_PER_BATCH: usize = 10_000;
 const MAX_MESSAGES_PER_THREAD: usize = 10_000;
@@ -197,16 +201,6 @@ struct GmailLabel {
     text_color: Option<String>,
     /// How Gmail's label list shows it (#253).
     list_visibility: LabelListVisibility,
-}
-
-#[derive(Debug)]
-struct HistoryPage {
-    /// The conversations the page names, each with the messages the history
-    /// added to it, which are new mail (or sent, or drafts) where its other
-    /// records only change what is there.
-    affected_threads: BTreeMap<String, Vec<String>>,
-    next_page_token: Option<String>,
-    completed_history_id: Option<String>,
 }
 
 impl GmailApi {
@@ -673,26 +667,6 @@ impl GmailApi {
             cost::THREADS_GET
         };
         self.get_json(&url, units).await
-    }
-
-    /// The page of the history at `page_token`, from `history_id` on, with
-    /// the mailbox API at `base`.
-    async fn history_at(
-        &self,
-        base: &str,
-        history_id: &str,
-        page_token: Option<&str>,
-    ) -> Result<HistoryPage> {
-        let mut url = format!(
-            "{base}/history?startHistoryId={}&maxResults={HISTORY_PAGE_SIZE}",
-            urlencode(history_id)
-        );
-        if let Some(token) = page_token {
-            url.push_str("&pageToken=");
-            url.push_str(&urlencode(token));
-        }
-        let value = self.get_json(&url, cost::HISTORY_LIST).await?;
-        parse_history_page(&value, history_id)
     }
 
     /// Changes the labels of a message, with the mailbox API at `base`, as
@@ -1490,69 +1464,6 @@ fn split_header_block(value: &str) -> Option<(&str, &str)> {
                 .find("\n\n")
                 .map(|position| (&value[..position], &value[position + 2..]))
         })
-}
-
-fn parse_history_page(value: &Value, base_history_id: &str) -> Result<HistoryPage> {
-    let mut affected_threads = BTreeMap::<String, Vec<String>>::new();
-    for history in value
-        .get("history")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-    {
-        for key in [
-            "messages",
-            "messagesAdded",
-            "messagesDeleted",
-            "labelsAdded",
-            "labelsRemoved",
-        ] {
-            for item in history
-                .get(key)
-                .and_then(Value::as_array)
-                .into_iter()
-                .flatten()
-            {
-                let message = item.get("message").unwrap_or(item);
-                if let Some(thread_id) = message.get("threadId").and_then(Value::as_str) {
-                    if affected_threads.len() >= MAX_HISTORY_THREADS_PER_PAGE
-                        && !affected_threads.contains_key(thread_id)
-                    {
-                        return Err(CoreError::Network(format!(
-                            "Gmail history returned more than {MAX_HISTORY_THREADS_PER_PAGE} threads"
-                        )));
-                    }
-                    let added = affected_threads.entry(thread_id.to_owned()).or_default();
-                    if key == "messagesAdded"
-                        && let Some(id) = message.get("id").and_then(Value::as_str)
-                        && !added.iter().any(|known| known == id)
-                    {
-                        added.push(id.to_owned());
-                    }
-                }
-            }
-        }
-    }
-    let next_page_token = gmail_page_token(value)?;
-    let completed_history_id = if next_page_token.is_none() {
-        let history_id = value
-            .get("historyId")
-            .and_then(Value::as_str)
-            .unwrap_or(base_history_id);
-        if history_id.len() > MAX_GMAIL_PAGE_TOKEN_BYTES {
-            return Err(CoreError::Network(
-                "Gmail returned an oversized history cursor".into(),
-            ));
-        }
-        Some(history_id.to_owned())
-    } else {
-        None
-    };
-    Ok(HistoryPage {
-        affected_threads,
-        next_page_token,
-        completed_history_id,
-    })
 }
 
 fn gmail_page_token(value: &Value) -> Result<Option<String>> {
@@ -2520,13 +2431,6 @@ fn part_is_inline(disposition: &str, has_content_id: bool) -> bool {
     disposition.starts_with("inline") || (has_content_id && !disposition.starts_with("attachment"))
 }
 
-#[derive(Debug, Clone)]
-struct LabelMapping {
-    folder_id: Option<i64>,
-    local_label_id: Option<i64>,
-    role: Option<String>,
-}
-
 /// Which of the mail `store_resources` stores is new mail that rules sort
 /// (#238).
 #[derive(Debug, Clone, Default)]
@@ -2586,40 +2490,7 @@ async fn store_resources(
                 repo::contacts::learning_boundaries(&tx, account_id, now_ms())?;
             let mut account_emails = repo::sender_identities::own_addresses(&tx, account_id)?;
             account_emails.insert(account_email);
-            let mut mappings = HashMap::<String, LabelMapping>::new();
-            {
-                let mut stmt = tx.prepare(
-                    "SELECT gl.provider_id, gl.folder_id, gl.local_label_id, f.role
-                     FROM gmail_labels gl
-                     LEFT JOIN folders f ON f.id = gl.folder_id
-                     WHERE gl.account_id = ?1",
-                )?;
-                let rows = stmt.query_map(params![account_id], |row| {
-                    Ok((
-                        row.get::<_, String>(0)?,
-                        LabelMapping {
-                            folder_id: row.get(1)?,
-                            local_label_id: row.get(2)?,
-                            role: row.get(3)?,
-                        },
-                    ))
-                })?;
-                for row in rows {
-                    let (id, mapping) = row?;
-                    mappings.insert(id, mapping);
-                }
-            }
-            let archive_id = repo::folders::by_role(&tx, account_id, roles::ARCHIVE)?
-                .map(|folder| folder.id)
-                .ok_or_else(|| CoreError::NotFound("Gmail archive folder".into()))?;
-            let all_id = repo::folders::by_role(&tx, account_id, roles::ALL)?
-                .map(|folder| folder.id)
-                .ok_or_else(|| CoreError::NotFound("Gmail all-mail folder".into()))?;
-
-            let provider_local_labels = mappings
-                .values()
-                .filter_map(|mapping| mapping.local_label_id)
-                .collect::<HashSet<_>>();
+            let label_map = LabelMap::load(&tx, account_id)?;
             let sorter = match arrivals {
                 Arrivals::None => None,
                 _ => Some(crate::rules::Sorter::load(&tx, account_id)?),
@@ -2676,49 +2547,13 @@ async fn store_resources(
                         )?,
                     };
 
-                let label_set = resource.labels.iter().cloned().collect::<HashSet<_>>();
-                let mut folder_ids = Vec::<i64>::new();
-                let mut role_folders = HashMap::<String, i64>::new();
-                let mut present_local_labels = Vec::<i64>::new();
-                for label in &resource.labels {
-                    if let Some(mapping) = mappings.get(label) {
-                        if let Some(folder_id) = mapping.folder_id {
-                            folder_ids.push(folder_id);
-                            if let Some(role) = &mapping.role {
-                                role_folders.insert(role.clone(), folder_id);
-                            }
-                        }
-                        if let Some(local_id) = mapping.local_label_id {
-                            present_local_labels.push(local_id);
-                        }
-                    }
+                let mut label_set = BTreeSet::from_iter(resource.labels.iter().cloned());
+                // What the user did here and Gmail hasn't heard of yet counts.
+                if let Some(existing) = &existing {
+                    let waiting = changes::waiting_on(&tx, account_id, existing.id)?;
+                    changes::change_labels(&mut label_set, &waiting);
                 }
-                let archived = !label_set.contains("INBOX")
-                    && !label_set.contains("SENT")
-                    && !label_set.contains("DRAFT")
-                    && !label_set.contains("TRASH")
-                    && !label_set.contains("SPAM");
-                if archived {
-                    folder_ids.push(archive_id);
-                    role_folders.insert(roles::ARCHIVE.into(), archive_id);
-                }
-                folder_ids.push(all_id);
-                role_folders.insert(roles::ALL.into(), all_id);
-                folder_ids.sort_unstable();
-                folder_ids.dedup();
-
-                let canonical_folder = [
-                    roles::TRASH,
-                    roles::SPAM,
-                    roles::DRAFTS,
-                    roles::INBOX,
-                    roles::SENT,
-                    roles::ARCHIVE,
-                    roles::ALL,
-                ]
-                .into_iter()
-                .find_map(|role| role_folders.get(role).copied())
-                .unwrap_or(all_id);
+                let home = label_map.home(&label_set);
 
                 let date = resource.headers.date_ms.unwrap_or(resource.internal_date);
                 let from_email = resource
@@ -2770,7 +2605,7 @@ async fn store_resources(
                         params![
                             existing.id,
                             thread_id,
-                            canonical_folder,
+                            home,
                             resource.thread_id,
                             resource.headers.subject,
                             resource
@@ -2810,7 +2645,7 @@ async fn store_resources(
                 } else {
                     let message = NewMessage {
                         account_id,
-                        folder_id: canonical_folder,
+                        folder_id: home,
                         uid: None,
                         message_id: resource.headers.message_id.clone(),
                         gm_msgid: Some(resource.provider_id.clone()),
@@ -2852,15 +2687,7 @@ async fn store_resources(
                     id
                 };
 
-                repo::gmail::set_message_folders(&tx, local_message_id, &folder_ids)?;
-                for local_id in &provider_local_labels {
-                    if !present_local_labels.contains(local_id) {
-                        repo::labels::remove_from_message(&tx, local_message_id, *local_id)?;
-                    }
-                }
-                for local_id in present_local_labels {
-                    repo::labels::add_to_message(&tx, local_message_id, local_id)?;
-                }
+                label_map.file(&tx, local_message_id, &label_set)?;
                 repo::search::index_message(&tx, local_message_id)?;
                 // Mail from a blocked sender goes to Spam as it arrives.
                 let turned_away = inserted && crate::turn_away(&tx, local_message_id)?;
@@ -2991,24 +2818,30 @@ async fn store_resources(
             outcome.touched_threads.extend(old_threads);
             outcome.touched_threads.sort_unstable();
             outcome.touched_threads.dedup();
-            for &thread_id in &outcome.touched_threads {
-                repo::threads::recompute(&tx, thread_id)?;
-            }
-            if settings.auto_labels_enabled {
-                for &thread_id in &outcome.touched_threads {
-                    if repo::threads::get_summary(&tx, thread_id)?.is_some() {
-                        crate::route::route_thread_deterministic(
-                            &tx,
-                            settings.ai_categorize,
-                            thread_id,
-                        )?;
-                    }
-                }
-            }
+            refresh_threads(&tx, &settings, &outcome.touched_threads)?;
             tx.commit()?;
             Ok(outcome)
         })
         .await
+}
+
+/// Brings what the lists show of conversations in line with their mail.
+fn refresh_threads(
+    conn: &rusqlite::Connection,
+    settings: &crate::models::Settings,
+    thread_ids: &[i64],
+) -> Result<()> {
+    for &thread_id in thread_ids {
+        repo::threads::recompute(conn, thread_id)?;
+    }
+    if settings.auto_labels_enabled {
+        for &thread_id in thread_ids {
+            if repo::threads::get_summary(conn, thread_id)?.is_some() {
+                crate::route::route_thread_deterministic(conn, settings.ai_categorize, thread_id)?;
+            }
+        }
+    }
+    Ok(())
 }
 
 async fn remove_provider_thread(
@@ -3848,8 +3681,8 @@ enum Reached {
     End,
     /// Older mail is still to download, a page at each [`BACKFILL_INTERVAL`].
     OlderMail,
-    /// More changed since the last check than a page of Gmail's history
-    /// holds: the next pass reads on at once.
+    /// More changed since the last check than a pass reads of Gmail's
+    /// history: the next one reads on at once.
     MoreChanges,
 }
 
@@ -3989,13 +3822,13 @@ async fn sync_once(
 }
 
 /// A pass through Gmail's history, from where the last one left it, with
-/// the mailbox API at `base`: the next page, then the conversations pages
-/// before it named that are still to read, then the page's. A page's
-/// conversations are listed as the cursor moves past it, and each leaves
-/// once it is stored, so a pass that stops partway, as when Gmail asks to
-/// wait, never reads again what it stored (#897).
+/// the mailbox API at `base`: its next pages, then the conversations earlier
+/// ones named that are still to read, then those of these. They are listed
+/// as the cursor moves past the pages, and each leaves once it is stored, so
+/// a pass that stops partway, as when Gmail asks to wait, never reads again
+/// what it stored (#897).
 ///
-/// The page comes first, so Gmail answers for the account before any
+/// The pages come first, so Gmail answers for the account before any
 /// conversation listed leaves the list unread, and a list that can't be
 /// read still reaches the history: once its start ages out, the rescan
 /// that follows clears the list.
@@ -4018,11 +3851,9 @@ async fn catch_up_at(
             .await?;
         return Ok(Reached::OlderMail);
     };
-    let page = match api
-        .history_at(base, history_id, state.history_page_token.as_deref())
-        .await
-    {
-        Ok(page) => page,
+    let page_token = state.history_page_token.as_deref();
+    let mut history = match History::read(api, base, history_id, page_token).await {
+        Ok(history) => history,
         Err(CoreError::NotFound(_)) => {
             tracing::info!(
                 account_id,
@@ -4035,35 +3866,37 @@ async fn catch_up_at(
         }
         Err(error) => return Err(error),
     };
-    if page.next_page_token.is_some() && page.next_page_token == state.history_page_token {
-        return Err(CoreError::Network(
-            "Gmail history pagination cursor did not advance".into(),
-        ));
+    // At once, before more of what the user does here goes out, as the pages
+    // don't tell of that.
+    let bounded = mail_history.cutoff_ms_at(now_ms()).is_some();
+    let filed = history.file(ctx, account_id, bounded).await?;
+    if !filed.changed.is_empty() {
+        ctx.bus.emit(CoreEvent::MailUpdated {
+            thread_ids: filed.changed,
+        });
     }
-    // Should the rest of the list stop the pass, the page is read again.
+    // Should the rest of the list stop the pass, the pages are read again.
     let resumed =
         read_history_threads_at(ctx, config, api, base, send_rx, mail_history, live_since).await?;
-    let page = std::sync::Arc::new(page);
+    let any_to_read = !filed.to_read.is_empty();
+    let more = history.next_page_token.is_some();
     ctx.db
-        .write({
-            let page = page.clone();
-            move |conn| {
-                repo::gmail::queue_history_page(
-                    conn,
-                    account_id,
-                    &page.affected_threads,
-                    page.next_page_token.as_deref(),
-                    page.completed_history_id.as_deref(),
-                )
-            }
+        .write(move |conn| {
+            repo::gmail::queue_history_page(
+                conn,
+                account_id,
+                &filed.to_read,
+                history.next_page_token.as_deref(),
+                history.completed_history_id.as_deref(),
+            )
         })
         .await?;
     read_history_threads_at(ctx, config, api, base, send_rx, mail_history, live_since).await?;
-    if page.next_page_token.is_some() {
+    if more {
         return Ok(Reached::MoreChanges);
     }
-    // Drafts change on this page or on the ones the check read before it.
-    if !page.affected_threads.is_empty() || state.history_page_token.is_some() || resumed {
+    // Drafts change on these pages or on the ones the check read before.
+    if any_to_read || state.history_page_token.is_some() || resumed {
         sync_draft_map_at(ctx, config, api, base).await?;
     }
     // The history ran out: everything up to this pass is stored.
@@ -5901,7 +5734,7 @@ async fn run_actor(
                     // The check reached Gmail, which answers whoever waits
                     // for it. It reads on at once: the rest of what changed
                     // isn't left for the next check.
-                    pages_read_on += 1;
+                    pages_read_on += history::PAGES_TOGETHER;
                     ctx.bus.emit(CoreEvent::NetworkState { online: true });
                     for waiter in waiters.drain(..) {
                         let _ = waiter.send(Ok(()));
@@ -7753,57 +7586,6 @@ mod tests {
         );
         assert_eq!(retry_after_in_message("Retry after a while"), None);
         assert_eq!(retry_after_in_message("User-rate limit exceeded"), None);
-    }
-
-    #[test]
-    fn a_move_back_to_drafts_or_sent_adds_no_label() {
-        let label = |id: &str| label_to_add(Some(id.into()));
-        assert_eq!(label("DRAFT"), None);
-        assert_eq!(label("SENT"), None);
-        assert_eq!(label("Label_1").as_deref(), Some("Label_1"));
-    }
-
-    #[test]
-    fn single_message_actions_leave_the_rest_of_the_conversation() {
-        let thread = || Some("thread-1".to_owned());
-        assert_eq!(
-            conversation_scope(thread(), &json!({})).as_deref(),
-            Some("thread-1")
-        );
-        assert_eq!(
-            conversation_scope(thread(), &json!({ "messageOnly": true })),
-            None
-        );
-        assert_eq!(
-            conversation_scope(thread(), &json!({ "messageOnly": false })).as_deref(),
-            Some("thread-1")
-        );
-    }
-
-    #[test]
-    fn history_deduplicates_threads_and_advances_only_on_final_page() {
-        let first = json!({
-            "historyId": "200",
-            "nextPageToken": "next",
-            "history": [
-                { "messagesAdded": [{ "message": { "id": "m1", "threadId": "a" } }] },
-                { "labelsRemoved": [
-                    { "message": { "id": "m0", "threadId": "a" } },
-                    { "message": { "id": "m2", "threadId": "b" } }
-                ] }
-            ]
-        });
-        let page = parse_history_page(&first, "100").unwrap();
-        // Only an added message is new mail.
-        assert_eq!(
-            page.affected_threads.into_iter().collect::<Vec<_>>(),
-            vec![("a".into(), vec!["m1".into()]), ("b".into(), vec![])]
-        );
-        assert_eq!(page.next_page_token.as_deref(), Some("next"));
-        assert!(page.completed_history_id.is_none());
-
-        let final_page = parse_history_page(&json!({ "historyId": "200" }), "100").unwrap();
-        assert_eq!(final_page.completed_history_id.as_deref(), Some("200"));
     }
 
     #[test]
