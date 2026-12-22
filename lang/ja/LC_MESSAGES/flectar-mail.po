@@ -3697,6 +3697,11 @@ msgstr "メールを送信キューに入れました（操作 {}）。"
 msgid "Sending message…"
 msgstr "メールを送信しています…"
 
+#: ui/app.slint ui/components/account-mail-preferences.slint
+#: ui/views/files-view.slint
+msgid "Working…"
+msgstr "処理中…"
+
 #: ui/app.slint
 msgid "This message has already been sent."
 msgstr "このメールは既に送信されています。"
@@ -3922,6 +3927,10 @@ msgstr ""
 
 #: ui/app.slint
 msgid "Finding your organization's sign-in page…"
+msgstr ""
+
+#: ui/app.slint
+msgid "Signing in as {}…"
 msgstr ""
 
 #: ui/app.slint
@@ -4598,6 +4607,141 @@ msgid "Run rule"
 msgstr "ルールを実行"
 
 #: ui/app.slint
+#, fuzzy
+#| msgid "Archive selected message"
+msgid "Archive selected mail?"
+msgstr "選択したメールをアーカイブ"
+
+#: ui/app.slint
+#, fuzzy
+#| msgid "Move to Trash?"
+msgid "Move selected mail to Trash?"
+msgstr "ゴミ箱に移動しますか？"
+
+#: ui/app.slint
+#, fuzzy
+#| msgid "Delete email template?"
+msgid "Move selected mail to Spam?"
+msgstr "メールテンプレートを削除しますか？"
+
+#: ui/app.slint
+#, fuzzy
+#| msgid "Permanently delete the selected conversations from Trash?"
+msgid "Permanently delete selected mail?"
+msgstr "選択したスレッドをゴミ箱から完全に削除しますか？"
+
+#: ui/app.slint
+#, fuzzy
+#| msgid "Mark all as read?"
+msgid "Mark selected mail as read?"
+msgstr "すべて既読にしますか？"
+
+#: ui/app.slint
+#, fuzzy
+#| msgid "Mark all as read?"
+msgid "Mark selected mail as unread?"
+msgstr "すべて既読にしますか？"
+
+#: ui/app.slint
+#, fuzzy
+#| msgid "Delete mail"
+msgid "Star selected mail?"
+msgstr "メールを削除"
+
+#: ui/app.slint
+#, fuzzy
+#| msgid "Remove from calendar"
+msgid "Remove stars from selected mail?"
+msgstr "カレンダーから削除"
+
+#: ui/app.slint
+#, fuzzy
+#| msgid "Copy selected text"
+msgid "Copy selected mail to {}?"
+msgstr "選択したテキストをコピー"
+
+#: ui/app.slint
+msgid "Add the label {} to selected mail?"
+msgstr ""
+
+#: ui/app.slint
+msgid "Move selected mail to {}?"
+msgstr ""
+
+#: ui/app.slint
+#, fuzzy
+#| msgid "No conversations in this folder"
+msgid "This affects one conversation in this list."
+msgid_plural "This affects {} conversations in this list."
+msgstr[0] "このフォルダーにスレッドはありません"
+
+#: ui/app.slint
+#, fuzzy
+#| msgid "This message is in {}."
+msgid "This affects one message in this list."
+msgid_plural "This affects {} messages in this list."
+msgstr[0] "このメールは {} です。"
+
+#: ui/app.slint
+#, fuzzy
+#| msgid "Could not open the conversation's window: {}"
+msgid "This affects one conversation in {1}."
+msgid_plural "This affects {0} conversations in {1}."
+msgstr[0] "スレッドを新しいウィンドウで開けませんでした：{}"
+
+#: ui/app.slint
+#, fuzzy
+#| msgid "This message is in {}."
+msgid "This affects one message in {1}."
+msgid_plural "This affects {0} messages in {1}."
+msgstr[0] "このメールは {} です。"
+
+#: ui/app.slint ui/components/rule-editor.slint
+#: ui/dialogs/unsubscribe-dialog.slint ui/shortcuts.slint
+#: ui/views/mail-list-pane.slint ui/views/mail-reading-pane.slint
+msgid "Move to trash"
+msgstr "ゴミ箱に移動"
+
+#: ui/app.slint ui/components/rule-editor.slint ui/shortcuts.slint
+#: ui/views/mail-list-pane.slint ui/views/mail-reading-pane.slint
+msgid "Move to spam"
+msgstr "迷惑メールに分類"
+
+#: ui/app.slint ui/shortcuts.slint ui/views/mail-list-pane.slint
+#: ui/views/mail-reading-pane.slint
+msgid "Mark as unread"
+msgstr "未読にする"
+
+#: ui/app.slint
+#, fuzzy
+#| msgid "Starred"
+msgid "Star"
+msgstr "スター付き"
+
+#: ui/app.slint
+#, fuzzy
+#| msgid "Remove star"
+msgid "Remove stars"
+msgstr "スターを外す"
+
+#: ui/app.slint ui/components/agent-access-page.slint
+#: ui/components/email-composer.slint ui/components/selectable-text.slint
+#: ui/device-sync.slint ui/dialogs/oauth-setup-dialog.slint
+#: ui/views/mail-reading-pane.slint
+msgid "Copy"
+msgstr "コピー"
+
+#: ui/app.slint ui/components/rule-editor.slint
+msgid "Add label"
+msgstr "ラベルを付ける"
+
+#: ui/app.slint
+#, fuzzy
+#| msgid "Move up"
+msgid "Move"
+msgstr "上へ移動"
+
+#: ui/app.slint
 msgid "Replace changes made elsewhere?"
 msgstr "他の場所で行われた変更を置き換えますか？"
 
@@ -5145,10 +5289,6 @@ msgstr "サーバーから提供・返信先：{}"
 #: ui/components/account-mail-preferences.slint
 msgid "Provided by the server"
 msgstr "サーバーから提供"
-
-#: ui/components/account-mail-preferences.slint ui/views/files-view.slint
-msgid "Working…"
-msgstr "処理中…"
 
 #: ui/components/account-mail-preferences.slint
 #: ui/dialogs/settings-dialog.slint
@@ -5789,12 +5929,6 @@ msgstr "エージェントを実行するアプリです。"
 #: ui/components/agent-access-page.slint
 msgid "Setup for the chosen app"
 msgstr "選択したアプリの設定"
-
-#: ui/components/agent-access-page.slint ui/components/email-composer.slint
-#: ui/components/selectable-text.slint ui/device-sync.slint
-#: ui/dialogs/oauth-setup-dialog.slint ui/views/mail-reading-pane.slint
-msgid "Copy"
-msgstr "コピー"
 
 #: ui/components/agent-access-page.slint
 msgid "Recent activity"
@@ -7382,7 +7516,7 @@ msgid "Paste as plain text"
 msgstr "プレーンテキストとして貼り付け"
 
 #: ui/components/email-composer.slint ui/components/selectable-text.slint
-#: ui/views/mail-reading-pane.slint
+#: ui/views/mail-list-pane.slint ui/views/mail-reading-pane.slint
 msgid "Select all"
 msgstr "すべて選択"
 
@@ -8371,25 +8505,10 @@ msgstr "なし"
 msgid "Move to folder"
 msgstr "フォルダーへ移動"
 
-#: ui/components/rule-editor.slint
-msgid "Add label"
-msgstr "ラベルを付ける"
-
 #: ui/components/rule-editor.slint ui/views/mail-list-pane.slint
 #: ui/views/mail-reading-pane.slint
 msgid "Star message"
 msgstr "スターを付ける"
-
-#: ui/components/rule-editor.slint ui/dialogs/unsubscribe-dialog.slint
-#: ui/shortcuts.slint ui/views/mail-list-pane.slint
-#: ui/views/mail-reading-pane.slint
-msgid "Move to trash"
-msgstr "ゴミ箱に移動"
-
-#: ui/components/rule-editor.slint ui/shortcuts.slint
-#: ui/views/mail-list-pane.slint ui/views/mail-reading-pane.slint
-msgid "Move to spam"
-msgstr "迷惑メールに分類"
 
 #: ui/components/rule-editor.slint
 msgid "Show in category"
@@ -12035,6 +12154,18 @@ msgstr ""
 "アイドル状態のときは頻度が下がります。"
 
 #: ui/dialogs/settings-dialog.slint
+#, fuzzy
+#| msgid ""
+#| "iOS decides how often Flectar Mail checks for new mail in the background, "
+#| "so notifications can arrive late."
+msgid ""
+"The system decides how often Flectar Mail checks for new mail in the "
+"background, depending on how much you use it."
+msgstr ""
+"バックグラウンドで新着メールを確認する頻度は iOS が決定するため、通知が遅れる"
+"ことがあります。"
+
+#: ui/dialogs/settings-dialog.slint
 msgid ""
 "Background App Refresh is off for Flectar Mail, so new mail shows up only "
 "while the app is open."
@@ -14353,6 +14484,12 @@ msgstr ""
 "設定も Bridge に合わせてください。"
 
 #: ui/dialogs/settings-dialog.slint ui/views/onboarding-view.slint
+#, fuzzy
+#| msgid "Sign in"
+msgid "Sign in as {}"
+msgstr "サインイン"
+
+#: ui/dialogs/settings-dialog.slint ui/views/onboarding-view.slint
 msgid "Sign in through your organization"
 msgstr ""
 
@@ -16181,11 +16318,6 @@ msgstr "未読にする"
 msgid "Star or remove star"
 msgstr "スターを外す"
 
-#: ui/shortcuts.slint ui/views/mail-list-pane.slint
-#: ui/views/mail-reading-pane.slint
-msgid "Mark as unread"
-msgstr "未読にする"
-
 #: ui/shortcuts.slint
 msgid "Move to a folder"
 msgstr "フォルダーに移動"
@@ -17227,8 +17359,11 @@ msgid "Synchronizing mail"
 msgstr "メールを同期しています"
 
 #: ui/views/mail-list-pane.slint
-msgid "Select all messages on this page"
-msgstr "このページのすべてのメールを選択"
+#, fuzzy
+#| msgid "Copy selected text"
+msgid "{} selected"
+msgid_plural "{} selected"
+msgstr[0] "選択したテキストをコピー"
 
 #: ui/views/mail-list-pane.slint
 msgid "Archive selected message"
@@ -17242,10 +17377,12 @@ msgstr "選択したメールを完全に削除"
 msgid "More message actions"
 msgstr "その他のメール操作"
 
+#. only.
 #: ui/views/mail-list-pane.slint
 msgid "Open in new tabs"
 msgstr "新しいタブで開く"
 
+#. only.
 #: ui/views/mail-list-pane.slint
 msgid "Open in new tab"
 msgstr "新しいタブで開く"
@@ -17262,10 +17399,12 @@ msgstr "フォルダーにコピー…"
 msgid "Forward as attachment"
 msgstr "添付ファイルとして転送"
 
+#. A row's snooze also takes the loaded rows checked with it.
 #: ui/views/mail-list-pane.slint ui/views/mail-reading-pane.slint
 msgid "Unsnooze"
 msgstr "スヌーズを解除"
 
+#. A row's snooze also takes the loaded rows checked with it.
 #: ui/views/mail-list-pane.slint ui/views/mail-reading-pane.slint
 msgid "Snooze…"
 msgstr "スヌーズ…"
@@ -17865,6 +18004,9 @@ msgstr ""
 #: ui/window-chrome.slint
 msgid "Restore"
 msgstr "元に戻す"
+
+#~ msgid "Select all messages on this page"
+#~ msgstr "このページのすべてのメールを選択"
 
 #~ msgid "System tray behavior is unavailable in this package."
 #~ msgstr "このパッケージではシステムトレイの動作を利用できません。"

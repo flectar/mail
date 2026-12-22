@@ -3662,6 +3662,11 @@ msgstr "Сообщение поставлено в очередь на отпр�
 msgid "Sending message…"
 msgstr "Отправка сообщения…"
 
+#: ui/app.slint ui/components/account-mail-preferences.slint
+#: ui/views/files-view.slint
+msgid "Working…"
+msgstr "Работа…"
+
 #: ui/app.slint
 msgid "This message has already been sent."
 msgstr "Это сообщение уже отправлено."
@@ -3894,6 +3899,12 @@ msgstr ""
 #: ui/app.slint
 msgid "Finding your organization's sign-in page…"
 msgstr "Поиск страницы входа вашей организации…"
+
+#: ui/app.slint
+#, fuzzy
+#| msgid "Signing in to Exchange…"
+msgid "Signing in as {}…"
+msgstr "Вход в Exchange…"
 
 #: ui/app.slint
 msgid ""
@@ -4217,8 +4228,8 @@ msgstr[2] "{n} элементов"
 #: ui/app.slint
 msgid "Queued operation #{}. Reconnect and review it in Transfers."
 msgstr ""
-"Операция #{} в очереди. Восстановите подключение и проверьте её в разделе «"
-"Передачи»."
+"Операция #{} в очереди. Восстановите подключение и проверьте её в разделе "
+"«Передачи»."
 
 #: ui/app.slint
 msgid ""
@@ -4561,6 +4572,150 @@ msgstr "Отмена вернёт его."
 #: ui/app.slint
 msgid "Run rule"
 msgstr "Применить правило"
+
+#: ui/app.slint
+#, fuzzy
+#| msgid "Archive selected message"
+msgid "Archive selected mail?"
+msgstr "Архивировать выбранное письмо"
+
+#: ui/app.slint
+#, fuzzy
+#| msgid "Move to Trash?"
+msgid "Move selected mail to Trash?"
+msgstr "Переместить в корзину?"
+
+#: ui/app.slint
+#, fuzzy
+#| msgid "Delete email template?"
+msgid "Move selected mail to Spam?"
+msgstr "Удалить шаблон письма?"
+
+#: ui/app.slint
+#, fuzzy
+#| msgid "Permanently delete the selected conversations from Trash?"
+msgid "Permanently delete selected mail?"
+msgstr "Безвозвратно удалить выбранные переписки из корзины?"
+
+#: ui/app.slint
+#, fuzzy
+#| msgid "Mark all as read?"
+msgid "Mark selected mail as read?"
+msgstr "Пометить все как прочитанные?"
+
+#: ui/app.slint
+#, fuzzy
+#| msgid "Mark all as read?"
+msgid "Mark selected mail as unread?"
+msgstr "Пометить все как прочитанные?"
+
+#: ui/app.slint
+#, fuzzy
+#| msgid "Delete mail"
+msgid "Star selected mail?"
+msgstr "Удалить почту"
+
+#: ui/app.slint
+#, fuzzy
+#| msgid "Remove from calendar"
+msgid "Remove stars from selected mail?"
+msgstr "Удалить из календаря"
+
+#: ui/app.slint
+#, fuzzy
+#| msgid "Copy selected text"
+msgid "Copy selected mail to {}?"
+msgstr "Копировать выделенный текст"
+
+#: ui/app.slint
+msgid "Add the label {} to selected mail?"
+msgstr ""
+
+#: ui/app.slint
+msgid "Move selected mail to {}?"
+msgstr ""
+
+#: ui/app.slint
+#, fuzzy
+#| msgid "No conversations in this folder"
+msgid "This affects one conversation in this list."
+msgid_plural "This affects {} conversations in this list."
+msgstr[0] "В этой папке нет переписок"
+msgstr[1] "В этой папке нет переписок"
+msgstr[2] "В этой папке нет переписок"
+
+#: ui/app.slint
+#, fuzzy
+#| msgid "This message is in {}."
+msgid "This affects one message in this list."
+msgid_plural "This affects {} messages in this list."
+msgstr[0] "Это сообщение на языке {}."
+msgstr[1] "Это сообщение на языке {}."
+msgstr[2] "Это сообщение на языке {}."
+
+#: ui/app.slint
+#, fuzzy
+#| msgid "Could not open the conversation's window: {}"
+msgid "This affects one conversation in {1}."
+msgid_plural "This affects {0} conversations in {1}."
+msgstr[0] "Не удалось открыть окно переписки: {}"
+msgstr[1] "Не удалось открыть окно переписки: {}"
+msgstr[2] "Не удалось открыть окно переписки: {}"
+
+#: ui/app.slint
+#, fuzzy
+#| msgid "This message is in {}."
+msgid "This affects one message in {1}."
+msgid_plural "This affects {0} messages in {1}."
+msgstr[0] "Это сообщение на языке {}."
+msgstr[1] "Это сообщение на языке {}."
+msgstr[2] "Это сообщение на языке {}."
+
+#: ui/app.slint ui/components/rule-editor.slint
+#: ui/dialogs/unsubscribe-dialog.slint ui/shortcuts.slint
+#: ui/views/mail-list-pane.slint ui/views/mail-reading-pane.slint
+msgid "Move to trash"
+msgstr "Переместить в корзину"
+
+#: ui/app.slint ui/components/rule-editor.slint ui/shortcuts.slint
+#: ui/views/mail-list-pane.slint ui/views/mail-reading-pane.slint
+msgid "Move to spam"
+msgstr "Переместить в спам"
+
+#: ui/app.slint ui/shortcuts.slint ui/views/mail-list-pane.slint
+#: ui/views/mail-reading-pane.slint
+msgid "Mark as unread"
+msgstr "Отметить как непрочитанное"
+
+#: ui/app.slint
+#, fuzzy
+#| msgid "Starred"
+msgid "Star"
+msgstr "Со звёздочкой"
+
+#: ui/app.slint
+#, fuzzy
+#| msgid "Remove star"
+msgid "Remove stars"
+msgstr "Убрать звёздочку"
+
+#: ui/app.slint ui/components/agent-access-page.slint
+#: ui/components/email-composer.slint ui/components/selectable-text.slint
+#: ui/device-sync.slint ui/dialogs/oauth-setup-dialog.slint
+#: ui/views/mail-reading-pane.slint
+msgid "Copy"
+msgstr "Копировать"
+
+#: ui/app.slint ui/components/rule-editor.slint
+msgid "Add label"
+msgstr "Добавить метку"
+
+#: ui/app.slint
+#, fuzzy
+#| msgctxt "a change to stored files, in the list of transfers"
+#| msgid "Move"
+msgid "Move"
+msgstr "Перемещение"
 
 #: ui/app.slint
 msgid "Replace changes made elsewhere?"
@@ -5107,10 +5262,6 @@ msgstr "Предоставлен сервером · ответы поступа
 #: ui/components/account-mail-preferences.slint
 msgid "Provided by the server"
 msgstr "Предоставлен сервером"
-
-#: ui/components/account-mail-preferences.slint ui/views/files-view.slint
-msgid "Working…"
-msgstr "Работа…"
 
 #: ui/components/account-mail-preferences.slint
 #: ui/dialogs/settings-dialog.slint
@@ -5757,12 +5908,6 @@ msgstr "Приложение, в котором работает ваш аген
 #: ui/components/agent-access-page.slint
 msgid "Setup for the chosen app"
 msgstr "Настройка для выбранного приложения"
-
-#: ui/components/agent-access-page.slint ui/components/email-composer.slint
-#: ui/components/selectable-text.slint ui/device-sync.slint
-#: ui/dialogs/oauth-setup-dialog.slint ui/views/mail-reading-pane.slint
-msgid "Copy"
-msgstr "Копировать"
 
 #: ui/components/agent-access-page.slint
 msgid "Recent activity"
@@ -7262,7 +7407,7 @@ msgid "Paste as plain text"
 msgstr "Вставить как обычный текст"
 
 #: ui/components/email-composer.slint ui/components/selectable-text.slint
-#: ui/views/mail-reading-pane.slint
+#: ui/views/mail-list-pane.slint ui/views/mail-reading-pane.slint
 msgid "Select all"
 msgstr "Выбрать все"
 
@@ -8243,25 +8388,10 @@ msgstr "ни одного"
 msgid "Move to folder"
 msgstr "Переместить в папку"
 
-#: ui/components/rule-editor.slint
-msgid "Add label"
-msgstr "Добавить метку"
-
 #: ui/components/rule-editor.slint ui/views/mail-list-pane.slint
 #: ui/views/mail-reading-pane.slint
 msgid "Star message"
 msgstr "Отметить письмо звёздочкой"
-
-#: ui/components/rule-editor.slint ui/dialogs/unsubscribe-dialog.slint
-#: ui/shortcuts.slint ui/views/mail-list-pane.slint
-#: ui/views/mail-reading-pane.slint
-msgid "Move to trash"
-msgstr "Переместить в корзину"
-
-#: ui/components/rule-editor.slint ui/shortcuts.slint
-#: ui/views/mail-list-pane.slint ui/views/mail-reading-pane.slint
-msgid "Move to spam"
-msgstr "Переместить в спам"
 
 #: ui/components/rule-editor.slint
 msgid "Show in category"
@@ -9684,8 +9814,8 @@ msgid ""
 "or go to Settings → Sync. Choose Enter code and type the code below."
 msgstr ""
 "На другом устройстве выберите «Синхронизировать с другим устройством» на "
-"экране приветствия или откройте «Настройки → Синхронизация». Выберите «"
-"Ввести код» и введите код, показанный ниже."
+"экране приветствия или откройте «Настройки → Синхронизация». Выберите "
+"«Ввести код» и введите код, показанный ниже."
 
 #: ui/device-sync.slint
 msgid ""
@@ -10834,8 +10964,8 @@ msgid ""
 msgstr ""
 "Поддерживаются: настройки Thunderbird для Android и K-9 Mail (.k9s), экспорт "
 "профиля Thunderbird (.zip), папки профиля и prefs.js, резервные копии "
-"Flectar Mail (.json), а также почта, сохранённая в файлах .mbox, .eml или "
-".msg, в папках maildir или в ZIP-архивах с ними."
+"Flectar Mail (.json), а также почта, сохранённая в файлах .mbox, .eml "
+"или .msg, в папках maildir или в ZIP-архивах с ними."
 
 #: ui/dialogs/import-dialog.slint
 msgid ""
@@ -11813,6 +11943,18 @@ msgid ""
 msgstr ""
 "В фоне Flectar Mail проверяет новую почту примерно каждые 15 минут, а реже — "
 "когда телефон неактивен."
+
+#: ui/dialogs/settings-dialog.slint
+#, fuzzy
+#| msgid ""
+#| "iOS decides how often Flectar Mail checks for new mail in the background, "
+#| "so notifications can arrive late."
+msgid ""
+"The system decides how often Flectar Mail checks for new mail in the "
+"background, depending on how much you use it."
+msgstr ""
+"iOS сама решает, как часто Flectar Mail проверяет новую почту в фоне, "
+"поэтому уведомления могут приходить с опозданием."
 
 #: ui/dialogs/settings-dialog.slint
 msgid ""
@@ -14098,6 +14240,12 @@ msgstr ""
 "Bridge, и соответствующие им настройки шифрования."
 
 #: ui/dialogs/settings-dialog.slint ui/views/onboarding-view.slint
+#, fuzzy
+#| msgid "Sign in"
+msgid "Sign in as {}"
+msgstr "Войти"
+
+#: ui/dialogs/settings-dialog.slint ui/views/onboarding-view.slint
 msgid "Sign in through your organization"
 msgstr "Войти через вашу организацию"
 
@@ -14616,14 +14764,14 @@ msgid_plural ""
 "{n} messages were drafts or were waiting to be sent. They are in the folder "
 "{} and this device will not send them."
 msgstr[0] ""
-"{n} сообщение было черновиком или ожидало отправки. Оно находится в папке «{}"
-"», и это устройство его не отправит."
+"{n} сообщение было черновиком или ожидало отправки. Оно находится в папке "
+"«{}», и это устройство его не отправит."
 msgstr[1] ""
-"{n} сообщения были черновиками или ожидали отправки. Они находятся в папке «"
-"{}», и это устройство их не отправит."
+"{n} сообщения были черновиками или ожидали отправки. Они находятся в папке "
+"«{}», и это устройство их не отправит."
 msgstr[2] ""
-"{n} сообщений были черновиками или ожидали отправки. Они находятся в папке «"
-"{}», и это устройство их не отправит."
+"{n} сообщений были черновиками или ожидали отправки. Они находятся в папке "
+"«{}», и это устройство их не отправит."
 
 #: ui/dialogs/store-damage-dialog.slint
 msgid ""
@@ -15925,11 +16073,6 @@ msgstr "Отметить как прочитанное или непрочита
 msgid "Star or remove star"
 msgstr "Поставить или убрать звёздочку"
 
-#: ui/shortcuts.slint ui/views/mail-list-pane.slint
-#: ui/views/mail-reading-pane.slint
-msgid "Mark as unread"
-msgstr "Отметить как непрочитанное"
-
 #: ui/shortcuts.slint
 msgid "Move to a folder"
 msgstr "Переместить письмо в папку"
@@ -16978,8 +17121,13 @@ msgid "Synchronizing mail"
 msgstr "Синхронизация почты"
 
 #: ui/views/mail-list-pane.slint
-msgid "Select all messages on this page"
-msgstr "Выбрать все письма на этой странице"
+#, fuzzy
+#| msgid "Copy selected text"
+msgid "{} selected"
+msgid_plural "{} selected"
+msgstr[0] "Копировать выделенный текст"
+msgstr[1] "Копировать выделенный текст"
+msgstr[2] "Копировать выделенный текст"
 
 #: ui/views/mail-list-pane.slint
 msgid "Archive selected message"
@@ -16993,10 +17141,12 @@ msgstr "Удалить выбранное безвозвратно"
 msgid "More message actions"
 msgstr "Другие действия с письмом"
 
+#. only.
 #: ui/views/mail-list-pane.slint
 msgid "Open in new tabs"
 msgstr "Открыть в новых вкладках"
 
+#. only.
 #: ui/views/mail-list-pane.slint
 msgid "Open in new tab"
 msgstr "Открыть в новой вкладке"
@@ -17013,10 +17163,12 @@ msgstr "Копировать в…"
 msgid "Forward as attachment"
 msgstr "Переслать как вложение"
 
+#. A row's snooze also takes the loaded rows checked with it.
 #: ui/views/mail-list-pane.slint ui/views/mail-reading-pane.slint
 msgid "Unsnooze"
 msgstr "Вернуть из отложенных"
 
+#. A row's snooze also takes the loaded rows checked with it.
 #: ui/views/mail-list-pane.slint ui/views/mail-reading-pane.slint
 msgid "Snooze…"
 msgstr "Отложить…"
@@ -17588,6 +17740,9 @@ msgstr ""
 #: ui/window-chrome.slint
 msgid "Restore"
 msgstr "Восстановить"
+
+#~ msgid "Select all messages on this page"
+#~ msgstr "Выбрать все письма на этой странице"
 
 #~ msgid "System tray behavior is unavailable in this package."
 #~ msgstr "Поведение системного трея недоступно в этой сборке."

@@ -3725,6 +3725,11 @@ msgstr "Besked sat i kø til afsendelse (handling {})."
 msgid "Sending message…"
 msgstr "Sender besked…"
 
+#: ui/app.slint ui/components/account-mail-preferences.slint
+#: ui/views/files-view.slint
+msgid "Working…"
+msgstr "Arbejder…"
+
 #: ui/app.slint
 msgid "This message has already been sent."
 msgstr "Denne besked er allerede sendt."
@@ -3955,6 +3960,10 @@ msgstr ""
 
 #: ui/app.slint
 msgid "Finding your organization's sign-in page…"
+msgstr ""
+
+#: ui/app.slint
+msgid "Signing in as {}…"
 msgstr ""
 
 #: ui/app.slint
@@ -4649,6 +4658,145 @@ msgid "Run rule"
 msgstr "Kør regel"
 
 #: ui/app.slint
+#, fuzzy
+#| msgid "Archive selected message"
+msgid "Archive selected mail?"
+msgstr "Arkivér valgt besked"
+
+#: ui/app.slint
+#, fuzzy
+#| msgid "Move to Trash?"
+msgid "Move selected mail to Trash?"
+msgstr "Flyt til Papirkurv?"
+
+#: ui/app.slint
+#, fuzzy
+#| msgid "Delete email template?"
+msgid "Move selected mail to Spam?"
+msgstr "Slet e-mailskabelon?"
+
+#: ui/app.slint
+#, fuzzy
+#| msgid "Permanently delete the selected conversations from Trash?"
+msgid "Permanently delete selected mail?"
+msgstr "Slet permanent de valgte samtaler fra papirkurven?"
+
+#: ui/app.slint
+#, fuzzy
+#| msgid "Mark all as read?"
+msgid "Mark selected mail as read?"
+msgstr "Markér alle som læst?"
+
+#: ui/app.slint
+#, fuzzy
+#| msgid "Mark all as read?"
+msgid "Mark selected mail as unread?"
+msgstr "Markér alle som læst?"
+
+#: ui/app.slint
+#, fuzzy
+#| msgid "Delete mail"
+msgid "Star selected mail?"
+msgstr "Slet e-mail"
+
+#: ui/app.slint
+#, fuzzy
+#| msgid "Remove from calendar"
+msgid "Remove stars from selected mail?"
+msgstr "Fjern fra kalender"
+
+#: ui/app.slint
+#, fuzzy
+#| msgid "Copy selected text"
+msgid "Copy selected mail to {}?"
+msgstr "Kopiér markeret tekst"
+
+#: ui/app.slint
+msgid "Add the label {} to selected mail?"
+msgstr ""
+
+#: ui/app.slint
+msgid "Move selected mail to {}?"
+msgstr ""
+
+#: ui/app.slint
+#, fuzzy
+#| msgid "No conversations in this folder"
+msgid "This affects one conversation in this list."
+msgid_plural "This affects {} conversations in this list."
+msgstr[0] "Ingen samtaler i denne mappe"
+msgstr[1] "Ingen samtaler i denne mappe"
+
+#: ui/app.slint
+#, fuzzy
+#| msgid "This message is in {}."
+msgid "This affects one message in this list."
+msgid_plural "This affects {} messages in this list."
+msgstr[0] "Denne besked er på {}."
+msgstr[1] "Denne besked er på {}."
+
+#: ui/app.slint
+#, fuzzy
+#| msgid "Could not open the conversation's window: {}"
+msgid "This affects one conversation in {1}."
+msgid_plural "This affects {0} conversations in {1}."
+msgstr[0] "Kunne ikke åbne samtalens vindue: {}"
+msgstr[1] "Kunne ikke åbne samtalens vindue: {}"
+
+#: ui/app.slint
+#, fuzzy
+#| msgid "This message is in {}."
+msgid "This affects one message in {1}."
+msgid_plural "This affects {0} messages in {1}."
+msgstr[0] "Denne besked er på {}."
+msgstr[1] "Denne besked er på {}."
+
+#: ui/app.slint ui/components/rule-editor.slint
+#: ui/dialogs/unsubscribe-dialog.slint ui/shortcuts.slint
+#: ui/views/mail-list-pane.slint ui/views/mail-reading-pane.slint
+msgid "Move to trash"
+msgstr "Flyt til papirkurven"
+
+#: ui/app.slint ui/components/rule-editor.slint ui/shortcuts.slint
+#: ui/views/mail-list-pane.slint ui/views/mail-reading-pane.slint
+msgid "Move to spam"
+msgstr "Flyt til spam"
+
+#: ui/app.slint ui/shortcuts.slint ui/views/mail-list-pane.slint
+#: ui/views/mail-reading-pane.slint
+msgid "Mark as unread"
+msgstr "Markér som ulæst"
+
+#: ui/app.slint
+#, fuzzy
+#| msgid "Starred"
+msgid "Star"
+msgstr "Med stjerne"
+
+#: ui/app.slint
+#, fuzzy
+#| msgid "Remove star"
+msgid "Remove stars"
+msgstr "Fjern stjerne"
+
+#: ui/app.slint ui/components/agent-access-page.slint
+#: ui/components/email-composer.slint ui/components/selectable-text.slint
+#: ui/device-sync.slint ui/dialogs/oauth-setup-dialog.slint
+#: ui/views/mail-reading-pane.slint
+msgid "Copy"
+msgstr "Kopiér"
+
+#: ui/app.slint ui/components/rule-editor.slint
+msgid "Add label"
+msgstr "Tilføj label"
+
+#: ui/app.slint
+#, fuzzy
+#| msgid "Move up"
+msgid "Move"
+msgstr "Flyt op"
+
+#: ui/app.slint
 msgid "Replace changes made elsewhere?"
 msgstr "Erstat ændringer foretaget andre steder?"
 
@@ -5198,10 +5346,6 @@ msgstr "Leveret af serveren · svar sendes til {}"
 #: ui/components/account-mail-preferences.slint
 msgid "Provided by the server"
 msgstr "Leveret af serveren"
-
-#: ui/components/account-mail-preferences.slint ui/views/files-view.slint
-msgid "Working…"
-msgstr "Arbejder…"
 
 #: ui/components/account-mail-preferences.slint
 #: ui/dialogs/settings-dialog.slint
@@ -5840,12 +5984,6 @@ msgstr "Appen, der kører din agent."
 #: ui/components/agent-access-page.slint
 msgid "Setup for the chosen app"
 msgstr "Opsætning til den valgte app"
-
-#: ui/components/agent-access-page.slint ui/components/email-composer.slint
-#: ui/components/selectable-text.slint ui/device-sync.slint
-#: ui/dialogs/oauth-setup-dialog.slint ui/views/mail-reading-pane.slint
-msgid "Copy"
-msgstr "Kopiér"
 
 #: ui/components/agent-access-page.slint
 msgid "Recent activity"
@@ -7441,7 +7579,7 @@ msgid "Paste as plain text"
 msgstr "Indsæt som almindelig tekst"
 
 #: ui/components/email-composer.slint ui/components/selectable-text.slint
-#: ui/views/mail-reading-pane.slint
+#: ui/views/mail-list-pane.slint ui/views/mail-reading-pane.slint
 msgid "Select all"
 msgstr "Vælg alt"
 
@@ -8435,25 +8573,10 @@ msgstr "ingen"
 msgid "Move to folder"
 msgstr "Flyt til mappe"
 
-#: ui/components/rule-editor.slint
-msgid "Add label"
-msgstr "Tilføj label"
-
 #: ui/components/rule-editor.slint ui/views/mail-list-pane.slint
 #: ui/views/mail-reading-pane.slint
 msgid "Star message"
 msgstr "Sæt stjerne på besked"
-
-#: ui/components/rule-editor.slint ui/dialogs/unsubscribe-dialog.slint
-#: ui/shortcuts.slint ui/views/mail-list-pane.slint
-#: ui/views/mail-reading-pane.slint
-msgid "Move to trash"
-msgstr "Flyt til papirkurven"
-
-#: ui/components/rule-editor.slint ui/shortcuts.slint
-#: ui/views/mail-list-pane.slint ui/views/mail-reading-pane.slint
-msgid "Move to spam"
-msgstr "Flyt til spam"
 
 #: ui/components/rule-editor.slint
 msgid "Show in category"
@@ -12110,6 +12233,18 @@ msgstr ""
 "sjældnere, mens din telefon er inaktiv."
 
 #: ui/dialogs/settings-dialog.slint
+#, fuzzy
+#| msgid ""
+#| "iOS decides how often Flectar Mail checks for new mail in the background, "
+#| "so notifications can arrive late."
+msgid ""
+"The system decides how often Flectar Mail checks for new mail in the "
+"background, depending on how much you use it."
+msgstr ""
+"iOS beslutter, hvor ofte Flectar Mail tjekker for ny e-mail i baggrunden, så "
+"notifikationer kan komme for sent."
+
+#: ui/dialogs/settings-dialog.slint
 msgid ""
 "Background App Refresh is off for Flectar Mail, so new mail shows up only "
 "while the app is open."
@@ -14393,6 +14528,12 @@ msgstr ""
 "Bridge, og match dens krypteringsindstillinger."
 
 #: ui/dialogs/settings-dialog.slint ui/views/onboarding-view.slint
+#, fuzzy
+#| msgid "Sign in"
+msgid "Sign in as {}"
+msgstr "Log ind"
+
+#: ui/dialogs/settings-dialog.slint ui/views/onboarding-view.slint
 msgid "Sign in through your organization"
 msgstr ""
 
@@ -16236,11 +16377,6 @@ msgstr "Markér som ulæst"
 msgid "Star or remove star"
 msgstr "Fjern stjerne"
 
-#: ui/shortcuts.slint ui/views/mail-list-pane.slint
-#: ui/views/mail-reading-pane.slint
-msgid "Mark as unread"
-msgstr "Markér som ulæst"
-
 #: ui/shortcuts.slint
 msgid "Move to a folder"
 msgstr "Flyt til en mappe"
@@ -17289,8 +17425,12 @@ msgid "Synchronizing mail"
 msgstr "Synkroniserer e-mail"
 
 #: ui/views/mail-list-pane.slint
-msgid "Select all messages on this page"
-msgstr "Vælg alle beskeder på denne side"
+#, fuzzy
+#| msgid "Copy selected text"
+msgid "{} selected"
+msgid_plural "{} selected"
+msgstr[0] "Kopiér markeret tekst"
+msgstr[1] "Kopiér markeret tekst"
 
 #: ui/views/mail-list-pane.slint
 msgid "Archive selected message"
@@ -17304,10 +17444,12 @@ msgstr "Slet valgte permanent"
 msgid "More message actions"
 msgstr "Flere beskedhandlinger"
 
+#. only.
 #: ui/views/mail-list-pane.slint
 msgid "Open in new tabs"
 msgstr "Åbn i nye faner"
 
+#. only.
 #: ui/views/mail-list-pane.slint
 msgid "Open in new tab"
 msgstr "Åbn i ny fane"
@@ -17324,10 +17466,12 @@ msgstr "Kopiér til…"
 msgid "Forward as attachment"
 msgstr "Videresend som vedhæftet fil"
 
+#. A row's snooze also takes the loaded rows checked with it.
 #: ui/views/mail-list-pane.slint ui/views/mail-reading-pane.slint
 msgid "Unsnooze"
 msgstr "Annullér udskydelse"
 
+#. A row's snooze also takes the loaded rows checked with it.
 #: ui/views/mail-list-pane.slint ui/views/mail-reading-pane.slint
 msgid "Snooze…"
 msgstr "Udskyd…"
@@ -17925,6 +18069,9 @@ msgstr "Lad stå tomt for at finde /.well-known/jmap ud fra dit e-maildomæne."
 #: ui/window-chrome.slint
 msgid "Restore"
 msgstr "Gendan"
+
+#~ msgid "Select all messages on this page"
+#~ msgstr "Vælg alle beskeder på denne side"
 
 #~ msgid "System tray behavior is unavailable in this package."
 #~ msgstr "Systembakkefunktionen er ikke tilgængelig i denne pakke."

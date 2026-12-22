@@ -3616,6 +3616,11 @@ msgstr "邮件已加入发送队列（操作 {}）。"
 msgid "Sending message…"
 msgstr "正在发送邮件…"
 
+#: ui/app.slint ui/components/account-mail-preferences.slint
+#: ui/views/files-view.slint
+msgid "Working…"
+msgstr "正在处理…"
+
 #: ui/app.slint
 msgid "This message has already been sent."
 msgstr "这封邮件已发送过。"
@@ -3838,6 +3843,10 @@ msgstr ""
 
 #: ui/app.slint
 msgid "Finding your organization's sign-in page…"
+msgstr ""
+
+#: ui/app.slint
+msgid "Signing in as {}…"
 msgstr ""
 
 #: ui/app.slint
@@ -4498,6 +4507,141 @@ msgid "Run rule"
 msgstr "运行规则"
 
 #: ui/app.slint
+#, fuzzy
+#| msgid "Archive selected message"
+msgid "Archive selected mail?"
+msgstr "归档所选邮件"
+
+#: ui/app.slint
+#, fuzzy
+#| msgid "Move to Trash?"
+msgid "Move selected mail to Trash?"
+msgstr "移到回收站？"
+
+#: ui/app.slint
+#, fuzzy
+#| msgid "Delete email template?"
+msgid "Move selected mail to Spam?"
+msgstr "删除邮件模板？"
+
+#: ui/app.slint
+#, fuzzy
+#| msgid "Permanently delete the selected conversations from Trash?"
+msgid "Permanently delete selected mail?"
+msgstr "是否从回收站中永久删除选定的对话？"
+
+#: ui/app.slint
+#, fuzzy
+#| msgid "Mark all as read?"
+msgid "Mark selected mail as read?"
+msgstr "全部标为已读？"
+
+#: ui/app.slint
+#, fuzzy
+#| msgid "Mark all as read?"
+msgid "Mark selected mail as unread?"
+msgstr "全部标为已读？"
+
+#: ui/app.slint
+#, fuzzy
+#| msgid "Delete mail"
+msgid "Star selected mail?"
+msgstr "删除邮件"
+
+#: ui/app.slint
+#, fuzzy
+#| msgid "Remove from calendar"
+msgid "Remove stars from selected mail?"
+msgstr "从日历中移除"
+
+#: ui/app.slint
+#, fuzzy
+#| msgid "Copy selected text"
+msgid "Copy selected mail to {}?"
+msgstr "复制选中文本"
+
+#: ui/app.slint
+msgid "Add the label {} to selected mail?"
+msgstr ""
+
+#: ui/app.slint
+msgid "Move selected mail to {}?"
+msgstr ""
+
+#: ui/app.slint
+#, fuzzy
+#| msgid "No conversations in this folder"
+msgid "This affects one conversation in this list."
+msgid_plural "This affects {} conversations in this list."
+msgstr[0] "此文件夹中没有会话"
+
+#: ui/app.slint
+#, fuzzy
+#| msgid "This message is in {}."
+msgid "This affects one message in this list."
+msgid_plural "This affects {} messages in this list."
+msgstr[0] "这封邮件是 {}。"
+
+#: ui/app.slint
+#, fuzzy
+#| msgid "Could not open the conversation's window: {}"
+msgid "This affects one conversation in {1}."
+msgid_plural "This affects {0} conversations in {1}."
+msgstr[0] "无法打开会话窗口：{}"
+
+#: ui/app.slint
+#, fuzzy
+#| msgid "This message is in {}."
+msgid "This affects one message in {1}."
+msgid_plural "This affects {0} messages in {1}."
+msgstr[0] "这封邮件是 {}。"
+
+#: ui/app.slint ui/components/rule-editor.slint
+#: ui/dialogs/unsubscribe-dialog.slint ui/shortcuts.slint
+#: ui/views/mail-list-pane.slint ui/views/mail-reading-pane.slint
+msgid "Move to trash"
+msgstr "移到废纸篓"
+
+#: ui/app.slint ui/components/rule-editor.slint ui/shortcuts.slint
+#: ui/views/mail-list-pane.slint ui/views/mail-reading-pane.slint
+msgid "Move to spam"
+msgstr "移到垃圾邮件"
+
+#: ui/app.slint ui/shortcuts.slint ui/views/mail-list-pane.slint
+#: ui/views/mail-reading-pane.slint
+msgid "Mark as unread"
+msgstr "标记为未读"
+
+#: ui/app.slint
+#, fuzzy
+#| msgid "Starred"
+msgid "Star"
+msgstr "星标"
+
+#: ui/app.slint
+#, fuzzy
+#| msgid "Remove star"
+msgid "Remove stars"
+msgstr "取消星标"
+
+#: ui/app.slint ui/components/agent-access-page.slint
+#: ui/components/email-composer.slint ui/components/selectable-text.slint
+#: ui/device-sync.slint ui/dialogs/oauth-setup-dialog.slint
+#: ui/views/mail-reading-pane.slint
+msgid "Copy"
+msgstr "复制"
+
+#: ui/app.slint ui/components/rule-editor.slint
+msgid "Add label"
+msgstr "添加标签"
+
+#: ui/app.slint
+#, fuzzy
+#| msgid "Move up"
+msgid "Move"
+msgstr "上移"
+
+#: ui/app.slint
 msgid "Replace changes made elsewhere?"
 msgstr "要替换在其他地方所做的更改吗？"
 
@@ -5044,10 +5188,6 @@ msgstr "由服务器提供 · 回复转到{}"
 #: ui/components/account-mail-preferences.slint
 msgid "Provided by the server"
 msgstr "由服务器提供"
-
-#: ui/components/account-mail-preferences.slint ui/views/files-view.slint
-msgid "Working…"
-msgstr "正在处理…"
 
 #: ui/components/account-mail-preferences.slint
 #: ui/dialogs/settings-dialog.slint
@@ -5657,12 +5797,6 @@ msgstr "运行智能体的应用。"
 #: ui/components/agent-access-page.slint
 msgid "Setup for the chosen app"
 msgstr "所选应用的设置步骤"
-
-#: ui/components/agent-access-page.slint ui/components/email-composer.slint
-#: ui/components/selectable-text.slint ui/device-sync.slint
-#: ui/dialogs/oauth-setup-dialog.slint ui/views/mail-reading-pane.slint
-msgid "Copy"
-msgstr "复制"
 
 #: ui/components/agent-access-page.slint
 msgid "Recent activity"
@@ -7239,7 +7373,7 @@ msgid "Paste as plain text"
 msgstr "粘贴为纯文本"
 
 #: ui/components/email-composer.slint ui/components/selectable-text.slint
-#: ui/views/mail-reading-pane.slint
+#: ui/views/mail-list-pane.slint ui/views/mail-reading-pane.slint
 msgid "Select all"
 msgstr "全选"
 
@@ -8218,25 +8352,10 @@ msgstr "无"
 msgid "Move to folder"
 msgstr "移动到文件夹"
 
-#: ui/components/rule-editor.slint
-msgid "Add label"
-msgstr "添加标签"
-
 #: ui/components/rule-editor.slint ui/views/mail-list-pane.slint
 #: ui/views/mail-reading-pane.slint
 msgid "Star message"
 msgstr "加星标"
-
-#: ui/components/rule-editor.slint ui/dialogs/unsubscribe-dialog.slint
-#: ui/shortcuts.slint ui/views/mail-list-pane.slint
-#: ui/views/mail-reading-pane.slint
-msgid "Move to trash"
-msgstr "移到废纸篓"
-
-#: ui/components/rule-editor.slint ui/shortcuts.slint
-#: ui/views/mail-list-pane.slint ui/views/mail-reading-pane.slint
-msgid "Move to spam"
-msgstr "移到垃圾邮件"
 
 #: ui/components/rule-editor.slint
 msgid "Show in category"
@@ -11747,6 +11866,17 @@ msgstr ""
 "Flectar Mail 在后台大约每 15 分钟检查一次新邮件，手机空闲时检查频率会更低。"
 
 #: ui/dialogs/settings-dialog.slint
+#, fuzzy
+#| msgid ""
+#| "iOS decides how often Flectar Mail checks for new mail in the background, "
+#| "so notifications can arrive late."
+msgid ""
+"The system decides how often Flectar Mail checks for new mail in the "
+"background, depending on how much you use it."
+msgstr ""
+"iOS 会决定 Flectar Mail 在后台检查新邮件的频率，因此通知可能会延迟到达。"
+
+#: ui/dialogs/settings-dialog.slint
 msgid ""
 "Background App Refresh is off for Flectar Mail, so new mail shows up only "
 "while the app is open."
@@ -13911,6 +14041,12 @@ msgstr ""
 "持一致。"
 
 #: ui/dialogs/settings-dialog.slint ui/views/onboarding-view.slint
+#, fuzzy
+#| msgid "Sign in"
+msgid "Sign in as {}"
+msgstr "登录"
+
+#: ui/dialogs/settings-dialog.slint ui/views/onboarding-view.slint
 msgid "Sign in through your organization"
 msgstr ""
 
@@ -15692,11 +15828,6 @@ msgstr "标记为未读"
 msgid "Star or remove star"
 msgstr "取消星标"
 
-#: ui/shortcuts.slint ui/views/mail-list-pane.slint
-#: ui/views/mail-reading-pane.slint
-msgid "Mark as unread"
-msgstr "标记为未读"
-
 #: ui/shortcuts.slint
 msgid "Move to a folder"
 msgstr "移动到文件夹"
@@ -16719,8 +16850,11 @@ msgid "Synchronizing mail"
 msgstr "正在同步邮件"
 
 #: ui/views/mail-list-pane.slint
-msgid "Select all messages on this page"
-msgstr "全选本页邮件"
+#, fuzzy
+#| msgid "Copy selected text"
+msgid "{} selected"
+msgid_plural "{} selected"
+msgstr[0] "复制选中文本"
 
 #: ui/views/mail-list-pane.slint
 msgid "Archive selected message"
@@ -16734,10 +16868,12 @@ msgstr "永久删除选定项"
 msgid "More message actions"
 msgstr "更多邮件操作"
 
+#. only.
 #: ui/views/mail-list-pane.slint
 msgid "Open in new tabs"
 msgstr "在新标签页中打开"
 
+#. only.
 #: ui/views/mail-list-pane.slint
 msgid "Open in new tab"
 msgstr "在新标签页打开"
@@ -16754,10 +16890,12 @@ msgstr "复制到…"
 msgid "Forward as attachment"
 msgstr "作为附件转发"
 
+#. A row's snooze also takes the loaded rows checked with it.
 #: ui/views/mail-list-pane.slint ui/views/mail-reading-pane.slint
 msgid "Unsnooze"
 msgstr "取消延后"
 
+#. A row's snooze also takes the loaded rows checked with it.
 #: ui/views/mail-list-pane.slint ui/views/mail-reading-pane.slint
 msgid "Snooze…"
 msgstr "延后…"
@@ -17354,6 +17492,9 @@ msgstr "留空则从您的邮件域名自动发现 /.well-known/jmap。"
 #: ui/window-chrome.slint
 msgid "Restore"
 msgstr "还原"
+
+#~ msgid "Select all messages on this page"
+#~ msgstr "全选本页邮件"
 
 #~ msgid "System tray behavior is unavailable in this package."
 #~ msgstr "当前版本不支持系统托盘行为。"

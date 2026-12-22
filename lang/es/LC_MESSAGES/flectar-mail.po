@@ -2244,7 +2244,8 @@ msgstr "No se pudo dejar de sincronizar la libreta de direcciones: {}"
 
 #: ui/app.slint
 msgid "Could not make the address book the default: {}"
-msgstr "No se pudo establecer la libreta de direcciones como predeterminada: {}"
+msgstr ""
+"No se pudo establecer la libreta de direcciones como predeterminada: {}"
 
 #: ui/app.slint
 msgid "The server kept its default address book."
@@ -3654,6 +3655,11 @@ msgstr "Mensaje en cola para su entrega (acción {})."
 msgid "Sending message…"
 msgstr "Enviando mensaje…"
 
+#: ui/app.slint ui/components/account-mail-preferences.slint
+#: ui/views/files-view.slint
+msgid "Working…"
+msgstr "Procesando…"
+
 #: ui/app.slint
 msgid "This message has already been sent."
 msgstr "Este mensaje ya se ha enviado."
@@ -3891,6 +3897,12 @@ msgstr ""
 #: ui/app.slint
 msgid "Finding your organization's sign-in page…"
 msgstr "Buscando la página de inicio de sesión de tu organización…"
+
+#: ui/app.slint
+#, fuzzy
+#| msgid "Signing in to Exchange…"
+msgid "Signing in as {}…"
+msgstr "Iniciando sesión en Exchange…"
 
 #: ui/app.slint
 msgid ""
@@ -4550,6 +4562,147 @@ msgid "Run rule"
 msgstr "Ejecutar regla"
 
 #: ui/app.slint
+#, fuzzy
+#| msgid "Archive selected message"
+msgid "Archive selected mail?"
+msgstr "Archivar el mensaje seleccionado"
+
+#: ui/app.slint
+#, fuzzy
+#| msgid "Move to Trash?"
+msgid "Move selected mail to Trash?"
+msgstr "¿Mover a la papelera?"
+
+#: ui/app.slint
+#, fuzzy
+#| msgid "Delete email template?"
+msgid "Move selected mail to Spam?"
+msgstr "¿Eliminar plantilla de correo?"
+
+#: ui/app.slint
+#, fuzzy
+#| msgid "Permanently delete the selected conversations from Trash?"
+msgid "Permanently delete selected mail?"
+msgstr ""
+"¿Eliminar permanentemente las conversaciones seleccionadas de la papelera?"
+
+#: ui/app.slint
+#, fuzzy
+#| msgid "Mark all as read?"
+msgid "Mark selected mail as read?"
+msgstr "¿Marcar todo como leído?"
+
+#: ui/app.slint
+#, fuzzy
+#| msgid "Mark all as read?"
+msgid "Mark selected mail as unread?"
+msgstr "¿Marcar todo como leído?"
+
+#: ui/app.slint
+#, fuzzy
+#| msgid "Delete mail"
+msgid "Star selected mail?"
+msgstr "Eliminar el correo"
+
+#: ui/app.slint
+#, fuzzy
+#| msgid "Remove from calendar"
+msgid "Remove stars from selected mail?"
+msgstr "Quitar del calendario"
+
+#: ui/app.slint
+#, fuzzy
+#| msgid "Copy selected text"
+msgid "Copy selected mail to {}?"
+msgstr "Copiar texto seleccionado"
+
+#: ui/app.slint
+msgid "Add the label {} to selected mail?"
+msgstr ""
+
+#: ui/app.slint
+msgid "Move selected mail to {}?"
+msgstr ""
+
+#: ui/app.slint
+#, fuzzy
+#| msgid "No conversations in this folder"
+msgid "This affects one conversation in this list."
+msgid_plural "This affects {} conversations in this list."
+msgstr[0] "No hay conversaciones en esta carpeta"
+msgstr[1] "No hay conversaciones en esta carpeta"
+
+#: ui/app.slint
+#, fuzzy
+#| msgid "This message is in {}."
+msgid "This affects one message in this list."
+msgid_plural "This affects {} messages in this list."
+msgstr[0] "Este mensaje está en {}."
+msgstr[1] "Este mensaje está en {}."
+
+#: ui/app.slint
+#, fuzzy
+#| msgid "Could not open the conversation's window: {}"
+msgid "This affects one conversation in {1}."
+msgid_plural "This affects {0} conversations in {1}."
+msgstr[0] "No se pudo abrir la ventana de la conversación: {}"
+msgstr[1] "No se pudo abrir la ventana de la conversación: {}"
+
+#: ui/app.slint
+#, fuzzy
+#| msgid "This message is in {}."
+msgid "This affects one message in {1}."
+msgid_plural "This affects {0} messages in {1}."
+msgstr[0] "Este mensaje está en {}."
+msgstr[1] "Este mensaje está en {}."
+
+#: ui/app.slint ui/components/rule-editor.slint
+#: ui/dialogs/unsubscribe-dialog.slint ui/shortcuts.slint
+#: ui/views/mail-list-pane.slint ui/views/mail-reading-pane.slint
+msgid "Move to trash"
+msgstr "Mover a la papelera"
+
+#: ui/app.slint ui/components/rule-editor.slint ui/shortcuts.slint
+#: ui/views/mail-list-pane.slint ui/views/mail-reading-pane.slint
+msgid "Move to spam"
+msgstr "Mover a spam"
+
+#: ui/app.slint ui/shortcuts.slint ui/views/mail-list-pane.slint
+#: ui/views/mail-reading-pane.slint
+msgid "Mark as unread"
+msgstr "Marcar como no leído"
+
+#: ui/app.slint
+#, fuzzy
+#| msgid "Starred"
+msgid "Star"
+msgstr "Destacados"
+
+#: ui/app.slint
+#, fuzzy
+#| msgid "Remove star"
+msgid "Remove stars"
+msgstr "Quitar destacado"
+
+#: ui/app.slint ui/components/agent-access-page.slint
+#: ui/components/email-composer.slint ui/components/selectable-text.slint
+#: ui/device-sync.slint ui/dialogs/oauth-setup-dialog.slint
+#: ui/views/mail-reading-pane.slint
+msgid "Copy"
+msgstr "Copiar"
+
+#: ui/app.slint ui/components/rule-editor.slint
+msgid "Add label"
+msgstr "Añadir etiqueta"
+
+#: ui/app.slint
+#, fuzzy
+#| msgctxt "a change to stored files, in the list of transfers"
+#| msgid "Move"
+msgid "Move"
+msgstr "Mover"
+
+#: ui/app.slint
 msgid "Replace changes made elsewhere?"
 msgstr "¿Reemplazar los cambios hechos en otro sitio?"
 
@@ -5098,10 +5251,6 @@ msgstr "Proporcionada por el servidor · las respuestas se envían a {}"
 #: ui/components/account-mail-preferences.slint
 msgid "Provided by the server"
 msgstr "Proporcionada por el servidor"
-
-#: ui/components/account-mail-preferences.slint ui/views/files-view.slint
-msgid "Working…"
-msgstr "Procesando…"
 
 #: ui/components/account-mail-preferences.slint
 #: ui/dialogs/settings-dialog.slint
@@ -5752,12 +5901,6 @@ msgstr "La aplicación que ejecuta tu agente."
 msgid "Setup for the chosen app"
 msgstr "Configuración de la aplicación elegida"
 
-#: ui/components/agent-access-page.slint ui/components/email-composer.slint
-#: ui/components/selectable-text.slint ui/device-sync.slint
-#: ui/dialogs/oauth-setup-dialog.slint ui/views/mail-reading-pane.slint
-msgid "Copy"
-msgstr "Copiar"
-
 #: ui/components/agent-access-page.slint
 msgid "Recent activity"
 msgstr "Actividad reciente"
@@ -5962,7 +6105,8 @@ msgstr "Usa hasta 32 categorías, cada una de 256 bytes como máximo."
 
 #: ui/components/calendar-editor-extras.slint
 msgid "Use a supported DAILY, WEEKLY, MONTHLY or YEARLY recurrence rule."
-msgstr "Usa una regla de repetición DAILY, WEEKLY, MONTHLY o YEARLY compatible."
+msgstr ""
+"Usa una regla de repetición DAILY, WEEKLY, MONTHLY o YEARLY compatible."
 
 #: ui/components/calendar-editor-extras.slint
 msgid ""
@@ -7250,7 +7394,7 @@ msgid "Paste as plain text"
 msgstr "Pegar como texto sin formato"
 
 #: ui/components/email-composer.slint ui/components/selectable-text.slint
-#: ui/views/mail-reading-pane.slint
+#: ui/views/mail-list-pane.slint ui/views/mail-reading-pane.slint
 msgid "Select all"
 msgstr "Seleccionar todo"
 
@@ -8233,25 +8377,10 @@ msgstr "ninguno"
 msgid "Move to folder"
 msgstr "Mover a carpeta"
 
-#: ui/components/rule-editor.slint
-msgid "Add label"
-msgstr "Añadir etiqueta"
-
 #: ui/components/rule-editor.slint ui/views/mail-list-pane.slint
 #: ui/views/mail-reading-pane.slint
 msgid "Star message"
 msgstr "Destacar mensaje"
-
-#: ui/components/rule-editor.slint ui/dialogs/unsubscribe-dialog.slint
-#: ui/shortcuts.slint ui/views/mail-list-pane.slint
-#: ui/views/mail-reading-pane.slint
-msgid "Move to trash"
-msgstr "Mover a la papelera"
-
-#: ui/components/rule-editor.slint ui/shortcuts.slint
-#: ui/views/mail-list-pane.slint ui/views/mail-reading-pane.slint
-msgid "Move to spam"
-msgstr "Mover a spam"
 
 #: ui/components/rule-editor.slint
 msgid "Show in category"
@@ -10142,7 +10271,8 @@ msgstr "Conéctate a internet para buscar en el directorio."
 
 #: ui/dialogs/company-directory-dialog.slint
 msgid "Microsoft is limiting requests. Try again later."
-msgstr "Microsoft está limitando las solicitudes. Inténtalo de nuevo más tarde."
+msgstr ""
+"Microsoft está limitando las solicitudes. Inténtalo de nuevo más tarde."
 
 #: ui/dialogs/company-directory-dialog.slint
 msgid "Could not reach the company directory. Try again."
@@ -10614,8 +10744,8 @@ msgid ""
 msgstr ""
 "No es una exportación de configuración ni un archivo de correo compatible. "
 "Elige un archivo .k9s, una exportación de perfil de Thunderbird o prefs.js, "
-"una copia de seguridad de Flectar Mail, o correo guardado en archivos .mbox, "
-".eml o .msg."
+"una copia de seguridad de Flectar Mail, o correo guardado en "
+"archivos .mbox, .eml o .msg."
 
 #: ui/dialogs/import-dialog.slint
 msgid "The file is damaged: {}"
@@ -11789,6 +11919,18 @@ msgid ""
 msgstr ""
 "Flectar Mail busca correo nuevo en segundo plano aproximadamente cada 15 "
 "minutos, y con menos frecuencia cuando el teléfono está inactivo."
+
+#: ui/dialogs/settings-dialog.slint
+#, fuzzy
+#| msgid ""
+#| "iOS decides how often Flectar Mail checks for new mail in the background, "
+#| "so notifications can arrive late."
+msgid ""
+"The system decides how often Flectar Mail checks for new mail in the "
+"background, depending on how much you use it."
+msgstr ""
+"iOS decide con qué frecuencia Flectar Mail busca correo nuevo en segundo "
+"plano, así que las notificaciones pueden llegar tarde."
 
 #: ui/dialogs/settings-dialog.slint
 msgid ""
@@ -13989,9 +14131,7 @@ msgstr "Usa servidores IMAP y SMTP separados para sincronizar y enviar correo."
 
 #: ui/dialogs/settings-dialog.slint ui/views/onboarding-view.slint
 msgid "Email address or DOMAIN\\name"
-msgstr ""
-"Dirección de correo o DOMINIO\\n"
-"ombre"
+msgstr "Dirección de correo o DOMINIO\\nombre"
 
 #: ui/dialogs/settings-dialog.slint ui/views/onboarding-view.slint
 msgid "Password, app password, or API token"
@@ -14074,6 +14214,12 @@ msgid ""
 msgstr ""
 "Proton Bridge: usa los servidores locales, puertos y contraseña que aparecen "
 "en Bridge, con los mismos ajustes de cifrado."
+
+#: ui/dialogs/settings-dialog.slint ui/views/onboarding-view.slint
+#, fuzzy
+#| msgid "Sign in"
+msgid "Sign in as {}"
+msgstr "Iniciar sesión"
 
 #: ui/dialogs/settings-dialog.slint ui/views/onboarding-view.slint
 msgid "Sign in through your organization"
@@ -14516,7 +14662,8 @@ msgstr "Activar"
 msgid "The damaged file stays on this device for up to one day."
 msgid_plural "The damaged file stays on this device for up to {n} days."
 msgstr[0] "El archivo dañado se queda en este dispositivo un día como máximo."
-msgstr[1] "El archivo dañado se queda en este dispositivo {n} días como máximo."
+msgstr[1] ""
+"El archivo dañado se queda en este dispositivo {n} días como máximo."
 
 #: ui/dialogs/store-damage-dialog.slint
 msgid "Start over with a new mail database?"
@@ -15876,11 +16023,6 @@ msgstr "Marcar como leído o no leído"
 msgid "Star or remove star"
 msgstr "Destacar o quitar destacado"
 
-#: ui/shortcuts.slint ui/views/mail-list-pane.slint
-#: ui/views/mail-reading-pane.slint
-msgid "Mark as unread"
-msgstr "Marcar como no leído"
-
 #: ui/shortcuts.slint
 msgid "Move to a folder"
 msgstr "Mover a una carpeta"
@@ -16928,8 +17070,12 @@ msgid "Synchronizing mail"
 msgstr "Sincronizando correo"
 
 #: ui/views/mail-list-pane.slint
-msgid "Select all messages on this page"
-msgstr "Seleccionar todos los mensajes de esta página"
+#, fuzzy
+#| msgid "Copy selected text"
+msgid "{} selected"
+msgid_plural "{} selected"
+msgstr[0] "Copiar texto seleccionado"
+msgstr[1] "Copiar texto seleccionado"
 
 #: ui/views/mail-list-pane.slint
 msgid "Archive selected message"
@@ -16943,10 +17089,12 @@ msgstr "Eliminar seleccionados permanentemente"
 msgid "More message actions"
 msgstr "Más acciones del mensaje"
 
+#. only.
 #: ui/views/mail-list-pane.slint
 msgid "Open in new tabs"
 msgstr "Abrir en pestañas nuevas"
 
+#. only.
 #: ui/views/mail-list-pane.slint
 msgid "Open in new tab"
 msgstr "Abrir en una pestaña nueva"
@@ -16963,10 +17111,12 @@ msgstr "Copiar a…"
 msgid "Forward as attachment"
 msgstr "Reenviar como adjunto"
 
+#. A row's snooze also takes the loaded rows checked with it.
 #: ui/views/mail-list-pane.slint ui/views/mail-reading-pane.slint
 msgid "Unsnooze"
 msgstr "Anular el aplazamiento"
 
+#. A row's snooze also takes the loaded rows checked with it.
 #: ui/views/mail-list-pane.slint ui/views/mail-reading-pane.slint
 msgid "Snooze…"
 msgstr "Posponer…"
@@ -17540,6 +17690,9 @@ msgstr ""
 #: ui/window-chrome.slint
 msgid "Restore"
 msgstr "Restaurar"
+
+#~ msgid "Select all messages on this page"
+#~ msgstr "Seleccionar todos los mensajes de esta página"
 
 #~ msgid "System tray behavior is unavailable in this package."
 #~ msgstr ""

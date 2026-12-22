@@ -3718,6 +3718,11 @@ msgstr "İleti gönderilmek üzere kuyruğa alındı (eylem {})."
 msgid "Sending message…"
 msgstr "İleti gönderiliyor…"
 
+#: ui/app.slint ui/components/account-mail-preferences.slint
+#: ui/views/files-view.slint
+msgid "Working…"
+msgstr "Çalışıyor…"
+
 #: ui/app.slint
 msgid "This message has already been sent."
 msgstr "Bu ileti zaten gönderildi."
@@ -3944,6 +3949,10 @@ msgstr ""
 
 #: ui/app.slint
 msgid "Finding your organization's sign-in page…"
+msgstr ""
+
+#: ui/app.slint
+msgid "Signing in as {}…"
 msgstr ""
 
 #: ui/app.slint
@@ -4637,6 +4646,145 @@ msgid "Run rule"
 msgstr "Kuralı çalıştır"
 
 #: ui/app.slint
+#, fuzzy
+#| msgid "Archive selected message"
+msgid "Archive selected mail?"
+msgstr "Seçili iletiyi arşivle"
+
+#: ui/app.slint
+#, fuzzy
+#| msgid "Move to Trash?"
+msgid "Move selected mail to Trash?"
+msgstr "Çöp Kutusu'na taşınsın mı?"
+
+#: ui/app.slint
+#, fuzzy
+#| msgid "Delete email template?"
+msgid "Move selected mail to Spam?"
+msgstr "E-posta şablonu silinsin mi?"
+
+#: ui/app.slint
+#, fuzzy
+#| msgid "Permanently delete the selected conversations from Trash?"
+msgid "Permanently delete selected mail?"
+msgstr "Çöp Kutusu'ndaki seçili görüşmeler kalıcı olarak silinsin mi?"
+
+#: ui/app.slint
+#, fuzzy
+#| msgid "Mark all as read?"
+msgid "Mark selected mail as read?"
+msgstr "Tümü okundu olarak işaretlensin mi?"
+
+#: ui/app.slint
+#, fuzzy
+#| msgid "Mark all as read?"
+msgid "Mark selected mail as unread?"
+msgstr "Tümü okundu olarak işaretlensin mi?"
+
+#: ui/app.slint
+#, fuzzy
+#| msgid "Delete mail"
+msgid "Star selected mail?"
+msgstr "E-postayı sil"
+
+#: ui/app.slint
+#, fuzzy
+#| msgid "Remove from calendar"
+msgid "Remove stars from selected mail?"
+msgstr "Takvimden kaldır"
+
+#: ui/app.slint
+#, fuzzy
+#| msgid "Copy selected text"
+msgid "Copy selected mail to {}?"
+msgstr "Seçili metni kopyala"
+
+#: ui/app.slint
+msgid "Add the label {} to selected mail?"
+msgstr ""
+
+#: ui/app.slint
+msgid "Move selected mail to {}?"
+msgstr ""
+
+#: ui/app.slint
+#, fuzzy
+#| msgid "No conversations in this folder"
+msgid "This affects one conversation in this list."
+msgid_plural "This affects {} conversations in this list."
+msgstr[0] "Bu klasörde konuşma yok"
+msgstr[1] "Bu klasörde konuşma yok"
+
+#: ui/app.slint
+#, fuzzy
+#| msgid "This message is in {}."
+msgid "This affects one message in this list."
+msgid_plural "This affects {} messages in this list."
+msgstr[0] "Bu ileti {} dilinde."
+msgstr[1] "Bu ileti {} dilinde."
+
+#: ui/app.slint
+#, fuzzy
+#| msgid "Could not open the conversation's window: {}"
+msgid "This affects one conversation in {1}."
+msgid_plural "This affects {0} conversations in {1}."
+msgstr[0] "Konuşma penceresi açılamadı: {}"
+msgstr[1] "Konuşma penceresi açılamadı: {}"
+
+#: ui/app.slint
+#, fuzzy
+#| msgid "This message is in {}."
+msgid "This affects one message in {1}."
+msgid_plural "This affects {0} messages in {1}."
+msgstr[0] "Bu ileti {} dilinde."
+msgstr[1] "Bu ileti {} dilinde."
+
+#: ui/app.slint ui/components/rule-editor.slint
+#: ui/dialogs/unsubscribe-dialog.slint ui/shortcuts.slint
+#: ui/views/mail-list-pane.slint ui/views/mail-reading-pane.slint
+msgid "Move to trash"
+msgstr "Çöp kutusuna taşı"
+
+#: ui/app.slint ui/components/rule-editor.slint ui/shortcuts.slint
+#: ui/views/mail-list-pane.slint ui/views/mail-reading-pane.slint
+msgid "Move to spam"
+msgstr "İstenmeyene taşı"
+
+#: ui/app.slint ui/shortcuts.slint ui/views/mail-list-pane.slint
+#: ui/views/mail-reading-pane.slint
+msgid "Mark as unread"
+msgstr "Okunmadı olarak işaretle"
+
+#: ui/app.slint
+#, fuzzy
+#| msgid "Starred"
+msgid "Star"
+msgstr "Yıldızlı"
+
+#: ui/app.slint
+#, fuzzy
+#| msgid "Remove star"
+msgid "Remove stars"
+msgstr "Yıldızı kaldır"
+
+#: ui/app.slint ui/components/agent-access-page.slint
+#: ui/components/email-composer.slint ui/components/selectable-text.slint
+#: ui/device-sync.slint ui/dialogs/oauth-setup-dialog.slint
+#: ui/views/mail-reading-pane.slint
+msgid "Copy"
+msgstr "Kopyala"
+
+#: ui/app.slint ui/components/rule-editor.slint
+msgid "Add label"
+msgstr "Etiket ekle"
+
+#: ui/app.slint
+#, fuzzy
+#| msgid "Move up"
+msgid "Move"
+msgstr "Yukarı taşı"
+
+#: ui/app.slint
 msgid "Replace changes made elsewhere?"
 msgstr "Başka yerde yapılan değişiklikler değiştirilsin mi?"
 
@@ -5186,10 +5334,6 @@ msgstr "Sunucu tarafından sağlanıyor · yanıtlar {} adresine gider"
 #: ui/components/account-mail-preferences.slint
 msgid "Provided by the server"
 msgstr "Sunucu tarafından sağlanıyor"
-
-#: ui/components/account-mail-preferences.slint ui/views/files-view.slint
-msgid "Working…"
-msgstr "Çalışıyor…"
 
 #: ui/components/account-mail-preferences.slint
 #: ui/dialogs/settings-dialog.slint
@@ -5831,12 +5975,6 @@ msgstr "Ajanını çalıştıran uygulama."
 #: ui/components/agent-access-page.slint
 msgid "Setup for the chosen app"
 msgstr "Seçilen uygulama için kurulum"
-
-#: ui/components/agent-access-page.slint ui/components/email-composer.slint
-#: ui/components/selectable-text.slint ui/device-sync.slint
-#: ui/dialogs/oauth-setup-dialog.slint ui/views/mail-reading-pane.slint
-msgid "Copy"
-msgstr "Kopyala"
 
 #: ui/components/agent-access-page.slint
 msgid "Recent activity"
@@ -7431,7 +7569,7 @@ msgid "Paste as plain text"
 msgstr "Düz metin olarak yapıştır"
 
 #: ui/components/email-composer.slint ui/components/selectable-text.slint
-#: ui/views/mail-reading-pane.slint
+#: ui/views/mail-list-pane.slint ui/views/mail-reading-pane.slint
 msgid "Select all"
 msgstr "Tümünü seç"
 
@@ -8427,25 +8565,10 @@ msgstr "hiçbiri"
 msgid "Move to folder"
 msgstr "Klasöre taşı"
 
-#: ui/components/rule-editor.slint
-msgid "Add label"
-msgstr "Etiket ekle"
-
 #: ui/components/rule-editor.slint ui/views/mail-list-pane.slint
 #: ui/views/mail-reading-pane.slint
 msgid "Star message"
 msgstr "İletiye yıldız ekle"
-
-#: ui/components/rule-editor.slint ui/dialogs/unsubscribe-dialog.slint
-#: ui/shortcuts.slint ui/views/mail-list-pane.slint
-#: ui/views/mail-reading-pane.slint
-msgid "Move to trash"
-msgstr "Çöp kutusuna taşı"
-
-#: ui/components/rule-editor.slint ui/shortcuts.slint
-#: ui/views/mail-list-pane.slint ui/views/mail-reading-pane.slint
-msgid "Move to spam"
-msgstr "İstenmeyene taşı"
 
 #: ui/components/rule-editor.slint
 msgid "Show in category"
@@ -12104,6 +12227,18 @@ msgstr ""
 "telefonun beklemedeyken daha seyrek denetler."
 
 #: ui/dialogs/settings-dialog.slint
+#, fuzzy
+#| msgid ""
+#| "iOS decides how often Flectar Mail checks for new mail in the background, "
+#| "so notifications can arrive late."
+msgid ""
+"The system decides how often Flectar Mail checks for new mail in the "
+"background, depending on how much you use it."
+msgstr ""
+"iOS, Flectar Mail'in arka planda ne sıklıkla yeni e-postayı denetleyeceğine "
+"karar verir; bu yüzden bildirimler geç gelebilir."
+
+#: ui/dialogs/settings-dialog.slint
 msgid ""
 "Background App Refresh is off for Flectar Mail, so new mail shows up only "
 "while the app is open."
@@ -14398,6 +14533,12 @@ msgstr ""
 "ve parolayı kullanın ve şifreleme ayarlarını ona uygun yapın."
 
 #: ui/dialogs/settings-dialog.slint ui/views/onboarding-view.slint
+#, fuzzy
+#| msgid "Sign in"
+msgid "Sign in as {}"
+msgstr "Oturum aç"
+
+#: ui/dialogs/settings-dialog.slint ui/views/onboarding-view.slint
 msgid "Sign in through your organization"
 msgstr ""
 
@@ -16237,11 +16378,6 @@ msgstr "Okunmadı olarak işaretle"
 msgid "Star or remove star"
 msgstr "Yıldızı kaldır"
 
-#: ui/shortcuts.slint ui/views/mail-list-pane.slint
-#: ui/views/mail-reading-pane.slint
-msgid "Mark as unread"
-msgstr "Okunmadı olarak işaretle"
-
 #: ui/shortcuts.slint
 msgid "Move to a folder"
 msgstr "Bir klasöre taşı"
@@ -17284,8 +17420,12 @@ msgid "Synchronizing mail"
 msgstr "E-postalar eşitleniyor"
 
 #: ui/views/mail-list-pane.slint
-msgid "Select all messages on this page"
-msgstr "Bu sayfadaki tüm iletileri seç"
+#, fuzzy
+#| msgid "Copy selected text"
+msgid "{} selected"
+msgid_plural "{} selected"
+msgstr[0] "Seçili metni kopyala"
+msgstr[1] "Seçili metni kopyala"
 
 #: ui/views/mail-list-pane.slint
 msgid "Archive selected message"
@@ -17299,10 +17439,12 @@ msgstr "Seçilenleri kalıcı olarak sil"
 msgid "More message actions"
 msgstr "Diğer ileti işlemleri"
 
+#. only.
 #: ui/views/mail-list-pane.slint
 msgid "Open in new tabs"
 msgstr "Yeni sekmelerde aç"
 
+#. only.
 #: ui/views/mail-list-pane.slint
 msgid "Open in new tab"
 msgstr "Yeni sekmede aç"
@@ -17319,10 +17461,12 @@ msgstr "Şuraya kopyala…"
 msgid "Forward as attachment"
 msgstr "Ek olarak ilet"
 
+#. A row's snooze also takes the loaded rows checked with it.
 #: ui/views/mail-list-pane.slint ui/views/mail-reading-pane.slint
 msgid "Unsnooze"
 msgstr "Ertelemeyi kaldır"
 
+#. A row's snooze also takes the loaded rows checked with it.
 #: ui/views/mail-list-pane.slint ui/views/mail-reading-pane.slint
 msgid "Snooze…"
 msgstr "Ertele…"
@@ -17921,6 +18065,9 @@ msgstr "E-posta etki alanınızdan /.well-known/jmap keşfi için boş bırakın
 #: ui/window-chrome.slint
 msgid "Restore"
 msgstr "Önceki boyuta getir"
+
+#~ msgid "Select all messages on this page"
+#~ msgstr "Bu sayfadaki tüm iletileri seç"
 
 #~ msgid "System tray behavior is unavailable in this package."
 #~ msgstr "Sistem tepsisi davranışı bu pakette kullanılamıyor."
