@@ -1516,16 +1516,33 @@ mod tests {
             MailProtocol, Provider, QueueSendArgs, SaveDraftArgs, roles,
         };
         use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
-        struct Headless(Rc<MinimalSoftwareWindow>);
+        use std::sync::mpsc;
+        type Event = Box<dyn FnOnce() + Send>;
+        /// Hands what comes back to the window's thread to the test.
+        struct Events(mpsc::Sender<Event>);
+        impl slint::platform::EventLoopProxy for Events {
+            fn quit_event_loop(&self) -> Result<(), slint::EventLoopError> {
+                Ok(())
+            }
+            fn invoke_from_event_loop(&self, event: Event) -> Result<(), slint::EventLoopError> {
+                let sent = self.0.send(event);
+                sent.map_err(|_| slint::EventLoopError::EventLoopTerminated)
+            }
+        }
+        struct Headless(Rc<MinimalSoftwareWindow>, mpsc::Sender<Event>);
         impl slint::platform::Platform for Headless {
             fn create_window_adapter(
                 &self,
             ) -> Result<Rc<dyn slint::platform::WindowAdapter>, slint::PlatformError> {
                 Ok(self.0.clone())
             }
+            fn new_event_loop_proxy(&self) -> Option<Box<dyn slint::platform::EventLoopProxy>> {
+                Some(Box::new(Events(self.1.clone())))
+            }
         }
         let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
-        slint::platform::set_platform(Box::new(Headless(window))).unwrap();
+        let (events, waiting) = mpsc::channel();
+        slint::platform::set_platform(Box::new(Headless(window, events))).unwrap();
         let app = AppWindow::new().unwrap();
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .enable_all()
@@ -1733,8 +1750,13 @@ mod tests {
         assert_eq!(notice.get_action(), "undo");
 
         // Undo puts the draft back in Drafts, and its send stays cancelled.
+        // Meanwhile the notice stays, without its button.
         notice.invoke_act();
-        assert!(!notice.get_shown());
+        assert!(notice.get_shown());
+        assert_eq!(notice.get_action(), "");
+        while notice.get_shown() {
+            waiting.recv_timeout(Duration::from_secs(5)).unwrap()();
+        }
         assert_eq!(folder_role(), roles::DRAFTS);
         assert_eq!(scheduled(), 0);
     }

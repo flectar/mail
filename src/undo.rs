@@ -431,63 +431,59 @@ impl Undo {
         let Some(core) = self.state.borrow().core.clone() else {
             return;
         };
-        let shown = Shown::Gesture {
-            action_ids: action_ids.clone(),
-        };
         // The mail list follows the core's update of the mail put back.
-        match self.runtime.block_on(core.undo_actions(action_ids)) {
-            Ok(true) => self.hide_notice(),
-            Ok(false) => self.show(
-                app,
-                shown,
-                UiMessage::plain("This can no longer be undone."),
-                "",
-                Some(ANSWER_NOTICE_FOR),
-            ),
-            Err(error) => self.show(
-                app,
-                shown,
-                UiMessage::detail("Could not undo: {}", error),
-                "",
-                Some(ANSWER_NOTICE_FOR),
-            ),
-        }
+        self.take_back(app, async move { core.undo_actions(action_ids).await });
     }
 
     fn undo_block(self: &Rc<Self>, app: &AppWindow, address: String, action_ids: Vec<i64>) {
         let Some(core) = self.state.borrow().core.clone() else {
             return;
         };
-        let shown = Shown::Block {
-            address: address.clone(),
-            action_ids: action_ids.clone(),
-        };
-        let unblocked = self.runtime.block_on(core.unblock_sender(&address));
-        if unblocked.is_ok() {
-            crate::block_sender::unblocked(&address);
+        if let Err(error) = self.runtime.block_on(core.unblock_sender(&address)) {
+            self.taken_back(self.serial.get(), Err(error));
+            return;
         }
-        let result = match unblocked {
-            Err(error) => Err(error),
-            Ok(()) if action_ids.is_empty() => Ok(true),
-            Ok(()) => self.runtime.block_on(core.undo_actions(action_ids)),
+        crate::block_sender::unblocked(&address);
+        self.take_back(app, async move {
+            Ok(action_ids.is_empty() || core.undo_actions(action_ids).await?)
+        });
+    }
+
+    /// Run `undo` beside the window, as a lot of mail takes a while to go
+    /// back. Until it has, the notice stays, without its button.
+    fn take_back(
+        self: &Rc<Self>,
+        app: &AppWindow,
+        undo: impl Future<Output = Result<bool, String>> + Send + 'static,
+    ) {
+        self.hide.stop();
+        app.global::<Notice>().set_action("".into());
+        let serial = self.serial.get();
+        self.runtime.spawn(async move {
+            let result = undo.await;
+            let _ = slint::invoke_from_event_loop(move || {
+                with_undo(|undo| undo.taken_back(serial, result));
+            });
+        });
+    }
+
+    /// What the notice `serial` told of is taken back, or could not be.
+    fn taken_back(self: &Rc<Self>, serial: u64, result: Result<bool, String>) {
+        let Some(app) = self.app.upgrade() else {
+            return;
         };
-        match result {
-            Ok(true) => self.hide_notice(),
-            Ok(false) => self.show(
-                app,
-                shown,
-                UiMessage::plain("This can no longer be undone."),
-                "",
-                Some(ANSWER_NOTICE_FOR),
-            ),
-            Err(error) => self.show(
-                app,
-                shown,
-                UiMessage::detail("Could not undo: {}", error),
-                "",
-                Some(ANSWER_NOTICE_FOR),
-            ),
-        }
+        let message = match result {
+            Ok(true) => {
+                // Another notice may have taken its place.
+                if self.serial.get() == serial {
+                    self.hide_notice();
+                }
+                return;
+            }
+            Ok(false) => UiMessage::plain("This can no longer be undone."),
+            Err(error) => UiMessage::detail("Could not undo: {}", error),
+        };
+        self.show(&app, Shown::Note, message, "", Some(ANSWER_NOTICE_FOR));
     }
 
     /// A message left, or could not.
