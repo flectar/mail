@@ -206,6 +206,13 @@ export component MailView inherits FocusScope {
         if root.has_selected { reading-pane.focus-content(); }
     }
 
+    // The list follows the layout behind a message as well.
+    function follow-layout() {
+        list-pane.follow-layout();
+        if root.single-pane && root.compact-page == "message" { root.focus-reader(); }
+        else { root.focus-list(false); }
+    }
+
     // A single pane shows the message instead of the list.
     function show-message-page() {
         if root.single-pane {
@@ -275,8 +282,7 @@ export component MailView inherits FocusScope {
         // A new mail view starts at the top; an earlier view's offset is stale.
         TabsUi.list-offset = root.list-scroll-offset;
         TabsUi.list-near-end = root.list-near-end;
-        if root.single-pane && root.compact-page == "message" { root.focus-reader(); }
-        else { root.focus-list(false); }
+        root.follow-layout();
     }
     changed compact-page => {
         // Back at the list, its bars show again.
@@ -327,7 +333,7 @@ export component MailView inherits FocusScope {
             root.compact-page = "list";
             root.folders-open = false;
         }
-        list-pane.follow-layout();
+        root.follow-layout();
     }
     // Focus goes back to where Move to was opened from.
     private property <bool> move-picker-open: MovePickerUi.open;
@@ -336,10 +342,7 @@ export component MailView inherits FocusScope {
         if MovePickerUi.return-to == "reader" { root.focus-reader(); }
         else { root.focus-list(false); }
     }
-    changed compact => {
-        if root.single-pane && root.compact-page == "message" { root.focus-reader(); }
-        else { list-pane.follow-layout(); }
-    }
+    changed compact => { root.follow-layout(); }
 
         Rectangle {
             visible: root.active_view == "mail";
