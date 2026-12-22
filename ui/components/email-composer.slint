@@ -206,7 +206,7 @@ export component EmailComposer inherits Rectangle {
     callback body-edited(string, int, int, string);
     callback selection-changed(string, int, int);
     callback history-requested(string);
-    callback editor-pointer-event(float, float, string, bool, bool, bool, bool, float, float);
+    callback editor-pointer-event(float, float, string, bool, bool, bool, bool, bool, float, float);
     callback editor-key-event(string, bool, bool, bool, bool) -> bool;
     callback editor-layout-changed;
     callback search-contacts(string, int, bool);
@@ -1126,6 +1126,7 @@ export component EmailComposer inherits Rectangle {
                                     event.modifiers.shift,
                                     event.modifiers.alt,
                                     event.modifiers.meta,
+                                    event.touch-finger-id != 0,
                                     (editor-hit.absolute-position.x + self.mouse-x) / 1px,
                                     (editor-hit.absolute-position.y + self.mouse-y) / 1px,
                                 );

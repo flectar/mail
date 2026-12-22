@@ -36,6 +36,11 @@ thread_local! {
 #[cfg(desktop)]
 const WINDOW_OPEN_TIMEOUT: Duration = Duration::from_secs(3);
 
+/// How far, in logical pixels, a finger may wander from where it pressed
+/// before it drags: the editor's tap test and the reader's long press allow
+/// as much.
+const TOUCH_SLOP: f32 = 8.0;
+
 /// What every composer shares: the main window, the mail state and the
 /// user's templates.
 pub(super) struct Composers {
@@ -89,6 +94,10 @@ pub(super) struct ComposeSession {
     generation: Cell<u64>,
     pub(super) document: RefCell<RichComposeDocument>,
     pub(super) editor: RefCell<LazyComposeEditor>,
+    /// Where a finger pressed in the editor, while it's down.
+    touch_down: Cell<Option<(f32, f32)>>,
+    /// Whether the system's magnifier shows the text under a finger.
+    magnifying: Cell<bool>,
     contacts: RefCell<Vec<Address>>,
     contact_lookup: company_directory::Lookup,
     pub(super) intent: RefCell<ComposeIntent>,
@@ -945,6 +954,8 @@ impl Composers {
             generation: Cell::new(0),
             document: RefCell::default(),
             editor: RefCell::default(),
+            touch_down: Cell::new(None),
+            magnifying: Cell::new(false),
             contacts: RefCell::default(),
             contact_lookup: company_directory::Lookup::default(),
             intent: RefCell::default(),
@@ -2534,9 +2545,9 @@ impl ComposeSession {
         });
         let weak = self.reference();
         ui.on_editor_pointer_event(
-            move |x, y, kind, _control, shift, _alt, _meta, window_x, window_y| {
+            move |x, y, kind, _control, shift, _alt, _meta, touch, window_x, window_y| {
                 if let Some(session) = weak.upgrade() {
-                    session.pointer(x, y, &kind, shift, window_x, window_y);
+                    session.pointer(x, y, &kind, shift, touch, (window_x, window_y));
                 }
             },
         );
@@ -3557,25 +3568,17 @@ impl ComposeSession {
         true
     }
 
-    fn pointer(
-        &self,
-        x: f32,
-        y: f32,
-        kind: &str,
-        shift: bool,
-        window_x: f32,
-        window_y: f32,
-    ) {
+    /// A press, move or release in the editor at `x`, `y`, which is at
+    /// `window` in the window, by a finger when `touch`.
+    fn pointer(&self, x: f32, y: f32, kind: &str, shift: bool, touch: bool, window: (f32, f32)) {
         if kind == "down" {
             self.editor_pressed();
         }
         let Some(host) = self.host() else {
             return;
         };
-        let window_scale = host.window().scale_factor();
-        let moved = self.select_from_surface(
-            &host,
-            |editor, document, width, scale, style, preedit| {
+        let dragged =
+            self.select_from_surface(&host, |editor, document, width, scale, style, preedit| {
                 editor.handle_pointer(
                     document,
                     document.selection(),
@@ -3588,16 +3591,52 @@ impl ComposeSession {
                     kind,
                     shift,
                 )
-            },
-        );
+            });
+        self.magnify(&host, kind, touch, dragged, (x, y), window);
+    }
+
+    /// Shows the system's magnifier while a finger drags the selection, as
+    /// text fields do for touch: once the finger has left where it pressed,
+    /// until it lifts. A mouse or touchpad drag gets none.
+    fn magnify(
+        &self,
+        host: &HostRef,
+        kind: &str,
+        touch: bool,
+        dragged: bool,
+        (x, y): (f32, f32),
+        (window_x, window_y): (f32, f32),
+    ) {
         match kind {
-            "move" if moved => {
-                crate::platform::show_magnifier(window_x * window_scale, window_y * window_scale);
+            "down" => {
+                self.touch_down.set(touch.then_some((x, y)));
+                self.dismiss_magnifier();
             }
-            "up" | "cancel" | "down" => {
-                crate::platform::dismiss_magnifier();
+            "move" if dragged => {
+                let Some((down_x, down_y)) = self.touch_down.get() else {
+                    return;
+                };
+                if !self.magnifying.get()
+                    && (x - down_x).abs() <= TOUCH_SLOP
+                    && (y - down_y).abs() <= TOUCH_SLOP
+                {
+                    return;
+                }
+                self.magnifying.set(true);
+                let scale = host.window().scale_factor();
+                crate::platform::show_magnifier(window_x * scale, window_y * scale);
+            }
+            "up" | "cancel" => {
+                self.touch_down.set(None);
+                self.dismiss_magnifier();
             }
             _ => {}
+        }
+    }
+
+    fn dismiss_magnifier(&self) {
+        if self.magnifying.replace(false) {
+            crate::platform::dismiss_magnifier();
         }
     }
 
