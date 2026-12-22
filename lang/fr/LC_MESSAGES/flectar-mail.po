@@ -178,7 +178,7 @@ msgstr "Synchronisation des comptes"
 #: ui/address-books.slint
 msgctxt "address book"
 msgid "Default"
-msgstr "Défaut"
+msgstr "Par défaut"
 
 #: ui/address-books.slint ui/calendars.slint
 msgid "Shared"
@@ -2386,8 +2386,8 @@ msgid ""
 "{} needs to sign in again first. Choose Reconnect on its card, then add the "
 "mailbox."
 msgstr ""
-"{} doit d'abord se reconnecter. Choisissez Se reconnecter sur sa carte, puis "
-"ajoutez la boîte aux lettres."
+"{} doit d'abord se reconnecter. Choisissez Reconnecter le compte sur sa "
+"carte, puis ajoutez la boîte aux lettres."
 
 #: ui/app.slint
 msgid ""
@@ -2585,7 +2585,7 @@ msgstr "Agenda"
 
 #: ui/app.slint
 msgid "Choose a calendar before saving."
-msgstr "Choisissez un calendrier avant d'enregistrer."
+msgstr "Choisissez un agenda avant d'enregistrer."
 
 #: ui/app.slint ui/components/composer-controls.slint
 msgid "“{}” is not an email address."
@@ -4310,7 +4310,7 @@ msgstr[1] "{n} éléments"
 msgid "Queued operation #{}. Reconnect and review it in Transfers."
 msgstr ""
 "Opération n°{} en file d'attente. Reconnectez-vous et vérifiez-la dans "
-"Transferts."
+"Transferts de fichiers."
 
 #: ui/app.slint
 msgid ""
@@ -4664,7 +4664,7 @@ msgstr "Déplacer les messages sélectionnés vers les indésirables ?"
 
 #: ui/app.slint
 msgid "Permanently delete selected mail?"
-msgstr "Supprimer définitivement les messages sélectionnés ?"
+msgstr "Effacer définitivement les messages sélectionnés ?"
 
 #: ui/app.slint
 msgid "Mark selected mail as read?"
@@ -4831,7 +4831,7 @@ msgstr "Échec du démarrage de la boîte aux lettres"
 
 #: ui/app.slint
 msgid "Starting over"
-msgstr "Repartir de zéro"
+msgstr "Création d'une nouvelle base de données"
 
 #: ui/app.slint ui/dialogs/store-damage-dialog.slint
 msgid "Repairing the mail database"
@@ -4847,8 +4847,8 @@ msgid ""
 "damaged one. Keep the app open until it is done."
 msgstr ""
 "Flectar Mail crée une nouvelle base de données de messagerie à partir de ce "
-"qu'elle peut lire de la base endommagée. Gardez l'application ouverte "
-"jusqu'à la fin."
+"qu'il peut lire de la base endommagée. Gardez l'application ouverte jusqu'à "
+"la fin."
 
 #: ui/app.slint
 msgid ""
@@ -4988,7 +4988,7 @@ msgstr "Lecture des agendas…"
 #: ui/calendars.slint
 msgctxt "calendar"
 msgid "Default"
-msgstr "Défaut"
+msgstr "Par défaut"
 
 #: ui/calendars.slint
 msgid "No calendars"
@@ -5036,23 +5036,23 @@ msgstr "Annuler"
 
 #: ui/certificate-trust.slint
 msgid "{0}, trusted {1}, new {2}, changed"
-msgstr "{0}, approuvés {1}, nouveaux {2}, modifiés"
+msgstr "{0}, approuvé : {1}, nouveau : {2}, modifié"
 
 #: ui/certificate-trust.slint
 msgid "{0}, trusted {1}, new {2}"
-msgstr "{0}, approuvés {1}, nouveaux {2}"
+msgstr "{0}, approuvé : {1}, nouveau : {2}"
 
 #: ui/certificate-trust.slint
 msgid "Trusted"
-msgstr "Approuvés"
+msgstr "Approuvé"
 
 #: ui/certificate-trust.slint
 msgid "New"
-msgstr "Nouveaux"
+msgstr "Nouveau"
 
 #: ui/certificate-trust.slint
 msgid "The certificate of {}:{} changed"
-msgstr "Le certificat de {} :{} a changé"
+msgstr "Le certificat de {}:{} a changé"
 
 #: ui/certificate-trust.slint
 msgid "The certificate of {} is issued for other names"
@@ -5930,8 +5930,8 @@ msgid ""
 msgstr ""
 "Les agents peuvent enregistrer les fichiers joints aux messages en tant que "
 "nouveaux fichiers sur votre ordinateur. Ils ne remplacent jamais un fichier "
-"et n'enregistrent jamais dans des dossiers cachés ni dans des dossiers "
-"contenant des programmes."
+"et n'enregistrent jamais dans des dossiers cachés ni dans des dossiers qui "
+"lancent des programmes."
 
 #: ui/components/agent-access-page.slint
 msgid "Mark messages"
@@ -6203,8 +6203,8 @@ msgid ""
 "This calendar supports fewer reminders. Remove the extra reminders before "
 "saving."
 msgstr ""
-"Ce calendrier prend en charge moins de rappels. Supprimez les rappels en "
-"trop avant d'enregistrer."
+"Cet agenda prend en charge moins de rappels. Supprimez les rappels en trop "
+"avant d'enregistrer."
 
 #: ui/components/calendar-editor-extras.slint
 msgid "The formatted description is too large. Shorten it before saving."
@@ -6217,7 +6217,7 @@ msgid ""
 "The calendar's rich formatting could not be matched to its description. The "
 "description text is kept."
 msgstr ""
-"La mise en forme enrichie du calendrier n'a pas pu être associée à sa "
+"La mise en forme enrichie de l'agenda n'a pas pu être associée à sa "
 "description. Le texte de la description est conservé."
 
 #: ui/components/calendar-editor-extras.slint
@@ -6273,7 +6273,7 @@ msgstr "Toutes les semaines"
 
 #: ui/components/calendar-editor-extras.slint
 msgid "Every weekday"
-msgstr "Chaque jour de la semaine"
+msgstr "Du lundi au vendredi"
 
 #: ui/components/calendar-editor-extras.slint
 msgid "Every two weeks"
@@ -6305,7 +6305,7 @@ msgstr ""
 
 #: ui/components/calendar-editor-extras.slint
 msgid "Repeat every"
-msgstr "Répéter toutes les"
+msgstr "Répéter à intervalle de"
 
 #: ui/components/calendar-editor-extras.slint
 msgid "Repeat interval"
@@ -6345,7 +6345,7 @@ msgstr "Se répète toutes les deux semaines les jours sélectionnés."
 
 #: ui/components/calendar-editor-extras.slint
 msgid "On weekdays"
-msgstr "Les jours de semaine"
+msgstr "Jours de la semaine"
 
 #: ui/components/calendar-editor-extras.slint
 msgid "Day of the month"
@@ -6557,7 +6557,7 @@ msgstr "Ajouter un rappel"
 msgid ""
 "Other alarms from the calendar are kept unless you change the reminders."
 msgstr ""
-"Les autres alarmes du calendrier sont conservées sauf si vous modifiez les "
+"Les autres alarmes de l'agenda sont conservées sauf si vous modifiez les "
 "rappels."
 
 #: ui/components/calendar-editor-extras.slint
@@ -7928,7 +7928,7 @@ msgid ""
 "stays in your calendar."
 msgstr ""
 "Flectar Mail n'a pas pu confirmer que {} a envoyé cette annulation, "
-"l'événement reste donc dans votre calendrier."
+"l'événement reste donc dans votre agenda."
 
 #: ui/components/invitation-card.slint
 msgid ""
@@ -7936,7 +7936,7 @@ msgid ""
 "keeps its version."
 msgstr ""
 "Flectar Mail n'a pas pu confirmer que {} a envoyé cette mise à jour, votre "
-"calendrier conserve donc sa version."
+"agenda conserve donc sa version."
 
 #: ui/components/invitation-card.slint
 msgid "This message has one more event."
@@ -7998,16 +7998,16 @@ msgstr "Ajouter à l’agenda"
 #: ui/components/invitation-card.slint
 msgid "Add {n} event to calendar"
 msgid_plural "Add {n} events to calendar"
-msgstr[0] "Ajouter {n} événement au calendrier"
-msgstr[1] "Ajouter {n} événements au calendrier"
+msgstr[0] "Ajouter {n} événement à l'agenda"
+msgstr[1] "Ajouter {n} événements à l'agenda"
 
 #: ui/components/invitation-card.slint
 msgid "Cancel in calendar"
-msgstr "Annuler dans le calendrier"
+msgstr "Annuler dans l'agenda"
 
 #: ui/components/invitation-card.slint
 msgid "Update calendar"
-msgstr "Mettre à jour le calendrier"
+msgstr "Mettre à jour l'agenda"
 
 #: ui/components/kbd.slint
 msgctxt "Keyboard key"
@@ -10296,8 +10296,8 @@ msgid ""
 "Sync is paused for this calendar. Changes wait until you turn it back on in "
 "Settings."
 msgstr ""
-"La synchronisation de ce calendrier est en pause. Les modifications "
-"attendent que vous la réactiviez dans les Paramètres."
+"La synchronisation de cet agenda est en pause. Les modifications attendent "
+"que vous la réactiviez dans les Paramètres."
 
 #: ui/dialogs/calendar-event-dialog.slint
 msgid "FROM"
@@ -10441,10 +10441,10 @@ msgid ""
 "sends the name or address you type to Microsoft after two characters. "
 "Results stay separate from saved contacts."
 msgstr ""
-"Recherchez dans votre organisation depuis Contacts et lors de l'ajout de "
-"destinataires. Flectar Mail envoie à Microsoft le nom ou l'adresse que vous "
-"saisissez à partir de deux caractères. Les résultats restent distincts des "
-"contacts enregistrés."
+"Recherchez dans votre organisation depuis le Carnet d'adresses et lors de "
+"l'ajout de destinataires. Flectar Mail envoie à Microsoft le nom ou "
+"l'adresse que vous saisissez à partir de deux caractères. Les résultats "
+"restent distincts des contacts enregistrés."
 
 #: ui/dialogs/company-directory-dialog.slint
 msgid "Search by name or email"
@@ -12811,9 +12811,9 @@ msgid ""
 "People you know are those you've emailed or saved as contacts, if Flectar "
 "Mail can confirm the sender. That isn't possible in every account."
 msgstr ""
-"Les personnes que vous connaissez sont celles avec qui vous avez échangé des "
-"e-mails ou que vous avez enregistrées dans vos contacts, si Flectar Mail "
-"peut confirmer l'expéditeur. Ce n'est pas possible dans tous les comptes."
+"Les personnes que vous connaissez sont celles à qui vous avez écrit ou que "
+"vous avez enregistrées dans vos contacts, si Flectar Mail peut confirmer "
+"l'expéditeur. Ce n'est pas possible dans tous les comptes."
 
 #: ui/dialogs/settings-dialog.slint
 msgid "From everyone"
@@ -12975,8 +12975,8 @@ msgstr "Suivre votre région, où les semaines commencent le {}."
 #: ui/dialogs/settings-dialog.slint
 msgid "Weeks start on this day in the calendar, date pickers and message list."
 msgstr ""
-"Les semaines commencent ce jour dans le calendrier, les sélecteurs de date "
-"et la liste des messages."
+"Les semaines commencent ce jour dans l'agenda, les sélecteurs de date et la "
+"liste des messages."
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Show the window or quit Flectar Mail from the menu bar."
@@ -13483,8 +13483,8 @@ msgstr "Supprimer ce profil"
 #: ui/dialogs/settings-dialog.slint
 msgid "For Gmail with an app password, use Add mail account."
 msgstr ""
-"Pour Gmail avec un mot de passe d'application, utilisez Ajouter un compte de "
-"messagerie."
+"Pour Gmail avec un mot de passe d'application, utilisez Ajouter un compte e-"
+"mail."
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Add mail account"
@@ -13829,8 +13829,8 @@ msgstr "Erreur de synchronisation des contacts : {}"
 #: ui/dialogs/settings-dialog.slint
 msgid "Search Microsoft 365 in Contacts and when addressing mail."
 msgstr ""
-"Rechercher dans Microsoft 365 depuis Contacts et lors de l'ajout de "
-"destinataires."
+"Rechercher dans Microsoft 365 depuis le Carnet d'adresses et lors de l'ajout "
+"de destinataires."
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Find people in your Microsoft 365 organization."
@@ -14773,7 +14773,7 @@ msgstr "Supprimer {0}"
 #: ui/dialogs/shortcut-editor.slint
 msgid "Tab moves between controls, so it can't be a shortcut."
 msgstr ""
-"Tab déplace entre les contrôles, il ne peut donc pas être utilisé comme "
+"Tab passe d'un contrôle à l'autre, il ne peut donc pas être utilisé comme "
 "raccourci."
 
 #: ui/dialogs/shortcut-editor.slint
@@ -14784,14 +14784,14 @@ msgstr ""
 #: ui/dialogs/shortcut-editor.slint
 msgid "This key moves through lists and text. Try it with Command or Option."
 msgstr ""
-"Cette touche se déplace dans les listes et le texte. Essayez avec Command ou "
-"Option."
+"Cette touche sert à se déplacer dans les listes et le texte. Essayez avec "
+"Command ou Option."
 
 #: ui/dialogs/shortcut-editor.slint
 msgid "This key moves through lists and text. Try it with Ctrl or Alt."
 msgstr ""
-"Cette touche se déplace dans les listes et le texte. Essayez avec Ctrl ou "
-"Alt."
+"Cette touche sert à se déplacer dans les listes et le texte. Essayez avec "
+"Ctrl ou Alt."
 
 #: ui/dialogs/shortcut-editor.slint
 msgid "Text fields copy, cut, paste and select all with this key."
@@ -14885,8 +14885,8 @@ msgstr "Utiliser à la place"
 #: ui/dialogs/shortcut-editor.slint
 msgid "Keys of one character work only while Single-key shortcuts is on."
 msgstr ""
-"Les touches d'un seul caractère fonctionnent uniquement lorsque les "
-"raccourcis à touche unique sont activés."
+"Les touches d'un seul caractère fonctionnent uniquement lorsque « Raccourcis "
+"à une touche » est activé."
 
 #: ui/dialogs/shortcut-editor.slint ui/link-services.slint
 msgid "Turn on"
@@ -14909,10 +14909,10 @@ msgid ""
 "settings, contacts, rules and mail that is only on this device. It downloads "
 "the mail on your mail servers again."
 msgstr ""
-"Flectar Mail conserve ce qu'elle peut encore lire de la base de données "
+"Flectar Mail conserve ce qu'il peut encore lire de la base de données "
 "endommagée : comptes, paramètres, contacts, règles et messages présents "
-"uniquement sur cet appareil. Elle télécharge à nouveau les messages depuis "
-"vos serveurs de messagerie."
+"uniquement sur cet appareil. Il télécharge à nouveau les messages depuis vos "
+"serveurs de messagerie."
 
 #: ui/dialogs/store-damage-dialog.slint
 msgid ""
@@ -15736,7 +15736,7 @@ msgstr "Échoué"
 #: ui/file-words.slint
 msgctxt "where a change to stored files stands"
 msgid "Cancelled"
-msgstr "Annulée"
+msgstr "Annulé"
 
 #: ui/file-words.slint
 msgctxt ""
@@ -16398,9 +16398,9 @@ msgid ""
 "This account needs Full Access to the mailbox, and Send As to send from it. "
 "New permissions can take up to an hour to apply."
 msgstr ""
-"Ce compte a besoin d'un Accès complet à la boîte aux lettres et d'Envoyer en "
-"tant que pour envoyer depuis celle-ci. Les nouvelles autorisations peuvent "
-"mettre jusqu'à une heure à s'appliquer."
+"Ce compte a besoin de l'Accès complet à la boîte aux lettres, et de "
+"l'autorisation « Envoyer en tant que » pour envoyer depuis celle-ci. Les "
+"nouvelles autorisations peuvent mettre jusqu'à une heure à s'appliquer."
 
 #: ui/shared-mailboxes.slint
 msgid ""

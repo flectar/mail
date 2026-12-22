@@ -175,7 +175,7 @@ msgstr "Synchronisieren"
 #: ui/address-books.slint
 msgctxt "address book"
 msgid "Default"
-msgstr "Standardmäßig"
+msgstr "Standard"
 
 #: ui/address-books.slint ui/calendars.slint
 msgid "Shared"
@@ -2355,7 +2355,7 @@ msgid ""
 "Only work or school Outlook accounts and JMAP accounts open shared mailboxes."
 msgstr ""
 "Nur geschäftliche oder schulische Outlook-Konten und JMAP-Konten öffnen "
-"gemeinsam genutzte Postfächer."
+"freigegebene Postfächer."
 
 #: ui/app.slint
 msgid "That's this account's own address. Enter the shared mailbox's."
@@ -2380,8 +2380,8 @@ msgid ""
 "{} needs to sign in again first. Choose Reconnect on its card, then add the "
 "mailbox."
 msgstr ""
-"{} muss sich zuerst erneut anmelden. Wählen Sie auf seiner Karte Erneut "
-"verbinden und fügen Sie dann das Postfach hinzu."
+"{} muss sich zuerst erneut anmelden. Wählen Sie auf seiner Karte „Neu "
+"verbinden“ und fügen Sie dann das Postfach hinzu."
 
 #: ui/app.slint
 msgid ""
@@ -3006,7 +3006,7 @@ msgstr "Entfernte Bilder im Nachrichtentext und Absender-Favicons aktiviert."
 
 #: ui/app.slint
 msgid "Remote images blocked except for allowed senders."
-msgstr "Externe Bilder blockiert, außer von erlaubten Absendern."
+msgstr "Entfernte Bilder blockiert, außer von erlaubten Absendern."
 
 #: ui/app.slint
 msgid "Remote images blocked."
@@ -4798,7 +4798,7 @@ msgid ""
 "that domain."
 msgstr ""
 "Die Suche nach dem Exchange-Server von {} führte zu dieser Website, die "
-"nicht zu dieser Domäne gehört."
+"nicht zu dieser Domain gehört."
 
 #: ui/app.slint
 msgid "Send it only if your organization runs its Exchange Server there."
@@ -4975,7 +4975,7 @@ msgstr "Kalender werden gelesen…"
 #: ui/calendars.slint
 msgctxt "calendar"
 msgid "Default"
-msgstr "Standardmäßig"
+msgstr "Standard"
 
 #: ui/calendars.slint
 msgid "No calendars"
@@ -5023,11 +5023,11 @@ msgstr "Abbrechen"
 
 #: ui/certificate-trust.slint
 msgid "{0}, trusted {1}, new {2}, changed"
-msgstr "{0}, vertraut {1}, neu {2}, geändert"
+msgstr "{0}, vertrauenswürdig: {1}, neu: {2}, geändert"
 
 #: ui/certificate-trust.slint
 msgid "{0}, trusted {1}, new {2}"
-msgstr "{0}, vertraut {1}, neu {2}"
+msgstr "{0}, vertrauenswürdig: {1}, neu: {2}"
 
 #: ui/certificate-trust.slint
 msgid "Trusted"
@@ -6331,7 +6331,7 @@ msgstr "Wiederholt sich alle zwei Wochen an den ausgewählten Tagen."
 
 #: ui/components/calendar-editor-extras.slint
 msgid "On weekdays"
-msgstr "An Werktagen"
+msgstr "Wochentage"
 
 #: ui/components/calendar-editor-extras.slint
 msgid "Day of the month"
@@ -12392,7 +12392,7 @@ msgid ""
 msgstr ""
 "Allgemein Design Aussehen Palette App-Symbol Dock Taskleiste Starter Sprache "
 "Zeit Uhr 12-Stunden 24-Stunden Arbeitsbereich Layout Fenster rahmenlos "
-"Titelleiste Renderer Datenschutz externe Bilder erlaubte Absender Domains "
+"Titelleiste Renderer Datenschutz entfernte Bilder erlaubte Absender Domains "
 "Ausnahmen Synchronisierung Nachrichten gruppieren Datum Posteingang Tray "
 "Hintergrund Start Anmeldung Anmelden Download-Speicherort Ordner Anhänge "
 "speichern Tabs Unterhaltungen Threads Bewegung reduzieren Animation "
@@ -12831,8 +12831,8 @@ msgid ""
 "Links in mail open and copy without the codes senders add to track clicks, "
 "such as utm_source."
 msgstr ""
-"Links in E-Mails werden beim Öffnen und Kopieren ohne die Codes geöffnet, "
-"die Absender zum Nachverfolgen von Klicks hinzufügen, etwa utm_source."
+"Links in E-Mails werden ohne die Codes geöffnet und kopiert, die Absender "
+"zum Nachverfolgen von Klicks hinzufügen, etwa utm_source."
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Replies and forwards still go from the address the message reached."
@@ -13460,7 +13460,8 @@ msgstr "Profil löschen"
 
 #: ui/dialogs/settings-dialog.slint
 msgid "For Gmail with an app password, use Add mail account."
-msgstr "Verwenden Sie für Gmail mit einem App-Passwort E-Mail-Konto hinzufügen."
+msgstr ""
+"Verwenden Sie für Gmail mit einem App-Passwort „E-Mail-Konto hinzufügen“."
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Add mail account"
@@ -14862,8 +14863,8 @@ msgstr "Stattdessen verwenden"
 #: ui/dialogs/shortcut-editor.slint
 msgid "Keys of one character work only while Single-key shortcuts is on."
 msgstr ""
-"Tasten mit einem einzelnen Zeichen funktionieren nur, wenn Tastenkürzel mit "
-"einer Taste aktiviert sind."
+"Tasten mit einem einzelnen Zeichen funktionieren nur, wenn „Einzel-Tasten-"
+"Kürzel“ aktiviert ist."
 
 #: ui/dialogs/shortcut-editor.slint ui/link-services.slint
 msgid "Turn on"
@@ -14897,11 +14898,10 @@ msgid ""
 "that were scheduled or waiting to be sent. Flectar Mail Sync turns off on "
 "this device."
 msgstr ""
-"Später-Erinnerungen, Erinnerungen, Entwürfe, die nicht auf einem Server "
-"liegen, und Änderungen, die noch keinen Server erreicht haben, gehen "
-"verloren, und dieses Gerät sendet keine Nachrichten mehr, die geplant waren "
-"oder auf das Senden warteten. Flectar Mail Sync wird auf diesem Gerät "
-"deaktiviert."
+"Zurückstellungen, Erinnerungen, Entwürfe, die nicht auf einem Server liegen, "
+"und Änderungen, die noch keinen Server erreicht haben, gehen verloren, und "
+"dieses Gerät sendet keine Nachrichten mehr, die geplant waren oder auf das "
+"Senden warteten. Flectar Mail Sync wird auf diesem Gerät deaktiviert."
 
 #: ui/dialogs/store-damage-dialog.slint
 msgid "Flectar Mail quits now and starts over when you open it again."
@@ -15489,7 +15489,7 @@ msgstr[1] "{n} Stunden"
 #: ui/file-words.slint
 msgctxt "kind of file"
 msgid "Folder"
-msgstr "Verzeichnis"
+msgstr "Ordner"
 
 #: ui/file-words.slint
 msgctxt "kind of file"
@@ -15639,7 +15639,7 @@ msgstr "Verschieben"
 #: ui/file-words.slint
 msgctxt "a change to stored files, in the list of transfers"
 msgid "Copy"
-msgstr "Duplizieren"
+msgstr "Kopieren"
 
 #: ui/file-words.slint
 msgctxt "a change to stored files, in the list of transfers"
@@ -15649,7 +15649,7 @@ msgstr "In einen anderen Speicher kopieren"
 #: ui/file-words.slint
 msgctxt "a change to stored files, in the list of transfers"
 msgid "Delete"
-msgstr "Entfernen"
+msgstr "Löschen"
 
 #: ui/file-words.slint
 msgctxt "a change to stored files, in the list of transfers"
@@ -18095,7 +18095,7 @@ msgstr ""
 
 #: ui/views/onboarding-view.slint
 msgid "Leave blank to find it with Autodiscover from your email domain."
-msgstr "Leer lassen, um es mit Autodiscover aus Ihrer E-Mail-Domäne zu finden."
+msgstr "Leer lassen, um es mit Autodiscover aus Ihrer E-Mail-Domain zu finden."
 
 #: ui/window-chrome.slint
 msgid "Restore"

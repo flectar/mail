@@ -171,7 +171,7 @@ msgstr "Synkroniser"
 #: ui/address-books.slint
 msgctxt "address book"
 msgid "Default"
-msgstr "Forvalgt"
+msgstr "Standard"
 
 #: ui/address-books.slint ui/calendars.slint
 msgid "Shared"
@@ -3914,7 +3914,7 @@ msgid ""
 "shows an error, your organization's administrator may need to set up Flectar "
 "Mail first."
 msgstr ""
-"Fuldfør logind i din browser, eller vælg Annuller her. Hvis loginsiden viser "
+"Fuldfør logind i din browser, eller vælg Annullér her. Hvis loginsiden viser "
 "en fejl, skal din organisations administrator muligvis opsætte Flectar Mail "
 "først."
 
@@ -4885,7 +4885,7 @@ msgstr "Læser kalenderne…"
 #: ui/calendars.slint
 msgctxt "calendar"
 msgid "Default"
-msgstr "Forvalgt"
+msgstr "Standard"
 
 #: ui/calendars.slint
 msgid "No calendars"
@@ -4933,11 +4933,11 @@ msgstr "Annullér"
 
 #: ui/certificate-trust.slint
 msgid "{0}, trusted {1}, new {2}, changed"
-msgstr "{0}, betroet {1}, nye {2}, ændret"
+msgstr "{0}, betroet: {1}, ny: {2}, ændret"
 
 #: ui/certificate-trust.slint
 msgid "{0}, trusted {1}, new {2}"
-msgstr "{0}, betroet {1}, nye {2}"
+msgstr "{0}, betroet: {1}, ny: {2}"
 
 #: ui/certificate-trust.slint
 msgid "Trusted"
@@ -5413,7 +5413,7 @@ msgid ""
 "when they quote your message."
 msgstr ""
 "Tilføjer den standardmæssige “-- ”-linje, som lader mailapps udelade din "
-"signatur, når de citerer din meddelelse."
+"signatur, når de citerer din besked."
 
 #: ui/components/account-mail-preferences.slint
 msgid "Message format"
@@ -6169,7 +6169,7 @@ msgid ""
 "This series has separately changed events. Its existing repeating pattern is "
 "preserved."
 msgstr ""
-"Denne serie har begivenheder, der er ændret separat. Dets eksisterende "
+"Denne serie har begivenheder, der er ændret separat. Dens eksisterende "
 "gentagelsesmønster bevares."
 
 #: ui/components/calendar-editor-extras.slint
@@ -6214,7 +6214,7 @@ msgstr "Gentages hver anden uge på de valgte dage."
 
 #: ui/components/calendar-editor-extras.slint
 msgid "On weekdays"
-msgstr "På hverdage"
+msgstr "Ugedage"
 
 #: ui/components/calendar-editor-extras.slint
 msgid "Day of the month"
@@ -7800,8 +7800,8 @@ msgstr ""
 #: ui/components/invitation-card.slint
 msgid "This message has one more event."
 msgid_plural "This message has {n} more events."
-msgstr[0] "Denne meddelelse har endnu en begivenhed."
-msgstr[1] "Denne meddelelse har {n} flere begivenheder."
+msgstr[0] "Denne besked har endnu en begivenhed."
+msgstr[1] "Denne besked har {n} flere begivenheder."
 
 #: ui/components/invitation-card.slint
 msgid "{} has answered again since."
@@ -8924,7 +8924,7 @@ msgstr "Vis mere"
 
 #: ui/components/sidebar.slint
 msgid "Labels Gmail's label list doesn't show"
-msgstr "Etiketter, som Gmails etiketliste ikke viser"
+msgstr "Labels, som Gmails labelliste ikke viser"
 
 #: ui/components/sidebar.slint
 msgid "Mailboxes kept under More"
@@ -11120,7 +11120,8 @@ msgstr ""
 
 #: ui/dialogs/link-warning-dialog.slint
 msgid "Sites rarely use numeric addresses, and scams often do."
-msgstr "Websteder bruger sjældent numeriske adresser, og svindel gør ofte."
+msgstr ""
+"Websteder bruger sjældent numeriske adresser, men svindel gør det ofte."
 
 #: ui/dialogs/link-warning-dialog.slint
 msgid ""
@@ -11969,7 +11970,7 @@ msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Include Spam and Trash in account unread counts"
-msgstr "Medtag spam og Papirkurv i kontos ulæste-tællere"
+msgstr "Medtag Spam og Papirkurv i kontoens antal ulæste"
 
 #: ui/dialogs/settings-dialog.slint
 msgid "spam trash unread count collapsed account badge exclude"
@@ -12112,8 +12113,8 @@ msgid ""
 "first day of week start calendar date pickers message list sunday monday "
 "saturday"
 msgstr ""
-"første dag i ugen ugestart kalender datovælger meddelelsesliste søndag "
-"mandag lørdag"
+"første dag i ugen ugestart kalender datovælger beskedliste søndag mandag "
+"lørdag"
 
 #: ui/dialogs/settings-dialog.slint
 msgid "System integration"
@@ -12372,7 +12373,7 @@ msgid ""
 "sidebar icons of one color."
 msgstr ""
 "Omarchy viser farverne fra systemets tema med firkantede hjørner og ikoner i "
-"én farve i sidepanelet."
+"én farve i sidebjælken."
 
 #: ui/dialogs/settings-dialog.slint
 msgid "This look couldn't start. Install Flectar Mail again to repair it."
@@ -12719,7 +12720,7 @@ msgstr "Følg din region, hvor uger starter på {}."
 #: ui/dialogs/settings-dialog.slint
 msgid "Weeks start on this day in the calendar, date pickers and message list."
 msgstr ""
-"Ugerne starter på denne dag i kalenderen, datovælgerne og meddelelseslisten."
+"Ugerne starter på denne dag i kalenderen, datovælgerne og beskedlisten."
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Show the window or quit Flectar Mail from the menu bar."
@@ -13483,7 +13484,7 @@ msgstr "Delte postkasser"
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Mailboxes your organization shares with you, such as a team's"
-msgstr "Postkasser, som din organisation deler med dig, f.eks. en teams"
+msgstr "Postkasser, som din organisation deler med dig, f.eks. et teams"
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Add…"
@@ -15295,7 +15296,7 @@ msgstr "{0} – {1}"
 #: ui/file-words.slint
 msgctxt "a change to stored files, in the list of transfers"
 msgid "Upload"
-msgstr "Uploade"
+msgstr "Upload"
 
 #: ui/file-words.slint
 msgctxt "a change to stored files, in the list of transfers"
@@ -15330,7 +15331,7 @@ msgstr "Kopiér til et andet lager"
 #: ui/file-words.slint
 msgctxt "a change to stored files, in the list of transfers"
 msgid "Delete"
-msgstr "Fjern"
+msgstr "Slet"
 
 #: ui/file-words.slint
 msgctxt "a change to stored files, in the list of transfers"
@@ -15864,11 +15865,11 @@ msgstr ""
 "kræver. Den tilbyder en ældre type, DHE-nøgleudveksling, som nuværende "
 "standarder ikke længere tillader, fordi en klient normalt ikke kan "
 "kontrollere dens parametre. Flectar Mail har kontrolleret denne servers "
-"parametre på forhånd. Din mail og adgangskode forbliver krypteret, også over "
-"for nogen, der senere får serverens private nøgle, men forbindelsen mangler "
-"nogle beskyttelser fra nuværende kryptering. Tillad det kun for denne "
-"server. Flectar Mail skifter selv tilbage til nuværende kryptering, når "
-"serveren understøtter det."
+"parametre på forhånd. Din mail og adgangskode forbliver krypterede, også "
+"over for nogen, der senere får serverens private nøgle, men forbindelsen "
+"mangler nogle beskyttelser fra nuværende kryptering. Tillad det kun for "
+"denne server. Flectar Mail skifter selv tilbage til nuværende kryptering, "
+"når serveren understøtter det."
 
 #: ui/older-encryption.slint
 msgid "Allow for this server"
@@ -15932,7 +15933,7 @@ msgid ""
 "Subdomains stay blocked."
 msgstr ""
 "Tillad kun denne adresse eller alle på {} på alle dine konti. Underdomæner "
-"forbliver blokeret."
+"forbliver blokerede."
 
 #: ui/remote-images.slint
 msgid "Loading images can tell senders when you read their mail."
@@ -16041,7 +16042,7 @@ msgid ""
 "Open a mailbox your organization shares with you, such as a team's address. "
 "It signs in with this account."
 msgstr ""
-"Åbn en postkasse, som din organisation deler med dig, f.eks. en teams "
+"Åbn en postkasse, som din organisation deler med dig, f.eks. et teams "
 "adresse. Den logger ind med denne konto."
 
 #: ui/shared-mailboxes.slint
@@ -16049,7 +16050,7 @@ msgid ""
 "This account needs Full Access to the mailbox, and Send As to send from it. "
 "New permissions can take up to an hour to apply."
 msgstr ""
-"Denne konto skal have fuld adgang til postkassen og Send som for at sende "
+"Denne konto skal have fuld adgang til postkassen og “Send som” for at sende "
 "fra den. Nye tilladelser kan tage op til en time om at træde i kraft."
 
 #: ui/shared-mailboxes.slint

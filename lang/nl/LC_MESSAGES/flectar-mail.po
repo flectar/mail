@@ -2335,7 +2335,7 @@ msgid ""
 "Only work or school Outlook accounts and JMAP accounts open shared mailboxes."
 msgstr ""
 "Alleen Outlook-accounts voor werk of school en JMAP-accounts kunnen gedeelde "
-"mailboxen openen."
+"postbussen openen."
 
 #: ui/app.slint
 msgid "That's this account's own address. Enter the shared mailbox's."
@@ -2389,21 +2389,21 @@ msgid ""
 "The server doesn't share a mailbox at {} with {}. Check the address, or ask "
 "the server's administrator to share it."
 msgstr ""
-"De server deelt geen mailbox op {} met {}. Controleer het adres of vraag de "
+"De server deelt geen postbus op {} met {}. Controleer het adres of vraag de "
 "beheerder van de server om deze te delen."
 
 #: ui/app.slint
 msgid ""
 "The server doesn't share a mailbox at {} with this account. It shares {}."
-msgstr "De server deelt geen mailbox op {} met dit account. Hij deelt {}."
+msgstr "De server deelt geen postbus op {} met dit account. Hij deelt {}."
 
 #: ui/app.slint
 msgid ""
 "The server shares {} with this account but doesn't let it send from that "
 "mailbox. Ask the server's administrator to allow sending from it."
 msgstr ""
-"De server deelt {} met dit account, maar laat het niet vanaf die mailbox "
-"verzenden. Vraag de beheerder van de server om verzenden vanaf die mailbox "
+"De server deelt {} met dit account, maar laat het niet vanaf die postbus "
+"verzenden. Vraag de beheerder van de server om verzenden vanaf die postbus "
 "toe te staan."
 
 #: ui/app.slint
@@ -4778,7 +4778,7 @@ msgstr "Opstarten van postbus mislukt"
 
 #: ui/app.slint
 msgid "Starting over"
-msgstr "Opnieuw beginnen"
+msgstr "Bezig met opnieuw beginnen"
 
 #: ui/app.slint ui/dialogs/store-damage-dialog.slint
 msgid "Repairing the mail database"
@@ -6205,7 +6205,7 @@ msgstr "Wekelijks"
 
 #: ui/components/calendar-editor-extras.slint
 msgid "Every weekday"
-msgstr "Elke dag van de week"
+msgstr "Elke werkdag"
 
 #: ui/components/calendar-editor-extras.slint
 msgid "Every two weeks"
@@ -6277,7 +6277,7 @@ msgstr "Herhaalt elke twee weken op de geselecteerde dagen."
 
 #: ui/components/calendar-editor-extras.slint
 msgid "On weekdays"
-msgstr "Op werkdagen"
+msgstr "Dagen van de week"
 
 #: ui/components/calendar-editor-extras.slint
 msgid "Day of the month"
@@ -6333,17 +6333,17 @@ msgstr "Voorlaatste"
 #: ui/components/calendar-editor-extras.slint
 msgctxt "monthly weekday ordinal"
 msgid "Third last"
-msgstr "Derde laatste"
+msgstr "Op twee na laatste"
 
 #: ui/components/calendar-editor-extras.slint
 msgctxt "monthly weekday ordinal"
 msgid "Fourth last"
-msgstr "Vierde laatste"
+msgstr "Op drie na laatste"
 
 #: ui/components/calendar-editor-extras.slint
 msgctxt "monthly weekday ordinal"
 msgid "Fifth last"
-msgstr "Vijfde laatste"
+msgstr "Op vier na laatste"
 
 #: ui/components/calendar-editor-extras.slint
 msgid "Week of the month"
@@ -9859,7 +9859,7 @@ msgid ""
 "or go to Settings → Sync. Choose Enter code and type the code below."
 msgstr ""
 "Kies op je andere apparaat Synchroniseren met een ander apparaat op het "
-"welkomstscherm of ga naar Instellingen → Synchroniseren. Kies Code invoeren "
+"welkomstscherm of ga naar Instellingen → Synchronisatie. Kies Code invoeren "
 "en typ de onderstaande code."
 
 #: ui/device-sync.slint
@@ -9918,7 +9918,7 @@ msgid ""
 "device."
 msgstr ""
 "Open op je andere apparaat Flectar Mail en ga naar Instellingen → "
-"Synchroniseren → Apparaat toevoegen."
+"Synchronisatie → Een apparaat toevoegen."
 
 #: ui/device-sync.slint
 msgid ""
@@ -10197,7 +10197,7 @@ msgstr "Locatie"
 msgid "Saved only on this device. Not synced to a calendar server."
 msgstr ""
 "Alleen op dit apparaat opgeslagen. Niet gesynchroniseerd met een "
-"agendaservern."
+"agendaserver."
 
 #: ui/dialogs/calendar-event-dialog.slint
 msgid ""
@@ -10281,7 +10281,7 @@ msgstr "Afspraken die vanzelf zijn gewijzigd, behouden die wijzigingen."
 
 #: ui/dialogs/calendar-event-dialog.slint
 msgid "Discard event changes?"
-msgstr "Wijzigingen van de afspraak negeren?"
+msgstr "Wijzigingen van de afspraak verwerpen?"
 
 #: ui/dialogs/calendar-event-dialog.slint
 msgid "The event has not been saved."
@@ -10289,7 +10289,7 @@ msgstr "De afspraak is niet opgeslagen."
 
 #: ui/dialogs/calendar-event-dialog.slint
 msgid "Discard changes"
-msgstr "Wijzigingen negeren"
+msgstr "Wijzigingen verwerpen"
 
 #: ui/dialogs/calendar-event-dialog.slint
 msgid "Keep editing"
@@ -14612,7 +14612,8 @@ msgstr "{0} verwijderen"
 #: ui/dialogs/shortcut-editor.slint
 msgid "Tab moves between controls, so it can't be a shortcut."
 msgstr ""
-"Tab verplaatst tussen bedieningselementen en kan dus geen sneltoets zijn."
+"Met Tab ga je van het ene naar het andere bedieningselement, dus Tab kan "
+"geen sneltoets zijn."
 
 #: ui/dialogs/shortcut-editor.slint
 msgid "Esc cancels and closes, so it can't be a shortcut."
@@ -14621,13 +14622,13 @@ msgstr "Esc annuleert en sluit en kan dus geen sneltoets zijn."
 #: ui/dialogs/shortcut-editor.slint
 msgid "This key moves through lists and text. Try it with Command or Option."
 msgstr ""
-"Deze toets verplaatst door lijsten en tekst. Probeer het met Command of "
+"Met deze toets ga je door lijsten en tekst. Probeer hem met Command of "
 "Option."
 
 #: ui/dialogs/shortcut-editor.slint
 msgid "This key moves through lists and text. Try it with Ctrl or Alt."
 msgstr ""
-"Deze toets verplaatst door lijsten en tekst. Probeer het met Ctrl of Alt."
+"Met deze toets ga je door lijsten en tekst. Probeer hem met Ctrl of Alt."
 
 #: ui/dialogs/shortcut-editor.slint
 msgid "Text fields copy, cut, paste and select all with this key."
@@ -14756,7 +14757,7 @@ msgid ""
 "that were scheduled or waiting to be sent. Flectar Mail Sync turns off on "
 "this device."
 msgstr ""
-"Snoozes, herinneringen, concepten die niet op een server staan en "
+"Uitstel van e-mail, herinneringen, concepten die niet op een server staan en "
 "wijzigingen die nog geen server hebben bereikt, gaan verloren, en dit "
 "apparaat verzendt niet langer berichten die gepland stonden of op verzending "
 "wachtten. Flectar Mail Sync wordt op dit apparaat uitgeschakeld."
@@ -15491,7 +15492,7 @@ msgstr "Verplaatsen"
 #: ui/file-words.slint
 msgctxt "a change to stored files, in the list of transfers"
 msgid "Copy"
-msgstr "Dupliceren"
+msgstr "Kopiëren"
 
 #: ui/file-words.slint
 msgctxt "a change to stored files, in the list of transfers"
@@ -16199,7 +16200,7 @@ msgstr "Geen overeenkomende afzenders of domeinen."
 
 #: ui/remote-images.slint
 msgid "Import…"
-msgstr "Import…"
+msgstr "Importeren…"
 
 #: ui/remote-images.slint
 msgid "Export…"
@@ -16222,18 +16223,18 @@ msgid ""
 "This account needs Full Access to the mailbox, and Send As to send from it. "
 "New permissions can take up to an hour to apply."
 msgstr ""
-"Dit account heeft Volledige toegang tot de postbus nodig en Verzenden als om "
-"ervanuit te verzenden. Nieuwe machtigingen kunnen tot een uur duren voordat "
-"ze van kracht worden."
+"Dit account heeft Volledige toegang tot de postbus nodig, en „Verzenden als” "
+"om ervanuit te verzenden. Nieuwe machtigingen kunnen tot een uur duren "
+"voordat ze van kracht worden."
 
 #: ui/shared-mailboxes.slint
 msgid ""
 "Type the address your server shares the mailbox under, such as a team's. The "
 "server must let this account change it and send from it."
 msgstr ""
-"Voer het adres in waaronder je server de mailbox deelt, bijvoorbeeld dat van "
-"een team. De server moet dit account toestaan het te wijzigen en vanaf dat "
-"adres te verzenden."
+"Voer het adres in waaronder je server de postbus deelt, bijvoorbeeld dat van "
+"een team. De server moet dit account toestaan die postbus te wijzigen en "
+"ervanuit te verzenden."
 
 #: ui/shared-mailboxes.slint
 msgid "Adding…"

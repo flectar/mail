@@ -4606,7 +4606,7 @@ msgstr[1] "{n} más solo se pueden comprobar una vez descargados sus cuerpos."
 
 #: ui/app.slint
 msgid "Undo takes it back."
-msgstr "Deshacer lo recupera."
+msgstr "Se puede deshacer."
 
 #: ui/app.slint
 msgid "Run rule"
@@ -4638,11 +4638,11 @@ msgstr "¿Marcar el correo seleccionado como no leído?"
 
 #: ui/app.slint
 msgid "Star selected mail?"
-msgstr "¿Poner una estrella al correo seleccionado?"
+msgstr "¿Destacar el correo seleccionado?"
 
 #: ui/app.slint
 msgid "Remove stars from selected mail?"
-msgstr "¿Quitar las estrellas del correo seleccionado?"
+msgstr "¿Quitar el destacado del correo seleccionado?"
 
 #: ui/app.slint
 msgid "Copy selected mail to {}?"
@@ -4698,11 +4698,11 @@ msgstr "Marcar como no leído"
 
 #: ui/app.slint
 msgid "Star"
-msgstr "Poner estrella"
+msgstr "Destacar"
 
 #: ui/app.slint
 msgid "Remove stars"
-msgstr "Quitar estrellas"
+msgstr "Quitar destacado"
 
 #: ui/app.slint ui/components/agent-access-page.slint
 #: ui/components/email-composer.slint ui/components/selectable-text.slint
@@ -4717,7 +4717,7 @@ msgstr "Añadir etiqueta"
 
 #: ui/app.slint
 msgid "Move"
-msgstr "Mover a"
+msgstr "Mover"
 
 #: ui/app.slint
 msgid "Replace changes made elsewhere?"
@@ -11872,7 +11872,7 @@ msgstr "5 minutos"
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Same as all accounts"
-msgstr "Igual que todas las cuentas"
+msgstr "Como todas las cuentas"
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Every 30 minutes"
@@ -12191,7 +12191,7 @@ msgstr "enviar mensajes nuevos desde cuenta remitente dirección"
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Sending"
-msgstr "Enviando"
+msgstr "Envío"
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Undo send"
@@ -12537,7 +12537,7 @@ msgstr "Elige los colores de fondo y de texto para leer los mensajes."
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Follow app theme"
-msgstr "Seguir el tema de la aplicación"
+msgstr "Tema de la aplicación"
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Use one neutral color for mailbox and folder icons."
@@ -12689,9 +12689,9 @@ msgid ""
 "When a sender asks to be notified that you read their message. Always send "
 "still asks when a request looks unusual or the sender can't be confirmed."
 msgstr ""
-"Cuando un remitente pide que se le avise de que leíste su mensaje. Enviar "
-"siempre también pregunta cuando una solicitud parece inusual o no se puede "
-"confirmar al remitente."
+"Cuando un remitente pide que se le avise de que leíste su mensaje. Incluso "
+"con «Enviar siempre», se te pregunta cuando la solicitud parece inusual o no "
+"se puede confirmar al remitente."
 
 #: ui/dialogs/settings-dialog.slint
 msgid ""
@@ -12708,7 +12708,7 @@ msgstr "De todos"
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Only from people I know"
-msgstr "Solo de personas que conozco"
+msgstr "Solo de conocidos"
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Only when I answer"
@@ -12853,7 +12853,7 @@ msgstr "Las horas se muestran como {}."
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Follow your region, which starts weeks on {}."
-msgstr "Sigue la convención de tu región (primer día: {})."
+msgstr "{}, según la convención de tu región."
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Weeks start on this day in the calendar, date pickers and message list."
@@ -12976,7 +12976,7 @@ msgstr "El modo GPU no está disponible en esta compilación."
 
 #: ui/dialogs/settings-dialog.slint
 msgid "CPU — Low Memory"
-msgstr "CPU — Bajo consumo de memoria"
+msgstr "CPU — Menos memoria"
 
 #: ui/dialogs/settings-dialog.slint
 msgid "GPU — WGPU"
@@ -12984,8 +12984,7 @@ msgstr "GPU — WGPU"
 
 #: ui/dialogs/settings-dialog.slint
 msgid "GPU — WGPU could not start, so CPU — Low Memory is active."
-msgstr ""
-"No se pudo iniciar GPU — WGPU, así que se usa CPU — Bajo consumo de memoria."
+msgstr "No se pudo iniciar GPU — WGPU, así que se usa CPU — Menos memoria."
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Restart required. Your current renderer is still active."
@@ -12997,7 +12996,7 @@ msgstr "Activo: GPU — WGPU"
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Active: CPU — Low Memory"
-msgstr "Activo: CPU — Bajo consumo de memoria"
+msgstr "Activo: CPU — Menos memoria"
 
 #: ui/dialogs/settings-dialog.slint
 msgid ""
@@ -13566,7 +13565,7 @@ msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Provider default"
-msgstr "Predeterminado del proveedor"
+msgstr "Según el proveedor"
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Server saves a copy"

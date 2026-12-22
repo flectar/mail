@@ -476,11 +476,11 @@ msgstr ""
 
 #: ui/app-icon.slint ui/calendars.slint ui/components/composer-actions.slint
 msgid "Orange"
-msgstr "Оранжевая"
+msgstr "Оранжевый"
 
 #: ui/app-icon.slint
 msgid "Graphite"
-msgstr "Графитовая"
+msgstr "Графитовый"
 
 #: ui/app-icon.slint ui/components/theme-editor.slint
 #: ui/dialogs/settings-dialog.slint
@@ -495,12 +495,12 @@ msgstr "Синий"
 #: ui/app-icon.slint ui/calendars.slint ui/components/composer-actions.slint
 #: ui/components/theme-editor.slint ui/views/mail-reading-pane.slint
 msgid "Green"
-msgstr "Зелёная"
+msgstr "Зелёный"
 
 #: ui/app-icon.slint ui/calendars.slint ui/components/composer-actions.slint
 #: ui/components/theme-editor.slint ui/views/mail-reading-pane.slint
 msgid "Purple"
-msgstr "Фиолетовая"
+msgstr "Фиолетовый"
 
 #: ui/app.slint
 msgctxt "abbreviated month in a date"
@@ -907,7 +907,7 @@ msgstr "Ни один аккаунт не отправляет почту"
 
 #: ui/app.slint
 msgid "Account you're viewing"
-msgstr "Просматриваемая учётная запись"
+msgstr "Текущая учётная запись"
 
 #: ui/app.slint
 msgid "{n} interaction"
@@ -4619,7 +4619,7 @@ msgstr[2] "Ещё {n} можно проверить только после за
 
 #: ui/app.slint
 msgid "Undo takes it back."
-msgstr "Отмена вернёт его."
+msgstr "Это можно отменить."
 
 #: ui/app.slint
 msgid "Run rule"
@@ -4655,11 +4655,11 @@ msgstr "Пометить выбранные письма звёздочкой?"
 
 #: ui/app.slint
 msgid "Remove stars from selected mail?"
-msgstr "Снять звёздочки с выбранных писем?"
+msgstr "Убрать звёздочки с выбранных писем?"
 
 #: ui/app.slint
 msgid "Copy selected mail to {}?"
-msgstr "Скопировать выбранные письма в {}?"
+msgstr "Копировать выбранные письма в папку «{}»?"
 
 #: ui/app.slint
 msgid "Add the label {} to selected mail?"
@@ -4667,35 +4667,35 @@ msgstr "Добавить метку {} к выбранным письмам?"
 
 #: ui/app.slint
 msgid "Move selected mail to {}?"
-msgstr "Переместить выбранные письма в {}?"
+msgstr "Переместить выбранные письма в папку «{}»?"
 
 #: ui/app.slint
 msgid "This affects one conversation in this list."
 msgid_plural "This affects {} conversations in this list."
-msgstr[0] "Это затронет одну переписку в этом списке."
+msgstr[0] "Это затронет {} переписку в этом списке."
 msgstr[1] "Это затронет {} переписки в этом списке."
 msgstr[2] "Это затронет {} переписок в этом списке."
 
 #: ui/app.slint
 msgid "This affects one message in this list."
 msgid_plural "This affects {} messages in this list."
-msgstr[0] "Это затронет одно сообщение в этом списке."
-msgstr[1] "Это затронет {} сообщения в этом списке."
-msgstr[2] "Это затронет {} сообщений в этом списке."
+msgstr[0] "Это затронет {} письмо в этом списке."
+msgstr[1] "Это затронет {} письма в этом списке."
+msgstr[2] "Это затронет {} писем в этом списке."
 
 #: ui/app.slint
 msgid "This affects one conversation in {1}."
 msgid_plural "This affects {0} conversations in {1}."
-msgstr[0] "Это затронет одну переписку в {1}."
-msgstr[1] "Это затронет {0} переписки в {1}."
-msgstr[2] "Это затронет {0} переписок в {1}."
+msgstr[0] "Это затронет {0} переписку в списке «{1}»."
+msgstr[1] "Это затронет {0} переписки в списке «{1}»."
+msgstr[2] "Это затронет {0} переписок в списке «{1}»."
 
 #: ui/app.slint
 msgid "This affects one message in {1}."
 msgid_plural "This affects {0} messages in {1}."
-msgstr[0] "Это затронет одно сообщение в {1}."
-msgstr[1] "Это затронет {0} сообщения в {1}."
-msgstr[2] "Это затронет {0} сообщений в {1}."
+msgstr[0] "Это затронет {0} письмо в списке «{1}»."
+msgstr[1] "Это затронет {0} письма в списке «{1}»."
+msgstr[2] "Это затронет {0} писем в списке «{1}»."
 
 #: ui/app.slint ui/components/rule-editor.slint
 #: ui/dialogs/unsubscribe-dialog.slint ui/shortcuts.slint
@@ -5806,7 +5806,7 @@ msgid ""
 msgstr ""
 "Позвольте ИИ-приложениям на этом устройстве, например ассистенту или "
 "локальной модели, читать вашу почту через Model Context Protocol (MCP). Сам "
-"Flectar Mail не использует ИИ."
+"Flectar Mail не запускает ИИ."
 
 #: ui/components/agent-access-page.slint
 msgid ""
@@ -5816,7 +5816,7 @@ msgid ""
 msgstr ""
 "Позвольте ИИ-приложениям на этом компьютере, например настольному ассистенту "
 "или локальной модели, читать вашу почту через Model Context Protocol (MCP). "
-"Сам Flectar Mail не использует ИИ."
+"Сам Flectar Mail не запускает ИИ."
 
 #: ui/components/agent-access-page.slint
 msgid "Let AI agents read your mail"
@@ -5959,10 +5959,10 @@ msgid ""
 "Flectar Mail starts or AI agents are turned on, and only apps on this device "
 "can use it."
 msgstr ""
-"Используйте этот адрес в приложении MCP на этом устройстве, которое "
-"поддерживает Streamable HTTP. Не закрывайте Flectar Mail, пока работает "
-"агент. Адрес меняется при каждом запуске Flectar Mail или включении ИИ-"
-"агентов, и использовать его могут только приложения на этом устройстве."
+"Укажите этот адрес в приложении MCP с поддержкой Streamable HTTP на этом "
+"устройстве. Не закрывайте Flectar Mail, пока работает агент. Адрес меняется "
+"при каждом запуске Flectar Mail и при каждом включении ИИ-агентов, и "
+"использовать его могут только приложения на этом устройстве."
 
 #: ui/components/agent-access-page.slint
 msgid ""
@@ -9162,11 +9162,11 @@ msgstr "По умолчанию"
 
 #: ui/components/theme-editor.slint ui/views/mail-reading-pane.slint
 msgid "Teal"
-msgstr "Бирюзовая"
+msgstr "Бирюзовый"
 
 #: ui/components/theme-editor.slint
 msgid "Custom"
-msgstr "Своя"
+msgstr "Своя палитра"
 
 #: ui/components/theme-editor.slint
 msgid "Custom palette"
@@ -11865,7 +11865,7 @@ msgstr "3 месяца"
 
 #: ui/dialogs/settings-dialog.slint
 msgid "6 months · Recommended"
-msgstr "6 месяцев · Рекомендуется"
+msgstr "6 мес. · Рекомендуется"
 
 #: ui/dialogs/settings-dialog.slint
 msgid "1 year"
@@ -13022,8 +13022,8 @@ msgid ""
 "Saving an attachment asks where to put it, starting in the folder your "
 "system suggests."
 msgstr ""
-"При сохранении вложения приложение спрашивает, куда его поместить, и "
-"открывает папку, предложенную системой."
+"Приложение спросит, куда сохранить вложение, и откроет папку, предложенную "
+"системой."
 
 #: ui/dialogs/settings-dialog.slint
 msgid ""
@@ -13582,7 +13582,7 @@ msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Provider default"
-msgstr "По умолчанию для провайдера"
+msgstr "Зависит от провайдера"
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Server saves a copy"
@@ -14618,7 +14618,7 @@ msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Remove all"
-msgstr "Удалить все"
+msgstr "Удалить всех"
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Reset all shortcuts?"
@@ -16104,10 +16104,11 @@ msgstr ""
 "Он предлагает устаревший тип — обмен ключами DHE, который современные "
 "стандарты больше не допускают, поскольку клиент обычно не может проверить "
 "его параметры. Flectar Mail заранее проверил параметры этого сервера. Ваша "
-"почта и пароль остаются зашифрованными, в том числе для того, кто позже "
-"получит закрытый ключ сервера, но соединению не хватает некоторых защит "
-"современного шифрования. Разрешите это только для этого сервера. Flectar "
-"Mail сам вернётся к современному шифрованию, как только сервер его поддержит."
+"почта и пароль остаются защищёнными шифрованием, в том числе от того, кто "
+"позже получит закрытый ключ сервера, но соединению не хватает некоторых "
+"средств защиты современного шифрования. Разрешите это только для этого "
+"сервера. Flectar Mail сам вернётся к современному шифрованию, как только "
+"сервер его поддержит."
 
 #: ui/older-encryption.slint
 msgid "Allow for this server"
@@ -16215,9 +16216,9 @@ msgstr "Разрешённые отправители ({})"
 #: ui/remote-images.slint
 msgid "Add this to your allowed senders?"
 msgid_plural "Add these {n} to your allowed senders?"
-msgstr[0] "Добавить этот адрес в разрешённые отправители?"
-msgstr[1] "Добавить эти {n} в разрешённые отправители?"
-msgstr[2] "Добавить эти {n} в разрешённые отправители?"
+msgstr[0] "Добавить {n} запись в список разрешённых отправителей?"
+msgstr[1] "Добавить {n} записи в список разрешённых отправителей?"
+msgstr[2] "Добавить {n} записей в список разрешённых отправителей?"
 
 #: ui/remote-images.slint
 msgid ""
@@ -16276,7 +16277,7 @@ msgstr "Экспорт…"
 
 #: ui/remote-images.slint
 msgid "Remove all…"
-msgstr "Удалить все…"
+msgstr "Удалить всех…"
 
 #: ui/shared-mailboxes.slint
 msgid ""

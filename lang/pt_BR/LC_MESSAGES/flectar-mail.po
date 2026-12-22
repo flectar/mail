@@ -179,7 +179,7 @@ msgstr "Sincronização"
 #: ui/address-books.slint
 msgctxt "address book"
 msgid "Default"
-msgstr "Predefinido"
+msgstr "Padrão"
 
 #: ui/address-books.slint ui/calendars.slint
 msgid "Shared"
@@ -887,7 +887,7 @@ msgstr "(evento sem título)"
 
 #: ui/app.slint
 msgid "Recovered mail"
-msgstr "Correio recuperado"
+msgstr "E-mails recuperados"
 
 #: ui/app.slint
 msgctxt "title of a collapsible section in a message"
@@ -2792,9 +2792,9 @@ msgid ""
 "The mail database on this device is damaged. Mail on your mail servers is "
 "not affected. A repair keeps everything the database holds."
 msgstr ""
-"O banco de dados de correio neste dispositivo está danificado. O correio nos "
-"seus servidores de correio não é afetado. Um reparo mantém tudo o que o "
-"banco de dados contém."
+"O banco de dados de e-mails neste dispositivo está danificado. Os e-mails "
+"nos seus servidores de e-mail não são afetados. Um reparo mantém tudo o que "
+"o banco de dados contém."
 
 #: ui/app.slint
 msgid "Local storage startup failed."
@@ -3736,11 +3736,11 @@ msgid ""
 "to read, write and send mail?"
 msgstr ""
 "Os anexos grandes de {} precisam de um rascunho no Microsoft 365. Permitir "
-"que o Flectar Mail leia, escreva e envie correio?"
+"que o Flectar Mail leia, escreva e envie e-mails?"
 
 #: ui/app.slint
 msgid "Finish signing in to {} in your browser to send your queued mail."
-msgstr "Conclua o login em {} no seu navegador para enviar o correio na fila."
+msgstr "Conclua o login em {} no seu navegador para enviar os e-mails na fila."
 
 #: ui/app.slint
 msgid ""
@@ -4136,7 +4136,7 @@ msgid ""
 "Google app password instead."
 msgstr ""
 "O Gmail não pode fazer login com o Google nesta cópia do aplicativo. "
-"Adicione-o com uma senha de app do Google."
+"Adicione-o com uma senha de aplicativo do Google."
 
 #: ui/app.slint
 msgid "Choose Gmail or Outlook OAuth."
@@ -4245,8 +4245,8 @@ msgstr "Processando · {}"
 #: ui/app.slint
 msgid "{n} attachment · synchronized mail"
 msgid_plural "{n} attachments · synchronized mail"
-msgstr[0] "{n} anexo · correio sincronizado"
-msgstr[1] "{n} anexos · correio sincronizado"
+msgstr[0] "{n} anexo · e-mails sincronizados"
+msgstr[1] "{n} anexos · e-mails sincronizados"
 
 #: ui/app.slint
 msgid "{n} item · search covers this folder"
@@ -4322,7 +4322,7 @@ msgstr ""
 
 #: ui/app.slint
 msgid "Mail is still starting. Try again shortly."
-msgstr "O correio ainda está iniciando. Tente novamente em instantes."
+msgstr "O e-mail ainda está iniciando. Tente novamente em instantes."
 
 #: ui/app.slint
 msgid "Enter file sizes as whole bytes between 0 and 4294967295."
@@ -4600,47 +4600,47 @@ msgstr "Executar regra"
 
 #: ui/app.slint
 msgid "Archive selected mail?"
-msgstr "Arquivar o correio selecionado?"
+msgstr "Arquivar os e-mails selecionados?"
 
 #: ui/app.slint
 msgid "Move selected mail to Trash?"
-msgstr "Mover o correio selecionado para a Lixeira?"
+msgstr "Mover os e-mails selecionados para a Lixeira?"
 
 #: ui/app.slint
 msgid "Move selected mail to Spam?"
-msgstr "Mover o correio selecionado para Spam?"
+msgstr "Mover os e-mails selecionados para Spam?"
 
 #: ui/app.slint
 msgid "Permanently delete selected mail?"
-msgstr "Excluir permanentemente o correio selecionado?"
+msgstr "Excluir definitivamente os e-mails selecionados?"
 
 #: ui/app.slint
 msgid "Mark selected mail as read?"
-msgstr "Marcar o correio selecionado como lido?"
+msgstr "Marcar os e-mails selecionados como lidos?"
 
 #: ui/app.slint
 msgid "Mark selected mail as unread?"
-msgstr "Marcar o correio selecionado como não lido?"
+msgstr "Marcar os e-mails selecionados como não lidos?"
 
 #: ui/app.slint
 msgid "Star selected mail?"
-msgstr "Marcar o correio selecionado com estrela?"
+msgstr "Marcar os e-mails selecionados com estrela?"
 
 #: ui/app.slint
 msgid "Remove stars from selected mail?"
-msgstr "Remover as estrelas do correio selecionado?"
+msgstr "Remover as estrelas dos e-mails selecionados?"
 
 #: ui/app.slint
 msgid "Copy selected mail to {}?"
-msgstr "Copiar o correio selecionado para {}?"
+msgstr "Copiar os e-mails selecionados para {}?"
 
 #: ui/app.slint
 msgid "Add the label {} to selected mail?"
-msgstr "Adicionar o rótulo {} ao correio selecionado?"
+msgstr "Adicionar o marcador {} aos e-mails selecionados?"
 
 #: ui/app.slint
 msgid "Move selected mail to {}?"
-msgstr "Mover o correio selecionado para {}?"
+msgstr "Mover os e-mails selecionados para {}?"
 
 #: ui/app.slint
 msgid "This affects one conversation in this list."
@@ -4780,7 +4780,7 @@ msgstr "Recomeçando"
 
 #: ui/app.slint ui/dialogs/store-damage-dialog.slint
 msgid "Repairing the mail database"
-msgstr "Reparando o banco de dados de correio"
+msgstr "Reparando o banco de dados de e-mails"
 
 #: ui/app.slint
 msgid "Flectar Mail could not open local storage"
@@ -4791,7 +4791,7 @@ msgid ""
 "Flectar Mail is making a new mail database from what it can read of the "
 "damaged one. Keep the app open until it is done."
 msgstr ""
-"O Flectar Mail está criando um novo banco de dados de correio a partir do "
+"O Flectar Mail está criando um novo banco de dados de e-mails a partir do "
 "que consegue ler do danificado. Mantenha o aplicativo aberto até terminar."
 
 #: ui/app.slint
@@ -4799,7 +4799,7 @@ msgid ""
 "Flectar Mail is rebuilding the mail database from everything it holds. Keep "
 "the app open until it is done."
 msgstr ""
-"O Flectar Mail está reconstruindo o banco de dados de correio a partir de "
+"O Flectar Mail está reconstruindo o banco de dados de e-mails a partir de "
 "tudo o que ele contém. Mantenha o aplicativo aberto até terminar."
 
 #: ui/app.slint
@@ -4808,7 +4808,7 @@ msgid ""
 "did not start over. Close other apps that use Flectar Mail's data, then "
 "start over again."
 msgstr ""
-"Outra coisa neste dispositivo está com o banco de dados de correio aberto, "
+"Outra coisa neste dispositivo está com o banco de dados de e-mails aberto, "
 "por isso o Flectar Mail não recomeçou. Feche os outros aplicativos que usam "
 "os dados do Flectar Mail e recomece novamente."
 
@@ -4818,7 +4818,7 @@ msgid ""
 "and this device has no room for it. Free up space on this device, then start "
 "over again."
 msgstr ""
-"Recomeçar grava um novo banco de dados de correio antes de substituir o "
+"Recomeçar grava um novo banco de dados de e-mails antes de substituir o "
 "danificado, e este dispositivo não tem espaço para isso. Libere espaço neste "
 "dispositivo e recomece novamente."
 
@@ -4827,7 +4827,7 @@ msgid ""
 "Something stopped Flectar Mail from starting over. The mail database is as "
 "it was. Copy the diagnostics for support."
 msgstr ""
-"Algo impediu o Flectar Mail de recomeçar. O banco de dados de correio ficou "
+"Algo impediu o Flectar Mail de recomeçar. O banco de dados de e-mails ficou "
 "como estava. Copie os diagnósticos para o suporte."
 
 #: ui/app.slint
@@ -4836,9 +4836,9 @@ msgid ""
 "it. Flectar Mail left the database as it is. Mail on your mail servers is "
 "not affected. Starting over makes a new database from what can still be read."
 msgstr ""
-"Parte do banco de dados de correio não pode ser lida, e um reparo perderia o "
-"que há nela. O Flectar Mail deixou o banco de dados como estava. O correio "
-"nos seus servidores de correio não é afetado. Recomeçar cria um novo banco "
+"Parte do banco de dados de e-mails não pode ser lida, e um reparo perderia o "
+"que há nela. O Flectar Mail deixou o banco de dados como estava. Os e-mails "
+"nos seus servidores de e-mail não são afetados. Recomeçar cria um novo banco "
 "de dados a partir do que ainda pode ser lido."
 
 #: ui/app.slint
@@ -4847,7 +4847,7 @@ msgid ""
 "did not repair it. Close other apps that use Flectar Mail's data, then "
 "repair again."
 msgstr ""
-"Outra coisa neste dispositivo está com o banco de dados de correio aberto, "
+"Outra coisa neste dispositivo está com o banco de dados de e-mails aberto, "
 "por isso o Flectar Mail não o reparou. Feche os outros aplicativos que usam "
 "os dados do Flectar Mail e repare novamente."
 
@@ -4857,7 +4857,7 @@ msgid ""
 "damaged one, and this device has no room for it. Free up space on this "
 "device, then repair again."
 msgstr ""
-"Um reparo grava uma nova cópia do banco de dados de correio antes de "
+"Um reparo grava uma nova cópia do banco de dados de e-mails antes de "
 "substituir o danificado, e este dispositivo não tem espaço para isso. Libere "
 "espaço neste dispositivo e repare novamente."
 
@@ -4866,7 +4866,7 @@ msgid ""
 "Something stopped the repair. Flectar Mail left the mail database as it is. "
 "Copy the diagnostics for support."
 msgstr ""
-"Algo interrompeu o reparo. O Flectar Mail deixou o banco de dados de correio "
+"Algo interrompeu o reparo. O Flectar Mail deixou o banco de dados de e-mails "
 "como estava. Copie os diagnósticos para o suporte."
 
 #: ui/app.slint
@@ -4928,7 +4928,7 @@ msgstr "Lendo os calendários…"
 #: ui/calendars.slint
 msgctxt "calendar"
 msgid "Default"
-msgstr "Predefinido"
+msgstr "Padrão"
 
 #: ui/calendars.slint
 msgid "No calendars"
@@ -4976,11 +4976,11 @@ msgstr "Cancelar"
 
 #: ui/certificate-trust.slint
 msgid "{0}, trusted {1}, new {2}, changed"
-msgstr "{0}, confiável em {1}, novo em {2}, alterado"
+msgstr "{0}, confiável: {1}, novo: {2}, alterado"
 
 #: ui/certificate-trust.slint
 msgid "{0}, trusted {1}, new {2}"
-msgstr "{0}, confiável em {1}, novo em {2}"
+msgstr "{0}, confiável: {1}, novo: {2}"
 
 #: ui/certificate-trust.slint
 msgid "Trusted"
@@ -5007,7 +5007,7 @@ msgid ""
 msgstr ""
 "O servidor apresenta um certificado diferente daquele em que você confiou, e "
 "ele não foi emitido para {}. Seu provedor pode tê-lo renovado, ou alguém "
-"pode estar se passando pelo servidor para ler seu correio e sua senha. "
+"pode estar se passando pelo servidor para ler seus e-mails e sua senha. "
 "Confie nele somente se seu provedor confirmar que seus servidores o usam."
 
 #: ui/certificate-trust.slint
@@ -5018,9 +5018,9 @@ msgid ""
 "confirms that its servers use this certificate."
 msgstr ""
 "De resto, o certificado é válido, mas foi emitido para outros nomes. Ele "
-"pode pertencer à empresa que hospeda seu correio, ou alguém pode estar se "
-"passando pelo servidor para ler seu correio e sua senha. Confie nele somente "
-"se seu provedor confirmar que seus servidores usam este certificado."
+"pode pertencer à empresa que hospeda seus e-mails, ou alguém pode estar se "
+"passando pelo servidor para ler seus e-mails e sua senha. Confie nele "
+"somente se seu provedor confirmar que seus servidores usam este certificado."
 
 #: ui/certificate-trust.slint
 msgid "Issued for"
@@ -5459,7 +5459,7 @@ msgid ""
 "Adds the standard “-- ” line, which lets mail apps leave your signature out "
 "when they quote your message."
 msgstr ""
-"Adiciona a linha padrão “-- ”, que permite aos aplicativos de correio omitir "
+"Adiciona a linha padrão “-- ”, que permite aos aplicativos de e-mail omitir "
 "sua assinatura ao citar sua mensagem."
 
 #: ui/components/account-mail-preferences.slint
@@ -6270,7 +6270,7 @@ msgstr "Repete-se a cada duas semanas nos dias selecionados."
 
 #: ui/components/calendar-editor-extras.slint
 msgid "On weekdays"
-msgstr "Nos dias úteis"
+msgstr "Dias da semana"
 
 #: ui/components/calendar-editor-extras.slint
 msgid "Day of the month"
@@ -9909,7 +9909,7 @@ msgid ""
 "device."
 msgstr ""
 "No seu outro dispositivo, abra o Flectar Mail e vá em Configurações → "
-"Sincronização → Adicionar um dispositivo."
+"Sincronização → Adicionar dispositivo."
 
 #: ui/device-sync.slint
 msgid ""
@@ -10793,10 +10793,10 @@ msgid ""
 "Thunderbird profile export or prefs.js, a Flectar Mail backup, or mail saved "
 "as .mbox, .eml or .msg files."
 msgstr ""
-"Este não é um arquivo de configurações exportado nem um arquivo de correio "
+"Este não é um arquivo de configurações exportado nem um arquivo de e-mail "
 "compatível. Escolha um arquivo .k9s, uma exportação de perfil do Thunderbird "
-"ou prefs.js, um backup do Flectar Mail, ou e-mails salvos como arquivos "
-".mbox, .eml ou .msg."
+"ou prefs.js, um backup do Flectar Mail, ou e-mails salvos como "
+"arquivos .mbox, .eml ou .msg."
 
 #: ui/dialogs/import-dialog.slint
 msgid "The file is damaged: {}"
@@ -12341,7 +12341,7 @@ msgid ""
 "dock taskbar background app refresh low power mode battery saver window new "
 "window conversation"
 msgstr ""
-"notificações alertas sons área de trabalho novo correio não lidas contagem "
+"notificações alertas sons área de trabalho novo e-mail não lidas contagem "
 "indicador ícone do aplicativo dock barra de tarefas segundo plano "
 "atualização do aplicativo modo de pouca energia economia de bateria janela "
 "nova janela conversa"
@@ -12671,7 +12671,7 @@ msgid ""
 "People you know are those you've emailed or saved as contacts, if Flectar "
 "Mail can confirm the sender. That isn't possible in every account."
 msgstr ""
-"Pessoas que você conhece são aquelas com quem você já trocou e-mails ou que "
+"Pessoas que você conhece são aquelas para quem você já enviou e-mails ou que "
 "salvou como contatos, se o Flectar Mail conseguir confirmar o remetente. "
 "Isso não é possível em todas as contas."
 
@@ -12706,7 +12706,7 @@ msgid ""
 "Links in mail open and copy without the codes senders add to track clicks, "
 "such as utm_source."
 msgstr ""
-"Os links no correio abrem e copiam sem os códigos que os remetentes "
+"Os links nos e-mails abrem e copiam sem os códigos que os remetentes "
 "adicionam para rastrear cliques, como utm_source."
 
 #: ui/dialogs/settings-dialog.slint
@@ -13335,7 +13335,7 @@ msgstr "Excluir perfil"
 
 #: ui/dialogs/settings-dialog.slint
 msgid "For Gmail with an app password, use Add mail account."
-msgstr "Para o Gmail com senha de app, use Adicionar conta de e-mail."
+msgstr "Para o Gmail com senha de aplicativo, use Adicionar conta de e-mail."
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Add mail account"
@@ -13956,7 +13956,7 @@ msgstr "Atalhos de uma tecla"
 #: ui/dialogs/settings-dialog.slint
 msgid "Act on mail with one key, such as A to archive or S to star."
 msgstr ""
-"Aja no correio com uma tecla, como A para arquivar ou S para marcar com "
+"Aja nos e-mails com uma tecla, como A para arquivar ou S para marcar com "
 "estrela."
 
 #: ui/dialogs/settings-dialog.slint
@@ -14597,8 +14597,8 @@ msgid ""
 "here, remove it and add it again with a Google app password."
 msgstr ""
 "O Gmail não pode fazer login com o Google nesta cópia do aplicativo. Para "
-"usar esta conta aqui, remova-a e adicione-a novamente com uma senha de app "
-"do Google."
+"usar esta conta aqui, remova-a e adicione-a novamente com uma senha de "
+"aplicativo do Google."
 
 #: ui/dialogs/shortcut-editor.slint
 msgid "Remove {0}"
@@ -14606,7 +14606,8 @@ msgstr "Remover {0}"
 
 #: ui/dialogs/shortcut-editor.slint
 msgid "Tab moves between controls, so it can't be a shortcut."
-msgstr "A tecla Tab se move entre controles, por isso não pode ser um atalho."
+msgstr ""
+"A tecla Tab passa de um controle a outro, por isso não pode ser um atalho."
 
 #: ui/dialogs/shortcut-editor.slint
 msgid "Esc cancels and closes, so it can't be a shortcut."
@@ -14712,8 +14713,8 @@ msgstr "Usar em vez disso"
 #: ui/dialogs/shortcut-editor.slint
 msgid "Keys of one character work only while Single-key shortcuts is on."
 msgstr ""
-"Teclas de um caractere só funcionam enquanto “Atalhos de tecla única” "
-"estiver ativado."
+"Teclas de um caractere só funcionam enquanto “Atalhos de uma tecla” estiver "
+"ativado."
 
 #: ui/dialogs/shortcut-editor.slint ui/link-services.slint
 msgid "Turn on"
@@ -14727,7 +14728,7 @@ msgstr[1] "O arquivo danificado permanece neste dispositivo por até {n} dias."
 
 #: ui/dialogs/store-damage-dialog.slint
 msgid "Start over with a new mail database?"
-msgstr "Recomeçar com um novo banco de dados de correio?"
+msgstr "Recomeçar com um novo banco de dados de e-mails?"
 
 #: ui/dialogs/store-damage-dialog.slint
 msgid ""
@@ -14736,8 +14737,8 @@ msgid ""
 "the mail on your mail servers again."
 msgstr ""
 "O Flectar Mail mantém o que ainda consegue ler do banco de dados danificado: "
-"contas, configurações, contatos, regras e correio que está apenas neste "
-"dispositivo. Ele baixa novamente o correio dos seus servidores de correio."
+"contas, configurações, contatos, regras e e-mails que estão apenas neste "
+"dispositivo. Ele baixa novamente os e-mails dos seus servidores de e-mail."
 
 #: ui/dialogs/store-damage-dialog.slint
 msgid ""
@@ -14846,10 +14847,10 @@ msgid "{n} rule is turned off because a folder or a label it uses is gone."
 msgid_plural ""
 "{n} rules are turned off because a folder or a label they use is gone."
 msgstr[0] ""
-"{n} regra está desativada porque uma pasta ou um rótulo que ela usa "
+"{n} regra está desativada porque uma pasta ou um marcador que ela usa "
 "desapareceu."
 msgstr[1] ""
-"{n} regras estão desativadas porque uma pasta ou um rótulo que elas usam "
+"{n} regras estão desativadas porque uma pasta ou um marcador que elas usam "
 "desapareceu."
 
 #: ui/dialogs/store-damage-dialog.slint
@@ -14898,7 +14899,7 @@ msgstr "Não foi possível reparar o banco de dados de arquivos"
 
 #: ui/dialogs/store-damage-dialog.slint
 msgid "The mail database could not be repaired"
-msgstr "Não foi possível reparar o banco de dados de correio"
+msgstr "Não foi possível reparar o banco de dados de e-mails"
 
 #: ui/dialogs/store-damage-dialog.slint
 msgid "The calendar database is damaged"
@@ -14910,14 +14911,14 @@ msgstr "O banco de dados de arquivos está danificado"
 
 #: ui/dialogs/store-damage-dialog.slint
 msgid "The mail database is damaged"
-msgstr "O banco de dados de correio está danificado"
+msgstr "O banco de dados de e-mails está danificado"
 
 #: ui/dialogs/store-damage-dialog.slint
 msgid ""
 "Something else on this device has the mail database open, so Flectar Mail "
 "did not start over."
 msgstr ""
-"Outra coisa neste dispositivo está com o banco de dados de correio aberto, "
+"Outra coisa neste dispositivo está com o banco de dados de e-mails aberto, "
 "por isso o Flectar Mail não recomeçou."
 
 #: ui/dialogs/store-damage-dialog.slint
@@ -14925,7 +14926,7 @@ msgid ""
 "Starting over writes a new mail database before it replaces the damaged one, "
 "and this device has no room for it."
 msgstr ""
-"Recomeçar grava um novo banco de dados de correio antes de substituir o "
+"Recomeçar grava um novo banco de dados de e-mails antes de substituir o "
 "danificado, e este dispositivo não tem espaço para isso."
 
 #: ui/dialogs/store-damage-dialog.slint
@@ -14933,7 +14934,7 @@ msgid ""
 "Something stopped Flectar Mail from starting over. The mail database is as "
 "it was."
 msgstr ""
-"Algo impediu o Flectar Mail de recomeçar. O banco de dados de correio ficou "
+"Algo impediu o Flectar Mail de recomeçar. O banco de dados de e-mails ficou "
 "como estava."
 
 #: ui/dialogs/store-damage-dialog.slint
@@ -14964,7 +14965,7 @@ msgid ""
 "Flectar Mail left the database as it is."
 msgstr ""
 "Parte do banco de dados não pode ser lida, e um reparo perderia o que há "
-"nele. O Flectar Mail deixou o banco de dados como estava."
+"nela. O Flectar Mail deixou o banco de dados como estava."
 
 #: ui/dialogs/store-damage-dialog.slint
 msgid ""
@@ -14989,8 +14990,8 @@ msgid ""
 "Flectar Mail found damage in its mail database on this device. Some mail may "
 "not show or save until it is repaired."
 msgstr ""
-"O Flectar Mail encontrou danos no banco de dados de correio deste "
-"dispositivo. Parte do correio pode não aparecer nem ser salva até que ele "
+"O Flectar Mail encontrou danos no banco de dados de e-mails deste "
+"dispositivo. Parte dos e-mails pode não aparecer nem ser salva até que ele "
 "seja reparado."
 
 #: ui/dialogs/store-damage-dialog.slint
@@ -15007,7 +15008,7 @@ msgstr "Libere espaço neste dispositivo e recomece novamente."
 msgid ""
 "Mail on your mail servers is not affected. Copy the diagnostics for support."
 msgstr ""
-"O correio nos seus servidores de correio não é afetado. Copie os "
+"Os e-mails nos seus servidores de e-mail não são afetados. Copie os "
 "diagnósticos para o suporte."
 
 #: ui/dialogs/store-damage-dialog.slint
@@ -15015,7 +15016,7 @@ msgid ""
 "Mail on your mail servers is not affected. Starting over makes a new "
 "database from what can still be read."
 msgstr ""
-"O correio nos seus servidores de correio não é afetado. Recomeçar cria um "
+"Os e-mails nos seus servidores de e-mail não são afetados. Recomeçar cria um "
 "novo banco de dados a partir do que ainda pode ser lido."
 
 #: ui/dialogs/store-damage-dialog.slint
@@ -15049,7 +15050,7 @@ msgid ""
 "Mail on your mail servers is not affected. A repair keeps everything the "
 "database holds."
 msgstr ""
-"O correio nos seus servidores de correio não é afetado. Um reparo mantém "
+"Os e-mails nos seus servidores de e-mail não são afetados. Um reparo mantém "
 "tudo o que o banco de dados contém."
 
 #: ui/dialogs/store-damage-dialog.slint
@@ -15072,27 +15073,27 @@ msgstr "O Flectar Mail recomeçou"
 
 #: ui/dialogs/store-damage-dialog.slint
 msgid "Flectar Mail starts over when it opens next"
-msgstr "O Flectar Mail recomeça quando abrir da próxima vez"
+msgstr "O Flectar Mail recomeça na próxima vez que for aberto"
 
 #: ui/dialogs/store-damage-dialog.slint
 msgid ""
 "Close Flectar Mail and open it again. It makes the new mail database before "
 "it shows your mail."
 msgstr ""
-"Feche o Flectar Mail e abra-o novamente. Ele cria o novo banco de dados de "
-"correio antes de mostrar seu correio."
+"Feche o Flectar Mail e abra-o novamente. Ele cria o novo banco de dados de e-"
+"mails antes de mostrar seus e-mails."
 
 #: ui/dialogs/store-damage-dialog.slint
 msgid ""
 "The mail database is new. Flectar Mail is downloading the mail on your mail "
 "servers again."
 msgstr ""
-"O banco de dados de correio é novo. O Flectar Mail está baixando novamente o "
-"correio dos seus servidores de correio."
+"O banco de dados de e-mails é novo. O Flectar Mail está baixando novamente "
+"os e-mails dos seus servidores de e-mail."
 
 #: ui/dialogs/store-damage-dialog.slint
 msgid "The mail database is new."
-msgstr "O banco de dados de correio é novo."
+msgstr "O banco de dados de e-mails é novo."
 
 #: ui/dialogs/store-damage-dialog.slint
 msgid "The calendar database is repaired"
@@ -15104,7 +15105,7 @@ msgstr "O banco de dados de arquivos foi reparado"
 
 #: ui/dialogs/store-damage-dialog.slint
 msgid "The mail database is repaired"
-msgstr "O banco de dados de correio foi reparado"
+msgstr "O banco de dados de e-mails foi reparado"
 
 #: ui/dialogs/store-damage-dialog.slint
 msgid "Repairing the calendar database"
@@ -15387,7 +15388,7 @@ msgstr "Áudio"
 #: ui/file-words.slint
 msgctxt "kind of file"
 msgid "Archive"
-msgstr "Arquivo"
+msgstr "Arquivo compactado"
 
 #: ui/file-words.slint
 msgctxt "kind of file"
@@ -15492,7 +15493,7 @@ msgstr "Copiar para outro espaço de armazenamento"
 #: ui/file-words.slint
 msgctxt "a change to stored files, in the list of transfers"
 msgid "Delete"
-msgstr "Remover"
+msgstr "Excluir"
 
 #: ui/file-words.slint
 msgctxt "a change to stored files, in the list of transfers"
@@ -15557,7 +15558,7 @@ msgstr "Falhou"
 #: ui/file-words.slint
 msgctxt "where a change to stored files stands"
 msgid "Cancelled"
-msgstr "Cancelada"
+msgstr "Cancelado"
 
 #: ui/file-words.slint
 msgctxt ""
@@ -16029,7 +16030,7 @@ msgstr ""
 "normalmente exige. Ele oferece um tipo mais antigo, a troca de chaves DHE, "
 "que os padrões atuais não permitem mais porque um cliente geralmente não "
 "consegue verificar seus parâmetros. O Flectar Mail verificou antecipadamente "
-"os parâmetros deste servidor. Seu correio e sua senha continuam "
+"os parâmetros deste servidor. Seus e-mails e sua senha continuam "
 "criptografados, inclusive contra alguém que depois obtenha a chave privada "
 "do servidor, mas a conexão não tem algumas proteções da criptografia atual. "
 "Permita isso apenas para este servidor. O Flectar Mail volta automaticamente "
@@ -16215,8 +16216,9 @@ msgid ""
 "This account needs Full Access to the mailbox, and Send As to send from it. "
 "New permissions can take up to an hour to apply."
 msgstr ""
-"Esta conta precisa de Acesso total à caixa de correio e de Enviar como para "
-"enviar a partir dela. Novas permissões podem levar até uma hora para valer."
+"Esta conta precisa de Acesso total à caixa de correio e da permissão “Enviar "
+"como” para enviar a partir dela. Novas permissões podem levar até uma hora "
+"para valer."
 
 #: ui/shared-mailboxes.slint
 msgid ""
@@ -16224,8 +16226,8 @@ msgid ""
 "server must let this account change it and send from it."
 msgstr ""
 "Digite o endereço sob o qual o seu servidor compartilha a caixa de correio, "
-"como o de uma equipe. O servidor precisa permitir que esta conta o altere e "
-"envie a partir dele."
+"como o de uma equipe. O servidor precisa permitir que esta conta a altere e "
+"envie a partir dela."
 
 #: ui/shared-mailboxes.slint
 msgid "Adding…"

@@ -4432,12 +4432,12 @@ msgstr "将所选邮件移到 {}？"
 #: ui/app.slint
 msgid "This affects one conversation in this list."
 msgid_plural "This affects {} conversations in this list."
-msgstr[0] "这会影响此列表中的一个会话。"
+msgstr[0] "这会影响此列表中的 {} 个会话。"
 
 #: ui/app.slint
 msgid "This affects one message in this list."
 msgid_plural "This affects {} messages in this list."
-msgstr[0] "这会影响此列表中的一封邮件。"
+msgstr[0] "这会影响此列表中的 {} 封邮件。"
 
 #: ui/app.slint
 msgid "This affects one conversation in {1}."
@@ -4841,7 +4841,7 @@ msgstr "无法显示路径的其余部分。"
 #: ui/certificate-trust.slint
 msgid ""
 "Trusting it also covers {}, if that server presents this same certificate."
-msgstr "如果该服务器提供相同的证书，信任它也将涵盖 {}。"
+msgstr "信任它也将涵盖 {}，前提是该服务器提供相同的证书。"
 
 #: ui/certificate-trust.slint
 msgid "Don't trust"
@@ -5591,7 +5591,7 @@ msgid ""
 "folders that start programs."
 msgstr ""
 "智能体可以将邮件附件作为新文件保存到您的电脑上。它们绝不会替换文件，也绝不会"
-"保存到隐藏文件夹或包含启动程序的文件夹中。"
+"保存到隐藏文件夹或会自动启动程序的文件夹中。"
 
 #: ui/components/agent-access-page.slint
 msgid "Mark messages"
@@ -5836,7 +5836,7 @@ msgstr "请选择 1 到 31 之间的日期，或每月的某个星期几。"
 
 #: ui/components/calendar-editor-extras.slint
 msgid "Enter a whole number from zero to four weeks before the event."
-msgstr "请输入 0 到 4 之间的整数（活动前几周）。"
+msgstr "请输入整数，提醒时间须在活动开始前 0 到 4 周之间。"
 
 #: ui/components/calendar-editor-extras.slint
 msgid ""
@@ -5966,7 +5966,7 @@ msgstr "在所选日期每两周重复一次。"
 
 #: ui/components/calendar-editor-extras.slint
 msgid "On weekdays"
-msgstr "在工作日"
+msgstr "星期几"
 
 #: ui/components/calendar-editor-extras.slint
 msgid "Day of the month"
@@ -6639,7 +6639,7 @@ msgstr "下划线"
 
 #: ui/components/composer-actions.slint
 msgid "Remove formatting"
-msgstr "清除格式"
+msgstr "移除格式"
 
 #: ui/components/composer-actions.slint
 msgid "Formatted text"
@@ -7623,7 +7623,7 @@ msgstr "Backspace"
 #: ui/components/kbd.slint
 msgctxt "Keyboard key"
 msgid "Insert"
-msgstr "插入"
+msgstr "Insert"
 
 #: ui/components/kbd.slint
 msgctxt "Keyboard key"
@@ -9906,7 +9906,7 @@ msgid ""
 "Results stay separate from saved contacts."
 msgstr ""
 "在联系人和撰写邮件时搜索您的组织。输入两个字符后，Flectar Mail 会将您输入的姓"
-"名或地址发送给 Microsoft。搜索结果与已保存的联系人分开保存。"
+"名或地址发送给 Microsoft。搜索结果与已保存的联系人分开显示。"
 
 #: ui/dialogs/company-directory-dialog.slint
 msgid "Search by name or email"
@@ -10046,8 +10046,8 @@ msgid ""
 "Delete “{}” and its contacts from the server, for everyone it's shared with "
 "too? Contacts also in another address book stay there. This can't be undone."
 msgstr ""
-"从服务器删除“{}”及其联系人，包括所有与之共享的人？同时位于其他通讯录中的联系"
-"人会保留在那里。此操作无法撤销。"
+"从服务器删除“{}”及其联系人，并且对所有共享用户也一并删除？同时位于其他通讯录"
+"中的联系人会保留在那里。此操作无法撤销。"
 
 #: ui/dialogs/folder-dialog.slint
 msgid ""
@@ -10061,7 +10061,8 @@ msgstr ""
 msgid ""
 "Delete “{}” and its events from the server, for everyone it's shared with "
 "too? This can't be undone."
-msgstr "从服务器删除“{}”及其活动，包括所有与之共享的人？此操作无法撤销。"
+msgstr ""
+"从服务器删除“{}”及其活动，并且对所有共享用户也一并删除？此操作无法撤销。"
 
 #: ui/dialogs/folder-dialog.slint
 msgid "Delete “{}” and its events from the server? This can't be undone."
@@ -10900,7 +10901,7 @@ msgid ""
 "localhost as its redirect URI. Leave the client secret blank."
 msgstr ""
 "在 Microsoft Entra 中为 Flectar Mail 注册桌面应用，并将 http://localhost 作为"
-"重定向 URI。客户端密码请留空。"
+"重定向 URI。客户端密钥请留空。"
 
 #: ui/dialogs/oauth-setup-dialog.slint
 msgid "Package name"
@@ -13971,7 +13972,7 @@ msgid ""
 "this device."
 msgstr ""
 "延后、提醒、未保存在服务器上的草稿以及尚未到达服务器的更改都会丢失，且此设备"
-"不再发送已计划或等待发送的邮件。Flectar Mail Sync 会在此设备上关闭。"
+"不再发送定时或等待发送的邮件。Flectar Mail Sync 会在此设备上关闭。"
 
 #: ui/dialogs/store-damage-dialog.slint
 msgid "Flectar Mail quits now and starts over when you open it again."
@@ -14008,7 +14009,9 @@ msgid ""
 msgid_plural ""
 "{n} messages were drafts or were waiting to be sent. They are in the folder "
 "{} and this device will not send them."
-msgstr[0] "{n} 封邮件是草稿或正在等待发送。它位于文件夹 {} 中，且此设备不会发送它。"
+msgstr[0] ""
+"{n} 封邮件是草稿或正在等待发送。这些邮件位于文件夹 {} 中，此设备不会发送它"
+"们。"
 
 #: ui/dialogs/store-damage-dialog.slint
 msgid ""
@@ -14017,13 +14020,14 @@ msgid ""
 msgid_plural ""
 "This device will not send {n} messages that were scheduled or waiting to be "
 "sent. They may still be in your drafts."
-msgstr[0] "此设备不会发送 {n} 封已计划或等待发送的邮件。它可能仍在您的草稿中。"
+msgstr[0] ""
+"此设备不会发送 {n} 封定时或等待发送的邮件。这些邮件可能仍在您的草稿箱中。"
 
 #: ui/dialogs/store-damage-dialog.slint
 msgid ""
 "Another device with Flectar Mail Sync may still send the messages you "
 "scheduled."
-msgstr "另一台启用了 Flectar Mail Sync 的设备仍可能发送您已计划的邮件。"
+msgstr "另一台启用了 Flectar Mail Sync 的设备仍可能发送您设定的定时邮件。"
 
 #: ui/dialogs/store-damage-dialog.slint
 msgid ""
@@ -14467,7 +14471,7 @@ msgstr[0] "{n} 小时"
 #: ui/file-words.slint
 msgctxt "kind of file"
 msgid "Folder"
-msgstr "目录"
+msgstr "文件夹"
 
 #: ui/file-words.slint
 msgctxt "kind of file"
@@ -14617,7 +14621,7 @@ msgstr "移动"
 #: ui/file-words.slint
 msgctxt "a change to stored files, in the list of transfers"
 msgid "Copy"
-msgstr "复制文件"
+msgstr "复制"
 
 #: ui/file-words.slint
 msgctxt "a change to stored files, in the list of transfers"
@@ -14627,7 +14631,7 @@ msgstr "复制到其他存储空间"
 #: ui/file-words.slint
 msgctxt "a change to stored files, in the list of transfers"
 msgid "Delete"
-msgstr "删除文件"
+msgstr "删除"
 
 #: ui/file-words.slint
 msgctxt "a change to stored files, in the list of transfers"
@@ -14682,17 +14686,17 @@ msgstr "已完成"
 #: ui/file-words.slint
 msgctxt "where a change to stored files stands"
 msgid "Needs review"
-msgstr "需要审核"
+msgstr "需要检查"
 
 #: ui/file-words.slint
 msgctxt "where a change to stored files stands"
 msgid "Failed"
-msgstr "已失败"
+msgstr "失败"
 
 #: ui/file-words.slint
 msgctxt "where a change to stored files stands"
 msgid "Cancelled"
-msgstr "已撤销"
+msgstr "已取消"
 
 #: ui/file-words.slint
 msgctxt ""
@@ -15151,7 +15155,7 @@ msgstr "允许此服务器使用"
 
 #: ui/older-encryption.slint
 msgid "Servers allowed older encryption"
-msgstr "已允许服务器使用较旧的加密"
+msgstr "已允许使用较旧加密的服务器"
 
 #: ui/older-encryption.slint
 msgid ""

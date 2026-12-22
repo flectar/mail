@@ -176,7 +176,7 @@ msgstr "Sincronizzazione"
 #: ui/address-books.slint
 msgctxt "address book"
 msgid "Default"
-msgstr "Di default"
+msgstr "Predefinita"
 
 #: ui/address-books.slint ui/calendars.slint
 msgid "Shared"
@@ -4791,7 +4791,7 @@ msgstr "Avvio della casella di posta non riuscito"
 
 #: ui/app.slint
 msgid "Starting over"
-msgstr "Ricomincia da capo"
+msgstr "Creazione di un nuovo database"
 
 #: ui/app.slint ui/dialogs/store-damage-dialog.slint
 msgid "Repairing the mail database"
@@ -4851,7 +4851,7 @@ msgid ""
 "it. Flectar Mail left the database as it is. Mail on your mail servers is "
 "not affected. Starting over makes a new database from what can still be read."
 msgstr ""
-"Parte del database della posta non può essere letto e una riparazione "
+"Parte del database della posta non può essere letta e una riparazione "
 "perderebbe il suo contenuto. Flectar Mail ha lasciato il database così "
 "com'è. La posta sui tuoi server di posta non è interessata. Ricominciando da "
 "capo si crea un nuovo database da ciò che può ancora essere letto."
@@ -4991,19 +4991,19 @@ msgstr "Annulla"
 
 #: ui/certificate-trust.slint
 msgid "{0}, trusted {1}, new {2}, changed"
-msgstr "{0}, attendibili {1}, nuovi {2}, modificati"
+msgstr "{0}, attendibile: {1}, nuovo: {2}, modificato"
 
 #: ui/certificate-trust.slint
 msgid "{0}, trusted {1}, new {2}"
-msgstr "{0}, attendibili {1}, nuovi {2}"
+msgstr "{0}, attendibile: {1}, nuovo: {2}"
 
 #: ui/certificate-trust.slint
 msgid "Trusted"
-msgstr "Attendibili"
+msgstr "Attendibile"
 
 #: ui/certificate-trust.slint
 msgid "New"
-msgstr "Nuovi"
+msgstr "Nuovo"
 
 #: ui/certificate-trust.slint
 msgid "The certificate of {}:{} changed"
@@ -6293,7 +6293,7 @@ msgstr "Si ripete ogni due settimane nei giorni selezionati."
 
 #: ui/components/calendar-editor-extras.slint
 msgid "On weekdays"
-msgstr "Nei giorni feriali"
+msgstr "Giorni della settimana"
 
 #: ui/components/calendar-editor-extras.slint
 msgid "Day of the month"
@@ -10370,9 +10370,9 @@ msgid ""
 "sends the name or address you type to Microsoft after two characters. "
 "Results stay separate from saved contacts."
 msgstr ""
-"Cerca nella tua organizzazione in Contatti e durante la composizione del "
-"messaggio. Flectar Mail invia a Microsoft il nome o l'indirizzo digitato "
-"dopo due caratteri. I risultati restano separati dai contatti salvati."
+"Cerca nella tua organizzazione in Contatti e quando inserisci i destinatari. "
+"Flectar Mail invia a Microsoft il nome o l'indirizzo digitato dopo due "
+"caratteri. I risultati restano separati dai contatti salvati."
 
 #: ui/dialogs/company-directory-dialog.slint
 msgid "Search by name or email"
@@ -13378,7 +13378,7 @@ msgstr "Impossibile controllare la posta · Nuovo tentativo automatico"
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Connected · Shared mailbox"
-msgstr "Connessa · Casella condivisa"
+msgstr "Collegato · Casella condivisa"
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Connected · Gmail"
@@ -13394,7 +13394,7 @@ msgstr "Collegato · Microsoft Graph"
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Connected · Exchange"
-msgstr "Connesso · Exchange"
+msgstr "Collegato · Exchange"
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Connected without encryption · POP3"
@@ -13700,8 +13700,7 @@ msgstr "Errore di sincronizzazione dei contatti: {}"
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Search Microsoft 365 in Contacts and when addressing mail."
-msgstr ""
-"Cerca in Microsoft 365 in Contatti e durante la composizione del messaggio."
+msgstr "Cerca in Microsoft 365 in Contatti e quando inserisci i destinatari."
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Find people in your Microsoft 365 organization."
@@ -13982,7 +13981,7 @@ msgstr "Scorciatoie a tasto singolo"
 msgid "Act on mail with one key, such as A to archive or S to star."
 msgstr ""
 "Agisci sulla posta con un tasto, ad esempio A per archiviare o S per mettere "
-"una stella."
+"una stellina."
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Navigation"
@@ -14637,7 +14636,8 @@ msgstr "Rimuovi {0}"
 
 #: ui/dialogs/shortcut-editor.slint
 msgid "Tab moves between controls, so it can't be a shortcut."
-msgstr "Tab sposta tra i controlli, quindi non può essere una scorciatoia."
+msgstr ""
+"Tab passa da un controllo all'altro, quindi non può essere una scorciatoia."
 
 #: ui/dialogs/shortcut-editor.slint
 msgid "Esc cancels and closes, so it can't be a shortcut."
@@ -14999,7 +14999,7 @@ msgid ""
 "Part of the database cannot be read, and a repair would lose what is in it. "
 "Flectar Mail left the database as it is."
 msgstr ""
-"Parte del database non può essere letto e una riparazione perderebbe il suo "
+"Parte del database non può essere letta e una riparazione perderebbe il suo "
 "contenuto. Flectar Mail ha lasciato il database com'è."
 
 #: ui/dialogs/store-damage-dialog.slint
@@ -15592,7 +15592,7 @@ msgstr "Fallito"
 #: ui/file-words.slint
 msgctxt "where a change to stored files stands"
 msgid "Cancelled"
-msgstr "Annullata"
+msgstr "Annullato"
 
 #: ui/file-words.slint
 msgctxt ""
@@ -16278,7 +16278,7 @@ msgstr "Segna come letto o non letto"
 
 #: ui/shortcuts.slint
 msgid "Star or remove star"
-msgstr "Aggiungi o rimuovi la stella"
+msgstr "Aggiungi o rimuovi la stellina"
 
 #: ui/shortcuts.slint
 msgid "Move to a folder"

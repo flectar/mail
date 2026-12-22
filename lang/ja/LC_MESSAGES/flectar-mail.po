@@ -171,7 +171,7 @@ msgstr "同期"
 #: ui/address-books.slint
 msgctxt "address book"
 msgid "Default"
-msgstr "既定"
+msgstr "デフォルト"
 
 #: ui/address-books.slint ui/calendars.slint
 msgid "Shared"
@@ -205,7 +205,7 @@ msgstr "名前を変更…"
 #: ui/address-books.slint
 msgctxt "address book"
 msgid "Make default"
-msgstr "既定にする"
+msgstr "デフォルトにする"
 
 #: ui/address-books.slint ui/calendars.slint ui/device-sync.slint
 #: ui/dialogs/settings-dialog.slint ui/views/files-view.slint
@@ -2226,7 +2226,7 @@ msgstr "アドレス帳の同期を停止できませんでした：{}"
 
 #: ui/app.slint
 msgid "Could not make the address book the default: {}"
-msgstr "アドレス帳を既定にできませんでした：{}"
+msgstr "アドレス帳をデフォルトにできませんでした：{}"
 
 #: ui/app.slint
 msgid "The server kept its default address book."
@@ -2262,7 +2262,7 @@ msgstr "カレンダーの同期を停止できませんでした：{}"
 
 #: ui/app.slint
 msgid "Could not make the calendar the default: {}"
-msgstr "カレンダーを既定にできませんでした：{}"
+msgstr "カレンダーをデフォルトにできませんでした：{}"
 
 #: ui/app.slint
 msgid "The server kept its default calendar."
@@ -2741,7 +2741,7 @@ msgstr ""
 
 #: ui/app.slint
 msgid "Event saved. Changes are queued for its calendar server."
-msgstr "予定を保存しました。変更はカレンダーサーバーに送信待ちです。"
+msgstr "予定を保存しました。変更はカレンダーサーバーへの送信待ちです。"
 
 #: ui/app.slint
 msgid "Email resource render failed: {}"
@@ -3402,7 +3402,7 @@ msgstr "ラベルを表示しました。"
 
 #: ui/app.slint
 msgid "Label hidden. It's under More."
-msgstr "ラベルを非表示にしました。「その他」にあります。"
+msgstr "ラベルを非表示にしました。「すべて表示」にあります。"
 
 #: ui/app.slint
 msgid "Could not show label: {}"
@@ -3674,8 +3674,8 @@ msgid ""
 "Microsoft blocked SMTP for {}. Allow Flectar Mail to send queued messages "
 "through Microsoft Graph?"
 msgstr ""
-"Microsoft が {} の SMTP をブロックしました。キューにあるメッセージを "
-"Microsoft Graph 経由で送信することを Flectar Mail に許可しますか？"
+"Microsoft が {} の SMTP をブロックしました。キューにあるメールを Microsoft "
+"Graph 経由で送信することを Flectar Mail に許可しますか？"
 
 #: ui/app.slint
 msgid ""
@@ -4070,7 +4070,7 @@ msgid ""
 "Google app password instead."
 msgstr ""
 "このアプリのコピーでは Gmail を Google でサインインできません。代わりに "
-"Google アプリのパスワードで追加してください。"
+"Google のアプリパスワードで追加してください。"
 
 #: ui/app.slint
 msgid "Choose Gmail or Outlook OAuth."
@@ -4522,7 +4522,7 @@ msgstr "選択したメールをアーカイブしますか？"
 
 #: ui/app.slint
 msgid "Move selected mail to Trash?"
-msgstr "選択したメールをごみ箱に移動しますか？"
+msgstr "選択したメールをゴミ箱に移動しますか？"
 
 #: ui/app.slint
 msgid "Move selected mail to Spam?"
@@ -4563,22 +4563,22 @@ msgstr "選択したメールを {} に移動しますか？"
 #: ui/app.slint
 msgid "This affects one conversation in this list."
 msgid_plural "This affects {} conversations in this list."
-msgstr[0] "このリストの {} 件の会話に影響します。"
+msgstr[0] "このリストの {} 件のスレッドに影響します。"
 
 #: ui/app.slint
 msgid "This affects one message in this list."
 msgid_plural "This affects {} messages in this list."
-msgstr[0] "このリストの {} 件のメッセージに影響します。"
+msgstr[0] "このリストの {} 件のメールに影響します。"
 
 #: ui/app.slint
 msgid "This affects one conversation in {1}."
 msgid_plural "This affects {0} conversations in {1}."
-msgstr[0] "{1} の {0} 件の会話に影響します。"
+msgstr[0] "{1} の {0} 件のスレッドに影響します。"
 
 #: ui/app.slint
 msgid "This affects one message in {1}."
 msgid_plural "This affects {0} messages in {1}."
-msgstr[0] "{1} の {0} 件のメッセージに影響します。"
+msgstr[0] "{1} の {0} 件のメールに影響します。"
 
 #: ui/app.slint ui/components/rule-editor.slint
 #: ui/dialogs/unsubscribe-dialog.slint ui/shortcuts.slint
@@ -4602,7 +4602,7 @@ msgstr "スターを付ける"
 
 #: ui/app.slint
 msgid "Remove stars"
-msgstr "スターを削除"
+msgstr "スターを外す"
 
 #: ui/app.slint ui/components/agent-access-page.slint
 #: ui/components/email-composer.slint ui/components/selectable-text.slint
@@ -4844,7 +4844,7 @@ msgstr "カレンダーを読み込んでいます…"
 #: ui/calendars.slint
 msgctxt "calendar"
 msgid "Default"
-msgstr "既定"
+msgstr "デフォルト"
 
 #: ui/calendars.slint
 msgid "No calendars"
@@ -4861,7 +4861,7 @@ msgstr "色…"
 #: ui/calendars.slint
 msgctxt "calendar"
 msgid "Make default"
-msgstr "既定にする"
+msgstr "デフォルトにする"
 
 #: ui/calendars.slint
 msgid "Calendar color"
@@ -4952,7 +4952,7 @@ msgstr "発行元"
 
 #: ui/certificate-trust.slint
 msgid "Valid"
-msgstr "有効"
+msgstr "有効期間"
 
 #: ui/certificate-trust.slint
 msgid "{} to {}"
@@ -4989,7 +4989,8 @@ msgstr "パスの残りは表示できませんでした。"
 #: ui/certificate-trust.slint
 msgid ""
 "Trusting it also covers {}, if that server presents this same certificate."
-msgstr "このサーバーが同じ証明書を提示する場合、信頼により {} も対象になります。"
+msgstr ""
+"信頼すると、{} が同じ証明書を提示する場合は、そのサーバーも対象になります。"
 
 #: ui/certificate-trust.slint
 msgid "Don't trust"
@@ -5010,8 +5011,8 @@ msgid ""
 "has to be trusted again here."
 msgstr ""
 "これらのサーバーとの接続は暗号化されていますが、証明書は別の名前に対して発行"
-"されているため、その身元はお客様の判断に委ねられています。新しい証明書は、こ"
-"こで再度信頼する必要があります。"
+"されているため、その身元を信頼できるかどうかはご自身の判断によります。新しい"
+"証明書は、ここで再度信頼する必要があります。"
 
 #: ui/certificate-trust.slint
 msgid "Issued for {}"
@@ -5371,8 +5372,8 @@ msgid ""
 "Adds the standard “-- ” line, which lets mail apps leave your signature out "
 "when they quote your message."
 msgstr ""
-"標準の「-- 」行を追加します。これにより、メールアプリがメッセージを引用すると"
-"きに署名を省略できます。"
+"標準の「-- 」行を追加します。これにより、メールアプリがメールを引用するときに"
+"署名を省略できます。"
 
 #: ui/components/account-mail-preferences.slint
 msgid "Message format"
@@ -5771,9 +5772,9 @@ msgid ""
 "computer. They never replace a file, and never save in hidden folders or in "
 "folders that start programs."
 msgstr ""
-"エージェントは、メッセージに添付されたファイルをコンピューター上の新しい"
-"ファイルとして保存できます。既存のファイルを置き換えることはなく、隠し"
-"フォルダーやプログラムを起動するフォルダーに保存することもありません。"
+"エージェントは、メールに添付されたファイルをコンピューター上の新しいファイル"
+"として保存できます。既存のファイルを置き換えることはなく、隠しフォルダーやプ"
+"ログラムを起動するフォルダーに保存することもありません。"
 
 #: ui/components/agent-access-page.slint
 msgid "Mark messages"
@@ -6170,7 +6171,7 @@ msgstr "選択した曜日に 2 週間ごとに繰り返します。"
 
 #: ui/components/calendar-editor-extras.slint
 msgid "On weekdays"
-msgstr "平日"
+msgstr "曜日"
 
 #: ui/components/calendar-editor-extras.slint
 msgid "Day of the month"
@@ -6848,7 +6849,7 @@ msgstr "下線"
 
 #: ui/components/composer-actions.slint
 msgid "Remove formatting"
-msgstr "書式を解除"
+msgstr "書式を削除"
 
 #: ui/components/composer-actions.slint
 msgid "Formatted text"
@@ -7746,7 +7747,7 @@ msgstr ""
 #: ui/components/invitation-card.slint
 msgid "This message has one more event."
 msgid_plural "This message has {n} more events."
-msgstr[0] "このメッセージには他に {n} 件の予定があります。"
+msgstr[0] "このメールには他に {n} 件の予定があります。"
 
 #: ui/components/invitation-card.slint
 msgid "{} has answered again since."
@@ -7843,7 +7844,7 @@ msgstr "Backspace"
 #: ui/components/kbd.slint
 msgctxt "Keyboard key"
 msgid "Insert"
-msgstr "挿入"
+msgstr "Insert"
 
 #: ui/components/kbd.slint
 msgctxt "Keyboard key"
@@ -8636,7 +8637,7 @@ msgstr "空でない場合"
 
 #: ui/components/settings-components.slint ui/components/sidebar-controls.slint
 msgid "Under More"
-msgstr "「その他」の下"
+msgstr "「すべて表示」の下"
 
 #: ui/components/settings-components.slint ui/views/onboarding-view.slint
 msgid "or"
@@ -8871,7 +8872,7 @@ msgstr "Gmail のラベル一覧に表示されないラベル"
 
 #: ui/components/sidebar.slint
 msgid "Mailboxes kept under More"
-msgstr "「その他」にまとめられたメールボックス"
+msgstr "「すべて表示」にまとめられたメールボックス"
 
 #: ui/components/sidebar.slint ui/dialogs/folder-dialog.slint
 #: ui/views/files-view.slint
@@ -9297,9 +9298,9 @@ msgid ""
 "Google and Microsoft sign-ins and your own app keys go to your devices of "
 "the same kind."
 msgstr ""
-"安全な場所に保管するための復元コードが発行されます。パスワードも同期され、"
-"Google と Microsoft のサインインおよび独自のアプリキーは同じ種類のデバイスに"
-"送られます。"
+"安全な場所に保管するためのリカバリーコードが発行されます。パスワードも同期さ"
+"れ、Google と Microsoft のサインインおよび独自のアプリキーは同じ種類のデバイ"
+"スに送られます。"
 
 #: ui/device-sync.slint
 msgid "Turn on sync"
@@ -9526,8 +9527,8 @@ msgid ""
 "can sign in to your accounts."
 msgstr ""
 "パスワードはすべてのデバイスに送られます。Google と Microsoft のサインインお"
-"よび独自のアプリキーは同じ種類のデバイスに送られます。復元コードを持つ人は誰"
-"でもあなたのアカウントにサインインできます。"
+"よび独自のアプリキーは同じ種類のデバイスに送られます。リカバリーコードを持つ"
+"人は誰でもあなたのアカウントにサインインできます。"
 
 #: ui/device-sync.slint
 msgid "Sync passwords and sign-ins"
@@ -10192,7 +10193,7 @@ msgstr "別の連絡先を追加する前に、現在の連絡先を保存して
 
 #: ui/dialogs/company-directory-dialog.slint
 msgid "Finish your current message before starting another one."
-msgstr "別のメッセージを作成する前に、現在のメッセージを完了してください。"
+msgstr "別のメールを作成する前に、現在のメールを完了してください。"
 
 #: ui/dialogs/company-directory-dialog.slint ui/dialogs/settings-dialog.slint
 msgid "Company directory"
@@ -10204,9 +10205,9 @@ msgid ""
 "sends the name or address you type to Microsoft after two characters. "
 "Results stay separate from saved contacts."
 msgstr ""
-"連絡先とメールの宛先入力時に組織内を検索します。Flectar Mail は、入力した名前"
-"またはアドレスを 2 文字目から Microsoft に送信します。検索結果は保存済みの連"
-"絡先とは分けて表示されます。"
+"アドレス帳とメールの宛先入力時に組織内を検索します。Flectar Mail は、入力した"
+"名前またはアドレスを 2 文字目から Microsoft に送信します。検索結果は保存済み"
+"の連絡先とは分けて表示されます。"
 
 #: ui/dialogs/company-directory-dialog.slint
 msgid "Search by name or email"
@@ -10348,8 +10349,9 @@ msgid ""
 "Delete “{}” and its contacts from the server, for everyone it's shared with "
 "too? Contacts also in another address book stay there. This can't be undone."
 msgstr ""
-"「{}」とその連絡先を、共有しているすべての相手も含めてサーバーから削除します"
-"か？別のアドレス帳にもある連絡先はそこに残ります。この操作は元に戻せません。"
+"「{}」とその連絡先をサーバーから削除しますか？共有しているすべてのユーザーか"
+"らも削除されます。別のアドレス帳にもある連絡先はそこに残ります。この操作は元"
+"に戻せません。"
 
 #: ui/dialogs/folder-dialog.slint
 msgid ""
@@ -10364,8 +10366,8 @@ msgid ""
 "Delete “{}” and its events from the server, for everyone it's shared with "
 "too? This can't be undone."
 msgstr ""
-"「{}」とその予定を、共有しているすべての相手も含めてサーバーから削除しますか"
-"？この操作は元に戻せません。"
+"「{}」とその予定をサーバーから削除しますか？共有しているすべてのユーザーから"
+"も削除されます。この操作は元に戻せません。"
 
 #: ui/dialogs/folder-dialog.slint
 msgid "Delete “{}” and its events from the server? This can't be undone."
@@ -11280,8 +11282,8 @@ msgid ""
 "If your Google Account supports app passwords, you can also connect Gmail "
 "over IMAP with an app password."
 msgstr ""
-"Google アカウントがアプリ パスワードに対応している場合は、アプリ パスワードを"
-"使用して IMAP で Gmail に接続することもできます。"
+"Google アカウントがアプリパスワードに対応している場合は、アプリパスワードを使"
+"用して IMAP で Gmail に接続することもできます。"
 
 #: ui/dialogs/oauth-setup-dialog.slint
 msgid "To use your own Google Cloud project, sign the app with your own key."
@@ -11895,16 +11897,17 @@ msgid ""
 "sidebar mailboxes show hide more if not empty starred snoozed sent scheduled "
 "archive spam junk trash drafts"
 msgstr ""
-"サイドバー メールボックス 表示 非表示 その他 空でない場合 スター付き "
-"スヌーズ 送信済み 予約送信 アーカイブ 迷惑メール ごみ箱 下書き"
+"サイドバー メールボックス 表示 非表示 すべて表示 空でない場合 スター付き ス"
+"ヌーズ 送信済み 予約送信 アーカイブ 迷惑メール ゴミ箱 ごみ箱 下書き"
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Include Spam and Trash in account unread counts"
-msgstr "アカウントの未読数に迷惑メールとごみ箱を含める"
+msgstr "アカウントの未読数に迷惑メールとゴミ箱を含める"
 
 #: ui/dialogs/settings-dialog.slint
 msgid "spam trash unread count collapsed account badge exclude"
-msgstr "迷惑メール ごみ箱 未読 件数 折りたたまれたアカウント バッジ 除外"
+msgstr ""
+"迷惑メール ゴミ箱 ごみ箱 未読 件数 折りたたまれたアカウント バッジ 除外"
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Inbox behavior"
@@ -12048,8 +12051,7 @@ msgid ""
 "first day of week start calendar date pickers message list sunday monday "
 "saturday"
 msgstr ""
-"週の開始日 週の始まり カレンダー 日付ピッカー メッセージ一覧 日曜日 月曜日 土"
-"曜日"
+"週の開始日 週の始まり カレンダー 日付ピッカー メール一覧 日曜日 月曜日 土曜日"
 
 #: ui/dialogs/settings-dialog.slint
 msgid "System integration"
@@ -12189,8 +12191,8 @@ msgid ""
 "window conversation"
 msgstr ""
 "通知 アラート 音 デスクトップ 新着メール 未読 件数 バッジ アプリアイコン "
-"Dock タスクバー バックグラウンド アプリの更新 低電力モード "
-"バッテリーセーバー ウィンドウ 新しいウィンドウ 会話"
+"Dock タスクバー バックグラウンド アプリの更新 低電力モード バッテリーセー"
+"バー ウィンドウ 新しいウィンドウ スレッド 会話"
 
 #: ui/dialogs/settings-dialog.slint
 msgid ""
@@ -12198,8 +12200,8 @@ msgid ""
 "spam junk trash delete navigation messages reading find zoom caret tabs"
 msgstr ""
 "ショートカット キーボード キー 変更 カスタマイズ 再割り当て リセット 作成 検"
-"索 アーカイブ 迷惑メール スパム ごみ箱 削除 移動 メッセージ 閲覧 検索 ズーム "
-"キャレット タブ"
+"索 アーカイブ 迷惑メール スパム ゴミ箱 ごみ箱 削除 移動 メッセージ 閲覧 検索 "
+"ズーム キャレット タブ"
 
 #: ui/dialogs/settings-dialog.slint
 msgid ""
@@ -12510,8 +12512,8 @@ msgid ""
 "When a sender asks to be notified that you read their message. Always send "
 "still asks when a request looks unusual or the sender can't be confirmed."
 msgstr ""
-"差出人がメッセージを読んだことの通知を求めたときの動作です。「常に送信」でも"
-"、要求が不自然な場合や差出人を確認できない場合は確認を求めます。"
+"差出人がメールを読んだことの通知を求めたときの動作です。「常に送信」でも、要"
+"求が不自然な場合や差出人を確認できない場合は確認を求めます。"
 
 #: ui/dialogs/settings-dialog.slint
 msgid ""
@@ -12670,7 +12672,7 @@ msgstr "地域設定に従います(この地域では週は {} から始まり�
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Weeks start on this day in the calendar, date pickers and message list."
-msgstr "カレンダー、日付ピッカー、メッセージ一覧で週の開始となる曜日です。"
+msgstr "カレンダー、日付ピッカー、メール一覧で週の開始となる曜日です。"
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Show the window or quit Flectar Mail from the menu bar."
@@ -13160,7 +13162,7 @@ msgstr "プロファイルを削除"
 #: ui/dialogs/settings-dialog.slint
 msgid "For Gmail with an app password, use Add mail account."
 msgstr ""
-"アプリのパスワードを使う Gmail では「メールアカウントを追加」を使用してくださ"
+"アプリパスワードを使う Gmail では「メールアカウントを追加」を使用してくださ"
 "い。"
 
 #: ui/dialogs/settings-dialog.slint
@@ -13314,8 +13316,8 @@ msgid ""
 "Messages without attachments download ahead of time. Others download when "
 "you open them."
 msgstr ""
-"添付ファイルのないメッセージは事前にダウンロードされます。それ以外は開いたと"
-"きにダウンロードされます。"
+"添付ファイルのないメールは事前にダウンロードされます。それ以外は開いたときに"
+"ダウンロードされます。"
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Messages download ahead of time, and attachments when you open them."
@@ -13498,7 +13500,7 @@ msgstr "連絡先の同期エラー：{}"
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Search Microsoft 365 in Contacts and when addressing mail."
-msgstr "連絡先とメールの宛先入力時に Microsoft 365 を検索します。"
+msgstr "アドレス帳とメールの宛先入力時に Microsoft 365 を検索します。"
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Find people in your Microsoft 365 organization."
@@ -13748,8 +13750,8 @@ msgid ""
 "Clicking a new-mail notification opens its conversation in a window of its "
 "own, leaving the main window as it is."
 msgstr ""
-"新着メールの通知をクリックすると、その会話が専用のウィンドウで開き、"
-"メインウィンドウはそのまま残ります。"
+"新着メールの通知をクリックすると、そのスレッドが専用のウィンドウで開き、メイ"
+"ンウィンドウはそのまま残ります。"
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Keyboard shortcuts"
@@ -14402,9 +14404,9 @@ msgid ""
 "Gmail can’t sign in with Google in this copy of the app. To use this account "
 "here, remove it and add it again with a Google app password."
 msgstr ""
-"このアプリのコピーでは Gmail を Google でサインインできません。ここでこの"
-"アカウントを使うには、アカウントを削除し、Google アプリのパスワードで追加し直"
-"してください。"
+"このアプリのコピーでは Gmail を Google でサインインできません。ここでこのアカ"
+"ウントを使うには、アカウントを削除し、Google のアプリパスワードで追加し直して"
+"ください。"
 
 #: ui/dialogs/shortcut-editor.slint
 msgid "Remove {0}"
@@ -14554,12 +14556,12 @@ msgid ""
 "this device."
 msgstr ""
 "スヌーズ、リマインダー、サーバーにない下書き、まだサーバーに反映されていない"
-"変更は失われ、このデバイスは予約送信または送信待ちのメッセージを送信しなくな"
-"ります。このデバイスでは Flectar Mail Sync がオフになります。"
+"変更は失われ、このデバイスは予約送信または送信待ちのメールを送信しなくなりま"
+"す。このデバイスでは Flectar Mail Sync がオフになります。"
 
 #: ui/dialogs/store-damage-dialog.slint
 msgid "Flectar Mail quits now and starts over when you open it again."
-msgstr "Flectar Mail は現在終了し、次に開いたときに最初からやり直します。"
+msgstr "Flectar Mail は今すぐ終了し、次に開いたときに最初からやり直します。"
 
 #: ui/dialogs/store-damage-dialog.slint
 msgid "Flectar Mail starts over when you close it and open it again."
@@ -14580,7 +14582,7 @@ msgstr ""
 #: ui/dialogs/store-damage-dialog.slint
 msgid "{n} message that is only on this device was kept."
 msgid_plural "{n} messages that are only on this device were kept."
-msgstr[0] "このデバイスにのみある {n} 件のメッセージを保持しました。"
+msgstr[0] "このデバイスにのみある {n} 件のメールを保持しました。"
 
 #: ui/dialogs/store-damage-dialog.slint
 msgid "{n} of them is in the folder {}."
@@ -14595,8 +14597,8 @@ msgid_plural ""
 "{n} messages were drafts or were waiting to be sent. They are in the folder "
 "{} and this device will not send them."
 msgstr[0] ""
-"{n} 件のメッセージは下書きまたは送信待ちでした。フォルダー {} にあり、この"
-"デバイスからは送信されません。"
+"{n} 件のメールは下書きまたは送信待ちでした。フォルダー {} にあり、このデバイ"
+"スからは送信されません。"
 
 #: ui/dialogs/store-damage-dialog.slint
 msgid ""
@@ -14606,16 +14608,16 @@ msgid_plural ""
 "This device will not send {n} messages that were scheduled or waiting to be "
 "sent. They may still be in your drafts."
 msgstr[0] ""
-"予約または送信待ちだった {n} 件のメッセージは、このデバイスからは送信されませ"
-"ん。下書きに残っている場合があります。"
+"予約または送信待ちだった {n} 件のメールは、このデバイスからは送信されません。"
+"下書きに残っている場合があります。"
 
 #: ui/dialogs/store-damage-dialog.slint
 msgid ""
 "Another device with Flectar Mail Sync may still send the messages you "
 "scheduled."
 msgstr ""
-"Flectar Mail Sync を使っている別のデバイスからは、予約したメッセージが引き続"
-"き送信される可能性があります。"
+"Flectar Mail Sync を使っている別のデバイスからは、予約したメールが引き続き送"
+"信される可能性があります。"
 
 #: ui/dialogs/store-damage-dialog.slint
 msgid ""
@@ -14625,8 +14627,8 @@ msgid_plural ""
 "{n} messages that were only on this device could not be read. Their files "
 "are still on this device."
 msgstr[0] ""
-"このデバイスにのみあった {n} 件のメッセージを読み取れませんでした。その"
-"ファイルは今もこのデバイスにあります。"
+"このデバイスにのみあった {n} 件のメールを読み取れませんでした。そのファイルは"
+"今もこのデバイスにあります。"
 
 #: ui/dialogs/store-damage-dialog.slint
 msgid ""
@@ -15107,7 +15109,7 @@ msgstr[0] "{n}時間"
 #: ui/file-words.slint
 msgctxt "kind of file"
 msgid "Folder"
-msgstr "ディレクトリ"
+msgstr "フォルダー"
 
 #: ui/file-words.slint
 msgctxt "kind of file"
@@ -15167,7 +15169,7 @@ msgstr "アーカイブファイル"
 #: ui/file-words.slint
 msgctxt "kind of file"
 msgid "File"
-msgstr "一般ファイル"
+msgstr "ファイル"
 
 #: ui/file-words.slint
 msgctxt "kind of file, after its format's name, such as Word"
@@ -15257,7 +15259,7 @@ msgstr "移動"
 #: ui/file-words.slint
 msgctxt "a change to stored files, in the list of transfers"
 msgid "Copy"
-msgstr "複製"
+msgstr "コピー"
 
 #: ui/file-words.slint
 msgctxt "a change to stored files, in the list of transfers"
@@ -15823,9 +15825,8 @@ msgid ""
 "allowed for them. Connections stay encrypted, without some protections of "
 "current encryption."
 msgstr ""
-"これらのサーバーは、お客様が許可した古い暗号化（DHE 鍵交換）のみに対応してい"
-"ます。接続は暗号化されたままですが、現在の暗号化が備える一部の保護はありませ"
-"ん。"
+"これらのサーバーは、許可済みの古い暗号化（DHE 鍵交換）のみに対応しています。"
+"接続は暗号化されたままですが、現在の暗号化が備える一部の保護はありません。"
 
 #: ui/read-receipts.slint
 msgid "{} asked to be notified when you read this message."
@@ -15939,18 +15940,18 @@ msgid ""
 "isn’t possible in every account. Mail in Spam and from blocked senders stays "
 "blocked."
 msgstr ""
-"画像は、Flectar Mail がメッセージの差出人を確認できた場合にのみ読み込まれます"
-"。これはすべてのアカウントでは行えません。迷惑メール内のメールとブロックした"
-"差出人からのメールは引き続きブロックされます。"
+"画像は、Flectar Mail がメールの差出人を確認できた場合にのみ読み込まれます。こ"
+"れはすべてのアカウントでは行えません。迷惑メール内のメールとブロックした差出"
+"人からのメールは引き続きブロックされます。"
 
 #: ui/remote-images.slint
 msgid ""
 "No allowed senders yet. Messages offer “Always load…” when Flectar Mail can "
 "confirm their sender, which isn’t possible in every account."
 msgstr ""
-"許可した差出人はまだありません。メッセージでは、Flectar Mail が差出人を確認で"
-"きた場合に「常に読み込む…」が表示されます。これはすべてのアカウントでは行えま"
-"せん。"
+"許可した差出人はまだありません。メールでは、Flectar Mail が差出人を確認できた"
+"場合に「常に読み込む…」が表示されます。これはすべてのアカウントでは行えませ"
+"ん。"
 
 #: ui/remote-images.slint
 msgid "Search senders"
@@ -15986,8 +15987,8 @@ msgid ""
 "New permissions can take up to an hour to apply."
 msgstr ""
 "このアカウントにはメールボックスへのフル アクセス権と、そこから送信するための"
-"「代理送信」権限が必要です。新しいアクセス許可が反映されるまで最大 1 時間かか"
-"ることがあります。"
+"「メールボックス所有者として送信する」権限が必要です。新しいアクセス許可が反"
+"映されるまで最大 1 時間かかることがあります。"
 
 #: ui/shared-mailboxes.slint
 msgid ""
@@ -15995,8 +15996,8 @@ msgid ""
 "server must let this account change it and send from it."
 msgstr ""
 "サーバーがメールボックスを共有しているアドレス（チームのアドレスなど）を入力"
-"してください。サーバーはこのアカウントにその変更と送信を許可している必要があ"
-"ります。"
+"してください。サーバーは、このアカウントにメールボックスの変更と、そこからの"
+"送信を許可している必要があります。"
 
 #: ui/shared-mailboxes.slint
 msgid "Adding…"
@@ -16044,11 +16045,11 @@ msgstr "すべてのアカウントの新着メールを確認"
 
 #: ui/shortcuts.slint
 msgid "Previous message"
-msgstr "前のメッセージ"
+msgstr "前のメール"
 
 #: ui/shortcuts.slint
 msgid "Next message"
-msgstr "次のメッセージ"
+msgstr "次のメール"
 
 #: ui/shortcuts.slint
 msgid "Open message"
@@ -17416,12 +17417,12 @@ msgstr "メールを再読み込み"
 msgid ""
 "This message couldn't be downloaded. Check the connection and try again."
 msgstr ""
-"このメッセージをダウンロードできませんでした。接続を確認して、もう一度お試し"
-"ください。"
+"このメールをダウンロードできませんでした。接続を確認して、もう一度お試しくだ"
+"さい。"
 
 #: ui/views/mail-reading-pane.slint
 msgid "This message couldn't be downloaded."
-msgstr "このメッセージをダウンロードできませんでした。"
+msgstr "このメールをダウンロードできませんでした。"
 
 #: ui/views/mail-reading-pane.slint
 msgid "Remote images were blocked to protect your privacy."
@@ -17525,7 +17526,7 @@ msgstr "リンク：{}"
 #. Under an Outlook message file, which opens as the message it holds.
 #: ui/views/mail-reading-pane.slint
 msgid "Open to see the message inside."
-msgstr "開いて中のメッセージを表示します。"
+msgstr "開いて中のメールを表示します。"
 
 #. Under a winmail.dat attachment, which opens as the files inside it.
 #: ui/views/mail-reading-pane.slint

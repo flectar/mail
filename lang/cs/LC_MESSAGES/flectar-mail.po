@@ -916,9 +916,9 @@ msgstr "Účet, který si prohlížíte"
 #: ui/app.slint
 msgid "{n} interaction"
 msgid_plural "{n} interactions"
-msgstr[0] "interakce"
-msgstr[1] "interakce"
-msgstr[2] "interakcí"
+msgstr[0] "{n} interakce"
+msgstr[1] "{n} interakce"
+msgstr[2] "{n} interakcí"
 
 #: ui/app.slint ui/components/composer-fields.slint
 msgid "New message"
@@ -2164,11 +2164,11 @@ msgstr "Povolte ve svém prohlížeči přístup ke kontaktům."
 
 #: ui/app.slint
 msgid "Company directory search enabled."
-msgstr "Vyhledávání v adresáři společnosti povoleno."
+msgstr "Vyhledávání ve firemním adresáři povoleno."
 
 #: ui/app.slint
 msgid "Company directory search turned off."
-msgstr "Vyhledávání v adresáři společnosti je vypnuto."
+msgstr "Vyhledávání ve firemním adresáři je vypnuto."
 
 #: ui/app.slint
 msgid "Outlook Contacts connected and initial sync started."
@@ -3359,7 +3359,7 @@ msgstr "Exportovat povolené odesílatele"
 
 #: ui/app.slint ui/remote-images.slint
 msgid "Allowed senders and domains"
-msgstr "Povolené odesílatelé a domény"
+msgstr "Povolení odesílatelé a domény"
 
 #: ui/app.slint
 msgid "Could not import allowed senders: {}"
@@ -3380,7 +3380,7 @@ msgstr "Žádní noví odesílatelé ani domény k přidání."
 
 #: ui/app.slint
 msgid "Allowed senders exported."
-msgstr "Povolené odesílatele byly exportovány."
+msgstr "Povolení odesílatelé byli exportováni."
 
 #: ui/app.slint
 msgid "Could not export allowed senders: {}"
@@ -3475,7 +3475,7 @@ msgstr "Štítek je zobrazen."
 
 #: ui/app.slint
 msgid "Label hidden. It's under More."
-msgstr "Štítek byl skryt. Najdete ho v nabídce Další."
+msgstr "Štítek byl skryt. Najdete ho v sekci Více."
 
 #: ui/app.slint
 msgid "Could not show label: {}"
@@ -4290,7 +4290,7 @@ msgstr[2] "{n} položek"
 #: ui/app.slint
 msgid "Queued operation #{}. Reconnect and review it in Transfers."
 msgstr ""
-"Operace #{1} zařazena do fronty. Znovu se připojte a zkontrolujte ji v sekci "
+"Operace #{} zařazena do fronty. Znovu se připojte a zkontrolujte ji v sekci "
 "Přenosy."
 
 #: ui/app.slint
@@ -4670,7 +4670,7 @@ msgstr "Odebrat hvězdičky z vybrané pošty?"
 
 #: ui/app.slint
 msgid "Copy selected mail to {}?"
-msgstr "Zkopírovat vybranou poštu do {}?"
+msgstr "Zkopírovat vybranou poštu do složky „{}“?"
 
 #: ui/app.slint
 msgid "Add the label {} to selected mail?"
@@ -4678,7 +4678,7 @@ msgstr "Přidat štítek {} k vybraným zprávám?"
 
 #: ui/app.slint
 msgid "Move selected mail to {}?"
-msgstr "Přesunout vybrané zprávy do {}?"
+msgstr "Přesunout vybrané zprávy do složky „{}“?"
 
 #: ui/app.slint
 msgid "This affects one conversation in this list."
@@ -4697,16 +4697,16 @@ msgstr[2] "Toto ovlivní {} zpráv v tomto seznamu."
 #: ui/app.slint
 msgid "This affects one conversation in {1}."
 msgid_plural "This affects {0} conversations in {1}."
-msgstr[0] "Toto ovlivní jednu konverzaci v {1}."
-msgstr[1] "Toto ovlivní {0} konverzace v {1}."
-msgstr[2] "Toto ovlivní {0} konverzací v {1}."
+msgstr[0] "Toto ovlivní jednu konverzaci v seznamu „{1}“."
+msgstr[1] "Toto ovlivní {0} konverzace v seznamu „{1}“."
+msgstr[2] "Toto ovlivní {0} konverzací v seznamu „{1}“."
 
 #: ui/app.slint
 msgid "This affects one message in {1}."
 msgid_plural "This affects {0} messages in {1}."
-msgstr[0] "Toto ovlivní jednu zprávu v {1}."
-msgstr[1] "Toto ovlivní {0} zprávy v {1}."
-msgstr[2] "Toto ovlivní {0} zpráv v {1}."
+msgstr[0] "Toto ovlivní jednu zprávu v seznamu „{1}“."
+msgstr[1] "Toto ovlivní {0} zprávy v seznamu „{1}“."
+msgstr[2] "Toto ovlivní {0} zpráv v seznamu „{1}“."
 
 #: ui/app.slint ui/components/rule-editor.slint
 #: ui/dialogs/unsubscribe-dialog.slint ui/shortcuts.slint
@@ -4852,9 +4852,9 @@ msgid ""
 "did not start over. Close other apps that use Flectar Mail's data, then "
 "start over again."
 msgstr ""
-"Něco jiného v tomto zařízení má otevřenou databázi pošty, takže aplikace "
-"Flectar Mail nemohla znovu spustit proces. Zavřete ostatní aplikace, které "
-"využívají data programu Flectar Mail, a poté akci spusťte znovu."
+"Něco jiného v tomto zařízení má otevřenou databázi pošty, a tak Flectar Mail "
+"nezačal znovu. Zavřete ostatní aplikace, které používají data aplikace "
+"Flectar Mail, a pak začněte znovu."
 
 #: ui/app.slint
 msgid ""
@@ -4871,8 +4871,8 @@ msgid ""
 "Something stopped Flectar Mail from starting over. The mail database is as "
 "it was. Copy the diagnostics for support."
 msgstr ""
-"Něco zabránilo aplikaci Flectar Mail v restartování. Databáze pošty zůstala "
-"v původním stavu. Zkopírujte diagnostické údaje pro účely podpory."
+"Něco přerušilo nový začátek aplikace Flectar Mail. Databáze pošty zůstala v "
+"původním stavu. Zkopírujte diagnostické údaje pro účely podpory."
 
 #: ui/app.slint
 msgid ""
@@ -4882,9 +4882,8 @@ msgid ""
 msgstr ""
 "Část e-mailové databáze nelze přečíst a pokus o opravu by vedl ke ztrátě "
 "jejího obsahu. Aplikace Flectar Mail ponechala databázi v původním stavu. E-"
-"maily na vašich poštovních serverech zůstávají nedotčeny. Vytvoření nové "
-"databáze (tzv. „začít znovu“) umožní zachovat ta data, která lze ještě "
-"přečíst."
+"maily na vašich poštovních serverech zůstávají nedotčeny. Nový začátek "
+"vytvoří novou databázi z toho, co lze ještě přečíst."
 
 #: ui/app.slint
 msgid ""
@@ -4973,7 +4972,7 @@ msgstr "Načítají se kalendáře…"
 #: ui/calendars.slint
 msgctxt "calendar"
 msgid "Default"
-msgstr "Standardní"
+msgstr "Výchozí"
 
 #: ui/calendars.slint
 msgid "No calendars"
@@ -5029,11 +5028,11 @@ msgstr "{0}, důvěryhodný {1}, nový {2}"
 
 #: ui/certificate-trust.slint
 msgid "Trusted"
-msgstr "Důvěryhodné"
+msgstr "Důvěryhodný"
 
 #: ui/certificate-trust.slint
 msgid "New"
-msgstr "Nové"
+msgstr "Nový"
 
 #: ui/certificate-trust.slint
 msgid "The certificate of {}:{} changed"
@@ -5041,7 +5040,7 @@ msgstr "Certifikát {}:{} se změnil"
 
 #: ui/certificate-trust.slint
 msgid "The certificate of {} is issued for other names"
-msgstr "Certifikát pro {} je vystaven pro další názvy"
+msgstr "Certifikát pro {} je vystaven pro jiné názvy"
 
 #: ui/certificate-trust.slint
 msgid ""
@@ -5121,7 +5120,8 @@ msgstr "Zbytek cesty nebylo možné zobrazit."
 msgid ""
 "Trusting it also covers {}, if that server presents this same certificate."
 msgstr ""
-"Důvěřování zahrnuje také {}, pokud daný server předloží tentýž certifikát."
+"Pokud mu budete důvěřovat, platí to také pro {}, pokud daný server předloží "
+"tentýž certifikát."
 
 #: ui/certificate-trust.slint
 msgid "Don't trust"
@@ -5961,7 +5961,7 @@ msgstr "Aplikace, která spouští vašeho agenta."
 
 #: ui/components/agent-access-page.slint
 msgid "MCP app (Streamable HTTP)"
-msgstr "Aplikace MCP (Streamovatelné HTTP)"
+msgstr "Aplikace MCP (Streamable HTTP)"
 
 #: ui/components/agent-access-page.slint
 msgid ""
@@ -6150,7 +6150,7 @@ msgstr ""
 
 #: ui/components/calendar-editor-extras.slint
 msgid "Choose at least one weekday."
-msgstr "Vyberte alespoň jeden všední den."
+msgstr "Vyberte alespoň jeden den v týdnu."
 
 #: ui/components/calendar-editor-extras.slint
 msgid "Choose a repeating pattern that includes the start date."
@@ -6313,7 +6313,7 @@ msgstr "Opakuje se každé dva týdny ve vybrané dny."
 
 #: ui/components/calendar-editor-extras.slint
 msgid "On weekdays"
-msgstr "Ve všední dny"
+msgstr "Dny v týdnu"
 
 #: ui/components/calendar-editor-extras.slint
 msgid "Day of the month"
@@ -6387,7 +6387,7 @@ msgstr "Týden v měsíci"
 
 #: ui/components/calendar-editor-extras.slint
 msgid "Monthly weekday"
-msgstr "Měsíčně ve všední den"
+msgstr "Den v týdnu pro měsíční opakování"
 
 #: ui/components/calendar-editor-extras.slint
 msgid "Recurrence rule"
@@ -14716,11 +14716,11 @@ msgstr "Přidat zkratku"
 
 #: ui/dialogs/shortcut-editor.slint
 msgid "Press Escape to cancel."
-msgstr "Storno zrušíte klávesou Escape."
+msgstr "Stisknutím klávesy Escape akci zrušíte."
 
 #: ui/dialogs/shortcut-editor.slint
 msgid "Press Esc to cancel."
-msgstr "Storno zrušíte klávesou Esc."
+msgstr "Stisknutím klávesy Esc akci zrušíte."
 
 #: ui/dialogs/shortcut-editor.slint
 msgid "{0} is already a shortcut for {1}."
@@ -14825,8 +14825,8 @@ msgstr[1] ""
 "{n} zprávy byly koncepty nebo čekaly na odeslání. Jsou ve složce {} a toto "
 "zařízení je neodešle."
 msgstr[2] ""
-"{n} zpráv bylo koncepty nebo čekalo na odeslání. Jsou ve složce {} a toto "
-"zařízení je neodešle."
+"{n} zpráv bylo v konceptech nebo čekalo na odeslání. Jsou ve složce {} a "
+"toto zařízení je neodešle."
 
 #: ui/dialogs/store-damage-dialog.slint
 msgid ""

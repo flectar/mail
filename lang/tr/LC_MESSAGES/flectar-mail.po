@@ -170,7 +170,7 @@ msgstr "Eşitle"
 #: ui/address-books.slint
 msgctxt "address book"
 msgid "Default"
-msgstr "Öntanımlı"
+msgstr "Varsayılan"
 
 #: ui/address-books.slint ui/calendars.slint
 msgid "Shared"
@@ -3415,7 +3415,7 @@ msgstr "Etiket gösterildi."
 
 #: ui/app.slint
 msgid "Label hidden. It's under More."
-msgstr "Etiket gizlendi. Diğer altında."
+msgstr "Etiket gizlendi. Daha fazla altında."
 
 #: ui/app.slint
 msgid "Could not show label: {}"
@@ -4697,7 +4697,7 @@ msgid ""
 "Looking for the Exchange server of {} led to this site, which isn't part of "
 "that domain."
 msgstr ""
-"{} için Exchange sunucusu aranırken bu alan adına ait olmayan bu siteye "
+"{} için Exchange sunucusu aranırken bu etki alanına ait olmayan bu siteye "
 "ulaşıldı."
 
 #: ui/app.slint
@@ -4869,7 +4869,7 @@ msgstr "Takvimler okunuyor…"
 #: ui/calendars.slint
 msgctxt "calendar"
 msgid "Default"
-msgstr "Öntanımlı"
+msgstr "Varsayılan"
 
 #: ui/calendars.slint
 msgid "No calendars"
@@ -4917,7 +4917,7 @@ msgstr "İptal"
 
 #: ui/certificate-trust.slint
 msgid "{0}, trusted {1}, new {2}, changed"
-msgstr "{0}, güvenilen {1}, yeni {2}, değişen"
+msgstr "{0}, güvenilen {1}, yeni {2}, değişti"
 
 #: ui/certificate-trust.slint
 msgid "{0}, trusted {1}, new {2}"
@@ -6133,7 +6133,7 @@ msgstr "Haftalık"
 
 #: ui/components/calendar-editor-extras.slint
 msgid "Every weekday"
-msgstr "Her hafta günü"
+msgstr "Hafta içi her gün"
 
 #: ui/components/calendar-editor-extras.slint
 msgid "Every two weeks"
@@ -6205,7 +6205,7 @@ msgstr "Seçilen günlerde iki haftada bir yinelenir."
 
 #: ui/components/calendar-editor-extras.slint
 msgid "On weekdays"
-msgstr "Hafta günlerinde"
+msgstr "Haftanın günleri"
 
 #: ui/components/calendar-editor-extras.slint
 msgid "Day of the month"
@@ -6698,7 +6698,7 @@ msgstr "Yazı tipi"
 #: ui/components/composer-actions.slint ui/dialogs/settings-dialog.slint
 msgctxt "font"
 msgid "Default"
-msgstr "Öntanımlı"
+msgstr "Varsayılan"
 
 #: ui/components/composer-actions.slint ui/dialogs/settings-dialog.slint
 msgctxt "font"
@@ -7775,16 +7775,16 @@ msgid ""
 "Flectar Mail couldn't confirm that {} sent this cancellation, so the event "
 "stays in your calendar."
 msgstr ""
-"Flectar Mail bu iptali {} gönderdiğini doğrulayamadı, bu yüzden etkinlik "
-"takviminizde kalıyor."
+"Flectar Mail bu iptalin {} tarafından gönderildiğini doğrulayamadı, bu "
+"yüzden etkinlik takviminizde kalıyor."
 
 #: ui/components/invitation-card.slint
 msgid ""
 "Flectar Mail couldn't confirm that {} sent this update, so your calendar "
 "keeps its version."
 msgstr ""
-"Flectar Mail bu güncellemeyi {} gönderdiğini doğrulayamadı, bu yüzden "
-"takviminiz kendi sürümünü koruyor."
+"Flectar Mail bu güncellemenin {} tarafından gönderildiğini doğrulayamadı, bu "
+"yüzden takviminiz kendi sürümünü koruyor."
 
 #: ui/components/invitation-card.slint
 msgid "This message has one more event."
@@ -8678,7 +8678,7 @@ msgstr "Boş değilse"
 
 #: ui/components/settings-components.slint ui/components/sidebar-controls.slint
 msgid "Under More"
-msgstr "Diğer altında"
+msgstr "Daha fazla altında"
 
 #: ui/components/settings-components.slint ui/views/onboarding-view.slint
 msgid "or"
@@ -8913,7 +8913,7 @@ msgstr "Gmail'in etiket listesinde görünmeyen etiketler"
 
 #: ui/components/sidebar.slint
 msgid "Mailboxes kept under More"
-msgstr "Diğer altında tutulan posta kutuları"
+msgstr "Daha fazla altında tutulan posta kutuları"
 
 #: ui/components/sidebar.slint ui/dialogs/folder-dialog.slint
 #: ui/views/files-view.slint
@@ -12614,7 +12614,7 @@ msgid ""
 "their own."
 msgstr ""
 "Bu cihazdaki herhangi bir yazı tipi. Bu yazı tipine sahip olmayan alıcılar "
-"kendilerine benzer bir yazı tipi görür."
+"kendi cihazlarındaki benzer bir yazı tipini görür."
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Choose a font"
@@ -13204,7 +13204,7 @@ msgstr "Profili sil"
 
 #: ui/dialogs/settings-dialog.slint
 msgid "For Gmail with an app password, use Add mail account."
-msgstr "Uygulama parolalı Gmail için Posta hesabı ekle'yi kullanın."
+msgstr "Uygulama parolalı Gmail için E-posta hesabı ekle'yi kullanın."
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Add mail account"
@@ -13220,7 +13220,7 @@ msgstr "E-posta denetlenemedi · otomatik yeniden deneniyor"
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Connected · Shared mailbox"
-msgstr "Bağlandı · Paylaşılan posta kutusu"
+msgstr "Bağlı · Paylaşılan posta kutusu"
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Connected · Gmail"
@@ -13236,7 +13236,7 @@ msgstr "Bağlı · Microsoft Graph"
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Connected · Exchange"
-msgstr "Bağlandı · Exchange"
+msgstr "Bağlı · Exchange"
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Connected without encryption · POP3"
@@ -14596,7 +14596,7 @@ msgid ""
 "that were scheduled or waiting to be sent. Flectar Mail Sync turns off on "
 "this device."
 msgstr ""
-"Ertelenenler, anımsatıcılar, sunucuda olmayan taslaklar ve henüz bir "
+"Ertelenenler, hatırlatıcılar, sunucuda olmayan taslaklar ve henüz bir "
 "sunucuya ulaşmamış değişiklikler kaybolur; bu cihaz artık zamanlanmış veya "
 "gönderilmeyi bekleyen iletileri göndermez. Flectar Mail Sync bu cihazda "
 "kapanır."
@@ -15388,7 +15388,7 @@ msgstr "Başarısız oldu"
 #: ui/file-words.slint
 msgctxt "where a change to stored files stands"
 msgid "Cancelled"
-msgstr "İptal"
+msgstr "İptal edildi"
 
 #: ui/file-words.slint
 msgctxt ""
@@ -15965,8 +15965,8 @@ msgstr "İzin verilen gönderenler ({})"
 #: ui/remote-images.slint
 msgid "Add this to your allowed senders?"
 msgid_plural "Add these {n} to your allowed senders?"
-msgstr[0] "Bunu izin verilen gönderenlerine ekle?"
-msgstr[1] "Bu {n} öğeyi izin verilen gönderenlerine ekle?"
+msgstr[0] "Bu, izin verilen gönderenlerine eklensin mi?"
+msgstr[1] "Bu {n} öğe izin verilen gönderenlerine eklensin mi?"
 
 #: ui/remote-images.slint
 msgid ""
@@ -16040,9 +16040,9 @@ msgid ""
 "This account needs Full Access to the mailbox, and Send As to send from it. "
 "New permissions can take up to an hour to apply."
 msgstr ""
-"Bu hesabın posta kutusuna Tam Erişim ve ondan göndermek için Farklı "
-"Gönderici olarak gönder hakkına ihtiyacı vardır. Yeni izinlerin uygulanması "
-"bir saate kadar sürebilir."
+"Bu hesabın posta kutusu için Tam Erişim iznine, ondan göndermek için de "
+"“Farklı gönder” iznine ihtiyacı vardır. Yeni izinlerin uygulanması bir saate "
+"kadar sürebilir."
 
 #: ui/shared-mailboxes.slint
 msgid ""
@@ -16050,8 +16050,8 @@ msgid ""
 "server must let this account change it and send from it."
 msgstr ""
 "Sunucunun posta kutusunu paylaştığı adresi yaz; örneğin bir ekibin adresi. "
-"Sunucu, bu hesabın o adresi değiştirmesine ve oradan göndermesine izin "
-"vermelidir."
+"Sunucu, bu hesabın posta kutusunda değişiklik yapmasına ve oradan "
+"göndermesine izin vermelidir."
 
 #: ui/shared-mailboxes.slint
 msgid "Adding…"
@@ -17670,7 +17670,7 @@ msgstr "Outlook veya Microsoft 365 ile devam et"
 
 #: ui/views/onboarding-view.slint
 msgid "Set up Outlook or Microsoft 365"
-msgstr "Outlook veya Microsoft 365 kur"
+msgstr "Outlook veya Microsoft 365 hesabı kur"
 
 #: ui/views/onboarding-view.slint
 msgid "Connect another provider"
@@ -17736,7 +17736,7 @@ msgstr "E-posta etki alanınızdan /.well-known/jmap keşfi için boş bırakın
 
 #: ui/views/onboarding-view.slint
 msgid "Leave blank to find it with Autodiscover from your email domain."
-msgstr "E-posta alan adınızdan Autodiscover ile bulmak için boş bırakın."
+msgstr "E-posta etki alanınızdan Autodiscover ile bulmak için boş bırakın."
 
 #: ui/window-chrome.slint
 msgid "Restore"
