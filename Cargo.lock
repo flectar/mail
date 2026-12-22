@@ -2561,6 +2561,7 @@ dependencies = [
  "reqwest",
  "rfd",
  "rmcp",
+ "roxmltree",
  "rspolib",
  "seccompiler",
  "semver",

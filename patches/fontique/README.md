@@ -1,7 +1,7 @@
 # Fontique patches
 
 `crates/fontique` is the published 0.12.0 archive, revision
-`6e1143dda817360dd3a2a64f9133c6e5dfabd881`, plus two patches. Slint 1.19,
+`6e1143dda817360dd3a2a64f9133c6e5dfabd881`, plus three patches. Slint 1.19,
 Parley 0.12 and Flectar Mail share this crate. We keep `Cargo.toml.orig`
 for provenance and use the application lockfiles in place of the standalone
 lockfile.
@@ -41,6 +41,25 @@ this patch forward until the upstream Android backend handles these cases.
 The host test imports the matcher directly, so check the same cases against
 the replacement before removing `tests/android_font_fallback.rs`.
 
+## Fallback fonts on Android 8 to 11
+
+Fontique only takes a family from `fonts.xml` when the entry has a
+`postScriptName`. Android 12 added that attribute. On Android 8 to 11 no entry
+has one, so every script beyond Latin, Greek and Cyrillic was left without a
+font.
+
+`0003-android-fonts-by-file-name.patch` finds these fonts by file name, and by
+`index` in a collection such as `NotoSansCJK-Regular.ttc`. It also reads the
+languages of Android 9, which are separated by spaces. The first family in the
+file still wins, which is the `elegant` one, as on later versions. A
+`fonts.xml` with any `postScriptName` is read as before.
+
+Fontique 0.14 still has the gap.
+[linebender/parley#884](https://github.com/linebender/parley/pull/884)
+proposes a lookup by file name without the `index`, which would give all
+Chinese, Japanese and Korean text the last font of the collection. Check the
+cases in `tests/android_font_fallback.rs` before removing this patch.
+
 ## Verification and removal
 
 ```sh
@@ -49,11 +68,11 @@ cargo test --locked --test android_font_fallback
 ```
 
 The verifier downloads the checksum-pinned archive, checks its revision,
-applies both patches, and compares every file with the vendored crate. It also
+applies the patches, and compares every file with the vendored crate. It also
 checks that the root, Android and OpenHarmony workspaces patch the crate and
 that their lockfiles resolve it locally.
 
-When the upstream version we use has both fixes, remove the vendored crate,
+When the upstream version we use has all three fixes, remove the vendored crate,
 this directory, the three manifest patches, the root workspace exclusion, the
 `.gitignore` and `.gitattributes` entries, the verifier, its CI step, and the
 fontique section of `THIRD_PARTY_NOTICES.md`. Then update the three lockfiles
