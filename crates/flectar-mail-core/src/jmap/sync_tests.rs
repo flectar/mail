@@ -9826,6 +9826,28 @@ async fn jmap_occurrences_change_on_their_own() {
     mock.task.abort();
 }
 
+/// A body JMAP couldn't download is released as failed, and the reader is
+/// told, instead of loading until the message is opened again (#1116).
+#[tokio::test]
+async fn a_jmap_body_that_failed_to_download_says_so() {
+    use crate::sync::body_failures::{BodyFailure, testing};
+    // Without a password, the request fails before it reaches the server.
+    let mut fixture = testing::refused("jmap", false).await;
+    let requests = fixture.request();
+    body_actor(fixture.ctx.clone(), fixture.config.clone(), requests).await;
+    fixture.assert_failed(BodyFailure::Failed).await;
+}
+
+/// A JMAP server that can't be reached says to check the connection.
+#[tokio::test]
+async fn a_jmap_server_out_of_reach_says_to_check_the_connection() {
+    use crate::sync::body_failures::{BodyFailure, testing};
+    let mut fixture = testing::refused("jmap", true).await;
+    let requests = fixture.request();
+    body_actor(fixture.ctx.clone(), fixture.config.clone(), requests).await;
+    fixture.assert_failed(BodyFailure::Unreachable).await;
+}
+
 /// A meeting the user organizes, made here as the app makes one in the
 /// default calendar, inviting `guests`, which the server is to tell of it
 /// when `server_schedules` (see [`crate::event_edit::server_schedules`]).

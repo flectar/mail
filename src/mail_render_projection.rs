@@ -144,6 +144,7 @@ pub(super) fn clear_reader_projection(host: &ReaderRef) {
     let reader = host.email();
     reader.set_available(false);
     reader.set_body_pending(false);
+    reader.set_body_failure("".into());
     reader.set_reader_mode(false);
     reader.set_find_open(false);
     reader.set_find_status("".into());
@@ -160,6 +161,21 @@ pub(super) fn clear_reader_projection(host: &ReaderRef) {
     ui.set_email_links(ModelRc::default());
     ui.set_selected_text("".into());
     ui.set_has_selection(false);
+}
+
+/// Ask again for a body that couldn't be downloaded. The reader shows it
+/// loading until the core's update loads the message again (#1116).
+pub(super) fn retry_body(
+    host: &ReaderRef,
+    core: Option<CoreMailSource>,
+    runtime: &tokio::runtime::Handle,
+    message_id: i32,
+) {
+    let Some(core) = core else {
+        return;
+    };
+    host.email().set_body_failure("".into());
+    runtime.spawn(async move { core.retry_body(i64::from(message_id)).await });
 }
 
 /// A name and address as one mailbox for the clipboard, as a header writes it
@@ -283,6 +299,7 @@ pub(super) fn apply_email(
     crate::ai_features::project(host, &email);
     let reader = host.email();
     reader.set_body_pending(email.body_pending);
+    reader.set_body_failure(email.body_failure.as_str().into());
     reader.set_authored_text(email.text.clone().unwrap_or_default().into());
     let same_message = reader.get_message_id() == email.id;
     let mut scroll = if same_message {

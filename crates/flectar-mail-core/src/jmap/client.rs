@@ -1242,7 +1242,9 @@ pub fn map_error(error: jmap_client::Error) -> CoreError {
 
 /// What went wrong in an HTTP exchange, in place of reqwest's generic "error
 /// sending request": no answer in time, or the innermost cause, such as a
-/// refused connection, a failed DNS lookup or an untrusted certificate.
+/// refused connection, a failed DNS lookup or an untrusted certificate. A
+/// failed TLS handshake isn't worded as a failure to connect, which the
+/// reader would take for a connection problem (#1116).
 pub(crate) fn transport_failure(error: &reqwest::Error) -> String {
     let url = error
         .url()
@@ -1257,7 +1259,10 @@ pub(crate) fn transport_failure(error: &reqwest::Error) -> String {
         cause = source;
         nested = true;
     }
-    if error.is_connect() {
+    if crate::net::tls::is_handshake_failure(error) {
+        // The server was reached: this isn't a failure to connect.
+        format!("the TLS handshake failed{url}: {cause}")
+    } else if error.is_connect() {
         format!("could not connect{url}: {cause}")
     } else if nested {
         format!("{error}: {cause}")
@@ -1826,6 +1831,23 @@ pub(crate) mod tests {
             Some(std::io::ErrorKind::ConnectionRefused),
             "{failure}"
         );
+    }
+
+    /// A TLS handshake that fails reached the server, so it isn't worded
+    /// as a failure to connect, and the reader doesn't say to check the
+    /// connection for it (#1116).
+    #[tokio::test]
+    async fn a_failed_tls_handshake_is_not_a_connection_problem() {
+        use crate::sync::body_failures::BodyFailure;
+        let error = crate::net::tls::failed_handshake().await;
+        assert!(crate::net::tls::is_handshake_failure(&error), "{error:?}");
+        let failure = transport_failure(&error);
+        assert!(
+            failure.starts_with("the TLS handshake failed ("),
+            "{failure}"
+        );
+        let mapped = map_error(jmap_client::Error::Transport(error));
+        assert_eq!(BodyFailure::of(&mapped), BodyFailure::Failed, "{mapped}");
     }
 
     async fn answer_once(status: &'static str, headers: &'static str) -> String {

@@ -257,6 +257,7 @@ msgstr ""
 #: ui/folder-refusals.slint
 #: ui/translation.slint
 #: ui/views/mail-list-pane.slint
+#: ui/views/mail-reading-pane.slint
 msgid "Try again"
 msgstr ""
 
@@ -16649,6 +16650,14 @@ msgstr ""
 
 #: ui/views/mail-reading-pane.slint
 msgid "Reload message"
+msgstr ""
+
+#: ui/views/mail-reading-pane.slint
+msgid "This message couldn't be downloaded. Check the connection and try again."
+msgstr ""
+
+#: ui/views/mail-reading-pane.slint
+msgid "This message couldn't be downloaded."
 msgstr ""
 
 #: ui/views/mail-reading-pane.slint

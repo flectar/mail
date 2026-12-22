@@ -1457,6 +1457,8 @@ pub struct Core {
     /// Whether downloading ahead of time waits on a metered connection
     /// (#253).
     metered: Arc<net::metered::Metered>,
+    /// The bodies the reader asked for that couldn't be downloaded (#1116).
+    body_failures: Arc<sync::body_failures::BodyFailures>,
     /// Flectar Mail Sync: this device's setup kept the same on the user's other
     /// devices.
     device_sync: Arc<device_sync::Service>,
@@ -1652,6 +1654,7 @@ impl Core {
             transfers: Arc::new(tokio::sync::Notify::new()),
             prefetch: Arc::new(tokio::sync::Notify::new()),
             metered: Arc::default(),
+            body_failures: Arc::default(),
             device_sync: Arc::new(device_sync::Service::new()),
             accounts_started: Arc::new(tokio::sync::watch::Sender::new(false)),
             missed_since: Arc::new(std::sync::Mutex::new(Some(missed_since))),
@@ -2012,7 +2015,7 @@ impl Core {
                         })
                         .take(LIMIT)
                     {
-                        self.request_body(account_id, message_id).await;
+                        let _ = self.request_body(account_id, message_id, false).await;
                     }
                 }
                 Ok(_) => {}
@@ -2052,6 +2055,7 @@ impl Core {
             pace: self.pace.clone(),
             metered: self.metered.clone(),
             calendars: self.cal_tasks.clone(),
+            body_failures: self.body_failures.clone(),
             push_hubs: self.push_hubs.clone(),
         }
     }
@@ -2099,6 +2103,8 @@ impl Core {
         // one after the release. Only claims are released, so a body it
         // stored stays.
         handle.stop().await;
+        // The new worker may well download what the old one couldn't.
+        self.body_failures.forget_account(account_id);
         match self
             .db
             .write(move |conn| repo::messages::release_account_body_fetches(conn, account_id))
@@ -4722,6 +4728,8 @@ impl Core {
         if let Some(h) = self.handles.write().await.remove(&account_id) {
             h.abort();
         }
+        // Its messages go, and their ids may go to another account's.
+        self.body_failures.forget_account(account_id);
         self.pace.forget(account_id);
         self.cal_tasks.stop(account_id).await;
         if let Some(handle) = self.card_handles.write().await.remove(&account_id) {
@@ -6234,9 +6242,14 @@ impl Core {
         // Kick off priority fetches for unfetched bodies, newest first. The
         // conditional database claim in `request_body` deduplicates repeated
         // thread opens while the request is queued or in flight.
-        for m in detail.messages.iter().rev() {
-            if m.body_state == "none" {
-                self.request_body(m.account_id, m.id).await;
+        // A body already downloading, perhaps in the background, is asked
+        // for too: nothing new is claimed, but its failure is then shown.
+        for m in detail.messages.iter_mut().rev() {
+            if m.body_state == "cached" {
+                // Stored: a later failure is its own.
+                self.body_failures.forget(m.id);
+            } else {
+                m.body_failure = self.request_body(m.account_id, m.id, true).await.err();
             }
         }
         let html_bytes: usize = detail
@@ -6280,7 +6293,17 @@ impl Core {
             .await
     }
 
-    async fn request_body(&self, account_id: i64, message_id: i64) -> bool {
+    /// Ask the account's worker for a body the database doesn't hold.
+    /// Returns whether a fetch is underway, or, when the body couldn't be
+    /// downloaded, why, for the reader to say. Only a failure of a body
+    /// asked for `for_reader` is recorded, so one asked for in the
+    /// background doesn't keep a later open from asking.
+    async fn request_body(
+        &self,
+        account_id: i64,
+        message_id: i64,
+        for_reader: bool,
+    ) -> std::result::Result<bool, sync::body_failures::BodyFailure> {
         // Claim and send while the worker can't be replaced, so that a claim
         // either reaches the worker that runs or is released with the one
         // that stops (#1117). This holds the replacement lock, not the
@@ -6288,18 +6311,32 @@ impl Core {
         // would hold up every reader of it until the write ran. Claims queue
         // on the one database writer anyway, so this costs them nothing.
         let _swap = self.worker_swap_lock.lock().await;
-        if !self.handles.read().await.contains_key(&account_id) {
-            return false;
-        }
+        let has_worker = self.handles.read().await.contains_key(&account_id);
+        // A body that couldn't be downloaded is asked for again only when
+        // the user says so, so an open reader can't retry in a loop (#1116).
+        // Checked as the claim is made, which a failure is recorded with.
+        let failures = self.body_failures.clone();
         let claimed = self
             .db
-            .write(move |conn| repo::messages::begin_body_fetch(conn, message_id))
+            .write(move |conn| {
+                if let Some(failure) = failures.get(conn, message_id)? {
+                    return Ok(Err(failure));
+                }
+                if for_reader {
+                    failures.asked(conn, account_id, message_id)?;
+                }
+                Ok(Ok(
+                    has_worker && repo::messages::begin_body_fetch(conn, message_id)?
+                ))
+            })
             .await
-            .unwrap_or(false);
-        if !claimed {
+            .unwrap_or(Ok(false));
+        match claimed {
+            Ok(true) => {}
             // Another caller already started the fetch, or it finished while
-            // this request was in flight.
-            return true;
+            // this request was in flight. Without a worker none is underway.
+            Ok(false) => return Ok(has_worker),
+            Err(failure) => return Err(failure),
         }
         let sent = self
             .handles
@@ -6313,7 +6350,27 @@ impl Core {
                 .write(move |conn| repo::messages::cancel_body_fetch(conn, message_id))
                 .await;
         }
-        sent
+        Ok(sent)
+    }
+
+    /// Ask again for a body that couldn't be downloaded, as the user asked,
+    /// and have the reader show it loading (#1116).
+    pub async fn retry_body(&self, message_id: i64) -> Result<()> {
+        self.body_failures.forget(message_id);
+        let Some(row) = self
+            .db
+            .read(move |conn| repo::messages::get_row(conn, message_id))
+            .await?
+        else {
+            return Ok(());
+        };
+        let _ = self.request_body(row.account_id, message_id, true).await;
+        if let Some(thread_id) = row.thread_id {
+            self.bus.emit(CoreEvent::MailUpdated {
+                thread_ids: vec![thread_id],
+            });
+        }
+        Ok(())
     }
 
     /// A message to read, with the images its body shows drawn in, each
@@ -6548,8 +6605,14 @@ impl Core {
             .await?;
         self.recover_sender_verification(&mut detail, cached_raw_path)
             .await?;
-        if detail.body_state == "none" {
-            self.request_body(detail.account_id, message_id).await;
+        // As in `get_thread`, a download underway is waited for as asked.
+        if detail.body_state == "cached" {
+            self.body_failures.forget(message_id);
+        } else {
+            detail.body_failure = self
+                .request_body(detail.account_id, message_id, true)
+                .await
+                .err();
         }
         let mut shown = HashSet::new();
         if let Some(html) = detail.html_body.take() {
@@ -16256,7 +16319,10 @@ impl Core {
                 for wait in &preview_waits {
                     let fetching = wait.body_state == "fetching"
                         || (wait.body_state == "none"
-                            && self.request_body(wait.account_id, wait.message_id).await);
+                            && self
+                                .request_body(wait.account_id, wait.message_id, false)
+                                .await
+                                == Ok(true));
                     if fetching {
                         waiting.push(wait.outbox_id);
                     }
@@ -18752,9 +18818,17 @@ mod replaced_worker_tests {
     use crate::sync::engine::PriorityFetchCmd;
     use tokio::sync::{mpsc, oneshot};
 
-    async fn core_with_message() -> (tempfile::TempDir, Core, i64, i64) {
+    pub(super) async fn core_with_message() -> (tempfile::TempDir, Core, i64, i64) {
         let tmp = tempfile::tempdir().unwrap();
-        let core = Core::start(Paths::for_tests(tmp.path())).await.unwrap();
+        // A file for passwords: removing an account deletes them.
+        let core = Core::start_mail_ui_with_credentials(
+            Paths::for_tests(tmp.path()),
+            Arc::new(credentials::DevelopmentFileCredentialStore::new(
+                tmp.path().join("credentials.json"),
+            )),
+        )
+        .await
+        .unwrap();
         let (thread_id, message_id) = core
             .db
             .write(|conn| {
@@ -18771,7 +18845,7 @@ mod replaced_worker_tests {
         (tmp, core, thread_id, message_id)
     }
 
-    async fn body_state(core: &Core, message_id: i64) -> String {
+    pub(super) async fn body_state(core: &Core, message_id: i64) -> String {
         core.db
             .read(move |conn| {
                 Ok(conn.query_row(
@@ -18813,7 +18887,7 @@ mod replaced_worker_tests {
             let _ = taken_tx.send(());
         })
         .await;
-        core.request_body(1, message_id).await;
+        let _ = core.request_body(1, message_id, true).await;
         taken.await.unwrap();
         assert_eq!(body_state(&core, message_id).await, "fetching");
 
@@ -18826,7 +18900,7 @@ mod replaced_worker_tests {
             1,
             AccountHandle::for_test_bodies(1, body_tx, tokio::spawn(async {})),
         );
-        core.request_body(1, message_id).await;
+        let _ = core.request_body(1, message_id, true).await;
         assert!(matches!(
             body_rx.try_recv(),
             Ok(PriorityFetchCmd::Body(id)) if id == message_id
@@ -18843,7 +18917,7 @@ mod replaced_worker_tests {
         })
         .await;
         let mut events = core.bus.subscribe();
-        core.request_body(1, message_id).await;
+        let _ = core.request_body(1, message_id, true).await;
         taken.await.unwrap();
 
         core.restart_actor(1).await;
@@ -18875,7 +18949,7 @@ mod replaced_worker_tests {
             let _ = stored_tx.send(());
         })
         .await;
-        core.request_body(1, message_id).await;
+        let _ = core.request_body(1, message_id, true).await;
         stored.await.unwrap();
 
         assert!(core.stop_actor(1).await.is_empty());
@@ -18885,8 +18959,254 @@ mod replaced_worker_tests {
     #[tokio::test]
     async fn no_claim_without_a_worker() {
         let (_tmp, core, _, message_id) = core_with_message().await;
-        core.request_body(1, message_id).await;
+        assert_eq!(core.request_body(1, message_id, true).await, Ok(false));
         assert_eq!(body_state(&core, message_id).await, "none");
+    }
+}
+
+#[cfg(test)]
+mod body_failure_tests {
+    use super::replaced_worker_tests::{body_state, core_with_message};
+    use super::*;
+    use crate::sync::body_failures::{self, BodyFailure};
+    use crate::sync::engine::PriorityFetchCmd;
+
+    /// A worker for account 1 whose body requests go to the receiver.
+    async fn worker(core: &Core) -> tokio::sync::mpsc::Receiver<PriorityFetchCmd> {
+        let (body_tx, body_rx) = tokio::sync::mpsc::channel(4);
+        core.handles.write().await.insert(
+            1,
+            AccountHandle::for_test_bodies(1, body_tx, tokio::spawn(async {})),
+        );
+        body_rx
+    }
+
+    /// A body that couldn't be downloaded says so when the message is
+    /// opened, and isn't asked for again until the user does (#1116).
+    #[tokio::test]
+    async fn a_failed_body_is_asked_for_again_only_when_the_user_asks() {
+        let (_tmp, core, thread_id, message_id) = core_with_message().await;
+        let mut requests = worker(&core).await;
+        let _ = core.request_body(1, message_id, true).await;
+        assert!(requests.try_recv().is_ok());
+        body_failures::release_all(&core.sync_ctx(), 1, [message_id], BodyFailure::Unreachable)
+            .await;
+        assert_eq!(body_state(&core, message_id).await, "none");
+
+        // Opening it shows the failure and asks for nothing.
+        let opened = core.get_thread(thread_id).await.unwrap();
+        assert_eq!(
+            opened.messages[0].body_failure,
+            Some(BodyFailure::Unreachable)
+        );
+        let read = core.get_body(message_id).await.unwrap();
+        assert_eq!(read.body_failure, Some(BodyFailure::Unreachable));
+        assert!(requests.try_recv().is_err());
+        assert_eq!(body_state(&core, message_id).await, "none");
+
+        // Trying again asks for it, and has the reader show it loading.
+        let mut events = core.bus.subscribe();
+        core.retry_body(message_id).await.unwrap();
+        assert!(matches!(
+            requests.try_recv(),
+            Ok(PriorityFetchCmd::Body(id)) if id == message_id
+        ));
+        assert_eq!(body_state(&core, message_id).await, "fetching");
+        assert!(matches!(
+            events.try_recv(),
+            Ok(CoreEvent::MailUpdated { thread_ids }) if thread_ids == [thread_id]
+        ));
+        let opened = core.get_thread(thread_id).await.unwrap();
+        assert_eq!(opened.messages[0].body_failure, None);
+    }
+
+    /// A new worker for the account may download what the old one
+    /// couldn't, so replacing it forgets the account's failures.
+    #[tokio::test]
+    async fn replacing_the_worker_forgets_its_failures() {
+        let (_tmp, core, _, message_id) = core_with_message().await;
+        let _requests = worker(&core).await;
+        let _ = core.request_body(1, message_id, true).await;
+        body_failures::release_all(&core.sync_ctx(), 1, [message_id], BodyFailure::Failed).await;
+        core.stop_actor(1).await;
+        assert_eq!(core.body_failures.recorded(message_id), None);
+    }
+
+    /// A removed account's failures go with its messages, whose ids may go
+    /// to another account's.
+    #[tokio::test]
+    async fn removing_the_account_forgets_its_failures() {
+        let (_tmp, core, _, message_id) = core_with_message().await;
+        let _requests = worker(&core).await;
+        let _ = core.request_body(1, message_id, true).await;
+        body_failures::release_all(&core.sync_ctx(), 1, [message_id], BodyFailure::Failed).await;
+        assert!(core.body_failures.recorded(message_id).is_some());
+        core.remove_account(1).await.unwrap();
+        assert_eq!(core.body_failures.recorded(message_id), None);
+    }
+
+    /// A new message stored under a deleted one's id opens and downloads by
+    /// itself, without the deleted one's failure.
+    #[tokio::test]
+    async fn a_new_message_with_a_reused_id_downloads_by_itself() {
+        let (_tmp, core, thread_id, message_id) = core_with_message().await;
+        let mut requests = worker(&core).await;
+        let _ = core.request_body(1, message_id, true).await;
+        assert!(requests.try_recv().is_ok());
+        body_failures::release_all(&core.sync_ctx(), 1, [message_id], BodyFailure::Failed).await;
+        core.db
+            .write(move |conn| {
+                conn.execute(
+                    "UPDATE messages SET message_id = 'other@test.dev', uid = 99
+                     WHERE id = ?1",
+                    [message_id],
+                )?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+
+        let opened = core.get_thread(thread_id).await.unwrap();
+        assert_eq!(opened.messages[0].body_failure, None);
+        assert!(matches!(
+            requests.try_recv(),
+            Ok(PriorityFetchCmd::Body(id)) if id == message_id
+        ));
+    }
+
+    /// A body read in the background for a code that fails is released
+    /// silently: the reader that opens the message later asks for it, and
+    /// doesn't say it failed.
+    #[tokio::test]
+    async fn a_failed_background_request_doesnt_keep_the_reader_from_asking() {
+        let (_tmp, core, thread_id, message_id) = core_with_message().await;
+        let mut requests = worker(&core).await;
+        let subject = "Your verification code";
+        assert!(crate::verification_code::mentioned(subject, ""));
+        core.db
+            .write(move |conn| {
+                conn.execute(
+                    "UPDATE messages SET subject = ?1, snippet = '', date = ?2 WHERE id = ?3",
+                    rusqlite::params![subject, now_ms(), message_id],
+                )?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+        let background = core.clone();
+        let code_bodies = tokio::spawn(async move { background.code_body_loop().await });
+        // Let the loop subscribe before the change it reads.
+        tokio::task::yield_now().await;
+        core.bus.emit(CoreEvent::MailUpdated {
+            thread_ids: vec![thread_id],
+        });
+        let asked = tokio::time::timeout(std::time::Duration::from_secs(5), requests.recv())
+            .await
+            .expect("the code loop asks for the body");
+        assert!(matches!(asked, Some(PriorityFetchCmd::Body(id)) if id == message_id));
+        let mut events = core.bus.subscribe();
+        body_failures::release_all(&core.sync_ctx(), 1, [message_id], BodyFailure::Unreachable)
+            .await;
+        assert_eq!(body_state(&core, message_id).await, "none");
+        assert_eq!(core.body_failures.recorded(message_id), None);
+        // Released silently, so the code loop isn't asked again by it.
+        assert!(events.try_recv().is_err());
+
+        let opened = core.get_thread(thread_id).await.unwrap();
+        assert_eq!(opened.messages[0].body_failure, None);
+        assert!(matches!(
+            requests.try_recv(),
+            Ok(PriorityFetchCmd::Body(id)) if id == message_id
+        ));
+        assert!(requests.try_recv().is_err());
+        assert_eq!(body_state(&core, message_id).await, "fetching");
+        code_bodies.abort();
+    }
+
+    /// The reader's download fails after the open reloaded the message,
+    /// as marking it read does: the reader still says it failed.
+    #[tokio::test]
+    async fn a_reload_during_the_download_keeps_its_failure() {
+        let (_tmp, core, thread_id, message_id) = core_with_message().await;
+        let mut requests = worker(&core).await;
+        let opened = core.get_body(message_id).await.unwrap();
+        assert_eq!(opened.body_failure, None);
+        assert!(requests.try_recv().is_ok());
+        let reloaded = core.get_body(message_id).await.unwrap();
+        assert_eq!(reloaded.body_state, "fetching");
+        assert!(requests.try_recv().is_err());
+
+        let mut events = core.bus.subscribe();
+        body_failures::release_all(&core.sync_ctx(), 1, [message_id], BodyFailure::Unreachable)
+            .await;
+        assert_eq!(
+            core.body_failures.recorded(message_id),
+            Some(BodyFailure::Unreachable)
+        );
+        assert!(matches!(
+            events.try_recv(),
+            Ok(CoreEvent::MailUpdated { thread_ids }) if thread_ids == [thread_id]
+        ));
+        let again = core.get_thread(thread_id).await.unwrap();
+        assert_eq!(
+            again.messages[0].body_failure,
+            Some(BodyFailure::Unreachable)
+        );
+    }
+
+    /// Reading a neighbour ahead from what is stored (#1066) neither asks
+    /// for its body nor drops the reader's wait for it, so the reader still
+    /// learns that its download failed, and a failure stays until the user
+    /// tries again.
+    #[tokio::test]
+    async fn reading_ahead_keeps_the_readers_wait_and_its_failure() {
+        let (_tmp, core, _, message_id) = core_with_message().await;
+        let mut requests = worker(&core).await;
+        assert!(core.get_stored_body(message_id).await.unwrap().is_none());
+        assert!(requests.try_recv().is_err());
+        assert_eq!(body_state(&core, message_id).await, "none");
+
+        let opened = core.get_body(message_id).await.unwrap();
+        assert_eq!(opened.body_failure, None);
+        assert!(requests.try_recv().is_ok());
+        assert!(core.get_stored_body(message_id).await.unwrap().is_none());
+        assert_eq!(body_state(&core, message_id).await, "fetching");
+
+        body_failures::release_all(&core.sync_ctx(), 1, [message_id], BodyFailure::Failed).await;
+        assert_eq!(
+            core.body_failures.recorded(message_id),
+            Some(BodyFailure::Failed)
+        );
+        assert!(core.get_stored_body(message_id).await.unwrap().is_none());
+        assert!(requests.try_recv().is_err());
+        assert_eq!(
+            core.body_failures.recorded(message_id),
+            Some(BodyFailure::Failed)
+        );
+    }
+
+    /// A message opened while a background download of its body runs, as
+    /// from its notification, says so when that download fails.
+    #[tokio::test]
+    async fn an_open_during_a_background_download_gets_its_failure() {
+        let (_tmp, core, thread_id, message_id) = core_with_message().await;
+        let mut requests = worker(&core).await;
+        assert_eq!(core.request_body(1, message_id, false).await, Ok(true));
+        assert!(requests.try_recv().is_ok());
+        let opened = core.get_thread(thread_id).await.unwrap();
+        assert_eq!(opened.messages[0].body_failure, None);
+        assert!(requests.try_recv().is_err());
+
+        let mut events = core.bus.subscribe();
+        body_failures::release_all(&core.sync_ctx(), 1, [message_id], BodyFailure::Failed).await;
+        assert_eq!(
+            core.body_failures.recorded(message_id),
+            Some(BodyFailure::Failed)
+        );
+        assert!(matches!(
+            events.try_recv(),
+            Ok(CoreEvent::MailUpdated { thread_ids }) if thread_ids == [thread_id]
+        ));
     }
 }
 
