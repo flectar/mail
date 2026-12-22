@@ -158,13 +158,10 @@ rustix = { version = "1", features = ["fs"] }
 dirs = "6"
 keyring = { version = "3", features = ["sync-secret-service", "apple-native", "windows-native"] }
 
-# This is `secret_service`. keyring reaches the Secret Service through this
-# client; the core uses it to create a missing default collection, to unlock one
-# that hides its items and to explain keyring's errors. dbus is for the calls the
-# client doesn't offer.
+# This is `secret_service`. The core reaches the Secret Service itself, as
+# keyring opens a connection for every call.
 [target.'cfg(all(any(target_os = "linux", target_os = "freebsd", target_os = "openbsd"), not(target_env = "ohos")))'.dependencies]
 dbus = "0.9"
-dbus-secret-service = "4"
 
 # connect_tcp turns off SYN resends for loopback connections and checks the
 # Windows build first. Exchange accounts sign in with the computer's own

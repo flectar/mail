@@ -3,10 +3,10 @@
 //! provider's prompt, as libsecret creates it, and a missing provider or a
 //! dismissed prompt is named in the error. A prompt the user dismissed stays
 //! away until they need the keyring again. A provider that can't look into a
-//! locked keyring has it unlocked first. Profiles that share the keyring keep
-//! their secrets apart. Asking whether the default keyring is locked shows no
-//! prompt. The bus needs `dbus-daemon`; CI fails instead of skipping without
-//! it.
+//! locked keyring has it unlocked first, and one that asks whether the app may
+//! use its items asks once. Profiles that share the keyring keep their secrets
+//! apart. Asking whether the default keyring is locked shows no prompt. The bus
+//! needs `dbus-daemon`; CI fails instead of skipping without it.
 #![cfg(secret_service)]
 
 use dbus::arg::{PropMap, RefArg, Variant};
@@ -17,7 +17,7 @@ use dbus::{Message, Path};
 use flectar_mail_core::accounts::credentials::{CredentialStore, Slot, SystemCredentialStore};
 use flectar_mail_core::config::Paths;
 use flectar_mail_core::error::CoreError;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ffi::CString;
 use std::io::{BufRead, BufReader};
 use std::process::{Child, Command, Stdio};
@@ -25,8 +25,6 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, mpsc};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
-
-const SESSION: &str = "/org/freedesktop/secrets/session/1";
 
 /// Long enough for the answer to a prompt to be the user's.
 const A_MOMENT: Duration = Duration::from_millis(700);
@@ -100,8 +98,17 @@ impl Drop for Bus {
 /// it locks away.
 struct Keyring {
     hides: Option<Hides>,
-    /// The next call of this method gets no answer.
+    /// KeePassXC asks whether an app may use an item, and gets this answer.
+    access: Option<Answer>,
+    /// What KeePassXC remembers of that, by the app's address on the bus and
+    /// the item.
+    decisions: HashMap<(String, String), Access>,
+    /// The sessions that apps pass secrets in.
+    sessions: HashSet<String>,
+    /// The next call of this method gets no answer in time.
     silent_on: Option<&'static str>,
+    /// The next call of this method takes the provider a moment.
+    slow_on: Option<&'static str>,
     /// Whether the user dismisses the provider's prompts.
     dismiss_prompts: bool,
     /// How long the user takes to answer one.
@@ -133,11 +140,26 @@ enum Hides {
     Attributes,
 }
 
+/// The user's answer for an item with these attributes.
+type Answer = fn(&HashMap<String, String>) -> Access;
+
+#[derive(Clone, Copy, PartialEq)]
+enum Access {
+    Allowed,
+    /// Without "Remember", for one use.
+    AllowedOnce,
+    /// They untick it, which decides nothing.
+    LeftOut,
+    Denied,
+}
+
 enum Request {
     /// The password of a new collection with this label and alias.
     Create(String, String),
     /// The password of the default collection.
     Unlock(Vec<Path<'static>>),
+    /// Whether the app at this address may use these items.
+    Access(String, Vec<Path<'static>>),
 }
 
 struct Collection {
@@ -180,7 +202,11 @@ impl Default for Keyring {
     fn default() -> Self {
         Self {
             hides: None,
+            access: None,
+            decisions: HashMap::new(),
+            sessions: HashSet::new(),
             silent_on: None,
+            slow_on: None,
             dismiss_prompts: false,
             answer_after: Duration::ZERO,
             default: None,
@@ -228,12 +254,24 @@ impl Keyring {
         format!("{parent}/o{}", self.objects)
     }
 
+    /// Whether the app at `client` may use what's at `path`, once its
+    /// collection is open.
+    fn allows(&self, client: &str, path: &str) -> bool {
+        let decision = self.decisions.get(&(client.into(), path.into()));
+        self.access.is_none() || matches!(decision, Some(Access::Allowed | Access::AllowedOnce))
+    }
+
     /// The open and the locked items that match `query`.
-    fn search(&self, query: &HashMap<String, String>) -> [Vec<Path<'static>>; 2] {
+    fn search(&self, client: &str, query: &HashMap<String, String>) -> [Vec<Path<'static>>; 2] {
         let mut found = [Vec::new(), Vec::new()];
         for collection in self.default.iter().chain(&self.other) {
             if !collection.locked {
-                found[0].extend(collection.search(query));
+                let (open, locked): (Vec<_>, Vec<_>) = collection
+                    .search(query)
+                    .into_iter()
+                    .partition(|item| self.allows(client, item));
+                found[0].extend(open);
+                found[1].extend(locked);
             } else if self.hides.is_none() {
                 found[1].extend(collection.search(query));
             }
@@ -258,7 +296,12 @@ impl Keyring {
     }
 
     /// The value of a property, or `None` while the provider keeps it back.
-    fn property(&mut self, path: &str, property: &str) -> Option<Box<dyn RefArg>> {
+    fn property(
+        &mut self,
+        client: &str,
+        (interface, property): (&str, &str),
+        path: &str,
+    ) -> Option<Box<dyn RefArg>> {
         let locked = self.locks(path);
         let hides = self.hides.filter(|_| locked);
         let keeps_all = matches!(hides, Some(Hides::Everything { .. }));
@@ -266,6 +309,9 @@ impl Keyring {
             Box::new(paths.into_iter().map(Path::from).collect::<Vec<_>>())
         };
         Some(match property {
+            "Locked" if interface == "org.freedesktop.Secret.Item" => {
+                Box::new(locked || !self.allows(client, path))
+            }
             "Locked" => Box::new(locked),
             "Collections" => paths(
                 self.default
@@ -295,21 +341,39 @@ impl Keyring {
     /// Answer a method call, followed by any signal it raises.
     fn answer(&mut self, call: &Message) -> Vec<Message> {
         let path = call.path().unwrap().to_string();
+        let client = call.sender().unwrap().to_string();
         let interface = call.interface().map(|name| name.to_string());
         let member = call.member().unwrap().to_string();
+        let error = |name: &str, message: &str| {
+            call.error(&ErrorName::from(name), &CString::new(message).unwrap())
+        };
         if self.silent_on.take_if(|silent| *silent == member).is_some() {
-            return Vec::new();
+            // libdbus reports it the same way, once it has waited long enough.
+            return vec![error(
+                "org.freedesktop.DBus.Error.NoReply",
+                "Did not receive a reply",
+            )];
+        }
+        if self.slow_on.take_if(|slow| *slow == member).is_some() {
+            std::thread::sleep(A_MOMENT);
         }
         let reply = call.method_return();
         let locked = || {
-            call.error(
-                &ErrorName::from("org.freedesktop.Secret.Error.IsLocked"),
-                &CString::new("the collection is locked").unwrap(),
+            error(
+                "org.freedesktop.Secret.Error.IsLocked",
+                "the collection is locked",
             )
         };
+        let no_session = || error("org.freedesktop.Secret.Error.NoSession", "no such session");
         match (interface.as_deref().unwrap_or_default(), member.as_str()) {
             ("org.freedesktop.Secret.Service", "OpenSession") => {
-                vec![reply.append2(Variant(String::new()), Path::from(SESSION))]
+                let session = self.object_path("/org/freedesktop/secrets/session");
+                self.sessions.insert(session.clone());
+                vec![reply.append2(Variant(String::new()), Path::from(session))]
+            }
+            ("org.freedesktop.Secret.Session", "Close") => {
+                assert!(self.sessions.remove(&path), "an open session");
+                vec![reply]
             }
             ("org.freedesktop.Secret.Service", "ReadAlias") => {
                 let alias: &str = call.read1().unwrap();
@@ -330,17 +394,20 @@ impl Keyring {
                     self.search = Some((Instant::now() + self.answer_after, reply, query));
                     return Vec::new();
                 }
-                let [open, locked] = self.search(&query);
+                let [open, locked] = self.search(&client, &query);
                 vec![reply.append2(open, locked)]
             }
             ("org.freedesktop.Secret.Service", "Unlock") => {
                 let objects: Vec<Path<'static>> = call.read1().unwrap();
-                if !self.locked() {
+                let request = if self.locked() {
+                    Request::Unlock(objects)
+                } else if objects.iter().all(|item| self.allows(&client, item)) {
                     return vec![reply.append2(objects, Path::from("/"))];
-                }
+                } else {
+                    Request::Access(client, objects)
+                };
                 let prompt = self.object_path("/org/freedesktop/secrets/prompt");
-                self.prompts
-                    .insert(prompt.clone(), Request::Unlock(objects));
+                self.prompts.insert(prompt.clone(), request);
                 vec![reply.append2(Vec::<Path>::new(), Path::from(prompt))]
             }
             // GNOME Keyring and KWallet refuse these while it's locked.
@@ -366,14 +433,21 @@ impl Keyring {
                 // the others, and any later one until the next login.
                 assert!(self.open.is_empty(), "one prompt at a time");
                 let request = self.prompts.remove(&path).unwrap();
-                self.shown += 1;
-                self.open
-                    .push((Instant::now() + self.answer_after, path, request));
+                let mut answer_at = Instant::now();
+                // KeePassXC remembers what the user decided before.
+                let decided = matches!(&request, Request::Access(client, items) if items.iter().all(
+                    |item| self.decisions.contains_key(&(client.clone(), item.to_string())),
+                ));
+                if !decided {
+                    self.shown += 1;
+                    answer_at += self.answer_after;
+                }
+                self.open.push((answer_at, path, request));
                 vec![reply]
             }
             ("org.freedesktop.DBus.Properties", "Get") => {
-                let (_, property): (&str, &str) = call.read2().unwrap();
-                vec![match self.property(&path, property) {
+                let property: (&str, &str) = call.read2().unwrap();
+                vec![match self.property(&client, property, &path) {
                     Some(value) => reply.append1(Variant(value)),
                     None => locked(),
                 }]
@@ -390,8 +464,11 @@ impl Keyring {
                 vec![reply.append1(found)]
             }
             ("org.freedesktop.Secret.Collection", "CreateItem") => {
-                let (properties, (_, _, secret, _), replace): (PropMap, Secret, bool) =
+                let (properties, (session, _, secret, _), replace): (PropMap, Secret, bool) =
                     call.read3().unwrap();
+                if !self.sessions.contains(&*session) {
+                    return vec![no_session()];
+                }
                 let attributes =
                     string_map(&*properties["org.freedesktop.Secret.Item.Attributes"].0);
                 let new_item = self.object_path(&path);
@@ -415,19 +492,34 @@ impl Keyring {
                             attributes,
                             secret,
                         });
+                        self.decisions
+                            .insert((client, new_item.clone()), Access::Allowed);
                         new_item
                     }
                 };
                 vec![reply.append2(Path::from(item), Path::from("/"))]
             }
-            ("org.freedesktop.Secret.Item", "GetSecret") => {
-                let secret = self.item(&path).secret.clone();
-                vec![reply.append1((Path::from(SESSION), Vec::<u8>::new(), secret, "text/plain"))]
-            }
-            ("org.freedesktop.Secret.Item", "SetSecret") => {
-                let (_, _, secret, _): Secret = call.read1().unwrap();
-                self.item(&path).secret = secret;
-                vec![reply]
+            ("org.freedesktop.Secret.Item", "GetSecret" | "SetSecret") => {
+                if !self.allows(&client, &path) {
+                    return vec![locked()];
+                }
+                let used = (client, path.clone());
+                if self.decisions.get(&used) == Some(&Access::AllowedOnce) {
+                    self.decisions.remove(&used);
+                }
+                let (session, new) = match call.read1::<Secret>() {
+                    Ok((session, _, secret, _)) => (session, Some(secret)),
+                    Err(_) => (call.read1().unwrap(), None),
+                };
+                if !self.sessions.contains(&*session) {
+                    return vec![no_session()];
+                }
+                let secret = &mut self.item(&path).secret;
+                if let Some(new) = new {
+                    *secret = new;
+                    return vec![reply];
+                }
+                vec![reply.append1((session, Vec::<u8>::new(), secret.clone(), "text/plain"))]
             }
             ("org.freedesktop.Secret.Item", "Delete") => {
                 if let Some(collection) = self.default.as_mut() {
@@ -435,9 +527,9 @@ impl Keyring {
                 }
                 vec![reply.append1(Path::from("/"))]
             }
-            (interface, member) => vec![call.error(
-                &ErrorName::from("org.freedesktop.DBus.Error.UnknownMethod"),
-                &CString::new(format!("the stand-in has no {interface}.{member}")).unwrap(),
+            (interface, member) => vec![error(
+                "org.freedesktop.DBus.Error.UnknownMethod",
+                &format!("the stand-in has no {interface}.{member}"),
             )],
         }
     }
@@ -449,7 +541,8 @@ impl Keyring {
             if !self.dismiss_prompts {
                 self.unlock();
             }
-            let [open, locked] = self.search(&query);
+            let client = reply.destination().unwrap().to_string();
+            let [open, locked] = self.search(&client, &query);
             return vec![reply.append2(open, locked)];
         }
         let (answered, open): (Vec<_>, Vec<_>) = std::mem::take(&mut self.open)
@@ -480,6 +573,21 @@ impl Keyring {
                     Request::Unlock(objects) => {
                         self.unlock();
                         completed.append2(false, Variant(objects))
+                    }
+                    Request::Access(client, items) => {
+                        let answer = self.access.unwrap();
+                        for item in &items {
+                            let decision = answer(&self.item(item).attributes);
+                            if decision != Access::LeftOut {
+                                self.decisions
+                                    .entry((client.clone(), item.to_string()))
+                                    .or_insert(decision);
+                            }
+                        }
+                        let (open, denied): (Vec<_>, Vec<_>) = items
+                            .into_iter()
+                            .partition(|item| self.allows(&client, item));
+                        completed.append2(!denied.is_empty(), Variant(open))
                     }
                 }
             })
@@ -577,12 +685,20 @@ fn nothing_stored(result: Result<String, CoreError>) -> bool {
 
 /// Whether a call failed because the user left the keyring closed.
 fn left_closed<T>(result: Result<T, CoreError>) -> bool {
-    matches!(
-        result,
-        Err(CoreError::CredentialStoreUnavailable(reason))
-            if reason.starts_with("the keyring prompt was dismissed")
-                || reason.starts_with("the keyring is locked")
-    )
+    unavailable(&result, "the keyring prompt was dismissed")
+        || unavailable(&result, "the keyring is locked")
+}
+
+fn not_shown<T>(result: Result<T, CoreError>) -> bool {
+    unavailable(&result, "the keyring prompt could not be shown")
+}
+
+fn denied<T>(result: Result<T, CoreError>) -> bool {
+    unavailable(&result, "the keyring denied access")
+}
+
+fn unavailable<T>(result: &Result<T, CoreError>, why: &str) -> bool {
+    matches!(result, Err(CoreError::CredentialStoreUnavailable(reason)) if reason.starts_with(why))
 }
 
 /// libdbus reads the session bus address once per process, so this binary
@@ -597,13 +713,13 @@ fn desktop_credentials_on_the_secret_service() {
         eprintln!("skipped: dbus-daemon is not installed");
         return;
     };
-    // keyring connects to the session bus named here. This binary has no other
+    // The store connects to the session bus named here. This binary has no other
     // test reading the environment meanwhile.
     unsafe {
         std::env::set_var("DBUS_SESSION_BUS_ADDRESS", &bus.address);
         std::env::remove_var("FLECTAR_MAIL_CREDENTIALS_INSECURE_FILE");
     }
-    // keyring waits as long as a prompt stays open. Fail instead of stalling
+    // The store waits as long as a prompt stays open. Fail instead of stalling
     // the run when one never completes; dropping the bus ends the stuck call.
     let (finished, outcome) = mpsc::channel();
     let scenarios = std::thread::spawn({
@@ -618,6 +734,9 @@ fn desktop_credentials_on_the_secret_service() {
             unlock_what_hides_its_items(&address);
             leave_another_open_keyring_be(&address);
             tell_a_late_answer_from_none(&address);
+            ask_once_for_access(&address);
+            ask_again_after_a_restart(&address);
+            stop_waiting_for_a_provider_that_quit(&address);
             let _ = finished.send(());
         }
     });
@@ -677,16 +796,20 @@ fn set_up_accounts(address: &str) {
     let error = store.check_available().unwrap_err().to_string();
     assert_eq!(
         error,
-        "secure credential storage is unavailable: the keyring prompt was dismissed or could not \
-         be shown; try again and unlock or create the keyring when asked"
+        "secure credential storage is unavailable: the keyring prompt could not be shown; try \
+         again, or unlock or create the keyring in your keyring manager"
     );
     assert_eq!(
         provider.keyring().created,
         [("Default keyring".to_owned(), "default".to_owned())]
     );
-    // Reading or removing credentials finds nothing and creates no keyring.
+    // Reading or removing credentials finds nothing and creates no keyring, not
+    // even in a profile from before.
     assert!(nothing_stored(store.load(7, Slot::Password)));
     store.delete_all(7).unwrap();
+    let before = tempfile::tempdir().unwrap();
+    let before = SystemCredentialStore::for_profile(&profile_from_before(before.path()));
+    assert!(nothing_stored(before.load(7, Slot::Password)));
     assert_eq!(provider.keyring().created.len(), 1);
     assert!(provider.keyring().default.is_none());
 
@@ -881,16 +1004,18 @@ fn leave_a_dismissed_prompt_away(address: &str) {
     assert_eq!(provider.keyring().prompts_seen(), 1);
 
     // Nobody is that quick: the desktop couldn't show the prompt, as while a
-    // login is still starting, so the next try asks again.
+    // login is still starting, so the next try asks again. The keyring may be
+    // slow to start then too.
     {
         let mut keyring = provider.keyring();
         keyring.lock();
         keyring.dismiss_prompts = true;
         keyring.answer_after = Duration::ZERO;
+        keyring.slow_on = Some("ReadAlias");
     }
     store.ask_again();
-    assert!(left_closed(store.load(1, Slot::Password)));
-    assert!(left_closed(store.load(1, Slot::Password)));
+    assert!(not_shown(store.load(1, Slot::Password)));
+    assert!(not_shown(store.load(1, Slot::Password)));
     assert_eq!(provider.keyring().prompts_seen(), 2);
 }
 
@@ -1030,7 +1155,7 @@ fn tell_a_late_answer_from_none(address: &str) {
         },
     );
     store.store(1, Slot::Password, "hunter2").unwrap();
-    for late in ["OpenSession", "Get"] {
+    for late in ["ReadAlias", "Get"] {
         provider.keyring().lock();
         provider.keyring().silent_on = Some(late);
         let error = store.load(1, Slot::Password).unwrap_err().to_string();
@@ -1040,4 +1165,147 @@ fn tell_a_late_answer_from_none(address: &str) {
         );
         assert_eq!(store.load(1, Slot::Password).unwrap(), "hunter2");
     }
+}
+
+/// KeePassXC asks whether the app may use an entry, and remembers the answer
+/// until the app's connection to the bus closes (#1434).
+fn ask_once_for_access(address: &str) {
+    let profile = tempfile::tempdir().unwrap();
+    let store = Arc::new(SystemCredentialStore::for_profile(&Paths::for_tests(
+        profile.path(),
+    )));
+    let provider = Provider::start(
+        address,
+        Keyring {
+            access: Some(|_| Access::Allowed),
+            answer_after: A_MOMENT,
+            ..Keyring::with_default_collection()
+        },
+    );
+    // It doesn't ask about an entry that the app has just made.
+    for account in 1..=3 {
+        store.store(account, Slot::Password, "hunter2").unwrap();
+        assert_eq!(store.load(account, Slot::Password).unwrap(), "hunter2");
+    }
+    assert_eq!(provider.keyring().prompts_seen(), 0);
+    let next_start = || {
+        provider.keyring().decisions.clear();
+        store.ask_again();
+    };
+
+    // One question covers them all, however often the accounts use them.
+    next_start();
+    let accounts: Vec<_> = (1..=3)
+        .map(|account| {
+            let store = store.clone();
+            std::thread::spawn(move || store.load(account, Slot::Password))
+        })
+        .collect();
+    for account in accounts {
+        assert_eq!(account.join().unwrap().unwrap(), "hunter2");
+    }
+    store.store(1, Slot::Password, "correct horse").unwrap();
+    assert_eq!(store.load(1, Slot::Password).unwrap(), "correct horse");
+    assert!(nothing_stored(store.load(4, Slot::Password)));
+    assert_eq!(provider.keyring().prompts_seen(), 1);
+
+    // The user can have it ask before every use.
+    next_start();
+    provider.keyring().access = Some(|_| Access::AllowedOnce);
+    for _ in 0..2 {
+        assert_eq!(store.load(2, Slot::Password).unwrap(), "hunter2");
+        assert_eq!(provider.keyring().prompts_seen(), 1);
+    }
+
+    // They leave one entry out, and aren't asked about it until they need it.
+    next_start();
+    provider.keyring().access = Some(|item| match item["username"].as_str() {
+        "2:password" => Access::LeftOut,
+        _ => Access::Allowed,
+    });
+    assert_eq!(store.load(1, Slot::Password).unwrap(), "correct horse");
+    assert!(denied(store.load(2, Slot::Password)));
+    assert!(denied(store.store(2, Slot::Password, "changed")));
+    assert_eq!(store.load(3, Slot::Password).unwrap(), "hunter2");
+    assert_eq!(provider.keyring().prompts_seen(), 1);
+    provider.keyring().access = Some(|_| Access::Allowed);
+    store.ask_again();
+    assert_eq!(store.load(2, Slot::Password).unwrap(), "hunter2");
+    assert_eq!(provider.keyring().prompts_seen(), 1);
+
+    // They deny them all, which only KeePassXC can take back. The app may still
+    // remove one.
+    next_start();
+    provider.keyring().access = Some(|_| Access::Denied);
+    for account in 1..=3 {
+        assert!(denied(store.load(account, Slot::Password)));
+        store.ask_again();
+    }
+    store.delete(2, Slot::Password).unwrap();
+    assert!(nothing_stored(store.load(2, Slot::Password)));
+    assert_eq!(provider.keyring().prompts_seen(), 1);
+
+    // They close the question. It comes back once they need an entry.
+    next_start();
+    provider.keyring().access = Some(|_| Access::Allowed);
+    provider.keyring().dismiss_prompts = true;
+    assert!(denied(store.load(1, Slot::Password)));
+    assert!(denied(store.load(3, Slot::Password)));
+    assert_eq!(provider.keyring().prompts_seen(), 1);
+    provider.keyring().dismiss_prompts = false;
+    store.ask_again();
+    assert_eq!(store.load(1, Slot::Password).unwrap(), "correct horse");
+    assert_eq!(store.load(3, Slot::Password).unwrap(), "hunter2");
+    assert_eq!(provider.keyring().prompts_seen(), 1);
+    assert!(provider.keyring().sessions.is_empty(), "all were closed");
+}
+
+/// The keyring's program may restart while the app runs.
+fn ask_again_after_a_restart(address: &str) {
+    let profile = tempfile::tempdir().unwrap();
+    let store = SystemCredentialStore::for_profile(&Paths::for_tests(profile.path()));
+    let mut keyring = Keyring {
+        access: Some(|_| Access::Allowed),
+        ..Keyring::with_default_collection()
+    };
+    for start in 0..3 {
+        let provider = Provider::start(address, keyring);
+        if start == 0 {
+            store.store(1, Slot::Password, "hunter2").unwrap();
+        }
+        assert_eq!(store.load(1, Slot::Password).unwrap(), "hunter2");
+        assert_eq!(store.load(1, Slot::Password).unwrap(), "hunter2");
+        assert_eq!(provider.keyring().prompts_seen(), start.min(1));
+        keyring = std::mem::take(&mut *provider.keyring());
+        keyring.decisions.clear();
+        keyring.sessions.clear();
+    }
+}
+
+/// It may also quit while its prompt is open, which then never completes.
+fn stop_waiting_for_a_provider_that_quit(address: &str) {
+    let profile = tempfile::tempdir().unwrap();
+    let store = Arc::new(SystemCredentialStore::for_profile(&Paths::for_tests(
+        profile.path(),
+    )));
+    let provider = Provider::start(address, Keyring::with_default_collection());
+    store.store(1, Slot::Password, "hunter2").unwrap();
+    provider.keyring().lock();
+    provider.keyring().answer_after = Duration::from_secs(3600);
+    let load = std::thread::spawn({
+        let store = store.clone();
+        move || store.load(1, Slot::Password)
+    });
+    while provider.keyring().prompts_seen() == 0 {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    std::thread::sleep(A_MOMENT);
+    let mut keyring = std::mem::take(&mut *provider.keyring());
+    drop(provider);
+    assert!(left_closed(load.join().unwrap()));
+
+    keyring.open.clear();
+    keyring.unlock();
+    let _provider = Provider::start(address, keyring);
+    assert_eq!(store.load(1, Slot::Password).unwrap(), "hunter2");
 }
