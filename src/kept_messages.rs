@@ -339,6 +339,7 @@ pub(super) fn keep_bodies(
             .find(|before| before.id == message.id && before.html.is_some())
         {
             message.html = before.html.clone();
+            message.html_part = before.html_part;
             message.text = before.text.clone();
             message.body_pending = false;
         }

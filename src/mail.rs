@@ -6953,6 +6953,48 @@ mod search_pagination_adapter_tests {
         }
     }
 
+    /// A message kept open keeps its own HTML when the conversation loads
+    /// again for another message, whose body is the only one that comes.
+    #[tokio::test]
+    async fn a_message_kept_open_keeps_its_formatting() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = source_with_27_threads(dir.path()).await;
+        source
+            .core
+            .db
+            .write(|conn| {
+                conn.execute_batch(
+                    "INSERT INTO messages (id,account_id,thread_id,folder_id,uid,subject,from_addr,date,is_read,body_state)
+                     VALUES (28,1,27,1,28,'Needle paging','sender@example.test',28,1,'cached');
+                     UPDATE threads SET last_message_at = 28, message_count = 2 WHERE id = 27;
+                     INSERT INTO message_bodies (message_id,html_body)
+                     VALUES (27,'<h1>First</h1>'), (28,'<h1>Second</h1>');",
+                )?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+        let page = source
+            .load_page(Scope::UNIFIED_INBOX, "", None, 1, false)
+            .await
+            .unwrap();
+        let row = &page.messages[0];
+        let mut kept = crate::kept_messages::KeptMessages::default();
+        kept.open.open(27, true);
+        let first = source.load_conversation(row, Some(27)).await.unwrap();
+        kept.open.open(28, true);
+        let mut second = source.load_conversation(row, Some(28)).await.unwrap();
+        crate::kept_messages::keep_bodies(&kept, &first.messages, &mut second.messages);
+        assert_eq!(
+            second
+                .messages
+                .iter()
+                .map(|message| (message.id, message.html.is_some(), message.html_part))
+                .collect::<Vec<_>>(),
+            [(27, true, true), (28, true, true)]
+        );
+    }
+
     #[tokio::test]
     async fn a_refresh_looks_for_the_open_conversation_past_its_rows() {
         let dir = tempfile::tempdir().unwrap();
