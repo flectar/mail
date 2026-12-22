@@ -1750,10 +1750,8 @@ mod tests {
         );
     }
 
-    // The event form with this description, on screen without a display.
-    fn shown_form(
-        description: &str,
-    ) -> (
+    // The calendar with its event form closed, without a display.
+    fn closed_form() -> (
         Rc<slint::platform::software_renderer::MinimalSoftwareWindow>,
         AppWindow,
         Rc<RefCell<CalendarForm>>,
@@ -1770,16 +1768,32 @@ mod tests {
             .set_start_date("2026-12-10".into());
         app.global::<crate::MotionSettings>().set_enabled(false);
         let form = install(&app);
+        app.set_active_view("calendar".into());
+        (window, app, form)
+    }
+
+    fn open_form(app: &AppWindow, form: &RefCell<CalendarForm>, description: &str) {
         form.borrow_mut().open(
-            &app,
+            app,
             EventEditorDetails::default(),
             description,
             Vec::new(),
             false,
             false,
         );
-        app.set_active_view("calendar".into());
         app.set_calendar_editor_open(true);
+    }
+
+    // The event form with this description, on screen without a display.
+    fn shown_form(
+        description: &str,
+    ) -> (
+        Rc<slint::platform::software_renderer::MinimalSoftwareWindow>,
+        AppWindow,
+        Rc<RefCell<CalendarForm>>,
+    ) {
+        let (window, app, form) = closed_form();
+        open_form(&app, &form, description);
         app.show().unwrap();
         window.set_size(slint::PhysicalSize::new(1320, 1000));
         for _ in 0..3 {
@@ -1788,30 +1802,106 @@ mod tests {
         (window, app, form)
     }
 
-    fn draw_form(window: &slint::platform::software_renderer::MinimalSoftwareWindow) {
+    fn draw_form(
+        window: &slint::platform::software_renderer::MinimalSoftwareWindow,
+    ) -> Vec<slint::Rgb8Pixel> {
         CLOCK.with(|clock| clock.set(clock.get() + std::time::Duration::from_secs(1)));
         slint::platform::update_timers_and_animations();
         window.request_redraw();
-        let mut pixels = vec![slint::Rgb8Pixel::default(); 1320 * 1000];
+        let size = window.size();
+        let mut pixels = vec![slint::Rgb8Pixel::default(); (size.width * size.height) as usize];
         window.draw_if_needed(|renderer| {
-            renderer.render(&mut pixels, 1320);
+            renderer.render(&mut pixels, size.width as usize);
         });
+        pixels
+    }
+
+    // Turn the mouse wheel over the middle of `item`, or over the form's
+    // empty edge, beside its fields and left of its scroll bar.
+    fn turn_wheel(app: &AppWindow, item: &i_slint_core::item_tree::ItemRc, edge: bool, by: f32) {
+        let [x, y, width, height] = screen_bounds(item);
+        let across = if edge { width - 18.0 } else { width / 2.0 };
+        app.window()
+            .dispatch_event(slint::platform::WindowEvent::PointerScrolled {
+                position: slint::LogicalPosition::new(x + across, y + height / 2.0),
+                delta_x: 0.0,
+                delta_y: by,
+            });
+    }
+
+    // Scroll the form, which is taller than the window, to its description.
+    fn scroll_to_description(
+        window: &slint::platform::software_renderer::MinimalSoftwareWindow,
+        app: &AppWindow,
+    ) -> Vec<slint::Rgb8Pixel> {
+        for _ in 0..12 {
+            let pixels = draw_form(window);
+            if description_is_in_view(app) {
+                return pixels;
+            }
+            let (_, form) = description_scroll_surfaces(app);
+            turn_wheel(app, &form, true, -200.0);
+        }
+        panic!("the wheel didn't reach it: {}", scroll_diagnostics(app));
+    }
+
+    // The form opens in a window that keeps its size meanwhile, and again
+    // after the window changed its size and the last event was scrolled down.
+    #[test]
+    fn a_description_shows_as_soon_as_the_form_opens() {
+        use i_slint_core::{items::Flickable, lengths::LogicalLength};
+        let (window, app, form) = closed_form();
+        app.show().unwrap();
+        let long = "Bring the signed agenda\n".repeat(120);
+        for (width, height, text) in [
+            (1320, 1000, long.as_str()),
+            (700, 900, "Bring the signed agenda\nand the plan"),
+            (1320, 1000, long.as_str()),
+        ] {
+            window.set_size(slint::PhysicalSize::new(width, height));
+            for _ in 0..3 {
+                draw_form(&window);
+            }
+            open_form(&app, &form, text);
+            for _ in 0..3 {
+                draw_form(&window);
+            }
+            let (viewport, _) = description_scroll_surfaces(&app);
+            // Scroll the form alone, which leaves the box as it opened.
+            let pixels = scroll_to_description(&window, &app);
+            assert_description_pixels("opened", &app, &pixels, width, height);
+            let global = app.global::<CalendarDescription>();
+            assert_eq!(global.get_scroll_y(), 0.0);
+            assert_eq!(global.get_viewport_height(), viewport.geometry().height());
+            assert_eq!(global.get_editor_width(), viewport.geometry().width());
+
+            let scroll = viewport.downcast::<Flickable>().unwrap();
+            scroll.content_y.set(LogicalLength::new(-400.0));
+            draw_form(&window);
+            app.set_calendar_editor_open(false);
+            for _ in 0..3 {
+                draw_form(&window);
+            }
+        }
+        app.hide().unwrap();
     }
 
     #[test]
     fn a_long_description_shows_the_lines_scrolled_to() {
-        use i_slint_core::{items::Flickable, lengths::LogicalLength};
+        use i_slint_core::items::Flickable;
         let text = (0..120)
             .map(|line| format!("Line {line}\n"))
             .collect::<String>();
         let (window, app, _form) = shown_form(&text);
+        scroll_to_description(&window, &app);
         let (viewport, _) = description_scroll_surfaces(&app);
         let height = viewport.geometry().height();
         let scroll = viewport.downcast::<Flickable>().unwrap();
-        for top in [0.0, 400.0, 1200.0] {
-            scroll.content_y.set(LogicalLength::new(-top));
-            draw_form(&window);
-            assert_eq!(scroll.content_y.get_internal().get(), -top);
+        let mut before = -1.0;
+        for _ in 0..8 {
+            let top = -scroll.content_y.get_internal().get();
+            assert!(top > before, "the wheel scrolls it: {top} after {before}");
+            before = top;
             let tiles = app.global::<CalendarDescription>().get_tiles();
             for y in [top, top + height - 1.0] {
                 let mut tiles = tiles.iter();
@@ -1820,20 +1910,26 @@ mod tests {
                     "scrolled to {top}, nothing is drawn at {y}"
                 );
             }
+            turn_wheel(&app, &viewport, false, -150.0);
+            draw_form(&window);
         }
         app.hide().unwrap();
     }
 
     #[test]
     fn a_description_keeps_what_is_typed() {
-        use i_slint_core::{input::FocusReason, window::WindowInner};
-        use slint::platform::{Key, WindowEvent};
-        let (_window, app, form) = shown_form("");
-        WindowInner::from_pub(app.window()).set_focus_item(
-            &description_input(&app),
-            true,
-            FocusReason::PointerClick,
-        );
+        use slint::platform::{Key, PointerEventButton, WindowEvent};
+        let (window, app, form) = shown_form("");
+        scroll_to_description(&window, &app);
+        let (viewport, _) = description_scroll_surfaces(&app);
+        let [x, y, width, height] = screen_bounds(&viewport);
+        let position = slint::LogicalPosition::new(x + width / 2.0, y + height / 2.0);
+        let button = PointerEventButton::Left;
+        app.window()
+            .dispatch_event(WindowEvent::PointerPressed { position, button });
+        app.window()
+            .dispatch_event(WindowEvent::PointerReleased { position, button });
+        draw_form(&window);
         let press = |text: slint::SharedString| {
             app.window()
                 .dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
