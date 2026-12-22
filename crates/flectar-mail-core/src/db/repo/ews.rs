@@ -350,6 +350,7 @@ fn free_path(
 /// this device has keeps the folder until it moves to the folder for its
 /// purpose.
 fn remove_folder(conn: &Connection, folder_id: i64) -> Result<Removed> {
+    super::actions::end_empty_trash_for_lost_folder(conn, folder_id)?;
     conn.execute(
         "UPDATE pending_actions SET state = 'cancelled', finished_at = ?2,
            last_error = 'the folder is no longer on the server'

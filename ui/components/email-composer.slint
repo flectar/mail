@@ -780,7 +780,10 @@ export component EmailComposer inherits Rectangle {
                 horizontal-scrollbar-policy: always-off;
                 mouse-drag-pan-enabled: root.compact;
 
-                Text {
+                // Also the name of the text for screen readers, which would
+                // read it twice.
+                body-hint := Text {
+                    accessible-role: none;
                     x: 18px;
                     y: 16px;
                     width: body-scroll.visible-width - 36px;
@@ -812,6 +815,7 @@ export component EmailComposer inherits Rectangle {
                     width: root.editor-width;
                     height: root.editor-area-height;
                     text <=> root.body;
+                    accessible-label: body-hint.text;
                     color: transparent;
                     selection-background-color: transparent;
                     selection-foreground-color: transparent;

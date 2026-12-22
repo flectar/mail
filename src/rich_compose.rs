@@ -2447,6 +2447,10 @@ impl RichComposeDocument {
         }
     }
 
+    /// Makes the lines from `start_byte` to `end_byte` list items or quotes, or plain lines
+    /// again when all of them are of that `kind`. The caret and the ends of a selection stay at
+    /// the text they're at. One in a line's indent or marker goes behind the new marker, where
+    /// the item's text starts.
     fn toggle_block(
         &mut self,
         kind: BlockKind,
@@ -2472,8 +2476,10 @@ impl RichComposeDocument {
             .skip(start_line)
             .take(end_line - start_line + 1)
             .all(|line| block_prefix_text(line).is_some_and(|(current, _)| current == kind));
+        let selection =
+            [self.selection.0, self.selection.1].map(|offset| valid_offset(&self.text, offset));
+        let caret = start_byte == end_byte;
         let before = self.take_snapshot();
-        self.typing_override = None;
         let text_capacity = before
             .text
             .split('\n')
@@ -2494,6 +2500,7 @@ impl RichComposeDocument {
         let mut source_start = 0;
         let mut start = 0;
         let mut end = 0;
+        let [mut anchor, mut cursor] = selection;
         for (index, line) in before.text.split('\n').enumerate() {
             if index > 0 {
                 // A line end keeps its style, which holds an empty paragraph's alignment.
@@ -2509,6 +2516,8 @@ impl RichComposeDocument {
             }
             let selected = (start_line..=end_line).contains(&index);
             let skip = if selected { line_prefix_len(line) } else { 0 };
+            let content_start = source_start + skip;
+            let content_end = source_start + line.len();
             if selected {
                 // The line keeps its indent.
                 let byte = text.len();
@@ -2516,11 +2525,20 @@ impl RichComposeDocument {
                 if !all_target {
                     append_block_marker(&mut text, kind, index - start_line + 1);
                 }
-                push_style_run(&mut styles, byte..text.len(), CharacterStyle::default());
+                let mut style = CharacterStyle::default();
+                if caret && content_start == content_end {
+                    // An empty item holds the paragraph settings of what's typed in it.
+                    style.align = before.typing_style.align;
+                    style.heading = before.typing_style.heading;
+                }
+                push_style_run(&mut styles, byte..text.len(), style);
             }
-            let content_start = source_start + skip;
-            let content_end = source_start + line.len();
             let destination_start = text.len();
+            for (offset, original) in [&mut anchor, &mut cursor].into_iter().zip(selection) {
+                if (source_start..=content_end).contains(&original) {
+                    *offset = destination_start + original.saturating_sub(content_start);
+                }
+            }
             text.push_str(&before.text[content_start..content_end]);
             let first = before
                 .styles
@@ -2541,20 +2559,19 @@ impl RichComposeDocument {
         }
         // Numbered items count on from those above them at their indent.
         let renumbering = list_renumbering(&text, start..end);
-        let mut offsets = [start, end];
+        let mut offsets = [start, end, anchor, cursor];
         splice_plain(&mut text, &mut styles, &renumbering, &mut offsets);
-        let [start, end] = offsets;
+        let [start, end, anchor, cursor] = offsets;
         self.text = text;
         self.styles = styles;
         // Markers come in plain, and take their paragraphs' alignment.
         self.normalize_alignment(start..end);
         self.bump_revision();
-        self.selection = (to_i32(start), to_i32(end));
+        self.selection = (to_i32(anchor), to_i32(cursor));
+        // Formatting chosen at the caret is for what's typed there next.
+        self.typing_override = before.typing_override.filter(|_| caret).map(|_| cursor);
         self.commit_edit(before);
-        ComposeSelection {
-            start: to_i32(start),
-            end: to_i32(end),
-        }
+        self.selection()
     }
 
     /// Moves the paragraphs from `start_byte` to `end_byte` a step in, or out when `outward`, as
@@ -5815,7 +5832,7 @@ mod tests {
         document.synchronize(plain, 0, 26);
         assert_fixture_state(&document, plain, plain_html, (0, 26), &[(0..26, 0, None)]);
         document.format("bullet", plain, 0, 26);
-        assert_fixture_state(&document, bullet, bullet_html, (0, 38), &[(0..38, 0, None)]);
+        assert_fixture_state(&document, bullet, bullet_html, (4, 38), &[(0..38, 0, None)]);
         let entered = format!("{bullet}\n");
         document.synchronize(&entered, entered.len() as i32, entered.len() as i32);
         assert_fixture_state(
@@ -5826,11 +5843,11 @@ mod tests {
             &[(0..43, 0, None)],
         );
         document.history("undo").unwrap();
-        assert_fixture_state(&document, bullet, bullet_html, (0, 38), &[(0..38, 0, None)]);
+        assert_fixture_state(&document, bullet, bullet_html, (4, 38), &[(0..38, 0, None)]);
         document.history("undo").unwrap();
         assert_fixture_state(&document, plain, plain_html, (0, 26), &[(0..26, 0, None)]);
         document.history("redo").unwrap();
-        assert_fixture_state(&document, bullet, bullet_html, (0, 38), &[(0..38, 0, None)]);
+        assert_fixture_state(&document, bullet, bullet_html, (4, 38), &[(0..38, 0, None)]);
         document.history("redo").unwrap();
         assert_fixture_state(
             &document,
@@ -5845,11 +5862,11 @@ mod tests {
             &document,
             numbered,
             numbered_html,
-            (0, 39),
+            (3, 39),
             &[(0..39, 0, None)],
         );
         document.format("quote", numbered, 0, 39);
-        assert_fixture_state(&document, quoted, quoted_html, (0, 43), &[(0..43, 0, None)]);
+        assert_fixture_state(&document, quoted, quoted_html, (4, 43), &[(0..43, 0, None)]);
         document.history("undo").unwrap();
         assert_fixture_state(
             &document,
@@ -5875,7 +5892,7 @@ mod tests {
             &[(0..39, 0, None)],
         );
         document.history("redo").unwrap();
-        assert_fixture_state(&document, quoted, quoted_html, (0, 43), &[(0..43, 0, None)]);
+        assert_fixture_state(&document, quoted, quoted_html, (4, 43), &[(0..43, 0, None)]);
     }
 
     #[test]
@@ -8021,6 +8038,109 @@ mod tests {
         assert_eq!(document.text(), "\t1. one\n\t2. two");
         document.format("number", "\t1. one\n\t2. two", 0, 14);
         assert_eq!(document.text(), "\tone\n\ttwo");
+    }
+
+    /// `marked` with its selection taken out: `[` is where it was started and `|` the caret.
+    fn with_selection(marked: &str) -> (String, i32, i32) {
+        let text = marked.replace(['[', '|'], "");
+        let caret = marked.find('|').expect("a caret");
+        let anchor = marked.find('[').unwrap_or(caret);
+        let after = |at: usize, other: usize| to_i32(at - usize::from(other < at));
+        (text, after(anchor, caret), after(caret, anchor))
+    }
+
+    #[test]
+    fn list_and_quote_buttons_keep_the_caret_and_the_selection_on_their_text() {
+        for (before, kind, after) in [
+            // The caret stays where it is in the text.
+            ("Buy milk|", "bullet", "• Buy milk|"),
+            ("Buy milk|", "number", "1. Buy milk|"),
+            ("Buy milk|", "quote", "│ Buy milk|"),
+            ("Buy| milk\nEggs", "bullet", "• Buy| milk\nEggs"),
+            ("One\n|Two", "quote", "One\n│ |Two"),
+            // In an indent or a marker it goes behind the new marker.
+            ("|Buy milk", "bullet", "• |Buy milk"),
+            ("|\tone", "number", "\t1. |one"),
+            ("|• one", "number", "1. |one"),
+            ("•| one", "quote", "│ |one"),
+            ("12|. one", "bullet", "• |one"),
+            // An empty line becomes an empty item.
+            ("|", "bullet", "• |"),
+            ("One\n|", "number", "One\n1. |"),
+            ("One\n|\nTwo", "bullet", "One\n• |\nTwo"),
+            ("\t|", "bullet", "\t• |"),
+            // Off again, and from one kind to another.
+            ("• Buy| milk", "bullet", "Buy| milk"),
+            ("|• Buy milk", "bullet", "|Buy milk"),
+            ("• |", "bullet", "|"),
+            ("\t• on|e", "bullet", "\ton|e"),
+            ("│ on|e", "number", "1. on|e"),
+            // Several lines, in either direction.
+            ("[One\nTwo|", "bullet", "• [One\n• Two|"),
+            ("|One\nTwo[", "bullet", "• |One\n• Two["),
+            ("O[ne\nTw|o\nThree", "number", "1. O[ne\n2. Tw|o\nThree"),
+            ("O|ne\nTw[o\nThree", "quote", "│ O|ne\n│ Tw[o\nThree"),
+            ("[• One\n• T|wo", "number", "1. [One\n2. T|wo"),
+            ("• O|ne\n• Tw[o", "bullet", "O|ne\nTw[o"),
+            ("• One\n•[ Tw|o", "bullet", "• One\n[Tw|o"),
+            // An empty line, or a line end, at the edge.
+            ("[\nTwo|", "bullet", "• [\n• Two|"),
+            ("[One\n|\nThree", "bullet", "• [One\n|\nThree"),
+            ("[One\n\n|Three", "bullet", "• [One\n• \n|Three"),
+            ("One[\nTwo|", "bullet", "• One[\n• Two|"),
+            ("|One\n[Two", "bullet", "• |One\n[Two"),
+            // The numbers around it change, also in how long they are.
+            ("9. a\n• b|\n10. c", "number", "9. a\n10. b|\n11. c"),
+            (
+                "1. a\n\t• [b\n\t• c|\n2. d",
+                "number",
+                "1. a\n\t1. [b\n\t2. c|\n2. d",
+            ),
+        ] {
+            let (text, anchor, cursor) = with_selection(before);
+            let (changed, new_anchor, new_cursor) = with_selection(after);
+            let placed = ComposeSelection {
+                start: new_anchor,
+                end: new_cursor,
+            };
+            let mut document = RichComposeDocument::default();
+            document.load(&text, 0, 0);
+            let selection = document.format(kind, &text, anchor, cursor);
+            assert_eq!(document.text(), changed, "{before:?} {kind}");
+            assert_eq!(selection, placed, "{before:?} {kind}");
+            assert_eq!(document.selection(), placed, "{before:?} {kind}");
+            assert_style_coverage(&document);
+
+            let undone = document.history("undo").unwrap();
+            assert_eq!(document.text(), text, "{before:?} {kind}");
+            assert_eq!((undone.start, undone.end), (anchor, cursor), "{before:?}");
+            assert_eq!(document.history("redo"), Some(placed), "{before:?} {kind}");
+            assert_eq!(document.text(), changed, "{before:?} {kind}");
+        }
+    }
+
+    #[test]
+    fn list_buttons_keep_what_was_chosen_for_typing_next() {
+        for text in ["", "One"] {
+            let mut document = RichComposeDocument::default();
+            let end = text.len() as i32;
+            document.load(text, end, end);
+            document.format("bold", text, end, end);
+            document.format("align:center", text, end, end);
+            let at = document.format("bullet", text, end, end);
+            // The editor reports the caret back.
+            let at = document.update_selection(at.start, at.end);
+            let marks = document.active_marks();
+            assert!(marks.bold && marks.list, "{text:?}");
+            assert_eq!(marks.align, Alignment::Center, "{text:?}");
+            let item = document.text().to_owned();
+            document.synchronize_key_edit(&format!("{item}x"), at.end + 1, at.end + 1, "x");
+            assert_eq!(document.text(), format!("• {text}x"));
+            let marks = document.active_marks();
+            assert!(marks.bold && marks.list, "{text:?}");
+            assert_eq!(marks.align, Alignment::Center, "{text:?}");
+            assert_style_coverage(&document);
+        }
     }
 
     #[test]

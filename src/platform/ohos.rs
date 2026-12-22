@@ -231,6 +231,16 @@ pub(crate) fn email_fonts() -> Option<&'static super::EmailFonts> {
     EMAIL_FONTS.get()
 }
 
+/// Only the iOS app brings a Chinese font.
+pub(crate) fn bundled_chinese_font() -> Option<PathBuf> {
+    None
+}
+
+/// The composer reads the fonts in the directory `email_fonts` names.
+pub(crate) fn composer_fonts() -> Option<&'static super::ComposerFonts> {
+    None
+}
+
 /// Whether this form factor offers the system's installed fonts by name. The
 /// 2in1 desktop lists them; the host sets this before the application starts.
 static LISTS_INSTALLED_FONTS: AtomicBool = AtomicBool::new(false);

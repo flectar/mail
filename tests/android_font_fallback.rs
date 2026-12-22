@@ -1,7 +1,10 @@
-//! Exercise the Android font matcher on the host with the keys the app uses.
+//! Exercise fontique's Android font matching on the host.
 
 use parley::fontique::{FallbackKey, FamilyId, Language, Script};
+use roxmltree::{Document, Node};
 
+#[path = "../crates/fontique/src/backend/android_files.rs"]
+mod android_files;
 #[path = "../crates/fontique/src/backend/android_locale.rs"]
 mod android_locale;
 
@@ -93,4 +96,132 @@ fn a_missing_match_leaves_the_script_fallback_to_the_backend() {
     ];
     assert_eq!(fallback(&entries, "zh-HK"), None);
     assert_eq!(fallback(&entries, "ja"), None);
+}
+
+/// The families each language gets from `xml`, with every file in `installed`.
+fn families_by_file(
+    xml: &str,
+    installed: &[(&str, u32, FamilyId)],
+) -> Vec<(String, Option<FamilyId>)> {
+    let doc = Document::parse(xml).unwrap();
+    assert!(android_files::only_files(doc.root_element()));
+    let mut files = android_files::FontFiles::default();
+    for (file, index, family) in installed {
+        files.insert(file, *index, *family);
+    }
+    let mut found = Vec::new();
+    for family in doc.root_element().children().filter(Node::is_element) {
+        let nodes: Vec<_> = family
+            .children()
+            .filter(|node| !node.has_attribute("fallbackFor"))
+            .collect();
+        let id = files.family(&nodes).copied();
+        for lang in android_files::langs(family.attribute("lang").unwrap()) {
+            found.push((lang.to_owned(), id));
+        }
+    }
+    found
+}
+
+#[test]
+fn android_8_names_fonts_by_file_and_index() {
+    let [arabic, arabic_ui, sc, tc, ja, ko] = [(); 6].map(|()| FamilyId::new());
+    let found = families_by_file(
+        r#"<familyset version="22">
+    <family lang="und-Arab" variant="elegant">
+        <font weight="400" style="normal">NotoNaskhArabic-Regular.ttf</font>
+        <font weight="700" style="normal">NotoNaskhArabic-Bold.ttf</font>
+    </family>
+    <family lang="und-Arab" variant="compact">
+        <font weight="400" style="normal">NotoNaskhArabicUI-Regular.ttf</font>
+    </family>
+    <family lang="und-Thai">
+        <font weight="400" style="normal">NotInstalled.ttf</font>
+    </family>
+    <family lang="zh-Hans">
+        <font weight="400" style="normal" index="2">NotoSansCJK-Regular.ttc</font>
+    </family>
+    <family lang="zh-Hant">
+        <font weight="400" style="normal" index="3">NotoSansCJK-Regular.ttc</font>
+    </family>
+    <family lang="ja">
+        <font weight="400" style="normal" index="0">NotoSansCJK-Regular.ttc</font>
+    </family>
+    <family lang="ko">
+        <font weight="400" style="normal" index="1">NotoSansCJK-Regular.ttc</font>
+    </family>
+</familyset>"#,
+        &[
+            // The regular Arabic face is missing, so the bold one answers.
+            ("NotoNaskhArabic-Bold.ttf", 0, arabic),
+            ("NotoNaskhArabicUI-Regular.ttf", 0, arabic_ui),
+            ("NotoSansCJK-Regular.ttc", 0, ja),
+            ("NotoSansCJK-Regular.ttc", 1, ko),
+            ("NotoSansCJK-Regular.ttc", 2, sc),
+            ("NotoSansCJK-Regular.ttc", 3, tc),
+        ],
+    );
+    let expected = [
+        ("und-Arab", Some(arabic)),
+        ("und-Arab", Some(arabic_ui)),
+        ("und-Thai", None),
+        ("zh-Hans", Some(sc)),
+        ("zh-Hant", Some(tc)),
+        ("ja", Some(ja)),
+        ("ko", Some(ko)),
+    ];
+    assert_eq!(found, expected.map(|(lang, id)| (lang.to_owned(), id)));
+}
+
+#[test]
+fn android_9_to_11_separate_languages_and_mark_serif_fonts() {
+    let [sans, serif, georgian] = [(); 3].map(|()| FamilyId::new());
+    let installed = [
+        ("NotoSansCJK-Regular.ttc", 3, sans),
+        ("NotoSerifCJK-Regular.ttc", 3, serif),
+        ("NotoSansGeorgian-VF.ttf", 0, georgian),
+    ];
+    for separator in [" ", ","] {
+        let found = families_by_file(
+            &format!(
+                r#"<familyset version="23">
+    <family lang="zh-Hant{separator}zh-Bopo">
+        <font weight="400" style="normal" index="3" fallbackFor="serif">NotoSerifCJK-Regular.ttc</font>
+        <font weight="400" style="normal" index="3">NotoSansCJK-Regular.ttc</font>
+    </family>
+    <family lang="und-Geor{separator}und-Geok">
+        <font weight="400" style="normal">
+            NotoSansGeorgian-VF.ttf
+            <axis tag="wght" stylevalue="400"/>
+        </font>
+    </family>
+</familyset>"#
+            ),
+            &installed,
+        );
+        let expected = [
+            ("zh-Hant", sans),
+            ("zh-Bopo", sans),
+            ("und-Geor", georgian),
+            ("und-Geok", georgian),
+        ];
+        assert_eq!(
+            found,
+            expected.map(|(lang, id)| (lang.to_owned(), Some(id)))
+        );
+    }
+}
+
+/// From Android 12 on the PostScript names decide, and a family without one
+/// stays as it was.
+#[test]
+fn android_12_names_its_fonts() {
+    let doc = Document::parse(
+        r#"<familyset version="23">
+    <family lang="und-Mymr"><font weight="400">NotoSansMyanmar-Regular.otf</font></family>
+    <family lang="und-Arab"><font postScriptName="NotoNaskhArabic">NotoNaskhArabic-Regular.ttf</font></family>
+</familyset>"#,
+    )
+    .unwrap();
+    assert!(!android_files::only_files(doc.root_element()));
 }

@@ -183,7 +183,11 @@ impl Default for CosmicComposeEditor {
             .load_font_source(Source::Binary(Arc::new(UI_FONT_DATA)));
         // The fonts the composer offers by name, without loading them again.
         crate::installed_fonts::remember(font_system.db());
-        choose_generic_families(font_system.db_mut());
+        // On a phone, which offers no fonts by name, serif and fixed-width text
+        // shows in the UI font.
+        if crate::platform::composer_fonts().is_none() {
+            choose_generic_families(font_system.db_mut());
+        }
         Self::with_fonts(font_system)
     }
 }

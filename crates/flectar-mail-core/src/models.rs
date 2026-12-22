@@ -2085,6 +2085,9 @@ pub struct ThreadSummary {
     pub subject: String,
     pub snippet: String,
     pub participants: Vec<Address>,
+    /// Whom the newest message went to, or a draft is for. Empty once someone
+    /// else has written in the conversation, whom `participants` names.
+    pub sent_to: Vec<Address>,
     pub last_message_at: i64,
     pub message_count: i64,
     pub unread_count: i64,
@@ -2227,8 +2230,9 @@ pub struct AttachmentMeta {
     pub mime_type: Option<String>,
     pub size: Option<i64>,
     pub is_inline: bool,
-    /// The message's body shows it, through a `cid:` link, so it isn't
-    /// listed with the files. A body loaded with its images drawn in says
+    /// The message's body shows it, through a `cid:` link or in the local
+    /// copy of a sent message as a `data:` address, so it isn't listed with
+    /// the files. A body loaded with its images drawn in says
     /// exactly; until the body is here, the part's headers do
     /// ([`crate::mime::is_file_part`]).
     pub in_body: bool,

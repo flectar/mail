@@ -948,6 +948,7 @@ export component FormField inherits VerticalBox {
         height: LayoutMetrics.medium-control-height;
         text <=> root.value;
         placeholder-text: root.placeholder;
+        input-label: root.label;
         input-type: root.input-type;
         edited(value) => { root.edited(value); }
     }

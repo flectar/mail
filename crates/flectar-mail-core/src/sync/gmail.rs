@@ -156,6 +156,7 @@ pub(crate) mod cost {
     pub(super) const THREADS_GET_FULL: u32 = 120;
     pub(super) const THREADS_MODIFY: u32 = 10;
     pub(super) const THREADS_TRASH: u32 = 20;
+    pub(super) const THREADS_UNTRASH: u32 = 10;
     pub(super) const DRAFTS_LIST: u32 = 5;
     /// drafts.get with the `metadata` or `minimal` format.
     pub(super) const DRAFTS_GET: u32 = 20;
@@ -867,6 +868,17 @@ impl GmailApi {
                 &format!("{GMAIL_API}/threads/{}/trash", urlencode(thread_id)),
                 &json!({}),
                 cost::THREADS_TRASH,
+            )
+            .await,
+        )
+    }
+
+    async fn untrash_thread(&self, thread_id: &str) -> Result<()> {
+        ignore_not_found(
+            self.post_json(
+                &format!("{GMAIL_API}/threads/{}/untrash", urlencode(thread_id)),
+                &json!({}),
+                cost::THREADS_UNTRASH,
             )
             .await,
         )
@@ -5522,11 +5534,19 @@ async fn apply_action(
                     Ok((target_provider, target_role, source_provider))
                 })
                 .await?;
+            // The label that keeps the mail in Trash or Spam until it goes.
+            let hidden_by = source_provider
+                .clone()
+                .filter(|source| !is_draft && matches!(source.as_str(), "TRASH" | "SPAM"));
             match target_role.as_deref() {
                 Some(roles::ARCHIVE) => remove.push("INBOX".into()),
                 Some(roles::INBOX) => add.push("INBOX".into()),
                 Some(roles::TRASH) => {
-                    return match provider_thread_id.as_deref().filter(|_| !is_draft) {
+                    // Undo of "spam" puts back only what was in Trash before.
+                    let thread = provider_thread_id
+                        .as_deref()
+                        .filter(|_| !is_draft && hidden_by.is_none());
+                    return match thread {
                         Some(thread_id) => api.trash_thread(thread_id).await,
                         None => api.trash_message(&provider_message_id).await,
                     };
@@ -5536,7 +5556,16 @@ async fn apply_action(
                     remove.push("INBOX".into());
                 }
                 _ => {
-                    add.extend(label_to_add(target_provider, is_draft));
+                    add.extend(label_to_add(target_provider));
+                    // Mail deleted from the Inbox can still have its label,
+                    // and would be back there. Only Undo takes mail back to
+                    // Sent, so there it keeps the label: Gmail puts mail sent
+                    // to oneself in the Inbox too, maybe unknown here yet.
+                    if hidden_by.is_some()
+                        && !matches!(target_role.as_deref(), Some(roles::SENT | roles::DRAFTS))
+                    {
+                        remove.push("INBOX".into());
+                    }
                     match source_provider {
                         // Gmail takes no label changes on a draft, and
                         // messages.untrash is its way out of Trash.
@@ -5547,6 +5576,16 @@ async fn apply_action(
                         None => {}
                     }
                 }
+            }
+            if let Some(hidden_by) = hidden_by {
+                return leave_trash_or_spam(
+                    api,
+                    &provider_message_id,
+                    provider_thread_id.as_deref(),
+                    (add, remove),
+                    hidden_by,
+                )
+                .await;
             }
         }
         other => tracing::warn!(kind = other, "unknown Gmail action"),
@@ -5565,10 +5604,50 @@ async fn apply_action(
     }
 }
 
-/// The label a move to another folder adds. Gmail refuses to add DRAFT, and a
-/// draft keeps it wherever it moves, as when Undo takes one out of Trash.
-fn label_to_add(target: Option<String>, is_draft: bool) -> Option<String> {
-    target.filter(|label| !(is_draft && label == "DRAFT"))
+/// The label a move to another folder adds. Google's labels guide says that
+/// SENT and DRAFT can't be applied, and Gmail refuses the whole request that
+/// tries. A message keeps its own wherever it moves, as when Undo takes one
+/// out of Trash.
+fn label_to_add(target: Option<String>) -> Option<String> {
+    target.filter(|label| !matches!(label.as_str(), "SENT" | "DRAFT"))
+}
+
+/// Take a message that isn't a draft out of Trash or Spam, whose label
+/// `hidden_by` is, and change its other labels as `(add, remove)` says.
+///
+/// Gmail deletes what stays there after 30 days, and Google documents no other
+/// label that takes mail out. TRASH and SPAM are labels a client may change, so
+/// messages.modify does it all in one request, for the quota of
+/// messages.untrash, which would need that request too.
+///
+/// Each message of a conversation has its own move, as each goes back to its
+/// own folder: one to the Inbox, another only to Sent. So its labels change on
+/// it alone. But deleting the conversation took all of it on Gmail, with
+/// messages whose own move Undo cancelled before it ran, and new ones this
+/// device hasn't seen. The second request takes those out as well. From Trash
+/// that is threads.untrash, which Google documents for all messages of the
+/// thread, while no label can be applied to a draft among them. Spam has no
+/// such method. The request comes last, so if it fails the message is where
+/// the user put it, and both can run again.
+async fn leave_trash_or_spam(
+    api: &GmailApi,
+    message_id: &str,
+    thread_id: Option<&str>,
+    (add, mut remove): (Vec<String>, Vec<String>),
+    hidden_by: String,
+) -> Result<()> {
+    // Mail deleted from Spam can have both labels.
+    for label in ["TRASH", "SPAM"] {
+        if !add.iter().chain(&remove).any(|known| known == label) {
+            remove.push(label.into());
+        }
+    }
+    api.modify_message(message_id, &add, &remove).await?;
+    match thread_id {
+        Some(thread_id) if hidden_by == "TRASH" => api.untrash_thread(thread_id).await,
+        Some(thread_id) => api.modify_thread(thread_id, &[], &[hidden_by]).await,
+        None => Ok(()),
+    }
 }
 
 /// The Gmail conversation an action may change as a whole. An action on one
@@ -5595,9 +5674,11 @@ async fn execute_actions(api: &GmailApi, send_rx: &mut mpsc::Receiver<()>) -> Re
         if extra_sends == 0 {
             break;
         }
-        let Some(action) = db.write(move |conn| claim_action(conn, action)).await? else {
+        let claim = db.write(move |conn| claim_action(conn, action)).await?;
+        let Some((action, ended)) = claim else {
             continue;
         };
+        crate::queue::tell_ended(&api.ctx.bus, ended);
         if matches!(action.kind.as_str(), "save_draft" | "send") {
             execute_uploads(api, action, send_rx, &mut extra_sends).await?;
         } else {
@@ -5611,7 +5692,7 @@ async fn execute_actions(api: &GmailApi, send_rx: &mut mpsc::Receiver<()>) -> Re
 fn claim_action(
     conn: &rusqlite::Connection,
     mut action: repo::actions::PendingAction,
-) -> Result<Option<repo::actions::PendingAction>> {
+) -> Result<Option<(repo::actions::PendingAction, Vec<i64>)>> {
     if action.kind == "send" {
         // An earlier upload may already have run this send. It could also
         // have been rescheduled while the rest of the batch ran.
@@ -5641,7 +5722,7 @@ fn claim_action(
             return Ok(None);
         }
     }
-    Ok(repo::actions::try_claim(conn, action.id)?.then_some(action))
+    Ok(repo::actions::claim(conn, action.id)?.map(|ended| (action, ended)))
 }
 
 /// A large draft can take longer to upload than a send may wait to start.
@@ -7835,11 +7916,11 @@ mod tests {
     }
 
     #[test]
-    fn a_draft_moves_back_to_drafts_without_adding_its_label() {
-        let label = |id: &str, is_draft| label_to_add(Some(id.into()), is_draft);
-        assert_eq!(label("DRAFT", true), None);
-        assert_eq!(label("Label_1", true).as_deref(), Some("Label_1"));
-        assert_eq!(label("DRAFT", false).as_deref(), Some("DRAFT"));
+    fn a_move_back_to_drafts_or_sent_adds_no_label() {
+        let label = |id: &str| label_to_add(Some(id.into()));
+        assert_eq!(label("DRAFT"), None);
+        assert_eq!(label("SENT"), None);
+        assert_eq!(label("Label_1").as_deref(), Some("Label_1"));
     }
 
     #[test]

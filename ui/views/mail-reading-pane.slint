@@ -2247,8 +2247,20 @@ export component MailReadingPane inherits FocusScope {
                                                     ? min(root.kept-open-height(row), self.view-top + email-scroll.visible-height - self.body-top)
                                                     : 0px;
                                                 property <length> region-height: max(0px, self.region-end - self.region-start);
-                                                changed region-start => { OpenMessages.region(row.index, self.region-start, self.region-height); }
-                                                changed region-height => { OpenMessages.region(row.index, self.region-start, self.region-height); }
+                                                // Only the pane on screen tells the app. The other
+                                                // one has its own width and scroll, and would have
+                                                // another part painted in place of the one in view.
+                                                property <bool> on-screen: root.shown;
+                                                function report-region() {
+                                                    if self.on-screen {
+                                                        OpenMessages.region(row.index, self.region-start, self.region-height);
+                                                    }
+                                                }
+                                                // A change callback isn't called for the first value.
+                                                init => { self.report-region(); }
+                                                changed on-screen => { self.report-region(); }
+                                                changed region-start => { self.report-region(); }
+                                                changed region-height => { self.report-region(); }
 
                                                 // A plain rectangle the size of the body clips it,
                                                 // since a rounded clip is drawn through an offscreen

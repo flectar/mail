@@ -2865,6 +2865,7 @@ export component AppWindow inherits Window {
             answer-event(event-id, response, occurrence) => { root.calendar-answer-event(event-id, response, occurrence); }
             reveal-event: root.calendar-reveal-event;
             reveal-request: root.calendar-reveal-request;
+            editor-open: root.calendar-editor-shown;
             open-link(url) => { root.open_email_link(url); }
         }
         }

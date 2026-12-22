@@ -20,9 +20,6 @@ use flectar_mail_core::{
         UnsubscribeOffer, UnsubscribeOutcome, View, normalized_workspace_list_pane_width, roles,
     },
 };
-#[cfg(test)]
-use pulldown_cmark::{Event, Tag, TagEnd};
-use pulldown_cmark::{Options, Parser, html};
 use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
@@ -1683,6 +1680,16 @@ impl CoreMailSource {
                 .ok_or_else(|| "message id is out of range".to_owned())?;
             message.invitation = self.invitation_card(message_id).await;
             message.reply_to_line = reply_to_line;
+            let summary = self
+                .core
+                .get_message_summary(message_id)
+                .await
+                .map_err(|error| error.to_string())?;
+            if let Some(summary) = summary {
+                message.starred = summary.is_starred;
+                message.reply_reminder_at = summary.reply_reminder_at;
+                message.reply_reminder_due = summary.reply_reminder_due;
+            }
             return Ok(Some(MailConversation {
                 messages: vec![message],
             }));
@@ -1719,6 +1726,13 @@ impl CoreMailSource {
             .collect::<Vec<_>>();
         if messages.is_empty() {
             return Err("thread has no messages".to_owned());
+        }
+        // The list may not have read the change yet that this load is for, so
+        // what the conversation has as a whole comes from the core, not `row`.
+        for message in &mut messages {
+            message.starred = thread.thread.is_starred;
+            message.reply_reminder_at = thread.thread.reply_reminder_at;
+            message.reply_reminder_due = thread.thread.reply_reminder_due;
         }
         // The open message's card comes with its body, so the message
         // doesn't move down when the card arrives.
@@ -3096,14 +3110,8 @@ impl CoreMailSource {
 
     pub async fn contact_destination(&self, account_id: i64) -> Result<Option<String>, String> {
         self.core
-            .list_addressbooks(Some(account_id))
+            .contact_destination(account_id)
             .await
-            .map(|books| {
-                books
-                    .into_iter()
-                    .find(|book| book.enabled && !book.read_only)
-                    .map(|book| book.display_name.unwrap_or(book.url))
-            })
             .map_err(|e| e.to_string())
     }
 
@@ -4291,7 +4299,7 @@ impl CoreMailSource {
     }
 }
 
-fn compose_args(
+pub(crate) fn compose_args(
     message: ComposeMessage<'_>,
     require_recipient: bool,
 ) -> Result<SaveDraftArgs, String> {
@@ -4299,11 +4307,6 @@ fn compose_args(
     if require_recipient && recipients.is_empty() {
         return Err("enter at least one recipient".to_owned());
     }
-    let body_text = message.body.to_owned();
-    let body_html = message
-        .body_html
-        .map(str::to_owned)
-        .or_else(|| (!message.body.trim().is_empty()).then(|| markdown_to_html(message.body)));
     Ok(SaveDraftArgs {
         draft_id: message.draft_id,
         account_id: message.account_id,
@@ -4315,8 +4318,9 @@ fn compose_args(
         cc: parse_recipients(message.cc)?,
         bcc: parse_recipients(message.bcc)?,
         subject: message.subject.trim().to_owned(),
-        body_text,
-        body_html,
+        body_text: message.body.to_owned(),
+        // Plain text has none, and goes out without.
+        body_html: message.body_html.map(str::to_owned),
         mode: message.mode.to_owned(),
         in_reply_to_message_id: message.in_reply_to_message_id,
         in_reply_to_header: message.in_reply_to_header.map(str::to_owned),
@@ -5077,6 +5081,7 @@ fn summary_to_message(
     // A conversation can be visible in Inbox and Sent at the same time. Keep
     // the row identified by the people on the other side of the exchange so a
     // newly sent reply does not make an Inbox row look like mail from oneself.
+    // Until someone else has written, those are the people it went to.
     let mut display_participants = thread
         .participants
         .iter()
@@ -5087,7 +5092,9 @@ fn summary_to_message(
                 .any(|own| own.eq_ignore_ascii_case(&person.email))
         })
         .collect::<Vec<_>>();
-    if display_participants.is_empty() {
+    if !thread.sent_to.is_empty() {
+        display_participants = thread.sent_to.iter().collect();
+    } else if display_participants.is_empty() {
         display_participants.extend(thread.participants.iter());
     }
     let (sender, address) = display_people(&display_participants);
@@ -5480,7 +5487,7 @@ fn detail_to_conversation_message(
 /// The HTML a message has of its own: not empty, and not its text in a `<pre>`,
 /// which is how the Gmail sync stores a message that has only text, so that it
 /// shows as plain-text mail from other accounts does.
-fn own_html<'a>(html: Option<&'a str>, text: Option<&str>) -> Option<&'a str> {
+pub(crate) fn own_html<'a>(html: Option<&'a str>, text: Option<&str>) -> Option<&'a str> {
     html.filter(|value| !value.trim().is_empty())
         .filter(|value| !text.is_some_and(|text| is_text_in_pre(value, text)))
 }
@@ -5591,10 +5598,6 @@ pub(crate) fn text_to_html_in(text: &str, right_to_left: bool) -> String {
     )
 }
 
-fn markdown_options() -> Options {
-    Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS | Options::ENABLE_SMART_PUNCTUATION
-}
-
 /// The files of a message that a forward, or a copy edited as new, carries:
 /// those the HTML it carries doesn't show, whatever their disposition says,
 /// and none inside a message among them, which that message carries (#257).
@@ -5606,59 +5609,6 @@ fn files_to_carry(
         .into_iter()
         .filter(|attachment| !(carries_html && attachment.in_body) && !attachment.inside_message)
         .collect()
-}
-
-/// Render the compose document to safe email HTML. CommonMark is the native
-/// editor format; sanitizing the generated fragment keeps manually typed HTML
-/// inert while retaining email-safe links, underline tags, and formatting.
-fn markdown_to_html(markdown: &str) -> String {
-    let mut fragment = String::new();
-    html::push_html(&mut fragment, Parser::new_ext(markdown, markdown_options()));
-    let fragment = flectar_mail_core::mime::sanitize_html(&fragment);
-    format!(
-        "<html><body style=\"margin:0;padding:0;font-family:Arial,sans-serif;font-size:14px;line-height:1.55;color:#202124\">{fragment}</body></html>"
-    )
-}
-
-/// Produce the text/plain MIME alternative without leaking CommonMark tokens
-/// such as `**` or link destinations into clients that prefer plain text.
-#[cfg(test)]
-fn markdown_to_plain_text(markdown: &str) -> String {
-    fn ensure_break(output: &mut String) {
-        if !output.ends_with('\n') {
-            output.push('\n');
-        }
-    }
-
-    let mut output = String::new();
-    for event in Parser::new_ext(markdown, markdown_options()) {
-        match event {
-            Event::Text(text)
-            | Event::Code(text)
-            | Event::InlineMath(text)
-            | Event::DisplayMath(text) => output.push_str(&text),
-            Event::SoftBreak | Event::HardBreak => ensure_break(&mut output),
-            Event::Rule => {
-                ensure_break(&mut output);
-                output.push_str("---\n");
-            }
-            Event::TaskListMarker(done) => output.push_str(if done { "[x] " } else { "[ ] " }),
-            Event::Start(Tag::Item) => output.push_str("• "),
-            Event::End(
-                TagEnd::Paragraph
-                | TagEnd::Heading(_)
-                | TagEnd::BlockQuote(_)
-                | TagEnd::CodeBlock
-                | TagEnd::Item,
-            ) => ensure_break(&mut output),
-            Event::Start(_)
-            | Event::End(_)
-            | Event::Html(_)
-            | Event::InlineHtml(_)
-            | Event::FootnoteReference(_) => {}
-        }
-    }
-    output.trim_end().to_owned()
 }
 
 /// Fixture rows with one stable id per fixture account, in first-seen order.
@@ -5696,12 +5646,13 @@ pub fn fixtures() -> Vec<EmailFixture> {
         email.to.clone_from(&data.selected_to);
         // Renderer tests need an HTML document; screenshots render the shared
         // demo-email.html instead. Build test HTML from the same rows.
-        email.html = markdown_to_html(&format!(
-            "# {}\n\n{}\n\n[Open message](https://{}) · [Flectar Mail](https://flectar.com)",
+        email.html = format!(
+            "<html><body><h1>{}</h1><p>{}</p><p><a href=\"https://{}\">Open message</a> · \
+             <a href=\"https://flectar.com\">Flectar Mail</a></p></body></html>",
             email.subject,
             email.preview,
             domain_from_address(&email.address).unwrap_or_default()
-        ));
+        );
     }
     data.emails
 }
@@ -5710,10 +5661,9 @@ pub fn fixtures() -> Vec<EmailFixture> {
 mod tests {
     use super::{
         ComposeMessage, MailTarget, SidebarBadges, compose_args, detail_to_message,
-        display_thread_subject,
-        files_to_carry, mailbox_entries, mailbox_entries_with_counts, markdown_to_html,
-        markdown_to_plain_text, message_summary_to_message, readable_message_html, recipients_line,
-        resolve_scope, server_only_folders, shown_times, sidebar_badges, summary_to_message,
+        display_thread_subject, files_to_carry, mailbox_entries, mailbox_entries_with_counts,
+        message_summary_to_message, readable_message_html, recipients_line, resolve_scope,
+        server_only_folders, shown_times, sidebar_badges, summary_to_message,
         unified_mailbox_entries, validated_startup_scope, with_local_mail,
     };
     use crate::mail_scope::{LabelKind, Scope, StandardMailbox};
@@ -6337,6 +6287,7 @@ mod tests {
                     email: "lee@example.com".into(),
                 },
             ],
+            sent_to: Vec::new(),
             last_message_at: 0,
             message_count: 4,
             unread_count: 1,
@@ -6390,6 +6341,30 @@ mod tests {
             !row.account_uses_labels,
             "IMAP labels are filed like folders"
         );
+        // Mail nobody has answered names the people it went to (#1385).
+        let person = |name: &str, email: &str| Address {
+            name: Some(name.into()),
+            email: email.into(),
+        };
+        let sent = ThreadSummary {
+            participants: vec![person("Me", "person@example.com")],
+            sent_to: vec![
+                person("Ben Okoro", "ben@example.net"),
+                person("Ada", "ada@example.com"),
+            ],
+            ..thread.clone()
+        };
+        let row = summary_to_message(sent.clone(), &[test_account()], "Sent").unwrap();
+        assert_eq!(row.sender, "Ben Okoro, Ada");
+        assert_eq!(row.address, "ben@example.net");
+        assert_eq!(row.domain, "example.net");
+        assert_eq!(row.initials, super::initials("Ben Okoro, Ada"));
+        let to_oneself = ThreadSummary {
+            sent_to: Vec::new(),
+            ..sent
+        };
+        let row = summary_to_message(to_oneself, &[test_account()], "Sent").unwrap();
+        assert_eq!(row.sender, "Me");
         let gmail = Account {
             provider: Provider::Gmail,
             mail_protocol: MailProtocol::Gmail,
@@ -6413,27 +6388,6 @@ mod tests {
             display_thread_subject("Re: [team] Standup"),
             "[team] Standup"
         );
-    }
-
-    #[test]
-    fn compose_markdown_generates_rich_and_plain_mime_bodies() {
-        let source = "Hello **Maya** — see [the plan](https://example.com).\n\n<u>Important</u>";
-        let html = markdown_to_html(source);
-        let plain = markdown_to_plain_text(source);
-
-        assert!(html.contains("<strong>Maya</strong>"));
-        assert!(html.contains("href=\"https://example.com\""));
-        assert!(html.contains("<u>Important</u>"));
-        assert_eq!(plain, "Hello Maya — see the plan.\nImportant");
-    }
-
-    #[test]
-    fn compose_html_strips_executable_markup() {
-        let html = markdown_to_html("Safe<script>alert('no')</script> text");
-
-        assert!(!html.contains("<script"));
-        assert!(!html.contains("alert('no')"));
-        assert!(html.contains("Safe"));
     }
 
     /// A forward carries a message among the files whole, and not the files
@@ -6492,6 +6446,7 @@ mod tests {
         assert!(draft.to.is_empty());
         assert_eq!(draft.account_id, 7);
         assert_eq!(draft.body_text, "notes");
+        assert_eq!(draft.body_html, None);
         assert!(compose_args(message(), true).is_err());
     }
 
@@ -7049,6 +7004,48 @@ mod search_pagination_adapter_tests {
                 .collect::<Vec<_>>();
             assert_eq!(ids, (1..=27).rev().collect::<Vec<_>>());
         }
+    }
+
+    /// A message kept open keeps its own HTML when the conversation loads
+    /// again for another message, whose body is the only one that comes.
+    #[tokio::test]
+    async fn a_message_kept_open_keeps_its_formatting() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = source_with_27_threads(dir.path()).await;
+        source
+            .core
+            .db
+            .write(|conn| {
+                conn.execute_batch(
+                    "INSERT INTO messages (id,account_id,thread_id,folder_id,uid,subject,from_addr,date,is_read,body_state)
+                     VALUES (28,1,27,1,28,'Needle paging','sender@example.test',28,1,'cached');
+                     UPDATE threads SET last_message_at = 28, message_count = 2 WHERE id = 27;
+                     INSERT INTO message_bodies (message_id,html_body)
+                     VALUES (27,'<h1>First</h1>'), (28,'<h1>Second</h1>');",
+                )?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+        let page = source
+            .load_page(Scope::UNIFIED_INBOX, "", None, 1, false)
+            .await
+            .unwrap();
+        let row = &page.messages[0];
+        let mut kept = crate::kept_messages::KeptMessages::default();
+        kept.open.open(27, true);
+        let first = source.load_conversation(row, Some(27)).await.unwrap();
+        kept.open.open(28, true);
+        let mut second = source.load_conversation(row, Some(28)).await.unwrap();
+        crate::kept_messages::keep_bodies(&kept, &first.messages, &mut second.messages);
+        assert_eq!(
+            second
+                .messages
+                .iter()
+                .map(|message| (message.id, message.html.is_some(), message.html_part))
+                .collect::<Vec<_>>(),
+            [(27, true, true), (28, true, true)]
+        );
     }
 
     #[tokio::test]
