@@ -152,7 +152,7 @@ export component CalendarDescriptionEditor inherits VerticalLayout {
             horizontal-scrollbar-policy: always-off;
             private property <float> logical-width: self.visible-width / 1px;
             private property <float> logical-height: self.visible-height / 1px;
-            private property <float> logical-y: self.content-y / 1px;
+            private property <float> logical-y: max(0px, -self.content-y) / 1px;
             changed logical-width => { CalendarDescription.editor-width = self.logical-width; CalendarDescription.repaint(); }
             changed logical-height => { CalendarDescription.viewport-height = self.logical-height; CalendarDescription.repaint(); }
             changed logical-y => { CalendarDescription.scroll-y = self.logical-y; CalendarDescription.repaint(); }

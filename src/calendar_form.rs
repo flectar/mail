@@ -1746,6 +1746,67 @@ mod tests {
     }
 
     #[test]
+    fn a_long_description_shows_the_lines_scrolled_to() {
+        use i_slint_core::{items::Flickable, lengths::LogicalLength};
+        use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
+        let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+        slint::platform::set_platform(Box::new(Headless(window.clone()))).unwrap();
+        let app = AppWindow::new().unwrap();
+        app.set_startup_ready(true);
+        app.set_startup_hydrated(true);
+        app.global::<crate::LocalMailUi>().set_account_id(0);
+        crate::date_fields_ui::install(&app, crate::date_format::current);
+        app.global::<crate::CalendarEditorTimes>()
+            .set_start_date("2026-12-10".into());
+        app.global::<crate::MotionSettings>().set_enabled(false);
+        let form = install(&app);
+        let text = (0..120)
+            .map(|line| format!("Line {line}\n"))
+            .collect::<String>();
+        form.borrow_mut().open(
+            &app,
+            EventEditorDetails::default(),
+            &text,
+            Vec::new(),
+            false,
+            false,
+        );
+        app.set_active_view("calendar".into());
+        app.set_calendar_editor_open(true);
+        app.show().unwrap();
+        window.set_size(slint::PhysicalSize::new(1320, 1000));
+        let mut pixels = vec![slint::Rgb8Pixel::default(); 1320 * 1000];
+        let mut draw = || {
+            CLOCK.with(|clock| clock.set(clock.get() + std::time::Duration::from_secs(1)));
+            slint::platform::update_timers_and_animations();
+            window.request_redraw();
+            window.draw_if_needed(|renderer| {
+                renderer.render(&mut pixels, 1320);
+            });
+        };
+        for _ in 0..3 {
+            draw();
+        }
+        let (viewport, _) = description_scroll_surfaces(&app);
+        let height = viewport.geometry().height();
+        let scroll = viewport.downcast::<Flickable>().unwrap();
+        for top in [0.0, 400.0, 1200.0] {
+            scroll.content_y.set(LogicalLength::new(-top));
+            draw();
+            assert_eq!(scroll.content_y.get_internal().get(), -top);
+            let tiles = app.global::<CalendarDescription>().get_tiles();
+            for y in [top, top + height - 1.0] {
+                let mut tiles = tiles.iter();
+                assert!(
+                    tiles.any(|tile| tile.y <= y && y < tile.y + tile.height),
+                    "scrolled to {top}, nothing is drawn at {y}"
+                );
+            }
+        }
+        app.hide().unwrap();
+    }
+
+    #[test]
     fn a_changed_reminder_keeps_its_row_in_the_same_model() {
         use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
         let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
