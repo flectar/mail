@@ -1166,6 +1166,97 @@ fn a_new_message_waits_whole_for_the_next_frame() {
     assert_eq!(shown(), (second_id, vec![2]));
 }
 
+/// A newly selected message waits for its body as well, which is read while
+/// its row is highlighted. So it shows whole at once, not its snippet first.
+#[test]
+fn a_new_message_waits_for_its_body() {
+    let first = blocks_message();
+    let mut second = first.clone();
+    second.id = first.id + 1;
+    second.thread_id = first.thread_id.map(|thread| thread + 1);
+    second.message_id = first.message_id.map(|message| message + 1);
+    let (first_id, second_id) = (first.id, second.id);
+    let view = SoftwareReader::new(vec![first.clone(), second.clone()]);
+    let reader = view.app.global::<EmailReader>();
+    let asked = Rc::new(RefCell::new(Vec::new()));
+    let asks = Rc::clone(&asked);
+    reader.on_ensure_body(move |id| asks.borrow_mut().push(id));
+    let select = |id: Option<i32>| {
+        {
+            let mut state = view.state.borrow_mut();
+            state.selected_id = id;
+            state.preview_closed = id.is_none();
+        }
+        asked.borrow_mut().clear();
+        render_current(&view.app, &view.state, view.runtime.handle()).unwrap();
+    };
+    // The mail store answers with the conversation of the selected row.
+    let arrives = |message: &MailMessage| {
+        {
+            let mut state = view.state.borrow_mut();
+            state.conversation_owner_id = Some(message.id);
+            state.conversation_messages = vec![message.clone()];
+            state.conversation_selected_index = 0;
+        }
+        render_current(&view.app, &view.state, view.runtime.handle()).unwrap();
+    };
+    let frame = || {
+        crate::next_frame::redraw();
+        slint::platform::update_timers_and_animations();
+    };
+    let wait = || {
+        std::thread::sleep(Duration::from_millis(60));
+        slint::platform::update_timers_and_animations();
+    };
+    // The message the reader shows, and whether it shows its snippet.
+    let shown = || {
+        view.app
+            .get_has_selected()
+            .then(|| (reader.get_message_id(), reader.get_body_pending()))
+    };
+    view.state.borrow_mut().using_core = true;
+    crate::next_frame::report_redraws();
+
+    // The body is there before the row's highlight is drawn. An empty reader
+    // stays empty until then, any other keeps the message before.
+    select(None);
+    let mut before = None;
+    for message in [&first, &second] {
+        select(Some(message.id));
+        assert_eq!(*asked.borrow(), [message.id], "read at once");
+        arrives(message);
+        assert_eq!(shown(), before, "until the frame is drawn");
+        frame();
+        before = Some((message.id, false));
+        assert_eq!(shown(), before);
+    }
+
+    // It comes after that frame.
+    select(Some(first_id));
+    frame();
+    assert_eq!(shown(), Some((second_id, false)), "until the body is read");
+    arrives(&first);
+    assert_eq!(shown(), Some((first_id, false)));
+    wait();
+    assert_eq!(shown(), Some((first_id, false)));
+
+    // It takes long, so the message shows its snippet until it comes.
+    select(Some(second_id));
+    frame();
+    assert_eq!(shown(), Some((first_id, false)));
+    wait();
+    assert_eq!(shown(), Some((second_id, true)));
+    arrives(&second);
+    assert_eq!(shown(), Some((second_id, false)));
+
+    // On a page of its own the message shows at once: the page slides in,
+    // and must not hold the one before.
+    view.app.set_workspace_layout("minimal".into());
+    select(Some(first_id));
+    assert_eq!(shown(), Some((first_id, true)));
+    view.app.hide().unwrap();
+}
+
 /// Until the window reports the reading pane's width, tiles are painted for
 /// the fallback width, and the ratio they're drawn at must follow it: against
 /// a width of 0 it scaled them up hundreds of times.

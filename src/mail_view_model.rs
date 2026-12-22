@@ -599,8 +599,7 @@ pub(super) fn render_current(
     if app.get_active_view() != "mail" {
         crate::body_prefetch::clear();
         next_reader_generation();
-        NEW_MESSAGE_WAITING.set(false);
-        RELOAD_WAITING.set(false);
+        OPENING.set(None);
         let mut state = state.borrow_mut();
         state.email_renderer.borrow_mut().clear();
         release_unselected_bodies(&mut state.messages, None);
@@ -816,7 +815,10 @@ pub(super) fn render_current(
     } else {
         visible_count < total_count
     });
-    app.set_has_selected(selected_email.is_some());
+    // An empty reader stays empty until its message shows.
+    if selected_email.is_none() {
+        app.set_has_selected(false);
+    }
     app.set_previous_email_id(previous_email_id);
     app.set_next_email_id(next_email_id);
     state.borrow().queue_warm_start_update();
@@ -828,17 +830,25 @@ pub(super) fn render_current(
     if let Some(email) = selected_email {
         // A newly selected message waits for the frame that shows the list's
         // new highlight, so the highlight answers the key press at once
-        // (#1066). The reader keeps the previous message, header and body,
-        // until then, and both change in the same frame. A newer render
-        // drops the wait, so messages passed on the way are never shown.
+        // (#1066). Its body is read meanwhile, so it shows with the message
+        // instead of after its snippet. The reader keeps the previous
+        // message, header and body, until then, and both change in the same
+        // frame. A newer render drops the wait, so messages passed on the way
+        // are never shown.
         let generation = next_reader_generation();
-        // A conversation opened from what was read ahead is loaded again once
-        // it shows, also when another render comes while it waits.
-        let reload_waiting = RELOAD_WAITING.take();
-        let reload = opened_from_cache || (!selection_changed && reload_waiting);
-        // A render that comes while a new message waits still shows a new
-        // message.
-        let selection_changed = selection_changed || NEW_MESSAGE_WAITING.take();
+        let waiting = OPENING.take();
+        let opening = if selection_changed {
+            Some(Opening {
+                // A conversation opened from what was read ahead is loaded
+                // again once it shows, also when another render comes while
+                // it waits.
+                reload: opened_from_cache,
+                highlighted: false,
+            })
+        } else {
+            waiting
+        };
+        let email_id = email.id;
         let show = {
             let app = app.as_weak();
             let state = Rc::clone(state);
@@ -846,8 +856,7 @@ pub(super) fn render_current(
                 if READER_GENERATION.get() != generation {
                     return Ok(());
                 }
-                NEW_MESSAGE_WAITING.set(false);
-                RELOAD_WAITING.set(false);
+                OPENING.set(None);
                 let Some(app) = app.upgrade() else {
                     return Ok(());
                 };
@@ -855,8 +864,10 @@ pub(super) fn render_current(
                     &app,
                     &state,
                     email,
-                    selection_changed,
-                    reload,
+                    // A render that comes while a new message waits still
+                    // shows a new message.
+                    opening.is_some(),
+                    opening.is_some_and(|opening| opening.reload),
                     &favicon_icons,
                     &email_renderer,
                     use_wgpu,
@@ -864,12 +875,39 @@ pub(super) fn render_current(
                 )
             }
         };
-        if selection_changed && crate::next_frame::is_reported() {
-            NEW_MESSAGE_WAITING.set(true);
-            RELOAD_WAITING.set(reload);
-            crate::next_frame::after_next_frame(move || {
+        if let Some(opening) = opening
+            && !opening.highlighted
+            && crate::next_frame::is_reported()
+            && shows_message_beside_list(app)
+        {
+            let body_read = !using_core || conversation_read(&state.borrow(), email_id);
+            if !body_read {
+                app.global::<EmailReader>().invoke_ensure_body(email_id);
+            }
+            OPENING.set(Some(opening));
+            let show = move || {
                 if let Err(error) = show() {
                     eprintln!("message: {error}");
+                }
+            };
+            let app = app.as_weak();
+            crate::next_frame::after_next_frame(move || {
+                if READER_GENERATION.get() != generation {
+                    return;
+                }
+                if body_read {
+                    show();
+                    return;
+                }
+                OPENING.set(Some(Opening {
+                    highlighted: true,
+                    ..opening
+                }));
+                Timer::single_shot(BODY_WAIT, show);
+                // The body may have come while the frame was drawn. It
+                // renders again, which shows the message with it.
+                if let Some(app) = app.upgrade() {
+                    app.invoke_drain_message_load_updates();
                 }
             });
             return Ok(());
@@ -878,8 +916,7 @@ pub(super) fn render_current(
     } else {
         crate::body_prefetch::clear();
         next_reader_generation();
-        NEW_MESSAGE_WAITING.set(false);
-        RELOAD_WAITING.set(false);
+        OPENING.set(None);
         clear_selection_modes(app, &state.borrow());
         {
             let state = state.borrow();
@@ -942,11 +979,35 @@ thread_local! {
     /// Counts the main reader's updates, so a newly selected message waiting
     /// for the next frame is dropped once a newer update came.
     static READER_GENERATION: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
-    /// Whether a newly selected message waits for the next frame.
-    static NEW_MESSAGE_WAITING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-    /// Whether the message waiting for the next frame opened from what was
-    /// read ahead, so it's loaded again once it shows.
-    static RELOAD_WAITING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// The newly selected message the reader doesn't show yet, if any.
+    static OPENING: std::cell::Cell<Option<Opening>> = const { std::cell::Cell::new(None) };
+}
+
+/// How long a newly selected message waits for its body once its row is
+/// highlighted. After that it shows its snippet until the body comes, as for
+/// one the server has to send first. Together with that frame the wait stays
+/// under the 0.1 s that still feels instantaneous
+/// (https://www.nngroup.com/articles/response-times-3-important-limits/).
+const BODY_WAIT: Duration = Duration::from_millis(50);
+
+/// A newly selected message the reader doesn't show yet.
+#[derive(Clone, Copy)]
+struct Opening {
+    /// It opens from what was read ahead, so it's loaded again once it shows.
+    reload: bool,
+    /// The frame that shows its row highlighted was drawn.
+    highlighted: bool,
+}
+
+/// Whether the window shows the message beside the list. Otherwise it slides
+/// in on a page of its own, which must not hold the message before it.
+fn shows_message_beside_list(app: &AppWindow) -> bool {
+    !app.global::<TabsUi>().get_compact() && app.get_workspace_layout() != "minimal"
+}
+
+/// Whether the conversation of the row `id` was read from the mail store.
+fn conversation_read(state: &InboxState, id: i32) -> bool {
+    state.conversation_owner_id == Some(id) && !state.conversation_messages.is_empty()
 }
 
 fn next_reader_generation() -> u64 {
@@ -999,6 +1060,7 @@ fn show_selected(
     use_wgpu: bool,
     using_core: bool,
 ) -> Result<(), String> {
+    app.set_has_selected(true);
     if selection_changed {
         clear_selection_modes(app, &state.borrow());
     }
@@ -1931,9 +1993,9 @@ pub(super) fn refresh_rows_only(
     app.set_previous_email_id(neighbors.0);
     app.set_next_email_id(neighbors.1);
     refresh_sidebar(state);
-    // While a newly selected message waits for the next frame, the reader
-    // keeps showing the previous one, and `show_selected` brings the rest.
-    if !NEW_MESSAGE_WAITING.get() {
+    // While a newly selected message waits to be shown, the reader keeps
+    // showing the previous one, and `show_selected` brings the rest.
+    if OPENING.get().is_none() {
         show_selected_labels(app, &state.borrow(), &labels, selected_email.as_ref());
         // An open scheduled draft shows how a send tried since it opened went.
         let reader = ReaderRef::main(app);
