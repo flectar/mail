@@ -12,6 +12,13 @@ offset into a scrolled picture was kept in 1/16 of a pixel in 16 bits, so a
 picture taller or wider than 4096 pixels went blank once scrolled past that row
 or column.
 
+## Pictures that fade
+
+The renderer draws a picture at its own size a row at a time, but only while it
+is opaque. One that fades was fetched pixel by pixel, each with its position and
+bounds checked first. Pages, lists and dialogs fade in, and that loop took 16%
+of the UI thread's time while folders were switched.
+
 ## Icons drawn again in every frame
 
 The software renderer draws an SVG picture by running resvg at the size it is
@@ -23,7 +30,7 @@ the CPU renderer, which desktop builds start with.
 ## Sources and adaptation
 
 `crates/i-slint-renderer-software` is the published 1.19.1 archive, revision
-`5d235f5fbf237c74d18c1c6af4dd1821fe46acd0`, plus two patches.
+`5d235f5fbf237c74d18c1c6af4dd1821fe46acd0`, plus the patches below.
 
 `0001-scaled-picture-edges.patch` backports slint-ui/slint#14646 at
 `dc3c9f969ba3a2512da0a06ed43de0dc6cb507f1`, which upstream hasn't merged yet.
@@ -46,6 +53,13 @@ messages and threads. Slint 1.19.1 has that fix, and the patch this directory
 carried for it is gone. Its regression test stays in
 `src/tall_surface_tests.rs`.
 
+`0005-faded-pictures-by-the-row.patch` is ours. It draws RGB pictures that fade
+a row at a time as well, which the compiler turns into vector instructions, and
+the pixels stay the same. Slint 1.20 blends such rows with SIMD instructions
+([Slint #15034](https://github.com/slint-ui/slint/pull/15034) and
+[#15424](https://github.com/slint-ui/slint/pull/15424)). Those need a newer
+`fearless_simd` than Vello uses, so they aren't backported.
+
 `Cargo.toml.orig` is kept unchanged for provenance. The standalone lockfile is
 omitted, and the application lockfiles resolve the patched crate.
 
@@ -60,9 +74,8 @@ applies the patches, and compares every file with the vendored crate. It also
 checks that the root, Android and OpenHarmony workspaces patch the crate and
 that their lockfiles resolve it locally for Slint 1.19.1.
 
-When a Slint release draws the edges of scaled pictures and keeps SVG
-renderings between frames, remove the vendored crate, this directory,
-the three manifest patches, the root workspace exclusion, the `.gitignore` and
-`.gitattributes` entries, the verifier, its CI step, and its paragraph in
-`THIRD_PARTY_NOTICES.md`. Then update the three lockfiles and
+When a Slint release has all of these changes, remove the vendored crate, this
+directory, the three manifest patches, the root workspace exclusion, the
+`.gitignore` and `.gitattributes` entries, the verifier, its CI step, and its
+paragraph in `THIRD_PARTY_NOTICES.md`. Then update the three lockfiles and
 `packaging/flatpak/cargo-sources.json`, and keep the regression tests.

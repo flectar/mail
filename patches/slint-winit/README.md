@@ -155,13 +155,21 @@ the wrong lines. Text copied from a text input had only LF line ends, without
 the CRs Windows apps expect. Qt's Windows clipboard support converts the line
 ends in both directions.
 
+## Translucent areas of a window
+
+A page that fades in, the veil behind a dialog and the inside of a rounded
+rectangle blend one color into whole rows of the window's pixels. Slint 1.19
+takes each pixel apart and puts it together again, which the compiler vectorizes
+only with many extra steps. That took a fifth of the UI thread's time while
+switching between mail and Settings in CPU mode.
+
 ## Sources and adaptation
 
 `crates/i-slint-backend-winit` is the published 1.19.1 archive, revision
-`5d235f5fbf237c74d18c1c6af4dd1821fe46acd0`, plus seventeen patches.
+`5d235f5fbf237c74d18c1c6af4dd1821fe46acd0`, plus eighteen patches.
 `0001-dependency-scanner.patch` lists five dependencies that the release
 declares but does not import, so `cargo machete` can scan the crate. The other
-sixteen are ours.
+seventeen are ours.
 
 `0002-wayland-file-drops.patch` gives the clipboard a drop handler that sends
 each drag to the event loop, which finds the window by its Wayland surface and
@@ -321,6 +329,12 @@ attributes already hold when the window is made, unless the `icon` property
 changed since it was drawn. A window made again after hiding starts from new
 attributes, so its icon is drawn again.
 
+`0018-blend-opaque-rows-byte-by-byte.patch` gives the window's pixel type its
+own `blend_slice()`, which blends a row of opaque pixels as one row of bytes.
+That is about 2.5 times as fast with the SSE2 instructions that every x86-64
+processor has, and the pixels stay the same. A row with a translucent pixel, as
+only a transparent window has, is blended as before.
+
 `Cargo.toml.orig` is kept unchanged for provenance. The standalone lockfile is
 omitted, and the application lockfiles resolve the patched manifest.
 
@@ -342,6 +356,7 @@ to plain text through Slint.
 python3 scripts/verify-slint-winit.py
 cargo test --locked --test password_field
 cargo test --locked --test windows_clipboard
+cargo test --locked --test fades
 ```
 
 The verifier downloads the checksum-pinned archive, checks its revision,
@@ -377,5 +392,8 @@ Patch 0015 stays until the backend protects both masked and revealed passwords
 on macOS. Its input method tests in `tests/password_field.rs` use the patched
 module directly. Patch 0016 stays until a Slint release converts line ends on
 the Windows clipboard, and its tests in `tests/windows_clipboard.rs` use the
-patched module directly too.
+patched module directly too. Patch 0018 goes with Slint 1.20, whose
+`Argb8888Pixel` blends with SIMD instructions
+([Slint #15034](https://github.com/slint-ui/slint/pull/15034)). Its test in
+`tests/fades.rs` uses the patched module as well.
 Remove the vendored crate when none is left.
