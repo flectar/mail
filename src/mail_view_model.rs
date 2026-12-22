@@ -690,7 +690,7 @@ pub(super) fn render_current(
         let selection_changed = state.rendered_id != selected_id;
         state.selected_id = selected_id;
         state.rendered_id = selected_id;
-        state.checked_ids.retain(|id| visible_ids.contains(id));
+        state.checked_ids = state.checked_rows(&visible_ids);
         let allow_remote_images = state.remote_images_enabled
             || selected_id.is_some_and(|id| state.remote_images_override_id == Some(id));
         (
@@ -801,7 +801,7 @@ pub(super) fn render_current(
         same_mail_list_entry,
     );
     server_search::show(app, &state.borrow());
-    app.set_mail_selection_count(checked_ids.len() as i32);
+    crate::whole_list::show(app, state, visible_ids.len());
     refresh_sidebar(state);
     saved_searches::show(app, &state.borrow());
     let title = list_title(&state.borrow());
@@ -1861,11 +1861,7 @@ pub(super) fn refresh_rows_only(
                 .or_else(|| visible.first().map(|email| email.id))
         };
         let visible_ids = visible.iter().map(|message| message.id).collect::<HashSet<_>>();
-        let checked_ids = state
-            .checked_ids
-            .intersection(&visible_ids)
-            .copied()
-            .collect::<HashSet<_>>();
+        let checked_ids = state.checked_rows(&visible_ids);
         let selected_email = selected_id
             .and_then(|id| visible.iter().find(|email| email.id == id))
             .map(|email| (**email).clone());
@@ -1915,6 +1911,7 @@ pub(super) fn refresh_rows_only(
         state.selected_id = selected_id;
         state.checked_ids.clone_from(&checked_ids);
     }
+    let shown = projected_rows.len();
     reconcile_model_rows_by(
         &email_rows,
         projected_rows,
@@ -1928,7 +1925,7 @@ pub(super) fn refresh_rows_only(
         same_mail_list_entry,
     );
     server_search::show(app, &state.borrow());
-    app.set_mail_selection_count(checked_ids.len() as i32);
+    crate::whole_list::show(app, state, shown);
     // The rows next to the open one change with the list.
     app.set_previous_email_id(neighbors.0);
     app.set_next_email_id(neighbors.1);
@@ -2466,7 +2463,7 @@ fn show_open_folder_refusal(app: &AppWindow, state: &InboxState) {
     refusals.set_reply(reply.into());
 }
 
-fn scope_title(
+pub(super) fn scope_title(
     scope: Scope,
     mailboxes: &[MailboxEntry],
     labels: &[flectar_mail_core::models::Label],

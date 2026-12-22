@@ -18,6 +18,8 @@ const SENT_NOTICE_FOR: Duration = Duration::from_secs(4);
 /// How long the notice of an archive, a move or a change of marks stays,
 /// with Undo.
 const GESTURE_NOTICE_FOR: Duration = Duration::from_secs(10);
+/// How long an action on a lot of mail runs before the notice says so.
+const WORKING_NOTICE_AFTER: Duration = Duration::from_secs(1);
 /// How long a notice that something could not be undone stays.
 const ANSWER_NOTICE_FOR: Duration = Duration::from_secs(4);
 /// At exit, how long messages still in their delay may take to leave, so
@@ -71,6 +73,8 @@ enum Shown {
     },
     /// The mail of an account waits for the user's permission to send it.
     Permission(Request),
+    /// An action on a lot of mail still runs.
+    Working,
     /// News with nothing to take back.
     Note,
 }
@@ -92,6 +96,7 @@ struct Undo {
     /// Counts the notices shown, so that a timer hides only its own.
     serial: Cell<u64>,
     hide: slint::Timer,
+    working: slint::Timer,
 }
 
 thread_local! {
@@ -126,6 +131,7 @@ pub(super) fn install(
             shown: RefCell::default(),
             serial: Cell::new(0),
             hide: slint::Timer::default(),
+            working: slint::Timer::default(),
         }));
     });
     let notice = app.global::<Notice>();
@@ -213,6 +219,32 @@ pub(super) fn tell(app: &AppWindow, message: UiMessage) {
 /// that covers the window closes.
 pub(super) fn warn(app: &AppWindow, message: UiMessage) {
     with_undo(|undo| undo.show(app, Shown::Note, message, "", None));
+}
+
+/// An action on a lot of mail starts: the notice says so if it takes a while.
+pub(super) fn working() {
+    with_undo(|undo| {
+        let weak = Rc::downgrade(undo);
+        undo.working
+            .start(slint::TimerMode::SingleShot, WORKING_NOTICE_AFTER, move || {
+                if let Some(undo) = weak.upgrade()
+                    && let Some(app) = undo.app.upgrade()
+                {
+                    undo.show(&app, Shown::Working, UiMessage::plain("Working…"), "", None);
+                }
+            });
+    });
+}
+
+/// That action ended. What it did is told next, if there is a notice for it.
+pub(super) fn worked() {
+    with_undo(|undo| {
+        undo.working.stop();
+        let shown = undo.shown.borrow().clone();
+        if shown == Some(Shown::Working) {
+            undo.hide_notice();
+        }
+    });
 }
 
 /// What the notice says of a batch.

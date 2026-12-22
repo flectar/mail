@@ -341,7 +341,7 @@ pub(super) fn reconcile_removed_account(state: &mut InboxState, account_id: i64)
             .iter()
             .any(|mailbox| mailbox.folder_id == *id)
     });
-    state.checked_ids.clear();
+    state.clear_checks();
     state.next_cursor = None;
     state.page = 1;
     state.inbox_count = 0;
@@ -777,7 +777,7 @@ pub(super) fn update_connected_accounts(
             let mut state = state.borrow_mut();
             state.page = 1;
             state.next_cursor = None;
-            state.checked_ids.clear();
+            state.clear_checks();
         }
         if let Err(error) = refresh_from_source(app, state, runtime, false, &[]) {
             app.set_render_status(UiMessage::detail("Mail refresh failed: {}", error));

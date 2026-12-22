@@ -101,7 +101,7 @@ device shows. It can't be undone, so it asks first.
 | **Space** | Check or uncheck the message for bulk actions |
 | **Shift+Up/Down** | Check every message from where you started to the next one |
 | **Shift+Home/End** and **Shift+Page Up/Page Down** | Check every message from where you started to the first, the last, or a page away |
-| **Ctrl+A** (**⌘A** on a Mac) | Check every loaded message |
+| **Ctrl+A** (**⌘A** on a Mac) | Select the whole list |
 | **Tab/Shift+Tab** | Move between controls |
 | **F6** | In the full workspace, move focus between the message list and reader |
 
@@ -110,6 +110,14 @@ message, and the first one also checks the message you have open. **Shift+click*
 a message or its checkbox to check every message from the one you last clicked
 or checked to it. Going back toward that message unchecks what's past it again,
 with the mouse or the keyboard.
+
+**Ctrl+A** or the checkbox above the list selects the whole list, including
+messages further down that haven't loaded yet, and the toolbar shows how many
+are selected. A search or a filter limits it to what it finds. You can then
+uncheck the messages to leave out. Mail that arrives later isn't selected. When
+the selection goes past the loaded messages, an action asks first and says how
+many it affects, and Undo takes it back where it can. Such a selection can't be
+opened in tabs, forwarded as attachments or snoozed.
 
 In the minimal layout, arrow keys highlight messages and **Enter** opens them;
 **Escape** or **F6** returns to the list.

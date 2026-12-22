@@ -65,7 +65,7 @@ pub struct ReceiptAsk {
 }
 
 /// Owned view data used by the Slint shell.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct MailMessage {
     pub id: i32,
     pub thread_id: Option<i64>,
@@ -5477,7 +5477,7 @@ fn is_text_in_pre(html: &str, text: &str) -> bool {
         })
 }
 
-fn account_label(account: &Account) -> String {
+pub(crate) fn account_label(account: &Account) -> String {
     account.label().to_owned()
 }
 

@@ -164,7 +164,7 @@ impl Operation {
 
     /// What the notice that offers Undo calls it. Permanent deletion,
     /// labels, copies and moves to another account have none.
-    fn undo_kind(&self) -> Option<&'static str> {
+    pub(super) fn undo_kind(&self) -> Option<&'static str> {
         let action = match self {
             Self::Action(action) => action.as_str(),
             Self::Drop(MailDropDestination::Action(action)) => *action,
@@ -502,20 +502,25 @@ pub(super) fn register(
             return;
         };
         while let Ok(mut result) = action_results.try_recv() {
-            let same_view = {
+            let (same_view, idle) = {
                 let mut state = action_state.borrow_mut();
                 let work = state.mail_work.as_mut().unwrap();
                 for id in &result.ids {
                     work.pending.remove(id);
                 }
                 let same_view = work.epoch == result.epoch;
+                let idle = work.pending.is_empty();
                 if same_view {
                     for id in &result.completed {
                         state.checked_ids.remove(id);
                     }
+                    state.whole_list.left(&result.moved);
                 }
-                same_view
+                (same_view, idle)
             };
+            if idle {
+                crate::undo::worked();
+            }
             if same_view && !result.completed.is_empty() {
                 refresh_rows_only(&app, &action_state, &action_runtime);
             }
@@ -927,9 +932,6 @@ fn enqueue_request(
 ) -> Result<(), String> {
     if operations.is_empty() {
         return Err("no message is selected".into());
-    }
-    if operations.len() > 10_000 {
-        return Err("select at most 10000 messages per action".into());
     }
     // Marking by hand settles the read state: a wait for the open message
     // mustn't change it afterwards.
