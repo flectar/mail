@@ -416,6 +416,7 @@ component PricingCard inherits Rectangle {
             text: root.detail;
             color: AppTheme.secondary;
             font-size: TypeScale.caption;
+            wrap: word-wrap;
         }
         Rectangle {
             height: 1px;
@@ -618,6 +619,7 @@ export component SyncSettingsPage inherits VerticalBox {
         font-size: TypeScale.display;
         font-weight: 600;
         letter-spacing: -0.5px;
+        wrap: word-wrap;
         vertical-alignment: center;
     }
     Text {

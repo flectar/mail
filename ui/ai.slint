@@ -276,25 +276,30 @@ export component AiPage inherits VerticalLayout {
                     }
                 }
             }
-            HorizontalLayout {
+            // Buttons that don't fit side by side wrap onto the next line. The
+            // lines are measured from the `height` set on the buttons here.
+            FlexboxLayout {
                 spacing: 8px;
                 alignment: start;
                 Button {
-                    width: max(110px, self.content-width);
+                    height: LayoutMetrics.medium-control-height;
+                    min-width: max(110px, self.content-width);
                     text: @tr("Add a prompt");
                     clicked => { Ai.add-prompt(); }
                 }
                 Button {
-                    width: max(96px, self.content-width);
+                    height: LayoutMetrics.medium-control-height;
+                    min-width: max(96px, self.content-width);
                     primary: true;
                     text: @tr("Save prompts");
                     clicked => { Ai.save-prompts(); }
                 }
-                Text {
-                    text: Ai.prompts-state == "saved" ? @tr("Prompts saved.") : "";
+                if Ai.prompts-state == "saved" : Text {
+                    text: @tr("Prompts saved.");
                     color: root.faint-text;
                     font-size: TypeScale.secondary;
                     vertical-alignment: center;
+                    wrap: word-wrap;
                 }
             }
         }
