@@ -5914,6 +5914,8 @@ async fn run_actor(
     }
 }
 
+/// Asks Gmail for something the user waits for, unless the account is
+/// paused: the answer then is why. Being told to wait pauses it.
 async fn while_not_paused<T, F, Fut>(
     ctx: &SyncCtx,
     account_id: i64,
@@ -5926,9 +5928,14 @@ where
     if let Some(pause) = ctx.pace.account(account_id).paused() {
         return Err(pause.reason);
     }
-    request().await.map_err(|error| error.to_string())
+    request().await.map_err(|error| {
+        note_limit(ctx, account_id, &error);
+        error.to_string()
+    })
 }
 
+/// Fetches an attachment or searches the server. Bodies are read in batches
+/// (see [`read_bodies`]).
 async fn answer_reader_command(
     ctx: &SyncCtx,
     config: &AccountConfig,
@@ -6010,7 +6017,7 @@ async fn run_reader(ctx: SyncCtx, config: AccountConfig, mut rx: mpsc::Receiver<
 
 /// Downloads and stores the bodies of `message_ids`, which the reader
 /// claimed, with `hydrate` a Gmail thread at a time. When Gmail asks to
-/// wait, the account pauses and the rest of the batch isn't asked for.
+/// wait, the account pauses, and nothing more is asked for while it is.
 /// Then it releases the claim on each body it couldn't store, as IMAP does,
 /// so opening the message again retries: one without a Gmail thread and one
 /// whose thread failed to download or wasn't asked for. A message the
@@ -6029,62 +6036,55 @@ async fn read_bodies<F, Fut>(
 {
     message_ids.sort_unstable();
     message_ids.dedup();
-    if ctx.pace.account(account_id).paused().is_none() {
-        let thread_ids = ctx
-            .db
-            .read({
-                let message_ids = message_ids.clone();
-                move |conn| {
-                    let mut output = Vec::new();
-                    for message_id in &message_ids {
-                        if let Some(thread_id) = conn
-                            .query_row(
-                                "SELECT gm_thrid FROM messages WHERE id = ?1",
-                                params![message_id],
-                                |row| row.get::<_, Option<String>>(0),
-                            )
-                            .optional()?
-                            .flatten()
-                        {
-                            output.push(thread_id);
-                        }
+    let thread_ids = ctx
+        .db
+        .read({
+            let message_ids = message_ids.clone();
+            move |conn| {
+                let mut output = Vec::new();
+                for message_id in &message_ids {
+                    if let Some(thread_id) = conn
+                        .query_row(
+                            "SELECT gm_thrid FROM messages WHERE id = ?1",
+                            params![message_id],
+                            |row| row.get::<_, Option<String>>(0),
+                        )
+                        .optional()?
+                        .flatten()
+                    {
+                        output.push(thread_id);
                     }
-                    output.sort();
-                    output.dedup();
-                    Ok(output)
                 }
-            })
-            .await;
-        match thread_ids {
-            Ok(thread_ids) => {
-                for thread_id in thread_ids {
-                    match hydrate(thread_id.clone()).await {
-                        Ok(_) => {}
-                        // Asking for the rest now would only make Gmail's wait
-                        // longer. Their claims are released below.
-                        Err(error @ CoreError::RateLimited { .. }) => {
-                            tracing::warn!(
-                                account_id,
-                                %thread_id,
-                                %error,
-                                "Gmail asked the reader to wait"
-                            );
-                            note_limit(ctx, account_id, &error);
-                            break;
-                        }
-                        Err(error) => {
-                            tracing::warn!(
-                                account_id,
-                                %thread_id,
-                                %error,
-                                "Gmail hydration failed"
-                            );
-                        }
+                output.sort();
+                output.dedup();
+                Ok(output)
+            }
+        })
+        .await;
+    match thread_ids {
+        Ok(thread_ids) => {
+            for thread_id in thread_ids {
+                // The account's sync may have been told to wait, before this
+                // batch or since.
+                if ctx.pace.account(account_id).paused().is_some() {
+                    break;
+                }
+                match hydrate(thread_id.clone()).await {
+                    Ok(_) => {}
+                    // Asking for the rest now would only make Gmail's wait
+                    // longer. Their claims are released below.
+                    Err(error @ CoreError::RateLimited { .. }) => {
+                        tracing::warn!(account_id, %thread_id, %error, "Gmail asked the reader to wait");
+                        note_limit(ctx, account_id, &error);
+                        break;
+                    }
+                    Err(error) => {
+                        tracing::warn!(account_id, %thread_id, %error, "Gmail hydration failed");
                     }
                 }
             }
-            Err(error) => tracing::warn!(account_id, %error, "Gmail body lookup failed"),
         }
+        Err(error) => tracing::warn!(account_id, %error, "Gmail body lookup failed"),
     }
     // Only claims still open: a body stored meanwhile stays.
     let released = ctx
@@ -8982,5 +8982,44 @@ mod body_retry_tests {
         .await;
         assert!(called);
         assert_eq!(answer, Ok("ok"));
+    }
+
+    fn told_to_wait() -> CoreError {
+        CoreError::RateLimited {
+            service: "Gmail".into(),
+            kind: crate::error::LimitKind::Requests,
+            retry_after: None,
+            detail: "userRateLimitExceeded".into(),
+        }
+    }
+
+    /// The account's sync can be told to wait while a batch is read.
+    #[tokio::test]
+    async fn issue_1199_a_pause_during_a_batch_stops_the_rest_of_it() {
+        let (_dir, ctx, _config) = gmail_account().await;
+        claimed(&ctx, &[(840, Some("thread-a")), (841, Some("thread-b"))]).await;
+        let asked = std::sync::Mutex::new(Vec::new());
+
+        read_bodies(&ctx, 1, vec![840, 841], |thread_id| {
+            asked.lock().unwrap().push(thread_id);
+            note_limit(&ctx, 1, &told_to_wait());
+            async { Ok(Vec::new()) }
+        })
+        .await;
+
+        assert_eq!(*asked.lock().unwrap(), ["thread-a"]);
+        assert_eq!(body_state(&ctx, 841).await, "none");
+    }
+
+    /// Told to wait for an attachment or a search, the account pauses as it
+    /// does for a body. Another failure doesn't pause it.
+    #[tokio::test]
+    async fn issue_1199_a_refused_attachment_or_search_pauses_the_account() {
+        let (_dir, ctx, _config) = gmail_account().await;
+        for (error, pauses) in [(CoreError::Offline, false), (told_to_wait(), true)] {
+            let answer = while_not_paused(&ctx, 1, || async { Err::<(), _>(error) }).await;
+            assert!(answer.is_err());
+            assert_eq!(ctx.pace.account(1).paused().is_some(), pauses);
+        }
     }
 }
