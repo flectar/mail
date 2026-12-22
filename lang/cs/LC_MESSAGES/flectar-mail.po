@@ -4,7 +4,7 @@ msgstr ""
 "Project-Id-Version: flectar-mail 0.1.0\n"
 "POT-Creation-Date: 2026-10-16 12:17+0000\n"
 "PO-Revision-Date: 2026-12-21 21:59+0000\n"
-"Last-Translator: MoeShinX <lajimao520@gmail.com>\n"
+"Last-Translator: Lukas Zlesak <lzlesak@gmail.com>\n"
 "Language-Team: Czech <https://translate.flectar.com/projects/flectar-mail/"
 "mail/cs/>\n"
 "Language: cs\n"
@@ -5499,13 +5499,11 @@ msgstr "Přidat připomínku"
 #: ui/components/calendar-editor-extras.slint
 msgid ""
 "Other alarms from the calendar are kept unless you change the reminders."
-msgstr ""
-"Ostatní upozornění z kalendáře zůstanou zachována, pokud je neupravíte."
+msgstr "Ostatní upozornění z kalendáře zůstanou zachována, pokud je neupravíte."
 
 #: ui/components/calendar-editor-extras.slint
 msgid "For a repeating event, reminder choices apply to the series."
-msgstr ""
-"U opakující se události se možnosti připomenutí vztahují na celou řadu."
+msgstr "U opakující se události se možnosti připomenutí vztahují na celou řadu."
 
 #: ui/components/calendar-editor-extras.slint
 #: ui/dialogs/calendar-details-dialog.slint
@@ -15249,8 +15247,7 @@ msgstr "Zobrazit vykreslený e-mail"
 
 #: ui/views/mail-reading-pane.slint
 msgid "Copy this HTML into your GitHub rendering issue."
-msgstr ""
-"Zkopírujte tento HTML kód do svého problému s vykreslováním na GitHubu."
+msgstr "Zkopírujte tento HTML kód do svého problému s vykreslováním na GitHubu."
 
 #: ui/views/mail-reading-pane.slint
 msgid "Show email"
