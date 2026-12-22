@@ -278,6 +278,19 @@ pub fn provider_label_for_local(
         .optional()?)
 }
 
+/// Whether the label `local_label_id`, which is new here, is still to be made
+/// on Gmail.
+pub fn label_is_to_come(conn: &Connection, account_id: i64, local_label_id: i64) -> Result<bool> {
+    Ok(conn
+        .prepare_cached(
+            "SELECT EXISTS (SELECT 1 FROM pending_actions
+                            WHERE account_id = ?1 AND kind = 'gmail_label_create'
+                              AND state IN ('pending', 'inflight')
+                              AND json_extract(payload, '$.labelId') = ?2)",
+        )?
+        .query_row(params![account_id, local_label_id], |row| row.get(0))?)
+}
+
 /// The labels of a Gmail account with an edit made on this device that
 /// hasn't reached Gmail yet, by their Gmail ids (#253).
 #[derive(Debug, Default, PartialEq, Eq)]

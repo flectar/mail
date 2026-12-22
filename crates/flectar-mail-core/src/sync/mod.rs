@@ -149,36 +149,48 @@ pub(crate) async fn drop_agent_save(ctx: &SyncCtx, draft_id: i64) -> Result<bool
 /// Remove the cache entry only after the provider confirms permanent deletion.
 /// Keeping it until then lets a failed queued action be retried safely.
 pub(crate) async fn finish_permanent_delete(ctx: &SyncCtx, message_id: Option<i64>) -> Result<()> {
-    let Some(message_id) = message_id else {
-        return Ok(());
-    };
-    let (changed, raw_path, staged_paths) = ctx
-        .db
-        .write(move |conn| {
-            let tx = conn.transaction()?;
-            let Some(row) = repo::messages::get_row(&tx, message_id)? else {
-                return Ok((None, None, Vec::new()));
-            };
-            let raw_path = row.raw_path;
-            let staged_paths = repo::messages::take_draft_attachment_paths(&tx, message_id)?;
-            repo::messages::delete(&tx, message_id)?;
-            if let Some(thread_id) = row.thread_id {
-                repo::threads::recompute(&tx, thread_id)?;
-            }
-            tx.commit()?;
-            Ok((row.thread_id, raw_path, staged_paths))
-        })
-        .await?;
-    if let Some(path) = raw_path {
-        let _ = tokio::fs::remove_file(path).await;
-    }
-    for path in staged_paths {
-        crate::remove_staged_attachment(&ctx.paths.draft_attachments_dir(), &path).await;
-    }
-    if let Some(thread_id) = changed {
-        ctx.bus.emit(CoreEvent::MailUpdated {
-            thread_ids: vec![thread_id],
-        });
+    finish_permanent_deletes(ctx, Vec::from_iter(message_id)).await
+}
+
+/// [`finish_permanent_delete`] for each of `message_ids`.
+pub(crate) async fn finish_permanent_deletes(ctx: &SyncCtx, message_ids: Vec<i64>) -> Result<()> {
+    for some in message_ids.chunks(crate::CHANGES_AT_ONCE) {
+        let some = some.to_vec();
+        let (changed, raw_paths, staged_paths) = ctx
+            .db
+            .write(move |conn| {
+                let tx = conn.transaction()?;
+                let mut changed = std::collections::BTreeSet::new();
+                let (mut raw_paths, mut staged_paths) = (Vec::new(), Vec::new());
+                for message_id in some {
+                    let Some(row) = repo::messages::get_row(&tx, message_id)? else {
+                        continue;
+                    };
+                    raw_paths.extend(row.raw_path);
+                    staged_paths.extend(repo::messages::take_draft_attachment_paths(
+                        &tx, message_id,
+                    )?);
+                    repo::messages::delete(&tx, message_id)?;
+                    changed.extend(row.thread_id);
+                }
+                for thread_id in &changed {
+                    repo::threads::recompute(&tx, *thread_id)?;
+                }
+                tx.commit()?;
+                Ok((changed, raw_paths, staged_paths))
+            })
+            .await?;
+        for path in raw_paths {
+            let _ = tokio::fs::remove_file(path).await;
+        }
+        for path in staged_paths {
+            crate::remove_staged_attachment(&ctx.paths.draft_attachments_dir(), &path).await;
+        }
+        if !changed.is_empty() {
+            ctx.bus.emit(CoreEvent::MailUpdated {
+                thread_ids: Vec::from_iter(changed),
+            });
+        }
     }
     Ok(())
 }

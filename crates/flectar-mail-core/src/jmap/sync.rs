@@ -3269,7 +3269,7 @@ async fn execute_actions(
             }
             Err(error @ CoreError::RateLimited { .. }) => {
                 // The pass stops, so the account waits as a whole.
-                crate::queue::defer_limited(ctx, action_id, &error).await?;
+                crate::queue::defer_limited(ctx, &[action_id], &error).await?;
                 return Err(error);
             }
             Err(error @ CoreError::SendUncertain(_)) => {

@@ -24,10 +24,10 @@ const RATE_LIMITED_ACTION_DELAY: Duration = Duration::from_secs(60);
 /// refused sends as a shared mailbox. Microsoft doesn't say for how long.
 const SEND_AS_THROTTLE_WAIT: Duration = Duration::from_secs(15 * 60);
 
-/// The server asked to wait before action `action_id` could run, with
-/// `error`. The action keeps its attempts and runs once the wait is over,
-/// at the time returned.
-pub(crate) async fn defer_limited(ctx: &SyncCtx, action_id: i64, error: &CoreError) -> Result<i64> {
+/// The server asked to wait before the actions `ids` could run, with `error`.
+/// They keep their attempts and run once the wait is over, at the time
+/// returned.
+pub(crate) async fn defer_limited(ctx: &SyncCtx, ids: &[i64], error: &CoreError) -> Result<i64> {
     let wait = match error {
         CoreError::RateLimited {
             retry_after: Some(wait),
@@ -38,15 +38,41 @@ pub(crate) async fn defer_limited(ctx: &SyncCtx, action_id: i64, error: &CoreErr
     let retry_at = now_ms().saturating_add(i64::try_from(wait.as_millis()).unwrap_or(i64::MAX));
     let message = error.to_string();
     let saved = message.clone();
-    ctx.db
-        .write(move |conn| repo::actions::defer_offline(conn, action_id, retry_at, &saved))
-        .await?;
-    ctx.bus.emit(CoreEvent::ActionState {
-        action_id,
-        state: "retrying".into(),
-        error: Some(message),
-    });
+    note_each(ctx, ids, move |conn, id| {
+        repo::actions::defer_offline(conn, id, retry_at, &saved)
+    })
+    .await?;
+    // Nothing waits to hear of actions that go out together.
+    if let [action_id] = *ids {
+        ctx.bus.emit(CoreEvent::ActionState {
+            action_id,
+            state: "retrying".into(),
+            error: Some(message),
+        });
+    }
     Ok(retry_at)
+}
+
+/// Run `note` on each of the actions `ids`, a transaction for some at a time.
+pub(crate) async fn note_each(
+    ctx: &SyncCtx,
+    ids: &[i64],
+    note: impl Fn(&rusqlite::Connection, i64) -> Result<()> + Clone + Send + 'static,
+) -> Result<()> {
+    for ids in ids.chunks(crate::CHANGES_AT_ONCE) {
+        let (ids, note) = (ids.to_vec(), note.clone());
+        ctx.db
+            .write(move |conn| {
+                let tx = conn.transaction()?;
+                for id in ids {
+                    note(&tx, id)?;
+                }
+                tx.commit()?;
+                Ok(())
+            })
+            .await?;
+    }
+    Ok(())
 }
 
 /// Tell the UI why each Empty Trash in `ended` did not run (see
@@ -221,7 +247,7 @@ async fn execute_actions(
             }
             Err(e @ CoreError::RateLimited { .. }) => {
                 // This slice stops so the account backs off as a whole.
-                let until = defer_limited(ctx, action_id, &e).await?;
+                let until = defer_limited(ctx, &[action_id], &e).await?;
                 // The SMTP worker goes on to the next due send by itself, so
                 // the account's other sends wait as long, or each would meet
                 // the limit in turn.
