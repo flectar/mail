@@ -532,12 +532,13 @@ pub fn waiting_occurrences(conn: &Connection, account_id: i64) -> Result<Vec<ser
 /// The messages the actions `ids` act on, each once.
 pub fn message_ids(conn: &Connection, ids: &[i64]) -> Result<Vec<i64>> {
     let mut statement = conn.prepare("SELECT message_id FROM pending_actions WHERE id = ?1")?;
+    let mut seen = std::collections::HashSet::new();
     let mut messages = Vec::new();
     for &id in ids {
         let message: Option<Option<i64>> =
             statement.query_row([id], |row| row.get(0)).optional()?;
         if let Some(Some(message)) = message
-            && !messages.contains(&message)
+            && seen.insert(message)
         {
             messages.push(message);
         }

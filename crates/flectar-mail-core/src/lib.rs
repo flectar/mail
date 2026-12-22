@@ -8147,95 +8147,159 @@ impl Core {
     }
 
     pub async fn perform_action(&self, args: PerformActionArgs) -> Result<ActionResult> {
-        let mut action_ids: Vec<i64> = Vec::new();
-        let mut touched_accounts: Vec<i64> = Vec::new();
+        self.perform_action_on_each(args.kind, vec![args.target], args.params)
+            .await?
+            .pop()
+            .unwrap_or_else(|| Ok(ActionResult::default()))
+    }
 
-        // Each conversation changes in its own transaction. Single messages
-        // are grouped by their conversation, which keeps its aggregates.
-        let scopes: Vec<(i64, Option<Vec<i64>>)> = match &args.target {
-            ActionTarget::Threads(thread_ids) => thread_ids.iter().map(|id| (*id, None)).collect(),
-            ActionTarget::Messages(message_ids) => {
-                let message_ids = message_ids.clone();
-                self.db
-                    .read(move |conn| messages_by_thread(conn, &message_ids))
-                    .await?
-                    .into_iter()
-                    .map(|(thread_id, messages)| (thread_id, Some(messages)))
-                    .collect()
-            }
-        };
-        let thread_ids = scopes.iter().map(|(id, _)| *id).collect::<Vec<_>>();
+    /// Carry out one action on each of `targets` by itself, many to a
+    /// transaction: what one refuses leaves the others done. Returns what
+    /// came of each, in their order.
+    pub async fn perform_action_on_each(
+        &self,
+        kind: ActionKind,
+        targets: Vec<ActionTarget>,
+        params: Option<ActionParams>,
+    ) -> Result<Vec<Result<ActionResult>>> {
         // Mail that waits to be sent stays where it is as the rest moves, and
         // its send files it. Nor is it deleted for good, as its send needs
         // it. A move or deletion of nothing else is refused before anything
-        // changes, with what to do. A send on its way out cannot be
-        // cancelled, so it is not told to.
-        let waiting = if args.kind.keeps_waiting_mail_out() {
-            self.db
-                .read(|conn| repo::actions::threads_with_waiting_sends(conn))
-                .await?
-        } else {
-            Default::default()
-        };
-        if scopes
-            .iter()
-            .any(|(thread_id, _)| waiting.contains(thread_id))
-        {
-            let kind = args.kind;
-            let params = args.params.clone();
-            let scopes = scopes.clone();
-            let kept = self
-                .db
-                .write(move |conn| kept_in(conn, &waiting, kind, &scopes, params.as_ref()))
-                .await?;
-            if let Some(kept) = kept.filter(|kept| !kept.moves_other_mail) {
-                let deletes = kind == ActionKind::DeletePermanently;
-                return Err(CoreError::Other(
-                    match (kept.scheduled.is_empty(), deletes) {
-                        (true, false) => "a message cannot move while it is being sent",
-                        (false, false) => "a scheduled message cannot move. Cancel send first",
-                        (true, true) => "a message cannot be deleted while it is being sent",
-                        (false, true) => "a scheduled message cannot be deleted. Cancel send first",
-                    }
-                    .into(),
-                ));
-            }
+        // changes, with what to do.
+        let (targets, waiting) = self
+            .db
+            .read(move |conn| {
+                let targets = targets
+                    .iter()
+                    .map(|target| scopes(conn, target))
+                    .collect::<Result<Vec<_>>>()?;
+                let waiting = if kind.keeps_waiting_mail_out() {
+                    repo::actions::threads_with_waiting_sends(conn)?
+                } else {
+                    Default::default()
+                };
+                Ok((targets, waiting))
+            })
+            .await?;
+        let gone = targets.iter().any(Vec::is_empty);
+        let mut results: Vec<Result<ActionResult>> = Vec::with_capacity(targets.len());
+        let mut changes: Vec<(usize, ThreadScope)> = Vec::new();
+        for (at, scopes) in targets.into_iter().enumerate() {
+            let refused = if scopes.iter().any(|(id, _)| waiting.contains(id)) {
+                self.refused_for_sending(&waiting, kind, &scopes, params.as_ref())
+                    .await?
+            } else {
+                None
+            };
+            results.push(match refused {
+                Some(error) => Err(error),
+                None => {
+                    changes.extend(scopes.into_iter().map(|scope| (at, scope)));
+                    Ok(ActionResult::default())
+                }
+            });
         }
-        for (thread_id, messages) in scopes {
-            let kind = args.kind;
-            let params = args.params.clone();
-            let ids = self
-                .db
-                .write(move |conn| {
-                    apply_thread_action(conn, thread_id, messages.as_deref(), kind, params.as_ref())
-                })
-                .await?;
-            for (aid, account_id) in ids {
-                action_ids.push(aid);
-                if !touched_accounts.contains(&account_id) {
-                    touched_accounts.push(account_id);
+        let mut queued = Vec::new();
+        for batch in changes.chunks(CHANGES_AT_ONCE) {
+            let scopes = batch.iter().map(|(_, scope)| scope.clone()).collect();
+            let applied = self.change_threads(kind, scopes, params.clone()).await?;
+            for ((at, _), applied) in batch.iter().zip(applied) {
+                match (applied, &mut results[*at]) {
+                    (Ok(actions), result) => {
+                        queued.extend(&actions);
+                        if let Ok(result) = result {
+                            result.action_ids.extend(actions);
+                        }
+                    }
+                    // The first reason stands for the target.
+                    (Err(error), result @ Ok(_)) => *result = Err(error),
+                    (Err(_), Err(_)) => {}
                 }
             }
         }
-
-        self.bus.emit(CoreEvent::MailUpdated { thread_ids });
-        for acc in touched_accounts {
-            self.nudge(Some(acc), || SyncCmd::RunActions).await;
+        // Mail that is gone by now leaves the lists that still show it.
+        if gone {
+            self.bus.emit(CoreEvent::MailUpdated { thread_ids: vec![] });
         }
         // Snoozes follow the user to their other devices.
-        if matches!(args.kind, ActionKind::Snooze | ActionKind::Unsnooze) {
+        if matches!(kind, ActionKind::Snooze | ActionKind::Unsnooze) {
             self.device_sync_now();
         }
-        if matches!(args.kind, ActionKind::Spam | ActionKind::NotSpam) {
-            let ids = action_ids.clone();
+        if matches!(kind, ActionKind::Spam | ActionKind::NotSpam) {
             let moved = self
                 .db
-                .read(move |conn| repo::actions::message_ids(conn, &ids))
+                .read(move |conn| repo::actions::message_ids(conn, &queued))
                 .await?;
-            self.invitations_follow(moved, args.kind == ActionKind::Spam)
+            self.invitations_follow(moved, kind == ActionKind::Spam)
                 .await;
         }
-        Ok(ActionResult { action_ids })
+        Ok(results)
+    }
+
+    /// Why a move or permanent deletion of `scopes` is refused: it would act
+    /// on nothing but mail that waits to be sent. A send on its way out
+    /// cannot be cancelled, so it is not told to.
+    async fn refused_for_sending(
+        &self,
+        waiting: &std::collections::HashSet<i64>,
+        kind: ActionKind,
+        scopes: &[ThreadScope],
+        params: Option<&ActionParams>,
+    ) -> Result<Option<CoreError>> {
+        let (waiting, scopes, params) = (waiting.clone(), scopes.to_vec(), params.cloned());
+        let kept = self
+            .db
+            .write(move |conn| kept_in(conn, &waiting, kind, &scopes, params.as_ref()))
+            .await?;
+        let deletes = kind == ActionKind::DeletePermanently;
+        Ok(kept.filter(|kept| !kept.moves_other_mail).map(|kept| {
+            CoreError::Other(
+                match (kept.scheduled.is_empty(), deletes) {
+                    (true, false) => "a message cannot move while it is being sent",
+                    (false, false) => "a scheduled message cannot move. Cancel send first",
+                    (true, true) => "a message cannot be deleted while it is being sent",
+                    (false, true) => "a scheduled message cannot be deleted. Cancel send first",
+                }
+                .into(),
+            )
+        }))
+    }
+
+    /// Carry out one action on each of `scopes` by itself in one
+    /// transaction, then tell the mail lists and the accounts' workers.
+    /// Returns the actions queued for each, or why it refused.
+    async fn change_threads(
+        &self,
+        kind: ActionKind,
+        scopes: Vec<ThreadScope>,
+        params: Option<ActionParams>,
+    ) -> Result<Vec<Result<Vec<i64>>>> {
+        let thread_ids = scopes.iter().map(|(id, _)| *id).collect();
+        let (applied, accounts) = self
+            .db
+            .write(move |conn| {
+                let tx = conn.transaction()?;
+                let mut accounts = std::collections::BTreeSet::new();
+                let mut applied = Vec::with_capacity(scopes.len());
+                for (thread_id, messages) in &scopes {
+                    let messages = messages.as_deref();
+                    let actions = by_itself(&tx, || {
+                        apply_thread_action_in(&tx, *thread_id, messages, kind, params.as_ref())
+                    })?;
+                    applied.push(actions.map(|actions| {
+                        accounts.extend(actions.iter().map(|(_, account_id)| *account_id));
+                        actions.into_iter().map(|(id, _)| id).collect()
+                    }));
+                }
+                tx.commit()?;
+                Ok((applied, accounts))
+            })
+            .await?;
+        self.bus.emit(CoreEvent::MailUpdated { thread_ids });
+        for account_id in accounts {
+            self.nudge(Some(account_id), || SyncCmd::RunActions).await;
+        }
+        Ok(applied)
     }
 
     /// What each move or permanent deletion would keep back, before
@@ -8257,13 +8321,7 @@ impl Core {
             .write(move |conn| {
                 let mut kept = vec![None; moves.len()];
                 for ((kind, target, params), kept) in moves.iter().zip(&mut kept) {
-                    let scopes: Vec<(i64, Option<Vec<i64>>)> = match target {
-                        ActionTarget::Threads(ids) => ids.iter().map(|id| (*id, None)).collect(),
-                        ActionTarget::Messages(ids) => messages_by_thread(conn, ids)?
-                            .into_iter()
-                            .map(|(thread_id, messages)| (thread_id, Some(messages)))
-                            .collect(),
-                    };
+                    let scopes = scopes(conn, target)?;
                     *kept = kept_in(conn, &waiting, *kind, &scopes, params.as_ref())?;
                 }
                 Ok(kept)
@@ -8507,47 +8565,33 @@ impl Core {
     /// is reversed. Unlike [`Core::undo_last`], later actions and sends stay.
     /// False when none of them could be taken back.
     pub async fn undo_actions(&self, action_ids: Vec<i64>) -> Result<bool> {
-        let (undone, threads, out_of_spam, into_spam) = self
-            .db
-            .write(move |conn| {
-                let mut undone = false;
-                let mut threads = Vec::new();
-                let (mut out_of_spam, mut into_spam) = (Vec::new(), Vec::new());
-                for id in action_ids {
-                    let Some(action) = repo::actions::get(conn, id)? else {
-                        continue;
-                    };
-                    if action.kind == "send"
-                        || !matches!(action.state.as_str(), "pending" | "inflight" | "done")
-                    {
-                        continue;
-                    }
-                    undone = true;
-                    if let Some(thread_id) = revert_action(conn, &action)?
-                        && !threads.contains(&thread_id)
-                    {
-                        threads.push(thread_id);
-                    }
-                    match (action.kind.as_str(), action.message_id) {
-                        ("spam", Some(message_id)) => out_of_spam.push(message_id),
-                        ("not_spam", Some(message_id)) => into_spam.push(message_id),
-                        _ => {}
-                    }
-                }
-                Ok((undone, threads, out_of_spam, into_spam))
-            })
-            .await?;
+        let (mut undone, mut failed) = (false, None);
+        let (mut out_of_spam, mut into_spam) = (Vec::new(), Vec::new());
+        for batch in action_ids.chunks(CHANGES_AT_ONCE) {
+            let batch = batch.to_vec();
+            let reverted = self
+                .db
+                .write(move |conn| revert_actions(conn, &batch))
+                .await?;
+            undone |= reverted.any;
+            failed = failed.or(reverted.failed);
+            out_of_spam.extend(reverted.out_of_spam);
+            into_spam.extend(reverted.into_spam);
+            if !reverted.threads.is_empty() {
+                self.bus.emit(CoreEvent::MailUpdated {
+                    thread_ids: reverted.threads,
+                });
+            }
+        }
         self.invitations_follow(out_of_spam, false).await;
         self.invitations_follow(into_spam, true).await;
-        if !threads.is_empty() {
-            self.bus.emit(CoreEvent::MailUpdated {
-                thread_ids: threads,
-            });
-        }
         if undone {
             self.nudge(None, || SyncCmd::RunActions).await;
         }
-        Ok(undone)
+        match failed {
+            Some(error) => Err(error),
+            None => Ok(undone),
+        }
     }
 
     pub async fn cancel_send(&self, action_id: i64) -> Result<bool> {
@@ -17717,6 +17761,22 @@ fn valid_automation_route(conn: &rusqlite::Connection, target: &str) -> Result<b
     )? != 0)
 }
 
+/// A conversation an action changes, and the messages of it the action is
+/// narrowed to, or `None` for all of them.
+type ThreadScope = (i64, Option<Vec<i64>>);
+
+/// The conversations `target` acts on. Single messages are grouped by
+/// theirs, which keeps its aggregates.
+fn scopes(conn: &rusqlite::Connection, target: &ActionTarget) -> Result<Vec<ThreadScope>> {
+    Ok(match target {
+        ActionTarget::Threads(thread_ids) => thread_ids.iter().map(|id| (*id, None)).collect(),
+        ActionTarget::Messages(message_ids) => messages_by_thread(conn, message_ids)?
+            .into_iter()
+            .map(|(thread_id, messages)| (thread_id, Some(messages)))
+            .collect(),
+    })
+}
+
 /// The conversations of `message_ids`, each with its messages, in the order
 /// they first appear. Messages that are gone, or not yet in a conversation,
 /// are left out.
@@ -18048,6 +18108,27 @@ pub(crate) fn turn_away(tx: &rusqlite::Transaction, message_id: i64) -> Result<b
     Ok(true)
 }
 
+/// The changes one transaction holds at most: a commit for each is slow in
+/// bulk, and one for all would keep other writes waiting.
+const CHANGES_AT_ONCE: usize = 100;
+
+/// Run one step of a transaction so that an error undoes only that step. The
+/// outer error is the transaction's own end.
+fn by_itself<T>(tx: &rusqlite::Transaction, step: impl FnOnce() -> Result<T>) -> Result<Result<T>> {
+    tx.execute_batch("SAVEPOINT step")?;
+    match step() {
+        Ok(value) => {
+            tx.execute_batch("RELEASE step")?;
+            Ok(Ok(value))
+        }
+        Err(error) => match tx.execute_batch("ROLLBACK TO step; RELEASE step") {
+            Ok(()) => Ok(Err(error)),
+            // SQLite ended the transaction over it, as when the disk is full.
+            Err(_) => Err(error),
+        },
+    }
+}
+
 /// Optimistic local mutation + enqueue, in one transaction.
 /// Returns (action_id, account_id) pairs.
 ///
@@ -18056,6 +18137,7 @@ pub(crate) fn turn_away(tx: &rusqlite::Transaction, message_id: i64) -> Result<b
 /// actions are marked `messageOnly`, so providers that could change the whole
 /// conversation at once, such as Gmail, change just those messages. Snooze
 /// stays a conversation's.
+#[cfg(test)]
 fn apply_thread_action(
     conn: &mut rusqlite::Connection,
     thread_id: i64,
@@ -18525,6 +18607,10 @@ fn apply_thread_action_keeping(
     repo::threads::recompute(tx, thread_id)?;
     Ok(Applied { actions: out, kept })
 }
+
+#[cfg(test)]
+#[path = "bulk_action_tests.rs"]
+mod bulk_action_tests;
 
 #[cfg(test)]
 #[path = "saved_search_tests.rs"]
@@ -19721,8 +19807,71 @@ fn revert_action(
     conn: &mut rusqlite::Connection,
     action: &repo::actions::PendingAction,
 ) -> Result<Option<i64>> {
-    let was_pending = repo::actions::try_cancel(conn, action.id)?;
     let tx = conn.transaction()?;
+    revert_action_in(&tx, action)?;
+    if let Some(thread_id) = action.thread_id {
+        repo::threads::recompute(&tx, thread_id)?;
+    }
+    tx.commit()?;
+    Ok(action.thread_id)
+}
+
+/// What taking actions back did.
+#[derive(Default)]
+struct Reverted {
+    /// Any of them could be.
+    any: bool,
+    /// Their conversations.
+    threads: Vec<i64>,
+    /// The messages that left Spam, and those that went back there.
+    out_of_spam: Vec<i64>,
+    into_spam: Vec<i64>,
+    /// Why the first that could not be taken back was not.
+    failed: Option<CoreError>,
+}
+
+/// Take back each of `ids` by itself in one transaction, but sends and those
+/// already undone or failed.
+fn revert_actions(conn: &mut rusqlite::Connection, ids: &[i64]) -> Result<Reverted> {
+    let tx = conn.transaction()?;
+    let mut reverted = Reverted::default();
+    let mut threads = std::collections::BTreeSet::new();
+    for id in ids {
+        let Some(action) = repo::actions::get(&tx, *id)? else {
+            continue;
+        };
+        if action.kind == "send"
+            || !matches!(action.state.as_str(), "pending" | "inflight" | "done")
+        {
+            continue;
+        }
+        if let Err(error) = by_itself(&tx, || revert_action_in(&tx, &action))? {
+            reverted.failed.get_or_insert(error);
+            continue;
+        }
+        reverted.any = true;
+        threads.extend(action.thread_id);
+        match (action.kind.as_str(), action.message_id) {
+            ("spam", Some(message_id)) => reverted.out_of_spam.push(message_id),
+            ("not_spam", Some(message_id)) => reverted.into_spam.push(message_id),
+            _ => {}
+        }
+    }
+    for &thread_id in &threads {
+        repo::threads::recompute(&tx, thread_id)?;
+    }
+    tx.commit()?;
+    reverted.threads = threads.into_iter().collect();
+    Ok(reverted)
+}
+
+/// [`revert_action`] in a transaction the caller commits, once it has
+/// recomputed the action's conversation.
+fn revert_action_in(
+    tx: &rusqlite::Transaction,
+    action: &repo::actions::PendingAction,
+) -> Result<()> {
+    let was_pending = repo::actions::try_cancel(tx, action.id)?;
     let thread_id = action.thread_id;
     // The inverse of an action on one message changes only that message too.
     let message_only = action.payload["messageOnly"].as_bool() == Some(true);
@@ -19736,7 +19885,7 @@ fn revert_action(
     match action.kind.as_str() {
         "mark_read" | "mark_unread" => {
             if let Some(mid) = action.message_id {
-                repo::messages::set_read(&tx, mid, action.kind == "mark_unread")?;
+                repo::messages::set_read(tx, mid, action.kind == "mark_unread")?;
                 if !was_pending {
                     let inverse = if action.kind == "mark_read" {
                         "mark_unread"
@@ -19744,7 +19893,7 @@ fn revert_action(
                         "mark_read"
                     };
                     repo::actions::enqueue(
-                        &tx,
+                        tx,
                         action.account_id,
                         inverse,
                         Some(mid),
@@ -19757,7 +19906,7 @@ fn revert_action(
         }
         "star" | "unstar" => {
             if let Some(mid) = action.message_id {
-                repo::messages::set_starred(&tx, mid, action.kind == "unstar")?;
+                repo::messages::set_starred(tx, mid, action.kind == "unstar")?;
                 if !was_pending {
                     let inverse = if action.kind == "star" {
                         "unstar"
@@ -19765,7 +19914,7 @@ fn revert_action(
                         "star"
                     };
                     repo::actions::enqueue(
-                        &tx,
+                        tx,
                         action.account_id,
                         inverse,
                         Some(mid),
@@ -19791,22 +19940,22 @@ fn revert_action(
                     )?;
                     if was_pending {
                         // Remote never changed; restore the original mapping.
-                        repo::messages::set_uid_and_folder(&tx, mid, src, src_uid)?;
+                        repo::messages::set_uid_and_folder(tx, mid, src, src_uid)?;
                     } else {
                         // Remote moved; move it back. The message's UID there
                         // is known once that mailbox has synced, and the move
                         // looks it up otherwise.
-                        let current_uid = repo::messages::get_row(&tx, mid)?
+                        let current_uid = repo::messages::get_row(tx, mid)?
                             .filter(|row| row.folder_id == cur_folder)
                             .and_then(|row| row.uid);
-                        repo::messages::set_uid_and_folder(&tx, mid, src, None)?;
+                        repo::messages::set_uid_and_folder(tx, mid, src, None)?;
                         let payload = scoped(serde_json::json!({
                             "srcFolderId": cur_folder,
                             "srcUid": current_uid,
                             "targetFolderId": src,
                         }));
                         repo::actions::enqueue(
-                            &tx,
+                            tx,
                             action.account_id,
                             "move",
                             Some(mid),
@@ -19839,15 +19988,15 @@ fn revert_action(
                 let was_add = action.kind == "add_label";
                 // Restore the local membership to its pre-action state.
                 if was_add {
-                    repo::labels::remove_from_message(&tx, mid, label_id)?;
+                    repo::labels::remove_from_message(tx, mid, label_id)?;
                 } else {
-                    repo::labels::add_to_message(&tx, mid, label_id)?;
+                    repo::labels::add_to_message(tx, mid, label_id)?;
                 }
                 if !was_pending {
                     // Remote already got the keyword; enqueue the inverse push.
                     let inverse = if was_add { "remove_label" } else { "add_label" };
                     repo::actions::enqueue(
-                        &tx,
+                        tx,
                         action.account_id,
                         inverse,
                         Some(mid),
@@ -19860,7 +20009,7 @@ fn revert_action(
         }
         "snooze" => {
             if let Some(tid) = thread_id {
-                repo::snoozes::clear(&tx, tid)?;
+                repo::snoozes::clear(tx, tid)?;
             }
         }
         "unsnooze" => { /* nothing sensible to restore */ }
@@ -19872,18 +20021,14 @@ fn revert_action(
                     "UPDATE threads SET pinned_tab = ?2 WHERE id = ?1",
                     rusqlite::params![thread_id, pinned],
                 )?;
-                route::apply_tab(&tx, thread_id, action.payload["routed"].as_str())?;
+                route::apply_tab(tx, thread_id, action.payload["routed"].as_str())?;
             }
         }
         "send" => { /* cancel already handled if pending; sent mail can't be unsent */ }
         _ => {}
     }
 
-    if let Some(tid) = thread_id {
-        repo::threads::recompute(&tx, tid)?;
-    }
-    tx.commit()?;
-    Ok(thread_id)
+    Ok(())
 }
 
 #[cfg(test)]

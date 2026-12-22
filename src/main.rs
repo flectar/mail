@@ -208,6 +208,7 @@ mod undo;
 mod unsubscribe;
 mod updates;
 mod when_picker;
+mod whole_list;
 mod window_chrome;
 mod window_controller;
 #[cfg(desktop)]
@@ -855,6 +856,9 @@ struct InboxState {
     /// rather than the newest one.
     restore_thread_message: Option<(i32, i32)>,
     checked_ids: HashSet<i32>,
+    /// The rest of the list, past its loaded rows, once all of it is
+    /// selected (#710).
+    whole_list: whole_list::WholeList,
     rendered_id: Option<i32>,
     preview_closed: bool,
     favicon_loader: Option<FaviconLoader>,
@@ -907,6 +911,9 @@ struct InboxState {
 #[derive(Debug)]
 struct MailDragPayload {
     items: Vec<MailDragItem>,
+    /// The drag carries a selection that reaches past the loaded rows,
+    /// which `items` holds.
+    past_loaded: bool,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -1309,7 +1316,7 @@ fn apply_mail_grouping(
         state.page = 1;
         state.next_cursor = None;
         state.selected_id = None;
-        state.checked_ids.clear();
+        state.clear_checks();
         state.preview_closed = true;
         state.conversation_owner_id = None;
         state.conversation_messages.clear();
@@ -1513,6 +1520,7 @@ impl InboxState {
             pending_selection_opens: false,
             restore_thread_message: None,
             checked_ids: HashSet::new(),
+            whole_list: Default::default(),
             rendered_id: None,
             preview_closed: false,
             favicon_loader,
@@ -2692,9 +2700,11 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     let state_for_mail_drag = Rc::clone(&state);
     app.global::<MailDragApi>()
         .on_make_transfer(move |message_id, account_id| {
-            let items = {
+            let (items, past_loaded) = {
                 let state = state_for_mail_drag.borrow();
-                mail_operation_ids(&state.messages, &state.checked_ids, message_id)
+                let past_loaded =
+                    whole_list::picks_past_loaded(&state, ReaderKey::Main, "row", message_id);
+                let items = mail_operation_ids(&state.messages, &state.checked_ids, message_id)
                     .into_iter()
                     .map(|id| {
                         state
@@ -2710,10 +2720,11 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                                 account_id,
                             })
                     })
-                    .collect()
+                    .collect();
+                (items, past_loaded)
             };
             let mut transfer = DataTransfer::default();
-            transfer.set_user_data(Rc::new(MailDragPayload { items }));
+            transfer.set_user_data(Rc::new(MailDragPayload { items, past_loaded }));
             transfer
         });
     app.global::<MailDragApi>()
@@ -2781,6 +2792,16 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                 ));
                 return false;
             };
+            // A selection past the loaded rows goes once the user says yes.
+            if payload.past_loaded {
+                let intent = whole_list::Intent::Drop {
+                    scope: target_scope,
+                    account_id: target_account_id,
+                    folder_id: target_folder_id,
+                };
+                whole_list::ask(&app, &state_for_mail_drop, intent);
+                return true;
+            }
             match perform_mail_drop(
                 &app,
                 &state_for_mail_drop,
@@ -7453,10 +7474,13 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         if !is_visible {
             return;
         }
-        if checked {
-            state_for_check.borrow_mut().checked_ids.insert(id);
-        } else {
-            state_for_check.borrow_mut().checked_ids.remove(&id);
+        {
+            let mut state = state_for_check.borrow_mut();
+            if checked {
+                state.check(id);
+            } else {
+                state.uncheck(id);
+            }
         }
         refresh_rows_only(&app, &state_for_check, &runtime_for_check);
     });
@@ -7468,20 +7492,15 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         let Some(app) = app_weak.upgrade() else {
             return;
         };
-        let rows = Rc::clone(&state_for_check_all.borrow().email_rows);
-        let visible_ids = (0..rows.row_count())
-            .filter_map(|index| rows.row_data(index))
-            .map(|row| row.id)
-            .collect::<Vec<_>>();
-        {
-            let mut state = state_for_check_all.borrow_mut();
-            if checked {
-                state.checked_ids.extend(visible_ids);
-            } else {
-                for id in visible_ids {
-                    state.checked_ids.remove(&id);
-                }
-            }
+        if checked {
+            let rows = Rc::clone(&state_for_check_all.borrow().email_rows);
+            let loaded = (0..rows.row_count())
+                .filter_map(|index| rows.row_data(index))
+                .map(|row| row.id)
+                .collect();
+            whole_list::select(&app, &state_for_check_all, &runtime_for_check_all, loaded);
+        } else {
+            state_for_check_all.borrow_mut().clear_checks();
         }
         refresh_rows_only(&app, &state_for_check_all, &runtime_for_check_all);
     });
@@ -7510,9 +7529,11 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         {
             let mut state = state_for_range.borrow_mut();
             for id in reached.iter().filter(|id| !range.contains(*id)) {
-                state.checked_ids.remove(id);
+                state.uncheck(*id);
             }
-            state.checked_ids.extend(range);
+            for id in range {
+                state.check(id);
+            }
         }
         refresh_rows_only(&app, &state_for_range, &runtime_for_range);
     });
@@ -7561,6 +7582,19 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         let Some(app) = app_weak.upgrade() else {
             return;
         };
+        // A checked row acts with the rest of the selection, which asks first
+        // where it reaches past the loaded rows.
+        let past_loaded = whole_list::picks_past_loaded(
+            &state_for_row_action.borrow(),
+            ReaderKey::Main,
+            "row",
+            id,
+        );
+        if past_loaded && action != "delete_permanently" {
+            let intent = whole_list::Intent::Action(action.to_string());
+            whole_list::ask(&app, &state_for_row_action, intent);
+            return;
+        }
         if let Err(error) = perform_mail_list_action(
             &app,
             &state_for_row_action,
@@ -7580,6 +7614,12 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         let Some(app) = app_weak.upgrade() else {
             return;
         };
+        // A selection that reaches past the loaded rows asks first.
+        if state_for_bulk_action.borrow().selects_past_loaded() {
+            let intent = whole_list::Intent::Action(action.to_string());
+            whole_list::ask(&app, &state_for_bulk_action, intent);
+            return;
+        }
         let Some(trigger_id) = state_for_bulk_action
             .borrow()
             .checked_ids
@@ -7945,6 +7985,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     saved_searches::install(&app, &state, &runtime);
     sidebar_views::install(&app, &state, &runtime);
     server_search::install(&app, &state, &runtime);
+    whole_list::install(&app, &state, &runtime);
     mail_rules::install(&app, &state, &runtime, platform.external_urls.clone());
     invitation::install(&app, &state, &calendar_state, &runtime);
     event_from_message::install(&app, &state, &calendar_state, &runtime);
@@ -9027,7 +9068,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             state.page = 1;
             state.next_cursor = None;
             state.selected_id = None;
-            state.checked_ids.clear();
+            state.clear_checks();
             state.preview_closed = false;
         }
         if let Err(error) =
@@ -9050,7 +9091,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             state.mail_groups.clear();
             state.page = 1;
             state.selected_id = None;
-            state.checked_ids.clear();
+            state.clear_checks();
         }
         if let Err(error) = render_current(&app, &state_for_filter, &runtime_for_filter) {
             app.set_render_status(UiMessage::detail("Mail filter failed: {}", error));
@@ -9097,7 +9138,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             state.page = 1;
             state.next_cursor = None;
             state.selected_id = None;
-            state.checked_ids.clear();
+            state.clear_checks();
             state.preview_closed = false;
         }
         if let Err(error) =
@@ -9157,7 +9198,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             state.page = 1;
             state.next_cursor = None;
             state.selected_id = None;
-            state.checked_ids.clear();
+            state.clear_checks();
             state.preview_closed = false;
         }
         if let Err(error) =
@@ -9200,7 +9241,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             state.page = 1;
             state.next_cursor = None;
             state.selected_id = None;
-            state.checked_ids.clear();
+            state.clear_checks();
             state.preview_closed = false;
             // Accounts the profile leaves out leave the sidebar at once; those
             // it adds arrive with the counts.
