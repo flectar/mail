@@ -3284,6 +3284,34 @@ impl CoreMailSource {
             .map_err(|error| error.to_string())
     }
 
+    /// Carry out one action on each of `targets` by itself, many to a
+    /// transaction. Returns what came of each, in their order: the actions
+    /// queued for it, which [`Self::undo_actions`] can take back.
+    pub async fn perform_on_each(
+        &self,
+        kind: ActionKind,
+        targets: Vec<MailTarget>,
+        params: Option<ActionParams>,
+    ) -> Vec<Result<Vec<i64>, String>> {
+        let count = targets.len();
+        let targets = targets.into_iter().map(MailTarget::action_target).collect();
+        match self
+            .core
+            .perform_action_on_each(kind, targets, params)
+            .await
+        {
+            Ok(results) => results
+                .into_iter()
+                .map(|result| {
+                    result
+                        .map(|done| done.action_ids)
+                        .map_err(|error| error.to_string())
+                })
+                .collect(),
+            Err(error) => vec![Err(error.to_string()); count],
+        }
+    }
+
     /// What each move or permanent deletion would keep back because it waits
     /// to be sent: its kind, the mail it acts on and the folder of a move to
     /// one (see `Core::kept_for_sending`).
@@ -3628,28 +3656,6 @@ impl CoreMailSource {
             .map_err(|error| error.to_string())
     }
 
-    /// Move mail to a folder of its own account, returning the actions
-    /// queued for it.
-    pub async fn move_to_folder(
-        &self,
-        target: MailTarget,
-        target_folder_id: i64,
-    ) -> Result<Vec<i64>, String> {
-        self.core
-            .perform_action(PerformActionArgs {
-                kind: ActionKind::Move,
-                target: target.action_target(),
-                params: Some(ActionParams {
-                    wake_at: None,
-                    target_folder_id: Some(target_folder_id),
-                    label_id: None,
-                }),
-            })
-            .await
-            .map(|result| result.action_ids)
-            .map_err(|error| error.to_string())
-    }
-
     /// The folders mail was moved or copied into most recently, of every
     /// account, newest first.
     pub async fn recent_move_targets(&self, limit: usize) -> Result<Vec<i64>, String> {
@@ -3669,23 +3675,6 @@ impl CoreMailSource {
     ) -> Result<(), String> {
         self.core
             .transfer_mail(target.action_target(), folder_id, is_move)
-            .await
-            .map(|_| ())
-            .map_err(|error| error.to_string())
-    }
-
-    /// Files mail in one more folder of its JMAP account.
-    pub async fn copy_to_folder(&self, target: MailTarget, folder_id: i64) -> Result<(), String> {
-        self.core
-            .perform_action(PerformActionArgs {
-                kind: ActionKind::Copy,
-                target: target.action_target(),
-                params: Some(ActionParams {
-                    wake_at: None,
-                    target_folder_id: Some(folder_id),
-                    label_id: None,
-                }),
-            })
             .await
             .map(|_| ())
             .map_err(|error| error.to_string())
