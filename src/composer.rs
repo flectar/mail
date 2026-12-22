@@ -6432,6 +6432,71 @@ mod tests {
         }
     }
 
+    /// A finger dragging the selection gets the system's magnifier once it
+    /// has moved off where it pressed, at its x on the line it selects, until
+    /// it lifts. A mouse drag, and a finger that stays put, get none.
+    #[test]
+    fn a_finger_dragging_the_selection_magnifies_its_line() {
+        // The bridge is the process's, so only this thread's calls count.
+        let calls = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let thread = std::thread::current().id();
+        let shown = std::sync::Arc::clone(&calls);
+        let dismissed = std::sync::Arc::clone(&calls);
+        crate::platform::configure_magnifier(crate::platform::MagnifierBridge {
+            show: Box::new(move |x, y| {
+                if std::thread::current().id() == thread {
+                    shown.lock().unwrap().push(Some((x, y)));
+                }
+            }),
+            dismiss: Box::new(move || {
+                if std::thread::current().id() == thread {
+                    dismissed.lock().unwrap().push(None);
+                }
+            }),
+        });
+        let Setup {
+            app,
+            composers,
+            _runtime,
+            _dir,
+        } = setup();
+        app.invoke_open_compose("".into());
+        let session = composers.in_app().unwrap();
+        let host = session.host().unwrap();
+        let ui = host.ui();
+        ui.set_editor_width(600.0);
+        ui.set_editor_viewport_height(400.0);
+        session
+            .document
+            .borrow_mut()
+            .load("First line\nSecond line\nThird line", 0, 0);
+        // The editor's top left corner is at (100, 200) in the window.
+        let pointer = |kind: &str, touch: bool, x: f32, y: f32| {
+            session.pointer(x, y, kind, false, touch, (100.0 + x, 200.0 + y));
+        };
+        let taken = || std::mem::take(&mut *calls.lock().unwrap());
+
+        pointer("down", false, 4.0, 4.0);
+        pointer("move", false, 60.0, 40.0);
+        pointer("up", false, 60.0, 40.0);
+        assert!(taken().is_empty(), "a mouse drag shows no magnifier");
+
+        pointer("down", true, 300.0, 4.0);
+        pointer("move", true, 305.0, 9.0);
+        assert!(taken().is_empty(), "a finger that stays put shows none");
+
+        pointer("move", true, 60.0, 40.0);
+        assert!(
+            ui.get_editor_caret_y() > 0.0,
+            "the finger is on a later line"
+        );
+        let scale = host.window().scale_factor();
+        let line_middle = 200.0 + ui.get_editor_caret_y() + ui.get_editor_caret_height() / 2.0;
+        assert_eq!(taken(), vec![Some((160.0 * scale, line_middle * scale))]);
+        pointer("up", true, 60.0, 40.0);
+        assert_eq!(taken(), vec![None]);
+    }
+
     fn signature(html: &str) -> Signature {
         Signature {
             id: "work".into(),
