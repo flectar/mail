@@ -2,10 +2,12 @@
 //!
 //! Each platform checks with what it has. On Linux that is the Hunspell dictionaries the
 //! system has installed, which `flectar_spell` reads without keeping any of them in the app's
-//! memory between checks. Windows, macOS and iOS have spell checkers of their own: Windows and
-//! macOS check in a system process, iOS in the app. On Android the host brings the spell
-//! checker the user chose in the system's settings, usually the keyboard's, which checks in
-//! its own process.
+//! memory between checks. OpenHarmony has no spell checker for apps, so the app bundles a
+//! Hunspell dictionary there and reads it the same way, though the app indexes it in its own
+//! process (`platform::bundled_spelling`). Windows, macOS and iOS have spell checkers of their
+//! own: Windows and macOS check in a system process, iOS in the app. On Android the host
+//! brings the spell checker the user chose in the system's settings, usually the keyboard's,
+//! which checks in its own process.
 //!
 //! Nothing is set up until a message is checked, and the last message to close lets go of it
 //! all again, so reading mail costs nothing.
@@ -250,7 +252,8 @@ fn has_dictionaries() -> bool {
     false
 }
 
-/// iOS always has languages to check; elsewhere the host says.
+/// iOS always has languages to check, and OpenHarmony the dictionary it bundles. Elsewhere
+/// the host says.
 #[cfg(mobile)]
 fn has_dictionaries() -> bool {
     CHECKS_SPELLING

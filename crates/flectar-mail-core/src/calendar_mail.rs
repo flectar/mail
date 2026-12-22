@@ -279,7 +279,7 @@ fn about(row: &repo::calendar::SyncRow, occurrence: Option<i64>) -> CreateEventA
     if let Some(shown) = occurrence
         .zip(row.ical_raw.as_deref())
         .and_then(|(original, raw)| {
-            crate::calendar::edit::occurrence_read(raw, &row.ical_uid, original)
+            crate::calendar::edit::occurrence_read_on(raw, &row.ical_uid, original, row.on_google)
         })
     {
         about.summary = shown.summary.unwrap_or_default();

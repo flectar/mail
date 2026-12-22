@@ -341,7 +341,7 @@ pub(super) fn reconcile_removed_account(state: &mut InboxState, account_id: i64)
             .iter()
             .any(|mailbox| mailbox.folder_id == *id)
     });
-    state.checked_ids.clear();
+    state.clear_checks();
     state.next_cursor = None;
     state.page = 1;
     state.inbox_count = 0;
@@ -415,6 +415,8 @@ pub(super) fn apply_connected_accounts(
             } else {
                 (-1, String::new())
             };
+            let device_account = account.mail_protocol == MailProtocol::Exchange
+                && account.auth_kind == flectar_mail_core::models::AuthKind::Device;
             Some(AccountRow {
                 id: i32::try_from(account.id).ok()?,
                 drag_key: account.id.to_string().into(),
@@ -460,6 +462,9 @@ pub(super) fn apply_connected_accounts(
                 ews_url: config.ews_url.clone().into(),
                 organization_sign_in: account.mail_protocol == MailProtocol::Exchange
                     && account.auth_kind == flectar_mail_core::models::AuthKind::Oauth2,
+                device_account,
+                device_sign_in: device_account
+                    && exchange_setup::holds_device_sign_in(app, &config.username),
                 incoming_security: config.settings.connection.incoming_security.as_str().into(),
                 smtp_security: config.settings.connection.smtp_security.as_str().into(),
                 trusted_certificate_pem: config
@@ -471,6 +476,7 @@ pub(super) fn apply_connected_accounts(
                 certificate_exceptions: certificate_trust::rows(
                     &config.settings.connection.certificate_exceptions,
                 ),
+                dhe_servers: older_encryption::rows(&config.settings.connection.dhe_servers),
                 incoming_host: config.incoming_host.clone().into(),
                 incoming_port: config.incoming_port.to_string().into(),
                 smtp_host: config.smtp_host.clone().into(),
@@ -772,7 +778,7 @@ pub(super) fn update_connected_accounts(
             let mut state = state.borrow_mut();
             state.page = 1;
             state.next_cursor = None;
-            state.checked_ids.clear();
+            state.clear_checks();
         }
         if let Err(error) = refresh_from_source(app, state, runtime, false, &[]) {
             app.set_render_status(UiMessage::detail("Mail refresh failed: {}", error));

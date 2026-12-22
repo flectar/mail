@@ -68,7 +68,7 @@ fn main() {
         desktop: { not(mobile) },
         // The system suspends the app in the background and wakes it to
         // check for new mail.
-        background_checks: { any(target_os = "ios", target_os = "android") },
+        background_checks: { any(target_os = "ios", target_os = "android", target_env = "ohos") },
         // rustix exposes renameat2/renameatx_np with RENAME_NOREPLACE here.
         rename_noreplace: { any(target_os = "linux", target_os = "android", target_os = "macos", target_os = "ios") },
         // keyring stores secrets through the freedesktop Secret Service.
@@ -88,6 +88,12 @@ fn main() {
         android_resolver: { target_os = "android" },
         apple_resolver: { target_vendor = "apple" },
         res_query: { all(unix, not(any(android_resolver, apple_resolver))) },
+        // Exchange accounts can sign in with the Kerberos ticket of the
+        // person signed in to the computer: through SSPI on Windows,
+        // GSS.framework on macOS and MIT Kerberos's libgssapi_krb5 on
+        // Linux. Phones give apps no ticket to use, and OpenHarmony has no
+        // Kerberos.
+        device_kerberos: { any(windows, target_os = "macos", all(target_os = "linux", not(target_env = "ohos"))) },
     }
 
     let workspace_env = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../.env");

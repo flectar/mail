@@ -120,6 +120,7 @@ mod number_format;
 mod privacy_consent;
 pub use privacy_consent::PrivacyConsent;
 mod oauth_browser;
+mod older_encryption;
 mod open_messages;
 pub mod pdf_preview;
 mod photo_shrink;
@@ -209,6 +210,7 @@ mod undo;
 mod unsubscribe;
 mod updates;
 mod when_picker;
+mod whole_list;
 mod window_chrome;
 mod window_controller;
 #[cfg(desktop)]
@@ -856,6 +858,9 @@ struct InboxState {
     /// rather than the newest one.
     restore_thread_message: Option<(i32, i32)>,
     checked_ids: HashSet<i32>,
+    /// The rest of the list, past its loaded rows, once all of it is
+    /// selected (#710).
+    whole_list: whole_list::WholeList,
     rendered_id: Option<i32>,
     preview_closed: bool,
     favicon_loader: Option<FaviconLoader>,
@@ -908,6 +913,9 @@ struct InboxState {
 #[derive(Debug)]
 struct MailDragPayload {
     items: Vec<MailDragItem>,
+    /// The drag carries a selection that reaches past the loaded rows,
+    /// which `items` holds.
+    past_loaded: bool,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -1310,7 +1318,7 @@ fn apply_mail_grouping(
         state.page = 1;
         state.next_cursor = None;
         state.selected_id = None;
-        state.checked_ids.clear();
+        state.clear_checks();
         state.preview_closed = true;
         state.conversation_owner_id = None;
         state.conversation_messages.clear();
@@ -1514,6 +1522,7 @@ impl InboxState {
             pending_selection_opens: false,
             restore_thread_message: None,
             checked_ids: HashSet::new(),
+            whole_list: Default::default(),
             rendered_id: None,
             preview_closed: false,
             favicon_loader,
@@ -2693,9 +2702,11 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     let state_for_mail_drag = Rc::clone(&state);
     app.global::<MailDragApi>()
         .on_make_transfer(move |message_id, account_id| {
-            let items = {
+            let (items, past_loaded) = {
                 let state = state_for_mail_drag.borrow();
-                mail_operation_ids(&state.messages, &state.checked_ids, message_id)
+                let past_loaded =
+                    whole_list::picks_past_loaded(&state, ReaderKey::Main, "row", message_id);
+                let items = mail_operation_ids(&state.messages, &state.checked_ids, message_id)
                     .into_iter()
                     .map(|id| {
                         state
@@ -2711,10 +2722,11 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                                 account_id,
                             })
                     })
-                    .collect()
+                    .collect();
+                (items, past_loaded)
             };
             let mut transfer = DataTransfer::default();
-            transfer.set_user_data(Rc::new(MailDragPayload { items }));
+            transfer.set_user_data(Rc::new(MailDragPayload { items, past_loaded }));
             transfer
         });
     app.global::<MailDragApi>()
@@ -2782,6 +2794,16 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                 ));
                 return false;
             };
+            // A selection past the loaded rows goes once the user says yes.
+            if payload.past_loaded {
+                let intent = whole_list::Intent::Drop {
+                    scope: target_scope,
+                    account_id: target_account_id,
+                    folder_id: target_folder_id,
+                };
+                whole_list::ask(&app, &state_for_mail_drop, intent);
+                return true;
+            }
             match perform_mail_drop(
                 &app,
                 &state_for_mail_drop,
@@ -6518,6 +6540,9 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                 app.global::<CertificateTrust>()
                     .set_exceptions(ModelRc::default());
                 certificate_trust::dismiss(&app);
+                app.global::<OlderEncryption>()
+                    .set_servers(ModelRc::default());
+                older_encryption::dismiss(&app);
                 app.set_account_email("".into());
                 app.set_account_username("".into());
                 app.set_account_password("".into());
@@ -7262,6 +7287,23 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         }
     });
 
+    let retry_body_app = app.as_weak();
+    let retry_body_state = Rc::clone(&state);
+    let retry_body_runtime = runtime.clone();
+    app.global::<EmailReader>()
+        .on_retry_body(move |message_id| {
+            let Some(app) = retry_body_app.upgrade() else {
+                return;
+            };
+            let core = retry_body_state.borrow().core.clone();
+            retry_body(
+                &ReaderRef::main(&app),
+                core,
+                &retry_body_runtime,
+                message_id,
+            );
+        });
+
     let retry_app = app.as_weak();
     let retry_state = Rc::clone(&state);
     let retry_runtime = runtime.clone();
@@ -7454,10 +7496,13 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         if !is_visible {
             return;
         }
-        if checked {
-            state_for_check.borrow_mut().checked_ids.insert(id);
-        } else {
-            state_for_check.borrow_mut().checked_ids.remove(&id);
+        {
+            let mut state = state_for_check.borrow_mut();
+            if checked {
+                state.check(id);
+            } else {
+                state.uncheck(id);
+            }
         }
         refresh_rows_only(&app, &state_for_check, &runtime_for_check);
     });
@@ -7469,22 +7514,50 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         let Some(app) = app_weak.upgrade() else {
             return;
         };
-        let rows = Rc::clone(&state_for_check_all.borrow().email_rows);
-        let visible_ids = (0..rows.row_count())
-            .filter_map(|index| rows.row_data(index))
-            .map(|row| row.id)
-            .collect::<Vec<_>>();
-        {
-            let mut state = state_for_check_all.borrow_mut();
-            if checked {
-                state.checked_ids.extend(visible_ids);
-            } else {
-                for id in visible_ids {
-                    state.checked_ids.remove(&id);
-                }
-            }
+        if checked {
+            let rows = Rc::clone(&state_for_check_all.borrow().email_rows);
+            let loaded = (0..rows.row_count())
+                .filter_map(|index| rows.row_data(index))
+                .map(|row| row.id)
+                .collect();
+            whole_list::select(&app, &state_for_check_all, &runtime_for_check_all, loaded);
+        } else {
+            state_for_check_all.borrow_mut().clear_checks();
         }
         refresh_rows_only(&app, &state_for_check_all, &runtime_for_check_all);
+    });
+
+    // Shift with a click or a key checks a range of the list (#710). Going
+    // back toward the anchor unchecks what the range no longer reaches, and
+    // checks outside it stay.
+    let app_weak = app.as_weak();
+    let state_for_range = Rc::clone(&state);
+    let runtime_for_range = runtime.clone();
+    app.on_check_email_range(move |anchor, target, previous| {
+        let Some(app) = app_weak.upgrade() else {
+            return;
+        };
+        let entries = Rc::clone(&state_for_range.borrow().mail_list_entries);
+        let range = mail_navigation::range(&*entries, anchor, target);
+        if range.is_empty() {
+            return;
+        }
+        let range = range.into_iter().collect::<HashSet<_>>();
+        let reached = if previous >= 0 {
+            mail_navigation::range(&*entries, anchor, previous)
+        } else {
+            Vec::new()
+        };
+        {
+            let mut state = state_for_range.borrow_mut();
+            for id in reached.iter().filter(|id| !range.contains(*id)) {
+                state.uncheck(*id);
+            }
+            for id in range {
+                state.check(id);
+            }
+        }
+        refresh_rows_only(&app, &state_for_range, &runtime_for_range);
     });
 
     let app_weak = app.as_weak();
@@ -7531,6 +7604,19 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         let Some(app) = app_weak.upgrade() else {
             return;
         };
+        // A checked row acts with the rest of the selection, which asks first
+        // where it reaches past the loaded rows.
+        let past_loaded = whole_list::picks_past_loaded(
+            &state_for_row_action.borrow(),
+            ReaderKey::Main,
+            "row",
+            id,
+        );
+        if past_loaded && action != "delete_permanently" {
+            let intent = whole_list::Intent::Action(action.to_string());
+            whole_list::ask(&app, &state_for_row_action, intent);
+            return;
+        }
         if let Err(error) = perform_mail_list_action(
             &app,
             &state_for_row_action,
@@ -7550,6 +7636,12 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         let Some(app) = app_weak.upgrade() else {
             return;
         };
+        // A selection that reaches past the loaded rows asks first.
+        if state_for_bulk_action.borrow().selects_past_loaded() {
+            let intent = whole_list::Intent::Action(action.to_string());
+            whole_list::ask(&app, &state_for_bulk_action, intent);
+            return;
+        }
         let Some(trigger_id) = state_for_bulk_action
             .borrow()
             .checked_ids
@@ -7915,6 +8007,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     saved_searches::install(&app, &state, &runtime);
     sidebar_views::install(&app, &state, &runtime);
     server_search::install(&app, &state, &runtime);
+    whole_list::install(&app, &state, &runtime);
     mail_rules::install(&app, &state, &runtime, platform.external_urls.clone());
     invitation::install(&app, &state, &calendar_state, &runtime);
     event_from_message::install(&app, &state, &calendar_state, &runtime);
@@ -7956,6 +8049,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     );
     mail_setup::register(&app, &runtime, &platform.documents);
     certificate_trust::register(&app);
+    older_encryption::register(&app);
     company_directory::install(
         &app,
         &state,
@@ -8008,6 +8102,10 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
               incoming_port,
               smtp_host,
               smtp_port| {
+            // The certificate the user just trusted, if this is the form
+            // connecting again with it. Taken first, so that it belongs to
+            // this run alone, even one that stops before it connects.
+            let consent = certificate_trust::take_consent();
             let Some(app) = app_weak.upgrade() else {
                 return;
             };
@@ -8147,6 +8245,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                 connection: MailConnectionSettings {
                     trusted_certificate_pem: app.get_trusted_certificate_pem().to_string(),
                     certificate_exceptions: certificate_trust::form_exceptions(&app),
+                    dhe_servers: older_encryption::form_servers(&app),
                     incoming_login,
                     smtp_login,
                     smtp_username: Some(app.get_smtp_username().trim().to_owned())
@@ -8156,6 +8255,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             };
             app.set_account_setup_in_progress(true);
             certificate_trust::dismiss(&app);
+            older_encryption::dismiss(&app);
             let updates = ui_task_tx_for_account.clone();
             let window = app.as_weak();
             runtime_for_account.spawn(async move {
@@ -8169,17 +8269,31 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                         // A certificate issued for other names is shown in
                         // the form, which may accept it (#891). The one the
                         // user just trusted for the account's other server
-                        // is accepted for this one too, and the setup runs
-                        // again: each round adds an exception, so it ends.
+                        // is accepted for this one too, when the form said it
+                        // would be, and the setup runs again: each round adds
+                        // an exception, so it ends.
                         let flectar_mail_core::error::CoreError::CertificateNameMismatch(mismatch) =
                             &error
                         else {
+                            // So is a server that offers only older
+                            // encryption with parameters checked in advance,
+                            // which the form may allow (#721).
+                            if let flectar_mail_core::error::CoreError::KeyExchange(mismatch) = &error
+                                && mismatch.failure
+                                    == flectar_mail_core::net::tls::KeyExchangeFailure::DheAvailable
+                            {
+                                let server = mismatch.allowed();
+                                let _ = window.upgrade_in_event_loop(move |app| {
+                                    older_encryption::show(&app, server);
+                                });
+                            }
                             break Err(UiMessage::detail("Account setup failed: {}", error));
                         };
                         let mismatch = (**mismatch).clone();
                         if let Some(exceptions) = certificate_trust::trusted_elsewhere(
                             &args.connection.certificate_exceptions,
                             &mismatch,
+                            consent.as_ref(),
                         ) {
                             args.connection.certificate_exceptions = exceptions.clone();
                             let _ = window.upgrade_in_event_loop(move |app| {
@@ -8187,8 +8301,9 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                             });
                             continue;
                         }
+                        let servers = certificate_trust::other_servers(&args, &mismatch);
                         let _ = window.upgrade_in_event_loop(move |app| {
-                            certificate_trust::show(&app, mismatch);
+                            certificate_trust::show(&app, mismatch, servers);
                         });
                         break Err(UiMessage::detail("Account setup failed: {}", error));
                     },
@@ -8301,13 +8416,19 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                 })
                 .await;
             let update = match result {
-                Ok(account) => {
+                Ok(added) => {
                     let accounts = core.load_account_snapshot().await.ok();
                     UiTaskUpdate {
-                        message: UiMessage::detail(
-                            "Connected {}. Initial sync is running in the background.",
-                            account.email,
-                        ),
+                        // Picking an account that is here already signs it
+                        // in again, and says so.
+                        message: if added.already_added {
+                            UiMessage::detail("{} is added already.", added.account.email)
+                        } else {
+                            UiMessage::detail(
+                                "Connected {}. Initial sync is running in the background.",
+                                added.account.email,
+                            )
+                        },
                         accounts,
                         calendar_connections: core.load_calendar_connections().await.ok(),
                         carddav_connections: core.load_carddav_connections().await.ok(),
@@ -8344,6 +8465,19 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             return;
         };
         if app.get_oauth_settings_saving() {
+            return;
+        }
+        // One that signs in with the computer's Kerberos sign-in asks for it
+        // again, without the browser.
+        if let Some(principal) = exchange_setup::device_principal(&app, account_id) {
+            exchange_setup::reconnect_device(
+                &app,
+                &state_for_reauth,
+                &runtime_for_reauth,
+                &ui_task_tx_for_reauth,
+                account_id,
+                &principal,
+            );
             return;
         }
         if app.get_oauth_in_progress() {
@@ -8984,7 +9118,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             state.page = 1;
             state.next_cursor = None;
             state.selected_id = None;
-            state.checked_ids.clear();
+            state.clear_checks();
             state.preview_closed = false;
         }
         if let Err(error) =
@@ -9007,7 +9141,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             state.mail_groups.clear();
             state.page = 1;
             state.selected_id = None;
-            state.checked_ids.clear();
+            state.clear_checks();
         }
         if let Err(error) = render_current(&app, &state_for_filter, &runtime_for_filter) {
             app.set_render_status(UiMessage::detail("Mail filter failed: {}", error));
@@ -9054,7 +9188,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             state.page = 1;
             state.next_cursor = None;
             state.selected_id = None;
-            state.checked_ids.clear();
+            state.clear_checks();
             state.preview_closed = false;
         }
         if let Err(error) =
@@ -9114,7 +9248,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             state.page = 1;
             state.next_cursor = None;
             state.selected_id = None;
-            state.checked_ids.clear();
+            state.clear_checks();
             state.preview_closed = false;
         }
         if let Err(error) =
@@ -9157,7 +9291,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             state.page = 1;
             state.next_cursor = None;
             state.selected_id = None;
-            state.checked_ids.clear();
+            state.clear_checks();
             state.preview_closed = false;
             // Accounts the profile leaves out leave the sidebar at once; those
             // it adds arrive with the counts.

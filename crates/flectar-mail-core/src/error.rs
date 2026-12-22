@@ -63,6 +63,10 @@ pub enum CoreError {
     /// for this server. Its owner may accept it (#891).
     #[error("tls error: {0}")]
     CertificateNameMismatch(Box<crate::net::tls::CertificateMismatch>),
+    /// A server and the app agreed on no key exchange, or the server offers
+    /// only DHE, which the app uses only for servers the user allows (#721).
+    #[error("tls error: {0}")]
+    KeyExchange(Box<crate::net::tls::KeyExchangeMismatch>),
     #[error("auth failed: {0}")]
     Auth(String),
     #[error("account needs re-authentication")]
@@ -119,7 +123,9 @@ impl CoreError {
             CoreError::NeedsSendPermission(_) => "needs_send_permission",
             CoreError::SendUncertain(_) => "send_uncertain",
             CoreError::Smtp(_) | CoreError::SmtpAuthPolicy { .. } => "smtp",
-            CoreError::Tls(_) | CoreError::CertificateNameMismatch(_) => "tls",
+            CoreError::Tls(_)
+            | CoreError::CertificateNameMismatch(_)
+            | CoreError::KeyExchange(_) => "tls",
             CoreError::Auth(_) => "auth",
             CoreError::NeedsReauth => "needs_reauth",
             CoreError::CredentialStoreUnavailable(_) => "credential_store_unavailable",

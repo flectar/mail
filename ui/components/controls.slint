@@ -186,6 +186,9 @@ export component SelectionCheckBox inherits FocusVisibleScope {
     in property <bool> checked: false;
     in property <bool> indeterminate: false;
     in property <bool> avatar-overlay: false;
+    // Shift was down for the click or key that toggled it last, for lists
+    // where Shift checks a range (#710).
+    out property <bool> shift-pressed: false;
     callback toggled(bool);
 
     width: 32px;
@@ -197,11 +200,13 @@ export component SelectionCheckBox inherits FocusVisibleScope {
     accessible-checked: root.checked;
     accessible-action-default => {
         if root.enabled {
+            root.shift-pressed = false;
             root.toggled(!root.checked);
         }
     }
     key-pressed(event) => {
         if event.text == Key.Return || event.text == Key.Space {
+            root.shift-pressed = event.modifiers.shift;
             root.toggled(!root.checked);
             return accept;
         }
@@ -229,6 +234,9 @@ export component SelectionCheckBox inherits FocusVisibleScope {
         width: max(parent.width, 44px);
         height: max(parent.height, 44px);
         enabled: root.enabled;
+        pointer-event(event) => {
+            if event.kind == PointerEventKind.down { root.shift-pressed = event.modifiers.shift; }
+        }
         clicked => { root.pointer-activated(); root.toggled(!root.checked); }
         mouse-cursor: pointer;
     }

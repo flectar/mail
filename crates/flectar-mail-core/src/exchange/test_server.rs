@@ -1,8 +1,8 @@
 //! A fake Exchange server for tests: HTTPS with the test certificate, on
 //! HTTP/1.1, signing connections in with NTLM as IIS does with Extended
 //! Protection, requests with a Kerberos ticket from a test KDC, or with
-//! Basic or a Bearer token. An answer may come in parts over time, as
-//! streaming notifications do.
+//! Basic or a Bearer token, and Negotiate tokens as a test scripts them.
+//! An answer may come in parts over time, as streaming notifications do.
 
 use super::ntlm::server::{
     SignedIn, WINDOWS_FLAGS, challenge_message, message_type, verify, windows_target_info,
@@ -160,6 +160,24 @@ pub(crate) struct Setup {
     /// Whether each success after a ticket carries the first AP-REP it
     /// sent, which answers none of the later tickets.
     pub(crate) replay_ap_rep: bool,
+    /// How it answers Negotiate tokens in place of `kerberos`, as the
+    /// tokens of a stand-in for the computer's Kerberos.
+    pub(crate) negotiate: Option<Acceptor>,
+}
+
+/// How a fake server answers a Negotiate token, given its bytes.
+pub(crate) type Acceptor = Arc<dyn Fn(&[u8]) -> Accepted + Send + Sync>;
+
+/// What a fake server makes of a Negotiate token.
+#[derive(Clone, Debug)]
+pub(crate) enum Accepted {
+    /// It wants another leg: a 401 that carries this token.
+    Continue(Vec<u8>),
+    /// It signs the request in. Its answer carries this last token when
+    /// the setup is `mutual`.
+    Done(Vec<u8>),
+    /// It turns the token down, offering what it offers again.
+    Refused,
 }
 
 /// Access tokens a fake server takes, which tests hand out and take back.
@@ -184,6 +202,7 @@ impl Setup {
             persistent_auth: None,
             mutual: true,
             replay_ap_rep: false,
+            negotiate: None,
         }
     }
 }
@@ -356,6 +375,24 @@ async fn serve<S>(
                     .as_ref()
                     .is_some_and(|taken| taken.lock().unwrap().iter().any(|taken| taken == token));
                 request.bearer = Some(token.to_owned());
+            } else if scheme == "Negotiate"
+                && offered(scheme)
+                && let Some(accept) = &setup.negotiate
+            {
+                let token = BASE64.decode(token).unwrap();
+                request.authorization = format!("Negotiate {}", String::from_utf8_lossy(&token));
+                match accept(&token) {
+                    Accepted::Continue(next) => {
+                        let offer = format!("Negotiate {}", BASE64.encode(next));
+                        reply = Some(unauthorized(&[offer.as_str()]));
+                    }
+                    Accepted::Done(last) => {
+                        authorized = true;
+                        signed_in = setup.persistent_auth == Some("true");
+                        ap_rep = Some(format!("Negotiate {}", BASE64.encode(last)));
+                    }
+                    Accepted::Refused => {}
+                }
             } else if scheme == "Negotiate" && offered(scheme) && is_kerberos(token) {
                 request.authorization = "Negotiate ticket".into();
                 let accepted = setup

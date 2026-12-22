@@ -29,6 +29,13 @@ impl SystemCredentialStore {
             service: profile::ProfileService::of(paths),
         }
     }
+
+    /// Whether the default keyring exists and is locked, without prompting the
+    /// user to create or unlock it.
+    #[cfg(secret_service)]
+    pub fn default_keyring_locked() -> Result<bool> {
+        secret_service::default_collection_locked().map_err(Into::into)
+    }
 }
 
 impl From<keyring::Error> for CoreError {
