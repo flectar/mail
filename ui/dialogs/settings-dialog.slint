@@ -6070,10 +6070,11 @@ export component SettingsDialog inherits Rectangle {
                         // the organization's sign-in page are the other ways
                         // in, in that order. Stacked, they go between the main
                         // one and Cancel. Side by side, the computer's takes
-                        // the first row whole. The organization's takes a row
-                        // of its own on a phone; on a desktop it starts the
-                        // row of the other two and wraps its label before
-                        // Cancel and Connect account would lose theirs.
+                        // the first row whole, and a long account name wraps
+                        // there rather than lose its end. The organization's
+                        // takes a row of its own on a phone; on a desktop it
+                        // starts the row of the other two and wraps its label
+                        // before Cancel and Connect account would lose theirs.
                         if !account-panel.buttons-stacked : account-buttons := GridLayout {
                             property <bool> leading: !root.compact && root.account_offers_organization_sign_in;
                             property <int> organization-row: root.account_offers_device_sign_in ? 1 : 0;
@@ -6084,7 +6085,8 @@ export component SettingsDialog inherits Rectangle {
                                 row: 0;
                                 col: 0;
                                 colspan: root.compact ? 2 : 4;
-                                height: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.medium-control-height;
+                                height: root.compact ? max(LayoutMetrics.touch-target, self.label-height + 8px) : max(LayoutMetrics.medium-control-height, self.label-height);
+                                wrap-label: true;
                                 label-overflow: elide;
                                 text: @tr("Sign in as {}", ExchangeSetup.device-account);
                                 enabled: root.ready_without_password && !root.account_setup_in_progress;
@@ -6156,6 +6158,7 @@ export component SettingsDialog inherits Rectangle {
                             if root.account_offers_device_sign_in : Button {
                                 height: max(LayoutMetrics.touch-target, self.label-height + 8px);
                                 wrap-label: true;
+                                label-overflow: elide;
                                 text: @tr("Sign in as {}", ExchangeSetup.device-account);
                                 enabled: root.ready_without_password && !root.account_setup_in_progress;
                                 clicked => {
