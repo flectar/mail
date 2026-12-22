@@ -7,8 +7,9 @@
 # Usage: scripts/test-macos-signing.sh [ADHOC_ZIP ARCHITECTURE]
 #
 # Without arguments it signs a small app built here, with a framework, a
-# library and a helper, and runs it. With the ZIP from package-macos.sh it
-# also runs sign-macos-release.sh on the real app.
+# library and a helper, and runs it, and runs sign-macos-release.sh on the
+# test app that the check with the real identity uses. With the ZIP from
+# package-macos.sh it runs sign-macos-release.sh on the real app instead.
 set -euo pipefail
 trap 'printf "macOS signing test failed at line %s: %s\n" "$LINENO" "$BASH_COMMAND" >&2' ERR
 
@@ -272,5 +273,13 @@ if [[ $# -ge 2 ]]; then
     python3 "$scripts/test-macos-look.py" "$work/downloaded/Flectar Mail.app"
     printf 'Both looks started on the re-signed app from the ZIP.\n'
   fi
+else
+  architecture="$(uname -m)"
+  bash "$scripts/macos-signing-test-app.sh" "$work/test-app.zip"
+  FLECTAR_MACOS_THROWAWAY_IDENTITY=1 bash "$scripts/sign-macos-release.sh" \
+    "$work/test-app.zip" "$work/release" "$architecture"
+  mkdir "$work/downloaded"
+  ditto -x -k "$work/release/flectar-mail-macos-$architecture.zip" "$work/downloaded"
+  [[ "$("$work/downloaded/Flectar Mail.app/Contents/MacOS/signing-test")" == library ]]
 fi
 printf 'The macOS signing path works with a throwaway identity.\n'

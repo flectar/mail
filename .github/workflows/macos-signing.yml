@@ -4,7 +4,8 @@ on:
   # Checks the Developer ID signing scripts with a throwaway identity when a
   # pull request changes them. It builds no Rust, so it takes a few minutes
   # of one macOS machine. native-platforms.yml runs the same check on the
-  # real app whenever it packages macOS.
+  # real app whenever it packages macOS. Started by hand on main, it also
+  # tries the real certificate and notary key on a tiny test app.
   pull_request:
     paths:
       - ".github/workflows/macos-signing.yml"
@@ -18,6 +19,7 @@ on:
       - "scripts/ios-app-store.py"
       - "scripts/macos-disk-image.sh"
       - "scripts/macos-signing-keychain.sh"
+      - "scripts/macos-signing-test-app.sh"
       - "scripts/sign-macos-app.sh"
       - "scripts/sign-macos-release.sh"
       - "scripts/test-macos-signing.sh"
@@ -52,3 +54,33 @@ jobs:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
       - name: Check the options with xcodebuild -help
         run: bash scripts/check-ios-export-options.sh
+
+  real-identity:
+    name: Sign and notarize a test app with the Developer ID
+    # Started by hand on the default branch only, as the environment demands
+    # too. The first thing to run after the setup or a new certificate
+    # (docs/macos-signing.md). It uploads and publishes nothing.
+    if: >-
+      github.event_name == 'workflow_dispatch' &&
+      github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    # A GitHub-hosted runner only, as for macos-release in native-platforms.yml:
+    # a self-hosted machine would keep what a signing job leaves behind.
+    runs-on: macos-15
+    # Holds the certificate and the notary key, and waits for an approval.
+    environment: macos-release
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - name: Build the test app
+        run: bash scripts/macos-signing-test-app.sh "$RUNNER_TEMP/test-app.zip"
+      - name: Sign with the Developer ID, notarize, staple and ask Gatekeeper
+        env:
+          FLECTAR_MACOS_CERTIFICATE_BASE64: ${{ secrets.FLECTAR_MACOS_CERTIFICATE_BASE64 }}
+          FLECTAR_MACOS_CERTIFICATE_PASSWORD: ${{ secrets.FLECTAR_MACOS_CERTIFICATE_PASSWORD }}
+          FLECTAR_MACOS_NOTARY_KEY_ID: ${{ secrets.FLECTAR_MACOS_NOTARY_KEY_ID }}
+          FLECTAR_MACOS_NOTARY_ISSUER_ID: ${{ secrets.FLECTAR_MACOS_NOTARY_ISSUER_ID }}
+          FLECTAR_MACOS_NOTARY_KEY_BASE64: ${{ secrets.FLECTAR_MACOS_NOTARY_KEY_BASE64 }}
+          FLECTAR_MACOS_TEAM_ID: ${{ vars.FLECTAR_MACOS_TEAM_ID }}
+        run: bash scripts/sign-macos-release.sh "$RUNNER_TEMP/test-app.zip" "$RUNNER_TEMP/signed" arm64
