@@ -660,8 +660,9 @@ class ReleaseTests(unittest.TestCase):
             installer,
         )
         folder, picture = re.search(
-            r'var_os\("LOCALAPPDATA"\)\?\)\.join\("([^"]+)"\);\s*let icon = directory\.join\("([^"]+)"\)', source,
+            r'var_os\("LOCALAPPDATA"\)\?\)\.join\("([^"]+)"\);\s*Some\(directory\.join\(format!\("([^"]+)"\)\)\)', source,
         ).groups()
+        picture = picture.replace("{aumid}", constant("INSTALLED_AUMID"))
         self.assertIn(
             f'[UninstallDelete]\nType: files; Name: "{{localappdata}}\\{folder}\\{picture}"\n', installer,
         )

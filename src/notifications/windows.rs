@@ -992,10 +992,6 @@ impl IClassFactory_Impl for Factory_Impl {
     }
 }
 
-/// The app icon an unpackaged copy's toasts show, written where the registry
-/// can point at it.
-const NOTIFICATION_ICON: &[u8] = include_bytes!("../../resources/app-icon/flectar-mail-window.png");
-
 /// The current user's registration of an app id, where Windows looks for the
 /// name, icon and activator of an unpackaged app's notifications.
 fn app_model_id_key(aumid: &str) -> String {
@@ -1016,8 +1012,13 @@ fn register_unpackaged(aumid: &str, activator: GUID) -> Result<(), String> {
     app.set_expand_string("DisplayName", "Flectar Mail")
         .and_then(|()| app.set_string("CustomActivator", &activator))
         .map_err(|error| error.to_string())?;
-    if let Some(icon) = notification_icon() {
-        app.set_expand_string("IconUri", icon.to_string_lossy())
+    // A picture already there has the color chosen in Settings, which aren't
+    // read yet; src/app_icon/taskbar.rs writes it once they are.
+    let default = crate::app_icon::notification_picture(Default::default());
+    if let Some(picture) = picture_file(aumid)
+        && (picture.exists() || write_picture(aumid, default).is_ok())
+    {
+        app.set_expand_string("IconUri", picture.to_string_lossy())
             .map_err(|error| error.to_string())?;
     }
     windows_registry::CURRENT_USER
@@ -1031,17 +1032,29 @@ fn register_unpackaged(aumid: &str, activator: GUID) -> Result<(), String> {
         .map_err(|error| error.to_string())
 }
 
-/// The icon file for an unpackaged copy's toasts, in the user's local app data.
-fn notification_icon() -> Option<std::path::PathBuf> {
+/// The file with the icon of an unpackaged copy's toasts, in the user's local
+/// app data. Each app id has its own, so uninstalling the installed copy
+/// (platform/windows/installer.iss) leaves a portable one's.
+fn picture_file(aumid: &str) -> Option<std::path::PathBuf> {
     let directory =
         std::path::PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join("flectar-mail");
-    let icon = directory.join("notification-icon.png");
-    let current = std::fs::read(&icon).is_ok_and(|written| written == NOTIFICATION_ICON);
-    if !current {
-        std::fs::create_dir_all(&directory).ok()?;
-        std::fs::write(&icon, NOTIFICATION_ICON).ok()?;
+    Some(directory.join(format!("notification-icon-{aumid}.png")))
+}
+
+/// Make `picture` the icon of the toasts of the unpackaged copy with this app
+/// id. Windows reads the file anew for each toast, and never finds it half
+/// written.
+pub(crate) fn write_picture(aumid: &str, picture: &[u8]) -> std::io::Result<()> {
+    let file = picture_file(aumid).ok_or(std::io::ErrorKind::NotFound)?;
+    if std::fs::read(&file).is_ok_and(|written| written == picture) {
+        return Ok(());
     }
-    Some(icon)
+    let directory = file.parent().ok_or(std::io::ErrorKind::NotFound)?;
+    std::fs::create_dir_all(directory)?;
+    let mut staged = tempfile::NamedTempFile::new_in(directory)?;
+    std::io::Write::write_all(&mut staged, picture)?;
+    staged.persist(&file).map_err(|error| error.error)?;
+    Ok(())
 }
 
 /// The executable a registered activator class starts, from the user's or
