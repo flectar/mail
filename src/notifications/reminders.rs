@@ -78,6 +78,9 @@ static LOOKS_SERVED: LazyLock<watch::Sender<u64>> = LazyLock::new(|| watch::Send
 /// The system's alarm may be gone or wrong: the next pass sets it again,
 /// even for the time it was set for.
 static ALARM_LOST: AtomicBool = AtomicBool::new(false);
+/// Whether a dispatcher raises reminders in this process, which the
+/// calendars' sync in a check in the background is for.
+static RAISING: AtomicBool = AtomicBool::new(false);
 
 /// Look at the reminders again now, as after accounts were removed, which
 /// tells no event of its own.
@@ -111,6 +114,10 @@ pub(super) async fn look_now() {
 /// after. The answers to reminders go to the calendars' servers in the sync.
 #[cfg_attr(not(background_checks), allow(dead_code))]
 pub(super) async fn sync_calendars(core: &Core) {
+    // A host that shows no reminders runs no dispatcher to look.
+    if !RAISING.load(Ordering::Acquire) {
+        return;
+    }
     if tokio::time::timeout(SYNC_LIMIT, core.sync_calendars_now())
         .await
         .is_err()
@@ -129,6 +136,7 @@ pub(super) fn spawn(
     host: std::sync::Arc<dyn NotificationHost>,
     window: impl Window + Send + Sync + 'static,
 ) {
+    RAISING.store(true, Ordering::Release);
     let mut events = core.bus.subscribe();
     runtime.spawn(async move {
         let mut told = None;
@@ -948,7 +956,7 @@ mod tests {
         let profile = tempfile::tempdir().unwrap();
         let paths = flectar_mail_core::config::Paths::for_tests(profile.path());
         let calendar_file = paths.calendar_db_file();
-        let core = Core::start(paths).await.unwrap();
+        let core = crate::test_support::start_core(paths).await;
         let minute = 60_000;
         let make = |summary: &str, starts_at: i64| {
             core.create_event(flectar_mail_core::models::CreateEventArgs {
@@ -1025,9 +1033,10 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn a_reminder_the_system_dropped_shows_from_the_app() {
         let profile = tempfile::tempdir().unwrap();
-        let core = Core::start(flectar_mail_core::config::Paths::for_tests(profile.path()))
-            .await
-            .unwrap();
+        let core = crate::test_support::start_core(flectar_mail_core::config::Paths::for_tests(
+            profile.path(),
+        ))
+        .await;
         let minute = 60_000;
         let starts_at = now_ms() + 10 * minute;
         let make = |summary: &str| {
@@ -1104,9 +1113,10 @@ mod tests {
     async fn a_meeting_reminds_and_comes_down_once_dismissed() {
         let profile = tempfile::tempdir().unwrap();
         let core = Arc::new(
-            Core::start(flectar_mail_core::config::Paths::for_tests(profile.path()))
-                .await
-                .unwrap(),
+            crate::test_support::start_core(flectar_mail_core::config::Paths::for_tests(
+                profile.path(),
+            ))
+            .await,
         );
         let minute = 60_000;
         let starts_at = now_ms() + 10 * minute;

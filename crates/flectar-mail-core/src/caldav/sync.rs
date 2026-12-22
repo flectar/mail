@@ -3,7 +3,7 @@
 //! sync-collection REPORT (RFC 6578) when we hold a token, a calendar-query
 //! fallback otherwise, and calendar-multiget for changed resources.
 
-use crate::calendar::parse_ics;
+use crate::calendar::parse_ics_on;
 use crate::db::Db;
 use crate::db::repo;
 use crate::error::{CoreError, Result};
@@ -254,6 +254,9 @@ async fn sync_calendar(
             continue;
         }
         changed_any = true;
+        // Google's copies keep a formatted description as HTML in
+        // DESCRIPTION, whatever their PRODID (see `calendar::parse_ics_on`).
+        let google = super::google_calendar_id(calendar_url).is_some();
         let batch_new = db
             .write(move |conn| {
                 let tx = conn.transaction()?;
@@ -261,7 +264,7 @@ async fn sync_calendar(
                 for (href, etag, ics) in &items {
                     // The master is the VEVENT without RECURRENCE-ID; overrides
                     // ride along inside ical_raw for the expander.
-                    let events = parse_ics(ics);
+                    let events = parse_ics_on(ics, google);
                     let Some(master) = events
                         .iter()
                         .find(|e| e.recurrence_id_ms.is_none())

@@ -375,11 +375,15 @@ impl Core {
         credentials::check_available_async(self.credentials.clone()).await?;
         let mut scopes = self.google_scopes_in_use(account.id).await?;
         scopes.push(oauth::providers::GOOGLE_DRIVE_FILE_SCOPE);
+        let login_hint = self
+            .tokens
+            .google_login_hint(account.id, &account.email)
+            .await;
         let outcome = tokio::select! {
             outcome = oauth::flow::authorize_with_broker(
                 Provider::Gmail,
                 &scopes,
-                Some(&account.email),
+                Some(&login_hint),
                 self.oauth_redirects.clone(),
                 open_url,
             ) => outcome?,

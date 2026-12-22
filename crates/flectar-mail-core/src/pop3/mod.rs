@@ -49,6 +49,13 @@ pub enum Error {
     /// exception accepts it for this server (#891).
     #[error("{0}")]
     CertificateName(Box<net::tls::NameMismatch>),
+    /// The server and the app agreed on no key exchange, or the server
+    /// offers only DHE (#721).
+    #[error("{detail}")]
+    KeyExchange {
+        failure: net::tls::KeyExchangeFailure,
+        detail: String,
+    },
     #[error("unexpected server response: {0}")]
     Protocol(String),
     #[error("{command} was refused{}", detail(.text))]
@@ -133,6 +140,13 @@ pub struct Capabilities {
 }
 
 impl Capabilities {
+    /// The server lets go of what a session retrieved once the session ends
+    /// with QUIT, as EXPIRE 0 announces: a client may not leave mail there
+    /// (RFC 2449 section 6.7).
+    pub fn keeps_no_mail(&self) -> bool {
+        self.expire == Some(Expire::Days(0))
+    }
+
     fn parse(lines: &[Vec<u8>]) -> Self {
         let mut capabilities = Self {
             announced: true,
@@ -194,6 +208,8 @@ pub struct Server<'a> {
     pub trusted_certificate_pem: &'a str,
     /// The certificates the account accepts despite their names (#891).
     pub certificate_exceptions: &'a [crate::models::CertificateException],
+    /// The servers the account allows older encryption (#721).
+    pub dhe_servers: &'a [crate::models::DheServer],
     /// How to sign in, with SASL PLAIN when announced and USER and PASS
     /// otherwise, or only the way the account was set to (#252).
     pub login: crate::models::LoginMethod,
@@ -225,6 +241,7 @@ impl Session {
         let connector = net::tls::connector(
             server.trusted_certificate_pem,
             server.certificate_exceptions,
+            server.dhe_servers,
             server.host,
             server.port,
         )
@@ -248,10 +265,15 @@ impl Session {
         session.capabilities = session.query_capabilities().await?;
         session.sign_in(user, password, server.login).await?;
         // Values such as EXPIRE can depend on the user and are only final
-        // after sign-in.
+        // after sign-in. The EXPIRE before sign-in is the least any user has,
+        // and a server announces it after sign-in too (RFC 2449 sections 5
+        // and 6.7), so one that leaves it out then still has it.
         let capabilities = session.query_capabilities().await?;
         if capabilities.announced {
-            session.capabilities = capabilities;
+            session.capabilities = Capabilities {
+                expire: capabilities.expire.or(session.capabilities.expire),
+                ..capabilities
+            };
         }
         Ok(session)
     }
@@ -649,9 +671,17 @@ impl Session {
 async fn tls_handshake(connector: &TlsConnector, tcp: TcpStream, host: &str) -> Result<MailStream> {
     let tls = net::tls::handshake(connector, tcp, host)
         .await
-        .map_err(|error| match net::tls::name_mismatch(&error) {
-            Some(mismatch) => Error::CertificateName(Box::new(mismatch.clone())),
-            None => Error::Tls(format!("{error}. {}", net::tls::handshake_advice(&error))),
+        .map_err(|error| {
+            if let Some(mismatch) = net::tls::name_mismatch(&error) {
+                return Error::CertificateName(Box::new(mismatch.clone()));
+            }
+            match net::tls::key_exchange_failure(&error) {
+                Some(failure) => Error::KeyExchange {
+                    failure,
+                    detail: error.to_string(),
+                },
+                None => Error::Tls(format!("{error}. {}", net::tls::handshake_advice(&error))),
+            }
         })?;
     Ok(MailStream::Tls(Box::new(tls)))
 }

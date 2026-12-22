@@ -1,4 +1,4 @@
-# Contacts, CardDAV and JMAP
+# Contacts, CardDAV, Microsoft Graph and JMAP
 
 ## Storage
 
@@ -109,6 +109,75 @@ Google ignores CATEGORIES over CardDAV, so tags on its contacts don't sync and
 can disappear when Google's version comes back. An account syncs one contacts
 server, so a Gmail account syncs either Google Contacts or another CardDAV
 server.
+
+## Outlook Contacts
+
+**Connect Outlook Contacts** uses Microsoft Graph v1.0 with the signed-in
+user's delegated [`Contacts.ReadWrite` permission](https://learn.microsoft.com/en-us/graph/permissions-reference#contactsreadwrite).
+It works with Microsoft sign-in for both Graph and IMAP mail. The contacts
+worker caches a separate access token and uses the account's existing refresh
+lock. Mail setup and background sync never open a contacts consent prompt.
+Organization policies can require administrator approval.
+
+Only the user's own Outlook.com or Microsoft 365 contact folders sync. Shared
+mailboxes, the company directory and on-premises Exchange Server are outside
+this connection. Disconnect an existing CardDAV server before switching to
+Outlook Contacts.
+
+- The worker follows [folder changes](https://learn.microsoft.com/en-us/graph/api/contactfolder-delta?view=graph-rest-1.0)
+  and a separate [contact delta](https://learn.microsoft.com/en-us/graph/api/contact-delta?view=graph-rest-1.0)
+  for each book. The default folder receives new entries. Each cursor is
+  checked against its collection before use and storage. All pages must
+  succeed before a single transaction applies the changes and advances the
+  cursors. An expired token starts a fresh listing of that collection.
+- [Immutable IDs](https://learn.microsoft.com/en-us/graph/outlook-immutable-id)
+  keep a contact's local identity when Outlook moves it between folders.
+  A missing folder keeps its entries read-only. A contact deleted on the
+  server while a local edit is pending waits for conflict resolution.
+- Updates compare the current server version with the stored one and use
+  `If-Match` on PATCH and DELETE. A [PATCH](https://learn.microsoft.com/en-us/graph/api/contact-update?view=graph-rest-1.0)
+  sends changed fields and the display name, which Outlook can otherwise
+  recalculate. An edit made during upload remains pending.
+- Before a create, the worker durably records a random request ID. It sends
+  that ID in one [named extended property](https://learn.microsoft.com/en-us/graph/api/singlevaluelegacyextendedproperty-post-singlevalueextendedproperties?view=graph-rest-1.0).
+  If the response is lost, the worker looks up the ID before importing
+  new entries. It never blindly repeats a POST. An unconfirmed entry stays
+  on this device with a warning while other changes continue to sync.
+
+The fields that sync are the display name, email addresses, mobile, home and
+work numbers, company, job title, website, birthday, notes, tags (Outlook
+categories) and one postal address. The editor shows the first populated
+address in home, business, other order. Changing it replaces that address
+with free-form text. Other addresses and Outlook-only fields stay on the
+server. Favorites, embedded vCard photos and custom vCard properties stay
+local. The connection does not transfer Outlook contact photos.
+
+## Microsoft 365 company directory
+
+Flectar Mail searches the signed-in work or school account's Microsoft Entra
+[users](https://learn.microsoft.com/en-us/graph/api/user-list?view=graph-rest-1.0).
+This covers Microsoft sign-in for Graph and IMAP mail. Personal accounts and
+shared mailboxes have no directory option. Guest users can be denied access.
+The results can differ from Exchange's global address list and its address
+book policies. The search covers user records with an email address and
+excludes distribution lists and organizational contacts.
+
+Enabling search requests delegated
+[`User.ReadBasic.All`](https://learn.microsoft.com/en-us/graph/permissions-reference#userreadbasicall)
+and checks access before saving the setting. The basic grant covers names,
+email addresses and [photos](https://learn.microsoft.com/en-us/graph/api/profilephoto-get?view=graph-rest-1.0).
+Contacts shows job title and department only if the service returns them.
+Turning search off stops lookups on this device and clears the cached
+directory token. It leaves the consent recorded by Microsoft in place.
+
+Searches match the beginning of a display name, given name, surname or
+email address. Contacts requests up to 20 results at a time. Type more
+to narrow the list. With avatars enabled, Contacts requests small photos
+for the results. The composer searches only the unfinished entry in the
+active field and makes room for up to six suggestions including local
+matches. Flectar Mail keeps directory results in memory and discards them
+when the search closes. Saving a contact or using an address in a message
+follows the usual contact and mail storage rules.
 
 ## JMAP
 

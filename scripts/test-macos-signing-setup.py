@@ -99,7 +99,6 @@ class CertificateTests(unittest.TestCase):
             configure.check_notary_key(rsa, "RSA0000000", ISSUER)
 
 
-ENDPOINT = "repos/owner/repo/environments/macos-release"
 
 
 class FakeGitHub:
@@ -109,7 +108,9 @@ class FakeGitHub:
     bypass on, as its settings page does.
     """
 
-    def __init__(self, environment=None, policies=()):
+    def __init__(self, environment=None, policies=(), name="macos-release"):
+        self.name = name
+        self.endpoint = f"repos/owner/repo/environments/{name}"
         self.environment = environment
         self.policies = [{"name": name, "type": kind} for name, kind in policies]
         self.calls = []
@@ -119,13 +120,13 @@ class FakeGitHub:
         if arguments == ["repos/owner/repo/environments", "--paginate"]:
             environments = [{"name": "android-release"}]
             if self.environment is not None:
-                environments.append({"name": "macos-release", **self.environment})
+                environments.append({"name": self.name, **self.environment})
             return [{"environments": environments}]
         if arguments == ["repos/owner/repo"]:
             return {"default_branch": "main"}
         if arguments == ["user"]:
             return {"id": 42}
-        if arguments == ["--method", "PUT", ENDPOINT]:
+        if arguments == ["--method", "PUT", self.endpoint]:
             environment = self.environment or {"can_admins_bypass": True}
             policy = body["deployment_branch_policy"]
             if not policy["custom_branch_policies"]:
@@ -138,15 +139,15 @@ class FakeGitHub:
                 ]}],
             }
             return None
-        if arguments == [ENDPOINT]:
-            return {"name": "macos-release", **self.environment}
-        if arguments == [f"{ENDPOINT}/deployment-branch-policies", "--paginate"]:
+        if arguments == [self.endpoint]:
+            return {"name": self.name, **self.environment}
+        if arguments == [f"{self.endpoint}/deployment-branch-policies", "--paginate"]:
             # GitHub answers 404 here unless custom branch policies are on.
             policy = (self.environment or {}).get("deployment_branch_policy") or {}
             if not policy.get("custom_branch_policies"):
                 raise subprocess.CalledProcessError(1, ["gh", "api", *arguments])
             return [{"total_count": len(self.policies), "branch_policies": list(self.policies)}]
-        if arguments == ["--method", "POST", f"{ENDPOINT}/deployment-branch-policies"]:
+        if arguments == ["--method", "POST", f"{self.endpoint}/deployment-branch-policies"]:
             self.policies.append(dict(body))
             return None
         raise AssertionError(f"Unexpected gh api call: {arguments}")
@@ -171,7 +172,7 @@ class UploadTests(unittest.TestCase):
         self.key.write_bytes(b"key bytes")
 
     def upload(self, github):
-        with patch.object(configure, "github_json", side_effect=github), \
+        with patch.object(configure.setup, "github_json", side_effect=github), \
                 patch.object(configure.subprocess, "run") as run_command:
             try:
                 configure.upload("owner/repo", "macos-release", self.certificate, PASSWORD, TEAM,
