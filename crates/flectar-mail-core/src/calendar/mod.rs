@@ -760,6 +760,20 @@ pub fn meeting_link_in(location: Option<&str>, description: Option<&str>) -> Opt
         .or_else(|| description.and_then(find_join_url))
 }
 
+/// The meeting link `link` of an event when it is the event's own, rather
+/// than only written in its `location` or `description`. One in the text
+/// is found again wherever the event is read, so it isn't written anywhere
+/// else, where it would stay once the text changes.
+pub(crate) fn own_meeting_link<'a>(
+    link: Option<&'a str>,
+    location: Option<&str>,
+    description: Option<&str>,
+) -> Option<&'a str> {
+    link.filter(|link| {
+        !link.is_empty() && meeting_link_in(location, description).as_deref() != Some(*link)
+    })
+}
+
 /// Keep `url` as the event's meeting link unless a better one, of a lower
 /// `rank`, came first.
 fn offer_join_link(best: &mut Option<(u8, String)>, rank: u8, url: &str) {
@@ -1730,6 +1744,85 @@ pub(crate) fn stored_form(calendar: &str) -> String {
     parts.render()
 }
 
+/// The whole events of a calendar file by UID, each as an appointment of the
+/// user's own: that event alone, as a calendar server takes one event at a
+/// time (RFC 4791 §4.1), and without its organizer and guests. A server that
+/// schedules then has no one to invite or answer, whoever the file names
+/// (RFC 6638 §3.1).
+pub(crate) fn own_copies(calendar: &str) -> HashMap<String, String> {
+    let mut parts = CalendarParts::parse(&stored_form(calendar));
+    without_people(&mut parts.properties);
+    for component in &mut parts.components {
+        without_people(&mut component.lines);
+    }
+    let zones = parts.zones();
+    let mut copies: HashMap<String, CalendarParts> = HashMap::new();
+    let (events, others): (Vec<_>, Vec<_>) = parts
+        .components
+        .into_iter()
+        .partition(|component| component.kind == "VEVENT");
+    let shared = CalendarParts {
+        properties: parts.properties,
+        components: others
+            .into_iter()
+            .filter(|component| component.kind == "VTIMEZONE")
+            .collect(),
+    };
+    for event in events {
+        if let Some(key) = CalendarParts::event_key(&event, &zones) {
+            copies
+                .entry(key.uid)
+                .or_insert_with(|| shared.clone())
+                .components
+                .push(event);
+        }
+    }
+    copies
+        .into_iter()
+        .map(|(uid, parts)| (uid, parts.render()))
+        .collect()
+}
+
+/// Take everyone out of `lines`, at every depth. A stranger wrote them, so a
+/// line that doesn't parse here, as with a quote left open, goes by its name
+/// too, and no control character is left that another reader might end a
+/// line at.
+fn without_people(lines: &mut Vec<String>) {
+    // How many components deep in a PARTICIPANT (RFC 9073 §7.1).
+    let mut participant = 0usize;
+    lines.retain_mut(|line| {
+        line.retain(|character| character == '\t' || !character.is_control());
+        let upper = line.trim().to_ascii_uppercase();
+        if let Some(kind) = upper.strip_prefix("BEGIN:") {
+            if participant > 0 || kind.trim() == "PARTICIPANT" {
+                participant += 1;
+            }
+            return participant == 0;
+        }
+        if upper.starts_with("END:") {
+            let kept = participant == 0;
+            participant = participant.saturating_sub(1);
+            return kept;
+        }
+        let name = upper.split([';', ':']).next().unwrap_or_default();
+        // A name may have a group before it, as in vCard.
+        let name = name.rsplit('.').next().unwrap_or_default().trim();
+        participant == 0 && !matches!(name, "ORGANIZER" | "ATTENDEE" | "REQUEST-STATUS")
+    });
+}
+
+/// Whether the event in `calendar` has occurrences of its own: changed,
+/// added or taken out one by one.
+pub(crate) fn changes_occurrences(calendar: &str) -> bool {
+    let parts = CalendarParts::parse(calendar);
+    parts
+        .components
+        .iter()
+        .filter(|component| component.kind == "VEVENT")
+        .flat_map(Component::own_lines)
+        .any(|line| property_is(line, &["RECURRENCE-ID", "EXDATE", "RDATE"]))
+}
+
 /// `stored` with the occurrences of `uid` that `update` describes (VEVENTs
 /// with a RECURRENCE-ID): each replaces the stored version of that
 /// occurrence when it is newer, or joins the calendar. With `cancel` they
@@ -2491,6 +2584,36 @@ mod tests {
     use super::*;
 
     const SAMPLE: &str = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nMETHOD:REQUEST\r\nBEGIN:VEVENT\r\nUID:evt-1@cal.example.com\r\nSUMMARY:Design review\\, part 2\r\nLOCATION:Room 4\r\nORGANIZER;CN=Alice:mailto:alice@example.com\r\nDTSTART:20260715T140000Z\r\nDTEND:20260715T150000Z\r\nSTATUS:CONFIRMED\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+
+    #[test]
+    fn an_added_event_names_nobody_however_its_file_is_written() {
+        let file = "BEGIN:VCALENDAR\r\nMETHOD:PUBLISH\r\nATTENDEE:mailto:guest@example.com\r\n\
+            BEGIN:VEVENT\r\nUID:one\r\nDTSTART:20261201T190000Z\r\nSUMMARY:One\r\n\
+            ORGANIZER;CN=\"Desk:mailto:guest@example.com\r\n\
+            ATTENDEE;CN=\"Guest;PARTSTAT=NEEDS-ACTION:mailto:guest@example.com\r\n\
+            attendee :mailto:guest@example.com\r\nG.ATTENDEE:mailto:guest@example.com\r\n\
+            LOCATION:Room\rATTENDEE:mailto:other@example.com\r\n\
+            BEGIN:PARTICIPANT\r\nUID:p\r\nBEGIN:VLOCATION\r\nUID:l\r\nEND:VLOCATION\r\n\
+            CALENDAR-ADDRESS:mailto:guest@example.com\r\nEND:PARTICIPANT\r\n\
+            BEGIN:X-PART\r\nATTENDEE:mailto:guest@example.com\r\nEND:X-PART\r\n\
+            END:VEVENT\r\n\
+            BEGIN:VEVENT\r\nUID:two\r\nDTSTART:20261202T190000Z\r\nSUMMARY:Two\r\nEND:VEVENT\r\n\
+            END:VCALENDAR\r\n";
+        let copies = own_copies(file);
+        assert_eq!(copies.len(), 2);
+        let one = &copies["one"];
+        assert!(!one.contains("guest@example.com"), "{one}");
+        assert!(!one.contains("PARTICIPANT") && !one.contains("VLOCATION"));
+        assert!(one.contains("SUMMARY:One") && !one.contains("SUMMARY:Two"));
+        assert!(one.contains("BEGIN:X-PART") && one.contains("END:X-PART"));
+        assert!(
+            one.split(['\r', '\n'])
+                .all(|line| !line.starts_with("ATTENDEE") && !line.starts_with("ORGANIZER")),
+            "{one}"
+        );
+        assert_eq!(parse_ics(one).len(), 1);
+        assert_eq!(parse_ics(&copies["two"])[0].uid, "two");
+    }
 
     #[test]
     fn parses_invite() {

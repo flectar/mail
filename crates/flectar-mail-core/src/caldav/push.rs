@@ -8,7 +8,7 @@ use std::collections::HashMap;
 use crate::calendar::edit::{
     Acknowledgement, EditAttendee, EventEdit, MEETING_LINKS, acknowledged, edited, with_reminders,
 };
-use crate::calendar::{escape, fmt_utc, fold, parse_ics, push_prop};
+use crate::calendar::{escape, fmt_utc, fold, own_meeting_link, parse_ics, push_prop};
 use crate::db::Db;
 use crate::db::repo;
 use crate::db::repo::calendar::SyncRow;
@@ -899,10 +899,12 @@ fn row_edit<'a>(row: &'a SyncRow, self_email: Option<&str>, over_copy: bool) -> 
         description: ev.description.as_deref(),
         // The event's web page. One made here has its meeting link there,
         // as its invitations do.
-        url: ev
-            .url
-            .as_deref()
-            .or(ev.join_url.as_deref().filter(|_| ev.is_local)),
+        url: ev.url.as_deref().or(own_meeting_link(
+            ev.join_url.as_deref(),
+            ev.location.as_deref(),
+            ev.description.as_deref(),
+        )
+        .filter(|_| ev.is_local)),
         join_url: ev.join_url.as_deref(),
         status: ev.status.as_deref(),
         rrule: ev.rrule.as_deref(),
@@ -966,7 +968,8 @@ fn generated_body(edit: &EventEdit<'_>, raw: Option<&str>) -> String {
     }
     // The server's copy keeps its meeting links, carried over below, while
     // the event's link is the one they give. A link changed here replaces
-    // them, as a video conference (RFC 7986 §5.11) unless it is the web page.
+    // them, as a video conference (RFC 7986 §5.11) unless it is the web page
+    // or only written in the text.
     let links = raw.is_some_and(|raw| {
         crate::calendar::parse_ics_on(raw, edit.google)
             .into_iter()
@@ -974,7 +977,7 @@ fn generated_body(edit: &EventEdit<'_>, raw: Option<&str>) -> String {
             .is_some_and(|master| master.join_url.as_deref() == edit.join_url)
     });
     if !links
-        && let Some(join_url) = edit.join_url
+        && let Some(join_url) = own_meeting_link(edit.join_url, edit.location, edit.description)
         && edit.url != Some(join_url)
     {
         push_prop(&mut out, "CONFERENCE;VALUE=URI;FEATURE=VIDEO", join_url);
