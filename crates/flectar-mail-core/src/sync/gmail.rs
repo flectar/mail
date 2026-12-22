@@ -156,6 +156,7 @@ pub(crate) mod cost {
     pub(super) const THREADS_GET_FULL: u32 = 120;
     pub(super) const THREADS_MODIFY: u32 = 10;
     pub(super) const THREADS_TRASH: u32 = 20;
+    pub(super) const THREADS_UNTRASH: u32 = 10;
     pub(super) const DRAFTS_LIST: u32 = 5;
     /// drafts.get with the `metadata` or `minimal` format.
     pub(super) const DRAFTS_GET: u32 = 20;
@@ -867,6 +868,17 @@ impl GmailApi {
                 &format!("{GMAIL_API}/threads/{}/trash", urlencode(thread_id)),
                 &json!({}),
                 cost::THREADS_TRASH,
+            )
+            .await,
+        )
+    }
+
+    async fn untrash_thread(&self, thread_id: &str) -> Result<()> {
+        ignore_not_found(
+            self.post_json(
+                &format!("{GMAIL_API}/threads/{}/untrash", urlencode(thread_id)),
+                &json!({}),
+                cost::THREADS_UNTRASH,
             )
             .await,
         )
@@ -5545,6 +5557,15 @@ async fn apply_action(
                 }
                 _ => {
                     add.extend(label_to_add(target_provider));
+                    // Mail deleted from the Inbox can still have its label,
+                    // and would be back there. Only Undo takes mail back to
+                    // Sent, so there it keeps the label: Gmail puts mail sent
+                    // to oneself in the Inbox too, maybe unknown here yet.
+                    if hidden_by.is_some()
+                        && !matches!(target_role.as_deref(), Some(roles::SENT | roles::DRAFTS))
+                    {
+                        remove.push("INBOX".into());
+                    }
                     match source_provider {
                         // Gmail takes no label changes on a draft, and
                         // messages.untrash is its way out of Trash.
@@ -5603,9 +5624,11 @@ fn label_to_add(target: Option<String>) -> Option<String> {
 /// own folder: one to the Inbox, another only to Sent. So its labels change on
 /// it alone. But deleting the conversation took all of it on Gmail, with
 /// messages whose own move Undo cancelled before it ran, and new ones this
-/// device hasn't seen. The second request takes those out as well. It comes
-/// last, so if it fails the message is where the user put it, and both can run
-/// again.
+/// device hasn't seen. The second request takes those out as well. From Trash
+/// that is threads.untrash, which Google documents for all messages of the
+/// thread, while no label can be applied to a draft among them. Spam has no
+/// such method. The request comes last, so if it fails the message is where
+/// the user put it, and both can run again.
 async fn leave_trash_or_spam(
     api: &GmailApi,
     message_id: &str,
@@ -5621,6 +5644,7 @@ async fn leave_trash_or_spam(
     }
     api.modify_message(message_id, &add, &remove).await?;
     match thread_id {
+        Some(thread_id) if hidden_by == "TRASH" => api.untrash_thread(thread_id).await,
         Some(thread_id) => api.modify_thread(thread_id, &[], &[hidden_by]).await,
         None => Ok(()),
     }

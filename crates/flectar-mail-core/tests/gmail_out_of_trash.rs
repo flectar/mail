@@ -22,6 +22,10 @@ const MAIL: &[(&str, &str, &[&str])] = &[
     ("bin-trip", "bin-trip", &["INBOX"]),
     ("bin-trip", "bin-trip-old", &[]),
     ("bin-trip", "bin-trip-sent", &["SENT"]),
+    ("bin-trip", "bin-trip-two", &["INBOX"]),
+    // Sent to oneself.
+    ("bin-self", "bin-self", &["INBOX", "SENT"]),
+    ("bin-self-late", "bin-self-late", &["SENT"]),
     ("bin-one", "bin-one", &["INBOX"]),
     ("bin-one", "bin-one-other", &["TRASH"]),
     ("junk-archived", "junk-archived", &[]),
@@ -34,12 +38,14 @@ const MAIL: &[(&str, &str, &[&str])] = &[
     ("from-bin-inbox", "from-bin-inbox", &["TRASH"]),
     ("from-bin-archive", "from-bin-archive", &["TRASH"]),
     ("from-bin-label", "from-bin-label", &["TRASH"]),
+    ("from-bin-filed", "from-bin-filed", &["INBOX", "TRASH"]),
     ("from-bin-spam", "from-bin-spam", &["TRASH"]),
     ("from-bin-one", "from-bin-one", &["TRASH"]),
     ("from-bin-one", "from-bin-one-other", &["TRASH"]),
     ("from-junk-inbox", "from-junk-inbox", &["SPAM"]),
     ("from-junk-archive", "from-junk-archive", &["SPAM"]),
     ("from-junk-label", "from-junk-label", &["SPAM"]),
+    ("from-junk-filed", "from-junk-filed", &["INBOX", "SPAM"]),
     ("from-junk-one", "from-junk-one", &["SPAM"]),
     ("from-junk-one", "from-junk-one-other", &["SPAM"]),
     ("not-junk", "not-junk", &["SPAM"]),
@@ -47,6 +53,9 @@ const MAIL: &[(&str, &str, &[&str])] = &[
 
 /// The labels each message ends with, where they differ from those in [`MAIL`].
 const MOVED: &[(&str, &[&str])] = &[
+    ("bin-self-late", &["INBOX", "SENT"]),
+    ("from-bin-filed", &["Work"]),
+    ("from-junk-filed", &["Work"]),
     ("from-bin-inbox", &["INBOX"]),
     ("from-bin-archive", &[]),
     ("from-bin-label", &["Work"]),
@@ -144,11 +153,19 @@ fn mail_that_leaves_trash_or_spam_leaves_it_on_gmail() {
         let core = start_core(dir.path(), start_gmail(gmail.clone()).await).await;
         settle(&core).await;
 
+        // Gmail puts it in the Inbox as well, which this device hasn't seen
+        // when the user deletes it from Sent.
+        gmail
+            .lock()
+            .unwrap()
+            .change("bin-self-late", &["INBOX"], &[]);
         let mut done = Vec::new();
         for (id, kind) in [
             ("bin-archived", ActionKind::Trash),
             ("bin-sent", ActionKind::Trash),
             ("bin-trip", ActionKind::Trash),
+            ("bin-self", ActionKind::Trash),
+            ("bin-self-late", ActionKind::Trash),
             ("junk-archived", ActionKind::Spam),
             ("junk-sent", ActionKind::Spam),
             ("junk-trip", ActionKind::Spam),
@@ -175,10 +192,12 @@ fn mail_that_leaves_trash_or_spam_leaves_it_on_gmail() {
             ("from-bin-inbox", inbox),
             ("from-bin-archive", archive),
             ("from-bin-label", work),
+            ("from-bin-filed", work),
             ("from-bin-spam", spam),
             ("from-junk-inbox", inbox),
             ("from-junk-archive", archive),
             ("from-junk-label", work),
+            ("from-junk-filed", work),
         ] {
             let thread = ActionTarget::Threads(vec![local(&core, id).await.1]);
             let to = folder(&core, to).await;
@@ -205,6 +224,7 @@ fn mail_that_leaves_trash_or_spam_leaves_it_on_gmail() {
         assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 
         undo_reaches_all_that_a_delete_took(&core, &gmail).await;
+        undo_reaches_a_draft_that_a_delete_took(&core, &gmail).await;
     });
 }
 
@@ -222,7 +242,7 @@ async fn undo_reaches_all_that_a_delete_took(core: &Core, gmail: &Mutex<Gmail>) 
     assert_eq!(labels(gmail, "plan-reply"), ["INBOX", "TRASH", "UNREAD"]);
 
     gmail.lock().unwrap().calls.clear();
-    gmail.lock().unwrap().failing = Some("/threads/plan/modify");
+    gmail.lock().unwrap().failing = Some("/threads/plan/untrash");
     assert!(core.undo_actions(deleted).await.unwrap());
     let _ = core.sync_accounts(Some(&[1])).await;
     assert_eq!(labels(gmail, "plan"), ["INBOX", "UNREAD"]);
@@ -230,5 +250,35 @@ async fn undo_reaches_all_that_a_delete_took(core: &Core, gmail: &Mutex<Gmail>) 
     assert_eq!(labels(gmail, "plan"), ["INBOX", "UNREAD"]);
     assert_eq!(labels(gmail, "plan-reply"), ["INBOX", "UNREAD"]);
     let calls = gmail.lock().unwrap().calls.clone();
-    assert_eq!(calls, ["modify plan", "modify plan", "modify thread plan"]);
+    assert_eq!(calls, ["modify plan", "modify plan", "untrash thread plan"]);
+}
+
+/// Deleting a conversation takes an unfinished reply along on Gmail, before
+/// the draft's own delete runs. Undo cancels that one, so only the request for
+/// the conversation can bring the draft back.
+async fn undo_reaches_a_draft_that_a_delete_took(core: &Core, gmail: &Mutex<Gmail>) {
+    let draft = {
+        let mut gmail = gmail.lock().unwrap();
+        gmail.receive("lunch", "lunch", &mail("lunch"));
+        gmail.write("lunch-draft", &mail("lunch-draft"));
+        gmail.reply_in("lunch-draft", "lunch")
+    };
+    settle(core).await;
+    let thread = ActionTarget::Threads(vec![local(core, "lunch").await.1]);
+    // The draft's own delete fails, and waits for its next try.
+    let own_delete: &'static str = format!("/messages/{draft}/trash").leak();
+    gmail.lock().unwrap().failing = Some(own_delete);
+    let deleted = act(core, ActionKind::Trash, thread, None).await;
+    assert_eq!(deleted.len(), 2);
+    let _ = core.sync_accounts(Some(&[1])).await;
+    assert!(gmail.lock().unwrap().failing.is_none(), "it was tried");
+    assert_eq!(labels(gmail, "lunch-draft"), ["DRAFT", "TRASH"]);
+
+    gmail.lock().unwrap().calls.clear();
+    assert!(core.undo_actions(deleted).await.unwrap());
+    settle(core).await;
+    assert_eq!(labels(gmail, "lunch"), ["INBOX", "UNREAD"]);
+    assert_eq!(labels(gmail, "lunch-draft"), ["DRAFT"]);
+    let calls = gmail.lock().unwrap().calls.clone();
+    assert_eq!(calls, ["modify lunch", "untrash thread lunch"]);
 }

@@ -119,6 +119,14 @@ impl Gmail {
         self.drafts.insert(id.to_owned(), reply);
     }
 
+    /// Draft `id` is a reply in `thread`. Gives the id of its message.
+    #[allow(dead_code)] // Not every test that uses this module has one.
+    pub fn reply_in(&mut self, id: &str, thread: &str) -> String {
+        let draft = self.drafts.get_mut(id).unwrap();
+        draft.thread = thread.to_owned();
+        draft.message.clone()
+    }
+
     /// The id for a new draft: its subject, numbered when a draft has that.
     fn new_id(&self, mime: &str) -> String {
         let mail = mail_parser::MessageParser::default().parse(mime).unwrap();
@@ -312,8 +320,7 @@ impl Gmail {
             }),
             ("GET", ["drafts", _]) => {
                 let found = &self.drafts[&draft];
-                let message =
-                    json!({"id": found.message, "threadId": draft, "labelIds": found.labels});
+                let message = json!({"id": found.message, "threadId": found.thread, "labelIds": found.labels});
                 if self.discarding.take_if(|id| *id == draft).is_some() {
                     self.drafts.remove(&draft);
                     self.history.push(draft.clone());
@@ -400,6 +407,22 @@ impl Gmail {
                     return invalid_label();
                 }
                 self.message(&draft, false)
+            }
+            // This one reaches "any messages that belong to the thread".
+            ("POST", ["threads", thread, "untrash"]) => {
+                let messages = self.drafts.iter();
+                let messages = messages
+                    .filter(|(_, draft)| draft.thread == *thread)
+                    .map(|(id, _)| id.clone())
+                    .collect::<Vec<_>>();
+                if messages.is_empty() {
+                    return missing;
+                }
+                self.calls.push(format!("untrash thread {thread}"));
+                for id in &messages {
+                    self.change(id, &[], &["TRASH"]);
+                }
+                json!({"id": thread})
             }
             // A change to a thread reaches each of its messages. Google
             // doesn't say what it does to a draft among them, so here nothing.
