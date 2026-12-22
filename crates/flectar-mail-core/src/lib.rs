@@ -620,10 +620,14 @@ pub(crate) fn validate_portable_account(config: &PortableAccountConfig) -> Resul
         MailProtocol::Jmap | MailProtocol::Pop3 => {
             account_kind == (Provider::Generic, AuthKind::Password)
         }
-        // Or with the Kerberos sign-in a computer holds (#809).
+        // Or at its organization's own sign-in page, or with the Kerberos
+        // sign-in a computer holds (#809).
         MailProtocol::Exchange => matches!(
             account_kind,
-            (Provider::Generic, AuthKind::Password | AuthKind::Device)
+            (
+                Provider::Generic,
+                AuthKind::Password | AuthKind::Oauth2 | AuthKind::Device
+            )
         ),
         // Mail kept on this device has no server to sign in to again.
         MailProtocol::Local => false,
@@ -22235,6 +22239,16 @@ mod account_backup_import_tests {
         oauth.provider = Provider::Microsoft;
         oauth.auth_kind = AuthKind::Oauth2;
         assert!(validate_portable_account(&oauth).is_err());
+        // Or at its organization's own sign-in page, over encrypted
+        // connections, which only Exchange accounts sign in at (#809).
+        oauth.provider = Provider::Generic;
+        validate_portable_account(&oauth).unwrap();
+        let mut unencrypted = oauth.clone();
+        unencrypted.settings.connection.incoming_security = ConnectionSecurity::None;
+        assert!(validate_portable_account(&unencrypted).is_err());
+        let mut imap_oauth = portable_imap("imap@example.com");
+        imap_oauth.auth_kind = AuthKind::Oauth2;
+        assert!(validate_portable_account(&imap_oauth).is_err());
         // Or as the account a computer holds a Kerberos sign-in for, which
         // only Exchange accounts sign in as (#809).
         let mut device = exchange.clone();
@@ -22266,6 +22280,44 @@ mod account_backup_import_tests {
         assert_eq!(config.mail_protocol, MailProtocol::Exchange);
         assert_eq!(config.ews_url, "https://mail.example.com/EWS/Exchange.asmx");
         assert_eq!(PortableAccountConfig::from(config).ews_url, config.ews_url);
+    }
+
+    /// A backup with an Exchange account that signs in at its organization's
+    /// own sign-in page restores with the rest. The account comes back signed
+    /// out, as a backup holds no sign-in, to sign in at that page again
+    /// (#809).
+    #[tokio::test]
+    async fn backups_restore_exchange_accounts_that_sign_in_at_their_organization() {
+        let temp = tempfile::tempdir().unwrap();
+        let core = Core::start_mail_ui(Paths::for_tests(temp.path()))
+            .await
+            .unwrap();
+        let mut organization = portable_exchange("ana@example.com");
+        organization.auth_kind = AuthKind::Oauth2;
+        let imported = core
+            .import_account_configs(vec![portable_imap("bo@example.com"), organization])
+            .await
+            .unwrap();
+        assert_eq!(imported, 2);
+        let accounts = core.list_accounts().await.unwrap();
+        let account = accounts
+            .iter()
+            .find(|account| account.email == "ana@example.com")
+            .unwrap();
+        assert_eq!(
+            (
+                account.provider,
+                account.auth_kind,
+                account.mail_protocol,
+                account.sync_state.as_str()
+            ),
+            (
+                Provider::Generic,
+                AuthKind::Oauth2,
+                MailProtocol::Exchange,
+                "needs_reauth"
+            )
+        );
     }
 
     #[test]

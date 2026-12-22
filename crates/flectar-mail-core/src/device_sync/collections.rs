@@ -3225,6 +3225,16 @@ mod tests {
     /// An Exchange account that signs in with the computer's Kerberos
     /// sign-in.
     fn device_account(conn: &Connection, sync_id: &str) -> i64 {
+        exchange_account(conn, sync_id, AuthKind::Device, "ana@CORP.EXAMPLE.COM")
+    }
+
+    /// An Exchange account that signs in as `auth_kind`, with `username`.
+    fn exchange_account(
+        conn: &Connection,
+        sync_id: &str,
+        auth_kind: AuthKind,
+        username: &str,
+    ) -> i64 {
         let id = repo::accounts::insert(
             conn,
             &repo::accounts::NewAccount {
@@ -3232,9 +3242,9 @@ mod tests {
                 display_name: None,
                 avatar_url: None,
                 provider: Provider::Generic,
-                auth_kind: AuthKind::Device,
+                auth_kind,
                 mail_protocol: MailProtocol::Exchange,
-                username: "ana@CORP.EXAMPLE.COM",
+                username,
                 jmap_url: "",
                 jmap_account_id: None,
                 ews_url: "https://mail.example.com/EWS/Exchange.asmx",
@@ -3291,6 +3301,56 @@ mod tests {
         );
         assert!(
             applied
+                .follow_ups
+                .iter()
+                .any(|follow_up| matches!(follow_up, FollowUp::RestartAccount(id) if *id == here)),
+            "{:?}",
+            applied.follow_ups
+        );
+    }
+
+    #[test]
+    fn an_account_signed_in_at_its_organizations_page_arrives_signed_out() {
+        let sync_id = "e7".repeat(16);
+        let id = sync_id_bytes(&sync_id).unwrap();
+        let there = testutil::conn();
+        let account = exchange_account(&there, &sync_id, AuthKind::Oauth2, "ana@example.com");
+        let config = repo::accounts::get_config(&there, account)
+            .unwrap()
+            .unwrap();
+        let body = account_body(&config, &Settings::default(), 0).unwrap();
+        assert_eq!(body["authKind"], "oauth2");
+
+        let conn = testutil::conn();
+        let applied = apply_incoming(
+            &conn,
+            id,
+            Incoming {
+                previous: None,
+                next: Some(entry(ACCOUNT, body)),
+            },
+        );
+        assert!(applied.accounts_changed);
+        let here: i64 = conn
+            .query_row(
+                "SELECT id FROM accounts WHERE sync_id = ?1",
+                params![sync_id],
+                |row| row.get(0),
+            )
+            .unwrap();
+        let account = repo::accounts::get(&conn, here).unwrap().unwrap();
+        // Its sign-in stays on the device that made it, so the account waits
+        // until the user signs in at the organization's page here too.
+        assert_eq!(
+            (
+                account.provider,
+                account.auth_kind,
+                account.sync_state.as_str()
+            ),
+            (Provider::Generic, AuthKind::Oauth2, "needs_reauth")
+        );
+        assert!(
+            !applied
                 .follow_ups
                 .iter()
                 .any(|follow_up| matches!(follow_up, FollowUp::RestartAccount(id) if *id == here)),
