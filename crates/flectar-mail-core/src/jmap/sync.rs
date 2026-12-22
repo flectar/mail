@@ -359,7 +359,7 @@ async fn actor(
             }
             caught_up(&ctx, config.id, started).await;
             crate::sync::engine::settle_waiting_rules(&ctx, config.id).await;
-            execute_actions(&ctx, &config, &connected).await?;
+            let actions_remaining = execute_actions(&ctx, &config, &connected).await?;
             // Scheduled mail the server holds: released, cancelled
             // elsewhere, or new from another device. Never fails a sync.
             if let Err(error) = super::held::reconcile(&ctx, &config, &connected).await {
@@ -375,16 +375,25 @@ async fn actor(
                 super::calendars::offer(&ctx, config.id, &connected, &mut calendars_offered)
                     .await;
             }
-            Ok::<ConnectedClient, CoreError>(connected)
+            Ok::<_, CoreError>((connected, actions_remaining))
         }
         .await;
         // The next check as the account's settings say, varied a little so
         // accounts don't check together; none when it checks only when asked.
         let interval = check_interval(&ctx.db, &config.settings).await;
         let (connected, delay) = match outcome {
-            Ok(connected) => {
+            Ok((connected, actions_remaining)) => {
                 backoff.reset();
                 ctx.pace.account(config.id).reached();
+                if actions_remaining {
+                    // The rest of a long queue goes on in passes of its own
+                    // at once. Without push, nothing else would start them
+                    // before the next check.
+                    ctx.bus.emit(CoreEvent::NetworkState { online: true });
+                    finish_waiters(&mut waiters, Ok(()));
+                    session = Some(connected);
+                    continue;
+                }
                 set_state(&ctx, config.id, "idle").await;
                 ctx.bus.emit(CoreEvent::NetworkState { online: true });
                 finish_waiters(&mut waiters, Ok(()));
@@ -3141,12 +3150,20 @@ async fn persist_bodies(ctx: &SyncCtx, account_id: i64, bodies: Vec<DownloadedBo
     Ok(())
 }
 
-async fn execute_actions(ctx: &SyncCtx, config: &AccountConfig, c: &ConnectedClient) -> Result<()> {
+/// Carries out the first of the account's due actions, up to a limit so that
+/// new mail gets its turn. Returns whether to go on with more that are due.
+async fn execute_actions(
+    ctx: &SyncCtx,
+    config: &AccountConfig,
+    c: &ConnectedClient,
+) -> Result<bool> {
+    const LIMIT: i64 = 20;
     let account_id = config.id;
     let actions = ctx
         .db
-        .read(move |conn| repo::actions::due(conn, account_id, now_ms(), 20))
+        .read(move |conn| repo::actions::due(conn, account_id, now_ms(), LIMIT))
         .await?;
+    let mut claimed = false;
     for action in actions {
         let action_id = action.id;
         if !ctx
@@ -3156,6 +3173,7 @@ async fn execute_actions(ctx: &SyncCtx, config: &AccountConfig, c: &ConnectedCli
         {
             continue;
         }
+        claimed = true;
         // A send can end held or cancelled, not only done.
         let outcome = if action.kind == "send" {
             super::held::send(ctx, config, c, &action).await
@@ -3241,7 +3259,11 @@ async fn execute_actions(ctx: &SyncCtx, config: &AccountConfig, c: &ConnectedCli
             }
         }
     }
-    Ok(())
+    Ok(claimed
+        && ctx
+            .db
+            .read(move |conn| repo::actions::has_due(conn, account_id, now_ms()))
+            .await?)
 }
 
 enum RemoteMessage {

@@ -7942,6 +7942,103 @@ fn push(changed: Value) -> jmap_client::event_source::Changes {
     }
 }
 
+/// An account that checks only when asked hears of none of its own changes,
+/// yet one wake carries out all of a long queue.
+#[tokio::test]
+async fn a_long_queue_goes_out_without_waiting_for_another_check() {
+    const QUEUED: usize = 45;
+    let (_dir, ctx, _) = fixture().await;
+    let unchanged = json!({
+        "created": [], "updated": [], "destroyed": [], "hasMoreChanges": false
+    });
+    let mock = MockJmap {
+        mailboxes: vec![mailbox("inbox-remote", "Inbox", Some("inbox"))],
+        emails: (0..QUEUED)
+            .map(|n| email(&format!("E{n}"), &format!("T{n}")))
+            .collect(),
+        changes: Some(unchanged.clone()),
+        mailbox_changes: Some(unchanged),
+        max_objects_in_get: 50,
+        ..MockJmap::default()
+    }
+    .start()
+    .await;
+    persist_session(&ctx, 1, &mock.connected).await.unwrap();
+    credentials::store_async(
+        ctx.credentials.clone(),
+        1,
+        Slot::Password,
+        "example-password".into(),
+    )
+    .await
+    .unwrap();
+    let mut config = ctx
+        .db
+        .read(|conn| Ok(repo::accounts::get_config(conn, 1)?.unwrap()))
+        .await
+        .unwrap();
+    config.settings.mail_history = MailHistory::All;
+    config.settings.check_interval = crate::models::CheckInterval::Manual;
+
+    let (commands, rx) = mpsc::channel(4);
+    let (_contacts, contacts_rx) = mpsc::channel(1);
+    let (_settings, settings) = watch::channel(config.settings.clone());
+    let (synced, first_pass) = oneshot::channel();
+    commands
+        .try_send(SyncCmd::SyncNow {
+            complete: Some(synced),
+        })
+        .unwrap();
+    let worker = tokio::spawn(actor(
+        ctx.clone(),
+        config,
+        rx,
+        settings,
+        FolderChecks::default(),
+        ContactRequests {
+            rx: contacts_rx,
+            waiting: Vec::new(),
+        },
+    ));
+    first_pass.await.unwrap().unwrap();
+
+    let queued = ctx
+        .db
+        .write(|conn| {
+            let messages = conn
+                .prepare("SELECT id FROM messages WHERE jmap_id IS NOT NULL")?
+                .query_map([], |row| row.get(0))?
+                .collect::<rusqlite::Result<Vec<i64>>>()?;
+            for &id in &messages {
+                repo::actions::enqueue(conn, 1, "star", Some(id), None, &json!({}), None)?;
+            }
+            Ok(messages.len())
+        })
+        .await
+        .unwrap();
+    assert_eq!(queued, QUEUED);
+    commands.try_send(SyncCmd::RunActions).unwrap();
+
+    let waiting = || {
+        ctx.db.read(|conn| {
+            Ok(conn.query_row(
+                "SELECT COUNT(*) FROM pending_actions WHERE state <> 'done'",
+                [],
+                |row| row.get::<_, i64>(0),
+            )?)
+        })
+    };
+    tokio::time::timeout(Duration::from_secs(20), async {
+        while waiting().await.unwrap() > 0 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the rest of the queue goes out");
+    worker.abort();
+    mock.task.abort();
+}
+
 #[tokio::test(start_paused = true)]
 async fn wakes_tell_whether_contacts_sync() {
     let (_dir, ctx, _) = fixture().await;
