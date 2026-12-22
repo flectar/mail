@@ -2457,7 +2457,7 @@ export component SettingsDialog inherits Rectangle {
                                         SettingsSelectRow {
                                             compact: root.compact;
                                             title: @tr("Read receipts");
-                                            description: @tr("When a sender asks to be notified that you read their message. Always send still asks when a request looks unusual.");
+                                            description: @tr("When a sender asks to be notified that you read their message. Always send still asks when a request looks unusual or the sender can't be confirmed.");
                                             choices: root.read-receipt-options;
                                             selected-index: root.read-receipt-index;
                                             title-color: root.body-text;
@@ -2483,7 +2483,7 @@ export component SettingsDialog inherits Rectangle {
                                         SettingsSelectRow {
                                             compact: root.compact;
                                             title: @tr("Add invitations to my calendar");
-                                            description: @tr("People you know are those you've emailed or saved as contacts.");
+                                            description: @tr("People you know are those you've emailed or saved as contacts, if Flectar Mail can confirm the sender. That isn't possible in every account.");
                                             choices: [@tr("From everyone"), @tr("Only from people I know"), @tr("Only when I answer")];
                                             selected-index: InvitationSettings.add == "everyone" ? 0
                                                 : InvitationSettings.add == "answered" ? 2 : 1;
