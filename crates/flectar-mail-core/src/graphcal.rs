@@ -178,6 +178,20 @@ async fn push_row(db: &Db, owner: Owner, token: &str, push: &PendingPush) -> Res
     Ok(())
 }
 
+/// Whether a new event of Outlook's can hold the event of `row` as it is.
+/// It is made without the series' changed occurrences, which would show the
+/// wrong days there, and Outlook doesn't know every rule.
+pub(crate) fn takes(row: &SyncRow) -> bool {
+    let raw = row.ical_raw.as_deref().unwrap_or_default();
+    !crate::calendar::changes_occurrences(raw)
+        && crate::calendar::editor::graph_recurrence_in(
+            row.event.rrule.as_deref(),
+            row.event.starts_at,
+            crate::calendar::editor::time_zone(raw, &row.ical_uid).as_deref(),
+        )
+        .is_ok()
+}
+
 /// The meeting link the body of `ev` has to have in Outlook. An event made
 /// here that has it in its texts alone needs no other copy of it.
 fn body_link(ev: &crate::models::CalendarEvent) -> Option<&str> {
