@@ -908,7 +908,7 @@ export component MailReadingPane inherits FocusScope {
         { id: "copy", title: @tr("Copy to…"), icon: Icons.copy, shortcut: Shortcuts.menu-text(Shortcuts.copy-to), group: 4, hidden: root.menu-draft },
         { id: "unsubscribe", title: @tr("Unsubscribe…"), icon: Icons.mail-x, group: 5, hidden: root.menu-draft || root.menu-local, disabled: !Unsubscribe.available },
         { id: "spam", title: @tr("Move to spam"), icon: Icons.alert, shortcut: Shortcuts.menu-text(Shortcuts.spam), group: 5, hidden: root.menu-draft || root.menu-local },
-        { id: "block", title: BlockSender.blocked ? @tr("Unblock sender") : @tr("Block sender…"), icon: Icons.ban, group: 5, hidden: root.menu-draft || root.menu-local, disabled: !BlockSender.available },
+        { id: "block", title: BlockSender.blocked ? @tr("Unblock sender") : @tr("Block sender…"), icon: Icons.ban, group: 5, hidden: root.menu-draft || root.menu-local || !BlockSender.offered, disabled: !BlockSender.available },
         { id: "rule", title: @tr("Create rule…"), icon: Icons.list-filter-plus, group: 5, hidden: root.menu-draft || root.menu-local },
         { id: root.trash_view ? "delete_permanently" : "trash", title: root.trash_view ? @tr("Delete permanently…") : @tr("Move to trash"), icon: Icons.trash, shortcut: Shortcuts.menu-text(Shortcuts.trash), group: 6, destructive: true },
     ];

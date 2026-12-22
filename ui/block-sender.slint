@@ -3,6 +3,9 @@
 export global BlockSender {
     // The open message has a sender who can be blocked.
     in property <bool> available;
+    // Blocking them would act on the mailbox it is in, which one that others
+    // use too is left out of.
+    in property <bool> offered: true;
     // Its sender is blocked already.
     in property <bool> blocked;
     // Where the dialog is: "" (closed), "confirm" or "working".

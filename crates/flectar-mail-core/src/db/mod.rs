@@ -1112,6 +1112,16 @@ pub(crate) mod testutil {
         .unwrap();
     }
 
+    /// Makes account `id` a mailbox shared with another account.
+    pub fn share_account(c: &Connection, id: i64) {
+        c.execute(
+            "UPDATE accounts SET settings_json = json_set(settings_json,
+                 '$.connection.oauthLoginEmail', 'owner@test.dev') WHERE id = ?1",
+            [id],
+        )
+        .unwrap();
+    }
+
     /// One incoming message in its own thread; returns (thread_id, message_id).
     pub fn seed_message(
         c: &Connection,

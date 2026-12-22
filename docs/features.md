@@ -599,8 +599,13 @@ time to apply.
 A shared mailbox opens for mail only. Its calendar, Teams meetings, automatic
 replies and OneDrive storage aren't available in Flectar Mail, as Microsoft
 would reach the Outlook account's own instead. Set its automatic replies in
-Outlook on the web, after opening it with **Open another mailbox**. Rules sort
-its mail on this device, and Outlook doesn't run them.
+Outlook on the web, after opening it with **Open another mailbox**. Rules made
+for it sort its mail on this device, and Outlook doesn't run them.
+
+Others use a shared mailbox too, so what Flectar Mail does by itself in all
+your accounts leaves it alone. [Rules](#rules) for all accounts don't sort its
+mail, mail from [senders you block](#blocking-senders) stays in its inbox, and
+**Clean up** doesn't empty its Trash and Junk.
 
 When the Outlook account needs to sign in again, so do its shared mailboxes.
 **Reconnect** on either card signs in the Outlook account, and the shared
@@ -1463,11 +1468,12 @@ unsubscribe, since answering spam tells its sender that the address is read.
 ## Blocking senders
 
 **Block sender…** in a message's menu asks first, then sends that address's
-mail to Spam in every account. What is in an inbox now moves there, with Undo,
-and Flectar Mail moves their new mail there as it receives it, without a
-notification. The list is kept in Flectar Mail, not by your mail provider, so
-other apps can show their new mail in the inbox until Flectar Mail checks for
-mail. Flectar Mail Sync keeps the list the same on all your devices.
+mail to Spam in every account but the [shared mailboxes](#shared-mailboxes).
+What is in an inbox now moves there, with Undo, and Flectar Mail moves their
+new mail there as it receives it, without a notification. The list is kept in
+Flectar Mail, not by your mail provider, so other apps can show their new mail
+in the inbox until Flectar Mail checks for mail. Flectar Mail Sync keeps the
+list the same on all your devices.
 
 **Unblock sender** in the same menu, or **Unblock** in Settings → Contacts →
 Blocked senders, stops it. Mail already in Spam stays there.
@@ -1483,7 +1489,9 @@ match a regular expression. The rule then moves, labels, stars, archives,
 trashes or junks the mail, marks it read, or shows it under Important, Other or
 another category, where the conversation stays. Accounts that keep a message in
 several folders, such as JMAP accounts, can copy it too. Moving mail out of the
-Inbox ends the rules for it, and **Stop here** ends them after any rule.
+Inbox ends the rules for it, and **Stop here** ends them after any rule. A rule
+is for one account or for all of them but the
+[shared mailboxes](#shared-mailboxes).
 
 **Run on Inbox…** in the editor runs a rule on the mail already in an Inbox. It
 first says how many messages the rule matches there, and Undo takes it back.
@@ -1532,10 +1540,10 @@ made keep running beside them.
 
 Below the rules, **Clean up** empties Trash and Junk of mail that has been
 there for a week up to three months, as you choose. The time counts from when a
-message went into the folder, not from when it arrived, and starred mail and
-scheduled messages stay. Flectar Mail deletes such mail for good while it's
-open. Gmail and Outlook.com already empty both folders after 30 days on their
-own.
+message went into the folder, not from when it arrived, and starred mail,
+scheduled messages and the mail of [shared mailboxes](#shared-mailboxes) stay.
+Flectar Mail deletes such mail for good while it's open. Gmail and Outlook.com
+already empty both folders after 30 days on their own.
 
 ## Importance
 

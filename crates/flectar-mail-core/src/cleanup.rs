@@ -4,11 +4,13 @@
 //! (`messages.folder_since`, `message_folders.since`): the time a message
 //! arrived stays the same through moves (RFC 9051 section 2.3.3, RFC 8621
 //! `receivedAt`), and by it an old message would go as soon as it was
-//! thrown away. Starred mail stays. The app empties the folders while it
-//! runs, as no rule on a server can look at how long mail has sat anywhere.
+//! thrown away. Starred mail stays, and so does the mail of shared mailboxes,
+//! which others use too. The app empties the folders while it runs, as no
+//! rule on a server can look at how long mail has sat anywhere.
 
 use crate::Core;
 use crate::db::repo;
+use crate::db::repo::accounts::IS_SHARED;
 use crate::error::Result;
 use crate::models::{ActionKind, now_ms, roles};
 use crate::sync::engine::SyncCmd;
@@ -35,9 +37,10 @@ pub(crate) fn old_mail(
     before: i64,
     limit: usize,
 ) -> Result<Vec<(i64, i64)>> {
-    let mut stmt = conn.prepare(
+    let mut stmt = conn.prepare(&format!(
         "SELECT m.id, m.thread_id FROM messages m
          WHERE m.thread_id IS NOT NULL AND m.is_starred = 0
+           AND m.account_id NOT IN (SELECT a.id FROM accounts a WHERE {IS_SHARED})
            AND ((EXISTS (SELECT 1 FROM folders f WHERE f.id = m.folder_id AND f.role = ?1)
                  AND m.folder_since < ?2)
                 OR EXISTS (SELECT 1 FROM message_folders mf
@@ -49,8 +52,8 @@ pub(crate) fn old_mail(
            AND NOT EXISTS (SELECT 1 FROM mail_transfers t
                            WHERE t.source_message_id = m.id AND t.stage IN ('fetch', 'upload'))
          ORDER BY m.id
-         LIMIT ?3",
-    )?;
+         LIMIT ?3"
+    ))?;
     let rows = stmt.query_map(
         params![role, before, i64::try_from(limit).unwrap_or(i64::MAX)],
         |row| Ok((row.get(0)?, row.get(1)?)),

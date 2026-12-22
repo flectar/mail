@@ -292,6 +292,7 @@ pub(super) fn apply_email(
     host.unsubscribe().set_available(email.can_unsubscribe);
     let block = host.block_sender();
     block.set_available(email.can_block);
+    block.set_offered(email.sender_blocked || !email.in_shared_mailbox);
     block.set_blocked(email.sender_blocked);
     crate::invitation::project(host, &email);
     crate::read_receipts::project(host, &email);

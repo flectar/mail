@@ -2299,6 +2299,9 @@ pub struct MessageDetail {
     pub send_error: Option<String>,
     /// It is in its account's spam folder, as a folder or a label.
     pub in_spam: bool,
+    /// Its account is a shared mailbox, whose mail blocking a sender leaves
+    /// alone, as others use it too.
+    pub in_shared_mailbox: bool,
     /// Its sender is blocked: their mail goes to Spam.
     pub sender_blocked: bool,
     /// The read receipt it asks for, when one may be sent and nothing has

@@ -140,6 +140,9 @@ pub struct MailMessage {
     pub can_unsubscribe: bool,
     /// Someone else sent the message, from an address that can be blocked.
     pub can_block: bool,
+    /// It is in a mailbox that others use too, where blocking its sender
+    /// does nothing.
+    pub in_shared_mailbox: bool,
     /// Its sender is blocked: their mail goes to Spam.
     pub sender_blocked: bool,
     /// The calendar the message carries, as the card above it shows it
@@ -212,6 +215,7 @@ impl MailMessage {
             remote_image_sender: None,
             can_unsubscribe: false,
             can_block: false,
+            in_shared_mailbox: false,
             sender_blocked: false,
             invitation: None,
             receipt: None,
@@ -5152,6 +5156,7 @@ fn summary_to_message(
         remote_image_sender: None,
         can_unsubscribe: false,
         can_block: false,
+        in_shared_mailbox: false,
         sender_blocked: false,
         invitation: None,
         receipt: None,
@@ -5288,6 +5293,7 @@ fn message_summary_to_message(
         remote_image_sender: None,
         can_unsubscribe: false,
         can_block: false,
+        in_shared_mailbox: false,
         sender_blocked: false,
         invitation: None,
         receipt: None,
@@ -5445,6 +5451,7 @@ fn detail_to_message(row: &MailMessage, message: &MessageDetail, body_loaded: bo
                 flectar_mail_core::unsubscribe::plan(header, false, true).is_some()
             }),
         can_block: !message.is_draft && !message.is_outgoing && message.from.email.contains('@'),
+        in_shared_mailbox: message.in_shared_mailbox,
         sender_blocked: message.sender_blocked,
         invitation: None,
         receipt: message
@@ -5730,6 +5737,7 @@ mod tests {
                 send_state: None,
                 send_error: None,
                 in_spam: false,
+                in_shared_mailbox: false,
                 sender_blocked: false,
                 receipt_request: None,
                 returned_receipts: Vec::new(),
