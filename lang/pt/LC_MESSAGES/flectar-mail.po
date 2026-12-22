@@ -3,7 +3,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: flectar-mail 0.1.0\n"
 "POT-Creation-Date: 2026-10-16 12:17+0000\n"
-"PO-Revision-Date: 2026-12-22 04:39+0000\n"
+"PO-Revision-Date: 2026-12-22 08:00+0000\n"
 "Last-Translator: MoeShinX <lajimao520@gmail.com>\n"
 "Language-Team: Portuguese <https://translate.flectar.com/projects/flectar-"
 "mail/mail/pt/>\n"
@@ -2213,7 +2213,7 @@ msgstr "Sincronização de contactos JMAP em pausa."
 
 #: ui/app.slint
 msgid "Could not update JMAP contacts sync: {}"
-msgstr ""
+msgstr "Não foi possível atualizar a sincronização de contactos JMAP: {}"
 
 #: ui/app.slint
 msgid "Contacts now sync over JMAP."
@@ -2989,7 +2989,7 @@ msgstr "Imagens remotas do corpo e favicons do remetente ativados."
 
 #: ui/app.slint
 msgid "Remote images blocked except for allowed senders."
-msgstr ""
+msgstr "Imagens remotas bloqueadas, exceto para remetentes permitidos."
 
 #: ui/app.slint
 msgid "Remote images blocked."
@@ -3334,47 +3334,50 @@ msgstr "Não foi possível desbloquear: {}"
 
 #: ui/app.slint
 msgid "You can allow up to {} senders and domains."
-msgstr ""
+msgstr "Pode permitir até {} remetentes e domínios."
 
 #: ui/app.slint
 msgid "Import allowed senders"
-msgstr ""
+msgstr "Importar remetentes permitidos"
 
 #: ui/app.slint
 msgid "Export allowed senders"
-msgstr ""
+msgstr "Exportar remetentes permitidos"
 
 #: ui/app.slint ui/remote-images.slint
 msgid "Allowed senders and domains"
-msgstr ""
+msgstr "Remetentes e domínios permitidos"
 
 #: ui/app.slint
 msgid "Could not import allowed senders: {}"
-msgstr ""
+msgstr "Não foi possível importar os remetentes permitidos: {}"
 
 #: ui/app.slint
 msgid "This file is too large for a list of allowed senders."
 msgstr ""
+"Este ficheiro é demasiado grande para uma lista de remetentes permitidos."
 
 #: ui/app.slint
 msgid "Choose a valid JSON list of allowed senders exported from Flectar Mail."
 msgstr ""
+"Escolha uma lista JSON válida de remetentes permitidos exportada do Flectar "
+"Mail."
 
 #: ui/app.slint
 msgid "No new senders or domains to add."
-msgstr ""
+msgstr "Sem novos remetentes ou domínios para adicionar."
 
 #: ui/app.slint
 msgid "Allowed senders exported."
-msgstr ""
+msgstr "Remetentes permitidos exportados."
 
 #: ui/app.slint
 msgid "Could not export allowed senders: {}"
-msgstr ""
+msgstr "Não foi possível exportar os remetentes permitidos: {}"
 
 #: ui/app.slint
 msgid "Could not save allowed senders: {}"
-msgstr ""
+msgstr "Não foi possível guardar os remetentes permitidos: {}"
 
 #: ui/app.slint
 msgid "Moved one message to the other account."
@@ -3953,7 +3956,7 @@ msgstr "A procurar a página de início de sessão da sua organização…"
 
 #: ui/app.slint
 msgid "Signing in as {}…"
-msgstr ""
+msgstr "A iniciar sessão como {}…"
 
 #: ui/app.slint
 msgid ""
@@ -4610,71 +4613,71 @@ msgstr "Executar regra"
 
 #: ui/app.slint
 msgid "Archive selected mail?"
-msgstr ""
+msgstr "Arquivar o correio selecionado?"
 
 #: ui/app.slint
 msgid "Move selected mail to Trash?"
-msgstr ""
+msgstr "Mover o correio selecionado para o Lixo?"
 
 #: ui/app.slint
 msgid "Move selected mail to Spam?"
-msgstr ""
+msgstr "Mover o correio selecionado para Spam?"
 
 #: ui/app.slint
 msgid "Permanently delete selected mail?"
-msgstr ""
+msgstr "Eliminar permanentemente o correio selecionado?"
 
 #: ui/app.slint
 msgid "Mark selected mail as read?"
-msgstr ""
+msgstr "Marcar o correio selecionado como lido?"
 
 #: ui/app.slint
 msgid "Mark selected mail as unread?"
-msgstr ""
+msgstr "Marcar o correio selecionado como não lido?"
 
 #: ui/app.slint
 msgid "Star selected mail?"
-msgstr ""
+msgstr "Marcar o correio selecionado com estrela?"
 
 #: ui/app.slint
 msgid "Remove stars from selected mail?"
-msgstr ""
+msgstr "Retirar as estrelas do correio selecionado?"
 
 #: ui/app.slint
 msgid "Copy selected mail to {}?"
-msgstr ""
+msgstr "Copiar o correio selecionado para {}?"
 
 #: ui/app.slint
 msgid "Add the label {} to selected mail?"
-msgstr ""
+msgstr "Adicionar a etiqueta {} ao correio selecionado?"
 
 #: ui/app.slint
 msgid "Move selected mail to {}?"
-msgstr ""
+msgstr "Mover o correio selecionado para {}?"
 
 #: ui/app.slint
 msgid "This affects one conversation in this list."
 msgid_plural "This affects {} conversations in this list."
-msgstr[0] ""
-msgstr[1] ""
+msgstr[0] "Isto afeta uma conversa nesta lista."
+msgstr[1] "Isto afeta {} conversas nesta lista."
 
 #: ui/app.slint
 msgid "This affects one message in this list."
 msgid_plural "This affects {} messages in this list."
-msgstr[0] ""
-msgstr[1] ""
+msgstr[0] "Isto afeta uma mensagem nesta lista."
+msgstr[1] "Isto afeta {} mensagens nesta lista."
 
 #: ui/app.slint
 msgid "This affects one conversation in {1}."
 msgid_plural "This affects {0} conversations in {1}."
-msgstr[0] ""
-msgstr[1] ""
+msgstr[0] "Isto afeta uma conversa em {1}."
+msgstr[1] "Isto afeta {0} conversas em {1}."
 
 #: ui/app.slint
 msgid "This affects one message in {1}."
 msgid_plural "This affects {0} messages in {1}."
-msgstr[0] ""
-msgstr[1] ""
+msgstr[0] "Isto afeta uma mensagem em {1}."
+msgstr[1] "Isto afeta {0} mensagens em {1}."
 
 #: ui/app.slint ui/components/rule-editor.slint
 #: ui/dialogs/unsubscribe-dialog.slint ui/shortcuts.slint
@@ -4694,11 +4697,11 @@ msgstr "Marcar como não lida"
 
 #: ui/app.slint
 msgid "Star"
-msgstr ""
+msgstr "Marcar com estrela"
 
 #: ui/app.slint
 msgid "Remove stars"
-msgstr ""
+msgstr "Retirar estrelas"
 
 #: ui/app.slint ui/components/agent-access-page.slint
 #: ui/components/email-composer.slint ui/components/selectable-text.slint
@@ -4713,7 +4716,7 @@ msgstr "Adicionar etiqueta"
 
 #: ui/app.slint
 msgid "Move"
-msgstr ""
+msgstr "Mover"
 
 #: ui/app.slint
 msgid "Replace changes made elsewhere?"
@@ -5071,23 +5074,25 @@ msgstr "{0}, emitido por {1}"
 #. A path's root, from the list of roots built into the app.
 #: ui/certificate-trust.slint
 msgid "{}, a root built into the app"
-msgstr ""
+msgstr "{}, uma raiz incorporada na aplicação"
 
 #. A path's root that the user imported in the account's settings.
 #: ui/certificate-trust.slint
 msgid "{}, a certificate imported for this account"
-msgstr ""
+msgstr "{}, um certificado importado para esta conta"
 
 #. Below the server's certificate when no path above it was found.
 #: ui/certificate-trust.slint
 msgid "The rest of the path couldn't be shown."
-msgstr ""
+msgstr "Não foi possível mostrar o resto do caminho."
 
 #. {} is the account's other server, as "SMTP smtp.example.com:465".
 #: ui/certificate-trust.slint
 msgid ""
 "Trusting it also covers {}, if that server presents this same certificate."
 msgstr ""
+"Confiar nele também abrange {}, se esse servidor apresentar este mesmo "
+"certificado."
 
 #: ui/certificate-trust.slint
 msgid "Don't trust"
@@ -5785,19 +5790,14 @@ msgid "Try now"
 msgstr "Tentar agora"
 
 #: ui/components/agent-access-page.slint
-#, fuzzy
-#| msgid ""
-#| "Let AI apps on this computer, such as a desktop assistant or a local "
-#| "model, read your mail through the Model Context Protocol (MCP). Flectar "
-#| "Mail runs no AI itself."
 msgid ""
 "Let AI apps on this device, such as an assistant or a local model, read your "
 "mail through the Model Context Protocol (MCP). Flectar Mail runs no AI "
 "itself."
 msgstr ""
-"Permita que as aplicações de IA neste computador, como um assistente de "
-"ambiente de trabalho ou um modelo local, leiam o seu correio através do "
-"Model Context Protocol (MCP). O Flectar Mail não executa IA própria."
+"Permita que as aplicações de IA neste dispositivo, como um assistente ou um "
+"modelo local, leiam o seu correio através do Model Context Protocol (MCP). O "
+"Flectar Mail não executa IA própria."
 
 #: ui/components/agent-access-page.slint
 msgid ""
@@ -5941,7 +5941,7 @@ msgstr "A aplicação que executa o seu agente."
 
 #: ui/components/agent-access-page.slint
 msgid "MCP app (Streamable HTTP)"
-msgstr ""
+msgstr "Aplicação MCP (Streamable HTTP)"
 
 #: ui/components/agent-access-page.slint
 msgid ""
@@ -5950,17 +5950,21 @@ msgid ""
 "Flectar Mail starts or AI agents are turned on, and only apps on this device "
 "can use it."
 msgstr ""
+"Utilize este endereço numa aplicação MCP neste dispositivo que suporte "
+"Streamable HTTP. Mantenha o Flectar Mail aberto enquanto um agente trabalha. "
+"O endereço muda sempre que o Flectar Mail arranca ou os agentes de IA são "
+"ativados, e apenas aplicações neste dispositivo o podem utilizar."
 
 #: ui/components/agent-access-page.slint
 msgid ""
 "The local MCP server couldn't start. Turn AI agents off and on to try again."
 msgstr ""
+"Não foi possível iniciar o servidor MCP local. Desative e ative os agentes "
+"de IA para tentar novamente."
 
 #: ui/components/agent-access-page.slint
-#, fuzzy
-#| msgid "Address books"
 msgid "Address for MCP apps"
-msgstr "Livros de endereços"
+msgstr "Endereço para aplicações MCP"
 
 #: ui/components/agent-access-page.slint
 msgid "Setup for the chosen app"
@@ -10601,7 +10605,7 @@ msgstr "Criar livro de endereços"
 
 #: ui/dialogs/folder-dialog.slint
 msgid "Create calendar"
-msgstr ""
+msgstr "Criar calendário"
 
 #: ui/dialogs/folder-dialog.slint
 msgid "Create folder"
@@ -12011,6 +12015,8 @@ msgid ""
 "The system decides how often Flectar Mail checks for new mail in the "
 "background, depending on how much you use it."
 msgstr ""
+"O sistema decide com que frequência o Flectar Mail procura novo correio em "
+"segundo plano, consoante a utilização que faz dele."
 
 #: ui/dialogs/settings-dialog.slint
 msgid ""
@@ -12161,11 +12167,11 @@ msgstr "Imagens remotas"
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Load images from all senders"
-msgstr ""
+msgstr "Carregar imagens de todos os remetentes"
 
 #: ui/dialogs/settings-dialog.slint
 msgid "allowed senders domains exceptions tracking pixels"
-msgstr ""
+msgstr "remetentes permitidos domínios exceções píxeis de rastreio"
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Links"
@@ -12306,6 +12312,14 @@ msgid ""
 "folder attachments save tabs conversations threads reduce motion animation "
 "accessibility text size font"
 msgstr ""
+"geral tema aspeto paleta ícone da aplicação dock barra de tarefas lançador "
+"idioma hora relógio 12 horas 24 horas área de trabalho disposição janela sem "
+"moldura barra de título motor de renderização privacidade imagens remotas "
+"remetentes permitidos domínios exceções sincronização agrupar mensagens data "
+"caixa de entrada bandeja segundo plano arranque iniciar sessão início de "
+"sessão transferência localização pasta anexos guardar separadores conversas "
+"tópicos reduzir movimento animação acessibilidade tamanho do texto tipo de "
+"letra"
 
 #: ui/dialogs/settings-dialog.slint
 msgid ""
@@ -12699,12 +12713,18 @@ msgid ""
 "When a sender asks to be notified that you read their message. Always send "
 "still asks when a request looks unusual or the sender can't be confirmed."
 msgstr ""
+"Quando um remetente pede para ser notificado de que leu a sua mensagem. «"
+"Sempre enviar» continua a perguntar quando um pedido parece invulgar ou o "
+"remetente não pode ser confirmado."
 
 #: ui/dialogs/settings-dialog.slint
 msgid ""
 "People you know are those you've emailed or saved as contacts, if Flectar "
 "Mail can confirm the sender. That isn't possible in every account."
 msgstr ""
+"As pessoas que conhece são aquelas com quem já trocou e-mails ou que guardou "
+"como contactos, se o Flectar Mail conseguir confirmar o remetente. Isso não "
+"é possível em todas as contas."
 
 #: ui/dialogs/settings-dialog.slint
 msgid "From everyone"
@@ -12727,6 +12747,9 @@ msgid ""
 "Includes sender icons and tracking pixels. When off, images load "
 "automatically only in mail from your allowed senders."
 msgstr ""
+"Inclui ícones do remetente e píxeis de rastreio. Quando desativado, as "
+"imagens só são carregadas automaticamente no correio dos seus remetentes "
+"permitidos."
 
 #. "utm_source" is part of web addresses; it stays as it is.
 #: ui/dialogs/settings-dialog.slint
@@ -14308,7 +14331,7 @@ msgstr ""
 
 #: ui/dialogs/settings-dialog.slint ui/views/onboarding-view.slint
 msgid "Sign in as {}"
-msgstr ""
+msgstr "Iniciar sessão como {}"
 
 #: ui/dialogs/settings-dialog.slint ui/views/onboarding-view.slint
 msgid "Sign in through your organization"
@@ -14594,15 +14617,17 @@ msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Remove all allowed senders?"
-msgstr ""
+msgstr "Remover todos os remetentes permitidos?"
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Images in their mail are blocked again on every device you sync."
 msgstr ""
+"As imagens no correio deles voltam a estar bloqueadas em todos os "
+"dispositivos que sincroniza."
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Remove all"
-msgstr ""
+msgstr "Remover tudo"
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Reset all shortcuts?"
@@ -15570,45 +15595,45 @@ msgstr "Em fila"
 #: ui/file-words.slint
 msgctxt "where a change to stored files stands"
 msgid "Preparing"
-msgstr ""
+msgstr "A preparar"
 
 #: ui/file-words.slint
 msgctxt "where a change to stored files stands"
 msgid "In progress"
-msgstr ""
+msgstr "Em curso"
 
 #: ui/file-words.slint
 msgctxt "where a change to stored files stands"
 msgid "Completed"
-msgstr ""
+msgstr "Concluído"
 
 #: ui/file-words.slint
 msgctxt "where a change to stored files stands"
 msgid "Needs review"
-msgstr ""
+msgstr "Requer revisão"
 
 #: ui/file-words.slint
 msgctxt "where a change to stored files stands"
 msgid "Failed"
-msgstr ""
+msgstr "Falhou"
 
 #: ui/file-words.slint
 msgctxt "where a change to stored files stands"
 msgid "Cancelled"
-msgstr ""
+msgstr "Cancelado"
 
 #: ui/file-words.slint
 msgctxt ""
 "a change to stored files in the list of transfers: its number, what it is, "
 "the file, and where it stands"
 msgid "#{0} · {1} · {2} · {3}"
-msgstr ""
+msgstr "#{0} · {1} · {2} · {3}"
 
 #: ui/file-words.slint
 msgctxt ""
 "a change's line in the list of transfers, then how much of it was sent"
 msgid "{0} · {1}"
-msgstr ""
+msgstr "{0} · {1}"
 
 #: ui/folder-roles.slint
 msgid ""
@@ -16053,7 +16078,7 @@ msgstr "Esta ligação é limitada."
 
 #: ui/older-encryption.slint
 msgid "{} offers only older encryption"
-msgstr ""
+msgstr "{} só oferece encriptação mais antiga"
 
 #: ui/older-encryption.slint
 msgid ""
@@ -16066,14 +16091,23 @@ msgid ""
 "only for this server. Flectar Mail switches back to current encryption by "
 "itself once the server supports it."
 msgstr ""
+"Este servidor não suporta a encriptação que o Flectar Mail exige "
+"normalmente. Oferece um tipo mais antigo, a troca de chaves DHE, que as "
+"normas atuais já não permitem porque um cliente geralmente não consegue "
+"verificar os seus parâmetros. O Flectar Mail verificou antecipadamente os "
+"parâmetros deste servidor. O seu correio e a sua palavra-passe continuam "
+"encriptados, inclusive contra alguém que venha a obter a chave privada do "
+"servidor, mas a ligação não tem algumas proteções da encriptação atual. "
+"Permita-o apenas para este servidor. O Flectar Mail volta automaticamente à "
+"encriptação atual quando o servidor a suportar."
 
 #: ui/older-encryption.slint
 msgid "Allow for this server"
-msgstr ""
+msgstr "Permitir para este servidor"
 
 #: ui/older-encryption.slint
 msgid "Servers allowed older encryption"
-msgstr ""
+msgstr "Servidores com encriptação mais antiga permitida"
 
 #: ui/older-encryption.slint
 msgid ""
@@ -16081,6 +16115,9 @@ msgid ""
 "allowed for them. Connections stay encrypted, without some protections of "
 "current encryption."
 msgstr ""
+"Estes servidores só suportam encriptação mais antiga (troca de chaves DHE), "
+"que permitiu para eles. As ligações continuam encriptadas, mas sem algumas "
+"proteções da encriptação atual."
 
 #: ui/read-receipts.slint
 msgid "{} asked to be notified when you read this message."
@@ -16114,63 +16151,70 @@ msgstr[1] "Mostrar mais {n} recibos"
 
 #: ui/remote-images.slint
 msgid "Always load images?"
-msgstr ""
+msgstr "Carregar sempre as imagens?"
 
 #: ui/remote-images.slint
 msgid "Allow images from this address across all your accounts."
-msgstr ""
+msgstr "Permitir imagens deste endereço em todas as suas contas."
 
 #: ui/remote-images.slint
 msgid ""
 "Allow just this address or everyone at {} across all your accounts. "
 "Subdomains stay blocked."
 msgstr ""
+"Permitir apenas este endereço ou todos em {} em todas as suas contas. Os "
+"subdomínios continuam bloqueados."
 
 #: ui/remote-images.slint
 msgid "Loading images can tell senders when you read their mail."
 msgstr ""
+"Carregar imagens pode informar os remetentes de quando lê o correio deles."
 
 #: ui/remote-images.slint
 msgid ""
 "Loading images can tell senders when you read their mail. Anyone can have an "
 "address at a shared domain."
 msgstr ""
+"Carregar imagens pode informar os remetentes de quando lê o correio deles. "
+"Qualquer pessoa pode ter um endereço num domínio partilhado."
 
 #: ui/remote-images.slint
 msgid "Only this address"
-msgstr ""
+msgstr "Apenas este endereço"
 
 #: ui/remote-images.slint
 msgid "Everyone at this domain"
-msgstr ""
+msgstr "Todos neste domínio"
 
 #: ui/remote-images.slint
 msgid "Senders and domains to add"
-msgstr ""
+msgstr "Remetentes e domínios a adicionar"
 
 #: ui/remote-images.slint
 msgid "Exact domain"
-msgstr ""
+msgstr "Domínio exato"
 
 #: ui/remote-images.slint
 msgid "Also allowed by domain"
-msgstr ""
+msgstr "Também permitido pelo domínio"
 
 #: ui/remote-images.slint
 msgid "Allowed senders ({})"
-msgstr ""
+msgstr "Remetentes permitidos ({})"
 
 #: ui/remote-images.slint
 msgid "Add this to your allowed senders?"
 msgid_plural "Add these {n} to your allowed senders?"
-msgstr[0] ""
-msgstr[1] ""
+msgstr[0] "Adicionar isto aos seus remetentes permitidos?"
+msgstr[1] "Adicionar estes {n} aos seus remetentes permitidos?"
 
 #: ui/remote-images.slint
 msgid ""
 "Allowed senders apply across all your accounts, and a domain allows every "
 "address there."
 msgstr ""
+"Os remetentes permitidos aplicam-se a todas as suas contas, e um domínio "
+"permite todos os endereços aí existentes."
 
 #: ui/remote-images.slint ui/shared-mailboxes.slint
 msgid "Add"
@@ -16181,6 +16225,8 @@ msgid ""
 "Allowed senders take effect when you turn off loading images from all "
 "senders."
 msgstr ""
+"Os remetentes permitidos entram em vigor quando desativar o carregamento de "
+"imagens de todos os remetentes."
 
 #: ui/remote-images.slint
 msgid ""
@@ -16188,32 +16234,38 @@ msgid ""
 "isn’t possible in every account. Mail in Spam and from blocked senders stays "
 "blocked."
 msgstr ""
+"As imagens só são carregadas quando o Flectar Mail consegue confirmar quem "
+"enviou a mensagem, o que não é possível em todas as contas. O correio em "
+"Spam e de remetentes bloqueados continua bloqueado."
 
 #: ui/remote-images.slint
 msgid ""
 "No allowed senders yet. Messages offer “Always load…” when Flectar Mail can "
 "confirm their sender, which isn’t possible in every account."
 msgstr ""
+"Ainda não há remetentes permitidos. As mensagens oferecem «Carregar sempre…» "
+"quando o Flectar Mail consegue confirmar o remetente, o que não é possível "
+"em todas as contas."
 
 #: ui/remote-images.slint
 msgid "Search senders"
-msgstr ""
+msgstr "Pesquisar remetentes"
 
 #: ui/remote-images.slint
 msgid "No matching senders or domains."
-msgstr ""
+msgstr "Sem remetentes ou domínios correspondentes."
 
 #: ui/remote-images.slint
 msgid "Import…"
-msgstr ""
+msgstr "Importar…"
 
 #: ui/remote-images.slint
 msgid "Export…"
-msgstr ""
+msgstr "Exportar…"
 
 #: ui/remote-images.slint
 msgid "Remove all…"
-msgstr ""
+msgstr "Remover tudo…"
 
 #: ui/shared-mailboxes.slint
 msgid ""
@@ -16237,6 +16289,9 @@ msgid ""
 "Type the address your server shares the mailbox under, such as a team's. The "
 "server must let this account change it and send from it."
 msgstr ""
+"Escreva o endereço sob o qual o seu servidor partilha a caixa de correio, "
+"como o de uma equipa. O servidor tem de permitir que esta conta o altere e "
+"envie a partir dele."
 
 #: ui/shared-mailboxes.slint
 msgid "Adding…"
@@ -16284,11 +16339,11 @@ msgstr "Verificar correio novo em todas as contas"
 
 #: ui/shortcuts.slint
 msgid "Previous message"
-msgstr ""
+msgstr "Mensagem anterior"
 
 #: ui/shortcuts.slint
 msgid "Next message"
-msgstr ""
+msgstr "Mensagem seguinte"
 
 #: ui/shortcuts.slint
 msgid "Open message"
@@ -16568,7 +16623,7 @@ msgstr "Mais ações de contacto"
 
 #: ui/views/contacts-view.slint
 msgid "Company directory…"
-msgstr ""
+msgstr "Diretório da empresa…"
 
 #: ui/views/contacts-view.slint
 msgid "Import contacts…"
@@ -17306,8 +17361,8 @@ msgstr "A sincronizar correio"
 #: ui/views/mail-list-pane.slint
 msgid "{} selected"
 msgid_plural "{} selected"
-msgstr[0] ""
-msgstr[1] ""
+msgstr[0] "{} selecionado"
+msgstr[1] "{} selecionados"
 
 #: ui/views/mail-list-pane.slint
 msgid "Archive selected message"
@@ -17430,7 +17485,7 @@ msgstr "A apresentar a mensagem…"
 #. A label: the addresses Reply sends an answer to.
 #: ui/views/mail-reading-pane.slint
 msgid "Reply to"
-msgstr ""
+msgstr "Responder a"
 
 #: ui/views/mail-reading-pane.slint
 msgid "Message from {}"
@@ -17469,21 +17524,23 @@ msgstr "para {}"
 msgid ""
 "Replies go to another domain, and the sender isn't verified. Reply to {}"
 msgstr ""
+"As respostas vão para outro domínio e o remetente não está verificado. "
+"Responder a {}"
 
 #. {} is one or more email addresses, separated by commas.
 #: ui/views/mail-reading-pane.slint
 msgid "Replies go to {}"
-msgstr ""
+msgstr "As respostas vão para {}"
 
 #. {} is one or more email addresses, separated by commas.
 #: ui/views/mail-reading-pane.slint
 msgid "Replies go to another domain: {}"
-msgstr ""
+msgstr "As respostas vão para outro domínio: {}"
 
 #. {} is one or more email addresses, separated by commas.
 #: ui/views/mail-reading-pane.slint
 msgid "Reply to {}"
-msgstr ""
+msgstr "Responder a {}"
 
 #: ui/views/mail-reading-pane.slint
 msgid "Copy email address"
@@ -17666,10 +17723,12 @@ msgstr "Recarregar mensagem"
 msgid ""
 "This message couldn't be downloaded. Check the connection and try again."
 msgstr ""
+"Não foi possível transferir esta mensagem. Verifique a ligação e tente "
+"novamente."
 
 #: ui/views/mail-reading-pane.slint
 msgid "This message couldn't be downloaded."
-msgstr ""
+msgstr "Não foi possível transferir esta mensagem."
 
 #: ui/views/mail-reading-pane.slint
 msgid "Remote images were blocked to protect your privacy."
@@ -17681,11 +17740,11 @@ msgstr "Carregar imagens"
 
 #: ui/views/mail-reading-pane.slint
 msgid "Always load…"
-msgstr ""
+msgstr "Carregar sempre…"
 
 #: ui/views/mail-reading-pane.slint
 msgid "Always load images…"
-msgstr ""
+msgstr "Carregar sempre as imagens…"
 
 #: ui/views/mail-reading-pane.slint
 msgid "Loading image…"
@@ -17772,7 +17831,7 @@ msgstr "Ligação: {}"
 #. Under an Outlook message file, which opens as the message it holds.
 #: ui/views/mail-reading-pane.slint
 msgid "Open to see the message inside."
-msgstr ""
+msgstr "Abra para ver a mensagem que contém."
 
 #. Under a winmail.dat attachment, which opens as the files inside it.
 #: ui/views/mail-reading-pane.slint
@@ -17841,11 +17900,11 @@ msgstr "Fechar pastas"
 
 #: ui/views/onboarding-view.slint
 msgid "Continue in your browser"
-msgstr ""
+msgstr "Continuar no seu navegador"
 
 #: ui/views/onboarding-view.slint
 msgid "Choose your email provider"
-msgstr ""
+msgstr "Escolha o seu fornecedor de e-mail"
 
 #: ui/views/onboarding-view.slint
 msgid "Continue with Gmail"
@@ -17853,15 +17912,15 @@ msgstr "Continuar com o Gmail"
 
 #: ui/views/onboarding-view.slint
 msgid "Use a Gmail app password"
-msgstr ""
+msgstr "Utilizar uma palavra-passe de aplicação do Gmail"
 
 #: ui/views/onboarding-view.slint
 msgid "Continue with Outlook or Microsoft 365"
-msgstr ""
+msgstr "Continuar com Outlook ou Microsoft 365"
 
 #: ui/views/onboarding-view.slint
 msgid "Set up Outlook or Microsoft 365"
-msgstr ""
+msgstr "Configurar Outlook ou Microsoft 365"
 
 #: ui/views/onboarding-view.slint
 msgid "Connect another provider"
@@ -17869,17 +17928,19 @@ msgstr "Ligar outro fornecedor"
 
 #: ui/views/onboarding-view.slint
 msgid "Sync with another device"
-msgstr ""
+msgstr "Sincronizar com outro dispositivo"
 
 #: ui/views/onboarding-view.slint
 msgid "Connect Gmail"
-msgstr ""
+msgstr "Ligar o Gmail"
 
 #: ui/views/onboarding-view.slint
 msgid ""
 "Use an app password created in your Google Account. Keep your regular Google "
 "password private."
 msgstr ""
+"Utilize uma palavra-passe de aplicação criada na sua Conta Google. Mantenha "
+"a sua palavra-passe normal da Google em segredo."
 
 #: ui/views/onboarding-view.slint
 msgid "Connect using JMAP for mail sync and sending."
@@ -17902,10 +17963,12 @@ msgstr ""
 #: ui/views/onboarding-view.slint
 msgid "Enter your email address to look up IMAP and SMTP settings."
 msgstr ""
+"Introduza o seu endereço de e-mail para procurar as definições de IMAP e "
+"SMTP."
 
 #: ui/views/onboarding-view.slint
 msgid "How to get an app password"
-msgstr ""
+msgstr "Como obter uma palavra-passe de aplicação"
 
 #: ui/views/onboarding-view.slint
 msgid "Username (defaults to email)"
@@ -17913,7 +17976,7 @@ msgstr "Nome de utilizador (predefinido: e-mail)"
 
 #: ui/views/onboarding-view.slint
 msgid "Google app password"
-msgstr ""
+msgstr "Palavra-passe de aplicação do Google"
 
 #: ui/views/onboarding-view.slint
 msgid "Server address (optional)"

@@ -4,7 +4,7 @@ msgstr ""
 "Project-Id-Version: flectar-mail 0.1.0\n"
 "POT-Creation-Date: 2026-10-16 12:17+0000\n"
 "PO-Revision-Date: 2026-12-22 08:00+0000\n"
-"Last-Translator: Lukas Zlesak <lzlesak@gmail.com>\n"
+"Last-Translator: MoeShinX <lajimao520@gmail.com>\n"
 "Language-Team: Czech <https://translate.flectar.com/projects/flectar-mail/"
 "mail/cs/>\n"
 "Language: cs\n"
@@ -880,10 +880,8 @@ msgid "(untitled event)"
 msgstr "(událost bez názvu)"
 
 #: ui/app.slint
-#, fuzzy
-#| msgid "Remove email"
 msgid "Recovered mail"
-msgstr "Odebrat e-mail"
+msgstr "Obnovená pošta"
 
 #: ui/app.slint
 msgctxt "title of a collapsible section in a message"
@@ -1206,10 +1204,8 @@ msgid "Read a message"
 msgstr "Přečtení zprávy"
 
 #: ui/app.slint
-#, fuzzy
-#| msgid "Forward as attachment"
 msgid "Saved an attachment"
-msgstr "Přeposlat jako přílohu"
+msgstr "Příloha byla uložena"
 
 #: ui/app.slint
 msgid "Read a conversation"
@@ -1557,10 +1553,8 @@ msgid "Could not save the corners: {}"
 msgstr "Rohy se nepodařilo uložit: {}"
 
 #: ui/app.slint
-#, fuzzy
-#| msgid "Could not save the rule: {}"
 msgid "Could not save the look: {}"
-msgstr "Pravidlo se nepodařilo uložit: {}"
+msgstr "Vzhled se nepodařilo uložit: {}"
 
 #: ui/app.slint
 msgid "Could not save the sidebar: {}"
@@ -1841,10 +1835,8 @@ msgid "This email link is too long to open."
 msgstr "Tento odkaz v e-mailu je příliš dlouhý na to, aby šel otevřít."
 
 #: ui/app.slint
-#, fuzzy
-#| msgid "This email link is too long to open."
 msgid "Too many email links are waiting to open."
-msgstr "Tento odkaz v e-mailu je příliš dlouhý na to, aby šel otevřít."
+msgstr "Příliš mnoho e-mailových odkazů čeká na otevření."
 
 #: ui/app.slint
 msgid "The email link will open when you close this message."
@@ -1903,36 +1895,28 @@ msgid "Message ready."
 msgstr "Zpráva je připravena."
 
 #: ui/app.slint
-#, fuzzy
-#| msgid "Corners updated for this session."
 msgid "Close behavior updated for this session."
-msgstr "Rohy byly aktualizovány pro toto sezení."
+msgstr "Chování při zavření bylo pro tuto relaci aktualizováno."
 
 #: ui/app.slint
 msgid "Saving close behavior…"
 msgstr "Ukládání chování při zavírání…"
 
 #: ui/app.slint
-#, fuzzy
-#| msgid "Tabs preference updated for this session."
 msgid "Icon preference updated for this session."
-msgstr "Předvolba pro panely byla pro tuto relaci aktualizována."
+msgstr "Předvolba ikony byla pro tuto relaci aktualizována."
 
 #: ui/app.slint
 msgid "Startup changes require local mail data."
 msgstr "Změny při spuštění vyžadují lokální poštovní data."
 
 #: ui/app.slint
-#, fuzzy
-#| msgid "Link preference saved."
 msgid "Icon preference saved."
-msgstr "Preference odkazů uložena."
+msgstr "Předvolba ikony byla uložena."
 
 #: ui/app.slint
-#, fuzzy
-#| msgid "Could not save tray icon preference: {}"
 msgid "Could not save icon preference: {}"
-msgstr "Nepodařilo se uložit předvolbu pro ikonu v oznamovací oblasti: {}"
+msgstr "Předvolbu ikony se nepodařilo uložit: {}"
 
 #: ui/app.slint
 msgid "Flectar Mail will start in the background when you sign in."
@@ -3005,10 +2989,8 @@ msgid "Remote body images and sender favicons enabled."
 msgstr "Vzdálené obrázky v těle zprávy a favicony odesílatelů jsou povoleny."
 
 #: ui/app.slint
-#, fuzzy
-#| msgid "Remote images were blocked to protect your privacy."
 msgid "Remote images blocked except for allowed senders."
-msgstr "Vzdálené obrázky byly zablokovány v zájmu ochrany vašeho soukromí."
+msgstr "Vzdálené obrázky jsou zablokované s výjimkou povolených odesílatelů."
 
 #: ui/app.slint
 msgid "Remote images blocked."
@@ -3960,24 +3942,17 @@ msgid "Discovering JMAP and checking capabilities…"
 msgstr "Zjišťování JMAP a kontrola možností…"
 
 #: ui/app.slint
-#, fuzzy
-#| msgid "Looking up the calendar server for {}…"
 msgid "Looking for the Exchange server of {}…"
-msgstr "Hledání kalendářového serveru pro {}…"
+msgstr "Hledání serveru Exchange pro {}…"
 
 #: ui/app.slint
 msgid "Signing in to Exchange…"
 msgstr "Přihlašování do služby Exchange…"
 
 #: ui/app.slint
-#, fuzzy
-#| msgid ""
-#| "No calendar server was found for {}. Your provider's help pages give its "
-#| "address."
 msgid "No Exchange server was found for {}. Enter its server address."
 msgstr ""
-"Pro {} nebyl nalezen žádný kalendářový server. Jeho adresu najdete na "
-"stránkách nápovědy vašeho poskytovatele."
+"Pro {} nebyl nalezen žádný server Exchange. Zadejte jeho adresu serveru."
 
 #: ui/app.slint
 msgid ""
@@ -4252,90 +4227,65 @@ msgid "Loading message…"
 msgstr "Načítání zprávy…"
 
 #: ui/app.slint
-#, fuzzy
-#| msgid "Uploading… {}%"
 msgctxt "a file's transfer, then how much of it is done"
 msgid "Uploading · {} of {}"
-msgstr "Nahrávání… {} %"
+msgstr "Nahrávání · {} z {}"
 
 #: ui/app.slint
-#, fuzzy
-#| msgid "Uploading… {}%"
 msgctxt "a file's transfer, then how much of it is done"
 msgid "Uploading · {}"
-msgstr "Nahrávání… {} %"
+msgstr "Nahrávání · {}"
 
 #: ui/app.slint
-#, fuzzy
-#| msgid "Download {}"
 msgctxt "a file's transfer, then how much of it is done"
 msgid "Downloading · {} of {}"
-msgstr "Stáhnout {}"
+msgstr "Stahování · {} z {}"
 
 #: ui/app.slint
-#, fuzzy
-#| msgid "Download {}"
 msgctxt "a file's transfer, then how much of it is done"
 msgid "Downloading · {}"
-msgstr "Stáhnout {}"
+msgstr "Stahování · {}"
 
 #: ui/app.slint
-#, fuzzy
-#| msgid "One message · {1} of {2}"
-#| msgid_plural "{0} messages · {1} of {2}"
 msgctxt "a file's transfer, then how much of it is done"
 msgid "Copying · {} of {}"
-msgstr "Jedna zpráva · {1} z {2}"
+msgstr "Kopírování · {} z {}"
 
 #: ui/app.slint
-#, fuzzy
-#| msgid "Now · {}"
 msgctxt "a file's transfer, then how much of it is done"
 msgid "Copying · {}"
-msgstr "Nyní · {}"
+msgstr "Kopírování · {}"
 
 #: ui/app.slint
-#, fuzzy
-#| msgid "One message · {1} of {2}"
-#| msgid_plural "{0} messages · {1} of {2}"
 msgctxt "a file's transfer, then how much of it is done"
 msgid "Working · {} of {}"
-msgstr "Jedna zpráva · {1} z {2}"
+msgstr "Zpracování · {} z {}"
 
 #: ui/app.slint
-#, fuzzy
-#| msgid "Now · {}"
 msgctxt "a file's transfer, then how much of it is done"
 msgid "Working · {}"
-msgstr "Nyní · {}"
+msgstr "Zpracování · {}"
 
 #: ui/app.slint
-#, fuzzy
-#| msgid "Attachments from synchronized messages will appear here."
 msgid "{n} attachment · synchronized mail"
 msgid_plural "{n} attachments · synchronized mail"
-msgstr[0] "Zde se objeví přílohy synchronizovaných zpráv."
-msgstr[1] "Zde se objeví přílohy synchronizovaných zpráv."
-msgstr[2] "Zde se objeví přílohy synchronizovaných zpráv."
+msgstr[0] "{n} příloha · synchronizovaná pošta"
+msgstr[1] "{n} přílohy · synchronizovaná pošta"
+msgstr[2] "{n} příloh · synchronizovaná pošta"
 
 #: ui/app.slint
-#, fuzzy
-#| msgid "Enter a new name for this folder."
 msgid "{n} item · search covers this folder"
 msgid_plural "{n} items · search covers this folder"
-msgstr[0] "Zadejte nový název této složky."
-msgstr[1] "Zadejte nový název této složky."
-msgstr[2] "Zadejte nový název této složky."
+msgstr[0] "{n} položka · hledání pokrývá tuto složku"
+msgstr[1] "{n} položky · hledání pokrývá tuto složku"
+msgstr[2] "{n} položek · hledání pokrývá tuto složku"
 
 #: ui/app.slint
-#, fuzzy
-#| msgid "{n} minute"
-#| msgid_plural "{n} minutes"
 msgid "{n} item"
 msgid_plural "{n} items"
-msgstr[0] "{n} minuta"
-msgstr[1] "{n} minuty"
-msgstr[2] "{n} minut"
+msgstr[0] "{n} položka"
+msgstr[1] "{n} položky"
+msgstr[2] "{n} položek"
 
 #: ui/app.slint
 msgid "Queued operation #{}. Reconnect and review it in Transfers."
@@ -4373,36 +4323,28 @@ msgid "File is available offline."
 msgstr "Soubor je k dispozici offline."
 
 #: ui/app.slint
-#, fuzzy
-#| msgid "Until downloaded"
 msgid "File downloaded."
-msgstr "Dokud není stažena"
+msgstr "Soubor byl stažen."
 
 #: ui/app.slint
 msgid "Export cancelled; the cached file is still available."
 msgstr "Export byl zrušen; soubor v mezipaměti je stále k dispozici."
 
 #: ui/app.slint
-#, fuzzy
-#| msgid "Until downloaded"
 msgid "File uploaded."
-msgstr "Dokud není stažena"
+msgstr "Soubor byl nahrán."
 
 #: ui/app.slint
-#, fuzzy
-#| msgid "This event was cancelled"
 msgid "File selection cancelled."
-msgstr "Tato událost byla zrušena"
+msgstr "Výběr souboru byl zrušen."
 
 #: ui/app.slint
 msgid "File copied to the selected storage space."
 msgstr "Soubor byl zkopírován do vybraného úložného prostoru."
 
 #: ui/app.slint
-#, fuzzy
-#| msgid "Label updated."
 msgid "File updated."
-msgstr "Štítek byl aktualizován."
+msgstr "Soubor byl aktualizován."
 
 #: ui/app.slint
 msgid ""
@@ -4413,10 +4355,8 @@ msgstr ""
 "dokončení změny na straně serveru."
 
 #: ui/app.slint
-#, fuzzy
-#| msgid "Contact storage is still starting. Try again shortly."
 msgid "Mail is still starting. Try again shortly."
-msgstr "Úložiště kontaktů se stále spouští. Zkuste to znovu za chvíli."
+msgstr "Pošta se stále spouští. Zkuste to znovu za chvíli."
 
 #: ui/app.slint
 msgid "Enter file sizes as whole bytes between 0 and 4294967295."
@@ -4444,102 +4384,74 @@ msgstr ""
 "soubor zobrazit v místní aplikaci, stáhněte si jej."
 
 #: ui/app.slint
-#, fuzzy
-#| msgid "New mail notifications"
 msgid "No sharing notifications."
-msgstr "Oznámení o nové poště"
+msgstr "Žádná oznámení o sdílení."
 
 #: ui/app.slint
-#, fuzzy
-#| msgid "Accessed"
 msgctxt "a change to who may use a shared file"
 msgid "Access removed"
-msgstr "Přístup"
+msgstr "Přístup odebrán"
 
 #: ui/app.slint
-#, fuzzy
-#| msgid "Server mail settings updated."
 msgctxt "a change to who may use a shared file"
 msgid "Permissions updated"
-msgstr "Nastavení pošty na serveru byla aktualizována."
+msgstr "Oprávnění aktualizována"
 
 #: ui/app.slint
-#, fuzzy
-#| msgid "Available labels"
 msgctxt "an email attachment in Files"
 msgid "Available offline"
-msgstr "Dostupné štítky"
+msgstr "Dostupné offline"
 
 #: ui/app.slint
-#, fuzzy
-#| msgid "Download location"
 msgctxt "an email attachment in Files"
 msgid "Downloads on demand"
-msgstr "Umístění stahování"
+msgstr "Stahuje se na vyžádání"
 
 #: ui/app.slint
-#, fuzzy
-#| msgid "Created"
 msgctxt "a stored file's details, then a date"
 msgid "Created: {}"
-msgstr "Vytvořeno"
+msgstr "Vytvořeno: {}"
 
 #: ui/app.slint
-#, fuzzy
-#| msgid "Modified"
 msgctxt "a stored file's details, then a date"
 msgid "Modified: {}"
-msgstr "Změněno"
+msgstr "Změněno: {}"
 
 #: ui/app.slint
-#, fuzzy
-#| msgid "Accessed"
 msgctxt "a stored file's details, then a date"
 msgid "Accessed: {}"
-msgstr "Přístup"
+msgstr "Přístup: {}"
 
 #: ui/app.slint
-#, fuzzy
-#| msgid "Profile: {}"
 msgctxt ""
 "a stored file's details, then the folder's role on the server, such as trash"
 msgid "Role: {}"
-msgstr "Profil: {}"
+msgstr "Role: {}"
 
 #: ui/app.slint
-#, fuzzy
-#| msgid "Executable"
 msgctxt "a stored file's details"
 msgid "Executable: Yes"
-msgstr "Spustitelný"
+msgstr "Spustitelný: Ano"
 
 #: ui/app.slint
-#, fuzzy
-#| msgid "Executable"
 msgctxt "a stored file's details"
 msgid "Executable: No"
-msgstr "Spustitelný"
+msgstr "Spustitelný: Ne"
 
 #: ui/app.slint
-#, fuzzy
-#| msgid "Subscribe"
 msgctxt "a stored file's details"
 msgid "Subscribed: Yes"
-msgstr "Předplatit"
+msgstr "Odebíráno: Ano"
 
 #: ui/app.slint
-#, fuzzy
-#| msgid "Subscribe"
 msgctxt "a stored file's details"
 msgid "Subscribed: No"
-msgstr "Předplatit"
+msgstr "Odebíráno: Ne"
 
 #: ui/app.slint
-#, fuzzy
-#| msgid "Sharing…"
 msgctxt "a stored file's details, before who it is shared with"
 msgid "Sharing:"
-msgstr "Sdílení…"
+msgstr "Sdílení:"
 
 #: ui/app.slint
 msgctxt "a stored file's details"
@@ -4547,11 +4459,9 @@ msgid "No sharing details returned"
 msgstr "Nebyly vráceny žádné podrobnosti o sdílení"
 
 #: ui/app.slint
-#, fuzzy
-#| msgid "File properties"
 msgctxt "a stored file's details, before the properties its server keeps"
 msgid "WebDAV properties:"
-msgstr "Vlastnosti souboru"
+msgstr "Vlastnosti WebDAV:"
 
 #: ui/app.slint ui/components/workspace-navigation.slint
 #: ui/dialogs/settings-dialog.slint ui/tray.slint
@@ -4727,58 +4637,40 @@ msgid "Run rule"
 msgstr "Spustit pravidlo"
 
 #: ui/app.slint
-#, fuzzy
-#| msgid "Archive selected message"
 msgid "Archive selected mail?"
-msgstr "Archivovat vybranou zprávu"
+msgstr "Archivovat vybranou poštu?"
 
 #: ui/app.slint
-#, fuzzy
-#| msgid "Move to Trash?"
 msgid "Move selected mail to Trash?"
-msgstr "Přesunout do Koše?"
+msgstr "Přesunout vybranou poštu do Koše?"
 
 #: ui/app.slint
-#, fuzzy
-#| msgid "Delete email template?"
 msgid "Move selected mail to Spam?"
-msgstr "Smazat šablonu e-mailu?"
+msgstr "Přesunout vybranou poštu do spamu?"
 
 #: ui/app.slint
-#, fuzzy
-#| msgid "Permanently delete the selected conversations from Trash?"
 msgid "Permanently delete selected mail?"
-msgstr "Trvale smazat vybrané konverzace z Koše?"
+msgstr "Trvale smazat vybranou poštu?"
 
 #: ui/app.slint
-#, fuzzy
-#| msgid "Mark all as read?"
 msgid "Mark selected mail as read?"
-msgstr "Označit vše jako přečtené?"
+msgstr "Označit vybranou poštu jako přečtenou?"
 
 #: ui/app.slint
-#, fuzzy
-#| msgid "Mark all as read?"
 msgid "Mark selected mail as unread?"
-msgstr "Označit vše jako přečtené?"
+msgstr "Označit vybranou poštu jako nepřečtenou?"
 
 #: ui/app.slint
-#, fuzzy
-#| msgid "Delete mail"
 msgid "Star selected mail?"
-msgstr "Smazat poštu"
+msgstr "Přidat hvězdičku k vybrané poště?"
 
 #: ui/app.slint
-#, fuzzy
-#| msgid "Remove from calendar"
 msgid "Remove stars from selected mail?"
-msgstr "Odebrat z kalendáře"
+msgstr "Odebrat hvězdičky z vybrané pošty?"
 
 #: ui/app.slint
-#, fuzzy
-#| msgid "Copy selected text"
 msgid "Copy selected mail to {}?"
-msgstr "Kopírovat vybraný text"
+msgstr "Zkopírovat vybranou poštu do {}?"
 
 #: ui/app.slint
 msgid "Add the label {} to selected mail?"
@@ -4789,40 +4681,32 @@ msgid "Move selected mail to {}?"
 msgstr "Přesunout vybrané zprávy do {}?"
 
 #: ui/app.slint
-#, fuzzy
-#| msgid "No conversations in this folder"
 msgid "This affects one conversation in this list."
 msgid_plural "This affects {} conversations in this list."
-msgstr[0] "V této složce nejsou žádné konverzace"
-msgstr[1] "V této složce nejsou žádné konverzace"
-msgstr[2] "V této složce nejsou žádné konverzace"
+msgstr[0] "Toto ovlivní jednu konverzaci v tomto seznamu."
+msgstr[1] "Toto ovlivní {} konverzace v tomto seznamu."
+msgstr[2] "Toto ovlivní {} konverzací v tomto seznamu."
 
 #: ui/app.slint
-#, fuzzy
-#| msgid "This message is in {}."
 msgid "This affects one message in this list."
 msgid_plural "This affects {} messages in this list."
-msgstr[0] "Tato zpráva je v jazyce {}."
-msgstr[1] "Tato zpráva je v jazyce {}."
-msgstr[2] "Tato zpráva je v jazyce {}."
+msgstr[0] "Toto ovlivní jednu zprávu v tomto seznamu."
+msgstr[1] "Toto ovlivní {} zprávy v tomto seznamu."
+msgstr[2] "Toto ovlivní {} zpráv v tomto seznamu."
 
 #: ui/app.slint
-#, fuzzy
-#| msgid "Could not open the conversation's window: {}"
 msgid "This affects one conversation in {1}."
 msgid_plural "This affects {0} conversations in {1}."
-msgstr[0] "Okno konverzace se nepodařilo otevřít: {}"
-msgstr[1] "Okno konverzace se nepodařilo otevřít: {}"
-msgstr[2] "Okno konverzace se nepodařilo otevřít: {}"
+msgstr[0] "Toto ovlivní jednu konverzaci v {1}."
+msgstr[1] "Toto ovlivní {0} konverzace v {1}."
+msgstr[2] "Toto ovlivní {0} konverzací v {1}."
 
 #: ui/app.slint
-#, fuzzy
-#| msgid "This message is in {}."
 msgid "This affects one message in {1}."
 msgid_plural "This affects {0} messages in {1}."
-msgstr[0] "Tato zpráva je v jazyce {}."
-msgstr[1] "Tato zpráva je v jazyce {}."
-msgstr[2] "Tato zpráva je v jazyce {}."
+msgstr[0] "Toto ovlivní jednu zprávu v {1}."
+msgstr[1] "Toto ovlivní {0} zprávy v {1}."
+msgstr[2] "Toto ovlivní {0} zpráv v {1}."
 
 #: ui/app.slint ui/components/rule-editor.slint
 #: ui/dialogs/unsubscribe-dialog.slint ui/shortcuts.slint
@@ -4841,16 +4725,12 @@ msgid "Mark as unread"
 msgstr "Označit jako nepřečtené"
 
 #: ui/app.slint
-#, fuzzy
-#| msgid "Starred"
 msgid "Star"
-msgstr "S hvězdičkou"
+msgstr "Přidat hvězdičku"
 
 #: ui/app.slint
-#, fuzzy
-#| msgid "Remove star"
 msgid "Remove stars"
-msgstr "Odebrat hvězdičku"
+msgstr "Odebrat hvězdičky"
 
 #: ui/app.slint ui/components/agent-access-page.slint
 #: ui/components/email-composer.slint ui/components/selectable-text.slint
@@ -4864,10 +4744,8 @@ msgid "Add label"
 msgstr "Přidat štítek"
 
 #: ui/app.slint
-#, fuzzy
-#| msgid "Move up"
 msgid "Move"
-msgstr "Přesunout nahoru"
+msgstr "Přesunout"
 
 #: ui/app.slint
 msgid "Replace changes made elsewhere?"
@@ -4910,10 +4788,8 @@ msgid "Run both"
 msgstr "Spustit obojí"
 
 #: ui/app.slint
-#, fuzzy
-#| msgid "{} · enter your password after import"
 msgid "Send your password to another site?"
-msgstr "{} · po importu zadejte své heslo"
+msgstr "Odeslat vaše heslo na jiný web?"
 
 #: ui/app.slint
 msgid ""
@@ -4930,26 +4806,20 @@ msgstr ""
 "svůj Exchange Server."
 
 #: ui/app.slint
-#, fuzzy
-#| msgid "Hide password"
 msgid "Send password"
-msgstr "Skrýt heslo"
+msgstr "Odeslat heslo"
 
 #: ui/app.slint
-#, fuzzy
-#| msgid "Don't remind me"
 msgid "Don't send"
-msgstr "Nepřipomínat"
+msgstr "Neodesílat"
 
 #: ui/app.slint
 msgid "Mailbox startup failed"
 msgstr "Spuštění poštovní schránky se nezdařilo"
 
 #: ui/app.slint
-#, fuzzy
-#| msgid "Start syncing"
 msgid "Starting over"
-msgstr "Začít synchronizovat"
+msgstr "Začíná se znovu"
 
 #: ui/app.slint ui/dialogs/store-damage-dialog.slint
 msgid "Repairing the mail database"
@@ -5057,10 +4927,8 @@ msgid "Repair"
 msgstr "Opravit"
 
 #: ui/app.slint ui/dialogs/store-damage-dialog.slint
-#, fuzzy
-#| msgid "Start date"
 msgid "Start over"
-msgstr "Datum zahájení"
+msgstr "Začít znovu"
 
 #: ui/app.slint
 msgid "Retry"
@@ -5099,49 +4967,34 @@ msgstr ""
 "pouze na serveru."
 
 #: ui/calendars.slint
-#, fuzzy
-#| msgid "Reading the folders…"
 msgid "Reading the calendars…"
-msgstr "Načítají se složky…"
+msgstr "Načítají se kalendáře…"
 
 #: ui/calendars.slint
-#, fuzzy
-#| msgid "Default"
 msgctxt "calendar"
 msgid "Default"
-msgstr "Výchozí"
+msgstr "Standardní"
 
 #: ui/calendars.slint
-#, fuzzy
-#| msgid "Show calendars"
 msgid "No calendars"
-msgstr "Zobrazit kalendáře"
+msgstr "Žádné kalendáře"
 
 #: ui/calendars.slint ui/dialogs/folder-dialog.slint
-#, fuzzy
-#| msgid "One calendar"
-#| msgid_plural "{n} calendars"
 msgid "New calendar"
-msgstr "Jeden kalendář"
+msgstr "Nový kalendář"
 
 #: ui/calendars.slint
-#, fuzzy
-#| msgid "Color"
 msgid "Color…"
-msgstr "Barva"
+msgstr "Barva…"
 
 #: ui/calendars.slint
-#, fuzzy
-#| msgid "Make default"
 msgctxt "calendar"
 msgid "Make default"
-msgstr "Nastavit jako výchozí"
+msgstr "Zvolit jako výchozí"
 
 #: ui/calendars.slint
-#, fuzzy
-#| msgid "Calendar"
 msgid "Calendar color"
-msgstr "Kalendář"
+msgstr "Barva kalendáře"
 
 #: ui/calendars.slint
 msgid "Choose the color “{}” shows in."
@@ -5175,17 +5028,12 @@ msgid "{0}, trusted {1}, new {2}"
 msgstr "{0}, důvěryhodný {1}, nový {2}"
 
 #: ui/certificate-trust.slint
-#, fuzzy
-#| msgid "Suggested"
 msgid "Trusted"
-msgstr "Navrhované"
+msgstr "Důvěryhodné"
 
 #: ui/certificate-trust.slint
-#, fuzzy
-#| msgctxt "category"
-#| msgid "News"
 msgid "New"
-msgstr "Novinky"
+msgstr "Nové"
 
 #: ui/certificate-trust.slint
 msgid "The certificate of {}:{} changed"
@@ -5226,10 +5074,8 @@ msgid "Issued for"
 msgstr "Vydáno pro"
 
 #: ui/certificate-trust.slint
-#, fuzzy
-#| msgid "Translation"
 msgid "Organization"
-msgstr "Překlad"
+msgstr "Organizace"
 
 #: ui/certificate-trust.slint
 msgid "Issued by"
@@ -5240,26 +5086,20 @@ msgid "Valid"
 msgstr "Platný"
 
 #: ui/certificate-trust.slint
-#, fuzzy
-#| msgid "to {}"
 msgid "{} to {}"
-msgstr "k {}"
+msgstr "{} až {}"
 
 #: ui/certificate-trust.slint
 msgid "SHA-256"
 msgstr "SHA-256"
 
 #: ui/certificate-trust.slint
-#, fuzzy
-#| msgid "Notifications"
 msgid "Certification path"
-msgstr "Oznámení"
+msgstr "Cesta certifikace"
 
 #: ui/certificate-trust.slint
-#, fuzzy
-#| msgid "{0}, dark {1}"
 msgid "{0}, issued by {1}"
-msgstr "{0}, tmavá {1}"
+msgstr "{0}, vydal {1}"
 
 #. A path's root, from the list of roots built into the app.
 #: ui/certificate-trust.slint
@@ -5268,10 +5108,8 @@ msgstr "{}, kořen vestavěný do aplikace"
 
 #. A path's root that the user imported in the account's settings.
 #: ui/certificate-trust.slint
-#, fuzzy
-#| msgid "Custom certificate added for this account."
 msgid "{}, a certificate imported for this account"
-msgstr "Pro tento účet byl přidán vlastní certifikát."
+msgstr "{}, certifikát importovaný pro tento účet"
 
 #. Below the server's certificate when no path above it was found.
 #: ui/certificate-trust.slint
@@ -5286,22 +5124,16 @@ msgstr ""
 "Důvěřování zahrnuje také {}, pokud daný server předloží tentýž certifikát."
 
 #: ui/certificate-trust.slint
-#, fuzzy
-#| msgid "Don't remind me"
 msgid "Don't trust"
-msgstr "Nepřipomínat"
+msgstr "Nedůvěřovat"
 
 #: ui/certificate-trust.slint
-#, fuzzy
-#| msgid "Custom server certificate…"
 msgid "Trust this certificate"
-msgstr "Vlastní certifikát serveru…"
+msgstr "Důvěřovat tomuto certifikátu"
 
 #: ui/certificate-trust.slint
-#, fuzzy
-#| msgid "Custom certificate added for this account."
 msgid "Trusted certificates for other names"
-msgstr "Pro tento účet byl přidán vlastní certifikát."
+msgstr "Důvěryhodné certifikáty pro jiná jména"
 
 #: ui/certificate-trust.slint
 msgid ""
@@ -5314,10 +5146,8 @@ msgstr ""
 "Novému certifikátu je zde nutné znovu udělit důvěru."
 
 #: ui/certificate-trust.slint
-#, fuzzy
-#| msgid "Unsubscribed from {}"
 msgid "Issued for {}"
-msgstr "Odhlášeno z {}"
+msgstr "Vydán pro {}"
 
 #: ui/certificate-trust.slint
 msgid "Issued for {0}, valid until {1}"
@@ -5980,19 +5810,14 @@ msgid "Try now"
 msgstr "Zkusit nyní"
 
 #: ui/components/agent-access-page.slint
-#, fuzzy
-#| msgid ""
-#| "Let AI apps on this computer, such as a desktop assistant or a local "
-#| "model, read your mail through the Model Context Protocol (MCP). Flectar "
-#| "Mail runs no AI itself."
 msgid ""
 "Let AI apps on this device, such as an assistant or a local model, read your "
 "mail through the Model Context Protocol (MCP). Flectar Mail runs no AI "
 "itself."
 msgstr ""
-"Umožněte aplikacím AI na tomto počítači, například asistentovi pro plochu "
-"nebo místnímu modelu, číst vaši poštu prostřednictvím Model Context Protocol "
-"(MCP). Flectar Mail sám žádnou AI nespouští."
+"Umožněte aplikacím AI na tomto zařízení, například asistentovi nebo místnímu "
+"modelu, číst vaši poštu prostřednictvím Model Context Protocol (MCP). "
+"Flectar Mail sám žádnou AI nespouští."
 
 #: ui/components/agent-access-page.slint
 msgid ""
@@ -6067,10 +5892,8 @@ msgstr ""
 "nedostupné."
 
 #: ui/components/agent-access-page.slint
-#, fuzzy
-#| msgid "Has attachments"
 msgid "Save attachments"
-msgstr "S přílohami"
+msgstr "Ukládat přílohy"
 
 #: ui/components/agent-access-page.slint
 msgid ""
@@ -7084,28 +6907,20 @@ msgid "Paragraph style"
 msgstr "Styl odstavce"
 
 #: ui/components/composer-actions.slint
-#, fuzzy
-#| msgid "Formatted text"
 msgid "Normal text"
-msgstr "Formátovaný text"
+msgstr "Běžný text"
 
 #: ui/components/composer-actions.slint
-#, fuzzy
-#| msgid "Heading: {}"
 msgid "Heading 1"
-msgstr "Nadpis: {}"
+msgstr "Nadpis 1"
 
 #: ui/components/composer-actions.slint
-#, fuzzy
-#| msgid "Heading: {}"
 msgid "Heading 2"
-msgstr "Nadpis: {}"
+msgstr "Nadpis 2"
 
 #: ui/components/composer-actions.slint
-#, fuzzy
-#| msgid "Heading: {}"
 msgid "Heading 3"
-msgstr "Nadpis: {}"
+msgstr "Nadpis 3"
 
 #: ui/components/composer-actions.slint
 msgid "Decrease indent"
@@ -7144,20 +6959,16 @@ msgid "Insert"
 msgstr "Vložit"
 
 #: ui/components/composer-actions.slint
-#, fuzzy
-#| msgid "Images"
 msgid "Image…"
-msgstr "Obrázky"
+msgstr "Obrázek…"
 
 #: ui/components/composer-actions.slint
 msgid "Horizontal line"
 msgstr "Vodorovná čára"
 
 #: ui/components/composer-actions.slint
-#, fuzzy
-#| msgid "Email templates"
 msgid "Email template…"
-msgstr "Šablony e-mailů"
+msgstr "Šablona e-mailu…"
 
 #: ui/components/composer-actions.slint ui/components/email-templates.slint
 msgid "Email templates"
@@ -7168,10 +6979,8 @@ msgid "Translate"
 msgstr "Přeložit"
 
 #: ui/components/composer-actions.slint
-#, fuzzy
-#| msgid "More options"
 msgid "More tools"
-msgstr "Další možnosti"
+msgstr "Další nástroje"
 
 #: ui/components/composer-actions.slint
 msgid "Bold"
@@ -7182,16 +6991,12 @@ msgid "Italic"
 msgstr "Kurzíva"
 
 #: ui/components/composer-actions.slint
-#, fuzzy
-#| msgid "Underline · Ctrl+U"
 msgid "Underline"
-msgstr "Podtržené · Ctrl+U"
+msgstr "Podtržení"
 
 #: ui/components/composer-actions.slint
-#, fuzzy
-#| msgid "Remove formatting · Ctrl+\\"
 msgid "Remove formatting"
-msgstr "Odebrat formátování · Ctrl+\\"
+msgstr "Odebrat formátování"
 
 #: ui/components/composer-actions.slint
 msgid "Formatted text"
@@ -7218,12 +7023,9 @@ msgid "Redo · Ctrl+Shift+Z"
 msgstr "Znovu provést · Ctrl+Shift+Z"
 
 #: ui/components/composer-actions.slint
-#, fuzzy
-#| msgctxt "two parts of a status line"
-#| msgid "{0} · {1}"
 msgctxt "an attached file's format, such as PDF, then its size"
 msgid "{0} · {1}"
-msgstr "{0} · {1}"
+msgstr "{0} – {1}"
 
 #: ui/components/composer-actions.slint
 msgctxt "an attached file without an extension, in capitals like PDF"
@@ -7282,13 +7084,11 @@ msgstr "Připomenout, pokud nepřijde odpověď"
 
 #. How many files are attached, then their size in all.
 #: ui/components/composer-actions.slint
-#, fuzzy
-#| msgid "{} · {}:1"
 msgid "{n} file · {0}"
 msgid_plural "{n} files · {0}"
-msgstr[0] "{} · {}:1"
-msgstr[1] "{} · {}:1"
-msgstr[2] "{} · {}:1"
+msgstr[0] "{n} soubor · {0}"
+msgstr[1] "{n} soubory · {0}"
+msgstr[2] "{n} souborů · {0}"
 
 #: ui/components/composer-actions.slint
 msgid "Save draft"
@@ -7463,16 +7263,12 @@ msgid "Directory"
 msgstr "Adresář"
 
 #: ui/components/composer-contact-menu.slint
-#, fuzzy
-#| msgid "Senders from other domains get no reply."
 msgid "Select {} from the company directory"
-msgstr "Odesílatelé z jiných domén odpověď nedostanou."
+msgstr "Vybrat {} z firemního adresáře"
 
 #: ui/components/composer-controls.slint
-#, fuzzy
-#| msgid "Email address"
 msgid "Edit address"
-msgstr "E-mailová adresa"
+msgstr "Upravit adresu"
 
 #: ui/components/composer-fields.slint ui/shortcuts.slint
 #: ui/views/mail-reading-pane.slint
@@ -7932,16 +7728,12 @@ msgid "Installed fonts"
 msgstr "Nainstalovaná písma"
 
 #: ui/components/font-picker.slint
-#, fuzzy
-#| msgid "Search for"
 msgid "Search fonts"
-msgstr "Hledat"
+msgstr "Hledat písma"
 
 #: ui/components/font-picker.slint
-#, fuzzy
-#| msgid "No matching folders"
 msgid "No matching fonts"
-msgstr "Žádné odpovídající složky"
+msgstr "Žádná odpovídající písma"
 
 #: ui/components/invitation-card.slint
 msgid "You sent this invitation"
@@ -8243,11 +8035,9 @@ msgid "Home"
 msgstr "Home"
 
 #: ui/components/kbd.slint
-#, fuzzy
-#| msgid "Enabled"
 msgctxt "Keyboard key"
 msgid "End"
-msgstr "Zapnuto"
+msgstr "End"
 
 #: ui/components/kbd.slint
 msgctxt "Keyboard key"
@@ -8260,11 +8050,9 @@ msgid "Page Down"
 msgstr "Page Down"
 
 #: ui/components/kbd.slint
-#, fuzzy
-#| msgid "Paused"
 msgctxt "Keyboard key"
 msgid "Pause"
-msgstr "Pozastaveno"
+msgstr "Pause"
 
 #: ui/components/kbd.slint
 msgctxt "Keyboard key"
@@ -8272,11 +8060,9 @@ msgid "Scroll Lock"
 msgstr "Scroll Lock"
 
 #: ui/components/kbd.slint
-#, fuzzy
-#| msgid "Print message"
 msgctxt "Keyboard key"
 msgid "Print Screen"
-msgstr "Vytisknout zprávu"
+msgstr "Print Screen"
 
 #: ui/components/mail-security-fields.slint
 msgid "Manage trusted certificate"
@@ -8554,10 +8340,8 @@ msgid "Add Outlook or Microsoft 365"
 msgstr "Přidat Outlook nebo Microsoft 365"
 
 #: ui/components/provider-button.slint
-#, fuzzy
-#| msgid "Includes tax. Cancel any time."
 msgid "Includes Exchange Online"
-msgstr "Včetně daně. Zrušit můžete kdykoli."
+msgstr "Zahrnuje Exchange Online"
 
 #: ui/components/rule-editor.slint
 msgctxt "rule field"
@@ -9024,33 +8808,27 @@ msgstr "nebo"
 
 #: ui/components/settings-components.slint
 msgid "{0}, no shortcut"
-msgstr ""
+msgstr "{0}, bez zkratky"
 
 #: ui/components/settings-components.slint ui/views/mail-list-pane.slint
 msgid "{}, {}"
 msgstr "{}, {}"
 
 #: ui/components/settings-components.slint
-#, fuzzy
-#| msgid "Single-key shortcuts"
 msgid "Change shortcut"
-msgstr "Jednoklávesové zkratky"
+msgstr "Změnit zkratku"
 
 #: ui/components/settings-components.slint ui/dialogs/shortcut-editor.slint
-#, fuzzy
-#| msgid "Shortcuts"
 msgid "No shortcut"
-msgstr "Zkratky"
+msgstr "Bez zkratky"
 
 #: ui/components/settings-components.slint ui/dialogs/shortcut-editor.slint
-#, fuzzy
-#| msgid "Reset this palette"
 msgid "Reset to default"
-msgstr "Obnovit tuto paletu"
+msgstr "Obnovit výchozí"
 
 #: ui/components/settings-components.slint
 msgid "Reset {} to default"
-msgstr ""
+msgstr "Obnovit {} na výchozí"
 
 #: ui/components/sidebar-controls.slint
 msgid "Mark all as read…"
@@ -9126,10 +8904,8 @@ msgid "Show in sidebar"
 msgstr "Zobrazit v postranním panelu"
 
 #: ui/components/sidebar-controls.slint ui/folder-refusals.slint
-#, fuzzy
-#| msgid "Couldn't check mail"
 msgid "Couldn't check this folder"
-msgstr "Poštu se nepodařilo zkontrolovat"
+msgstr "Tuto složku se nepodařilo zkontrolovat"
 
 #: ui/components/sidebar-controls.slint
 msgid "Collapse label"
@@ -9234,16 +9010,12 @@ msgid "Add account"
 msgstr "Přidat účet"
 
 #: ui/components/sidebar.slint
-#, fuzzy
-#| msgid "Same as all accounts"
 msgid "Collapse all accounts"
-msgstr "Stejně jako všechny účty"
+msgstr "Sbalit všechny účty"
 
 #: ui/components/sidebar.slint
-#, fuzzy
-#| msgid "Edit mail account"
 msgid "Expand all accounts"
-msgstr "Upravit poštovní účet"
+msgstr "Rozbalit všechny účty"
 
 #: ui/components/sidebar.slint
 msgid "{} label, {} account"
@@ -10109,17 +9881,13 @@ msgid "QR code for adding a device"
 msgstr "QR kód pro přidání zařízení"
 
 #: ui/device-sync.slint
-#, fuzzy
-#| msgid ""
-#| "On your other device, open Flectar Mail and choose Enter code, on the "
-#| "welcome screen or in Settings → Sync → Connect this device. Then type:"
 msgid ""
 "On your other device, choose Sync with another device on the welcome screen "
 "or go to Settings → Sync. Choose Enter code and type the code below."
 msgstr ""
-"Na druhém zařízení otevřete Flectar Mail a zvolte Zadat kód na uvítací "
-"obrazovce nebo v Nastavení → Synchronizace → Připojit toto zařízení. Poté "
-"zadejte:"
+"Na svém dalším zařízení zvolte na uvítací obrazovce Synchronizovat s jiným "
+"zařízením nebo přejděte do Nastavení → Synchronizace. Zvolte Zadat kód a "
+"zadejte níže uvedený kód."
 
 #: ui/device-sync.slint
 msgid ""
@@ -10170,16 +9938,12 @@ msgid "Use your recovery code"
 msgstr "Použít kód pro obnovení"
 
 #: ui/device-sync.slint
-#, fuzzy
-#| msgid ""
-#| "On your phone or other device, open Flectar Mail, go to Settings → Sync → "
-#| "Connect this device, and scan this code."
 msgid ""
 "On your other device, open Flectar Mail and go to Settings → Sync → Add a "
 "device."
 msgstr ""
-"V telefonu nebo jiném zařízení otevřete Flectar Mail, přejděte do Nastavení "
-"→ Synchronizace → Připojit toto zařízení a naskenujte tento kód."
+"Na svém dalším zařízení otevřete Flectar Mail a přejděte do Nastavení → "
+"Synchronizace → Přidat zařízení."
 
 #: ui/device-sync.slint
 msgid ""
@@ -10218,14 +9982,8 @@ msgid "The code expired. Get a new one on your other device."
 msgstr "Kód vypršel. Získejte nový na druhém zařízení."
 
 #: ui/device-sync.slint
-#, fuzzy
-#| msgid ""
-#| "No sync on this server uses these words. Check each word, and the server "
-#| "address."
 msgid "No sync uses these words. Check each word."
-msgstr ""
-"Na tomto serveru nepoužívá tato slova žádná synchronizace. Zkontrolujte "
-"každé slovo a adresu serveru."
+msgstr "Žádná synchronizace tato slova nepoužívá. Zkontrolujte každé slovo."
 
 #: ui/device-sync.slint
 msgid "That code didn't work. Check it, or get a new one on your other device."
@@ -10307,10 +10065,8 @@ msgid "EMAIL"
 msgstr "E-MAIL"
 
 #: ui/dialogs/calendar-details-dialog.slint
-#, fuzzy
-#| msgid "Send email"
 msgid "Open email"
-msgstr "Odeslat e-mail"
+msgstr "Otevřít e-mail"
 
 #: ui/dialogs/calendar-details-dialog.slint
 msgid "Your default reminders, from Settings."
@@ -10419,19 +10175,17 @@ msgid "ATTENDEES"
 msgstr "ÚČASTNÍCI"
 
 #: ui/dialogs/calendar-event-dialog.slint
-#, fuzzy
-#| msgid "Copy email address"
 msgid "Add people by email address"
-msgstr "Zkopírovat e-mailovou adresu"
+msgstr "Přidat lidi podle e-mailové adresy"
 
 #: ui/dialogs/calendar-event-dialog.slint
 msgid "Attendees"
-msgstr ""
+msgstr "Účastníci"
 
 #: ui/dialogs/calendar-event-dialog.slint
 msgid ""
 "Separate addresses with commas. Each attendee gets an invitation by email."
-msgstr ""
+msgstr "Adresy oddělte čárkami. Každý účastník dostane pozvánku e-mailem."
 
 #: ui/dialogs/calendar-event-dialog.slint
 msgid "Edit calendar event"
@@ -10564,62 +10318,52 @@ msgid "Keep editing"
 msgstr "Pokračovat v úpravách"
 
 #: ui/dialogs/company-directory-dialog.slint
-#, fuzzy
-#| msgid "Finish signing in in your browser."
 msgid "Copy the sign-in link and open it in your browser."
-msgstr "Dokončete přihlášení ve svém prohlížeči."
+msgstr "Zkopírujte přihlašovací odkaz a otevřete ho v prohlížeči."
 
 #: ui/dialogs/company-directory-dialog.slint
-#, fuzzy
-#| msgid "Finish signing in in your browser."
 msgid "Finish signing in with Microsoft in your browser."
-msgstr "Dokončete přihlášení ve svém prohlížeči."
+msgstr "Dokončete v prohlížeči přihlášení k Microsoftu."
 
 #: ui/dialogs/company-directory-dialog.slint
-#, fuzzy
-#| msgid "Updating Sent copy settings…"
 msgid "Updating directory access…"
-msgstr "Aktualizace nastavení kopie v Odeslané poště…"
+msgstr "Aktualizuje se přístup k adresáři…"
 
 #: ui/dialogs/company-directory-dialog.slint
 msgid ""
 "Microsoft denied directory access. Your organization may require "
 "administrator approval."
 msgstr ""
+"Microsoft zamítl přístup k adresáři. Vaše organizace může vyžadovat "
+"schválení správcem."
 
 #: ui/dialogs/company-directory-dialog.slint
-#, fuzzy
-#| msgid "Sign in again on this device to keep getting mail."
 msgid "Sign in again to search this directory."
-msgstr "Přihlaste se na tomto zařízení znovu, abyste dál dostávali poštu."
+msgstr "Pro vyhledávání v tomto adresáři se přihlaste znovu."
 
 #: ui/dialogs/company-directory-dialog.slint
 msgid "Connect to the internet to search the directory."
-msgstr ""
+msgstr "Pro vyhledávání v adresáři se připojte k internetu."
 
 #: ui/dialogs/company-directory-dialog.slint
 msgid "Microsoft is limiting requests. Try again later."
-msgstr ""
+msgstr "Microsoft omezuje požadavky. Zkuste to znovu později."
 
 #: ui/dialogs/company-directory-dialog.slint
-#, fuzzy
-#| msgid "Could not replace the recovery code: {}"
 msgid "Could not reach the company directory. Try again."
-msgstr "Kód pro obnovení se nepodařilo nahradit: {}"
+msgstr "Firemní adresář nebyl dostupný. Zkuste to znovu."
 
 #: ui/dialogs/company-directory-dialog.slint
 msgid "Save your current contact before adding another one."
-msgstr ""
+msgstr "Před přidáním dalšího kontaktu uložte svůj stávající kontakt."
 
 #: ui/dialogs/company-directory-dialog.slint
 msgid "Finish your current message before starting another one."
-msgstr ""
+msgstr "Před zahájením další zprávy dokončete svou stávající zprávu."
 
 #: ui/dialogs/company-directory-dialog.slint ui/dialogs/settings-dialog.slint
-#, fuzzy
-#| msgid "Company website"
 msgid "Company directory"
-msgstr "Webové stránky společnosti"
+msgstr "Firemní adresář"
 
 #: ui/dialogs/company-directory-dialog.slint
 msgid ""
@@ -10627,44 +10371,37 @@ msgid ""
 "sends the name or address you type to Microsoft after two characters. "
 "Results stay separate from saved contacts."
 msgstr ""
+"Vyhledávejte ve své organizaci v Kontaktech a při adresování pošty. Flectar "
+"Mail odešle jméno nebo adresu, kterou zadáte, Microsoftu po dvou znacích. "
+"Výsledky zůstávají oddělené od uložených kontaktů."
 
 #: ui/dialogs/company-directory-dialog.slint
-#, fuzzy
-#| msgid "Search by name or address"
 msgid "Search by name or email"
-msgstr "Hledat podle jména nebo adresy"
+msgstr "Hledat podle jména nebo e-mailu"
 
 #: ui/dialogs/company-directory-dialog.slint
-#, fuzzy
-#| msgid "Search on server"
 msgid "Search company directory"
-msgstr "Hledat na serveru"
+msgstr "Hledat ve firemním adresáři"
 
 #: ui/dialogs/company-directory-dialog.slint
-#, fuzzy
-#| msgid "Searching the server…"
 msgid "Searching the directory…"
-msgstr "Prohledává se server…"
+msgstr "Prohledává se adresář…"
 
 #: ui/dialogs/company-directory-dialog.slint
-#, fuzzy
-#| msgid "Select all messages on this page"
 msgid "No email addresses on this page."
-msgstr "Vybrat všechny zprávy na této stránce"
+msgstr "Na této stránce nejsou žádné e-mailové adresy."
 
 #: ui/dialogs/company-directory-dialog.slint
-#, fuzzy
-#| msgid "No conversation history"
 msgid "No matches in this directory."
-msgstr "Žádná historie konverzací"
+msgstr "V tomto adresáři nejsou žádné shody."
 
 #: ui/dialogs/company-directory-dialog.slint
 msgid "Enter at least two characters to find a colleague."
-msgstr ""
+msgstr "Pro nalezení kolegy zadejte alespoň dva znaky."
 
 #: ui/dialogs/company-directory-dialog.slint
 msgid "More matches are available. Refine your search."
-msgstr ""
+msgstr "K dispozici je více shod. Upřesněte hledání."
 
 #: ui/dialogs/company-directory-dialog.slint ui/dialogs/settings-dialog.slint
 msgid "Reconnect"
@@ -10672,19 +10409,15 @@ msgstr "Znovu připojit"
 
 #: ui/dialogs/company-directory-dialog.slint
 msgid "Enable directory search"
-msgstr ""
+msgstr "Povolit vyhledávání v adresáři"
 
 #: ui/dialogs/company-directory-dialog.slint
-#, fuzzy
-#| msgid "Saved to contacts."
 msgid "Add to contacts"
-msgstr "Uloženo do kontaktů."
+msgstr "Přidat do kontaktů"
 
 #: ui/dialogs/company-directory-dialog.slint
-#, fuzzy
-#| msgid "New email"
 msgid "Write email"
-msgstr "Nový e-mail"
+msgstr "Napsat e-mail"
 
 #: ui/dialogs/compose-dialog.slint
 msgid "Show the message"
@@ -10749,32 +10482,24 @@ msgid "Rename label"
 msgstr "Přejmenovat štítek"
 
 #: ui/dialogs/folder-dialog.slint
-#, fuzzy
-#| msgid "Rename and move"
 msgid "Rename address book"
-msgstr "Přejmenovávat a přesouvat"
+msgstr "Přejmenovat adresář"
 
 #: ui/dialogs/folder-dialog.slint
-#, fuzzy
-#| msgid "Remove calendar"
 msgid "Rename calendar"
-msgstr "Odebrat kalendář"
+msgstr "Přejmenovat kalendář"
 
 #: ui/dialogs/folder-dialog.slint
 msgid "Delete label?"
 msgstr "Smazat štítek?"
 
 #: ui/dialogs/folder-dialog.slint
-#, fuzzy
-#| msgid "New address-book entry"
 msgid "Delete address book?"
-msgstr "Nový záznam v adresáři"
+msgstr "Smazat adresář?"
 
 #: ui/dialogs/folder-dialog.slint
-#, fuzzy
-#| msgid "Default calendar"
 msgid "Delete calendar?"
-msgstr "Výchozí kalendář"
+msgstr "Smazat kalendář?"
 
 #: ui/dialogs/folder-dialog.slint
 msgid "Delete folder?"
@@ -10794,28 +10519,29 @@ msgid ""
 "Delete “{}” and its contacts from the server, for everyone it's shared with "
 "too? Contacts also in another address book stay there. This can't be undone."
 msgstr ""
+"Smazat „{}“ a jeho kontakty ze serveru, a to i pro všechny, s nimiž je "
+"sdílen? Kontakty, které jsou také v jiném adresáři, v něm zůstanou. Tuto "
+"akci nelze vrátit."
 
 #: ui/dialogs/folder-dialog.slint
-#, fuzzy
-#| msgid "Delete “{}” and its contents from this device? This can't be undone."
 msgid ""
 "Delete “{}” and its contacts from the server? Contacts also in another "
 "address book stay there. This can't be undone."
-msgstr "Smazat „{}“ a její obsah z tohoto zařízení? Tuto akci nelze vrátit."
+msgstr ""
+"Smazat „{}“ a jeho kontakty ze serveru? Kontakty, které jsou také v jiném "
+"adresáři, v něm zůstanou. Tuto akci nelze vrátit."
 
 #: ui/dialogs/folder-dialog.slint
-#, fuzzy
-#| msgid "Delete “{}” and its contents from this device? This can't be undone."
 msgid ""
 "Delete “{}” and its events from the server, for everyone it's shared with "
 "too? This can't be undone."
-msgstr "Smazat „{}“ a její obsah z tohoto zařízení? Tuto akci nelze vrátit."
+msgstr ""
+"Smazat „{}“ a jeho události ze serveru, a to i pro všechny, s nimiž je "
+"sdílen? Tuto akci nelze vrátit."
 
 #: ui/dialogs/folder-dialog.slint
-#, fuzzy
-#| msgid "Delete “{}” and its contents from this device? This can't be undone."
 msgid "Delete “{}” and its events from the server? This can't be undone."
-msgstr "Smazat „{}“ a její obsah z tohoto zařízení? Tuto akci nelze vrátit."
+msgstr "Smazat „{}“ a jeho události ze serveru? Tuto akci nelze vrátit."
 
 #: ui/dialogs/folder-dialog.slint
 msgid "Delete “{}” and its contents from this device? This can't be undone."
@@ -10830,16 +10556,12 @@ msgid "Rename this label in “{}”."
 msgstr "Přejmenovat tento štítek v „{}“."
 
 #: ui/dialogs/folder-dialog.slint
-#, fuzzy
-#| msgid "Enter a new name for this folder."
 msgid "Enter a new name for this address book."
-msgstr "Zadejte nový název této složky."
+msgstr "Zadejte nový název tohoto adresáře."
 
 #: ui/dialogs/folder-dialog.slint
-#, fuzzy
-#| msgid "Enter a new name for this folder."
 msgid "Enter a new name for this calendar."
-msgstr "Zadejte nový název této složky."
+msgstr "Zadejte nový název tohoto kalendáře."
 
 #: ui/dialogs/folder-dialog.slint
 msgid "Enter a new name for this folder."
@@ -10850,16 +10572,12 @@ msgid "Create a label in “{}”."
 msgstr "Vytvořit štítek v „{}“."
 
 #: ui/dialogs/folder-dialog.slint
-#, fuzzy
-#| msgid "Create a label in “{}”."
 msgid "Create an address book in “{}”."
-msgstr "Vytvořit štítek v „{}“."
+msgstr "Vytvořit adresář v „{}“."
 
 #: ui/dialogs/folder-dialog.slint
-#, fuzzy
-#| msgid "Create a label in “{}”."
 msgid "Create a calendar in “{}”."
-msgstr "Vytvořit štítek v „{}“."
+msgstr "Vytvořit kalendář v „{}“."
 
 #: ui/dialogs/folder-dialog.slint
 msgid "Mail in this folder is kept only on this device."
@@ -10878,16 +10596,12 @@ msgid "Create label"
 msgstr "Vytvořit štítek"
 
 #: ui/dialogs/folder-dialog.slint
-#, fuzzy
-#| msgid "New address-book entry"
 msgid "Create address book"
-msgstr "Nový záznam v adresáři"
+msgstr "Vytvořit adresář"
 
 #: ui/dialogs/folder-dialog.slint
-#, fuzzy
-#| msgid "Green calendar"
 msgid "Create calendar"
-msgstr "Zelený kalendář"
+msgstr "Vytvořit kalendář"
 
 #: ui/dialogs/folder-dialog.slint
 msgid "Create folder"
@@ -11107,19 +10821,14 @@ msgid "The settings file is too large."
 msgstr "Soubor s nastavením je příliš velký."
 
 #: ui/dialogs/import-dialog.slint
-#, fuzzy
-#| msgid ""
-#| "This is not a supported settings export or mail file. Choose a .k9s file, "
-#| "a Thunderbird profile export or prefs.js, a Flectar Mail backup, or mail "
-#| "saved as .mbox or .eml files."
 msgid ""
 "This is not a supported settings export or mail file. Choose a .k9s file, a "
 "Thunderbird profile export or prefs.js, a Flectar Mail backup, or mail saved "
 "as .mbox, .eml or .msg files."
 msgstr ""
-"Toto není podporovaný export nastavení ani poštovní soubor. Zvolte "
-"soubor .k9s, export profilu Thunderbird nebo prefs.js, zálohu aplikace "
-"Flectar Mail nebo poštu uloženou jako soubory .mbox či .eml."
+"Toto není podporovaný export nastavení ani poštovní soubor. Zvolte soubor "
+".k9s, export profilu Thunderbird nebo prefs.js, zálohu aplikace Flectar Mail "
+"nebo poštu uloženou jako soubory .mbox, .eml či .msg."
 
 #: ui/dialogs/import-dialog.slint
 msgid "The file is damaged: {}"
@@ -11311,12 +11020,6 @@ msgid "{} (default profile)"
 msgstr "{} (výchozí profil)"
 
 #: ui/dialogs/import-dialog.slint
-#, fuzzy
-#| msgid ""
-#| "Supported: Thunderbird for Android and K-9 Mail settings (.k9s), "
-#| "Thunderbird profile exports (.zip), profile folders and prefs.js, Flectar "
-#| "Mail backups (.json), and mail saved as .mbox or .eml files, in maildir "
-#| "folders, or in ZIP archives of them."
 msgid ""
 "Supported: Thunderbird for Android and K-9 Mail settings (.k9s), Thunderbird "
 "profile exports (.zip), profile folders and prefs.js, Flectar Mail backups "
@@ -11325,15 +11028,10 @@ msgid ""
 msgstr ""
 "Podporováno: nastavení Thunderbird for Android a K-9 Mail (.k9s), exporty "
 "profilů Thunderbird (.zip), složky profilů a prefs.js, zálohy aplikace "
-"Flectar Mail (.json) a pošta uložená jako soubory .mbox či .eml, ve složkách "
-"maildir nebo v jejich archivech ZIP."
+"Flectar Mail (.json) a pošta uložená jako soubory .mbox, .eml či .msg, ve "
+"složkách maildir nebo v jejich archivech ZIP."
 
 #: ui/dialogs/import-dialog.slint
-#, fuzzy
-#| msgid ""
-#| "Supported: Thunderbird for Android and K-9 Mail settings (.k9s), "
-#| "Thunderbird profile exports (.zip) and prefs.js, Flectar Mail backups "
-#| "(.json), and mail saved as .mbox or .eml files or in ZIP archives of them."
 msgid ""
 "Supported: Thunderbird for Android and K-9 Mail settings (.k9s), Thunderbird "
 "profile exports (.zip) and prefs.js, Flectar Mail backups (.json), and mail "
@@ -11341,7 +11039,7 @@ msgid ""
 msgstr ""
 "Podporováno: nastavení Thunderbird for Android a K-9 Mail (.k9s), exporty "
 "profilů Thunderbird (.zip) a prefs.js, zálohy aplikace Flectar Mail (.json) "
-"a pošta uložená jako soubory .mbox nebo .eml či v jejich archivech ZIP."
+"a pošta uložená jako soubory .mbox, .eml či .msg nebo v jejich archivech ZIP."
 
 #: ui/dialogs/import-dialog.slint
 msgid "Looking for accounts and mail…"
@@ -11603,17 +11301,16 @@ msgid "Sign-in settings"
 msgstr "Nastavení přihlášení"
 
 #: ui/dialogs/oauth-setup-dialog.slint
-#, fuzzy
-#| msgid "Use your own OAuth app registration for Outlook."
 msgid "Use your own OAuth app registration for Outlook or Microsoft 365."
-msgstr "Pro Outlook použijte vlastní registraci aplikace OAuth."
+msgstr ""
+"Použijte vlastní registraci aplikace OAuth pro Outlook nebo Microsoft 365."
 
 #: ui/dialogs/oauth-setup-dialog.slint
-#, fuzzy
-#| msgid "Use your own OAuth app registration for Gmail or Outlook."
 msgid ""
 "Use your own OAuth app registration for Gmail, Outlook or Microsoft 365."
-msgstr "Použijte vlastní registraci aplikace OAuth pro Gmail nebo Outlook."
+msgstr ""
+"Použijte vlastní registraci aplikace OAuth pro Gmail, Outlook nebo Microsoft "
+"365."
 
 #: ui/dialogs/oauth-setup-dialog.slint
 msgid "Google"
@@ -11764,6 +11461,9 @@ msgid ""
 "In Microsoft Entra, register a desktop app for Flectar Mail with http://"
 "localhost as its redirect URI. Leave the client secret blank."
 msgstr ""
+"V Microsoft Entra zaregistrujte desktopovou aplikaci pro Flectar Mail s "
+"http://localhost jako identifikátorem URI přesměrování. Tajný klíč klienta "
+"ponechte prázdný."
 
 #: ui/dialogs/oauth-setup-dialog.slint
 msgid "Package name"
@@ -11782,6 +11482,8 @@ msgid ""
 "If your Google Account supports app passwords, you can also connect Gmail "
 "over IMAP with an app password."
 msgstr ""
+"Pokud váš účet Google podporuje hesla aplikací, můžete Gmail připojit také "
+"přes IMAP pomocí hesla aplikace."
 
 #: ui/dialogs/oauth-setup-dialog.slint
 msgid "To use your own Google Cloud project, sign the app with your own key."
@@ -12009,10 +11711,8 @@ msgid "System"
 msgstr "Systém"
 
 #: ui/dialogs/settings-dialog.slint
-#, fuzzy
-#| msgid "Show tray icon"
 msgid "Show menu bar icon"
-msgstr "Zobrazit ikonu v oznamovací oblasti"
+msgstr "Zobrazit ikonu v panelu nabídek"
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Show tray icon"
@@ -12136,7 +11836,7 @@ msgstr "30 sekund"
 #: ui/dialogs/settings-dialog.slint
 msgctxt "font"
 msgid "Installed font"
-msgstr ""
+msgstr "Nainstalované písmo"
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Important mail"
@@ -12307,16 +12007,12 @@ msgstr ""
 "minut a méně často, když je Váš telefon nečinný."
 
 #: ui/dialogs/settings-dialog.slint
-#, fuzzy
-#| msgid ""
-#| "iOS decides how often Flectar Mail checks for new mail in the background, "
-#| "so notifications can arrive late."
 msgid ""
 "The system decides how often Flectar Mail checks for new mail in the "
 "background, depending on how much you use it."
 msgstr ""
-"iOS určuje, jak často aplikace Flectar Mail kontroluje novou poštu na "
-"pozadí, takže oznámení mohou dorazit pozdě."
+"Systém rozhoduje, jak často Flectar Mail kontroluje novou poštu na pozadí, "
+"podle toho, jak moc ho používáte."
 
 #: ui/dialogs/settings-dialog.slint
 msgid ""
@@ -12349,7 +12045,7 @@ msgstr "Vzhled zpráv"
 #. A setting's name: the design the app is drawn in.
 #: ui/dialogs/settings-dialog.slint
 msgid "Look"
-msgstr ""
+msgstr "Vzhled"
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Interface"
@@ -12410,11 +12106,11 @@ msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Include Spam and Trash in account unread counts"
-msgstr ""
+msgstr "Zahrnout Spam a Koš do počtů nepřečtených u účtu"
 
 #: ui/dialogs/settings-dialog.slint
 msgid "spam trash unread count collapsed account badge exclude"
-msgstr ""
+msgstr "spam koš nepřečtené počet sbalený účet odznak vyloučit"
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Inbox behavior"
@@ -12465,14 +12161,12 @@ msgid "Remote images"
 msgstr "Vzdálené obrázky"
 
 #: ui/dialogs/settings-dialog.slint
-#, fuzzy
-#| msgid "send new messages from account sender address"
 msgid "Load images from all senders"
-msgstr "odesílat nové zprávy z účet adresa odesílatele"
+msgstr "Načítat obrázky od všech odesílatelů"
 
 #: ui/dialogs/settings-dialog.slint
 msgid "allowed senders domains exceptions tracking pixels"
-msgstr ""
+msgstr "povolení odesílatelé domény výjimky sledovací pixely"
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Links"
@@ -12492,7 +12186,7 @@ msgstr "Odesílat nové zprávy z"
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Installed font"
-msgstr ""
+msgstr "Nainstalované písmo"
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Write in a new window"
@@ -12603,14 +12297,6 @@ msgid "Download location"
 msgstr "Umístění stahování"
 
 #: ui/dialogs/settings-dialog.slint
-#, fuzzy
-#| msgid ""
-#| "general theme appearance palette app icon dock taskbar launcher language "
-#| "time clock 12-hour 24-hour workspace layout window frameless title bar "
-#| "renderer privacy remote images sync group messages date inbox tray "
-#| "background startup sign in login download location folder attachments "
-#| "save tabs conversations threads reduce motion animation accessibility "
-#| "text size font"
 msgid ""
 "general theme appearance palette app icon dock taskbar launcher language "
 "time clock 12-hour 24-hour workspace layout window frameless title bar "
@@ -12621,10 +12307,10 @@ msgid ""
 msgstr ""
 "obecné motiv vzhled paleta ikona aplikace dock hlavní panel spouštěč jazyk "
 "čas hodiny 12hodinový 24hodinový pracovní prostor rozložení okno bez rámu "
-"záhlaví vykreslování soukromí vzdálené obrázky synchronizace seskupení "
-"zprávy datum doručená pošta oznamovací oblast pozadí spuštění přihlášení "
-"stahování umístění složka přílohy ukládání karty konverzace vlákna omezit "
-"pohyb animace přístupnost velikost textu písmo"
+"záhlaví vykreslování soukromí vzdálené obrázky povolení odesílatelé domény "
+"výjimky synchronizace seskupení zprávy datum doručená pošta oznamovací "
+"oblast pozadí spuštění přihlášení stahování umístění složka přílohy ukládání "
+"karty konverzace vlákna omezit pohyb animace přístupnost velikost textu písmo"
 
 #: ui/dialogs/settings-dialog.slint
 msgid ""
@@ -12643,10 +12329,8 @@ msgid "Connect Google Contacts"
 msgstr "Připojit Kontakty Google"
 
 #: ui/dialogs/settings-dialog.slint
-#, fuzzy
-#| msgid "Connect Google Contacts"
 msgid "Connect Outlook Contacts"
-msgstr "Připojit Kontakty Google"
+msgstr "Připojit Kontakty Outlook"
 
 #: ui/dialogs/settings-dialog.slint
 msgid ""
@@ -12689,10 +12373,6 @@ msgstr ""
 "shrnout odpovědi psaní korektura prompty"
 
 #: ui/dialogs/settings-dialog.slint
-#, fuzzy
-#| msgid ""
-#| "notifications alerts sounds desktop new mail unread count badge app icon "
-#| "dock taskbar background app refresh low power mode battery saver"
 msgid ""
 "notifications alerts sounds desktop new mail unread count badge app icon "
 "dock taskbar background app refresh low power mode battery saver window new "
@@ -12700,19 +12380,16 @@ msgid ""
 msgstr ""
 "oznámení upozornění zvuky plocha nová pošta nepřečtené počet odznak ikona "
 "aplikace dock hlavní panel pozadí obnovování obsahu režim nízké spotřeby "
-"šetřič baterie"
+"šetřič baterie okno nové okno konverzace"
 
 #: ui/dialogs/settings-dialog.slint
-#, fuzzy
-#| msgid ""
-#| "shortcuts keyboard keys compose search archive spam junk trash delete "
-#| "navigation messages reading find zoom caret tabs"
 msgid ""
 "shortcuts keyboard keys change customize rebind reset compose search archive "
 "spam junk trash delete navigation messages reading find zoom caret tabs"
 msgstr ""
-"klávesové zkratky klávesnice klávesy psaní hledání archiv spam nevyžádaná "
-"koš smazat navigace zprávy čtení najít zvětšení kurzor karty"
+"zkratky klávesnice klávesy změnit přizpůsobit předefinovat obnovit napsat "
+"hledat archiv spam nevyžádaná koš smazat navigace zprávy čtení najít "
+"zvětšení kurzor karty"
 
 #: ui/dialogs/settings-dialog.slint
 msgid ""
@@ -12831,16 +12508,22 @@ msgid ""
 "Omarchy shows the colors of the system's theme, with square corners and "
 "sidebar icons of one color."
 msgstr ""
+"Omarchy zobrazuje barvy systémového motivu, s hranatými rohy a "
+"jednobarevnými ikonami postranního panelu."
 
 #: ui/dialogs/settings-dialog.slint
 msgid "This look couldn't start. Install Flectar Mail again to repair it."
 msgstr ""
+"Tento vzhled se nepodařilo spustit. Nainstalujte Flectar Mail znovu, abyste "
+"ho opravili."
 
 #: ui/dialogs/settings-dialog.slint
 msgid ""
 "Flectar Mail didn't finish starting in the {} look last time. Choose it "
 "again to retry."
 msgstr ""
+"Flectar Mail se minule nepodařilo spustit ve vzhledu {}. Zvolte ho znovu a "
+"zkuste to znovu."
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Changes take effect after restarting Flectar Mail."
@@ -12848,15 +12531,15 @@ msgstr "Změny se projeví po restartu aplikace Flectar Mail."
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Windows shows the app in the style of Windows 11."
-msgstr ""
+msgstr "Windows zobrazuje aplikaci ve stylu Windows 11."
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Material shows the app in the style of Android."
-msgstr ""
+msgstr "Material zobrazuje aplikaci ve stylu Androidu."
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Apple shows the app in the style of macOS and iOS."
-msgstr ""
+msgstr "Apple zobrazuje aplikaci ve stylu macOS a iOS."
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Choose the background and text colors used to read messages."
@@ -12897,10 +12580,8 @@ msgid "Show changes at once instead of sliding or growing."
 msgstr "Zobrazovat změny najednou místo posouvání nebo roztahování."
 
 #: ui/dialogs/settings-dialog.slint
-#, fuzzy
-#| msgid "Navigation"
 msgid "No animations"
-msgstr "Navigace"
+msgstr "Bez animací"
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Text in menus, lists and settings. Message zoom stays separate."
@@ -12953,6 +12634,8 @@ msgid ""
 "This changes the total beside a collapsed account. Each folder keeps its own "
 "count."
 msgstr ""
+"Toto mění součet vedle sbaleného účtu. Každá složka si ponechává vlastní "
+"počet."
 
 #: ui/dialogs/settings-dialog.slint
 msgid "DEFAULT"
@@ -13008,26 +12691,22 @@ msgstr ""
 "zařízení si uchovává vlastní volbu."
 
 #: ui/dialogs/settings-dialog.slint
-#, fuzzy
-#| msgid ""
-#| "When a sender asks to be notified that you read their message. Always "
-#| "send still asks when a request looks unusual."
 msgid ""
 "When a sender asks to be notified that you read their message. Always send "
 "still asks when a request looks unusual or the sender can't be confirmed."
 msgstr ""
 "Kdy odesílateli oznámit, že jste si jeho zprávu přečetli. Volba Vždy "
-"odesílat se stále zeptá, pokud požadavek vypadá neobvykle."
+"odesílat se stále zeptá, když požadavek vypadá neobvykle nebo odesílatele "
+"nelze ověřit."
 
 #: ui/dialogs/settings-dialog.slint
-#, fuzzy
-#| msgid "People you know are those you've emailed or saved as contacts."
 msgid ""
 "People you know are those you've emailed or saved as contacts, if Flectar "
 "Mail can confirm the sender. That isn't possible in every account."
 msgstr ""
-"Lidé, které znáte, jsou ti, kterým jste psali nebo které jste uložili jako "
-"kontakty."
+"Mezi lidi, které znáte, se počítají ti, kterým jste psali nebo které jste "
+"uložili jako kontakty, pokud Flectar Mail dokáže odesílatele ověřit. To není "
+"možné u každého účtu."
 
 #: ui/dialogs/settings-dialog.slint
 msgid "From everyone"
@@ -13050,6 +12729,8 @@ msgid ""
 "Includes sender icons and tracking pixels. When off, images load "
 "automatically only in mail from your allowed senders."
 msgstr ""
+"Zahrnuje ikony odesílatelů a sledovací pixely. Když je vypnuto, obrázky se "
+"automaticky načítají jen v poště od vašich povolených odesílatelů."
 
 #. "utm_source" is part of web addresses; it stays as it is.
 #: ui/dialogs/settings-dialog.slint
@@ -13079,12 +12760,12 @@ msgid ""
 "Any font on this device. Readers who don't have it see a similar one of "
 "their own."
 msgstr ""
+"Libovolné písmo na tomto zařízení. Čtenáři, kteří ho nemají, uvidí podobné "
+"své vlastní."
 
 #: ui/dialogs/settings-dialog.slint
-#, fuzzy
-#| msgid "Choose a month"
 msgid "Choose a font"
-msgstr "Vyberte měsíc"
+msgstr "Zvolit písmo"
 
 #: ui/dialogs/settings-dialog.slint
 msgid "New messages, replies and forwards start at this size."
@@ -13185,10 +12866,8 @@ msgstr ""
 "Týdny v kalendáři, ve výběrech data a v seznamu zpráv začínají tímto dnem."
 
 #: ui/dialogs/settings-dialog.slint
-#, fuzzy
-#| msgid "Closing the window will now quit Flectar Mail."
 msgid "Show the window or quit Flectar Mail from the menu bar."
-msgstr "Zavření okna nyní ukončí aplikaci Flectar Mail."
+msgstr "Zobrazit okno nebo ukončit aplikaci Flectar Mail z panelu nabídek."
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Keeps a Flectar Mail icon in the system tray with the unread count."
@@ -13707,16 +13386,12 @@ msgid "Connected · JMAP"
 msgstr "Připojeno · JMAP"
 
 #: ui/dialogs/settings-dialog.slint
-#, fuzzy
-#| msgid "Connected · Gmail"
 msgid "Connected · Microsoft Graph"
-msgstr "Připojeno · Gmail"
+msgstr "Připojeno · Microsoft Graph"
 
 #: ui/dialogs/settings-dialog.slint
-#, fuzzy
-#| msgid "Connected · Gmail"
 msgid "Connected · Exchange"
-msgstr "Připojeno · Gmail"
+msgstr "Připojeno · Exchange"
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Connected without encryption · POP3"
@@ -13800,11 +13475,11 @@ msgid "Mail history"
 msgstr "Historie pošty"
 
 #: ui/dialogs/settings-dialog.slint
-#, fuzzy
-#| msgid "This server removes mail as soon as it's downloaded."
 msgid ""
 "This server doesn't allow leaving mail there, so all of it is downloaded."
-msgstr "Tento server odstraňuje poštu hned po stažení."
+msgstr ""
+"Tento server nedovoluje ponechat poštu na serveru, a proto se všechna "
+"stahuje."
 
 #: ui/dialogs/settings-dialog.slint
 msgid ""
@@ -13832,12 +13507,10 @@ msgstr ""
 "offline."
 
 #: ui/dialogs/settings-dialog.slint
-#, fuzzy
-#| msgid "Messages download ahead of time, and attachments when you open them."
 msgid ""
 "Messages without attachments download ahead of time. Others download when "
 "you open them."
-msgstr "Zprávy se stahují předem a přílohy při otevření."
+msgstr "Zprávy bez příloh se stahují předem. Ostatní se stahují při otevření."
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Messages download ahead of time, and attachments when you open them."
@@ -13981,30 +13654,24 @@ msgid "Add a shared mailbox"
 msgstr "Přidat sdílenou poštovní schránku"
 
 #: ui/dialogs/settings-dialog.slint
-#, fuzzy
-#| msgid "Sync contacts with your Google account."
 msgid "Sync personal contacts with Outlook and Microsoft 365."
-msgstr "Synchronizovat kontakty s Vaším účtem Google."
+msgstr "Synchronizovat osobní kontakty s Outlookem a Microsoft 365."
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Sync contacts with your Google account."
 msgstr "Synchronizovat kontakty s Vaším účtem Google."
 
 #: ui/dialogs/settings-dialog.slint
-#, fuzzy
-#| msgid "Couldn't check this account's server: {}"
 msgid "From this account's JMAP server"
-msgstr "Server tohoto účtu se nepodařilo zkontrolovat: {}"
+msgstr "Z JMAP serveru tohoto účtu"
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Sync contacts with a standards-compliant CardDAV server."
 msgstr "Synchronizovat kontakty se serverem CardDAV odpovídajícím standardům."
 
 #: ui/dialogs/settings-dialog.slint
-#, fuzzy
-#| msgid "Google Contacts"
 msgid "Outlook Contacts"
-msgstr "Kontakty Google"
+msgstr "Kontakty Outlook"
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Google Contacts"
@@ -14028,31 +13695,23 @@ msgstr "Chyba synchronizace kontaktů: {}"
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Search Microsoft 365 in Contacts and when addressing mail."
-msgstr ""
+msgstr "Vyhledávejte v Microsoft 365 v Kontaktech a při adresování pošty."
 
 #: ui/dialogs/settings-dialog.slint
-#, fuzzy
-#| msgid "Advanced: use your own Microsoft app registration."
 msgid "Find people in your Microsoft 365 organization."
-msgstr "Pokročilé: použijte vlastní registraci aplikace u Microsoftu."
+msgstr "Najděte lidi ve své organizaci Microsoft 365."
 
 #: ui/dialogs/settings-dialog.slint
-#, fuzzy
-#| msgid "Manage"
 msgid "Manage…"
-msgstr "Spravovat"
+msgstr "Spravovat…"
 
 #: ui/dialogs/settings-dialog.slint
-#, fuzzy
-#| msgid "Set up"
 msgid "Set up…"
-msgstr "Nastavit"
+msgstr "Nastavit…"
 
 #: ui/dialogs/settings-dialog.slint
-#, fuzzy
-#| msgid "Change mail history"
 msgid "Manage company directory"
-msgstr "Změnit historii pošty"
+msgstr "Spravovat firemní adresář"
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Uses the {} color in the mail list"
@@ -14296,6 +13955,8 @@ msgid ""
 "Clicking a new-mail notification opens its conversation in a window of its "
 "own, leaving the main window as it is."
 msgstr ""
+"Kliknutím na oznámení o nové poště se konverzace otevře ve vlastním okně a "
+"hlavní okno zůstane, jak je."
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Keyboard shortcuts"
@@ -14306,10 +13967,8 @@ msgid "Move through mail without leaving the keyboard."
 msgstr "Procházejte poštu, aniž byste opustili klávesnici."
 
 #: ui/dialogs/settings-dialog.slint
-#, fuzzy
-#| msgid "Choose one account to use its folders."
 msgid "Choose an action to change its keys."
-msgstr "Zvolte jeden účet, jehož složky chcete použít."
+msgstr "Pro změnu kláves vyberte akci."
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Single-key shortcuts"
@@ -14336,10 +13995,8 @@ msgid "Go to last tab"
 msgstr "Přejít na poslední kartu"
 
 #: ui/dialogs/settings-dialog.slint
-#, fuzzy
-#| msgid "Keyboard shortcuts"
 msgid "Reset all shortcuts…"
-msgstr "Klávesové zkratky"
+msgstr "Obnovit všechny zkratky…"
 
 #: ui/dialogs/settings-dialog.slint
 msgid ""
@@ -14532,7 +14189,7 @@ msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Uses Exchange Web Services on your organization's Exchange Server."
-msgstr ""
+msgstr "Používá Exchange Web Services na serveru Exchange vaší organizace."
 
 #: ui/dialogs/settings-dialog.slint
 msgid ""
@@ -14545,10 +14202,10 @@ msgstr ""
 "Používá samostatné servery IMAP a SMTP pro synchronizaci a odesílání pošty."
 
 #: ui/dialogs/settings-dialog.slint ui/views/onboarding-view.slint
-#, fuzzy
-#| msgid "Email address"
 msgid "Email address or DOMAIN\\name"
-msgstr "E-mailová adresa"
+msgstr ""
+"E-mailová adresa nebo DOMAIN\\n"
+"ame"
 
 #: ui/dialogs/settings-dialog.slint ui/views/onboarding-view.slint
 msgid "Password, app password, or API token"
@@ -14574,7 +14231,7 @@ msgstr "POP3"
 #. The longest label, kept whole in one row.
 #: ui/dialogs/settings-dialog.slint ui/views/onboarding-view.slint
 msgid "Exchange"
-msgstr ""
+msgstr "Exchange"
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Server address · Optional"
@@ -14585,18 +14242,13 @@ msgid "Discovered from your email domain"
 msgstr "Zjištěno z Vaší e-mailové domény"
 
 #: ui/dialogs/settings-dialog.slint ui/views/onboarding-view.slint
-#, fuzzy
-#| msgid ""
-#| "For Proton Bridge, export its certificate from Bridge settings and import "
-#| "it here. Only trust certificates from your server administrator. Server "
-#| "names and expiry dates are still checked."
 msgid ""
 "If your organization signs its servers' certificates itself, import its "
 "certificate here. Only trust certificates from your server administrator. "
 "Server names and expiry dates are still checked."
 msgstr ""
-"Pro Proton Bridge exportujte jeho certifikát z nastavení Bridge a importujte "
-"jej sem. Důvěřujte pouze certifikátům od správce vašeho serveru. Názvy "
+"Pokud vaše organizace podepisuje certifikáty svých serverů sama, importujte "
+"její certifikát zde. Důvěřujte pouze certifikátům od správce serveru. Názvy "
 "serverů a data vypršení se stále kontrolují."
 
 #: ui/dialogs/settings-dialog.slint ui/views/onboarding-view.slint
@@ -14637,14 +14289,12 @@ msgstr ""
 "shodné nastavení šifrování."
 
 #: ui/dialogs/settings-dialog.slint ui/views/onboarding-view.slint
-#, fuzzy
-#| msgid "Sign in"
 msgid "Sign in as {}"
-msgstr "Přihlásit se"
+msgstr "Přihlásit se jako {}"
 
 #: ui/dialogs/settings-dialog.slint ui/views/onboarding-view.slint
 msgid "Sign in through your organization"
-msgstr ""
+msgstr "Přihlásit se prostřednictvím své organizace"
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Save account"
@@ -14699,10 +14349,8 @@ msgid "Folders of {}"
 msgstr "Složky účtu {}"
 
 #: ui/dialogs/settings-dialog.slint
-#, fuzzy
-#| msgid "Shortcuts"
 msgid "Shortcut for {}"
-msgstr "Zkratky"
+msgstr "Zkratka pro {}"
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Special folders of {}"
@@ -14710,13 +14358,11 @@ msgstr "Speciální složky účtu {}"
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Address books of {}"
-msgstr ""
+msgstr "Adresáře účtu {}"
 
 #: ui/dialogs/settings-dialog.slint
-#, fuzzy
-#| msgid "Calendars"
 msgid "Calendars of {}"
-msgstr "Kalendáře"
+msgstr "Kalendáře účtu {}"
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Delete all local data?"
@@ -14929,38 +14575,30 @@ msgstr ""
 "jednotlivých účtů."
 
 #: ui/dialogs/settings-dialog.slint
-#, fuzzy
-#| msgid "Remove calendar?"
 msgid "Remove all allowed senders?"
-msgstr "Odebrat kalendář?"
+msgstr "Odebrat všechny povolené odesílatele?"
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Images in their mail are blocked again on every device you sync."
 msgstr ""
+"Obrázky v jejich poště se znovu blokují na každém zařízení, které "
+"synchronizujete."
 
 #: ui/dialogs/settings-dialog.slint
-#, fuzzy
-#| msgid "Remove email"
 msgid "Remove all"
-msgstr "Odebrat e-mail"
+msgstr "Odebrat vše"
 
 #: ui/dialogs/settings-dialog.slint
-#, fuzzy
-#| msgid "Keyboard shortcuts"
 msgid "Reset all shortcuts?"
-msgstr "Klávesové zkratky"
+msgstr "Obnovit všechny zkratky?"
 
 #: ui/dialogs/settings-dialog.slint
-#, fuzzy
-#| msgid "Every connection goes straight to its server."
 msgid "Every action goes back to its default keys."
-msgstr "Každé připojení jde přímo na svůj server."
+msgstr "Každá akce se vrátí ke svým výchozím klávesám."
 
 #: ui/dialogs/settings-dialog.slint
-#, fuzzy
-#| msgid "Select all"
 msgid "Reset all"
-msgstr "Vybrat vše"
+msgstr "Obnovit vše"
 
 #: ui/dialogs/settings-dialog.slint
 msgid ""
@@ -14986,136 +14624,136 @@ msgstr ""
 "hesla aplikace Google."
 
 #: ui/dialogs/shortcut-editor.slint
-#, fuzzy
-#| msgid "Remove {}"
 msgid "Remove {0}"
-msgstr "Odebrat {}"
+msgstr "Odebrat {0}"
 
 #: ui/dialogs/shortcut-editor.slint
 msgid "Tab moves between controls, so it can't be a shortcut."
-msgstr ""
+msgstr "Tab přechází mezi ovládacími prvky, a proto nemůže být zkratkou."
 
 #: ui/dialogs/shortcut-editor.slint
 msgid "Esc cancels and closes, so it can't be a shortcut."
-msgstr ""
+msgstr "Esc ruší a zavírá, a proto nemůže být zkratkou."
 
 #: ui/dialogs/shortcut-editor.slint
 msgid "This key moves through lists and text. Try it with Command or Option."
 msgstr ""
+"Tato klávesa se pohybuje v seznamech a textu. Zkuste ji s Command nebo "
+"Option."
 
 #: ui/dialogs/shortcut-editor.slint
 msgid "This key moves through lists and text. Try it with Ctrl or Alt."
 msgstr ""
+"Tato klávesa se pohybuje v seznamech a textu. Zkuste ji s Ctrl nebo Alt."
 
 #: ui/dialogs/shortcut-editor.slint
 msgid "Text fields copy, cut, paste and select all with this key."
 msgstr ""
+"Textová pole touto klávesou kopírují, vyjímají, vkládají a vybírají vše."
 
 #: ui/dialogs/shortcut-editor.slint
 msgid ""
 "Many keyboards type characters with Ctrl+Alt, so shortcuts can't use it."
 msgstr ""
+"Mnoho klávesnic píše znaky pomocí Ctrl+Alt, a proto ho zkratky nemohou "
+"použít."
 
 #: ui/dialogs/shortcut-editor.slint
 msgid "Shortcuts with the Windows key belong to the system."
-msgstr ""
+msgstr "Zkratky s klávesou Windows patří systému."
 
 #: ui/dialogs/shortcut-editor.slint
 msgid "Shortcuts with the Super key belong to the system."
-msgstr ""
+msgstr "Zkratky s klávesou Super patří systému."
 
 #: ui/dialogs/shortcut-editor.slint
-#, fuzzy
-#| msgid "The link opens {}."
 msgid "This key opens menus."
-msgstr "Odkaz otevírá {}."
+msgstr "Tato klávesa otevírá nabídky."
 
 #: ui/dialogs/shortcut-editor.slint
 msgid "Each action can have up to four shortcuts."
-msgstr ""
+msgstr "Každá akce může mít až čtyři zkratky."
 
 #: ui/dialogs/shortcut-editor.slint
 msgid "Command-1 to Command-9 go to a tab by its place."
-msgstr ""
+msgstr "Command-1 až Command-9 přejdou na kartu podle jejího pořadí."
 
 #: ui/dialogs/shortcut-editor.slint
 msgid "Ctrl+1 to Ctrl+9 go to a tab by its place."
-msgstr ""
+msgstr "Ctrl+1 až Ctrl+9 přejdou na kartu podle jejího pořadí."
 
 #: ui/dialogs/shortcut-editor.slint
 msgid ""
 "This works while you type, so it needs Command, Option or Control, or a "
 "function key such as F2."
 msgstr ""
+"Toto funguje při psaní, proto potřebuje Command, Option nebo Control, "
+"případně funkční klávesu, jako je F2."
 
 #: ui/dialogs/shortcut-editor.slint
 msgid ""
 "This works while you type, so it needs Ctrl or Alt, or a function key such "
 "as F2."
 msgstr ""
+"Toto funguje při psaní, proto potřebuje Ctrl nebo Alt, případně funkční "
+"klávesu, jako je F2."
 
 #: ui/dialogs/shortcut-editor.slint
-#, fuzzy
-#| msgid "Open system settings"
 msgid "The system uses this key."
-msgstr "Otevřít systémové nastavení"
+msgstr "Tuto klávesu používá systém."
 
 #: ui/dialogs/shortcut-editor.slint
-#, fuzzy
-#| msgid "Keyboard shortcuts"
 msgid "Keyboard shortcut"
-msgstr "Klávesové zkratky"
+msgstr "Klávesová zkratka"
 
 #: ui/dialogs/shortcut-editor.slint
 msgid "Press the keys for {0}"
-msgstr ""
+msgstr "Stiskněte klávesy pro {0}"
 
 #: ui/dialogs/shortcut-editor.slint
-#, fuzzy
-#| msgid "Add a subject"
 msgid "Add a shortcut"
-msgstr "Přidat předmět"
+msgstr "Přidat zkratku"
 
 #: ui/dialogs/shortcut-editor.slint
 msgid "Press Escape to cancel."
-msgstr ""
+msgstr "Storno zrušíte klávesou Escape."
 
 #: ui/dialogs/shortcut-editor.slint
 msgid "Press Esc to cancel."
-msgstr ""
+msgstr "Storno zrušíte klávesou Esc."
 
 #: ui/dialogs/shortcut-editor.slint
 msgid "{0} is already a shortcut for {1}."
-msgstr ""
+msgstr "{0} už je zkratkou pro {1}."
 
 #: ui/dialogs/shortcut-editor.slint
 msgid "{0} is already used for {1}. Use it for {2} instead?"
-msgstr ""
+msgstr "{0} už se používá pro {1}. Použít ji místo toho pro {2}?"
 
 #: ui/dialogs/shortcut-editor.slint
 msgid "Use instead"
-msgstr ""
+msgstr "Použít místo toho"
 
 #: ui/dialogs/shortcut-editor.slint
 msgid "Keys of one character work only while Single-key shortcuts is on."
 msgstr ""
+"Klávesy s jedním znakem fungují jen tehdy, když jsou zapnuté Jednoklávesové "
+"zkratky."
 
 #: ui/dialogs/shortcut-editor.slint ui/link-services.slint
 msgid "Turn on"
 msgstr "Zapnout"
 
 #: ui/dialogs/store-damage-dialog.slint
-#, fuzzy
-#| msgid "Mail on this device deleted."
 msgid "The damaged file stays on this device for up to one day."
 msgid_plural "The damaged file stays on this device for up to {n} days."
-msgstr[0] "Pošta v tomto zařízení byla smazána."
-msgstr[1] "Pošta v tomto zařízení byla smazána."
-msgstr[2] "Pošta v tomto zařízení byla smazána."
+msgstr[0] "Poškozený soubor zůstane v tomto zařízení až jeden den."
+msgstr[1] "Poškozený soubor zůstane v tomto zařízení až {n} dny."
+msgstr[2] "Poškozený soubor zůstane v tomto zařízení až {n} dní."
 
 #: ui/dialogs/store-damage-dialog.slint
 msgid "Start over with a new mail database?"
-msgstr ""
+msgstr "Začít znovu s novou databází pošty?"
 
 #: ui/dialogs/store-damage-dialog.slint
 msgid ""
@@ -15123,6 +14761,9 @@ msgid ""
 "settings, contacts, rules and mail that is only on this device. It downloads "
 "the mail on your mail servers again."
 msgstr ""
+"Flectar Mail zachová, co ještě dokáže z poškozené databáze přečíst: účty, "
+"nastavení, kontakty, pravidla a poštu, která je jen v tomto zařízení. Poštu "
+"na vašich poštovních serverech stáhne znovu."
 
 #: ui/dialogs/store-damage-dialog.slint
 msgid ""
@@ -15131,49 +14772,44 @@ msgid ""
 "that were scheduled or waiting to be sent. Flectar Mail Sync turns off on "
 "this device."
 msgstr ""
+"Odložení, připomínky, koncepty, které nejsou na serveru, a změny, které se "
+"ještě nedostaly na server, se ztratí a toto zařízení už nebude odesílat "
+"zprávy, které byly naplánovány nebo čekaly na odeslání. Flectar Mail Sync se "
+"v tomto zařízení vypne."
 
 #: ui/dialogs/store-damage-dialog.slint
-#, fuzzy
-#| msgid "Flectar Mail will no longer start when you sign in."
 msgid "Flectar Mail quits now and starts over when you open it again."
-msgstr "Flectar Mail se po přihlášení již nebude spouštět."
+msgstr "Flectar Mail se nyní ukončí a při dalším otevření začne znovu."
 
 #: ui/dialogs/store-damage-dialog.slint
-#, fuzzy
-#| msgid "Flectar Mail will start when you sign in."
 msgid "Flectar Mail starts over when you close it and open it again."
-msgstr "Flectar Mail se spustí, jakmile se přihlásíte."
+msgstr "Flectar Mail začne znovu, až ho zavřete a znovu otevřete."
 
 #: ui/dialogs/store-damage-dialog.slint
-#, fuzzy
-#| msgid "Filter and sort files"
 msgid "Quit and start over"
-msgstr "Filtrovat a řadit soubory"
+msgstr "Ukončit a začít znovu"
 
 #: ui/dialogs/store-damage-dialog.slint
 msgid ""
 "Accounts that could not be read have to be added again, and their calendars "
 "and storage connected again."
 msgstr ""
+"Účty, které nebylo možné přečíst, je nutné znovu přidat a jejich kalendáře a "
+"úložiště znovu připojit."
 
 #: ui/dialogs/store-damage-dialog.slint
-#, fuzzy
-#| msgid "{n} older unread message is only on the server."
-#| msgid_plural "{n} older unread messages are only on the server."
 msgid "{n} message that is only on this device was kept."
 msgid_plural "{n} messages that are only on this device were kept."
-msgstr[0] "{n} starší nepřečtená zpráva je pouze na serveru."
-msgstr[1] "{n} starší nepřečtené zprávy jsou pouze na serveru."
-msgstr[2] "{n} starších nepřečtených zpráv je pouze na serveru."
+msgstr[0] "{n} zpráva, která je jen v tomto zařízení, byla zachována."
+msgstr[1] "{n} zprávy, které jsou jen v tomto zařízení, byly zachovány."
+msgstr[2] "{n} zpráv, které jsou jen v tomto zařízení, bylo zachováno."
 
 #: ui/dialogs/store-damage-dialog.slint
-#, fuzzy
-#| msgid "Kept on this device, in the folder “{}”"
 msgid "{n} of them is in the folder {}."
 msgid_plural "{n} of them are in the folder {}."
-msgstr[0] "Uloženo v tomto zařízení ve složce „{}“"
-msgstr[1] "Uloženo v tomto zařízení ve složce „{}“"
-msgstr[2] "Uloženo v tomto zařízení ve složce „{}“"
+msgstr[0] "{n} z nich je ve složce {}."
+msgstr[1] "{n} z nich jsou ve složce {}."
+msgstr[2] "{n} z nich je ve složce {}."
 
 #: ui/dialogs/store-damage-dialog.slint
 msgid ""
@@ -15183,8 +14819,14 @@ msgid_plural ""
 "{n} messages were drafts or were waiting to be sent. They are in the folder "
 "{} and this device will not send them."
 msgstr[0] ""
+"{n} zpráva byla koncept nebo čekala na odeslání. Je ve složce {} a toto "
+"zařízení ji neodešle."
 msgstr[1] ""
+"{n} zprávy byly koncepty nebo čekaly na odeslání. Jsou ve složce {} a toto "
+"zařízení je neodešle."
 msgstr[2] ""
+"{n} zpráv bylo koncepty nebo čekalo na odeslání. Jsou ve složce {} a toto "
+"zařízení je neodešle."
 
 #: ui/dialogs/store-damage-dialog.slint
 msgid ""
@@ -15194,14 +14836,21 @@ msgid_plural ""
 "This device will not send {n} messages that were scheduled or waiting to be "
 "sent. They may still be in your drafts."
 msgstr[0] ""
+"Toto zařízení neodešle {n} zprávu, která byla naplánována nebo čekala na "
+"odeslání. Může být stále ve vašich konceptech."
 msgstr[1] ""
+"Toto zařízení neodešle {n} zprávy, které byly naplánovány nebo čekaly na "
+"odeslání. Mohou být stále ve vašich konceptech."
 msgstr[2] ""
+"Toto zařízení neodešle {n} zpráv, které byly naplánovány nebo čekaly na "
+"odeslání. Mohou být stále ve vašich konceptech."
 
 #: ui/dialogs/store-damage-dialog.slint
 msgid ""
 "Another device with Flectar Mail Sync may still send the messages you "
 "scheduled."
 msgstr ""
+"Jiné zařízení s Flectar Mail Sync může naplánované zprávy ještě odeslat."
 
 #: ui/dialogs/store-damage-dialog.slint
 msgid ""
@@ -15211,278 +14860,307 @@ msgid_plural ""
 "{n} messages that were only on this device could not be read. Their files "
 "are still on this device."
 msgstr[0] ""
+"{n} zprávu, která byla jen v tomto zařízení, nebylo možné přečíst. Její "
+"soubor je stále v tomto zařízení."
 msgstr[1] ""
+"{n} zprávy, které byly jen v tomto zařízení, nebylo možné přečíst. Jejich "
+"soubory jsou stále v tomto zařízení."
 msgstr[2] ""
+"{n} zpráv, které byly jen v tomto zařízení, nebylo možné přečíst. Jejich "
+"soubory jsou stále v tomto zařízení."
 
 #: ui/dialogs/store-damage-dialog.slint
 msgid ""
 "The settings could not be read, so they are the ones Flectar Mail starts "
 "with."
 msgstr ""
+"Nastavení se nepodařilo přečíst, a proto se používají ta, se kterými Flectar "
+"Mail začíná."
 
 #: ui/dialogs/store-damage-dialog.slint
 msgid "{n} rule is turned off because a folder or a label it uses is gone."
 msgid_plural ""
 "{n} rules are turned off because a folder or a label they use is gone."
 msgstr[0] ""
+"{n} pravidlo je vypnuto, protože složka nebo štítek, které používá, už "
+"neexistuje."
 msgstr[1] ""
+"{n} pravidla jsou vypnuta, protože složka nebo štítek, které používají, už "
+"neexistuje."
 msgstr[2] ""
+"{n} pravidel je vypnuto, protože složka nebo štítek, které používají, už "
+"neexistuje."
 
 #: ui/dialogs/store-damage-dialog.slint
-#, fuzzy
-#| msgid ""
-#| "Your local mail and settings stay on this device. You can delete them on "
-#| "the Storage page in Settings."
 msgid ""
 "Flectar Mail Sync is off on this device. You can turn it on in Settings."
 msgstr ""
-"Vaše místní pošta a nastavení zůstanou v tomto zařízení. Smazat je můžete na "
-"stránce Úložiště v Nastavení."
+"Flectar Mail Sync je v tomto zařízení vypnutý. Zapnout ho můžete v Nastavení."
 
 #: ui/dialogs/store-damage-dialog.slint
 msgid ""
 "AI agents no longer have access, because an account or a folder you had "
 "hidden from them is gone. You can allow them again in Settings."
 msgstr ""
+"Agenti AI už nemají přístup, protože účet nebo složka, které jste před nimi "
+"skryli, už neexistuje. Znovu jim ho můžete povolit v Nastavení."
 
 #: ui/dialogs/store-damage-dialog.slint
 msgid "The database is in use"
-msgstr ""
+msgstr "Databáze se právě používá"
 
 #: ui/dialogs/store-damage-dialog.slint
 msgid "Not enough free space to start over"
-msgstr ""
+msgstr "Nedostatek volného místa pro nový začátek"
 
 #: ui/dialogs/store-damage-dialog.slint
-#, fuzzy
-#| msgid "Flectar Mail could not open local storage"
 msgid "Flectar Mail could not start over"
-msgstr "Flectar Mail nemohl otevřít místní úložiště"
+msgstr "Flectar Mail nemohl začít znovu"
 
 #: ui/dialogs/store-damage-dialog.slint
 msgid "Not enough free space for the repair"
-msgstr ""
+msgstr "Nedostatek volného místa pro opravu"
 
 #: ui/dialogs/store-damage-dialog.slint
 msgid "The repair did not finish"
-msgstr ""
+msgstr "Oprava nebyla dokončena"
 
 #: ui/dialogs/store-damage-dialog.slint
-#, fuzzy
-#| msgid "The file could not be read: {}"
 msgid "The calendar database could not be repaired"
-msgstr "Soubor se nepodařilo přečíst: {}"
+msgstr "Databázi kalendáře se nepodařilo opravit"
 
 #: ui/dialogs/store-damage-dialog.slint
-#, fuzzy
-#| msgid "The file could not be read: {}"
 msgid "The files database could not be repaired"
-msgstr "Soubor se nepodařilo přečíst: {}"
+msgstr "Databázi souborů se nepodařilo opravit"
 
 #: ui/dialogs/store-damage-dialog.slint
-#, fuzzy
-#| msgid "The file could not be read: {}"
 msgid "The mail database could not be repaired"
-msgstr "Soubor se nepodařilo přečíst: {}"
+msgstr "Databázi pošty se nepodařilo opravit"
 
 #: ui/dialogs/store-damage-dialog.slint
-#, fuzzy
-#| msgid "The file is damaged: {}"
 msgid "The calendar database is damaged"
-msgstr "Soubor je poškozený: {}"
+msgstr "Databáze kalendáře je poškozená"
 
 #: ui/dialogs/store-damage-dialog.slint
-#, fuzzy
-#| msgid "The file is damaged: {}"
 msgid "The files database is damaged"
-msgstr "Soubor je poškozený: {}"
+msgstr "Databáze souborů je poškozená"
 
 #: ui/dialogs/store-damage-dialog.slint
-#, fuzzy
-#| msgid "The file is damaged: {}"
 msgid "The mail database is damaged"
-msgstr "Soubor je poškozený: {}"
+msgstr "Databáze pošty je poškozená"
 
 #: ui/dialogs/store-damage-dialog.slint
 msgid ""
 "Something else on this device has the mail database open, so Flectar Mail "
 "did not start over."
 msgstr ""
+"Jiná aplikace v tomto zařízení má otevřenou databázi pošty, a tak Flectar "
+"Mail nezačal znovu."
 
 #: ui/dialogs/store-damage-dialog.slint
 msgid ""
 "Starting over writes a new mail database before it replaces the damaged one, "
 "and this device has no room for it."
 msgstr ""
+"Při novém začátku se před nahrazením poškozené databáze zapíše nová databáze "
+"pošty, a toto zařízení pro ni nemá místo."
 
 #: ui/dialogs/store-damage-dialog.slint
 msgid ""
 "Something stopped Flectar Mail from starting over. The mail database is as "
 "it was."
 msgstr ""
+"Něco přerušilo nový začátek aplikace Flectar Mail. Databáze pošty zůstala "
+"tak, jak byla."
 
 #: ui/dialogs/store-damage-dialog.slint
 msgid ""
 "Something else on this device has the database open, so Flectar Mail did not "
 "repair it."
 msgstr ""
+"Jiná aplikace v tomto zařízení má otevřenou databázi, a tak ji Flectar Mail "
+"neopravil."
 
 #: ui/dialogs/store-damage-dialog.slint
 msgid ""
 "A repair writes a new copy of the database before it replaces the damaged "
 "one, and this device has no room for it."
 msgstr ""
+"Oprava před nahrazením poškozené databáze zapíše novou kopii databáze, a "
+"toto zařízení pro ni nemá místo."
 
 #: ui/dialogs/store-damage-dialog.slint
 msgid "Something stopped the repair. Flectar Mail left the database as it is."
-msgstr ""
+msgstr "Něco přerušilo opravu. Flectar Mail nechal databázi tak, jak je."
 
 #: ui/dialogs/store-damage-dialog.slint
 msgid ""
 "Part of the database cannot be read, and a repair would lose what is in it. "
 "Flectar Mail left the database as it is."
 msgstr ""
+"Část databáze nelze přečíst a oprava by přišla o to, co je v ní. Flectar "
+"Mail nechal databázi tak, jak je."
 
 #: ui/dialogs/store-damage-dialog.slint
 msgid ""
 "Flectar Mail found damage in its calendar database on this device. Some "
 "events may not show or save until it is repaired."
 msgstr ""
+"Flectar Mail našel v tomto zařízení poškození databáze kalendáře. Některé "
+"události se nemusí zobrazovat ani ukládat, dokud nebude opravena."
 
 #: ui/dialogs/store-damage-dialog.slint
 msgid ""
 "Flectar Mail found damage in its files database on this device. Offline "
 "files and transfers may not show or save until it is repaired."
 msgstr ""
+"Flectar Mail našel v tomto zařízení poškození databáze souborů. Offline "
+"soubory a přenosy se nemusí zobrazovat ani ukládat, dokud nebude opravena."
 
 #: ui/dialogs/store-damage-dialog.slint
 msgid ""
 "Flectar Mail found damage in its mail database on this device. Some mail may "
 "not show or save until it is repaired."
 msgstr ""
+"Flectar Mail našel v tomto zařízení poškození databáze pošty. Některá pošta "
+"se nemusí zobrazovat ani ukládat, dokud nebude opravena."
 
 #: ui/dialogs/store-damage-dialog.slint
 msgid "Close other apps that use Flectar Mail's data, then start over again."
 msgstr ""
+"Zavřete další aplikace, které používají data aplikace Flectar Mail, a pak "
+"začněte znovu."
 
 #: ui/dialogs/store-damage-dialog.slint
 msgid "Free up space on this device, then start over again."
-msgstr ""
+msgstr "Uvolněte v tomto zařízení místo a pak začněte znovu."
 
 #: ui/dialogs/store-damage-dialog.slint
 msgid ""
 "Mail on your mail servers is not affected. Copy the diagnostics for support."
 msgstr ""
+"Pošta na vašich poštovních serverech není dotčena. Zkopírujte diagnostiku "
+"pro podporu."
 
 #: ui/dialogs/store-damage-dialog.slint
 msgid ""
 "Mail on your mail servers is not affected. Starting over makes a new "
 "database from what can still be read."
 msgstr ""
+"Pošta na vašich poštovních serverech není dotčena. Nový začátek vytvoří "
+"novou databázi z toho, co lze ještě přečíst."
 
 #: ui/dialogs/store-damage-dialog.slint
 msgid "Close other apps that use Flectar Mail's data, then repair again."
 msgstr ""
+"Zavřete další aplikace, které používají data aplikace Flectar Mail, a pak "
+"opravu zopakujte."
 
 #: ui/dialogs/store-damage-dialog.slint
 msgid "Free up space on this device, then repair again."
-msgstr ""
+msgstr "Uvolněte v tomto zařízení místo a pak opravu zopakujte."
 
 #: ui/dialogs/store-damage-dialog.slint
 msgid ""
 "Calendars on your servers are not affected. A repair keeps everything the "
 "database holds."
 msgstr ""
+"Kalendáře na vašich serverech nejsou dotčeny. Oprava zachová vše, co "
+"databáze obsahuje."
 
 #: ui/dialogs/store-damage-dialog.slint
 msgid ""
 "Files on your servers are not affected. A repair keeps everything the "
 "database holds."
 msgstr ""
+"Soubory na vašich serverech nejsou dotčeny. Oprava zachová vše, co databáze "
+"obsahuje."
 
 #: ui/dialogs/store-damage-dialog.slint
 msgid ""
 "Mail on your mail servers is not affected. A repair keeps everything the "
 "database holds."
 msgstr ""
+"Pošta na vašich poštovních serverech není dotčena. Oprava zachová vše, co "
+"databáze obsahuje."
 
 #: ui/dialogs/store-damage-dialog.slint
 msgid ""
 "Calendars on your servers are not affected. Copy the diagnostics for support."
 msgstr ""
+"Kalendáře na vašich serverech nejsou dotčeny. Zkopírujte diagnostiku pro "
+"podporu."
 
 #: ui/dialogs/store-damage-dialog.slint
 msgid ""
 "Files on your servers are not affected. Copy the diagnostics for support."
 msgstr ""
+"Soubory na vašich serverech nejsou dotčeny. Zkopírujte diagnostiku pro "
+"podporu."
 
 #: ui/dialogs/store-damage-dialog.slint
-#, fuzzy
-#| msgid "Flectar Mail saves a copy"
 msgid "Flectar Mail started over"
-msgstr "Aplikace Flectar Mail ukládá kopii"
+msgstr "Flectar Mail začal znovu"
 
 #: ui/dialogs/store-damage-dialog.slint
-#, fuzzy
-#| msgid "Flectar Mail will start when you sign in."
 msgid "Flectar Mail starts over when it opens next"
-msgstr "Flectar Mail se spustí, jakmile se přihlásíte."
+msgstr "Flectar Mail při příštím otevření začne znovu"
 
 #: ui/dialogs/store-damage-dialog.slint
 msgid ""
 "Close Flectar Mail and open it again. It makes the new mail database before "
 "it shows your mail."
 msgstr ""
+"Zavřete Flectar Mail a znovu ho otevřete. Než zobrazí vaši poštu, vytvoří "
+"novou databázi pošty."
 
 #: ui/dialogs/store-damage-dialog.slint
 msgid ""
 "The mail database is new. Flectar Mail is downloading the mail on your mail "
 "servers again."
 msgstr ""
+"Databáze pošty je nová. Flectar Mail znovu stahuje poštu z vašich poštovních "
+"serverů."
 
 #: ui/dialogs/store-damage-dialog.slint
 msgid "The mail database is new."
-msgstr ""
+msgstr "Databáze pošty je nová."
 
 #: ui/dialogs/store-damage-dialog.slint
 msgid "The calendar database is repaired"
-msgstr ""
+msgstr "Databáze kalendáře je opravena"
 
 #: ui/dialogs/store-damage-dialog.slint
-#, fuzzy
-#| msgid "The file could not be read: {}"
 msgid "The files database is repaired"
-msgstr "Soubor se nepodařilo přečíst: {}"
+msgstr "Databáze souborů je opravena"
 
 #: ui/dialogs/store-damage-dialog.slint
 msgid "The mail database is repaired"
-msgstr ""
+msgstr "Databáze pošty je opravena"
 
 #: ui/dialogs/store-damage-dialog.slint
 msgid "Repairing the calendar database"
-msgstr ""
+msgstr "Oprava databáze kalendáře"
 
 #: ui/dialogs/store-damage-dialog.slint
-#, fuzzy
-#| msgid "Reading the folders…"
 msgid "Repairing the files database"
-msgstr "Načítají se složky…"
+msgstr "Oprava databáze souborů"
 
 #: ui/dialogs/store-damage-dialog.slint
 msgid ""
 "Flectar Mail is rebuilding the database from everything it holds. Keep the "
 "app open until it is done."
 msgstr ""
+"Flectar Mail znovu sestavuje databázi ze všeho, co obsahuje. Nechte aplikaci "
+"otevřenou, dokud nebude hotová."
 
 #: ui/dialogs/store-damage-dialog.slint
 msgid "No mail was lost. Search is reading the text inside attachments again."
-msgstr ""
+msgstr "Žádná pošta se neztratila. Hledání znovu čte text uvnitř příloh."
 
 #: ui/dialogs/store-damage-dialog.slint
-#, fuzzy
-#| msgid "No matching labels"
 msgid "Nothing was lost."
-msgstr "Žádné odpovídající štítky"
+msgstr "Nic se neztratilo."
 
 #: ui/dialogs/unsubscribe-dialog.slint
 msgid "Could not unsubscribe"
@@ -15686,320 +15364,247 @@ msgstr[1] "{n} hodiny"
 msgstr[2] "{n} hodin"
 
 #: ui/file-words.slint
-#, fuzzy
-#| msgid "Folders"
 msgctxt "kind of file"
 msgid "Folder"
-msgstr "Složky"
+msgstr "Složka"
 
 #: ui/file-words.slint
-#, fuzzy
-#| msgid "Next month"
 msgctxt "kind of file"
 msgid "Text document"
-msgstr "Následující měsíc"
+msgstr "Textový dokument"
 
 #: ui/file-words.slint
 msgctxt "kind of file"
 msgid "PDF document"
-msgstr ""
+msgstr "Dokument PDF"
 
 #: ui/file-words.slint
-#, fuzzy
-#| msgid "Label messages"
 msgctxt "kind of file"
 msgid "Email message"
-msgstr "Označovat zprávy štítky"
+msgstr "E-mailová zpráva"
 
 #: ui/file-words.slint
-#, fuzzy
-#| msgid "Calendar"
 msgctxt "kind of file"
 msgid "Calendar file"
-msgstr "Kalendář"
+msgstr "Soubor kalendáře"
 
 #: ui/file-words.slint
 msgctxt "kind of file"
 msgid "Document"
-msgstr ""
+msgstr "Dokument"
 
 #: ui/file-words.slint
 msgctxt "kind of file"
 msgid "Spreadsheet"
-msgstr ""
+msgstr "Tabulka"
 
 #: ui/file-words.slint
-#, fuzzy
-#| msgid "Invitation"
 msgctxt "kind of file"
 msgid "Presentation"
-msgstr "Pozvánka"
+msgstr "Prezentace"
 
 #: ui/file-words.slint
-#, fuzzy
-#| msgid "Images"
 msgctxt "kind of file"
 msgid "Image"
-msgstr "Obrázky"
+msgstr "Obrázek"
 
 #: ui/file-words.slint
 msgctxt "kind of file"
 msgid "Video"
-msgstr ""
+msgstr "Video"
 
 #: ui/file-words.slint
 msgctxt "kind of file"
 msgid "Audio"
-msgstr ""
+msgstr "Zvuk"
 
 #: ui/file-words.slint
-#, fuzzy
-#| msgid "Archive"
 msgctxt "kind of file"
 msgid "Archive"
-msgstr "Archivovat"
+msgstr "Archiv"
 
 #: ui/file-words.slint
-#, fuzzy
-#| msgid "Files"
 msgctxt "kind of file"
 msgid "File"
-msgstr "Soubory"
+msgstr "Soubor"
 
 #: ui/file-words.slint
 msgctxt "kind of file, after its format's name, such as Word"
 msgid "{} document"
-msgstr ""
+msgstr "Dokument {}"
 
 #: ui/file-words.slint
 msgctxt "kind of file, after its format's name, such as Excel"
 msgid "{} spreadsheet"
-msgstr ""
+msgstr "Tabulka {}"
 
 #: ui/file-words.slint
-#, fuzzy
-#| msgid "{n} interaction"
-#| msgid_plural "{n} interactions"
 msgctxt "kind of file, after its format's name, such as PowerPoint"
 msgid "{} presentation"
-msgstr "interakce"
+msgstr "Prezentace {}"
 
 #: ui/file-words.slint
-#, fuzzy
-#| msgid "Open image"
 msgctxt "kind of file, after its format's name, such as PNG"
 msgid "{} image"
-msgstr "Otevřít obrázek"
+msgstr "Obrázek {}"
 
 #: ui/file-words.slint
 msgctxt "kind of file, after its format's name, such as MP4"
 msgid "{} video"
-msgstr ""
+msgstr "Video {}"
 
 #: ui/file-words.slint
 msgctxt "kind of file, after its format's name, such as MP3"
 msgid "{} audio"
-msgstr ""
+msgstr "Zvuk {}"
 
 #: ui/file-words.slint
-#, fuzzy
-#| msgid "Archive"
 msgctxt "kind of file, after its format's name, such as ZIP"
 msgid "{} archive"
-msgstr "Archivovat"
+msgstr "Archiv {}"
 
 #: ui/file-words.slint
-#, fuzzy
-#| msgid "{n} more file"
-#| msgid_plural "{n} more files"
 msgctxt "kind of file, after its format's name, such as JSON"
 msgid "{} file"
-msgstr "{n} další soubor"
+msgstr "Soubor {}"
 
 #: ui/file-words.slint
-#, fuzzy
-#| msgid "Modified"
 msgctxt "when a file or folder last changed"
 msgid "Modified today"
-msgstr "Změněno"
+msgstr "Změněno dnes"
 
 #: ui/file-words.slint
-#, fuzzy
-#| msgid "Modified"
 msgctxt "when a file or folder last changed"
 msgid "Modified yesterday"
-msgstr "Změněno"
+msgstr "Změněno včera"
 
 #: ui/file-words.slint
-#, fuzzy
-#| msgid "Modified"
 msgctxt "when a file or folder last changed, on a date such as Sep 7"
 msgid "Modified {}"
-msgstr "Změněno"
+msgstr "Změněno {}"
 
 #: ui/file-words.slint
-#, fuzzy
-#| msgctxt "two parts of a status line"
-#| msgid "{0} · {1}"
 msgctxt "what a file or folder is, then when it last changed"
 msgid "{0} · {1}"
-msgstr "{0} · {1}"
+msgstr "{0} – {1}"
 
 #: ui/file-words.slint
-#, fuzzy
-#| msgid "Upload"
 msgctxt "a change to stored files, in the list of transfers"
 msgid "Upload"
-msgstr "Nahrát"
+msgstr "Nahrání"
 
 #: ui/file-words.slint
-#, fuzzy
-#| msgid "Replace code"
 msgctxt "a change to stored files, in the list of transfers"
 msgid "Replace"
-msgstr "Nahradit kód"
+msgstr "Nahrazení"
 
 #: ui/file-words.slint
-#, fuzzy
-#| msgid "New folder"
 msgctxt "a change to stored files, in the list of transfers"
 msgid "New folder"
-msgstr "Nová složka"
+msgstr "Vytvoření složky"
 
 #: ui/file-words.slint
-#, fuzzy
-#| msgid "Rename"
 msgctxt "a change to stored files, in the list of transfers"
 msgid "Rename"
-msgstr "Přejmenovat"
+msgstr "Přejmenování"
 
 #: ui/file-words.slint
-#, fuzzy
-#| msgid "Move up"
 msgctxt "a change to stored files, in the list of transfers"
 msgid "Move"
-msgstr "Přesunout nahoru"
+msgstr "Přesunutí"
 
 #: ui/file-words.slint
-#, fuzzy
-#| msgid "Copy"
 msgctxt "a change to stored files, in the list of transfers"
 msgid "Copy"
-msgstr "Kopírovat"
+msgstr "Kopírování"
 
 #: ui/file-words.slint
 msgctxt "a change to stored files, in the list of transfers"
 msgid "Copy to another storage space"
-msgstr ""
+msgstr "Kopírování do jiného úložiště"
 
 #: ui/file-words.slint
-#, fuzzy
-#| msgid "Delete"
 msgctxt "a change to stored files, in the list of transfers"
 msgid "Delete"
-msgstr "Smazat"
+msgstr "Smazání"
 
 #: ui/file-words.slint
-#, fuzzy
-#| msgid "Share"
 msgctxt "a change to stored files, in the list of transfers"
 msgid "Share"
-msgstr "Sdílet"
+msgstr "Sdílení"
 
 #: ui/file-words.slint
-#, fuzzy
-#| msgid "Stop here"
 msgctxt "a change to stored files, in the list of transfers"
 msgid "Stop sharing"
-msgstr "Zastavit zde"
+msgstr "Zastavení sdílení"
 
 #: ui/file-words.slint
-#, fuzzy
-#| msgid "File properties"
 msgctxt "a change to stored files, in the list of transfers"
 msgid "Change properties"
-msgstr "Vlastnosti souboru"
+msgstr "Změna vlastností"
 
 #: ui/file-words.slint
-#, fuzzy
-#| msgid "Remove property"
 msgctxt "a change to stored files, in the list of transfers"
 msgid "Remove a property"
-msgstr "Odebrat vlastnost"
+msgstr "Odebrání vlastnosti"
 
 #: ui/file-words.slint
-#, fuzzy
-#| msgid "Lock…"
 msgctxt "a change to stored files, in the list of transfers"
 msgid "Lock"
-msgstr "Uzamknout…"
+msgstr "Uzamčení"
 
 #: ui/file-words.slint
-#, fuzzy
-#| msgid "Unblock"
 msgctxt "a change to stored files, in the list of transfers"
 msgid "Unlock"
-msgstr "Odblokovat"
+msgstr "Odemknutí"
 
 #: ui/file-words.slint
 msgctxt "where a change to stored files stands"
 msgid "Queued"
-msgstr ""
+msgstr "Ve frontě"
 
 #: ui/file-words.slint
 msgctxt "where a change to stored files stands"
 msgid "Preparing"
-msgstr ""
+msgstr "Příprava"
 
 #: ui/file-words.slint
 msgctxt "where a change to stored files stands"
 msgid "In progress"
-msgstr ""
+msgstr "Probíhá"
 
 #: ui/file-words.slint
-#, fuzzy
-#| msgctxt "list density"
-#| msgid "Compact"
 msgctxt "where a change to stored files stands"
 msgid "Completed"
-msgstr "Kompaktní"
+msgstr "Dokončeno"
 
 #: ui/file-words.slint
-#, fuzzy
-#| msgid "Message preview"
 msgctxt "where a change to stored files stands"
 msgid "Needs review"
-msgstr "Náhled zpráv"
+msgstr "Vyžaduje kontrolu"
 
 #: ui/file-words.slint
-#, fuzzy
-#| msgid "Failed"
 msgctxt "where a change to stored files stands"
 msgid "Failed"
-msgstr "Selhalo"
+msgstr "Nezdařilo se"
 
 #: ui/file-words.slint
-#, fuzzy
-#| msgid "Cancelled"
 msgctxt "where a change to stored files stands"
 msgid "Cancelled"
-msgstr "Zrušeno"
+msgstr "Stornováno"
 
 #: ui/file-words.slint
 msgctxt ""
 "a change to stored files in the list of transfers: its number, what it is, "
 "the file, and where it stands"
 msgid "#{0} · {1} · {2} · {3}"
-msgstr ""
+msgstr "#{0} · {1} · {2} · {3}"
 
 #: ui/file-words.slint
-#, fuzzy
-#| msgctxt "two parts of a status line"
-#| msgid "{0} · {1}"
 msgctxt ""
 "a change's line in the list of transfers, then how much of it was sent"
 msgid "{0} · {1}"
-msgstr "{0} · {1}"
+msgstr "{0} – {1}"
 
 #: ui/folder-roles.slint
 msgid ""
@@ -16434,7 +16039,7 @@ msgstr "Toto připojení má omezená data."
 
 #: ui/older-encryption.slint
 msgid "{} offers only older encryption"
-msgstr ""
+msgstr "{} nabízí jen starší šifrování"
 
 #: ui/older-encryption.slint
 msgid ""
@@ -16447,16 +16052,22 @@ msgid ""
 "only for this server. Flectar Mail switches back to current encryption by "
 "itself once the server supports it."
 msgstr ""
+"Tento server nepodporuje šifrování, které Flectar Mail běžně vyžaduje. "
+"Nabízí starší typ, výměnu klíčů DHE, kterou současné standardy už "
+"nedovolují, protože klient obvykle nedokáže zkontrolovat její parametry. "
+"Flectar Mail parametry tohoto serveru předem zkontroloval. Vaše pošta a "
+"heslo zůstávají zašifrované, a to i proti někomu, kdo později získá soukromý "
+"klíč serveru, ale spojení postrádá některé ochrany současného šifrování. "
+"Povolte to jen pro tento server. Flectar Mail se sám vrátí k současnému "
+"šifrování, jakmile ho server začne podporovat."
 
 #: ui/older-encryption.slint
-#, fuzzy
-#| msgid "Waiting for the server"
 msgid "Allow for this server"
-msgstr "Čekání na server"
+msgstr "Povolit pro tento server"
 
 #: ui/older-encryption.slint
 msgid "Servers allowed older encryption"
-msgstr ""
+msgstr "Serverům povoleno starší šifrování"
 
 #: ui/older-encryption.slint
 msgid ""
@@ -16464,6 +16075,9 @@ msgid ""
 "allowed for them. Connections stay encrypted, without some protections of "
 "current encryption."
 msgstr ""
+"Tyto servery podporují jen starší šifrování (výměnu klíčů DHE), které jste "
+"pro ně povolili. Spojení zůstávají šifrovaná, ale bez některých ochran "
+"současného šifrování."
 
 #: ui/read-receipts.slint
 msgid "{} asked to be notified when you read this message."
@@ -16497,77 +16111,72 @@ msgstr[1] "Zobrazit další {n} potvrzení"
 msgstr[2] "Zobrazit dalších {n} potvrzení"
 
 #: ui/remote-images.slint
-#, fuzzy
-#| msgid "Load images"
 msgid "Always load images?"
-msgstr "Načíst obrázky"
+msgstr "Vždy načítat obrázky?"
 
 #: ui/remote-images.slint
 msgid "Allow images from this address across all your accounts."
-msgstr ""
+msgstr "Povolit obrázky z této adresy ve všech vašich účtech."
 
 #: ui/remote-images.slint
 msgid ""
 "Allow just this address or everyone at {} across all your accounts. "
 "Subdomains stay blocked."
 msgstr ""
+"Povolit jen tuto adresu nebo všechny na {} ve všech vašich účtech. Subdomény "
+"zůstávají zablokované."
 
 #: ui/remote-images.slint
 msgid "Loading images can tell senders when you read their mail."
 msgstr ""
+"Načítání obrázků může odesílatelům prozradit, kdy si přečtete jejich poštu."
 
 #: ui/remote-images.slint
 msgid ""
 "Loading images can tell senders when you read their mail. Anyone can have an "
 "address at a shared domain."
 msgstr ""
+"Načítání obrázků může odesílatelům prozradit, kdy si přečtete jejich poštu. "
+"Na sdílené doméně může mít adresu kdokoli."
 
 #: ui/remote-images.slint
-#, fuzzy
-#| msgid "Reply-to address"
 msgid "Only this address"
-msgstr "Adresa pro odpověď"
+msgstr "Jen tato adresa"
 
 #: ui/remote-images.slint
-#, fuzzy
-#| msgid "Server allows any address at this domain"
 msgid "Everyone at this domain"
-msgstr "Server povoluje libovolnou adresu na této doméně"
+msgstr "Všichni na této doméně"
 
 #: ui/remote-images.slint
-#, fuzzy
-#| msgid "Senders from other domains get no reply."
 msgid "Senders and domains to add"
-msgstr "Odesílatelé z jiných domén odpověď nedostanou."
+msgstr "Odesílatelé a domény k přidání"
 
 #: ui/remote-images.slint
 msgid "Exact domain"
-msgstr ""
+msgstr "Přesná doména"
 
 #: ui/remote-images.slint
 msgid "Also allowed by domain"
-msgstr ""
+msgstr "Povoleno i podle domény"
 
 #: ui/remote-images.slint
-#, fuzzy
-#| msgid "Blocked senders"
 msgid "Allowed senders ({})"
-msgstr "Blokovaní odesílatelé"
+msgstr "Povolení odesílatelé ({})"
 
 #: ui/remote-images.slint
-#, fuzzy
-#| msgid "Add invitations to my calendar"
 msgid "Add this to your allowed senders?"
 msgid_plural "Add these {n} to your allowed senders?"
-msgstr[0] "Přidávat pozvánky do mého kalendáře"
-msgstr[1] "Přidávat pozvánky do mého kalendáře"
-msgstr[2] "Přidávat pozvánky do mého kalendáře"
+msgstr[0] "Přidat tohoto odesílatele do povolených?"
+msgstr[1] "Přidat tyto {n} do povolených odesílatelů?"
+msgstr[2] "Přidat těchto {n} do povolených odesílatelů?"
 
 #: ui/remote-images.slint
 msgid ""
 "Allowed senders apply across all your accounts, and a domain allows every "
 "address there."
 msgstr ""
+"Povolení odesílatelé platí ve všech vašich účtech a doména povoluje každou "
+"adresu na ní."
 
 #: ui/remote-images.slint ui/shared-mailboxes.slint
 msgid "Add"
@@ -16578,6 +16187,8 @@ msgid ""
 "Allowed senders take effect when you turn off loading images from all "
 "senders."
 msgstr ""
+"Povolení odesílatelé začnou platit, když vypnete načítání obrázků od všech "
+"odesílatelů."
 
 #: ui/remote-images.slint
 msgid ""
@@ -16585,46 +16196,37 @@ msgid ""
 "isn’t possible in every account. Mail in Spam and from blocked senders stays "
 "blocked."
 msgstr ""
+"Obrázky se načítají jen tehdy, když Flectar Mail dokáže ověřit, kdo zprávu "
+"poslal, což není možné u každého účtu. Pošta ve spamu a od blokovaných "
+"odesílatelů zůstává zablokovaná."
 
 #: ui/remote-images.slint
-#, fuzzy
-#| msgid "People you know are those you've emailed or saved as contacts."
 msgid ""
 "No allowed senders yet. Messages offer “Always load…” when Flectar Mail can "
 "confirm their sender, which isn’t possible in every account."
 msgstr ""
-"Lidé, které znáte, jsou ti, kterým jste psali nebo které jste uložili jako "
-"kontakty."
+"Zatím žádní povolení odesílatelé. Zprávy nabízejí „Vždy načítat…“, když "
+"Flectar Mail dokáže ověřit jejich odesílatele, což není možné u každého účtu."
 
 #: ui/remote-images.slint
-#, fuzzy
-#| msgid "Search folders"
 msgid "Search senders"
-msgstr "Hledat složky"
+msgstr "Hledat odesílatele"
 
 #: ui/remote-images.slint
-#, fuzzy
-#| msgid "No matching folders"
 msgid "No matching senders or domains."
-msgstr "Žádné odpovídající složky"
+msgstr "Žádní odpovídající odesílatelé ani domény."
 
 #: ui/remote-images.slint
-#, fuzzy
-#| msgid "Importing…"
 msgid "Import…"
-msgstr "Importuje se…"
+msgstr "Importovat…"
 
 #: ui/remote-images.slint
-#, fuzzy
-#| msgid "Export"
 msgid "Export…"
-msgstr "Exportovat"
+msgstr "Exportovat…"
 
 #: ui/remote-images.slint
-#, fuzzy
-#| msgid "Remove email"
 msgid "Remove all…"
-msgstr "Odebrat e-mail"
+msgstr "Odebrat vše…"
 
 #: ui/shared-mailboxes.slint
 msgid ""
@@ -16648,6 +16250,8 @@ msgid ""
 "Type the address your server shares the mailbox under, such as a team's. The "
 "server must let this account change it and send from it."
 msgstr ""
+"Zadejte adresu, pod kterou server schránku sdílí, například adresu týmu. "
+"Server musí tomuto účtu umožnit ji měnit a odesílat z ní."
 
 #: ui/shared-mailboxes.slint
 msgid "Adding…"
@@ -16694,16 +16298,12 @@ msgid "Check every account for new mail"
 msgstr "Zkontrolovat novou poštu ve všech účtech"
 
 #: ui/shortcuts.slint
-#, fuzzy
-#| msgid "Previous page"
 msgid "Previous message"
-msgstr "Předchozí stránka"
+msgstr "Předchozí zpráva"
 
 #: ui/shortcuts.slint
-#, fuzzy
-#| msgid "New message"
 msgid "Next message"
-msgstr "Nová zpráva"
+msgstr "Další zpráva"
 
 #: ui/shortcuts.slint
 msgid "Open message"
@@ -16979,7 +16579,7 @@ msgstr "Další akce s kontakty"
 
 #: ui/views/contacts-view.slint
 msgid "Company directory…"
-msgstr ""
+msgstr "Firemní adresář…"
 
 #: ui/views/contacts-view.slint
 msgid "Import contacts…"
@@ -17715,13 +17315,11 @@ msgid "Synchronizing mail"
 msgstr "Synchronizuje se pošta"
 
 #: ui/views/mail-list-pane.slint
-#, fuzzy
-#| msgid "Copy selected text"
 msgid "{} selected"
 msgid_plural "{} selected"
-msgstr[0] "Kopírovat vybraný text"
-msgstr[1] "Kopírovat vybraný text"
-msgstr[2] "Kopírovat vybraný text"
+msgstr[0] "Vybráno: {}"
+msgstr[1] "Vybráno: {}"
+msgstr[2] "Vybráno: {}"
 
 #: ui/views/mail-list-pane.slint
 msgid "Archive selected message"
@@ -17843,10 +17441,8 @@ msgstr "Vykreslování zprávy…"
 
 #. A label: the addresses Reply sends an answer to.
 #: ui/views/mail-reading-pane.slint
-#, fuzzy
-#| msgid "Reply"
 msgid "Reply to"
-msgstr "Odpovědět"
+msgstr "Odpovědět na"
 
 #: ui/views/mail-reading-pane.slint
 msgid "Message from {}"
@@ -17884,24 +17480,22 @@ msgstr "k {}"
 #: ui/views/mail-reading-pane.slint
 msgid ""
 "Replies go to another domain, and the sender isn't verified. Reply to {}"
-msgstr ""
+msgstr "Odpovědi jdou na jinou doménu a odesílatel není ověřen. Odpovědět na {}"
 
 #. {} is one or more email addresses, separated by commas.
 #: ui/views/mail-reading-pane.slint
 msgid "Replies go to {}"
-msgstr ""
+msgstr "Odpovědi jdou na {}"
 
 #. {} is one or more email addresses, separated by commas.
 #: ui/views/mail-reading-pane.slint
 msgid "Replies go to another domain: {}"
-msgstr ""
+msgstr "Odpovědi jdou na jinou doménu: {}"
 
 #. {} is one or more email addresses, separated by commas.
 #: ui/views/mail-reading-pane.slint
-#, fuzzy
-#| msgid "Go to {}"
 msgid "Reply to {}"
-msgstr "Přejít na {}"
+msgstr "Odpovědět na {}"
 
 #: ui/views/mail-reading-pane.slint
 msgid "Copy email address"
@@ -17997,10 +17591,8 @@ msgid "Summarize conversation"
 msgstr "Shrnou konverzaci"
 
 #: ui/views/mail-reading-pane.slint
-#, fuzzy
-#| msgid "Create rule…"
 msgid "Create event…"
-msgstr "Vytvořit pravidlo…"
+msgstr "Vytvořit událost…"
 
 #: ui/views/mail-reading-pane.slint
 msgid "Unsubscribe…"
@@ -18083,20 +17675,14 @@ msgid "Reload message"
 msgstr "Znovu načíst zprávu"
 
 #: ui/views/mail-reading-pane.slint
-#, fuzzy
-#| msgid ""
-#| "The translation service can't be reached. Check the connection and try "
-#| "again."
 msgid ""
 "This message couldn't be downloaded. Check the connection and try again."
 msgstr ""
-"Službu překladu nelze kontaktovat. Zkontrolujte připojení a zkuste to znovu."
+"Tuto zprávu se nepodařilo stáhnout. Zkontrolujte připojení a zkuste to znovu."
 
 #: ui/views/mail-reading-pane.slint
-#, fuzzy
-#| msgid "Some images could not be loaded."
 msgid "This message couldn't be downloaded."
-msgstr "Některé obrázky se nepodařilo načíst."
+msgstr "Tuto zprávu se nepodařilo stáhnout."
 
 #: ui/views/mail-reading-pane.slint
 msgid "Remote images were blocked to protect your privacy."
@@ -18107,16 +17693,12 @@ msgid "Load images"
 msgstr "Načíst obrázky"
 
 #: ui/views/mail-reading-pane.slint
-#, fuzzy
-#| msgid "Always translated"
 msgid "Always load…"
-msgstr "Vždy překládané"
+msgstr "Vždy načítat…"
 
 #: ui/views/mail-reading-pane.slint
-#, fuzzy
-#| msgid "Loading image…"
 msgid "Always load images…"
-msgstr "Načítání obrázku…"
+msgstr "Vždy načítat obrázky…"
 
 #: ui/views/mail-reading-pane.slint
 msgid "Loading image…"
@@ -18203,17 +17785,13 @@ msgstr "Odkaz: {}"
 
 #. Under an Outlook message file, which opens as the message it holds.
 #: ui/views/mail-reading-pane.slint
-#, fuzzy
-#| msgid "Opened the message in your browser."
 msgid "Open to see the message inside."
-msgstr "Zpráva byla otevřena ve vašem prohlížeči."
+msgstr "Otevřete a zobrazte zprávu uvnitř."
 
 #. Under a winmail.dat attachment, which opens as the files inside it.
 #: ui/views/mail-reading-pane.slint
-#, fuzzy
-#| msgid "As long as the file is kept"
 msgid "Open to see the files inside."
-msgstr "Dokud je soubor uchováván"
+msgstr "Otevřete pro zobrazení souborů uvnitř."
 
 #: ui/views/mail-reading-pane.slint
 msgid "Heading: {}"
@@ -18276,58 +17854,48 @@ msgid "Close folders"
 msgstr "Zavřít složky"
 
 #: ui/views/onboarding-view.slint
-#, fuzzy
-#| msgid "Finish signing in in your browser."
 msgid "Continue in your browser"
-msgstr "Dokončete přihlášení ve svém prohlížeči."
+msgstr "Pokračovat v prohlížeči"
 
 #: ui/views/onboarding-view.slint
-#, fuzzy
-#| msgid "Choose mail to import"
 msgid "Choose your email provider"
-msgstr "Zvolte poštu k importu"
+msgstr "Zvolte svého poskytovatele e-mailu"
 
 #: ui/views/onboarding-view.slint
 msgid "Continue with Gmail"
 msgstr "Pokračovat s Gmailem"
 
 #: ui/views/onboarding-view.slint
-#, fuzzy
-#| msgid "Use an app password"
 msgid "Use a Gmail app password"
-msgstr "Použít heslo aplikace"
+msgstr "Použít heslo aplikace Gmail"
 
 #: ui/views/onboarding-view.slint
-#, fuzzy
-#| msgid "Continue with Outlook"
 msgid "Continue with Outlook or Microsoft 365"
-msgstr "Pokračovat s Outlookem"
+msgstr "Pokračovat s Outlookem nebo Microsoft 365"
 
 #: ui/views/onboarding-view.slint
 msgid "Set up Outlook or Microsoft 365"
-msgstr ""
+msgstr "Nastavit Outlook nebo Microsoft 365"
 
 #: ui/views/onboarding-view.slint
 msgid "Connect another provider"
 msgstr "Připojit jiného poskytovatele"
 
 #: ui/views/onboarding-view.slint
-#, fuzzy
-#| msgid "Connect another provider"
 msgid "Sync with another device"
-msgstr "Připojit jiného poskytovatele"
+msgstr "Synchronizovat s jiným zařízením"
 
 #: ui/views/onboarding-view.slint
-#, fuzzy
-#| msgid "Connected · Gmail"
 msgid "Connect Gmail"
-msgstr "Připojeno · Gmail"
+msgstr "Připojit Gmail"
 
 #: ui/views/onboarding-view.slint
 msgid ""
 "Use an app password created in your Google Account. Keep your regular Google "
 "password private."
 msgstr ""
+"Použijte heslo aplikace vytvořené ve vašem účtu Google. Běžné heslo k účtu "
+"Google nikomu nesdělujte."
 
 #: ui/views/onboarding-view.slint
 msgid "Connect using JMAP for mail sync and sending."
@@ -18337,6 +17905,7 @@ msgstr "Pro synchronizaci a odesílání pošty se připojte pomocí JMAP."
 msgid ""
 "Connect to your organization's Exchange Server through Exchange Web Services."
 msgstr ""
+"Připojte se k serveru Exchange vaší organizace přes Exchange Web Services."
 
 #: ui/views/onboarding-view.slint
 msgid ""
@@ -18347,23 +17916,19 @@ msgstr ""
 
 #: ui/views/onboarding-view.slint
 msgid "Enter your email address to look up IMAP and SMTP settings."
-msgstr ""
+msgstr "Zadejte svou e-mailovou adresu pro vyhledání nastavení IMAP a SMTP."
 
 #: ui/views/onboarding-view.slint
-#, fuzzy
-#| msgid "Use an app password"
 msgid "How to get an app password"
-msgstr "Použít heslo aplikace"
+msgstr "Jak získat heslo aplikace"
 
 #: ui/views/onboarding-view.slint
 msgid "Username (defaults to email)"
 msgstr "Uživatelské jméno (výchozí nastavení je e-mail)"
 
 #: ui/views/onboarding-view.slint
-#, fuzzy
-#| msgid "Use an app password"
 msgid "Google app password"
-msgstr "Použít heslo aplikace"
+msgstr "Heslo aplikace Google"
 
 #: ui/views/onboarding-view.slint
 msgid "Server address (optional)"
@@ -18376,12 +17941,10 @@ msgstr ""
 "jmap."
 
 #: ui/views/onboarding-view.slint
-#, fuzzy
-#| msgid "Leave blank to discover /.well-known/jmap from your email domain."
 msgid "Leave blank to find it with Autodiscover from your email domain."
 msgstr ""
-"Nechte pole prázdné, chcete-li z vaší e-mailové domény vyhledat /.well-known/"
-"jmap."
+"Ponechte prázdné, chcete-li jej najít pomocí Autodiscover z vaší e-mailové "
+"domény."
 
 #: ui/window-chrome.slint
 msgid "Restore"
