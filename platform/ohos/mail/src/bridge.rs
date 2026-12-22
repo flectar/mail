@@ -379,8 +379,14 @@ pub(super) async fn pick_open_many(limit: usize) -> Result<Vec<PickedFile>, Stri
     if json.is_empty() {
         return Ok(Vec::new());
     }
-    let values: Vec<serde_json::Value> = serde_json::from_str(&json)
-        .map_err(|error| format!("the file picker returned invalid metadata: {error}"))?;
+    staged_files(&json)
+        .map_err(|error| format!("the file picker returned invalid metadata: {error}"))
+}
+
+/// The files the page staged, serialized as `[{ "path": ..., "name": ... }]`,
+/// leaving out any without a path.
+fn staged_files(json: &str) -> Result<Vec<PickedFile>, serde_json::Error> {
+    let values: Vec<serde_json::Value> = serde_json::from_str(json)?;
     let mut files = Vec::with_capacity(values.len());
     for value in values {
         let path = value
@@ -675,8 +681,8 @@ pub(super) unsafe extern "C" fn drag_hover_napi(
     }
 }
 
-/// `filesDropped(pathsJson)` from the ArkTS page: staged paths of files
-/// dropped on the XComponent, as a JSON array of sandbox paths.
+/// `filesDropped(filesJson)` from the ArkTS page: copies of the files another
+/// app dropped on the XComponent, staged and serialized as the picker's are.
 pub(super) unsafe extern "C" fn files_dropped_napi(
     env: napi_env,
     info: ffi::napi_callback_info,
@@ -699,11 +705,16 @@ pub(super) unsafe extern "C" fn files_dropped_napi(
             && let Some(json) = read_string(env, argv[0])
             && !json.is_empty()
         {
-            match serde_json::from_str::<Vec<String>>(&json) {
-                Ok(paths) if !paths.is_empty() => flectar_mail::files_dropped(paths),
+            match staged_files(&json) {
+                Ok(files) if !files.is_empty() => flectar_mail::files_dropped(
+                    files
+                        .into_iter()
+                        .map(super::documents::OhosDocuments::imported)
+                        .collect(),
+                ),
                 Ok(_) => {}
                 Err(error) => slint_ohos_backend::ohos_error!(
-                    "mail: filesDropped: invalid path list: {error}"
+                    "mail: filesDropped: invalid file list: {error}"
                 ),
             }
         }

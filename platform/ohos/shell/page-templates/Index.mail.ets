@@ -87,6 +87,12 @@ interface StagedFile {
   size: number;
 }
 
+// A file another app dropped, opened while the drop lets the app read it.
+interface DroppedFile {
+  file: fileIo.File;
+  name: string;
+}
+
 // The exports of the native XComponent module (`onLoad` hands them over).
 interface FlectarNativeModule {
   setBridge?: (bridge: FlectarBridge) => void;
@@ -108,7 +114,7 @@ interface FlectarNativeModule {
   oauthRedirect?: (uri: string) => void;
   appSetActive?: (active: boolean) => void;
   dragHover?: (hovering: boolean) => void;
-  filesDropped?: (pathsJson: string) => void;
+  filesDropped?: (filesJson: string) => void;
 }
 
 @Entry
@@ -363,7 +369,7 @@ struct Index {
             this.setDragHover(false);
           })
           .onDrop((event: DragEvent, _extraParams?: string): void => {
-            this.handleFileDrop(event);
+            this.receiveDrop(event);
           })
       }
       .width('100%')
@@ -912,62 +918,72 @@ struct Index {
     return uris;
   }
 
-  private handleFileDrop(event: DragEvent): void {
+  // Files another app drops. The drop lets the app read them only while it
+  // lasts, so they're opened here, and copied into the app cache after.
+  private receiveDrop(event: DragEvent): void {
     this.setDragHover(false);
     const uris = this.dragUris(event);
     if (uris.length === 0) {
       hilog.info(0x0000, LOG_TAG, 'drag drop carried no files');
       return;
     }
-    this.stageDroppedFiles(uris).catch((error: BusinessError): void => {
-      hilog.error(0x0000, LOG_TAG, 'dropped files could not be staged: %{public}s',
-        error.message ?? String(error));
-    });
+    const opened: DroppedFile[] = [];
+    try {
+      for (const uri of uris) {
+        const file = fileIo.openSync(uri, fileIo.OpenMode.READ_ONLY);
+        opened.push({ file: file, name: this.pickerDisplayName(uri) });
+      }
+    } catch (error) {
+      this.closeDropped(opened);
+      hilog.error(0x0000, LOG_TAG, 'a dropped file could not be opened: %{public}d',
+        (error as BusinessError).code);
+      return;
+    }
+    this.stageDroppedFiles(opened);
   }
 
-  private async stageDroppedFiles(uris: string[]): Promise<void> {
-    const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
+  // Copy the dropped files into the app cache as the picker copies several,
+  // within the free space, and hand them to the shared app, which removes
+  // each copy once the message no longer needs it.
+  private async stageDroppedFiles(dropped: DroppedFile[]): Promise<void> {
     const staged: StagedFile[] = [];
     try {
-      await this.checkSpace(context, uris, Number.MAX_SAFE_INTEGER);
-      for (const uri of uris) {
-        staged.push(await this.stageDropCopy(context, uri));
+      const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
+      let total = 0;
+      for (const source of dropped) {
+        total += (await fileIo.stat(source.file.fd)).size;
       }
-      const paths: string[] = [];
-      for (const file of staged) {
-        paths.push(file.path);
+      let remaining = await this.checkRoom(context, total, Number.MAX_SAFE_INTEGER);
+      for (const source of dropped) {
+        const file = await this.stageCopyOf(context, source.file.fd, source.name, remaining);
+        staged.push(file);
+        remaining -= file.size;
       }
-      hilog.info(0x0000, LOG_TAG, 'drop imported %{public}d file(s)', paths.length);
-      this.nativeModule?.filesDropped?.(JSON.stringify(paths));
+      const native = this.nativeModule;
+      if (native?.filesDropped === undefined) {
+        this.discardStaged(staged);
+        return;
+      }
+      hilog.info(0x0000, LOG_TAG, 'drop staged %{public}d file(s)', staged.length);
+      native.filesDropped(JSON.stringify(staged));
     } catch (error) {
       this.discardStaged(staged);
       const failure = error as BusinessError;
-      hilog.error(0x0000, LOG_TAG, 'dropped files could not be staged: %{public}s',
+      hilog.error(0x0000, LOG_TAG, 'dropped files could not be copied: %{public}s',
         failure.message ?? String(error));
+    } finally {
+      this.closeDropped(dropped);
     }
   }
 
-  private async stageDropCopy(context: common.UIAbilityContext, uri: string): Promise<StagedFile> {
-    const directory = `${context.cacheDir}/imports/drop-${util.generateRandomUUID(true)}`;
-    try {
-      await fileIo.mkdir(directory, true);
-    } catch (error) {
-      const failure = error as BusinessError;
-      hilog.info(0x0000, LOG_TAG, 'drop mkdir reported %{public}d; continuing', failure.code);
-    }
-    const raw = this.pickerDisplayName(uri).trim();
-    let name = raw.length > 0 ? raw : 'Dropped file';
-    name = name.split('/').join('_').split('\\').join('_');
-    if (name === '.' || name === '..') {
-      name = 'Dropped file';
-    }
-    const source = await fileIo.open(uri, fileIo.OpenMode.READ_ONLY);
-    try {
-      const destination = `${directory}/${name}`;
-      const size = await copyFileBounded(source.fd, destination, Number.MAX_SAFE_INTEGER);
-      return { path: destination, name, size };
-    } finally {
-      await fileIo.close(source);
+  private closeDropped(dropped: DroppedFile[]): void {
+    for (const source of dropped) {
+      try {
+        fileIo.closeSync(source.file);
+      } catch (error) {
+        hilog.info(0x0000, LOG_TAG, 'could not close a dropped file: %{public}d',
+          (error as BusinessError).code);
+      }
     }
   }
 
@@ -2053,6 +2069,13 @@ struct Index {
         await fileIo.close(file);
       }
     }
+    return this.checkRoom(context, total, maxBytes);
+  }
+
+  // `total` bytes against `maxBytes` and the free space, as `checkSpace`
+  // checks them.
+  private async checkRoom(
+    context: common.UIAbilityContext, total: number, maxBytes: number): Promise<number> {
     if (total > maxBytes) {
       throw new Error('File exceeds the transfer limit.');
     }
@@ -2065,41 +2088,48 @@ struct Index {
 
   private async stageCopy(
     context: common.UIAbilityContext, uri: string, maxBytes: number): Promise<StagedFile> {
+    const source = await fileIo.open(uri, fileIo.OpenMode.READ_ONLY);
+    try {
+      // FileUri.name returns the decoded name, with a basename fallback for
+      // older providers.
+      return await this.stageCopyOf(context, source.fd, this.pickerDisplayName(uri), maxBytes);
+    } finally {
+      await fileIo.close(source);
+    }
+  }
+
+  // Copy an open file into the app cache, for a picked or dropped document
+  // named `name`.
+  private async stageCopyOf(
+    context: common.UIAbilityContext, fd: number, name: string, maxBytes: number): Promise<StagedFile> {
     const directory = `${context.cacheDir}/imports`;
     try {
       await fileIo.mkdir(directory, true);
     } catch (error) {
       // OHOS's mkdir reports 13900015 when the directory already exists (the
       // previous import leaves it behind), unlike Node's recursive mkdir. That
-      // is harmless; a genuinely unusable directory surfaces in the open below.
+      // is harmless; a genuinely unusable directory surfaces in the copy below.
       const failure = error as BusinessError;
       hilog.info(0x0000, LOG_TAG, 'stage: mkdir reported %{public}d; continuing', failure.code);
     }
-    const source = await fileIo.open(uri, fileIo.OpenMode.READ_ONLY);
+    // Never reuse the document's name (or a predictable timestamp) in the
+    // cache: it can leak the user's document name and collide with another
+    // staged import. Keep only a short extension for content detection. The
+    // display name is a separate field.
+    const dot = name.lastIndexOf('.');
+    const extension = dot > 0
+      ? name.substring(dot).replace(/[^A-Za-z0-9.]/g, '').substring(0, 12)
+      : '';
+    const destination = `${directory}/import-${util.generateRandomUUID(true)}${extension}`;
     try {
-      // Never reuse the picked file name (or a predictable timestamp) in the
-      // cache: it can leak the user's document name and collide with another
-      // staged import. Keep only a short extension for content detection.
-      // The display name is a separate field; FileUri.name returns the
-      // decoded name, with a basename fallback for older providers.
-      const raw = this.pickerDisplayName(uri);
-      const dot = raw.lastIndexOf('.');
-      const extension = dot > 0
-        ? raw.substring(dot).replace(/[^A-Za-z0-9.]/g, '').substring(0, 12)
-        : '';
-      const destination = `${directory}/import-${util.generateRandomUUID(true)}${extension}`;
-      try {
-        const size = await copyFileBounded(source.fd, destination, maxBytes);
-        return { path: destination, name: raw, size };
-      } catch (error) {
-        await fileIo.unlink(destination).catch((unlinkError: BusinessError): void => {
-          hilog.info(0x0000, LOG_TAG, 'could not remove partial import: %{public}s',
-            unlinkError.message ?? String(unlinkError));
-        });
-        throw new Error((error as BusinessError).message ?? String(error));
-      }
-    } finally {
-      await fileIo.close(source);
+      const size = await copyFileBounded(fd, destination, maxBytes);
+      return { path: destination, name: name, size: size };
+    } catch (error) {
+      await fileIo.unlink(destination).catch((unlinkError: BusinessError): void => {
+        hilog.info(0x0000, LOG_TAG, 'could not remove partial import: %{public}s',
+          unlinkError.message ?? String(unlinkError));
+      });
+      throw new Error((error as BusinessError).message ?? String(error));
     }
   }
 }
