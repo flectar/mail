@@ -3,8 +3,8 @@ msgid ""
 msgstr ""
 "Project-Id-Version: flectar-mail 0.1.0\n"
 "POT-Creation-Date: 2026-10-16 12:17+0000\n"
-"PO-Revision-Date: 2026-12-07 18:00+0000\n"
-"Last-Translator: MoeShinX <lajimao520@gmail.com>\n"
+"PO-Revision-Date: 2026-12-21 21:57+0000\n"
+"Last-Translator: Anonymous <noreply@weblate.org>\n"
 "Language-Team: Spanish <https://translate.flectar.com/projects/flectar-mail/"
 "mail/es/>\n"
 "Language: es\n"
@@ -1384,8 +1384,7 @@ msgstr "Preferencias de sugerencias de contactos guardadas."
 
 #: ui/app.slint
 msgid "Could not save contact suggestion preferences: {}"
-msgstr ""
-"No se pudieron guardar las preferencias de sugerencias de contactos: {}"
+msgstr "No se pudieron guardar las preferencias de sugerencias de contactos: {}"
 
 #: ui/app.slint
 msgid "Contact storage is still starting. Try again shortly."
@@ -1719,8 +1718,7 @@ msgstr ""
 
 #: ui/app.slint
 msgid "Workspace layout updated for this session."
-msgstr ""
-"La disposición del espacio de trabajo se actualizó durante esta sesión."
+msgstr "La disposición del espacio de trabajo se actualizó durante esta sesión."
 
 #: ui/app.slint
 msgid "Workspace layout preference saved."
@@ -2335,8 +2333,7 @@ msgstr "Guardado en contactos."
 
 #: ui/app.slint
 msgid "Could not delete: contact storage is unavailable."
-msgstr ""
-"No se pudo eliminar: el almacenamiento de contactos no está disponible."
+msgstr "No se pudo eliminar: el almacenamiento de contactos no está disponible."
 
 #: ui/app.slint
 msgid "Could not delete contact: {}"
@@ -9874,8 +9871,8 @@ msgid ""
 msgstr ""
 "Compatibles: configuración de Thunderbird para Android y K-9 Mail (.k9s), "
 "exportaciones de perfil de Thunderbird (.zip) y prefs.js, copias de "
-"seguridad de Flectar Mail (.json), y correo guardado en archivos .mbox "
-"o .eml o en archivos ZIP que los contengan."
+"seguridad de Flectar Mail (.json), y correo guardado en archivos .mbox o "
+".eml o en archivos ZIP que los contengan."
 
 #: ui/dialogs/import-dialog.slint
 msgid "Looking for accounts and mail…"
