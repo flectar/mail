@@ -7,7 +7,7 @@ msgstr ""
 "Project-Id-Version: flectar-mail 0.1.0\n"
 "POT-Creation-Date: 2026-10-16 12:17+0000\n"
 "PO-Revision-Date: 2026-12-21 21:58+0000\n"
-"Last-Translator: Anonymous <noreply@weblate.org>\n"
+"Last-Translator: MoeShinX <lajimao520@gmail.com>\n"
 "Language-Team: Russian <https://translate.flectar.com/projects/flectar-mail/"
 "mail/ru/>\n"
 "Language: ru\n"
@@ -2821,8 +2821,8 @@ msgid ""
 "Your message may have gone out, but the mail server didn't confirm it. Check "
 "Sent before you send it again."
 msgstr ""
-"Сообщение могло уйти, но почтовый сервер это не подтвердил. Проверьте "
-"«Отправленные» перед повторной отправкой."
+"Сообщение могло уйти, но почтовый сервер это не подтвердил. Проверьте «"
+"Отправленные» перед повторной отправкой."
 
 #: ui/app.slint
 msgid "Message action failed: message is no longer available"
@@ -3488,8 +3488,8 @@ msgstr "Не удалось открыть сообщение в отдельн�
 msgid ""
 "Could not open the message in its own window, so it was saved to Drafts."
 msgstr ""
-"Не удалось открыть сообщение в отдельном окне, поэтому оно сохранено в "
-"«Черновики»."
+"Не удалось открыть сообщение в отдельном окне, поэтому оно сохранено в «"
+"Черновики»."
 
 #: ui/app.slint
 msgid "Connect an account before managing email templates."
@@ -3605,8 +3605,8 @@ msgid ""
 "letter, .pdf, .doc, .docx, .xls, .xlsx, .ppt, .pptx, .odt, .ods, .odp, .rtf, .zip"
 msgstr ""
 "вложение, вложения, во вложении, приложен, приложенный, прикреплён, резюме, "
-"сопроводительное "
-"письмо, .pdf, .doc, .docx, .xls, .xlsx, .ppt, .pptx, .odt, .ods, .odp, .rtf, .zip"
+"сопроводительное письмо, .pdf, .doc, .docx, .xls, .xlsx, .ppt, .pptx, .odt, "
+".ods, .odp, .rtf, .zip"
 
 #: ui/app.slint
 msgid "Email template inserted, but its usage could not be saved: {}"
@@ -6900,8 +6900,7 @@ msgstr "С тех пор это событие было отменено."
 #: ui/components/invitation-card.slint
 msgid ""
 "You aren't on the guest list, so the organizer may not count your answer."
-msgstr ""
-"Вас нет в списке гостей, поэтому организатор может не учесть ваш ответ."
+msgstr "Вас нет в списке гостей, поэтому организатор может не учесть ваш ответ."
 
 #: ui/components/invitation-card.slint
 msgid "Not in your calendar yet. Answering adds it."
@@ -8241,8 +8240,7 @@ msgstr "Запланированные письма уходят с любого
 
 #: ui/device-sync.slint
 msgid "Snoozes, reply reminders and templates on every device"
-msgstr ""
-"Отложенные письма, напоминания об ответе и шаблоны на каждом устройстве"
+msgstr "Отложенные письма, напоминания об ответе и шаблоны на каждом устройстве"
 
 #: ui/device-sync.slint
 msgid "Accounts, sign-ins, signatures, profiles and preferences"
@@ -8349,8 +8347,7 @@ msgstr "Не удалось включить синхронизацию: {}"
 
 #: ui/device-sync.slint
 msgid "Enter the sync server's address, such as https://sync.example.com."
-msgstr ""
-"Введите адрес сервера синхронизации, например https://sync.example.com."
+msgstr "Введите адрес сервера синхронизации, например https://sync.example.com."
 
 #: ui/device-sync.slint
 msgid "Could not remove the device: {}"
@@ -8565,8 +8562,8 @@ msgid ""
 "A code makes sync free until {}. Turn off renewal in Manage so you aren't "
 "charged before then."
 msgstr ""
-"Код делает синхронизацию бесплатной до {}. Выключите продление в разделе "
-"«Управление», чтобы с вас не списали плату раньше этого срока."
+"Код делает синхронизацию бесплатной до {}. Выключите продление в разделе «"
+"Управление», чтобы с вас не списали плату раньше этого срока."
 
 #: ui/device-sync.slint
 msgid "Then free until {}, with your code."
@@ -8758,9 +8755,8 @@ msgid ""
 "On a new device, open Settings in Flectar Mail, then Sync, choose Recovery "
 "code and enter these 24 words in order."
 msgstr ""
-"На новом устройстве откройте «Настройки» в Flectar Mail, затем "
-"«Синхронизация», выберите «Код восстановления» и введите эти 24 слова по "
-"порядку."
+"На новом устройстве откройте «Настройки» в Flectar Mail, затем «Синхронизация"
+"», выберите «Код восстановления» и введите эти 24 слова по порядку."
 
 #: ui/device-sync.slint
 msgid ""
@@ -8842,8 +8838,8 @@ msgid ""
 "On your phone or other device, open Flectar Mail, go to Settings → Sync → "
 "Connect this device, and scan this code."
 msgstr ""
-"На телефоне или другом устройстве откройте Flectar Mail, перейдите в "
-"«Настройки → Синхронизация → Подключить это устройство» и отсканируйте этот "
+"На телефоне или другом устройстве откройте Flectar Mail, перейдите в «"
+"Настройки → Синхронизация → Подключить это устройство» и отсканируйте этот "
 "код."
 
 #: ui/device-sync.slint
@@ -8856,8 +8852,8 @@ msgid ""
 "welcome screen or in Settings → Sync → Connect this device. Then type:"
 msgstr ""
 "На другом устройстве откройте Flectar Mail и выберите «Ввести код» на экране "
-"приветствия или в «Настройки» → «Синхронизация» → «Подключить это "
-"устройство». Затем введите:"
+"приветствия или в «Настройки» → «Синхронизация» → «Подключить это устройство"
+"». Затем введите:"
 
 #: ui/device-sync.slint
 msgid ""
@@ -11430,8 +11426,8 @@ msgid ""
 "only pass over stay unread. Never leaves them for you to mark."
 msgstr ""
 "Когда открытое непрочитанное сообщение считается прочитанным. С задержкой "
-"сообщения, которые вы лишь пролистываете, остаются непрочитанными. Вариант "
-"«Никогда» оставляет их для ручной пометки."
+"сообщения, которые вы лишь пролистываете, остаются непрочитанными. Вариант «"
+"Никогда» оставляет их для ручной пометки."
 
 #: ui/dialogs/settings-dialog.slint
 msgid ""
@@ -11901,8 +11897,7 @@ msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
 msgid "The server for {} runs rules saved on another device."
-msgstr ""
-"Сервер аккаунта {} выполняет правила, сохранённые на другом устройстве."
+msgstr "Сервер аккаунта {} выполняет правила, сохранённые на другом устройстве."
 
 #: ui/dialogs/settings-dialog.slint
 msgid ""
@@ -13898,8 +13893,7 @@ msgstr "Прокси не принял имя пользователя и пар
 
 #: ui/network.slint
 msgid "The proxy asks for {} sign-in, which Flectar Mail doesn't support."
-msgstr ""
-"Прокси запрашивает вход через {}, который Flectar Mail не поддерживает."
+msgstr "Прокси запрашивает вход через {}, который Flectar Mail не поддерживает."
 
 #: ui/network.slint
 msgid ""

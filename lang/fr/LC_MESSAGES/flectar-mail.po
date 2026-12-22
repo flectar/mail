@@ -3,7 +3,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: flectar-mail 0.1.0\n"
 "POT-Creation-Date: 2026-10-16 12:17+0000\n"
-"PO-Revision-Date: 2026-12-07 18:00+0000\n"
+"PO-Revision-Date: 2026-12-21 21:57+0000\n"
 "Last-Translator: MoeShinX <lajimao520@gmail.com>\n"
 "Language-Team: French <https://translate.flectar.com/projects/flectar-mail/"
 "mail/fr/>\n"
@@ -54,8 +54,8 @@ msgstr ""
 #: ui/account-discovery.slint
 msgid "Server settings are filled in from {}'s own configuration."
 msgstr ""
-"Les paramètres serveur sont remplis à partir de la configuration propre de "
-"{}."
+"Les paramètres serveur sont remplis à partir de la configuration propre de {}"
+"."
 
 #: ui/account-discovery.slint
 msgid "I checked these servers and trust them"
@@ -90,9 +90,9 @@ msgid ""
 "{0}'s mail goes to servers at {1}, so this is {1}'s server. DNS answers can "
 "be forged, so check the address before connecting."
 msgstr ""
-"Le courrier de {0} passe par des serveurs à {1}, c'est donc le serveur de "
-"{1}. Les réponses DNS peuvent être falsifiées, vérifiez l'adresse avant de "
-"vous connecter."
+"Le courrier de {0} passe par des serveurs à {1}, c'est donc le serveur de {1}"
+". Les réponses DNS peuvent être falsifiées, vérifiez l'adresse avant de vous "
+"connecter."
 
 #: ui/account-discovery.slint
 msgid ""
@@ -1434,8 +1434,7 @@ msgstr "La réduction des animations a été mise à jour pour cette session."
 
 #: ui/app.slint
 msgid "Could not save the reduce motion preference: {}"
-msgstr ""
-"Impossible d’enregistrer la préférence de réduction des animations : {}"
+msgstr "Impossible d’enregistrer la préférence de réduction des animations : {}"
 
 #: ui/app.slint
 msgid "Interface text size saved."
@@ -1443,8 +1442,7 @@ msgstr "La taille du texte de l’interface a été enregistrée."
 
 #: ui/app.slint
 msgid "Interface text size updated for this session."
-msgstr ""
-"La taille du texte de l’interface a été mise à jour pour cette session."
+msgstr "La taille du texte de l’interface a été mise à jour pour cette session."
 
 #: ui/app.slint
 msgid "Could not save the interface text size: {}"
@@ -1738,8 +1736,7 @@ msgstr "La préférence de disposition de l’espace de travail a été enregist
 
 #: ui/app.slint
 msgid "Could not save workspace layout: {}"
-msgstr ""
-"Échec de l’enregistrement de la disposition de l’espace de travail : {}"
+msgstr "Échec de l’enregistrement de la disposition de l’espace de travail : {}"
 
 #: ui/app.slint
 msgid "Could not save list pane width: {}"
@@ -3885,8 +3882,7 @@ msgstr "Sélectionnez l’authentification OAuth Gmail ou Outlook."
 
 #: ui/app.slint
 msgid "Complete sign-in in your browser, or choose Cancel here."
-msgstr ""
-"Terminez la connexion dans votre navigateur, ou choisissez Annuler ici."
+msgstr "Terminez la connexion dans votre navigateur, ou choisissez Annuler ici."
 
 #: ui/app.slint
 msgid "Cancelling browser sign-in…"
@@ -3979,8 +3975,7 @@ msgstr ""
 
 #: ui/app.slint
 msgid "Permanently delete all messages in this account’s Trash?"
-msgstr ""
-"Effacer définitivement tous les messages de la corbeille de ce compte ?"
+msgstr "Effacer définitivement tous les messages de la corbeille de ce compte ?"
 
 #: ui/app.slint
 msgid "Permanently delete the selected conversations from Trash?"
@@ -4318,8 +4313,7 @@ msgstr ""
 
 #: ui/components/account-mail-preferences.slint
 msgid "The server refused the last message from this address: {}"
-msgstr ""
-"Le serveur a rejeté le dernier message envoyé depuis cette adresse : {}"
+msgstr "Le serveur a rejeté le dernier message envoyé depuis cette adresse : {}"
 
 #: ui/components/account-mail-preferences.slint
 msgid "The server refused the last message from this address"
@@ -8286,8 +8280,7 @@ msgstr "Tous vos appareils, un seul abonnement"
 
 #: ui/device-sync.slint ui/dialogs/settings-dialog.slint
 msgid "Scheduled emails go out from any of your devices"
-msgstr ""
-"Les e-mails programmés partent depuis n’importe lequel de vos appareils"
+msgstr "Les e-mails programmés partent depuis n’importe lequel de vos appareils"
 
 #: ui/device-sync.slint
 msgid "Snoozes, reply reminders and templates on every device"
@@ -8437,8 +8430,7 @@ msgstr "Lancer la synchronisation"
 
 #: ui/device-sync.slint
 msgid "Sync this device's setup to your other devices."
-msgstr ""
-"Synchronise la configuration de cet appareil vers vos autres appareils."
+msgstr "Synchronise la configuration de cet appareil vers vos autres appareils."
 
 #: ui/device-sync.slint
 msgid "Free for {n} day, then {}."
@@ -9037,8 +9029,8 @@ msgstr "Code QR de connexion de cet appareil"
 #: ui/device-sync.slint
 msgid "Approve this device on your other one. It shows these same words:"
 msgstr ""
-"Approuvez cet appareil depuis votre autre appareil. Il affiche ces mêmes "
-"mots :"
+"Approuvez cet appareil depuis votre autre appareil. Il affiche ces mêmes mots"
+" :"
 
 #: ui/device-sync.slint
 msgid "Approve this device on your other one."
@@ -9919,8 +9911,8 @@ msgid ""
 msgstr ""
 "Importez vos comptes depuis Thunderbird, Thunderbird for Android, K-9 Mail "
 "ou une sauvegarde Flectar Mail, et les messages depuis Thunderbird ou des "
-"fichiers de messages enregistrés. Les mots de passe ne sont jamais "
-"importés : vous vous connectez ensuite à chaque compte."
+"fichiers de messages enregistrés. Les mots de passe ne sont jamais importés "
+": vous vous connectez ensuite à chaque compte."
 
 #: ui/dialogs/import-dialog.slint
 msgid "Thunderbird on this device"
@@ -12020,8 +12012,7 @@ msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
 msgid "The server for {} runs rules saved on another device."
-msgstr ""
-"Le serveur de {} exécute des règles enregistrées sur un autre appareil."
+msgstr "Le serveur de {} exécute des règles enregistrées sur un autre appareil."
 
 #: ui/dialogs/settings-dialog.slint
 msgid ""
@@ -12623,8 +12614,7 @@ msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Custom desktop app credentials are configured."
-msgstr ""
-"Des identifiants personnalisés d’application de bureau sont configurés."
+msgstr "Des identifiants personnalisés d’application de bureau sont configurés."
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Advanced: use your own Gmail or Microsoft desktop app registration."
@@ -13472,8 +13462,7 @@ msgstr "Retirer l’agenda ?"
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Stop syncing it and remove its events from this device."
-msgstr ""
-"Interrompt sa synchronisation et retire ses événements de cet appareil."
+msgstr "Interrompt sa synchronisation et retire ses événements de cet appareil."
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Events on the server will not be deleted."
@@ -13591,8 +13580,7 @@ msgstr "Flectar Mail demandera à {} de cesser de vous envoyer ces messages."
 
 #: ui/dialogs/unsubscribe-dialog.slint
 msgid "Flectar Mail will send an email asking the list to unsubscribe you."
-msgstr ""
-"Flectar Mail enverra un e-mail demandant à la liste de vous désabonner."
+msgstr "Flectar Mail enverra un e-mail demandant à la liste de vous désabonner."
 
 #: ui/dialogs/unsubscribe-dialog.slint
 msgid "{} takes unsubscribe requests on its website."
@@ -13609,8 +13597,7 @@ msgstr "Vous pouvez vérifier l’e-mail avant l’envoi."
 #: ui/dialogs/unsubscribe-dialog.slint
 msgid "One message from this list is still in your inbox."
 msgid_plural "{n} messages from this list are still in your inbox."
-msgstr[0] ""
-"Un message de cette liste est toujours dans votre boîte de réception."
+msgstr[0] "Un message de cette liste est toujours dans votre boîte de réception."
 msgstr[1] ""
 "{n} messages de cette liste sont toujours dans votre boîte de réception."
 
@@ -15149,8 +15136,7 @@ msgstr[1] "{n} autres fichiers"
 msgid "{n} older unread message is only on the server."
 msgid_plural "{n} older unread messages are only on the server."
 msgstr[0] "{n} message non lu plus ancien ne se trouve que sur le serveur."
-msgstr[1] ""
-"{n} messages non lus plus anciens ne se trouvent que sur le serveur."
+msgstr[1] "{n} messages non lus plus anciens ne se trouvent que sur le serveur."
 
 #: ui/views/mail-list-pane.slint
 msgid "Change mail history"

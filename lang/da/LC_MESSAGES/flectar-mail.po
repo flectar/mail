@@ -3,7 +3,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: flectar-mail 0.1.0\n"
 "POT-Creation-Date: 2026-10-16 12:17+0000\n"
-"PO-Revision-Date: 2026-12-07 18:00+0000\n"
+"PO-Revision-Date: 2026-12-21 21:58+0000\n"
 "Last-Translator: MoeShinX <lajimao520@gmail.com>\n"
 "Language-Team: Danish <https://translate.flectar.com/projects/flectar-mail/"
 "mail/da/>\n"
@@ -2065,8 +2065,7 @@ msgstr "Godkend kontaktadgang i din browser."
 
 #: ui/app.slint
 msgid "Google Contacts connected and initial sync started."
-msgstr ""
-"Google Kontakter er forbundet, og den første synkronisering er startet."
+msgstr "Google Kontakter er forbundet, og den første synkronisering er startet."
 
 #: ui/app.slint ui/dialogs/settings-dialog.slint
 msgid "Could not connect Google Contacts: {}"
@@ -3448,8 +3447,7 @@ msgstr "Kunne ikke åbne beskeden i sit eget vindue."
 #: ui/app.slint
 msgid ""
 "Could not open the message in its own window, so it was saved to Drafts."
-msgstr ""
-"Kunne ikke åbne beskeden i sit eget vindue, så den blev gemt i Kladder."
+msgstr "Kunne ikke åbne beskeden i sit eget vindue, så den blev gemt i Kladder."
 
 #: ui/app.slint
 msgid "Connect an account before managing email templates."
@@ -3564,8 +3562,8 @@ msgid ""
 "letter, .pdf, .doc, .docx, .xls, .xlsx, .ppt, .pptx, .odt, .ods, .odp, .rtf, .zip"
 msgstr ""
 "vedhæft, vedhæftet, vedhæfter, vedhæftet fil, vedhæftninger, vedlagt, bilag, "
-"cv, motiveret ansøgning, "
-"følgebrev, .pdf, .doc, .docx, .xls, .xlsx, .ppt, .pptx, .odt, .ods, .odp, .rtf, .zip"
+"cv, motiveret ansøgning, følgebrev, .pdf, .doc, .docx, .xls, .xlsx, .ppt, "
+".pptx, .odt, .ods, .odp, .rtf, .zip"
 
 #: ui/app.slint
 msgid "Email template inserted, but its usage could not be saved: {}"
@@ -3959,8 +3957,7 @@ msgstr[1] ""
 #: ui/app.slint
 msgid "Undo brings the mail back, but the send stays cancelled."
 msgid_plural "Undo brings the mail back, but the sends stay cancelled."
-msgstr[0] ""
-"Fortryd henter e-mailen tilbage, men afsendelsen forbliver annulleret."
+msgstr[0] "Fortryd henter e-mailen tilbage, men afsendelsen forbliver annulleret."
 msgstr[1] ""
 "Fortryd henter e-mailen tilbage, men afsendelserne forbliver annulleret."
 
@@ -4863,8 +4860,7 @@ msgstr "Markere beskeder"
 
 #: ui/components/agent-access-page.slint
 msgid "Agents can mark messages read or unread, and flag them."
-msgstr ""
-"Agenter kan markere beskeder som læst eller ulæst og sætte flag på dem."
+msgstr "Agenter kan markere beskeder som læst eller ulæst og sætte flag på dem."
 
 #: ui/components/agent-access-page.slint
 msgid "Move messages"
@@ -8618,8 +8614,7 @@ msgstr ""
 
 #: ui/device-sync.slint
 msgid "The QR code scanner didn't start. Try again, or use a code instead."
-msgstr ""
-"QR-kodescanneren startede ikke. Prøv igen, eller brug en kode i stedet."
+msgstr "QR-kodescanneren startede ikke. Prøv igen, eller brug en kode i stedet."
 
 #: ui/device-sync.slint
 msgid "Code redeemed"
@@ -8782,8 +8777,7 @@ msgstr ""
 
 #: ui/device-sync.slint
 msgid "A new device asks to join. Add it if it's yours."
-msgstr ""
-"En ny enhed beder om at blive tilknyttet. Føj den til, hvis den er din."
+msgstr "En ny enhed beder om at blive tilknyttet. Føj den til, hvis den er din."
 
 #: ui/device-sync.slint
 msgid "The device is joining. Your accounts will be ready there in a moment."
@@ -9528,8 +9522,7 @@ msgstr ""
 msgid "One other address is managed by Gmail and appears after you sign in."
 msgid_plural ""
 "{n} other addresses are managed by Gmail and appear after you sign in."
-msgstr[0] ""
-"Én anden adresse administreres af Gmail og vises, efter du logger ind."
+msgstr[0] "Én anden adresse administreres af Gmail og vises, efter du logger ind."
 msgstr[1] ""
 "{n} andre adresser administreres af Gmail og vises, efter du logger ind."
 
@@ -9569,8 +9562,8 @@ msgid ""
 "Thunderbird profile export or prefs.js, a Flectar Mail backup, or mail saved "
 "as .mbox or .eml files."
 msgstr ""
-"Dette er ikke en understøttet indstillingseksport eller mailfil. Vælg "
-"en .k9s-fil, en Thunderbird-profil-eksport eller prefs.js, en Flectar Mail-"
+"Dette er ikke en understøttet indstillingseksport eller mailfil. Vælg en "
+".k9s-fil, en Thunderbird-profil-eksport eller prefs.js, en Flectar Mail-"
 "sikkerhedskopi eller e-mail gemt som .mbox- eller .eml-filer."
 
 #: ui/dialogs/import-dialog.slint
@@ -9885,8 +9878,7 @@ msgstr[1] "{n} konti var allerede i Flectar Mail og blev ikke ændret."
 #: ui/dialogs/import-dialog.slint
 msgid ""
 "The theme, language, and other preferences from the backup were applied."
-msgstr ""
-"Temaet, sproget og andre præferencer fra sikkerhedskopien blev anvendt."
+msgstr "Temaet, sproget og andre præferencer fra sikkerhedskopien blev anvendt."
 
 #: ui/dialogs/import-dialog.slint
 msgid "Imported one message."
@@ -12786,8 +12778,7 @@ msgstr "AGPL-3.0-only."
 msgid ""
 "Flectar Mail is released under the GNU Affero General Public License v3.0 "
 "only."
-msgstr ""
-"Flectar Mail udgives under GNU Affero General Public License v3.0 only."
+msgstr "Flectar Mail udgives under GNU Affero General Public License v3.0 only."
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Third-party components retain their own licenses and notices."
@@ -13201,8 +13192,7 @@ msgstr "Fjern kalender?"
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Stop syncing it and remove its events from this device."
-msgstr ""
-"Stop synkronisering af den, og fjern dens begivenheder fra denne enhed."
+msgstr "Stop synkronisering af den, og fjern dens begivenheder fra denne enhed."
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Events on the server will not be deleted."
@@ -15450,8 +15440,7 @@ msgstr "Fortsæt med Gmail"
 
 #: ui/views/onboarding-view.slint
 msgid "For Gmail with an app password, use Connect another provider."
-msgstr ""
-"Til Gmail med en appadgangskode skal du bruge Forbind en anden udbyder."
+msgstr "Til Gmail med en appadgangskode skal du bruge Forbind en anden udbyder."
 
 #: ui/views/onboarding-view.slint
 msgid "Continue with Outlook"

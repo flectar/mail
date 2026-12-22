@@ -4,8 +4,7 @@ msgstr ""
 "Project-Id-Version: flectar-mail 0.1.0\n"
 "POT-Creation-Date: 2026-10-16 12:17+0000\n"
 "PO-Revision-Date: 2026-12-21 21:58+0000\n"
-"Last-Translator: GitHub webhook <noreply-webhook-github-"
-"integration@weblate.org>\n"
+"Last-Translator: MoeShinX <lajimao520@gmail.com>\n"
 "Language-Team: Dutch <https://translate.flectar.com/projects/flectar-mail/"
 "mail/nl/>\n"
 "Language: nl\n"
@@ -1970,8 +1969,7 @@ msgstr "Accounts bijgewerkt vanuit je andere apparaten."
 
 #: ui/app.slint
 msgid "Account removed. Mail refresh will retry."
-msgstr ""
-"Account verwijderd. Het vernieuwen van e-mail wordt opnieuw geprobeerd."
+msgstr "Account verwijderd. Het vernieuwen van e-mail wordt opnieuw geprobeerd."
 
 #: ui/app.slint
 msgid "Account removed; local cleanup needs a retry: {}"
@@ -2248,8 +2246,7 @@ msgstr "Kies waar het databasesnapshot wordt geëxporteerd"
 
 #: ui/app.slint
 msgid "Backup exported. Passwords and OAuth tokens were not included."
-msgstr ""
-"Back-up geëxporteerd. Wachtwoorden en OAuth-tokens zijn niet opgenomen."
+msgstr "Back-up geëxporteerd. Wachtwoorden en OAuth-tokens zijn niet opgenomen."
 
 #: ui/app.slint
 msgid "Could not export backup: {}"
@@ -3610,8 +3607,8 @@ msgid ""
 "letter, .pdf, .doc, .docx, .xls, .xlsx, .ppt, .pptx, .odt, .ods, .odp, .rtf, .zip"
 msgstr ""
 "bijlage, bijlagen, in bijlage, meegezonden, meezenden, cv, "
-"sollicitatiebrief, begeleidende "
-"brief, .pdf, .doc, .docx, .xls, .xlsx, .ppt, .pptx, .odt, .ods, .odp, .rtf, .zip"
+"sollicitatiebrief, begeleidende brief, .pdf, .doc, .docx, .xls, .xlsx, .ppt, "
+".pptx, .odt, .ods, .odp, .rtf, .zip"
 
 #: ui/app.slint
 msgid "Email template inserted, but its usage could not be saved: {}"
@@ -3954,8 +3951,7 @@ msgstr ""
 
 #: ui/app.slint
 msgid "Permanently delete all messages in this account’s Trash?"
-msgstr ""
-"Alle berichten in de Prullenbak van dit account definitief verwijderen?"
+msgstr "Alle berichten in de Prullenbak van dit account definitief verwijderen?"
 
 #: ui/app.slint
 msgid "Permanently delete the selected conversations from Trash?"
@@ -4054,8 +4050,7 @@ msgstr[1] "Die komt nu met {n} berichten daar overeen."
 #: ui/app.slint
 msgid "One more can only be checked once its body is downloaded."
 msgid_plural "{n} more can only be checked once their bodies are downloaded."
-msgstr[0] ""
-"Nog één kan pas worden gecontroleerd als de berichttekst is gedownload."
+msgstr[0] "Nog één kan pas worden gecontroleerd als de berichttekst is gedownload."
 msgstr[1] ""
 "Nog {n} kunnen pas worden gecontroleerd als hun berichttekst is gedownload."
 
@@ -4643,8 +4638,7 @@ msgstr "BERICHT"
 
 #: ui/components/account-mail-preferences.slint
 msgid "Message, such as I'm away until Monday and will answer when I'm back."
-msgstr ""
-"Bericht, zoals Ik ben weg tot maandag en antwoord wanneer ik terug ben."
+msgstr "Bericht, zoals Ik ben weg tot maandag en antwoord wanneer ik terug ben."
 
 #: ui/components/account-mail-preferences.slint
 msgid "Only reply to my contacts"
@@ -6246,8 +6240,7 @@ msgstr "Dit concept verwerpen?"
 
 #: ui/components/composer-actions.slint
 msgid "What you changed since it was last saved won't be kept."
-msgstr ""
-"Wat je hebt gewijzigd sinds de laatste keer opslaan wordt niet bewaard."
+msgstr "Wat je hebt gewijzigd sinds de laatste keer opslaan wordt niet bewaard."
 
 #: ui/components/composer-actions.slint
 msgid "The message and its attachments will be removed from this composer."
@@ -6715,8 +6708,7 @@ msgstr "Uitstellen voor"
 
 #: ui/components/event-reminder-settings.slint
 msgid "How long a snoozed reminder waits before it shows again."
-msgstr ""
-"Hoe lang een uitgestelde herinnering wacht voordat hij weer verschijnt."
+msgstr "Hoe lang een uitgestelde herinnering wacht voordat hij weer verschijnt."
 
 #: ui/components/event-reminder-settings.slint
 msgid "Reminder sound"
@@ -8455,8 +8447,7 @@ msgstr "Dit apparaat koppelen"
 
 #: ui/device-sync.slint ui/views/onboarding-view.slint
 msgid "Already syncing on another device? Add this one to it."
-msgstr ""
-"Synchroniseer je al op een ander apparaat? Voeg dit apparaat eraan toe."
+msgstr "Synchroniseer je al op een ander apparaat? Voeg dit apparaat eraan toe."
 
 #: ui/device-sync.slint
 msgid ""
@@ -9089,8 +9080,7 @@ msgstr "MIJN ANTWOORD"
 
 #: ui/dialogs/calendar-details-dialog.slint
 msgid "Answer for only this event, or for every event in the series?"
-msgstr ""
-"Antwoorden voor alleen deze afspraak of voor elke afspraak in de reeks?"
+msgstr "Antwoorden voor alleen deze afspraak of voor elke afspraak in de reeks?"
 
 #: ui/dialogs/calendar-details-dialog.slint
 #: ui/dialogs/calendar-event-dialog.slint
@@ -9914,9 +9904,9 @@ msgid ""
 "saved as .mbox or .eml files or in ZIP archives of them."
 msgstr ""
 "Ondersteund: instellingen van Thunderbird for Android en K-9 Mail (.k9s), "
-"Thunderbird-profielexports (.zip) en prefs.js, Flectar Mail-back-ups "
-"(.json), en e-mail opgeslagen als .mbox- of .eml-bestanden of in ZIP-"
-"archieven daarvan."
+"Thunderbird-profielexports (.zip) en prefs.js, Flectar Mail-back-ups (.json)"
+", en e-mail opgeslagen als .mbox- of .eml-bestanden of in ZIP-archieven "
+"daarvan."
 
 #: ui/dialogs/import-dialog.slint
 msgid "Looking for accounts and mail…"
@@ -12353,8 +12343,7 @@ msgstr "Uit terwijl het account alleen controleert als jij daarom vraagt."
 
 #: ui/dialogs/settings-dialog.slint
 msgid "The server tells Flectar Mail of new mail as soon as it arrives."
-msgstr ""
-"De server vertelt Flectar Mail over nieuwe e-mail zodra die binnenkomt."
+msgstr "De server vertelt Flectar Mail over nieuwe e-mail zodra die binnenkomt."
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Server timeout"
@@ -13492,8 +13481,7 @@ msgstr "Het kan enkele dagen duren voordat de e-mail stopt."
 
 #: ui/dialogs/unsubscribe-dialog.slint
 msgid "Flectar Mail will ask {} to stop sending you this mail."
-msgstr ""
-"Flectar Mail vraagt {} om te stoppen met het versturen van deze e-mail."
+msgstr "Flectar Mail vraagt {} om te stoppen met het versturen van deze e-mail."
 
 #: ui/dialogs/unsubscribe-dialog.slint
 msgid "Flectar Mail will send an email asking the list to unsubscribe you."
@@ -14988,8 +14976,7 @@ msgstr "Uitvoerbaar"
 
 #: ui/views/files-view.slint
 msgid "Subscription changes are unavailable on this server version."
-msgstr ""
-"Wijzigingen in abonnementen zijn niet beschikbaar in deze serverversie."
+msgstr "Wijzigingen in abonnementen zijn niet beschikbaar in deze serverversie."
 
 #: ui/views/files-view.slint
 msgid "Uses the selected account’s saved credentials."

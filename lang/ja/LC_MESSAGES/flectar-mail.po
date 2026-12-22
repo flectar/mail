@@ -4,8 +4,7 @@ msgstr ""
 "Project-Id-Version: flectar-mail 0.1.0\n"
 "POT-Creation-Date: 2026-10-16 12:17+0000\n"
 "PO-Revision-Date: 2026-12-21 21:58+0000\n"
-"Last-Translator: GitHub webhook <noreply-webhook-github-"
-"integration@weblate.org>\n"
+"Last-Translator: MoeShinX <lajimao520@gmail.com>\n"
 "Language-Team: Japanese <https://translate.flectar.com/projects/flectar-mail/"
 "mail/ja/>\n"
 "Language: ja\n"
@@ -71,16 +70,16 @@ msgid ""
 "No calendar server was found for {}. Your provider's help pages give its "
 "address."
 msgstr ""
-"{} のカレンダーサーバーが見つかりませんでした。プロバイダーのヘルプページにア"
-"ドレスが記載されています。"
+"{} のカレンダーサーバーが見つかりませんでした。プロバイダーのヘルプページに"
+"アドレスが記載されています。"
 
 #: ui/account-discovery.slint
 msgid ""
 "No contacts server was found for {}. Your provider's help pages give its "
 "address."
 msgstr ""
-"{} の連絡先サーバーが見つかりませんでした。プロバイダーのヘルプページにアドレ"
-"スが記載されています。"
+"{} の連絡先サーバーが見つかりませんでした。プロバイダーのヘルプページに"
+"アドレスが記載されています。"
 
 #: ui/account-discovery.slint
 msgid ""
@@ -1204,8 +1203,7 @@ msgstr "~/.cursor/mcp.json の mcpServers に flectar-mail を追加してくだ
 
 #: ui/app.slint
 msgid "Add flectar-mail to the context_servers in Zed's settings.json."
-msgstr ""
-"Zed の settings.json の context_servers に flectar-mail を追加してください。"
+msgstr "Zed の settings.json の context_servers に flectar-mail を追加してください。"
 
 #: ui/app.slint
 msgid ""
@@ -1371,8 +1369,7 @@ msgstr "連絡先の候補設定を保存できませんでした：{}"
 
 #: ui/app.slint
 msgid "Contact storage is still starting. Try again shortly."
-msgstr ""
-"連絡先のストレージはまだ起動中です。しばらくしてからもう一度お試しください。"
+msgstr "連絡先のストレージはまだ起動中です。しばらくしてからもう一度お試しください。"
 
 #: ui/app.slint
 msgid "Cleared {} suggested people."
@@ -1842,8 +1839,7 @@ msgstr ""
 
 #: ui/app.slint
 msgid "Your desktop did not allow Flectar Mail to run in the background."
-msgstr ""
-"デスクトップ環境が Flectar Mail のバックグラウンド実行を許可しませんでした。"
+msgstr "デスクトップ環境が Flectar Mail のバックグラウンド実行を許可しませんでした。"
 
 #: ui/app.slint
 msgid "Could not save close behavior: {}"
@@ -1859,8 +1855,7 @@ msgstr "Flectar Mail がデフォルトのメールアプリになりました�
 
 #: ui/app.slint
 msgid "Choose Flectar Mail for MAILTO in Windows Settings to finish."
-msgstr ""
-"完了するには、Windows 設定で MAILTO に Flectar Mail を選択してください。"
+msgstr "完了するには、Windows 設定で MAILTO に Flectar Mail を選択してください。"
 
 #: ui/app.slint
 msgid "Windows no longer offers this copy for email links."
@@ -1932,8 +1927,7 @@ msgstr "アカウントの順序を保存できませんでした：{}"
 
 #: ui/app.slint
 msgid "Mail history updated. Background sync is adjusting now."
-msgstr ""
-"メールの履歴を更新しました。バックグラウンドの同期が調整を行っています。"
+msgstr "メールの履歴を更新しました。バックグラウンドの同期が調整を行っています。"
 
 #: ui/app.slint
 msgid "Account removed from this device."
@@ -2456,8 +2450,8 @@ msgid ""
 "The AI server's address in Settings has to start with https://, or with "
 "http://localhost for a server on this computer."
 msgstr ""
-"設定の AI サーバーアドレスは https:// で始まる必要があります。このコンピュー"
-"ター上のサーバーの場合は http://localhost で始められます。"
+"設定の AI サーバーアドレスは https:// で始まる必要があります。この"
+"コンピューター上のサーバーの場合は http://localhost で始められます。"
 
 #: ui/app.slint
 msgid "The AI server didn't accept the key in Settings."
@@ -2509,8 +2503,7 @@ msgstr "予定のタイトル"
 
 #: ui/app.slint
 msgid "This event changed since you opened it. Open it again to edit it."
-msgstr ""
-"この予定は開いた後に変更されました。編集するにはもう一度開いてください。"
+msgstr "この予定は開いた後に変更されました。編集するにはもう一度開いてください。"
 
 #: ui/app.slint
 msgid "Could not save event: {}"
@@ -2766,8 +2759,7 @@ msgstr "同期に失敗しました：{}"
 
 #: ui/app.slint
 msgid "Local mail data is unavailable; preview data is read-only."
-msgstr ""
-"ローカルのメールデータを利用できません。プレビューデータは読み取り専用です。"
+msgstr "ローカルのメールデータを利用できません。プレビューデータは読み取り専用です。"
 
 #: ui/app.slint
 msgid "Synchronizing accounts…"
@@ -3459,8 +3451,7 @@ msgstr "リンクでファイルを共有"
 
 #: ui/app.slint
 msgid "Connect a storage service in Settings to send files by link."
-msgstr ""
-"リンクでファイルを送るには、設定でストレージサービスを接続してください。"
+msgstr "リンクでファイルを送るには、設定でストレージサービスを接続してください。"
 
 #: ui/app.slint
 msgid "{} asks for the password {}. Pass it on another way."
@@ -3620,8 +3611,8 @@ msgid ""
 "Another browser authorization is already in progress; finish it or choose "
 "Cancel."
 msgstr ""
-"別のブラウザー認証が進行中です。完了するか、「キャンセル」を選択してくださ"
-"い。"
+"別のブラウザー認証が進行中です。完了するか、「キャンセル」を選択してください"
+"。"
 
 #: ui/app.slint
 msgid "{n} account"
@@ -3637,8 +3628,8 @@ msgid ""
 "POP3 accounts can't have automatic replies from Flectar Mail. Your "
 "provider's webmail may offer them."
 msgstr ""
-"POP3 アカウントでは、Flectar Mail による自動返信は利用できません。プロバイ"
-"ダーのウェブメールで提供されている場合があります。"
+"POP3 アカウントでは、Flectar Mail による自動返信は利用できません。"
+"プロバイダーのウェブメールで提供されている場合があります。"
 
 #: ui/app.slint
 msgid ""
@@ -3756,8 +3747,7 @@ msgstr "Gmail または Outlook の OAuth を選択してください。"
 
 #: ui/app.slint
 msgid "Complete sign-in in your browser, or choose Cancel here."
-msgstr ""
-"ブラウザーでサインインを完了するか、ここで「キャンセル」を選択してください。"
+msgstr "ブラウザーでサインインを完了するか、ここで「キャンセル」を選択してください。"
 
 #: ui/app.slint
 msgid "Cancelling browser sign-in…"
@@ -4769,8 +4759,7 @@ msgstr "エージェントが読み取れる範囲"
 
 #: ui/components/agent-access-page.slint
 msgid "Add an email account, and agents can read it here."
-msgstr ""
-"メールアカウントを追加すると、エージェントがここで読み取れるようになります。"
+msgstr "メールアカウントを追加すると、エージェントがここで読み取れるようになります。"
 
 #: ui/components/agent-access-page.slint
 msgid "Agents can't read this account."
@@ -4798,8 +4787,8 @@ msgid ""
 "Agents can save drafts in Drafts for you to check and send. They can't send "
 "anything themselves."
 msgstr ""
-"エージェントは、確認して送信できるよう下書きフォルダーに下書きを保存できま"
-"す。自分で送信することはできません。"
+"エージェントは、確認して送信できるよう下書きフォルダーに下書きを保存できます"
+"。自分で送信することはできません。"
 
 #: ui/components/agent-access-page.slint
 msgid "Mark messages"
@@ -6065,8 +6054,7 @@ msgstr "翻訳結果が選択テキストと入れ替わります。「元に戻
 msgid ""
 "The translation takes the place of what you wrote. Undo brings the original "
 "back."
-msgstr ""
-"翻訳結果が入力したテキストと入れ替わります。「元に戻す」で原文に戻せます。"
+msgstr "翻訳結果が入力したテキストと入れ替わります。「元に戻す」で原文に戻せます。"
 
 #: ui/components/composer-actions.slint ui/translation.slint
 msgid "Translate into"
@@ -6927,9 +6915,9 @@ msgid ""
 "here. Only trust certificates from your server administrator. Server names "
 "and expiry dates are still checked."
 msgstr ""
-"Proton Bridge の場合は、Bridge 設定から証明書をエクスポートしてここでインポー"
-"トしてください。サーバー管理者が提供した証明書のみ信頼してください。サーバー"
-"名と有効期限は引き続き確認されます。"
+"Proton Bridge の場合は、Bridge 設定から証明書をエクスポートしてここで"
+"インポートしてください。サーバー管理者が提供した証明書のみ信頼してください。"
+"サーバー名と有効期限は引き続き確認されます。"
 
 #: ui/components/mail-security-fields.slint
 msgid "Advanced settings"
@@ -6943,8 +6931,7 @@ msgstr "メール送信"
 msgid ""
 "Turn off for an account that only receives mail. It then needs no SMTP "
 "server."
-msgstr ""
-"受信のみのアカウントではオフにします。その場合、SMTP サーバーは不要です。"
+msgstr "受信のみのアカウントではオフにします。その場合、SMTP サーバーは不要です。"
 
 #: ui/components/mail-security-fields.slint
 msgid "POP3 sign-in"
@@ -7026,8 +7013,8 @@ msgid ""
 "If the final browser page says localhost can’t be reached, copy its full "
 "address and paste it below."
 msgstr ""
-"最後のブラウザーページで localhost に接続できないと表示された場合は、完全なア"
-"ドレスをコピーして以下に貼り付けてください。"
+"最後のブラウザーページで localhost に接続できないと表示された場合は、完全な"
+"アドレスをコピーして以下に貼り付けてください。"
 
 #: ui/components/oauth-browser-help.slint
 msgid "Final browser address"
@@ -7434,8 +7421,8 @@ msgid ""
 "compare addresses there, include the @, as in @example.com."
 msgstr ""
 "サーバーは名前を比較できないため、Flectar Mail が開いている間に実行されます。"
-"サーバー側でアドレスを比較するには、@example.com のように @ を含めてくださ"
-"い。"
+"サーバー側でアドレスを比較するには、@example.com のように @ を含めてください"
+"。"
 
 #: ui/components/rule-editor.slint
 msgid ""
@@ -7582,8 +7569,7 @@ msgstr "検索のヒント"
 msgid ""
 "Search on server, at the end of the results, finds mail that isn't on this "
 "device."
-msgstr ""
-"結果の最後の「サーバーで検索」で、このデバイスにないメールを検索します。"
+msgstr "結果の最後の「サーバーで検索」で、このデバイスにないメールを検索します。"
 
 #: ui/components/settings-components.slint ui/components/sidebar-controls.slint
 #: ui/dialogs/settings-dialog.slint
@@ -8191,8 +8177,8 @@ msgid ""
 "Sync was deleted on another device. This device keeps its accounts and "
 "settings. Turn sync on again to start over."
 msgstr ""
-"同期は別のデバイスで削除されました。このデバイスのアカウントと設定は残りま"
-"す。やり直すには、同期をもう一度有効にしてください。"
+"同期は別のデバイスで削除されました。このデバイスのアカウントと設定は残ります"
+"。やり直すには、同期をもう一度有効にしてください。"
 
 #: ui/device-sync.slint
 msgid "Could not turn on sync: {}"
@@ -8338,8 +8324,7 @@ msgstr "同期が完了せず、再試行されます。"
 
 #: ui/device-sync.slint ui/dialogs/settings-dialog.slint
 msgid "Changes made here wait to upload; nothing is lost."
-msgstr ""
-"ここで行った変更はアップロードを待っています。失われるものはありません。"
+msgstr "ここで行った変更はアップロードを待っています。失われるものはありません。"
 
 #: ui/device-sync.slint
 msgid "Syncing with {}"
@@ -8414,8 +8399,8 @@ msgid ""
 "A code makes sync free until {}. Turn off renewal in Manage so you aren't "
 "charged before then."
 msgstr ""
-"コードにより、{} まで同期は無料になります。それまでに請求されないよう、「管"
-"理」で更新をオフにしてください。"
+"コードにより、{} まで同期は無料になります。それまでに請求されないよう、「管理"
+"」で更新をオフにしてください。"
 
 #: ui/device-sync.slint
 msgid "Then free until {}, with your code."
@@ -8528,9 +8513,9 @@ msgid ""
 "Turning off keeps this device's accounts and settings. Deleting also removes "
 "the encrypted copy from the server; each device keeps its own."
 msgstr ""
-"無効にすると、このデバイスのアカウントと設定は保持されます。削除すると、サー"
-"バーからも暗号化されたコピーが削除されます。各デバイスのコピーはそれぞれ保持"
-"されます。"
+"無効にすると、このデバイスのアカウントと設定は保持されます。削除すると、"
+"サーバーからも暗号化されたコピーが削除されます。各デバイスのコピーはそれぞれ"
+"保持されます。"
 
 #: ui/device-sync.slint ui/dialogs/settings-dialog.slint
 #: ui/views/files-view.slint
@@ -8687,8 +8672,8 @@ msgid ""
 "On your phone or other device, open Flectar Mail, go to Settings → Sync → "
 "Connect this device, and scan this code."
 msgstr ""
-"スマートフォンまたは他のデバイスで Flectar Mail を開き、「設定」→「同期」→"
-"「このデバイスを接続」に進んで、このコードをスキャンしてください。"
+"スマートフォンまたは他のデバイスで Flectar Mail を開き、「設定」→「同期」→「"
+"このデバイスを接続」に進んで、このコードをスキャンしてください。"
 
 #: ui/device-sync.slint
 msgid "QR code for adding a device"
@@ -8711,13 +8696,11 @@ msgstr ""
 
 #: ui/device-sync.slint
 msgid "A new device asks to join. Add it if it's yours."
-msgstr ""
-"新しいデバイスが参加を求めています。自分のデバイスであれば追加してください。"
+msgstr "新しいデバイスが参加を求めています。自分のデバイスであれば追加してください。"
 
 #: ui/device-sync.slint
 msgid "The device is joining. Your accounts will be ready there in a moment."
-msgstr ""
-"デバイスが参加しています。まもなくそこでアカウントが使えるようになります。"
+msgstr "デバイスが参加しています。まもなくそこでアカウントが使えるようになります。"
 
 #: ui/device-sync.slint
 msgid ""
@@ -8736,8 +8719,7 @@ msgstr ""
 
 #: ui/device-sync.slint
 msgid "That QR code isn't for Flectar Mail Sync, or it expired."
-msgstr ""
-"その QR コードは Flectar Mail Sync のものではないか、有効期限が切れています。"
+msgstr "その QR コードは Flectar Mail Sync のものではないか、有効期限が切れています。"
 
 #: ui/device-sync.slint
 msgid "Use a code"
@@ -8789,8 +8771,7 @@ msgstr "別のデバイスはこのデバイスを追加しませんでした。
 
 #: ui/device-sync.slint
 msgid "The code expired. Get a new one on your other device."
-msgstr ""
-"コードの有効期限が切れました。別のデバイスで新しいコードを取得してください。"
+msgstr "コードの有効期限が切れました。別のデバイスで新しいコードを取得してください。"
 
 #: ui/device-sync.slint
 msgid ""
@@ -8889,8 +8870,7 @@ msgstr "設定のデフォルトのリマインダーです。"
 
 #: ui/dialogs/calendar-details-dialog.slint
 msgid "It also has reminders set in another app, which stay as they are."
-msgstr ""
-"別のアプリで設定されたリマインダーもあり、それらはそのまま維持されます。"
+msgstr "別のアプリで設定されたリマインダーもあり、それらはそのまま維持されます。"
 
 #: ui/dialogs/calendar-details-dialog.slint
 msgid "Reminders are for every event in the series."
@@ -9297,19 +9277,16 @@ msgstr "受信メールサーバーが設定されていません。"
 
 #: ui/dialogs/import-dialog.slint
 msgid "The incoming server {} uses a protocol Flectar Mail does not support."
-msgstr ""
-"受信サーバー {} は、Flectar Mail が対応していないプロトコルを使用しています。"
+msgstr "受信サーバー {} は、Flectar Mail が対応していないプロトコルを使用しています。"
 
 #: ui/dialogs/import-dialog.slint
 msgid ""
 "No outgoing mail server is configured, so the account only receives mail."
-msgstr ""
-"送信メールサーバーが設定されていないため、このアカウントは受信のみです。"
+msgstr "送信メールサーバーが設定されていないため、このアカウントは受信のみです。"
 
 #: ui/dialogs/import-dialog.slint
 msgid "The outgoing server {} uses a protocol Flectar Mail does not support."
-msgstr ""
-"送信サーバー {} は、Flectar Mail が対応していないプロトコルを使用しています。"
+msgstr "送信サーバー {} は、Flectar Mail が対応していないプロトコルを使用しています。"
 
 #: ui/dialogs/import-dialog.slint
 msgid ""
@@ -9341,8 +9318,7 @@ msgstr ""
 msgid ""
 "The incoming server connects without signing in, which Flectar Mail does not "
 "support."
-msgstr ""
-"受信サーバーはサインインなしで接続します。Flectar Mail は対応していません。"
+msgstr "受信サーバーはサインインなしで接続します。Flectar Mail は対応していません。"
 
 #: ui/dialogs/import-dialog.slint
 msgid ""
@@ -9355,8 +9331,7 @@ msgstr ""
 #: ui/dialogs/import-dialog.slint
 msgid ""
 "The incoming server signs in with {}, which Flectar Mail does not support."
-msgstr ""
-"受信サーバーは {} でサインインします。Flectar Mail は対応していません。"
+msgstr "受信サーバーは {} でサインインします。Flectar Mail は対応していません。"
 
 #: ui/dialogs/import-dialog.slint
 msgid ""
@@ -9369,8 +9344,7 @@ msgstr ""
 #: ui/dialogs/import-dialog.slint
 msgid ""
 "The outgoing server signs in with {}, which Flectar Mail does not support."
-msgstr ""
-"送信サーバーは {} でサインインします。Flectar Mail は対応していません。"
+msgstr "送信サーバーは {} でサインインします。Flectar Mail は対応していません。"
 
 #: ui/dialogs/import-dialog.slint
 msgid ""
@@ -9427,8 +9401,7 @@ msgstr "プロバイダーの標準の送信サーバーが {} を置き換え�
 
 #: ui/dialogs/import-dialog.slint
 msgid "This account syncs with {} instead of downloading mail with POP3."
-msgstr ""
-"このアカウントは POP3 でメールをダウンロードする代わりに、{} と同期します。"
+msgstr "このアカウントは POP3 でメールをダウンロードする代わりに、{} と同期します。"
 
 #: ui/dialogs/import-dialog.slint ui/dialogs/settings-dialog.slint
 msgid "Mail is removed from the server once it's on this device."
@@ -9673,8 +9646,8 @@ msgid ""
 msgstr ""
 "Thunderbird（デスクトップ版と Android 版）、K-9 Mail、または Flectar Mail の"
 "バックアップからアカウントを、Thunderbird または保存されたメールファイルから"
-"メールを取り込みます。パスワードはインポートされません。後で各アカウントにサ"
-"インインしてください。"
+"メールを取り込みます。パスワードはインポートされません。後で各アカウントに"
+"サインインしてください。"
 
 #: ui/dialogs/import-dialog.slint
 msgid "Thunderbird on this device"
@@ -10129,8 +10102,8 @@ msgid ""
 "Gmail also works without app keys. Close this, choose Connect another "
 "provider, and sign in with a Google app password."
 msgstr ""
-"Gmail はアプリキーなしでも利用できます。これを閉じて「別のプロバイダーを接"
-"続」を選択し、Google のアプリパスワードでサインインしてください。"
+"Gmail はアプリキーなしでも利用できます。これを閉じて「別のプロバイダーを接続"
+"」を選択し、Google のアプリパスワードでサインインしてください。"
 
 #: ui/dialogs/oauth-setup-dialog.slint
 msgid "To use your own Google Cloud project, sign the app with your own key."
@@ -10300,9 +10273,9 @@ msgid ""
 "templates, snoozes and reply reminders stay the same on all of them, and any "
 "of them sends your scheduled emails."
 msgstr ""
-"スマートフォンとパソコンを一度接続すれば、アカウント、設定、テンプレート、ス"
-"ヌーズ、返信リマインダーがすべてのデバイスで同じに保たれ、どのデバイスからで"
-"も予約メールを送信できます。"
+"スマートフォンとパソコンを一度接続すれば、アカウント、設定、テンプレート、"
+"スヌーズ、返信リマインダーがすべてのデバイスで同じに保たれ、どのデバイスから"
+"でも予約メールを送信できます。"
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Snoozes, reply reminders and templates everywhere"
@@ -10587,15 +10560,14 @@ msgid ""
 "macOS doesn't allow notifications from Flectar Mail where it is now. Move it "
 "to the Applications folder, then open it again."
 msgstr ""
-"macOS は現在の場所にある Flectar Mail からの通知を許可しません。アプリケー"
-"ションフォルダーに移動してから、再度開いてください。"
+"macOS は現在の場所にある Flectar Mail からの通知を許可しません。"
+"アプリケーションフォルダーに移動してから、再度開いてください。"
 
 #: ui/dialogs/settings-dialog.slint
 msgid ""
 "This system has no notification service running, so notifications can't be "
 "shown."
-msgstr ""
-"このシステムでは通知サービスが動作していないため、通知を表示できません。"
+msgstr "このシステムでは通知サービスが動作していないため、通知を表示できません。"
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Desktop notifications"
@@ -11184,8 +11156,7 @@ msgstr "複数のメールボックスやスレッドなどをタブで開いた
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Replace the system title bar with window controls in the toolbar."
-msgstr ""
-"システムのタイトルバーを、ツールバー内のウィンドウ操作ボタンに置き換えます。"
+msgstr "システムのタイトルバーを、ツールバー内のウィンドウ操作ボタンに置き換えます。"
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Show changes at once instead of sliding or growing."
@@ -11370,13 +11341,11 @@ msgstr ""
 #: ui/dialogs/settings-dialog.slint
 msgid ""
 "Add a language in Windows Settings, under Time & language, to check spelling."
-msgstr ""
-"スペルチェックには、Windows 設定の「時刻と言語」で言語を追加してください。"
+msgstr "スペルチェックには、Windows 設定の「時刻と言語」で言語を追加してください。"
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Turn on the spell checker in Android's settings to check spelling."
-msgstr ""
-"スペルチェックには、Android の設定でスペルチェッカーを有効にしてください。"
+msgstr "スペルチェックには、Android の設定でスペルチェッカーを有効にしてください。"
 
 #: ui/dialogs/settings-dialog.slint
 msgid ""
@@ -11504,8 +11473,8 @@ msgid ""
 "Add Flectar Mail to your applications menu to open email links from browsers "
 "and other apps here."
 msgstr ""
-"ブラウザーや他のアプリのメールリンクをここで開くには、アプリケーションメ"
-"ニューに Flectar Mail を追加してください。"
+"ブラウザーや他のアプリのメールリンクをここで開くには、"
+"アプリケーションメニューに Flectar Mail を追加してください。"
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Open email links from browsers and other apps in Flectar Mail."
@@ -11575,8 +11544,7 @@ msgstr "GPU — WGPU"
 
 #: ui/dialogs/settings-dialog.slint
 msgid "GPU — WGPU could not start, so CPU — Low Memory is active."
-msgstr ""
-"GPU — WGPU を起動できなかったため、CPU — 低メモリが有効になっています。"
+msgstr "GPU — WGPU を起動できなかったため、CPU — 低メモリが有効になっています。"
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Restart required. Your current renderer is still active."
@@ -11603,8 +11571,8 @@ msgid ""
 "Keep your address book clean while still making frequent recipients easy to "
 "find."
 msgstr ""
-"アドレス帳をすっきりさせながら、よく送る宛先はすぐに見つけられるようにしま"
-"す。"
+"アドレス帳をすっきりさせながら、よく送る宛先はすぐに見つけられるようにします"
+"。"
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Remember people I email"
@@ -11663,8 +11631,8 @@ msgid ""
 "People you email remain available as local suggestions and never sync to "
 "CardDAV. Clear them any time to restart learning."
 msgstr ""
-"メールを送った相手はローカルの候補として表示され、CardDAV には同期されませ"
-"ん。いつでも消去して学習をやり直せます。"
+"メールを送った相手はローカルの候補として表示され、CardDAV には同期されません"
+"。いつでも消去して学習をやり直せます。"
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Clear now"
@@ -11704,9 +11672,9 @@ msgid ""
 "Where the server can run a rule, it does, so the rule works while Flectar "
 "Mail is closed. Other rules run while Flectar Mail is open."
 msgstr ""
-"ルールは受信トレイに届いた新しいメールを、上から順に試して振り分けます。サー"
-"バーで実行できるルールはサーバーが実行するため、Flectar Mail を閉じている間も"
-"機能します。その他のルールは Flectar Mail が開いている間に実行されます。"
+"ルールは受信トレイに届いた新しいメールを、上から順に試して振り分けます。"
+"サーバーで実行できるルールはサーバーが実行するため、Flectar Mail を閉じている"
+"間も機能します。その他のルールは Flectar Mail が開いている間に実行されます。"
 
 #: ui/dialogs/settings-dialog.slint
 msgid ""
@@ -12179,8 +12147,8 @@ msgid ""
 "Show and sync only the folders you subscribed to on the server, plus Inbox "
 "and the folders mail is filed into."
 msgstr ""
-"サーバーで購読したフォルダーと、受信トレイ、およびメールが振り分けられるフォ"
-"ルダーのみ表示して同期します。"
+"サーバーで購読したフォルダーと、受信トレイ、およびメールが振り分けられる"
+"フォルダーのみ表示して同期します。"
 
 #: ui/dialogs/settings-dialog.slint ui/folder-roles.slint
 msgid "Special folders"
@@ -12220,8 +12188,8 @@ msgid ""
 "Mail removed from the server is kept only on this device. Database snapshots "
 "in Storage include it."
 msgstr ""
-"サーバーから削除されたメールは、このデバイスにのみ残ります。ストレージのデー"
-"タベーススナップショットにも含まれます。"
+"サーバーから削除されたメールは、このデバイスにのみ残ります。ストレージの"
+"データベーススナップショットにも含まれます。"
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Which folders show in the sidebar and sync"
@@ -12360,8 +12328,8 @@ msgstr "Outlook を保存"
 msgid ""
 "Outlook public desktop clients use PKCE and do not need a client secret."
 msgstr ""
-"Outlook の公開デスクトップクライアントは PKCE を使用するため、クライアント"
-"シークレットは不要です。"
+"Outlook の公開デスクトップクライアントは PKCE を使用するため、"
+"クライアントシークレットは不要です。"
 
 #: ui/dialogs/settings-dialog.slint
 msgid ""
@@ -12456,8 +12424,8 @@ msgid ""
 "Mail on this device and the mail of any POP3 account are stored only here. "
 "Nothing is deleted from Gmail, Outlook, or IMAP servers."
 msgstr ""
-"このデバイスのメールと POP3 アカウントのメールはここにのみ保存されます。"
-"Gmail、Outlook、IMAP サーバーからは何も削除されません。"
+"このデバイスのメールと POP3 アカウントのメールはここにのみ保存されます。Gmail"
+"、Outlook、IMAP サーバーからは何も削除されません。"
 
 #: ui/dialogs/settings-dialog.slint
 msgid ""
@@ -12740,8 +12708,7 @@ msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Third-party components retain their own licenses and notices."
-msgstr ""
-"サードパーティのコンポーネントは、それぞれのライセンスと表記に従います。"
+msgstr "サードパーティのコンポーネントは、それぞれのライセンスと表記に従います。"
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Settings sections"
@@ -12767,8 +12734,7 @@ msgstr "新しいカレンダーを検出します。"
 msgid ""
 "Works with iCloud, Fastmail, Nextcloud, and standards-compliant CalDAV "
 "servers."
-msgstr ""
-"iCloud、Fastmail、Nextcloud、標準準拠の CalDAV サーバーに対応しています。"
+msgstr "iCloud、Fastmail、Nextcloud、標準準拠の CalDAV サーバーに対応しています。"
 
 #: ui/dialogs/settings-dialog.slint
 msgid "https://calendar.example.com/"
@@ -12833,8 +12799,7 @@ msgstr ""
 #: ui/dialogs/settings-dialog.slint
 msgid ""
 "Downloads mail from a POP3 server to this device and sends through SMTP."
-msgstr ""
-"POP3 サーバーからこのデバイスにメールをダウンロードし、SMTP で送信します。"
+msgstr "POP3 サーバーからこのデバイスにメールをダウンロードし、SMTP で送信します。"
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Uses separate IMAP and SMTP servers for mail sync and sending."
@@ -13046,8 +13011,7 @@ msgstr "プライバシーへの同意を取り消しますか？"
 msgid ""
 "Flectar Mail will stop and show the privacy consent screen the next time you "
 "open it."
-msgstr ""
-"Flectar Mail は停止し、次回起動時にプライバシーの同意画面を表示します。"
+msgstr "Flectar Mail は停止し、次回起動時にプライバシーの同意画面を表示します。"
 
 #: ui/dialogs/settings-dialog.slint
 msgid ""
@@ -13071,8 +13035,7 @@ msgstr "このメールとそのフォルダーをこのデバイスから削除
 
 #: ui/dialogs/settings-dialog.slint
 msgid "It exists only here. Export it first to keep a copy."
-msgstr ""
-"ここにしか存在しません。コピーを残すには、先にエクスポートしてください。"
+msgstr "ここにしか存在しません。コピーを残すには、先にエクスポートしてください。"
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Delete mail"
@@ -13106,8 +13069,8 @@ msgid ""
 "This account's mail is stored only on this device. Export it first to keep a "
 "copy."
 msgstr ""
-"このアカウントのメールはこのデバイスにのみ保存されています。コピーを残すに"
-"は、先にエクスポートしてください。"
+"このアカウントのメールはこのデバイスにのみ保存されています。コピーを残すには"
+"、先にエクスポートしてください。"
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Messages on the mail server will not be deleted."
@@ -13244,13 +13207,11 @@ msgstr "{} を配信停止しますか？"
 #: ui/dialogs/unsubscribe-dialog.slint
 msgid ""
 "{} did not take the request. You can unsubscribe on its website instead."
-msgstr ""
-"{} はリクエストを受け付けませんでした。ウェブサイトで配信停止できます。"
+msgstr "{} はリクエストを受け付けませんでした。ウェブサイトで配信停止できます。"
 
 #: ui/dialogs/unsubscribe-dialog.slint
 msgid "Your request went to {}. It can take a few days for the mail to stop."
-msgstr ""
-"リクエストを {} に送信しました。メールが止まるまで数日かかることがあります。"
+msgstr "リクエストを {} に送信しました。メールが止まるまで数日かかることがあります。"
 
 #: ui/dialogs/unsubscribe-dialog.slint
 msgid "It can take a few days for the mail to stop."
@@ -13262,8 +13223,7 @@ msgstr "Flectar Mail は、このメールの送信を止めるよう {} に依�
 
 #: ui/dialogs/unsubscribe-dialog.slint
 msgid "Flectar Mail will send an email asking the list to unsubscribe you."
-msgstr ""
-"Flectar Mail は、配信停止を求めるメールをメーリングリストに送信します。"
+msgstr "Flectar Mail は、配信停止を求めるメールをメーリングリストに送信します。"
 
 #: ui/dialogs/unsubscribe-dialog.slint
 msgid "{} takes unsubscribe requests on its website."
@@ -13421,8 +13381,8 @@ msgid ""
 "Flectar Mail files mail in the folders your server marks for each purpose. "
 "Choose others if those aren't right."
 msgstr ""
-"Flectar Mail は、サーバーが目的ごとに指定したフォルダーにメールを振り分けま"
-"す。適切でない場合は他のフォルダーを選択してください。"
+"Flectar Mail は、サーバーが目的ごとに指定したフォルダーにメールを振り分けます"
+"。適切でない場合は他のフォルダーを選択してください。"
 
 #: ui/folder-roles.slint ui/folder-visibility.slint
 msgid "Reading the folders…"
@@ -13692,8 +13652,7 @@ msgstr "プロキシがユーザー名とパスワードを受け付けません
 
 #: ui/network.slint
 msgid "The proxy asks for {} sign-in, which Flectar Mail doesn't support."
-msgstr ""
-"プロキシが {} のサインインを求めています。Flectar Mail は対応していません。"
+msgstr "プロキシが {} のサインインを求めています。Flectar Mail は対応していません。"
 
 #: ui/network.slint
 msgid ""
@@ -13729,8 +13688,7 @@ msgstr "プロキシ経由でメールサーバーに接続できません。"
 msgid ""
 "The password can't be saved, as the system's password storage isn't "
 "available."
-msgstr ""
-"システムのパスワード保存機能が利用できないため、パスワードを保存できません。"
+msgstr "システムのパスワード保存機能が利用できないため、パスワードを保存できません。"
 
 #: ui/network.slint
 msgid "The proxy settings can't be saved."
@@ -13803,8 +13761,8 @@ msgid ""
 "An account can connect without a proxy, or through one of its own, along "
 "with its calendars, contacts and files."
 msgstr ""
-"アカウントは、プロキシなしで接続するか、独自のプロキシ経由で接続できます。カ"
-"レンダー、連絡先、ファイルも同様です。"
+"アカウントは、プロキシなしで接続するか、独自のプロキシ経由で接続できます。"
+"カレンダー、連絡先、ファイルも同様です。"
 
 #: ui/network.slint
 msgid "The proxy above."
@@ -13927,8 +13885,7 @@ msgstr "翻訳サービスの現在の上限を使い切りました。"
 
 #: ui/translation.slint
 msgid "The translation service is busy. Try again in a moment."
-msgstr ""
-"翻訳サービスが混み合っています。しばらくしてからもう一度お試しください。"
+msgstr "翻訳サービスが混み合っています。しばらくしてからもう一度お試しください。"
 
 #: ui/translation.slint
 msgid ""
@@ -14019,10 +13976,10 @@ msgid ""
 "a paid key, DeepL keeps the text only as long as it needs to translate it "
 "and doesn't use it to improve its services."
 msgstr ""
-"DeepL は API キーを使って翻訳します。無料キーでは、DeepL の利用規約によりテキ"
-"ストが保持され、メールに通常含まれる個人データの送信は認められません。有料"
-"キーでは、DeepL は翻訳に必要な期間だけテキストを保持し、サービス改善には使用"
-"しません。"
+"DeepL は API キーを使って翻訳します。無料キーでは、DeepL の利用規約により"
+"テキストが保持され、メールに通常含まれる個人データの送信は認められません。有"
+"料キーでは、DeepL は翻訳に必要な期間だけテキストを保持し、サービス改善には使"
+"用しません。"
 
 #: ui/translation.slint
 msgid ""
@@ -14491,13 +14448,11 @@ msgstr "プレビューするファイルを選択"
 
 #: ui/views/files-view.slint
 msgid "PDFs, images and text appear here. Other formats can be downloaded."
-msgstr ""
-"PDF、画像、テキストはここに表示されます。その他の形式はダウンロードできます。"
+msgstr "PDF、画像、テキストはここに表示されます。その他の形式はダウンロードできます。"
 
 #: ui/views/files-view.slint
 msgid "Images and text appear here. Other formats can be downloaded."
-msgstr ""
-"画像とテキストはここに表示されます。その他の形式はダウンロードできます。"
+msgstr "画像とテキストはここに表示されます。その他の形式はダウンロードできます。"
 
 #: ui/views/files-view.slint
 msgid "Clear displayed activity"
@@ -15246,8 +15201,7 @@ msgstr "レンダリングされたメールを表示"
 
 #: ui/views/mail-reading-pane.slint
 msgid "Copy this HTML into your GitHub rendering issue."
-msgstr ""
-"この HTML をコピーして、GitHub のレンダリング issue に貼り付けてください。"
+msgstr "この HTML をコピーして、GitHub のレンダリング issue に貼り付けてください。"
 
 #: ui/views/mail-reading-pane.slint
 msgid "Show email"
@@ -15439,8 +15393,7 @@ msgstr "サーバーアドレス（省略可）"
 
 #: ui/views/onboarding-view.slint
 msgid "Leave blank to discover /.well-known/jmap from your email domain."
-msgstr ""
-"空欄にすると、メールアドレスのドメインから /.well-known/jmap を検出します。"
+msgstr "空欄にすると、メールアドレスのドメインから /.well-known/jmap を検出します。"
 
 #: ui/views/onboarding-view.slint
 #, fuzzy

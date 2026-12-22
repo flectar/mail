@@ -3,8 +3,8 @@ msgid ""
 msgstr ""
 "Project-Id-Version: flectar-mail 0.1.0\n"
 "POT-Creation-Date: 2026-10-16 12:17+0000\n"
-"PO-Revision-Date: 2026-12-09 21:30+0000\n"
-"Last-Translator: PCAlfo <contatoalfonso@gmail.com>\n"
+"PO-Revision-Date: 2026-12-21 21:58+0000\n"
+"Last-Translator: MoeShinX <lajimao520@gmail.com>\n"
 "Language-Team: Italian <https://translate.flectar.com/projects/flectar-mail/"
 "mail/it/>\n"
 "Language: it\n"
@@ -1075,8 +1075,7 @@ msgstr "Preferenza per il tema salvata."
 
 #: ui/app.slint
 msgid "AI agents can be set up once an account is added."
-msgstr ""
-"Gli agenti IA possono essere configurati dopo l'aggiunta di un account."
+msgstr "Gli agenti IA possono essere configurati dopo l'aggiunta di un account."
 
 #: ui/app.slint
 msgid "No folders"
@@ -1552,8 +1551,7 @@ msgstr "Preferenza per le icone della barra laterale salvata."
 
 #: ui/app.slint
 msgid "Could not save sidebar icon preference: {}"
-msgstr ""
-"Impossibile salvare la preferenza per le icone della barra laterale: {}"
+msgstr "Impossibile salvare la preferenza per le icone della barra laterale: {}"
 
 #: ui/app.slint
 msgid "App icon updated for this session."
@@ -1623,8 +1621,7 @@ msgstr "Preferenza per il raggruppamento della posta salvata."
 
 #: ui/app.slint
 msgid "Could not save mail grouping preference: {}"
-msgstr ""
-"Impossibile salvare la preferenza per il raggruppamento della posta: {}"
+msgstr "Impossibile salvare la preferenza per il raggruppamento della posta: {}"
 
 #: ui/app.slint
 msgid "Conversation view updated for this session."
@@ -1672,8 +1669,7 @@ msgstr "Profilo dell'account aggiornato."
 
 #: ui/app.slint
 msgid "Account color changes require local mail data."
-msgstr ""
-"La modifica del colore dell'account richiede i dati della posta locale."
+msgstr "La modifica del colore dell'account richiede i dati della posta locale."
 
 #: ui/app.slint
 msgid "Account color updated."
@@ -1709,8 +1705,7 @@ msgstr "Preferenza per i marker dell'elenco di posta salvata."
 
 #: ui/app.slint
 msgid "Could not save mail-list marker preference: {}"
-msgstr ""
-"Impossibile salvare la preferenza per i marker dell'elenco di posta: {}"
+msgstr "Impossibile salvare la preferenza per i marker dell'elenco di posta: {}"
 
 #: ui/app.slint
 msgid "Workspace layout updated for this session."
@@ -2629,8 +2624,7 @@ msgstr "Impostazioni della copia in Posta inviata aggiornate."
 
 #: ui/app.slint
 msgid "Could not update Sent copy settings: {}"
-msgstr ""
-"Impossibile aggiornare le impostazioni della copia in Posta inviata: {}"
+msgstr "Impossibile aggiornare le impostazioni della copia in Posta inviata: {}"
 
 #: ui/app.slint
 msgid "Server mail settings require local mail data."
@@ -3604,8 +3598,8 @@ msgid ""
 "letter, .pdf, .doc, .docx, .xls, .xlsx, .ppt, .pptx, .odt, .ods, .odp, .rtf, .zip"
 msgstr ""
 "allega, allegato, allegando, allegati, in allegato, accluso, acclusi, CV, "
-"curriculum, lettera di "
-"presentazione, .pdf, .doc, .docx, .xls, .xlsx, .ppt, .pptx, .odt, .ods, .odp, .rtf, .zip"
+"curriculum, lettera di presentazione, .pdf, .doc, .docx, .xls, .xlsx, .ppt, "
+".pptx, .odt, .ods, .odp, .rtf, .zip"
 
 #: ui/app.slint
 msgid "Email template inserted, but its usage could not be saved: {}"
@@ -4043,8 +4037,7 @@ msgstr[1] "Corrisponde a {n} messaggi lì ora."
 #: ui/app.slint
 msgid "One more can only be checked once its body is downloaded."
 msgid_plural "{n} more can only be checked once their bodies are downloaded."
-msgstr[0] ""
-"Un altro può essere controllato solo dopo il download del suo corpo."
+msgstr[0] "Un altro può essere controllato solo dopo il download del suo corpo."
 msgstr[1] ""
 "Altri {n} possono essere controllati solo dopo il download dei loro corpi."
 
@@ -4947,8 +4940,7 @@ msgstr "Etichetta messaggi"
 
 #: ui/components/agent-access-page.slint
 msgid "Agents can add your labels to messages and take them off."
-msgstr ""
-"Gli agenti possono aggiungere le tue etichette ai messaggi e toglierle."
+msgstr "Gli agenti possono aggiungere le tue etichette ai messaggi e toglierle."
 
 #: ui/components/agent-access-page.slint
 msgid "Ask to send"
@@ -9480,8 +9472,7 @@ msgstr ""
 #: ui/dialogs/import-dialog.slint
 msgid ""
 "The outgoing server signs in with {}, which Flectar Mail does not support."
-msgstr ""
-"Il server in uscita accede con {}, cosa non supportata da Flectar Mail."
+msgstr "Il server in uscita accede con {}, cosa non supportata da Flectar Mail."
 
 #: ui/dialogs/import-dialog.slint
 msgid ""
@@ -9574,8 +9565,7 @@ msgid "One other address is managed by Gmail and appears after you sign in."
 msgid_plural ""
 "{n} other addresses are managed by Gmail and appear after you sign in."
 msgstr[0] "Un altro indirizzo è gestito da Gmail e compare dopo l'accesso."
-msgstr[1] ""
-"{n} altri indirizzi sono gestiti da Gmail e compaiono dopo l'accesso."
+msgstr[1] "{n} altri indirizzi sono gestiti da Gmail e compaiono dopo l'accesso."
 
 #: ui/dialogs/import-dialog.slint
 msgid ""
@@ -9716,8 +9706,7 @@ msgstr ""
 
 #: ui/dialogs/import-dialog.slint
 msgid "Local Folders kept outside the profile were not found."
-msgstr ""
-"Le Cartelle locali conservate fuori dal profilo non sono state trovate."
+msgstr "Le Cartelle locali conservate fuori dal profilo non sono state trovate."
 
 #: ui/dialogs/import-dialog.slint
 msgid "Feeds and newsgroups are not imported."
@@ -9928,8 +9917,7 @@ msgid "One account was already in Flectar Mail and was left unchanged."
 msgid_plural ""
 "{n} accounts were already in Flectar Mail and were left unchanged."
 msgstr[0] "Un account era già in Flectar Mail ed è stato lasciato invariato."
-msgstr[1] ""
-"{n} account erano già in Flectar Mail e sono stati lasciati invariati."
+msgstr[1] "{n} account erano già in Flectar Mail e sono stati lasciati invariati."
 
 #: ui/dialogs/import-dialog.slint
 msgid ""
@@ -12865,8 +12853,7 @@ msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Third-party components retain their own licenses and notices."
-msgstr ""
-"I componenti di terze parti conservano le loro licenze e i loro avvisi."
+msgstr "I componenti di terze parti conservano le loro licenze e i loro avvisi."
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Settings sections"
