@@ -30,6 +30,7 @@ import { AccountStatusText } from "../components/account-status.slint";
 import { ReadReceipts } from "../read-receipts.slint";
 import { Avatar } from "../components/avatar.slint";
 import { CertificateExceptionList, CertificateTrust, CertificateTrustPanel } from "../certificate-trust.slint";
+import { OlderEncryption, OlderEncryptionList, OlderEncryptionPanel } from "../older-encryption.slint";
 import { Button } from "../components/button.slint";
 import { ConfirmationDialog } from "../components/confirmation-dialog.slint";
 import { IconButton, LineEdit, RadioButton, Switch } from "../components/controls.slint";
@@ -1542,6 +1543,8 @@ export component SettingsDialog inherits Rectangle {
             root.trusted_certificate_pem = account.trusted_certificate_pem;
             CertificateTrust.exceptions = account.certificate_exceptions;
             CertificateTrust.pending = false;
+            OlderEncryption.servers = account.dhe_servers;
+            OlderEncryption.pending = false;
             root.incoming_host = account.incoming_host;
             root.incoming_port = account.incoming_port;
             root.smtp_host = account.smtp_host;
@@ -1623,6 +1626,8 @@ export component SettingsDialog inherits Rectangle {
         root.trusted_certificate_pem = "";
         CertificateTrust.exceptions = [];
         CertificateTrust.pending = false;
+        OlderEncryption.servers = [];
+        OlderEncryption.pending = false;
         root.incoming_host = "";
         root.incoming_port = "993";
         root.smtp_host = "";
@@ -5895,9 +5900,14 @@ export component SettingsDialog inherits Rectangle {
                         }
 
                         account-scroll := ScrollView {
-                            // A certificate to decide on shows at the top.
+                            // A certificate or older encryption to decide on
+                            // shows at the top.
                             property <bool> certificate-pending: CertificateTrust.pending;
                             changed certificate-pending => {
+                                self.content-y = 0px;
+                            }
+                            property <bool> older-encryption-pending: OlderEncryption.pending;
+                            changed older-encryption-pending => {
                                 self.content-y = 0px;
                             }
                             vertical-stretch: 1;
@@ -5913,6 +5923,13 @@ export component SettingsDialog inherits Rectangle {
                                     compact: root.compact;
                                     enabled: !root.account_setup_in_progress;
                                     trusted => {
+                                        root.add_password_account(root.account_protocol, root.account_email, root.account_username, root.account_password, root.jmap_url, root.incoming_host, root.incoming_port, root.smtp_host, root.smtp_port);
+                                    }
+                                }
+                                if root.show_account_status && OlderEncryption.pending : OlderEncryptionPanel {
+                                    compact: root.compact;
+                                    enabled: !root.account_setup_in_progress;
+                                    allowed => {
                                         root.add_password_account(root.account_protocol, root.account_email, root.account_username, root.account_password, root.jmap_url, root.incoming_host, root.incoming_port, root.smtp_host, root.smtp_port);
                                     }
                                 }
@@ -5999,6 +6016,9 @@ export component SettingsDialog inherits Rectangle {
                                     import-certificate => { root.import_mail_certificate(); }
                                 }
                                 if root.account_has_servers && CertificateTrust.exceptions.length > 0 : CertificateExceptionList {
+                                    enabled: !root.account_setup_in_progress;
+                                }
+                                if root.account_has_servers && OlderEncryption.servers.length > 0 : OlderEncryptionList {
                                     enabled: !root.account_setup_in_progress;
                                 }
                                 if root.account_has_servers : MailAdvancedFields {

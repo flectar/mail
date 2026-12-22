@@ -20,3 +20,8 @@ only for client authentication, and `wildcard.pem` names only
 `*.provider.example`. The root issued both, with the same key as the others.
 These are valid from 2020 to 2126, and the keys of the root, the
 intermediate and the impostor were discarded.
+
+`sina-dh2048.pem` holds the DHE parameters Sina's mail servers use, the
+2048-bit safe prime that `net::tls::ffdhe` checks against with generator 2,
+for `openssl s_server` in the key exchange's interop test. Public parameters,
+not a key.
