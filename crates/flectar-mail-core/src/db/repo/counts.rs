@@ -462,11 +462,16 @@ fn drafts_sql(messages: bool) -> String {
 /// `threads::list` lists them in either grouping (#665). Each answer stops
 /// at the first mail an index finds: a starred conversation's starred
 /// message outside Trash and Spam, a message in a Spam, Trash or Scheduled
-/// folder, or one of the few snoozes and scheduled sends.
+/// folder, or one of the few snoozes and scheduled sends. The index that finds
+/// the mail of a folder is named: with most mail in one folder, the planner
+/// goes through all of it in an index of the conversations, for each folder
+/// that is empty.
 fn non_empty_sql() -> String {
     let in_folders = |role: &str| {
         format!(
-            "EXISTS (SELECT 1 FROM folders f CROSS JOIN messages m ON m.folder_id = f.id
+            "EXISTS (SELECT 1 FROM folders f
+                     CROSS JOIN messages m INDEXED BY idx_messages_folder_uid
+                             ON m.folder_id = f.id
                      WHERE f.account_id = a.id AND f.role = '{role}'
                        AND m.thread_id IS NOT NULL)
              OR ((a.provider = 'gmail' OR a.mail_protocol = 'jmap') AND EXISTS (
@@ -1389,6 +1394,37 @@ pub(super) mod tests {
                 scanned.is_none_or(|table| ["a", "f", "s", "pa"].contains(&table)),
                 "{line} in\n{plan}"
             );
+        }
+    }
+
+    /// An empty Trash, Spam or Scheduled is found out in a few steps, not by
+    /// going through all the mail there is.
+    #[test]
+    fn an_empty_mailbox_does_not_read_the_other_mail() {
+        let conn = crate::db::testutil::conn();
+        crate::db::testutil::seed_account(&conn);
+        conn.execute_batch(
+            "INSERT INTO folders (id, account_id, path, role) VALUES
+             (11, 1, 'Trash', 'trash'), (12, 1, 'Junk', 'spam'), (13, 1, 'Later', 'scheduled');
+             WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 2000)
+             INSERT INTO threads (id, account_id, subject_norm) SELECT i, 1, 'plans' FROM n;
+             INSERT INTO messages (id, thread_id, account_id, folder_id, subject, from_addr, date)
+             SELECT id, id, 1, 1, 'Plans', 'a@b.c', id FROM threads;",
+        )
+        .unwrap();
+        for analyzed in [false, true] {
+            if analyzed {
+                conn.execute_batch("ANALYZE").unwrap();
+            }
+            let mut statement = conn.prepare(&non_empty_sql()).unwrap();
+            let held = statement
+                .query_row([], |row| {
+                    Ok([2, 3, 4, 5].map(|at| row.get::<_, bool>(at).unwrap()))
+                })
+                .unwrap();
+            assert_eq!(held, [false; 4]);
+            let steps = statement.get_status(rusqlite::StatementStatus::VmStep);
+            assert!(steps < 1_000, "{steps} steps, analyzed: {analyzed}");
         }
     }
 
