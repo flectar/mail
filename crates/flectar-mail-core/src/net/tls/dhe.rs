@@ -430,7 +430,7 @@ mod tests {
                 not_before: None,
                 not_after: None,
                 path: Vec::new(),
-                completed_by_system: false,
+                anchor: crate::net::tls::PathAnchor::NotFound,
             },
             changed: false,
         }))

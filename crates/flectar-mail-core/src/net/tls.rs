@@ -39,8 +39,8 @@ fn provider() -> Arc<CryptoProvider> {
 
 mod exceptions;
 pub use exceptions::{
-    CertificateMismatch, NameMismatch, PathCertificate, PresentedCertificate, fingerprint,
-    name_mismatch, retain_for_servers, validate as validate_exceptions,
+    CertificateMismatch, NameMismatch, PathAnchor, PathCertificate, PresentedCertificate,
+    fingerprint, name_mismatch, retain_for_servers, validate as validate_exceptions,
 };
 
 mod dhe;
