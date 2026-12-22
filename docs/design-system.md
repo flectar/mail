@@ -72,8 +72,10 @@ face lit from above. `primary` fills it with the brand color for the main action
 of a view or a form, such as New email, New event or Save. Each view or form has
 one primary button at most. `destructive` is for removing something, and
 `selected` marks a toggle that is on, such as Bold, or the chosen one of a few
-options, which looks pushed in. A button is 36 px tall, 32 px in a dense row and
-44 px on a phone. Give it room for its whole label with
+options, which looks pushed in. In a dialog that takes the keys itself, `chosen`
+marks the button Return presses, and `shows-focus` puts the focus ring on it
+once Tab has moved. A button is 36 px tall, 32 px in a dense row and 44 px on a
+phone. Give it room for its whole label with
 `min-width: max(64px, self.content-width)`.
 
 **Icon button** (`controls.slint`) is ghost by default, with no fill until the
@@ -387,8 +389,8 @@ has and the look draws the rest.
 
 A face takes its control's content, such as `text` and `icon`, and its state:
 `enabled`, `hovered`, `pressed`, `focus-visible`, and `checked`, `selected`,
-`current` or `open` where the control has them. It takes every state its
-control has, even one it draws nothing for, since Slint drops an input that
+`chosen`, `current` or `open` where the control has them. It takes every state
+its control has, even one it draws nothing for, since Slint drops an input that
 nothing reads. It tells the control how much room its content needs, as
 `content-width` and `content-height`, and the control sizes itself from that.
 A size or an inset that is the look's to choose, such as a switch's
