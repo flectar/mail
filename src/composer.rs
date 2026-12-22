@@ -3597,7 +3597,8 @@ impl ComposeSession {
 
     /// Shows the system's magnifier while a finger drags the selection, as
     /// text fields do for touch: once the finger has left where it pressed,
-    /// until it lifts. A mouse or touchpad drag gets none.
+    /// at its x on the line it selects, until it lifts. A mouse or touchpad
+    /// drag gets none.
     fn magnify(
         &self,
         host: &HostRef,
@@ -3623,8 +3624,13 @@ impl ComposeSession {
                     return;
                 }
                 self.magnifying.set(true);
+                // The caret is the end the finger drags, so its line is the one
+                // the finger selects.
+                let ui = host.ui();
+                let line_middle =
+                    window_y - y + ui.get_editor_caret_y() + ui.get_editor_caret_height() / 2.0;
                 let scale = host.window().scale_factor();
-                crate::platform::show_magnifier(window_x * scale, window_y * scale);
+                crate::platform::show_magnifier(window_x * scale, line_middle * scale);
             }
             "up" | "cancel" => {
                 self.touch_down.set(None);
