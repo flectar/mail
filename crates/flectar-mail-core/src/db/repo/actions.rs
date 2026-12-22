@@ -1424,24 +1424,25 @@ pub fn waiting_on(conn: &Connection, message_id: i64) -> Result<Vec<PendingActio
 }
 
 /// Is there any pending action referencing this message (local intent wins over remote flags)?
+/// Sync asks for each message it checks, so the statement stays prepared.
 pub fn has_pending_for_message(conn: &Connection, message_id: i64) -> Result<bool> {
     // Its own actions, or marking its whole folder read, still on the way:
     // through a UID, or, where the server has none, the mail received
     // before a time.
-    Ok(conn.query_row(
-        "SELECT EXISTS (
-             SELECT 1 FROM pending_actions
-             WHERE message_id = ?1 AND state IN ('pending','inflight'))
-         OR EXISTS (
-             SELECT 1 FROM pending_actions a JOIN messages m ON m.id = ?1
-             WHERE a.kind = 'mark_folder_read' AND a.state IN ('pending','inflight')
-               AND a.account_id = m.account_id
-               AND json_extract(a.payload, '$.folderId') = m.folder_id
-               AND (m.uid <= json_extract(a.payload, '$.throughUid')
-                    OR COALESCE(m.internal_date, m.date) < json_extract(a.payload, '$.before')))",
-        params![message_id],
-        |r| r.get(0),
-    )?)
+    Ok(conn
+        .prepare_cached(
+            "SELECT EXISTS (
+                 SELECT 1 FROM pending_actions
+                 WHERE message_id = ?1 AND state IN ('pending','inflight'))
+             OR EXISTS (
+                 SELECT 1 FROM pending_actions a JOIN messages m ON m.id = ?1
+                 WHERE a.kind = 'mark_folder_read' AND a.state IN ('pending','inflight')
+                   AND a.account_id = m.account_id
+                   AND json_extract(a.payload, '$.folderId') = m.folder_id
+                   AND (m.uid <= json_extract(a.payload, '$.throughUid')
+                        OR COALESCE(m.internal_date, m.date) < json_extract(a.payload, '$.before')))",
+        )?
+        .query_row(params![message_id], |r| r.get(0))?)
 }
 
 /// Whether the draft's latest edit still waits to reach the mail server.
