@@ -358,9 +358,10 @@ pub(super) fn apply_email(
     let blocked = cfg!(feature = "remote-content")
         && !allow_remote_images
         && renderer::has_remote_images(html);
-    if same_message && ui.get_remote_images_blocked() != blocked {
+    if same_message && scroll < 0.0 && ui.get_remote_images_blocked() != blocked {
         // The pane measures the banner even while it's hidden, so this is
-        // the room it takes or gives back.
+        // the room it takes or gives back above the text being read. At the
+        // top the sender stays in view, and the text makes the room.
         let banner = ui.get_email_banner_height();
         scroll = (scroll + if blocked { -banner } else { banner }).min(0.0);
     }
@@ -607,11 +608,11 @@ pub(super) fn sync_reader_metadata(host: &ReaderRef, renderer: &Rc<RefCell<GpuEm
 
 #[cfg(test)]
 mod tests {
-    use super::{mailbox_text, release_email_tiles};
+    use super::{GpuEmailRenderer, MailMessage, apply_email, mailbox_text, release_email_tiles};
     use crate::{AppWindow, EmailTile, ReaderRef, ReaderUi};
     use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
     use slint::{ComponentHandle, Model, ModelRc, VecModel};
-    use std::rc::Rc;
+    use std::{cell::RefCell, rc::Rc};
 
     struct Headless(Rc<MinimalSoftwareWindow>);
     impl slint::platform::Platform for Headless {
@@ -641,6 +642,41 @@ mod tests {
 
         assert_eq!(shown.row_count(), 0);
         assert_eq!(ui.get_email_tiles().row_count(), 0);
+    }
+
+    #[test]
+    fn a_body_that_arrives_leaves_the_sender_in_view() {
+        let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+        slint::platform::set_platform(Box::new(Headless(window))).unwrap();
+        let app = AppWindow::new().unwrap();
+        let ui = app.global::<ReaderUi>();
+        ui.set_email_banner_height(64.0);
+        let renderer = Rc::new(RefCell::new(GpuEmailRenderer::default()));
+        let show = |email: &MailMessage, images: bool| {
+            apply_email(
+                &ReaderRef::main(&app),
+                email.clone(),
+                &renderer,
+                false,
+                images,
+            )
+            .unwrap();
+            (ui.get_remote_images_blocked(), ui.get_email_scroll_y())
+        };
+        let mut email = MailMessage {
+            id: 1,
+            preview: "Hello".into(),
+            body_pending: true,
+            ..Default::default()
+        };
+        assert_eq!(show(&email, false), (false, 0.0));
+        email.body_pending = false;
+        email.html = Some("<p>Hello</p><img src='https://images.invalid/a.png'>".into());
+        assert_eq!(show(&email, false), (true, 0.0));
+        // Further down, the text being read keeps its place.
+        ui.set_email_scroll_y(-200.0);
+        assert_eq!(show(&email, true), (false, -136.0));
+        assert_eq!(show(&email, false), (true, -200.0));
     }
 
     #[test]
