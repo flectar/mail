@@ -4416,6 +4416,16 @@ fn compile_binary_operator(
     op: char,
     ctx: &EvaluationContext,
 ) -> TokenStream {
+    // A literal is read where it is. As a `SharedString` it would be allocated each time.
+    if let (Type::String, Expression::StringLiteral(text)) = (lhs_ty, rhs) {
+        let text = text.as_str();
+        match op {
+            '=' => return quote!( ((#lhs).as_str() == #text) ),
+            '!' => return quote!( ((#lhs).as_str() != #text) ),
+            '+' => return quote!( ((#lhs) + #text) ),
+            _ => {}
+        }
+    }
     let rhs = compile_expression_to_value_no_parenthesis(rhs, ctx);
 
     if lhs_ty.as_unit_product().is_some() && (op == '=' || op == '!') {
