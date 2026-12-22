@@ -55,6 +55,11 @@ impl SealedFileCredentialStore {
         })
     }
 
+    /// Whether both stores derive their keys from the same secret.
+    pub(super) fn same_secret(&self, other: &Self) -> bool {
+        self.master == other.master
+    }
+
     fn key(&self, salt: &[u8]) -> Result<LessSafeKey> {
         let mut bytes = [0u8; 32];
         Salt::new(HKDF_SHA256, salt)

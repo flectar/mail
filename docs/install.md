@@ -208,7 +208,7 @@ The Flatpak doesn't reach into your keyring. It asks the desktop's Secret
 portal for a key that the keyring keeps for Flectar Mail alone, and keeps its
 secrets in a file sealed with that key, in
 `~/.var/app/com.flectar.mail/data`. GNOME Keyring and KWallet (KDE Frameworks
-6.2 and later) provide the portal. GNOME Keyring's gives no key until the login
+6.3 and later) provide the portal. GNOME Keyring's gives no key until the login
 after your first keyring is created. Until then, and on desktops without the
 portal, such as sway, Flectar Mail uses the keyring directly once you allow it:
 
