@@ -3,8 +3,8 @@ msgid ""
 msgstr ""
 "Project-Id-Version: flectar-mail 0.1.0\n"
 "POT-Creation-Date: 2026-10-16 12:17+0000\n"
-"PO-Revision-Date: 2026-12-14 14:01+0000\n"
-"Last-Translator: Lukas Zlesak <lzlesak@gmail.com>\n"
+"PO-Revision-Date: 2026-12-21 21:59+0000\n"
+"Last-Translator: MoeShinX <lajimao520@gmail.com>\n"
 "Language-Team: Czech <https://translate.flectar.com/projects/flectar-mail/"
 "mail/cs/>\n"
 "Language: cs\n"
@@ -3598,13 +3598,12 @@ msgid ""
 "letter, .pdf, .doc, .docx, .xls, .xlsx, .ppt, .pptx, .odt, .ods, .odp, .rtf, .zip"
 msgstr ""
 "příloha, příloze, přílohu, přílohy, přiloženo, přiložen, přiložena, "
-"přiložené, v příloze, životopis, motivační "
-"dopis, .pdf, .doc, .docx, .xls, .xlsx, .ppt, .pptx, .odt, .ods, .odp, .rtf, .zip"
+"přiložené, v příloze, životopis, motivační dopis, .pdf, .doc, .docx, .xls, "
+".xlsx, .ppt, .pptx, .odt, .ods, .odp, .rtf, .zip"
 
 #: ui/app.slint
 msgid "Email template inserted, but its usage could not be saved: {}"
-msgstr ""
-"Šablona e-mailu byla vložena, ale její použití se nepodařilo uložit: {}"
+msgstr "Šablona e-mailu byla vložena, ale její použití se nepodařilo uložit: {}"
 
 #: ui/app.slint
 msgid "Choose a supported account type and connection security."
@@ -3746,8 +3745,7 @@ msgstr ""
 
 #: ui/app.slint
 msgid "Outlook answers each sender once while replies are on."
-msgstr ""
-"Outlook odpoví každému odesílateli jednou, dokud jsou odpovědi zapnuté."
+msgstr "Outlook odpoví každému odesílateli jednou, dokud jsou odpovědi zapnuté."
 
 #: ui/app.slint
 msgid ""
@@ -9451,8 +9449,7 @@ msgstr ""
 msgid "One other address is managed by Gmail and appears after you sign in."
 msgid_plural ""
 "{n} other addresses are managed by Gmail and appear after you sign in."
-msgstr[0] ""
-"Další adresa je spravována službou Gmail a zobrazí se po přihlášení."
+msgstr[0] "Další adresa je spravována službou Gmail a zobrazí se po přihlášení."
 msgstr[1] ""
 "Další {n} adresy jsou spravovány službou Gmail a zobrazí se po přihlášení."
 msgstr[2] ""
@@ -9497,9 +9494,9 @@ msgid ""
 "Thunderbird profile export or prefs.js, a Flectar Mail backup, or mail saved "
 "as .mbox or .eml files."
 msgstr ""
-"Toto není podporovaný export nastavení ani poštovní soubor. Zvolte "
-"soubor .k9s, export profilu Thunderbird nebo prefs.js, zálohu aplikace "
-"Flectar Mail nebo poštu uloženou jako soubory .mbox či .eml."
+"Toto není podporovaný export nastavení ani poštovní soubor. Zvolte soubor "
+".k9s, export profilu Thunderbird nebo prefs.js, zálohu aplikace Flectar Mail "
+"nebo poštu uloženou jako soubory .mbox či .eml."
 
 #: ui/dialogs/import-dialog.slint
 msgid "The file is damaged: {}"
@@ -11416,8 +11413,7 @@ msgstr ""
 #: ui/dialogs/settings-dialog.slint
 msgid ""
 "How long a sent message waits before it leaves, so that you can take it back."
-msgstr ""
-"Jak dlouho odeslaná zpráva čeká, než odejde, abyste ji mohli vzít zpět."
+msgstr "Jak dlouho odeslaná zpráva čeká, než odejde, abyste ji mohli vzít zpět."
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Follow your device language when a translation is available."
@@ -13065,8 +13061,7 @@ msgstr "Smazat tuto poštu a její složky z tohoto zařízení."
 
 #: ui/dialogs/settings-dialog.slint
 msgid "It exists only here. Export it first to keep a copy."
-msgstr ""
-"Existuje pouze zde. Chcete-li si ponechat kopii, nejprve ji exportujte."
+msgstr "Existuje pouze zde. Chcete-li si ponechat kopii, nejprve ji exportujte."
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Delete mail"
