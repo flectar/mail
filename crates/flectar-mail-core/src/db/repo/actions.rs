@@ -1474,16 +1474,23 @@ pub fn jmap_reconciliation_guards(conn: &Connection, message_id: i64) -> Result<
 /// Finished actions are kept this long for undo history.
 pub const KEEP_FINISHED_MS: i64 = 7 * 24 * 60 * 60 * 1000;
 
-/// Forget the actions done or cancelled before `older_than_ms`. A calendar's
+/// The most actions [`gc`] forgets in one write, as other writes wait for it.
+const GC_AT_ONCE: usize = 2000;
+
+/// Forget actions done or cancelled before `older_than_ms`, up to
+/// [`GC_AT_ONCE`] of them, and tell whether more may be left. A calendar's
 /// change that gave way to a newer one notes no time, so it counts from when
 /// it was queued.
-pub fn gc(conn: &Connection, older_than_ms: i64) -> Result<()> {
-    conn.execute(
+pub fn gc(conn: &Connection, older_than_ms: i64) -> Result<bool> {
+    let forgotten = conn.execute(
         "DELETE FROM pending_actions
-         WHERE state IN ('done','cancelled') AND COALESCE(finished_at, created_at) < ?1",
-        params![older_than_ms],
+         WHERE id IN (SELECT id FROM pending_actions
+                      WHERE state IN ('done','cancelled')
+                        AND COALESCE(finished_at, created_at) < ?1
+                      LIMIT ?2)",
+        params![older_than_ms, GC_AT_ONCE as i64],
     )?;
-    Ok(())
+    Ok(forgotten == GC_AT_ONCE)
 }
 
 #[cfg(test)]
@@ -1594,6 +1601,47 @@ mod tests {
         assert_eq!(left(), 4);
         gc(&conn, now_ms() + 1).unwrap();
         assert_eq!(left(), 2);
+    }
+
+    #[test]
+    fn the_clean_up_takes_only_long_finished_actions_a_part_at_a_time() {
+        let conn = testutil::conn();
+        testutil::seed_account(&conn);
+        let (long_ago, cutoff) = (1, 100);
+        // Those that stay come first, so each part looks past them.
+        for (state, finished_at) in [
+            ("done", Some(cutoff)),
+            ("cancelled", Some(cutoff)),
+            ("failed", Some(long_ago)),
+            ("pending", None),
+            ("inflight", None),
+        ] {
+            conn.execute(
+                "INSERT INTO pending_actions (account_id, kind, state, created_at, finished_at)
+                 VALUES (1, 'mark_read', ?1, ?2, ?3)",
+                params![state, long_ago, finished_at],
+            )
+            .unwrap();
+        }
+        let part = GC_AT_ONCE as i64;
+        conn.execute(
+            "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ?1)
+             INSERT INTO pending_actions (account_id, kind, state, created_at, finished_at)
+             SELECT 1, 'mark_read', iif(i % 2, 'done', 'cancelled'), ?2, ?2 FROM n",
+            params![2 * part + 1, long_ago],
+        )
+        .unwrap();
+        let left = || -> i64 {
+            conn.query_row("SELECT COUNT(*) FROM pending_actions", [], |row| row.get(0))
+                .unwrap()
+        };
+
+        assert!(gc(&conn, cutoff).unwrap());
+        assert_eq!(left(), 5 + part + 1);
+        assert!(gc(&conn, cutoff).unwrap());
+        assert_eq!(left(), 5 + 1);
+        assert!(!gc(&conn, cutoff).unwrap());
+        assert_eq!(left(), 5);
     }
 
     #[test]
