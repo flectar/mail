@@ -15666,9 +15666,8 @@ impl Core {
                         (
                             Some(kind),
                             Some(ActionParams {
-                                wake_at: None,
-                                target_folder_id: None,
                                 label_id: Some(label_id),
+                                ..Default::default()
                             }),
                         )
                     }
@@ -18208,6 +18207,40 @@ impl Answering {
     }
 }
 
+/// The folders of [`repo::messages::filed_in`] without their roles.
+fn folder_ids(tx: &rusqlite::Transaction, message_id: i64) -> Result<Vec<i64>> {
+    let filed = repo::messages::filed_in(tx, message_id)?;
+    Ok(filed.into_iter().map(|(id, _)| id).collect())
+}
+
+/// The mailboxes a JMAP message is in once it moves out of `source` into
+/// `target`: any others it was in keep it, unless the target rules them out.
+fn mailboxes_after_move(
+    tx: &rusqlite::Transaction,
+    message_id: i64,
+    source: Option<i64>,
+    target: i64,
+) -> Result<Vec<i64>> {
+    use roles::{ARCHIVE, INBOX, SPAM, TRASH};
+
+    let target_role = repo::folders::get(tx, target)?.and_then(|folder| folder.role);
+    let mut after = vec![target];
+    for (id, role) in repo::messages::filed_in(tx, message_id)? {
+        let ruled_out = match (target_role.as_deref(), role.as_deref()) {
+            // Mail thrown away is nowhere else (RFC 8621 section 4.6).
+            (Some(TRASH | SPAM), _) | (_, Some(TRASH | SPAM)) => true,
+            // Archiving gets mail out of the Inbox.
+            (Some(ARCHIVE), Some(INBOX)) | (Some(INBOX), Some(ARCHIVE)) => true,
+            _ => false,
+        };
+        if id != target && Some(id) != source && !ruled_out {
+            after.push(id);
+        }
+    }
+    Ok(after)
+}
+
+/// Move a message out of `src_folder` into `target` here, and queue the move.
 #[allow(clippy::too_many_arguments)]
 fn enqueue_move(
     tx: &rusqlite::Transaction,
@@ -18218,7 +18251,7 @@ fn enqueue_move(
     src_uid: Option<i64>,
     target: i64,
     kind_str: &str,
-    multi_mailbox: bool,
+    protocol: MailProtocol,
     message_only: bool,
 ) -> Result<i64> {
     let mut payload = serde_json::json!({
@@ -18229,8 +18262,15 @@ fn enqueue_move(
     if message_only {
         payload["messageOnly"] = serde_json::Value::Bool(true);
     }
-    repo::messages::set_uid_and_folder(tx, msg_id, target, None)?;
-    if multi_mailbox {
+    if protocol == MailProtocol::Jmap {
+        // Undo puts it back in those it left, at home in the first.
+        let before = folder_ids(tx, msg_id)?;
+        let after = mailboxes_after_move(tx, msg_id, src_folder, target)?;
+        repo::gmail::set_message_folders(tx, msg_id, &after)?;
+        payload["srcFolderId"] = before.first().copied().into();
+        payload["srcFolderIds"] = before.into();
+        payload["targetFolderIds"] = after.into();
+    } else if protocol.has_multi_mailbox_messages() {
         if let Some(src_folder) = src_folder {
             tx.execute(
                 "DELETE FROM message_folders WHERE message_id = ?1 AND folder_id = ?2",
@@ -18243,6 +18283,7 @@ fn enqueue_move(
             rusqlite::params![msg_id, target],
         )?;
     }
+    repo::messages::set_uid_and_folder(tx, msg_id, target, None)?;
     let aid = repo::actions::enqueue(
         tx,
         account_id,
@@ -18283,16 +18324,7 @@ pub(crate) fn turn_away(tx: &rusqlite::Transaction, message_id: i64) -> Result<b
         return Ok(false);
     }
     enqueue_move(
-        tx,
-        account_id,
-        thread_id,
-        message_id,
-        folder_id,
-        uid,
-        spam.id,
-        "spam",
-        protocol.has_multi_mailbox_messages(),
-        true,
+        tx, account_id, thread_id, message_id, folder_id, uid, spam.id, "spam", protocol, true,
     )?;
     if !thread_in_inbox(tx, thread_id)? {
         repo::snoozes::clear(tx, thread_id)?;
@@ -18389,7 +18421,6 @@ fn apply_thread_action_keeping(
         rusqlite::params![thread_id],
         |r| Ok((r.get(0)?, r.get(1)?)),
     )?;
-    let multi_mailbox = mail_protocol.has_multi_mailbox_messages();
 
     // Most thread actions intentionally ignore drafts. Archive and Trash are
     // exceptions: users can file or discard a draft from the Drafts view, and
@@ -18447,6 +18478,18 @@ fn apply_thread_action_keeping(
     fn folder_of(tx: &rusqlite::Transaction, account_id: i64, role: &str) -> Result<Option<i64>> {
         Ok(repo::folders::by_role(tx, account_id, role)?.map(|f| f.id))
     }
+
+    // The folder of a message that a move takes it out of. A JMAP message can
+    // be in several, and any of them counts.
+    let filed_in = |id: i64, folder: Option<i64>, role: &str| {
+        if mail_protocol == MailProtocol::Jmap {
+            return repo::messages::filed_in(tx, id);
+        }
+        Ok(folder
+            .map(|folder| (folder, Some(role.to_owned())))
+            .into_iter()
+            .collect())
+    };
 
     match kind {
         ActionKind::DeletePermanently => {
@@ -18578,29 +18621,35 @@ fn apply_thread_action_keeping(
                 })
                 .ok_or_else(|| CoreError::NotFound(format!("no {target_role} folder")))?;
             for (id, f, u, _r, _s, role) in &msgs {
-                let movable = match kind {
-                    ActionKind::Archive => role == roles::INBOX || role == roles::DRAFTS,
+                let filed = filed_in(*id, *f, role)?;
+                let source = filed.iter().find(|(_, role)| match kind {
+                    ActionKind::Archive => {
+                        matches!(role.as_deref(), Some(roles::INBOX | roles::DRAFTS))
+                    }
                     // Mail in folders without a role, such as the user's
                     // own, moves too.
-                    _ => role != target_role,
+                    _ => role.as_deref() != Some(target_role),
+                });
+                let Some((source, _)) = source else {
+                    continue;
                 };
-                if movable && f.is_some() && waiting.contains(id) {
+                if waiting.contains(id) {
                     kept.push(*id);
-                } else if movable && f.is_some() {
-                    let aid = enqueue_move(
-                        tx,
-                        account_id,
-                        thread_id,
-                        *id,
-                        *f,
-                        *u,
-                        target,
-                        kind_str,
-                        multi_mailbox,
-                        message_only,
-                    )?;
-                    out.push((aid, account_id));
+                    continue;
                 }
+                let aid = enqueue_move(
+                    tx,
+                    account_id,
+                    thread_id,
+                    *id,
+                    Some(*source),
+                    *u,
+                    target,
+                    kind_str,
+                    mail_protocol,
+                    message_only,
+                )?;
+                out.push((aid, account_id));
             }
             // Archiving also clears snooze, once the whole conversation has
             // left the inbox.
@@ -18620,27 +18669,32 @@ fn apply_thread_action_keeping(
                 roles::SPAM
             };
             for (id, f, u, _r, _s, role) in &msgs {
-                if (role == from_role || (kind == ActionKind::Unarchive && role == roles::ALL))
-                    && f.is_some()
-                {
-                    if waiting.contains(id) {
-                        kept.push(*id);
-                        continue;
-                    }
-                    let aid = enqueue_move(
-                        tx,
-                        account_id,
-                        thread_id,
-                        *id,
-                        *f,
-                        *u,
-                        target,
-                        kind.as_str(),
-                        multi_mailbox,
-                        message_only,
-                    )?;
-                    out.push((aid, account_id));
+                let filed = filed_in(*id, *f, role)?;
+                let source = filed.iter().find(|(_, role)| {
+                    let role = role.as_deref();
+                    role == Some(from_role)
+                        || (kind == ActionKind::Unarchive && role == Some(roles::ALL))
+                });
+                let Some((source, _)) = source else {
+                    continue;
+                };
+                if waiting.contains(id) {
+                    kept.push(*id);
+                    continue;
                 }
+                let aid = enqueue_move(
+                    tx,
+                    account_id,
+                    thread_id,
+                    *id,
+                    Some(*source),
+                    *u,
+                    target,
+                    kind.as_str(),
+                    mail_protocol,
+                    message_only,
+                )?;
+                out.push((aid, account_id));
             }
         }
         ActionKind::Move => {
@@ -18654,26 +18708,32 @@ fn apply_thread_action_keeping(
                     "messages cannot be moved between accounts".into(),
                 ));
             }
-            for (id, f, u, _r, _s, _role) in &msgs {
-                if f.is_some() && *f != Some(target) {
-                    if waiting.contains(id) {
-                        kept.push(*id);
-                        continue;
-                    }
-                    let aid = enqueue_move(
-                        tx,
-                        account_id,
-                        thread_id,
-                        *id,
-                        *f,
-                        *u,
-                        target,
-                        "move",
-                        multi_mailbox,
-                        message_only,
-                    )?;
-                    out.push((aid, account_id));
+            let opened = params.and_then(|p| p.source_folder_id);
+            for (id, f, u, _r, _s, role) in &msgs {
+                let filed = filed_in(*id, *f, role)?;
+                let source = opened
+                    .filter(|opened| filed.iter().any(|(folder, _)| folder == opened))
+                    .or(*f);
+                if source.is_none() || source == Some(target) {
+                    continue;
                 }
+                if waiting.contains(id) {
+                    kept.push(*id);
+                    continue;
+                }
+                let aid = enqueue_move(
+                    tx,
+                    account_id,
+                    thread_id,
+                    *id,
+                    source,
+                    *u,
+                    target,
+                    "move",
+                    mail_protocol,
+                    message_only,
+                )?;
+                out.push((aid, account_id));
             }
             // The Move to picker lists these folders first.
             if !out.is_empty() {
@@ -20097,9 +20157,8 @@ mod move_action_validation_tests {
             None,
             ActionKind::Move,
             Some(&ActionParams {
-                wake_at: None,
                 target_folder_id: Some(2),
-                label_id: None,
+                ..Default::default()
             }),
         )
         .unwrap_err();
@@ -20134,9 +20193,8 @@ mod move_action_validation_tests {
                 None,
                 ActionKind::Move,
                 Some(&ActionParams {
-                    wake_at: None,
                     target_folder_id: Some(folder_id),
-                    label_id: None,
+                    ..Default::default()
                 }),
             )
             .unwrap()
@@ -20186,9 +20244,8 @@ mod move_action_validation_tests {
             None,
             ActionKind::AddLabel,
             Some(&ActionParams {
-                wake_at: None,
-                target_folder_id: None,
                 label_id: Some(label.id),
+                ..Default::default()
             }),
         )
         .unwrap_err();
@@ -20225,9 +20282,8 @@ mod move_action_validation_tests {
             None,
             ActionKind::AddLabel,
             Some(&ActionParams {
-                wake_at: None,
-                target_folder_id: None,
                 label_id: Some(label.id),
+                ..Default::default()
             }),
         )
         .unwrap();
@@ -20390,6 +20446,9 @@ fn revert_action_in(
                         rusqlite::params![mid],
                         |row| row.get(0),
                     )?;
+                    let before = repo::messages::filed_before(tx, mid, &action.payload)?;
+                    // Its home then, unless it was taken out of there since.
+                    let src = before.first().copied().unwrap_or(src);
                     if was_pending {
                         // Remote never changed; restore the original mapping.
                         repo::messages::set_uid_and_folder(tx, mid, src, src_uid)?;
@@ -20400,12 +20459,16 @@ fn revert_action_in(
                         let current_uid = repo::messages::get_row(tx, mid)?
                             .filter(|row| row.folder_id == cur_folder)
                             .and_then(|row| row.uid);
-                        repo::messages::set_uid_and_folder(tx, mid, src, None)?;
-                        let payload = scoped(serde_json::json!({
+                        let mut payload = scoped(serde_json::json!({
                             "srcFolderId": cur_folder,
                             "srcUid": current_uid,
                             "targetFolderId": src,
                         }));
+                        if protocol == MailProtocol::Jmap {
+                            payload["srcFolderIds"] = folder_ids(tx, mid)?.into();
+                            payload["targetFolderIds"] = before.clone().into();
+                        }
+                        repo::messages::set_uid_and_folder(tx, mid, src, None)?;
                         repo::actions::enqueue(
                             tx,
                             action.account_id,
@@ -20417,18 +20480,7 @@ fn revert_action_in(
                         )?;
                     }
                     if protocol.has_multi_mailbox_messages() {
-                        if let Some(current) = cur_folder {
-                            tx.execute(
-                                "DELETE FROM message_folders
-                                 WHERE message_id = ?1 AND folder_id = ?2",
-                                rusqlite::params![mid, current],
-                            )?;
-                        }
-                        tx.execute(
-                            "INSERT OR IGNORE INTO message_folders (message_id, folder_id)
-                             VALUES (?1, ?2)",
-                            rusqlite::params![mid, src],
-                        )?;
+                        repo::gmail::set_message_folders(tx, mid, &before)?;
                     }
                 }
             }
@@ -23758,9 +23810,8 @@ mod move_undo_tests {
                 None,
                 ActionKind::Copy,
                 Some(&ActionParams {
-                    wake_at: None,
                     target_folder_id: Some(folder),
-                    label_id: None,
+                    ..Default::default()
                 }),
             )
         };

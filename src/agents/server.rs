@@ -1623,9 +1623,8 @@ async fn move_messages(
             kind,
             target: ActionTarget::Messages(ids.clone()),
             params: folder.map(|folder| ActionParams {
-                wake_at: None,
                 target_folder_id: Some(folder.id),
-                label_id: None,
+                ..Default::default()
             }),
         })
         .await?;
@@ -1713,9 +1712,8 @@ async fn label_messages(
                 },
                 target: ActionTarget::Messages(changing.clone()),
                 params: Some(ActionParams {
-                    wake_at: None,
-                    target_folder_id: None,
                     label_id: Some(label_id),
+                    ..Default::default()
                 }),
             })
             .await?;

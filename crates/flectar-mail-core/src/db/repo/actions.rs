@@ -1,6 +1,7 @@
 use crate::error::Result;
 use crate::models::now_ms;
 use rusqlite::{Connection, OptionalExtension, Row, params};
+use std::collections::HashSet;
 
 use super::parse_json_column;
 
@@ -1089,6 +1090,20 @@ pub fn has_pending_remote_creation(conn: &Connection, message_id: i64) -> Result
              )",
         )?
         .query_row(params![message_id], |row| row.get(0))?)
+}
+
+/// The folders a message is in before a queued move and after it. A JMAP
+/// move names them all. Gmail's, and those an older version queued, name the
+/// one it leaves and the one it goes into.
+pub fn move_sides(payload: &serde_json::Value) -> [HashSet<i64>; 2] {
+    let side = |every: &str, one: &str| match payload[every].as_array() {
+        Some(folders) => folders.iter().filter_map(|id| id.as_i64()).collect(),
+        None => payload[one].as_i64().into_iter().collect(),
+    };
+    [
+        side("srcFolderIds", "srcFolderId"),
+        side("targetFolderIds", "targetFolderId"),
+    ]
 }
 
 /// Fields whose optimistic JMAP values must win while the corresponding

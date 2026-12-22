@@ -266,9 +266,8 @@ impl<T> Fixture<T> {
             .write(move |conn| {
                 let tx = conn.transaction()?;
                 let params = ActionParams {
-                    wake_at: None,
                     target_folder_id: folder,
-                    label_id: None,
+                    ..Default::default()
                 };
                 crate::apply_thread_action_in(
                     &tx,

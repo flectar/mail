@@ -3321,22 +3321,15 @@ impl CoreMailSource {
     }
 
     /// What each move or permanent deletion would keep back because it waits
-    /// to be sent: its kind, the mail it acts on and the folder of a move to
+    /// to be sent: its kind, the mail it acts on and the folders of a move to
     /// one (see `Core::kept_for_sending`).
     pub async fn kept_for_sending(
         &self,
-        moves: Vec<(ActionKind, MailTarget, Option<i64>)>,
+        moves: Vec<(ActionKind, MailTarget, Option<ActionParams>)>,
     ) -> Result<Vec<Option<KeptForSending>>, String> {
         let moves = moves
             .into_iter()
-            .map(|(kind, target, folder)| {
-                let params = folder.map(|folder| ActionParams {
-                    wake_at: None,
-                    target_folder_id: Some(folder),
-                    label_id: None,
-                });
-                (kind, target.action_target(), params)
-            })
+            .map(|(kind, target, params)| (kind, target.action_target(), params))
             .collect();
         self.core
             .kept_for_sending(moves)
@@ -3609,9 +3602,8 @@ impl CoreMailSource {
                 },
                 target: target.action_target(),
                 params: Some(ActionParams {
-                    wake_at: None,
-                    target_folder_id: None,
                     label_id: Some(label_id),
+                    ..Default::default()
                 }),
             })
             .await
@@ -3662,8 +3654,7 @@ impl CoreMailSource {
                 target: target.action_target(),
                 params: wake_at.map(|wake_at| ActionParams {
                     wake_at: Some(wake_at),
-                    target_folder_id: None,
-                    label_id: None,
+                    ..Default::default()
                 }),
             })
             .await

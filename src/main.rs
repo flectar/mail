@@ -929,7 +929,9 @@ struct MailDragItem {
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum MailDropDestination {
     Action(&'static str),
-    Folder(i64),
+    /// Folder `id` of the mail's own account. Mail in several folders leaves
+    /// `from`, the one it was listed in.
+    Folder { id: i64, from: Option<i64> },
     /// A folder of another account.
     Transfer(i64),
     Label(i64),
@@ -999,6 +1001,18 @@ fn standard_mailbox_folder(
         .map(|entry| entry.folder_id)
 }
 
+/// The folder of `message`'s account that the list `from` shows. Lists drawn
+/// from several folders, such as a label's, show none.
+fn listed_folder(state: &InboxState, message: &MailMessage, from: Scope) -> Option<i64> {
+    let mailbox = match from {
+        Scope::Folder(id) => return Some(id),
+        Scope::Unified(mailbox) | Scope::Account { mailbox, .. } => mailbox,
+        Scope::Important | Scope::Other => StandardMailbox::Inbox,
+        Scope::Snoozed | Scope::Scheduled | Scope::Label { .. } => return None,
+    };
+    standard_mailbox_folder(state, message.account_id, mailbox)
+}
+
 fn resolve_single_mail_drop(
     state: &InboxState,
     item: &MailDragItem,
@@ -1042,6 +1056,10 @@ fn resolve_mail_move(
     if from == target_scope {
         return Err("message is already in this destination".to_owned());
     }
+    let folder = |id| MailDropDestination::Folder {
+        id,
+        from: listed_folder(state, message, from),
+    };
 
     let destination = match target_scope {
         Scope::Important => MailDropDestination::Route("important".to_owned()),
@@ -1078,18 +1096,14 @@ fn resolve_mail_move(
         Scope::Unified(StandardMailbox::Inbox) if message.folder == "Archive" => {
             MailDropDestination::Action("unarchive")
         }
-        Scope::Unified(StandardMailbox::Inbox) if message.folder != "Inbox" => {
-            MailDropDestination::Folder(
-                standard_mailbox_folder(state, message.account_id, StandardMailbox::Inbox)
-                    .ok_or_else(|| "this account has no inbox destination".to_owned())?,
-            )
-        }
-        Scope::Unified(StandardMailbox::Archive) if message.folder != "Archive" => {
-            MailDropDestination::Folder(
-                standard_mailbox_folder(state, message.account_id, StandardMailbox::Archive)
-                    .ok_or_else(|| "this account has no archive destination".to_owned())?,
-            )
-        }
+        Scope::Unified(StandardMailbox::Inbox) if message.folder != "Inbox" => folder(
+            standard_mailbox_folder(state, message.account_id, StandardMailbox::Inbox)
+                .ok_or_else(|| "this account has no inbox destination".to_owned())?,
+        ),
+        Scope::Unified(StandardMailbox::Archive) if message.folder != "Archive" => folder(
+            standard_mailbox_folder(state, message.account_id, StandardMailbox::Archive)
+                .ok_or_else(|| "this account has no archive destination".to_owned())?,
+        ),
         Scope::Unified(StandardMailbox::Spam) if message.folder != "Spam" => {
             standard_mailbox_folder(state, message.account_id, StandardMailbox::Spam)
                 .ok_or_else(|| "this account has no spam destination".to_owned())?;
@@ -1161,14 +1175,14 @@ fn resolve_mail_move(
                 Some(StandardMailbox::Inbox) if message.folder == "Archive" => {
                     MailDropDestination::Action("unarchive")
                 }
-                Some(StandardMailbox::Archive) => MailDropDestination::Folder(target.folder_id),
+                Some(StandardMailbox::Archive) => folder(target.folder_id),
                 Some(StandardMailbox::Spam) => MailDropDestination::Action("spam"),
                 Some(StandardMailbox::Trash) => MailDropDestination::Action("trash"),
                 Some(StandardMailbox::Sent | StandardMailbox::Drafts | StandardMailbox::Starred) => {
                     return Err("this mailbox is not a drop destination".to_owned());
                 }
                 Some(StandardMailbox::Inbox) | None if target.folder_id >= 0 => {
-                    MailDropDestination::Folder(target.folder_id)
+                    folder(target.folder_id)
                 }
                 Some(StandardMailbox::Inbox) | None => {
                     return Err("mailbox destination is unavailable".to_owned());

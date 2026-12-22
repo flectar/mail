@@ -777,6 +777,41 @@ pub fn set_uid_and_folder(
     Ok(())
 }
 
+/// The folders a message is in, each with its role: the one it is at home
+/// in first, then the others a Gmail or JMAP message is in besides.
+pub fn filed_in(conn: &Connection, id: i64) -> Result<Vec<(i64, Option<String>)>> {
+    let mut stmt = conn.prepare_cached(
+        "SELECT f.id, f.role FROM messages m
+         JOIN folders f ON f.id = m.folder_id
+              OR f.id IN (SELECT folder_id FROM message_folders WHERE message_id = m.id)
+         WHERE m.id = ?1
+         ORDER BY f.id != m.folder_id, f.id",
+    )?;
+    Ok(stmt
+        .query_map(params![id], |row| Ok((row.get(0)?, row.get(1)?)))?
+        .collect::<rusqlite::Result<_>>()?)
+}
+
+/// The folders a message is in again once the queued move with this
+/// `payload` is taken back, its home first: those the move took it out of,
+/// and any it is in now but for those the move put it in.
+pub fn filed_before(conn: &Connection, id: i64, payload: &serde_json::Value) -> Result<Vec<i64>> {
+    let [before, after] = super::actions::move_sides(payload);
+    let left = serde_json::to_string(&(&before - &after))?;
+    let joined = serde_json::to_string(&(&after - &before))?;
+    let mut stmt = conn.prepare(
+        "SELECT f.id FROM folders f
+         WHERE f.id IN (SELECT value FROM json_each(?2))
+            OR (f.id IN (SELECT folder_id FROM message_folders WHERE message_id = ?1)
+                AND f.id NOT IN (SELECT value FROM json_each(?3)))
+         ORDER BY f.id != ?4, f.id",
+    )?;
+    let home = payload["srcFolderId"].as_i64();
+    Ok(stmt
+        .query_map(params![id, left, joined, home], |row| row.get(0))?
+        .collect::<rusqlite::Result<_>>()?)
+}
+
 /// What the server said about the account's mail, or a folder's, no longer
 /// holds: another server or protocol took over, or the mailbox was recreated.
 /// UIDs go, and the mail that came from a server waits to be matched by

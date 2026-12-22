@@ -4684,9 +4684,8 @@ async fn a_draft_moved_before_its_first_upload_stays_moved() {
             repo::actions::enqueue(&tx, 1, "save_draft", Some(draft), Some(40), &save, None)?;
             let inbox = repo::folders::by_jmap_role(&tx, 1, roles::INBOX)?.unwrap();
             let params = ActionParams {
-                wake_at: None,
                 target_folder_id: Some(inbox.id),
-                label_id: None,
+                ..Default::default()
             };
             let only = [draft];
             crate::apply_thread_action_in(&tx, 40, Some(&only), ActionKind::Move, Some(&params))?;
@@ -11072,5 +11071,7 @@ async fn jmap_calendar_colors_and_defaults_chosen_elsewhere_follow() {
 #[path = "calendar_live_tests.rs"]
 mod calendar_live_tests;
 
+#[path = "filing_tests.rs"]
+mod filing_tests;
 #[path = "mail_live_tests.rs"]
 mod mail_live_tests;
