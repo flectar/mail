@@ -75,6 +75,10 @@ pub struct Gmail {
     /// Gmail refuses the access token, as it does after the user took back
     /// the grant.
     pub unauthorized: bool,
+    /// The next request whose path ends like this meets a server error.
+    pub failing: Option<&'static str>,
+    /// The labels the user made, by id, which is also their name.
+    pub user_labels: Vec<&'static str>,
     /// Signal when the next draft upload arrives and wait for permission to finish it.
     pub hold_upload: Option<(oneshot::Sender<()>, oneshot::Receiver<()>)>,
     /// Signal when the next read of the history arrives and wait for
@@ -211,6 +215,12 @@ impl Gmail {
                 json!({"error": {"message": message, "errors": reason}}),
             );
         }
+        if self.failing.take_if(|end| path.ends_with(*end)).is_some() {
+            return (
+                500,
+                json!({"error": {"code": 500, "message": "Backend Error"}}),
+            );
+        }
         let upload = path.strip_prefix("/upload/gmail/v1/users/me/");
         let path = upload
             .or_else(|| path.strip_prefix("/gmail/v1/users/me/"))
@@ -240,10 +250,13 @@ impl Gmail {
         };
         let answer = match (method, parts.as_slice()) {
             ("GET", ["profile"]) => json!({"historyId": self.history_id()}),
-            ("GET", ["labels"]) => json!({
-                "labels": (["INBOX", "SENT", "DRAFT", "TRASH", "SPAM"]
-                    .map(|id| json!({"id": id, "name": id, "type": "system"})))
-            }),
+            ("GET", ["labels"]) => {
+                let system = ["INBOX", "SENT", "DRAFT", "TRASH", "SPAM"]
+                    .map(|id| json!({"id": id, "name": id, "type": "system"}));
+                let user = self.user_labels.iter();
+                let user = user.map(|id| json!({"id": id, "name": id, "type": "user"}));
+                json!({"labels": system.into_iter().chain(user).collect::<Vec<_>>()})
+            }
             ("GET", ["labels", _]) => json!({"messagesUnread": 0}),
             ("GET", ["settings", "sendAs"]) => json!({
                 "sendAs": [
@@ -383,11 +396,32 @@ impl Gmail {
             // guide says, and nothing says a client may take one off.
             ("POST", ["messages", _, "modify"]) => {
                 self.calls.push(format!("modify {draft}"));
-                let error = json!({
-                    "code": 400, "message": "Invalid label", "status": "INVALID_ARGUMENT",
-                    "errors": [{"domain": "global", "reason": "invalidArgument"}],
-                });
-                return (400, json!({ "error": error }));
+                if self.drafts[&draft].unsent() || !self.relabel(&[draft.clone()], body) {
+                    return invalid_label();
+                }
+                self.message(&draft, false)
+            }
+            // A change to a thread reaches each of its messages. Google
+            // doesn't say what it does to a draft among them, so here nothing.
+            ("POST", ["threads", thread, change @ ("modify" | "trash")]) => {
+                let messages = self.drafts.iter();
+                let messages = messages
+                    .filter(|(_, draft)| draft.thread == *thread)
+                    .filter(|(_, draft)| *change == "trash" || !draft.unsent())
+                    .map(|(id, _)| id.clone())
+                    .collect::<Vec<_>>();
+                if messages.is_empty() {
+                    return missing;
+                }
+                self.calls.push(format!("{change} thread {thread}"));
+                if *change == "trash" {
+                    for id in &messages {
+                        self.change(id, &["TRASH"], &[]);
+                    }
+                } else if !self.relabel(&messages, body) {
+                    return invalid_label();
+                }
+                json!({"id": thread})
             }
             _ => {
                 if method != "GET" {
@@ -399,12 +433,43 @@ impl Gmail {
         (200, answer)
     }
 
+    /// Change the labels of `messages` as the request `body` asks, and only
+    /// those: a label it adds takes no other one off. Google's labels guide
+    /// says that SENT and DRAFT can't be applied, so a request to add one
+    /// changes nothing, and this gives false.
+    fn relabel(&mut self, messages: &[String], body: &str) -> bool {
+        let body: Value = serde_json::from_str(body).unwrap();
+        let labels = |key: &str| {
+            let labels = body[key].as_array().into_iter().flatten();
+            labels
+                .map(|label| label.as_str().unwrap())
+                .collect::<Vec<_>>()
+        };
+        let (add, remove) = (labels("addLabelIds"), labels("removeLabelIds"));
+        if add.iter().any(|label| ["SENT", "DRAFT"].contains(label)) {
+            return false;
+        }
+        for id in messages {
+            self.change(id, &add, &remove);
+        }
+        true
+    }
+
     pub fn change(&mut self, id: &str, add: &[&str], remove: &[&str]) {
         let labels = &mut self.drafts.get_mut(id).unwrap().labels;
         labels.extend(add.iter().map(|label| (*label).to_owned()));
         labels.retain(|label| !remove.contains(&label.as_str()));
         self.history.push(id.to_owned());
     }
+}
+
+/// The answer to a change of labels that Gmail refuses.
+fn invalid_label() -> (u16, Value) {
+    let error = json!({
+        "code": 400, "message": "Invalid label", "status": "INVALID_ARGUMENT",
+        "errors": [{"domain": "global", "reason": "invalidArgument"}],
+    });
+    (400, json!({ "error": error }))
 }
 
 /// A value of a URL query, decoded.
