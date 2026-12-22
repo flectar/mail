@@ -79,6 +79,14 @@ Root: HKA; Subkey: "Software\Classes\FlectarMail.Url.mailto"; ValueType: string;
 ; Both are in src/notifications/windows.rs.
 Root: HKA; Subkey: "Software\Classes\CLSID\{{ED445996-CA23-4190-9817-4AABA2693036}"; Flags: uninsdeletekey
 Root: HKA; Subkey: "Software\Classes\CLSID\{{ED445996-CA23-4190-9817-4AABA2693036}\LocalServer32"; ValueType: string; ValueName: ""; ValueData: """{app}\flectar-mail.exe"" --toast-activated"
+; The app registers its app id for notifications itself, at every start, with
+; a picture of the chosen icon. Setup only removes both with the app. The
+; picture's folder also holds the app's cache and a portable copy's picture, so
+; the rest of it stays.
+Root: HKCU; Subkey: "Software\Classes\AppUserModelId\Flectar.FlectarMail"; Flags: dontcreatekey uninsdeletekey
+
+[UninstallDelete]
+Type: files; Name: "{localappdata}\flectar-mail\notification-icon-Flectar.FlectarMail.png"
 
 [Icons]
 Name: "{userprograms}\Flectar Mail"; Filename: "{app}\flectar-mail.exe"; AppUserModelID: "Flectar.FlectarMail"; AppUserModelToastActivatorCLSID: "ED445996-CA23-4190-9817-4AABA2693036"

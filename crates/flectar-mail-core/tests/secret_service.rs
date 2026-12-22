@@ -2,10 +2,11 @@
 //! D-Bus. A session without a default collection gets one through the
 //! provider's prompt, as libsecret creates it, and a missing provider or a
 //! dismissed prompt is named in the error. A prompt the user dismissed stays
-//! away until they need the keyring again. Profiles that share the keyring
-//! keep their secrets apart. Asking whether the default keyring is locked
-//! shows no prompt. The bus needs `dbus-daemon`; CI fails instead of skipping
-//! without it.
+//! away until they need the keyring again. A provider that can't look into a
+//! locked keyring has it unlocked first. Profiles that share the keyring keep
+//! their secrets apart. Asking whether the default keyring is locked shows no
+//! prompt. The bus needs `dbus-daemon`; CI fails instead of skipping without
+//! it.
 #![cfg(secret_service)]
 
 use dbus::arg::{PropMap, RefArg, Variant};
@@ -95,24 +96,41 @@ impl Drop for Bus {
     }
 }
 
-/// The stand-in provider's single keyring.
-#[derive(Default)]
+/// The stand-in provider's keyring. It's GNOME Keyring's unless it hides what
+/// it locks away.
 struct Keyring {
+    hides: Option<Hides>,
+    /// The next call of this method gets no answer.
+    silent_on: Option<&'static str>,
     /// Whether the user dismisses the provider's prompts.
     dismiss_prompts: bool,
     /// How long the user takes to answer one.
     answer_after: Duration,
     /// The collection behind the `default` alias.
     default: Option<Collection>,
+    /// One that's always open: the session's, or a second KeePassXC database.
+    other: Option<Collection>,
     /// The label and alias of every CreateCollection call.
     created: Vec<(String, String)>,
     /// What each prompt asks for that isn't shown yet.
     prompts: HashMap<String, Request>,
     /// The prompts on the screen, and when the user answers each.
     open: Vec<(Instant, String, Request)>,
+    /// A search that KeePassXC answers once the user is done with its dialog.
+    search: Option<(Instant, Message, HashMap<String, String>)>,
     /// How many prompts the user has seen.
     shown: usize,
     objects: usize,
+}
+
+/// How a provider keeps back what's in a locked collection.
+#[derive(Clone, Copy, PartialEq)]
+enum Hides {
+    /// KeePassXC tells nothing but its name. While none is open, a search shows
+    /// a dialog to unlock one, unless its settings say otherwise.
+    Everything { search_asks: bool },
+    /// oo7 lists the items without their attributes, and finds none.
+    Attributes,
 }
 
 enum Request {
@@ -129,22 +147,59 @@ struct Collection {
     items: Vec<Item>,
 }
 
+impl Collection {
+    fn new(name: &str) -> Self {
+        Self {
+            path: format!("/org/freedesktop/secrets/collection/{name}"),
+            label: name.into(),
+            locked: false,
+            items: Vec::new(),
+        }
+    }
+
+    fn search(&self, query: &HashMap<String, String>) -> Vec<Path<'static>> {
+        self.items
+            .iter()
+            .filter(|item| {
+                query
+                    .iter()
+                    .all(|(key, value)| item.attributes.get(key) == Some(value))
+            })
+            .map(|item| Path::from(item.path.clone()))
+            .collect()
+    }
+}
+
 struct Item {
     path: String,
     attributes: HashMap<String, String>,
     secret: Vec<u8>,
 }
 
+impl Default for Keyring {
+    fn default() -> Self {
+        Self {
+            hides: None,
+            silent_on: None,
+            dismiss_prompts: false,
+            answer_after: Duration::ZERO,
+            default: None,
+            other: Some(Collection::new("session")),
+            created: Vec::new(),
+            prompts: HashMap::new(),
+            open: Vec::new(),
+            search: None,
+            shown: 0,
+            objects: 0,
+        }
+    }
+}
+
 impl Keyring {
     /// A keyring whose default collection exists and is unlocked.
     fn with_default_collection() -> Self {
         Self {
-            default: Some(Collection {
-                path: "/org/freedesktop/secrets/collection/login".into(),
-                label: "Login".into(),
-                locked: false,
-                items: Vec::new(),
-            }),
+            default: Some(Collection::new("login")),
             ..Self::default()
         }
     }
@@ -173,24 +228,68 @@ impl Keyring {
         format!("{parent}/o{}", self.objects)
     }
 
-    fn search(&self, query: &HashMap<String, String>) -> Vec<Path<'static>> {
-        self.default
-            .iter()
-            .flat_map(|collection| &collection.items)
-            .filter(|item| {
-                query
-                    .iter()
-                    .all(|(key, value)| item.attributes.get(key) == Some(value))
-            })
-            .map(|item| Path::from(item.path.clone()))
-            .collect()
+    /// The open and the locked items that match `query`.
+    fn search(&self, query: &HashMap<String, String>) -> [Vec<Path<'static>>; 2] {
+        let mut found = [Vec::new(), Vec::new()];
+        for collection in self.default.iter().chain(&self.other) {
+            if !collection.locked {
+                found[0].extend(collection.search(query));
+            } else if self.hides.is_none() {
+                found[1].extend(collection.search(query));
+            }
+        }
+        found
     }
 
     fn item(&mut self, path: &str) -> &mut Item {
         self.default
-            .as_mut()
-            .and_then(|collection| collection.items.iter_mut().find(|item| item.path == path))
+            .iter_mut()
+            .chain(&mut self.other)
+            .flat_map(|collection| &mut collection.items)
+            .find(|item| item.path == path)
             .expect("a stored item")
+    }
+
+    /// Whether the collection or item at `path` is locked.
+    fn locks(&self, path: &str) -> bool {
+        self.default
+            .as_ref()
+            .is_some_and(|default| default.locked && path.starts_with(&default.path))
+    }
+
+    /// The value of a property, or `None` while the provider keeps it back.
+    fn property(&mut self, path: &str, property: &str) -> Option<Box<dyn RefArg>> {
+        let locked = self.locks(path);
+        let hides = self.hides.filter(|_| locked);
+        let keeps_all = matches!(hides, Some(Hides::Everything { .. }));
+        let paths = |paths: Vec<String>| -> Box<dyn RefArg> {
+            Box::new(paths.into_iter().map(Path::from).collect::<Vec<_>>())
+        };
+        Some(match property {
+            "Locked" => Box::new(locked),
+            "Collections" => paths(
+                self.default
+                    .iter()
+                    .chain(&self.other)
+                    .map(|collection| collection.path.clone())
+                    .collect(),
+            ),
+            "Created" if keeps_all => return None,
+            "Created" => Box::new(0_u64),
+            "Items" if keeps_all => paths(Vec::new()),
+            "Items" => paths(
+                self.default
+                    .iter()
+                    .chain(&self.other)
+                    .filter(|collection| collection.path == path)
+                    .flat_map(|collection| &collection.items)
+                    .map(|item| item.path.clone())
+                    .collect(),
+            ),
+            "Attributes" if hides.is_some() => return None,
+            "Attributes" => Box::new(self.item(path).attributes.clone()),
+            _ => panic!("the stand-in has no property {property}"),
+        })
     }
 
     /// Answer a method call, followed by any signal it raises.
@@ -198,7 +297,16 @@ impl Keyring {
         let path = call.path().unwrap().to_string();
         let interface = call.interface().map(|name| name.to_string());
         let member = call.member().unwrap().to_string();
+        if self.silent_on.take_if(|silent| *silent == member).is_some() {
+            return Vec::new();
+        }
         let reply = call.method_return();
+        let locked = || {
+            call.error(
+                &ErrorName::from("org.freedesktop.Secret.Error.IsLocked"),
+                &CString::new("the collection is locked").unwrap(),
+            )
+        };
         match (interface.as_deref().unwrap_or_default(), member.as_str()) {
             ("org.freedesktop.Secret.Service", "OpenSession") => {
                 vec![reply.append2(Variant(String::new()), Path::from(SESSION))]
@@ -213,12 +321,17 @@ impl Keyring {
             }
             ("org.freedesktop.Secret.Service", "SearchItems") => {
                 let query: HashMap<String, String> = call.read1().unwrap();
-                let (found, none) = (self.search(&query), Vec::<Path>::new());
-                vec![if self.locked() {
-                    reply.append2(none, found)
-                } else {
-                    reply.append2(found, none)
-                }]
+                if self.locked()
+                    && self.other.is_none()
+                    && self.hides == Some(Hides::Everything { search_asks: true })
+                {
+                    assert!(self.search.is_none(), "one dialog at a time");
+                    self.shown += 1;
+                    self.search = Some((Instant::now() + self.answer_after, reply, query));
+                    return Vec::new();
+                }
+                let [open, locked] = self.search(&query);
+                vec![reply.append2(open, locked)]
             }
             ("org.freedesktop.Secret.Service", "Unlock") => {
                 let objects: Vec<Path<'static>> = call.read1().unwrap();
@@ -234,10 +347,7 @@ impl Keyring {
             (
                 "org.freedesktop.Secret.Collection" | "org.freedesktop.Secret.Item",
                 "CreateItem" | "GetSecret" | "SetSecret" | "Delete",
-            ) if self.locked() => vec![call.error(
-                &ErrorName::from("org.freedesktop.Secret.Error.IsLocked"),
-                &CString::new("the collection is locked").unwrap(),
-            )],
+            ) if self.locks(&path) => vec![locked()],
             ("org.freedesktop.Secret.Service", "CreateCollection") => {
                 let (properties, alias): (PropMap, String) = call.read2().unwrap();
                 let label = properties["org.freedesktop.Secret.Collection.Label"]
@@ -263,12 +373,21 @@ impl Keyring {
             }
             ("org.freedesktop.DBus.Properties", "Get") => {
                 let (_, property): (&str, &str) = call.read2().unwrap();
-                assert_eq!(property, "Locked");
-                vec![reply.append1(Variant(self.locked()))]
+                vec![match self.property(&path, property) {
+                    Some(value) => reply.append1(Variant(value)),
+                    None => locked(),
+                }]
             }
             ("org.freedesktop.Secret.Collection", "SearchItems") => {
                 let query: HashMap<String, String> = call.read1().unwrap();
-                vec![reply.append1(self.search(&query))]
+                let found = self
+                    .default
+                    .iter()
+                    .filter(|collection| collection.path == path)
+                    .filter(|collection| !collection.locked || self.hides.is_none())
+                    .flat_map(|collection| collection.search(&query))
+                    .collect::<Vec<_>>();
+                vec![reply.append1(found)]
             }
             ("org.freedesktop.Secret.Collection", "CreateItem") => {
                 let (properties, (_, _, secret, _), replace): (PropMap, Secret, bool) =
@@ -323,9 +442,16 @@ impl Keyring {
         }
     }
 
-    /// The signals for the prompts that the user has answered by now.
+    /// What to send for the prompts that the user has answered by now.
     fn answered_prompts(&mut self) -> Vec<Message> {
         let now = Instant::now();
+        if let Some((_, reply, query)) = self.search.take_if(|(answer_at, ..)| *answer_at <= now) {
+            if !self.dismiss_prompts {
+                self.unlock();
+            }
+            let [open, locked] = self.search(&query);
+            return vec![reply.append2(open, locked)];
+        }
         let (answered, open): (Vec<_>, Vec<_>) = std::mem::take(&mut self.open)
             .into_iter()
             .partition(|(answer_at, ..)| *answer_at <= now);
@@ -489,6 +615,9 @@ fn desktop_credentials_on_the_secret_service() {
             tell_a_locked_keyring(&address);
             leave_a_dismissed_prompt_away(&address);
             leave_a_keyring_unmade(&address);
+            unlock_what_hides_its_items(&address);
+            leave_another_open_keyring_be(&address);
+            tell_a_late_answer_from_none(&address);
             let _ = finished.send(());
         }
     });
@@ -657,8 +786,8 @@ fn keep_profiles_apart(address: &str) {
     assert_eq!(next_start.load(1, Slot::Password).unwrap(), "only, changed");
     assert_eq!(shared_owner(), owner);
 
-    // Starting only reads the claim: a keyring that lost it, or hides it while
-    // locked, keeps the profile's secrets and isn't written to.
+    // Starting only reads the claim: a keyring that lost it keeps the profile's
+    // secrets and isn't written to.
     let claim = keyring::Entry::new("flectar-mail", "profile").unwrap();
     claim.delete_credential().unwrap();
     let after_reset = SystemCredentialStore::for_profile(&only_paths);
@@ -788,4 +917,127 @@ fn leave_a_keyring_unmade(address: &str) {
     store.store(1, Slot::Password, "hunter2").unwrap();
     assert_eq!(store.load(1, Slot::Password).unwrap(), "hunter2");
     assert_eq!(provider.keyring().prompts_seen(), 1);
+}
+
+/// KeePassXC and oo7 find nothing in a locked keyring. That's no missing
+/// password, which would have the account sign in again (#1426).
+fn unlock_what_hides_its_items(address: &str) {
+    for (hides, other) in [
+        (Hides::Everything { search_asks: true }, None),
+        (Hides::Everything { search_asks: false }, None),
+        (Hides::Attributes, Some(Collection::new("session"))),
+    ] {
+        let provider = Provider::start(
+            address,
+            Keyring {
+                hides: Some(hides),
+                other,
+                answer_after: A_MOMENT,
+                ..Keyring::with_default_collection()
+            },
+        );
+        store_shared("1:password", "hunter2");
+        store_shared("2:password", "correct horse");
+        let profile = tempfile::tempdir().unwrap();
+        let paths = profile_from_before(profile.path());
+        let before = SystemCredentialStore::for_profile(&paths);
+        assert_eq!(before.load(1, Slot::Password).unwrap(), "hunter2");
+        assert_eq!(provider.keyring().prompts_seen(), 0);
+
+        // The app starts while it's locked, and the user dismisses the prompt.
+        let store = Arc::new(SystemCredentialStore::for_profile(&paths));
+        provider.keyring().lock();
+        provider.keyring().dismiss_prompts = true;
+        let accounts: Vec<_> = (1..=3)
+            .map(|account| {
+                let store = store.clone();
+                std::thread::spawn(move || store.load(account, Slot::Password))
+            })
+            .collect();
+        for account in accounts {
+            assert!(left_closed(account.join().unwrap()));
+        }
+        assert!(left_closed(store.store(1, Slot::Password, "changed")));
+        assert!(left_closed(store.delete(1, Slot::Password)));
+        assert_eq!(provider.keyring().prompts_seen(), 1);
+
+        // They ask again and unlock it.
+        provider.keyring().dismiss_prompts = false;
+        store.ask_again();
+        assert_eq!(store.load(1, Slot::Password).unwrap(), "hunter2");
+        assert_eq!(store.load(2, Slot::Password).unwrap(), "correct horse");
+        assert!(nothing_stored(store.load(3, Slot::Password)));
+        assert_eq!(provider.keyring().prompts_seen(), 1);
+
+        // Another profile can't take a claim that it doesn't see.
+        provider.keyring().lock();
+        let second = tempfile::tempdir().unwrap();
+        let second = SystemCredentialStore::for_profile(&profile_from_before(second.path()));
+        assert!(nothing_stored(second.load(1, Slot::Password)));
+        assert_eq!(provider.keyring().prompts_seen(), 1);
+        assert_eq!(shared_owner(), "contested");
+    }
+}
+
+/// An item in an open keyring needs no other one unlocked, and KeePassXC's
+/// users may leave a database locked on purpose.
+fn leave_another_open_keyring_be(address: &str) {
+    for hides in [Hides::Everything { search_asks: true }, Hides::Attributes] {
+        let profile = tempfile::tempdir().unwrap();
+        let store = SystemCredentialStore::for_profile(&Paths::for_tests(profile.path()));
+        let provider = Provider::start(
+            address,
+            Keyring {
+                hides: Some(hides),
+                dismiss_prompts: true,
+                answer_after: A_MOMENT,
+                ..Keyring::with_default_collection()
+            },
+        );
+        store.store(1, Slot::Password, "hunter2").unwrap();
+        {
+            let mut keyring = provider.keyring();
+            let mut item = keyring.default.as_mut().unwrap().items.remove(0);
+            item.path = "/org/freedesktop/secrets/collection/session/1".into();
+            keyring.other.as_mut().unwrap().items.push(item);
+            let other = keyring.object_path("/org/freedesktop/secrets/collection/login");
+            keyring.default.as_mut().unwrap().items.push(Item {
+                path: other,
+                attributes: HashMap::from([("application".into(), "other".into())]),
+                secret: Vec::new(),
+            });
+            keyring.lock();
+        }
+        assert_eq!(store.load(1, Slot::Password).unwrap(), "hunter2");
+        assert_eq!(provider.keyring().prompts_seen(), 0);
+        if hides != Hides::Attributes {
+            assert!(nothing_stored(store.load(2, Slot::Password)));
+            assert_eq!(provider.keyring().prompts_seen(), 0);
+        }
+    }
+}
+
+/// A provider that hides things may still be starting and not answer in time.
+/// That doesn't make the password a missing one either.
+fn tell_a_late_answer_from_none(address: &str) {
+    let profile = tempfile::tempdir().unwrap();
+    let store = SystemCredentialStore::for_profile(&Paths::for_tests(profile.path()));
+    let provider = Provider::start(
+        address,
+        Keyring {
+            hides: Some(Hides::Attributes),
+            ..Keyring::with_default_collection()
+        },
+    );
+    store.store(1, Slot::Password, "hunter2").unwrap();
+    for late in ["OpenSession", "Get"] {
+        provider.keyring().lock();
+        provider.keyring().silent_on = Some(late);
+        let error = store.load(1, Slot::Password).unwrap_err().to_string();
+        assert!(
+            error.contains("(org.freedesktop.DBus.Error.NoReply: "),
+            "{late}: {error}"
+        );
+        assert_eq!(store.load(1, Slot::Password).unwrap(), "hunter2");
+    }
 }

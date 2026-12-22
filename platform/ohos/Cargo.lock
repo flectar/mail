@@ -2215,6 +2215,7 @@ dependencies = [
  "cfg_aliases",
  "chrono",
  "crypto-bigint",
+ "dbus",
  "dbus-secret-service",
  "deunicode",
  "dirs",

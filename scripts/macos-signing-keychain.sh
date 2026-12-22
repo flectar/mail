@@ -50,7 +50,7 @@ if [[ "$kind" == distribution ]]; then
   password_variable=FLECTAR_APP_STORE_CERTIFICATE_PASSWORD
   identity_prefix='"Apple Distribution: '
   authorities="$project_dir/platform/ios/apple-wwdr-intermediates.pem"
-  issuer_pattern='CN=Apple Worldwide Developer Relations Certification Authority,OU=G[3-9],O=Apple Inc\.,C=US'
+  issuer_pattern='C=US,O=Apple Inc\.,OU=G[3-9],CN=Apple Worldwide Developer Relations Certification Authority'
   issuer_name="Apple's Worldwide Developer Relations authorities (G3 to G6)"
   kind_name='Apple Distribution'
 else
@@ -58,7 +58,7 @@ else
   password_variable=FLECTAR_MACOS_CERTIFICATE_PASSWORD
   identity_prefix='"Developer ID Application: '
   authorities="$project_dir/platform/macos/developer-id-g2-ca.pem"
-  issuer_pattern='CN=Developer ID Certification Authority,OU=G2,O=Apple Inc\.,C=US'
+  issuer_pattern='C=US,O=Apple Inc\.,OU=G2,CN=Developer ID Certification Authority'
   issuer_name='the Developer ID Certification Authority (G2)'
   kind_name='Developer ID Application'
 fi
