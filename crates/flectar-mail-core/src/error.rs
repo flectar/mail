@@ -83,6 +83,10 @@ pub enum CoreError {
     CardDav(String),
     #[error("not found: {0}")]
     NotFound(String),
+    /// The folders the mail is in, or was to go to, don't allow the action
+    /// (see [`crate::repo::rights`]). Nothing changed.
+    #[error("{}", .0.not_allowed())]
+    NotAllowed(crate::models::ActionKind),
     #[error("offline")]
     Offline,
     /// The server asked to slow down or wait: a rate limit or quota for now,
@@ -134,6 +138,7 @@ impl CoreError {
             CoreError::CalDav(_) => "caldav",
             CoreError::CardDav(_) => "carddav",
             CoreError::NotFound(_) => "not_found",
+            CoreError::NotAllowed(_) => "not_allowed",
             CoreError::Offline => "offline",
             CoreError::RateLimited { .. } => "rate_limited",
             CoreError::AiNotConfigured => "ai_not_configured",

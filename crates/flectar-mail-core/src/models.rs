@@ -3044,6 +3044,29 @@ impl ActionKind {
     pub fn keeps_waiting_mail_out(&self) -> bool {
         self.moves_mail() || *self == ActionKind::DeletePermanently
     }
+    /// What to say when folders don't allow it on their mail.
+    pub fn not_allowed(&self) -> &'static str {
+        match self {
+            ActionKind::MarkRead | ActionKind::MarkUnread => {
+                "the folder does not allow marking its mail as read or unread"
+            }
+            ActionKind::Star | ActionKind::Unstar => "the folder does not allow starring its mail",
+            ActionKind::AddLabel | ActionKind::RemoveLabel => {
+                "the folder does not allow labeling its mail"
+            }
+            ActionKind::Copy => "the folder does not allow adding mail to it",
+            ActionKind::DeletePermanently => "the folder does not allow deleting its mail",
+            ActionKind::Archive
+            | ActionKind::Unarchive
+            | ActionKind::Trash
+            | ActionKind::Spam
+            | ActionKind::NotSpam
+            | ActionKind::Move => "the folders do not allow this move",
+            ActionKind::Snooze | ActionKind::Unsnooze | ActionKind::Send => {
+                "the folder does not allow this"
+            }
+        }
+    }
     pub fn parse(s: &str) -> Option<Self> {
         Some(match s {
             "mark_read" => ActionKind::MarkRead,
@@ -3111,6 +3134,9 @@ pub struct PerformActionArgs {
 #[serde(rename_all = "camelCase")]
 pub struct ActionResult {
     pub action_ids: Vec<i64>,
+    /// The messages it left as they were, because a folder they are in, or
+    /// were to go to, doesn't allow it.
+    pub refused: Vec<i64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

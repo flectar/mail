@@ -123,7 +123,8 @@ async fn try_act(
             let only = [message.id];
             let thread = message.thread_id.unwrap();
             let queued =
-                crate::apply_thread_action_in(&tx, thread, Some(&only), kind, Some(&params))?;
+                crate::apply_thread_action_in(&tx, thread, Some(&only), kind, Some(&params))?
+                    .actions;
             tx.commit()?;
             Ok(queued.first().map(|(action, _)| *action))
         })

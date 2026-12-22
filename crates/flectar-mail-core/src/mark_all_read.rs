@@ -9,8 +9,8 @@
 //! device keeps that it shows, as ordinary read actions.
 
 use crate::db::repo::{self, threads::ListArgs, threads::TabFilter};
-use crate::error::Result;
-use crate::models::View;
+use crate::error::{CoreError, Result};
+use crate::models::{ActionKind, View};
 use rusqlite::{Connection, OptionalExtension, params};
 
 /// What marking a list read does.
@@ -21,6 +21,8 @@ pub(crate) enum Outcome {
         threads: Vec<i64>,
         accounts: Vec<i64>,
         action_ids: Vec<i64>,
+        /// The messages here a folder they are in doesn't let be marked.
+        refused: Vec<i64>,
     },
     /// The list shows part of a mailbox: the unread messages this device
     /// keeps that it shows, to mark as ordinary read actions.
@@ -34,22 +36,32 @@ struct Mailbox {
     folder_id: Option<i64>,
     /// The Gmail label id and the local label it shows as.
     gmail_label: Option<(String, i64)>,
+    can_mark_read: bool,
 }
 
-/// Mark what `args` lists as read at `now`, or say which messages to mark.
+/// Mark what `args` lists as read at `now`, or say which messages to mark. A
+/// mailbox that doesn't allow it stays as it is, and is an error when the list
+/// is nothing else.
 pub(crate) fn apply(conn: &mut Connection, args: &ListArgs, now: i64) -> Result<Outcome> {
     let tx = conn.transaction()?;
     let Some(mailboxes) = whole_mailboxes(&tx, args)? else {
         return Ok(Outcome::Part(repo::threads::unread_message_ids(&tx, args)?));
     };
+    if !mailboxes.is_empty() && mailboxes.iter().all(|mailbox| !mailbox.can_mark_read) {
+        return Err(CoreError::NotAllowed(ActionKind::MarkRead));
+    }
     let mut threads = Vec::new();
     let mut accounts = Vec::new();
     let mut action_ids = Vec::new();
+    let mut refused = Vec::new();
     for mailbox in mailboxes {
-        for thread_id in mark_here(&tx, &mailbox)? {
+        for thread_id in mark_here(&tx, &mailbox, &mut refused)? {
             if !threads.contains(&thread_id) {
                 threads.push(thread_id);
             }
+        }
+        if !mailbox.can_mark_read {
+            continue;
         }
         if let Some(folder_id) = mailbox.folder_id {
             // Its unread mail that only the server has is read now too.
@@ -82,6 +94,7 @@ pub(crate) fn apply(conn: &mut Connection, args: &ListArgs, now: i64) -> Result<
         threads,
         accounts,
         action_ids,
+        refused,
     })
 }
 
@@ -105,20 +118,23 @@ fn whole_mailboxes(conn: &Connection, args: &ListArgs) -> Result<Option<Vec<Mail
         // parts of mailboxes.
         View::Starred | View::Snoozed | View::Scheduled | View::Done | View::All => None,
     };
-    let folders: Vec<(i64, i64)> = match (&args.tab, args.folder_id, role) {
+    let folders: Vec<(i64, i64, bool)> = match (&args.tab, args.folder_id, role) {
         (None, Some(folder_id), _) => conn
             .query_row(
-                "SELECT id, account_id FROM folders WHERE id = ?1",
+                "SELECT id, account_id, can_mark_read FROM folders WHERE id = ?1",
                 params![folder_id],
-                |row| Ok((row.get(0)?, row.get(1)?)),
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
             )
             .optional()?
             .into_iter()
             .collect(),
         (None, None, Some(role)) => {
-            let mut stmt = conn.prepare("SELECT id, account_id FROM folders WHERE role = ?1")?;
-            stmt.query_map(params![role], |row| Ok((row.get(0)?, row.get(1)?)))?
-                .collect::<rusqlite::Result<Vec<_>>>()?
+            let mut stmt =
+                conn.prepare("SELECT id, account_id, can_mark_read FROM folders WHERE role = ?1")?;
+            stmt.query_map(params![role], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?
         }
         (Some(TabFilter::ManualLabel(label_id)), None, None) if args.view == View::All => {
             return gmail_label(conn, *label_id).map(|mailbox| {
@@ -134,7 +150,7 @@ fn whole_mailboxes(conn: &Connection, args: &ListArgs) -> Result<Option<Vec<Mail
         _ => return Ok(None),
     };
     let mut mailboxes = Vec::new();
-    for (folder_id, account_id) in folders {
+    for (folder_id, account_id, can_mark_read) in folders {
         if !in_scope(account_id) {
             continue;
         }
@@ -155,6 +171,7 @@ fn whole_mailboxes(conn: &Connection, args: &ListArgs) -> Result<Option<Vec<Mail
             protocol,
             folder_id: Some(folder_id),
             gmail_label,
+            can_mark_read,
         });
     }
     Ok(Some(mailboxes))
@@ -178,6 +195,7 @@ fn gmail_label(conn: &Connection, label_id: i64) -> Result<Option<Mailbox>> {
             protocol: "gmail".into(),
             folder_id: None,
             gmail_label: Some((provider_id, label_id)),
+            can_mark_read: true,
         }))
 }
 
@@ -189,8 +207,9 @@ fn protocol_of(conn: &Connection, account_id: i64) -> Result<String> {
     )?)
 }
 
-/// Mark the mailbox's unread messages this device keeps; their threads.
-fn mark_here(conn: &Connection, mailbox: &Mailbox) -> Result<Vec<i64>> {
+/// Mark the mailbox's unread messages this device keeps; their threads. Those
+/// a folder doesn't let be marked go into `refused`.
+fn mark_here(conn: &Connection, mailbox: &Mailbox, refused: &mut Vec<i64>) -> Result<Vec<i64>> {
     let rows: Vec<(i64, Option<i64>)> = match (mailbox.folder_id, &mailbox.gmail_label) {
         (Some(folder_id), _) => {
             let mut stmt = conn.prepare(
@@ -221,6 +240,10 @@ fn mark_here(conn: &Connection, mailbox: &Mailbox) -> Result<Vec<i64>> {
     };
     let mut threads = Vec::new();
     for (message_id, thread_id) in rows {
+        if !repo::rights::can_mark_read(conn, message_id)? {
+            refused.push(message_id);
+            continue;
+        }
         conn.execute(
             "UPDATE messages SET is_read = 1 WHERE id = ?1",
             params![message_id],

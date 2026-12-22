@@ -67,8 +67,8 @@ enum Next {
 
 impl crate::Core {
     /// Copies or moves mail to a folder of another account. Mail of the
-    /// folder's own account and drafts are left out. Returns how many
-    /// messages are on their way.
+    /// folder's own account, drafts, and mail a move may not take out of its
+    /// folders are left out. Returns how many messages are on their way.
     pub async fn transfer_mail(
         &self,
         target: ActionTarget,
@@ -88,6 +88,9 @@ impl crate::Core {
                         folder.path
                     )));
                 }
+                if !folder.mail_rights.add {
+                    return Err(CoreError::NotAllowed(ActionKind::Copy));
+                }
                 // Graph's create-message endpoint creates drafts. It can't
                 // preserve an imported message as received or sent mail.
                 if repo::accounts::protocol(&tx, folder.account_id)? == Some(MailProtocol::Graph) {
@@ -95,16 +98,28 @@ impl crate::Core {
                         "Copying messages from another account into a Microsoft Graph mailbox isn't supported.".into(),
                     ));
                 }
-                let mut started = 0;
+                let (mut started, mut refused) = (0, false);
                 for mut source in transfer_sources(&tx, &target)? {
                     if source.source_account_id == folder.account_id {
                         continue;
+                    }
+                    // A move takes the original out of every folder it is in.
+                    if is_move {
+                        let id = source.source_message_id;
+                        let folders = crate::folder_ids(&tx, id)?;
+                        if !repo::rights::can_refile(&tx, id, &folders, &[])? {
+                            refused = true;
+                            continue;
+                        }
                     }
                     source.target_folder_id = folder_id;
                     source.is_move = is_move;
                     if repo::transfers::insert(&tx, &source, now)?.is_some() {
                         started += 1;
                     }
+                }
+                if started == 0 && refused {
+                    return Err(CoreError::NotAllowed(ActionKind::Move));
                 }
                 if started > 0 {
                     repo::folders::mark_moved_to(&tx, folder_id, now)?;

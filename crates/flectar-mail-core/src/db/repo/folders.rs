@@ -611,7 +611,23 @@ pub fn detected_roles(conn: &Connection, account_id: i64) -> Result<HashMap<i64,
 
 /// The account's folder for a purpose, among those `list` shows.
 pub fn by_role(conn: &Connection, account_id: i64, role: &str) -> Result<Option<Folder>> {
-    let mut stmt = conn.prepare(
+    with_role(conn, account_id, role, "f.selectable = 1")
+}
+
+/// The folder with `role` to move mail to. A JMAP mailbox may take the user's
+/// mail and not show it (RFC 8621 section 2, `mayAddItems`).
+pub fn destination(conn: &Connection, account_id: i64, role: &str) -> Result<Option<Folder>> {
+    let takes_mail = "(f.selectable = 1 OR f.jmap_id IS NOT NULL AND f.can_add_mail = 1)";
+    with_role(conn, account_id, role, takes_mail)
+}
+
+fn with_role(
+    conn: &Connection,
+    account_id: i64,
+    role: &str,
+    condition: &str,
+) -> Result<Option<Folder>> {
+    let mut stmt = conn.prepare(&format!(
         "SELECT f.id AS id, f.account_id AS account_id, f.parent_id AS parent_id,
                 f.path AS path, f.delimiter AS delimiter, f.role AS role,
                 f.uidvalidity AS uidvalidity, f.uidnext AS uidnext,
@@ -624,12 +640,12 @@ pub fn by_role(conn: &Connection, account_id: i64, role: &str) -> Result<Option<
                 f.can_mark_read AS can_mark_read, f.can_set_keywords AS can_set_keywords
          FROM folders f
          JOIN accounts a ON a.id = f.account_id
-         WHERE f.account_id = ?1 AND f.role = ?2 AND f.selectable = 1
+         WHERE f.account_id = ?1 AND f.role = ?2 AND {condition}
            AND f.missing_on_server = 0
            AND (a.mail_protocol = 'jmap') = (f.jmap_id IS NOT NULL)
          ORDER BY f.id
-         LIMIT 1",
-    )?;
+         LIMIT 1"
+    ))?;
     Ok(stmt
         .query_row(params![account_id, role], from_row)
         .optional()?)
