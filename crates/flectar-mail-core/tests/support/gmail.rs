@@ -421,7 +421,8 @@ impl Gmail {
             // guide says, and nothing says a client may take one off.
             ("POST", ["messages", _, "modify"]) => {
                 self.calls.push(format!("modify {draft}"));
-                if self.drafts[&draft].unsent() || !self.relabel(&[draft.clone()], body) {
+                if self.drafts[&draft].unsent() || !self.relabel(std::slice::from_ref(&draft), body)
+                {
                     return invalid_label();
                 }
                 self.message(&draft, false)
