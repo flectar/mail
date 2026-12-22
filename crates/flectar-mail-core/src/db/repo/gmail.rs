@@ -230,6 +230,21 @@ pub fn set_inbox_count(
     Ok(changed)
 }
 
+/// Whether all of a conversation on Gmail is here, but for mail that came in
+/// since the last sync. Its first message then is, as a sync brings the newest
+/// mail first. Gmail gives a conversation the id of its first message.
+/// It doesn't promise to, so one that has another id counts as partly here.
+pub fn conversation_is_here(conn: &Connection, thread_id: i64) -> Result<bool> {
+    Ok(conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM threads t
+                        JOIN messages m ON m.account_id = t.account_id
+                                       AND m.gm_msgid = t.gm_thrid
+                        WHERE t.id = ?1 AND m.thread_id = t.id)",
+        params![thread_id],
+        |row| row.get(0),
+    )?)
+}
+
 /// Puts `message_id` in `folder_ids` and in no other folder. Only what
 /// changed is written, so a folder the message stays in keeps the time it
 /// went there.
