@@ -11481,8 +11481,8 @@ msgid ""
 "Your mail stays with your mail provider. Flectar Mail Sync carries your "
 "setup and sign-ins, and a scheduled message until it goes out."
 msgstr ""
-"メール本体はメールプロバイダー側に保存されたままです。Flectar Mail Sync が同"
-"期するのは、設定・サインイン情報、および送信されるまでの予約メールだけです。"
+"メールはプロバイダーに残ります。Flectar Mail Sync は、設定、サインイン情報、"
+"送信までの予約メールを扱います。"
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Set up"
@@ -13654,9 +13654,8 @@ msgid_plural ""
 "Import accounts and mail from Thunderbird, K-9 Mail, mail files, or a "
 "backup, or export {n} connected accounts and your preferences."
 msgstr[0] ""
-"Thunderbird、K-9 Mail、メールファイル、バックアップからアカウントやメールをイ"
-"ンポートできます。また、接続済みアカウント{n}件と設定をエクスポートすることも"
-"できます。"
+"Thunderbird、K-9 Mail、メールファイル、バックアップからアカウントとメールをイ"
+"ンポート。接続済みアカウント{n}件と設定をエクスポート。"
 
 #: ui/dialogs/settings-dialog.slint
 msgid ""

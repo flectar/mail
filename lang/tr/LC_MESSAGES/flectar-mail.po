@@ -7888,7 +7888,7 @@ msgstr "Backspace"
 #: ui/components/kbd.slint
 msgctxt "Keyboard key"
 msgid "Insert"
-msgstr "Ekle"
+msgstr "Insert"
 
 #: ui/components/kbd.slint
 msgctxt "Keyboard key"
@@ -8635,7 +8635,7 @@ msgstr "Eklerle ya da bir eki adıyla"
 
 #: ui/components/search-tips.slint
 msgid "In one kind of folder, or anywhere with Trash and Spam"
-msgstr "Tek bir klasör türünde ya da Çöp Kutusu ve Spam hariç her yerde"
+msgstr "Tek bir klasör türünde ya da Çöp Kutusu ve Spam dahil her yerde"
 
 #: ui/components/search-tips.slint
 msgid "Received from that day on, or before it"

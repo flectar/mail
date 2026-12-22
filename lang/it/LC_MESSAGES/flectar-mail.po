@@ -7987,7 +7987,7 @@ msgstr "Backspace"
 #: ui/components/kbd.slint
 msgctxt "Keyboard key"
 msgid "Insert"
-msgstr "Inserisci"
+msgstr "Ins"
 
 #: ui/components/kbd.slint
 msgctxt "Keyboard key"
@@ -11672,9 +11672,8 @@ msgid ""
 "Your mail stays with your mail provider. Flectar Mail Sync carries your "
 "setup and sign-ins, and a scheduled message until it goes out."
 msgstr ""
-"La tua posta resta presso il tuo provider di posta. Flectar Mail Sync "
-"contiene la tua configurazione e i tuoi accessi, e un messaggio programmato "
-"finché non parte."
+"La posta resta presso il provider. Flectar Mail Sync contiene "
+"configurazione, accessi e messaggi programmati fino all’invio."
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Set up"

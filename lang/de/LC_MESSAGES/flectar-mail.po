@@ -8027,7 +8027,7 @@ msgstr "Backspace"
 #: ui/components/kbd.slint
 msgctxt "Keyboard key"
 msgid "Insert"
-msgstr "Einfügen"
+msgstr "Einfg"
 
 #: ui/components/kbd.slint
 msgctxt "Keyboard key"
@@ -11765,9 +11765,8 @@ msgid ""
 "Your mail stays with your mail provider. Flectar Mail Sync carries your "
 "setup and sign-ins, and a scheduled message until it goes out."
 msgstr ""
-"Ihre E-Mails bleiben bei Ihrem E-Mail-Anbieter. Flectar Mail Sync überträgt "
-"Ihre Einrichtung und Anmeldungen sowie eine geplante Nachricht, bis sie "
-"rausgeht."
+"E-Mails bleiben beim Anbieter. Flectar Mail Sync überträgt Einrichtung, "
+"Anmeldungen und geplante E-Mails bis zum Versand."
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Set up"
@@ -13960,11 +13959,11 @@ msgid_plural ""
 "backup, or export {n} connected accounts and your preferences."
 msgstr[0] ""
 "Konten und E-Mails aus Thunderbird, K-9 Mail, E-Mail-Dateien oder einer "
-"Sicherung importieren oder ein verbundenes Konto und Ihre Einstellungen "
+"Sicherung importieren oder ein verbundenes Konto und Einstellungen "
 "exportieren."
 msgstr[1] ""
 "Konten und E-Mails aus Thunderbird, K-9 Mail, E-Mail-Dateien oder einer "
-"Sicherung importieren oder {n} verbundene Konten und Ihre Einstellungen "
+"Sicherung importieren oder {n} verbundene Konten und Einstellungen "
 "exportieren."
 
 #: ui/dialogs/settings-dialog.slint

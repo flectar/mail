@@ -5131,7 +5131,7 @@ msgstr "Calendário do Outlook"
 #: ui/components/account-calendars.slint
 msgid "One calendar"
 msgid_plural "{n} calendars"
-msgstr[0] "Um calendário"
+msgstr[0] "{n} calendário"
 msgstr[1] "{n} calendários"
 
 #: ui/components/account-calendars.slint
@@ -7959,7 +7959,7 @@ msgstr "Backspace"
 #: ui/components/kbd.slint
 msgctxt "Keyboard key"
 msgid "Insert"
-msgstr "Inserir"
+msgstr "Insert"
 
 #: ui/components/kbd.slint
 msgctxt "Keyboard key"
@@ -10937,7 +10937,7 @@ msgstr "Avançar"
 #: ui/dialogs/import-dialog.slint
 msgid "Import one account"
 msgid_plural "Import {n} accounts"
-msgstr[0] "Importar uma conta"
+msgstr[0] "Importar {n} conta"
 msgstr[1] "Importar {n} contas"
 
 #: ui/dialogs/import-dialog.slint
@@ -11024,7 +11024,7 @@ msgstr "Importando e-mails…"
 #: ui/dialogs/import-dialog.slint
 msgid "One message · {1} of {2}"
 msgid_plural "{0} messages · {1} of {2}"
-msgstr[0] "Uma mensagem · {1} de {2}"
+msgstr[0] "{0} mensagem · {1} de {2}"
 msgstr[1] "{0} mensagens · {1} de {2}"
 
 #: ui/dialogs/import-dialog.slint
@@ -11642,8 +11642,8 @@ msgid ""
 "Your mail stays with your mail provider. Flectar Mail Sync carries your "
 "setup and sign-ins, and a scheduled message until it goes out."
 msgstr ""
-"Seus e-mails permanecem com o provedor. O Flectar Mail Sync transporta suas "
-"configurações e credenciais, além de mensagens agendadas até o envio."
+"Seus e-mails ficam no provedor. O Flectar Mail Sync leva configurações, "
+"credenciais e, até o envio, mensagens agendadas."
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Set up"
@@ -13275,14 +13275,14 @@ msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Empty Junk"
-msgstr "Esvaziar lixo eletrônico"
+msgstr "Esvaziar Spam"
 
 #: ui/dialogs/settings-dialog.slint
 msgid ""
 "Deletes mail for good once it has been in Junk this long. Starred mail stays."
 msgstr ""
-"Exclui definitivamente os e-mails que permanecerem no Lixo eletrônico por "
-"esse período. E-mails marcados com estrela permanecem."
+"Exclui definitivamente os e-mails que permanecerem no Spam por esse período. "
+"E-mails marcados com estrela permanecem."
 
 #: ui/dialogs/settings-dialog.slint
 msgid ""
@@ -13787,7 +13787,7 @@ msgstr ""
 #: ui/dialogs/settings-dialog.slint
 msgid "One message"
 msgid_plural "{} messages"
-msgstr[0] "Uma mensagem"
+msgstr[0] "{} mensagem"
 msgstr[1] "{} mensagens"
 
 #: ui/dialogs/settings-dialog.slint
@@ -13831,7 +13831,7 @@ msgid_plural ""
 "backup, or export {n} connected accounts and your preferences."
 msgstr[0] ""
 "Importe contas e e-mails do Thunderbird, K-9 Mail, arquivos de e-mail ou um "
-"backup, ou exporte uma conta conectada e suas preferências."
+"backup, ou exporte {n} conta conectada e suas preferências."
 msgstr[1] ""
 "Importe contas e e-mails do Thunderbird, K-9 Mail, arquivos de e-mail ou um "
 "backup, ou exporte {n} contas conectadas e suas preferências."

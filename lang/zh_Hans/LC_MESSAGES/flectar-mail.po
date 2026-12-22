@@ -4453,7 +4453,7 @@ msgstr[0] "这会影响 {1} 中的 {0} 封邮件。"
 #: ui/dialogs/unsubscribe-dialog.slint ui/shortcuts.slint
 #: ui/views/mail-list-pane.slint ui/views/mail-reading-pane.slint
 msgid "Move to trash"
-msgstr "移到废纸篓"
+msgstr "移到回收站"
 
 #: ui/app.slint ui/components/rule-editor.slint ui/shortcuts.slint
 #: ui/views/mail-list-pane.slint ui/views/mail-reading-pane.slint
@@ -8348,7 +8348,7 @@ msgstr "有附件，或按名称指定附件"
 
 #: ui/components/search-tips.slint
 msgid "In one kind of folder, or anywhere with Trash and Spam"
-msgstr "在某一类文件夹中，或除回收站和垃圾邮件外的任意位置"
+msgstr "在某一类文件夹中，或在任意位置（包括回收站和垃圾邮件）"
 
 #: ui/components/search-tips.slint
 msgid "Received from that day on, or before it"
@@ -11071,7 +11071,7 @@ msgstr "您的每台设备上的设置"
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Paid"
-msgstr "已支付"
+msgstr "付费"
 
 #: ui/dialogs/settings-dialog.slint
 msgid ""
@@ -11108,8 +11108,8 @@ msgid ""
 "Your mail stays with your mail provider. Flectar Mail Sync carries your "
 "setup and sign-ins, and a scheduled message until it goes out."
 msgstr ""
-"您的邮件始终保存在邮件服务商处。Flectar Mail Sync 只承载您的配置和登录凭据，"
-"以及尚未发出的定时邮件。"
+"您的邮件始终保存在邮件服务商处。Flectar Mail Sync 承载您的配置和登录凭据，以"
+"及尚未发出的定时邮件。"
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Set up"
@@ -11131,7 +11131,7 @@ msgstr "撰写"
 #: ui/dialogs/settings-dialog.slint
 msgctxt "settings tab"
 msgid "System"
-msgstr "跟随系统"
+msgstr "系统"
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Show menu bar icon"
@@ -12368,7 +12368,7 @@ msgid ""
 "Remember human senders from new mail. Automated, spam, trash, and existing "
 "mail are excluded."
 msgstr ""
-"记住新邮件中的发件人（不含自动发送的地址）。垃圾邮件、废纸篓中的邮件以及已有"
+"记住新邮件中的发件人（不含自动发送的地址）。垃圾邮件、回收站中的邮件以及已有"
 "邮件不在其列。"
 
 #: ui/dialogs/settings-dialog.slint

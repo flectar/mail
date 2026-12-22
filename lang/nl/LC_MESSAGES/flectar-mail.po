@@ -7970,7 +7970,7 @@ msgstr "Backspace"
 #: ui/components/kbd.slint
 msgctxt "Keyboard key"
 msgid "Insert"
-msgstr "Invoegen"
+msgstr "Insert"
 
 #: ui/components/kbd.slint
 msgctxt "Keyboard key"
@@ -11660,9 +11660,8 @@ msgid ""
 "Your mail stays with your mail provider. Flectar Mail Sync carries your "
 "setup and sign-ins, and a scheduled message until it goes out."
 msgstr ""
-"Je e-mail blijft bij je mailprovider. Flectar Mail Sync bevat je "
-"instellingen en aanmeldingen, en een ingepland bericht totdat het verstuurt "
-"wordt."
+"Je e-mail blijft bij je provider. Flectar Mail Sync bevat instellingen, "
+"aanmeldingen en een ingepland bericht tot de verzending."
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Set up"
