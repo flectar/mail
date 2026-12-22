@@ -1075,7 +1075,7 @@ export component MailReadingPane inherits FocusScope {
         + root.kept-open-height(root.last-thread-message);
     // The sender, toolbar, body and scroll must move together. Sliding their
     // positions separately can put the toolbar across the sender or ask the
-    // renderer for a different page. The message fades in as a whole below.
+    // renderer for a different page.
     private property <length> selected-header-y: root.accordion-selected-index * root.thread-item-stride
         + root.kept-open-above(root.thread-messages[root.accordion-selected-index]);
     // The open message's Reply-To line adds a line to its header. The

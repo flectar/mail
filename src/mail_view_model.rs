@@ -24,6 +24,62 @@ pub(super) fn refresh_from_source(
     render_current(app, state, runtime)
 }
 
+/// Show what the query finds, as the user types it.
+pub(super) fn search(
+    app: &AppWindow,
+    state: &Rc<RefCell<InboxState>>,
+    runtime: &tokio::runtime::Handle,
+) -> Result<(), String> {
+    let using_core = state.borrow().using_core;
+    if using_core {
+        return mail_work::search(app, state, runtime);
+    }
+    render_current(app, state, runtime)
+}
+
+/// Shows another mailbox from its start, with its first message or the one
+/// [`go_to`] asked for.
+pub(super) fn choose_mailbox(
+    app: &AppWindow,
+    state: &Rc<RefCell<InboxState>>,
+    runtime: &tokio::runtime::Handle,
+    scope: Scope,
+) -> Result<(), String> {
+    {
+        let mut state = state.borrow_mut();
+        state.set_scope(scope);
+        state.pending_selection = state.opens_next.take();
+        state.pending_selection_opens = state.pending_selection.is_some();
+        state.restore_thread_message = None;
+        state.mail_groups.clear();
+        state.page = 1;
+        state.next_cursor = None;
+        state.selected_id = None;
+        state.clear_checks();
+        state.preview_closed = false;
+    }
+    refresh_from_source(app, state, runtime, false, &[])
+}
+
+/// Shows a mailbox, or what a search finds in it, for something other than
+/// the list and its search field: a notification, an event, a saved search.
+/// It opens `row`, or its first message, once its page is there.
+pub(super) fn go_to(
+    app: &AppWindow,
+    state: &Rc<RefCell<InboxState>>,
+    scope: Scope,
+    query: &str,
+    row: Option<i32>,
+) {
+    {
+        let mut state = state.borrow_mut();
+        state.query = query.to_owned();
+        state.opens_next = row;
+    }
+    app.set_search_query(query.into());
+    app.invoke_select_scope(scope.to_string().into());
+}
+
 /// Apply a worker-loaded first page without rebuilding the selected email
 /// document. Historical Gmail pages can then make newly indexed mail visible
 /// while scrolling, selection, and the retained Blitz renderer stay on the UI
@@ -591,6 +647,20 @@ fn adjacent_message_ids<M: std::borrow::Borrow<MailMessage>>(
     (previous_id, next_id)
 }
 
+/// Mail gives way to another view. Its reader lets go of the message, thus
+/// the next one shows together with the list.
+pub(super) fn leave_mail(app: &AppWindow, state: &mut InboxState) {
+    state.new_list = true;
+    state.email_renderer.borrow_mut().clear();
+    release_unselected_bodies(&mut state.messages, None);
+    clear_reader_projection(&ReaderRef::main(app));
+    let reader = app.global::<ReaderUi>();
+    reader.set_selected_source("".into());
+    reader.set_selected_plain_text("".into());
+    // The next reader starts at the top, and tabs scroll it back.
+    reader.set_email_scroll_y(0.0);
+}
+
 pub(super) fn render_current(
     app: &AppWindow,
     state: &Rc<RefCell<InboxState>>,
@@ -601,6 +671,7 @@ pub(super) fn render_current(
         next_reader_generation();
         OPENING.set(None);
         let mut state = state.borrow_mut();
+        mail_work::stop_keeping(&state);
         state.email_renderer.borrow_mut().clear();
         release_unselected_bodies(&mut state.messages, None);
         state.conversation_owner_id = None;
@@ -612,6 +683,10 @@ pub(super) fn render_current(
         app.global::<ReaderUi>().set_email_links(Default::default());
         return Ok(());
     }
+    if mail_work::keeps_shown(&state.borrow()) {
+        return Ok(());
+    }
+    let new_list = std::mem::take(&mut state.borrow_mut().new_list);
     // Keep list rows lightweight. SQLite already owns the durable body cache.
     {
         let mut state = state.borrow_mut();
@@ -701,12 +776,14 @@ pub(super) fn render_current(
         state.kept.clear();
         // A conversation read ahead opens with its body now
         // instead of a frame after the snippet. It is loaded again when it
-        // shows, as an uncached row would be, in case it changed.
+        // shows, as an uncached row would be, in case it changed. A new list
+        // doesn't wait for a long one, which takes a while to lay out.
         if let Some(id) = selected_id
             && state.restore_thread_message.is_none()
             && let Some(row) = state.messages.iter().find(|row| row.id == id).cloned()
             && let Some(conversation) = crate::body_prefetch::take(&row)
             && !conversation.messages.is_empty()
+            && !(new_list && mail_work::opens_long(&conversation))
         {
             let any_body_pending =
                 conversation.messages.iter().any(|message| message.body_pending);
@@ -834,7 +911,8 @@ pub(super) fn render_current(
         // instead of after its snippet. The reader keeps the previous
         // message, header and body, until then, and both change in the same
         // frame. A newer render drops the wait, so messages passed on the way
-        // are never shown.
+        // are never shown. A new list has no highlight to show before, and
+        // shows together with its message.
         let generation = next_reader_generation();
         let waiting = OPENING.take();
         let opening = if selection_changed {
@@ -877,6 +955,7 @@ pub(super) fn render_current(
         };
         if let Some(opening) = opening
             && !opening.highlighted
+            && !new_list
             && crate::next_frame::is_reported()
             && shows_message_beside_list(app)
         {
@@ -1001,8 +1080,17 @@ struct Opening {
 
 /// Whether the window shows the message beside the list. Otherwise it slides
 /// in on a page of its own, which must not hold the message before it.
-fn shows_message_beside_list(app: &AppWindow) -> bool {
+pub(super) fn shows_message_beside_list(app: &AppWindow) -> bool {
     !app.global::<TabsUi>().get_compact() && app.get_workspace_layout() != "minimal"
+}
+
+/// Drops a newly selected message the reader doesn't show yet.
+pub(super) fn drop_opening(state: &mut InboxState) {
+    if OPENING.take().is_some() {
+        next_reader_generation();
+        // The reader still shows the one before it, so the next one is new.
+        state.rendered_id = None;
+    }
 }
 
 /// Whether the conversation of the row `id` was read from the mail store.
@@ -1887,6 +1975,10 @@ pub(super) fn refresh_rows_only(
     state: &Rc<RefCell<InboxState>>,
     runtime: &tokio::runtime::Handle,
 ) {
+    if mail_work::keeps_shown(&state.borrow()) {
+        refresh_sidebar(state);
+        return;
+    }
     release_detached_row(&mut state.borrow_mut());
     let (
         selected_id,
@@ -2076,6 +2168,10 @@ pub(super) fn refresh_message_dates(
 }
 
 pub(super) fn refresh_list_metadata(app: &AppWindow, state: &Rc<RefCell<InboxState>>) {
+    if mail_work::keeps_shown(&state.borrow()) {
+        refresh_sidebar(state);
+        return;
+    }
     let (can_load_more, query, scope, search_filter, inbox_count) = {
         let state = state.borrow();
         let can_load_more = if state.using_core {

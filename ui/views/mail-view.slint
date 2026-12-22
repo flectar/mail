@@ -26,6 +26,8 @@ export component MailView inherits FocusScope {
     callback list-pane-width-committed(length);
     in property <bool> show-avatars: true;
     in property <bool> loading: false;
+    // Another list is about to show. The rows of the last one can't be opened.
+    in property <bool> replacing: false;
     in property <[EmailRow]> emails: [];
     in property <[MailListEntry]> list_entries: [];
     in property <bool> group_mail_by_date: true;
@@ -200,7 +202,10 @@ export component MailView inherits FocusScope {
         }
     }
 
-    public function focus-list(show-focus: bool) { list-pane.focus-list(show-focus); }
+    public function focus-list(show-focus: bool) {
+        root.focus-when-shown = false;
+        list-pane.focus-list(show-focus);
+    }
 
     function focus-reader() {
         if root.has_selected { reading-pane.focus-content(); }
@@ -221,7 +226,18 @@ export component MailView inherits FocusScope {
         }
     }
 
+    // An empty reader shows a message once its body is there, and then gets
+    // the focus that opening the message asked for.
+    private property <bool> focus-when-shown;
+    changed has_selected => {
+        if root.has_selected && root.focus-when-shown {
+            root.focus-when-shown = false;
+            root.focus-reader();
+        }
+    }
+
     function focus-search() {
+        root.focus-when-shown = false;
         root.folders-open = false;
         if root.single-pane && root.compact-page != "list" {
             // The list page takes focus once it is shown; send it to the field.
@@ -390,6 +406,7 @@ export component MailView inherits FocusScope {
                 body-color: root.body-text;
                 muted-color: root.muted-text;
                 select-scope(scope) => {
+                    root.focus-when-shown = false;
                     root.select_scope(scope);
                     if root.single-pane { root.compact-page = "list"; }
                 }
@@ -474,12 +491,16 @@ export component MailView inherits FocusScope {
                 surface: root.surface;
                 title-color: root.title-color;
                 select_email(id) => {
+                    if root.replacing { return; }
+                    root.focus-when-shown = false;
                     root.select_email(id);
                     root.show-message-page();
                 }
                 open_email(id) => {
+                    if root.replacing { return; }
                     root.select_email(id);
                     root.show-message-page();
+                    root.focus-when-shown = !root.has_selected;
                     root.focus-reader();
                 }
                 search_changed(query) => { root.search_changed(query); }
@@ -645,6 +666,7 @@ export component MailView inherits FocusScope {
                 body-color: root.body-text;
                 muted-color: root.muted-text;
                 select-scope(scope) => {
+                    root.focus-when-shown = false;
                     root.select_scope(scope);
                     root.folders-open = false;
                     root.compact-page = "list";

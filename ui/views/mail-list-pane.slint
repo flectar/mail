@@ -1010,8 +1010,13 @@ export component MailListPane inherits FocusScope {
             }
         }
     }
+    // Another list takes the place of the one shown, which the user may have
+    // scrolled down.
+    private property <int> list-replaced: TabsUi.list-replaced;
+    changed list-replaced => { root.reset-pagination(); }
     changed selected_scope => { root.reset-pagination(); }
-    changed search_query => { root.reset-pagination(); }
+    // The list stays where it is until what the user types is found.
+    changed search_query => { if !root.loading { root.reset-pagination(); } }
     changed search_filter => { root.reset-pagination(); }
 
     // The row whose verification code was just copied shows a check for a
@@ -1176,8 +1181,6 @@ export component MailListPane inherits FocusScope {
                                 sort-selected(oldest-first) => {
                                     if oldest-first != root.oldest_first {
                                         root.set_oldest_first(oldest-first);
-                                        // The list starts over at the top in its new order.
-                                        root.reset-pagination();
                                     }
                                 }
                                 refresh => { root.sync_mail(); }

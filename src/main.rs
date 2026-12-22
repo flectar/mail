@@ -288,7 +288,7 @@ use std::{
     time::{Duration, Instant},
 };
 use tokio::sync::mpsc::error::TryRecvError;
-use ui_dispatch::{UiSender, UiWake, bounded_ui_channel};
+use ui_dispatch::{UiSender, UiWake, bounded_ui_channel, recv_within};
 use ui_message::{AppWindowMessages, UiMessage, translated};
 use window_controller::{
     create_and_register_window_lifecycle, register_window_preference_callbacks,
@@ -853,6 +853,12 @@ struct InboxState {
     /// Selecting the pending conversation opens it, which marks it read: a
     /// background tab shown for the first time.
     pending_selection_opens: bool,
+    /// The row the next chosen mailbox opens (see [`mail_view_model::go_to`]).
+    opens_next: Option<i32>,
+    /// The reader's message doesn't belong to the rows, as those took the
+    /// place of another list's or mail was left since. They show in one step
+    /// with the message they open.
+    new_list: bool,
     /// Message a restored tab had open in a conversation, as (conversation
     /// row id, message id). Loading that conversation opens this message
     /// rather than the newest one.
@@ -1536,6 +1542,8 @@ impl InboxState {
             reopen_id: None,
             pending_selection: None,
             pending_selection_opens: false,
+            opens_next: None,
+            new_list: false,
             restore_thread_message: None,
             checked_ids: HashSet::new(),
             whole_list: Default::default(),
@@ -6121,13 +6129,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                     product_changed_unseen
                         .read_stopped(selected_row(&state).and_then(|row| row.thread_id));
                 }
-                state.email_renderer.borrow_mut().clear();
-                release_unselected_bodies(&mut state.messages, None);
-                clear_reader_projection(&ReaderRef::main(&app));
-                app.global::<ReaderUi>().set_selected_source("".into());
-                app.global::<ReaderUi>().set_selected_plain_text("".into());
-                // The next reader starts at the top, and tabs scroll it back.
-                app.global::<ReaderUi>().set_email_scroll_y(0.0);
+                mail_view_model::leave_mail(&app, &mut state);
             }
             if previous == "calendar" {
                 let mut calendar = product_calendar.borrow_mut();
@@ -6593,6 +6595,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                             selected_id,
                         );
                         state.messages = page.messages;
+                        state.new_list = true;
                         state.list_order = page.order;
                         state.labels = page.labels;
                         state.next_cursor = page.next_cursor;
@@ -9146,9 +9149,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             state.clear_checks();
             state.preview_closed = false;
         }
-        if let Err(error) =
-            refresh_from_source(&app, &state_for_search, &runtime_for_search, false, &[])
-        {
+        if let Err(error) = mail_view_model::search(&app, &state_for_search, &runtime_for_search) {
             app.set_render_status(UiMessage::detail("Mail refresh failed: {}", error));
         }
     });
@@ -9249,6 +9250,8 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             .set(mail_pagination_generation_for_scope.get().wrapping_add(1));
         mail_pagination_in_progress_for_scope.set(false);
         app.set_mail_loading_more(false);
+        // An unknown key cannot come from the sidebar; keep the inbox
+        // reachable rather than presenting a list for no mailbox.
         let scope = scope.parse().unwrap_or(Scope::UNIFIED_INBOX);
         // A folder this device doesn't sync, or one whose sync the server
         // turned down, is checked as it's opened (#253, #979).
@@ -9261,23 +9264,8 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                 }
             });
         }
-        {
-            let mut state = state_for_scope.borrow_mut();
-            // An unknown key cannot come from the sidebar; keep the inbox
-            // reachable rather than presenting a list for no mailbox.
-            state.set_scope(scope);
-            state.pending_selection = None;
-            state.pending_selection_opens = false;
-            state.restore_thread_message = None;
-            state.mail_groups.clear();
-            state.page = 1;
-            state.next_cursor = None;
-            state.selected_id = None;
-            state.clear_checks();
-            state.preview_closed = false;
-        }
         if let Err(error) =
-            refresh_from_source(&app, &state_for_scope, &runtime_for_scope, false, &[])
+            mail_view_model::choose_mailbox(&app, &state_for_scope, &runtime_for_scope, scope)
         {
             app.set_render_status(UiMessage::detail("Mail refresh failed: {}", error));
         }

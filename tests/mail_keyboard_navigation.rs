@@ -99,6 +99,8 @@ slint::slint! {
         in-out property <int> checked-count: 0;
         in-out property <bool> trash: false;
         in-out property <bool> draft: false;
+        in-out property <bool> reader-empty: false;
+        in-out property <bool> replacing: false;
         in-out property <string> query;
         out property <string> page: view.compact-page;
         out property <bool> list-ring: view.list-focus-visible;
@@ -133,7 +135,8 @@ slint::slint! {
             search_query <=> root.query;
             selection-count: root.checked-count;
             trash_view: root.trash;
-            has_selected: true;
+            has_selected: !root.reader-empty;
+            replacing: root.replacing;
             surface: AppTheme.surface;
             surface-raised: AppTheme.surface-raised;
             sidebar-bg: AppTheme.sidebar-bg;
@@ -1110,6 +1113,89 @@ fn mail_shortcuts_act_on_what_has_focus() {
     ui.set_query("".into());
     key(ui.window(), "d");
     assert_eq!(searched.borrow().as_str(), "d");
+}
+
+/// A message opened from the keyboard gets the focus, also when it shows a
+/// little later in a reader that was empty. While another list is about to
+/// show, the rows of the last one can't be opened.
+#[test]
+fn an_opened_message_takes_the_focus_once_it_shows() {
+    use slint::platform::Key;
+    let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    slint::platform::set_platform(Box::new(Headless(window.clone()))).unwrap();
+    let ui = MailViewKeyboardHarness::new().unwrap();
+    ui.global::<MailListNavigation>()
+        .on_target(mail_navigation::target);
+    ui.global::<MotionSettings>().set_enabled(false);
+    ui.window().set_size(slint::PhysicalSize::new(1200, 600));
+    ui.set_emails(ModelRc::new(VecModel::from(
+        (1..=3).map(|id| message(id).email).collect::<Vec<_>>(),
+    )));
+    ui.set_entries(ModelRc::new(VecModel::from(
+        (1..=3).map(message).collect::<Vec<_>>(),
+    )));
+    let selected = Rc::new(RefCell::new(Vec::new()));
+    let log = selected.clone();
+    ui.on_selected(move |id| log.borrow_mut().push(id));
+    // The row an action was for, or 0 for the open message.
+    let acted = Rc::new(Cell::new(-1));
+    let log = acted.clone();
+    ui.on_acted(move |id, _| log.set(id));
+    let log = acted.clone();
+    ui.on_acted_on_open(move |_| log.set(0));
+    ui.show().unwrap();
+    let becomes = |empty: bool| {
+        ui.set_reader_empty(empty);
+        slint::platform::update_timers_and_animations();
+    };
+
+    // The message shows after Enter.
+    becomes(true);
+    ui.invoke_focus_list();
+    key(ui.window(), Key::Return);
+    assert_eq!(selected.take(), [1]);
+    becomes(false);
+    key(ui.window(), "a");
+    assert_eq!(acted.replace(-1), 0, "the message has the focus");
+
+    // Going on in the list before that leaves the focus there.
+    becomes(true);
+    ui.invoke_focus_list();
+    key(ui.window(), Key::Return);
+    key(ui.window(), Key::DownArrow);
+    assert_eq!(selected.take(), [1, 2]);
+    becomes(false);
+    key(ui.window(), "a");
+    assert_eq!(acted.replace(-1), 2, "the list has the focus");
+    selected.take();
+
+    // So does going to the search.
+    becomes(true);
+    ui.invoke_focus_list();
+    key(ui.window(), Key::Return);
+    chord(ui.window(), Key::Control, "k");
+    becomes(false);
+    key(ui.window(), "a");
+    assert_eq!(ui.get_query(), "a", "the search has the focus");
+    assert_eq!(acted.get(), -1);
+    ui.set_query("".into());
+    ui.invoke_focus_list();
+    selected.take();
+
+    // The rows of the last list can't be opened, in either layout.
+    ui.set_replacing(true);
+    key(ui.window(), Key::Return);
+    assert!(selected.take().is_empty());
+    ui.set_layout_mode("minimal".into());
+    slint::platform::update_timers_and_animations();
+    ui.invoke_focus_list();
+    key(ui.window(), Key::Return);
+    assert!(selected.take().is_empty());
+    assert_eq!(ui.get_page(), "list");
+    ui.set_replacing(false);
+    key(ui.window(), Key::Return);
+    assert_eq!(selected.take().len(), 1);
+    assert_eq!(ui.get_page(), "message");
 }
 
 #[test]
