@@ -5421,6 +5421,7 @@ impl Core {
     }
 
     pub async fn remove_account(&self, account_id: i64) -> Result<()> {
+        self.credentials.ask_again();
         let config = self
             .db
             .read(move |conn| repo::accounts::get_config(conn, account_id))
@@ -5596,6 +5597,7 @@ impl Core {
     /// database connections usable. This is the in-app equivalent of a fresh
     /// profile; it deliberately does not touch anything on provider servers.
     pub async fn delete_all_local_data(&self) -> Result<()> {
+        self.credentials.ask_again();
         // Leave Flectar Mail Sync first: deleting accounts, templates and
         // settings while it runs would delete them on every device.
         if let Err(error) = self.device_sync_leave_for_reset().await {
@@ -5755,6 +5757,7 @@ impl Core {
         account_id: i64,
         destination: std::path::PathBuf,
     ) -> Result<MailExport> {
+        self.credentials.ask_again();
         match self.account_protocol(account_id).await? {
             MailProtocol::Pop3 | MailProtocol::Local => {}
             MailProtocol::Gmail
@@ -5951,12 +5954,20 @@ impl Core {
         Ok(raw)
     }
 
+    /// The user asked for something that the app also does by itself, such as
+    /// opening an attachment, so a keyring prompt they dismissed may come up
+    /// again. What only the user starts sees to this itself.
+    pub fn ask_for_credentials_again(&self) {
+        self.credentials.ask_again();
+    }
+
     /// Checks these accounts for new mail now, or every account with `None`,
     /// and waits until each has finished its Inbox pass. The accounts sync in
     /// parallel. Accounts without a running worker, such as one still waiting
     /// for its sign-in, are skipped; it is an error only when none of the
     /// requested accounts has one.
     pub async fn sync_accounts(&self, account_ids: Option<&[i64]>) -> Result<()> {
+        self.credentials.ask_again();
         // Diagnostics name the account when there is exactly one.
         let account_id = match account_ids {
             Some([id]) => Some(*id),
@@ -6432,6 +6443,7 @@ impl Core {
     /// Ask again for a body that couldn't be downloaded, as the user asked,
     /// and have the reader show it loading (#1116).
     pub async fn retry_body(&self, message_id: i64) -> Result<()> {
+        self.credentials.ask_again();
         self.body_failures.forget(message_id);
         let Some(row) = self
             .db
@@ -7687,6 +7699,7 @@ impl Core {
         parent_folder_id: Option<i64>,
         name: String,
     ) -> Result<()> {
+        self.credentials.ask_again();
         self.create_folder_in(account_id, parent_folder_id, name)
             .await
             .map(|_| ())
@@ -7961,6 +7974,7 @@ impl Core {
     }
 
     pub async fn rename_folder(&self, folder_id: i64, name: String) -> Result<()> {
+        self.credentials.ask_again();
         let name = validate_folder_leaf(&name)?;
         let folder = self
             .db
@@ -8094,6 +8108,7 @@ impl Core {
     }
 
     pub async fn delete_folder(&self, folder_id: i64) -> Result<()> {
+        self.credentials.ask_again();
         let folder = self
             .db
             .read(move |conn| repo::folders::get(conn, folder_id))
@@ -9114,6 +9129,7 @@ impl Core {
     /// window) and nudge its actor; one that failed is queued again. Returns
     /// false if it was already sent or cancelled.
     pub async fn send_now(&self, action_id: i64) -> Result<bool> {
+        self.credentials.ask_again();
         // A dismissed permission request for a scheduled message can be
         // reopened explicitly without bypassing its hold or its device claim.
         if self
@@ -10392,6 +10408,7 @@ impl Core {
         }
         let delay_ms = (dispatch_at - now_ms()).max(0);
         if delay_ms <= 15 * 60 * 1000 {
+            self.credentials.ask_again();
             let core = self.clone();
             tokio::spawn(async move {
                 tokio::time::sleep(std::time::Duration::from_millis(delay_ms as u64)).await;
@@ -11226,6 +11243,7 @@ impl Core {
     }
 
     pub async fn disconnect_carddav(&self, account_id: i64) -> Result<()> {
+        self.credentials.ask_again();
         if let Some(handle) = self.card_handles.write().await.remove(&account_id) {
             handle.abort();
         }
@@ -11301,6 +11319,7 @@ impl Core {
     /// The address books of a JMAP account's contacts, as its server has
     /// them now, for the user to manage.
     pub async fn jmap_address_books(&self, account_id: i64) -> Result<JmapAddressBooks> {
+        self.credentials.ask_again();
         let connected = self.jmap_contacts_client(account_id).await?;
         jmap::contacts::address_books(&connected).await
     }
@@ -11313,6 +11332,7 @@ impl Core {
         account_id: i64,
         change: AddressBookChange,
     ) -> Result<JmapAddressBooks> {
+        self.credentials.ask_again();
         let change = match change {
             AddressBookChange::Create { name } => AddressBookChange::Create {
                 name: address_book_name(&name)?,
@@ -11833,6 +11853,7 @@ impl Core {
         {
             return Ok(());
         }
+        self.credentials.ask_again();
         let token = self
             .tokens
             .access_token_for_scope(
@@ -13358,6 +13379,7 @@ impl Core {
         scopes: &[&str],
         open_url: impl FnOnce(String) -> std::result::Result<(), String> + Send,
     ) -> Result<String> {
+        self.credentials.ask_again();
         let scope = scopes.join(" ");
         let (account, config) = self
             .db
@@ -13559,6 +13581,7 @@ impl Core {
             /// while the first one's last sync ran has nothing left to do.
             Jmap,
         }
+        self.credentials.ask_again();
         let not_offered = || CoreError::NotFound("JMAP calendars".into());
         let logins = self
             .db
@@ -13624,6 +13647,7 @@ impl Core {
     /// The calendars of a JMAP account on its server, as it has them now,
     /// for the user to manage.
     pub async fn jmap_calendars(&self, account_id: i64) -> Result<JmapCalendars> {
+        self.credentials.ask_again();
         let connected = self.jmap_calendars_client(account_id).await?;
         jmap::calendars::calendars_to_manage(&self.calendar_db, &connected, account_id).await
     }
@@ -13642,6 +13666,7 @@ impl Core {
         /// How long the sync that follows may take before the calendars
         /// return without it.
         const SYNC_AFTER: std::time::Duration = std::time::Duration::from_secs(10);
+        self.credentials.ask_again();
         let change = match change {
             CalendarChange::Create { name } => CalendarChange::Create {
                 name: calendar_name(&name)?,
@@ -13717,6 +13742,7 @@ impl Core {
     /// outlives it only asks for a new one, while a password outliving its
     /// connection could never be found again.
     pub async fn remove_calendar_connection(&self, connection_id: i64) -> Result<()> {
+        self.credentials.ask_again();
         let connection = self
             .calendar_db
             .read(move |conn| repo::caldav::get_connection(conn, connection_id))
@@ -13918,6 +13944,7 @@ impl Core {
     /// where the store closes soon after. Call [`Self::start_accounts_now`]
     /// first.
     pub async fn sync_calendars_now(&self) {
+        self.credentials.ask_again();
         let handles = self.cal_tasks.handles().await;
         futures::future::join_all(handles.iter().map(caldav::task::CalTaskHandle::sync_now)).await;
     }
@@ -13925,6 +13952,7 @@ impl Core {
     /// Check every account's address books with their servers now, and
     /// return once each has finished a check that started after this call.
     pub async fn sync_contacts_now(&self) {
+        self.credentials.ask_again();
         let handles: Vec<carddav::task::CardDavTaskHandle> =
             self.card_handles.read().await.values().cloned().collect();
         // JMAP accounts sync their contacts in their mail worker.
@@ -14116,6 +14144,10 @@ impl Core {
         if !settings.ai.ready() {
             return Err(CoreError::AiNotConfigured);
         }
+        // The app sorts new mail and suggests replies by itself.
+        if !matches!(scenario, Scenario::Categorize | Scenario::QuickReply) {
+            self.credentials.ask_again();
+        }
         let api_key = self.ai_key().await?;
         Ok(ai::AiConfig {
             base_url: settings.ai.url.trim().to_owned(),
@@ -14190,6 +14222,7 @@ impl Core {
     }
 
     pub async fn set_ai_key(&self, api_key: String) -> Result<()> {
+        self.credentials.ask_again();
         if api_key.trim().is_empty() {
             // Only this key: account 0 also holds this device's Flectar Mail Sync
             // keys, the translation services' keys and the passwords of the
@@ -14257,6 +14290,7 @@ impl Core {
         if url.is_empty() {
             return Err(CoreError::AiNotConfigured);
         }
+        self.credentials.ask_again();
         let api_key = self.ai_key().await?;
         ai::list_models(&url, &api_key).await
     }
@@ -14601,6 +14635,7 @@ impl Core {
         cursors: Vec<(i64, models::ServerSearchCursor)>,
         limit: usize,
     ) -> Result<models::ServerSearchPage> {
+        self.credentials.ask_again();
         let mut page = models::ServerSearchPage::default();
         let Some(tree) = search::parse(&query).tree else {
             return Ok(page);

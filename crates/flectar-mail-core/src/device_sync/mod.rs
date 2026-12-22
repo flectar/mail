@@ -2067,6 +2067,7 @@ impl Core {
     /// Delete the group and everything the server holds for it, for every
     /// device. Each device keeps its own data.
     pub async fn device_sync_delete_everywhere(&self) -> Result<()> {
+        self.credentials.ask_again();
         let client = self.sync_service().require_client()?;
         client.delete_group().await.map_err(sync_error)?;
         self.drop_sync_state(DeviceSyncState::Off, scheduled::Departure::Alone)

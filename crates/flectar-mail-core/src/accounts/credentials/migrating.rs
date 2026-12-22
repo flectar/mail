@@ -6,7 +6,8 @@
 //! is copied over, read back, and then removed from the old store, so it moves
 //! the first time anything asks for it and is never in neither. Writes and
 //! removals also clear the old copy. Once the old store can't be reached, as in
-//! a sandbox without access to the user's keyring, it is left alone.
+//! a sandbox without access to the user's keyring, it is left alone until the
+//! user next needs a credential.
 
 use super::{CredentialStore, Slot};
 use crate::error::{CoreError, Result};
@@ -87,6 +88,12 @@ impl CredentialStore for MigratingCredentialStore {
         self.current.delete_all(account_id)?;
         self.clear_previous(|previous| previous.delete_all(account_id));
         Ok(())
+    }
+
+    fn ask_again(&self) {
+        self.current.ask_again();
+        self.previous.ask_again();
+        self.previous_unreachable.store(false, Ordering::Relaxed);
     }
 }
 
@@ -245,6 +252,12 @@ mod tests {
             Err(CoreError::Auth(_))
         ));
         assert_eq!(*previous.calls.lock().unwrap(), 1);
+
+        // Once the user needs a credential it may be within reach.
+        previous.broken.store(false, Ordering::Relaxed);
+        previous.store(3, Slot::Password, "old").unwrap();
+        store.ask_again();
+        assert_eq!(store.load(3, Slot::Password).unwrap(), "old");
         store.check_available().unwrap();
     }
 }

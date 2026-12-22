@@ -1,7 +1,8 @@
 //! Desktop credential storage against a stand-in Secret Service on a private
 //! D-Bus. A session without a default collection gets one through the
 //! provider's prompt, as libsecret creates it, and a missing provider or a
-//! dismissed prompt is named in the error. Profiles that share the keyring
+//! dismissed prompt is named in the error. A prompt the user dismissed stays
+//! away until they need the keyring again. Profiles that share the keyring
 //! keep their secrets apart. Asking whether the default keyring is locked
 //! shows no prompt. The bus needs `dbus-daemon`; CI fails instead of skipping
 //! without it.
@@ -22,9 +23,12 @@ use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, mpsc};
 use std::thread::JoinHandle;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const SESSION: &str = "/org/freedesktop/secrets/session/1";
+
+/// Long enough for the answer to a prompt to be the user's.
+const A_MOMENT: Duration = Duration::from_millis(700);
 
 /// The Secret Service's secret: session, parameters, value and content type.
 type Secret<'a> = (Path<'a>, Vec<u8>, Vec<u8>, String);
@@ -96,13 +100,26 @@ impl Drop for Bus {
 struct Keyring {
     /// Whether the user dismisses the provider's prompts.
     dismiss_prompts: bool,
+    /// How long the user takes to answer one.
+    answer_after: Duration,
     /// The collection behind the `default` alias.
     default: Option<Collection>,
     /// The label and alias of every CreateCollection call.
     created: Vec<(String, String)>,
-    /// Pending prompts, with the label and alias of the collection each creates.
-    prompts: HashMap<String, (String, String)>,
+    /// What each prompt asks for that isn't shown yet.
+    prompts: HashMap<String, Request>,
+    /// The prompts on the screen, and when the user answers each.
+    open: Vec<(Instant, String, Request)>,
+    /// How many prompts the user has seen.
+    shown: usize,
     objects: usize,
+}
+
+enum Request {
+    /// The password of a new collection with this label and alias.
+    Create(String, String),
+    /// The password of the default collection.
+    Unlock(Vec<Path<'static>>),
 }
 
 struct Collection {
@@ -130,6 +147,25 @@ impl Keyring {
             }),
             ..Self::default()
         }
+    }
+
+    fn lock(&mut self) {
+        self.default.as_mut().unwrap().locked = true;
+    }
+
+    fn unlock(&mut self) {
+        self.default.as_mut().unwrap().locked = false;
+    }
+
+    fn locked(&self) -> bool {
+        self.default
+            .as_ref()
+            .is_some_and(|collection| collection.locked)
+    }
+
+    /// How many prompts the user saw since the last call.
+    fn prompts_seen(&mut self) -> usize {
+        std::mem::take(&mut self.shown)
     }
 
     fn object_path(&mut self, parent: &str) -> String {
@@ -177,8 +213,31 @@ impl Keyring {
             }
             ("org.freedesktop.Secret.Service", "SearchItems") => {
                 let query: HashMap<String, String> = call.read1().unwrap();
-                vec![reply.append2(self.search(&query), Vec::<Path>::new())]
+                let (found, none) = (self.search(&query), Vec::<Path>::new());
+                vec![if self.locked() {
+                    reply.append2(none, found)
+                } else {
+                    reply.append2(found, none)
+                }]
             }
+            ("org.freedesktop.Secret.Service", "Unlock") => {
+                let objects: Vec<Path<'static>> = call.read1().unwrap();
+                if !self.locked() {
+                    return vec![reply.append2(objects, Path::from("/"))];
+                }
+                let prompt = self.object_path("/org/freedesktop/secrets/prompt");
+                self.prompts
+                    .insert(prompt.clone(), Request::Unlock(objects));
+                vec![reply.append2(Vec::<Path>::new(), Path::from(prompt))]
+            }
+            // GNOME Keyring and KWallet refuse these while it's locked.
+            (
+                "org.freedesktop.Secret.Collection" | "org.freedesktop.Secret.Item",
+                "CreateItem" | "GetSecret" | "SetSecret" | "Delete",
+            ) if self.locked() => vec![call.error(
+                &ErrorName::from("org.freedesktop.Secret.Error.IsLocked"),
+                &CString::new("the collection is locked").unwrap(),
+            )],
             ("org.freedesktop.Secret.Service", "CreateCollection") => {
                 let (properties, alias): (PropMap, String) = call.read2().unwrap();
                 let label = properties["org.freedesktop.Secret.Collection.Label"]
@@ -188,37 +247,24 @@ impl Keyring {
                     .to_owned();
                 self.created.push((label.clone(), alias.clone()));
                 let prompt = self.object_path("/org/freedesktop/secrets/prompt");
-                self.prompts.insert(prompt.clone(), (label, alias));
+                self.prompts
+                    .insert(prompt.clone(), Request::Create(label, alias));
                 vec![reply.append2(Path::from("/"), Path::from(prompt))]
             }
             ("org.freedesktop.Secret.Prompt", "Prompt") => {
-                let (label, alias) = self.prompts.remove(&path).unwrap();
-                let completed =
-                    Message::new_signal(path, "org.freedesktop.Secret.Prompt", "Completed")
-                        .unwrap();
-                let completed = if self.dismiss_prompts {
-                    completed.append2(true, Variant(String::new()))
-                } else {
-                    assert_eq!(alias, "default");
-                    let collection = self.object_path("/org/freedesktop/secrets/collection");
-                    self.default = Some(Collection {
-                        path: collection.clone(),
-                        label,
-                        locked: false,
-                        items: Vec::new(),
-                    });
-                    completed.append2(false, Variant(Path::from(collection)))
-                };
-                vec![reply, completed]
+                // Dismissing one of several stops GNOME Keyring from showing
+                // the others, and any later one until the next login.
+                assert!(self.open.is_empty(), "one prompt at a time");
+                let request = self.prompts.remove(&path).unwrap();
+                self.shown += 1;
+                self.open
+                    .push((Instant::now() + self.answer_after, path, request));
+                vec![reply]
             }
             ("org.freedesktop.DBus.Properties", "Get") => {
                 let (_, property): (&str, &str) = call.read2().unwrap();
                 assert_eq!(property, "Locked");
-                let locked = self
-                    .default
-                    .as_ref()
-                    .is_some_and(|collection| collection.locked);
-                vec![reply.append1(Variant(locked))]
+                vec![reply.append1(Variant(self.locked()))]
             }
             ("org.freedesktop.Secret.Collection", "SearchItems") => {
                 let query: HashMap<String, String> = call.read1().unwrap();
@@ -276,6 +322,43 @@ impl Keyring {
             )],
         }
     }
+
+    /// The signals for the prompts that the user has answered by now.
+    fn answered_prompts(&mut self) -> Vec<Message> {
+        let now = Instant::now();
+        let (answered, open): (Vec<_>, Vec<_>) = std::mem::take(&mut self.open)
+            .into_iter()
+            .partition(|(answer_at, ..)| *answer_at <= now);
+        self.open = open;
+        answered
+            .into_iter()
+            .map(|(_, path, request)| {
+                let completed =
+                    Message::new_signal(path, "org.freedesktop.Secret.Prompt", "Completed")
+                        .unwrap();
+                if self.dismiss_prompts {
+                    return completed.append2(true, Variant(String::new()));
+                }
+                match request {
+                    Request::Create(label, alias) => {
+                        assert_eq!(alias, "default");
+                        let collection = self.object_path("/org/freedesktop/secrets/collection");
+                        self.default = Some(Collection {
+                            path: collection.clone(),
+                            label,
+                            locked: false,
+                            items: Vec::new(),
+                        });
+                        completed.append2(false, Variant(Path::from(collection)))
+                    }
+                    Request::Unlock(objects) => {
+                        self.unlock();
+                        completed.append2(false, Variant(objects))
+                    }
+                }
+            })
+            .collect()
+    }
 }
 
 /// The string pairs of a dictionary inside a variant.
@@ -325,16 +408,15 @@ impl Provider {
                 assert_eq!(owner.read1::<u32>().unwrap(), 1, "primary owner");
                 ready.send(()).unwrap();
                 while !stop.load(Ordering::Relaxed) {
-                    let Some(message) = channel
+                    let call = channel
                         .blocking_pop_message(Duration::from_millis(10))
                         .unwrap()
-                    else {
-                        continue;
-                    };
-                    if message.msg_type() != MessageType::MethodCall {
-                        continue;
-                    }
-                    for answer in keyring.lock().unwrap().answer(&message) {
+                        .filter(|message| message.msg_type() == MessageType::MethodCall);
+                    let mut keyring = keyring.lock().unwrap();
+                    let mut answers = call.map_or_else(Vec::new, |call| keyring.answer(&call));
+                    answers.extend(keyring.answered_prompts());
+                    drop(keyring);
+                    for answer in answers {
                         channel.send(answer).unwrap();
                     }
                     channel.flush();
@@ -367,6 +449,16 @@ fn nothing_stored(result: Result<String, CoreError>) -> bool {
     matches!(result, Err(CoreError::Auth(message)) if message == "no stored credential")
 }
 
+/// Whether a call failed because the user left the keyring closed.
+fn left_closed<T>(result: Result<T, CoreError>) -> bool {
+    matches!(
+        result,
+        Err(CoreError::CredentialStoreUnavailable(reason))
+            if reason.starts_with("the keyring prompt was dismissed")
+                || reason.starts_with("the keyring is locked")
+    )
+}
+
 /// libdbus reads the session bus address once per process, so this binary
 /// has one test, which takes the scenarios in turn on one private bus.
 #[test]
@@ -395,6 +487,8 @@ fn desktop_credentials_on_the_secret_service() {
             set_up_accounts(&address);
             keep_profiles_apart(&address);
             tell_a_locked_keyring(&address);
+            leave_a_dismissed_prompt_away(&address);
+            leave_a_keyring_unmade(&address);
             let _ = finished.send(());
         }
     });
@@ -592,4 +686,106 @@ fn tell_a_locked_keyring(address: &str) {
     provider.keyring().default.as_mut().unwrap().locked = true;
     assert!(locked().unwrap(), "the default keyring is locked");
     assert!(provider.keyring().created.is_empty());
+}
+
+/// The accounts retry by themselves for as long as their credentials can't be
+/// read, and must not bring a dismissed prompt back (#1349).
+fn leave_a_dismissed_prompt_away(address: &str) {
+    let profile = tempfile::tempdir().unwrap();
+    let store = Arc::new(SystemCredentialStore::for_profile(&Paths::for_tests(
+        profile.path(),
+    )));
+    let provider = Provider::start(address, Keyring::with_default_collection());
+    for account in 1..=3 {
+        store.store(account, Slot::Password, "hunter2").unwrap();
+    }
+    {
+        let mut keyring = provider.keyring();
+        keyring.lock();
+        keyring.dismiss_prompts = true;
+        keyring.answer_after = A_MOMENT;
+    }
+
+    // At a start every account reads its credentials at once.
+    let accounts: Vec<_> = (1..=3)
+        .map(|account| {
+            let store = store.clone();
+            std::thread::spawn(move || store.load(account, Slot::Password))
+        })
+        .collect();
+    for account in accounts {
+        assert!(left_closed(account.join().unwrap()));
+    }
+    assert_eq!(provider.keyring().prompts_seen(), 1);
+
+    // Nothing the app does by itself brings it back.
+    assert!(left_closed(store.load(1, Slot::Password)));
+    assert!(left_closed(store.store(1, Slot::Password, "changed")));
+    assert!(left_closed(store.store(4, Slot::Password, "new")));
+    assert!(left_closed(store.delete(1, Slot::Password)));
+    assert!(left_closed(store.delete_all(1)));
+    // What needs no prompt still works.
+    assert!(nothing_stored(store.load(4, Slot::Password)));
+    store.delete_all(4).unwrap();
+    assert_eq!(provider.keyring().prompts_seen(), 0);
+
+    // The user asks for something that needs it, and dismisses it again. This
+    // time the call stores something new.
+    store.ask_again();
+    assert!(left_closed(store.store(4, Slot::Password, "new")));
+    assert!(left_closed(store.store(4, Slot::Password, "new")));
+    assert!(left_closed(store.load(1, Slot::Password)));
+    assert_eq!(provider.keyring().prompts_seen(), 1);
+
+    // They open the keyring in another app, and close it again.
+    provider.keyring().unlock();
+    assert_eq!(store.load(1, Slot::Password).unwrap(), "hunter2");
+    provider.keyring().lock();
+    assert!(left_closed(store.load(1, Slot::Password)));
+    assert_eq!(provider.keyring().prompts_seen(), 0);
+
+    // They ask once more and unlock it.
+    provider.keyring().dismiss_prompts = false;
+    store.ask_again();
+    assert_eq!(store.load(2, Slot::Password).unwrap(), "hunter2");
+    assert_eq!(store.load(3, Slot::Password).unwrap(), "hunter2");
+    assert_eq!(provider.keyring().prompts_seen(), 1);
+
+    // Nobody is that quick: the desktop couldn't show the prompt, as while a
+    // login is still starting, so the next try asks again.
+    {
+        let mut keyring = provider.keyring();
+        keyring.lock();
+        keyring.dismiss_prompts = true;
+        keyring.answer_after = Duration::ZERO;
+    }
+    store.ask_again();
+    assert!(left_closed(store.load(1, Slot::Password)));
+    assert!(left_closed(store.load(1, Slot::Password)));
+    assert_eq!(provider.keyring().prompts_seen(), 2);
+}
+
+/// The prompt for the first keyring's password stays away too.
+fn leave_a_keyring_unmade(address: &str) {
+    let profile = tempfile::tempdir().unwrap();
+    let store = SystemCredentialStore::for_profile(&Paths::for_tests(profile.path()));
+    let provider = Provider::start(
+        address,
+        Keyring {
+            dismiss_prompts: true,
+            answer_after: A_MOMENT,
+            ..Keyring::default()
+        },
+    );
+    assert!(left_closed(store.store(1, Slot::Password, "hunter2")));
+    assert!(left_closed(store.store(1, Slot::Password, "hunter2")));
+    assert!(nothing_stored(store.load(1, Slot::Password)));
+    assert_eq!(provider.keyring().prompts_seen(), 1);
+
+    // Signing in asks again.
+    provider.keyring().dismiss_prompts = false;
+    store.check_available().unwrap();
+    store.store(1, Slot::Password, "hunter2").unwrap();
+    assert_eq!(store.load(1, Slot::Password).unwrap(), "hunter2");
+    assert_eq!(provider.keyring().prompts_seen(), 1);
 }
