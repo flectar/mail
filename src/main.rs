@@ -8391,13 +8391,19 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                 })
                 .await;
             let update = match result {
-                Ok(account) => {
+                Ok(added) => {
                     let accounts = core.load_account_snapshot().await.ok();
                     UiTaskUpdate {
-                        message: UiMessage::detail(
-                            "Connected {}. Initial sync is running in the background.",
-                            account.email,
-                        ),
+                        // Picking an account that is here already signs it
+                        // in again, and says so.
+                        message: if added.already_added {
+                            UiMessage::detail("{} is added already.", added.account.email)
+                        } else {
+                            UiMessage::detail(
+                                "Connected {}. Initial sync is running in the background.",
+                                added.account.email,
+                            )
+                        },
                         accounts,
                         calendar_connections: core.load_calendar_connections().await.ok(),
                         carddav_connections: core.load_carddav_connections().await.ok(),

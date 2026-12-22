@@ -123,9 +123,21 @@ pub(crate) async fn authorize_mail(
     // returns a Play-Services-managed access token instead. Play services
     // finds the OAuth client from the app's package and signing certificate,
     // so no client ID is needed or sent.
-    if let Some(result) = redirects.authorize_platform(provider, &scopes, true).await {
+    //
+    // With a login hint the platform authorizes that account only; without
+    // one, as when an account is added, the person picks the account.
+    if let Some(result) =
+        authorize_platform_interactively(&*redirects, provider, &scopes, login_hint).await
+    {
         let token = result?;
         let identity = google_identity_from_access_token(&token.access_token).await?;
+        // The platform doesn't say whose token it returned, so its owner
+        // comes from Google. A token for another account goes no further.
+        platform_identity_matches(login_hint, &identity.email)?;
+        // The marker keeps Google's spelling of the account, which is how
+        // the device names it for every refresh after this one.
+        let marker = crate::oauth::tokens::platform_google_marker(&scopes, Some(&identity.email))
+            .map_err(|error| CoreError::Auth(error.to_string()))?;
         return Ok(OAuthOutcome {
             email: identity.email,
             display_name: identity.display_name,
@@ -133,10 +145,7 @@ pub(crate) async fn authorize_mail(
             microsoft_tenant: None,
             access_token: token.access_token,
             expires_in: token.expires_in,
-            refresh_token: Some(
-                crate::oauth::tokens::platform_google_marker(&scopes)
-                    .map_err(|error| CoreError::Auth(error.to_string()))?,
-            ),
+            refresh_token: Some(marker),
             client_id: crate::oauth::tokens::PLATFORM_GOOGLE_CLIENT.to_owned(),
             client_secret: None,
         });
@@ -358,6 +367,51 @@ async fn google_identity_from_access_token(access_token: &str) -> Result<OAuthId
     })
 }
 
+/// Ask the platform for a token interactively, for the account `login_hint`
+/// names if there is one. When the platform can't use that account, as one
+/// removed from the device or stored with a spelling the device doesn't
+/// know, the person picks the account once instead, so that signing in
+/// again doesn't name the same unusable account each time. The caller's
+/// identity check then refuses a token for any other account.
+async fn authorize_platform_interactively(
+    redirects: &dyn crate::oauth::redirect::OAuthRedirectBroker,
+    provider: Provider,
+    scopes: &[&str],
+    login_hint: Option<&str>,
+) -> Option<Result<crate::oauth::redirect::PlatformAuthorization>> {
+    let result = redirects
+        .authorize_platform(provider, scopes, login_hint, true)
+        .await;
+    match result {
+        Some(Err(error))
+            if login_hint.is_some()
+                && crate::oauth::redirect::is_platform_account_unavailable(&error) =>
+        {
+            tracing::info!(
+                ?provider,
+                "oauth: the named account isn't usable on this device; asking the person to pick"
+            );
+            redirects
+                .authorize_platform(provider, scopes, None, true)
+                .await
+        }
+        other => other,
+    }
+}
+
+/// Whether a platform token whose owner Google reports as `signed_in` may
+/// be used for the account at `expected`, if the request named one.
+fn platform_identity_matches(expected: Option<&str>, signed_in: &str) -> Result<()> {
+    match expected {
+        Some(expected) if !crate::accounts::same_mailbox(expected, signed_in) => {
+            Err(CoreError::Auth(format!(
+                "signed in as {signed_in} but this account is {expected}"
+            )))
+        }
+        _ => Ok(()),
+    }
+}
+
 pub(crate) fn urlencode(s: &str) -> String {
     let mut out = String::with_capacity(s.len() * 3);
     for b in s.bytes() {
@@ -378,10 +432,15 @@ mod tests {
         OAuthRedirectBroker, OAuthRedirectSession, PlatformAuthorization,
     };
 
-    /// A platform sign-in service that turns every request down.
+    /// A platform sign-in service that turns every request down, and keeps
+    /// the accounts it was asked for. With `named_unavailable` it can't use
+    /// any account a request names. With `expected` it checks the provider
+    /// and scopes of each request.
+    #[derive(Default)]
     struct RefusingPlatform {
-        expected_provider: Provider,
-        expected_scopes: &'static [&'static str],
+        asked_for: std::sync::Mutex<Vec<Option<String>>>,
+        named_unavailable: bool,
+        expected: Option<(Provider, &'static [&'static str])>,
     }
 
     #[async_trait::async_trait]
@@ -398,11 +457,23 @@ mod tests {
             &self,
             provider: Provider,
             scopes: &[&str],
+            account: Option<&str>,
             interactive: bool,
         ) -> Option<Result<PlatformAuthorization>> {
             assert!(interactive);
-            assert_eq!(provider, self.expected_provider);
-            assert_eq!(scopes, self.expected_scopes);
+            if let Some((expected_provider, expected_scopes)) = self.expected {
+                assert_eq!(provider, expected_provider);
+                assert_eq!(scopes, expected_scopes);
+            }
+            self.asked_for
+                .lock()
+                .unwrap()
+                .push(account.map(str::to_owned));
+            if self.named_unavailable && account.is_some() {
+                return Some(Err(CoreError::Auth(
+                    crate::oauth::redirect::PLATFORM_ACCOUNT_UNAVAILABLE.into(),
+                )));
+            }
             Some(Err(CoreError::Auth("refused by the platform".into())))
         }
     }
@@ -416,8 +487,8 @@ mod tests {
             &[],
             None,
             std::sync::Arc::new(RefusingPlatform {
-                expected_provider: Provider::Gmail,
-                expected_scopes: providers::GOOGLE.scopes,
+                expected: Some((Provider::Gmail, providers::GOOGLE.scopes)),
+                ..Default::default()
             }),
             |_| panic!("a platform sign-in opens no browser"),
         )
@@ -428,6 +499,79 @@ mod tests {
             matches!(&error, CoreError::Auth(message) if message == "refused by the platform"),
             "{error}"
         );
+    }
+
+    // Adding an account names none, so the person picks one. Signing an
+    // account in again names it, so no other account can answer.
+    #[tokio::test]
+    async fn platform_sign_in_names_the_account_it_is_for() {
+        for hint in [None, Some("reader@example.test")] {
+            let platform = std::sync::Arc::new(RefusingPlatform::default());
+            let _ = authorize_with_broker(Provider::Gmail, &[], hint, platform.clone(), |_| {
+                panic!("a platform sign-in opens no browser")
+            })
+            .await;
+            // Any other refusal is final: the platform is asked once.
+            assert_eq!(
+                platform.asked_for.lock().unwrap().clone(),
+                vec![hint.map(str::to_owned)]
+            );
+        }
+    }
+
+    // An account the device doesn't know by its stored name, or one removed
+    // from the device, would otherwise ask for the same account each time
+    // the person signs in again. The person picks once instead.
+    #[tokio::test]
+    async fn platform_sign_in_lets_the_person_pick_when_the_named_account_is_unusable() {
+        let platform = std::sync::Arc::new(RefusingPlatform {
+            named_unavailable: true,
+            ..Default::default()
+        });
+        let error = authorize_with_broker(
+            Provider::Gmail,
+            &[],
+            Some("John.Doe@gmail.com"),
+            platform.clone(),
+            |_| panic!("a platform sign-in opens no browser"),
+        )
+        .await
+        .err()
+        .expect("the platform refused");
+        assert_eq!(
+            platform.asked_for.lock().unwrap().clone(),
+            vec![Some("John.Doe@gmail.com".to_owned()), None]
+        );
+        assert!(
+            matches!(&error, CoreError::Auth(message) if message == "refused by the platform"),
+            "{error}"
+        );
+
+        // Adding an account names none, so there is nothing to retry.
+        let platform = std::sync::Arc::new(RefusingPlatform {
+            named_unavailable: true,
+            ..Default::default()
+        });
+        let _ = authorize_with_broker(Provider::Gmail, &[], None, platform.clone(), |_| {
+            panic!("a platform sign-in opens no browser")
+        })
+        .await;
+        assert_eq!(platform.asked_for.lock().unwrap().clone(), vec![None]);
+    }
+
+    #[test]
+    fn a_platform_token_for_another_account_is_refused() {
+        assert!(platform_identity_matches(None, "other@example.test").is_ok());
+        assert!(
+            platform_identity_matches(Some("reader@example.test"), "Reader@Example.test").is_ok()
+        );
+        // Google's own spellings of one Gmail address are the same account.
+        assert!(
+            platform_identity_matches(Some("john.doe@gmail.com"), "johndoe@googlemail.com").is_ok()
+        );
+        let error = platform_identity_matches(Some("reader@example.test"), "other@example.test")
+            .unwrap_err();
+        assert!(matches!(error, CoreError::Auth(_)), "{error}");
     }
 
     // Exercise the same entry point as the account chooser. Stop before a
@@ -444,8 +588,8 @@ mod tests {
                 dir.path().join("credentials.json"),
             )),
             Arc::new(RefusingPlatform {
-                expected_provider: Provider::Microsoft,
-                expected_scopes: providers::GRAPH_MAIL.scopes,
+                expected: Some((Provider::Microsoft, providers::GRAPH_MAIL.scopes)),
+                ..Default::default()
             }),
         )
         .await
