@@ -11074,3 +11074,92 @@ mod calendar_live_tests;
 
 #[path = "mail_live_tests.rs"]
 mod mail_live_tests;
+
+/// A move out of Trash that fails keeps the Empty Trash due with it back,
+/// until the move is done, or fails for good and Empty Trash with it (#1336).
+#[tokio::test]
+async fn empty_trash_waits_for_a_move_out_of_trash() {
+    let trashed = |id: &str| {
+        let mut email = email(id, id);
+        email["mailboxIds"] = json!({"trash-remote": true});
+        email
+    };
+    let (_dir, ctx, config) = fixture().await;
+    let (moved, emptied) = ctx
+        .db
+        .write(|conn| {
+            conn.execute(
+                "INSERT INTO folders (id, account_id, path, role, jmap_id)
+                 VALUES (7, 1, 'Trash', 'trash', 'trash-remote')",
+                [],
+            )?;
+            // Back in the Inbox here already.
+            let (thread, message) =
+                crate::db::testutil::seed_message(conn, "sender@mail.example", "Kept", false);
+            repo::messages::set_jmap_remote(conn, message, "kept", None)?;
+            conn.execute(
+                "INSERT INTO message_folders (message_id, folder_id) VALUES (?1, 1)",
+                [message],
+            )?;
+            let payload = json!({"srcFolderId": 7, "targetFolderId": 1});
+            let moved = repo::actions::enqueue(
+                conn,
+                1,
+                "move",
+                Some(message),
+                Some(thread),
+                &payload,
+                None,
+            )?;
+            let payload = json!({"folderId": 7});
+            let emptied =
+                repo::actions::enqueue(conn, 1, "empty_trash", None, None, &payload, None)?;
+            Ok((moved, emptied))
+        })
+        .await
+        .unwrap();
+    let due_now = |attempts: i64| {
+        ctx.db.write(move |conn| {
+            conn.execute(
+                "UPDATE pending_actions SET state = 'pending', not_before = NULL, attempts = ?1",
+                [attempts],
+            )?;
+            Ok(())
+        })
+    };
+    let run = async |mock: &Mock| {
+        while execute_actions(&ctx, &config, &mock.connected)
+            .await
+            .unwrap()
+        {}
+    };
+
+    let refusing = MockJmap {
+        emails: vec![trashed("kept"), trashed("old")],
+        refuse_updates: true,
+        ..MockJmap::default()
+    }
+    .start()
+    .await;
+    run(&refusing).await;
+    assert_eq!(action(&ctx, moved).await.0, "pending");
+    assert_eq!(action(&ctx, emptied).await.0, "pending");
+    // The last try.
+    due_now(7).await.unwrap();
+    run(&refusing).await;
+    assert_eq!(action(&ctx, moved).await.0, "failed");
+    assert_eq!(action(&ctx, emptied).await.0, "failed");
+    assert!(destroyed(&refusing).is_empty());
+
+    let mock = MockJmap {
+        emails: vec![email("kept", "kept"), trashed("old")],
+        ..MockJmap::default()
+    }
+    .start()
+    .await;
+    due_now(0).await.unwrap();
+    run(&mock).await;
+    assert_eq!(action(&ctx, moved).await.0, "done");
+    assert_eq!(action(&ctx, emptied).await.0, "done");
+    assert_eq!(destroyed(&mock), [json!("old")]);
+}

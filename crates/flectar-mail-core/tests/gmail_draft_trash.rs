@@ -5,10 +5,11 @@
 
 use flectar_mail_core::Core;
 use flectar_mail_core::models::{
-    ActionKind, ActionTarget, MailGrouping, PerformActionArgs, SaveDraftArgs, View,
+    ActionKind, ActionTarget, MailGrouping, PerformActionArgs, SaveDraftArgs, View, now_ms,
 };
 use gmail_support::{Gmail, start_core, start_gmail, subjects, sync, trust_server};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 #[path = "support/gmail.rs"]
 mod gmail_support;
@@ -120,5 +121,29 @@ fn a_trashed_gmail_draft_stays_in_trash_until_undo_or_an_edit() {
             "untrash invoice",
         ];
         assert_eq!(calls, expected);
+
+        empty_trash_waits_for_undo(&core, &gmail).await;
     });
+}
+
+/// Undo takes a draft out of Trash, and Gmail fails at first. Emptying Trash
+/// waits for its next try, and then deletes only what is still there (#1336).
+async fn empty_trash_waits_for_undo(core: &Core, gmail: &Mutex<Gmail>) {
+    trash(core, "holiday").await;
+    let trashed = trash(core, "invoice").await;
+    sync(core).await;
+    gmail.lock().unwrap().calls.clear();
+    gmail.lock().unwrap().failing = Some("/untrash");
+    assert!(core.undo_actions(trashed).await.unwrap());
+    core.empty_trash(Some(1)).await.unwrap();
+    let deadline = now_ms() + 30_000;
+    while gmail.lock().unwrap().drafts.contains_key("holiday") && now_ms() < deadline {
+        // The pass that meets the error fails.
+        let _ = core.sync_accounts(Some(&[1])).await;
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let calls = gmail.lock().unwrap().calls.clone();
+    assert_eq!(calls, ["untrash invoice", "delete holiday"]);
+    let drafts = Vec::from_iter(gmail.lock().unwrap().drafts.keys().cloned());
+    assert_eq!(drafts, ["invoice"]);
 }

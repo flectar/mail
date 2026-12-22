@@ -126,6 +126,36 @@ fn a_folder_a_message_stays_in_keeps_its_time() {
     );
 }
 
+/// Old mail in Trash on its way to another account stays until its copy is
+/// there.
+#[test]
+fn mail_being_moved_to_another_account_stays_in_trash() {
+    let conn = conn();
+    let (thread, message) = testutil::seed_message(&conn, "a@example.com", "Old", false);
+    conn.execute("UPDATE messages SET folder_id = 2 WHERE id = ?1", [message])
+        .unwrap();
+    age(&conn, message, 40);
+    let transfer = repo::transfers::NewTransfer {
+        source_message_id: message,
+        source_account_id: 1,
+        target_folder_id: 4,
+        is_move: true,
+        rfc_message_id: None,
+        seen: true,
+        flagged: false,
+        received_at: None,
+    };
+    let id = repo::transfers::insert(&conn, &transfer, 0)
+        .unwrap()
+        .unwrap();
+    let old = || old_mail(&conn, roles::TRASH, now_ms() - 30 * DAY, 10).unwrap();
+    assert!(old().is_empty());
+    repo::transfers::advance(&conn, id, repo::transfers::Stage::Upload, None).unwrap();
+    assert!(old().is_empty());
+    repo::transfers::advance(&conn, id, repo::transfers::Stage::Remove, None).unwrap();
+    assert_eq!(old(), [(message, thread)]);
+}
+
 #[tokio::test]
 async fn trash_and_junk_lose_what_sat_there_longer_than_set() {
     let directory = tempfile::tempdir().unwrap();

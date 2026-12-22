@@ -213,7 +213,7 @@ impl crate::Core {
                 } else {
                     run.report.copied += 1;
                 }
-                self.end_transfer(&transfer).await
+                self.end_transfer(&transfer, None).await
             }
             Err(error) => {
                 // A connection that failed is made again for the next try.
@@ -242,7 +242,7 @@ impl crate::Core {
                     tracing::warn!(id, %error, "a mail transfer failed");
                     run.report.failed += 1;
                     run.report.error.get_or_insert_with(|| error.to_string());
-                    self.end_transfer(&transfer).await
+                    self.end_transfer(&transfer, Some(error.to_string())).await
                 }
             }
         };
@@ -251,12 +251,27 @@ impl crate::Core {
         }
     }
 
-    /// The transfer's row and file go.
-    async fn end_transfer(&self, transfer: &Transfer) -> Result<()> {
-        let id = transfer.id;
-        self.db
-            .write(move |conn| repo::transfers::finish(conn, id))
+    /// The transfer's row and file go. `failed` is why it failed, if it did.
+    async fn end_transfer(&self, transfer: &Transfer, failed: Option<String>) -> Result<()> {
+        let (id, account_id) = (transfer.id, transfer.source_account_id);
+        let empty_trash = self
+            .db
+            .write(move |conn| {
+                let tx = conn.transaction()?;
+                match failed {
+                    Some(reason) => repo::transfers::fail(&tx, id, &reason)?,
+                    None => repo::transfers::finish(&tx, id)?,
+                }
+                let ready = repo::actions::empty_trash_ready(&tx, account_id, now_ms())?;
+                tx.commit()?;
+                Ok(ready)
+            })
             .await?;
+        // It waited for this transfer, and nothing else tells its worker.
+        if empty_trash {
+            self.nudge(Some(account_id), || sync::engine::SyncCmd::RunActions)
+                .await;
+        }
         if let Some(path) = &transfer.staged_path {
             let _ = tokio::fs::remove_file(path).await;
         }

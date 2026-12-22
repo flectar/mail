@@ -657,3 +657,123 @@ async fn a_message_shows_its_original_with_every_header_field() {
     );
     assert!(accounts.core.message_original(i64::MAX).await.is_err());
 }
+
+/// Local mail with a message in Trash that is being copied to the POP3
+/// account, with the next try an hour off, and an Empty Trash asked for
+/// meanwhile. Returns the message and the Empty Trash.
+async fn emptied_during_a_transfer(accounts: &Accounts) -> (i64, i64) {
+    let local = accounts.local;
+    let message = accounts.message(local, "Older trip").await.unwrap();
+    let inbox = accounts.folder(accounts.pop3, "Inbox").await;
+    let core = &accounts.core;
+    core.perform_action(PerformActionArgs {
+        kind: ActionKind::Trash,
+        target: ActionTarget::Messages(vec![message]),
+        params: None,
+    })
+    .await
+    .unwrap();
+    core.db
+        .write(move |conn| {
+            let transfer = NewTransfer {
+                source_message_id: message,
+                source_account_id: local,
+                target_folder_id: inbox,
+                is_move: true,
+                rfc_message_id: Some("z@example.org".into()),
+                seen: true,
+                flagged: false,
+                received_at: Some(DATE),
+            };
+            let id = repo::transfers::insert(conn, &transfer, now_ms())?.unwrap();
+            repo::transfers::retry_at(conn, id, now_ms() + 3_600_000, "offline")
+        })
+        .await
+        .unwrap();
+    let emptied = core.empty_trash(Some(local)).await.unwrap().action_ids[0];
+    sync::complete_device_actions(&core.sync_ctx(), local)
+        .await
+        .unwrap();
+    assert!(accounts.message(local, "Older trip").await.is_some());
+    (message, emptied)
+}
+
+async fn retry_transfers(core: &crate::Core) {
+    core.db
+        .write(|conn| repo::transfers::retry_now(conn))
+        .await
+        .unwrap();
+    core.transfers.notify_one();
+}
+
+/// The state and last error of an action.
+async fn outcome(core: &crate::Core, action: i64) -> (String, Option<String>) {
+    core.db
+        .read(move |conn| {
+            Ok(conn.query_row(
+                "SELECT state, last_error FROM pending_actions WHERE id = ?1",
+                [action],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )?)
+        })
+        .await
+        .unwrap()
+}
+
+/// Until its copy is in the other account, the message in Trash may be the
+/// only one. Empty Trash waits for the copy, and then goes by itself (#1336).
+#[tokio::test]
+async fn empty_trash_waits_for_a_transfer_out_of_trash() {
+    let mut accounts = accounts(tempfile::tempdir().unwrap()).await;
+    let (_, emptied) = emptied_during_a_transfer(&accounts).await;
+    retry_transfers(&accounts.core).await;
+
+    assert_eq!(accounts.report().await.moved, 1);
+    assert!(
+        accounts
+            .message(accounts.pop3, "Older trip")
+            .await
+            .is_some()
+    );
+    assert!(
+        accounts
+            .message(accounts.local, "Older trip")
+            .await
+            .is_none()
+    );
+    let deadline = now_ms() + 10_000;
+    while outcome(&accounts.core, emptied).await.0 != "done" && now_ms() < deadline {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(outcome(&accounts.core, emptied).await.0, "done");
+}
+
+/// A transfer out of Trash that fails for good leaves the message in Trash,
+/// so the Empty Trash that waited for it fails for the same reason.
+#[tokio::test]
+async fn empty_trash_fails_with_a_transfer_out_of_trash() {
+    let mut accounts = accounts(tempfile::tempdir().unwrap()).await;
+    let (message, emptied) = emptied_during_a_transfer(&accounts).await;
+    let original = accounts
+        .core
+        .db
+        .read(move |conn| Ok(repo::messages::get_row(conn, message)?.unwrap().raw_path))
+        .await
+        .unwrap()
+        .unwrap();
+    std::fs::remove_file(Path::new(&original)).unwrap();
+    retry_transfers(&accounts.core).await;
+
+    let report = accounts.report().await;
+    assert_eq!(report.failed, 1);
+    assert_eq!(
+        outcome(&accounts.core, emptied).await,
+        ("failed".into(), report.error)
+    );
+    assert!(
+        accounts
+            .message(accounts.local, "Older trip")
+            .await
+            .is_some()
+    );
+}
