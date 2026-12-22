@@ -1109,14 +1109,28 @@ pub fn move_sides(payload: &serde_json::Value) -> [HashSet<i64>; 2] {
 /// SQL over `pending_actions`: one that files a message in another folder.
 const FILES_MAIL: &str = "kind IN ('archive','unarchive','trash','spam','not_spam','move','copy')";
 
+/// Whether an action of this kind files a message in another folder.
+pub fn files_mail(kind: &str) -> bool {
+    matches!(
+        kind,
+        "archive" | "unarchive" | "trash" | "spam" | "not_spam" | "move" | "copy"
+    )
+}
+
 /// The folders of a JMAP message that its queued moves and copies decide on:
 /// those they take it out of or put it in, and Trash and Spam where it isn't
-/// in them, as mail filed elsewhere is no longer thrown away. Of the others
-/// the server knows best.
+/// in them, as mail filed elsewhere is no longer thrown away. A move that was
+/// given up while a later one waited isn't taken back, so it counts too. Of
+/// the others the server knows best.
 pub fn jmap_moved_between(conn: &Connection, message_id: i64) -> Result<HashSet<i64>> {
     let mut stmt = conn.prepare_cached(&format!(
         "SELECT payload FROM pending_actions
-         WHERE message_id = ?1 AND state IN ('pending','inflight') AND {FILES_MAIL}"
+         WHERE message_id = ?1 AND {FILES_MAIL}
+           AND (state IN ('pending','inflight')
+                OR (state = 'failed' AND kind != 'copy' AND finished_at >= (
+                      SELECT MIN(created_at) FROM pending_actions
+                      WHERE message_id = ?1 AND state IN ('pending','inflight')
+                        AND {FILES_MAIL} AND kind != 'copy')))"
     ))?;
     let payloads = stmt.query_map(params![message_id], |row| {
         parse_json_column::<serde_json::Value>(&row.get::<_, String>(0)?, 0)

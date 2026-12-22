@@ -164,6 +164,16 @@ async fn retry_at(ctx: &SyncCtx, id: i64, at: i64) {
         .unwrap();
 }
 
+/// Have every action that waits try again now, for the last time if `last`.
+async fn retry_now(ctx: &SyncCtx, last: bool) {
+    let sql = "UPDATE pending_actions SET not_before = 0, attempts = IIF(?1, 7, attempts)
+               WHERE state = 'pending'";
+    ctx.db
+        .write(move |conn| Ok(conn.execute(sql, [last])?))
+        .await
+        .unwrap();
+}
+
 /// Another device files Email `id` in these mailboxes, and no other.
 fn refile(mock: &Mock, id: &str, mailboxes: &[&str]) {
     let filed = in_mailboxes(json!({}), mailboxes);
@@ -314,6 +324,96 @@ async fn taking_a_move_back_keeps_what_was_done_since() {
     for (id, _) in mail {
         assert_eq!(there(&mock, id), here(&ctx, id).await, "{id}");
     }
+    mock.task.abort();
+}
+
+/// What the server keeps refusing is taken back here too, as for the other
+/// kinds of accounts: the mail is where the server has it.
+#[tokio::test]
+async fn a_move_the_server_refuses_is_taken_back() {
+    let silent = Arc::new(AtomicBool::new(false));
+    let server = MockJmap {
+        trouble: Arc::new(std::sync::Mutex::new(Some(Trouble::Refused))),
+        fail_on: Some(("moved", silent.clone())),
+        ..MockJmap::default()
+    };
+    let mail: [(&str, &[&str]); 5] = [
+        ("moved", &[INBOX, PROJECT]),
+        ("copied", &[INBOX]),
+        ("moved-twice", &[INBOX]),
+        ("undone", &[INBOX]),
+        ("refiled", &[INBOX]),
+    ];
+    let (_dir, ctx, config, mock) = filed(server, &mail).await;
+    let nowhere = (None, None);
+    let moved = act(&ctx, "moved", ActionKind::Archive, nowhere).await;
+    act(&ctx, "copied", ActionKind::Copy, (Some(RECEIPTS), None)).await;
+    act(&ctx, "moved-twice", ActionKind::Archive, nowhere).await;
+    let on = (Some(RECEIPTS), Some(ARCHIVE));
+    act(&ctx, "moved-twice", ActionKind::Move, on).await;
+    let undone = act(&ctx, "undone", ActionKind::Archive, nowhere).await;
+    act(&ctx, "refiled", ActionKind::Trash, nowhere).await;
+    refile(&mock, "refiled", &[PROJECT]);
+    run_sync(&ctx, &config, &mock.connected).await.unwrap();
+    run_due(&ctx, &config, &mock).await;
+    let tried: [(&str, &[&str]); 4] = [
+        ("moved", &[ARCHIVE, PROJECT]),
+        ("copied", &[INBOX, RECEIPTS]),
+        ("moved-twice", &[RECEIPTS]),
+        ("refiled", &[TRASH]),
+    ];
+    for (id, mailboxes) in tried {
+        assert_eq!(here(&ctx, id).await, mailboxes, "{id}, tried once");
+    }
+    undo(&ctx, undone).await;
+
+    // One stays as it is until the server tells where the mail is.
+    silent.store(true, Ordering::SeqCst);
+    retry_now(&ctx, true).await;
+    run_due(&ctx, &config, &mock).await;
+    assert_eq!(action(&ctx, moved).await.0, "pending");
+    assert_eq!(here(&ctx, "moved").await, [ARCHIVE, PROJECT]);
+    silent.store(false, Ordering::SeqCst);
+    retry_now(&ctx, false).await;
+    run_due(&ctx, &config, &mock).await;
+    assert_eq!(action(&ctx, moved).await.0, "failed");
+    for (id, mailboxes) in mail {
+        let mailboxes: &[&str] = if id == "refiled" {
+            &[PROJECT]
+        } else {
+            mailboxes
+        };
+        assert_eq!(there(&mock, id), mailboxes, "{id}, on the server");
+        assert_eq!(here(&ctx, id).await, mailboxes, "{id}");
+    }
+    mock.task.abort();
+}
+
+/// The server refuses a move for good, but takes the one after it. The mail
+/// leaves where the first took it from all the same.
+#[tokio::test]
+async fn a_move_after_one_the_server_refused_goes_all_the_way() {
+    let trouble = Arc::new(std::sync::Mutex::new(Some(Trouble::Refused)));
+    let server = MockJmap {
+        trouble: trouble.clone(),
+        ..MockJmap::default()
+    };
+    let (_dir, ctx, config, mock) = filed(server, &[("E1", &[INBOX, PROJECT])]).await;
+    let first = act(&ctx, "E1", ActionKind::Archive, (None, None)).await;
+    retry_now(&ctx, true).await;
+    let on = (Some(RECEIPTS), Some(ARCHIVE));
+    let second = act(&ctx, "E1", ActionKind::Move, on).await;
+    run_due(&ctx, &config, &mock).await;
+    assert_eq!(action(&ctx, first).await.0, "failed");
+    assert_eq!(action(&ctx, second).await.0, "pending");
+    assert_eq!(there(&mock, "E1"), [INBOX, PROJECT]);
+    assert_eq!(here(&ctx, "E1").await, [PROJECT, RECEIPTS]);
+
+    *trouble.lock().unwrap() = None;
+    retry_now(&ctx, false).await;
+    run_due(&ctx, &config, &mock).await;
+    assert_eq!(there(&mock, "E1"), [PROJECT, RECEIPTS]);
+    assert_eq!(here(&ctx, "E1").await, [PROJECT, RECEIPTS]);
     mock.task.abort();
 }
 

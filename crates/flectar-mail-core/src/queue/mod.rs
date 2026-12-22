@@ -383,7 +383,7 @@ fn is_move_kind(kind: &str) -> bool {
 /// Mark an exhausted action failed and undo its optimistic move when it is
 /// still the newest intent for that message. A later queued move owns the
 /// visible location and must not be overwritten by an older failure.
-async fn fail_action(
+pub(crate) async fn fail_action(
     ctx: &SyncCtx,
     action: &repo::actions::PendingAction,
     message: String,

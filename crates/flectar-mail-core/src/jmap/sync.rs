@@ -3277,18 +3277,13 @@ async fn execute_actions(
             Err(error) => {
                 let message = error.to_string();
                 let attempts = action.attempts + 1;
-                if attempts >= 8 {
-                    let saved = message.clone();
-                    ctx.db
-                        .write(move |conn| {
-                            repo::actions::set_state(conn, action_id, "failed", Some(&saved))
-                        })
-                        .await?;
-                    ctx.bus.emit(CoreEvent::ActionState {
-                        action_id,
-                        state: "failed".into(),
-                        error: Some(message),
-                    });
+                // Given up only once the server says where the mail is, as it
+                // stays there, but for others of its moves that wait.
+                if attempts >= 8
+                    && let Ok(there) = filed_there(ctx, c, &action).await
+                {
+                    crate::queue::fail_action(ctx, &action, message).await?;
+                    refile(ctx, account_id, there, None).await?;
                 } else {
                     let retry_at = now_ms() + (1_i64 << attempts.min(8)) * 1000 + action_id % 997;
                     let saved = message.clone();
@@ -3307,6 +3302,22 @@ async fn execute_actions(
             .db
             .read(move |conn| repo::actions::has_due(conn, account_id, now_ms()))
             .await?)
+}
+
+/// Where the server has the message that `action` moves or copies, if it is
+/// one that does.
+async fn filed_there(
+    ctx: &SyncCtx,
+    c: &ConnectedClient,
+    action: &repo::actions::PendingAction,
+) -> Result<Vec<Filed>> {
+    if repo::actions::files_mail(&action.kind)
+        && let RemoteMessage::Linked(remote_id) = remote_message(ctx, action.message_id).await?
+    {
+        let found = read_filed(c, &[remote_id]).await;
+        return Ok(found.map_err(client::map_error)?.1);
+    }
+    Ok(Vec::new())
 }
 
 enum RemoteMessage {
@@ -3658,6 +3669,27 @@ async fn send_mailboxes(
         .filter_map(|email| email["mailboxIds"].as_object())
         .map(|mailboxes| (remote_id.to_owned(), mailboxes.keys().cloned().collect()))
         .collect())
+}
+
+/// Where the server has these Emails, and the state of its mail then.
+async fn read_filed(
+    c: &ConnectedClient,
+    ids: &[String],
+) -> jmap_client::Result<(String, Vec<Filed>)> {
+    let mut request = c.request();
+    request
+        .get_email()
+        .account_id(&c.account_id)
+        .ids(ids.iter().cloned())
+        .properties([EmailProperty::Id, EmailProperty::MailboxIds]);
+    let mut found: EmailGetResponse = c.send_single(request).await?;
+    let state = found.take_state();
+    let mail = found.take_list().into_iter().map(|mut email| {
+        let mailboxes = email.mailbox_ids().into_iter().map(str::to_owned);
+        let mailboxes: Vec<_> = mailboxes.collect();
+        (email.take_id(), mailboxes)
+    });
+    Ok((state, mail.collect()))
 }
 
 /// File mail as the server has it, but for its queued moves and copies, and
