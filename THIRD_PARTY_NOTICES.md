@@ -293,6 +293,12 @@ Renderer regression tests also use a subset of Noto Color Emoji under SIL OFL
 1.1. Its license and reproduction instructions are retained in
 [`resources/test-fonts`](resources/test-fonts).
 
+## Noto Sans SC
+
+The iPhone and iPad app includes the Noto Sans SC font, which is distributed
+under the SIL Open Font License 1.1. Its license, provenance, and checksum are
+retained in [`resources/fonts/noto-sans-sc`](resources/fonts/noto-sans-sc).
+
 ## Android instrumentation tests
 
 Device tests use AndroidX Test Runner 1.7.0 and AndroidX Test JUnit 1.3.0

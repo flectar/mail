@@ -95,6 +95,18 @@ pub(crate) fn email_fonts() -> Option<&'static EmailFonts> {
     None
 }
 
+/// Only the iOS app brings a Chinese font.
+#[cfg(desktop)]
+pub(crate) fn bundled_chinese_font() -> Option<std::path::PathBuf> {
+    None
+}
+
+/// The composer finds a desktop's fonts itself.
+#[cfg(desktop)]
+pub(crate) fn composer_fonts() -> Vec<std::path::PathBuf> {
+    Vec::new()
+}
+
 /// Whether Settings and the composer offer the device's installed fonts by name.
 /// Desktops do; mobile platforms say whether their form factor can read system font files.
 #[cfg(desktop)]

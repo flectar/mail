@@ -4,7 +4,7 @@
 //! use.
 //!
 //! Desktops and OpenHarmony's 2in1 form factor list them. Phones and tablets don't:
-//! Android's and iOS's fonts aren't files the composer reads, and OpenHarmony lists the
+//! the composer doesn't look for Android's and iOS's fonts, and OpenHarmony lists the
 //! system's fonts to apps only on PCs and 2-in-1 devices, though every device has them in
 //! `/system/fonts`.
 //!
@@ -14,8 +14,9 @@
 
 use crate::InstalledFonts;
 use crate::rich_compose::FontFamily;
-use cosmic_text::fontdb::{Database, Source};
+use cosmic_text::fontdb::{Database, FaceInfo, Source, Weight};
 use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
+use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 static FAMILIES: Mutex<Option<Arc<[SharedString]>>> = Mutex::new(None);
@@ -37,10 +38,37 @@ pub(crate) fn system_fonts() -> Database {
     if let Some(fonts) = crate::platform::email_fonts() {
         db.load_fonts_dir(fonts.dir);
     }
+    // fontdb knows no font folder of iOS either.
+    for font in crate::platform::composer_fonts() {
+        load_fallback_font(&mut db, &font);
+    }
     if cfg!(target_os = "macos") {
         remove_bitmap_only_monospace_fonts(&mut db);
     }
     db
+}
+
+/// Loads a file for the composer to fall back to. cosmic-text's fallback lists
+/// only take faces of the very weight the text has. After them it tries every
+/// face, bold ones first for bold text, so without a bold face of its own a
+/// Chinese font would lose part of that text to the Korean font's. The regular
+/// face stands in. A file that can't be read adds nothing.
+fn load_fallback_font(db: &mut Database, font: &Path) {
+    let mut file = Database::new();
+    if !crate::han_fallback::is_whole(font) || file.load_font_file(font).is_err() {
+        tracing::warn!("composer: could not read a font file");
+        return;
+    }
+    let has_bold = file.faces().any(|face| face.weight == Weight::BOLD);
+    for face in file.faces() {
+        db.push_face_info(face.clone());
+        if !has_bold && face.weight == Weight::NORMAL {
+            db.push_face_info(FaceInfo {
+                weight: Weight::BOLD,
+                ..face.clone()
+            });
+        }
+    }
 }
 
 /// macOS's GB18030 Bitmap has a bitmap header (`bhed`) in place of `head`.
@@ -230,7 +258,7 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
-    use cosmic_text::fontdb::{FaceInfo, ID, Language, Stretch, Style, Weight};
+    use cosmic_text::fontdb::{ID, Language, Stretch, Style};
 
     fn face(name: &str, source: Source) -> FaceInfo {
         FaceInfo {
@@ -243,6 +271,99 @@ mod tests {
             weight: Weight::NORMAL,
             stretch: Stretch::Normal,
             monospaced: false,
+        }
+    }
+
+    /// The family and weight of the face the composer takes each ideograph of
+    /// `text` from, or none where no face has it. Han text falls back to Noto
+    /// Sans SC first, as on an iPhone.
+    fn han_faces(db: &Database, text: &str, weight: Weight) -> Vec<Option<(String, Weight)>> {
+        use cosmic_text::{
+            Attrs, Buffer, Fallback, FontSystem, Metrics, PlatformFallback, Shaping,
+        };
+        use unicode_script::{Script, UnicodeScript};
+        struct NotoFirst;
+        impl Fallback for NotoFirst {
+            fn common_fallback(&self) -> &[&'static str] {
+                PlatformFallback.common_fallback()
+            }
+            fn forbidden_fallback(&self) -> &[&'static str] {
+                PlatformFallback.forbidden_fallback()
+            }
+            fn script_fallback(&self, script: Script, locale: &str) -> &[&'static str] {
+                match script {
+                    Script::Han => &["Noto Sans SC"],
+                    _ => PlatformFallback.script_fallback(script, locale),
+                }
+            }
+        }
+        let mut fonts =
+            FontSystem::new_with_locale_and_db_and_fallback("en-US".into(), db.clone(), NotoFirst);
+        let mut buffer = Buffer::new(&mut fonts, Metrics::new(16.0, 20.0));
+        let attrs = Attrs::new().weight(weight);
+        buffer.set_text(text, &attrs, Shaping::Advanced, None);
+        buffer.shape_until_scroll(&mut fonts, false);
+        buffer
+            .layout_runs()
+            .flat_map(|run| run.glyphs)
+            .filter(|glyph| {
+                text[glyph.start..glyph.end]
+                    .chars()
+                    .any(|c| c.script() == Script::Han)
+            })
+            .map(|glyph| {
+                let face = fonts.db().face(glyph.font_id).unwrap();
+                (glyph.glyph_id != 0).then(|| (face.families[0].0.clone(), face.weight))
+            })
+            .collect()
+    }
+
+    #[test]
+    fn bold_chinese_keeps_to_a_font_that_has_no_bold_face() {
+        let font = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("resources/fonts/noto-sans-sc/NotoSansSC-Regular.otf");
+        let mut db = Database::new();
+        db.load_font_source(Source::Binary(Arc::new(
+            crate::compose_editor::UI_FONT_DATA,
+        )));
+        // A file that is missing, no font or cut short adds nothing.
+        load_fallback_font(&mut db, &font.with_file_name("missing.otf"));
+        load_fallback_font(&mut db, &font.with_file_name("OFL.txt"));
+        let directory = tempfile::tempdir().unwrap();
+        let cut = directory.path().join("cut.otf");
+        std::fs::write(&cut, &std::fs::read(&font).unwrap()[..100_000]).unwrap();
+        load_fallback_font(&mut db, &cut);
+        assert_eq!(db.len(), 1);
+
+        // Like the Korean font, this one has a bold face and some ideographs,
+        // here 漢.
+        let mut other = Database::new();
+        other
+            .load_font_file(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/resources/test-fonts/ComposerFallback.ttc"
+            ))
+            .unwrap();
+        let outline = other
+            .faces()
+            .find(|face| face.families[0].0 == "Flectar Outline Test")
+            .unwrap();
+        for weight in [Weight::NORMAL, Weight::BOLD] {
+            db.push_face_info(FaceInfo {
+                weight,
+                ..outline.clone()
+            });
+        }
+        let text = "Hi 漢字简体中文";
+        let elsewhere = Some(("Flectar Outline Test".to_owned(), Weight::BOLD));
+        let mut without = vec![None; 6];
+        without[0] = elsewhere;
+        assert_eq!(han_faces(&db, text, Weight::BOLD), without);
+
+        load_fallback_font(&mut db, &font);
+        for weight in [Weight::NORMAL, Weight::BOLD] {
+            let noto = Some(("Noto Sans SC".to_owned(), weight));
+            assert_eq!(han_faces(&db, text, weight), vec![noto; 6]);
         }
     }
 
