@@ -5073,6 +5073,7 @@ fn summary_to_message(
     // A conversation can be visible in Inbox and Sent at the same time. Keep
     // the row identified by the people on the other side of the exchange so a
     // newly sent reply does not make an Inbox row look like mail from oneself.
+    // Until someone else has written, those are the people it went to.
     let mut display_participants = thread
         .participants
         .iter()
@@ -5083,7 +5084,9 @@ fn summary_to_message(
                 .any(|own| own.eq_ignore_ascii_case(&person.email))
         })
         .collect::<Vec<_>>();
-    if display_participants.is_empty() {
+    if !thread.sent_to.is_empty() {
+        display_participants = thread.sent_to.iter().collect();
+    } else if display_participants.is_empty() {
         display_participants.extend(thread.participants.iter());
     }
     let (sender, address) = display_people(&display_participants);
@@ -6329,6 +6332,7 @@ mod tests {
                     email: "lee@example.com".into(),
                 },
             ],
+            sent_to: Vec::new(),
             last_message_at: 0,
             message_count: 4,
             unread_count: 1,
@@ -6382,6 +6386,30 @@ mod tests {
             !row.account_uses_labels,
             "IMAP labels are filed like folders"
         );
+        // Mail nobody has answered names the people it went to (#1385).
+        let person = |name: &str, email: &str| Address {
+            name: Some(name.into()),
+            email: email.into(),
+        };
+        let sent = ThreadSummary {
+            participants: vec![person("Me", "person@example.com")],
+            sent_to: vec![
+                person("Ben Okoro", "ben@example.net"),
+                person("Ada", "ada@example.com"),
+            ],
+            ..thread.clone()
+        };
+        let row = summary_to_message(sent.clone(), &[test_account()], "Sent").unwrap();
+        assert_eq!(row.sender, "Ben Okoro, Ada");
+        assert_eq!(row.address, "ben@example.net");
+        assert_eq!(row.domain, "example.net");
+        assert_eq!(row.initials, super::initials("Ben Okoro, Ada"));
+        let to_oneself = ThreadSummary {
+            sent_to: Vec::new(),
+            ..sent
+        };
+        let row = summary_to_message(to_oneself, &[test_account()], "Sent").unwrap();
+        assert_eq!(row.sender, "Me");
         let gmail = Account {
             provider: Provider::Gmail,
             mail_protocol: MailProtocol::Gmail,
