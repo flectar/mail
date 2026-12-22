@@ -370,6 +370,20 @@ rfd = { version = "0.16", default-features = false, features = ["async-std", "xd
 # it; the running app answers the bridge over its own small protocol.
 rmcp = { version = "3.10", default-features = false, features = ["server", "transport-io"] }
 
+# OpenHarmony has no desktop command to launch, so the app serves MCP's
+# Streamable HTTP transport itself on loopback while agent access is on.
+# This is `http_agents`; keep it in step with the alias in build.rs.
+[target.'cfg(target_env = "ohos")'.dependencies]
+bytes = "1"
+http = "1"
+http-body-util = "0.1"
+hyper = { version = "1", features = ["server", "http1"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+rand = "0.9"
+rmcp = { version = "3.10", default-features = false, features = ["server", "transport-streamable-http-server"] }
+tokio-util = "0.7"
+tower = { version = "0.5", features = ["util"] }
+
 [package.metadata.appimage]
 icon = "resources/app-icon/flectar-mail-masked-512.png"
 desktop_entry = "resources/com.flectar.mail.desktop"
@@ -409,6 +423,20 @@ i-slint-common = { version = "=1.19.1", default-features = false }
 tokio = { version = "1", features = ["macros", "test-util"] }
 # src/platform/web_authentication.rs, which only iOS builds otherwise.
 async-trait = "0.1"
+
+# src/agents/http.rs, which only OpenHarmony builds otherwise, so CI tests
+# the in-app MCP server too. Cargo cannot evaluate build.rs aliases; this is
+# `linux_desktop`.
+[target.'cfg(all(target_os = "linux", not(target_env = "ohos")))'.dev-dependencies]
+bytes = "1"
+http = "1"
+http-body-util = "0.1"
+hyper = { version = "1", features = ["server", "http1", "client"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+rand = "0.9"
+rmcp = { version = "3.10", default-features = false, features = ["server", "transport-streamable-http-server"] }
+tokio-util = "0.7"
+tower = { version = "0.5", features = ["util"] }
 
 [build-dependencies]
 cc = "1"

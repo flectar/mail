@@ -6,8 +6,9 @@
 mod attachments;
 mod save_attachment;
 
+#[cfg(desktop)]
+use super::endpoint;
 use super::{
-    endpoint,
     protocol::{self, Request, Response},
     tools::{
         MAX_DRAFT_CHARS, MAX_PATH_CHARS, MAX_RECIPIENT_CHARS, MAX_RECIPIENTS, MAX_SUBJECT_CHARS,
@@ -29,16 +30,18 @@ use serde_json::{Map, Value, json};
 use std::{
     collections::{HashSet, VecDeque},
     hash::{BuildHasher, Hasher},
-    io,
-    path::Path,
-    sync::{Arc, Mutex},
+    sync::Mutex,
     time::{Duration, Instant},
 };
+#[cfg(desktop)]
+use std::{io, path::Path, sync::Arc};
+#[cfg(desktop)]
 use tokio::{runtime::Handle, task::JoinHandle};
 
 pub(crate) use attachments::remove_left_copies;
 
 /// How long a connected bridge gets to send its request.
+#[cfg(desktop)]
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
 /// Calls all agents together may make in a minute.
 const CALLS_PER_MINUTE: usize = 120;
@@ -71,11 +74,35 @@ user changes them or moves them to Trash or Spam. Write a new draft instead.";
 const NOT_SHARED: &str = "That isn't available to agents. The user chooses what agents can read in Flectar Mail's \
      Settings.";
 
+/// Refuses what [`super::tools::for_sandboxed_apps`] leaves out, should an
+/// app call it anyway.
+#[cfg(any(http_agents, test))]
+fn not_for_sandboxed_apps(tool: &str, arguments: Arguments<'_>) -> Result<(), Failure> {
+    let refusal = match tool {
+        "save_attachment" => {
+            "Saving attachments isn't available on this device, where apps can't open each \
+             other's files."
+        }
+        "create_draft" | "update_draft" if !arguments.files("attach")?.is_empty() => {
+            "Attaching files isn't available on this device, where apps can't open each other's \
+             files. Leave out attach."
+        }
+        "send_draft" => {
+            "Asking to send isn't available on this device. The user can send the draft from \
+             Drafts in Flectar Mail."
+        }
+        _ => return Ok(()),
+    };
+    Err(Failure::Refused(refusal.to_owned()))
+}
+
 /// Answers agents on the endpoint for `data_dir` until dropped.
+#[cfg(desktop)]
 pub(crate) struct AgentServer {
     task: JoinHandle<()>,
 }
 
+#[cfg(desktop)]
 impl AgentServer {
     pub(crate) fn start(runtime: &Handle, data_dir: &Path, core: Arc<Core>) -> io::Result<Self> {
         let _context = runtime.enter();
@@ -112,6 +139,7 @@ impl AgentServer {
     }
 }
 
+#[cfg(desktop)]
 impl Drop for AgentServer {
     fn drop(&mut self) {
         // The listener, and with it the socket file, goes with the task.
@@ -122,7 +150,7 @@ impl Drop for AgentServer {
 /// Calls and changed messages in the last minute, to keep a runaway agent
 /// from flooding the app or turning the user's mail over.
 #[derive(Default)]
-struct RateLimiter {
+pub(super) struct RateLimiter {
     calls: VecDeque<Instant>,
     changes: VecDeque<(Instant, usize)>,
 }
@@ -198,7 +226,11 @@ impl From<CoreError> for Failure {
 }
 
 /// Carries out one request and logs it.
-async fn answer(core: &Core, limiter: &Mutex<RateLimiter>, request: Request) -> Response {
+pub(super) async fn answer(
+    core: &Core,
+    limiter: &Mutex<RateLimiter>,
+    request: Request,
+) -> Response {
     if request.protocol != protocol::PROTOCOL {
         return Response::error(format!(
             "The agent's connection comes from Flectar Mail {}, but the app that's running is \
@@ -302,6 +334,8 @@ async fn call(
     agent: &str,
 ) -> Result<Answer, Failure> {
     let arguments = Arguments(arguments);
+    #[cfg(http_agents)]
+    not_for_sandboxed_apps(tool, arguments)?;
     let scope = Scope::load(core, access).await?;
     match tool {
         "list_accounts" => list_accounts(&scope),
@@ -2066,6 +2100,7 @@ mod tests {
         );
     }
 
+    #[cfg(desktop)]
     #[tokio::test]
     async fn the_longest_draft_an_agent_may_write_fits_in_one_request() {
         // Every limit the tools advertise at its most, in the characters JSON
@@ -2146,6 +2181,30 @@ mod tests {
         let mut longer = read.arguments.clone();
         longer.insert("text".into(), json!(longest(MAX_DRAFT_CHARS + 1, 'a')));
         assert!(draft_text(Arguments(&longer)).is_err());
+    }
+
+    #[test]
+    fn sandboxed_apps_are_refused_the_tools_they_are_not_offered() {
+        let nothing = Map::new();
+        for tool in super::super::tools::TOOLS {
+            let offered = super::super::tools::for_sandboxed_apps(tool).is_some();
+            let refused = matches!(
+                not_for_sandboxed_apps(tool.name, Arguments(&nothing)),
+                Err(Failure::Refused(_))
+            );
+            assert_eq!(refused, !offered, "{}", tool.name);
+        }
+        let attach = json!({ "attach": ["/data/storage/el2/base/files/x.pdf"] });
+        for tool in ["create_draft", "update_draft"] {
+            assert!(matches!(
+                not_for_sandboxed_apps(tool, Arguments(attach.as_object().unwrap())),
+                Err(Failure::Refused(text)) if text.starts_with("Attaching files isn't available")
+            ));
+        }
+        let empty = json!({ "attach": [] });
+        assert!(
+            not_for_sandboxed_apps("create_draft", Arguments(empty.as_object().unwrap())).is_ok()
+        );
     }
 
     #[test]

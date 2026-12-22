@@ -29,6 +29,7 @@ these aliases with [`cfg_aliases`](https://crates.io/crates/cfg_aliases):
 | `background_checks` | The system suspends the app in the background and wakes it to check for new mail (iOS, Android, OpenHarmony). |
 | `background_engine` | The system may start the app without its window, for a check for new mail or a button on a notification (Android, OpenHarmony). |
 | `app_executable` | The system starts the app by running the `flectar-mail` binary, `src/desktop.rs` (desktop, iOS). Android and OpenHarmony load the library into a host of their own. |
+| `http_agents` | OpenHarmony: the app serves MCP's Streamable HTTP transport itself, since there is no desktop launcher command for `flectar-mail mcp`. Its module provides `serves_agents()`, which the host sets with `configure_agents`, and the app offers agents only where it's true: on 2-in-1 devices, where an agent's app can work beside Flectar Mail. |
 | `system_symbols` | The build's look shows the system's own symbols as its icons: the Apple-style look, `look-apple`, on macOS and iOS. |
 | `system_material` | The build's look stands on a material the system draws behind the window: the Windows-style look, `look-windows`, on Windows. |
 | `look_flectar` | The build's look is Flectar Mail's own, `ui/looks/flectar`: no `look-*` feature names another. |

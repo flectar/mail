@@ -152,6 +152,18 @@ notices and license texts; the Apache-2.0 license is also included in
 | base64 | 0.22.1 | [marshallpierce/rust-base64](https://github.com/marshallpierce/rust-base64) | Export CSP hash encoding |
 | jpeg-decoder | 0.3.2 | [image-rs/jpeg-decoder](https://github.com/image-rs/jpeg-decoder) | Bounded native JPEG downsampling for email images |
 
+## OpenHarmony local agent dependencies
+
+On OpenHarmony, Flectar Mail serves the local AI agent endpoint over MCP's
+Streamable HTTP transport with the published `rmcp` 3.10.0 crate
+(Apache-2.0) and its dependencies (MIT, Apache-2.0 or dual MIT/Apache-2.0),
+including `async-trait`, `bytes`, `http`, `http-body-util`, `hyper`,
+`hyper-util`, `httpdate`, `rand`, `sse-stream`, `tokio-stream`, `tokio-util`
+and `tower`. The resolved versions are pinned in `Cargo.lock`,
+`platform/ohos/Cargo.lock`, `platform/android/Cargo.lock` and
+`packaging/flatpak/cargo-sources.json`. Their source distributions retain the
+authors' copyright notices and license texts.
+
 ## Spell checking
 
 On Linux and OpenHarmony, Flectar Mail checks spelling with the locally patched
