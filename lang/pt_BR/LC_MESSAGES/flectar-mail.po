@@ -3,8 +3,8 @@ msgid ""
 msgstr ""
 "Project-Id-Version: flectar-mail 0.1.0\n"
 "POT-Creation-Date: 2026-10-16 12:17+0000\n"
-"PO-Revision-Date: 2026-12-09 12:40+0000\n"
-"Last-Translator: Matheus Sena dos Passos <msena789@gmail.com>\n"
+"PO-Revision-Date: 2026-12-21 21:59+0000\n"
+"Last-Translator: Thiago Haeitmann <t.haeitmann@gmail.com>\n"
 "Language-Team: Portuguese (Brazil) <https://translate.flectar.com/projects/"
 "flectar-mail/mail/pt_BR/>\n"
 "Language: pt_BR\n"
@@ -121,8 +121,7 @@ msgstr ""
 
 #: ui/account-discovery.slint
 msgid "The server address is filled in from {}'s DNS records."
-msgstr ""
-"O endereço do servidor foi preenchido a partir dos registros DNS de {}."
+msgstr "O endereço do servidor foi preenchido a partir dos registros DNS de {}."
 
 #: ui/account-discovery.slint
 msgid "The server address is filled in from {}'s website."
@@ -1796,8 +1795,7 @@ msgstr "Mensagem pronta."
 
 #: ui/app.slint
 msgid "System tray behavior is unavailable in this package."
-msgstr ""
-"O comportamento da bandeja do sistema não está disponível neste pacote."
+msgstr "O comportamento da bandeja do sistema não está disponível neste pacote."
 
 #: ui/app.slint
 msgid "Close-to-tray is active for this session."
@@ -3589,8 +3587,8 @@ msgid ""
 "letter, .pdf, .doc, .docx, .xls, .xlsx, .ppt, .pptx, .odt, .ods, .odp, .rtf, .zip"
 msgstr ""
 "anexo, anexado, anexar, anexos, em anexo, segue anexo, currículo, carta de "
-"apresentação, "
-"CV, .pdf, .doc, .docx, .xls, .xlsx, .ppt, .pptx, .odt, .ods, .odp, .rtf, .zip"
+"apresentação, CV, .pdf, .doc, .docx, .xls, .xlsx, .ppt, .pptx, .odt, .ods, "
+".odp, .rtf, .zip"
 
 #: ui/app.slint
 msgid "Email template inserted, but its usage could not be saved: {}"
@@ -4845,8 +4843,8 @@ msgid ""
 "no AI itself."
 msgstr ""
 "Permita que aplicativos de IA neste computador, como um assistente de "
-"desktop ou modelo local, leiam seus e-mails pelo Model Context Protocol "
-"(MCP). O Flectar Mail não executa IA por conta própria."
+"desktop ou modelo local, leiam seus e-mails pelo Model Context Protocol (MCP)"
+". O Flectar Mail não executa IA por conta própria."
 
 #: ui/components/agent-access-page.slint
 msgid "Let AI agents read your mail"
@@ -4866,8 +4864,7 @@ msgstr "O que os agentes podem ler"
 
 #: ui/components/agent-access-page.slint
 msgid "Add an email account, and agents can read it here."
-msgstr ""
-"Adicione uma conta de e-mail para permitir que os agentes a leiam aqui."
+msgstr "Adicione uma conta de e-mail para permitir que os agentes a leiam aqui."
 
 #: ui/components/agent-access-page.slint
 msgid "Agents can't read this account."
@@ -6164,15 +6161,13 @@ msgstr "Traduzir mensagem"
 msgid ""
 "The translation takes the place of the selected text. Undo brings the "
 "original back."
-msgstr ""
-"A tradução substitui o texto selecionado. Desfazer recupera o original."
+msgstr "A tradução substitui o texto selecionado. Desfazer recupera o original."
 
 #: ui/components/composer-actions.slint
 msgid ""
 "The translation takes the place of what you wrote. Undo brings the original "
 "back."
-msgstr ""
-"A tradução substitui o que você escreveu. Desfazer recupera o original."
+msgstr "A tradução substitui o que você escreveu. Desfazer recupera o original."
 
 #: ui/components/composer-actions.slint ui/translation.slint
 msgid "Translate into"
@@ -9493,8 +9488,7 @@ msgstr ""
 #: ui/dialogs/import-dialog.slint
 msgid ""
 "The outgoing server signs in with {}, which Flectar Mail does not support."
-msgstr ""
-"O servidor de envio autentica com {}, o que o Flectar Mail não suporta."
+msgstr "O servidor de envio autentica com {}, o que o Flectar Mail não suporta."
 
 #: ui/dialogs/import-dialog.slint
 msgid ""
@@ -9626,8 +9620,8 @@ msgid ""
 msgstr ""
 "Este não é um arquivo de exportação de configurações ou de e-mail "
 "compatível. Escolha um arquivo .k9s, um perfil exportado do Thunderbird ou "
-"prefs.js, um backup do Flectar Mail ou e-mails salvos em arquivos .mbox "
-"ou .eml."
+"prefs.js, um backup do Flectar Mail ou e-mails salvos em arquivos .mbox ou "
+".eml."
 
 #: ui/dialogs/import-dialog.slint
 msgid "The file is damaged: {}"
@@ -9925,8 +9919,7 @@ msgstr[1] "{n} pastas escolhidas, {}"
 msgid "Imported one account. Sign in to it to start syncing."
 msgid_plural "Imported {n} accounts. Sign in to each one to start syncing."
 msgstr[0] "Uma conta importada. Entre nela para iniciar a sincronização."
-msgstr[1] ""
-"{n} contas importadas. Entre em cada uma para iniciar a sincronização."
+msgstr[1] "{n} contas importadas. Entre em cada uma para iniciar a sincronização."
 
 #: ui/dialogs/import-dialog.slint
 msgid "No accounts were imported."
@@ -12114,8 +12107,7 @@ msgstr "Cancelar login"
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Couldn't check mail · Retrying automatically"
-msgstr ""
-"Não foi possível verificar e-mails · Tentando novamente automaticamente"
+msgstr "Não foi possível verificar e-mails · Tentando novamente automaticamente"
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Connected · Shared mailbox"
@@ -12985,8 +12977,7 @@ msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Uses separate IMAP and SMTP servers for mail sync and sending."
-msgstr ""
-"Usa servidores IMAP e SMTP separados para sincronizar e enviar e-mails."
+msgstr "Usa servidores IMAP e SMTP separados para sincronizar e enviar e-mails."
 
 #: ui/dialogs/settings-dialog.slint ui/shared-mailboxes.slint
 msgid "name@example.com"
@@ -13397,8 +13388,7 @@ msgstr "Cancelar inscrição em {}?"
 #: ui/dialogs/unsubscribe-dialog.slint
 msgid ""
 "{} did not take the request. You can unsubscribe on its website instead."
-msgstr ""
-"{} não aceitou a solicitação. Você pode cancelar a inscrição pelo site."
+msgstr "{} não aceitou a solicitação. Você pode cancelar a inscrição pelo site."
 
 #: ui/dialogs/unsubscribe-dialog.slint
 msgid "Your request went to {}. It can take a few days for the mail to stop."
@@ -13412,8 +13402,7 @@ msgstr "Pode levar alguns dias para o recebimento de e-mails parar."
 
 #: ui/dialogs/unsubscribe-dialog.slint
 msgid "Flectar Mail will ask {} to stop sending you this mail."
-msgstr ""
-"O Flectar Mail solicitará a {} que pare de enviar esses e-mails a você."
+msgstr "O Flectar Mail solicitará a {} que pare de enviar esses e-mails a você."
 
 #: ui/dialogs/unsubscribe-dialog.slint
 msgid "Flectar Mail will send an email asking the list to unsubscribe you."
@@ -13859,8 +13848,7 @@ msgstr "O proxy exige autenticação {}, que o Flectar Mail não suporta."
 #: ui/network.slint
 msgid ""
 "The proxy asks for a way of signing in that Flectar Mail doesn't support."
-msgstr ""
-"O proxy exige uma forma de autenticação que o Flectar Mail não suporta."
+msgstr "O proxy exige uma forma de autenticação que o Flectar Mail não suporta."
 
 #: ui/network.slint
 msgid ""
@@ -14422,8 +14410,7 @@ msgstr "Alterações conflitantes no servidor"
 
 #: ui/views/contacts-view.slint
 msgid "Address book unavailable; changes are kept on this device"
-msgstr ""
-"Agenda de endereços indisponível; alterações mantidas neste dispositivo"
+msgstr "Agenda de endereços indisponível; alterações mantidas neste dispositivo"
 
 #: ui/views/contacts-view.slint
 msgid ""
@@ -14790,8 +14777,7 @@ msgstr "Pasta de destino"
 
 #: ui/views/files-view.slint
 msgid "Enter the recipient’s principal URL on this server."
-msgstr ""
-"Informe a URL principal (principal URL) do destinatário neste servidor."
+msgstr "Informe a URL principal (principal URL) do destinatário neste servidor."
 
 #: ui/views/files-view.slint
 msgid "Enter the recipient’s email or principal ID on this server."
