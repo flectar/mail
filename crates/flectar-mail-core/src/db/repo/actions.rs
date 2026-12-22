@@ -642,6 +642,8 @@ pub fn set_state(conn: &Connection, id: i64, state: &str, error: Option<&str>) -
         if let Some((account_id, Some(source))) = moved
             && super::folders::get(conn, source)?
                 .is_some_and(|folder| folder.role.as_deref() == Some(crate::models::roles::TRASH))
+            && super::accounts::protocol(conn, account_id)?
+                != Some(crate::models::MailProtocol::Jmap)
         {
             fail_empty_trash(conn, account_id, error)?;
         }
@@ -664,11 +666,8 @@ pub(super) fn fail_empty_trash(
     error: Option<&str>,
 ) -> Result<()> {
     conn.execute(
-        &format!(
-            "UPDATE pending_actions SET state = 'failed', last_error = ?2, finished_at = ?3
-             WHERE account_id = ?1 AND kind = 'empty_trash' AND state = 'pending'
-               AND account_id NOT IN {JMAP_ACCOUNTS}"
-        ),
+        "UPDATE pending_actions SET state = 'failed', last_error = ?2, finished_at = ?3
+         WHERE account_id = ?1 AND kind = 'empty_trash' AND state = 'pending'",
         params![account_id, error, now_ms()],
     )?;
     Ok(())
@@ -683,12 +682,12 @@ pub fn end_empty_trash_for_arrival(
     account_id: i64,
     before: Option<i64>,
 ) -> Result<Vec<i64>> {
-    let mut stmt = conn.prepare(&format!(
+    let mut stmt = conn.prepare(
         "UPDATE pending_actions SET state = 'failed', last_error = ?2, finished_at = ?3
          WHERE account_id = ?1 AND kind = 'empty_trash' AND state = 'pending'
-           AND (?4 IS NULL OR id < ?4) AND account_id NOT IN {JMAP_ACCOUNTS}
-         RETURNING id"
-    ))?;
+           AND (?4 IS NULL OR id < ?4)
+         RETURNING id",
+    )?;
     let ids = stmt
         .query_map(params![account_id, TRASH_GREW, now_ms(), before], |row| {
             row.get(0)
@@ -721,7 +720,9 @@ pub fn end_empty_trash_for_lost_folder(conn: &Connection, folder_id: i64) -> Res
 }
 
 /// The account in whose Trash the waiting action `id` puts mail, if it does.
-/// Asked by kind first, as the calendar store has no folders.
+/// Asked by kind first, as the calendar store has no folders. A move within a
+/// JMAP account doesn't count, as Empty Trash leaves its mail alone there (see
+/// [`filed_since`]). It can't tell that of mail from another account.
 fn moves_to_trash_of(conn: &Connection, id: i64, kind: Option<&str>) -> Result<Option<i64>> {
     if !matches!(
         kind,
@@ -731,9 +732,12 @@ fn moves_to_trash_of(conn: &Connection, id: i64, kind: Option<&str>) -> Result<O
     }
     Ok(conn
         .query_row(
-            "SELECT pa.account_id FROM pending_actions pa
-             JOIN folders f ON f.id = json_extract(pa.payload, '$.targetFolderId')
-             WHERE pa.id = ?1 AND pa.state = 'pending' AND f.role = 'trash'",
+            &format!(
+                "SELECT pa.account_id FROM pending_actions pa
+                 JOIN folders f ON f.id = json_extract(pa.payload, '$.targetFolderId')
+                 WHERE pa.id = ?1 AND pa.state = 'pending' AND f.role = 'trash'
+                   AND pa.account_id NOT IN {JMAP_ACCOUNTS}"
+            ),
             params![id],
             |row| row.get(0),
         )
