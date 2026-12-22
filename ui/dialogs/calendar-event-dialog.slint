@@ -305,10 +305,7 @@ export component CalendarEventDialog inherits FocusScope {
     // The title takes the cursor as the editor opens, as the name does in the
     // app's other forms. An editor that `if` creates is open from the start,
     // and `changed` is not called for a starting value.
-    init => {
-        root.reminders-shown = root.reminders;
-        root.take-focus();
-    }
+    init => { root.take-focus(); }
     function take-focus() {
         if root.calendar_editor_open { title-input.focus(); }
     }
@@ -318,13 +315,6 @@ export component CalendarEventDialog inherits FocusScope {
     private property <bool> question-open: root.asking-series || CalendarEditorForm.confirm-discard;
     changed question-open => {
         if root.calendar_editor_open && !root.question-open { tab-start.focus(); }
-    }
-    // So does a reminder, with its button to remove it.
-    private property <int> reminders: CalendarEditorForm.reminders.length;
-    private property <int> reminders-shown;
-    changed reminders => {
-        if root.calendar_editor_open && root.reminders < root.reminders-shown { tab-start.focus(); }
-        root.reminders-shown = root.reminders;
     }
     key-pressed(event) => {
         if event.text == Key.Escape
@@ -562,7 +552,7 @@ export component CalendarEventDialog inherits FocusScope {
                             minutes <=> CalendarEditorTimes.end-minutes;
                             edited => { CalendarEditorTimes.end-changed(); }
                         }
-                        extras := CalendarEditorExtras { compact: root.compact; start-date: CalendarEditorTimes.start-date; all-day: CalendarEditorTimes.all-day; }
+                        extras := CalendarEditorExtras { reminder-removed => { tab-start.focus(); } compact: root.compact; start-date: CalendarEditorTimes.start-date; all-day: CalendarEditorTimes.all-day; }
                     }
                 }
                 event-divider := Rectangle { x: 0px; y: parent.height - (root.compact ? 72px : 86px); width: parent.width; height: 1px; background: root.border-subtle; }

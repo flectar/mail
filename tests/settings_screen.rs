@@ -15,7 +15,7 @@ use slint::platform::{
     Key, Platform, PointerEventButton, WindowAdapter, WindowEvent,
     software_renderer::{MinimalSoftwareWindow, RepaintBufferType},
 };
-use slint::{ComponentHandle, LogicalPosition, ModelRc, Rgb8Pixel, VecModel};
+use slint::{ComponentHandle, LogicalPosition, Model, ModelRc, Rgb8Pixel, VecModel};
 use std::{
     cell::{Cell, RefCell},
     ops::ControlFlow,
@@ -474,6 +474,61 @@ fn use_the_event_editor_from_the_keyboard(width: u32, height: u32) {
     draw();
     press("!".into());
     assert!(app.get_calendar_event_title().contains('!'));
+    app.hide().unwrap();
+}
+
+/// A reminder that goes away leaves the keyboard where it is, unless its own
+/// button removed it. Then the keyboard stays in the editor.
+#[test]
+fn the_event_editor_keeps_the_keyboard_as_reminders_go_away() {
+    let (app, window) = window(1320, 800);
+    let form = app.global::<CalendarEditorForm>();
+    form.on_unchanged(|| true);
+    let one_reminder = || ModelRc::new(VecModel::from(vec![0]));
+    form.set_reminder_choices(ModelRc::new(VecModel::from(vec!["15 minutes".into()])));
+    form.set_reminders(one_reminder());
+    let weak = app.as_weak();
+    form.on_remove_reminder(move |_| {
+        weak.unwrap()
+            .global::<CalendarEditorForm>()
+            .set_reminders(ModelRc::default());
+    });
+    app.set_active_view("calendar".into());
+    app.set_calendar_editor_open(true);
+    let draw = show(&window, &app);
+    let has_keyboard =
+        |name: &str| focused(&app).is_some_and(|(_, labels)| labels.iter().any(|at| at == name));
+    let tab_to = |name: &str| {
+        for _ in 0..60 {
+            if has_keyboard(name) {
+                return;
+            }
+            key(&app, Key::Tab);
+            draw();
+        }
+        panic!("Tab never came to {name}");
+    };
+
+    tab_to("All day");
+    form.set_reminders(ModelRc::default());
+    draw();
+    draw();
+    assert!(has_keyboard("All day"));
+
+    form.set_reminders(one_reminder());
+    draw();
+    draw();
+    tab_to("Remove reminder");
+    key(&app, Key::Return);
+    draw();
+    draw();
+    assert_eq!(form.get_reminders().row_count(), 0);
+    key(&app, Key::Tab);
+    draw();
+    assert!(has_keyboard("Event title"));
+    key(&app, Key::Escape);
+    draw();
+    assert!(!app.get_calendar_editor_open());
     app.hide().unwrap();
 }
 
