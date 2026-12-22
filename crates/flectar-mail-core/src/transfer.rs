@@ -251,6 +251,22 @@ impl crate::Core {
         }
     }
 
+    /// Mail on its way to the Trash of an account ends the Empty Trash that
+    /// waits there, which would delete it too.
+    async fn end_empty_trash_at(&self, folder_id: i64) -> Result<()> {
+        let ended = self
+            .db
+            .write(move |conn| match repo::folders::get(conn, folder_id)? {
+                Some(folder) if folder.role.as_deref() == Some(roles::TRASH) => {
+                    repo::actions::end_empty_trash_for_arrival(conn, folder.account_id, None)
+                }
+                _ => Ok(Vec::new()),
+            })
+            .await?;
+        queue::tell_ended(&self.bus, ended);
+        Ok(())
+    }
+
     /// The transfer's row and file go. `failed` is why it failed, if it did.
     async fn end_transfer(&self, transfer: &Transfer, failed: Option<String>) -> Result<()> {
         let (id, account_id) = (transfer.id, transfer.source_account_id);
@@ -574,17 +590,20 @@ impl crate::Core {
                     .ok_or_else(|| CoreError::NotFound("the folder's account".into()))
             })
             .await?;
-        match protocol {
-            MailProtocol::Pop3 | MailProtocol::Local => Ok(!self
-                .store_in_folder(
-                    folder_id,
-                    raw,
-                    transfer.seen,
-                    transfer.flagged,
-                    transfer.received_at,
-                    &mut run.originals,
-                )
-                .await?),
+        self.end_empty_trash_at(folder_id).await?;
+        let present = match protocol {
+            MailProtocol::Pop3 | MailProtocol::Local => {
+                !self
+                    .store_in_folder(
+                        folder_id,
+                        raw,
+                        transfer.seen,
+                        transfer.flagged,
+                        transfer.received_at,
+                        &mut run.originals,
+                    )
+                    .await?
+            }
             MailProtocol::Imap
             | MailProtocol::Jmap
             | MailProtocol::Gmail
@@ -601,14 +620,19 @@ impl crate::Core {
                     )
                     .await?
                 {
-                    Uploaded::Copied => Ok(false),
-                    Uploaded::Present => Ok(true),
-                    Uploaded::Refused(reason) => Err(CoreError::Other(format!(
-                        "the server refused the message: {reason}"
-                    ))),
+                    Uploaded::Copied => false,
+                    Uploaded::Present => true,
+                    Uploaded::Refused(reason) => {
+                        return Err(CoreError::Other(format!(
+                            "the server refused the message: {reason}"
+                        )));
+                    }
                 }
             }
-        }
+        };
+        // One asked for during the upload may wait for other mail.
+        self.end_empty_trash_at(folder_id).await?;
+        Ok(present)
     }
 
     /// Removes the source of a move, now that the copy is in place, the way

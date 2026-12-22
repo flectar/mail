@@ -3166,13 +3166,14 @@ async fn execute_actions(
     let mut claimed = false;
     for action in actions {
         let action_id = action.id;
-        if !ctx
+        let claim = ctx
             .db
-            .write(move |conn| repo::actions::try_claim(conn, action_id))
-            .await?
-        {
+            .write(move |conn| repo::actions::claim(conn, action_id))
+            .await?;
+        let Some(ended) = claim else {
             continue;
-        }
+        };
+        crate::queue::tell_ended(&ctx.bus, ended);
         claimed = true;
         // A send can end held or cancelled, not only done.
         let outcome = if action.kind == "send" {

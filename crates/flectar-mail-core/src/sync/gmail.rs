@@ -5595,9 +5595,11 @@ async fn execute_actions(api: &GmailApi, send_rx: &mut mpsc::Receiver<()>) -> Re
         if extra_sends == 0 {
             break;
         }
-        let Some(action) = db.write(move |conn| claim_action(conn, action)).await? else {
+        let claim = db.write(move |conn| claim_action(conn, action)).await?;
+        let Some((action, ended)) = claim else {
             continue;
         };
+        crate::queue::tell_ended(&api.ctx.bus, ended);
         if matches!(action.kind.as_str(), "save_draft" | "send") {
             execute_uploads(api, action, send_rx, &mut extra_sends).await?;
         } else {
@@ -5611,7 +5613,7 @@ async fn execute_actions(api: &GmailApi, send_rx: &mut mpsc::Receiver<()>) -> Re
 fn claim_action(
     conn: &rusqlite::Connection,
     mut action: repo::actions::PendingAction,
-) -> Result<Option<repo::actions::PendingAction>> {
+) -> Result<Option<(repo::actions::PendingAction, Vec<i64>)>> {
     if action.kind == "send" {
         // An earlier upload may already have run this send. It could also
         // have been rescheduled while the rest of the batch ran.
@@ -5641,7 +5643,7 @@ fn claim_action(
             return Ok(None);
         }
     }
-    Ok(repo::actions::try_claim(conn, action.id)?.then_some(action))
+    Ok(repo::actions::claim(conn, action.id)?.map(|ended| (action, ended)))
 }
 
 /// A large draft can take longer to upload than a send may wait to start.

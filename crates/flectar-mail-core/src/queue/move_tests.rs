@@ -1153,3 +1153,119 @@ async fn empty_trash_fails_with_a_move_out_of_trash() {
     assert!(server.mailbox("Trash").is_empty());
     assert_eq!(outcome(&core, again[0]).await.0, "done");
 }
+
+/// Trips in the Inbox, moved to Trash.
+async fn delete_trips(core: &Core, server: &Server) -> (i64, i64) {
+    let inbox = (5, vec![stored(4, "trips@test.dev", &[])]);
+    server
+        .mailboxes
+        .lock()
+        .unwrap()
+        .insert("INBOX".into(), inbox);
+    let trips = core
+        .db
+        .write(|conn| {
+            let (_, id) = testutil::seed_message(conn, "alice@test.dev", "trips", false);
+            conn.execute(
+                "UPDATE messages SET folder_id = 1, uid = 4, message_id = 'trips@test.dev'
+                 WHERE id = ?1",
+                [id],
+            )?;
+            Ok(id)
+        })
+        .await
+        .unwrap();
+    let deleted = core
+        .perform_action(PerformActionArgs {
+            kind: ActionKind::Trash,
+            target: ActionTarget::Messages(vec![trips]),
+            params: None,
+        })
+        .await
+        .unwrap()
+        .action_ids;
+    (trips, deleted[0])
+}
+
+fn message_ids(server: &Server, mailbox: &str) -> Vec<String> {
+    let mail = server.mailbox(mailbox).into_iter();
+    mail.map(|message| message.message_id).collect()
+}
+
+async fn folder_of(core: &Core, message: i64) -> Option<i64> {
+    core.db
+        .read(move |conn| Ok(repo::messages::get_row(conn, message)?.and_then(|row| row.folder_id)))
+        .await
+        .unwrap()
+}
+
+/// Offline, the user takes a message out of Trash, empties Trash and deletes
+/// another message. Back online, these run in that order, so the message
+/// deleted last stays in Trash, on the server and here.
+#[tokio::test]
+async fn empty_trash_spares_mail_deleted_after_it_offline() {
+    let (_temp, core, config, server, (_, moved)) = taken_out_of_trash(10).await;
+    let emptied = core.empty_trash(Some(1)).await.unwrap().action_ids[0];
+    let (trips, deleted) = delete_trips(&core, &server).await;
+    let mut session = server.connect().await;
+    run_queue(&core, &config, &mut session).await;
+
+    assert_eq!(message_ids(&server, "Trash"), ["trips@test.dev"]);
+    assert_eq!(message_ids(&server, "Projects"), ["plans@test.dev"]);
+    assert_eq!(folder_of(&core, trips).await, Some(3));
+    for action in [moved, emptied, deleted] {
+        assert_eq!(outcome(&core, action).await.0, "done");
+    }
+}
+
+/// While Empty Trash waits for a move that is tried again later, the user
+/// deletes another message. Empty Trash would delete that too, so it ends and
+/// says why, and the user can ask again. Undo of the delete is safe from it.
+#[tokio::test]
+async fn empty_trash_ends_when_mail_is_deleted_while_it_waits() {
+    let (_temp, core, config, server, (_, moved)) = taken_out_of_trash(10).await;
+    let mut session = server.connect().await;
+    core.db
+        .write(move |conn| {
+            repo::actions::bump_attempt(conn, moved, now_ms() + 60_000, "server busy")
+        })
+        .await
+        .unwrap();
+    let emptied = core.empty_trash(Some(1)).await.unwrap().action_ids[0];
+    run_queue(&core, &config, &mut session).await;
+    let mut events = core.bus.subscribe();
+    let (trips, deleted) = delete_trips(&core, &server).await;
+    run_queue(&core, &config, &mut session).await;
+
+    let (state, why) = outcome(&core, emptied).await;
+    assert_eq!(state, "failed");
+    assert!(why.as_ref().unwrap().contains("Empty Trash again"));
+    let mut told = false;
+    while let Ok(event) = events.try_recv() {
+        if let CoreEvent::ActionState {
+            action_id, error, ..
+        } = event
+            && action_id == emptied
+        {
+            assert_eq!(error, why);
+            told = true;
+        }
+    }
+    assert!(told, "the UI hears of it");
+    core.db
+        .write(move |conn| repo::actions::expedite(conn, moved))
+        .await
+        .unwrap();
+    run_queue(&core, &config, &mut session).await;
+    let trash = ["notes@test.dev", "trips@test.dev"];
+    assert_eq!(message_ids(&server, "Trash"), trash);
+
+    // Undo of the delete, and then Empty Trash again.
+    assert!(core.undo_actions(vec![deleted]).await.unwrap());
+    let again = core.empty_trash(Some(1)).await.unwrap().action_ids[0];
+    run_queue(&core, &config, &mut session).await;
+    assert_eq!(outcome(&core, again).await.0, "done");
+    assert!(server.mailbox("Trash").is_empty());
+    assert_eq!(message_ids(&server, "INBOX"), ["trips@test.dev"]);
+    assert_eq!(folder_of(&core, trips).await, Some(1));
+}

@@ -777,3 +777,32 @@ async fn empty_trash_fails_with_a_transfer_out_of_trash() {
             .is_some()
     );
 }
+
+/// A message moved into the Trash of an account from another one, while Empty
+/// Trash waits there, ends it, so the copy is not deleted with the rest.
+#[tokio::test]
+async fn empty_trash_ends_when_a_transfer_brings_mail_to_trash() {
+    let mut accounts = accounts(tempfile::tempdir().unwrap()).await;
+    let (_, emptied) = emptied_during_a_transfer(&accounts).await;
+    let (core, pop3, local) = (accounts.core.clone(), accounts.pop3, accounts.local);
+    let receipt = accounts.message(pop3, "Receipt").await.unwrap();
+    let trash = core
+        .db
+        .read(move |conn| {
+            Ok(repo::folders::by_role(conn, local, roles::TRASH)?
+                .unwrap()
+                .id)
+        })
+        .await
+        .unwrap();
+    core.transfer_mail(ActionTarget::Messages(vec![receipt]), trash, true)
+        .await
+        .unwrap();
+    assert_eq!(accounts.report().await.moved, 1);
+    let (state, why) = outcome(&core, emptied).await;
+    assert_eq!(state, "failed");
+    assert!(why.unwrap().contains("Empty Trash again"));
+    retry_transfers(&core).await;
+    assert_eq!(accounts.report().await.moved, 1);
+    assert!(accounts.message(local, "Receipt").await.is_some());
+}
