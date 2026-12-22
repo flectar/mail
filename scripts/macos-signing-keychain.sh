@@ -109,12 +109,22 @@ rm -f "$certificate"
 security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$keychain_password" "$keychain" >/dev/null
 if [[ "$throwaway" == false ]]; then
   # The chain codesign embeds in each signature. The p12 that Keychain
-  # Access exports usually holds only the certificate and its key. One
-  # certificate per import, as a file may hold several.
+  # Access exports usually holds only the certificate and its key, but if this
+  # Mac has the certificate's issuer, as GitHub's do, importing the p12 copies
+  # that into the keychain too. Importing it again then fails as a duplicate.
+  # One certificate per import, as a file may hold several.
   awk -v dir="$work" '/BEGIN CERTIFICATE/ { n++; file = dir "/authority-" n ".pem" }
     file { print > file } /END CERTIFICATE/ { close(file); file = "" }' "$authorities"
   for authority in "$work"/authority-*.pem; do
-    security import "$authority" -k "$keychain" -t cert >/dev/null
+    if ! problem="$(security import "$authority" -k "$keychain" -t cert 2>&1)"; then
+      authority_hash="$(openssl x509 -in "$authority" -noout -fingerprint -sha1 | sed 's/.*=//; s/://g' || true)"
+      if [[ -z "$authority_hash" ||
+        "$(security find-certificate -a -Z "$keychain")" != *"SHA-1 hash: $authority_hash"* ]]; then
+        printf 'Could not import an intermediate certificate from %s, and the keychain does not have it: %s\n' \
+          "${authorities#"$project_dir"/}" "$problem" >&2
+        exit 1
+      fi
+    fi
   done
 fi
 
