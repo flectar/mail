@@ -474,6 +474,14 @@ pub fn files_dropped(files: Vec<documents::ImportedDocument>) {
     });
 }
 
+/// Files another app dropped that the host couldn't copy, and why, from the
+/// host's thread.
+pub fn files_drop_failed(error: String) {
+    let _ = slint::invoke_from_event_loop(move || {
+        with_composers(|composers| composers.drop_failed(error));
+    });
+}
+
 pub(super) fn with_composers<R>(f: impl FnOnce(&Rc<Composers>) -> R) -> Option<R> {
     COMPOSERS.with(|slot| slot.borrow().as_ref().map(f))
 }
@@ -1167,6 +1175,17 @@ impl Composers {
         }
         if let Some(session) = self.open_new(&app, "") {
             session.place_files(files);
+        }
+    }
+
+    /// Says why files another app dropped didn't arrive: in the open message,
+    /// as the file picker does, or at the foot of the window.
+    fn drop_failed(&self, error: String) {
+        let message = UiMessage::detail("Could not add attachments: {}", error);
+        if let Some(host) = self.in_app().and_then(|session| session.host()) {
+            host.ui().set_notice(message, true);
+        } else if let Some(app) = self.app.upgrade() {
+            crate::undo::warn(&app, message);
         }
     }
 
@@ -5836,6 +5855,29 @@ mod tests {
 
         session.remove_attachment(0);
         assert!(!copy.exists(), "the copy goes with its attachment");
+    }
+
+    #[test]
+    fn a_drop_another_app_could_not_hand_over_says_why_in_the_open_message() {
+        let Setup {
+            app,
+            composers,
+            _runtime,
+            _dir,
+        } = setup();
+        app.invoke_open_compose("ana@example.test".into());
+        let session = composers.in_app().unwrap();
+
+        composers.drop_failed("There is not enough free space on this device.".into());
+        let host = session.host().unwrap();
+        let ui = host.ui();
+        assert!(ui.get_notice_is_error());
+        let message = ui.get_message();
+        assert_eq!(message.key, "Could not add attachments: {}");
+        assert_eq!(
+            message.argument,
+            "There is not enough free space on this device."
+        );
     }
 
     #[test]

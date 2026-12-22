@@ -115,6 +115,7 @@ interface FlectarNativeModule {
   appSetActive?: (active: boolean) => void;
   dragHover?: (hovering: boolean) => void;
   filesDropped?: (filesJson: string) => void;
+  dropFailed?: (message: string) => void;
 }
 
 @Entry
@@ -935,8 +936,9 @@ struct Index {
       }
     } catch (error) {
       this.closeDropped(opened);
-      hilog.error(0x0000, LOG_TAG, 'a dropped file could not be opened: %{public}d',
-        (error as BusinessError).code);
+      const failure = error as BusinessError;
+      hilog.error(0x0000, LOG_TAG, 'a dropped file could not be opened: %{public}d', failure.code);
+      this.nativeModule?.dropFailed?.(failure.message ?? String(error));
       return;
     }
     this.stageDroppedFiles(opened);
@@ -971,6 +973,7 @@ struct Index {
       const failure = error as BusinessError;
       hilog.error(0x0000, LOG_TAG, 'dropped files could not be copied: %{public}s',
         failure.message ?? String(error));
+      this.nativeModule?.dropFailed?.(failure.message ?? String(error));
     } finally {
       this.closeDropped(dropped);
     }

@@ -722,6 +722,35 @@ pub(super) unsafe extern "C" fn files_dropped_napi(
     }
 }
 
+/// `dropFailed(message)` from the ArkTS page: the files another app dropped
+/// couldn't be copied, and why.
+pub(super) unsafe extern "C" fn drop_failed_napi(
+    env: napi_env,
+    info: ffi::napi_callback_info,
+) -> napi_value {
+    // SAFETY: live `env`/`info` from the NAPI runtime; `argv` holds the one
+    // expected string argument.
+    unsafe {
+        let mut argc: usize = 1;
+        let mut argv: [napi_value; 1] = [core::ptr::null_mut()];
+        let rc = ffi::napi_get_cb_info(
+            env,
+            info,
+            &mut argc,
+            argv.as_mut_ptr(),
+            core::ptr::null_mut(),
+            core::ptr::null_mut(),
+        );
+        if rc == ffi::NAPI_OK
+            && argc >= 1
+            && let Some(message) = read_string(env, argv[0])
+        {
+            flectar_mail::files_drop_failed(message);
+        }
+        undefined(env)
+    }
+}
+
 /// Arguments of one `imeUpdateCursor` call.
 struct CursorUpdate {
     left: f32,
