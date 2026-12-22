@@ -503,7 +503,8 @@ impl ComposeFallback {
         let named = phone.into_iter().flat_map(|phone| {
             order
                 .iter()
-                .filter_map(|language| (phone.han_family)(*language))
+                .flat_map(|language| (phone.han_families)(*language))
+                .copied()
         });
         let han = ui
             .into_iter()

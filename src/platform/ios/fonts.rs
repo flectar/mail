@@ -16,19 +16,17 @@ pub(crate) static COMPOSER_FONTS: ComposerFonts = ComposerFonts {
             .collect()
     },
     families,
-    han_family: |language| {
-        Some(match language {
-            HanLanguage::Japanese => "Hiragino Sans",
-            HanLanguage::Korean => "Apple SD Gothic Neo",
-            _ => "Noto Sans SC",
-        })
+    han_families: |language| match language {
+        HanLanguage::Japanese => &["Hiragino Sans"],
+        HanLanguage::Korean => &["Apple SD Gothic Neo"],
+        _ => &["Noto Sans SC"],
     },
 };
 
 /// A font of each family below, by its PostScript name. Its file holds the
 /// family's other weights. Loading all of iOS's fonts would open 400 MB of
 /// files, among them LastResort, which draws a box for every character.
-const FONTS: [&str; 23] = [
+const FONTS: [&str; 24] = [
     "HelveticaNeue",
     "GeezaPro",
     "ArialHebrew",
@@ -45,6 +43,8 @@ const FONTS: [&str; 23] = [
     "KohinoorTelugu-Regular",
     "NotoSansArmenian-Regular",
     "KefaIII-Regular",
+    // Before Kefa III.
+    "Kefa-Regular",
     "KhmerSangamMN",
     "LaoSangamMN",
     "NotoSansMyanmar-Regular",
@@ -71,7 +71,7 @@ fn families(script: Script) -> &'static [&'static str] {
         Script::Tamil => &["Tamil Sangam MN"],
         Script::Telugu => &["Kohinoor Telugu"],
         Script::Armenian => &["Noto Sans Armenian"],
-        Script::Ethiopic => &["Kefa III"],
+        Script::Ethiopic => &["Kefa III", "Kefa"],
         Script::Khmer => &["Khmer Sangam MN"],
         Script::Lao => &["Lao Sangam MN"],
         Script::Myanmar => &["Noto Sans Myanmar"],

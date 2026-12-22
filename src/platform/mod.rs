@@ -112,9 +112,9 @@ pub(crate) struct ComposerFonts {
     /// The families that draw a script, best first. `Common` stands for the
     /// signs scripts share, after the app's own fonts.
     pub families: fn(unicode_script::Script) -> &'static [&'static str],
-    /// The family that draws Han ideographs as a language writes them, after
-    /// the interface's own.
-    pub han_family: fn(crate::han_fallback::HanLanguage) -> Option<&'static str>,
+    /// The families that draw Han ideographs as a language writes them, best
+    /// first, after the interface's own.
+    pub han_families: fn(crate::han_fallback::HanLanguage) -> &'static [&'static str],
 }
 
 /// The composer finds a desktop's fonts itself.

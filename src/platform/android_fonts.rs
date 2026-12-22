@@ -8,7 +8,7 @@ use unicode_script::Script;
 pub(crate) static COMPOSER_FONTS: ComposerFonts = ComposerFonts {
     files: || vec![font_folder(std::env::var_os("ANDROID_ROOT"))],
     families,
-    han_family: |language| Some(han_family(language)),
+    han_families,
 };
 
 /// The folder the fontique system backend reads as well.
@@ -17,8 +17,9 @@ fn font_folder(root: Option<std::ffi::OsString>) -> PathBuf {
         .join("fonts")
 }
 
-/// The sans fonts Android names in fonts.xml. A phone maker's own come last,
-/// as every font does that no list names.
+/// The sans fonts Android names in fonts.xml, then Samsung's for Chinese,
+/// Japanese and Korean. A font that no list names is found last, by trying
+/// them all for each word.
 fn families(script: Script) -> &'static [&'static str] {
     match script {
         Script::Cyrillic | Script::Greek => &["Roboto", "Roboto Flex", "Noto Sans"],
@@ -41,21 +42,26 @@ fn families(script: Script) -> &'static [&'static str] {
         Script::Khmer => &["Noto Sans Khmer"],
         Script::Lao => &["Noto Sans Lao"],
         Script::Myanmar => &["Noto Sans Myanmar"],
-        Script::Hiragana | Script::Katakana => &["Noto Sans CJK JP"],
-        Script::Hangul => &["Noto Sans CJK KR"],
-        Script::Bopomofo => &["Noto Sans CJK TC"],
+        Script::Hiragana | Script::Katakana => &["Noto Sans CJK JP", "SEC CJK JP"],
+        Script::Hangul => han_families(HanLanguage::Korean),
+        Script::Bopomofo => &["Noto Sans CJK TC", "SEC CJK TC"],
         Script::Common => &["Roboto", "Noto Sans Symbols"],
         _ => &[],
     }
 }
 
-fn han_family(language: HanLanguage) -> &'static str {
+fn han_families(language: HanLanguage) -> &'static [&'static str] {
     match language {
-        HanLanguage::Simplified => "Noto Sans CJK SC",
-        HanLanguage::HongKong => "Noto Sans CJK HK",
-        HanLanguage::Traditional => "Noto Sans CJK TC",
-        HanLanguage::Japanese => "Noto Sans CJK JP",
-        HanLanguage::Korean => "Noto Sans CJK KR",
+        HanLanguage::Simplified => &["Noto Sans CJK SC", "SEC CJK SC"],
+        HanLanguage::HongKong => &["Noto Sans CJK HK", "SEC CJK TC"],
+        HanLanguage::Traditional => &["Noto Sans CJK TC", "SEC CJK TC"],
+        HanLanguage::Japanese => &["Noto Sans CJK JP", "SEC CJK JP"],
+        HanLanguage::Korean => &[
+            "Noto Sans CJK KR",
+            "One UI Sans KR VF",
+            "SamsungKorean_v2.0",
+            "SEC CJK KR",
+        ],
     }
 }
 
@@ -89,8 +95,20 @@ mod tests {
         );
         // After the families the interface uses, which another test sets.
         let han = fallback.script_fallback(Script::Han, "ja-JP");
-        let named = ["JP", "SC", "HK", "TC", "KR"].map(|name| format!("Noto Sans CJK {name}"));
-        let start = han.iter().position(|name| *name == named[0]).unwrap();
-        assert_eq!(han[start..start + 5], named);
+        let start = han.iter().position(|name| *name == "Noto Sans CJK JP");
+        let expected = [
+            "Noto Sans CJK JP",
+            "SEC CJK JP",
+            "Noto Sans CJK SC",
+            "SEC CJK SC",
+            "Noto Sans CJK HK",
+            "SEC CJK TC",
+            "Noto Sans CJK TC",
+            "Noto Sans CJK KR",
+            "One UI Sans KR VF",
+            "SamsungKorean_v2.0",
+            "SEC CJK KR",
+        ];
+        assert_eq!(han[start.unwrap()..][..expected.len()], expected);
     }
 }

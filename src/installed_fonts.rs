@@ -42,7 +42,8 @@ pub(crate) fn system_fonts() -> Database {
     if let Some(fonts) = crate::platform::composer_fonts() {
         let han = HanLanguage::FALLBACK_ORDER
             .iter()
-            .filter_map(|language| (fonts.han_family)(*language))
+            .flat_map(|language| (fonts.han_families)(*language))
+            .copied()
             .collect::<Vec<_>>();
         load_phone_fonts(&mut db, &(fonts.files)(), &han);
     }
@@ -309,7 +310,7 @@ mod tests {
     /// `text` from on a phone, or none where no face has it.
     fn phone_faces(
         db: &Database,
-        han: fn(HanLanguage) -> Option<&'static str>,
+        han: fn(HanLanguage) -> &'static [&'static str],
         text: &str,
         attrs: &cosmic_text::Attrs,
     ) -> Vec<Option<(String, Weight)>> {
@@ -318,7 +319,7 @@ mod tests {
         let phone = Box::leak(Box::new(crate::platform::ComposerFonts {
             files: Vec::new,
             families: |_| &[],
-            han_family: han,
+            han_families: han,
         }));
         let fallback =
             crate::han_fallback::ComposeFallback::with("en-US", Some(phone), &han_order([]));
@@ -367,7 +368,7 @@ mod tests {
         assert!(db.faces().all(|face| !face.monospaced));
 
         let faces = |text: &str, attrs: &Attrs| {
-            phone_faces(&db, |_| Some("Flectar Outline Test"), text, attrs)
+            phone_faces(&db, |_| &["Flectar Outline Test"], text, attrs)
         };
         let plain = Attrs::new().family(Family::Name(ui));
         for weight in [Weight::NORMAL, Weight::BOLD] {
@@ -424,7 +425,7 @@ mod tests {
         }
         let faces = |db: &Database, weight| {
             let attrs = cosmic_text::Attrs::new().weight(weight);
-            phone_faces(db, |_| Some("Noto Sans SC"), "漢字简体中文", &attrs)
+            phone_faces(db, |_| &["Noto Sans SC"], "漢字简体中文", &attrs)
         };
         let mut without = vec![None; 6];
         without[0] = Some(("Flectar Outline Test".to_owned(), Weight::BOLD));
@@ -434,6 +435,12 @@ mod tests {
         for weight in [Weight::NORMAL, Weight::BOLD] {
             let noto = Some(("Noto Sans SC".to_owned(), weight));
             assert_eq!(faces(&db, weight), vec![noto; 6]);
+            // Both have 漢. The list decides, also when a phone lacks its
+            // first family, so no search through every font is needed.
+            let attrs = cosmic_text::Attrs::new().weight(weight);
+            let listed = |_| -> &'static [&'static str] { &["Missing", "Flectar Outline Test"] };
+            let outline = Some(("Flectar Outline Test".to_owned(), weight));
+            assert_eq!(phone_faces(&db, listed, "漢", &attrs), [outline]);
         }
     }
 
