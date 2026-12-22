@@ -1006,6 +1006,26 @@ async fn the_calendars_sync_their_events_then_what_changes() {
 }
 
 #[tokio::test]
+async fn a_busy_server_is_asked_nothing_more_until_the_next_sync() {
+    let mailbox = Mailbox::new();
+    mailbox.add_folder_as("f-team", ROOT, "Team", "CalendarFolder", "IPF.Appointment");
+    let (_server, client) = start(&mailbox).await;
+    let (_dir, db, connection) = store().await;
+    let own = OwnAddresses::default();
+    let me = Me {
+        email: "me@example.test",
+        own: &own,
+    };
+    mailbox.refuse("SyncFolderItems", "ErrorServerBusy");
+    let error = sync_connection(&db, &client, &connection, &me, false)
+        .await
+        .expect_err("a busy server");
+    assert!(matches!(error, CoreError::RateLimited { .. }), "{error}");
+    assert_eq!(calendars(&db, connection.id).await.len(), 2);
+    assert_eq!(mailbox.requests("SyncFolderItems").len(), 1);
+}
+
+#[tokio::test]
 async fn a_new_listing_keeps_calendars_the_user_paused() {
     let mailbox = Mailbox::new();
     mailbox.add_folder_as("f-team", ROOT, "Team", "CalendarFolder", "IPF.Appointment");

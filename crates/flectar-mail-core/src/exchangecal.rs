@@ -135,9 +135,14 @@ pub(crate) async fn sync_connection(
                 synced.changed |= changed;
                 synced.add_new_events(fresh);
             }
-            Err(error @ (CoreError::NeedsReauth | CoreError::Offline | CoreError::Auth(_))) => {
-                return Err(signed_out(error));
-            }
+            // The other calendars share the sign-in, and how much the server
+            // takes from the mailbox before it asks to wait.
+            Err(
+                error @ (CoreError::NeedsReauth
+                | CoreError::Offline
+                | CoreError::Auth(_)
+                | CoreError::RateLimited { .. }),
+            ) => return Err(signed_out(error)),
             Err(error) => {
                 tracing::warn!("Exchange calendar {} sync failed: {error}", calendar.id);
                 let name = calendar.display_name.unwrap_or(calendar.url);
