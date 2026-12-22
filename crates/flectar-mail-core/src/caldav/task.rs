@@ -32,9 +32,6 @@ const MAX_ATTEMPTS: i64 = 8;
 /// first cycle after.
 const WAITING_RETRY_MS: i64 = 60_000;
 
-/// Finished calendar actions are kept this long, matching the mail store.
-const ACTION_HISTORY_MS: i64 = 7 * 24 * 60 * 60 * 1000;
-
 /// The kind of a queued answer to an invitation.
 pub const ANSWER_KIND: &str = "cal_answer";
 
@@ -890,7 +887,7 @@ impl Cycle<'_> {
                         }
                     }
                 }
-                gc_finished_actions(conn, now_ms() - ACTION_HISTORY_MS)
+                gc_finished_actions(conn, now_ms() - repo::actions::KEEP_FINISHED_MS)
             })
             .await
     }
@@ -2806,8 +2803,8 @@ mod tests {
     async fn gc_drops_old_finished_actions_without_reviving_resolved_failures() {
         let dir = tempfile::tempdir().unwrap();
         let db = Db::open_calendar(&dir.path().join("calendar.db")).unwrap();
-        let now = 30 * ACTION_HISTORY_MS;
-        let cutoff = now - ACTION_HISTORY_MS;
+        let now = 30 * repo::actions::KEEP_FINISHED_MS;
+        let cutoff = now - repo::actions::KEEP_FINISHED_MS;
         let old = cutoff - 1_000;
         let recent = cutoff + 1_000;
 

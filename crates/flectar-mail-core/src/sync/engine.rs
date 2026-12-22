@@ -2428,10 +2428,10 @@ async fn run_cycle(
         }
     }
 
-    // GC old finished actions (keep 7 days).
+    // GC old finished actions.
     let _ = ctx
         .db
-        .write(move |conn| repo::actions::gc(conn, now_ms() - 7 * 24 * 3600 * 1000))
+        .write(move |conn| repo::actions::gc(conn, now_ms() - repo::actions::KEEP_FINISHED_MS))
         .await;
 
     Ok(listed_new)
