@@ -25,7 +25,9 @@ macro_rules! sync_event_select {
             "description, attendees_json, join_url, url, rsvp_status, is_local, ",
             "calendar_id, rrule, starts_at, ends_at, all_day, status, method, ",
             "ical_uid, sequence, caldav_href, etag, ical_raw, deleted, chosen_reminders, ",
-            "edited_fields, server_raw, reminder_minutes ",
+            "edited_fields, server_raw, reminder_minutes, server_schedules, ",
+            "(SELECT url FROM calendars WHERE calendars.id = calendar_events.calendar_id) ",
+            "AS calendar_url ",
             "FROM calendar_events ",
             $tail
         )
@@ -82,6 +84,12 @@ pub struct SyncRow {
     pub chosen_reminders: Option<Vec<i64>>,
     /// The fields edited here that its calendar's server doesn't have yet.
     pub edited: EditedFields,
+    /// Its JMAP server is to tell the meeting's people of the change waiting
+    /// to go up, as decided when it was made (see [`note_server_schedules`]).
+    pub server_schedules: bool,
+    /// Its calendar is on Google, whose copies keep a formatted description
+    /// as HTML in DESCRIPTION (see [`crate::calendar::description_text`]).
+    pub on_google: bool,
 }
 
 fn sync_row(row: &Row) -> rusqlite::Result<SyncRow> {
@@ -96,6 +104,8 @@ fn sync_row(row: &Row) -> rusqlite::Result<SyncRow> {
         deleted: row.get::<_, i64>("deleted")? != 0,
         chosen_reminders: super::event_reminders::minutes_column(row.get("chosen_reminders")?),
         edited: EditedFields::from_bits(row.get("edited_fields")?),
+        server_schedules: row.get::<_, i64>("server_schedules")? != 0,
+        on_google: on_google(row.get("calendar_url")?),
     })
 }
 
@@ -1050,7 +1060,9 @@ pub fn message_link_of_remote(
 
 /// Upsert an event pulled from a CalDAV collection, keyed by (calendar_id,
 /// href), then by UID within that same collection (resource renames), with an
-/// unfiled UID fallback that adopts rows which arrived first as mail invites.
+/// unfiled UID fallback that adopts rows which arrived first as mail invites,
+/// or that a switch to a JMAP server handed over (see
+/// [`super::caldav::hand_over_calendar`]).
 /// A same-UID row in a different provider calendar is deliberately distinct.
 /// Rows with local unsynced edits (dirty/deleted) are never clobbered - the
 /// push path resolves them via If-Match.
@@ -1109,7 +1121,7 @@ pub fn upsert_remote(
                     sequence = ?13, rrule = ?14, tzid = ?15, starts_at = ?16,
                     ends_at = ?17, all_day = ?18, status = ?19,
                     url = CASE WHEN ?20 IS NULL AND url LIKE 'mid:%' THEN url ELSE ?20 END,
-                    reminder_minutes = ?21, server_raw = NULL
+                    reminder_minutes = ?21, server_raw = NULL, switched_to = NULL
                  WHERE id = ?1",
                 params![
                     id,
@@ -1318,6 +1330,7 @@ pub fn clear_dirty_set_etag(
         "UPDATE calendar_events SET
             dirty = CASE WHEN ?6 THEN 0 ELSE dirty END,
             edited_fields = CASE WHEN ?6 THEN 0 ELSE edited_fields END,
+            server_schedules = CASE WHEN ?6 THEN 0 ELSE server_schedules END,
             calendar_id = ?2, caldav_href = ?3, etag = COALESCE(?4, etag),
             ical_raw = CASE WHEN ?6 THEN ?5 ELSE COALESCE(?7, ical_raw) END,
             server_raw = CASE WHEN ?6 THEN NULL ELSE ?5 END
@@ -1338,12 +1351,16 @@ fn pushed_copy_matches(row: &SyncRow, pushed: &str) -> bool {
         return false;
     }
     let metadata = |raw: &str| {
-        let mut values = crate::calendar::parse_ics(raw)
+        let mut values = crate::calendar::parse_ics_on(raw, row.on_google)
             .into_iter()
             .filter(|event| event.uid == row.ical_uid)
             .map(|event| {
-                let details =
-                    crate::calendar::editor::read(raw, &row.ical_uid, event.recurrence_id_ms);
+                let details = crate::calendar::editor::read_on(
+                    raw,
+                    &row.ical_uid,
+                    event.recurrence_id_ms,
+                    row.on_google,
+                );
                 (
                     event.recurrence_id_ms,
                     event.description.filter(|text| !text.is_empty()),
@@ -1449,7 +1466,7 @@ pub fn take_copy(
         return Ok(None);
     }
     let event_id = row.event.id;
-    let events = crate::calendar::parse_ics(server);
+    let events = crate::calendar::parse_ics_on(server, row.on_google);
     let series = events
         .iter()
         .find(|event| event.recurrence_id_ms.is_none())
@@ -1795,6 +1812,46 @@ pub fn dirty_rows(conn: &Connection, account_id: i64) -> Result<Vec<SyncRow>> {
         .query_map(params![account_id], sync_row)?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     Ok(rows)
+}
+
+/// Edits of a collection's events from its server that never reached it,
+/// those of invitations from mail aside.
+pub fn unsent_edits(conn: &Connection, calendar_id: i64) -> Result<Vec<SyncRow>> {
+    let mut stmt = conn.prepare(sync_event_select!(
+        "WHERE calendar_id = ?1 AND dirty = 1 AND deleted = 0
+           AND caldav_href IS NOT NULL AND message_id IS NULL"
+    ))?;
+    let rows = stmt
+        .query_map(params![calendar_id], sync_row)?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(rows)
+}
+
+/// Notes whether the JMAP server of the event `event_id` is to tell the
+/// meeting's people of the change to it about to wait to go up, `server`
+/// (see [`crate::event_edit::server_schedules`]), until it went up (see
+/// [`clear_dirty_set_etag`]). An edit goes up with the edits waiting
+/// already, which keep being told of when they were to be, so that no one
+/// misses them, and a `deletion` goes up alone. Whether the server is to
+/// tell of what goes up.
+pub fn note_server_schedules(
+    conn: &Connection,
+    event_id: i64,
+    server: bool,
+    deletion: bool,
+) -> Result<bool> {
+    let noted = conn
+        .query_row(
+            "UPDATE calendar_events
+             SET server_schedules = CASE WHEN NOT ?3 AND (dirty = 1 OR deleted = 1)
+                                         THEN MAX(server_schedules, ?2) ELSE ?2 END
+             WHERE id = ?1
+             RETURNING server_schedules",
+            params![event_id, server, deletion],
+            |row| row.get::<_, bool>(0),
+        )
+        .optional()?;
+    Ok(noted.unwrap_or(false))
 }
 
 pub fn sync_row_for(conn: &Connection, event_id: i64) -> Result<Option<SyncRow>> {
@@ -2190,7 +2247,9 @@ pub(crate) fn reread_descriptions(conn: &Connection) -> Result<()> {
     loop {
         let rows = conn
             .prepare_cached(
-                "SELECT id, starts_at, description FROM calendar_events
+                "SELECT id, starts_at, description,
+                   (SELECT url FROM calendars WHERE calendars.id = calendar_events.calendar_id)
+                 FROM calendar_events
                  WHERE id > ?1 AND description IS NOT NULL AND ical_raw IS NOT NULL
                  ORDER BY id LIMIT 200",
             )?
@@ -2199,6 +2258,7 @@ pub(crate) fn reread_descriptions(conn: &Connection) -> Result<()> {
                     row.get::<_, i64>(0)?,
                     row.get::<_, i64>(1)?,
                     row.get::<_, String>(2)?,
+                    on_google(row.get(3)?),
                 ))
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -2206,7 +2266,7 @@ pub(crate) fn reread_descriptions(conn: &Connection) -> Result<()> {
             return Ok(());
         };
         after = last.0;
-        for (id, starts_at, description) in rows {
+        for (id, starts_at, description, google) in rows {
             // Only these need the server's copy read.
             if !crate::mime::description_is_html(&description) {
                 continue;
@@ -2214,10 +2274,10 @@ pub(crate) fn reread_descriptions(conn: &Connection) -> Result<()> {
             let raw: String = conn
                 .prepare_cached("SELECT ical_raw FROM calendar_events WHERE id = ?1")?
                 .query_row(params![id], |row| row.get(0))?;
-            let text = crate::calendar::description_text(description);
+            let text = crate::calendar::description_text(description, true);
             // The row is the whole event, or the one occurrence it stands
             // for, and says what the server's copy says.
-            let events = crate::calendar::parse_ics(&raw);
+            let events = crate::calendar::parse_ics_on(&raw, google);
             let read = events
                 .iter()
                 .find(|event| event.recurrence_id_ms.is_none())
@@ -2229,6 +2289,146 @@ pub(crate) fn reread_descriptions(conn: &Connection) -> Result<()> {
                     params![id, text],
                 )?;
             }
+        }
+    }
+}
+
+/// Whether a calendar at `url` is on Google, whose copies keep a formatted
+/// description as HTML in DESCRIPTION.
+fn on_google(url: Option<String>) -> bool {
+    url.is_some_and(|url| crate::caldav::google_calendar_id(&url).is_some())
+}
+
+/// Read again the descriptions that were read as HTML from copies Google
+/// did not write, on calendars not on Google, and from JMAP events, whose
+/// description is plain text unless its type says otherwise (RFC 8984
+/// section 4.2.3): as the plain text they are (RFC 5545 section 3.8.1.5),
+/// with the meeting link found in them. A description or link changed here
+/// since, sent or not, stays as it is.
+pub(crate) fn reread_plain_descriptions(conn: &Connection) -> Result<()> {
+    struct Stored {
+        id: i64,
+        starts_at: i64,
+        description: String,
+        join_url: Option<String>,
+        google: bool,
+    }
+    // The row is the whole event, or the one occurrence it stands for.
+    fn event_of(events: Vec<IcsEvent>, starts_at: i64) -> Option<IcsEvent> {
+        let index = events
+            .iter()
+            .position(|event| event.recurrence_id_ms.is_none())
+            .or_else(|| {
+                events
+                    .iter()
+                    .position(|event| event.starts_at_ms == starts_at)
+            })?;
+        events.into_iter().nth(index)
+    }
+    // A JMAP event's copy names the app, not Google, whatever product
+    // made the event (see `jmap::calendars`), so that its description reads
+    // as the plain text its type says it is.
+    let named_google: Vec<(i64, Option<String>, Option<String>)> = conn
+        .prepare(
+            "SELECT e.id, e.ical_raw, e.server_raw FROM calendar_events e
+               JOIN calendars c ON c.id = e.calendar_id
+               JOIN calendar_connections k ON k.id = c.connection_id
+             WHERE k.kind = 'jmap'
+               AND (e.ical_raw LIKE '%Google Calendar%' OR e.server_raw LIKE '%Google Calendar%')",
+        )?
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    for (id, ical_raw, server_raw) in named_google {
+        let ours = |raw: &Option<String>| {
+            raw.as_deref().map(|raw| {
+                crate::calendar::without_google_prod_id(raw, crate::jscalendar::PRODID)
+                    .unwrap_or_else(|| raw.to_owned())
+            })
+        };
+        conn.execute(
+            "UPDATE calendar_events SET ical_raw = ?2, server_raw = ?3 WHERE id = ?1",
+            params![id, ours(&ical_raw), ours(&server_raw)],
+        )?;
+    }
+    // And so does the copy of the server's event each row is settled from
+    // again, the server's own JSON staying as it sent it.
+    let server_copies: Vec<(i64, String)> = conn
+        .prepare(
+            "SELECT rowid, ical FROM jmap_calendar_events WHERE ical LIKE '%Google Calendar%'",
+        )?
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    for (rowid, ical) in server_copies {
+        if let Some(ours) =
+            crate::calendar::without_google_prod_id(&ical, crate::jscalendar::PRODID)
+        {
+            conn.execute(
+                "UPDATE jmap_calendar_events SET ical = ?2 WHERE rowid = ?1",
+                params![rowid, ours],
+            )?;
+        }
+    }
+    let mut after = 0;
+    loop {
+        let rows = conn
+            .prepare_cached(
+                // Only a copy with a character HTML reads apart could have
+                // read otherwise.
+                "SELECT id, starts_at, description, join_url,
+                   (SELECT url FROM calendars WHERE calendars.id = calendar_events.calendar_id)
+                 FROM calendar_events
+                 WHERE id > ?1 AND description IS NOT NULL AND ical_raw IS NOT NULL
+                   AND (instr(ical_raw, '&') > 0 OR instr(ical_raw, '<') > 0)
+                 ORDER BY id LIMIT 200",
+            )?
+            .query_map(params![after], |row| {
+                Ok(Stored {
+                    id: row.get(0)?,
+                    starts_at: row.get(1)?,
+                    description: row.get(2)?,
+                    join_url: row.get(3)?,
+                    google: on_google(row.get(4)?),
+                })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        let Some(last) = rows.last() else {
+            return Ok(());
+        };
+        after = last.id;
+        for row in rows {
+            let raw: String = conn
+                .prepare_cached("SELECT ical_raw FROM calendar_events WHERE id = ?1")?
+                .query_row(params![row.id], |r| r.get(0))?;
+            // A calendar on Google keeps them read as HTML.
+            if row.google {
+                continue;
+            }
+            let Some(now) = event_of(crate::calendar::parse_ics(&raw), row.starts_at) else {
+                continue;
+            };
+            if now.description.as_deref() == Some(row.description.as_str()) {
+                continue;
+            }
+            // As the copy read when every description that looked like HTML
+            // was read as HTML.
+            let Some(was) = event_of(
+                crate::calendar::parse_ics_as(&raw, Some(true)),
+                row.starts_at,
+            ) else {
+                continue;
+            };
+            if was.description.as_deref() != Some(row.description.as_str()) {
+                continue;
+            }
+            let join_url = if row.join_url == was.join_url {
+                now.join_url
+            } else {
+                row.join_url
+            };
+            conn.execute(
+                "UPDATE calendar_events SET description = ?2, join_url = ?3 WHERE id = ?1",
+                params![row.id, now.description, join_url],
+            )?;
         }
     }
 }
@@ -3542,7 +3742,8 @@ mod tests {
         let c = testutil::calendar_conn();
         let raw = |description: &str| {
             format!(
-                "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:a@example.com\r\nDTSTART:19700101T000005Z\r\n\
+                "BEGIN:VCALENDAR\r\nPRODID:-//Google Inc//Google Calendar 70.9054//EN\r\n\
+                 BEGIN:VEVENT\r\nUID:a@example.com\r\nDTSTART:19700101T000005Z\r\n\
                  DESCRIPTION:{description}\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
             )
         };
@@ -3588,6 +3789,290 @@ mod tests {
         // Read again, nothing changes.
         reread_descriptions(&c).unwrap();
         assert_eq!(descriptions(), once);
+    }
+
+    #[test]
+    fn plain_descriptions_read_as_html_are_read_again_as_written() {
+        let c = testutil::calendar_conn();
+        let raw = |prod_id: &str, summary: &str, description: &str| {
+            format!(
+                "BEGIN:VCALENDAR\r\nPRODID:{prod_id}\r\nBEGIN:VEVENT\r\nUID:a@example.com\r\n\
+                 DTSTART:19700101T000005Z\r\nSUMMARY:{summary}\r\n\
+                 DESCRIPTION:{description}\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+            )
+        };
+        let other = "-//Example Corp//Calendar//EN";
+        let google = "-//Google Inc//Google Calendar 70.9054//EN";
+        let written = "Discuss the <b>literal</b> syntax\\nUse &amp\\; here\\n\
+            https://zoom.us/j/123?pwd=a&amp\\;b=c";
+        let text = "Discuss the <b>literal</b> syntax\nUse &amp; here\n\
+            https://zoom.us/j/123?pwd=a&amp;b=c";
+        // As the copy read when anything that looked like HTML was HTML.
+        let as_html = "Discuss the literal syntax\nUse & here\nhttps://zoom.us/j/123?pwd=a&b=c";
+        // (description and meeting link as stored, summary, dirty, ical_raw)
+        let rows = [
+            // Read as HTML though Google did not write it.
+            (
+                as_html,
+                Some("https://zoom.us/j/123?pwd=a&b=c"),
+                "Syntax",
+                0,
+                raw(other, "Syntax", written),
+            ),
+            // The same, with another field's change here not yet sent.
+            (
+                as_html,
+                Some("https://zoom.us/j/123?pwd=a&b=c"),
+                "Renamed here",
+                1,
+                raw(other, "Renamed here", written),
+            ),
+            // Its description changed here, not yet sent.
+            (
+                "My own words",
+                None,
+                "Syntax",
+                1,
+                raw(other, "Syntax", written),
+            ),
+            // Google's HTML stays read as such.
+            (
+                as_html,
+                Some("https://zoom.us/j/123?pwd=a&b=c"),
+                "Syntax",
+                0,
+                raw(google, "Syntax", written),
+            ),
+            // Plain text read as such already.
+            ("a < b", None, "Maths", 0, raw(other, "Maths", "a < b")),
+        ];
+        for (description, join_url, summary, dirty, ical_raw) in &rows {
+            c.execute(
+                "INSERT INTO calendar_events
+                   (account_id, ical_uid, starts_at, summary, description, join_url, dirty, ical_raw)
+                 VALUES (1, 'a@example.com', 5000, ?1, ?2, ?3, ?4, ?5)",
+                params![summary, description, join_url, dirty, ical_raw],
+            )
+            .unwrap();
+        }
+        let stored = || {
+            c.prepare(
+                "SELECT description, join_url, summary, dirty FROM calendar_events ORDER BY id",
+            )
+            .unwrap()
+            .query_map([], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, Option<String>>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, i64>(3)?,
+                ))
+            })
+            .unwrap()
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .unwrap()
+        };
+        let link = |url: &str| Some(url.to_owned());
+        reread_plain_descriptions(&c).unwrap();
+        let once = stored();
+        assert_eq!(
+            once,
+            [
+                (
+                    text.to_owned(),
+                    link("https://zoom.us/j/123?pwd=a&amp;b=c"),
+                    "Syntax".to_owned(),
+                    0
+                ),
+                (
+                    text.to_owned(),
+                    link("https://zoom.us/j/123?pwd=a&amp;b=c"),
+                    "Renamed here".to_owned(),
+                    1
+                ),
+                ("My own words".to_owned(), None, "Syntax".to_owned(), 1),
+                (
+                    as_html.to_owned(),
+                    link("https://zoom.us/j/123?pwd=a&b=c"),
+                    "Syntax".to_owned(),
+                    0
+                ),
+                ("a < b".to_owned(), None, "Maths".to_owned(), 0),
+            ]
+        );
+        // Read again, nothing changes.
+        reread_plain_descriptions(&c).unwrap();
+        assert_eq!(stored(), once);
+
+        // A calendar on Google keeps its copies read as HTML, whatever their
+        // PRODID. A JMAP event's copy is plain text unless its type says
+        // otherwise, whatever product it names.
+        let on_google = seed_calendar_at(
+            &c,
+            "https://apidata.googleusercontent.com/caldav/v2/me%40gmail.com/events",
+            "Google",
+        );
+        c.execute(
+            "INSERT INTO calendar_connections (id, account_id, kind, base_url, remote_account_id)
+             VALUES (2, 1, 'jmap', 'https://jmap.example.com/', 'u1')",
+            [],
+        )
+        .unwrap();
+        c.execute(
+            "INSERT INTO calendars (account_id, connection_id, url) VALUES (1, 2, 'jmap:a')",
+            [],
+        )
+        .unwrap();
+        let on_jmap = c.last_insert_rowid();
+        for (calendar, ical_raw) in [
+            (on_google, raw(other, "Syntax", written)),
+            (on_jmap, raw(google, "Syntax", written)),
+        ] {
+            c.execute(
+                "INSERT INTO calendar_events
+                   (account_id, ical_uid, starts_at, summary, description, calendar_id, ical_raw)
+                 VALUES (1, 'a@example.com', 5000, 'Syntax', ?1, ?2, ?3)",
+                params![as_html, calendar, ical_raw],
+            )
+            .unwrap();
+        }
+        reread_plain_descriptions(&c).unwrap();
+        let after: Vec<String> = stored()[rows.len()..]
+            .iter()
+            .map(|(description, ..)| description.clone())
+            .collect();
+        assert_eq!(after, [as_html, text]);
+        // Its copy names the app now, as a JMAP event's stored since, so
+        // the editor and every later read take it as plain text too, as does
+        // one with nothing that reads apart as HTML.
+        c.execute(
+            "INSERT INTO calendar_events
+               (account_id, ical_uid, starts_at, summary, description, calendar_id,
+                ical_raw, server_raw)
+             VALUES (1, 'b@example.com', 5000, 'Lines', 'One\nTwo', ?1, ?2, ?2)",
+            params![on_jmap, raw(google, "Lines", "One\\nTwo")],
+        )
+        .unwrap();
+        // The copy of the server's event such a row is settled from again.
+        c.execute(
+            "INSERT INTO jmap_calendar_events
+               (connection_id, remote_id, uid, calendar_ids, object, ical)
+             VALUES (2, 'e1', 'a@example.com', '[\"a\"]', '{}', ?1)",
+            [raw(google, "Syntax", written)],
+        )
+        .unwrap();
+        reread_plain_descriptions(&c).unwrap();
+        let server_copy: String = c
+            .query_row("SELECT ical FROM jmap_calendar_events", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert_eq!(
+            server_copy,
+            raw(crate::jscalendar::PRODID, "Syntax", written)
+        );
+        let copies: Vec<(String, Option<String>)> = c
+            .prepare("SELECT ical_raw, server_raw FROM calendar_events WHERE calendar_id = ?1")
+            .unwrap()
+            .query_map([on_jmap], |row| Ok((row.get(0)?, row.get(1)?)))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        assert_eq!(copies.len(), 2);
+        for (ical_raw, server_raw) in &copies {
+            for copy in std::iter::once(ical_raw).chain(server_raw) {
+                assert!(!copy.contains("Google"), "{copy}");
+                assert!(
+                    copy.starts_with(&format!(
+                        "BEGIN:VCALENDAR\r\nPRODID:{}\r\n",
+                        crate::jscalendar::PRODID
+                    )),
+                    "{copy}"
+                );
+            }
+        }
+        let shown = crate::calendar::editor::read(&copies[0].0, "a@example.com", None);
+        assert_eq!(shown.html, None);
+        assert_eq!(
+            crate::calendar::parse_ics(&copies[0].0)[0]
+                .description
+                .as_deref(),
+            Some(text)
+        );
+        let again = stored();
+        reread_plain_descriptions(&c).unwrap();
+        assert_eq!(stored(), again);
+
+        // And the copies read so from now on.
+        for (.., ical_raw) in &rows[..2] {
+            assert_eq!(
+                crate::calendar::parse_ics(ical_raw)[0]
+                    .description
+                    .as_deref(),
+                Some(text)
+            );
+        }
+    }
+
+    #[test]
+    fn a_row_knows_its_calendar_is_on_google() {
+        let c = testutil::calendar_conn();
+        let other = seed_calendar(&c);
+        let google = seed_calendar_at(
+            &c,
+            "https://apidata.googleusercontent.com/caldav/v2/me%40gmail.com/events",
+            "Google",
+        );
+        let on_google = |calendar: Option<i64>| {
+            c.execute(
+                "INSERT INTO calendar_events (account_id, ical_uid, starts_at, calendar_id)
+                 VALUES (1, 'a@example.com', 5000, ?1)",
+                params![calendar],
+            )
+            .unwrap();
+            sync_row_for(&c, c.last_insert_rowid())
+                .unwrap()
+                .unwrap()
+                .on_google
+        };
+        assert!(on_google(Some(google)));
+        assert!(!on_google(Some(other)));
+        assert!(!on_google(None));
+    }
+
+    #[test]
+    fn an_invitation_keeps_its_description_as_the_producer_means_it() {
+        let c = testutil::calendar_conn();
+        let invitation = |prod_id: &str, uid: &str| {
+            format!(
+                "BEGIN:VCALENDAR\r\nPRODID:{prod_id}\r\nMETHOD:REQUEST\r\nBEGIN:VEVENT\r\n\
+                 UID:{uid}\r\nSEQUENCE:0\r\nDTSTAMP:20261101T080000Z\r\n\
+                 DTSTART:20261102T090000Z\r\nDTEND:20261102T100000Z\r\nSUMMARY:Syntax\r\n\
+                 DESCRIPTION:Discuss the <b>literal</b> syntax\\nUse &amp\\; here\r\n\
+                 ORGANIZER:mailto:alice@test.dev\r\nATTENDEE:mailto:me@test.dev\r\n\
+                 END:VEVENT\r\nEND:VCALENDAR\r\n"
+            )
+        };
+        // Plain text, as RFC 5545 has it, from another producer.
+        apply(
+            &c,
+            90,
+            &invitation("-//Example Corp//Calendar//EN", "plain@test"),
+        );
+        assert_eq!(
+            for_message(&c, 90).unwrap()[0].description.as_deref(),
+            Some("Discuss the <b>literal</b> syntax\nUse &amp; here")
+        );
+        // Google's HTML, from Google.
+        apply(
+            &c,
+            91,
+            &invitation("-//Google Inc//Google Calendar 70.9054//EN", "google@test"),
+        );
+        assert_eq!(
+            for_message(&c, 91).unwrap()[0].description.as_deref(),
+            Some("Discuss the literal syntax\nUse & here")
+        );
     }
 
     #[test]
@@ -3721,6 +4206,52 @@ mod tests {
         );
         clear_dirty_set_etag(&c, id, rows[0].sequence, cal, "graph-id", None, &newer_body).unwrap();
         assert!(dirty_rows(&c, 1).unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_change_waiting_is_the_servers_to_tell_of_if_any_edit_in_it_is() {
+        let c = testutil::calendar_conn();
+        let cal = seed_calendar(&c);
+        let id = insert_local(
+            &c,
+            1,
+            Some(cal),
+            "u1@flectar-mail",
+            "Planning",
+            None,
+            None,
+            None,
+            None,
+            "me@test.dev",
+            &[],
+            5_000,
+            6_000,
+            false,
+        )
+        .unwrap();
+        let schedules = |c: &Connection| sync_row_for(c, id).unwrap().unwrap().server_schedules;
+        let edit = |c: &Connection, server: bool| note_server_schedules(c, id, server, false);
+        // With nothing waiting, as the edit says.
+        assert!(edit(&c, true).unwrap());
+        assert!(!edit(&c, false).unwrap());
+        // While a change waits, its edits add up.
+        mark_dirty(&c, id).unwrap();
+        assert!(!edit(&c, false).unwrap());
+        assert!(edit(&c, true).unwrap());
+        assert!(edit(&c, false).unwrap());
+        // Once the server has it, the next is told apart.
+        let row = sync_row_for(&c, id).unwrap().unwrap();
+        let body = crate::caldav::push::build_put_body(&row, None);
+        clear_dirty_set_etag(&c, id, row.sequence, cal, "jmap-id", None, &body).unwrap();
+        assert!(!schedules(&c));
+        // A deletion goes alone, as it says, whatever was to go before it.
+        edit(&c, true).unwrap();
+        mark_dirty(&c, id).unwrap();
+        mark_deleted(&c, id).unwrap();
+        assert!(!note_server_schedules(&c, id, false, true).unwrap());
+        assert!(note_server_schedules(&c, id, true, true).unwrap());
+        assert!(schedules(&c));
+        assert!(!note_server_schedules(&c, id + 1, true, false).unwrap());
     }
 
     #[test]

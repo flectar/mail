@@ -1,4 +1,4 @@
-import { abilityAccessCtrl, common, ConfigurationConstant, PermissionRequestResult, Permissions, Want } from '@kit.AbilityKit';
+import { abilityAccessCtrl, bundleManager, common, ConfigurationConstant, PermissionRequestResult, Permissions, Want } from '@kit.AbilityKit';
 import { accessibility } from '@kit.AccessibilityKit';
 import { BusinessError, deviceInfo, pasteboard } from '@kit.BasicServicesKit';
 import { fileIo, fileUri, picker, statfs } from '@kit.CoreFileKit';
@@ -6,11 +6,14 @@ import { inputMethod } from '@kit.IMEKit';
 import { image } from '@kit.ImageKit';
 import { i18n } from '@kit.LocalizationKit';
 import { notificationManager } from '@kit.NotificationKit';
+import { workScheduler } from '@kit.BackgroundTasksKit';
 import { preferences } from '@kit.ArkData';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { window } from '@kit.ArkUI';
 import { util } from '@kit.ArkTS';
+import { copyFileBounded } from './FileStaging';
 import { scanQr as scanWithKit } from './ScanQr';
+import { keepMailtoLink, MAILTO_LINKS } from '../common/MailtoLinks';
 import { publishNotification, setBadge, withdrawNotifications } from '../common/NotificationPublisher';
 
 const LOG_TAG = 'FlectarOhos';
@@ -63,10 +66,12 @@ interface FlectarBridge {
   notify: (request: string) => void;
   withdrawNotifications: (ids: string) => void;
   setBadge: (count: number) => void;
+  checksWanted: (wanted: boolean) => void;
   withdrawPrivacyConsent: () => void;
   requestNotificationPermission: () => void;
   openNotificationSettings: () => void;
   setAppPreferredLanguage: (language: string) => void;
+  setAppIcon: (icon: string) => void;
 }
 
 interface ImeCursor {
@@ -79,6 +84,7 @@ interface ImeCursor {
 interface StagedFile {
   path: string;
   name: string;
+  size: number;
 }
 
 // The exports of the native XComponent module (`onLoad` hands them over).
@@ -98,6 +104,9 @@ interface FlectarNativeModule {
     imagePath: string) => void;
   setNotificationAvailability?: (state: number) => void;
   notificationResponse?: (payload: string, openOnly: boolean) => void;
+  mailtoLink?: (uri: string) => void;
+  oauthRedirect?: (uri: string) => void;
+  appSetActive?: (active: boolean) => void;
 }
 
 @Entry
@@ -120,6 +129,13 @@ struct Index {
   private pendingImePassword: boolean | undefined = undefined;
   private pendingImeReason: inputMethod.RequestKeyboardReason | undefined = undefined;
   private observedWindow: window.Window | undefined = undefined;
+  // The app is in front of the user. The ability and window lifecycle both
+  // report it; the native side uses it for permission prompts and checks.
+  private pageActive: boolean = false;
+  private setAppActive(active: boolean): void {
+    this.pageActive = active;
+    this.nativeModule?.appSetActive?.(active);
+  }
   // Moving the window moves the surface on the screen without a layout pass.
   private windowRectHandler = (_options: window.RectChangeOptions): void => {
     this.applyImeCursor();
@@ -128,11 +144,28 @@ struct Index {
     if (type === window.WindowEventType.WINDOW_ACTIVE) {
       this.imeReattachTried = false;
       this.reattachIme();
+      this.setAppActive(true);
       this.refreshNotificationAvailability();
+    } else if (type === window.WindowEventType.WINDOW_INACTIVE
+      || type === window.WindowEventType.WINDOW_HIDDEN) {
+      this.setAppActive(false);
     }
   };
+  private appForegroundHandler: () => void = (): void => {
+    this.setAppActive(true);
+    this.refreshNotificationAvailability();
+  };
   private appBackgroundHandler: () => void = (): void => {
+    this.setAppActive(false);
     this.nativeModule?.suspendPreview?.();
+  };
+  private oauthRedirectHandler = (uri: string): void => {
+    if (this.nativeModule?.oauthRedirect !== undefined) {
+      AppStorage.setOrCreate('flectarOAuthRedirect', '');
+      this.nativeModule.oauthRedirect(uri);
+    } else {
+      AppStorage.setOrCreate('flectarOAuthRedirect', uri);
+    }
   };
   private notificationResponseHandler = (payload: string, openOnly?: boolean): void => {
     // Only the ability's word lets a payload act; anything else only opens,
@@ -151,9 +184,32 @@ struct Index {
       AppStorage.setOrCreate('flectarNotificationOpenOnly', only);
     }
   };
+  private mailtoHandler: (uri: string) => void = (uri: string): void => {
+    // A mailto: link from the system, already while the app was running.
+    // Take the matching queued copy so a later page load doesn't replay it.
+    const queued = AppStorage.get<string[]>(MAILTO_LINKS) ?? [];
+    const index = queued.indexOf(uri);
+    if (index >= 0) {
+      const next = queued.slice();
+      next.splice(index, 1);
+      AppStorage.setOrCreate(MAILTO_LINKS, next);
+    }
+    if (this.nativeModule?.mailtoLink !== undefined) {
+      hilog.info(0x0000, LOG_TAG, 'mailto link handed to native');
+      this.nativeModule.mailtoLink(uri);
+    } else {
+      // The page is still waiting for the XComponent module; keep the link
+      // until the native module is ready.
+      keepMailtoLink(uri);
+    }
+  };
   private memoryLevelHandler: (level: number) => void = (level: number): void => {
     this.nativeModule?.memoryLevel?.(level);
   };
+  // The alternate icon Settings chose last ('' for the primary icon), and
+  // whether a switch is under way.
+  private wantedAppIcon: string = '';
+  private switchingAppIcon: boolean = false;
   // Animation reduction in the accessibility settings, which apps can read
   // from API 23.
   private reduceMotionHandler: (reduced: boolean) => void = (reduced: boolean): void => {
@@ -176,9 +232,12 @@ struct Index {
     try {
       const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
       AppStorage.setOrCreate('flectarColorMode', context.config.colorMode ?? -1);
+      context.eventHub.on('flectarForeground', this.appForegroundHandler);
       context.eventHub.on('flectarBackground', this.appBackgroundHandler);
       context.eventHub.on('flectarMemoryLevel', this.memoryLevelHandler);
       context.eventHub.on('flectarNotificationPayload', this.notificationResponseHandler);
+      context.eventHub.on('flectarMailtoLink', this.mailtoHandler);
+      context.eventHub.on('flectarOAuthRedirect', this.oauthRedirectHandler);
     } catch (error) {
       hilog.error(0x0000, LOG_TAG, 'could not read the system color mode: %{public}s',
         (error as BusinessError).message);
@@ -202,10 +261,12 @@ struct Index {
     this.applySystemColorScheme(this.colorMode);
     this.applyReduceMotion();
     this.observeWindow();
+    this.setAppActive(true);
     this.refreshNotificationAvailability();
   }
 
   onPageHide(): void {
+    this.setAppActive(false);
     this.nativeModule?.suspendPreview?.();
   }
 
@@ -229,9 +290,12 @@ struct Index {
     }
     try {
       const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
+      context.eventHub.off('flectarForeground', this.appForegroundHandler);
       context.eventHub.off('flectarBackground', this.appBackgroundHandler);
       context.eventHub.off('flectarMemoryLevel', this.memoryLevelHandler);
       context.eventHub.off('flectarNotificationPayload', this.notificationResponseHandler);
+      context.eventHub.off('flectarMailtoLink', this.mailtoHandler);
+      context.eventHub.off('flectarOAuthRedirect', this.oauthRedirectHandler);
     } catch (error) {
       hilog.error(0x0000, LOG_TAG, 'background listener cleanup failed: %{public}s',
         (error as BusinessError).message);
@@ -735,6 +799,9 @@ struct Index {
       setBadge: (count: number): void => {
         this.setBadge(count);
       },
+      checksWanted: (wanted: boolean): void => {
+        this.checksWanted(wanted);
+      },
       withdrawPrivacyConsent: (): void => {
         this.withdrawPrivacy();
       },
@@ -747,12 +814,101 @@ struct Index {
       setAppPreferredLanguage: (language: string): void => {
         this.updateAppPreferredLanguage(language);
       },
+      setAppIcon: (icon: string): void => {
+        this.applyAppIcon(icon);
+      },
     });
     this.applySystemColorScheme(this.colorMode);
     this.applyReduceMotion();
     this.observeWindow();
     this.refreshNotificationAvailability();
     this.deliverPendingNotification();
+    this.deliverPendingMailto();
+    this.deliverPendingOAuthRedirect();
+    this.nativeModule?.appSetActive?.(this.pageActive);
+  }
+
+  // Mailto links that arrived before the XComponent installed the bridge
+  // wait in order; hand them all over now that the native module is ready.
+  private deliverPendingMailto(): void {
+    const pending = AppStorage.get<string[]>(MAILTO_LINKS);
+    if (pending === undefined || pending.length === 0) {
+      return;
+    }
+    if (this.nativeModule?.mailtoLink === undefined) {
+      return;
+    }
+    AppStorage.setOrCreate(MAILTO_LINKS, []);
+    for (const uri of pending) {
+      hilog.info(0x0000, LOG_TAG, 'pending mailto link handed to native');
+      this.nativeModule.mailtoLink(uri);
+    }
+  }
+
+  // The icon picker in Settings sends the icon's stable name; the system
+  // wants the alternate icon name from app.json5, or an empty name for the
+  // primary orange icon.
+  private applyAppIcon(icon: string): void {
+    this.wantedAppIcon = icon === '' || icon === 'orange' ? '' : icon;
+    if (!this.switchingAppIcon) {
+      this.switchAppIcon().catch((error: BusinessError): void => {
+        hilog.error(0x0000, LOG_TAG, 'app icon switch failed: %{public}s', error.message);
+      });
+    }
+  }
+
+  // Bring the system's icon to the one Settings chose last, one call at a
+  // time, since the system may apply calls made together in either order.
+  // It sets and announces an icon again even when it already shows it, as
+  // the replay at every start would, so it is asked only for a different one.
+  private async switchAppIcon(): Promise<void> {
+    if (deviceInfo.sdkApiVersion < 26
+      || typeof bundleManager.setAlternateIcon !== 'function') {
+      hilog.warn(0x0000, LOG_TAG, 'alternate app icons need API 26');
+      return;
+    }
+    this.switchingAppIcon = true;
+    try {
+      // Undefined when the system didn't say, so the icon is set anyway.
+      let shown: string | undefined = undefined;
+      try {
+        const icons = await bundleManager.getAlternateIcons();
+        shown = '';
+        for (const info of icons) {
+          if (info.enabled) {
+            shown = info.iconName;
+          }
+        }
+      } catch (error) {
+        hilog.warn(0x0000, LOG_TAG, 'could not read the app icon: %{public}d',
+          (error as BusinessError).code);
+      }
+      while (shown !== this.wantedAppIcon) {
+        const wanted = this.wantedAppIcon;
+        try {
+          await bundleManager.setAlternateIcon(wanted);
+          shown = wanted;
+          hilog.info(0x0000, LOG_TAG, 'app icon set: %{public}s',
+            wanted.length > 0 ? wanted : 'orange');
+        } catch (error) {
+          const failure = error as BusinessError;
+          if (wanted.length === 0 && failure.code === 17700309) {
+            // No alternate icon was enabled, so the primary one shows.
+            shown = '';
+          } else {
+            hilog.error(0x0000, LOG_TAG, 'app icon switch failed: %{public}d %{public}s',
+              failure.code, failure.message);
+            if (wanted === this.wantedAppIcon) {
+              return;
+            }
+            // Settings chose another icon meanwhile; try that one.
+            shown = undefined;
+          }
+        }
+      }
+    } finally {
+      this.switchingAppIcon = false;
+    }
   }
 
   // A notification that launched the app arrives before the XComponent has
@@ -766,6 +922,16 @@ struct Index {
     AppStorage.setOrCreate('flectarNotificationPayload', '');
     AppStorage.setOrCreate('flectarNotificationOpenOnly', true);
     this.nativeModule?.notificationResponse?.(pending, openOnly);
+  }
+
+  // A browser sign-in that returned while the page was still loading.
+  private deliverPendingOAuthRedirect(): void {
+    const pending = AppStorage.get<string>('flectarOAuthRedirect');
+    if (pending === undefined || pending.length === 0) {
+      return;
+    }
+    AppStorage.setOrCreate('flectarOAuthRedirect', '');
+    this.nativeModule?.oauthRedirect?.(pending);
   }
 
   private reportBridgeResult(
@@ -1033,8 +1199,8 @@ struct Index {
         this.reportBridgeResult(requestId, '', '', '');
         return;
       }
-      await this.checkSpace(context, uris, SINGLE_DOCUMENT_LIMIT);
-      const staged = await this.stageCopy(context, uris[0]);
+      const budget = await this.checkSpace(context, uris, SINGLE_DOCUMENT_LIMIT);
+      const staged = await this.stageCopy(context, uris[0], budget);
       hilog.info(0x0000, LOG_TAG, 'picker imported a document (%{public}d picked)', uris.length);
       if (!this.reportBridgeResult(requestId, staged.path, staged.name, '')) {
         // The native request timed out or was cancelled while the picker was
@@ -1084,9 +1250,11 @@ struct Index {
         this.reportBridgeResult(requestId, '', '', '');
         return;
       }
-      await this.checkSpace(context, uris, Number.MAX_SAFE_INTEGER);
+      let remaining = await this.checkSpace(context, uris, Number.MAX_SAFE_INTEGER);
       for (const uri of uris) {
-        staged.push(await this.stageCopy(context, uri));
+        const file = await this.stageCopy(context, uri, remaining);
+        staged.push(file);
+        remaining -= file.size;
       }
       const result = this.reportBridgeResult(requestId, JSON.stringify(staged), '', '');
       if (!result) {
@@ -1683,6 +1851,39 @@ struct Index {
     setBadge(count);
   }
 
+  // Start or stop the deferred task the host runs for new mail. The system
+  // decides the exact time; the request asks for a check about every twenty
+  // minutes, persisted across restarts, on any network.
+  private checksWanted(wanted: boolean): void {
+    try {
+      const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
+      const work: workScheduler.WorkInfo = {
+        workId: 1001,
+        bundleName: context.abilityInfo.bundleName,
+        abilityName: 'WorkSchedulerAbility',
+        isPersisted: true,
+        isRepeat: true,
+        repeatCycleTime: 20 * 60 * 1000,
+        networkType: workScheduler.NetworkType.NETWORK_TYPE_ANY,
+      };
+      if (wanted) {
+        workScheduler.startWork(work);
+        hilog.info(0x0000, LOG_TAG, 'background check scheduled');
+      } else {
+        workScheduler.stopWork(work, true);
+        hilog.info(0x0000, LOG_TAG, 'background check stopped');
+      }
+    } catch (error) {
+      const failure = error as BusinessError;
+      if (failure.message.includes('already added')) {
+        hilog.info(0x0000, LOG_TAG, 'background check already scheduled');
+      } else {
+        hilog.error(0x0000, LOG_TAG, 'background check scheduling failed: %{public}s',
+          failure.message);
+      }
+    }
+  }
+
   // Copy a picked (URI-granted) file into the app cache so native code never
   // touches provider URIs.
   /**
@@ -1711,11 +1912,12 @@ struct Index {
     return raw;
   }
 
-  // Check the picked documents' sizes before anything is copied: their total
-  // against `maxBytes`, and against the free space, which a copy never takes
-  // below the reserve.
+  // Check the picked documents' reported sizes before anything is copied:
+  // their total against `maxBytes`, and against the free space, which a copy
+  // never takes below the reserve. Returns the most the actual copy may take,
+  // since a provider can report less than it streams.
   private async checkSpace(
-    context: common.UIAbilityContext, uris: string[], maxBytes: number): Promise<void> {
+    context: common.UIAbilityContext, uris: string[], maxBytes: number): Promise<number> {
     let total = 0;
     for (const uri of uris) {
       const file = await fileIo.open(uri, fileIo.OpenMode.READ_ONLY);
@@ -1728,12 +1930,15 @@ struct Index {
     if (total > maxBytes) {
       throw new Error('File exceeds the transfer limit.');
     }
-    if (total + FREE_SPACE_RESERVE > await statfs.getFreeSize(context.cacheDir)) {
+    const free = await statfs.getFreeSize(context.cacheDir);
+    if (total + FREE_SPACE_RESERVE > free) {
       throw new Error('There is not enough free space on this device.');
     }
+    return Math.min(maxBytes, Math.max(0, free - FREE_SPACE_RESERVE));
   }
 
-  private async stageCopy(context: common.UIAbilityContext, uri: string): Promise<StagedFile> {
+  private async stageCopy(
+    context: common.UIAbilityContext, uri: string, maxBytes: number): Promise<StagedFile> {
     const directory = `${context.cacheDir}/imports`;
     try {
       await fileIo.mkdir(directory, true);
@@ -1757,16 +1962,16 @@ struct Index {
         ? raw.substring(dot).replace(/[^A-Za-z0-9.]/g, '').substring(0, 12)
         : '';
       const destination = `${directory}/import-${util.generateRandomUUID(true)}${extension}`;
-      const target = await fileIo.open(
-        destination,
-        fileIo.OpenMode.READ_WRITE | fileIo.OpenMode.CREATE | fileIo.OpenMode.TRUNC,
-      );
       try {
-        await fileIo.copyFile(source.fd, target.fd);
-      } finally {
-        await fileIo.close(target);
+        const size = await copyFileBounded(source.fd, destination, maxBytes);
+        return { path: destination, name: raw, size };
+      } catch (error) {
+        await fileIo.unlink(destination).catch((unlinkError: BusinessError): void => {
+          hilog.info(0x0000, LOG_TAG, 'could not remove partial import: %{public}s',
+            unlinkError.message ?? String(unlinkError));
+        });
+        throw new Error((error as BusinessError).message ?? String(error));
       }
-      return { path: destination, name: raw };
     } finally {
       await fileIo.close(source);
     }

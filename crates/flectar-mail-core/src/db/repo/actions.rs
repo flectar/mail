@@ -251,6 +251,32 @@ pub fn due_calendar(
     Ok(rows)
 }
 
+/// Due actions of the kind `kind` in every account, oldest first.
+pub fn due_kind(conn: &Connection, kind: &str, now: i64, limit: i64) -> Result<Vec<PendingAction>> {
+    let mut stmt = conn.prepare(
+        "SELECT id, account_id, kind, message_id, thread_id, payload, state,
+                attempts, not_before, created_at
+         FROM pending_actions
+         WHERE kind = ?1 AND state = 'pending' AND (not_before IS NULL OR not_before <= ?2)
+         ORDER BY created_at ASC, id ASC LIMIT ?3",
+    )?;
+    let rows = stmt
+        .query_map(params![kind, now, limit], from_row)?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(rows)
+}
+
+/// Whether an action of the kind `kind` is due in the account `account_id`.
+pub fn has_due_kind(conn: &Connection, account_id: i64, kind: &str, now: i64) -> Result<bool> {
+    Ok(conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM pending_actions
+                        WHERE account_id = ?1 AND kind = ?2 AND state = 'pending'
+                          AND (not_before IS NULL OR not_before <= ?3))",
+        params![account_id, kind, now],
+        |row| row.get(0),
+    )?)
+}
+
 /// How many of these actions are still to be tried, or being tried: waiting
 /// without an error from an earlier try, or in flight. One that is gone
 /// counts as tried.
@@ -506,12 +532,13 @@ pub fn waiting_occurrences(conn: &Connection, account_id: i64) -> Result<Vec<ser
 /// The messages the actions `ids` act on, each once.
 pub fn message_ids(conn: &Connection, ids: &[i64]) -> Result<Vec<i64>> {
     let mut statement = conn.prepare("SELECT message_id FROM pending_actions WHERE id = ?1")?;
+    let mut seen = std::collections::HashSet::new();
     let mut messages = Vec::new();
     for &id in ids {
         let message: Option<Option<i64>> =
             statement.query_row([id], |row| row.get(0)).optional()?;
         if let Some(Some(message)) = message
-            && !messages.contains(&message)
+            && seen.insert(message)
         {
             messages.push(message);
         }
@@ -576,13 +603,15 @@ pub fn try_claim(conn: &Connection, id: i64) -> Result<bool> {
         )
         .optional()?
         .unwrap_or(false);
+    // A device-sync claim or an older due snapshot cannot grant permission.
     if send
         && conn.execute(
             "UPDATE pending_actions SET not_before = ?2
-             WHERE id = ?1 AND state = 'pending' AND EXISTS (
-               SELECT 1 FROM synced_sends s
-               WHERE s.action_id = ?1
-                 AND NOT (s.state = 'scheduled' AND COALESCE(s.may_send_until, 0) > ?3))",
+             WHERE id = ?1 AND state = 'pending' AND (
+               json_extract(payload, '$.needsSendPermission') IS NOT NULL OR EXISTS (
+                 SELECT 1 FROM synced_sends s
+                 WHERE s.action_id = ?1
+                   AND NOT (s.state = 'scheduled' AND COALESCE(s.may_send_until, 0) > ?3)))",
             params![id, HELD, now_ms().saturating_add(CLAIM_MARGIN_MS)],
         )? > 0
     {

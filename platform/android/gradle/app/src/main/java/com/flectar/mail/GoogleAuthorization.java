@@ -1,5 +1,6 @@
 package com.flectar.mail;
 
+import android.accounts.Account;
 import android.content.Context;
 import android.os.Handler;
 import android.os.Looper;
@@ -7,6 +8,8 @@ import android.os.Looper;
 import com.google.android.gms.auth.api.identity.AuthorizationRequest;
 import com.google.android.gms.auth.api.identity.AuthorizationResult;
 import com.google.android.gms.auth.api.identity.Identity;
+import com.google.android.gms.common.api.ApiException;
+import com.google.android.gms.common.api.CommonStatusCodes;
 import com.google.android.gms.common.api.Scope;
 
 import java.util.ArrayList;
@@ -26,17 +29,36 @@ final class GoogleAuthorization {
             long expiresInSeconds,
             String error);
 
+    /** The Google account type on Android. */
+    private static final String GOOGLE_ACCOUNT_TYPE = "com.google";
+
+    /**
+     * A request for `requestedScopes` for the Google account named
+     * `accountName`, and for no other. With no name, the person picks the
+     * account: otherwise Play services answers for the account it already
+     * authorized this app with, and a second account could never be added.
+     */
+    static AuthorizationRequest buildRequest(String[] requestedScopes, String accountName) {
+        List<Scope> scopes = new ArrayList<>(requestedScopes.length);
+        for (String scope : requestedScopes) {
+            scopes.add(new Scope(scope));
+        }
+        AuthorizationRequest.Builder builder = AuthorizationRequest.builder()
+                .setRequestedScopes(scopes);
+        if (accountName != null && !accountName.isEmpty()) {
+            builder.setAccount(new Account(accountName, GOOGLE_ACCOUNT_TYPE));
+        } else {
+            builder.setPrompt(AuthorizationRequest.Prompt.SELECT_ACCOUNT);
+        }
+        return builder.build();
+    }
+
     /** Called from Rust. Returns at once; Play Services answers later. */
-    static void authorize(Context context, String[] requestedScopes, long requestId) {
+    static void authorize(
+            Context context, String[] requestedScopes, String accountName, long requestId) {
         new Handler(Looper.getMainLooper()).post(() -> {
-            List<Scope> scopes = new ArrayList<>(requestedScopes.length);
-            for (String scope : requestedScopes) {
-                scopes.add(new Scope(scope));
-            }
-            AuthorizationRequest request = AuthorizationRequest.builder()
-                    .setRequestedScopes(scopes)
-                    .build();
             try {
+                AuthorizationRequest request = buildRequest(requestedScopes, accountName);
                 Identity.getAuthorizationClient(context)
                         .authorize(request)
                         .addOnSuccessListener(result -> deliver(requestId, result))
@@ -63,11 +85,30 @@ final class GoogleAuthorization {
     }
 
     private static void fail(long requestId, Exception error) {
+        nativeResult(requestId, "", 0, failureText(error));
+    }
+
+    /** Marks a failure as being about the account a request named. */
+    static final String ACCOUNT_UNAVAILABLE = "account_unavailable:";
+
+    /**
+     * What Rust is told of a failed authorization. INVALID_ACCOUNT, for an
+     * account name Play services can't use, and SIGN_IN_REQUIRED, for an
+     * account that isn't signed in, are both about the named account, which
+     * Rust answers by letting the person pick the account.
+     */
+    static String failureText(Exception error) {
         String detail = error.getMessage();
-        nativeResult(
-                requestId,
-                "",
-                0,
-                detail == null || detail.isEmpty() ? error.getClass().getSimpleName() : detail);
+        if (detail == null || detail.isEmpty()) {
+            detail = error.getClass().getSimpleName();
+        }
+        if (error instanceof ApiException) {
+            int status = ((ApiException) error).getStatusCode();
+            if (status == CommonStatusCodes.INVALID_ACCOUNT
+                    || status == CommonStatusCodes.SIGN_IN_REQUIRED) {
+                return ACCOUNT_UNAVAILABLE + detail;
+            }
+        }
+        return detail;
     }
 }

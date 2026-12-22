@@ -85,7 +85,9 @@ impl Core {
             .read(move |conn| repo::messages::detail(conn, message_id))
             .await?;
         if message.body_state == "none" {
-            self.request_body(message.account_id, message_id).await;
+            let _ = self
+                .request_body(message.account_id, message_id, false)
+                .await;
         }
         self.show_staged_attachments(std::slice::from_mut(&mut message))
             .await?;
@@ -339,7 +341,8 @@ pub fn own_folder_ids(protocol: MailProtocol, folders: &[&FolderInfo]) -> HashSe
         | MailProtocol::Jmap
         | MailProtocol::Pop3
         | MailProtocol::Local
-        | MailProtocol::Exchange => folders
+        | MailProtocol::Exchange
+        | MailProtocol::Graph => folders
             .iter()
             .filter(|folder| folder.selectable)
             .map(|folder| folder.id)
@@ -550,6 +553,7 @@ mod tests {
             MailProtocol::Pop3,
             MailProtocol::Local,
             MailProtocol::Exchange,
+            MailProtocol::Graph,
         ] {
             assert_eq!(own(protocol, &in_inbox), [1, 2, 3, 4, 6]);
         }

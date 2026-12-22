@@ -7,7 +7,7 @@ import { SidebarStyle } from "sidebar-row.slint";
 import { IconButton } from "controls.slint";
 import { ProfileSwitcher } from "profile-switcher.slint";
 import { CollapsibleWorkspaceSidebar } from "workspace-layout.slint";
-import { LayoutMetrics, MailIconPalette, MailListMetrics, MotionSettings, SidebarMetrics } from "../design-system.slint";
+import { LayoutMetrics, MailIconPalette, MailListMetrics, MotionSettings, SidebarMetrics, TabStripMetrics } from "../design-system.slint";
 import { LocalMailUi } from "../local-mail.slint";
 import { SavedSearchUi } from "../saved-searches.slint";
 import { Updates } from "../updates.slint";
@@ -17,9 +17,9 @@ import { SidebarAction } from "../look-parts.slint";
 
 // The profile switcher across a sidebar, as tall as its buttons.
 component SidebarProfileSwitcher inherits Rectangle {
-    in property <[MailProfileRow]> profiles;
     in property <MailProfileRow> active;
     in property <int> account-count;
+    in property <bool> compact;
     callback choose(string);
     callback create-profile();
     callback manage-profiles();
@@ -32,7 +32,7 @@ component SidebarProfileSwitcher inherits Rectangle {
         height: parent.height;
         fill-width: true;
         widest: parent.width;
-        profiles: root.profiles;
+        compact: root.compact;
         active: root.active;
         account-count: root.account-count;
         choose(id) => { root.choose(id); }
@@ -133,7 +133,7 @@ export component MailSidebar inherits CollapsibleWorkspaceSidebar {
     callback manage-accounts;
     // An account heading's Account settings: Settings opens on that account.
     callback account-settings(int);
-    // An Outlook account heading's Add shared mailbox: Settings opens on
+    // An Outlook or JMAP account heading's Add shared mailbox: Settings opens on
     // Accounts to add one to that account.
     callback add-shared-mailbox(int);
     callback sync-account(int);
@@ -144,6 +144,9 @@ export component MailSidebar inherits CollapsibleWorkspaceSidebar {
     callback manage-profiles();
     callback toggle-folder(int, bool);
     callback toggle-section(string, bool);
+    // Collapse every account while any is open, or expand them all when every
+    // account is collapsed.
+    callback toggle-all-accounts();
     callback filter-folders(string);
     // The account, the parent folder (-1 at the top) and its name, and the
     // account's name.
@@ -166,6 +169,10 @@ export component MailSidebar inherits CollapsibleWorkspaceSidebar {
     flat: root.touch-mode;
     // In a phone's drawer, rows a finger can hit.
     private property <length> touch-row: root.touch-mode ? LayoutMetrics.touch-target : SidebarStyle.row-height;
+    // The list clips each row. Leave room around both buttons for focus rings.
+    private property <length> accounts-heading-height: root.touch-mode
+        ? LayoutMetrics.touch-target + 2 * SidebarStyle.group-label-below
+        : SidebarStyle.group-gap + SidebarStyle.group-label-height;
 
     // Account rows hold a name and an address; both keep their 12px design
     // and grow with the platform font.
@@ -192,7 +199,7 @@ export component MailSidebar inherits CollapsibleWorkspaceSidebar {
         // The phone drawer opens on the profile, once there are profiles.
         if root.show-profiles && root.touch-mode && root.profiles.length > 0 : SidebarProfileSwitcher {
             width: parent.width;
-            profiles: root.profiles;
+            compact: true;
             active: root.active-profile;
             account-count: root.account-count;
             choose(id) => { root.choose-profile(id); }
@@ -224,7 +231,6 @@ export component MailSidebar inherits CollapsibleWorkspaceSidebar {
         // there, below the sidebar's main action.
         if root.show-profiles && !root.touch-mode : SidebarProfileSwitcher {
             width: parent.width;
-            profiles: root.profiles;
             active: root.active-profile;
             account-count: root.account-count;
             choose(id) => { root.choose-profile(id); }
@@ -269,7 +275,7 @@ export component MailSidebar inherits CollapsibleWorkspaceSidebar {
                     width: max(0px, mailbox-scroll.visible-width - LayoutMetrics.sidebar-scrollbar-gutter);
                     height: !entry.show_row || (entry.reveal_row && !self.reveal-ready && MotionSettings.movement) ? 0px
                         : entry.kind == SidebarRowKind.unified-heading ? SidebarStyle.group-label-height
-                        : entry.kind == SidebarRowKind.accounts-heading ? SidebarStyle.group-gap + SidebarStyle.group-label-height
+                        : entry.kind == SidebarRowKind.accounts-heading ? root.accounts-heading-height
                         : entry.kind == SidebarRowKind.account && entry.mailbox.detail != "" ? root.account-row-height
                         : root.touch-row + SidebarStyle.row-gap;
                     background: transparent;
@@ -619,10 +625,16 @@ export component MailSidebar inherits CollapsibleWorkspaceSidebar {
                         x: 0px;
                         y: 0px;
                         width: parent.width;
+                        height: parent.height;
+                        touch-mode: root.touch-mode;
                         label: SidebarMetrics.group-labels-in-capitals ? @tr("ACCOUNTS") : @tr("Accounts");
                         has-action: true;
                         action-tooltip: @tr("Add account");
                         action => { root.manage-accounts(); }
+                        has-toggle: true;
+                        toggle-icon: entry.open ? Icons.chevron-up : Icons.chevron-down;
+                        toggle-tooltip: entry.open ? @tr("Collapse all accounts") : @tr("Expand all accounts");
+                        toggle => { root.toggle-all-accounts(); }
                     }
 
                     // Local mail is listed like an account, under its own
@@ -919,7 +931,8 @@ export component MailSidebar inherits CollapsibleWorkspaceSidebar {
                 x: mailbox-scroll.x;
                 y: mailbox-scroll.y;
                 width: mailbox-scroll.visible-width;
-                height: mailbox-scroll.visible-height;
+                // No fade to a color where a look's own layer shows in the pane.
+                height: TabStripMetrics.layered ? 0px : mailbox-scroll.visible-height;
                 surface-color: root.background-color;
                 content-y: mailbox-scroll.content-y;
                 content-height: mailbox-scroll.content-height;

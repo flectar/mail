@@ -233,17 +233,57 @@ fn excessive_css(css: &str) -> bool {
     css_tokens_excessive(&mut cssparser::Parser::new(css), 0)
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CssDeclState {
+    Start,
+    AfterMsoName,
+    MsoValue,
+    Other,
+}
+
+// Outlook stores 32-bit integer identifiers in mso-* metadata such as
+// mso-list-id, mso-list-template-ids, and mso-font-signature. Standard CSS
+// layout engines ignore mso-* properties, so their finite unitless numbers
+// cannot enlarge layout.
+fn is_mso_property(name: &str) -> bool {
+    name.len() > 4 && name.as_bytes()[..4].eq_ignore_ascii_case(b"mso-")
+}
+
 fn css_tokens_excessive(parser: &mut cssparser::Parser<'_>, depth: usize) -> bool {
     use cssparser::Token as CssToken;
     if depth > 64 {
         return true;
     }
+    let mut state = CssDeclState::Start;
     while let Ok(token) = parser.next() {
+        let mut next_state = match state {
+            CssDeclState::MsoValue => CssDeclState::MsoValue,
+            CssDeclState::Start | CssDeclState::AfterMsoName | CssDeclState::Other => {
+                CssDeclState::Other
+            }
+        };
         match token {
+            CssToken::Semicolon => next_state = CssDeclState::Start,
+            CssToken::Ident(name) if state == CssDeclState::Start => {
+                next_state = if is_mso_property(name) {
+                    CssDeclState::AfterMsoName
+                } else {
+                    CssDeclState::Other
+                };
+            }
+            CssToken::Colon if state == CssDeclState::AfterMsoName => {
+                next_state = CssDeclState::MsoValue;
+            }
             // Bound numeric magnitude, not decimal precision or digits in URLs,
-            // selectors, comments, strings, and colors. Marketing generators
-            // routinely emit widths such as 172.89473684210526px.
-            CssToken::Number { value, .. } | CssToken::Dimension { value, .. }
+            // selectors, comments, strings, colors, and mso-* identifiers.
+            // Marketing generators routinely emit widths like 172.89473684210526px.
+            CssToken::Number { value, .. }
+                if !value.is_finite()
+                    || (state != CssDeclState::MsoValue && value.abs() >= 100_000_000.0) =>
+            {
+                return true;
+            }
+            CssToken::Dimension { value, .. }
                 if !value.is_finite() || value.abs() >= 100_000_000.0 =>
             {
                 return true;
@@ -278,6 +318,9 @@ fn css_tokens_excessive(parser: &mut cssparser::Parser<'_>, depth: usize) -> boo
             CssToken::ParenthesisBlock
             | CssToken::CurlyBracketBlock
             | CssToken::SquareBracketBlock => {
+                if matches!(token, CssToken::CurlyBracketBlock) {
+                    next_state = CssDeclState::Start;
+                }
                 let mut excessive = false;
                 let _: Result<(), cssparser::ParseError<()>> =
                     parser.parse_nested_block(|nested| {
@@ -290,6 +333,7 @@ fn css_tokens_excessive(parser: &mut cssparser::Parser<'_>, depth: usize) -> boo
             }
             _ => {}
         }
+        state = next_state;
     }
     false
 }
@@ -801,6 +845,74 @@ mod tests {
             "calc(".repeat(70),
             ")".repeat(70)
         )));
+    }
+
+    #[test]
+    fn outlook_mso_identifiers_are_allowed_without_relaxing_real_sizes() {
+        for css in [
+            "@list l0 { mso-list-id:1050416063; mso-list-type:hybrid; \
+             mso-list-template-ids:-1229866852 67698689 67698691; }",
+            "@list l0:level1 { mso-level-number-format:bullet; \
+             mso-level-tab-stop:none; mso-level-number-position:left; }",
+            "@font-face { font-family:Calibri; \
+             mso-font-signature:-536868097 1342185563 32 0 415 0; }",
+            "MSO-LIST-ID: 1050416063",
+            "mso-list-id: 1050416063 !important",
+            "mso-list-id /* comment */ : 1050416063",
+            ";; mso-list-id: 1050416063",
+            "mso-list-id:1050416063",
+            "mso-é: 1050416063",
+        ] {
+            assert!(!excessive_css(css), "{css}");
+        }
+        for css in [
+            "mso-list-id: 100000000px",
+            "mso-list-id: 100000000%",
+            "mso-list-id: 1e999",
+            "mso-list-id: -1e999",
+            "mso-list-id: repeat(513, 1px)",
+            "mso-list-id: calc(100000000)",
+            "mso-list-id: (100000000)",
+            "mso-list-id: { width: 100000000 }",
+            "mso-foo:nth-child(100000000)",
+            "mso-foo bar: 100000000",
+            "@list l0 { mso-list-id: 1050416063; width: 100000000",
+            "mso-list-id: 1050416063; width: 100000000px",
+            "mso-list-id: 1050416063; line-height: 100000000",
+            "line-height: mso-list-id: 100000000",
+            "mso-foo:hover { line-height: 100000000 }",
+            "mso-: 1050416063",
+        ] {
+            assert!(excessive_css(css), "{css}");
+        }
+        assert!(excessive_css(&format!(
+            "mso-list-id:{}1{}",
+            "calc(".repeat(70),
+            ")".repeat(70)
+        )));
+    }
+
+    #[test]
+    fn outlook_list_email_renders_as_html_unless_real_size_is_excessive() {
+        let outlook_css = "@list l0 { mso-list-id:1050416063; mso-list-type:hybrid; \
+             mso-list-template-ids:-1229866852 67698689 67698691; } \
+             @font-face { mso-font-signature:-536868097 1342185563 32 0 415 0; }";
+        let html = format!(
+            "<html><head><style>{outlook_css}</style></head>\
+             <body><ul><li>First item</li><li>Second item</li></ul></body></html>"
+        );
+        let (bounded, notice) = bounded_html(&html);
+        assert!(notice.is_none(), "{notice:?}");
+        assert_eq!(bounded, html);
+
+        let excessive = format!(
+            "<html><head><style>{outlook_css} div {{ width: 100000000px; }}</style></head>\
+             <body><ul><li>First item</li></ul><div>Oversized</div></body></html>"
+        );
+        assert!(bounded_html(&excessive).1.is_some());
+
+        let inline = "<p style='mso-list-id:1050416063'>List item</p>";
+        assert!(bounded_html(inline).1.is_none());
     }
 
     #[test]

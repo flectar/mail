@@ -51,7 +51,7 @@ repository = "https://github.com/flectar/mail"
 homepage = "https://flectar.com"
 publish = false
 edition = "2024"
-rust-version = "1.95"
+rust-version = "1.97"
 build = "build.rs"
 autobins = false
 
@@ -168,8 +168,8 @@ vello = { version = "0.11", optional = true }
 # This native shell currently exposes keyword/FTS search, not local semantic
 # search. Do not link Candle, tokenizers, or Hugging Face into every AppImage.
 flectar-mail-core = { path = "crates/flectar-mail-core", default-features = false }
-# Which words spelling checks, everywhere, and on Linux the checking itself, with the system's
-# Hunspell dictionaries read in place from disk.
+# Which words spelling checks, everywhere, and the checking itself on Linux, with the system's
+# Hunspell dictionaries read in place from disk, and on OpenHarmony, with the one it bundles.
 flectar-spell = { path = "crates/flectar-spell" }
 # Slint and Blitz share Fontique 0.12, which loads Fontconfig dynamically so
 # both rendering stacks agree on the native ABI.
@@ -403,6 +403,8 @@ ignored = ["fontique_0_12", "wayland-backend", "slint-build", "winresource", "cc
 # only the internal crate exposes. It must stay on the version `slint` uses.
 [dev-dependencies]
 i-slint-core = { version = "=1.19.1", default-features = false }
+# The Android input tests use the backend's UTF-16 conversion on the host.
+i-slint-common = { version = "=1.19.1", default-features = false }
 # src/updates.rs tests its schedule on tokio's paused clock.
 tokio = { version = "1", features = ["macros", "test-util"] }
 # src/platform/web_authentication.rs, which only iOS builds otherwise.

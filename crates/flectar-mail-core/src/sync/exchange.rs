@@ -1,18 +1,25 @@
-//! The sync of an Exchange account's mail over Exchange Web Services
-//! (#809): the folder tree under the root of the folders the user sees, with
+//! Mail sync over Microsoft Graph or Exchange Web Services (#809).
+//! First the folder tree under the root of the folders the user sees, with
 //! the folders for each purpose found by their well-known ids, then the
 //! changes in each folder, then the messages' bodies ahead of time. Changes
 //! made here go to the server before and after each pass, and at once when
 //! they're queued (see [`crate::sync::exchange_actions`]); sends go out
 //! through the account's submission worker.
 //!
-//! Folders and items sync as Microsoft describes in "Mailbox synchronization
+//! Graph uses delta pages with immutable message IDs and inline properties.
+//! EWS syncs folders and items as Microsoft describes in "Mailbox synchronization
 //! and EWS in Exchange": SyncFolderHierarchy and SyncFolderItems with ids
 //! alone, then GetFolder and GetItem for the properties, ten at a time, and
 //! each page's sync state saved with what the page changed. Exchange gives
 //! an item a new id when it moves to another folder, so a move reads as a
 //! deletion in one folder and a new message in the other. Messages are never
 //! matched by their Message-ID, which copies of one message share.
+//!
+//! With EWS, the server's streaming notifications start a pass of the
+//! folders they name while the account's push setting is on (see
+//! [`push`]).
+
+mod push;
 
 use crate::accounts::credentials::{self, Slot};
 use crate::db::repo::{
@@ -22,9 +29,10 @@ use crate::db::repo::{
 use crate::error::{CoreError, Result};
 use crate::events::CoreEvent;
 use crate::exchange::mail::{
-    BATCH, ItemChange, ItemKind, ItemPage, MAX_MESSAGE_BYTES, SYNC_ISSUES, WELL_KNOWN,
+    BATCH, Delta, ItemChange, ItemKind, MAX_MESSAGE_BYTES, MessagePage, SYNC_ISSUES, WELL_KNOWN,
 };
 use crate::exchange::{Client, Credentials, Endpoint, Problem, Tokens};
+use crate::graph::mail::Mail;
 use crate::models::{AccountConfig, AuthKind, DownloadPolicy, MailProtocol, now_ms, roles};
 use crate::oauth::tokens::TokenProvider;
 use crate::sync::engine::{
@@ -35,6 +43,7 @@ use crate::sync::engine::{
 use crate::sync::ingest::{self, Delivery, Importer};
 use crate::sync::pacing;
 use futures::FutureExt;
+use push::Scope;
 use rusqlite::{OptionalExtension, params};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::pin::Pin;
@@ -82,17 +91,97 @@ pub(crate) fn spawn(
     settings_rx: watch::Receiver<crate::models::AccountSettings>,
     folder_checks: FolderChecks,
 ) -> Vec<tokio::task::JoinHandle<()>> {
-    debug_assert_eq!(config.mail_protocol, MailProtocol::Exchange);
-    vec![
-        crate::net::timeouts::spawn(actor(
+    debug_assert!(matches!(
+        config.mail_protocol,
+        MailProtocol::Exchange | MailProtocol::Graph
+    ));
+    let (signed_in_tx, signed_in_rx) = watch::channel(false);
+    // One waiting signal stands for every newer one.
+    let (woken_tx, woken_rx) = mpsc::channel(1);
+    let pushed = push::Shared::default();
+    let mut tasks = Vec::new();
+    // New mail in seconds: the server's streaming notifications wake the
+    // sync. Graph's mail has no such signal here.
+    if config.mail_protocol == MailProtocol::Exchange {
+        tasks.push(crate::net::timeouts::spawn(push::run(
             ctx.clone(),
             config.clone(),
-            rx,
-            settings_rx,
-            folder_checks,
-        )),
-        crate::net::timeouts::spawn(body_actor(ctx, config, body_rx)),
-    ]
+            settings_rx.clone(),
+            signed_in_rx,
+            woken_tx,
+            Arc::clone(&pushed),
+        )));
+    }
+    let signal = Signal {
+        signed_in: signed_in_tx,
+        woken: woken_rx,
+        pushed,
+    };
+    tasks.push(crate::net::timeouts::spawn(actor(
+        ctx.clone(),
+        config.clone(),
+        rx,
+        settings_rx,
+        folder_checks,
+        signal,
+    )));
+    tasks.push(crate::net::timeouts::spawn(body_actor(
+        ctx, config, body_rx,
+    )));
+    tasks
+}
+
+/// How the sync and its push signal tell each other what happened.
+struct Signal {
+    /// Tells the signal, which needs a sign-in that works, that a pass
+    /// reached the server (true) or that the account needs a new sign-in
+    /// (false).
+    signed_in: watch::Sender<bool>,
+    /// Wakes the sync once the server's events named folders, which
+    /// `pushed` holds.
+    woken: mpsc::Receiver<()>,
+    pushed: push::Shared,
+}
+
+/// The two Exchange transports share the offline store, scheduling and
+/// message ingestion. Each exclusively owns its wire format and credentials.
+pub(crate) enum Mailbox {
+    Ews(Box<Client>),
+    Graph(Mail),
+}
+
+impl Mailbox {
+    pub(crate) async fn open(ctx: &SyncCtx, config: &AccountConfig) -> Result<Self> {
+        match config.mail_protocol {
+            MailProtocol::Exchange => Ok(Self::Ews(Box::new(connect(ctx, config).await?))),
+            MailProtocol::Graph => Ok(Self::Graph(graph_mail(ctx, config).await?)),
+            _ => Err(CoreError::Auth("Invalid Exchange account settings".into())),
+        }
+    }
+}
+
+/// Both the sync and submission workers must use the same mailbox and
+/// signing account. A missing delegate must never fall back to /me.
+pub(crate) async fn graph_mail(ctx: &SyncCtx, config: &AccountConfig) -> Result<Mail> {
+    if config.mail_protocol != MailProtocol::Graph
+        || config.provider != crate::models::Provider::Microsoft
+        || config.auth_kind != AuthKind::Oauth2
+    {
+        return Err(CoreError::Auth(
+            "Invalid Microsoft Graph account settings".into(),
+        ));
+    }
+    if config.is_shared_mailbox() {
+        let owner = crate::sync::engine::token_owner(&ctx.db, config).await?;
+        Mail::shared(
+            owner,
+            config.proxy_owner(),
+            &config.email,
+            ctx.tokens.clone(),
+        )
+    } else {
+        Ok(Mail::new(config.id, ctx.tokens.clone()))
+    }
 }
 
 /// A client of the web services of the Exchange account `config`.
@@ -109,6 +198,11 @@ pub(crate) async fn connect(ctx: &SyncCtx, config: &AccountConfig) -> Result<Cli
             provider: config.provider,
         };
         return Client::with_tokens(&endpoint, Arc::new(tokens));
+    }
+    // As the principal the account was added as, with the computer's
+    // Kerberos sign-in for it.
+    if config.auth_kind == AuthKind::Device {
+        return Client::with_device_sign_in(&endpoint, &config.username);
     }
     let password =
         credentials::load_async(ctx.credentials.clone(), config.id, Slot::Password).await?;
@@ -151,7 +245,7 @@ impl Tokens for AccountTokens {
 /// A client of the account's web services and the ids of its well-known
 /// folders, which never change, once read.
 struct Session {
-    client: Client,
+    client: Mailbox,
     folders: Option<WellKnown>,
 }
 
@@ -169,6 +263,7 @@ fn role_of(name: &str) -> Option<&'static str> {
     match name {
         "inbox" => Some(roles::INBOX),
         "sentitems" => Some(roles::SENT),
+        "archive" => Some(roles::ARCHIVE),
         "drafts" => Some(roles::DRAFTS),
         "deleteditems" => Some(roles::TRASH),
         "junkemail" => Some(roles::SPAM),
@@ -182,6 +277,7 @@ async fn actor(
     mut rx: mpsc::Receiver<SyncCmd>,
     mut settings: watch::Receiver<crate::models::AccountSettings>,
     folder_checks: FolderChecks,
+    mut signal: Signal,
 ) {
     let mut waiters = Vec::new();
     // Waits after failures other than the server asking to wait. Those the
@@ -194,6 +290,11 @@ async fn actor(
     // Kept from one pass to the next. A failed pass makes the next one
     // connect again.
     let mut session: Option<Session> = None;
+    // What the next pass syncs.
+    let mut scope = Scope::Everything;
+    // When the account's interval has the next pass of everything start,
+    // which passes of what events named leave as it is.
+    let mut due: Option<tokio::time::Instant> = None;
     // Accounts that start together take turns.
     if !wait_for_turn(&ctx, config.id, &mut rx, &mut waiters).await {
         return;
@@ -209,8 +310,20 @@ async fn actor(
                 SyncCmd::SyncNow {
                     complete: Some(done),
                 } => waiters.push(done),
-                _ => {}
+                SyncCmd::RunActions => {}
+                _ => scope = Scope::Everything,
             }
+        }
+        // A check someone asked for looks at everything.
+        if !waiters.is_empty() {
+            scope = Scope::Everything;
+        }
+        let this = std::mem::replace(&mut scope, Scope::Everything);
+        // What this pass leaves to read, which the next one reads at once.
+        let mut unfinished: Option<Scope> = None;
+        // A pass of everything covers what events told so far.
+        if this == Scope::Everything {
+            push::forget(&signal.pushed);
         }
         // The account's settings as they are now. A folder synced again
         // goes on from where it was, so nothing more is needed for one.
@@ -229,7 +342,7 @@ async fn actor(
             let mut session = match reused {
                 Some(session) => session,
                 None => Session {
-                    client: connect(&ctx, &config).await?,
+                    client: Mailbox::open(&ctx, &config).await?,
                     folders: None,
                 },
             };
@@ -242,6 +355,7 @@ async fn actor(
                 &ctx,
                 &config,
                 &mut session,
+                &this,
                 live_since,
                 &checks,
                 &mut counted,
@@ -264,6 +378,9 @@ async fn actor(
             Ok((session, pass)) => {
                 backoff.reset();
                 ctx.pace.account(config.id).reached();
+                signal
+                    .signed_in
+                    .send_if_modified(|signed_in| !std::mem::replace(signed_in, true));
                 set_state(&ctx, config.id, "idle").await;
                 ctx.bus.emit(CoreEvent::NetworkState { online: true });
                 finish_waiters(&mut waiters, Ok(()));
@@ -273,10 +390,22 @@ async fn actor(
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
                     .extend(pass.unfinished_checks);
+                if this == Scope::Everything {
+                    due = interval
+                        .map(|interval| tokio::time::Instant::now() + pacing::varied(interval));
+                }
                 let delay = if pass.more {
+                    // The tree was read.
+                    unfinished = Some(match this {
+                        Scope::Everything => Scope::Everything,
+                        Scope::Pushed(mut changes) => {
+                            changes.tree = false;
+                            Scope::Pushed(changes)
+                        }
+                    });
                     Some(std::time::Duration::ZERO)
                 } else {
-                    interval.map(pacing::varied)
+                    due.map(|due| due.saturating_duration_since(tokio::time::Instant::now()))
                 };
                 (Some(session), delay)
             }
@@ -289,14 +418,20 @@ async fn actor(
                 match error {
                     error @ (CoreError::Auth(_) | CoreError::NeedsReauth) => {
                         set_state(&ctx, config.id, "needs_reauth").await;
+                        // The push signal stops until the account signs in
+                        // again.
+                        signal
+                            .signed_in
+                            .send_if_modified(|signed_in| std::mem::replace(signed_in, false));
                         finish_waiters(&mut waiters, Err(error.to_string()));
                         (None, interval.map(pacing::varied))
                     }
                     error @ CoreError::RateLimited { .. } => {
                         // The wait at the top answers the checks waiting for
-                        // this one.
+                        // this one. The same pass follows it.
                         tracing::warn!(account_id = config.id, %error, "Exchange: the server asked to wait");
                         note_limit(&ctx, config.id, &error);
+                        scope = this;
                         continue;
                     }
                     error => {
@@ -320,7 +455,13 @@ async fn actor(
         // as anything else needs the worker.
         let mut downloading = connected.is_some();
         loop {
-            let wake = next_wake(&mut rx, &mut settings, &mut waiters, deadline.as_mut());
+            let wake = next_wake(
+                &mut rx,
+                &mut settings,
+                &mut waiters,
+                deadline.as_mut(),
+                &mut signal.woken,
+            );
             let wake = match &connected {
                 Some(session) if downloading => match wake.now_or_never() {
                     Some(wake) => wake,
@@ -341,6 +482,24 @@ async fn actor(
             match wake {
                 Wake::Shutdown => return,
                 Wake::Sync => break,
+                // What the last pass left to read, or everything when the
+                // account's interval is up.
+                Wake::Due => {
+                    scope = unfinished.take().unwrap_or(Scope::Everything);
+                    break;
+                }
+                Wake::Pushed => {
+                    let pushed = push::take(&signal.pushed);
+                    // A pass of everything since covered them.
+                    if pushed.is_empty() {
+                        continue;
+                    }
+                    scope = match unfinished.take() {
+                        Some(unfinished) => unfinished.and(pushed),
+                        None => pushed,
+                    };
+                    break;
+                }
                 // Changes made here go out at once, without a pass, over the
                 // pass's connection. A failure leaves them to the next pass,
                 // which starts with them.
@@ -361,14 +520,19 @@ async fn actor(
 
 enum Wake {
     Shutdown,
+    /// Someone asked for a check, or the account's settings changed.
     Sync,
+    /// The time the last pass set for the next one came.
+    Due,
+    /// The server's events named folders that changed.
+    Pushed,
     /// Changes were queued here.
     Actions,
 }
 
 /// Carries out the changes queued on the account's mail, all that are due,
 /// but its sends, which its submission worker makes.
-async fn run_actions(ctx: &SyncCtx, config: &AccountConfig, client: &Client) -> Result<()> {
+async fn run_actions(ctx: &SyncCtx, config: &AccountConfig, client: &Mailbox) -> Result<()> {
     loop {
         let slice = crate::queue::execute_due_on_exchange(ctx, config, client).await?;
         if !slice.due_remaining || slice.processed == 0 {
@@ -377,13 +541,14 @@ async fn run_actions(ctx: &SyncCtx, config: &AccountConfig, client: &Client) -> 
     }
 }
 
-/// Waits for the next reason to sync: a command, a settings change or the
-/// sync interval.
+/// Waits for the next reason to sync: a command, a settings change, the
+/// time the last pass set, or the push signal.
 async fn next_wake(
     rx: &mut mpsc::Receiver<SyncCmd>,
     settings: &mut watch::Receiver<crate::models::AccountSettings>,
     waiters: &mut Vec<oneshot::Sender<std::result::Result<(), String>>>,
     deadline: Pin<&mut tokio::time::Sleep>,
+    woken: &mut mpsc::Receiver<()>,
 ) -> Wake {
     tokio::select! {
         command = rx.recv() => match command {
@@ -396,7 +561,9 @@ async fn next_wake(
             Some(_) => Wake::Sync,
         },
         _ = settings.changed() => Wake::Sync,
-        _ = deadline => Wake::Sync,
+        _ = deadline => Wake::Due,
+        // Without a signal, as for Graph, its sender is gone.
+        Some(()) = woken.recv() => Wake::Pushed,
     }
 }
 
@@ -422,11 +589,14 @@ struct Pass {
 
 /// One pass: the folder tree, then each folder this device syncs, the Inbox
 /// first, and those left out that `checks` names (#253), then the unread
-/// counts of the folders that changed.
+/// counts of the folders that changed. A pass of what the server's events
+/// named reads the tree only when they said it changed, and only the
+/// folders they named of those.
 async fn sync_mail(
     ctx: &SyncCtx,
     config: &AccountConfig,
     session: &mut Session,
+    scope: &Scope,
     live_since: i64,
     checks: &HashSet<i64>,
     counted: &mut HashSet<i64>,
@@ -434,13 +604,20 @@ async fn sync_mail(
     let known = match &session.folders {
         Some(known) => known.clone(),
         None => {
-            let known = well_known(&session.client).await?;
+            let known = match &session.client {
+                Mailbox::Ews(client) => well_known(client).await?,
+                Mailbox::Graph(client) => graph_known(client).await?,
+            };
             session.folders = Some(known.clone());
             known
         }
     };
     let client = &session.client;
-    sync_folders(ctx, config, client, &known).await?;
+    match client {
+        Mailbox::Ews(client) if scope.tree() => sync_folders(ctx, config, client, &known).await?,
+        Mailbox::Ews(_) => {}
+        Mailbox::Graph(client) => graph_folders(ctx, config.id, client, &known).await?,
+    }
     let account_id = config.id;
     let folders = ctx
         .db
@@ -456,7 +633,8 @@ async fn sync_mail(
     for folder in folders {
         let synced = repo::folders::always_synced(&folder.path, folder.role.as_deref())
             || !config.settings.unsynced_folders.contains(&folder.path);
-        if !synced && !checks.contains(&folder.id) {
+        let checked = checks.contains(&folder.id);
+        if !(synced || checked) || !(checked || scope.covers(&folder.ews_id)) {
             continue;
         }
         let read = sync_items(
@@ -488,12 +666,108 @@ async fn sync_mail(
     if !to_count.is_empty() {
         match sync_counts(ctx, config, client, &to_count).await {
             Ok(()) => counted.extend(to_count.iter().map(|folder| folder.id)),
+            Err(error @ CoreError::RateLimited { .. }) => return Err(error),
             Err(error) => {
                 tracing::warn!(account_id, %error, "Exchange unread counts failed");
             }
         }
     }
     Ok(pass)
+}
+
+/// Resolve roles by well-known name, even in a localized mailbox.
+async fn graph_known(client: &Mail) -> Result<WellKnown> {
+    let mut known = WellKnown::default();
+    for name in WELL_KNOWN.into_iter().chain(["archive", SYNC_ISSUES]) {
+        let id = match client.folder_id(name).await {
+            Ok(id) => id,
+            Err(CoreError::NotFound(_)) if !matches!(name, "msgfolderroot" | "inbox") => continue,
+            Err(error) => return Err(error),
+        };
+        match name {
+            "msgfolderroot" => known.root = id,
+            SYNC_ISSUES => known.sync_issues = Some(id),
+            _ => {
+                if let Some(role) = role_of(name) {
+                    known.roles.insert(id, role);
+                }
+            }
+        }
+    }
+    Ok(known)
+}
+
+struct TreeChanges {
+    changed: Vec<TreeFolder>,
+    deleted: Vec<String>,
+    whole: bool,
+    state: Option<String>,
+}
+
+async fn graph_folders(
+    ctx: &SyncCtx,
+    account_id: i64,
+    client: &Mail,
+    known: &WellKnown,
+) -> Result<()> {
+    let saved = ctx
+        .db
+        .read(move |conn| repo::ews::folder_state(conn, account_id))
+        .await?;
+    let mut state = saved.clone();
+    let mut whole = state.is_none();
+    let mut changes = HashMap::new();
+    let mut visited = HashSet::new();
+    for _ in 0..MAX_HIERARCHY_PAGES {
+        let page = match client.folders(state.as_deref()).await? {
+            Delta::Page(page) => page,
+            Delta::Expired if !whole => {
+                state = None;
+                whole = true;
+                changes.clear();
+                visited.clear();
+                continue;
+            }
+            _ => {
+                return Err(CoreError::Exchange(
+                    "Microsoft Graph could not list mail folders".into(),
+                ));
+            }
+        };
+        changes.extend(page.changes);
+        if !page.last && !visited.insert(page.state.clone()) {
+            return Err(CoreError::Exchange(
+                "Microsoft Graph repeated a folder page".into(),
+            ));
+        }
+        state = Some(page.state);
+        if page.last {
+            let mut changed = Vec::new();
+            let mut deleted = Vec::new();
+            for (id, folder) in changes {
+                match folder {
+                    Some(folder) => changed.push(folder),
+                    None => deleted.push(id),
+                }
+            }
+            return place_tree(
+                ctx,
+                account_id,
+                known,
+                saved,
+                TreeChanges {
+                    changed,
+                    deleted,
+                    whole,
+                    state,
+                },
+            )
+            .await;
+        }
+    }
+    Err(CoreError::Exchange(
+        "Microsoft Graph exceeded the folder page limit".into(),
+    ))
 }
 
 /// The ids of the root of the folders the user sees and of the folders for
@@ -633,6 +907,34 @@ async fn sync_folders(
             }
         }
     }
+    place_tree(
+        ctx,
+        account_id,
+        known,
+        saved,
+        TreeChanges {
+            changed,
+            deleted,
+            whole,
+            state,
+        },
+    )
+    .await
+}
+
+async fn place_tree(
+    ctx: &SyncCtx,
+    account_id: i64,
+    known: &WellKnown,
+    saved: Option<String>,
+    changes: TreeChanges,
+) -> Result<()> {
+    let TreeChanges {
+        changed,
+        deleted,
+        whole,
+        state,
+    } = changes;
     if !whole && changed.is_empty() && deleted.is_empty() {
         if state != saved {
             ctx.db
@@ -649,6 +951,17 @@ async fn sync_folders(
             repo::ews::change_tree(&tx, account_id, &changed, &deleted, whole)?;
             let tree = repo::ews::tree(&tx, account_id)?;
             let placed = placed_folders(&tree, &known);
+            // Never replace a mailbox with an incomplete or wrongly rooted
+            // hierarchy. Roll back the tree and its cursor together.
+            if known.roles.values().any(|role| *role == roles::INBOX)
+                && !placed
+                    .iter()
+                    .any(|folder| folder.role == Some(roles::INBOX))
+            {
+                return Err(CoreError::Exchange(
+                    "Mailbox listing is missing the Inbox".into(),
+                ));
+            }
             let outcome = repo::ews::place_folders(&tx, account_id, &placed)?;
             repo::ews::set_folder_state(&tx, account_id, state.as_deref())?;
             tx.commit()?;
@@ -683,7 +996,7 @@ fn placed_folders(tree: &[TreeFolder], known: &WellKnown) -> Vec<PlacedFolder> {
     // EWS names no folder for Outlook's Archive button, so a folder at the
     // top called Archive is it, as an IMAP folder with that name and no
     // special use is.
-    let mut archive_found = false;
+    let mut archive_found = known.roles.values().any(|role| *role == roles::ARCHIVE);
     // A tree has no cycles, but what the server sends is checked anyway.
     let mut seen = HashSet::new();
     let mut queue = VecDeque::from([(known.root.as_str(), None::<String>)]);
@@ -744,7 +1057,7 @@ struct FolderRead {
 async fn sync_items(
     ctx: &SyncCtx,
     config: &AccountConfig,
-    client: &Client,
+    client: &Mailbox,
     places: &HashMap<String, (i64, Option<String>)>,
     mut folder: SyncedFolder,
     cutoff: Option<i64>,
@@ -768,28 +1081,60 @@ async fn sync_items(
         folder.history_from = cutoff;
     }
     let mut relisted = false;
+    let mut visited = HashSet::new();
     for _ in 0..PAGES_PER_PASS {
-        let page = match client
-            .item_changes(&folder.ews_id, folder.item_state.as_deref())
-            .await?
-        {
-            Ok(page) => page,
-            Err(problem) if problem.code() == INVALID_SYNC_STATE && !relisted => {
+        let next = match client {
+            Mailbox::Graph(graph) => {
+                graph
+                    .messages(&folder.ews_id, folder.item_state.as_deref())
+                    .await?
+            }
+            Mailbox::Ews(ews) => match ews
+                .item_changes(&folder.ews_id, folder.item_state.as_deref())
+                .await?
+            {
+                Ok(page) => Delta::Page(MessagePage {
+                    page,
+                    items: HashMap::new(),
+                }),
+                Err(problem) if problem.code() == INVALID_SYNC_STATE => Delta::Expired,
+                Err(problem)
+                    if matches!(problem.code(), SYNC_FOLDER_NOT_FOUND | FOLDER_NOT_FOUND) =>
+                {
+                    Delta::Missing
+                }
+                Err(problem) => return Err(ews.error(problem)),
+            },
+        };
+        let mut page = match next {
+            Delta::Page(page) => page,
+            Delta::Expired if !relisted => {
                 relisted = true;
+                visited.clear();
                 begin_listing(ctx, &mut folder, cutoff).await?;
                 continue;
             }
-            // Gone since the tree was read, which the next pass finds.
-            Err(problem) if matches!(problem.code(), SYNC_FOLDER_NOT_FOUND | FOLDER_NOT_FOUND) => {
-                tracing::info!(account_id = config.id, folder = %folder.path, "Exchange folder is gone");
-                return Ok(read);
+            Delta::Expired => {
+                return Err(CoreError::Exchange(
+                    "The new mailbox sync state expired".into(),
+                ));
             }
-            Err(problem) => return Err(client.error(problem)),
+            // Gone since the tree was read, which the next pass finds.
+            Delta::Missing => return Ok(read),
         };
+        if let Mailbox::Graph(graph) = client {
+            if !page.page.last && !visited.insert(page.page.state.clone()) {
+                return Err(CoreError::Exchange(
+                    "Microsoft Graph repeated a message page".into(),
+                ));
+            }
+            resolve_graph_moves(ctx, config.id, graph, folder.id, &mut page).await?;
+        }
         apply_page(
-            ctx, config, client, places, &folder, &page, cutoff, live_since,
+            ctx, config, client, places, &folder, &mut page, cutoff, live_since,
         )
         .await?;
+        let page = page.page;
         read.changed |= !page.changes.is_empty();
         folder.item_state = Some(page.state);
         if page.last {
@@ -808,6 +1153,65 @@ async fn sync_items(
     }
     read.more = true;
     Ok(read)
+}
+
+/// A removal in the source delta can arrive before the destination delta.
+/// Check only messages still filed here. Their mailbox-wide immutable IDs
+/// preserve local labels, cached MIME and pending work across a move.
+async fn resolve_graph_moves(
+    ctx: &SyncCtx,
+    account_id: i64,
+    graph: &Mail,
+    folder_id: i64,
+    data: &mut MessagePage,
+) -> Result<()> {
+    let removed: Vec<_> = data
+        .page
+        .changes
+        .iter()
+        .filter_map(|change| match change {
+            ItemChange::Deleted { id } => Some(id.clone()),
+            _ => None,
+        })
+        .collect();
+    if removed.is_empty() {
+        return Ok(());
+    }
+    let here = ctx
+        .db
+        .read(move |conn| {
+            let mut here = HashSet::new();
+            for id in removed {
+                if let Some(kept) = repo::ews::message(conn, account_id, &id)?
+                    && repo::ews::server_folder(conn, &kept)? == Some(folder_id)
+                {
+                    here.insert(id);
+                }
+            }
+            Ok(here)
+        })
+        .await?;
+    for change in &mut data.page.changes {
+        let ItemChange::Deleted { id } = change else {
+            continue;
+        };
+        if !here.contains(id) {
+            continue;
+        }
+        let item = match graph.item(id).await {
+            Ok(item) => item,
+            Err(CoreError::NotFound(_)) => continue,
+            Err(error) => return Err(error),
+        };
+        let received_ms = item.received_ms;
+        data.items.insert(id.clone(), item);
+        *change = ItemChange::Updated {
+            id: id.clone(),
+            kind: ItemKind::Message,
+            received_ms,
+        };
+    }
+    Ok(())
 }
 
 async fn begin_listing(
@@ -831,14 +1235,15 @@ async fn begin_listing(
 async fn apply_page(
     ctx: &SyncCtx,
     config: &AccountConfig,
-    client: &Client,
+    client: &Mailbox,
     places: &HashMap<String, (i64, Option<String>)>,
     folder: &SyncedFolder,
-    page: &ItemPage,
+    data: &mut MessagePage,
     cutoff: Option<i64>,
     live_since: i64,
 ) -> Result<()> {
     let account_id = config.id;
+    let page = &data.page;
     let ids = page
         .changes
         .iter()
@@ -886,215 +1291,236 @@ async fn apply_page(
             wanted.push((id.clone(), *kind));
         }
     }
-    let items = read_items(client, &wanted).await?;
+    let items = match client {
+        Mailbox::Ews(ews) => read_items(ews, &wanted).await?,
+        Mailbox::Graph(_) => wanted
+            .into_iter()
+            .filter_map(|(id, _)| data.items.remove(&id).map(|item| (id, item)))
+            .collect(),
+    };
     let changes = page.changes.clone();
     let state = page.state.clone();
     let folder = folder.clone();
     let places = places.clone();
     let live = !folder.listing;
-    let (thread_ids, notified, paths, waiting) =
-        ctx.db
-            .write(move |conn| {
-                let tx = conn.transaction()?;
-                let mut importer = Importer::new(&tx, account_id)?;
-                // Rules sort mail that arrives (#238), as changes report it; a
-                // listing finds history.
-                let sorter = live
-                    .then(|| crate::rules::Sorter::load(&tx, account_id))
-                    .transpose()?;
-                let mut touched = Vec::new();
-                let mut removed = Removed::default();
-                // New mail whose rules wait for its body, which comes once the
-                // page is stored.
-                let mut waiting = Vec::new();
-                for change in changes {
-                    match change {
-                        ItemChange::Created { id, .. } | ItemChange::Updated { id, .. } => {
-                            let Some(item) = items.get(&id) else {
-                                continue;
-                            };
-                            // A message on its way out, as one sent from here,
-                            // is kept once the server filed it in Sent Items.
-                            if item.submitted() {
-                                if let Some(kept) = repo::ews::message(&tx, account_id, &id)? {
-                                    removed.extend(repo::ews::forget(&tx, kept.id)?);
-                                }
-                                continue;
-                            }
-                            // Where the server has it now: here, or a folder
-                            // it moved to keeping its id, as Deleted Items can.
-                            let parent = item.folder_id.as_deref().unwrap_or(&folder.ews_id);
-                            let place = places.get(parent);
+    let (thread_ids, notified, paths, waiting) = ctx
+        .db
+        .write(move |conn| {
+            let tx = conn.transaction()?;
+            let mut importer = Importer::new(&tx, account_id)?;
+            // Rules sort mail that arrives (#238), as changes report it; a
+            // listing finds history.
+            let sorter = live
+                .then(|| crate::rules::Sorter::load(&tx, account_id))
+                .transpose()?;
+            let mut touched = Vec::new();
+            let mut removed = Removed::default();
+            // New mail whose rules wait for its body, which comes once the
+            // page is stored.
+            let mut waiting = Vec::new();
+            for change in changes {
+                match change {
+                    ItemChange::Created { id, .. } | ItemChange::Updated { id, .. } => {
+                        let Some(item) = items.get(&id) else {
+                            continue;
+                        };
+                        // A message on its way out, as one sent from here,
+                        // is kept once the server filed it in Sent Items.
+                        if item.submitted() {
                             if let Some(kept) = repo::ews::message(&tx, account_id, &id)? {
-                                let Some((target, _)) = place else {
-                                    // In a folder this device doesn't keep.
-                                    removed.extend(repo::ews::forget(&tx, kept.id)?);
-                                    continue;
-                                };
-                                // A message changed on the server, as a draft
-                                // edited on another device, comes again whole,
-                                // unless work queued on it waits.
-                                if !content_changed(&kept, item)
-                                    || repo::actions::has_pending_for_message(&tx, kept.id)?
-                                {
-                                    let kept_changed = repo::ews::keep_message(
-                                        &tx,
-                                        &kept,
-                                        *target,
-                                        item.is_read,
-                                        item.flagged(),
-                                    )?;
-                                    // Another device sent or declined the read
-                                    // receipt.
-                                    let answered = item.receipt_answered()
-                                        && repo::messages::mark_receipt_handled(&tx, kept.id)?;
-                                    if kept_changed || answered {
-                                        touched.extend(kept.thread_id);
-                                    }
-                                    continue;
-                                }
-                                removed.extend(repo::ews::remove_message(&tx, &kept)?);
+                                removed.extend(repo::ews::forget(&tx, kept.id)?);
                             }
-                            // New mail lands in the folder that lists it, so a
-                            // folder it moved to doesn't list it twice.
-                            let Some((target, role)) =
-                                place.filter(|(target, _)| *target == folder.id)
-                            else {
+                            continue;
+                        }
+                        // Where the server has it now: here, or a folder
+                        // it moved to keeping its id, as Deleted Items can.
+                        let parent = item.folder_id.as_deref().unwrap_or(&folder.ews_id);
+                        let place = places.get(parent);
+                        if let Some(kept) = repo::ews::message(&tx, account_id, &id)? {
+                            // Graph keeps a draft's immutable ID when it sends.
+                            // The Drafts feed can still replay an earlier version
+                            // after Sent Items (or the send worker) filed it.
+                            if item.graph_draft_key.is_some() && !kept.is_draft {
+                                continue;
+                            }
+                            let Some((target, _)) = place else {
+                                // In a folder this device doesn't keep.
+                                removed.extend(repo::ews::forget(&tx, kept.id)?);
                                 continue;
                             };
-                            // The copy in Drafts of a draft sent from here,
-                            // which goes.
-                            if repo::ews::deletion_queued(&tx, account_id, &id)? {
-                                continue;
-                            }
-                            let headers = item.headers();
-                            // The copy the server filed of mail sent from here
-                            // is that mail, found by its Message-ID.
-                            if role.as_deref() == Some(roles::SENT)
-                                && let Some(original) = headers.message_id.as_deref().map_or(
-                                    Ok(None),
-                                    |message_id| {
-                                        repo::ews::sent_original(
-                                            &tx, account_id, folder.id, message_id,
-                                        )
-                                    },
-                                )?
+                            // A message changed on the server, as a draft
+                            // edited on another device, comes again whole,
+                            // unless work queued on it waits.
+                            if !content_changed(&kept, item)
+                                || repo::actions::has_pending_for_message(&tx, kept.id)?
                             {
-                                repo::ews::set_message_id(&tx, original, &id)?;
-                                if let Some(kept) = repo::ews::message(&tx, account_id, &id)? {
-                                    repo::ews::keep_message(
-                                        &tx,
-                                        &kept,
-                                        *target,
-                                        item.is_read,
-                                        item.flagged(),
-                                    )?;
+                                let kept_changed = repo::ews::keep_message(
+                                    &tx,
+                                    &kept,
+                                    *target,
+                                    item.is_read,
+                                    item.flagged(),
+                                )?;
+                                // Another device sent or declined the read
+                                // receipt.
+                                let answered = item.receipt_answered()
+                                    && repo::messages::mark_receipt_handled(&tx, kept.id)?;
+                                if kept_changed || answered {
                                     touched.extend(kept.thread_id);
                                 }
                                 continue;
                             }
-                            let imported = importer.insert(
-                                &tx,
-                                &headers,
-                                &Delivery {
-                                    folder_id: *target,
-                                    folder_role: role.as_deref(),
-                                    uid: None,
-                                    received_ms: item.received_ms,
-                                    seen: item.is_read,
-                                    flagged: item.flagged(),
-                                    draft: item.is_draft,
-                                    has_attachments: item.has_attachments,
-                                    size: item.size,
-                                    // Answered by another client, the receipt
-                                    // isn't asked about here.
-                                    receipt_handled: item.receipt_answered(),
-                                },
-                            )?;
-                            repo::ews::set_message_id(&tx, imported.message_id, &id)?;
-                            repo::threads::recompute(&tx, imported.thread_id)?;
-                            repo::search::index_message(&tx, imported.message_id)?;
-                            // Mail from a blocked sender goes to Spam as it
-                            // arrives, silently.
-                            if crate::turn_away(&tx, imported.message_id)? {
-                                continue;
-                            }
-                            // Then rules sort it. What they file away or mark
-                            // read stays silent.
-                            let sorted = match &sorter {
-                                Some(sorter) => sorter.arrived(
+                            removed.extend(repo::ews::remove_message(&tx, &kept)?);
+                        }
+                        // New mail lands in the folder that lists it, so a
+                        // folder it moved to doesn't list it twice.
+                        let Some((target, role)) = place.filter(|(target, _)| *target == folder.id)
+                        else {
+                            continue;
+                        };
+                        // The copy in Drafts of a draft sent from here,
+                        // which goes.
+                        if repo::ews::deletion_queued(&tx, account_id, &id)?
+                            || (item.is_draft && repo::ews::uploading_draft(&tx, account_id, &id)?)
+                        {
+                            continue;
+                        }
+                        let headers = item.headers();
+                        // The copy the server filed of mail sent from here
+                        // is that mail, found by its Message-ID.
+                        if role.as_deref() == Some(roles::SENT)
+                            && let Some(original) =
+                                headers
+                                    .message_id
+                                    .as_deref()
+                                    .map_or(Ok(None), |message_id| {
+                                        repo::ews::sent_original(
+                                            &tx, account_id, folder.id, message_id,
+                                        )
+                                    })?
+                        {
+                            repo::ews::set_message_id(&tx, original, &id)?;
+                            if let Some(kept) = repo::ews::message(&tx, account_id, &id)? {
+                                repo::ews::keep_message(
                                     &tx,
-                                    imported.message_id,
-                                    crate::rules::Arrival {
-                                        headers: item.transport_headers.as_deref().map(|block| {
-                                            crate::mime::header_fields(block.as_bytes())
-                                        }),
-                                        text: None,
-                                        // The server says whether it has files.
-                                        attachments_known: true,
-                                    },
-                                )?,
-                                None => Default::default(),
-                            };
-                            if !sorted.unwanted {
-                                importer.learn_contacts(&tx, &headers, &imported)?;
-                            }
-                            // Mail the server received after this worker
-                            // started, in the Inbox, is new; what a sync catches
-                            // up on isn't.
-                            let arrived = live
-                                && role.as_deref() == Some(roles::INBOX)
-                                && item.received_ms.is_some_and(|at| at >= live_since);
-                            if sorted.waiting {
-                                importer.hold(&tx, &imported, arrived)?;
-                                waiting.push(imported.message_id);
-                            } else {
-                                importer.announce(&tx, &imported, arrived && !sorted.silent())?;
-                            }
-                        }
-                        ItemChange::Deleted { id } => {
-                            // Only what the server deleted where it had it: a
-                            // message that moved keeping its id is in another
-                            // folder now.
-                            if let Some(kept) = repo::ews::message(&tx, account_id, &id)?
-                                && repo::ews::server_folder(&tx, &kept)? == Some(folder.id)
-                            {
-                                removed.extend(repo::ews::forget(&tx, kept.id)?);
-                            }
-                        }
-                        ItemChange::ReadChanged { id, read } => {
-                            if let Some(kept) = repo::ews::message(&tx, account_id, &id)?
-                                && repo::ews::set_read(&tx, &kept, read)?
-                            {
-                                // Read on another device, where the server sent
-                                // the read receipt or that device declined it.
-                                if read {
-                                    repo::messages::mark_receipt_handled(&tx, kept.id)?;
-                                }
+                                    &kept,
+                                    *target,
+                                    item.is_read,
+                                    item.flagged(),
+                                )?;
                                 touched.extend(kept.thread_id);
                             }
+                            continue;
+                        }
+                        let imported = importer.insert(
+                            &tx,
+                            &headers,
+                            &Delivery {
+                                folder_id: *target,
+                                folder_role: role.as_deref(),
+                                uid: None,
+                                received_ms: item.received_ms,
+                                seen: item.is_read,
+                                flagged: item.flagged(),
+                                draft: item.is_draft,
+                                has_attachments: item.has_attachments,
+                                size: item.size,
+                                // Answered by another client, the receipt
+                                // isn't asked about here.
+                                receipt_handled: item.receipt_answered(),
+                            },
+                        )?;
+                        repo::ews::set_message_id(&tx, imported.message_id, &id)?;
+                        if let Some(key) = &item.graph_draft_key {
+                            tx.execute(
+                                "UPDATE messages SET graph_draft_key = ?2 WHERE id = ?1",
+                                params![imported.message_id, key],
+                            )?;
+                        }
+                        repo::threads::recompute(&tx, imported.thread_id)?;
+                        repo::search::index_message(&tx, imported.message_id)?;
+                        // Mail from a blocked sender goes to Spam as it
+                        // arrives, silently.
+                        if crate::turn_away(&tx, imported.message_id)? {
+                            continue;
+                        }
+                        // Then rules sort it. What they file away or mark
+                        // read stays silent.
+                        let sorted = match &sorter {
+                            Some(sorter) => sorter.arrived(
+                                &tx,
+                                imported.message_id,
+                                crate::rules::Arrival {
+                                    headers: item
+                                        .transport_headers
+                                        .as_deref()
+                                        .map(|block| crate::mime::header_fields(block.as_bytes())),
+                                    text: None,
+                                    // The server says whether it has files.
+                                    attachments_known: true,
+                                },
+                            )?,
+                            None => Default::default(),
+                        };
+                        if !sorted.unwanted {
+                            importer.learn_contacts(&tx, &headers, &imported)?;
+                        }
+                        // Mail the server received after this worker
+                        // started, in the Inbox, is new; what a sync catches
+                        // up on isn't.
+                        let arrived = live
+                            && role.as_deref() == Some(roles::INBOX)
+                            && item.received_ms.is_some_and(|at| at >= live_since);
+                        if sorted.waiting {
+                            importer.hold(&tx, &imported, arrived)?;
+                            waiting.push(imported.message_id);
+                        } else {
+                            importer.announce(&tx, &imported, arrived && !sorted.silent())?;
+                        }
+                    }
+                    ItemChange::Deleted { id } => {
+                        // Only what the server deleted where it had it: a
+                        // message that moved keeping its id is in another
+                        // folder now.
+                        if let Some(kept) = repo::ews::message(&tx, account_id, &id)?
+                            && repo::ews::server_folder(&tx, &kept)? == Some(folder.id)
+                        {
+                            removed.extend(repo::ews::forget(&tx, kept.id)?);
+                        }
+                    }
+                    ItemChange::ReadChanged { id, read } => {
+                        if let Some(kept) = repo::ews::message(&tx, account_id, &id)?
+                            && repo::ews::set_read(&tx, &kept, read)?
+                        {
+                            // Read on another device, where the server sent
+                            // the read receipt or that device declined it.
+                            if read {
+                                repo::messages::mark_receipt_handled(&tx, kept.id)?;
+                            }
+                            touched.extend(kept.thread_id);
                         }
                     }
                 }
-                // The threads of new mail are recomputed as it's inserted.
-                let mut others = Vec::new();
-                for thread_id in touched.into_iter().chain(removed.thread_ids) {
-                    if !others.contains(&thread_id) {
-                        repo::threads::recompute(&tx, thread_id)?;
-                        others.push(thread_id);
-                    }
+            }
+            // The threads of new mail are recomputed as it's inserted.
+            let mut others = Vec::new();
+            for thread_id in touched.into_iter().chain(removed.thread_ids) {
+                if !others.contains(&thread_id) {
+                    repo::threads::recompute(&tx, thread_id)?;
+                    others.push(thread_id);
                 }
-                let (mut thread_ids, notified) = importer.finish(&tx)?;
-                for thread_id in others {
-                    if !thread_ids.contains(&thread_id) {
-                        thread_ids.push(thread_id);
-                    }
+            }
+            let (mut thread_ids, notified) = importer.finish(&tx)?;
+            for thread_id in others {
+                if !thread_ids.contains(&thread_id) {
+                    thread_ids.push(thread_id);
                 }
-                repo::ews::set_item_state(&tx, folder.id, &state)?;
-                tx.commit()?;
-                Ok((thread_ids, notified, removed.paths, waiting))
-            })
-            .await?;
+            }
+            repo::ews::set_item_state(&tx, folder.id, &state)?;
+            tx.commit()?;
+            Ok((thread_ids, notified, removed.paths, waiting))
+        })
+        .await?;
     publish(ctx, thread_ids, paths).await;
     if !notified.is_empty() {
         ctx.bus.emit(CoreEvent::MailNew {
@@ -1111,11 +1537,11 @@ async fn apply_page(
 async fn fetch_waiting_bodies(
     ctx: &SyncCtx,
     config: &AccountConfig,
-    client: &Client,
+    client: &Mailbox,
     waiting: Vec<i64>,
 ) -> Result<()> {
     for message_id in waiting {
-        match fetch_body(ctx, config, client, message_id, false).await {
+        match fetch_body(ctx, config, client, message_id, BodyFetch::Open).await {
             Ok(thread_ids) => {
                 if !thread_ids.is_empty() {
                     ctx.bus.emit(CoreEvent::MailUpdated { thread_ids });
@@ -1130,9 +1556,12 @@ async fn fetch_waiting_bodies(
     Ok(())
 }
 
-/// Whether a message kept here changed on the server since: its subject
-/// differs, or it's a draft whose size does, as one edited on another device.
+/// Outlook changes the version of a draft on every edit. Only compare
+/// versions in this case, since the user can edit the local subject too.
 fn content_changed(kept: &KeptMessage, item: &crate::exchange::mail::Item) -> bool {
+    if kept.is_draft && kept.graph_draft_key.is_some() {
+        return kept.graph_draft_key != item.graph_draft_key;
+    }
     kept.subject != item.headers().subject || (kept.is_draft && kept.size != item.size)
 }
 
@@ -1192,20 +1621,33 @@ fn unreadable(problem: &Problem) -> bool {
 async fn sync_counts(
     ctx: &SyncCtx,
     config: &AccountConfig,
-    client: &Client,
+    client: &Mailbox,
     folders: &[SyncedFolder],
 ) -> Result<()> {
     let mut counts = Vec::new();
-    for batch in folders.chunks(BATCH) {
-        let ids = batch
-            .iter()
-            .map(|folder| folder.ews_id.clone())
-            .collect::<Vec<_>>();
-        for (folder, answer) in batch.iter().zip(client.unread_counts(&ids).await?) {
-            match answer {
-                Ok(unread) => counts.push((folder.id, unread)),
-                Err(problem) if problem.code() == FOLDER_NOT_FOUND => {}
-                Err(problem) => return Err(client.error(problem)),
+    match client {
+        Mailbox::Graph(graph) => {
+            for folder in folders {
+                match graph.unread_count(&folder.ews_id).await {
+                    Ok(unread) => counts.push((folder.id, unread)),
+                    Err(CoreError::NotFound(_)) => {}
+                    Err(error) => return Err(error),
+                }
+            }
+        }
+        Mailbox::Ews(client) => {
+            for batch in folders.chunks(BATCH) {
+                let ids = batch
+                    .iter()
+                    .map(|folder| folder.ews_id.clone())
+                    .collect::<Vec<_>>();
+                for (folder, answer) in batch.iter().zip(client.unread_counts(&ids).await?) {
+                    match answer {
+                        Ok(unread) => counts.push((folder.id, unread)),
+                        Err(problem) if problem.code() == FOLDER_NOT_FOUND => {}
+                        Err(problem) => return Err(client.error(problem)),
+                    }
+                }
             }
         }
     }
@@ -1243,13 +1685,17 @@ pub(crate) async fn publish(ctx: &SyncCtx, thread_ids: Vec<i64>, paths: Vec<Stri
 /// Downloads the next body that waits to come ahead of time (#253), when
 /// the account's settings want bodies and the connection isn't metered.
 /// Returns whether more may wait.
-async fn download_ahead(ctx: &SyncCtx, config: &AccountConfig, client: &Client) -> Result<bool> {
+async fn download_ahead(ctx: &SyncCtx, config: &AccountConfig, client: &Mailbox) -> Result<bool> {
     if config.settings.download == DownloadPolicy::Headers || ctx.metered.downloads_wait() {
         return Ok(false);
     }
     let account_id = config.id;
     let since = config.settings.mail_history.cutoff_ms_at(now_ms());
     let unsynced = config.settings.unsynced_folders.clone();
+    // Graph's $value is a complete MIME message. Leave messages with
+    // attachments on the server unless the user chose to download both.
+    let include_attachments = config.mail_protocol != MailProtocol::Graph
+        || config.settings.download == DownloadPolicy::Everything;
     let queued = ctx
         .db
         .read(move |conn| {
@@ -1257,14 +1703,28 @@ async fn download_ahead(ctx: &SyncCtx, config: &AccountConfig, client: &Client) 
                 .into_iter()
                 .map(|folder| folder.id)
                 .collect::<Vec<_>>();
-            repo::ews::body_download_queue(conn, account_id, since, LARGEST_AHEAD, 1, &left_out)
+            repo::ews::body_download_queue(
+                conn,
+                account_id,
+                since,
+                LARGEST_AHEAD,
+                1,
+                &left_out,
+                include_attachments,
+            )
         })
         .await?;
     let Some(next) = queued.into_iter().next() else {
         return Ok(false);
     };
-    let _memory = reserve_background_body_bytes(next.size.max(0) as u64).await;
-    match fetch_body(ctx, config, client, next.message_id, false).await {
+    // Graph does not include MIME size in message deltas.
+    let budget = if next.size <= 0 {
+        LARGEST_AHEAD
+    } else {
+        next.size
+    };
+    let _memory = reserve_background_body_bytes(budget as u64).await;
+    match fetch_body(ctx, config, client, next.message_id, BodyFetch::Background).await {
         Ok(thread_ids) => {
             if !thread_ids.is_empty() {
                 ctx.bus.emit(CoreEvent::MailUpdated { thread_ids });
@@ -1312,7 +1772,7 @@ async fn remote(ctx: &SyncCtx, account_id: i64, message_id: i64) -> Result<Remot
 
 /// The whole message `ews_id`, whose size the server said is `size`, as
 /// Exchange writes it out.
-pub(crate) async fn download(client: &Client, ews_id: &str, size: Option<i64>) -> Result<Vec<u8>> {
+pub(crate) async fn download(client: &Mailbox, ews_id: &str, size: Option<i64>) -> Result<Vec<u8>> {
     let too_large = || CoreError::ResponseTooLarge {
         context: "Exchange message",
         max_bytes: MAX_MESSAGE_BYTES,
@@ -1321,6 +1781,10 @@ pub(crate) async fn download(client: &Client, ews_id: &str, size: Option<i64>) -
     {
         return Err(too_large());
     }
+    let client = match client {
+        Mailbox::Graph(graph) => return graph.mime(ews_id, MAX_MESSAGE_BYTES).await,
+        Mailbox::Ews(ews) => ews,
+    };
     let raw = match client.mime(ews_id).await? {
         Ok(raw) => raw,
         Err(problem) if problem.code() == ITEM_NOT_FOUND => {
@@ -1342,22 +1806,47 @@ pub(crate) async fn download(client: &Client, ews_id: &str, size: Option<i64>) -
     Ok(raw)
 }
 
-/// Downloads a message whole and stores it, as when it's opened, unless
-/// it's here already and not `again`, as when its file went, and goes on
-/// with the rules that waited for it. Returns the threads that show it.
+enum BodyFetch {
+    Open,
+    Refresh,
+    Background,
+}
+
+/// Fetch the whole message and resume any rules waiting for it. Refresh
+/// also repairs a cached message whose file disappeared.
 async fn fetch_body(
     ctx: &SyncCtx,
     config: &AccountConfig,
-    client: &Client,
+    client: &Mailbox,
     message_id: i64,
-    again: bool,
+    fetch: BodyFetch,
 ) -> Result<Vec<i64>> {
     let account_id = config.id;
     let message = remote(ctx, account_id, message_id).await?;
-    if message.cached && !again {
+    if message.cached && !matches!(fetch, BodyFetch::Refresh) {
         return Ok(Vec::new());
     }
-    let raw = download(client, &message.ews_id, message.size).await?;
+    let raw = match (client, fetch) {
+        (Mailbox::Graph(graph), BodyFetch::Background) => {
+            match graph.mime(&message.ews_id, LARGEST_AHEAD as usize).await {
+                Err(CoreError::ResponseTooLarge { .. }) => {
+                    // Remember a lower bound to avoid repeatedly fetching the
+                    // same prefix. Opening the message records its exact size.
+                    ctx.db.write(move |conn| {
+                        conn.execute(
+                            "UPDATE messages SET size = ?3 WHERE id = ?1 AND ews_id = ?2 AND body_state = 'none'",
+                            params![message_id, message.ews_id, LARGEST_AHEAD + 1],
+                        )?;
+                        Ok(())
+                    }).await?;
+                    return Ok(Vec::new());
+                }
+                result => result?,
+            }
+        }
+        _ => download(client, &message.ews_id, message.size).await?,
+    };
+    let graph_size = matches!(client, Mailbox::Graph(_)).then_some(raw.len() as i64);
     // Parsing a large message takes a while.
     let (parsed, raw) = tokio::task::spawn_blocking(move || (ingest::parse_or_text(&raw), raw))
         .await
@@ -1389,6 +1878,12 @@ async fn fetch_body(
             let Some(thread_id) = current else {
                 return Ok(None);
             };
+            if let Some(size) = graph_size {
+                tx.execute(
+                    "UPDATE messages SET size = ?2 WHERE id = ?1",
+                    params![message_id, size],
+                )?;
+            }
             let mut thread_ids = ingest::store_body(&tx, message_id, &path_string, &parsed)?;
             // Rules that waited for this body go on (#238).
             let fresh = crate::rules::resume(&tx, message_id)?
@@ -1432,10 +1927,10 @@ async fn fetch_body(
 async fn body_client<'a>(
     ctx: &SyncCtx,
     config: &AccountConfig,
-    client: &'a mut Option<Client>,
-) -> Result<&'a Client> {
+    client: &'a mut Option<Mailbox>,
+) -> Result<&'a Mailbox> {
     if client.is_none() {
-        *client = Some(connect(ctx, config).await?);
+        *client = Some(Mailbox::open(ctx, config).await?);
     }
     Ok(client.as_ref().expect("the client was made above"))
 }
@@ -1458,7 +1953,7 @@ async fn body_actor(ctx: SyncCtx, config: AccountConfig, mut rx: mpsc::Receiver<
             PriorityFetchCmd::Body(message_id) => {
                 let fetched = async {
                     let connected = body_client(&ctx, &config, &mut client).await?;
-                    fetch_body(&ctx, &config, connected, message_id, false).await
+                    fetch_body(&ctx, &config, connected, message_id, BodyFetch::Open).await
                 }
                 .await;
                 match fetched {
@@ -1472,11 +1967,8 @@ async fn body_actor(ctx: SyncCtx, config: AccountConfig, mut rx: mpsc::Receiver<
                             client = None;
                         }
                         tracing::warn!(account_id = config.id, message_id, %error, "Exchange body fetch failed");
-                        let _ = ctx
-                            .db
-                            .write(move |conn| {
-                                repo::messages::set_body_state(conn, message_id, "none")
-                            })
+                        let failure = super::body_failures::BodyFailure::of(&error);
+                        super::body_failures::release_all(&ctx, config.id, [message_id], failure)
                             .await;
                     }
                 }
@@ -1511,7 +2003,7 @@ async fn body_actor(ctx: SyncCtx, config: AccountConfig, mut rx: mpsc::Receiver<
 async fn fetch_attachment(
     ctx: &SyncCtx,
     config: &AccountConfig,
-    client: &mut Option<Client>,
+    client: &mut Option<Mailbox>,
     attachment_id: i64,
 ) -> Result<Vec<u8>> {
     let (message_id, part_id, raw_path) = ctx
@@ -1543,7 +2035,7 @@ async fn fetch_attachment(
         Some(raw) => raw,
         None => {
             let connected = body_client(ctx, config, client).await?;
-            fetch_body(ctx, config, connected, message_id, true).await?;
+            fetch_body(ctx, config, connected, message_id, BodyFetch::Refresh).await?;
             let path = ctx
                 .db
                 .read(move |conn| {

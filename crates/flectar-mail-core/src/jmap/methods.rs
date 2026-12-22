@@ -197,6 +197,16 @@ pub(crate) fn text(response: &Value, key: &str, method: &str) -> Result<String> 
         .ok_or_else(|| CoreError::Jmap(format!("{method} omitted its {key}")))
 }
 
+/// Whether a /set's response has the change under `key` in `answered`: a
+/// map of those created or updated, or a list of those destroyed.
+pub(crate) fn took(response: &Value, answered: &str, key: &str) -> bool {
+    match &response[answered] {
+        Value::Object(changes) => changes.contains_key(key),
+        Value::Array(ids) => ids.iter().any(|id| id == key),
+        _ => false,
+    }
+}
+
 pub(crate) fn strings(value: &Value) -> Vec<String> {
     value
         .as_array()

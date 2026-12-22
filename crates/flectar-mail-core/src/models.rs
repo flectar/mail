@@ -39,6 +39,10 @@ impl Provider {
 pub enum AuthKind {
     Password,
     Oauth2,
+    /// The Kerberos sign-in the computer holds, which an Exchange account
+    /// signs in with as the principal in its user name (#809). Nothing
+    /// secret is kept.
+    Device,
 }
 
 /// The wire protocol an account uses for mail. Every synchronization,
@@ -49,6 +53,8 @@ pub enum AuthKind {
 pub enum MailProtocol {
     /// The Gmail REST API for synchronization, labels, drafts, and sending.
     Gmail,
+    /// Microsoft Graph for an Outlook or Microsoft 365 mailbox.
+    Graph,
     /// IMAP access with SMTP submission.
     Imap,
     /// RFC 8620/8621 JMAP Mail and EmailSubmission.
@@ -74,6 +80,7 @@ impl MailProtocol {
             Self::Pop3 => "pop3",
             Self::Local => "local",
             Self::Exchange => "exchange",
+            Self::Graph => "graph",
         }
     }
 
@@ -85,6 +92,7 @@ impl MailProtocol {
             "pop3" => Some(Self::Pop3),
             "local" => Some(Self::Local),
             "exchange" => Some(Self::Exchange),
+            "graph" => Some(Self::Graph),
             _ => None,
         }
     }
@@ -95,7 +103,7 @@ impl MailProtocol {
     pub const fn has_multi_mailbox_messages(self) -> bool {
         match self {
             Self::Gmail | Self::Jmap => true,
-            Self::Imap | Self::Pop3 | Self::Local | Self::Exchange => false,
+            Self::Imap | Self::Pop3 | Self::Local | Self::Exchange | Self::Graph => false,
         }
     }
 }
@@ -151,6 +159,7 @@ impl AuthKind {
         match self {
             Self::Password => "password",
             Self::Oauth2 => "oauth2",
+            Self::Device => "device",
         }
     }
 
@@ -158,6 +167,7 @@ impl AuthKind {
         match value {
             "password" => Some(Self::Password),
             "oauth2" => Some(Self::Oauth2),
+            "device" => Some(Self::Device),
             _ => None,
         }
     }
@@ -321,6 +331,10 @@ pub struct MailConnectionSettings {
     /// host and port, and waives only the name check.
     #[serde(default)]
     pub certificate_exceptions: Vec<CertificateException>,
+    /// The account's servers the user allowed older encryption, DHE key
+    /// exchange, because they offer nothing newer (#721).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub dhe_servers: Vec<DheServer>,
     /// The proxy the account's connections go through: the app's, none, or
     /// its own (#250).
     #[serde(default)]
@@ -339,10 +353,12 @@ pub struct MailConnectionSettings {
     /// the standard [`crate::net::timeouts::STANDARD`] (#252).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub server_timeout_secs: Option<u32>,
-    /// For a Microsoft 365 shared mailbox, the address of the Outlook
-    /// account it was added from. The mailbox opens with that account's
-    /// sign-in and keeps no tokens of its own, while
-    /// [`AccountConfig::email`] and `username` hold the shared address.
+    /// For a shared mailbox, the address of the account it was added from,
+    /// whose sign-in opens it: a Microsoft 365 one keeps no tokens of its
+    /// own, and [`AccountConfig::email`] and `username` hold the shared
+    /// address; a JMAP one keeps no password of its own, and
+    /// [`AccountConfig::jmap_account_id`] names the shared account in that
+    /// account's JMAP Session.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub oauth_login_email: Option<String>,
 }
@@ -354,6 +370,7 @@ impl MailConnectionSettings {
             smtp_security,
             trusted_certificate_pem: String::new(),
             certificate_exceptions: Vec::new(),
+            dhe_servers: Vec::new(),
             proxy: crate::net::proxy::AccountProxy::App,
             incoming_login: LoginMethod::Automatic,
             smtp_login: LoginMethod::Automatic,
@@ -402,6 +419,25 @@ pub struct CertificateException {
 impl CertificateException {
     /// Whether this exception is for the server at `host` and `port`. Host
     /// names compare without regard to case, as DNS names do.
+    pub fn is_for(&self, host: &str, port: u16) -> bool {
+        self.port == port && self.host.eq_ignore_ascii_case(host)
+    }
+}
+
+/// One of an account's servers that the user allowed DHE key exchange,
+/// which the app otherwise doesn't offer, because the server offers no
+/// ECDHE (#721). DHE stays limited to the groups the app checked in advance.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DheServer {
+    /// The server's host name as the account names it.
+    pub host: String,
+    pub port: u16,
+}
+
+impl DheServer {
+    /// Whether this is the server at `host` and `port`, host names compared
+    /// without regard to case.
     pub fn is_for(&self, host: &str, port: u16) -> bool {
         self.port == port && self.host.eq_ignore_ascii_case(host)
     }
@@ -645,10 +681,11 @@ pub struct AccountSettings {
     /// How often the account checks for new mail.
     #[serde(default)]
     pub check_interval: CheckInterval,
-    /// IMAP, JMAP and Gmail accounts: the server tells of new mail as it
-    /// arrives (IMAP IDLE, JMAP's event source; for Gmail, IMAP IDLE wakes
-    /// the sync through its API). Off, the account checks at its interval
-    /// instead. An account that checks only when asked doesn't
+    /// IMAP, JMAP, Gmail and Exchange accounts: the server tells of new
+    /// mail as it arrives (IMAP IDLE, JMAP's event source; for Gmail, IMAP
+    /// IDLE wakes the sync through its API; for Exchange, the streaming
+    /// notifications of its web services). Off, the account checks at its
+    /// interval instead. An account that checks only when asked doesn't
     /// listen either.
     #[serde(default = "push_default")]
     pub push: bool,
@@ -683,6 +720,18 @@ pub struct AccountSettings {
     /// in before it was kept have none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub microsoft_tenant: Option<String>,
+    /// Only this device may send recipient prefixes to this account's
+    /// Microsoft 365 directory, and only after an explicit opt-in.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub company_directory: bool,
+    /// For a JMAP account, the shared accounts of its Session, by id, whose
+    /// shared mailbox the user removed. They aren't added again by
+    /// themselves, only from Add shared mailbox. Kept even when empty, as
+    /// Flectar Mail Sync carries a field a record leaves out over from the
+    /// copy it replaces (see `keep_unknown_fields`), so a list emptied here
+    /// would come back.
+    #[serde(default)]
+    pub declined_shared_accounts: std::collections::BTreeSet<String>,
 }
 
 /// The tenant of every personal Microsoft account (Outlook.com, Hotmail),
@@ -751,6 +800,8 @@ impl AccountSettings {
             copies: AutomaticCopies::default(),
             identity_copies: std::collections::BTreeMap::new(),
             microsoft_tenant: None,
+            company_directory: false,
+            declined_shared_accounts: std::collections::BTreeSet::new(),
         }
     }
 
@@ -1246,10 +1297,26 @@ impl AccountConfig {
             .unwrap_or(&self.username)
     }
 
-    /// Whether this is a Microsoft 365 shared mailbox, which opens with the
-    /// sign-in of the Outlook account it was added from.
+    /// Whether this is a shared mailbox, which opens with the sign-in of the
+    /// account it was added from: a Microsoft 365 one with its Outlook
+    /// account's, a JMAP one with the password of the account whose JMAP
+    /// Session shares it.
     pub fn is_shared_mailbox(&self) -> bool {
         self.shared_mailbox_owner().is_some()
+    }
+
+    /// Graph /me must refer to the owner of the mailbox on this account.
+    pub fn can_sync_outlook_contacts(&self) -> bool {
+        self.provider == Provider::Microsoft
+            && self.auth_kind == AuthKind::Oauth2
+            && matches!(self.mail_protocol, MailProtocol::Graph | MailProtocol::Imap)
+            && !self.is_shared_mailbox()
+    }
+
+    /// The signed-in user's Entra organization. A shared mailbox does
+    /// not have a directory or a delegated consent of its own.
+    pub fn can_search_company_directory(&self) -> bool {
+        self.can_sync_outlook_contacts() && !self.personal_microsoft_account()
     }
 
     /// Whether this is a personal Microsoft account, such as an Outlook.com
@@ -1264,18 +1331,35 @@ impl AccountConfig {
     }
 
     /// Whether shared mailboxes can be added from this account: a work or
-    /// school Microsoft 365 account that signs in with Microsoft. Personal
-    /// Microsoft accounts have none.
+    /// school Microsoft 365 account that signs in with Microsoft, or a JMAP
+    /// account, whose Session may list mail accounts shared with it.
+    /// Personal Microsoft accounts have none.
     pub fn opens_shared_mailboxes(&self) -> bool {
-        self.provider == Provider::Microsoft
-            && self.auth_kind == AuthKind::Oauth2
-            && self.mail_protocol == MailProtocol::Imap
-            && !self.is_shared_mailbox()
-            && !self.personal_microsoft_account()
+        if self.is_shared_mailbox() {
+            return false;
+        }
+        self.opens_jmap_shared_mailboxes()
+            || self.provider == Provider::Microsoft
+                && self.auth_kind == AuthKind::Oauth2
+                && matches!(self.mail_protocol, MailProtocol::Imap | MailProtocol::Graph)
+                && !self.personal_microsoft_account()
     }
 
-    /// For a Microsoft 365 shared mailbox, the address of the Outlook account
-    /// whose sign-in opens it.
+    /// Whether this is a JMAP account, which signs in with a password.
+    fn opens_jmap_shared_mailboxes(&self) -> bool {
+        self.provider == Provider::Generic
+            && self.auth_kind == AuthKind::Password
+            && self.mail_protocol == MailProtocol::Jmap
+    }
+
+    /// Whether this is a JMAP shared mailbox: a mail account another JMAP
+    /// account's Session shares with it, opened with that account's password.
+    pub fn jmap_shared_mailbox(&self) -> bool {
+        self.mail_protocol == MailProtocol::Jmap && self.is_shared_mailbox()
+    }
+
+    /// For a shared mailbox, the address of the account whose sign-in opens
+    /// it.
     pub fn shared_mailbox_owner(&self) -> Option<&str> {
         self.settings
             .connection
@@ -1285,12 +1369,19 @@ impl AccountConfig {
             .filter(|owner| !owner.is_empty())
     }
 
-    /// Whether this is the Outlook account that `shared`, a Microsoft 365
-    /// shared mailbox, was added from, whose sign-in opens it.
+    /// Whether this is the account that `shared`, a shared mailbox, was added
+    /// from, whose sign-in opens it: the Outlook account of a Microsoft 365
+    /// one, or the JMAP account of a JMAP one.
     pub fn opens_shared_mailbox(&self, shared: &AccountConfig) -> bool {
         shared.shared_mailbox_owner().is_some_and(|owner| {
-            self.provider == Provider::Microsoft
-                && self.auth_kind == AuthKind::Oauth2
+            let same_kind = if shared.mail_protocol == MailProtocol::Jmap {
+                self.opens_jmap_shared_mailboxes()
+            } else {
+                self.provider == Provider::Microsoft
+                    && self.mail_protocol == shared.mail_protocol
+                    && self.auth_kind == AuthKind::Oauth2
+            };
+            same_kind
                 && !self.is_shared_mailbox()
                 && crate::accounts::same_mailbox(&self.email, owner)
         })
@@ -1320,7 +1411,10 @@ impl AccountConfig {
     pub fn sends_mail(&self) -> bool {
         match self.mail_protocol {
             MailProtocol::Imap | MailProtocol::Pop3 => !self.smtp_host.is_empty(),
-            MailProtocol::Gmail | MailProtocol::Jmap | MailProtocol::Exchange => true,
+            MailProtocol::Gmail
+            | MailProtocol::Jmap
+            | MailProtocol::Exchange
+            | MailProtocol::Graph => true,
             MailProtocol::Local => false,
         }
     }
@@ -1352,6 +1446,11 @@ pub struct PortableAccountConfig {
     pub username: String,
     #[serde(default)]
     pub jmap_url: String,
+    /// The shared account a JMAP shared mailbox opens in its owner's JMAP
+    /// Session. Other accounts leave it out: they find their own account
+    /// when they first connect.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub jmap_account_id: Option<String>,
     #[serde(default)]
     pub ews_url: String,
     pub incoming_host: String,
@@ -1372,6 +1471,10 @@ impl From<&AccountConfig> for PortableAccountConfig {
             mail_protocol: config.mail_protocol,
             username: config.username.clone(),
             jmap_url: config.jmap_url.clone(),
+            jmap_account_id: config
+                .jmap_shared_mailbox()
+                .then(|| config.jmap_account_id.clone())
+                .flatten(),
             ews_url: config.ews_url.clone(),
             incoming_host: config.incoming_host.clone(),
             incoming_port: config.incoming_port,
@@ -1379,6 +1482,7 @@ impl From<&AccountConfig> for PortableAccountConfig {
             smtp_port: config.smtp_port,
             settings: {
                 let mut settings = config.settings.clone();
+                settings.company_directory = false;
                 // A proxy belongs to the network a device is on, so an
                 // account moving to another device leaves its own behind.
                 settings.connection.proxy = crate::net::proxy::AccountProxy::App;
@@ -1716,7 +1820,7 @@ pub struct AddressBook {
     pub last_synced_at: Option<i64>,
 }
 
-/// How a CardDAV connection signs in.
+/// The provider behind an account’s address books.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum CardDavKind {
@@ -1724,6 +1828,8 @@ pub enum CardDavKind {
     Generic,
     /// Google Contacts, with the Gmail account's own OAuth tokens.
     Google,
+    /// Personal Outlook contacts over Microsoft Graph.
+    Microsoft,
 }
 
 impl CardDavKind {
@@ -1731,6 +1837,7 @@ impl CardDavKind {
         match self {
             Self::Generic => "generic",
             Self::Google => "google",
+            Self::Microsoft => "microsoft",
         }
     }
 
@@ -1738,6 +1845,7 @@ impl CardDavKind {
         match value {
             "generic" => Some(Self::Generic),
             "google" => Some(Self::Google),
+            "microsoft" => Some(Self::Microsoft),
             _ => None,
         }
     }
@@ -1820,6 +1928,74 @@ pub enum AddressBookChange {
         id: String,
     },
     /// Deletes it, with its contacts that are in no other address book.
+    Delete {
+        id: String,
+    },
+}
+
+/// The calendars of a JMAP account as its server has them
+/// (draft-ietf-jmap-calendars section 4), for the user to manage.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct JmapCalendars {
+    /// Whether the user may create calendars there.
+    pub may_create: bool,
+    /// Whether the server has a default calendar, which the user can
+    /// choose.
+    pub has_default: bool,
+    /// By their `sortOrder`, then by name.
+    pub calendars: Vec<JmapCalendar>,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct JmapCalendar {
+    /// The server's id of it.
+    pub id: String,
+    pub name: String,
+    /// The color it shows in on this device while it syncs here, else the
+    /// server's, as `#rrggbb`. None while it has none.
+    pub color: Option<String>,
+    /// The calendar on this device, while it syncs here.
+    pub calendar_id: Option<i64>,
+    /// Where new events go on this device.
+    pub is_default: bool,
+    /// Its events sync to this device. Those only in calendars the user
+    /// doesn't subscribe to stay on the server.
+    pub is_subscribed: bool,
+    /// The user may add and change its events.
+    pub may_write: bool,
+    /// The user may delete it.
+    pub may_delete: bool,
+    /// Others have access to it.
+    pub shared: bool,
+}
+
+/// A change to a JMAP account's calendars on its server.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CalendarChange {
+    Create {
+        name: String,
+    },
+    Rename {
+        id: String,
+        name: String,
+    },
+    /// The color it shows in, as `#rrggbb`.
+    Recolor {
+        id: String,
+        color: String,
+    },
+    /// Its events sync to this device, or stay on the server.
+    Subscribe {
+        id: String,
+        subscribed: bool,
+    },
+    /// New events go to it.
+    MakeDefault {
+        id: String,
+    },
+    /// Deletes it, with its events that are in no other calendar.
     Delete {
         id: String,
     },
@@ -2088,6 +2264,9 @@ pub struct MessageDetail {
     pub is_outgoing: bool,
     pub snippet: String,
     pub body_state: String,
+    /// Why the body the reader asked for couldn't be downloaded, while it
+    /// isn't stored (#1116).
+    pub body_failure: Option<crate::sync::body_failures::BodyFailure>,
     pub text_body: Option<String>,
     pub html_body: Option<String>,
     /// Local-only note appended by an AI automation. It is displayed after the
@@ -2746,6 +2925,21 @@ pub struct AddExchangeOAuthArgs {
     pub connection: MailConnectionSettings,
 }
 
+/// An Exchange account that signs in with the Kerberos sign-in the
+/// computer holds (#809).
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AddExchangeDeviceArgs {
+    pub email: String,
+    pub display_name: Option<String>,
+    /// The address of its web services.
+    pub ews_url: String,
+    pub connection: MailConnectionSettings,
+    /// The principal it signs in as, such as `ana@CORP.EXAMPLE.COM`: the
+    /// one the computer offered.
+    pub principal: String,
+}
+
 /// What an account's mail export wrote.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -2863,7 +3057,7 @@ impl ActionKind {
     }
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ActionParams {
     pub wake_at: Option<i64>,
@@ -2899,7 +3093,7 @@ pub struct PerformActionArgs {
     pub params: Option<ActionParams>,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ActionResult {
     pub action_ids: Vec<i64>,
@@ -3297,6 +3491,10 @@ pub struct MailboxBadgeCounts {
     pub archive: i64,
     pub spam: i64,
     pub trash: i64,
+    /// What to subtract from the other rows when a collapsed account leaves
+    /// out Spam and Trash. The rows themselves keep their regular badges.
+    #[serde(skip)]
+    pub spam_trash_overlap: SpamTrashOverlap,
     /// The inbox's split into Important and Other.
     pub important: i64,
     pub other: i64,
@@ -3307,6 +3505,15 @@ pub struct MailboxBadgeCounts {
     pub labels: Vec<(i64, i64)>,
     /// The built-in mailboxes that hold mail, read or not.
     pub non_empty: NonEmptyMailboxes,
+}
+
+/// Items listed in these mailboxes but unread only in Spam or Trash.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SpamTrashOverlap {
+    pub inbox: i64,
+    pub sent: i64,
+    pub archive: i64,
+    pub folders: std::collections::HashMap<i64, i64>,
 }
 
 /// Which of an account's built-in mailboxes hold mail, read or not, as
@@ -4396,6 +4603,10 @@ pub struct Settings {
     /// Show which account each mail-list row belongs to with a color marker.
     #[serde(default)]
     pub show_account_badges: bool,
+    /// Leave Spam and Trash out of a collapsed account's unread count. Open
+    /// accounts still show each folder's own count.
+    #[serde(default)]
+    pub exclude_spam_trash_from_account_unread: bool,
     /// Flectar Mail Sync carries passwords and sign-ins between the user's
     /// devices too, end-to-end encrypted, so accounts arrive signed in.
     #[serde(default = "default_true")]
@@ -4752,6 +4963,7 @@ impl Default for Settings {
             signature_defaults: std::collections::HashMap::new(),
             account_themes: std::collections::HashMap::new(),
             show_account_badges: false,
+            exclude_spam_trash_from_account_unread: false,
             sync_sign_ins: true,
             account_colors: std::collections::HashMap::new(),
             mail_profiles: Vec::new(),
@@ -4929,6 +5141,10 @@ pub struct CalendarConnection {
     pub last_error: Option<String>,
     /// Display names of the connection's calendars, in sidebar order.
     pub calendars: Vec<String>,
+    /// A CalDAV server syncing the calendars that the account's JMAP server
+    /// offers, which the user can switch to (see
+    /// [`crate::Core::use_jmap_calendars`]).
+    pub switches_to_jmap: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -5253,6 +5469,7 @@ mod tests {
             MailProtocol::Pop3,
             MailProtocol::Local,
             MailProtocol::Exchange,
+            MailProtocol::Graph,
         ] {
             assert_eq!(MailProtocol::parse(protocol.as_str()), Some(protocol));
         }
@@ -5262,7 +5479,7 @@ mod tests {
 
     #[test]
     fn auth_kind_roundtrip_rejects_unknown_values() {
-        for kind in [AuthKind::Password, AuthKind::Oauth2] {
+        for kind in [AuthKind::Password, AuthKind::Oauth2, AuthKind::Device] {
             assert_eq!(AuthKind::parse(kind.as_str()), Some(kind));
         }
         assert_eq!(AuthKind::parse("token"), None);
@@ -5501,6 +5718,18 @@ mod tests {
             MIN_WORKSPACE_LIST_PANE_WIDTH
         );
         assert!(serialized.get("mailLayout").is_none());
+    }
+
+    #[test]
+    fn leaving_spam_and_trash_out_of_account_unread_counts_round_trips() {
+        let mut settings: Settings =
+            serde_json::from_str(r#"{"theme":"system","undoSendSeconds":10}"#).unwrap();
+        assert!(!settings.exclude_spam_trash_from_account_unread);
+        settings.exclude_spam_trash_from_account_unread = true;
+        let serialized = serde_json::to_value(&settings).unwrap();
+        assert_eq!(serialized["excludeSpamTrashFromAccountUnread"], true);
+        let parsed: Settings = serde_json::from_value(serialized).unwrap();
+        assert!(parsed.exclude_spam_trash_from_account_unread);
     }
 
     #[test]

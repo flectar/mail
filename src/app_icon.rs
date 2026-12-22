@@ -28,11 +28,6 @@ use slint::ComponentHandle;
 #[cfg(any(target_os = "windows", test))]
 mod taskbar;
 
-#[cfg(desktop)]
-pub(crate) const AVAILABLE: bool = cfg!(not(feature = "flatpak"));
-#[cfg(mobile)]
-pub(crate) const AVAILABLE: bool = crate::platform::SWITCHES_APP_ICON;
-
 /// Lets Settings describe where this platform shows the icon.
 #[cfg(desktop)]
 const PLATFORM: &str = crate::window_chrome::PLATFORM;
@@ -70,11 +65,15 @@ thread_local! {
 
 /// Whether Settings offers the choice in this copy.
 fn available() -> bool {
+    #[cfg(desktop)]
+    let switches = cfg!(not(feature = "flatpak"));
+    #[cfg(mobile)]
+    let switches = crate::platform::switches_app_icon();
     #[cfg(target_os = "windows")]
     let offered = taskbar::offered();
     #[cfg(not(target_os = "windows"))]
     let offered = true;
-    AVAILABLE && offered
+    switches && offered
 }
 
 /// Show `icon` everywhere the platform displays it. Call it before the window

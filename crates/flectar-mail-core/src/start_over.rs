@@ -90,6 +90,8 @@ const LEFT: &[&str] = &[
     "drafts_meta",
     "ews_folders",
     "ews_sync_state",
+    // What is left of a history page that `gmail_sync_state` has read past.
+    "gmail_history_threads",
     "gmail_sync_state",
     "html_bodies_to_read_again",
     "jmap_full_sync_stored",
@@ -192,8 +194,9 @@ fn asides() -> Vec<Aside> {
                 "attempts",
                 "retry_at",
                 "last_error",
+                "retrieved_in",
             ],
-            newer: &[],
+            newer: &["retrieved_in"],
             only: None,
         },
         Aside {
@@ -222,7 +225,12 @@ fn asides() -> Vec<Aside> {
             name: WAITING,
             columns: &["account_id", "kind", "message_id", "state", "payload"],
             newer: &[],
-            only: Some("kind IN ('send', 'append_sent') AND state <> 'done'"),
+            // A row whose kind or state is not text is not as the app wrote
+            // it, and may be one of them ([`Waiting::read`]).
+            only: Some(
+                "(typeof(kind) <> 'text' OR kind IN ('send', 'append_sent'))
+                 AND (typeof(state) <> 'text' OR state <> 'done')",
+            ),
         },
         Aside {
             table: "pop3_sync_state",
@@ -1094,6 +1102,10 @@ fn contacts(conn: &Connection, taken: &Taken, now: i64) -> Result<()> {
         [],
     )?;
     conn.execute(
+        "UPDATE carddav_config SET graph_folder_delta = NULL WHERE kind='microsoft'",
+        [],
+    )?;
+    conn.execute(
         "UPDATE jmap_contact_accounts SET book_state = NULL, card_state = NULL",
         [],
     )?;
@@ -1168,7 +1180,8 @@ struct Kept {
 /// again (`repo::actions::mirror_held`). One its server took went out
 /// (`repo::actions::SEND_TAKEN`), and only its filing was left.
 struct Waiting {
-    /// Nothing says which those were: their rows did not all read.
+    /// Nothing says which those were: their rows did not all read, or one
+    /// of them is not as the app wrote it.
     unknown: bool,
     /// Each send by its account and the row of its message, with whether it
     /// still waited: one that was cancelled did not.
@@ -1215,13 +1228,15 @@ impl Waiting {
         ))?;
         let mut rows = statement.query([])?;
         while let Some(row) = rows.next()? {
-            // A row of another kind than the app writes says nothing. A send
-            // its server holds may name no message here.
-            let (Ok(account), Ok(kind), Ok(state)) = (
-                row.get::<_, i64>(0),
-                row.get::<_, String>(1),
-                row.get::<_, String>(3),
+            // A row that is not as the app wrote it may be a send that
+            // waited, and does not say which: a store hands out a value
+            // whose kind a damaged page changed as if it were whole.
+            let (Ok(Value::Integer(account)), Ok(Value::Text(kind)), Ok(Value::Text(state))) = (
+                row.get::<_, Value>(0),
+                row.get::<_, Value>(1),
+                row.get::<_, Value>(3),
             ) else {
+                waiting.unknown = true;
                 continue;
             };
             let (held, scheduled, taken, unsend): (bool, bool, bool, bool) =
@@ -1243,8 +1258,14 @@ impl Waiting {
                 }
                 continue;
             }
-            let Ok(message) = row.get::<_, i64>(2) else {
-                continue;
+            let message = match row.get::<_, Value>(2) {
+                Ok(Value::Integer(message)) => message,
+                // The message it named is gone.
+                Ok(Value::Null) => continue,
+                _ => {
+                    waiting.unknown = true;
+                    continue;
+                }
             };
             match kind.as_str() {
                 // It went out, and what was left only filed it.
@@ -1375,7 +1396,8 @@ impl MailPlan<'_> {
         let mut files: Vec<(i64, String, PathBuf)> = Vec::new();
         // The folders an account downloaded mail into.
         let mut downloaded_into: BTreeSet<i64> = BTreeSet::new();
-        for folder_account in numbered(&self.paths.mail_root())? {
+        let folder_accounts = numbered(&self.paths.mail_root())?;
+        for &folder_account in &folder_accounts {
             for entry in std::fs::read_dir(self.paths.mail_dir(folder_account))? {
                 let entry = entry?;
                 if !entry.file_type()?.is_file() {
@@ -1408,6 +1430,13 @@ impl MailPlan<'_> {
                 name.clone(),
             )
         });
+
+        // Where a start over before this one may have left the files as
+        // they went out, each one it kept has a copy as well, under the name
+        // made of what it holds, in the folder of the account that one gave
+        // the message to. That start over had the rows and the sends that
+        // said whose the message was, so its copy is the one to file.
+        let filed_before = self.earlier.unknown || self.earlier.left.mail_files;
 
         let mut kept: Vec<Kept> = Vec::new();
         let mut seen: HashSet<String> = HashSet::new();
@@ -1469,7 +1498,27 @@ impl MailPlan<'_> {
             let name = match original {
                 true => name,
                 false => match read_message(&file) {
-                    Ok(raw) => name_of(&raw),
+                    Ok(raw) => {
+                        let name = name_of(&raw);
+                        // The copy has its turn, as its account's own, where
+                        // it has not had it. It is the first of that name by
+                        // its folder's account, as the files are in order.
+                        // One that does not hold the same is no copy of this.
+                        if filed_before && row.is_none() && !seen.contains(&name) {
+                            let copy = folder_accounts
+                                .difference(removing)
+                                .map(|account| self.paths.mail_dir(*account).join(&name))
+                                .find(|copy| {
+                                    std::fs::symlink_metadata(copy).is_ok_and(|copy| copy.is_file())
+                                });
+                            if copy.is_some_and(|copy| {
+                                read_message(&copy).is_ok_and(|copy| copy == raw)
+                            }) {
+                                continue;
+                            }
+                        }
+                        name
+                    }
                     Err(error) => {
                         tracing::warn!(%error, "a message kept on this device does not read");
                         self.kept.unreadable += 1;
@@ -1507,6 +1556,11 @@ impl MailPlan<'_> {
             // this device, a copy among its mail says that the message was
             // sent (`device_sync::scheduled`), and no device of the user's
             // would then send a message that was scheduled on all of them.
+            //
+            // A send that was cancelled is on record for a week
+            // (`repo::actions::gc`). After that, nothing tells the file of
+            // a draft whose send had begun from mail that went out, and
+            // where the draft's row did not read, it is filed as such.
             let its_own = original
                 || match row {
                     Some(_) => !unsent,
@@ -1793,10 +1847,10 @@ fn pop3_ledger(conn: &Connection, taken: &Taken) -> Result<()> {
         &format!(
             "INSERT OR IGNORE INTO pop3_uidls
                  (account_id, uidl, state, message_id, size, sent_at, stored_at, missing_since,
-                  attempts, retry_at, last_error)
+                  attempts, retry_at, last_error, retrieved_in)
              SELECT ledger.account_id, ledger.uidl, ledger.state, filed.now, ledger.size,
                     ledger.sent_at, ledger.stored_at, ledger.missing_since, ledger.attempts,
-                    ledger.retry_at, ledger.last_error
+                    ledger.retry_at, ledger.last_error, ledger.retrieved_in
              FROM aside.{POP3_LEDGER} AS ledger
              LEFT JOIN temp.filed_again AS filed ON filed.was = ledger.message_id
              WHERE ledger.account_id IN (SELECT id FROM accounts WHERE mail_protocol = 'pop3')
@@ -2447,6 +2501,8 @@ mod tests {
         )
         .unwrap();
         repo::pop3::record_stored(&conn, pop3, "uidl-tulip", 10, None, tulip, 5).unwrap();
+        // Retrieved in a session that never ended with QUIT.
+        repo::pop3::record_retrieved(&conn, pop3, "uidl-tulip", 3).unwrap();
         repo::pop3::record_stored(&conn, pop3, "uidl-crocus", 10, None, crocus, 6).unwrap();
         // Downloaded, and deleted here since.
         conn.execute(
@@ -2738,6 +2794,10 @@ mod tests {
                 ("uidl-old".to_owned(), "skipped".to_owned(), None),
                 ("uidl-tulip".to_owned(), "stored".to_owned(), Some(tulip.0)),
             ]
+        );
+        assert_eq!(
+            repo::pop3::known_uidls(&conn, profile.pop3).unwrap()["uidl-tulip"].retrieved_in,
+            Some(3)
         );
         assert_eq!(
             repo::pop3::sync_state(&conn, profile.pop3)
@@ -3251,6 +3311,113 @@ mod tests {
                 sent_copies(&conn, profile.local, "waiting")
             ),
             (0, 1)
+        );
+    }
+
+    #[test]
+    fn what_an_earlier_start_over_filed_is_its_accounts_own_after_the_next() {
+        let profile = profile();
+        let store = profile.paths.db_file();
+        let (_, conn) = started_over(&profile);
+        assert_eq!(filed(&conn, "dahlia").1, profile.pop3);
+        drop(conn);
+        // No launch has removed the file as it went out, and the rows of
+        // the messages the first start over filed do not read.
+        assert!(profile.sent.exists());
+        lose(&store, root(&store, "messages"));
+        let (kept, conn) = started_over(&profile);
+        assert_eq!(kept.messages, 4);
+        assert_eq!(filed(&conn, "dahlia").1, profile.pop3);
+        assert_eq!(
+            (
+                sent_copies(&conn, profile.pop3, "dahlia"),
+                sent_copies(&conn, profile.local, "dahlia")
+            ),
+            (1, 0)
+        );
+    }
+
+    #[test]
+    fn what_an_earlier_start_over_filed_is_kept_where_its_copy_holds_something_else() {
+        let profile = profile();
+        let store = profile.paths.db_file();
+        let went_out = std::fs::read(&profile.sent).unwrap();
+        let (_, conn) = started_over(&profile);
+        let copy = filed(&conn, "dahlia").5;
+        drop(conn);
+        // The copy is a file of its own that holds another message by now,
+        // and the rows of the messages the first start over filed do not
+        // read.
+        assert_ne!(copy, profile.sent);
+        std::fs::remove_file(&copy).unwrap();
+        std::fs::write(&copy, message("aster", "pop@example.com")).unwrap();
+        lose(&store, root(&store, "messages"));
+        let (kept, conn) = started_over(&profile);
+        assert_eq!(kept.messages, 4);
+        // The file as it went out is the message. Nothing says any more
+        // that it went out, so it is with the mail kept on this device.
+        let dahlia = filed(&conn, "dahlia");
+        assert_eq!(dahlia.1, profile.local);
+        assert_eq!(std::fs::read(&dahlia.5).unwrap(), went_out);
+        assert_eq!(
+            count(
+                &conn,
+                "SELECT count(*) FROM messages WHERE subject = 'About aster'"
+            ),
+            0
+        );
+    }
+
+    #[test]
+    fn what_went_out_is_kept_where_a_send_is_not_as_the_app_wrote_it() {
+        let kept: Vec<(&str, u64, bool)> = ["account_id", "kind", "message_id", "state"]
+            .into_iter()
+            .map(|field| {
+                let profile = profile();
+                {
+                    let conn = Connection::open(profile.paths.db_file()).unwrap();
+                    conn.pragma_update(None, "foreign_keys", "ON").unwrap();
+                    let (id, _) = sent_as(&conn, &profile.paths, 1, 1, "garbled");
+                    conn.execute("UPDATE messages SET uid = 500 WHERE id = ?1", [id])
+                        .unwrap();
+                    to_do(&conn, 1, "send", id, "pending");
+                    // What a changed bit in the row's page leaves: a value
+                    // of another kind, which the store hands out as it is.
+                    conn.pragma_update(None, "foreign_keys", "OFF").unwrap();
+                    conn.pragma_update(None, "ignore_check_constraints", "ON")
+                        .unwrap();
+                    conn.execute(
+                        &format!(
+                            "UPDATE pending_actions SET {field} = x'00'
+                             WHERE id = last_insert_rowid()"
+                        ),
+                        [],
+                    )
+                    .unwrap();
+                }
+                let (kept, conn) = started_over(&profile);
+                // With the mail kept on this device, as what may not have
+                // gone out.
+                let with_the_kept = conn
+                    .query_row(
+                        "SELECT account_id = ?1 FROM messages WHERE subject = 'About garbled'",
+                        [profile.local],
+                        |row| row.get(0),
+                    )
+                    .optional()
+                    .unwrap()
+                    .unwrap_or(false);
+                (field, kept.messages, with_the_kept)
+            })
+            .collect();
+        assert_eq!(
+            kept,
+            [
+                ("account_id", 5, true),
+                ("kind", 5, true),
+                ("message_id", 5, true),
+                ("state", 5, true)
+            ]
         );
     }
 
@@ -4308,18 +4475,20 @@ mod tests {
             MailProtocol::Imap => Some("uid"),
             MailProtocol::Gmail => Some("gm_msgid"),
             MailProtocol::Jmap => Some("jmap_id"),
-            MailProtocol::Exchange => Some("ews_id"),
+            MailProtocol::Exchange | MailProtocol::Graph => Some("ews_id"),
             MailProtocol::Pop3 | MailProtocol::Local => None,
         }
     }
 
     #[test]
     fn mail_a_server_names_is_not_kept_here_whatever_names_it() {
-        let names: Vec<&str> = [
+        // Graph and EWS share a column. Seed one message per distinct column.
+        let names: std::collections::BTreeSet<&str> = [
             MailProtocol::Imap,
             MailProtocol::Gmail,
             MailProtocol::Jmap,
             MailProtocol::Exchange,
+            MailProtocol::Graph,
             MailProtocol::Pop3,
             MailProtocol::Local,
         ]

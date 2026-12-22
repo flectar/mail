@@ -9,7 +9,13 @@ authors.
 Slint 1.19 is copyright © SixtyFPS GmbH and Slint contributors. Flectar Mail
 uses Slint under the `GPL-3.0-only` option offered by the Slint crates. The
 license text is in [`LICENSES/GPL-3.0-only.txt`](LICENSES/GPL-3.0-only.txt), and
-the upstream source is <https://github.com/slint-ui/slint>. The locally patched
+the upstream source is <https://github.com/slint-ui/slint>. The iPhone and iPad
+app uses Slint under the `LicenseRef-Slint-Royalty-free-2.0` option instead,
+the Slint Royalty-free Desktop, Mobile, and Web Applications License, because
+the GPL doesn't allow the terms of Apple's App Store. Its text is in
+[`LICENSES/LicenseRef-Slint-Royalty-free-2.0.md`](LICENSES/LicenseRef-Slint-Royalty-free-2.0.md),
+and [`LICENSING.md`](LICENSING.md#additional-permissions) gives the permission
+that combines it with Flectar Mail's code. The locally patched
 `i-slint-backend-winit` 1.19.1 crate retains its upstream license texts in
 [`crates/i-slint-backend-winit/LICENSES`](crates/i-slint-backend-winit/LICENSES).
 Its Wayland file drop patch, source checksum, and removal condition are
@@ -17,8 +23,8 @@ documented in [`patches/slint-winit/README.md`](patches/slint-winit/README.md).
 The locally patched `i-slint-backend-android-activity` 1.19.1 crate likewise
 retains its upstream license texts in
 [`crates/i-slint-backend-android-activity/LICENSES`](crates/i-slint-backend-android-activity/LICENSES),
-and its patches, Back as a close request, the text menu of read-only text, and
-a touch held back outside an open popup, are documented in
+and its patches for Back, read-only text menus, touches outside popups,
+text composition and keyboard event ordering are documented in
 [`patches/slint-android-activity/README.md`](patches/slint-android-activity/README.md).
 The locally patched `i-slint-renderer-software` 1.19.1 crate retains its
 upstream license texts in
@@ -148,21 +154,30 @@ notices and license texts; the Apache-2.0 license is also included in
 
 ## Spell checking
 
-On Linux, Flectar Mail checks spelling with the locally patched `spellbook`
-0.4.2 crate, used under the MPL-2.0 license, whose text it retains in
+On Linux and OpenHarmony, Flectar Mail checks spelling with the locally patched
+`spellbook` 0.4.2 crate, used under the MPL-2.0 license, whose text it retains in
 [`crates/spellbook/LICENSE`](crates/spellbook/LICENSE) and packages include as
 [`LICENSES/Spellbook-MPL-2.0.txt`](LICENSES/Spellbook-MPL-2.0.txt). The
 upstream source is <https://github.com/helix-editor/spellbook>. Its word index
 patch, source checksum, and verification are documented in
 [`patches/spellbook/README.md`](patches/spellbook/README.md).
 
+OpenHarmony has no system spell checker for apps, so packages for it bundle an
+American English Hunspell dictionary, kept unmodified in
+[`resources/spelling/en_US`](resources/spelling/en_US/README.md) with the
+checksums that pin it. Every package includes its terms:
+
+| Files | Source | License |
+| --- | --- | --- |
+| `resources/spelling/en_US` | en_US Hunspell dictionary 2020.12.07 from SCOWL, copyright © 2000-2018 Kevin Atkinson, with parts by Geoff Kuenning (the Ispell affix file) and Princeton University (WordNet 1.6), from [LibreOffice dictionaries `208a9fd80b2a182fe20f224cd615119c6323ae2e`](https://github.com/LibreOffice/dictionaries/tree/208a9fd80b2a182fe20f224cd615119c6323ae2e/en) | The terms in its upstream `README_en_US.txt`, packaged as [`LICENSES/en_US-dictionary-SCOWL.txt`](LICENSES/en_US-dictionary-SCOWL.txt) |
+
 Tests and benchmarks read the Hunspell dictionaries in
-`crates/spellbook/vendor`, which no package includes. Their licenses and
-provenance notes are kept with them:
+`crates/spellbook/vendor`, which no package includes. Their provenance notes
+are kept with them:
 
 | Files | Source | Licenses |
 | --- | --- | --- |
-| `crates/spellbook/vendor/en_US` | [JetBrains/hunspell-dictionaries](https://github.com/JetBrains/hunspell-dictionaries) | GPL 2.0 ([`license.txt`](crates/spellbook/vendor/en_US/license.txt)) and WordNet 2.1 ([`WordNet_license.txt`](crates/spellbook/vendor/en_US/WordNet_license.txt)) |
+| `crates/spellbook/vendor/en_US` | en_US Hunspell dictionary 2017.08.24, from [LibreOffice dictionaries `6feecdc45bb14d46b4273f2cf6c0e3491cbee276`](https://github.com/LibreOffice/dictionaries/tree/6feecdc45bb14d46b4273f2cf6c0e3491cbee276/en) | The terms in that release's [`README_en_US.txt`](https://github.com/LibreOffice/dictionaries/blob/6feecdc45bb14d46b4273f2cf6c0e3491cbee276/en/README_en_US.txt), the same as above. The `license.txt` (GPL 2.0) and `WordNet_license.txt` beside the files cover other parts of LibreOffice's English extension. |
 | `crates/spellbook/vendor/fr_FR` | Dictionnaires orthographiques français 7.0, Olivier R., [Grammalecte](https://grammalecte.net/) | MPL-2.0 ([`license.txt`](crates/spellbook/vendor/fr_FR/license.txt)) |
 
 ## PDF preview
@@ -273,6 +288,14 @@ from [android/android-test](https://github.com/android/android-test), under
 Apache-2.0. The license text is included in
 [`LICENSES/Apache-2.0.txt`](LICENSES/Apache-2.0.txt). These dependencies are
 included only in the test APK, not the application APK.
+
+## Mail providers
+
+The [provider icons](ui/icons/brand/README.md) identify services that
+Flectar Mail can connect to. Third-party names and marks belong to their
+respective owners. Their appearance does not imply affiliation or endorsement.
+Zoho and Zoho Mail are trademarks of Zoho Corporation Private Limited and/or
+its affiliates.
 
 ## Screenshot examples
 

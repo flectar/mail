@@ -1,14 +1,17 @@
 //! A message opens ready to type in: a reply in its body, a forward and a
 //! new message in To (#704). The main window creates its composer as it
 //! opens, and a composer window has its own from the start, so both are
-//! checked, on a desktop and on a phone.
+//! checked, on a desktop and on a phone. A message opened in place of a
+//! minimized one starts there too (#1134).
 use slint::platform::{
-    Platform, WindowAdapter, WindowEvent,
+    Key, Platform, WindowAdapter, WindowEvent,
     software_renderer::{MinimalSoftwareWindow, RepaintBufferType},
 };
 use slint::{ComponentHandle, Rgb8Pixel, SharedString};
 use std::rc::Rc;
 
+#[path = "../crates/i-slint-backend-android-activity/ime.rs"]
+mod android_ime;
 #[path = "../src/recipient_chips.rs"]
 #[allow(dead_code)]
 mod recipient_chips;
@@ -97,7 +100,8 @@ struct Message {
     caret: usize,
 }
 
-/// Opens a message as the app does: its fields first, then `open`.
+/// Opens a message as the app does: its fields first, then the count of
+/// openings, then `open`.
 fn open(composer: &ComposerUi<'_>, message: Message) {
     composer.set_mode(message.mode.into());
     composer.set_to(message.to.into());
@@ -105,12 +109,43 @@ fn open(composer: &ComposerUi<'_>, message: Message) {
     composer.set_body(message.body.into());
     composer.set_selection_start(message.caret as i32);
     composer.set_selection_end(message.caret as i32);
+    composer.set_minimized(false);
+    composer.set_maximized(false);
+    composer.set_openings(composer.get_openings().wrapping_add(1));
     composer.set_open(true);
 }
 
+/// Puts the open message away as the app does, emptied and closed, with
+/// no frame drawn before the next one opens.
+fn put_away(composer: &ComposerUi<'_>) {
+    composer.set_to("".into());
+    composer.set_body("".into());
+    composer.set_selection_start(0);
+    composer.set_selection_end(0);
+    composer.set_open(false);
+}
+
+/// Where a key typed now lands in `message`, the one open.
+fn where_typed(
+    composer: &ComposerUi<'_>,
+    window: &slint::Window,
+    draw: &impl Fn(),
+    message: Message,
+) -> &'static str {
+    type_key(window, draw, "H");
+    let (before, after) = message.body.split_at(message.caret);
+    if composer.get_body() == format!("{before}H{after}") {
+        "body"
+    } else if composer.get_to() == format!("{}H", message.to) {
+        "to"
+    } else {
+        "nowhere"
+    }
+}
+
 /// A key typed where the focus is, with nothing clicked first.
-fn type_key(window: &slint::Window, draw: &impl Fn(), text: &str) {
-    let text = SharedString::from(text);
+fn type_key(window: &slint::Window, draw: &impl Fn(), key: impl Into<SharedString>) {
+    let text = key.into();
     window.dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
     window.dispatch_event(WindowEvent::KeyReleased { text });
     draw();
@@ -126,20 +161,8 @@ fn typing_goes_to(
 ) -> &'static str {
     open(composer, message);
     draw();
-    type_key(window, draw, "H");
-    let (before, after) = message.body.split_at(message.caret);
-    let goes_to = if composer.get_body() == format!("{before}H{after}") {
-        "body"
-    } else if composer.get_to() == format!("{}H", message.to) {
-        "to"
-    } else {
-        "nowhere"
-    };
-    composer.set_open(false);
-    composer.set_to("".into());
-    composer.set_body("".into());
-    composer.set_selection_start(0);
-    composer.set_selection_end(0);
+    let goes_to = where_typed(composer, window, draw, message);
+    put_away(composer);
     draw();
     goes_to
 }
@@ -200,6 +223,51 @@ fn main_window(compact: bool, message: Message) -> [&'static str; 2] {
 }
 
 #[test]
+fn android_period_and_backspace_edit_the_domain_in_to() {
+    let (ui, draw) = shown!(MainWindowComposer, 390, 844);
+    ui.set_compact(true);
+    let composer = ui.global::<ComposerUi>();
+    open(&composer, message("new", ""));
+    draw();
+    let address = "ann@example";
+    android_ime::ImeEditState::new(address.into(), 11, 11, 4, 11).apply(ui.window(), true);
+    draw();
+    android_ime::ImeEditState::new(address.into(), 11, 11, -1, -1).apply(ui.window(), false);
+    type_key(ui.window(), &draw, ".");
+    assert_eq!(composer.get_to(), "ann@example.");
+    type_key(ui.window(), &draw, Key::Backspace);
+    assert_eq!(composer.get_to(), address);
+}
+
+#[test]
+fn android_composition_keeps_the_reply_caret_before_the_signature() {
+    let (ui, draw) = shown!(MainWindowComposer, 390, 844);
+    ui.set_compact(true);
+    let composer = ui.global::<ComposerUi>();
+    // The body editor gives the selection back to its input after each edit.
+    let weak = ui.as_weak();
+    composer.on_edit_body(move |_, anchor, cursor, _| {
+        let ui = weak.unwrap();
+        let composer = ui.global::<ComposerUi>();
+        composer.set_selection_start(anchor);
+        composer.set_selection_end(cursor);
+    });
+    open(
+        &composer,
+        Message {
+            body: "\n\n-- \nAnn",
+            ..message("reply", ANN)
+        },
+    );
+    draw();
+    android_ime::ImeEditState::new("Hello\n\n-- \nAnn".into(), 5, 5, 0, 5).apply(ui.window(), true);
+    draw();
+    type_key(ui.window(), &draw, ".");
+    assert_eq!(composer.get_body(), "Hello.\n\n-- \nAnn");
+    assert_eq!(composer.get_selection_end(), 6);
+}
+
+#[test]
 fn a_message_in_the_main_window_starts_where_it_is_written() {
     for (message, goes_to, expected) in opened_twice(|message| main_window(false, message)) {
         assert_eq!(goes_to, expected, "{} at {}", message.mode, message.caret);
@@ -222,5 +290,66 @@ fn a_message_in_its_own_window_starts_where_it_is_written() {
     };
     for (message, goes_to, expected) in opened_twice(own_window) {
         assert_eq!(goes_to, expected, "{} at {}", message.mode, message.caret);
+    }
+}
+
+/// A message minimized in the main window, then replaced in one go by
+/// `message`, as opening another message does: `open` never reads false.
+fn after_a_minimized_one(message: Message) -> [&'static str; 2] {
+    let (ui, draw) = shown!(MainWindowComposer, 1320, 800);
+    let composer = ui.global::<ComposerUi>();
+    [(); 2].map(|()| {
+        open(&composer, message);
+        draw();
+        composer.set_minimized(true);
+        draw();
+        put_away(&composer);
+        open(&composer, message);
+        draw();
+        let goes_to = where_typed(&composer, ui.window(), &draw, message);
+        composer.set_minimized(true);
+        draw();
+        put_away(&composer);
+        draw();
+        goes_to
+    })
+}
+
+#[test]
+fn a_message_opened_over_a_minimized_one_starts_where_it_is_written() {
+    for (message, goes_to, expected) in opened_twice(after_a_minimized_one) {
+        assert_eq!(goes_to, expected, "{} at {}", message.mode, message.caret);
+    }
+}
+
+/// A minimized message brought back up goes on in its body, whatever it
+/// started in.
+#[test]
+fn a_minimized_message_comes_back_in_its_body() {
+    let restored = |message: Message| {
+        let (ui, draw) = shown!(MainWindowComposer, 1320, 800);
+        let composer = ui.global::<ComposerUi>();
+        [(); 2].map(|()| {
+            open(&composer, message);
+            draw();
+            composer.set_minimized(true);
+            draw();
+            composer.set_minimized(false);
+            draw();
+            let goes_to = where_typed(&composer, ui.window(), &draw, message);
+            put_away(&composer);
+            draw();
+            goes_to
+        })
+    };
+    for (message, _) in CASES {
+        let goes_to = std::thread::spawn(move || restored(message))
+            .join()
+            .unwrap();
+        assert_eq!(
+            goes_to, ["body"; 2],
+            "{} at {}",
+            message.mode, message.caret
+        );
     }
 }

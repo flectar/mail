@@ -1038,13 +1038,31 @@ pub fn begin_body_fetch(conn: &Connection, id: i64) -> Result<bool> {
 }
 
 /// Release a body-fetch claim only if it has not completed in the meantime.
-pub fn cancel_body_fetch(conn: &Connection, id: i64) -> Result<()> {
-    conn.execute(
+/// Whether it was still open.
+pub fn cancel_body_fetch(conn: &Connection, id: i64) -> Result<bool> {
+    Ok(conn.execute(
         "UPDATE messages SET body_state = 'none'
          WHERE id = ?1 AND body_state = 'fetching'",
         [id],
+    )? != 0)
+}
+
+/// Release every body-fetch claim of an account whose worker stopped, so
+/// that opening those messages asks for them again. A body stored in the
+/// meantime stays. Returns the threads of the released messages.
+pub fn release_account_body_fetches(conn: &Connection, account_id: i64) -> Result<Vec<i64>> {
+    let mut statement = conn.prepare(
+        "UPDATE messages SET body_state = 'none'
+         WHERE account_id = ?1 AND body_state = 'fetching'
+         RETURNING thread_id",
     )?;
-    Ok(())
+    let mut thread_ids = statement
+        .query_map([account_id], |row| row.get::<_, Option<i64>>(0))?
+        .filter_map(|thread_id| thread_id.transpose())
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    thread_ids.sort_unstable();
+    thread_ids.dedup();
+    Ok(thread_ids)
 }
 
 pub fn set_mime_plan(conn: &Connection, id: i64, plan: Option<&MimePlan>) -> Result<()> {
@@ -1972,6 +1990,7 @@ fn detail_from_row(row: &rusqlite::Row) -> rusqlite::Result<MessageDetail> {
         is_outgoing: row.get::<_, i64>("is_outgoing")? != 0,
         snippet: row.get("snippet")?,
         body_state: row.get("body_state")?,
+        body_failure: None,
         text_body: row.get("text_body")?,
         html_body: row.get("html_body")?,
         automation_note: (!automation_note.trim().is_empty()).then_some(automation_note),
@@ -3325,6 +3344,66 @@ mod tests {
         assert!(!begin_body_fetch(&conn, message_id).unwrap());
         cancel_body_fetch(&conn, message_id).unwrap();
         assert!(begin_body_fetch(&conn, message_id).unwrap());
+    }
+
+    /// A release that comes after the body was stored leaves it stored.
+    #[test]
+    fn releasing_a_claim_keeps_a_stored_body() {
+        let conn = testutil::conn();
+        testutil::seed_account(&conn);
+        let (_, message_id) = testutil::seed_message(&conn, "sender@test.dev", "Subject", false);
+        let state = |conn: &Connection| -> String {
+            conn.query_row(
+                "SELECT body_state FROM messages WHERE id = ?1",
+                [message_id],
+                |row| row.get(0),
+            )
+            .unwrap()
+        };
+
+        assert!(begin_body_fetch(&conn, message_id).unwrap());
+        set_body_state(&conn, message_id, "cached").unwrap();
+        cancel_body_fetch(&conn, message_id).unwrap();
+        assert_eq!(state(&conn), "cached");
+        assert!(release_account_body_fetches(&conn, 1).unwrap().is_empty());
+        assert_eq!(state(&conn), "cached");
+    }
+
+    #[test]
+    fn releasing_an_account_frees_only_its_claims() {
+        let conn = testutil::conn();
+        testutil::seed_account(&conn);
+        let (first_thread, first) = testutil::seed_message(&conn, "a@test.dev", "One", false);
+        let (_, second) = testutil::seed_message(&conn, "b@test.dev", "Two", false);
+        let (_, third) = testutil::seed_message(&conn, "c@test.dev", "Three", false);
+        conn.execute(
+            "INSERT INTO accounts (id, email, provider, auth_kind, username, incoming_host,
+             incoming_port, smtp_host, smtp_port, created_at, mail_protocol, settings_json)
+             SELECT 2, 'other@test.dev', provider, auth_kind, username, incoming_host,
+                    incoming_port, smtp_host, smtp_port, created_at, mail_protocol, settings_json
+               FROM accounts WHERE id = 1",
+            [],
+        )
+        .unwrap();
+        conn.execute("UPDATE messages SET account_id = 2 WHERE id = ?1", [third])
+            .unwrap();
+        for id in [first, second, third] {
+            assert!(begin_body_fetch(&conn, id).unwrap());
+        }
+        set_body_state(&conn, second, "cached").unwrap();
+
+        assert_eq!(
+            release_account_body_fetches(&conn, 1).unwrap(),
+            [first_thread]
+        );
+        let states = conn
+            .prepare("SELECT body_state FROM messages ORDER BY id")
+            .unwrap()
+            .query_map([], |row| row.get::<_, String>(0))
+            .unwrap()
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .unwrap();
+        assert_eq!(states, ["none", "cached", "fetching"]);
     }
 
     /// The batched list_for_thread must return exactly what per-message

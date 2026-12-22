@@ -3,7 +3,7 @@
 //! does, which follows the same item tree (#1115).
 
 use flectar_mail::{
-    AccountRow, AppWindow, BlockSender, ContactImport, LinkWarning, MotionSettings,
+    AccountRow, AppWindow, BlockSender, ContactImport, ExchangeSetup, LinkWarning, MotionSettings,
     SharedMailboxes, Shortcuts, StoreDamage, Unsubscribe,
 };
 use i_slint_core::accessibility::{AccessibilityAction, AccessibleStringProperty};
@@ -219,6 +219,42 @@ fn phone_dialogs_stack_the_main_action_first_and_cancel_last() {
         &["Connect account", "Cancel"],
     );
     app.set_account_form_open(false);
+    draw();
+    // A new Exchange account can also sign in through its organization,
+    // which goes between the main action and Cancel.
+    app.set_account_protocol("exchange".into());
+    app.set_account_form_open(true);
+    draw();
+    assert_stack(
+        &app,
+        "Connect a mail account",
+        &[
+            "Connect account",
+            "Sign in through your organization",
+            "Cancel",
+        ],
+    );
+    app.set_account_form_open(false);
+    draw();
+    // A computer signed in to a domain can also sign in as its account, the
+    // easier of the two other ways, so it comes first between them.
+    app.global::<ExchangeSetup>()
+        .set_device_account("ana@CORP.EXAMPLE.COM".into());
+    app.set_account_form_open(true);
+    draw();
+    assert_stack(
+        &app,
+        "Connect a mail account",
+        &[
+            "Connect account",
+            "Sign in as ana@CORP.EXAMPLE.COM",
+            "Sign in through your organization",
+            "Cancel",
+        ],
+    );
+    app.set_account_form_open(false);
+    app.global::<ExchangeSetup>().set_device_account("".into());
+    app.set_account_protocol("imap".into());
     WindowInner::from_pub(app.window())
         .context()
         .set_platform_default_font_size(None);

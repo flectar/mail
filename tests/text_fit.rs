@@ -19,9 +19,9 @@ use flectar_mail::{
     ContactAccountRow, ContactRow, ContactSidebarRow, ContactSidebarRowKind, ContactSyncState,
     ContactValueRow, EmailRow, ImportAccountRow, ImportFailureRow, ImportFindingRow,
     ImportProfileRow, LocalizedMessage, MailAttachment, MailAttachments, MailLabelRow,
-    MailListEntry, MailProfileRow, MailboxRole, MailboxRow, MotionSettings, ProfileMemberRow,
-    ReaderUi, SidebarRow, SidebarRowKind, SidebarViewChoice, SidebarViewsUi, SidebarVisibility,
-    StorageUsageRow, ThreadMessageRow,
+    MailListEntry, MailProfileRow, MailboxRole, MailboxRow, MessageDetails, MotionSettings,
+    ProfileMemberRow, ProfileMenu, ReaderUi, SidebarRow, SidebarRowKind, SidebarViewChoice,
+    SidebarViewsUi, SidebarVisibility, StorageUsageRow, TabsUi, ThreadMessageRow,
 };
 use i_slint_core::accessibility::{
     AccessibilityAction, AccessibleStringProperty, SupportedAccessibilityAction,
@@ -110,6 +110,7 @@ fn calendar(
         calendar_count,
         enabled,
         error: error.into(),
+        switches_to_jmap: false,
     }
 }
 
@@ -375,6 +376,19 @@ fn work_profile() -> MailProfileRow {
     }
 }
 
+/// Lists the profiles in the profile switcher's menu, as the app does when
+/// the profiles or the one in view change.
+fn show_profile_menu(app: &AppWindow) {
+    let active = app.get_active_mail_profile().id;
+    let menu = app.global::<ProfileMenu>();
+    let entries = app
+        .get_mail_profiles()
+        .iter()
+        .map(|profile| menu.invoke_entry(profile, active.clone()))
+        .collect();
+    menu.set_entries(model(entries));
+}
+
 fn apply_fixture(app: &AppWindow) {
     app.global::<MotionSettings>().set_enabled(false);
     // Linux shows the app icon card with its longest description and note.
@@ -405,6 +419,7 @@ fn apply_fixture(app: &AppWindow) {
     app.set_startup_hydrated(true);
     app.set_connected_accounts(model(accounts()));
     app.set_mail_profiles(model(vec![work_profile()]));
+    show_profile_menu(app);
     // The profile editor's checklist; the app fills it as the editor opens.
     app.set_profile_members(model(
         accounts()
@@ -443,6 +458,18 @@ fn apply_fixture(app: &AppWindow) {
         "Hi Alex,\n\nHere are the notes from today, including the open questions about the launch.\n\nJamie"
             .into(),
     );
+    // Every row the message's details can have.
+    reader.set_selected_details(MessageDetails {
+        from: "Alex Morgan <alex.morgan@example.com>".into(),
+        to: model(vec![
+            "Jamie Rivera <jamie.rivera@example.com>".into(),
+            "Priya Shah <priya.shah@example.org>".into(),
+        ]),
+        cc: model(vec!["Sam Okafor <sam.okafor@example.net>".into()]),
+        date: "Monday, October 19, 2026 at 9:41 AM".into(),
+        reply_to: model(vec!["Support Team <support@example.org>".into()]),
+        ..Default::default()
+    });
     reader.set_thread_messages(model(vec![
         ThreadMessageRow {
             index: 0,
@@ -750,6 +777,7 @@ fn reset(app: &AppWindow) {
     app.set_active_view("mail".into());
     app.set_mail_sidebar_collapsed(false);
     app.set_active_mail_profile(MailProfileRow::default());
+    show_profile_menu(app);
     app.invoke_close_settings();
     app.set_settings_open_account(-1);
     app.global::<AccountMailPreferences>().set_account_id(-1);
@@ -760,6 +788,9 @@ fn reset(app: &AppWindow) {
     app.global::<ComposerUi>().set_open(false);
     app.set_calendar_editor_open(false);
     app.global::<ReaderUi>().set_rendering_info_open(false);
+    // The phone goes back to the message list.
+    app.global::<TabsUi>().set_shown_conversation(false);
+    app.global::<TabsUi>().set_shown(0);
     app.set_oauth_setup_open(false);
     app.set_custom_oauth_open(false);
     app.set_account_form_open(false);
@@ -990,6 +1021,14 @@ fn states() -> Vec<State> {
                 .collect(),
             ))
         }),
+        state("message details", |app| {
+            // The phone shows the message on a page of its own.
+            app.global::<TabsUi>().set_shown_conversation(true);
+            app.global::<TabsUi>().set_shown(1);
+            slint::platform::update_timers_and_animations();
+            let label = translate("Message from {}").replace("{}", &translate("You"));
+            press_labelled(app, &format!("{label}, Thanks, I added two questions."));
+        }),
         State {
             desktop_only: true,
             ..state("mail labels", |app| press(app, "Manage labels"))
@@ -1010,6 +1049,7 @@ fn states() -> Vec<State> {
             desktop_only: true,
             ..state("profile menu with a profile", |app| {
                 app.set_active_mail_profile(work_profile());
+                show_profile_menu(app);
                 press(app, "Profile");
             })
         },
