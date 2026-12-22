@@ -1108,10 +1108,16 @@ pub fn jmap_reconciliation_guards(conn: &Connection, message_id: i64) -> Result<
     )?)
 }
 
+/// Finished actions are kept this long for undo history.
+pub const KEEP_FINISHED_MS: i64 = 7 * 24 * 60 * 60 * 1000;
+
+/// Forget the actions done or cancelled before `older_than_ms`. A calendar's
+/// change that gave way to a newer one notes no time, so it counts from when
+/// it was queued.
 pub fn gc(conn: &Connection, older_than_ms: i64) -> Result<()> {
     conn.execute(
         "DELETE FROM pending_actions
-         WHERE state IN ('done','cancelled') AND finished_at < ?1",
+         WHERE state IN ('done','cancelled') AND COALESCE(finished_at, created_at) < ?1",
         params![older_than_ms],
     )?;
     Ok(())
@@ -1213,6 +1219,16 @@ mod tests {
             [state(whole), state(first), state(second), state(other)],
             ["cancelled", "cancelled", "pending", "pending"]
         );
+
+        // The clean-up forgets those that gave way, once they are old.
+        let left = || -> i64 {
+            conn.query_row("SELECT COUNT(*) FROM pending_actions", [], |row| row.get(0))
+                .unwrap()
+        };
+        gc(&conn, now_ms() - KEEP_FINISHED_MS).unwrap();
+        assert_eq!(left(), 4);
+        gc(&conn, now_ms() + 1).unwrap();
+        assert_eq!(left(), 2);
     }
 
     #[test]
