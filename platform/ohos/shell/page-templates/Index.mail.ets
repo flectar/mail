@@ -851,9 +851,9 @@ struct Index {
     }
   }
 
-  // The native selection magnifier magnifies the XComponent under the
-  // pointer while the text editor drags a selection. Native passes physical
-  // window pixels; the magnifier takes vp relative to the bound component.
+  // The native selection magnifier magnifies the XComponent where a finger
+  // drags a selection in the text editor. Native passes physical window
+  // pixels; the magnifier takes vp relative to the bound component.
   private applyMagnifier(visible: boolean, xPx: number, yPx: number): void {
     if (deviceInfo.sdkApiVersion < 22) {
       return;

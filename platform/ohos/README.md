@@ -354,10 +354,12 @@ handled (and asserted) in the script, do not "simplify" them away:
   (`'Family', sans-serif|serif|monospace`), and renders it in the composer.
   Other form factors keep the default/serif/fixed-width choices and preserve a
   named font chosen on another device.
-- **Selection magnifier**: while dragging a selection in the compose editor,
-  the host shows ArkUI's native magnifier (`UIContext.getMagnifier()`) bound
-  to the XComponent at the pointer's window coordinates, and unbinds it when
-  the drag ends or the page disappears.
+- **Selection magnifier**: while a finger drags a selection in the compose
+  editor, the host shows ArkUI's native magnifier (`UIContext.getMagnifier()`,
+  API 22 and later) bound to the XComponent, as ArkUI's text fields do for
+  touch. It appears once the finger has moved off where it pressed, at the
+  finger's x on the line being selected, and goes when the finger lifts or the
+  page disappears. A mouse or touchpad drag shows none.
 - **Spell checking**: OpenHarmony has no system spell-checking service for
   third-party apps, so the app bundles the `en_US` Hunspell dictionary from
   `resources/spelling/en_US` and checks with `flectar-spell`. The host names
@@ -403,9 +405,6 @@ HarmonyOS 7.0.0.111 (API 26), 2-in-1 (HUAWEI MateBook Pro):
   populates from `/system/fonts`, the chosen font is saved as the new-message
   default, and the composer Font menu applies a system family to selected
   text (verified with FT GreisSans and FT KliphSerif).
-- Native text-selection magnifier: dragging across text in the composer shows
-  a magnified bubble over the pointer, which disappears when the drag ends
-  while the selected text stays highlighted.
 - NetStack's system certificate checks on API 26 (`backend=system`), the
   foreground state flipping on Home and return, and a custom-scheme callback
   reaching the broker (a callback with no waiting sign-in is rejected).
