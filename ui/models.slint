@@ -457,6 +457,12 @@ export struct AccountRow {
     // An Exchange account that signs in through its organization's sign-in
     // page (#809), which Reconnect opens again, rather than with a password.
     organization_sign_in: bool,
+    // An Exchange account that signs in with the Kerberos sign-in its
+    // computer holds (#809), as the account `username` names.
+    device_account: bool,
+    // One that does on this computer, which holds that sign-in, so Reconnect
+    // signs in with it again. Elsewhere, Edit takes the account's password.
+    device_sign_in: bool,
     incoming_security: string,
     smtp_security: string,
     trusted_certificate_pem: string,

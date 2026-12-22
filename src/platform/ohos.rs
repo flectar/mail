@@ -60,12 +60,34 @@ pub fn set_app_active(active: bool) {
             crate::notifications::app_became_active();
             let _ = slint::invoke_from_event_loop(crate::notifications::ui::came_to_front);
         }
+    } else {
+        #[cfg(background_checks)]
+        crate::notifications::app_left_the_front();
     }
 }
 
 /// Whether the app is in front of the user.
 pub(crate) fn app_is_active() -> bool {
     ACTIVE.load(Ordering::Relaxed)
+}
+
+/// Whether the app may check for new mail in the background. The host
+/// schedules the check through WorkScheduler; the user can turn it off in
+/// Settings, which the shared dispatcher reports through
+/// `checks_wanted`.
+#[cfg(background_checks)]
+pub(crate) fn background_refresh() -> super::BackgroundRefresh {
+    super::BackgroundRefresh::On
+}
+
+#[cfg(background_checks)]
+pub(crate) fn open_app_settings() {}
+
+/// Keep the mail store open for a button's action to reach the server, as
+/// Android does with its background engine.
+#[cfg(background_engine)]
+pub(crate) fn stay_awake() -> crate::notifications::engine::Hold {
+    crate::notifications::engine::hold()
 }
 
 /// OpenHarmony has no spell checker for apps, so the app checks with the
