@@ -1,4 +1,7 @@
 //! Drive real keyboard events through the mail components without a display.
+use i_slint_core::accessibility::AccessibleStringProperty;
+use i_slint_core::item_tree::ItemRc;
+use i_slint_core::window::WindowInner;
 use slint::platform::{
     Platform, PointerEventButton, WindowAdapter, WindowEvent,
     software_renderer::{MinimalSoftwareWindow, RepaintBufferType},
@@ -17,6 +20,7 @@ slint::slint! {
     export { MailListNavigation, MailNavigationTarget, EmailReader, ReaderItem } from "../ui/models.slint";
     export { AppTheme, MotionSettings } from "../ui/design-system.slint";
     export { Shortcut, Shortcuts } from "../ui/shortcuts.slint";
+    export { TabsUi } from "../ui/components/tabs-ui.slint";
     import { AppTheme } from "../ui/design-system.slint";
     import { MailListPane } from "../ui/views/mail-list-pane.slint";
     import { MailView } from "../ui/views/mail-view.slint";
@@ -31,12 +35,16 @@ slint::slint! {
         in-out property <bool> dark: false;
         in-out property <bool> more: false;
         in-out property <string> scope: "Inbox";
+        in-out property <int> checked-count: 0;
+        in-out property <bool> compact: false;
         out property <int> cursor: list.keyboard-email-id;
         out property <length> scroll-y: list.scroll-y;
         out property <bool> focused: list.keyboard-focused;
         callback selected(int);
         callback opened(int);
         callback checked(int, bool);
+        callback all-checked(bool);
+        callback ranged(int, int, int);
         callback page-requested();
         callback searched(string);
         public function focus-list() { list.focus-list(true); }
@@ -50,6 +58,8 @@ slint::slint! {
             preview-on-navigation: root.preview;
             selected_scope: root.scope;
             can_load_more: root.more;
+            selection-count: root.checked-count;
+            compact: root.compact;
             surface: AppTheme.surface;
             heading: AppTheme.heading;
             body-text: AppTheme.body;
@@ -67,6 +77,8 @@ slint::slint! {
             select_email(id) => { root.selected(id); }
             open_email(id) => { root.opened(id); }
             set_email_checked(id, value) => { root.checked(id, value); }
+            set_all_emails_checked(value) => { root.all-checked(value); }
+            check_email_range(anchor, target, previous) => { root.ranged(anchor, target, previous); }
             load_more => { root.page-requested(); }
             search_changed(query) => { root.searched(query); }
         }
@@ -984,4 +996,252 @@ fn reply_mark_and_star_keys_keep_the_cursor() {
     chord(ui.window(), Key::Control, "r");
     assert_eq!(searched.borrow().as_str(), "ms");
     assert!(take().is_empty());
+}
+
+/// What the list asks Rust to check (#710).
+#[derive(Default)]
+struct Checks {
+    one: RefCell<Vec<(i32, bool)>>,
+    all: RefCell<Vec<bool>>,
+    ranges: RefCell<Vec<(i32, i32, i32)>>,
+}
+
+fn log_checks(ui: &MailKeyboardHarness) -> Rc<Checks> {
+    let checks = Rc::new(Checks::default());
+    let log = checks.clone();
+    ui.on_checked(move |id, value| log.one.borrow_mut().push((id, value)));
+    let log = checks.clone();
+    ui.on_all_checked(move |value| log.all.borrow_mut().push(value));
+    let log = checks.clone();
+    ui.on_ranged(move |anchor, target, previous| {
+        log.ranges.borrow_mut().push((anchor, target, previous))
+    });
+    checks
+}
+
+/// Six messages under one header, the first one open.
+fn six_messages(ui: &MailKeyboardHarness) {
+    let mut rows = (1..=6).map(message).collect::<Vec<_>>();
+    rows[0].email.selected = true;
+    ui.set_emails(ModelRc::new(VecModel::from(
+        rows.iter().map(|row| row.email.clone()).collect::<Vec<_>>(),
+    )));
+    let mut entries = vec![header("today")];
+    entries.extend(rows);
+    ui.set_entries(ModelRc::new(VecModel::from(entries)));
+}
+
+/// The shown element whose accessible `property` is `value`.
+fn shown(window: &slint::Window, property: AccessibleStringProperty, value: &str) -> ItemRc {
+    let inner = WindowInner::from_pub(window);
+    ItemRc::new_root(inner.component())
+        .visit_descendants(|item| {
+            if item.is_visible()
+                && item.accessible_string_property(property).as_deref() == Some(value)
+            {
+                std::ops::ControlFlow::Break(item.clone())
+            } else {
+                std::ops::ControlFlow::Continue(())
+            }
+        })
+        .unwrap_or_else(|| panic!("{value} is shown"))
+}
+
+/// A point in `item`, `across` of the way along it, in the window.
+fn point_in(item: &ItemRc, across: f32) -> slint::LogicalPosition {
+    let geometry = item.geometry();
+    let origin = item.map_to_window(geometry.origin);
+    slint::LogicalPosition::new(
+        origin.x + geometry.width() * across,
+        origin.y + geometry.height() / 2.0,
+    )
+}
+
+/// A message row's text, clear of its checkbox and of the actions hover shows.
+/// The whole row must be in view, so a click on it can't land elsewhere.
+fn row_text(window: &slint::Window, id: i32) -> slint::LogicalPosition {
+    let row = shown(
+        window,
+        AccessibleStringProperty::Id,
+        &format!("mail-row-{id}"),
+    );
+    let top = row.map_to_window(row.geometry().origin).y;
+    let bottom = top + row.geometry().height();
+    let height = window.size().to_logical(window.scale_factor()).height;
+    assert!(
+        top >= 0.0 && bottom <= height,
+        "mail-row-{id} is in view, {top} to {bottom} of {height}"
+    );
+    point_in(&row, 0.45)
+}
+
+fn press(window: &slint::Window, position: slint::LogicalPosition, button: PointerEventButton) {
+    window.dispatch_event(WindowEvent::PointerMoved { position });
+    window.dispatch_event(WindowEvent::PointerPressed { position, button });
+    window.dispatch_event(WindowEvent::PointerReleased { position, button });
+}
+
+fn holding(window: &slint::Window, modifier: slint::platform::Key, action: impl FnOnce()) {
+    window.dispatch_event(WindowEvent::KeyPressed {
+        text: modifier.into(),
+    });
+    action();
+    window.dispatch_event(WindowEvent::KeyReleased {
+        text: modifier.into(),
+    });
+}
+
+#[test]
+fn shift_checks_ranges_and_ctrl_a_checks_every_message() {
+    use slint::platform::Key;
+    let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    slint::platform::set_platform(Box::new(Headless(window.clone()))).unwrap();
+    let ui = MailKeyboardHarness::new().unwrap();
+    ui.global::<MailListNavigation>()
+        .on_target(mail_navigation::target);
+    ui.global::<MotionSettings>().set_enabled(false);
+    ui.window().set_size(slint::PhysicalSize::new(500, 1000));
+    six_messages(&ui);
+    let opened = Rc::new(Cell::new(-1));
+    let target = opened.clone();
+    ui.on_selected(move |id| target.set(id));
+    let checks = log_checks(&ui);
+    ui.show().unwrap();
+    render(&window, 500, 1000, "ranges");
+    ui.invoke_focus_list();
+    assert_eq!(ui.get_cursor(), 1);
+
+    // Shift+Down checks from the cursor on, and going back shrinks the range.
+    chord(ui.window(), Key::Shift, Key::DownArrow);
+    chord(ui.window(), Key::Shift, Key::DownArrow);
+    chord(ui.window(), Key::Shift, Key::UpArrow);
+    assert_eq!(*checks.ranges.borrow(), [(1, 2, -1), (1, 3, 2), (1, 2, 3)]);
+    assert_eq!(ui.get_cursor(), 2);
+    assert_eq!(opened.get(), -1, "a range leaves the open message");
+
+    // Moving without Shift takes the anchor along.
+    key(ui.window(), Key::DownArrow);
+    assert_eq!(opened.get(), 3);
+    checks.ranges.borrow_mut().clear();
+    chord(ui.window(), Key::Shift, Key::End);
+    chord(ui.window(), Key::Shift, Key::Home);
+    assert_eq!(*checks.ranges.borrow(), [(3, 6, -1), (3, 1, 6)]);
+    assert_eq!(ui.get_cursor(), 1);
+
+    // Space checks the message under the cursor, and a range goes on from it.
+    key(ui.window(), Key::Space);
+    assert_eq!(*checks.one.borrow(), [(1, true)]);
+    checks.ranges.borrow_mut().clear();
+    chord(ui.window(), Key::Shift, Key::PageDown);
+    assert_eq!(checks.ranges.borrow().first().map(|range| range.0), Some(1));
+
+    // Ctrl+A, Command-A on a Mac, checks every loaded message. Control with
+    // Shift or another letter doesn't.
+    chord(ui.window(), Key::Control, "a");
+    assert_eq!(*checks.all.borrow(), [true]);
+    holding(ui.window(), Key::Shift, || {
+        chord(ui.window(), Key::Control, "A")
+    });
+    chord(ui.window(), Key::Control, "e");
+    assert_eq!(*checks.all.borrow(), [true]);
+}
+
+#[test]
+fn ctrl_and_shift_clicks_check_messages_and_middle_click_opens_a_tab() {
+    use slint::platform::Key;
+    let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    slint::platform::set_platform(Box::new(Headless(window.clone()))).unwrap();
+    let ui = MailKeyboardHarness::new().unwrap();
+    ui.global::<MailListNavigation>()
+        .on_target(mail_navigation::target);
+    ui.global::<MotionSettings>().set_enabled(false);
+    ui.global::<TabsUi>().set_enabled(true);
+    let tabs = Rc::new(RefCell::new(Vec::new()));
+    let log = tabs.clone();
+    ui.global::<TabsUi>()
+        .on_open_conversation(move |id, shown| log.borrow_mut().push((id, shown)));
+    ui.window().set_size(slint::PhysicalSize::new(500, 1000));
+    six_messages(&ui);
+    let opened = Rc::new(Cell::new(-1));
+    let target = opened.clone();
+    ui.on_selected(move |id| target.set(id));
+    let checks = log_checks(&ui);
+    ui.show().unwrap();
+    render(&window, 500, 1000, "clicks");
+    let software = window;
+    let window = ui.window();
+
+    // Ctrl+click, Command-click on a Mac, checks a second message and keeps
+    // the open one with it. It opens neither the message nor a tab.
+    holding(window, Key::Control, || {
+        press(window, row_text(window, 3), PointerEventButton::Left)
+    });
+    assert_eq!(*checks.one.borrow(), [(1, true), (3, true)]);
+    assert!(tabs.borrow().is_empty());
+    assert_eq!(opened.get(), -1);
+    ui.set_checked_count(2);
+
+    // Shift+click checks from the last click, and a shorter range from the
+    // same anchor takes back the rest.
+    holding(window, Key::Shift, || {
+        press(window, row_text(window, 5), PointerEventButton::Left)
+    });
+    holding(window, Key::Shift, || {
+        press(window, row_text(window, 4), PointerEventButton::Left)
+    });
+    assert_eq!(*checks.ranges.borrow(), [(3, 5, -1), (3, 4, 5)]);
+
+    // A click opens a message and anchors there.
+    press(window, row_text(window, 2), PointerEventButton::Left);
+    assert_eq!(opened.get(), 2);
+    holding(window, Key::Shift, || {
+        press(window, row_text(window, 6), PointerEventButton::Left)
+    });
+    assert_eq!(checks.ranges.borrow().last(), Some(&(2, 6, -1)));
+
+    // With messages checked, Ctrl+click changes only the one clicked.
+    checks.one.borrow_mut().clear();
+    holding(window, Key::Control, || {
+        press(window, row_text(window, 4), PointerEventButton::Left)
+    });
+    assert_eq!(*checks.one.borrow(), [(4, true)]);
+
+    // Shift+click on a checkbox checks a range too.
+    let checkbox = shown(window, AccessibleStringProperty::Label, "Select Sender 1");
+    holding(window, Key::Shift, || {
+        press(window, point_in(&checkbox, 0.5), PointerEventButton::Left)
+    });
+    assert_eq!(checks.ranges.borrow().last(), Some(&(4, 1, -1)));
+    assert_eq!(
+        checks.one.borrow().len(),
+        1,
+        "the checkbox checks a range only"
+    );
+
+    // Middle-click opens a message in a background tab, Shift opens it at once.
+    press(window, row_text(window, 6), PointerEventButton::Middle);
+    holding(window, Key::Shift, || {
+        press(window, row_text(window, 5), PointerEventButton::Middle)
+    });
+    assert_eq!(*tabs.borrow(), [(6, false), (5, true)]);
+    assert_eq!(opened.get(), 2);
+
+    // A window narrow enough for the compact layout takes the same clicks
+    // with Shift and Ctrl, while a plain tap still opens the message.
+    ui.set_compact(true);
+    ui.set_checked_count(0);
+    render(&software, 500, 1000, "compact clicks");
+    checks.one.borrow_mut().clear();
+    checks.ranges.borrow_mut().clear();
+    holding(window, Key::Control, || {
+        press(window, row_text(window, 5), PointerEventButton::Left)
+    });
+    assert_eq!(*checks.one.borrow(), [(1, true), (5, true)]);
+    holding(window, Key::Shift, || {
+        press(window, row_text(window, 3), PointerEventButton::Left)
+    });
+    assert_eq!(*checks.ranges.borrow(), [(5, 3, -1)]);
+    assert_eq!(opened.get(), 2);
+    press(window, row_text(window, 4), PointerEventButton::Left);
+    assert_eq!(opened.get(), 4);
 }

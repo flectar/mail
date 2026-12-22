@@ -934,7 +934,7 @@ fn minimized_changed(id: u64, minimized: bool) {
     };
     let host = reader.reader(&app);
     if minimized {
-        host.ui().set_email_tiles(ModelRc::default());
+        release_email_tiles(&host);
     } else {
         let (width, height) = email_viewport_size(&host);
         let frame = reader.renderer.borrow_mut().render_cpu_if_needed(

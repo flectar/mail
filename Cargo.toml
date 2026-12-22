@@ -403,6 +403,8 @@ ignored = ["fontique_0_12", "wayland-backend", "slint-build", "winresource", "cc
 # only the internal crate exposes. It must stay on the version `slint` uses.
 [dev-dependencies]
 i-slint-core = { version = "=1.19.1", default-features = false }
+# The Android input tests use the backend's UTF-16 conversion on the host.
+i-slint-common = { version = "=1.19.1", default-features = false }
 # src/updates.rs tests its schedule on tokio's paused clock.
 tokio = { version = "1", features = ["macros", "test-util"] }
 # src/platform/web_authentication.rs, which only iOS builds otherwise.

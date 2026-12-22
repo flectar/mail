@@ -12,8 +12,8 @@ use super::store::{Incoming, RecordId, body_hash, set_local_hash};
 use crate::db::repo;
 use crate::error::Result;
 use crate::models::{
-    AccountSettings, MailProfile, MailProtocol, PortableAccountConfig, Settings, Signature,
-    SignatureDefaults, clean_account_name,
+    AccountSettings, AuthKind, MailProfile, MailProtocol, PortableAccountConfig, Settings,
+    Signature, SignatureDefaults, clean_account_name,
 };
 use flectar_mail_sync_client::{Entry, Mirrored};
 use rusqlite::{Connection, OptionalExtension, params};
@@ -61,11 +61,18 @@ pub(crate) fn schema(collection: &str) -> Option<u32> {
 /// they leave its record alone.
 const SHARED_MAILBOX_SCHEMA: u32 = 2;
 
+/// The schema of a JMAP shared mailbox's account record. It opens with the
+/// sign-in of a JMAP account, in that account's session, which versions that
+/// know only Microsoft 365 shared mailboxes don't know of. They leave its
+/// record alone until they update, and then take it on.
+const JMAP_SHARED_MAILBOX_SCHEMA: u32 = 3;
+const _: () = assert!(JMAP_SHARED_MAILBOX_SCHEMA > SHARED_MAILBOX_SCHEMA);
+
 /// The newest schema of `collection` this version reads, which for accounts
-/// is that of shared mailboxes.
+/// is that of JMAP shared mailboxes.
 fn newest_schema(collection: &str) -> Option<u32> {
     match collection {
-        ACCOUNT => Some(SHARED_MAILBOX_SCHEMA),
+        ACCOUNT => Some(JMAP_SHARED_MAILBOX_SCHEMA),
         _ => schema(collection),
     }
 }
@@ -74,7 +81,9 @@ fn newest_schema(collection: &str) -> Option<u32> {
 fn account_entry(config: &crate::models::AccountConfig, body: Value) -> Entry {
     Entry {
         collection: ACCOUNT.to_owned(),
-        schema: if config.is_shared_mailbox() {
+        schema: if config.jmap_shared_mailbox() {
+            JMAP_SHARED_MAILBOX_SCHEMA
+        } else if config.is_shared_mailbox() {
             SHARED_MAILBOX_SCHEMA
         } else {
             1
@@ -271,6 +280,7 @@ const PER_DEVICE_ACCOUNT_SETTINGS: &[&str] = &[
     "mailHistory",
     "download",
     "unsyncedFolders",
+    "companyDirectory",
     "keepOnServer",
     "checkInterval",
     "push",
@@ -974,6 +984,16 @@ fn apply_put(
     }
 }
 
+/// Whether an account that signs in here as `here` takes the sign-in of
+/// `config` from another device: an Exchange account that signs in with the
+/// computer's Kerberos sign-in switches to the password entered on a device
+/// without one (#809), whose password arrives as a shared sign-in.
+fn takes_password(here: AuthKind, config: &PortableAccountConfig) -> bool {
+    here == AuthKind::Device
+        && config.auth_kind == AuthKind::Password
+        && config.mail_protocol == MailProtocol::Exchange
+}
+
 fn apply_account(
     conn: &Connection,
     settings: &mut Settings,
@@ -1040,14 +1060,16 @@ fn apply_account(
             let Some(current) = repo::accounts::get_config(conn, local_id)? else {
                 return Ok(Outcome::Ignored);
             };
-            if (current.provider, current.auth_kind, current.mail_protocol)
-                != (config.provider, config.auth_kind, config.mail_protocol)
+            if (current.provider, current.mail_protocol) != (config.provider, config.mail_protocol)
+                || !(current.auth_kind == config.auth_kind
+                    || takes_password(current.auth_kind, &config))
             {
                 tracing::warn!("a synced account changed protocol; keeping this device's");
                 return Ok(Outcome::Ignored);
             }
             let settings_json = merged_account_settings(&current.settings, &config.settings);
-            let reconnect = current.username != config.username
+            let reconnect = current.auth_kind != config.auth_kind
+                || current.username != config.username
                 || current.jmap_url != config.jmap_url
                 || current.ews_url != config.ews_url
                 || current.incoming_host != config.incoming_host
@@ -1058,7 +1080,7 @@ fn apply_account(
             conn.execute(
                 "UPDATE accounts SET display_name = ?1, username = ?2, jmap_url = ?3,
                         ews_url = ?4, incoming_host = ?5, incoming_port = ?6, smtp_host = ?7,
-                        smtp_port = ?8, settings_json = ?9, name = ?10
+                        smtp_port = ?8, settings_json = ?9, name = ?10, auth_kind = ?12
                  WHERE id = ?11",
                 params![
                     config.display_name,
@@ -1071,7 +1093,8 @@ fn apply_account(
                     config.smtp_port,
                     serde_json::to_string(&settings_json)?,
                     name,
-                    local_id
+                    local_id,
+                    config.auth_kind
                 ],
             )?;
             if reconnect {
@@ -1095,6 +1118,7 @@ fn apply_account(
             // A new POP3 account keeps all mail on the server until the user
             // chooses otherwise here: another device may still need it.
             let mut account_settings = config.settings.clone();
+            account_settings.company_directory = false;
             account_settings.keep_on_server = Default::default();
             // Signing and encrypting need this device's own keys.
             account_settings.security = Default::default();
@@ -1109,7 +1133,8 @@ fn apply_account(
                     mail_protocol: config.mail_protocol,
                     username: config.username.trim(),
                     jmap_url: config.jmap_url.trim(),
-                    jmap_account_id: None,
+                    // A JMAP shared mailbox's account in its owner's Session.
+                    jmap_account_id: config.jmap_account_id.as_deref(),
                     ews_url: config.ews_url.trim(),
                     incoming_host: config.incoming_host.trim(),
                     incoming_port: config.incoming_port,
@@ -1118,13 +1143,21 @@ fn apply_account(
                 },
                 &account_settings,
                 // Signed out until its password or sign-in arrives, or the
-                // user signs in here.
-                "needs_reauth",
+                // user signs in here. One that signs in with the computer's
+                // Kerberos sign-in tries this computer's at once.
+                if config.auth_kind == AuthKind::Device {
+                    "idle"
+                } else {
+                    "needs_reauth"
+                },
             )?;
             conn.execute(
                 "UPDATE accounts SET sync_id = ?1, name = ?2 WHERE id = ?3",
                 params![sync_id, name, local_id],
             )?;
+            if config.auth_kind == AuthKind::Device {
+                applied.follow_ups.push(FollowUp::RestartAccount(local_id));
+            }
             local_id
         }
     };
@@ -1553,6 +1586,8 @@ fn merged_account_settings(current: &AccountSettings, synced: &AccountSettings) 
         mail_history: current.mail_history,
         download: current.download,
         unsynced_folders: current.unsynced_folders.clone(),
+        company_directory: current.company_directory
+            && current.microsoft_tenant == synced.microsoft_tenant,
         keep_on_server: current.keep_on_server,
         check_interval: current.check_interval,
         push: current.push,
@@ -1880,8 +1915,18 @@ mod tests {
             "megan@contoso.test"
         );
         assert!(readable(&record));
+
+        // A JMAP one has a schema of its own, which versions that know only
+        // Microsoft 365 shared mailboxes leave alone.
+        config.mail_protocol = MailProtocol::Jmap;
+        config.jmap_account_id = Some("t1".into());
+        assert_eq!(
+            account_entry(&config, json!({})).schema,
+            JMAP_SHARED_MAILBOX_SCHEMA
+        );
+        assert!(readable(&account_entry(&config, json!({}))));
         assert!(!readable(&Entry {
-            schema: SHARED_MAILBOX_SCHEMA + 1,
+            schema: JMAP_SHARED_MAILBOX_SCHEMA + 1,
             ..record
         }));
     }
@@ -1960,6 +2005,29 @@ mod tests {
         let ours = own_record(&conn, id, Some(&theirs));
         assert!(ours.body["color"].is_null());
         assert!(ours.body["settings"].get("keepOnServer").is_none());
+    }
+
+    /// The shared accounts a JMAP account declined travel even when none is
+    /// left, or the copy on the server would decline one added again here.
+    #[test]
+    fn declined_shared_accounts_emptied_here_stay_empty() {
+        let conn = testutil::conn();
+        let sync_id = "ef".repeat(16);
+        let local = account(&conn, "me@example.test", &sync_id);
+        let id = sync_id_bytes(&sync_id).unwrap();
+        let mut config = repo::accounts::get_config(&conn, local).unwrap().unwrap();
+        config.settings.declined_shared_accounts.insert("t1".into());
+        repo::accounts::set_settings(&conn, local, &config.settings).unwrap();
+        let theirs = own_record(&conn, id, None);
+        assert_eq!(
+            theirs.body["settings"]["declinedSharedAccounts"],
+            json!(["t1"])
+        );
+
+        config.settings.declined_shared_accounts.clear();
+        repo::accounts::set_settings(&conn, local, &config.settings).unwrap();
+        let ours = own_record(&conn, id, Some(&theirs));
+        assert_eq!(ours.body["settings"]["declinedSharedAccounts"], json!([]));
     }
 
     #[test]
@@ -3154,6 +3222,134 @@ mod tests {
         );
     }
 
+    /// An Exchange account that signs in with the computer's Kerberos
+    /// sign-in.
+    fn device_account(conn: &Connection, sync_id: &str) -> i64 {
+        let id = repo::accounts::insert(
+            conn,
+            &repo::accounts::NewAccount {
+                email: "ana@example.com",
+                display_name: None,
+                avatar_url: None,
+                provider: Provider::Generic,
+                auth_kind: AuthKind::Device,
+                mail_protocol: MailProtocol::Exchange,
+                username: "ana@CORP.EXAMPLE.COM",
+                jmap_url: "",
+                jmap_account_id: None,
+                ews_url: "https://mail.example.com/EWS/Exchange.asmx",
+                incoming_host: "",
+                incoming_port: 0,
+                smtp_host: "",
+                smtp_port: 0,
+            },
+            &testutil::account_settings(),
+        )
+        .unwrap();
+        conn.execute(
+            "UPDATE accounts SET sync_id = ?1 WHERE id = ?2",
+            params![sync_id, id],
+        )
+        .unwrap();
+        id
+    }
+
+    #[test]
+    fn an_account_signed_in_with_kerberos_arrives_ready_to_try_this_computers() {
+        let sync_id = "e5".repeat(16);
+        let id = sync_id_bytes(&sync_id).unwrap();
+        let there = testutil::conn();
+        let account = device_account(&there, &sync_id);
+        let config = repo::accounts::get_config(&there, account)
+            .unwrap()
+            .unwrap();
+        let body = account_body(&config, &Settings::default(), 0).unwrap();
+        assert_eq!(body["authKind"], "device");
+
+        let conn = testutil::conn();
+        let applied = apply_incoming(
+            &conn,
+            id,
+            Incoming {
+                previous: None,
+                next: Some(entry(ACCOUNT, body)),
+            },
+        );
+        let here: i64 = conn
+            .query_row(
+                "SELECT id FROM accounts WHERE sync_id = ?1",
+                params![sync_id],
+                |row| row.get(0),
+            )
+            .unwrap();
+        let account = repo::accounts::get(&conn, here).unwrap().unwrap();
+        // It tries this computer's sign-in at once, which a device without
+        // one turns into Sign-in required.
+        assert_eq!(
+            (account.auth_kind, account.sync_state.as_str()),
+            (AuthKind::Device, "idle")
+        );
+        assert!(
+            applied
+                .follow_ups
+                .iter()
+                .any(|follow_up| matches!(follow_up, FollowUp::RestartAccount(id) if *id == here)),
+            "{:?}",
+            applied.follow_ups
+        );
+    }
+
+    #[test]
+    fn an_account_signed_in_with_kerberos_takes_the_password_set_elsewhere() {
+        let sync_id = "e6".repeat(16);
+        let id = sync_id_bytes(&sync_id).unwrap();
+        let conn = testutil::conn();
+        let here = device_account(&conn, &sync_id);
+        let body = {
+            let config = repo::accounts::get_config(&conn, here).unwrap().unwrap();
+            account_body(&config, &Settings::default(), 0).unwrap()
+        };
+        // A device without the sign-in signed the account in with its
+        // password, and its user name.
+        let mut with_password = body.clone();
+        with_password["authKind"] = json!("password");
+        with_password["username"] = json!("CORP\\ana");
+        let applied = apply_incoming(
+            &conn,
+            id,
+            Incoming {
+                previous: Some(entry(ACCOUNT, body.clone())),
+                next: Some(entry(ACCOUNT, with_password.clone())),
+            },
+        );
+        assert!(
+            applied
+                .follow_ups
+                .iter()
+                .any(|follow_up| matches!(follow_up, FollowUp::RestartAccount(id) if *id == here)),
+            "{:?}",
+            applied.follow_ups
+        );
+        let config = repo::accounts::get_config(&conn, here).unwrap().unwrap();
+        assert_eq!(
+            (config.auth_kind, config.username.as_str()),
+            (AuthKind::Password, "CORP\\ana")
+        );
+
+        // An account that signs in with a password never switches to a
+        // computer's Kerberos sign-in from elsewhere.
+        apply_incoming(
+            &conn,
+            id,
+            Incoming {
+                previous: Some(entry(ACCOUNT, with_password)),
+                next: Some(entry(ACCOUNT, body)),
+            },
+        );
+        let config = repo::accounts::get_config(&conn, here).unwrap().unwrap();
+        assert_eq!(config.auth_kind, AuthKind::Password);
+    }
+
     #[test]
     fn synced_certificate_exceptions_are_checked_before_they_apply() {
         let sync_id = "e2".repeat(16);
@@ -3233,10 +3429,12 @@ mod tests {
         config.settings.connection.server_timeout_secs = Some(120);
         config.settings.download = crate::models::DownloadPolicy::Everything;
         config.settings.unsynced_folders.insert("Archive".into());
+        config.settings.company_directory = true;
         let body = account_body(&config, &Settings::default(), 0).unwrap();
         assert!(body["settings"].get("checkInterval").is_none(), "{body}");
         assert!(body["settings"].get("download").is_none(), "{body}");
         assert!(body["settings"].get("unsyncedFolders").is_none(), "{body}");
+        assert!(body["settings"].get("companyDirectory").is_none());
         assert!(body["settings"].get("push").is_none(), "{body}");
         assert!(
             body["settings"]["connection"].get("proxy").is_none(),
@@ -3257,9 +3455,15 @@ mod tests {
         synced.connection.server_timeout_secs = None;
         synced.download = crate::models::DownloadPolicy::Headers;
         synced.unsynced_folders.clear();
+        synced.company_directory = false;
         let merged = merged_account_settings(&config.settings, &synced);
         assert_eq!(merged.download, crate::models::DownloadPolicy::Everything);
         assert_eq!(merged.unsynced_folders, config.settings.unsynced_folders);
+        assert!(merged.company_directory);
+        let mut other = synced.clone();
+        other.microsoft_tenant = Some("another-tenant".into());
+        assert!(!merged_account_settings(&config.settings, &other).company_directory);
+        assert!(!merged_account_settings(&synced, &config.settings).company_directory);
         assert_eq!(merged.check_interval, CheckInterval::Minutes(30));
         assert!(!merged.push);
         assert_eq!(merged.connection.proxy, AccountProxy::Direct);

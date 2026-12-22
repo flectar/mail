@@ -82,12 +82,13 @@ public final class LauncherIconsTest {
     @Test
     public void everyLauncherEntryNamesTheNativeLibrary() throws Exception {
         // NativeActivity loads the library named by the component that started
-        // it, which is the alias when the launcher opens the app.
+        // it, which is the alias when the launcher opens the app. That one
+        // starts the app's library, which FlectarApplication loaded.
         PackageManager packages = context.getPackageManager();
         for (String icon : LauncherIcons.NAMES) {
             ActivityInfo info = packages.getActivityInfo(LauncherIcons.alias(context, icon),
                     PackageManager.GET_META_DATA | PackageManager.MATCH_DISABLED_COMPONENTS);
-            assertEquals(icon, "flectar_mail_android", info.metaData == null ? null
+            assertEquals(icon, "flectar_mail_entry", info.metaData == null ? null
                     : info.metaData.getString(NativeActivity.META_DATA_LIB_NAME));
         }
     }
