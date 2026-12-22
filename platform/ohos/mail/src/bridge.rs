@@ -36,6 +36,7 @@ static READ_CLIPBOARD: AtomicUsize = AtomicUsize::new(0);
 static NOTIFY: AtomicUsize = AtomicUsize::new(0);
 static WITHDRAW_NOTIFICATIONS: AtomicUsize = AtomicUsize::new(0);
 static SET_BADGE: AtomicUsize = AtomicUsize::new(0);
+static CHECKS_WANTED: AtomicUsize = AtomicUsize::new(0);
 static WITHDRAW_PRIVACY: AtomicUsize = AtomicUsize::new(0);
 static REQUEST_NOTIFICATION_PERMISSION: AtomicUsize = AtomicUsize::new(0);
 static OPEN_NOTIFICATION_SETTINGS: AtomicUsize = AtomicUsize::new(0);
@@ -163,6 +164,13 @@ pub(super) unsafe extern "C" fn set_bridge(
             call_string_arg,
         );
         install_property(env, argv[0], b"setBadge\0", &SET_BADGE, call_int_arg);
+        install_property(
+            env,
+            argv[0],
+            b"checksWanted\0",
+            &CHECKS_WANTED,
+            call_checks_wanted,
+        );
         install_property(
             env,
             argv[0],
@@ -1015,6 +1023,12 @@ pub(super) fn set_badge(count: u32) -> Result<(), String> {
     call_closure(&SET_BADGE, "setBadge", i64::from(count))
 }
 
+/// Ask the ArkTS page to start or stop the system's periodic background
+/// check for new mail.
+pub(super) fn checks_wanted(wanted: bool) -> Result<(), String> {
+    call_closure(&CHECKS_WANTED, "checksWanted", wanted)
+}
+
 /// A click or a button on a notification, from ArkTS. The shared app queues
 /// it until the window's mail store is ready, then opens the conversation or
 /// performs the action. A payload from an untrusted Want may only open.
@@ -1081,7 +1095,12 @@ unsafe fn install_property(
     let handle = unsafe {
         let mut closure: napi_value = core::ptr::null_mut();
         let rc = ffi::napi_get_named_property(env, bridge, name.as_ptr().cast(), &mut closure);
-        if rc != ffi::NAPI_OK || closure.is_null() {
+        // A missing closure reads as `undefined`, not as an error.
+        let mut kind: ffi::napi_valuetype = 0;
+        if rc != ffi::NAPI_OK
+            || ffi::napi_typeof(env, closure, &mut kind) != ffi::NAPI_OK
+            || kind != ffi::NAPI_FUNCTION
+        {
             slint_ohos_backend::ohos_info!(
                 "mail: setBridge: no {label} closure (rc={rc}); that service stays disabled"
             );
@@ -1378,6 +1397,24 @@ unsafe extern "C" fn call_int_arg(
     // SAFETY: NAPI call on the JS thread; the number lives for the call.
     if let Some(value) = unsafe { int_value(env, *number) } {
         unsafe { call_with_args(env, js_callback, &[value], "setBadge") };
+    }
+}
+
+/// JS-thread half of [`checks_wanted`] (one boolean).
+unsafe extern "C" fn call_checks_wanted(
+    env: napi_env,
+    js_callback: napi_value,
+    _context: *mut c_void,
+    data: *mut c_void,
+) {
+    // SAFETY: `data` is the `bool` payload boxed by `call_closure`.
+    let wanted = unsafe { Box::from_raw(data.cast::<bool>()) };
+    let mut value: napi_value = core::ptr::null_mut();
+    // SAFETY: NAPI call on the JS thread with a live boolean payload.
+    let rc = unsafe { ffi::napi_get_boolean(env, *wanted, &mut value) };
+    if rc == ffi::NAPI_OK {
+        // SAFETY: NAPI call on the JS thread with live handles.
+        unsafe { call_with_args(env, js_callback, &[value], "checksWanted") };
     }
 }
 

@@ -2,11 +2,13 @@
 //! XComponent Slint backend live in that host tree; this module only holds
 //! what the shared application needs at runtime.
 
+use super::bundled_spelling::{BUNDLED, BundledSpelling, STAMP};
+use crate::spelling::Checker;
 use flectar_mail_core::models::AppIcon;
 use std::{
     path::PathBuf,
     sync::{
-        OnceLock,
+        Arc, OnceLock,
         atomic::{AtomicBool, Ordering},
     },
 };
@@ -58,6 +60,9 @@ pub fn set_app_active(active: bool) {
             crate::notifications::app_became_active();
             let _ = slint::invoke_from_event_loop(crate::notifications::ui::came_to_front);
         }
+    } else {
+        #[cfg(background_checks)]
+        crate::notifications::app_left_the_front();
     }
 }
 
@@ -66,11 +71,69 @@ pub(crate) fn app_is_active() -> bool {
     ACTIVE.load(Ordering::Relaxed)
 }
 
-/// OpenHarmony has no spell checker for apps.
-pub(crate) const CHECKS_SPELLING: bool = false;
+/// Whether the app may check for new mail in the background. The host
+/// schedules the check through WorkScheduler; the user can turn it off in
+/// Settings, which the shared dispatcher reports through
+/// `checks_wanted`.
+#[cfg(background_checks)]
+pub(crate) fn background_refresh() -> super::BackgroundRefresh {
+    super::BackgroundRefresh::On
+}
 
-pub(crate) fn spell_checker() -> Option<std::sync::Arc<dyn crate::spelling::Checker>> {
-    None
+#[cfg(background_checks)]
+pub(crate) fn open_app_settings() {}
+
+/// Keep the mail store open for a button's action to reach the server, as
+/// Android does with its background engine.
+#[cfg(background_engine)]
+pub(crate) fn stay_awake() -> crate::notifications::engine::Hold {
+    crate::notifications::engine::hold()
+}
+
+/// OpenHarmony has no spell checker for apps, so the app checks with the
+/// Hunspell dictionary it bundles (`super::bundled_spelling`).
+pub(crate) const CHECKS_SPELLING: bool = true;
+
+/// Where the bundled dictionaries are unpacked and indexed, and where the
+/// words the user adds are kept.
+static SPELLING_DIRS: OnceLock<(PathBuf, PathBuf)> = OnceLock::new();
+
+/// Supply the cache directory for the bundled dictionaries and their indexes,
+/// and the data directory for the words the user adds, before the
+/// application starts. Nothing is written there until a message is checked.
+pub fn configure_spelling(cache_dir: PathBuf, personal_dir: PathBuf) {
+    let _ = SPELLING_DIRS.set((cache_dir, personal_dir));
+}
+
+/// The directories for spelling. Tests configure none, so they get a fixed
+/// one, which later runs reuse.
+fn spelling_dirs() -> Option<(PathBuf, PathBuf)> {
+    SPELLING_DIRS.get().cloned().or_else(|| {
+        cfg!(test).then(|| {
+            let dir = std::env::temp_dir().join("flectar-mail-spelling-test");
+            (dir.join("cache"), dir.join("data"))
+        })
+    })
+}
+
+/// The checker for the bundled dictionaries, which touches nothing on disk
+/// until a message is checked.
+pub(crate) fn spell_checker() -> Option<Arc<dyn Checker>> {
+    static CHECKER: OnceLock<Arc<dyn Checker>> = OnceLock::new();
+    if let Some(checker) = CHECKER.get() {
+        return Some(Arc::clone(checker));
+    }
+    let Some((cache_dir, personal_dir)) = spelling_dirs() else {
+        tracing::warn!("spelling: the host configured no directories for the dictionaries");
+        return None;
+    };
+    let checker: Arc<dyn Checker> = Arc::new(BundledSpelling::new(
+        BUNDLED,
+        STAMP,
+        cache_dir,
+        personal_dir,
+    ));
+    Some(Arc::clone(CHECKER.get_or_init(|| checker)))
 }
 
 /// Supply the application's native library directory (the hap's `libs/<abi>`,

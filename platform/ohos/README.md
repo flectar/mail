@@ -18,8 +18,11 @@ operating-system name. OpenHarmony is one of the `mobile` platforms:
   target_env = "ohos")` and keeps OHOS out of `desktop`/`linux_desktop`.
 - `src/platform/ohos.rs` is the application-side platform module: the items
   of the host contract in [platform/README.md](../README.md) (PDFium location,
-  renderer name, PDF worker priority, preview lifecycle, app icon) plus the
-  system font directory for the email renderer.
+  renderer name, PDF worker priority, preview lifecycle, app icon, bundled
+  spell checking) plus the system font directory for the email renderer.
+- `src/platform/bundled_spelling.rs` checks spelling with the bundled
+  dictionary. Only its list of files is OpenHarmony's, so every platform's
+  tests build it and run it on the files in `resources/spelling`.
 - This tree is the only place that may name OpenHarmony: the host builds a
   [`PlatformContext`](../README.md) (app-private paths, a document provider, a
   credential store and an OAuth redirect broker) and calls
@@ -229,6 +232,24 @@ handled (and asserted) in the script, do not "simplify" them away:
   environment, so the fallback is the safety net. The wgpu GL-backend
   subtleties (why `Backends::GL` must be requested explicitly) are documented
   in `backend/src/gpu.rs`.
+- **Background checks**: `workScheduler.startWork` accepts a repeat no
+  shorter than 20 minutes, but the system, not the app, chooses how often the
+  `WorkSchedulerExtensionAbility` actually runs: at least two hours for most
+  apps, and 30 minutes, or 20 while charging, for apps the system classes as
+  email and keeps in its active group. Each run has about two minutes to
+  finish; the extension stops the run as soon as its check ends, without
+  cancelling the repeating schedule, so it doesn't sit idle for the rest of
+  that budget. The check runs in its own process, so a lock file serializes
+  it with the window's store. Before the window waits for that lock it takes
+  a second one, and a running check stops as soon as it sees it, even when
+  the system drops the window's request to stop the check, as it does while
+  the check's process is still starting. The window keeps both locks until
+  its process ends, so while the app stays in the background the system's
+  checks find the store taken and skip. Checks run only once the app's
+  process has ended.
+- **Notification actions**: a button starts the app's `EntryAbility` with the
+  action payload; OHOS has no public static-subscriber API to run it without
+  the window, so the action is performed as the window opens.
 - **System pickers**: the document picker opens in a window over the
   XComponent without hiding it, and frames presented into the covered surface
   leave the window unresponsive once the picker closes. Each pending picker
@@ -337,6 +358,14 @@ handled (and asserted) in the script, do not "simplify" them away:
   the host shows ArkUI's native magnifier (`UIContext.getMagnifier()`) bound
   to the XComponent at the pointer's window coordinates, and unbinds it when
   the drag ends or the page disappears.
+- **Spell checking**: OpenHarmony has no system spell-checking service for
+  third-party apps, so the app bundles the `en_US` Hunspell dictionary from
+  `resources/spelling/en_US` and checks with `flectar-spell`. The host names
+  a cache and a data directory with `configure_spelling`, and nothing is
+  written there until a message is checked. The first check after an
+  install, an update or a cleared cache copies the dictionary into the cache
+  and indexes it in the app's own process. Words added to the dictionary
+  persist under the app's private files.
 
 ## Lint
 
@@ -402,10 +431,21 @@ HarmonyOS 7.0.0.111 (API 26), 2-in-1 (HUAWEI MateBook Pro):
 - Apps that open the system's email panel (`startAbilityByType('mail')`)
   don't list Flectar Mail. That needs the `ComposeMail` link feature, which
   AppGallery reviews, and reading the panel's fields from the Want.
+- Spell checking includes only the bundled `en_US` dictionary. Other
+  languages would each need a dictionary bundled the same way.
+- On a phone or tablet with no keyboard or mouse, the **Spelling** submenu
+  that chooses the languages opens only from a tap on an underlined word.
+  With the system in a language no bundled dictionary covers, nothing is
+  underlined, so English can't be turned on unless it's the display language
+  chosen in Settings.
 - The email renderer runs on the CPU (upstream enables the GPU path only on
   desktop).
 - On 2in1, Settings and the composer offer only the fonts in `/system/fonts`,
   so a font the user installed isn't listed.
+- New mail is checked in the background only once the app's process has
+  ended (see Background checks above).
+- Event reminders aren't offered yet, since notifications here show only new
+  mail.
 
 ## Tests
 

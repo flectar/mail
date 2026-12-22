@@ -1038,13 +1038,13 @@ pub fn begin_body_fetch(conn: &Connection, id: i64) -> Result<bool> {
 }
 
 /// Release a body-fetch claim only if it has not completed in the meantime.
-pub fn cancel_body_fetch(conn: &Connection, id: i64) -> Result<()> {
-    conn.execute(
+/// Whether it was still open.
+pub fn cancel_body_fetch(conn: &Connection, id: i64) -> Result<bool> {
+    Ok(conn.execute(
         "UPDATE messages SET body_state = 'none'
          WHERE id = ?1 AND body_state = 'fetching'",
         [id],
-    )?;
-    Ok(())
+    )? != 0)
 }
 
 /// Release every body-fetch claim of an account whose worker stopped, so
@@ -1990,6 +1990,7 @@ fn detail_from_row(row: &rusqlite::Row) -> rusqlite::Result<MessageDetail> {
         is_outgoing: row.get::<_, i64>("is_outgoing")? != 0,
         snippet: row.get("snippet")?,
         body_state: row.get("body_state")?,
+        body_failure: None,
         text_body: row.get("text_body")?,
         html_body: row.get("html_body")?,
         automation_note: (!automation_note.trim().is_empty()).then_some(automation_note),

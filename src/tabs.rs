@@ -984,7 +984,7 @@ impl Tabs {
                 self.strip.borrow_mut().open(place, title, Some(rows));
             }
         }
-        self.context.state.borrow_mut().checked_ids.clear();
+        self.context.state.borrow_mut().clear_checks();
         refresh_rows_only(&app, &self.context.state, &self.context.runtime);
         self.changed();
         if ids.len() > room {
@@ -1406,7 +1406,7 @@ impl Tabs {
             let rows = rows.filter(|rows| rows.order == state.list_order_for_view());
             state.mail_groups.clear();
             state.page = 1;
-            state.checked_ids.clear();
+            state.clear_checks();
             state.preview_closed = conversation.is_none();
             // The conversation loads again with this tab's open message, even
             // when another tab showed it last.

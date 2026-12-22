@@ -27,7 +27,8 @@ impl Core {
                     Some(original) => occurrence_copy(conn, &row, original)?,
                     None => caldav::push::build_put_body(&row, None),
                 };
-                let mut details = calendar::editor::read(&raw, &row.ical_uid, occurrence);
+                let mut details =
+                    calendar::editor::read_on(&raw, &row.ical_uid, occurrence, row.on_google);
                 details.has_overrides = has_overrides;
                 details.rrule = row.event.rrule;
                 Ok(details)

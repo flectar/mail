@@ -1643,6 +1643,7 @@ mod tests {
             is_outgoing: outgoing,
             snippet: body.chars().take(50).collect(),
             body_state: "cached".into(),
+            body_failure: None,
             text_body: Some(body.to_string()),
             html_body: None,
             automation_note: None,
