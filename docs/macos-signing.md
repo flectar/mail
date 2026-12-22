@@ -152,14 +152,24 @@ outside the checkout.
    checks the `macos-release` environment (see below), uploads the secrets
    with `gh` over stdin, and sets the repository variable. It prints and saves
    no secret. Without `--upload` it only checks.
-4. **Try the credentials on a test app.** Dispatch **macOS signing** on `main`
-   and approve its `macos-release` job, **Sign and notarize a test app with the
-   Developer ID**. It builds a tiny app and puts it through
-   `scripts/sign-macos-release.sh` as a release does, so within minutes you
-   know that the certificate signs, the notary service accepts the key and the
-   app, stapling works, and Gatekeeper answers `source=Notarized Developer ID`.
-   It uploads and publishes nothing. Run it first after the setup and after
-   every new certificate or key.
+4. **Try the credentials on a test app.** Run this first after the setup and
+   after every new certificate or key. In the repository, open **Actions ›
+   macOS signing › Run workflow**, keep the branch `main` and start it. Then
+   open the run, choose **Review deployments**, tick `macos-release` and
+   choose **Approve and deploy**. The job builds a tiny app and puts it through
+   `scripts/sign-macos-release.sh` as a release does. It shows that the
+   certificate signs, the notary service accepts the key and the app, stapling
+   works, and Gatekeeper answers `source=Notarized Developer ID`. It uploads
+   and publishes nothing.
+
+   Apple usually answers within 15 minutes, but it can hold the first
+   submissions of a new team or a new app for a day or two. The job then stops
+   after 45 minutes with "Apple has not finished with submission …". Nothing
+   is wrong with the setup. Wait a day before you start it again.
+
+   If the notary service answers 403 with "A required agreement is missing or
+   has expired", the Account Holder has to accept the open agreement in the
+   developer account or App Store Connect first.
 5. **Then run the whole build once before the next release.** Dispatch
    **Native platform artifacts** on `main` with only **Build macOS packages**
    on and every other box off; the defaults would also run the Android release
