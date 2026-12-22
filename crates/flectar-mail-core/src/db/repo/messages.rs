@@ -599,10 +599,8 @@ pub fn set_jmap_remote(
     jmap_id: &str,
     blob_id: Option<&str>,
 ) -> Result<()> {
-    conn.execute(
-        "UPDATE messages SET jmap_id = ?2, jmap_blob_id = ?3 WHERE id = ?1",
-        params![id, jmap_id, blob_id],
-    )?;
+    conn.prepare_cached("UPDATE messages SET jmap_id = ?2, jmap_blob_id = ?3 WHERE id = ?1")?
+        .execute(params![id, jmap_id, blob_id])?;
     Ok(())
 }
 
@@ -615,7 +613,7 @@ pub fn insert(conn: &Connection, m: &NewMessage, thread_id: i64) -> Result<i64> 
         (!m.is_outgoing && !m.is_draft && m.sender_verification != SenderVerification::None)
             .then(|| crate::verification_code::find(&m.subject, &m.snippet))
             .flatten();
-    conn.execute(
+    conn.prepare_cached(
         "INSERT INTO messages (account_id, thread_id, folder_id, uid, message_id, gm_msgid, gm_thrid,
             subject, from_name, from_addr, to_json, cc_json, bcc_json, date, internal_date,
             is_read, is_starred, is_draft, is_outgoing, is_automated, has_attachments, size, snippet,
@@ -623,45 +621,45 @@ pub fn insert(conn: &Connection, m: &NewMessage, thread_id: i64) -> Result<i64> 
             verification_code, list_id, receipt_to, receipt_confirm, receipt_handled, importance,
             reply_to)
          VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24,?25,?26,?27,?28,?29,?30,?31,?32,?33,?34)",
-        params![
-            m.account_id,
-            thread_id,
-            m.folder_id,
-            m.uid,
-            m.message_id,
-            m.gm_msgid,
-            m.gm_thrid,
-            m.subject,
-            m.from.as_ref().and_then(|a| a.name.as_deref()),
-            m.from.as_ref().map(|a| a.email.as_str()),
-            serde_json::to_string(&m.to)?,
-            serde_json::to_string(&m.cc)?,
-            serde_json::to_string(&m.bcc)?,
-            m.date,
-            m.internal_date,
-            m.is_read as i64,
-            m.is_starred as i64,
-            m.is_draft as i64,
-            m.is_outgoing as i64,
-            m.is_automated as i64,
-            m.has_attachments as i64,
-            m.size,
-            m.snippet,
-            m.list_unsubscribe,
-            m.list_unsubscribe_post,
-            m.sender_addr,
-            m.sender_verification.as_str(),
-            verification_code,
-            m.list_id,
-            (!m.receipt_to.is_empty())
-                .then(|| serde_json::to_string(&m.receipt_to))
-                .transpose()?,
-            m.receipt_confirm as i64,
-            m.receipt_handled as i64,
-            m.importance.as_i64(),
-            addresses_or_null(&m.reply_to)?,
-        ],
-    )?;
+    )?
+    .execute(params![
+        m.account_id,
+        thread_id,
+        m.folder_id,
+        m.uid,
+        m.message_id,
+        m.gm_msgid,
+        m.gm_thrid,
+        m.subject,
+        m.from.as_ref().and_then(|a| a.name.as_deref()),
+        m.from.as_ref().map(|a| a.email.as_str()),
+        serde_json::to_string(&m.to)?,
+        serde_json::to_string(&m.cc)?,
+        serde_json::to_string(&m.bcc)?,
+        m.date,
+        m.internal_date,
+        m.is_read as i64,
+        m.is_starred as i64,
+        m.is_draft as i64,
+        m.is_outgoing as i64,
+        m.is_automated as i64,
+        m.has_attachments as i64,
+        m.size,
+        m.snippet,
+        m.list_unsubscribe,
+        m.list_unsubscribe_post,
+        m.sender_addr,
+        m.sender_verification.as_str(),
+        verification_code,
+        m.list_id,
+        (!m.receipt_to.is_empty())
+            .then(|| serde_json::to_string(&m.receipt_to))
+            .transpose()?,
+        m.receipt_confirm as i64,
+        m.receipt_handled as i64,
+        m.importance.as_i64(),
+        addresses_or_null(&m.reply_to)?,
+    ])?;
     let id = conn.last_insert_rowid();
     insert_references(conn, id, &m.references)?;
     Ok(id)
@@ -959,10 +957,8 @@ pub(crate) fn rehome_mail(conn: &Connection, account_id: i64, leaving: &str) -> 
 }
 
 pub fn set_flags(conn: &Connection, id: i64, is_read: bool, is_starred: bool) -> Result<()> {
-    conn.execute(
-        "UPDATE messages SET is_read = ?2, is_starred = ?3 WHERE id = ?1",
-        params![id, is_read as i64, is_starred as i64],
-    )?;
+    conn.prepare_cached("UPDATE messages SET is_read = ?2, is_starred = ?3 WHERE id = ?1")?
+        .execute(params![id, is_read as i64, is_starred as i64])?;
     Ok(())
 }
 
@@ -1103,10 +1099,9 @@ pub fn release_account_body_fetches(conn: &Connection, account_id: i64) -> Resul
 
 pub fn set_mime_plan(conn: &Connection, id: i64, plan: Option<&MimePlan>) -> Result<()> {
     let json = plan.map(serde_json::to_string).transpose()?;
-    let changed = conn.execute(
-        "UPDATE messages SET mime_plan_json = ?2 WHERE id = ?1",
-        params![id, json],
-    )?;
+    let changed = conn
+        .prepare_cached("UPDATE messages SET mime_plan_json = ?2 WHERE id = ?1")?
+        .execute(params![id, json])?;
     if changed == 0 {
         return Err(CoreError::NotFound(format!("message {id}")));
     }
@@ -1295,22 +1290,22 @@ pub fn store_body(
     has_attachments: bool,
     snippet: Option<&str>,
 ) -> Result<()> {
-    conn.execute(
+    conn.prepare_cached(
         "INSERT INTO message_bodies (message_id, text_body, html_body) VALUES (?1,?2,?3)
          ON CONFLICT(message_id) DO UPDATE SET text_body = excluded.text_body, html_body = excluded.html_body",
-        params![id, text_body, html_body],
-    )?;
+    )?
+    .execute(params![id, text_body, html_body])?;
     // Kept again by the one storing a body that shows messages below what
     // was written ([`store_written_body`]).
-    conn.execute("DELETE FROM written_bodies WHERE message_id = ?1", [id])?;
+    conn.prepare_cached("DELETE FROM written_bodies WHERE message_id = ?1")?
+        .execute([id])?;
     // The full text replaces the preview a code was first looked for in.
     let received: Option<(String, String)> = conn
-        .query_row(
+        .prepare_cached(
             "SELECT subject, snippet FROM messages
              WHERE id = ?1 AND is_outgoing = 0 AND is_draft = 0 AND sender_verification != ''",
-            [id],
-            |row| Ok((row.get(0)?, row.get(1)?)),
-        )
+        )?
+        .query_row([id], |row| Ok((row.get(0)?, row.get(1)?)))
         .optional()?;
     let verification_code = received.and_then(|(subject, stored_snippet)| {
         find_verification_code(
@@ -1323,19 +1318,19 @@ pub fn store_body(
     // Full text is now available: queue the message for semantic embedding.
     // Inference happens off the writer thread (see the embed worker), so this
     // only flips a cheap flag.
-    conn.execute(
+    conn.prepare_cached(
         "UPDATE messages SET body_state = 'cached', raw_path = COALESCE(?2, raw_path),
                 has_attachments = ?3, snippet = COALESCE(?4, snippet),
                 verification_code = ?5, embedding_state = 'pending'
          WHERE id = ?1",
-        params![
-            id,
-            raw_path,
-            has_attachments as i64,
-            snippet,
-            verification_code
-        ],
-    )?;
+    )?
+    .execute(params![
+        id,
+        raw_path,
+        has_attachments as i64,
+        snippet,
+        verification_code
+    ])?;
     Ok(())
 }
 
@@ -1644,13 +1639,13 @@ pub fn note_authentication_results(
     account_id: i64,
     stamped: bool,
 ) -> Result<()> {
-    conn.execute(
+    conn.prepare_cached(
         "INSERT INTO account_authentication (account_id, messages, stamped) VALUES (?1, 1, ?2)
          ON CONFLICT(account_id) DO UPDATE SET
             messages = messages + 1,
             stamped = stamped + excluded.stamped",
-        params![account_id, i64::from(stamped)],
-    )?;
+    )?
+    .execute(params![account_id, i64::from(stamped)])?;
     Ok(())
 }
 
@@ -1662,11 +1657,10 @@ pub fn note_authentication_results(
 /// and 7.1).
 pub fn trusts_authentication_results(conn: &Connection, account_id: i64) -> Result<bool> {
     let counts: Option<(i64, i64)> = conn
-        .query_row(
+        .prepare_cached(
             "SELECT messages, stamped FROM account_authentication WHERE account_id = ?1",
-            [account_id],
-            |row| Ok((row.get(0)?, row.get(1)?)),
-        )
+        )?
+        .query_row([account_id], |row| Ok((row.get(0)?, row.get(1)?)))
         .optional()?;
     Ok(counts.is_some_and(|(messages, stamped)| {
         messages >= STAMPING_SAMPLE && stamped * 5 >= messages * 4
@@ -1900,39 +1894,43 @@ pub fn upsert_planned_attachments(
     let mut ids = Vec::with_capacity(attachments.len());
     for attachment in attachments {
         let existing = conn
-            .query_row(
+            .prepare_cached(
                 "SELECT id FROM attachments
                  WHERE message_id = ?1 AND imap_section = ?2",
-                params![message_id, attachment.section],
-                |row| row.get::<_, i64>(0),
-            )
+            )?
+            .query_row(params![message_id, attachment.section], |row| {
+                row.get::<_, i64>(0)
+            })
             .optional()?;
 
         let legacy = match existing {
             Some(id) => Some(id),
             None if attachment.content_id.is_some() => conn
-                .query_row(
+                .prepare_cached(
                     "SELECT id FROM attachments
                      WHERE message_id = ?1 AND imap_section IS NULL
                        AND parent_id IS NULL AND content_id = ?2
                      ORDER BY (file_path IS NOT NULL) DESC, id
                      LIMIT 1",
-                    params![message_id, attachment.content_id],
-                    |row| row.get::<_, i64>(0),
-                )
+                )?
+                .query_row(params![message_id, attachment.content_id], |row| {
+                    row.get::<_, i64>(0)
+                })
                 .optional()?,
             None => None,
         };
         let legacy = match legacy {
             Some(id) => Some(id),
             None if attachment.filename.is_some() => conn
-                .query_row(
+                .prepare_cached(
                     "SELECT id FROM attachments
                      WHERE message_id = ?1 AND imap_section IS NULL
                        AND parent_id IS NULL AND filename = ?2
                        AND (mime_type = ?3 OR mime_type IS NULL)
                      ORDER BY (file_path IS NOT NULL) DESC, id
                      LIMIT 1",
+                )?
+                .query_row(
                     params![message_id, attachment.filename, attachment.mime_type],
                     |row| row.get::<_, i64>(0),
                 )
@@ -1941,7 +1939,7 @@ pub fn upsert_planned_attachments(
         };
 
         let id = if let Some(id) = legacy {
-            conn.execute(
+            conn.prepare_cached(
                 "UPDATE attachments
                  SET imap_section = ?2,
                      filename = COALESCE(?3, filename),
@@ -1951,35 +1949,35 @@ pub fn upsert_planned_attachments(
                      is_inline = ?7,
                      inside_message = ?8
                  WHERE id = ?1",
-                params![
-                    id,
-                    attachment.section,
-                    attachment.filename,
-                    attachment.mime_type,
-                    attachment.size as i64,
-                    attachment.content_id,
-                    attachment.is_inline as i64,
-                    attachment.message.is_some(),
-                ],
-            )?;
+            )?
+            .execute(params![
+                id,
+                attachment.section,
+                attachment.filename,
+                attachment.mime_type,
+                attachment.size as i64,
+                attachment.content_id,
+                attachment.is_inline as i64,
+                attachment.message.is_some(),
+            ])?;
             id
         } else {
-            conn.execute(
+            conn.prepare_cached(
                 "INSERT INTO attachments (
                    message_id, filename, mime_type, size, content_id, is_inline, imap_section,
                    inside_message
                  ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-                params![
-                    message_id,
-                    attachment.filename,
-                    attachment.mime_type,
-                    attachment.size as i64,
-                    attachment.content_id,
-                    attachment.is_inline as i64,
-                    attachment.section,
-                    attachment.message.is_some(),
-                ],
-            )?;
+            )?
+            .execute(params![
+                message_id,
+                attachment.filename,
+                attachment.mime_type,
+                attachment.size as i64,
+                attachment.content_id,
+                attachment.is_inline as i64,
+                attachment.section,
+                attachment.message.is_some(),
+            ])?;
             conn.last_insert_rowid()
         };
         ids.push(id);

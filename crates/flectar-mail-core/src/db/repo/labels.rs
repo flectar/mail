@@ -407,18 +407,16 @@ pub fn for_thread(conn: &Connection, thread_id: i64) -> Result<Vec<i64>> {
 }
 
 pub fn add_to_message(conn: &Connection, message_id: i64, label_id: i64) -> Result<()> {
-    conn.execute(
+    conn.prepare_cached(
         "INSERT OR IGNORE INTO message_labels (message_id, label_id) VALUES (?1, ?2)",
-        params![message_id, label_id],
-    )?;
+    )?
+    .execute(params![message_id, label_id])?;
     Ok(())
 }
 
 pub fn remove_from_message(conn: &Connection, message_id: i64, label_id: i64) -> Result<()> {
-    conn.execute(
-        "DELETE FROM message_labels WHERE message_id = ?1 AND label_id = ?2",
-        params![message_id, label_id],
-    )?;
+    conn.prepare_cached("DELETE FROM message_labels WHERE message_id = ?1 AND label_id = ?2")?
+        .execute(params![message_id, label_id])?;
     Ok(())
 }
 

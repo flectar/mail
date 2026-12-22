@@ -229,30 +229,24 @@ pub fn create(
     gm_thrid: Option<&str>,
     subject_norm: &str,
 ) -> Result<i64> {
-    conn.execute(
+    conn.prepare_cached(
         "INSERT INTO threads (account_id, gm_thrid, subject_norm) VALUES (?1,?2,?3)",
-        params![account_id, gm_thrid, subject_norm],
-    )?;
+    )?
+    .execute(params![account_id, gm_thrid, subject_norm])?;
     Ok(conn.last_insert_rowid())
 }
 
 pub fn by_gm_thrid(conn: &Connection, account_id: i64, gm_thrid: &str) -> Result<Option<i64>> {
     Ok(conn
-        .query_row(
-            "SELECT id FROM threads WHERE account_id = ?1 AND gm_thrid = ?2 LIMIT 1",
-            params![account_id, gm_thrid],
-            |r| r.get(0),
-        )
+        .prepare_cached("SELECT id FROM threads WHERE account_id = ?1 AND gm_thrid = ?2 LIMIT 1")?
+        .query_row(params![account_id, gm_thrid], |r| r.get(0))
         .optional()?)
 }
 
 pub fn by_jmap_id(conn: &Connection, account_id: i64, jmap_id: &str) -> Result<Option<i64>> {
     Ok(conn
-        .query_row(
-            "SELECT id FROM threads WHERE account_id = ?1 AND jmap_id = ?2 LIMIT 1",
-            params![account_id, jmap_id],
-            |row| row.get(0),
-        )
+        .prepare_cached("SELECT id FROM threads WHERE account_id = ?1 AND jmap_id = ?2 LIMIT 1")?
+        .query_row(params![account_id, jmap_id], |row| row.get(0))
         .optional()?)
 }
 
@@ -262,10 +256,10 @@ pub fn create_jmap(
     jmap_id: &str,
     subject_norm: &str,
 ) -> Result<i64> {
-    conn.execute(
+    conn.prepare_cached(
         "INSERT INTO threads (account_id, jmap_id, subject_norm) VALUES (?1, ?2, ?3)",
-        params![account_id, jmap_id, subject_norm],
-    )?;
+    )?
+    .execute(params![account_id, jmap_id, subject_norm])?;
     Ok(conn.last_insert_rowid())
 }
 
@@ -333,17 +327,15 @@ pub fn settle(conn: &Connection, thread_id: i64) -> Result<()> {
 /// Recompute a thread's denormalized aggregates from its messages.
 pub fn recompute(conn: &Connection, thread_id: i64) -> Result<()> {
     let exists: Option<i64> = conn
-        .query_row(
-            "SELECT COUNT(*) FROM messages WHERE thread_id = ?1",
-            params![thread_id],
-            |r| r.get(0),
-        )
+        .prepare_cached("SELECT COUNT(*) FROM messages WHERE thread_id = ?1")?
+        .query_row(params![thread_id], |r| r.get(0))
         .optional()?;
     if exists.unwrap_or(0) == 0 {
-        conn.execute("DELETE FROM threads WHERE id = ?1", params![thread_id])?;
+        conn.prepare_cached("DELETE FROM threads WHERE id = ?1")?
+            .execute(params![thread_id])?;
         return Ok(());
     }
-    conn.execute(
+    conn.prepare_cached(
         "UPDATE threads SET
             last_message_at = MAX((SELECT COALESCE(MAX(date),0) FROM messages WHERE thread_id = ?1),
                                   COALESCE(resurfaced_at, 0)),
@@ -354,10 +346,10 @@ pub fn recompute(conn: &Connection, thread_id: i64) -> Result<()> {
             important_count = (SELECT COUNT(*) FROM messages WHERE thread_id = ?1 AND importance > 0),
             snippet         = COALESCE((SELECT snippet FROM messages WHERE thread_id = ?1 ORDER BY date DESC LIMIT 1), '')
          WHERE id = ?1",
-        params![thread_id],
-    )?;
+    )?
+    .execute(params![thread_id])?;
     // Participants: distinct senders, most recent first, capped at 5.
-    let mut stmt = conn.prepare(
+    let mut stmt = conn.prepare_cached(
         "SELECT from_name, from_addr, MAX(date) FROM messages
          WHERE thread_id = ?1 AND from_addr IS NOT NULL
          GROUP BY LOWER(from_addr) ORDER BY MAX(date) DESC LIMIT 5",
@@ -370,10 +362,8 @@ pub fn recompute(conn: &Connection, thread_id: i64) -> Result<()> {
             })
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
-    conn.execute(
-        "UPDATE threads SET participants_json = ?2 WHERE id = ?1",
-        params![thread_id, serde_json::to_string(&parts)?],
-    )?;
+    conn.prepare_cached("UPDATE threads SET participants_json = ?2 WHERE id = ?1")?
+        .execute(params![thread_id, serde_json::to_string(&parts)?])?;
     Ok(())
 }
 

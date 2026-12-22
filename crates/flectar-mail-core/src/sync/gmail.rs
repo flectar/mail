@@ -2529,12 +2529,12 @@ async fn store_resources(
                 if let Some(existing) = &existing
                     && repo::actions::has_pending_remote_creation(&tx, existing.id)?
                 {
-                    tx.execute(
+                    tx.prepare_cached(
                         "UPDATE messages
                          SET gmail_sync_generation = COALESCE(?2, gmail_sync_generation)
                          WHERE id = ?1",
-                        params![existing.id, generation],
-                    )?;
+                    )?
+                    .execute(params![existing.id, generation])?;
                     continue;
                 }
                 let thread_id =
@@ -2587,7 +2587,7 @@ async fn store_resources(
                     }
                     // The files read with a body say exactly whether it
                     // carries any, and a Gmail message never changes.
-                    tx.execute(
+                    tx.prepare_cached(
                         "UPDATE messages SET
                              thread_id = ?2, folder_id = ?3, uid = NULL,
                              gm_thrid = ?4, subject = ?5, from_name = ?6,
@@ -2603,40 +2603,40 @@ async fn store_resources(
                              gmail_sync_generation = COALESCE(?25, gmail_sync_generation),
                              list_id = ?26, reply_to = ?27
                          WHERE id = ?1",
-                        params![
-                            existing.id,
-                            thread_id,
-                            home,
-                            resource.thread_id,
-                            resource.headers.subject,
-                            resource
-                                .headers
-                                .from
-                                .as_ref()
-                                .and_then(|a| a.name.as_deref()),
-                            resource.headers.from.as_ref().map(|a| a.email.as_str()),
-                            serde_json::to_string(&resource.headers.to)?,
-                            serde_json::to_string(&resource.headers.cc)?,
-                            serde_json::to_string(&resource.headers.bcc)?,
-                            date,
-                            resource.internal_date,
-                            is_read as i64,
-                            is_starred as i64,
-                            is_draft as i64,
-                            is_outgoing as i64,
-                            resource.headers.is_automated as i64,
-                            resource.has_attachments as i64,
-                            resource.size,
-                            resource.snippet,
-                            resource.headers.list_unsubscribe,
-                            resource.headers.list_unsubscribe_post,
-                            resource.headers.via,
-                            sender_verification.as_str(),
-                            generation,
-                            resource.headers.list_id,
-                            repo::messages::addresses_or_null(&resource.headers.reply_to)?,
-                        ],
-                    )?;
+                    )?
+                    .execute(params![
+                        existing.id,
+                        thread_id,
+                        home,
+                        resource.thread_id,
+                        resource.headers.subject,
+                        resource
+                            .headers
+                            .from
+                            .as_ref()
+                            .and_then(|a| a.name.as_deref()),
+                        resource.headers.from.as_ref().map(|a| a.email.as_str()),
+                        serde_json::to_string(&resource.headers.to)?,
+                        serde_json::to_string(&resource.headers.cc)?,
+                        serde_json::to_string(&resource.headers.bcc)?,
+                        date,
+                        resource.internal_date,
+                        is_read as i64,
+                        is_starred as i64,
+                        is_draft as i64,
+                        is_outgoing as i64,
+                        resource.headers.is_automated as i64,
+                        resource.has_attachments as i64,
+                        resource.size,
+                        resource.snippet,
+                        resource.headers.list_unsubscribe,
+                        resource.headers.list_unsubscribe_post,
+                        resource.headers.via,
+                        sender_verification.as_str(),
+                        generation,
+                        resource.headers.list_id,
+                        repo::messages::addresses_or_null(&resource.headers.reply_to)?,
+                    ])?;
                     // A draft changed in another app has a new Gmail message
                     // id, thus this is still the draft as it was uploaded.
                     if is_draft {
@@ -2681,10 +2681,10 @@ async fn store_resources(
                         importance: resource.headers.importance,
                     };
                     let id = repo::messages::insert(&tx, &message, thread_id)?;
-                    tx.execute(
+                    tx.prepare_cached(
                         "UPDATE messages SET gmail_sync_generation = ?2 WHERE id = ?1",
-                        params![id, generation],
-                    )?;
+                    )?
+                    .execute(params![id, generation])?;
                     id
                 };
 

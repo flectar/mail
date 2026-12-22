@@ -4571,17 +4571,14 @@ fn current_body_row(
     message_id: i64,
 ) -> Result<Option<CurrentBodyRow>> {
     Ok(conn
-        .query_row(
-            "SELECT folder_id, uid, body_state FROM messages WHERE id = ?1",
-            rusqlite::params![message_id],
-            |row| {
-                Ok(CurrentBodyRow {
-                    folder_id: row.get(0)?,
-                    uid: row.get(1)?,
-                    body_state: row.get(2)?,
-                })
-            },
-        )
+        .prepare_cached("SELECT folder_id, uid, body_state FROM messages WHERE id = ?1")?
+        .query_row(rusqlite::params![message_id], |row| {
+            Ok(CurrentBodyRow {
+                folder_id: row.get(0)?,
+                uid: row.get(1)?,
+                body_state: row.get(2)?,
+            })
+        })
         .optional()?)
 }
 

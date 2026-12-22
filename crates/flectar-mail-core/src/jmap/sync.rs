@@ -1964,10 +1964,10 @@ async fn persist_emails(
                     .map(str::to_owned)
                     .ok_or_else(|| CoreError::Jmap("Email/get returned an object without id".into()))?;
                 if full_sync {
-                    tx.execute(
+                    tx.prepare_cached(
                         "INSERT OR IGNORE INTO jmap_full_sync_stored(account_id,email_id) VALUES(?1,?2)",
-                        params![account_id, remote_id],
-                    )?;
+                    )?
+                    .execute(params![account_id, remote_id])?;
                 }
                 let mut folders = Vec::new();
                 for mailbox_id in email.mailbox_ids() {
@@ -2031,10 +2031,10 @@ async fn persist_emails(
                     Some(id) => id,
                     None => match existing.as_ref().and_then(|row| row.thread_id) {
                         Some(id) => {
-                            tx.execute(
+                            tx.prepare_cached(
                                 "UPDATE threads SET jmap_id=?2 WHERE id=?1 AND jmap_id IS NULL",
-                                params![id, remote_thread],
-                            )?;
+                            )?
+                            .execute(params![id, remote_thread])?;
                             id
                         }
                         None => repo::threads::create_jmap(
@@ -2153,10 +2153,8 @@ async fn persist_emails(
                     if existing.jmap_blob_id != blob_id {
                         // These rows describe the previous content; the
                         // attachment listing describes the new blob.
-                        tx.execute(
-                            "DELETE FROM attachments WHERE message_id=?1",
-                            params![existing.id],
-                        )?;
+                        tx.prepare_cached("DELETE FROM attachments WHERE message_id=?1")?
+                            .execute(params![existing.id])?;
                         if let Some(path) = existing.raw_path {
                             stale_paths.push(path);
                         }
@@ -2167,7 +2165,7 @@ async fn persist_emails(
                     let verification_code: Option<String> = None;
                     // JMAP messages carry no IMAP UID; an adopted one drops
                     // the UID its earlier copy had in another folder.
-                    tx.execute(
+                    tx.prepare_cached(
                         "UPDATE messages SET uid=NULL, thread_id=?2, folder_id=?3,
                            message_id=?4, subject=?5, from_name=?6, from_addr=?7, to_json=?8,
                            cc_json=?9, bcc_json=?10, date=?11, internal_date=?11,
@@ -2183,32 +2181,32 @@ async fn persist_emails(
                            raw_path=CASE WHEN jmap_blob_id IS NOT ?20 THEN NULL ELSE raw_path END,
                            reply_to=?23
                          WHERE id=?1",
-                        params![
-                            existing.id,
-                            thread_id,
-                            folder_ids.first(),
-                            message_id,
-                            subject,
-                            from.as_ref().and_then(|value| value.name.clone()),
-                            from.as_ref().map(|value| value.email.clone()),
-                            serde_json::to_string(&to)?,
-                            serde_json::to_string(&cc)?,
-                            serde_json::to_string(&bcc)?,
-                            date,
-                            is_read as i64,
-                            is_starred as i64,
-                            is_draft as i64,
-                            is_outgoing as i64,
-                            is_automated as i64,
-                            email.has_attachment() as i64,
-                            size,
-                            snippet,
-                            blob_id,
-                            pending_keywords as i64,
-                            verification_code,
-                            repo::messages::addresses_or_null(&reply_to)?,
-                        ],
-                    )?;
+                    )?
+                    .execute(params![
+                        existing.id,
+                        thread_id,
+                        folder_ids.first(),
+                        message_id,
+                        subject,
+                        from.as_ref().and_then(|value| value.name.clone()),
+                        from.as_ref().map(|value| value.email.clone()),
+                        serde_json::to_string(&to)?,
+                        serde_json::to_string(&cc)?,
+                        serde_json::to_string(&bcc)?,
+                        date,
+                        is_read as i64,
+                        is_starred as i64,
+                        is_draft as i64,
+                        is_outgoing as i64,
+                        is_automated as i64,
+                        email.has_attachment() as i64,
+                        size,
+                        snippet,
+                        blob_id,
+                        pending_keywords as i64,
+                        verification_code,
+                        repo::messages::addresses_or_null(&reply_to)?,
+                    ])?;
                     local_id = existing.id;
                     repo::messages::set_jmap_remote(
                         &tx,
@@ -2230,7 +2228,8 @@ async fn persist_emails(
                     {
                         changed_threads.insert(old_thread_id);
                     }
-                    tx.execute("DELETE FROM message_refs WHERE message_id=?1", params![local_id])?;
+                    tx.prepare_cached("DELETE FROM message_refs WHERE message_id=?1")?
+                        .execute(params![local_id])?;
                     repo::messages::insert_references(&tx, local_id, &references)?;
                 } else {
                     let from_email = from

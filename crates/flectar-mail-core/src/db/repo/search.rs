@@ -42,14 +42,10 @@ pub fn index_message(conn: &Connection, message_id: i64) -> Result<()> {
     // Migration 013 enables contentless-delete mode, so this removes all old
     // terms without needing to reproduce the values that were indexed before
     // the message changed.
-    conn.execute(
-        "DELETE FROM messages_fts WHERE rowid = ?1",
-        params![message_id],
-    )?;
-    conn.execute(
-        concat!(search_rows!(), " WHERE m.id = ?1"),
-        params![message_id],
-    )?;
+    conn.prepare_cached("DELETE FROM messages_fts WHERE rowid = ?1")?
+        .execute(params![message_id])?;
+    conn.prepare_cached(concat!(search_rows!(), " WHERE m.id = ?1"))?
+        .execute(params![message_id])?;
     Ok(())
 }
 
