@@ -73,8 +73,9 @@ of a view or a form, such as New email, New event or Save. Each view or form has
 one primary button at most. `destructive` is for removing something, and
 `selected` marks a toggle that is on, such as Bold, or the chosen one of a few
 options, which looks pushed in. In a dialog that takes the keys itself, `chosen`
-marks the button Return presses. A button is 36 px tall, 32 px in a dense row
-and 44 px on a phone. Give it room for its whole label with
+marks the button Return presses, and `shows-focus` puts the focus ring on it
+once Tab has moved. A button is 36 px tall, 32 px in a dense row and 44 px on a
+phone. Give it room for its whole label with
 `min-width: max(64px, self.content-width)`.
 
 **Icon button** (`controls.slint`) is ghost by default, with no fill until the

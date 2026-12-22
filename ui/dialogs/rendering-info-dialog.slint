@@ -23,6 +23,8 @@ export component RenderingInfoDialog inherits Rectangle {
     callback copy-source;
     callback report-issue;
     private property <int> selected-action: 2;
+    // Tab moved, so the chosen button shows the focus.
+    private property <bool> tabbed;
 
     visible: root.open;
     background: AppTheme.scrim;
@@ -55,6 +57,7 @@ export component RenderingInfoDialog inherits Rectangle {
     changed open => {
         if root.open {
             root.selected-action = 2;
+            root.tabbed = false;
             root.take-focus();
         }
     }
@@ -85,6 +88,7 @@ export component RenderingInfoDialog inherits Rectangle {
                     return accept;
                 }
                 if event.text == Key.Tab {
+                    root.tabbed = true;
                     root.selected-action = event.modifiers.shift
                         ? (root.selected-action == 0 ? 2 : root.selected-action - 1)
                         : (root.selected-action == 2 ? 0 : root.selected-action + 1);
@@ -171,6 +175,7 @@ export component RenderingInfoDialog inherits Rectangle {
                         height: LayoutMetrics.medium-control-height;
                         text: @tr("Close");
                         chosen: root.selected-action == 0;
+                        shows-focus: self.chosen && root.tabbed;
                         clicked => { root.close(); }
                     }
                     Rectangle { horizontal-stretch: 1; }
@@ -179,6 +184,7 @@ export component RenderingInfoDialog inherits Rectangle {
                         height: LayoutMetrics.medium-control-height;
                         text: @tr("Copy source");
                         chosen: root.selected-action == 1;
+                        shows-focus: self.chosen && root.tabbed;
                         clicked => {
                             root.selected-action = 1;
                             root.copy-source();
@@ -190,6 +196,7 @@ export component RenderingInfoDialog inherits Rectangle {
                         text: @tr("Report issue");
                         primary: true;
                         chosen: root.selected-action == 2;
+                        shows-focus: self.chosen && root.tabbed;
                         clicked => {
                             root.selected-action = 2;
                             root.report-issue();
