@@ -4,8 +4,7 @@ msgstr ""
 "Project-Id-Version: flectar-mail 0.1.0\n"
 "POT-Creation-Date: 2026-10-16 12:17+0000\n"
 "PO-Revision-Date: 2026-12-21 21:59+0000\n"
-"Last-Translator: GitHub webhook <noreply-webhook-github-"
-"integration@weblate.org>\n"
+"Last-Translator: onedge <onedge@gmail.com>\n"
 "Language-Team: Korean <https://translate.flectar.com/projects/flectar-mail/"
 "mail/ko/>\n"
 "Language: ko\n"
@@ -23,32 +22,32 @@ msgstr "{}의 서버 설정을 찾는 중…"
 msgid ""
 "No server settings were found for {}. Your provider's help pages list them."
 msgstr ""
-"{}의 서버 설정을 찾지 못했습니다. 메일 서비스의 도움말에서 설정을 확인하십시"
-"오."
+"{}의 서버 설정을 찾지 못했습니다. 메일 서비스의 도움말에서 설정을 "
+"확인하십시오."
 
 #: ui/account-discovery.slint
 msgid ""
 "{0}'s mail goes to servers at {1}, so these are {1}'s settings. DNS answers "
 "can be forged, so check the server names before connecting."
 msgstr ""
-"{0}의 메일은 {1} 서버로 전달됩니다. 아래는 {1}의 설정입니다. DNS 응답은 위조"
-"될 수 있으므로 연결하기 전에 서버 이름을 확인하십시오."
+"{0}의 메일은 {1} 서버로 전달됩니다. 아래는 {1}의 설정입니다. DNS 응답은 "
+"위조될 수 있으므로 연결하기 전에 서버 이름을 확인하십시오."
 
 #: ui/account-discovery.slint
 msgid ""
 "These settings for {} came over an unencrypted connection and could have "
 "been changed on the way. Check the server names before connecting."
 msgstr ""
-"암호화하지 않은 연결로 {}의 설정을 받았습니다. 전송 중에 누군가 설정을 바꿨"
-"을 수 있으므로 연결하기 전에 서버 이름을 확인하십시오."
+"암호화하지 않은 연결로 {}의 설정을 받았습니다. 전송 중에 누군가 설정을 "
+"바꿨을 수 있으므로 연결하기 전에 서버 이름을 확인하십시오."
 
 #: ui/account-discovery.slint
 msgid ""
 "Server settings for {} are filled in from the public provider database. "
 "Check them before connecting."
 msgstr ""
-"공개 메일 서비스 데이터베이스에서 {}의 서버 설정을 가져왔습니다. 연결하기 전"
-"에 확인하십시오."
+"공개 메일 서비스 데이터베이스에서 {}의 서버 설정을 가져왔습니다. 연결하기 "
+"전에 확인하십시오."
 
 #: ui/account-discovery.slint
 msgid "Server settings are filled in from {}'s own configuration."
@@ -71,32 +70,32 @@ msgid ""
 "No calendar server was found for {}. Your provider's help pages give its "
 "address."
 msgstr ""
-"{}의 캘린더 서버를 찾지 못했습니다. 메일 서비스의 도움말에서 주소를 확인하십"
-"시오."
+"{}의 캘린더 서버를 찾지 못했습니다. 메일 서비스의 도움말에서 주소를 "
+"확인하십시오."
 
 #: ui/account-discovery.slint
 msgid ""
 "No contacts server was found for {}. Your provider's help pages give its "
 "address."
 msgstr ""
-"{}의 연락처 서버를 찾지 못했습니다. 메일 서비스의 도움말에서 주소를 확인하십"
-"시오."
+"{}의 연락처 서버를 찾지 못했습니다. 메일 서비스의 도움말에서 주소를 "
+"확인하십시오."
 
 #: ui/account-discovery.slint
 msgid ""
 "{0}'s mail goes to servers at {1}, so this is {1}'s server. DNS answers can "
 "be forged, so check the address before connecting."
 msgstr ""
-"{0}의 메일은 {1} 서버로 전달됩니다. 아래는 {1}의 서버입니다. DNS 응답은 위조"
-"될 수 있으므로 연결하기 전에 주소를 확인하십시오."
+"{0}의 메일은 {1} 서버로 전달됩니다. 아래는 {1}의 서버입니다. DNS 응답은 "
+"위조될 수 있으므로 연결하기 전에 주소를 확인하십시오."
 
 #: ui/account-discovery.slint
 msgid ""
 "{0}'s DNS records point to a server at {1}. DNS answers can be forged, so "
 "check the address before connecting."
 msgstr ""
-"{0}의 DNS 레코드가 {1} 서버를 가리킵니다. DNS 응답은 위조될 수 있으므로 연결"
-"하기 전에 주소를 확인하십시오."
+"{0}의 DNS 레코드가 {1} 서버를 가리킵니다. DNS 응답은 위조될 수 있으므로 "
+"연결하기 전에 주소를 확인하십시오."
 
 #: ui/account-discovery.slint
 msgid ""
@@ -111,8 +110,8 @@ msgid ""
 "The server address for {} is filled in from the public provider database. "
 "Check it before connecting."
 msgstr ""
-"공개 메일 서비스 데이터베이스에서 {}의 서버 주소를 가져왔습니다. 연결하기 전"
-"에 확인하십시오."
+"공개 메일 서비스 데이터베이스에서 {}의 서버 주소를 가져왔습니다. 연결하기 "
+"전에 확인하십시오."
 
 #: ui/account-discovery.slint
 msgid "The server address is filled in from {}'s DNS records."
@@ -223,8 +222,8 @@ msgid ""
 "The server address has to start with https://, or with http://localhost for "
 "a server on this computer."
 msgstr ""
-"서버 주소는 https://로 시작해야 합니다. 이 컴퓨터의 서버에는 http://localhost"
-"도 사용할 수 있습니다."
+"서버 주소는 https://로 시작해야 합니다. 이 컴퓨터의 서버에는 http://"
+"localhost도 사용할 수 있습니다."
 
 #: ui/ai.slint
 msgid "Choose a model first."
@@ -233,8 +232,7 @@ msgstr "먼저 모델을 선택하세요."
 #: ui/ai.slint
 msgid ""
 "The server has no model called {}. Choose one of its models and save again."
-msgstr ""
-"서버에서 {} 모델을 찾을 수 없습니다. 서버 모델을 선택하고 다시 저장하세요."
+msgstr "서버에서 {} 모델을 찾을 수 없습니다. 서버 모델을 선택하고 다시 저장하세요."
 
 #: ui/ai.slint
 msgid "The server didn't answer as expected. It said: {}"
@@ -250,8 +248,8 @@ msgid ""
 "you choose, on this computer or hosted. Nothing is sent until you use one of "
 "them."
 msgstr ""
-"선택한 로컬 또는 원격 AI 서버가 요약, 답장 추천, 글쓰기를 돕습니다. 해당 기능"
-"을 사용할 때만 내용을 보냅니다."
+"선택한 로컬 또는 원격 AI 서버가 요약, 답장 추천, 글쓰기를 돕습니다. 해당 "
+"기능을 사용할 때만 내용을 보냅니다."
 
 #: ui/ai.slint ui/network.slint
 msgid "Server"
@@ -320,8 +318,8 @@ msgid ""
 "and under Ask AI when you select text in a message. Proofread is always "
 "there."
 msgstr ""
-"작성 창의 글쓰기 도구에서 내 프롬프트를 사용하세요. 메일에서 글을 선택하면 "
-"‘AI에 질문’에서도 사용할 수 있습니다. 교정 기능은 항상 표시합니다."
+"작성 창의 글쓰기 도구에서 내 프롬프트를 사용하세요. 메일에서 글을 선택하면 ‘"
+"AI에 질문’에서도 사용할 수 있습니다. 교정 기능은 항상 표시합니다."
 
 #. says it, now that a location can come before it.
 #: ui/ai.slint ui/components/rule-editor.slint ui/dialogs/folder-dialog.slint
@@ -375,9 +373,9 @@ msgid ""
 "sender hid in it, and never your other mail. AI text can be wrong, so "
 "Flectar Mail marks it, and nothing it writes goes out until you send it."
 msgstr ""
-"요약할 대화나 작업을 요청한 글만 AI 서버에 보냅니다. 보낸 사람이 숨긴 글과 다"
-"른 메일은 보내지 않습니다. AI가 틀릴 수 있으므로 Flectar Mail은 AI가 쓴 글을 "
-"표시합니다. 직접 보내야 상대방에게 전달됩니다."
+"요약할 대화나 작업을 요청한 글만 AI 서버에 보냅니다. 보낸 사람이 숨긴 글과 "
+"다른 메일은 보내지 않습니다. AI가 틀릴 수 있으므로 Flectar Mail은 AI가 쓴 "
+"글을 표시합니다. 직접 보내야 상대방에게 전달됩니다."
 
 #: ui/app-icon.slint ui/components/composer-actions.slint
 msgid "Orange"
@@ -974,8 +972,8 @@ msgid ""
 "Action {}: this account keeps each message in one folder, so it can't copy "
 "mail."
 msgstr ""
-"작업 {}에서 메일을 복사할 수 없습니다. 이 계정은 메일마다 폴더 하나만 허용합"
-"니다."
+"작업 {}에서 메일을 복사할 수 없습니다. 이 계정은 메일마다 폴더 하나만 "
+"허용합니다."
 
 #: ui/app.slint
 msgid "Action {}: choose a folder."
@@ -990,8 +988,8 @@ msgid ""
 "A rule can move mail out of the Inbox only once. Keep one of moving, "
 "archiving, trash and spam."
 msgstr ""
-"규칙 하나로 받은편지함에서 메일을 옮기는 작업은 한 번만 가능합니다. 폴더 이"
-"동, 보관, 휴지통, 스팸함 중 하나만 선택하십시오."
+"규칙 하나로 받은편지함에서 메일을 옮기는 작업은 한 번만 가능합니다. 폴더 "
+"이동, 보관, 휴지통, 스팸함 중 하나만 선택하십시오."
 
 #: ui/app.slint
 msgid "Could not save the rule: {}"
@@ -1134,8 +1132,8 @@ msgstr "초안 전송을 요청했습니다."
 msgid ""
 "{} asked to send this message. Check it, and send it only if it's right."
 msgstr ""
-"{}에서 이 메일을 보내도록 요청했습니다. 내용을 확인하고 요청이 맞을 때만 보내"
-"십시오."
+"{}에서 이 메일을 보내도록 요청했습니다. 내용을 확인하고 요청이 맞을 때만 "
+"보내십시오."
 
 #: ui/app.slint ui/views/mail-list-pane.slint
 msgid "{n} message"
@@ -1193,8 +1191,7 @@ msgstr "~/.cursor/mcp.json 파일의 mcpServers에 flectar-mail을 추가하세�
 
 #: ui/app.slint
 msgid "Add flectar-mail to the context_servers in Zed's settings.json."
-msgstr ""
-"Zed의 settings.json 파일에서 context_servers에 flectar-mail을 추가하세요."
+msgstr "Zed의 settings.json 파일에서 context_servers에 flectar-mail을 추가하세요."
 
 #: ui/app.slint
 msgid ""
@@ -1574,8 +1571,7 @@ msgstr "맞춤법 검사 설정을 저장하지 못했습니다. {}"
 
 #: ui/app.slint
 msgid "At most {} tabs can be open. Close a tab to open another."
-msgstr ""
-"탭은 최대 {}개까지 열 수 있습니다. 새 탭을 열려면 기존 탭 하나를 닫으세요."
+msgstr "탭은 최대 {}개까지 열 수 있습니다. 새 탭을 열려면 기존 탭 하나를 닫으세요."
 
 #: ui/app.slint
 msgid "Mail grouping is active for this session."
@@ -1714,8 +1710,8 @@ msgid ""
 "Files from links are never attached for you. Attach them yourself if you "
 "trust them: {}"
 msgstr ""
-"링크에 지정된 파일은 자동으로 첨부하지 않습니다. 신뢰하는 파일만 직접 첨부하"
-"세요. {}"
+"링크에 지정된 파일은 자동으로 첨부하지 않습니다. 신뢰하는 파일만 직접 "
+"첨부하세요. {}"
 
 #: ui/app.slint
 msgid "Copied HTML source"
@@ -1816,8 +1812,7 @@ msgstr "이제 창을 닫아도 Flectar Mail을 백그라운드에서 계속 실
 
 #: ui/app.slint
 msgid "Your desktop did not allow Flectar Mail to run in the background."
-msgstr ""
-"데스크톱 환경에서 Flectar Mail의 백그라운드 실행을 허용하지 않았습니다."
+msgstr "데스크톱 환경에서 Flectar Mail의 백그라운드 실행을 허용하지 않았습니다."
 
 #: ui/app.slint
 msgid "Could not save close behavior: {}"
@@ -1880,8 +1875,8 @@ msgid ""
 "Mail exported to {}. Some messages could not be found on this device or the "
 "mail server."
 msgstr ""
-"메일을 다음 위치로 내보냈습니다. {} 일부 메일은 이 기기와 메일 서버 어디에서"
-"도 찾지 못했습니다."
+"메일을 다음 위치로 내보냈습니다. {} 일부 메일은 이 기기와 메일 서버 "
+"어디에서도 찾지 못했습니다."
 
 #: ui/app.slint
 msgid "Could not export mail: {}"
@@ -1902,8 +1897,8 @@ msgstr "계정 순서를 저장하지 못했습니다. {}"
 #: ui/app.slint
 msgid "Mail history updated. Background sync is adjusting now."
 msgstr ""
-"메일 다운로드 기간을 변경했습니다. 백그라운드 동기화에 새 기간을 적용하고 있"
-"습니다."
+"메일 다운로드 기간을 변경했습니다. 백그라운드 동기화에 새 기간을 적용하고 "
+"있습니다."
 
 #: ui/app.slint
 msgid "Account removed from this device."
@@ -2121,16 +2116,16 @@ msgid ""
 "{} is already an account on this device. Remove it first to add it as a "
 "shared mailbox."
 msgstr ""
-"이 기기에 {} 계정이 있습니다. 공유 사서함으로 추가하려면 먼저 이 계정을 삭제"
-"하세요."
+"이 기기에 {} 계정이 있습니다. 공유 사서함으로 추가하려면 먼저 이 계정을 "
+"삭제하세요."
 
 #: ui/app.slint
 msgid ""
 "{} needs to sign in again first. Choose Reconnect on its card, then add the "
 "mailbox."
 msgstr ""
-"먼저 {} 계정에 다시 로그인하세요. 계정 카드에서 ‘다시 연결’을 선택한 다음 공"
-"유 사서함을 추가하세요."
+"먼저 {} 계정에 다시 로그인하세요. 계정 카드에서 ‘다시 연결’을 선택한 다음 "
+"공유 사서함을 추가하세요."
 
 #: ui/app.slint
 msgid ""
@@ -2146,8 +2141,8 @@ msgid ""
 "Microsoft refused to open {}. Check the address, and that this account has "
 "Full Access to it."
 msgstr ""
-"Microsoft에서 {} 사서함 열기를 거부했습니다. 주소가 정확한지, 이 계정에 ‘모"
-"든 권한’이 있는지 확인하세요."
+"Microsoft에서 {} 사서함 열기를 거부했습니다. 주소가 정확한지, 이 계정에 ‘"
+"모든 권한’이 있는지 확인하세요."
 
 #: ui/app.slint
 msgid "Could not add the shared mailbox: {}"
@@ -2420,8 +2415,8 @@ msgid ""
 "The AI server can't be reached. Check its address in Settings and that it's "
 "running."
 msgstr ""
-"AI 서버에 연결하지 못했습니다. 설정의 서버 주소를 확인하고 서버가 실행 중인"
-"지 확인하세요."
+"AI 서버에 연결하지 못했습니다. 설정의 서버 주소를 확인하고 서버가 실행 "
+"중인지 확인하세요."
 
 #: ui/app.slint
 msgid ""
@@ -2454,8 +2449,8 @@ msgstr "AI 서버가 작업하는 동안 내용을 수정하여 현재 텍스트
 #: ui/app.slint
 msgid "Changed by AI. Check it before you send it. Undo restores your text."
 msgstr ""
-"AI가 내용을 수정했습니다. 보내기 전에 확인하십시오. 실행 취소로 원문을 복원"
-"할 수 있습니다."
+"AI가 내용을 수정했습니다. 보내기 전에 확인하십시오. 실행 취소로 원문을 "
+"복원할 수 있습니다."
 
 #: ui/app.slint
 msgid "The AI server found nothing to change."
@@ -2518,8 +2513,8 @@ msgid ""
 "Your local mailbox could not be opened. No account operation was started. "
 "Retry, or copy the diagnostics for support."
 msgstr ""
-"이 기기의 메일함을 열지 못해 계정 작업을 시작하지 않았습니다. 다시 시도하거"
-"나 진단 정보를 복사해 지원팀에 전달하세요."
+"이 기기의 메일함을 열지 못해 계정 작업을 시작하지 않았습니다. 다시 "
+"시도하거나 진단 정보를 복사해 지원팀에 전달하세요."
 
 #: ui/app.slint
 msgid "Local storage startup failed."
@@ -2733,8 +2728,7 @@ msgstr "동기화하지 못했습니다: {}"
 
 #: ui/app.slint
 msgid "Local mail data is unavailable; preview data is read-only."
-msgstr ""
-"로컬 메일 데이터를 사용할 수 없습니다. 미리보기 데이터는 읽기만 가능합니다."
+msgstr "로컬 메일 데이터를 사용할 수 없습니다. 미리보기 데이터는 읽기만 가능합니다."
 
 #: ui/app.slint
 msgid "Synchronizing accounts…"
@@ -2758,8 +2752,8 @@ msgid ""
 "Your message may have gone out, but the mail server didn't confirm it. Check "
 "Sent before you send it again."
 msgstr ""
-"메일을 이미 보냈을 수 있지만 서버에서 확인 응답을 받지 못했습니다. 다시 보내"
-"기 전에 보낸편지함을 확인하세요."
+"메일을 이미 보냈을 수 있지만 서버에서 확인 응답을 받지 못했습니다. 다시 "
+"보내기 전에 보낸편지함을 확인하세요."
 
 #: ui/app.slint
 msgid "Message action failed: message is no longer available"
@@ -2827,8 +2821,7 @@ msgstr "발송을 취소하고 메일을 임시보관함으로 옮겼습니다."
 
 #: ui/app.slint
 msgid "Send cancelled here, but another of your devices may still send it."
-msgstr ""
-"이 기기에서 발송을 취소했습니다. 다른 기기에서 이 메일을 보낼 수도 있습니다."
+msgstr "이 기기에서 발송을 취소했습니다. 다른 기기에서 이 메일을 보낼 수도 있습니다."
 
 #: ui/app.slint
 msgid "This message is no longer scheduled."
@@ -2839,8 +2832,8 @@ msgid ""
 "A scheduled message stays where it is until it's sent. Cancel send to move "
 "it."
 msgstr ""
-"예약 메일은 보낼 때까지 현재 위치에 남습니다. 옮기려면 먼저 보내기를 취소하세"
-"요."
+"예약 메일은 보낼 때까지 현재 위치에 남습니다. 옮기려면 먼저 보내기를 "
+"취소하세요."
 
 #: ui/app.slint
 msgid "A message that is being sent can't be moved."
@@ -3252,8 +3245,7 @@ msgstr "파일 {}개를 첨부했습니다."
 msgid ""
 "Attachments added: {}. Skipped: {} (duplicate, unreadable, or over the 25 MB "
 "total limit)."
-msgstr ""
-"첨부한 파일: {}개. 건너뛴 파일: {}개(중복, 읽기 오류 또는 총 25 MB 초과)."
+msgstr "첨부한 파일: {}개. 건너뛴 파일: {}개(중복, 읽기 오류 또는 총 25 MB 초과)."
 
 #: ui/app.slint
 msgid "Attachment removed."
@@ -3282,8 +3274,7 @@ msgstr "전달할 메일을 첨부하지 못했습니다. {}"
 
 #: ui/app.slint
 msgid "{} isn't a PNG, JPEG, GIF or WebP image."
-msgstr ""
-"지원하지 않는 이미지 형식입니다: {}. PNG, JPEG, GIF 또는 WebP를 사용하십시오."
+msgstr "지원하지 않는 이미지 형식입니다: {}. PNG, JPEG, GIF 또는 WebP를 사용하십시오."
 
 #: ui/app.slint
 msgid "Images and attachments can take up to 25 MB in all."
@@ -3487,8 +3478,8 @@ msgid ""
 "CV, résumé, cover "
 "letter, .pdf, .doc, .docx, .xls, .xlsx, .ppt, .pptx, .odt, .ods, .odp, .rtf, .zip"
 msgstr ""
-"첨부, 첨부파일, 첨부 파일, 첨부합니다, 첨부했습니다, 첨부드립니다, 첨부했으"
-"니, 동봉, 이력서, 자기소개서"
+"첨부, 첨부파일, 첨부 파일, 첨부합니다, 첨부했습니다, 첨부드립니다, "
+"첨부했으니, 동봉, 이력서, 자기소개서"
 
 #: ui/app.slint
 msgid "Email template inserted, but its usage could not be saved: {}"
@@ -3557,8 +3548,8 @@ msgid ""
 "Your edited signature was preserved. Choose No signature to keep it as "
 "message text before inserting another."
 msgstr ""
-"수정한 서명을 유지했습니다. 다른 서명을 넣기 전에 ‘서명 없음’을 선택하면 기"
-"존 서명이 본문에 남습니다."
+"수정한 서명을 유지했습니다. 다른 서명을 넣기 전에 ‘서명 없음’을 선택하면 "
+"기존 서명이 본문에 남습니다."
 
 #: ui/app.slint
 msgid "Certificate import failed: {}"
@@ -3585,8 +3576,8 @@ msgid ""
 "Another browser authorization is already in progress; finish it or choose "
 "Cancel."
 msgstr ""
-"브라우저에서 다른 인증을 진행하고 있습니다. 해당 인증을 마치거나 취소를 선택"
-"하세요."
+"브라우저에서 다른 인증을 진행하고 있습니다. 해당 인증을 마치거나 취소를 "
+"선택하세요."
 
 #: ui/app.slint
 msgid "{n} account"
@@ -3611,25 +3602,25 @@ msgid ""
 "the web, open the mailbox with Open another mailbox, then set them in its "
 "settings."
 msgstr ""
-"Flectar Mail에서는 공유 사서함의 자동 회신을 설정할 수 없습니다. 웹용 Outlook"
-"에서 ‘다른 사서함 열기’로 사서함을 여세요. 해당 사서함의 설정에서 자동 회신"
-"을 설정하세요."
+"Flectar Mail에서는 공유 사서함의 자동 회신을 설정할 수 없습니다. 웹용 "
+"Outlook에서 ‘다른 사서함 열기’로 사서함을 여세요. 해당 사서함의 설정에서 "
+"자동 회신을 설정하세요."
 
 #: ui/app.slint
 msgid ""
 "Flectar Mail can't set this account's automatic replies yet. Your provider's "
 "webmail can."
 msgstr ""
-"Flectar Mail은 아직 이 계정의 자동 답장을 지원하지 않습니다. 메일 서비스의 웹"
-"메일에서 설정하십시오."
+"Flectar Mail은 아직 이 계정의 자동 답장을 지원하지 않습니다. 메일 서비스의 "
+"웹메일에서 설정하십시오."
 
 #: ui/app.slint
 msgid ""
 "Gmail answers each sender once, and again after four days. Mailing lists and "
 "spam get no reply."
 msgstr ""
-"Gmail은 보낸 사람마다 한 번 답장하며, 4일이 지난 뒤 다시 메일이 오면 답장합니"
-"다. 메일링 리스트와 스팸에는 답장하지 않습니다."
+"Gmail은 보낸 사람마다 한 번 답장하며, 4일이 지난 뒤 다시 메일이 오면 "
+"답장합니다. 메일링 리스트와 스팸에는 답장하지 않습니다."
 
 #: ui/app.slint
 msgid "Outlook answers each sender once while replies are on."
@@ -3639,16 +3630,16 @@ msgstr "Outlook은 자동 답장이 켜진 동안 보낸 사람마다 한 번만
 msgid ""
 "Your server answers each sender once every few days, and never mailing lists."
 msgstr ""
-"서버는 보낸 사람마다 며칠에 한 번씩 답장합니다. 메일링 리스트에는 답장하지 않"
-"습니다."
+"서버는 보낸 사람마다 며칠에 한 번씩 답장합니다. 메일링 리스트에는 답장하지 "
+"않습니다."
 
 #: ui/app.slint
 msgid ""
 "Your server answers each sender once, and again after four days. Mailing "
 "lists and spam get no reply."
 msgstr ""
-"서버는 보낸 사람마다 한 번 답장하며, 4일이 지난 뒤 다시 메일이 오면 답장합니"
-"다. 메일링 리스트와 스팸에는 답장하지 않습니다."
+"서버는 보낸 사람마다 한 번 답장하며, 4일이 지난 뒤 다시 메일이 오면 "
+"답장합니다. 메일링 리스트와 스팸에는 답장하지 않습니다."
 
 #: ui/app.slint
 msgid ""
@@ -3716,8 +3707,8 @@ msgid ""
 "Gmail can’t sign in with Google in this copy of the app. Add it with a "
 "Google app password instead."
 msgstr ""
-"이 앱에서는 Google 로그인으로 Gmail을 연결할 수 없습니다. Google 앱 비밀번호"
-"로 계정을 추가하세요."
+"이 앱에서는 Google 로그인으로 Gmail을 연결할 수 없습니다. Google 앱 "
+"비밀번호로 계정을 추가하세요."
 
 #: ui/app.slint
 msgid "Choose Gmail or Outlook OAuth."
@@ -3846,8 +3837,7 @@ msgstr "휴지통으로 옮길까요?"
 
 #: ui/app.slint
 msgid "This message is scheduled to send. Moving it to Trash cancels the send."
-msgstr ""
-"이 메일은 보내기가 예약되어 있습니다. 휴지통으로 옮기면 예약이 취소됩니다."
+msgstr "이 메일은 보내기가 예약되어 있습니다. 휴지통으로 옮기면 예약이 취소됩니다."
 
 #: ui/app.slint
 msgid ""
@@ -3857,8 +3847,8 @@ msgid_plural ""
 "This conversation has {n} scheduled messages. Moving it to Trash cancels "
 "their sends."
 msgstr[0] ""
-"이 대화에는 예약 메일이 {n}개 있습니다. 대화를 휴지통으로 옮기면 보내기 예약"
-"이 모두 취소됩니다."
+"이 대화에는 예약 메일이 {n}개 있습니다. 대화를 휴지통으로 옮기면 보내기 "
+"예약이 모두 취소됩니다."
 
 #: ui/app.slint
 msgid ""
@@ -3868,14 +3858,13 @@ msgid_plural ""
 "The selected mail has {n} scheduled messages. Moving it to Trash cancels "
 "their sends."
 msgstr[0] ""
-"선택한 메일 중 예약 메일이 {n}개 있습니다. 휴지통으로 옮기면 해당 메일의 보내"
-"기 예약이 모두 취소됩니다."
+"선택한 메일 중 예약 메일이 {n}개 있습니다. 휴지통으로 옮기면 해당 메일의 "
+"보내기 예약이 모두 취소됩니다."
 
 #: ui/app.slint
 msgid "Undo brings the mail back, but the send stays cancelled."
 msgid_plural "Undo brings the mail back, but the sends stay cancelled."
-msgstr[0] ""
-"작업을 되돌리면 메일은 복원됩니다. 보내기 예약은 다시 설정해야 합니다."
+msgstr[0] "작업을 되돌리면 메일은 복원됩니다. 보내기 예약은 다시 설정해야 합니다."
 
 #: ui/app.slint
 msgid "Move to Trash"
@@ -3934,8 +3923,8 @@ msgid ""
 "Your server runs this filter script of yours. Flectar Mail would run the "
 "automatic replies first, then your script, unchanged."
 msgstr ""
-"서버에서 이 필터 스크립트를 사용하고 있습니다. 자동 답장을 먼저 실행한 뒤 기"
-"존 스크립트를 그대로 실행합니다."
+"서버에서 이 필터 스크립트를 사용하고 있습니다. 자동 답장을 먼저 실행한 뒤 "
+"기존 스크립트를 그대로 실행합니다."
 
 #: ui/app.slint
 msgid "Saving replaces those changes with what you set here."
@@ -4184,8 +4173,8 @@ msgstr "기본 보내는 주소"
 #: ui/components/account-mail-preferences.slint
 msgid "Preselected for new messages. Your sign-in address is unchanged."
 msgstr ""
-"새 메일을 쓸 때 이 주소를 기본으로 선택합니다. 로그인 주소는 그대로 유지합니"
-"다."
+"새 메일을 쓸 때 이 주소를 기본으로 선택합니다. 로그인 주소는 그대로 "
+"유지합니다."
 
 #: ui/components/account-mail-preferences.slint
 msgid "Save sender default"
@@ -4218,8 +4207,8 @@ msgid ""
 "Gmail decides which addresses you can send from. Add an address in Gmail "
 "settings under Accounts › Send mail as, then refresh sender identities."
 msgstr ""
-"Gmail이 메일을 보낼 수 있는 주소를 정합니다. Gmail 설정의 ‘계정’에서 ‘다른 주"
-"소에서 메일 보내기’에 주소를 추가한 뒤 목록을 새로 고치십시오."
+"Gmail이 메일을 보낼 수 있는 주소를 정합니다. Gmail 설정의 ‘계정’에서 ‘다른 "
+"주소에서 메일 보내기’에 주소를 추가한 뒤 목록을 새로 고치십시오."
 
 #: ui/components/account-mail-preferences.slint
 msgid "Copies of mail from {}"
@@ -4321,8 +4310,8 @@ msgid ""
 "Every message you write from this account starts with these copies, and "
 "shows them so you can take them out. Each sender address can add its own."
 msgstr ""
-"이 계정에서 메일을 쓰면 아래 주소를 자동으로 추가합니다. 작성 중에 주소를 빼"
-"거나 보내는 주소별로 참조·숨은참조를 더 지정할 수 있습니다."
+"이 계정에서 메일을 쓰면 아래 주소를 자동으로 추가합니다. 작성 중에 주소를 "
+"빼거나 보내는 주소별로 참조·숨은참조를 더 지정할 수 있습니다."
 
 #: ui/components/account-mail-preferences.slint
 #: ui/components/composer-fields.slint
@@ -4381,8 +4370,8 @@ msgid ""
 "Adds the standard “-- ” line, which lets mail apps leave your signature out "
 "when they quote your message."
 msgstr ""
-"표준 구분선 ‘-- ’을 추가합니다. 다른 메일 앱에서 메시지를 인용할 때 서명을 제"
-"외할 수 있습니다."
+"표준 구분선 ‘-- ’을 추가합니다. 다른 메일 앱에서 메시지를 인용할 때 서명을 "
+"제외할 수 있습니다."
 
 #: ui/components/account-mail-preferences.slint
 msgid "Message format"
@@ -4408,8 +4397,7 @@ msgstr "일반 텍스트에는 일반 텍스트로 답장"
 
 #: ui/components/account-mail-preferences.slint
 msgid "Replies and forwards to plain-text messages start as plain text."
-msgstr ""
-"일반 텍스트 메일에 답장하거나 전달할 때 일반 텍스트로 작성을 시작합니다."
+msgstr "일반 텍스트 메일에 답장하거나 전달할 때 일반 텍스트로 작성을 시작합니다."
 
 #: ui/components/account-mail-preferences.slint
 msgid "Start replies below the quote"
@@ -4420,8 +4408,8 @@ msgid ""
 "The message you answer goes into your reply as text, to answer between its "
 "lines, and you write below it."
 msgstr ""
-"원문을 텍스트로 인용해 줄 사이에도 답을 쓸 수 있습니다. 답장은 인용문 아래에"
-"서 시작합니다."
+"원문을 텍스트로 인용해 줄 사이에도 답을 쓸 수 있습니다. 답장은 인용문 "
+"아래에서 시작합니다."
 
 #: ui/components/account-mail-preferences.slint
 msgid "Request read receipts"
@@ -4431,8 +4419,7 @@ msgstr "수신 확인 요청"
 msgid ""
 "New messages ask to be told when they're read. Each message can change it "
 "under More options."
-msgstr ""
-"새 메일에 수신 확인을 요청합니다. 메일마다 ‘추가 옵션’에서 바꿀 수 있습니다."
+msgstr "새 메일에 수신 확인을 요청합니다. 메일마다 ‘추가 옵션’에서 바꿀 수 있습니다."
 
 #: ui/components/account-mail-preferences.slint
 msgid "Send automatic replies"
@@ -4501,16 +4488,16 @@ msgid ""
 "OpenPGP protects message bodies and attachments. Digital signatures let "
 "recipients check who signed a message."
 msgstr ""
-"OpenPGP로 메일 본문과 첨부 파일을 보호합니다. 받는 사람은 디지털 서명으로 서"
-"명자를 확인할 수 있습니다."
+"OpenPGP로 메일 본문과 첨부 파일을 보호합니다. 받는 사람은 디지털 서명으로 "
+"서명자를 확인할 수 있습니다."
 
 #: ui/components/account-mail-preferences.slint
 msgid ""
 "Uses installed GnuPG 2.x and its secure key storage. Passphrases are entered "
 "in GnuPG's unlock dialog."
 msgstr ""
-"설치된 GnuPG 2.x와 보안 키 저장소를 사용합니다. 암호문구는 GnuPG 잠금 해제 창"
-"에 입력하십시오."
+"설치된 GnuPG 2.x와 보안 키 저장소를 사용합니다. 암호문구는 GnuPG 잠금 해제 "
+"창에 입력하십시오."
 
 #: ui/components/account-mail-preferences.slint
 msgid ""
@@ -4529,8 +4516,8 @@ msgid ""
 "New keys expire in two years. GnuPG asks you to protect the private key with "
 "a passphrase."
 msgstr ""
-"새 키는 2년 후 만료됩니다. GnuPG의 안내에 따라 개인 키를 보호할 암호문구를 설"
-"정하십시오."
+"새 키는 2년 후 만료됩니다. GnuPG의 안내에 따라 개인 키를 보호할 암호문구를 "
+"설정하십시오."
 
 #: ui/components/account-mail-preferences.slint
 msgid "Your full OpenPGP fingerprint"
@@ -4546,8 +4533,7 @@ msgstr "메일에 디지털 서명"
 
 #: ui/components/account-mail-preferences.slint
 msgid "Proves possession of your private key; does not encrypt the message."
-msgstr ""
-"개인 키를 보유했음을 증명합니다. 서명만으로는 메일을 암호화하지 않습니다."
+msgstr "개인 키를 보유했음을 증명합니다. 서명만으로는 메일을 암호화하지 않습니다."
 
 #: ui/components/account-mail-preferences.slint
 msgid "Require encryption"
@@ -4567,9 +4553,9 @@ msgid ""
 "then enter one email=fingerprint per line. Importing a key alone does not "
 "verify it."
 msgstr ""
-"신뢰할 수 있는 별도 경로로 수신자와 지문을 대조한 뒤, 한 줄에 하나씩 이메일="
-"지문 형식으로 입력하십시오. 키를 가져오는 것만으로는 지문을 검증할 수 없습니"
-"다."
+"신뢰할 수 있는 별도 경로로 수신자와 지문을 대조한 뒤, 한 줄에 하나씩 "
+"이메일=지문 형식으로 입력하십시오. 키를 가져오는 것만으로는 지문을 검증할 수 "
+"없습니다."
 
 #: ui/components/account-mail-preferences.slint
 msgid "person@example.org=FULL_FINGERPRINT"
@@ -4600,8 +4586,8 @@ msgid ""
 "Manage expiry, revocation and private-key backups in GnuPG. Only public keys "
 "are exported here."
 msgstr ""
-"만료일, 키 폐기, 개인 키 백업은 GnuPG에서 관리하십시오. 여기서는 공개 키만 내"
-"보냅니다."
+"만료일, 키 폐기, 개인 키 백업은 GnuPG에서 관리하십시오. 여기서는 공개 키만 "
+"내보냅니다."
 
 #: ui/components/account-mail-preferences.slint
 msgid ""
@@ -4609,9 +4595,9 @@ msgid ""
 "Existing server drafts are not retroactively protected. S/MIME certificates "
 "are not supported."
 msgstr ""
-"제목과 주소는 암호화하지 않습니다. 보호된 임시보관 메일은 이 기기에만 보관하"
-"며 서버에 이미 있는 임시보관 메일에는 보호를 적용하지 않습니다. S/MIME 인증서"
-"는 지원하지 않습니다."
+"제목과 주소는 암호화하지 않습니다. 보호된 임시보관 메일은 이 기기에만 "
+"보관하며 서버에 이미 있는 임시보관 메일에는 보호를 적용하지 않습니다. S/MIME "
+"인증서는 지원하지 않습니다."
 
 #: ui/components/account-mail-preferences.slint
 msgid "OpenPGP message"
@@ -4706,9 +4692,9 @@ msgid ""
 "read your mail through the Model Context Protocol (MCP). Flectar Mail runs "
 "no AI itself."
 msgstr ""
-"이 컴퓨터의 AI 앱은 모델 컨텍스트 프로토콜(MCP)을 통해 메일을 읽을 수 있습니"
-"다. 데스크톱 도우미나 로컬 모델이 AI 작업을 수행하며, Flectar Mail 자체는 AI"
-"를 실행하지 않습니다."
+"이 컴퓨터의 AI 앱은 모델 컨텍스트 프로토콜(MCP)을 통해 메일을 읽을 수 "
+"있습니다. 데스크톱 도우미나 로컬 모델이 AI 작업을 수행하며, Flectar Mail "
+"자체는 AI를 실행하지 않습니다."
 
 #: ui/components/agent-access-page.slint
 msgid "Let AI agents read your mail"
@@ -4719,8 +4705,8 @@ msgid ""
 "Agents can read the accounts and folders you choose, your contacts and your "
 "calendars, and nothing more unless you allow it below."
 msgstr ""
-"에이전트는 선택한 계정과 폴더, 연락처, 캘린더를 읽을 수 있습니다. 다른 작업"
-"은 아래에서 허용해야 합니다."
+"에이전트는 선택한 계정과 폴더, 연락처, 캘린더를 읽을 수 있습니다. 다른 "
+"작업은 아래에서 허용해야 합니다."
 
 #: ui/components/agent-access-page.slint
 msgid "What agents can read"
@@ -4776,8 +4762,8 @@ msgid ""
 "Agents can move messages to the archive, to Trash or to other folders. They "
 "can't delete anything for good."
 msgstr ""
-"에이전트는 메일을 보관함, 휴지통 또는 다른 폴더로 옮길 수 있습니다. 메일을 영"
-"구 삭제할 수는 없습니다."
+"에이전트는 메일을 보관함, 휴지통 또는 다른 폴더로 옮길 수 있습니다. 메일을 "
+"영구 삭제할 수는 없습니다."
 
 #: ui/components/agent-access-page.slint
 msgid "Label messages"
@@ -4795,8 +4781,7 @@ msgstr "전송 요청"
 msgid ""
 "Agents can ask to send a draft. It opens for you to check, and only you can "
 "send it."
-msgstr ""
-"에이전트가 전송을 요청하면 검토할 초안이 열립니다. 사용자만 보낼 수 있습니다."
+msgstr "에이전트가 전송을 요청하면 검토할 초안이 열립니다. 사용자만 보낼 수 있습니다."
 
 #: ui/components/agent-access-page.slint
 msgid "Connect an app"
@@ -4850,8 +4835,8 @@ msgid ""
 "data, but no agent is immune to instructions hidden in mail, so give agents "
 "only what they need."
 msgstr ""
-"메일 내용은 보낸 사람이 작성합니다. 에이전트는 메일을 데이터로 다뤄야 하지"
-"만, 메일에 숨긴 지시를 따를 수도 있습니다. 필요한 권한만 허용하세요."
+"메일 내용은 보낸 사람이 작성합니다. 에이전트는 메일을 데이터로 다뤄야 "
+"하지만, 메일에 숨긴 지시를 따를 수도 있습니다. 필요한 권한만 허용하세요."
 
 #: ui/components/app-icon-picker.slint ui/dialogs/settings-dialog.slint
 msgid "App icon"
@@ -4859,8 +4844,7 @@ msgstr "앱 아이콘"
 
 #: ui/components/app-icon-picker.slint
 msgid "Used for the Dock and the menu bar while Flectar Mail is running."
-msgstr ""
-"Flectar Mail을 실행하는 동안 Dock과 메뉴 막대에 이 아이콘을 표시합니다."
+msgstr "Flectar Mail을 실행하는 동안 Dock과 메뉴 막대에 이 아이콘을 표시합니다."
 
 #: ui/components/app-icon-picker.slint
 msgid "Used for the taskbar, the window, and the system tray."
@@ -4984,8 +4968,8 @@ msgstr "시작일을 포함하는 반복 방식을 선택하세요."
 #: ui/components/calendar-editor-extras.slint
 msgid "Choose a day from 1 to 31, or a weekday of the month."
 msgstr ""
-"1일부터 31일 중 하루를 선택하거나 매월 몇 번째 무슨 요일에 반복할지 지정하세"
-"요."
+"1일부터 31일 중 하루를 선택하거나 매월 몇 번째 무슨 요일에 반복할지 "
+"지정하세요."
 
 #: ui/components/calendar-editor-extras.slint
 msgid "Enter a whole number from zero to four weeks before the event."
@@ -4998,8 +4982,8 @@ msgid ""
 "This calendar supports fewer reminders. Remove the extra reminders before "
 "saving."
 msgstr ""
-"이 캘린더의 알림 개수 제한을 초과했습니다. 저장하기 전에 초과한 알림을 삭제하"
-"세요."
+"이 캘린더의 알림 개수 제한을 초과했습니다. 저장하기 전에 초과한 알림을 "
+"삭제하세요."
 
 #: ui/components/calendar-editor-extras.slint
 msgid "The formatted description is too large. Shorten it before saving."
@@ -5009,14 +4993,13 @@ msgstr "서식이 있는 설명의 용량이 너무 큽니다. 내용을 줄인 
 msgid ""
 "The calendar's rich formatting could not be matched to its description. The "
 "description text is kept."
-msgstr ""
-"캘린더의 서식을 설명에 적용하지 못했습니다. 설명은 일반 텍스트로 유지합니다."
+msgstr "캘린더의 서식을 설명에 적용하지 못했습니다. 설명은 일반 텍스트로 유지합니다."
 
 #: ui/components/calendar-editor-extras.slint
 msgid "Use up to 32 categories, each no longer than 256 bytes."
 msgstr ""
-"카테고리는 최대 32개까지 지정할 수 있습니다. 각 이름은 256바이트 이내로 입력"
-"하세요."
+"카테고리는 최대 32개까지 지정할 수 있습니다. 각 이름은 256바이트 이내로 "
+"입력하세요."
 
 #: ui/components/calendar-editor-extras.slint
 msgid "Use a supported DAILY, WEEKLY, MONTHLY or YEARLY recurrence rule."
@@ -5043,8 +5026,8 @@ msgid ""
 "This series has events with their own clock times or durations. Keep its "
 "current timed or all-day mode to preserve them."
 msgstr ""
-"반복 일정 중 시작 시간이나 소요 시간이 다른 일정이 있습니다. 이 시간을 유지하"
-"려면 종일 설정을 변경하지 마세요."
+"반복 일정 중 시작 시간이나 소요 시간이 다른 일정이 있습니다. 이 시간을 "
+"유지하려면 종일 설정을 변경하지 마세요."
 
 #: ui/components/calendar-editor-extras.slint
 msgid "REPEAT"
@@ -5432,8 +5415,8 @@ msgid ""
 "No calendars yet. Connect Google Calendar, Outlook or any CalDAV server in "
 "Settings."
 msgstr ""
-"아직 캘린더가 없습니다. 설정에서 Google 캘린더, Outlook 또는 CalDAV 서버를 연"
-"결하십시오."
+"아직 캘린더가 없습니다. 설정에서 Google 캘린더, Outlook 또는 CalDAV 서버를 "
+"연결하십시오."
 
 #: ui/components/calendar.slint
 msgid "Read only"
@@ -5901,8 +5884,8 @@ msgid ""
 "Screen readers read it in place of the image. Leave it empty if the image is "
 "only decoration."
 msgstr ""
-"화면 읽기 프로그램이 이미지 대신 읽어 줍니다. 장식용 이미지라면 비워 두십시"
-"오."
+"화면 읽기 프로그램이 이미지 대신 읽어 줍니다. 장식용 이미지라면 비워 "
+"두십시오."
 
 #: ui/components/composer-actions.slint
 msgid "Describe the image"
@@ -5953,15 +5936,13 @@ msgstr "메일 번역"
 msgid ""
 "The translation takes the place of the selected text. Undo brings the "
 "original back."
-msgstr ""
-"선택한 텍스트를 번역문으로 바꿉니다. 실행 취소로 원문을 복원할 수 있습니다."
+msgstr "선택한 텍스트를 번역문으로 바꿉니다. 실행 취소로 원문을 복원할 수 있습니다."
 
 #: ui/components/composer-actions.slint
 msgid ""
 "The translation takes the place of what you wrote. Undo brings the original "
 "back."
-msgstr ""
-"작성한 내용을 번역문으로 바꿉니다. 실행 취소로 원문을 복원할 수 있습니다."
+msgstr "작성한 내용을 번역문으로 바꿉니다. 실행 취소로 원문을 복원할 수 있습니다."
 
 #: ui/components/composer-actions.slint ui/translation.slint
 msgid "Translate into"
@@ -6421,8 +6402,8 @@ msgid ""
 "For events you make here and invitations you answer from mail. Events from a "
 "calendar server keep the reminders set there."
 msgstr ""
-"여기서 만든 일정과 메일로 응답한 초대에 적용합니다. 서버에서 가져온 일정은 서"
-"버의 알림 설정을 따릅니다."
+"여기서 만든 일정과 메일로 응답한 초대에 적용합니다. 서버에서 가져온 일정은 "
+"서버의 알림 설정을 따릅니다."
 
 #: ui/components/event-reminder-settings.slint
 msgid "Snooze for"
@@ -6793,8 +6774,8 @@ msgid ""
 "Without encryption, anyone on the network can read your password and mail. "
 "Use this only with a server on a network you trust."
 msgstr ""
-"암호화를 끄면 같은 네트워크에 있는 사람이 비밀번호와 메일을 읽을 수 있습니"
-"다. 신뢰하는 네트워크의 서버에만 이 설정을 사용하십시오."
+"암호화를 끄면 같은 네트워크에 있는 사람이 비밀번호와 메일을 읽을 수 "
+"있습니다. 신뢰하는 네트워크의 서버에만 이 설정을 사용하십시오."
 
 #: ui/components/mail-security-fields.slint
 msgid ""
@@ -6802,9 +6783,9 @@ msgid ""
 "here. Only trust certificates from your server administrator. Server names "
 "and expiry dates are still checked."
 msgstr ""
-"Proton Bridge를 사용한다면 Bridge 설정에서 인증서를 내보낸 뒤 여기서 가져오십"
-"시오. 서버 관리자가 제공한 인증서만 신뢰하십시오. 앱은 서버 이름과 인증서 만"
-"료일도 확인합니다."
+"Proton Bridge를 사용한다면 Bridge 설정에서 인증서를 내보낸 뒤 여기서 "
+"가져오십시오. 서버 관리자가 제공한 인증서만 신뢰하십시오. 앱은 서버 이름과 "
+"인증서 만료일도 확인합니다."
 
 #: ui/components/mail-security-fields.slint
 msgid "Advanced settings"
@@ -6819,8 +6800,8 @@ msgid ""
 "Turn off for an account that only receives mail. It then needs no SMTP "
 "server."
 msgstr ""
-"받기 전용 계정은 이 옵션을 끄십시오. 그러면 SMTP 서버를 지정할 필요가 없습니"
-"다."
+"받기 전용 계정은 이 옵션을 끄십시오. 그러면 SMTP 서버를 지정할 필요가 "
+"없습니다."
 
 #: ui/components/mail-security-fields.slint
 msgid "POP3 sign-in"
@@ -6879,14 +6860,13 @@ msgid ""
 "Flectar Mail could not reach the system browser from this app environment. "
 "Open the link again or copy it into a browser on this device."
 msgstr ""
-"Flectar Mail이 이 환경에서 기본 브라우저를 열지 못했습니다. 링크를 다시 열거"
-"나 복사해 이 기기의 브라우저에 붙여 넣으세요."
+"Flectar Mail이 이 환경에서 기본 브라우저를 열지 못했습니다. 링크를 다시 "
+"열거나 복사해 이 기기의 브라우저에 붙여 넣으세요."
 
 #: ui/components/oauth-browser-help.slint
 msgid ""
 "Open the sign-in page again or copy its link into a browser on this device."
-msgstr ""
-"로그인 페이지를 다시 열거나 링크를 복사해 이 기기의 브라우저에 붙여 넣으세요."
+msgstr "로그인 페이지를 다시 열거나 링크를 복사해 이 기기의 브라우저에 붙여 넣으세요."
 
 #: ui/components/oauth-browser-help.slint
 msgid "Open browser"
@@ -6901,8 +6881,8 @@ msgid ""
 "If the final browser page says localhost can’t be reached, copy its full "
 "address and paste it below."
 msgstr ""
-"마지막 페이지에서 localhost에 연결할 수 없다고 나오면 주소 전체를 복사해 아래"
-"에 붙여 넣으세요."
+"마지막 페이지에서 localhost에 연결할 수 없다고 나오면 주소 전체를 복사해 "
+"아래에 붙여 넣으세요."
 
 #: ui/components/oauth-browser-help.slint
 msgid "Final browser address"
@@ -6951,8 +6931,8 @@ msgid ""
 "Profiles group accounts, color them in the mail list and can focus the mail "
 "view on them."
 msgstr ""
-"프로필로 계정을 묶으면 메일 목록에서 색상으로 구분할 수 있습니다. 프로필을 선"
-"택하면 해당 계정의 메일만 보입니다."
+"프로필로 계정을 묶으면 메일 목록에서 색상으로 구분할 수 있습니다. 프로필을 "
+"선택하면 해당 계정의 메일만 보입니다."
 
 #: ui/components/profile-controls.slint ui/components/profile-switcher.slint
 #: ui/dialogs/settings-dialog.slint
@@ -7264,8 +7244,8 @@ msgid ""
 "Later rules leave mail this rule matched alone. Moving mail out of the Inbox "
 "always stops them."
 msgstr ""
-"이 규칙에 맞는 메일에는 다음 규칙을 적용하지 않습니다. 메일을 받은편지함 밖으"
-"로 옮기면 항상 다음 규칙을 건너뜁니다."
+"이 규칙에 맞는 메일에는 다음 규칙을 적용하지 않습니다. 메일을 받은편지함 "
+"밖으로 옮기면 항상 다음 규칙을 건너뜁니다."
 
 #: ui/components/rule-editor.slint
 msgid "Runs on the server, so it works while Flectar Mail is closed."
@@ -7276,8 +7256,8 @@ msgid ""
 "Runs on the server for some of its accounts, and while Flectar Mail is open "
 "for the others."
 msgstr ""
-"일부 계정은 서버에서 실행합니다. 나머지 계정은 Flectar Mail을 열어 둔 동안 실"
-"행합니다."
+"일부 계정은 서버에서 실행합니다. 나머지 계정은 Flectar Mail을 열어 둔 동안 "
+"실행합니다."
 
 #: ui/components/rule-editor.slint
 msgid ""
@@ -7289,24 +7269,23 @@ msgstr "서버의 패턴 검색 방식이 달라 Flectar Mail을 열어 둔 동�
 msgid ""
 "Runs while Flectar Mail is open, as the server can't tell attachments the "
 "way Flectar Mail does."
-msgstr ""
-"서버의 첨부 파일 판별 방식이 달라 Flectar Mail을 열어 둔 동안 실행합니다."
+msgstr "서버의 첨부 파일 판별 방식이 달라 Flectar Mail을 열어 둔 동안 실행합니다."
 
 #: ui/components/rule-editor.slint
 msgid ""
 "Runs while Flectar Mail is open, as the server can't ignore the case of this "
 "text."
 msgstr ""
-"서버가 이 텍스트의 대소문자를 구분하므로 Flectar Mail을 열어 둔 동안 실행합니"
-"다."
+"서버가 이 텍스트의 대소문자를 구분하므로 Flectar Mail을 열어 둔 동안 "
+"실행합니다."
 
 #: ui/components/rule-editor.slint
 msgid ""
 "Runs while Flectar Mail is open, as the server can't compare names. To "
 "compare addresses there, include the @, as in @example.com."
 msgstr ""
-"서버가 이름을 비교할 수 없어 Flectar Mail을 열어 둔 동안 실행합니다. 서버에"
-"서 주소를 비교하려면 @example.com처럼 @를 포함하십시오."
+"서버가 이름을 비교할 수 없어 Flectar Mail을 열어 둔 동안 실행합니다. "
+"서버에서 주소를 비교하려면 @example.com처럼 @를 포함하십시오."
 
 #: ui/components/rule-editor.slint
 msgid ""
@@ -7320,14 +7299,14 @@ msgstr ""
 msgid ""
 "Runs while Flectar Mail is open, as the server can't keep one of its labels."
 msgstr ""
-"서버가 지정한 라벨 중 하나를 유지할 수 없어 Flectar Mail을 열어 둔 동안 실행"
-"합니다."
+"서버가 지정한 라벨 중 하나를 유지할 수 없어 Flectar Mail을 열어 둔 동안 "
+"실행합니다."
 
 #: ui/components/rule-editor.slint
 msgid "Runs while Flectar Mail is open, as the server can't do all it asks."
 msgstr ""
-"서버가 이 규칙의 일부 기능을 지원하지 않아 Flectar Mail을 열어 둔 동안 실행합"
-"니다."
+"서버가 이 규칙의 일부 기능을 지원하지 않아 Flectar Mail을 열어 둔 동안 "
+"실행합니다."
 
 #: ui/components/rule-editor.slint
 msgid ""
@@ -7348,31 +7327,30 @@ msgid ""
 "Runs while Flectar Mail is open, as the server only compares whole addresses "
 "in From, or in To or Cc."
 msgstr ""
-"서버는 보낸 사람, 받는 사람, 참조의 전체 주소만 비교할 수 있습니다. 이 규칙"
-"은 Flectar Mail을 열어 둔 동안 실행합니다."
+"서버는 보낸 사람, 받는 사람, 참조의 전체 주소만 비교할 수 있습니다. 이 "
+"규칙은 Flectar Mail을 열어 둔 동안 실행합니다."
 
 #: ui/components/rule-editor.slint
 msgid ""
 "Runs while Flectar Mail is open, as the server can't combine its conditions "
 "the way Flectar Mail does."
 msgstr ""
-"서버가 조건을 같은 방식으로 조합할 수 없어 Flectar Mail을 열어 둔 동안 실행합"
-"니다."
+"서버가 조건을 같은 방식으로 조합할 수 없어 Flectar Mail을 열어 둔 동안 "
+"실행합니다."
 
 #: ui/components/rule-editor.slint
 msgid ""
 "Runs while Flectar Mail is open, as the server measures message size another "
 "way."
-msgstr ""
-"서버의 메일 크기 계산 방식이 달라 Flectar Mail을 열어 둔 동안 실행합니다."
+msgstr "서버의 메일 크기 계산 방식이 달라 Flectar Mail을 열어 둔 동안 실행합니다."
 
 #: ui/components/rule-editor.slint
 msgid ""
 "Runs while Flectar Mail is open, as the server would run it even after a "
 "rule above it files mail away or stops the rules."
 msgstr ""
-"서버는 앞선 규칙이 메일을 옮기거나 처리를 중단해도 이 규칙을 실행합니다. 순서"
-"를 지키기 위해 Flectar Mail을 열어 둔 동안 실행합니다."
+"서버는 앞선 규칙이 메일을 옮기거나 처리를 중단해도 이 규칙을 실행합니다. "
+"순서를 지키기 위해 Flectar Mail을 열어 둔 동안 실행합니다."
 
 #: ui/components/rule-editor.slint
 msgid "Runs while Flectar Mail is open."
@@ -7396,8 +7374,7 @@ msgstr "이름 또는 주소로 검색"
 
 #: ui/components/search-picker.slint
 msgid "Showing {} of {} addresses. Type more to narrow them down."
-msgstr ""
-"표시한 주소 {}개 · 전체 {}개. 검색어를 더 입력하면 결과를 좁힐 수 있습니다."
+msgstr "표시한 주소 {}개 · 전체 {}개. 검색어를 더 입력하면 결과를 좁힐 수 있습니다."
 
 #: ui/components/search-tips.slint
 msgid "From or to a name or address"
@@ -7430,8 +7407,8 @@ msgstr "지정한 날짜부터 또는 그 날짜 전에 받은 메일을 찾습�
 #: ui/components/search-tips.slint
 msgid "Received in the last days (d), months (m) or years (y), or before"
 msgstr ""
-"일(d), 개월(m), 년(y) 단위로 기간을 지정해 그 안에 받았거나 그 전에 받은 메일"
-"을 찾습니다."
+"일(d), 개월(m), 년(y) 단위로 기간을 지정해 그 안에 받았거나 그 전에 받은 "
+"메일을 찾습니다."
 
 #: ui/components/search-tips.slint
 msgid "At least, or under, that size"
@@ -8037,16 +8014,16 @@ msgid ""
 msgstr ""
 "모든 기기에서 계정, 환경설정, 템플릿, 나중에 알림, 답장 알림을 동기화합니다. "
 "예약 메일은 어느 기기에서든 보낼 수 있습니다. 종단간 암호화를 사용하므로 "
-"Flectar Mail도 동기화 내용을 읽을 수 없습니다. 메일, 연락처, 캘린더는 계속 메"
-"일 서비스 제공업체와 동기화합니다."
+"Flectar Mail도 동기화 내용을 읽을 수 없습니다. 메일, 연락처, 캘린더는 계속 "
+"메일 서비스 제공업체와 동기화합니다."
 
 #: ui/device-sync.slint
 msgid ""
 "This device was removed from sync on another device. Its accounts and "
 "settings stay here. Set up sync again to reconnect it."
 msgstr ""
-"다른 기기에서 이 기기를 동기화 대상에서 제외했습니다. 계정과 설정은 이 기기"
-"에 남습니다. 다시 연결하려면 동기화를 설정하십시오."
+"다른 기기에서 이 기기를 동기화 대상에서 제외했습니다. 계정과 설정은 이 "
+"기기에 남습니다. 다시 연결하려면 동기화를 설정하십시오."
 
 #: ui/device-sync.slint
 msgid ""
@@ -8116,9 +8093,9 @@ msgid ""
 "Google and Microsoft sign-ins and your own app keys go to your devices of "
 "the same kind."
 msgstr ""
-"발급받은 복구 코드는 안전한 곳에 보관하세요. 비밀번호도 동기화합니다. Google"
-"과 Microsoft 로그인 정보와 직접 등록한 앱 키는 같은 종류의 기기에만 동기화합"
-"니다."
+"발급받은 복구 코드는 안전한 곳에 보관하세요. 비밀번호도 동기화합니다. "
+"Google과 Microsoft 로그인 정보와 직접 등록한 앱 키는 같은 종류의 기기에만 "
+"동기화합니다."
 
 #: ui/device-sync.slint
 msgid "Turn on sync"
@@ -8137,16 +8114,16 @@ msgid ""
 "Scan the QR code your other device shows, enter its code, or use your "
 "recovery code."
 msgstr ""
-"다른 기기의 QR 코드를 스캔하거나 해당 기기에 표시된 코드를 입력하십시오. 복"
-"구 코드로도 연결할 수 있습니다."
+"다른 기기의 QR 코드를 스캔하거나 해당 기기에 표시된 코드를 입력하십시오. "
+"복구 코드로도 연결할 수 있습니다."
 
 #: ui/device-sync.slint
 msgid ""
 "Show a QR code for your phone to scan, enter the code your other device "
 "shows, or use your recovery code."
 msgstr ""
-"휴대전화로 이 기기의 QR 코드를 스캔하거나 다른 기기에 표시된 코드를 입력하십"
-"시오. 복구 코드로도 연결할 수 있습니다."
+"휴대전화로 이 기기의 QR 코드를 스캔하거나 다른 기기에 표시된 코드를 "
+"입력하십시오. 복구 코드로도 연결할 수 있습니다."
 
 #: ui/device-sync.slint
 msgid "Enter the code your other device shows, or use your recovery code."
@@ -8175,8 +8152,8 @@ msgstr "동기화 서버"
 #: ui/device-sync.slint
 msgid "Leave empty to use Flectar Mail Sync, or enter your own server."
 msgstr ""
-"Flectar Mail Sync를 사용하려면 비워 두십시오. 자체 서버를 사용하려면 서버 주"
-"소를 입력하십시오."
+"Flectar Mail Sync를 사용하려면 비워 두십시오. 자체 서버를 사용하려면 서버 "
+"주소를 입력하십시오."
 
 #: ui/device-sync.slint ui/dialogs/settings-dialog.slint
 msgid "Sync is paused"
@@ -8267,8 +8244,8 @@ msgid ""
 "A code makes sync free until {}. Turn off renewal in Manage so you aren't "
 "charged before then."
 msgstr ""
-"등록한 코드로 {}까지 무료로 이용할 수 있습니다. 그 전에 요금이 청구되지 않도"
-"록 ‘관리’에서 자동 갱신을 끄십시오."
+"등록한 코드로 {}까지 무료로 이용할 수 있습니다. 그 전에 요금이 청구되지 "
+"않도록 ‘관리’에서 자동 갱신을 끄십시오."
 
 #: ui/device-sync.slint
 msgid "Then free until {}, with your code."
@@ -8279,8 +8256,8 @@ msgid ""
 "Sync keeps going while the payment is tried again. Update your payment "
 "method to keep it."
 msgstr ""
-"결제를 다시 시도하는 동안에도 동기화는 계속됩니다. 계속 이용하려면 결제 수단"
-"을 갱신하십시오."
+"결제를 다시 시도하는 동안에도 동기화는 계속됩니다. 계속 이용하려면 결제 "
+"수단을 갱신하십시오."
 
 #: ui/device-sync.slint
 msgid "Sync keeps going while the payment is tried again."
@@ -8293,8 +8270,8 @@ msgstr "자동 갱신을 다시 켜거나 청구서를 확인할 수 있습니�
 #: ui/device-sync.slint
 msgid "Change your plan or payment method, see invoices, or cancel."
 msgstr ""
-"요금제와 결제 수단을 변경하거나 청구서를 확인하거나 구독을 해지할 수 있습니"
-"다."
+"요금제와 결제 수단을 변경하거나 청구서를 확인하거나 구독을 해지할 수 "
+"있습니다."
 
 #: ui/device-sync.slint ui/dialogs/settings-dialog.slint
 #: ui/views/files-view.slint
@@ -8322,8 +8299,8 @@ msgid ""
 "Replace it if someone else may have seen it. The old code stops working at "
 "once."
 msgstr ""
-"다른 사람이 코드를 봤을 가능성이 있으면 교체하십시오. 기존 코드는 즉시 효력"
-"을 잃습니다."
+"다른 사람이 코드를 봤을 가능성이 있으면 교체하십시오. 기존 코드는 즉시 "
+"효력을 잃습니다."
 
 #: ui/device-sync.slint
 msgid "Replace code"
@@ -8343,8 +8320,8 @@ msgid ""
 "passwords and sign-ins here until you share them. Share them only if every "
 "device above is yours."
 msgstr ""
-"연결 전에 이 기기에 있던 계정의 비밀번호와 로그인 정보는 공유할 때까지 여기에"
-"만 남습니다. 위 기기가 모두 본인 소유일 때만 공유하십시오."
+"연결 전에 이 기기에 있던 계정의 비밀번호와 로그인 정보는 공유할 때까지 "
+"여기에만 남습니다. 위 기기가 모두 본인 소유일 때만 공유하십시오."
 
 #: ui/device-sync.slint
 msgid ""
@@ -8352,9 +8329,9 @@ msgid ""
 "app keys go to your devices of the same kind. Anyone with your recovery code "
 "can sign in to your accounts."
 msgstr ""
-"비밀번호는 모든 기기에 동기화합니다. Google과 Microsoft 로그인 정보와 직접 등"
-"록한 앱 키는 같은 종류의 기기에만 동기화합니다. 복구 코드를 아는 사람은 누구"
-"나 내 계정에 로그인할 수 있습니다."
+"비밀번호는 모든 기기에 동기화합니다. Google과 Microsoft 로그인 정보와 직접 "
+"등록한 앱 키는 같은 종류의 기기에만 동기화합니다. 복구 코드를 아는 사람은 "
+"누구나 내 계정에 로그인할 수 있습니다."
 
 #: ui/device-sync.slint
 msgid "Sync passwords and sign-ins"
@@ -8377,8 +8354,8 @@ msgid ""
 "Turning off keeps this device's accounts and settings. Deleting also removes "
 "the encrypted copy from the server; each device keeps its own."
 msgstr ""
-"동기화를 꺼도 이 기기의 계정과 설정은 남습니다. 동기화를 삭제하면 서버의 암호"
-"화된 사본도 삭제하지만 각 기기의 사본은 남습니다."
+"동기화를 꺼도 이 기기의 계정과 설정은 남습니다. 동기화를 삭제하면 서버의 "
+"암호화된 사본도 삭제하지만 각 기기의 사본은 남습니다."
 
 #: ui/device-sync.slint ui/dialogs/settings-dialog.slint
 #: ui/views/files-view.slint
@@ -8390,13 +8367,12 @@ msgid ""
 "Turn on camera access for Flectar Mail in your phone's settings to scan a QR "
 "code."
 msgstr ""
-"QR 코드를 스캔하려면 휴대전화 설정에서 Flectar Mail의 카메라 접근을 허용하십"
-"시오."
+"QR 코드를 스캔하려면 휴대전화 설정에서 Flectar Mail의 카메라 접근을 "
+"허용하십시오."
 
 #: ui/device-sync.slint
 msgid "The QR code scanner didn't start. Try again, or use a code instead."
-msgstr ""
-"QR 코드 스캐너를 시작하지 못했습니다. 다시 시도하거나 코드를 입력하십시오."
+msgstr "QR 코드 스캐너를 시작하지 못했습니다. 다시 시도하거나 코드를 입력하십시오."
 
 #: ui/device-sync.slint
 msgid "Code redeemed"
@@ -8418,8 +8394,8 @@ msgstr "{}까지 모든 기기에서 Flectar Mail Sync를 무료로 이용할 �
 msgid ""
 "Flectar Mail Sync is free on all your devices for the time the code covers."
 msgstr ""
-"코드에 지정된 기간 동안 모든 기기에서 Flectar Mail Sync를 무료로 이용할 수 있"
-"습니다."
+"코드에 지정된 기간 동안 모든 기기에서 Flectar Mail Sync를 무료로 이용할 수 "
+"있습니다."
 
 #: ui/device-sync.slint
 msgid "Code"
@@ -8455,8 +8431,8 @@ msgid ""
 "On a new device, open Settings in Flectar Mail, then Sync, choose Recovery "
 "code and enter these 24 words in order."
 msgstr ""
-"새 기기의 Flectar Mail에서 설정 → 동기화 → 복구 코드를 선택하십시오. 아래 단"
-"어 24개를 순서대로 입력하십시오."
+"새 기기의 Flectar Mail에서 설정 → 동기화 → 복구 코드를 선택하십시오. 아래 "
+"단어 24개를 순서대로 입력하십시오."
 
 #: ui/device-sync.slint
 msgid ""
@@ -8465,8 +8441,8 @@ msgid ""
 "you can reach, such as a password manager or a USB drive."
 msgstr ""
 "이 단어를 가진 사람은 누구나 계정, 비밀번호, 로그인 정보를 포함한 Flectar "
-"Mail Sync 데이터를 복원할 수 있습니다. 비밀번호 관리자나 USB 드라이브처럼 본"
-"인만 접근할 수 있는 곳에 이 파일을 보관하십시오."
+"Mail Sync 데이터를 복원할 수 있습니다. 비밀번호 관리자나 USB 드라이브처럼 "
+"본인만 접근할 수 있는 곳에 이 파일을 보관하십시오."
 
 #: ui/device-sync.slint
 msgid "Save your recovery code"
@@ -8480,8 +8456,8 @@ msgid ""
 "Flectar Mail cannot show them again."
 msgstr ""
 "모든 기기를 잃어버려도 이 단어 24개로 로그인 상태까지 복원할 수 있습니다. 이 "
-"단어를 가진 사람은 누구나 메일을 읽고 본인 명의로 보낼 수 있습니다. 단어를 적"
-"어 두거나 비밀번호 관리자처럼 본인만 접근할 수 있는 곳에 보관하십시오. "
+"단어를 가진 사람은 누구나 메일을 읽고 본인 명의로 보낼 수 있습니다. 단어를 "
+"적어 두거나 비밀번호 관리자처럼 본인만 접근할 수 있는 곳에 보관하십시오. "
 "Flectar Mail에서는 이 단어를 다시 볼 수 없습니다."
 
 #: ui/device-sync.slint
@@ -8492,9 +8468,9 @@ msgid ""
 "cannot show them again."
 msgstr ""
 "모든 기기를 잃어버려도 이 단어 24개로 동기화를 복원할 수 있습니다. 이 단어를 "
-"가진 사람은 누구나 동기화한 설정을 읽을 수 있습니다. 단어를 적어 두거나 비밀"
-"번호 관리자처럼 본인만 접근할 수 있는 곳에 보관하십시오. Flectar Mail에서는 "
-"이 단어를 다시 볼 수 없습니다."
+"가진 사람은 누구나 동기화한 설정을 읽을 수 있습니다. 단어를 적어 두거나 "
+"비밀번호 관리자처럼 본인만 접근할 수 있는 곳에 보관하십시오. Flectar "
+"Mail에서는 이 단어를 다시 볼 수 없습니다."
 
 #: ui/device-sync.slint
 msgid "Copied"
@@ -8536,8 +8512,8 @@ msgid ""
 "On your phone or other device, open Flectar Mail, go to Settings → Sync → "
 "Connect this device, and scan this code."
 msgstr ""
-"휴대전화나 다른 기기의 Flectar Mail에서 설정 → 동기화 → 이 기기 연결을 선택하"
-"고 이 코드를 스캔하십시오."
+"휴대전화나 다른 기기의 Flectar Mail에서 설정 → 동기화 → 이 기기 연결을 "
+"선택하고 이 코드를 스캔하십시오."
 
 #: ui/device-sync.slint
 msgid "QR code for adding a device"
@@ -8548,15 +8524,15 @@ msgid ""
 "On your other device, open Flectar Mail and choose Enter code, on the "
 "welcome screen or in Settings → Sync → Connect this device. Then type:"
 msgstr ""
-"다른 기기의 Flectar Mail에서 시작 화면이나 설정 → 동기화 → 이 기기 연결을 여"
-"십시오. ‘코드 입력’을 선택하고 다음 코드를 입력하십시오."
+"다른 기기의 Flectar Mail에서 시작 화면이나 설정 → 동기화 → 이 기기 연결을 "
+"여십시오. ‘코드 입력’을 선택하고 다음 코드를 입력하십시오."
 
 #: ui/device-sync.slint
 msgid ""
 "Check that the new device shows these same words. Add it only if they match."
 msgstr ""
-"새 기기에도 같은 단어가 표시되는지 확인하십시오. 단어가 일치할 때만 기기를 추"
-"가하십시오."
+"새 기기에도 같은 단어가 표시되는지 확인하십시오. 단어가 일치할 때만 기기를 "
+"추가하십시오."
 
 #: ui/device-sync.slint
 msgid "A new device asks to join. Add it if it's yours."
@@ -8564,14 +8540,12 @@ msgstr "새 기기에서 연결을 요청했습니다. 본인 기기일 때만 �
 
 #: ui/device-sync.slint
 msgid "The device is joining. Your accounts will be ready there in a moment."
-msgstr ""
-"기기를 연결하는 중입니다. 잠시 후 해당 기기에서 계정을 사용할 수 있습니다."
+msgstr "기기를 연결하는 중입니다. 잠시 후 해당 기기에서 계정을 사용할 수 있습니다."
 
 #: ui/device-sync.slint
 msgid ""
 "The device is joining. It will ask you to sign in to your accounts once."
-msgstr ""
-"기기를 연결하는 중입니다. 해당 기기에서 각 계정에 한 번 로그인해야 합니다."
+msgstr "기기를 연결하는 중입니다. 해당 기기에서 각 계정에 한 번 로그인해야 합니다."
 
 #: ui/device-sync.slint
 msgid "The device was not added."
@@ -8606,8 +8580,8 @@ msgid ""
 "On your other device, go to Settings → Sync → Add a device → Use a code. "
 "Enter the code it shows:"
 msgstr ""
-"다른 기기에서 설정 → 동기화 → 기기 추가 → 코드 사용을 선택하십시오. 거기에 표"
-"시된 코드를 여기에 입력하십시오."
+"다른 기기에서 설정 → 동기화 → 기기 추가 → 코드 사용을 선택하십시오. 거기에 "
+"표시된 코드를 여기에 입력하십시오."
 
 #: ui/device-sync.slint
 msgid ""
@@ -8622,8 +8596,8 @@ msgid ""
 "Type the 24 words of your recovery code, in order. Use this when no other "
 "device is at hand."
 msgstr ""
-"다른 기기를 사용할 수 없을 때는 복구 코드의 단어 24개를 순서대로 입력하십시"
-"오."
+"다른 기기를 사용할 수 없을 때는 복구 코드의 단어 24개를 순서대로 "
+"입력하십시오."
 
 #: ui/device-sync.slint
 msgid "24 words, separated by spaces"
@@ -8642,8 +8616,8 @@ msgid ""
 "No sync on this server uses these words. Check each word, and the server "
 "address."
 msgstr ""
-"이 서버에서 해당 단어로 복구할 동기화 데이터를 찾지 못했습니다. 각 단어와 서"
-"버 주소를 확인하십시오."
+"이 서버에서 해당 단어로 복구할 동기화 데이터를 찾지 못했습니다. 각 단어와 "
+"서버 주소를 확인하십시오."
 
 #: ui/device-sync.slint
 msgid "That code didn't work. Check it, or get a new one on your other device."
@@ -8654,8 +8628,8 @@ msgid ""
 "On your phone, go to Settings → Sync → Add a device → Scan QR code, and scan "
 "this code."
 msgstr ""
-"휴대전화에서 설정 → 동기화 → 기기 추가 → QR 코드 스캔을 선택하고 이 코드를 스"
-"캔하십시오."
+"휴대전화에서 설정 → 동기화 → 기기 추가 → QR 코드 스캔을 선택하고 이 코드를 "
+"스캔하십시오."
 
 #: ui/device-sync.slint
 msgid "QR code for connecting this device"
@@ -8663,8 +8637,7 @@ msgstr "이 기기 연결용 QR 코드"
 
 #: ui/device-sync.slint
 msgid "Approve this device on your other one. It shows these same words:"
-msgstr ""
-"다른 기기에 다음 단어가 똑같이 표시되는지 확인하고 이 기기를 승인하십시오."
+msgstr "다른 기기에 다음 단어가 똑같이 표시되는지 확인하고 이 기기를 승인하십시오."
 
 #: ui/device-sync.slint
 msgid "Approve this device on your other one."
@@ -8703,8 +8676,7 @@ msgstr "앞으로 {}에서 보내는 메일은 스팸함으로 이동합니다."
 #: ui/dialogs/block-sender-dialog.slint
 msgid "Their message in your inbox moves there now."
 msgid_plural "Their {n} messages in your inbox move there now."
-msgstr[0] ""
-"받은편지함에 있는 이 발신자의 메일 {n}통도 지금 스팸함으로 옮깁니다."
+msgstr[0] "받은편지함에 있는 이 발신자의 메일 {n}통도 지금 스팸함으로 옮깁니다."
 
 #: ui/dialogs/block-sender-dialog.slint
 msgid "Blocking…"
@@ -8885,8 +8857,8 @@ msgid ""
 "Sync is paused for this calendar. Changes wait until you turn it back on in "
 "Settings."
 msgstr ""
-"이 캘린더의 동기화를 일시 중지했습니다. 설정에서 동기화를 다시 켜면 변경 사항"
-"을 반영합니다."
+"이 캘린더의 동기화를 일시 중지했습니다. 설정에서 동기화를 다시 켜면 변경 "
+"사항을 반영합니다."
 
 #: ui/dialogs/calendar-event-dialog.slint
 msgid "FROM"
@@ -9044,8 +9016,8 @@ msgstr "폴더를 삭제하시겠습니까?"
 msgid ""
 "Delete “{}” and all nested labels from “{}”? Messages will not be deleted."
 msgstr ""
-"‘{}’ 라벨과 그 아래의 모든 라벨을 ‘{}’에서 삭제하시겠습니까? 메일은 그대로 남"
-"습니다."
+"‘{}’ 라벨과 그 아래의 모든 라벨을 ‘{}’에서 삭제하시겠습니까? 메일은 그대로 "
+"남습니다."
 
 #: ui/dialogs/folder-dialog.slint
 msgid "Delete “{}” from “{}”? Messages will not be deleted."
@@ -9054,8 +9026,8 @@ msgstr "‘{}’ 라벨을 ‘{}’에서 삭제하시겠습니까? 메일은 �
 #: ui/dialogs/folder-dialog.slint
 msgid "Delete “{}” and its contents from this device? This can't be undone."
 msgstr ""
-"이 기기에서 ‘{}’ 폴더와 그 내용을 삭제하시겠습니까? 이 작업은 되돌릴 수 없습"
-"니다."
+"이 기기에서 ‘{}’ 폴더와 그 내용을 삭제하시겠습니까? 이 작업은 되돌릴 수 "
+"없습니다."
 
 #: ui/dialogs/folder-dialog.slint
 msgid "Delete “{}” and its contents from the mail server?"
@@ -9103,8 +9075,7 @@ msgstr "받는 메일 서버를 설정하지 않았습니다."
 
 #: ui/dialogs/import-dialog.slint
 msgid "The incoming server {} uses a protocol Flectar Mail does not support."
-msgstr ""
-"받는 메일 서버 {}에서 사용하는 프로토콜을 Flectar Mail이 지원하지 않습니다."
+msgstr "받는 메일 서버 {}에서 사용하는 프로토콜을 Flectar Mail이 지원하지 않습니다."
 
 #: ui/dialogs/import-dialog.slint
 msgid ""
@@ -9113,8 +9084,7 @@ msgstr "보내는 메일 서버를 설정하지 않아 이 계정은 메일을 �
 
 #: ui/dialogs/import-dialog.slint
 msgid "The outgoing server {} uses a protocol Flectar Mail does not support."
-msgstr ""
-"보내는 메일 서버 {}에서 사용하는 프로토콜을 Flectar Mail이 지원하지 않습니다."
+msgstr "보내는 메일 서버 {}에서 사용하는 프로토콜을 Flectar Mail이 지원하지 않습니다."
 
 #: ui/dialogs/import-dialog.slint
 msgid ""
@@ -9134,24 +9104,24 @@ msgid ""
 "would send it in the clear. Turn on SSL/TLS or STARTTLS for this server "
 "first."
 msgstr ""
-"{}에서는 암호화하지 않은 연결로 비밀번호를 보내지 않지만 Flectar Mail은 평문"
-"으로 보냅니다. 먼저 이 서버에서 SSL/TLS 또는 STARTTLS를 켜십시오."
+"{}에서는 암호화하지 않은 연결로 비밀번호를 보내지 않지만 Flectar Mail은 "
+"평문으로 보냅니다. 먼저 이 서버에서 SSL/TLS 또는 STARTTLS를 켜십시오."
 
 #: ui/dialogs/import-dialog.slint
 msgid ""
 "The incoming server connects without signing in, which Flectar Mail does not "
 "support."
 msgstr ""
-"받는 메일 서버는 로그인 없이 연결하지만 Flectar Mail은 이 방식을 지원하지 않"
-"습니다."
+"받는 메일 서버는 로그인 없이 연결하지만 Flectar Mail은 이 방식을 지원하지 "
+"않습니다."
 
 #: ui/dialogs/import-dialog.slint
 msgid ""
 "The incoming server signs in with a client certificate, which Flectar Mail "
 "does not support."
 msgstr ""
-"받는 메일 서버는 클라이언트 인증서로 로그인하지만 Flectar Mail은 이 방식을 지"
-"원하지 않습니다."
+"받는 메일 서버는 클라이언트 인증서로 로그인하지만 Flectar Mail은 이 방식을 "
+"지원하지 않습니다."
 
 #: ui/dialogs/import-dialog.slint
 msgid ""
@@ -9176,8 +9146,8 @@ msgid ""
 "The outgoing server signs in as {}. If its password differs from the "
 "account's, enter it in Advanced settings when you sign in."
 msgstr ""
-"보내는 메일 서버에는 {} 사용자로 로그인합니다. 서버 비밀번호가 계정 비밀번호"
-"와 다르면 로그인할 때 고급 설정에서 입력하십시오."
+"보내는 메일 서버에는 {} 사용자로 로그인합니다. 서버 비밀번호가 계정 "
+"비밀번호와 다르면 로그인할 때 고급 설정에서 입력하십시오."
 
 #: ui/dialogs/import-dialog.slint
 msgid "The incoming server has no user name."
@@ -9210,8 +9180,8 @@ msgid ""
 "The account signs in as {}, which is not an email address. Add it with its "
 "own address instead."
 msgstr ""
-"이 계정의 로그인 이름({})은 이메일 주소가 아닙니다. 계정의 이메일 주소로 추가"
-"하십시오."
+"이 계정의 로그인 이름({})은 이메일 주소가 아닙니다. 계정의 이메일 주소로 "
+"추가하십시오."
 
 #: ui/dialogs/import-dialog.slint
 msgid ""
@@ -9239,15 +9209,14 @@ msgid ""
 "Mail is removed from the server {} days after it's downloaded, or once "
 "deleted here."
 msgstr ""
-"메일을 내려받은 지 {}일이 지나거나 이 기기에서 삭제하면 서버에서도 해당 메일"
-"을 삭제합니다."
+"메일을 내려받은 지 {}일이 지나거나 이 기기에서 삭제하면 서버에서도 해당 "
+"메일을 삭제합니다."
 
 #: ui/dialogs/import-dialog.slint
 msgid ""
 "No choice here matches how long the account kept mail on the server, so the "
 "closest one is used."
-msgstr ""
-"기존 서버 보관 기간과 일치하는 설정이 없어 가장 가까운 기간을 적용합니다."
+msgstr "기존 서버 보관 기간과 일치하는 설정이 없어 가장 가까운 기간을 적용합니다."
 
 #: ui/dialogs/import-dialog.slint
 msgid "One other address is managed by Gmail and appears after you sign in."
@@ -9288,8 +9257,9 @@ msgid ""
 "Thunderbird profile export or prefs.js, a Flectar Mail backup, or mail saved "
 "as .mbox or .eml files."
 msgstr ""
-"지원하지 않는 파일 형식입니다. .k9s 파일, Thunderbird 프로필 내보내기 파일이"
-"나 prefs.js, Flectar Mail 백업, .mbox 또는 .eml 메일 파일을 선택하십시오."
+"지원하지 않는 파일 형식입니다. .k9s 파일, Thunderbird 프로필 내보내기 "
+"파일이나 prefs.js, Flectar Mail 백업, .mbox 또는 .eml 메일 파일을 "
+"선택하십시오."
 
 #: ui/dialogs/import-dialog.slint
 msgid "The file is damaged: {}"
@@ -9312,23 +9282,22 @@ msgid ""
 "This folder contains several Thunderbird profiles. Choose the profile folder "
 "inside it that you want to import."
 msgstr ""
-"이 폴더에 Thunderbird 프로필이 여러 개 있습니다. 이 폴더 안에서 가져올 프로"
-"필 폴더를 선택하십시오."
+"이 폴더에 Thunderbird 프로필이 여러 개 있습니다. 이 폴더 안에서 가져올 "
+"프로필 폴더를 선택하십시오."
 
 #: ui/dialogs/import-dialog.slint
 msgid ""
 "This folder is not a Thunderbird profile. Choose the folder that contains "
 "prefs.js."
-msgstr ""
-"Thunderbird 프로필 폴더가 아닙니다. prefs.js 파일이 있는 폴더를 선택하십시오."
+msgstr "Thunderbird 프로필 폴더가 아닙니다. prefs.js 파일이 있는 폴더를 선택하십시오."
 
 #: ui/dialogs/import-dialog.slint
 msgid ""
 "This Thunderbird profile is on a network location. Choose the profile folder "
 "itself to import it."
 msgstr ""
-"이 Thunderbird 프로필은 네트워크에 있습니다. 가져오려면 프로필 폴더를 직접 선"
-"택하십시오."
+"이 Thunderbird 프로필은 네트워크에 있습니다. 가져오려면 프로필 폴더를 직접 "
+"선택하십시오."
 
 #: ui/dialogs/import-dialog.slint
 msgid "The backup could not be restored: {}"
@@ -9339,8 +9308,8 @@ msgid ""
 "The import stopped: {}. The mail imported until then was kept, and importing "
 "the same mail again adds the rest."
 msgstr ""
-"가져오기를 중지했습니다: {}. 이미 가져온 메일은 보관했습니다. 같은 메일을 다"
-"시 가져오면 나머지만 추가합니다."
+"가져오기를 중지했습니다: {}. 이미 가져온 메일은 보관했습니다. 같은 메일을 "
+"다시 가져오면 나머지만 추가합니다."
 
 #: ui/dialogs/import-dialog.slint
 msgid "Import failed: {}"
@@ -9383,8 +9352,8 @@ msgid ""
 "Local Folders kept outside the profile were not found. Choose their folder "
 "to import them."
 msgstr ""
-"프로필 밖에 있는 로컬 폴더를 찾지 못했습니다. 가져오려면 해당 폴더를 선택하십"
-"시오."
+"프로필 밖에 있는 로컬 폴더를 찾지 못했습니다. 가져오려면 해당 폴더를 "
+"선택하십시오."
 
 #: ui/dialogs/import-dialog.slint
 msgid "Local Folders kept outside the profile were not found."
@@ -9461,9 +9430,9 @@ msgid ""
 "a Flectar Mail backup, and mail from Thunderbird or saved mail files. "
 "Passwords are never imported: you sign in to each account afterward."
 msgstr ""
-"Thunderbird, Android용 Thunderbird, K-9 Mail 또는 Flectar Mail 백업에서 계정"
-"을 가져옵니다. 메일은 Thunderbird나 저장한 메일 파일에서 가져옵니다. 비밀번호"
-"는 가져오지 않으므로 가져온 뒤 각 계정에 로그인하십시오."
+"Thunderbird, Android용 Thunderbird, K-9 Mail 또는 Flectar Mail 백업에서 "
+"계정을 가져옵니다. 메일은 Thunderbird나 저장한 메일 파일에서 가져옵니다. "
+"비밀번호는 가져오지 않으므로 가져온 뒤 각 계정에 로그인하십시오."
 
 #: ui/dialogs/import-dialog.slint
 msgid "Thunderbird on this device"
@@ -9485,9 +9454,9 @@ msgid ""
 "ZIP archives of them."
 msgstr ""
 "지원 형식: Android용 Thunderbird 및 K-9 Mail 설정(.k9s), Thunderbird 프로필 "
-"내보내기 파일(.zip)·프로필 폴더·prefs.js, Flectar Mail 백업(.json). 메일"
-"은 .mbox·.eml 파일, maildir 폴더 또는 이를 압축한 ZIP 파일에서 가져올 수 있습"
-"니다."
+"내보내기 파일(.zip)·프로필 폴더·prefs.js, Flectar Mail 백업(.json). 메일은 "
+".mbox·.eml 파일, maildir 폴더 또는 이를 압축한 ZIP 파일에서 가져올 수 "
+"있습니다."
 
 #: ui/dialogs/import-dialog.slint
 msgid ""
@@ -9496,8 +9465,8 @@ msgid ""
 "saved as .mbox or .eml files or in ZIP archives of them."
 msgstr ""
 "지원 형식: Android용 Thunderbird 및 K-9 Mail 설정(.k9s), Thunderbird 프로필 "
-"내보내기 파일(.zip)·prefs.js, Flectar Mail 백업(.json). 메일은 .mbox·.eml 파"
-"일 또는 이를 압축한 ZIP 파일에서 가져올 수 있습니다."
+"내보내기 파일(.zip)·prefs.js, Flectar Mail 백업(.json). 메일은 .mbox·.eml "
+"파일 또는 이를 압축한 ZIP 파일에서 가져올 수 있습니다."
 
 #: ui/dialogs/import-dialog.slint
 msgid "Looking for accounts and mail…"
@@ -9521,8 +9490,8 @@ msgid ""
 "From Thunderbird for Android or K-9 Mail. Existing accounts are never "
 "changed."
 msgstr ""
-"Android용 Thunderbird 또는 K-9 Mail에서 가져옵니다. 기존 계정은 그대로 유지합"
-"니다."
+"Android용 Thunderbird 또는 K-9 Mail에서 가져옵니다. 기존 계정은 그대로 "
+"유지합니다."
 
 #: ui/dialogs/import-dialog.slint
 msgid "From Thunderbird. Existing accounts are never changed."
@@ -9565,8 +9534,8 @@ msgid ""
 "Imported mail is kept only on this device. Messages already here are "
 "skipped, so an import can be repeated."
 msgstr ""
-"가져온 메일은 이 기기에만 보관합니다. 이미 있는 메일은 건너뛰므로 다시 가져"
-"올 수 있습니다."
+"가져온 메일은 이 기기에만 보관합니다. 이미 있는 메일은 건너뛰므로 다시 "
+"가져올 수 있습니다."
 
 #: ui/dialogs/import-dialog.slint
 msgid "No folders chosen"
@@ -9580,8 +9549,7 @@ msgstr[0] "폴더 {n}개 선택 · {}"
 #: ui/dialogs/import-dialog.slint
 msgid "Imported one account. Sign in to it to start syncing."
 msgid_plural "Imported {n} accounts. Sign in to each one to start syncing."
-msgstr[0] ""
-"계정 {n}개를 가져왔습니다. 동기화를 시작하려면 각 계정에 로그인하십시오."
+msgstr[0] "계정 {n}개를 가져왔습니다. 동기화를 시작하려면 각 계정에 로그인하십시오."
 
 #: ui/dialogs/import-dialog.slint
 msgid "No accounts were imported."
@@ -9624,8 +9592,7 @@ msgstr[0] "서버가 메일 {0}개를 거부했습니다: {1}"
 
 #: ui/dialogs/import-dialog.slint
 msgid "The import was stopped. Importing the same mail again adds the rest."
-msgstr ""
-"가져오기를 중지했습니다. 같은 메일을 다시 가져오면 나머지만 추가합니다."
+msgstr "가져오기를 중지했습니다. 같은 메일을 다시 가져오면 나머지만 추가합니다."
 
 #: ui/dialogs/import-dialog.slint
 msgid "{} could not be imported: {}"
@@ -9839,9 +9806,9 @@ msgid ""
 "and only one project can register each key. This copy is signed by Flectar, "
 "so it can’t use another project."
 msgstr ""
-"Android에서 Google은 앱 서명 키로 Cloud 프로젝트를 선택합니다. 각 키는 한 프"
-"로젝트에만 등록할 수 있습니다. Flectar가 이 앱에 서명했으므로 다른 프로젝트"
-"를 사용할 수 없습니다."
+"Android에서 Google은 앱 서명 키로 Cloud 프로젝트를 선택합니다. 각 키는 한 "
+"프로젝트에만 등록할 수 있습니다. Flectar가 이 앱에 서명했으므로 다른 "
+"프로젝트를 사용할 수 없습니다."
 
 #: ui/dialogs/oauth-setup-dialog.slint
 msgid ""
@@ -9849,16 +9816,15 @@ msgid ""
 "registered. Create an Android client there with the package and SHA-1 below, "
 "and enable the Gmail API."
 msgstr ""
-"Google 로그인에는 이 키를 등록한 Google Cloud 프로젝트를 사용합니다. 해당 프"
-"로젝트에서 아래 패키지 이름과 SHA-1으로 Android 클라이언트를 만드세요. 그런 "
-"다음 Gmail API를 사용 설정하세요."
+"Google 로그인에는 이 키를 등록한 Google Cloud 프로젝트를 사용합니다. 해당 "
+"프로젝트에서 아래 패키지 이름과 SHA-1으로 Android 클라이언트를 만드세요. "
+"그런 다음 Gmail API를 사용 설정하세요."
 
 #: ui/dialogs/oauth-setup-dialog.slint
 msgid ""
 "Create an iOS client in Google Cloud for the bundle ID {}, and enable the "
 "Gmail API."
-msgstr ""
-"Google Cloud에서 번들 ID {}로 iOS 클라이언트를 만든 뒤 Gmail API를 켜십시오."
+msgstr "Google Cloud에서 번들 ID {}로 iOS 클라이언트를 만든 뒤 Gmail API를 켜십시오."
 
 #: ui/dialogs/oauth-setup-dialog.slint
 msgid ""
@@ -9873,8 +9839,8 @@ msgid ""
 "In Microsoft Entra, add an Android platform for the package {} with this "
 "app’s signature hash. No client secret is needed."
 msgstr ""
-"Microsoft Entra에서 패키지 이름 {}과 이 앱의 서명 해시로 Android 플랫폼을 추"
-"가하십시오. 클라이언트 보안 비밀은 필요하지 않습니다."
+"Microsoft Entra에서 패키지 이름 {}과 이 앱의 서명 해시로 Android 플랫폼을 "
+"추가하십시오. 클라이언트 보안 비밀은 필요하지 않습니다."
 
 #: ui/dialogs/oauth-setup-dialog.slint
 msgid ""
@@ -9909,8 +9875,8 @@ msgid ""
 "Gmail also works without app keys. Close this, choose Connect another "
 "provider, and sign in with a Google app password."
 msgstr ""
-"앱 키 없이도 Gmail을 연결할 수 있습니다. 이 창을 닫고 ‘다른 메일 서비스 연결’"
-"을 선택한 뒤 Google 앱 비밀번호로 로그인하십시오."
+"앱 키 없이도 Gmail을 연결할 수 있습니다. 이 창을 닫고 ‘다른 메일 서비스 "
+"연결’을 선택한 뒤 Google 앱 비밀번호로 로그인하십시오."
 
 #: ui/dialogs/oauth-setup-dialog.slint
 msgid "To use your own Google Cloud project, sign the app with your own key."
@@ -9921,16 +9887,16 @@ msgid ""
 "Leave the client ID blank to use default keys, if available. Keys are shared "
 "with Settings."
 msgstr ""
-"클라이언트 ID를 비워 두면 기본 키가 있을 때 그 키를 사용합니다. 여기서 지정"
-"한 키는 앱 설정에도 적용됩니다."
+"클라이언트 ID를 비워 두면 기본 키가 있을 때 그 키를 사용합니다. 여기서 "
+"지정한 키는 앱 설정에도 적용됩니다."
 
 #: ui/dialogs/oauth-setup-dialog.slint
 msgid ""
 "With Flectar Mail Sync, the keys you save here go to your other devices of "
 "this kind too."
 msgstr ""
-"Flectar Mail Sync를 사용하면 여기에 저장한 키를 같은 종류의 다른 기기에도 동"
-"기화합니다."
+"Flectar Mail Sync를 사용하면 여기에 저장한 키를 같은 종류의 다른 기기에도 "
+"동기화합니다."
 
 #: ui/dialogs/oauth-setup-dialog.slint
 msgid "Save settings"
@@ -9945,16 +9911,16 @@ msgid ""
 "Flectar Mail uses a completely new email renderer built in Rust. It is still "
 "in its early stages, so some emails may not render correctly."
 msgstr ""
-"Flectar Mail은 Rust로 만든 새 메일 렌더러를 사용합니다. 아직 개발 초기여서 일"
-"부 메일이 제대로 표시되지 않을 수 있습니다."
+"Flectar Mail은 Rust로 만든 새 메일 렌더러를 사용합니다. 아직 개발 초기여서 "
+"일부 메일이 제대로 표시되지 않을 수 있습니다."
 
 #: ui/dialogs/rendering-info-dialog.slint
 msgid ""
 "Want to help us fix this email? Copy its HTML source and include it in a "
 "GitHub issue. Remove private or sensitive information before submitting it."
 msgstr ""
-"표시 문제를 알리려면 메일의 HTML 소스를 복사해 GitHub 이슈에 넣어 주세요. 제"
-"출하기 전에 개인정보나 민감한 정보를 삭제하세요."
+"표시 문제를 알리려면 메일의 HTML 소스를 복사해 GitHub 이슈에 넣어 주세요. "
+"제출하기 전에 개인정보나 민감한 정보를 삭제하세요."
 
 #: ui/dialogs/rendering-info-dialog.slint
 msgid "Copy source"
@@ -9979,8 +9945,8 @@ msgstr "저장된 검색을 삭제하시겠습니까?"
 #: ui/dialogs/saved-search-dialog.slint
 msgid "“{}” leaves the sidebar. The mail it finds stays where it is."
 msgstr ""
-"사이드바에서 ‘{}’ 항목을 제거합니다. 검색 결과에 있던 메일은 원래 위치에 남습"
-"니다."
+"사이드바에서 ‘{}’ 항목을 제거합니다. 검색 결과에 있던 메일은 원래 위치에 "
+"남습니다."
 
 #: ui/dialogs/saved-search-dialog.slint
 msgid "Search for"
@@ -10076,9 +10042,9 @@ msgid ""
 "templates, snoozes and reply reminders stay the same on all of them, and any "
 "of them sends your scheduled emails."
 msgstr ""
-"휴대폰과 컴퓨터를 한 번 연결하면 계정, 설정, 메일 서식, 나중에 알림, 답장 알"
-"림을 모든 기기에서 공유합니다. 연결한 기기 중 어느 기기에서든 예약 메일을 보"
-"낼 수 있습니다."
+"휴대폰과 컴퓨터를 한 번 연결하면 계정, 설정, 메일 서식, 나중에 알림, 답장 "
+"알림을 모든 기기에서 공유합니다. 연결한 기기 중 어느 기기에서든 예약 메일을 "
+"보낼 수 있습니다."
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Snoozes, reply reminders and templates everywhere"
@@ -10109,8 +10075,8 @@ msgid ""
 "Your mail stays with your mail provider. Flectar Mail Sync carries your "
 "setup and sign-ins, and a scheduled message until it goes out."
 msgstr ""
-"메일은 메일 서비스에 그대로 남습니다. Flectar Mail Sync는 설정과 로그인 정보"
-"를 동기화하고 예약 메일은 보낼 때까지 보관합니다."
+"메일은 메일 서비스에 그대로 남습니다. Flectar Mail Sync는 설정과 로그인 "
+"정보를 동기화하고 예약 메일은 보낼 때까지 보관합니다."
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Set up"
@@ -10363,8 +10329,8 @@ msgid ""
 "macOS doesn't allow notifications from Flectar Mail where it is now. Move it "
 "to the Applications folder, then open it again."
 msgstr ""
-"macOS는 현재 위치에서 Flectar Mail의 알림을 허용하지 않습니다. 앱을 응용 프로"
-"그램 폴더로 옮긴 뒤 다시 여십시오."
+"macOS는 현재 위치에서 Flectar Mail의 알림을 허용하지 않습니다. 앱을 응용 "
+"프로그램 폴더로 옮긴 뒤 다시 여십시오."
 
 #: ui/dialogs/settings-dialog.slint
 msgid ""
@@ -10412,8 +10378,7 @@ msgstr ""
 msgid ""
 "Battery Saver pauses checking for new mail while Flectar Mail is in the "
 "background."
-msgstr ""
-"절전 모드에서는 Flectar Mail이 백그라운드에서 새 메일 확인을 잠시 멈춥니다."
+msgstr "절전 모드에서는 Flectar Mail이 백그라운드에서 새 메일 확인을 잠시 멈춥니다."
 
 #: ui/dialogs/settings-dialog.slint
 msgid ""
@@ -10428,23 +10393,22 @@ msgid ""
 "Background App Refresh is off for Flectar Mail, so new mail shows up only "
 "while the app is open."
 msgstr ""
-"Flectar Mail의 백그라운드 앱 새로 고침이 꺼져 있습니다. 앱을 열어 둔 동안에"
-"만 새 메일을 표시합니다."
+"Flectar Mail의 백그라운드 앱 새로 고침이 꺼져 있습니다. 앱을 열어 둔 "
+"동안에만 새 메일을 표시합니다."
 
 #: ui/dialogs/settings-dialog.slint
 msgid ""
 "Low Power Mode pauses checking for new mail while Flectar Mail is in the "
 "background."
-msgstr ""
-"저전력 모드에서는 Flectar Mail이 백그라운드에서 새 메일 확인을 잠시 멈춥니다."
+msgstr "저전력 모드에서는 Flectar Mail이 백그라운드에서 새 메일 확인을 잠시 멈춥니다."
 
 #: ui/dialogs/settings-dialog.slint
 msgid ""
 "iOS decides how often Flectar Mail checks for new mail in the background, so "
 "notifications can arrive late."
 msgstr ""
-"iOS가 백그라운드에서 새 메일을 확인할 간격을 정하므로 알림이 늦을 수 있습니"
-"다."
+"iOS가 백그라운드에서 새 메일을 확인할 간격을 정하므로 알림이 늦을 수 "
+"있습니다."
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Message appearance"
@@ -10503,8 +10467,8 @@ msgid ""
 "sidebar mailboxes show hide more if not empty starred snoozed sent scheduled "
 "archive spam junk trash drafts"
 msgstr ""
-"사이드바 편지함 표시 숨기기 더 보기 비어 있지 않을 때만 별표 표시 나중에 알"
-"림 보낸편지함 발송 예약 보관함 스팸함 정크 휴지통 임시보관함"
+"사이드바 편지함 표시 숨기기 더 보기 비어 있지 않을 때만 별표 표시 나중에 "
+"알림 보낸편지함 발송 예약 보관함 스팸함 정크 휴지통 임시보관함"
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Inbox behavior"
@@ -10638,8 +10602,7 @@ msgstr "한 주의 시작 요일"
 msgid ""
 "first day of week start calendar date pickers message list sunday monday "
 "saturday"
-msgstr ""
-"한 주의 시작 요일 첫날 캘린더 날짜 선택기 메시지 목록 일요일 월요일 토요일"
+msgstr "한 주의 시작 요일 첫날 캘린더 날짜 선택기 메시지 목록 일요일 월요일 토요일"
 
 #: ui/dialogs/settings-dialog.slint
 msgid "System integration"
@@ -10704,9 +10667,9 @@ msgid ""
 msgstr ""
 "일반 테마 화면 모양 색상 모드 팔레트 앱 아이콘 Dock 독 작업 표시줄 런처 언어 "
 "시간 시계 12시간제 24시간제 작업 공간 레이아웃 창 테두리 없는 창 제목 표시줄 "
-"렌더러 개인정보 외부 이미지 동기화 메일 묶기 날짜 받은편지함 트레이 백그라운"
-"드 시작 로그인 다운로드 위치 폴더 첨부 파일 저장 탭 대화 스레드 동작 줄이기 "
-"애니메이션 접근성 글자 크기 글꼴"
+"렌더러 개인정보 외부 이미지 동기화 메일 묶기 날짜 받은편지함 트레이 "
+"백그라운드 시작 로그인 다운로드 위치 폴더 첨부 파일 저장 탭 대화 스레드 동작 "
+"줄이기 애니메이션 접근성 글자 크기 글꼴"
 
 #: ui/dialogs/settings-dialog.slint
 msgid ""
@@ -10725,8 +10688,8 @@ msgid ""
 "sync devices phone computer pair qr code recovery code encrypted backup "
 "setup server subscription billing trial plan price redeem passwords sign-ins"
 msgstr ""
-"동기화 기기 휴대폰 컴퓨터 연결 페어링 QR 코드 복구 코드 암호화 백업 설정 서"
-"버 구독 결제 체험 요금제 가격 코드 사용 비밀번호 로그인"
+"동기화 기기 휴대폰 컴퓨터 연결 페어링 QR 코드 복구 코드 암호화 백업 설정 "
+"서버 구독 결제 체험 요금제 가격 코드 사용 비밀번호 로그인"
 
 #: ui/dialogs/settings-dialog.slint
 msgid ""
@@ -10739,8 +10702,8 @@ msgid ""
 "rules filters sort incoming new mail automatically move folder label mark "
 "read star archive trash spam junk conditions actions"
 msgstr ""
-"규칙 필터 자동 분류 수신 새 메일 폴더 이동 라벨 읽음 표시 별표 보관 휴지통 스"
-"팸함 조건 작업"
+"규칙 필터 자동 분류 수신 새 메일 폴더 이동 라벨 읽음 표시 별표 보관 휴지통 "
+"스팸함 조건 작업"
 
 #: ui/dialogs/settings-dialog.slint
 msgid ""
@@ -10755,8 +10718,8 @@ msgid ""
 "ai artificial intelligence assistant model server ollama lm studio openai "
 "summary summarize replies writing proofread prompts"
 msgstr ""
-"AI 인공지능 도우미 모델 서버 Ollama LM Studio OpenAI 요약 답장 글쓰기 교정 프"
-"롬프트"
+"AI 인공지능 도우미 모델 서버 Ollama LM Studio OpenAI 요약 답장 글쓰기 교정 "
+"프롬프트"
 
 #: ui/dialogs/settings-dialog.slint
 msgid ""
@@ -10771,24 +10734,24 @@ msgid ""
 "shortcuts keyboard keys compose search archive spam junk trash delete "
 "navigation messages reading find zoom caret tabs"
 msgstr ""
-"단축키 키보드 키 메일 쓰기 검색 보관 스팸 정크 휴지통 삭제 탐색 메일 읽기 찾"
-"기 확대 축소 커서 탭"
+"단축키 키보드 키 메일 쓰기 검색 보관 스팸 정크 휴지통 삭제 탐색 메일 읽기 "
+"찾기 확대 축소 커서 탭"
 
 #: ui/dialogs/settings-dialog.slint
 msgid ""
 "storage data usage mail attachments files databases backup snapshot import "
 "export delete"
 msgstr ""
-"저장 공간 데이터 사용량 메일 첨부 파일 데이터베이스 백업 스냅샷 가져오기 내보"
-"내기 삭제"
+"저장 공간 데이터 사용량 메일 첨부 파일 데이터베이스 백업 스냅샷 가져오기 "
+"내보내기 삭제"
 
 #: ui/dialogs/settings-dialog.slint
 msgid ""
 "network proxy socks http connect internet connection firewall tor vpn office "
 "no proxy"
 msgstr ""
-"네트워크 프록시 SOCKS HTTP 연결 인터넷 방화벽 Tor VPN 사무실 프록시 없음 직"
-"접 연결"
+"네트워크 프록시 SOCKS HTTP 연결 인터넷 방화벽 Tor VPN 사무실 프록시 없음 "
+"직접 연결"
 
 #: ui/dialogs/settings-dialog.slint
 msgid ""
@@ -10803,8 +10766,8 @@ msgid ""
 "services flectar base account sign in subscription paid sync devices "
 "business email custom domain mailbox"
 msgstr ""
-"서비스 Flectar Base 계정 로그인 구독 유료 동기화 기기 업무용 이메일 맞춤 도메"
-"인 메일함"
+"서비스 Flectar Base 계정 로그인 구독 유료 동기화 기기 업무용 이메일 맞춤 "
+"도메인 메일함"
 
 #: ui/dialogs/settings-dialog.slint
 msgid "about version credits contributors license flectar"
@@ -10929,8 +10892,8 @@ msgstr "화면이 미끄러지거나 커지는 효과 없이 변경 사항을 �
 #: ui/dialogs/settings-dialog.slint
 msgid "Text in menus, lists and settings. Message zoom stays separate."
 msgstr ""
-"메뉴, 목록, 설정의 글자 크기를 조절합니다. 메일 본문 확대 배율은 따로 설정합"
-"니다."
+"메뉴, 목록, 설정의 글자 크기를 조절합니다. 메일 본문 확대 배율은 따로 "
+"설정합니다."
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Smaller"
@@ -10989,47 +10952,46 @@ msgid ""
 "Group replies with the messages they answer. Turn this off to list, open and "
 "act on each message on its own."
 msgstr ""
-"원본 메일과 답장을 한 대화로 묶습니다. 끄면 목록에서 각 메일을 따로 열고 관리"
-"할 수 있습니다."
+"원본 메일과 답장을 한 대화로 묶습니다. 끄면 목록에서 각 메일을 따로 열고 "
+"관리할 수 있습니다."
 
 #: ui/dialogs/settings-dialog.slint
 msgid ""
 "Messages you open in a conversation stay open when you open another. Turn "
 "this off to read one at a time."
 msgstr ""
-"같은 대화에서 다른 메일을 열어도 먼저 연 메일을 계속 표시합니다. 끄면 한 번"
-"에 하나씩 읽습니다."
+"같은 대화에서 다른 메일을 열어도 먼저 연 메일을 계속 표시합니다. 끄면 한 "
+"번에 하나씩 읽습니다."
 
 #: ui/dialogs/settings-dialog.slint
 msgid ""
 "When an unread message you open counts as read. With a delay, messages you "
 "only pass over stay unread. Never leaves them for you to mark."
 msgstr ""
-"지정한 시간보다 짧게 열어 본 메일은 읽지 않음으로 유지합니다. ‘안 함’을 선택"
-"하면 직접 읽음으로 표시합니다."
+"지정한 시간보다 짧게 열어 본 메일은 읽지 않음으로 유지합니다. ‘안 함’을 "
+"선택하면 직접 읽음으로 표시합니다."
 
 #: ui/dialogs/settings-dialog.slint
 msgid ""
 "How messages show when you open them. Each one can switch to plain text or "
 "back in its menu."
 msgstr ""
-"메일을 열 때 사용할 형식입니다. 각 메일 메뉴에서 일반 텍스트로 전환하거나 원"
-"래 형식으로 돌아갈 수 있습니다."
+"메일을 열 때 사용할 형식입니다. 각 메일 메뉴에서 일반 텍스트로 전환하거나 "
+"원래 형식으로 돌아갈 수 있습니다."
 
 #: ui/dialogs/settings-dialog.slint
 msgid ""
 "Plain-text messages keep the columns their senders lined up. Each device "
 "keeps its own choice."
-msgstr ""
-"보낸 사람이 맞춰 놓은 열을 그대로 표시합니다. 기기마다 따로 설정합니다."
+msgstr "보낸 사람이 맞춰 놓은 열을 그대로 표시합니다. 기기마다 따로 설정합니다."
 
 #: ui/dialogs/settings-dialog.slint
 msgid ""
 "When a sender asks to be notified that you read their message. Always send "
 "still asks when a request looks unusual."
 msgstr ""
-"보낸 사람이 수신 확인을 요청할 때의 동작입니다. ‘항상 보내기’를 선택해도 의심"
-"스러운 요청은 먼저 확인합니다."
+"보낸 사람이 수신 확인을 요청할 때의 동작입니다. ‘항상 보내기’를 선택해도 "
+"의심스러운 요청은 먼저 확인합니다."
 
 #: ui/dialogs/settings-dialog.slint
 msgid "People you know are those you've emailed or saved as contacts."
@@ -11075,8 +11037,8 @@ msgid ""
 "New messages, replies and forwards start in this font. Default names none, "
 "so each reader sees their own."
 msgstr ""
-"새 메일과 답장, 전달에 사용할 글꼴입니다. ‘기본값’을 선택하면 받는 사람의 기"
-"본 글꼴로 표시합니다."
+"새 메일과 답장, 전달에 사용할 글꼴입니다. ‘기본값’을 선택하면 받는 사람의 "
+"기본 글꼴로 표시합니다."
 
 #: ui/dialogs/settings-dialog.slint
 msgid ""
@@ -11099,8 +11061,8 @@ msgid ""
 "New messages, replies, forwards and drafts open in a window of their own, so "
 "your mail stays in view."
 msgstr ""
-"새 메일과 답장, 전달, 임시보관 메일을 별도 창에서 엽니다. 작성하면서 기존 메"
-"일을 볼 수 있습니다."
+"새 메일과 답장, 전달, 임시보관 메일을 별도 창에서 엽니다. 작성하면서 기존 "
+"메일을 볼 수 있습니다."
 
 #: ui/dialogs/settings-dialog.slint
 msgid ""
@@ -11115,8 +11077,7 @@ msgstr "Android 설정에서 맞춤법 검사를 켜십시오."
 msgid ""
 "Install Hunspell dictionaries for your languages from your system's software "
 "to check spelling."
-msgstr ""
-"시스템 소프트웨어 관리 도구에서 검사할 언어의 Hunspell 사전을 설치하십시오."
+msgstr "시스템 소프트웨어 관리 도구에서 검사할 언어의 Hunspell 사전을 설치하십시오."
 
 #: ui/dialogs/settings-dialog.slint
 msgid ""
@@ -11131,24 +11092,24 @@ msgid ""
 "Underline misspelled words in messages you write, in the language set for "
 "Android's spell checker. Tap a word for corrections."
 msgstr ""
-"Android 맞춤법 검사기에 설정한 언어로 검사하고 틀린 단어에 밑줄을 표시합니"
-"다. 단어를 누르면 교정 후보가 보입니다."
+"Android 맞춤법 검사기에 설정한 언어로 검사하고 틀린 단어에 밑줄을 "
+"표시합니다. 단어를 누르면 교정 후보가 보입니다."
 
 #: ui/dialogs/settings-dialog.slint
 msgid ""
 "Underline misspelled words in messages you write, in your preferred "
 "languages from Settings. Tap a word for corrections."
 msgstr ""
-"설정의 선호 언어로 맞춤법을 검사하고 틀린 단어에 밑줄을 표시합니다. 단어를 누"
-"르면 교정 후보가 보입니다."
+"설정의 선호 언어로 맞춤법을 검사하고 틀린 단어에 밑줄을 표시합니다. 단어를 "
+"누르면 교정 후보가 보입니다."
 
 #: ui/dialogs/settings-dialog.slint
 msgid ""
 "Underline misspelled words in messages you write. Right-click a word for "
 "corrections and languages."
 msgstr ""
-"메일을 쓸 때 틀린 단어에 밑줄을 표시합니다. 단어를 마우스 오른쪽 버튼으로 눌"
-"러 교정 후보와 검사 언어를 확인하십시오."
+"메일을 쓸 때 틀린 단어에 밑줄을 표시합니다. 단어를 마우스 오른쪽 버튼으로 "
+"눌러 교정 후보와 검사 언어를 확인하십시오."
 
 #: ui/dialogs/settings-dialog.slint
 msgid ""
@@ -11196,24 +11157,24 @@ msgid ""
 "Closing the window hides Flectar Mail while mail continues syncing. Open "
 "Flectar Mail again to bring its window back."
 msgstr ""
-"창을 닫아도 메일 동기화는 계속합니다. 창을 다시 보려면 Flectar Mail을 여십시"
-"오."
+"창을 닫아도 메일 동기화는 계속합니다. 창을 다시 보려면 Flectar Mail을 "
+"여십시오."
 
 #: ui/dialogs/settings-dialog.slint
 msgid ""
 "Opens Flectar Mail when you sign in. It's also listed in your system's "
 "startup apps."
 msgstr ""
-"로그인하면 Flectar Mail을 엽니다. 시스템의 시작 앱 목록에서도 확인할 수 있습"
-"니다."
+"로그인하면 Flectar Mail을 엽니다. 시스템의 시작 앱 목록에서도 확인할 수 "
+"있습니다."
 
 #: ui/dialogs/settings-dialog.slint
 msgid ""
 "When Flectar Mail starts automatically, its window stays closed while mail "
 "syncs. Opening it yourself always shows the window."
 msgstr ""
-"자동으로 시작하면 창을 열지 않고 메일을 동기화합니다. 직접 실행하면 언제나 창"
-"을 표시합니다."
+"자동으로 시작하면 창을 열지 않고 메일을 동기화합니다. 직접 실행하면 언제나 "
+"창을 표시합니다."
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Email links in browsers and other apps open in Flectar Mail."
@@ -11250,16 +11211,15 @@ msgstr "macOS에서 변경 여부를 묻습니다."
 #: ui/dialogs/settings-dialog.slint
 msgid ""
 "Run the AppImage with --integrate, or add it with your AppImage manager."
-msgstr ""
-"--integrate 옵션으로 AppImage를 실행하거나 AppImage 관리자로 추가하십시오."
+msgstr "--integrate 옵션으로 AppImage를 실행하거나 AppImage 관리자로 추가하십시오."
 
 #: ui/dialogs/settings-dialog.slint
 msgid ""
 "Links fill in a new message for you to review; files are never attached from "
 "them."
 msgstr ""
-"링크의 내용으로 새 메일을 작성하면 보내기 전에 검토할 수 있습니다. 링크를 통"
-"해 파일을 첨부하지는 않습니다."
+"링크의 내용으로 새 메일을 작성하면 보내기 전에 검토할 수 있습니다. 링크를 "
+"통해 파일을 첨부하지는 않습니다."
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Make default"
@@ -11272,8 +11232,8 @@ msgstr "Windows에서 등록 해제"
 #: ui/dialogs/settings-dialog.slint
 msgid "How often to refresh when an instant provider update is unavailable."
 msgstr ""
-"메일 서비스의 실시간 업데이트를 사용할 수 없을 때 새 메일을 확인하는 간격입니"
-"다."
+"메일 서비스의 실시간 업데이트를 사용할 수 없을 때 새 메일을 확인하는 "
+"간격입니다."
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Choose which incoming messages can alert you."
@@ -11320,16 +11280,16 @@ msgid ""
 "Saving an attachment asks where to put it, starting in the folder your "
 "system suggests."
 msgstr ""
-"첨부 파일을 저장할 때마다 위치를 묻습니다. 처음에는 시스템이 제안한 폴더를 표"
-"시합니다."
+"첨부 파일을 저장할 때마다 위치를 묻습니다. 처음에는 시스템이 제안한 폴더를 "
+"표시합니다."
 
 #: ui/dialogs/settings-dialog.slint
 msgid ""
 "Keep your address book clean while still making frequent recipients easy to "
 "find."
 msgstr ""
-"주소록에 따로 저장하지 않아도 자주 메일을 보내는 사람을 쉽게 찾을 수 있습니"
-"다."
+"주소록에 따로 저장하지 않아도 자주 메일을 보내는 사람을 쉽게 찾을 수 "
+"있습니다."
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Remember people I email"
@@ -11364,8 +11324,8 @@ msgid ""
 "Include people emailed from any connected account. Turn off to keep learned "
 "recipients account-specific."
 msgstr ""
-"연결한 모든 계정에서 메일을 보낸 사람을 추천합니다. 끄면 해당 계정에서 메일"
-"을 보낸 사람만 추천합니다."
+"연결한 모든 계정에서 메일을 보낸 사람을 추천합니다. 끄면 해당 계정에서 "
+"메일을 보낸 사람만 추천합니다."
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Use suggestions when composing"
@@ -11376,8 +11336,8 @@ msgid ""
 "Include learned people in recipient autocomplete. Saved and CardDAV contacts "
 "are always available."
 msgstr ""
-"받는 사람 자동완성에 기억한 주소를 포함합니다. 저장한 연락처와 CardDAV 연락처"
-"는 항상 사용할 수 있습니다."
+"받는 사람 자동완성에 기억한 주소를 포함합니다. 저장한 연락처와 CardDAV "
+"연락처는 항상 사용할 수 있습니다."
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Suggested people"
@@ -11388,8 +11348,8 @@ msgid ""
 "People you email remain available as local suggestions and never sync to "
 "CardDAV. Clear them any time to restart learning."
 msgstr ""
-"메일을 보낸 사람은 이 기기에서만 추천하며 CardDAV와 동기화하지 않습니다. 목록"
-"을 지우면 이후 메일부터 다시 기억합니다."
+"메일을 보낸 사람은 이 기기에서만 추천하며 CardDAV와 동기화하지 않습니다. "
+"목록을 지우면 이후 메일부터 다시 기억합니다."
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Clear now"
@@ -11408,8 +11368,8 @@ msgid ""
 "Their mail goes to Spam when Flectar Mail receives it. Block a sender from "
 "the menu of one of their messages."
 msgstr ""
-"차단한 사람이 보낸 메일은 스팸함으로 이동합니다. 차단하려면 그 사람이 보낸 메"
-"일의 메뉴를 여십시오."
+"차단한 사람이 보낸 메일은 스팸함으로 이동합니다. 차단하려면 그 사람이 보낸 "
+"메일의 메뉴를 여십시오."
 
 #: ui/dialogs/settings-dialog.slint
 msgid "No one is blocked."
@@ -11429,9 +11389,9 @@ msgid ""
 "Where the server can run a rule, it does, so the rule works while Flectar "
 "Mail is closed. Other rules run while Flectar Mail is open."
 msgstr ""
-"새 메일이 받은편지함에 도착하면 위에서부터 규칙을 적용합니다. 서버가 지원하"
-"는 규칙은 앱을 닫아도 실행하며, 나머지는 Flectar Mail을 열어 둔 동안 실행합니"
-"다."
+"새 메일이 받은편지함에 도착하면 위에서부터 규칙을 적용합니다. 서버가 "
+"지원하는 규칙은 앱을 닫아도 실행하며, 나머지는 Flectar Mail을 열어 둔 동안 "
+"실행합니다."
 
 #: ui/dialogs/settings-dialog.slint
 msgid ""
@@ -11439,8 +11399,8 @@ msgid ""
 "rules there too, before that script, so they work while Flectar Mail is "
 "closed."
 msgstr ""
-"{} 서버에서 필터 스크립트 ‘{}’을 실행하고 있습니다. Flectar Mail 규칙을 이 스"
-"크립트보다 먼저 실행하면 앱을 닫아도 규칙을 적용합니다."
+"{} 서버에서 필터 스크립트 ‘{}’을 실행하고 있습니다. Flectar Mail 규칙을 이 "
+"스크립트보다 먼저 실행하면 앱을 닫아도 규칙을 적용합니다."
 
 #: ui/dialogs/settings-dialog.slint
 msgid ""
@@ -11467,8 +11427,8 @@ msgid ""
 "Gmail still runs filters Flectar Mail put there for {}. Google asks you to "
 "let Flectar Mail change Gmail settings again, so it can remove them."
 msgstr ""
-"Gmail은 Flectar Mail이 {} 계정에 추가한 필터를 계속 실행합니다. 필터를 제거하"
-"려면 Google에서 Gmail 설정 변경을 다시 허용하십시오."
+"Gmail은 Flectar Mail이 {} 계정에 추가한 필터를 계속 실행합니다. 필터를 "
+"제거하려면 Google에서 Gmail 설정 변경을 다시 허용하십시오."
 
 #: ui/dialogs/settings-dialog.slint
 msgid ""
@@ -11483,8 +11443,8 @@ msgid ""
 "Gmail can run some of these rules for {}, so they work while Flectar Mail is "
 "closed. Google asks you to let Flectar Mail change Gmail settings first."
 msgstr ""
-"Gmail에서 {} 계정의 일부 규칙을 실행하면 앱을 닫아도 작동합니다. 먼저 Google"
-"에서 Flectar Mail에 Gmail 설정 변경을 허용하십시오."
+"Gmail에서 {} 계정의 일부 규칙을 실행하면 앱을 닫아도 작동합니다. 먼저 "
+"Google에서 Flectar Mail에 Gmail 설정 변경을 허용하십시오."
 
 #: ui/dialogs/settings-dialog.slint
 msgid ""
@@ -11500,8 +11460,8 @@ msgid ""
 "The rules Flectar Mail put on the server for {} were changed elsewhere, so "
 "the rules here run while Flectar Mail is open."
 msgstr ""
-"다른 곳에서 Flectar Mail이 {} 서버에 추가한 규칙을 변경했습니다. 이 기기의 규"
-"칙은 Flectar Mail을 열어 둔 동안 실행합니다."
+"다른 곳에서 Flectar Mail이 {} 서버에 추가한 규칙을 변경했습니다. 이 기기의 "
+"규칙은 Flectar Mail을 열어 둔 동안 실행합니다."
 
 #: ui/dialogs/settings-dialog.slint
 msgid "The rules Flectar Mail put on the server for {} were changed elsewhere."
@@ -11514,8 +11474,8 @@ msgid ""
 "would then run them on that mail as well."
 msgstr ""
 "{} 계정의 Gmail 필터가 일부 메일을 받은편지함 밖으로 옮깁니다. Flectar Mail "
-"규칙도 Gmail에서 실행하면 앱을 닫아도 작동하며, 이미 옮긴 메일에도 적용합니"
-"다."
+"규칙도 Gmail에서 실행하면 앱을 닫아도 작동하며, 이미 옮긴 메일에도 "
+"적용합니다."
 
 #: ui/dialogs/settings-dialog.slint
 msgid ""
@@ -11523,9 +11483,9 @@ msgid ""
 "after them. Flectar Mail can run its rules on Outlook too, so they work "
 "while it's closed, but Outlook would then run them on that mail as well."
 msgstr ""
-"{} 계정의 Outlook 규칙이 일부 메일을 옮긴 뒤에도 다음 규칙을 계속 실행합니"
-"다. Flectar Mail 규칙도 Outlook에서 실행하면 앱을 닫아도 작동하며, 이미 옮긴 "
-"메일에도 적용합니다."
+"{} 계정의 Outlook 규칙이 일부 메일을 옮긴 뒤에도 다음 규칙을 계속 "
+"실행합니다. Flectar Mail 규칙도 Outlook에서 실행하면 앱을 닫아도 작동하며, "
+"이미 옮긴 메일에도 적용합니다."
 
 #: ui/dialogs/settings-dialog.slint
 msgid "The rules couldn't go to the server for {}. {}"
@@ -11558,8 +11518,8 @@ msgstr "아직 규칙이 없습니다. 새 메일은 도착한 폴더에 그대�
 #: ui/dialogs/settings-dialog.slint
 msgid "A folder or label it uses is gone. Edit the rule to choose another."
 msgstr ""
-"이 규칙에서 사용하던 폴더나 라벨이 사라졌습니다. 규칙을 편집해 다른 항목을 선"
-"택하십시오."
+"이 규칙에서 사용하던 폴더나 라벨이 사라졌습니다. 규칙을 편집해 다른 항목을 "
+"선택하십시오."
 
 #: ui/dialogs/settings-dialog.slint
 msgid "{} · On the server"
@@ -11637,8 +11597,8 @@ msgid ""
 "Group accounts as Personal or Work and identify them by color in the mail "
 "list."
 msgstr ""
-"계정을 개인용이나 업무용으로 묶으면 메일 목록에서 색상으로 구분할 수 있습니"
-"다."
+"계정을 개인용이나 업무용으로 묶으면 메일 목록에서 색상으로 구분할 수 "
+"있습니다."
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Add profile"
@@ -11784,8 +11744,8 @@ msgid ""
 "Shown instead of the address in the sidebar and lists. People you email "
 "don't see it."
 msgstr ""
-"사이드바와 목록에서 주소 대신 표시할 이름입니다. 메일을 받는 사람에게는 보이"
-"지 않습니다."
+"사이드바와 목록에서 주소 대신 표시할 이름입니다. 메일을 받는 사람에게는 "
+"보이지 않습니다."
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Mail history"
@@ -11796,8 +11756,8 @@ msgid ""
 "Download the full mailbox. Large accounts can take considerable time and "
 "storage."
 msgstr ""
-"사서함 전체를 다운로드합니다. 메일이 많으면 시간이 오래 걸리고 저장 공간도 많"
-"이 필요합니다."
+"사서함 전체를 다운로드합니다. 메일이 많으면 시간이 오래 걸리고 저장 공간도 "
+"많이 필요합니다."
 
 #: ui/dialogs/settings-dialog.slint
 msgid "How far back to download. Mail already stored on this device is kept."
@@ -11814,8 +11774,8 @@ msgid ""
 "Messages and their attachments up to 25 MB download ahead of time, to open "
 "them offline."
 msgstr ""
-"메일 본문과 25MB 이하의 첨부 파일을 미리 다운로드해 오프라인에서도 열 수 있습"
-"니다."
+"메일 본문과 25MB 이하의 첨부 파일을 미리 다운로드해 오프라인에서도 열 수 "
+"있습니다."
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Messages download ahead of time, and attachments when you open them."
@@ -11886,8 +11846,8 @@ msgid ""
 "Show and sync only the folders you subscribed to on the server, plus Inbox "
 "and the folders mail is filed into."
 msgstr ""
-"서버에서 구독한 폴더, 받은편지함, 메일을 분류해 넣는 폴더만 표시하고 동기화합"
-"니다."
+"서버에서 구독한 폴더, 받은편지함, 메일을 분류해 넣는 폴더만 표시하고 "
+"동기화합니다."
 
 #: ui/dialogs/settings-dialog.slint ui/folder-roles.slint
 msgid "Special folders"
@@ -11911,8 +11871,7 @@ msgstr "Flectar Mail은 서버에서 메일을 삭제하지 않습니다."
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Mail is removed after this time, or once deleted here."
-msgstr ""
-"선택한 기간이 지나거나 이 기기에서 메일을 삭제하면 서버에서도 삭제합니다."
+msgstr "선택한 기간이 지나거나 이 기기에서 메일을 삭제하면 서버에서도 삭제합니다."
 
 #: ui/dialogs/settings-dialog.slint
 msgid "This server removes mail as soon as it's downloaded."
@@ -11928,8 +11887,8 @@ msgid ""
 "Mail removed from the server is kept only on this device. Database snapshots "
 "in Storage include it."
 msgstr ""
-"서버에서 삭제한 메일은 이 기기에만 남습니다. 저장 공간 설정에서 만드는 데이터"
-"베이스 스냅샷에는 이 메일도 포함됩니다."
+"서버에서 삭제한 메일은 이 기기에만 남습니다. 저장 공간 설정에서 만드는 "
+"데이터베이스 스냅샷에는 이 메일도 포함됩니다."
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Which folders show in the sidebar and sync"
@@ -12011,8 +11970,8 @@ msgstr "이 기기에 직접 등록한 앱 키가 있습니다."
 msgid ""
 "Advanced: use your own Gmail or Microsoft app registration on this device."
 msgstr ""
-"고급 설정에서 직접 등록한 Gmail 또는 Microsoft 앱을 이 기기에 사용할 수 있습"
-"니다."
+"고급 설정에서 직접 등록한 Gmail 또는 Microsoft 앱을 이 기기에 사용할 수 "
+"있습니다."
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Advanced: use your own Microsoft app registration."
@@ -12025,8 +11984,8 @@ msgstr "직접 등록한 데스크톱 앱의 인증 정보를 설정했습니다
 #: ui/dialogs/settings-dialog.slint
 msgid "Advanced: use your own Gmail or Microsoft desktop app registration."
 msgstr ""
-"고급 설정에서 직접 등록한 Gmail 또는 Microsoft 데스크톱 앱을 사용할 수 있습니"
-"다."
+"고급 설정에서 직접 등록한 Gmail 또는 Microsoft 데스크톱 앱을 사용할 수 "
+"있습니다."
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Hide"
@@ -12073,8 +12032,8 @@ msgid ""
 "Mail you imported or moved to this device. It is kept only here, so export "
 "it to keep a copy elsewhere."
 msgstr ""
-"이 기기로 가져오거나 옮긴 메일은 여기에만 있습니다. 다른 곳에도 보관하려면 메"
-"일을 내보내세요."
+"이 기기로 가져오거나 옮긴 메일은 여기에만 있습니다. 다른 곳에도 보관하려면 "
+"메일을 내보내세요."
 
 #: ui/dialogs/settings-dialog.slint
 msgid "One message"
@@ -12100,8 +12059,8 @@ msgid ""
 "The snapshot contains private local mail and settings, but not passwords or "
 "OAuth tokens. Store it securely."
 msgstr ""
-"스냅샷에는 이 기기의 개인 메일과 설정이 들어 있습니다. 비밀번호와 OAuth 토큰"
-"은 제외합니다. 안전한 곳에 보관하세요."
+"스냅샷에는 이 기기의 개인 메일과 설정이 들어 있습니다. 비밀번호와 OAuth "
+"토큰은 제외합니다. 안전한 곳에 보관하세요."
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Export snapshot"
@@ -12119,16 +12078,16 @@ msgid_plural ""
 "Import accounts and mail from Thunderbird, K-9 Mail, mail files, or a "
 "backup, or export {n} connected accounts and your preferences."
 msgstr[0] ""
-"Thunderbird, K-9 Mail, 메일 파일 또는 백업에서 계정과 메일을 가져올 수 있습니"
-"다. 연결한 계정 {n}개와 환경설정을 내보낼 수도 있습니다."
+"Thunderbird, K-9 Mail, 메일 파일 또는 백업에서 계정과 메일을 가져올 수 "
+"있습니다. 연결한 계정 {n}개와 환경설정을 내보낼 수도 있습니다."
 
 #: ui/dialogs/settings-dialog.slint
 msgid ""
 "Passwords and OAuth tokens stay in the system keyring. A restored device "
 "asks you to sign in securely."
 msgstr ""
-"비밀번호와 OAuth 토큰은 시스템 키링에 보관합니다. 백업을 복원한 기기에서는 다"
-"시 로그인해야 합니다."
+"비밀번호와 OAuth 토큰은 시스템 키링에 보관합니다. 백업을 복원한 기기에서는 "
+"다시 로그인해야 합니다."
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Export"
@@ -12143,8 +12102,8 @@ msgid ""
 "Remove accounts, downloaded mail, calendars, contacts, preferences, and "
 "credentials from this device."
 msgstr ""
-"이 기기에서 계정, 다운로드한 메일, 캘린더, 연락처, 설정, 인증 정보를 제거합니"
-"다."
+"이 기기에서 계정, 다운로드한 메일, 캘린더, 연락처, 설정, 인증 정보를 "
+"제거합니다."
 
 #: ui/dialogs/settings-dialog.slint
 msgid ""
@@ -12159,8 +12118,8 @@ msgid ""
 "POP3 mail is stored only on this device. Nothing is deleted from Gmail, "
 "Outlook, or IMAP servers."
 msgstr ""
-"POP3 메일은 이 기기에만 있습니다. Gmail, Outlook, IMAP 서버의 데이터는 그대"
-"로 남습니다."
+"POP3 메일은 이 기기에만 있습니다. Gmail, Outlook, IMAP 서버의 데이터는 "
+"그대로 남습니다."
 
 #: ui/dialogs/settings-dialog.slint
 msgid "This does not delete anything from Gmail, Outlook, or your IMAP server."
@@ -12193,15 +12152,13 @@ msgstr "앱 아이콘에 읽지 않은 메일 수 표시"
 #: ui/dialogs/settings-dialog.slint
 msgid ""
 "Show how many unread messages are in your Inbox, on docks that show counts."
-msgstr ""
-"개수 표시를 지원하는 Dock에 받은편지함의 읽지 않은 메일 수를 표시합니다."
+msgstr "개수 표시를 지원하는 Dock에 받은편지함의 읽지 않은 메일 수를 표시합니다."
 
 #: ui/dialogs/settings-dialog.slint
 msgid ""
 "Show how many unread Important messages are in your Inbox, on docks that "
 "show counts."
-msgstr ""
-"개수 표시를 지원하는 Dock에 받은편지함의 읽지 않은 중요 메일 수를 표시합니다."
+msgstr "개수 표시를 지원하는 Dock에 받은편지함의 읽지 않은 중요 메일 수를 표시합니다."
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Show how many unread messages are in your Inbox."
@@ -12340,8 +12297,8 @@ msgid ""
 "Optional paid services from Flectar. Flectar Mail stays free and works "
 "without them."
 msgstr ""
-"Flectar의 유료 서비스는 선택 사항입니다. Flectar Mail은 이 서비스 없이도 무료"
-"로 사용할 수 있습니다."
+"Flectar의 유료 서비스는 선택 사항입니다. Flectar Mail은 이 서비스 없이도 "
+"무료로 사용할 수 있습니다."
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Flectar Mail, its makers, and its community."
@@ -12353,8 +12310,7 @@ msgstr "Flectar Mail 로고"
 
 #: ui/dialogs/settings-dialog.slint
 msgid "A native mail client for a calm, private inbox."
-msgstr ""
-"개인정보를 보호하고 메일에 집중할 수 있도록 만든 네이티브 메일 앱입니다."
+msgstr "개인정보를 보호하고 메일에 집중할 수 있도록 만든 네이티브 메일 앱입니다."
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Updates"
@@ -12417,8 +12373,8 @@ msgid ""
 "You agreed to this policy when you started Flectar Mail. Withdrawing consent "
 "closes the app until you agree again."
 msgstr ""
-"처음 앱을 실행할 때 이 방침에 동의했습니다. 동의를 철회하면 앱이 종료되며, 다"
-"시 사용하려면 동의해야 합니다."
+"처음 앱을 실행할 때 이 방침에 동의했습니다. 동의를 철회하면 앱이 종료되며, "
+"다시 사용하려면 동의해야 합니다."
 
 #: ui/dialogs/settings-dialog.slint
 msgid "License"
@@ -12432,8 +12388,7 @@ msgstr "AGPL-3.0-only."
 msgid ""
 "Flectar Mail is released under the GNU Affero General Public License v3.0 "
 "only."
-msgstr ""
-"Flectar Mail에는 GNU Affero General Public License 버전 3.0만 적용합니다."
+msgstr "Flectar Mail에는 GNU Affero General Public License 버전 3.0만 적용합니다."
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Third-party components retain their own licenses and notices."
@@ -12464,8 +12419,8 @@ msgid ""
 "Works with iCloud, Fastmail, Nextcloud, and standards-compliant CalDAV "
 "servers."
 msgstr ""
-"iCloud, Fastmail, Nextcloud 및 CalDAV 표준을 지원하는 서버를 연결할 수 있습니"
-"다."
+"iCloud, Fastmail, Nextcloud 및 CalDAV 표준을 지원하는 서버를 연결할 수 "
+"있습니다."
 
 #: ui/dialogs/settings-dialog.slint
 msgid "https://calendar.example.com/"
@@ -12475,8 +12430,7 @@ msgstr "https://calendar.example.com/"
 msgid ""
 "To sync one calendar, such as a shared mailbox's, enter that calendar's own "
 "address."
-msgstr ""
-"공유 사서함처럼 캘린더 하나만 동기화하려면 해당 캘린더의 주소를 입력하십시오."
+msgstr "공유 사서함처럼 캘린더 하나만 동기화하려면 해당 캘린더의 주소를 입력하십시오."
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Username"
@@ -12632,8 +12586,8 @@ msgid ""
 "Proton Bridge: use the local servers, ports and password shown in Bridge, "
 "and match its encryption settings."
 msgstr ""
-"Proton Bridge를 사용한다면 Bridge에 표시된 로컬 서버, 포트, 비밀번호를 입력하"
-"십시오. 암호화 방식도 Bridge 설정과 일치해야 합니다."
+"Proton Bridge를 사용한다면 Bridge에 표시된 로컬 서버, 포트, 비밀번호를 "
+"입력하십시오. 암호화 방식도 Bridge 설정과 일치해야 합니다."
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Save account"
@@ -12708,16 +12662,17 @@ msgid ""
 "and will be deleted. Mail and events on Gmail, Outlook, and IMAP servers "
 "will not be deleted."
 msgstr ""
-"이 기기로 가져오거나 옮긴 메일과 모든 POP3 계정의 메일은 여기에만 있으며 삭제"
-"하면 사라집니다. Gmail, Outlook, IMAP 서버의 메일과 일정은 그대로 남습니다."
+"이 기기로 가져오거나 옮긴 메일과 모든 POP3 계정의 메일은 여기에만 있으며 "
+"삭제하면 사라집니다. Gmail, Outlook, IMAP 서버의 메일과 일정은 그대로 "
+"남습니다."
 
 #: ui/dialogs/settings-dialog.slint
 msgid ""
 "POP3 mail is stored only on this device and will be deleted. Mail and events "
 "on Gmail, Outlook, and IMAP servers will not be deleted."
 msgstr ""
-"POP3 메일은 이 기기에만 있으며 삭제하면 사라집니다. Gmail, Outlook, IMAP 서버"
-"의 메일과 일정은 그대로 남습니다."
+"POP3 메일은 이 기기에만 있으며 삭제하면 사라집니다. Gmail, Outlook, IMAP "
+"서버의 메일과 일정은 그대로 남습니다."
 
 #: ui/dialogs/settings-dialog.slint
 msgid ""
@@ -12741,16 +12696,16 @@ msgid ""
 "Flectar Mail will stop and show the privacy consent screen the next time you "
 "open it."
 msgstr ""
-"Flectar Mail을 종료합니다. 다음에 앱을 열면 개인정보 처리 동의 화면이 나타납"
-"니다."
+"Flectar Mail을 종료합니다. 다음에 앱을 열면 개인정보 처리 동의 화면이 "
+"나타납니다."
 
 #: ui/dialogs/settings-dialog.slint
 msgid ""
 "Your local mail and settings stay on this device. You can delete them on the "
 "Storage page in Settings."
 msgstr ""
-"메일과 설정은 이 기기에 그대로 남습니다. 삭제하려면 설정에서 저장 공간을 여세"
-"요."
+"메일과 설정은 이 기기에 그대로 남습니다. 삭제하려면 설정에서 저장 공간을 "
+"여세요."
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Withdraw consent"
@@ -12788,8 +12743,8 @@ msgid_plural ""
 "Remove this account and its downloaded mail from this device, with the {n} "
 "shared mailboxes it opens."
 msgstr[0] ""
-"이 기기에서 계정과 다운로드한 메일을 삭제합니다. 이 계정으로 여는 공유 사서"
-"함 {n}개도 이 기기에서 제거합니다."
+"이 기기에서 계정과 다운로드한 메일을 삭제합니다. 이 계정으로 여는 공유 "
+"사서함 {n}개도 이 기기에서 제거합니다."
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Remove this account and its downloaded mail from this device."
@@ -12799,8 +12754,7 @@ msgstr "이 계정과 이 계정에서 다운로드한 메일을 이 기기에�
 msgid ""
 "This account's mail is stored only on this device. Export it first to keep a "
 "copy."
-msgstr ""
-"이 계정의 메일은 이 기기에만 있습니다. 사본을 보관하려면 먼저 내보내세요."
+msgstr "이 계정의 메일은 이 기기에만 있습니다. 사본을 보관하려면 먼저 내보내세요."
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Messages on the mail server will not be deleted."
@@ -12822,8 +12776,7 @@ msgstr "프로필을 삭제할까요?"
 msgid ""
 "Accounts assigned to this profile will return to their individual or "
 "generated account colors."
-msgstr ""
-"이 프로필에 속한 계정은 각 계정의 고유 색상이나 자동 색상을 다시 사용합니다."
+msgstr "이 프로필에 속한 계정은 각 계정의 고유 색상이나 자동 색상을 다시 사용합니다."
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Accounts and provider data are not changed."
@@ -12857,16 +12810,15 @@ msgstr "모든 기기의 동기화를 삭제할까요?"
 msgid ""
 "Removes your encrypted setup from the sync server and turns sync off on all "
 "your devices."
-msgstr ""
-"동기화 서버에서 암호화된 설정을 삭제하고 모든 기기에서 동기화를 끕니다."
+msgstr "동기화 서버에서 암호화된 설정을 삭제하고 모든 기기에서 동기화를 끕니다."
 
 #: ui/dialogs/settings-dialog.slint
 msgid ""
 "Each device keeps its own accounts and settings. Mail on your mail servers "
 "is not touched."
 msgstr ""
-"각 기기의 계정과 설정은 그대로 남습니다. 메일 서버에 있는 메일도 그대로 남습"
-"니다."
+"각 기기의 계정과 설정은 그대로 남습니다. 메일 서버에 있는 메일도 그대로 "
+"남습니다."
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Delete sync"
@@ -12886,31 +12838,31 @@ msgid ""
 "passwords, and remove Flectar Mail's access in each account's security "
 "settings."
 msgstr ""
-"이 기기에서 {}에 여전히 로그인한 상태일 수 있습니다. 기기를 잃어버렸거나 본"
-"인 기기가 아니면 해당 계정의 비밀번호를 변경하고 각 계정의 보안 설정에서 "
+"이 기기에서 {}에 여전히 로그인한 상태일 수 있습니다. 기기를 잃어버렸거나 "
+"본인 기기가 아니면 해당 계정의 비밀번호를 변경하고 각 계정의 보안 설정에서 "
 "Flectar Mail의 접근 권한을 해제하십시오."
 
 #: ui/dialogs/settings-dialog.slint
 msgid ""
 "Outlook needs your app key to sign in on this device. Save it to sign in."
 msgstr ""
-"이 기기에서 Outlook에 로그인하려면 앱 키가 필요합니다. 앱 키를 저장한 뒤 로그"
-"인하세요."
+"이 기기에서 Outlook에 로그인하려면 앱 키가 필요합니다. 앱 키를 저장한 뒤 "
+"로그인하세요."
 
 #: ui/dialogs/settings-dialog.slint
 msgid ""
 "Gmail needs your app keys to sign in on this device. Save them to sign in."
 msgstr ""
-"이 기기에서 Gmail에 로그인하려면 앱 키가 필요합니다. 앱 키를 저장한 뒤 로그인"
-"하세요."
+"이 기기에서 Gmail에 로그인하려면 앱 키가 필요합니다. 앱 키를 저장한 뒤 "
+"로그인하세요."
 
 #: ui/dialogs/settings-dialog.slint
 msgid ""
 "Gmail can’t sign in with Google in this copy of the app. To use this account "
 "here, remove it and add it again with a Google app password."
 msgstr ""
-"이 앱에서는 Google 로그인으로 Gmail을 연결할 수 없습니다. 이 계정을 삭제한 다"
-"음 Google 앱 비밀번호로 다시 추가하세요."
+"이 앱에서는 Google 로그인으로 Gmail을 연결할 수 없습니다. 이 계정을 삭제한 "
+"다음 Google 앱 비밀번호로 다시 추가하세요."
 
 #: ui/dialogs/unsubscribe-dialog.slint
 msgid "Could not unsubscribe"
@@ -12932,13 +12884,12 @@ msgstr "{} 구독을 해지할까요?"
 msgid ""
 "{} did not take the request. You can unsubscribe on its website instead."
 msgstr ""
-"{}에서 요청을 받아들이지 않았습니다. 해당 웹사이트에서 구독을 해지할 수 있습"
-"니다."
+"{}에서 요청을 받아들이지 않았습니다. 해당 웹사이트에서 구독을 해지할 수 "
+"있습니다."
 
 #: ui/dialogs/unsubscribe-dialog.slint
 msgid "Your request went to {}. It can take a few days for the mail to stop."
-msgstr ""
-"{}에 요청을 보냈습니다. 메일 발송이 중단되기까지 며칠 걸릴 수 있습니다."
+msgstr "{}에 요청을 보냈습니다. 메일 발송이 중단되기까지 며칠 걸릴 수 있습니다."
 
 #: ui/dialogs/unsubscribe-dialog.slint
 msgid "It can take a few days for the mail to stop."
@@ -13118,9 +13069,9 @@ msgid ""
 "folders in it are hidden too. A folder that doesn't sync is checked when you "
 "open it."
 msgstr ""
-"사이드바와 이동 목록에 표시할 폴더, 이 기기에서 동기화할 폴더를 선택하십시"
-"오. 폴더를 숨겨도 메일은 계속 내려받으며 하위 폴더도 함께 숨깁니다. 동기화를 "
-"끈 폴더는 열 때 새 메일을 확인합니다."
+"사이드바와 이동 목록에 표시할 폴더, 이 기기에서 동기화할 폴더를 "
+"선택하십시오. 폴더를 숨겨도 메일은 계속 내려받으며 하위 폴더도 함께 "
+"숨깁니다. 동기화를 끈 폴더는 열 때 새 메일을 확인합니다."
 
 #: ui/folder-visibility.slint
 msgid ""
@@ -13132,8 +13083,7 @@ msgstr ""
 
 #: ui/folder-visibility.slint
 msgid "Showing {} of {} folders. Type more to narrow them down."
-msgstr ""
-"표시한 폴더: {}개(검색 결과 {}개). 검색어를 더 입력해 범위를 좁히십시오."
+msgstr "표시한 폴더: {}개(검색 결과 {}개). 검색어를 더 입력해 범위를 좁히십시오."
 
 #: ui/link-services.slint
 msgid ""
@@ -13142,8 +13092,8 @@ msgid ""
 "Google Drive or OneDrive when that's on, and your Nextcloud or ownCloud "
 "server otherwise."
 msgstr ""
-"대용량 파일이나 링크로 공유할 파일은 클라우드에 올리고 메일에 링크를 넣습니"
-"다. 계정의 Google Drive나 OneDrive가 켜져 있으면 사용하고, 그 외에는 "
+"대용량 파일이나 링크로 공유할 파일은 클라우드에 올리고 메일에 링크를 "
+"넣습니다. 계정의 Google Drive나 OneDrive가 켜져 있으면 사용하고, 그 외에는 "
 "Nextcloud나 ownCloud를 사용합니다."
 
 #: ui/link-services.slint
@@ -13219,8 +13169,8 @@ msgid ""
 "Each Nextcloud or ownCloud link gets a password of its own, which the "
 "message leaves out for you to pass on another way."
 msgstr ""
-"Nextcloud와 ownCloud는 링크마다 별도의 비밀번호를 지정합니다. 비밀번호는 메일"
-"에 넣지 않으므로 다른 방법으로 전달하십시오."
+"Nextcloud와 ownCloud는 링크마다 별도의 비밀번호를 지정합니다. 비밀번호는 "
+"메일에 넣지 않으므로 다른 방법으로 전달하십시오."
 
 #: ui/mailbox-words.slint
 msgid "Inbox"
@@ -13325,8 +13275,7 @@ msgstr ""
 msgid ""
 "Many HTTP proxies only let web connections through, so mail servers may be "
 "refused."
-msgstr ""
-"많은 HTTP 프록시가 웹 연결만 허용하므로 메일 서버 연결을 거부할 수 있습니다."
+msgstr "많은 HTTP 프록시가 웹 연결만 허용하므로 메일 서버 연결을 거부할 수 있습니다."
 
 #: ui/network.slint
 msgid "User name, if the proxy asks for one"
@@ -13354,8 +13303,7 @@ msgstr "1에서 65535 사이의 포트 번호를 입력하십시오."
 
 #: ui/network.slint
 msgid "The proxy can't be reached. Check its server and port."
-msgstr ""
-"프록시에 연결할 수 없습니다. 프록시 서버 주소와 포트 번호를 확인하십시오."
+msgstr "프록시에 연결할 수 없습니다. 프록시 서버 주소와 포트 번호를 확인하십시오."
 
 #: ui/network.slint
 msgid "The proxy didn't answer in time."
@@ -13383,16 +13331,16 @@ msgid ""
 "The proxy didn't connect to your mail server. Many proxies only let web "
 "connections through."
 msgstr ""
-"프록시가 메일 서버에 연결하지 못했습니다. 웹 연결만 허용하는 프록시가 많습니"
-"다."
+"프록시가 메일 서버에 연결하지 못했습니다. 웹 연결만 허용하는 프록시가 "
+"많습니다."
 
 #: ui/network.slint
 msgid ""
 "The proxy's answer can't be read. Check that it's the kind of proxy chosen "
 "above."
 msgstr ""
-"프록시 응답을 읽을 수 없습니다. 위에서 선택한 프록시 종류가 맞는지 확인하십시"
-"오."
+"프록시 응답을 읽을 수 없습니다. 위에서 선택한 프록시 종류가 맞는지 "
+"확인하십시오."
 
 #: ui/network.slint
 msgid "Your mail server can't be reached through the proxy. {}"
@@ -13406,8 +13354,7 @@ msgstr "프록시를 통해 메일 서버에 연결할 수 없습니다."
 msgid ""
 "The password can't be saved, as the system's password storage isn't "
 "available."
-msgstr ""
-"시스템 비밀번호 저장소를 사용할 수 없어 비밀번호를 저장하지 못했습니다."
+msgstr "시스템 비밀번호 저장소를 사용할 수 없어 비밀번호를 저장하지 못했습니다."
 
 #: ui/network.slint
 msgid "The proxy settings can't be saved."
@@ -13434,8 +13381,8 @@ msgid ""
 "The proxy your system is set up with. Mail servers go through its SOCKS "
 "proxy only, as web proxies often refuse them."
 msgstr ""
-"시스템의 프록시 설정을 사용합니다. 웹 프록시는 메일 서버 연결을 거부하는 경우"
-"가 많아 메일 서버에는 SOCKS 프록시만 사용합니다."
+"시스템의 프록시 설정을 사용합니다. 웹 프록시는 메일 서버 연결을 거부하는 "
+"경우가 많아 메일 서버에는 SOCKS 프록시만 사용합니다."
 
 #: ui/network.slint
 msgid "Every connection goes straight to its server."
@@ -13472,16 +13419,16 @@ msgid ""
 "Separate names and addresses with commas. A name covers its subdomains. "
 "Servers on this computer never use the proxy."
 msgstr ""
-"서버 이름과 주소는 쉼표로 구분하십시오. 서버 이름을 입력하면 하위 도메인도 제"
-"외합니다. 이 컴퓨터에서 실행하는 서버에는 프록시를 사용하지 않습니다."
+"서버 이름과 주소는 쉼표로 구분하십시오. 서버 이름을 입력하면 하위 도메인도 "
+"제외합니다. 이 컴퓨터에서 실행하는 서버에는 프록시를 사용하지 않습니다."
 
 #: ui/network.slint
 msgid ""
 "An account can connect without a proxy, or through one of its own, along "
 "with its calendars, contacts and files."
 msgstr ""
-"계정별로 프록시를 끄거나 별도 프록시를 지정할 수 있습니다. 해당 계정의 캘린"
-"더, 연락처, 파일에도 같은 설정을 적용합니다."
+"계정별로 프록시를 끄거나 별도 프록시를 지정할 수 있습니다. 해당 계정의 "
+"캘린더, 연락처, 파일에도 같은 설정을 적용합니다."
 
 #: ui/network.slint
 msgid "The proxy above."
@@ -13524,8 +13471,8 @@ msgid ""
 "On a metered connection, such as mobile data or a hotspot, accounts still "
 "check for new mail, and messages and attachments download when you open them."
 msgstr ""
-"모바일 데이터나 핫스팟 같은 데이터 통신 연결에서도 새 메일은 계속 확인합니"
-"다. 메일 본문과 첨부 파일은 열 때 다운로드합니다."
+"모바일 데이터나 핫스팟 같은 데이터 통신 연결에서도 새 메일은 계속 "
+"확인합니다. 메일 본문과 첨부 파일은 열 때 다운로드합니다."
 
 #: ui/network.slint
 msgid "This connection is metered, so downloads wait."
@@ -13569,17 +13516,17 @@ msgid ""
 "Open a mailbox your organization shares with you, such as a team's address. "
 "It signs in with this account."
 msgstr ""
-"팀 이메일 주소처럼 조직에서 나와 공유하는 사서함을 엽니다. 이 계정으로 로그인"
-"합니다."
+"팀 이메일 주소처럼 조직에서 나와 공유하는 사서함을 엽니다. 이 계정으로 "
+"로그인합니다."
 
 #: ui/shared-mailboxes.slint
 msgid ""
 "This account needs Full Access to the mailbox, and Send As to send from it. "
 "New permissions can take up to an hour to apply."
 msgstr ""
-"사서함을 열려면 이 계정에 ‘모든 권한’이 필요합니다. 사서함 주소로 메일을 보내"
-"려면 ‘다른 이름으로 보내기’ 권한도 필요합니다. 새 권한을 적용하는 데 최대 한 "
-"시간이 걸릴 수 있습니다."
+"사서함을 열려면 이 계정에 ‘모든 권한’이 필요합니다. 사서함 주소로 메일을 "
+"보내려면 ‘다른 이름으로 보내기’ 권한도 필요합니다. 새 권한을 적용하는 데 "
+"최대 한 시간이 걸릴 수 있습니다."
 
 #: ui/shared-mailboxes.slint
 msgid "Adding…"
@@ -13612,8 +13559,7 @@ msgstr "번역 서비스가 사용 중입니다. 잠시 후 다시 시도하세�
 #: ui/translation.slint
 msgid ""
 "The translation service can't be reached. Check the connection and try again."
-msgstr ""
-"번역 서비스에 연결할 수 없습니다. 네트워크 연결을 확인하고 다시 시도하세요."
+msgstr "번역 서비스에 연결할 수 없습니다. 네트워크 연결을 확인하고 다시 시도하세요."
 
 #: ui/translation.slint
 msgid "This message is too long to translate."
@@ -13681,8 +13627,8 @@ msgid ""
 "sent until you translate a message, or ask for a language to be translated "
 "always."
 msgstr ""
-"선택한 서비스로 외국어 메일을 번역합니다. 직접 번역하거나 특정 언어를 항상 번"
-"역하도록 설정할 때만 메일 내용을 보냅니다."
+"선택한 서비스로 외국어 메일을 번역합니다. 직접 번역하거나 특정 언어를 항상 "
+"번역하도록 설정할 때만 메일 내용을 보냅니다."
 
 #: ui/translation.slint
 msgid "Service"
@@ -13699,9 +13645,9 @@ msgid ""
 "a paid key, DeepL keeps the text only as long as it needs to translate it "
 "and doesn't use it to improve its services."
 msgstr ""
-"DeepL은 API 키로 번역합니다. 무료 키 약관은 원문 보관을 허용하고, 메일에 흔"
-"히 포함되는 개인정보 전송을 금지합니다. 유료 키를 쓰면 DeepL은 번역에 필요한 "
-"동안만 원문을 보관하며 서비스 개선에 사용하지 않습니다."
+"DeepL은 API 키로 번역합니다. 무료 키 약관은 원문 보관을 허용하고, 메일에 "
+"흔히 포함되는 개인정보 전송을 금지합니다. 유료 키를 쓰면 DeepL은 번역에 "
+"필요한 동안만 원문을 보관하며 서비스 개선에 사용하지 않습니다."
 
 #: ui/translation.slint
 msgid ""
@@ -13764,8 +13710,8 @@ msgid ""
 "Show a bar above messages in languages you don't read. The language is found "
 "on this device."
 msgstr ""
-"읽지 않는 언어로 쓴 메일 위에 번역 제안을 표시합니다. 이 기기에서 메일의 언어"
-"를 감지합니다."
+"읽지 않는 언어로 쓴 메일 위에 번역 제안을 표시합니다. 이 기기에서 메일의 "
+"언어를 감지합니다."
 
 #: ui/translation.slint
 msgid "Always translated"
@@ -13834,8 +13780,7 @@ msgstr "연락처 내보내기…"
 #: ui/views/contacts-view.slint
 msgid ""
 "Suggested people stay local and separate until you save them as contacts."
-msgstr ""
-"추천 연락처는 주소록에 저장하기 전까지 이 기기의 추천 목록에만 남습니다."
+msgstr "추천 연락처는 주소록에 저장하기 전까지 이 기기의 추천 목록에만 남습니다."
 
 #: ui/views/contacts-view.slint
 msgid "Local contacts"
@@ -13858,8 +13803,8 @@ msgid ""
 "No suggested people yet. People you email can appear here for faster "
 "addressing."
 msgstr ""
-"아직 추천할 연락처가 없습니다. 메일을 보내면 다음에 주소를 쉽게 찾도록 여기"
-"에 표시합니다."
+"아직 추천할 연락처가 없습니다. 메일을 보내면 다음에 주소를 쉽게 찾도록 "
+"여기에 표시합니다."
 
 #: ui/views/contacts-view.slint
 msgid "No contacts yet. Create one or connect an address book."
@@ -13943,8 +13888,8 @@ msgstr "동기화하지 못했습니다: {}"
 msgid ""
 "This contact changed on the server. Choose which complete version to keep."
 msgstr ""
-"서버에서도 이 연락처를 변경했습니다. 내 연락처와 서버 연락처 중 어느 쪽을 통"
-"째로 유지할지 선택하십시오."
+"서버에서도 이 연락처를 변경했습니다. 내 연락처와 서버 연락처 중 어느 쪽을 "
+"통째로 유지할지 선택하십시오."
 
 #: ui/views/contacts-view.slint
 msgid "Keep my version"
@@ -14175,8 +14120,8 @@ msgstr ""
 #: ui/views/files-view.slint
 msgid "Images and text appear here. Other formats can be downloaded."
 msgstr ""
-"이미지와 텍스트는 여기에서 미리 볼 수 있습니다. 다른 형식은 다운로드할 수 있"
-"습니다."
+"이미지와 텍스트는 여기에서 미리 볼 수 있습니다. 다른 형식은 다운로드할 수 "
+"있습니다."
 
 #: ui/views/files-view.slint
 msgid "Clear displayed activity"
@@ -14287,8 +14232,8 @@ msgid ""
 "Destination folder path (for example /Documents). Leave empty for the "
 "current folder, or the root of another storage space."
 msgstr ""
-"대상 폴더 경로를 입력하십시오(예: /Documents). 비워 두면 현재 폴더를 사용하"
-"며, 다른 저장소에서는 최상위 폴더를 사용합니다."
+"대상 폴더 경로를 입력하십시오(예: /Documents). 비워 두면 현재 폴더를 "
+"사용하며, 다른 저장소에서는 최상위 폴더를 사용합니다."
 
 #: ui/views/files-view.slint
 msgid "Destination folder"
@@ -14300,8 +14245,7 @@ msgstr "이 서버에서 받는 사람을 식별하는 URL(프린시펄 URL)을 
 
 #: ui/views/files-view.slint
 msgid "Enter the recipient’s email or principal ID on this server."
-msgstr ""
-"이 서버에서 사용하는 받는 사람의 이메일 주소나 프린시펄 ID를 입력하십시오."
+msgstr "이 서버에서 사용하는 받는 사람의 이메일 주소나 프린시펄 ID를 입력하십시오."
 
 #: ui/views/files-view.slint
 msgid "Recipient"
@@ -14432,8 +14376,8 @@ msgid ""
 "Interrupted changes need review before retrying. Refresh storage and inspect "
 "the destination first."
 msgstr ""
-"중단된 작업을 다시 시도하려면 먼저 저장소를 새로 고치고 대상 위치를 확인하십"
-"시오."
+"중단된 작업을 다시 시도하려면 먼저 저장소를 새로 고치고 대상 위치를 "
+"확인하십시오."
 
 #: ui/views/files-view.slint
 msgid "Resume"
@@ -15052,8 +14996,7 @@ msgstr "Gmail로 계속"
 
 #: ui/views/onboarding-view.slint
 msgid "For Gmail with an app password, use Connect another provider."
-msgstr ""
-"Gmail 앱 비밀번호로 로그인하려면 ‘다른 메일 서비스 연결’을 선택하십시오."
+msgstr "Gmail 앱 비밀번호로 로그인하려면 ‘다른 메일 서비스 연결’을 선택하십시오."
 
 #: ui/views/onboarding-view.slint
 msgid "Continue with Outlook"
