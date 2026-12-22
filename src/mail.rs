@@ -3089,14 +3089,8 @@ impl CoreMailSource {
 
     pub async fn contact_destination(&self, account_id: i64) -> Result<Option<String>, String> {
         self.core
-            .list_addressbooks(Some(account_id))
+            .contact_destination(account_id)
             .await
-            .map(|books| {
-                books
-                    .into_iter()
-                    .find(|book| book.enabled && !book.read_only)
-                    .map(|book| book.display_name.unwrap_or(book.url))
-            })
             .map_err(|e| e.to_string())
     }
 

@@ -10910,6 +10910,14 @@ impl Core {
         Ok(())
     }
 
+    /// The name of the address book `save_contact` puts a new contact of this
+    /// account in, or none when it stays on this device.
+    pub async fn contact_destination(&self, account_id: i64) -> Result<Option<String>> {
+        self.db
+            .read(move |conn| repo::contact_entries::destination(conn, account_id))
+            .await
+    }
+
     /// Save a contact. A new contact, or a promoted suggestion, created for a
     /// single account is also uploaded to that account's address book.
     pub async fn save_contact(&self, record: ContactRecord) -> Result<ContactRecord> {

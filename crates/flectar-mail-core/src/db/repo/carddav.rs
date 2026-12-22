@@ -665,6 +665,23 @@ pub fn forget_object(conn: &Connection, object_id: i64) -> Result<()> {
     Ok(())
 }
 
+/// The address book a contact made on this device goes to, with its URL and
+/// its name: the account's default among those it syncs and may change.
+pub fn new_contact_book(
+    conn: &Connection,
+    account_id: i64,
+) -> Result<Option<(i64, String, Option<String>)>> {
+    Ok(conn
+        .query_row(
+            "SELECT id,url,display_name FROM carddav_addressbooks
+             WHERE account_id=?1 AND enabled=1 AND available=1 AND read_only=0
+             ORDER BY is_default DESC,id LIMIT 1",
+            [account_id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .optional()?)
+}
+
 /// Queue a local contact for upload to the account's default writable address
 /// book. Returns false when the account has none.
 pub fn attach_new_contact(conn: &Connection, account_id: i64, entry_id: i64) -> Result<bool> {
@@ -675,16 +692,7 @@ pub fn attach_new_contact(conn: &Connection, account_id: i64, entry_id: i64) -> 
     )? {
         return Ok(true);
     }
-    let book = conn
-        .query_row(
-            "SELECT id,url FROM carddav_addressbooks
-             WHERE account_id=?1 AND enabled=1 AND available=1 AND read_only=0
-             ORDER BY is_default DESC,id LIMIT 1",
-            [account_id],
-            |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)),
-        )
-        .optional()?;
-    let Some((book, url)) = book else {
+    let Some((book, url, _)) = new_contact_book(conn, account_id)? else {
         return Ok(false);
     };
     let document: String = conn.query_row(
