@@ -811,7 +811,7 @@ impl GpuEmailRenderer {
             .tiles
             .keys()
             .any(|index| !desired.clone().any(|wanted| wanted == *index));
-        self.region_dirty |= missing || stale;
+        self.region_dirty |= self.email.is_some() && (missing || stale);
         self.region_dirty
     }
 
@@ -1000,11 +1000,13 @@ impl GpuEmailRenderer {
         self.region_dirty = self.email.is_some();
     }
 
+    /// Without a message there is nothing to paint, wherever the pane scrolls.
     pub fn needs_repaint(&self) -> bool {
         let backend = self.backend.borrow();
-        let device_lost =
-            self.email.is_some() && self.tiles_generation != backend.device_generation;
-        !backend.suspended && (self.dirty || self.paint_dirty || self.region_dirty || device_lost)
+        let device_lost = self.tiles_generation != backend.device_generation;
+        self.email.is_some()
+            && !backend.suspended
+            && (self.dirty || self.paint_dirty || self.region_dirty || device_lost)
     }
 
     /// Configure automatic fitting for either renderer.

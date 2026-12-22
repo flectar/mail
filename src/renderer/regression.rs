@@ -603,6 +603,22 @@ fn scroll_steps_prioritize_visible_tiles_and_discard_obsolete_work() {
     assert_eq!(r.layout_count, layouts);
 }
 
+/// The pane still reports what it shows once its message is closed. A frame
+/// asked for then can't paint anything, so it must not lead to another one.
+#[test]
+fn a_closed_message_leaves_nothing_to_paint() {
+    let mut r = renderer(BODY);
+    assert!(r.set_visible_region(0.0, 900.0));
+    r.render_cpu_if_needed(520, 900, 1.0).unwrap();
+    r.clear();
+    for top in [0.0, 300.0] {
+        assert!(!r.set_visible_region(top, 900.0));
+        r.set_zoom(1.5);
+        assert!(r.render_cpu_if_needed(520, 900, 1.0).unwrap().is_none());
+        assert!(!r.needs_repaint());
+    }
+}
+
 #[derive(Default)]
 struct DeferredImages(std::sync::Mutex<Vec<(String, Box<dyn blitz_traits::net::NetHandler>)>>);
 impl blitz_traits::net::NetProvider for DeferredImages {
