@@ -32,6 +32,8 @@ slint::slint! {
             available-width: parent.width;
             mail-sidebar-collapsed: true;
             has-selected: true;
+            // The same width at which the app turns to one pane.
+            compact: root.width < 980px;
             compact-page: "message";
         }
     }
@@ -52,6 +54,10 @@ impl Platform for Headless {
     }
 }
 
+/// A wide window, and one that shows a single pane as on a phone.
+const WIDE: (u32, u32) = (1200, 600);
+const NARROW: (u32, u32) = (420, 700);
+
 /// How tall the body of a kept message is.
 const BODY: f32 = 6000.0;
 
@@ -68,7 +74,7 @@ struct Harness {
 impl Harness {
     /// The first message open, `aspect` times as tall as it is wide, and
     /// `kept` long ones kept open after it.
-    fn new(aspect: f32, kept: i32) -> Self {
+    fn new(size: (u32, u32), aspect: f32, kept: i32) -> Self {
         let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
         let clock = Rc::new(Cell::new(Duration::ZERO));
         slint::platform::set_platform(Box::new(Headless {
@@ -100,6 +106,8 @@ impl Harness {
         reader.set_thread_messages(ModelRc::new(VecModel::from(rows)));
         reader.set_email_content_aspect(aspect);
         ui.global::<EmailReader>().set_message_id(1);
+        ui.window()
+            .set_size(slint::PhysicalSize::new(size.0, size.1));
         ui.show().unwrap();
         let harness = Self {
             ui,
@@ -108,7 +116,7 @@ impl Harness {
             view,
             parts,
         };
-        harness.resize(1200, 600);
+        harness.resize(size);
         harness
     }
 
@@ -124,7 +132,7 @@ impl Harness {
         }
     }
 
-    fn resize(&self, width: u32, height: u32) {
+    fn resize(&self, (width, height): (u32, u32)) {
         self.ui
             .window()
             .set_size(slint::PhysicalSize::new(width, height));
@@ -167,13 +175,17 @@ impl Harness {
     }
 
     /// The kept message at `index`, whose body starts at `top`, has the part
-    /// on screen painted.
+    /// on screen painted, and nothing painted when none of it is.
     #[track_caller]
     fn assert_in_view(&self, index: i32, top: f32) {
         let (y, visible) = self.view.get();
         let start = (y - top).clamp(0.0, BODY);
         let end = (y + visible - top).clamp(0.0, BODY);
         let (at, height) = self.part(index);
+        if start == end {
+            assert_eq!(height, 0.0, "message {index} is out of view");
+            return;
+        }
         assert!(
             (at - start).abs() < 1.0 && (at + height - end).abs() < 1.0,
             "message {index} shows {start} to {end}, but {at} to {} is painted",
@@ -182,23 +194,32 @@ impl Harness {
     }
 }
 
-#[test]
-fn a_kept_message_is_painted_where_it_is_scrolled_to() {
-    let h = Harness::new(1.5, 1);
+/// Scroll through a message step by step, in one jump, and back.
+fn scroll_through(size: (u32, u32)) {
+    let h = Harness::new(size, 1.5, 1);
     let top = h.body_top(1);
-    // Step by step, in one jump, and back.
     for delta in [
         -100.0, -100.0, -400.0, -400.0, -400.0, -3000.0, 120.0, 2000.0, -20000.0, 60.0,
     ] {
         h.wheel(delta);
         h.assert_in_view(1, top);
-        assert!(h.part(1).1 > 0.0, "it fills the window");
+        assert!(h.part(1).1 > 0.0, "it is in view");
     }
 }
 
 #[test]
+fn a_kept_message_is_painted_where_it_is_scrolled_to() {
+    scroll_through(WIDE);
+}
+
+#[test]
+fn a_kept_message_is_painted_in_a_narrow_window() {
+    scroll_through(NARROW);
+}
+
+#[test]
 fn each_of_several_kept_messages_is_painted_where_it_is_in_view() {
-    let h = Harness::new(1.5, 3);
+    let h = Harness::new(WIDE, 1.5, 3);
     let tops = [1, 2, 3].map(|index| h.body_top(index));
     for delta in [0.0, -700.0, 5800.0, -300.0, 6100.0, 900.0] {
         h.wheel(delta);
@@ -210,32 +231,33 @@ fn each_of_several_kept_messages_is_painted_where_it_is_in_view() {
 
 #[test]
 fn a_kept_message_stays_painted_as_the_window_changes() {
-    let h = Harness::new(1.5, 1);
+    let h = Harness::new(WIDE, 1.5, 1);
     let top = h.body_top(1);
     h.wheel(-2000.0);
     h.assert_in_view(1, top);
-    h.resize(1200, 1000);
+    h.resize((1200, 1000));
     h.assert_in_view(1, top);
     assert!(h.part(1).1 > 600.0, "a taller window shows more");
 
     // The narrow window has a pane of its own. The open message above has
     // another height there, so its place is measured again.
-    h.resize(420, 700);
+    h.resize(NARROW);
     h.wheel(20000.0);
     let narrow = h.body_top(1);
     h.wheel(-1500.0);
     h.assert_in_view(1, narrow);
     assert!(h.part(1).0 > 0.0, "it is scrolled past its start");
 
-    h.resize(1200, 600);
+    h.resize(WIDE);
     h.wheel(-300.0);
     h.assert_in_view(1, top);
+    assert!(h.part(1).0 > 0.0, "it is still scrolled past its start");
 }
 
 #[test]
 fn a_kept_message_in_view_is_painted_after_coming_back_to_mail() {
     // Under a short message it is in view without scrolling.
-    let h = Harness::new(0.2, 1);
+    let h = Harness::new(WIDE, 0.2, 1);
     let before = h.part(1);
     assert!(before.0 == 0.0 && before.1 > 0.0, "it is in view");
     h.ui.set_mail(false);
