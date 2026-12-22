@@ -994,8 +994,7 @@ impl IClassFactory_Impl for Factory_Impl {
 
 /// The app icon an unpackaged copy's toasts show, written where the registry
 /// can point at it.
-const NOTIFICATION_ICON: &[u8] =
-    include_bytes!("../../resources/app-icon/flectar-mail-window.png");
+const NOTIFICATION_ICON: &[u8] = include_bytes!("../../resources/app-icon/flectar-mail-window.png");
 
 /// The current user's registration of an app id, where Windows looks for the
 /// name, icon and activator of an unpackaged app's notifications.
@@ -1315,6 +1314,9 @@ mod tests {
             app_model_id_key(PORTABLE_AUMID),
             r"Software\Classes\AppUserModelId\Flectar.FlectarMail.Portable"
         );
-        assert_ne!(guid_text(INSTALLED_ACTIVATOR), guid_text(PORTABLE_ACTIVATOR));
+        assert_ne!(
+            guid_text(INSTALLED_ACTIVATOR),
+            guid_text(PORTABLE_ACTIVATOR)
+        );
     }
 }
