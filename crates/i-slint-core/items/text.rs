@@ -1674,6 +1674,9 @@ impl Item for TextInput {
         _self_rc: &ItemRc,
         geometry: LogicalRect,
     ) -> LogicalRect {
+        if self.shows_nothing() {
+            return LogicalRect::new(geometry.origin, Default::default());
+        }
         geometry
     }
 
@@ -1903,9 +1906,13 @@ fn cursor_uses_selection_color() -> bool {
 }
 
 impl TextInput {
-    fn show_cursor(&self, window_adapter: &Rc<dyn WindowAdapter>) {
-        WindowInner::from_pub(window_adapter.window())
-            .set_cursor_blink_binding(&self.cursor_visible);
+    /// Shows the cursor and lets it blink. Only the input with the focus has one, also when the
+    /// application moves the cursor of another.
+    fn show_cursor(self: Pin<&Self>, window_adapter: &Rc<dyn WindowAdapter>) {
+        if self.has_focus() {
+            WindowInner::from_pub(window_adapter.window())
+                .set_cursor_blink_binding(&self.cursor_visible);
+        }
     }
 
     fn hide_cursor(&self) {
@@ -2143,6 +2150,21 @@ impl TextInput {
                 self.update_ime(window_adapter, self_rc);
             }
         }
+    }
+
+    /// Whether the blinking cursor is drawn now.
+    fn draws_cursor(self: Pin<&Self>) -> bool {
+        // Checked before `cursor_visible`, so the blink doesn't redraw an input without a cursor.
+        self.text_cursor_width().get() > 0 as Coord && self.cursor_visible() && self.enabled()
+    }
+
+    /// Whether nothing of the input shows, as when the application draws the text and the cursor
+    /// itself and keeps an input over them for typing and the input method.
+    fn shows_nothing(self: Pin<&Self>) -> bool {
+        self.color().is_transparent()
+            && self.selection_foreground_color().alpha() == 0
+            && self.selection_background_color().alpha() == 0
+            && self.text_cursor_width().get() <= 0 as Coord
     }
 
     fn update_ime(self: Pin<&Self>, window_adapter: &Rc<dyn WindowAdapter>, self_rc: &ItemRc) {
@@ -2555,7 +2577,7 @@ impl TextInput {
             let (selection_anchor_pos, selection_cursor_pos) = self.selection_anchor_and_cursor();
             let selection_range = selection_anchor_pos..selection_cursor_pos;
             let cursor_position = self.cursor_position(&text);
-            let cursor_visible = self.cursor_visible() && self.enabled();
+            let cursor_visible = self.draws_cursor();
             let cursor_position = if cursor_visible && selection_range.is_empty() {
                 Some(cursor_position)
             } else {

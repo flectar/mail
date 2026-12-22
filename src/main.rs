@@ -200,6 +200,7 @@ mod tall_surface_tests;
 mod text_links;
 mod text_size;
 mod theme;
+mod tile_rows;
 mod translation;
 mod tray;
 mod ui_dispatch;

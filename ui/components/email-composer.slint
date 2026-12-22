@@ -298,6 +298,13 @@ export component EmailComposer inherits Rectangle {
         ? root.signature-edited || root.subject != root.signature-saved-name
         : root.to != "" || root.cc != "" || root.bcc != ""
             || root.subject != "" || root.body != "" || root.attachments.length > 0 || root.quote != "";
+    private property <bool> has-selection: root.selection-start != root.selection-end;
+    // Copied for the footer and the toolbar rather than bound, as a binding to
+    // the text or its selection would repaint them with every letter.
+    private property <bool> footer-has-content;
+    private property <bool> toolbar-has-selection;
+    changed has-content => { root.footer-has-content = root.has-content; }
+    changed has-selection => { root.toolbar-has-selection = root.has-selection; }
     // Photos going out shrunk are sent once they are. A message needs someone to go to, not
     // text: a file or a subject alone is a message too, and sending asks about a missing subject.
     private property <bool> can-send: !root.sending && !root.shrinking-photos && !root.attaching-files && root.selected-account-id > 0
@@ -472,6 +479,8 @@ export component EmailComposer inherits Rectangle {
     // `changed` is not called for a starting value. BoundComposer publishes
     // its first layout once it has one.
     init => {
+        root.footer-has-content = root.has-content;
+        root.toolbar-has-selection = root.has-selection;
         if root.open {
             body-input.set-selection-offsets(root.selection-start, root.selection-end);
             root.take-opening-focus();
@@ -495,12 +504,7 @@ export component EmailComposer inherits Rectangle {
     }
     changed editor-width => { root.editor-layout-changed(); }
     changed editor-viewport-height => { root.editor-layout-changed(); }
-    // `restart` alone only re-arms a timer that has run before, so without
-    // `start` nothing drew the text scrolled into view.
-    changed editor-scroll-y => {
-        editor-scroll-layout-timer.start();
-        editor-scroll-layout-timer.restart();
-    }
+    changed editor-scroll-y => { root.editor-layout-changed(); }
     changed quote-expanded => { root.editor-layout-changed(); }
     changed quote-top => { root.editor-layout-changed(); }
     changed quote => { root.editor-layout-changed(); }
@@ -521,15 +525,6 @@ export component EmailComposer inherits Rectangle {
     changed accent-color => { root.editor-layout-changed(); }
     changed editor-caret-y => { root.reveal-editor-caret(); }
     changed editor-caret-height => { root.reveal-editor-caret(); }
-
-    editor-scroll-layout-timer := Timer {
-        interval: 1ms;
-        running: false;
-        triggered => {
-            self.stop();
-            root.editor-layout-changed();
-        }
-    }
 
     caret-timer := Timer {
         interval: 520ms;
@@ -740,7 +735,7 @@ export component EmailComposer inherits Rectangle {
             active-indent: root.active-indent;
             active-heading: root.active-heading;
             link-active: root.active-link-url != "";
-            can-link: root.selection-start != root.selection-end && !root.active-layout;
+            can-link: root.toolbar-has-selection && !root.active-layout;
             apply-format(kind) => { root.apply-format(kind); }
             insert-image => { root.insert-images(); }
             open-templates => { root.templates-open = true; }
@@ -794,15 +789,16 @@ export component EmailComposer inherits Rectangle {
                 horizontal-scrollbar-policy: always-off;
                 mouse-drag-pan-enabled: root.compact;
 
+                property <string> body-hint: @tr("Write your message…");
                 // Also the name of the text for screen readers, which would
-                // read it twice.
-                body-hint := Text {
+                // read it twice. A condition rather than `visible`, which
+                // would repaint the hint's place with every letter.
+                if root.body == "" && root.editor-preedit-text == "" : Text {
                     accessible-role: none;
                     x: 18px;
                     y: 16px;
                     width: body-scroll.visible-width - 36px;
-                    visible: root.body == "" && root.editor-preedit-text == "";
-                    text: @tr("Write your message…");
+                    text: body-scroll.body-hint;
                     color: root.muted-color;
                     font-size: TypeScale.body-large;
                     wrap: word-wrap;
@@ -814,6 +810,9 @@ export component EmailComposer inherits Rectangle {
                     width: root.editor-width;
                     height: tile.height * 1px;
                     source: tile.image;
+                    // Rows out of view aren't drawn, and would hold on to the
+                    // pixels of the tile before.
+                    changed source => { }
                     image-fit: fill;
                     image-rendering: smooth;
                     // The transparent TextInput below exposes the editable
@@ -829,7 +828,7 @@ export component EmailComposer inherits Rectangle {
                     width: root.editor-width;
                     height: root.editor-area-height;
                     text <=> root.body;
-                    accessible-label: body-hint.text;
+                    accessible-label: body-scroll.body-hint;
                     color: transparent;
                     selection-background-color: transparent;
                     selection-foreground-color: transparent;
@@ -1274,6 +1273,8 @@ export component EmailComposer inherits Rectangle {
                     width: root.editor-width;
                     height: tile.height * 1px;
                     source: tile.image;
+                    // Lets go of the last tile's pixels while out of view, too.
+                    changed source => { }
                     image-fit: fill;
                     image-rendering: smooth;
                     visible: root.quote-expanded;
@@ -1418,7 +1419,7 @@ export component EmailComposer inherits Rectangle {
             attachment-count: root.attachment-count;
             attachment-size: root.attachment-size;
             can-send: root.can-send;
-            has-content: root.has-content;
+            has-content: root.footer-has-content;
             sending: root.sending;
             shrinking-photos: root.shrinking-photos;
             attaching-files: root.attaching-files;

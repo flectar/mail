@@ -44,10 +44,15 @@ animations does, lasted only until then.
 Slint 1.19 blinks the text cursor for as long as an input has the focus. A draft
 left open kept waking the app twice a second to paint it.
 
+Slint 1.19 also repaints an input of which nothing shows. The composer draws its
+text and caret itself and keeps such an input over them, for typing and the
+input method. Each letter and each blink then painted the whole message area
+again.
+
 ## Sources and adaptation
 
 `crates/i-slint-core` is the published 1.19.1 archive, revision
-`5d235f5fbf237c74d18c1c6af4dd1821fe46acd0`, plus nine patches. The ninth is
+`5d235f5fbf237c74d18c1c6af4dd1821fe46acd0`, plus ten patches. The ninth is
 Slint's own change, the others are ours.
 
 `0001-keep-flings-with-reduced-motion.patch` lets a release fling as
@@ -113,6 +118,14 @@ edit or cursor move and leaves the cursor visible, as GTK does with
 [Slint #14855](https://github.com/slint-ui/slint/pull/14855), merged after
 1.19.1, without its tests.
 
+`0010-unseen-text-inputs.patch` lets the cursor blink in the input with the
+focus alone. In 1.19 it also started, and never stopped, when the application
+moved the cursor of another input. An input whose text, selection and cursor are
+all invisible gets an empty bounding rectangle. It isn't drawn, and the software
+renderer repaints nothing when it changes. The other renderers still draw a
+frame when its text does. The colors and the cursor width are still tracked, so
+it shows as soon as one of them does.
+
 `Cargo.toml.orig` is kept unchanged for provenance. The standalone lockfile is
 omitted, and the application lockfiles resolve the patched crate.
 
@@ -130,9 +143,9 @@ that their lockfiles resolve it locally for Slint 1.19.1.
 When a Slint release keeps flings with reduced motion, scrolls a `Flickable`
 for a drag near its edge, reports a reliable layer texture limit, places the
 Android text menu of read-only text, shows an image the application draws at
-the size it takes, lets the application choose its own motion preference and
-stops blinking the text cursor after a while, remove the vendored crate, this
-directory, the three manifest patches, the root workspace exclusion, the
-`.gitattributes` entry, the verifier, its CI step, and its paragraph in
-`THIRD_PARTY_NOTICES.md`. Then update the three lockfiles and
-`packaging/flatpak/cargo-sources.json`.
+the size it takes, lets the application choose its own motion preference, stops
+blinking the text cursor after a while and doesn't repaint an input of which
+nothing shows, remove the vendored crate, this directory, the three manifest
+patches, the root workspace exclusion, the `.gitattributes` entry, the
+verifier, its CI step, and its paragraph in `THIRD_PARTY_NOTICES.md`. Then
+update the three lockfiles and `packaging/flatpak/cargo-sources.json`.
