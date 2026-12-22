@@ -2227,6 +2227,9 @@ pub(crate) mod sent_tests;
 mod move_tests;
 
 #[cfg(test)]
+mod stand_in;
+
+#[cfg(test)]
 mod mark_folder_read_tests;
 #[cfg(test)]
 mod read_receipt_tests;

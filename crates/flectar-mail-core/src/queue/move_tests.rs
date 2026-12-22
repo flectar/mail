@@ -1,209 +1,10 @@
+use super::stand_in::{Mailboxes, Server, stored};
 use super::*;
 use crate::accounts::credentials::DevelopmentFileCredentialStore;
-use crate::models::{
-    ActionKind, ActionTarget, ConnectionSecurity, MailConnectionSettings, PerformActionArgs,
-};
+use crate::models::{ActionKind, ActionTarget, PerformActionArgs};
 use crate::{Core, config::Paths, db::testutil};
 use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex};
-use tokio::{
-    io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
-    net::TcpListener,
-};
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct Stored {
-    uid: u32,
-    message_id: String,
-    flags: Vec<String>,
-}
-
-fn stored(uid: u32, message_id: &str, flags: &[&str]) -> Stored {
-    Stored {
-        uid,
-        message_id: message_id.into(),
-        flags: flags.iter().map(|flag| flag.to_string()).collect(),
-    }
-}
-
-/// Mailboxes by name: the next UID and the messages. A next UID of 0 makes
-/// the server refuse the mailbox for now.
-type Mailboxes = BTreeMap<String, (u32, Vec<Stored>)>;
-
-/// A server that moves and flags messages. Its SEARCH matches loosely, as
-/// word-based server searches do, and returns every message.
-struct Server {
-    port: u16,
-    mailboxes: Arc<Mutex<Mailboxes>>,
-    task: tokio::task::JoinHandle<()>,
-}
-
-impl Server {
-    async fn start(mailboxes: Mailboxes) -> Self {
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let port = listener.local_addr().unwrap().port();
-        let mailboxes = Arc::new(Mutex::new(mailboxes));
-        let state = mailboxes.clone();
-        let task = tokio::spawn(async move {
-            loop {
-                let (tcp, _) = listener.accept().await.unwrap();
-                let mut stream = BufReader::new(tcp);
-                stream.write_all(b"* OK ready\r\n").await.unwrap();
-                let mut selected = String::new();
-                loop {
-                    let mut line = String::new();
-                    if stream.read_line(&mut line).await.unwrap() == 0 {
-                        break;
-                    }
-                    let (tag, command) = line.trim_end().split_once(' ').unwrap();
-                    if let Some(name) = command.strip_prefix("SELECT ") {
-                        let refusal = match state.lock().unwrap().get(name.trim_matches('"')) {
-                            None => Some("[NONEXISTENT] Unknown Mailbox"),
-                            Some((0, _)) => Some("[UNAVAILABLE] Try again later"),
-                            Some(_) => None,
-                        };
-                        if let Some(refusal) = refusal {
-                            let reply = format!("{tag} NO {refusal}\r\n");
-                            stream.write_all(reply.as_bytes()).await.unwrap();
-                            continue;
-                        }
-                    }
-                    if let Some((_, target)) = command
-                        .strip_prefix("UID MOVE ")
-                        .and_then(|rest| rest.split_once(' '))
-                        && state.lock().unwrap()[target.trim_matches('"')].0 == 0
-                    {
-                        let reply = format!("{tag} NO [NOPERM] Read-only mailbox\r\n");
-                        stream.write_all(reply.as_bytes()).await.unwrap();
-                        continue;
-                    }
-                    let response = respond(&mut state.lock().unwrap(), &mut selected, command);
-                    stream
-                        .write_all(format!("{response}{tag} OK done\r\n").as_bytes())
-                        .await
-                        .unwrap();
-                }
-            }
-        });
-        Self {
-            port,
-            mailboxes,
-            task,
-        }
-    }
-
-    async fn connect(&self) -> Session {
-        imap::connect_with_settings(
-            "127.0.0.1",
-            self.port,
-            imap::ImapCredentials::Password {
-                user: "me".into(),
-                password: "password".into(),
-            },
-            &MailConnectionSettings::new(ConnectionSecurity::None, ConnectionSecurity::None),
-        )
-        .await
-        .unwrap()
-    }
-
-    fn mailbox(&self, name: &str) -> Vec<Stored> {
-        self.mailboxes.lock().unwrap()[name].1.clone()
-    }
-}
-
-impl Drop for Server {
-    fn drop(&mut self) {
-        self.task.abort();
-    }
-}
-
-/// The untagged part of the reply to one command.
-fn respond(mailboxes: &mut Mailboxes, selected: &mut String, command: &str) -> String {
-    if command.starts_with("LOGIN ") {
-        String::new()
-    } else if command == "CAPABILITY" {
-        "* CAPABILITY IMAP4rev1 MOVE UIDPLUS\r\n".into()
-    } else if command.starts_with("LIST ") {
-        mailboxes
-            .keys()
-            .map(|name| format!("* LIST () \"/\" \"{name}\"\r\n"))
-            .collect()
-    } else if let Some(name) = command.strip_prefix("SELECT ") {
-        *selected = name.trim_matches('"').into();
-        let (next, messages) = &mailboxes[selected.as_str()];
-        format!(
-            "* {} EXISTS\r\n* OK [UIDVALIDITY 7] valid\r\n* OK [UIDNEXT {next}] next\r\n",
-            messages.len()
-        )
-    } else if command.starts_with("UID SEARCH HEADER Message-ID ") {
-        let uids = mailboxes[selected.as_str()]
-            .1
-            .iter()
-            .map(|message| format!(" {}", message.uid))
-            .collect::<String>();
-        format!("* SEARCH{uids}\r\n")
-    } else if command == "UID SEARCH ALL" {
-        let uids = mailboxes[selected.as_str()]
-            .1
-            .iter()
-            .map(|message| format!(" {}", message.uid))
-            .collect::<String>();
-        format!("* SEARCH{uids}\r\n")
-    } else if command == "EXPUNGE" {
-        let messages = &mut mailboxes.get_mut(selected.as_str()).unwrap().1;
-        messages.retain(|message| !message.flags.iter().any(|flag| flag == "\\Deleted"));
-        String::new()
-    } else if let Some(rest) = command.strip_prefix("UID FETCH ") {
-        let (set, _) = rest.split_once(' ').unwrap();
-        let messages = &mailboxes[selected.as_str()].1;
-        let mut out = String::new();
-        for (index, message) in messages.iter().enumerate() {
-            if set.split(',').any(|uid| uid == message.uid.to_string()) {
-                let header = format!(
-                    "Message-ID: <{}>\r\nSubject: Plans\r\n\r\n",
-                    message.message_id
-                );
-                out += &format!(
-                    "* {} FETCH (UID {} FLAGS ({}) BODY[HEADER.FIELDS (MESSAGE-ID SUBJECT)] {{{}}}\r\n{header})\r\n",
-                    index + 1,
-                    message.uid,
-                    message.flags.join(" "),
-                    header.len()
-                );
-            }
-        }
-        out
-    } else if let Some(rest) = command.strip_prefix("UID MOVE ") {
-        let (uid, target) = rest.split_once(' ').unwrap();
-        let source = &mut mailboxes.get_mut(selected.as_str()).unwrap().1;
-        let position = source
-            .iter()
-            .position(|message| message.uid.to_string() == uid)
-            .unwrap();
-        let mut message = source.remove(position);
-        let (next, messages) = mailboxes.get_mut(target.trim_matches('"')).unwrap();
-        message.uid = *next;
-        *next += 1;
-        messages.push(message);
-        String::new()
-    } else if let Some(rest) = command.strip_prefix("UID STORE ") {
-        let (uid, change) = rest.split_once(' ').unwrap();
-        let flag = change
-            .strip_prefix("+FLAGS.SILENT (")
-            .and_then(|flag| flag.strip_suffix(')'))
-            .unwrap();
-        let messages = &mut mailboxes.get_mut(selected.as_str()).unwrap().1;
-        for message in messages
-            .iter_mut()
-            .filter(|message| uid == "1:*" || message.uid.to_string() == uid)
-        {
-            message.flags.push(flag.into());
-        }
-        String::new()
-    } else {
-        panic!("unexpected command: {command}");
-    }
-}
+use std::sync::Arc;
 
 #[tokio::test]
 async fn undo_and_star_find_a_moved_message_before_its_mailbox_syncs() {
@@ -984,7 +785,7 @@ async fn a_draft_moves_on_this_device_only_if_the_server_has_no_mailbox_for_it()
         ("Trash".into(), (1, vec![])),
     ]))
     .await;
-    let before = server.mailboxes.lock().unwrap().clone();
+    let before = server.mailboxes();
     // Projects is a folder here that the server doesn't list.
     let unlisted = draft_with_message_id(&core, "projects@mail.example", 5).await;
     let refused = draft_with_message_id(&core, "plans@mail.example", 2).await;
@@ -998,7 +799,7 @@ async fn a_draft_moves_on_this_device_only_if_the_server_has_no_mailbox_for_it()
         trash_and_run(&core, &config, &mut session, refused).await,
         ("failed".into(), Some(2))
     );
-    assert_eq!(*server.mailboxes.lock().unwrap(), before);
+    assert_eq!(server.mailboxes(), before);
 }
 
 /// An account with Plans and Notes in its Trash, and Plans moved from there
@@ -1154,11 +955,9 @@ async fn empty_trash_fails_with_a_move_out_of_trash() {
 /// Trips in the Inbox, moved to Trash.
 async fn delete_trips(core: &Core, server: &Server) -> (i64, i64) {
     let inbox = (5, vec![stored(4, "trips@test.dev", &[])]);
-    server
-        .mailboxes
-        .lock()
-        .unwrap()
-        .insert("INBOX".into(), inbox);
+    server.change(|mailboxes| {
+        mailboxes.insert("INBOX".into(), inbox);
+    });
     let trips = core
         .db
         .write(|conn| {
