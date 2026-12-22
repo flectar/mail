@@ -422,6 +422,36 @@ mod tests {
     }
 
     #[test]
+    fn a_new_secret_leaves_the_sealed_file_alone() {
+        let directory = tempfile::tempdir().unwrap();
+        let keyring = Arc::new(Keyring::default());
+        portal_store(&directory, &keyring, &Portal::answering(&[Answer::Secret]))
+            .store(1, Slot::Password, "sealed")
+            .unwrap();
+        let before = std::fs::read(sealed_in(&directory)).unwrap();
+
+        let portal = Portal::answering(&[Answer::NewSecret]);
+        let store = portal_store(&directory, &keyring, &portal);
+        for error in [
+            store.load(1, Slot::Password).unwrap_err(),
+            store.store(2, Slot::Password, "new").unwrap_err(),
+        ] {
+            assert_eq!(
+                error.to_string(),
+                format!(
+                    "secure credential storage is unavailable: {} can't be opened with the secret \
+                     your desktop keyring gave. Unlock your keyring and start Flectar Mail again. \
+                     If that doesn't help, delete the file and sign in to your accounts again",
+                    sealed_in(&directory).display()
+                )
+            );
+        }
+        assert_eq!(portal.asked(), 1, "one prompt a session");
+        assert_eq!(std::fs::read(sealed_in(&directory)).unwrap(), before);
+        assert_eq!(keyring.get(2, Slot::Password), None);
+    }
+
+    #[test]
     fn without_a_secret_the_keyring_is_used_directly() {
         for answer in [Answer::NoPortal, Answer::Refused, Answer::Empty] {
             let directory = tempfile::tempdir().unwrap();

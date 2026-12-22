@@ -220,6 +220,10 @@ The Flatpak bundle from GitHub already has that access. Accounts kept in the
 keyring move into the sealed file the first time they are used once the portal
 gives a key, and leave the keyring.
 
+If your keyring is reset, the sealed file can no longer be opened. Delete
+`~/.var/app/com.flectar.mail/data/flectar-mail/credentials.sealed` and sign in
+to your accounts again.
+
 ### Desktop portal
 
 Linux desktop OAuth also opens the system browser through the desktop portal,
