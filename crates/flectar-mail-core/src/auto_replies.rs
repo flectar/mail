@@ -39,6 +39,7 @@ impl Core {
     /// for an IMAP account, whose server may keep them in a Sieve script.
     /// Other accounts' replies come with each sync.
     pub async fn check_auto_reply(&self, account_id: i64) -> Result<Option<AutoReply>> {
+        self.credentials.ask_again();
         let config = self
             .db
             .read(move |conn| repo::accounts::get_config(conn, account_id))
@@ -63,6 +64,7 @@ impl Core {
         allowed: Option<AutoReplyQuestion>,
         open_url: impl FnOnce(String) -> std::result::Result<(), String> + Send,
     ) -> Result<AutoReplySaved> {
+        self.credentials.ask_again();
         let (account, config, granted) = self
             .db
             .read(move |conn| {

@@ -4055,6 +4055,7 @@ impl ComposeSession {
         host.ui()
             .set_notice(UiMessage::plain("Attaching the original's files…"), false);
         self.count_attaching(true);
+        core.file_core().ask_for_credentials_again();
         let core = core.clone();
         let request: documents::DocumentFuture<FetchedFiles> = Box::pin(async move {
             let mut fetched = Vec::with_capacity(attachments.len());
