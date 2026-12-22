@@ -13,6 +13,10 @@ export component HideOnScroll inherits Rectangle {
     in property <length> bars-height: 0px;
     // The content's position, as a Flickable's content-y.
     in property <length> content-y;
+    // The reader can tell which individual moves are the user's, including
+    // a single scrollbar step. Lists with estimated heights call
+    // user-scrolled() for the gesture instead.
+    in-out property <bool> user-step: false;
     // While the content is this close to its top they stay, so that hiding
     // them never uncovers the room they keep above it.
     in property <length> keep-near-top: 0px;
@@ -76,14 +80,13 @@ export component HideOnScroll inherits Rectangle {
         let y = self.content-y;
         let step = y - root.last-y;
         root.last-y = y;
-        if !root.enabled || -y <= root.keep-near-top {
+        let near-top = -y <= root.keep-near-top;
+        if !root.enabled || near-top {
             root.hidden = false;
-            root.direction = 0;
-            root.steps = 0;
-            root.turn-y = y;
-            return;
         }
-        if !root.user-moving {
+        // Count a known scroll from where it started, even if it crossed
+        // the top margin in several frames instead of one.
+        if !root.enabled || (!root.user-step && (near-top || !root.user-moving)) {
             // Measures the user's next scroll from here.
             root.direction = 0;
             root.steps = 0;
@@ -104,8 +107,8 @@ export component HideOnScroll inherits Rectangle {
         // its content in a single step when it lays them out, as their real
         // heights differ, while the rows stay where they are. The user's
         // scrolling takes more steps than that.
-        if root.steps >= 2 && abs(y - root.turn-y) >= root.threshold {
-            root.hidden = direction == 1;
+        if (root.user-step || root.steps >= 2) && abs(y - root.turn-y) >= root.threshold {
+            root.hidden = direction == 1 && !near-top;
         }
     }
 }

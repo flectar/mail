@@ -39,6 +39,10 @@ impl Provider {
 pub enum AuthKind {
     Password,
     Oauth2,
+    /// The Kerberos sign-in the computer holds, which an Exchange account
+    /// signs in with as the principal in its user name (#809). Nothing
+    /// secret is kept.
+    Device,
 }
 
 /// The wire protocol an account uses for mail. Every synchronization,
@@ -155,6 +159,7 @@ impl AuthKind {
         match self {
             Self::Password => "password",
             Self::Oauth2 => "oauth2",
+            Self::Device => "device",
         }
     }
 
@@ -162,6 +167,7 @@ impl AuthKind {
         match value {
             "password" => Some(Self::Password),
             "oauth2" => Some(Self::Oauth2),
+            "device" => Some(Self::Device),
             _ => None,
         }
     }
@@ -2892,6 +2898,21 @@ pub struct AddExchangeOAuthArgs {
     pub connection: MailConnectionSettings,
 }
 
+/// An Exchange account that signs in with the Kerberos sign-in the
+/// computer holds (#809).
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AddExchangeDeviceArgs {
+    pub email: String,
+    pub display_name: Option<String>,
+    /// The address of its web services.
+    pub ews_url: String,
+    pub connection: MailConnectionSettings,
+    /// The principal it signs in as, such as `ana@CORP.EXAMPLE.COM`: the
+    /// one the computer offered.
+    pub principal: String,
+}
+
 /// What an account's mail export wrote.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -5431,7 +5452,7 @@ mod tests {
 
     #[test]
     fn auth_kind_roundtrip_rejects_unknown_values() {
-        for kind in [AuthKind::Password, AuthKind::Oauth2] {
+        for kind in [AuthKind::Password, AuthKind::Oauth2, AuthKind::Device] {
             assert_eq!(AuthKind::parse(kind.as_str()), Some(kind));
         }
         assert_eq!(AuthKind::parse("token"), None);

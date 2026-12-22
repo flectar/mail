@@ -12,8 +12,8 @@ use super::store::{Incoming, RecordId, body_hash, set_local_hash};
 use crate::db::repo;
 use crate::error::Result;
 use crate::models::{
-    AccountSettings, MailProfile, MailProtocol, PortableAccountConfig, Settings, Signature,
-    SignatureDefaults, clean_account_name,
+    AccountSettings, AuthKind, MailProfile, MailProtocol, PortableAccountConfig, Settings,
+    Signature, SignatureDefaults, clean_account_name,
 };
 use flectar_mail_sync_client::{Entry, Mirrored};
 use rusqlite::{Connection, OptionalExtension, params};
@@ -984,6 +984,16 @@ fn apply_put(
     }
 }
 
+/// Whether an account that signs in here as `here` takes the sign-in of
+/// `config` from another device: an Exchange account that signs in with the
+/// computer's Kerberos sign-in switches to the password entered on a device
+/// without one (#809), whose password arrives as a shared sign-in.
+fn takes_password(here: AuthKind, config: &PortableAccountConfig) -> bool {
+    here == AuthKind::Device
+        && config.auth_kind == AuthKind::Password
+        && config.mail_protocol == MailProtocol::Exchange
+}
+
 fn apply_account(
     conn: &Connection,
     settings: &mut Settings,
@@ -1050,14 +1060,16 @@ fn apply_account(
             let Some(current) = repo::accounts::get_config(conn, local_id)? else {
                 return Ok(Outcome::Ignored);
             };
-            if (current.provider, current.auth_kind, current.mail_protocol)
-                != (config.provider, config.auth_kind, config.mail_protocol)
+            if (current.provider, current.mail_protocol) != (config.provider, config.mail_protocol)
+                || !(current.auth_kind == config.auth_kind
+                    || takes_password(current.auth_kind, &config))
             {
                 tracing::warn!("a synced account changed protocol; keeping this device's");
                 return Ok(Outcome::Ignored);
             }
             let settings_json = merged_account_settings(&current.settings, &config.settings);
-            let reconnect = current.username != config.username
+            let reconnect = current.auth_kind != config.auth_kind
+                || current.username != config.username
                 || current.jmap_url != config.jmap_url
                 || current.ews_url != config.ews_url
                 || current.incoming_host != config.incoming_host
@@ -1068,7 +1080,7 @@ fn apply_account(
             conn.execute(
                 "UPDATE accounts SET display_name = ?1, username = ?2, jmap_url = ?3,
                         ews_url = ?4, incoming_host = ?5, incoming_port = ?6, smtp_host = ?7,
-                        smtp_port = ?8, settings_json = ?9, name = ?10
+                        smtp_port = ?8, settings_json = ?9, name = ?10, auth_kind = ?12
                  WHERE id = ?11",
                 params![
                     config.display_name,
@@ -1081,7 +1093,8 @@ fn apply_account(
                     config.smtp_port,
                     serde_json::to_string(&settings_json)?,
                     name,
-                    local_id
+                    local_id,
+                    config.auth_kind
                 ],
             )?;
             if reconnect {
@@ -1130,13 +1143,21 @@ fn apply_account(
                 },
                 &account_settings,
                 // Signed out until its password or sign-in arrives, or the
-                // user signs in here.
-                "needs_reauth",
+                // user signs in here. One that signs in with the computer's
+                // Kerberos sign-in tries this computer's at once.
+                if config.auth_kind == AuthKind::Device {
+                    "idle"
+                } else {
+                    "needs_reauth"
+                },
             )?;
             conn.execute(
                 "UPDATE accounts SET sync_id = ?1, name = ?2 WHERE id = ?3",
                 params![sync_id, name, local_id],
             )?;
+            if config.auth_kind == AuthKind::Device {
+                applied.follow_ups.push(FollowUp::RestartAccount(local_id));
+            }
             local_id
         }
     };
@@ -3199,6 +3220,134 @@ mod tests {
             repo::accounts::get(&conn, here).unwrap().unwrap().name,
             None
         );
+    }
+
+    /// An Exchange account that signs in with the computer's Kerberos
+    /// sign-in.
+    fn device_account(conn: &Connection, sync_id: &str) -> i64 {
+        let id = repo::accounts::insert(
+            conn,
+            &repo::accounts::NewAccount {
+                email: "ana@example.com",
+                display_name: None,
+                avatar_url: None,
+                provider: Provider::Generic,
+                auth_kind: AuthKind::Device,
+                mail_protocol: MailProtocol::Exchange,
+                username: "ana@CORP.EXAMPLE.COM",
+                jmap_url: "",
+                jmap_account_id: None,
+                ews_url: "https://mail.example.com/EWS/Exchange.asmx",
+                incoming_host: "",
+                incoming_port: 0,
+                smtp_host: "",
+                smtp_port: 0,
+            },
+            &testutil::account_settings(),
+        )
+        .unwrap();
+        conn.execute(
+            "UPDATE accounts SET sync_id = ?1 WHERE id = ?2",
+            params![sync_id, id],
+        )
+        .unwrap();
+        id
+    }
+
+    #[test]
+    fn an_account_signed_in_with_kerberos_arrives_ready_to_try_this_computers() {
+        let sync_id = "e5".repeat(16);
+        let id = sync_id_bytes(&sync_id).unwrap();
+        let there = testutil::conn();
+        let account = device_account(&there, &sync_id);
+        let config = repo::accounts::get_config(&there, account)
+            .unwrap()
+            .unwrap();
+        let body = account_body(&config, &Settings::default(), 0).unwrap();
+        assert_eq!(body["authKind"], "device");
+
+        let conn = testutil::conn();
+        let applied = apply_incoming(
+            &conn,
+            id,
+            Incoming {
+                previous: None,
+                next: Some(entry(ACCOUNT, body)),
+            },
+        );
+        let here: i64 = conn
+            .query_row(
+                "SELECT id FROM accounts WHERE sync_id = ?1",
+                params![sync_id],
+                |row| row.get(0),
+            )
+            .unwrap();
+        let account = repo::accounts::get(&conn, here).unwrap().unwrap();
+        // It tries this computer's sign-in at once, which a device without
+        // one turns into Sign-in required.
+        assert_eq!(
+            (account.auth_kind, account.sync_state.as_str()),
+            (AuthKind::Device, "idle")
+        );
+        assert!(
+            applied
+                .follow_ups
+                .iter()
+                .any(|follow_up| matches!(follow_up, FollowUp::RestartAccount(id) if *id == here)),
+            "{:?}",
+            applied.follow_ups
+        );
+    }
+
+    #[test]
+    fn an_account_signed_in_with_kerberos_takes_the_password_set_elsewhere() {
+        let sync_id = "e6".repeat(16);
+        let id = sync_id_bytes(&sync_id).unwrap();
+        let conn = testutil::conn();
+        let here = device_account(&conn, &sync_id);
+        let body = {
+            let config = repo::accounts::get_config(&conn, here).unwrap().unwrap();
+            account_body(&config, &Settings::default(), 0).unwrap()
+        };
+        // A device without the sign-in signed the account in with its
+        // password, and its user name.
+        let mut with_password = body.clone();
+        with_password["authKind"] = json!("password");
+        with_password["username"] = json!("CORP\\ana");
+        let applied = apply_incoming(
+            &conn,
+            id,
+            Incoming {
+                previous: Some(entry(ACCOUNT, body.clone())),
+                next: Some(entry(ACCOUNT, with_password.clone())),
+            },
+        );
+        assert!(
+            applied
+                .follow_ups
+                .iter()
+                .any(|follow_up| matches!(follow_up, FollowUp::RestartAccount(id) if *id == here)),
+            "{:?}",
+            applied.follow_ups
+        );
+        let config = repo::accounts::get_config(&conn, here).unwrap().unwrap();
+        assert_eq!(
+            (config.auth_kind, config.username.as_str()),
+            (AuthKind::Password, "CORP\\ana")
+        );
+
+        // An account that signs in with a password never switches to a
+        // computer's Kerberos sign-in from elsewhere.
+        apply_incoming(
+            &conn,
+            id,
+            Incoming {
+                previous: Some(entry(ACCOUNT, with_password)),
+                next: Some(entry(ACCOUNT, body)),
+            },
+        );
+        let config = repo::accounts::get_config(&conn, here).unwrap().unwrap();
+        assert_eq!(config.auth_kind, AuthKind::Password);
     }
 
     #[test]

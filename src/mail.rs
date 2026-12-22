@@ -3781,6 +3781,18 @@ impl CoreMailSource {
             .map_err(|error| error.to_string())
     }
 
+    /// Add an Exchange account that signs in with the Kerberos sign-in this
+    /// computer holds (#809).
+    pub async fn add_exchange_account_device(
+        &self,
+        args: flectar_mail_core::models::AddExchangeDeviceArgs,
+    ) -> Result<Account, String> {
+        self.core
+            .add_exchange_account_device(args)
+            .await
+            .map_err(|error| error.to_string())
+    }
+
     pub async fn start_oauth_with_calendar<F>(
         &self,
         provider: Provider,

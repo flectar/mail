@@ -1280,7 +1280,14 @@ async fn imap_credentials(ctx: &SyncCtx, config: &AccountConfig) -> Result<ImapC
             user: config.username.clone(),
             access_token: access_token(ctx, config).await?,
         }),
+        AuthKind::Device => Err(device_sign_in_is_exchange_only()),
     }
+}
+
+/// The error of a protocol that has no sign-in with the computer's Kerberos
+/// ticket, which only Exchange accounts use.
+pub(crate) fn device_sign_in_is_exchange_only() -> CoreError {
+    CoreError::Auth("only Exchange accounts sign in with the computer's Kerberos sign-in".into())
 }
 
 /// The account whose OAuth tokens `config` signs in with; see
