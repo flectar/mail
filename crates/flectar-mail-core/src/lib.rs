@@ -924,19 +924,26 @@ fn local_mail_has_no_server() -> CoreError {
     CoreError::Auth("mail kept on this device has no server to sign in to".into())
 }
 
-/// Apple answers a wrong password, a regular Apple Account password, or an
-/// alias username with a bare AUTHENTICATIONFAILED, which reads as a broken
-/// app. Lead with the app-specific password and full-address username iCloud
-/// needs, keeping the server's response for reference.
-fn explain_imap_sign_in(args: &AddPasswordAccountArgs, error: CoreError) -> CoreError {
-    match error {
-        CoreError::Auth(detail) if is_apple_mailbox(&args.email, &args.incoming_host) => {
-            CoreError::Auth(format!(
-                "iCloud needs an app-specific password from your Apple Account settings, not your Apple Account password, and your full iCloud email address as the username ({detail})"
-            ))
-        }
-        error => error,
-    }
+/// Apple, Yahoo and AOL answer the account's regular password, and Apple an
+/// alias username, with a bare AUTHENTICATIONFAILED, which reads as a broken
+/// app. Lead with the password and username they need, keeping the server's
+/// response for reference. Yahoo and AOL decide which accounts can create app
+/// passwords (help.yahoo.com/kb/SLN15241.html).
+fn explain_sign_in(args: &AddPasswordAccountArgs, error: CoreError) -> CoreError {
+    let CoreError::Auth(detail) = error else {
+        return error;
+    };
+    CoreError::Auth(if is_apple_mailbox(&args.email, &args.incoming_host) {
+        format!(
+            "iCloud needs an app-specific password from your Apple Account settings, not your Apple Account password, and your full iCloud email address as the username ({detail})"
+        )
+    } else if let Some(name) = yahoo_or_aol(&args.incoming_host) {
+        format!(
+            "{name} needs an app password from your {name} Account Security page, not your regular password. If that page doesn't offer one, {name} doesn't allow app passwords for your account ({detail})"
+        )
+    } else {
+        detail
+    })
 }
 
 /// The other common form of a mail username: the full address when the
@@ -996,6 +1003,16 @@ fn is_apple_mailbox(email: &str, host: &str) -> bool {
     }
     let host = host.trim_end_matches('.').to_ascii_lowercase();
     host == "mail.me.com" || host.ends_with(".mail.me.com")
+}
+
+/// The name of the provider when `host` is one of Yahoo's or AOL's mail
+/// servers. They serve other domains too, such as AOL's verizon.net, so the
+/// server tells and not the address. Yahoo Japan is another company.
+fn yahoo_or_aol(host: &str) -> Option<&'static str> {
+    let host = host.trim_end_matches('.').to_ascii_lowercase();
+    [(".mail.yahoo.com", "Yahoo"), (".aol.com", "AOL")]
+        .into_iter()
+        .find_map(|(servers, name)| host.ends_with(servers).then_some(name))
 }
 
 /// The account an OAuth sign-in for a new account ended with.
@@ -1190,8 +1207,8 @@ mod account_input_tests {
 }
 
 #[cfg(test)]
-mod apple_sign_in_guidance_tests {
-    use super::{explain_imap_sign_in, is_apple_mailbox};
+mod sign_in_guidance_tests {
+    use super::{explain_sign_in, is_apple_mailbox};
     use crate::error::CoreError;
     use crate::models::{
         AddPasswordAccountArgs, ConnectionSecurity, MailConnectionSettings, MailProtocol,
@@ -1244,7 +1261,7 @@ mod apple_sign_in_guidance_tests {
 
     #[test]
     fn apple_auth_rejection_names_the_app_specific_password() {
-        let message = explain_imap_sign_in(
+        let message = explain_sign_in(
             &args("user@mac.com", "imap.mail.me.com"),
             CoreError::Auth("imap login: no response".into()),
         )
@@ -1256,17 +1273,49 @@ mod apple_sign_in_guidance_tests {
     }
 
     #[test]
+    fn yahoo_and_aol_auth_rejections_name_the_app_password() {
+        for (host, name) in [
+            ("imap.mail.yahoo.com", "Yahoo"),
+            ("export.imap.mail.yahoo.com", "Yahoo"),
+            ("POP.MAIL.YAHOO.COM.", "Yahoo"),
+            ("imap.aol.com", "AOL"),
+            ("pop.aol.com", "AOL"),
+        ] {
+            let message = explain_sign_in(
+                &args("user@example.com", host),
+                CoreError::Auth("no response".into()),
+            )
+            .to_string();
+            assert_eq!(
+                message,
+                format!(
+                    "auth failed: {name} needs an app password from your {name} Account Security page, not your regular password. If that page doesn't offer one, {name} doesn't allow app passwords for your account (no response)"
+                )
+            );
+        }
+    }
+
+    #[test]
     fn other_sign_in_failures_pass_through_untouched() {
-        let network = CoreError::Imap("connect fail".into());
-        assert_eq!(
-            explain_imap_sign_in(&args("user@mac.com", "imap.mail.me.com"), network).to_string(),
-            "imap error: connect fail"
-        );
-        let other = CoreError::Auth("imap login: no response".into());
-        assert_eq!(
-            explain_imap_sign_in(&args("user@example.com", "imap.example.com"), other).to_string(),
-            "auth failed: imap login: no response"
-        );
+        for host in ["imap.mail.me.com", "imap.mail.yahoo.com"] {
+            let network = CoreError::Imap("connect fail".into());
+            assert_eq!(
+                explain_sign_in(&args("user@mac.com", host), network).to_string(),
+                "imap error: connect fail"
+            );
+        }
+        for host in [
+            "imap.example.com",
+            "imap.mail.yahoo.co.jp",
+            "imap.mail.yahoo.com.example",
+            "imap.notaol.com",
+        ] {
+            let other = CoreError::Auth("imap login: no response".into());
+            assert_eq!(
+                explain_sign_in(&args("user@yahoo.com", host), other).to_string(),
+                "auth failed: imap login: no response"
+            );
+        }
     }
 }
 
@@ -3204,7 +3253,7 @@ impl Core {
                 )
             })
             .await
-            .map_err(|error| explain_imap_sign_in(args, error))?;
+            .map_err(|error| explain_sign_in(args, error))?;
         let mailbox_result = imap::select(&mut session, "INBOX").await.map(|_| ());
         imap::logout(session).await;
         mailbox_result?;
@@ -3229,7 +3278,8 @@ impl Core {
         let probe = net::tls::check_key_exchange(checked, &args.connection.dhe_servers, || {
             sync::pop3::probe(&config, "")
         })
-        .await?;
+        .await
+        .map_err(|error| explain_sign_in(args, error))?;
         check_smtp(args, id).await?;
         Ok(probe)
     }
