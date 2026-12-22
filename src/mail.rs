@@ -20,9 +20,6 @@ use flectar_mail_core::{
         UnsubscribeOffer, UnsubscribeOutcome, View, normalized_workspace_list_pane_width, roles,
     },
 };
-#[cfg(test)]
-use pulldown_cmark::{Event, Tag, TagEnd};
-use pulldown_cmark::{Options, Parser, html};
 use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
@@ -4287,7 +4284,7 @@ impl CoreMailSource {
     }
 }
 
-fn compose_args(
+pub(crate) fn compose_args(
     message: ComposeMessage<'_>,
     require_recipient: bool,
 ) -> Result<SaveDraftArgs, String> {
@@ -4295,11 +4292,6 @@ fn compose_args(
     if require_recipient && recipients.is_empty() {
         return Err("enter at least one recipient".to_owned());
     }
-    let body_text = message.body.to_owned();
-    let body_html = message
-        .body_html
-        .map(str::to_owned)
-        .or_else(|| (!message.body.trim().is_empty()).then(|| markdown_to_html(message.body)));
     Ok(SaveDraftArgs {
         draft_id: message.draft_id,
         account_id: message.account_id,
@@ -4311,8 +4303,9 @@ fn compose_args(
         cc: parse_recipients(message.cc)?,
         bcc: parse_recipients(message.bcc)?,
         subject: message.subject.trim().to_owned(),
-        body_text,
-        body_html,
+        body_text: message.body.to_owned(),
+        // Plain text has none, and goes out without.
+        body_html: message.body_html.map(str::to_owned),
         mode: message.mode.to_owned(),
         in_reply_to_message_id: message.in_reply_to_message_id,
         in_reply_to_header: message.in_reply_to_header.map(str::to_owned),
@@ -5473,7 +5466,7 @@ fn detail_to_conversation_message(
 /// The HTML a message has of its own: not empty, and not its text in a `<pre>`,
 /// which is how the Gmail sync stores a message that has only text, so that it
 /// shows as plain-text mail from other accounts does.
-fn own_html<'a>(html: Option<&'a str>, text: Option<&str>) -> Option<&'a str> {
+pub(crate) fn own_html<'a>(html: Option<&'a str>, text: Option<&str>) -> Option<&'a str> {
     html.filter(|value| !value.trim().is_empty())
         .filter(|value| !text.is_some_and(|text| is_text_in_pre(value, text)))
 }
@@ -5584,10 +5577,6 @@ pub(crate) fn text_to_html_in(text: &str, right_to_left: bool) -> String {
     )
 }
 
-fn markdown_options() -> Options {
-    Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS | Options::ENABLE_SMART_PUNCTUATION
-}
-
 /// The files of a message that a forward, or a copy edited as new, carries:
 /// those the HTML it carries doesn't show, whatever their disposition says,
 /// and none inside a message among them, which that message carries (#257).
@@ -5599,59 +5588,6 @@ fn files_to_carry(
         .into_iter()
         .filter(|attachment| !(carries_html && attachment.in_body) && !attachment.inside_message)
         .collect()
-}
-
-/// Render the compose document to safe email HTML. CommonMark is the native
-/// editor format; sanitizing the generated fragment keeps manually typed HTML
-/// inert while retaining email-safe links, underline tags, and formatting.
-fn markdown_to_html(markdown: &str) -> String {
-    let mut fragment = String::new();
-    html::push_html(&mut fragment, Parser::new_ext(markdown, markdown_options()));
-    let fragment = flectar_mail_core::mime::sanitize_html(&fragment);
-    format!(
-        "<html><body style=\"margin:0;padding:0;font-family:Arial,sans-serif;font-size:14px;line-height:1.55;color:#202124\">{fragment}</body></html>"
-    )
-}
-
-/// Produce the text/plain MIME alternative without leaking CommonMark tokens
-/// such as `**` or link destinations into clients that prefer plain text.
-#[cfg(test)]
-fn markdown_to_plain_text(markdown: &str) -> String {
-    fn ensure_break(output: &mut String) {
-        if !output.ends_with('\n') {
-            output.push('\n');
-        }
-    }
-
-    let mut output = String::new();
-    for event in Parser::new_ext(markdown, markdown_options()) {
-        match event {
-            Event::Text(text)
-            | Event::Code(text)
-            | Event::InlineMath(text)
-            | Event::DisplayMath(text) => output.push_str(&text),
-            Event::SoftBreak | Event::HardBreak => ensure_break(&mut output),
-            Event::Rule => {
-                ensure_break(&mut output);
-                output.push_str("---\n");
-            }
-            Event::TaskListMarker(done) => output.push_str(if done { "[x] " } else { "[ ] " }),
-            Event::Start(Tag::Item) => output.push_str("• "),
-            Event::End(
-                TagEnd::Paragraph
-                | TagEnd::Heading(_)
-                | TagEnd::BlockQuote(_)
-                | TagEnd::CodeBlock
-                | TagEnd::Item,
-            ) => ensure_break(&mut output),
-            Event::Start(_)
-            | Event::End(_)
-            | Event::Html(_)
-            | Event::InlineHtml(_)
-            | Event::FootnoteReference(_) => {}
-        }
-    }
-    output.trim_end().to_owned()
 }
 
 /// Fixture rows with one stable id per fixture account, in first-seen order.
@@ -5689,12 +5625,13 @@ pub fn fixtures() -> Vec<EmailFixture> {
         email.to.clone_from(&data.selected_to);
         // Renderer tests need an HTML document; screenshots render the shared
         // demo-email.html instead. Build test HTML from the same rows.
-        email.html = markdown_to_html(&format!(
-            "# {}\n\n{}\n\n[Open message](https://{}) · [Flectar Mail](https://flectar.com)",
+        email.html = format!(
+            "<html><body><h1>{}</h1><p>{}</p><p><a href=\"https://{}\">Open message</a> · \
+             <a href=\"https://flectar.com\">Flectar Mail</a></p></body></html>",
             email.subject,
             email.preview,
             domain_from_address(&email.address).unwrap_or_default()
-        ));
+        );
     }
     data.emails
 }
@@ -5703,10 +5640,9 @@ pub fn fixtures() -> Vec<EmailFixture> {
 mod tests {
     use super::{
         ComposeMessage, MailTarget, SidebarBadges, compose_args, detail_to_message,
-        display_thread_subject,
-        files_to_carry, mailbox_entries, mailbox_entries_with_counts, markdown_to_html,
-        markdown_to_plain_text, message_summary_to_message, readable_message_html, recipients_line,
-        resolve_scope, server_only_folders, shown_times, sidebar_badges, summary_to_message,
+        display_thread_subject, files_to_carry, mailbox_entries, mailbox_entries_with_counts,
+        message_summary_to_message, readable_message_html, recipients_line, resolve_scope,
+        server_only_folders, shown_times, sidebar_badges, summary_to_message,
         unified_mailbox_entries, validated_startup_scope, with_local_mail,
     };
     use crate::mail_scope::{LabelKind, Scope, StandardMailbox};
@@ -6407,27 +6343,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn compose_markdown_generates_rich_and_plain_mime_bodies() {
-        let source = "Hello **Maya** — see [the plan](https://example.com).\n\n<u>Important</u>";
-        let html = markdown_to_html(source);
-        let plain = markdown_to_plain_text(source);
-
-        assert!(html.contains("<strong>Maya</strong>"));
-        assert!(html.contains("href=\"https://example.com\""));
-        assert!(html.contains("<u>Important</u>"));
-        assert_eq!(plain, "Hello Maya — see the plan.\nImportant");
-    }
-
-    #[test]
-    fn compose_html_strips_executable_markup() {
-        let html = markdown_to_html("Safe<script>alert('no')</script> text");
-
-        assert!(!html.contains("<script"));
-        assert!(!html.contains("alert('no')"));
-        assert!(html.contains("Safe"));
-    }
-
     /// A forward carries a message among the files whole, and not the files
     /// listed after it as that message's again (#257). An image the HTML it
     /// carries shows goes with that HTML.
@@ -6484,6 +6399,7 @@ mod tests {
         assert!(draft.to.is_empty());
         assert_eq!(draft.account_id, 7);
         assert_eq!(draft.body_text, "notes");
+        assert_eq!(draft.body_html, None);
         assert!(compose_args(message(), true).is_err());
     }
 
