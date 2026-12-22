@@ -136,6 +136,7 @@ const MIGRATIONS: &[Migration] = &[
     Migration::Plain(include_str!("migrations/109_pop3_retrieved_in.sql")),
     Migration::Plain(include_str!("migrations/110_gmail_history_threads.sql")),
     Migration::TableRebuild(include_str!("migrations/111_device_sign_in.sql")),
+    Migration::Plain(include_str!("migrations/112_gmail_refused_changes.sql")),
 ];
 pub const LATEST_VERSION: i64 = MIGRATIONS.len() as i64;
 
@@ -3456,5 +3457,48 @@ mod tests {
             })
             .unwrap();
         assert_eq!(left, 0);
+    }
+
+    #[test]
+    fn upgrade_reads_again_what_gmail_refused_to_change() {
+        let mut conn = staged(111);
+        seed_mail_graph(&conn);
+        conn.execute_batch(
+            "INSERT INTO accounts (
+                id, email, provider, auth_kind, mail_protocol, username, incoming_host,
+                incoming_port, smtp_host, smtp_port, created_at, settings_json
+             ) VALUES (2, 'me@gmail.example', 'gmail', 'oauth2', 'gmail', 'me', '', 0, '', 0, 0, '{}');
+             INSERT INTO messages (id, account_id, gm_msgid, gm_thrid, date) VALUES
+               (11, 2, 'moved', 't1', 1),
+               (12, 2, 'starred', 't1', 1),
+               (13, 2, 'read', 't2', 1),
+               (14, 2, 'done', 't3', 1),
+               (15, 2, 'draft', 't4', 1),
+               (16, 2, 'waiting', 't5', 1);
+             INSERT INTO gmail_history_threads (account_id, thread_id, added)
+               VALUES (2, 't2', '[\"new\"]');
+             UPDATE messages SET gm_thrid = 'imap' WHERE id = 1;
+             INSERT INTO pending_actions (account_id, kind, message_id, state, created_at) VALUES
+               (2, 'move', 11, 'failed', 1),
+               (2, 'star', 12, 'failed', 1),
+               (2, 'mark_read', 13, 'failed', 1),
+               (2, 'move', 14, 'done', 1),
+               (2, 'save_draft', 15, 'failed', 1),
+               (2, 'move', 16, 'pending', 1),
+               (2, 'empty_trash', NULL, 'failed', 1),
+               (1, 'move', 1, 'failed', 1);",
+        )
+        .unwrap();
+        upgrade_to(&mut conn, 112).unwrap();
+        let listed = crate::db::repo::gmail::history_threads(&conn, 2).unwrap();
+        assert_eq!(
+            listed,
+            [
+                ("t1".to_owned(), vec![]),
+                ("t2".to_owned(), vec!["new".to_owned()]),
+            ]
+        );
+        let elsewhere = crate::db::repo::gmail::history_threads(&conn, 1).unwrap();
+        assert!(elsewhere.is_empty(), "{elsewhere:?}");
     }
 }
