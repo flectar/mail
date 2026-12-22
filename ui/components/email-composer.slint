@@ -252,6 +252,9 @@ export component EmailComposer inherits Rectangle {
     private property <int> font-selection-start: 0;
     private property <int> font-selection-end: 0;
     private property <bool> caret-visible: true;
+    // As with Slint's text cursor, the caret shows while the user types, then
+    // blinks for ten seconds and stays.
+    private property <int> caret-blinks-left;
     private property <string> pending-key-text: "";
     private property <bool> ime-edit-pending: false;
     private property <length> input-caret-x: 0px;
@@ -530,8 +533,19 @@ export component EmailComposer inherits Rectangle {
 
     caret-timer := Timer {
         interval: 520ms;
-        running: root.open && body-input.has-focus;
-        triggered => { root.caret-visible = !root.caret-visible; }
+        running: root.open && body-input.has-focus && root.caret-blinks-left > 0;
+        triggered => {
+            root.caret-blinks-left -= 1;
+            root.caret-visible = root.caret-blinks-left == 0 || !root.caret-visible;
+        }
+    }
+
+    function show-caret() {
+        root.caret-visible = true;
+        root.caret-blinks-left = 19;
+        if (root.open && body-input.has-focus) {
+            caret-timer.restart();
+        }
     }
 
     private property <bool> framed: !root.compact && !root.windowed;
@@ -825,6 +839,7 @@ export component EmailComposer inherits Rectangle {
                     enabled: !root.sending;
                     wrap: word-wrap;
                     page-height: body-scroll.visible-height;
+                    changed has-focus => { root.show-caret(); }
                     edited => {
                         root.body = self.text;
                         root.body-edited(
@@ -971,7 +986,7 @@ export component EmailComposer inherits Rectangle {
                     cursor-position-changed(position) => {
                         root.input-caret-x = position.x;
                         root.input-caret-y = position.y;
-                        root.caret-visible = true;
+                        root.show-caret();
                         // Only a focused proxy moves the caret for the user.
                         // Unfocused it follows the document, and a new window's
                         // would report the start as where the user is typing.

@@ -41,11 +41,16 @@ system's at startup. On Windows and Android it sets it again whenever a window
 gains focus. A choice the application made for itself, as Flectar Mail's No
 animations does, lasted only until then.
 
+Slint 1.19 blinks the text cursor for as long as an input has the focus. A draft
+left open kept waking the app twice a second to paint it.
+
 ## Sources and adaptation
 
 `crates/i-slint-core` is the published 1.19.1 archive, revision
-`5d235f5fbf237c74d18c1c6af4dd1821fe46acd0`, plus eight patches, which are
-ours. `0001-keep-flings-with-reduced-motion.patch` lets a release fling as
+`5d235f5fbf237c74d18c1c6af4dd1821fe46acd0`, plus nine patches. The ninth is
+Slint's own change, the others are ours.
+
+`0001-keep-flings-with-reduced-motion.patch` lets a release fling as
 usual while motion is reduced. What stays reduced is the decoration around it.
 An axis dragged past its edge goes back at once instead of springing, while the
 other axis can still fling. A fling stops at the edge instead of bouncing.
@@ -102,6 +107,12 @@ scrolling follow it. The backend still records what the system reports, and
 `None` follows that again, as an application's own setting and
 `gtk_settings_reset_property()` work in GTK.
 
+`0009-cursor-blink-timeout.patch` stops the blinking ten seconds after the last
+edit or cursor move and leaves the cursor visible, as GTK does with
+`gtk-cursor-blink-timeout`. It is adapted from
+[Slint #14855](https://github.com/slint-ui/slint/pull/14855), merged after
+1.19.1, without its tests.
+
 `Cargo.toml.orig` is kept unchanged for provenance. The standalone lockfile is
 omitted, and the application lockfiles resolve the patched crate.
 
@@ -116,11 +127,12 @@ applies the patches, and compares every file with the vendored crate. It also
 checks that the root, Android and OpenHarmony workspaces patch the crate and
 that their lockfiles resolve it locally for Slint 1.19.1.
 
-When a Slint release keeps flings with reduced motion, scrolls a `Flickable` for
-a drag near its edge, reports a reliable layer texture limit, places the
+When a Slint release keeps flings with reduced motion, scrolls a `Flickable`
+for a drag near its edge, reports a reliable layer texture limit, places the
 Android text menu of read-only text, shows an image the application draws at
-the size it takes and lets the application choose its own motion preference,
-remove the vendored crate, this directory,
-the three manifest patches, the root workspace exclusion, the `.gitattributes`
-entry, the verifier, its CI step, and its paragraph in `THIRD_PARTY_NOTICES.md`.
-Then update the three lockfiles and `packaging/flatpak/cargo-sources.json`.
+the size it takes, lets the application choose its own motion preference and
+stops blinking the text cursor after a while, remove the vendored crate, this
+directory, the three manifest patches, the root workspace exclusion, the
+`.gitattributes` entry, the verifier, its CI step, and its paragraph in
+`THIRD_PARTY_NOTICES.md`. Then update the three lockfiles and
+`packaging/flatpak/cargo-sources.json`.
