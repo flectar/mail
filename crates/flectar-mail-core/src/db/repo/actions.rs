@@ -1,6 +1,7 @@
 use crate::error::Result;
 use crate::models::now_ms;
 use rusqlite::{Connection, OptionalExtension, Row, params};
+use std::collections::{HashMap, HashSet};
 
 use super::parse_json_column;
 
@@ -43,6 +44,9 @@ pub(super) const COPYING_FROM_TRASH: &str = "(t.stage IN ('fetch', 'upload')
          OR EXISTS (SELECT 1 FROM message_folders mf JOIN folders f ON f.id = mf.folder_id
                     WHERE mf.message_id = m.id AND f.role = 'trash')))";
 
+/// SQL for the accounts whose Empty Trash picks what it deletes.
+const JMAP_ACCOUNTS: &str = "(SELECT id FROM accounts WHERE mail_protocol = 'jmap')";
+
 /// Why Empty Trash ends when mail goes to Trash while it waits.
 pub const TRASH_GREW: &str =
     "mail was moved to Trash before it was emptied. Empty Trash again to delete everything in it";
@@ -53,15 +57,19 @@ pub const TRASH_GREW: &str =
 /// Trash waits (#1336). It waits for a move queued after it too, as that
 /// message left Trash here before Trash was emptied. Only moves `mv` that
 /// meet the SQL condition `moves` count.
+///
+/// JMAP deletes message by message, so there Empty Trash leaves such mail
+/// alone instead (see [`filed_since`]).
 fn leaving_trash_sql(account: &str, moves: &str) -> String {
     format!(
-        "(EXISTS (SELECT 1 FROM pending_actions mv
+        "({account} NOT IN {JMAP_ACCOUNTS} AND (
+          EXISTS (SELECT 1 FROM pending_actions mv
                   JOIN folders f ON f.id = json_extract(mv.payload, '$.srcFolderId')
                   WHERE mv.account_id = {account} AND {moves}
                     AND mv.kind IN ('archive', 'unarchive', 'trash', 'spam', 'not_spam', 'move')
                     AND f.role = 'trash')
           OR EXISTS (SELECT 1 FROM mail_transfers t JOIN messages m ON m.id = t.source_message_id
-                     WHERE t.source_account_id = {account} AND {COPYING_FROM_TRASH}))"
+                     WHERE t.source_account_id = {account} AND {COPYING_FROM_TRASH})))"
     )
 }
 
@@ -131,6 +139,18 @@ pub fn enqueue(
         ],
     )?;
     Ok(conn.last_insert_rowid())
+}
+
+/// Queue emptying `account_id`'s Trash. One that still waits makes way, as it
+/// goes before what was thrown away since.
+pub fn enqueue_empty_trash(conn: &Connection, account_id: i64, folder_id: i64) -> Result<i64> {
+    conn.execute(
+        "UPDATE pending_actions SET state = 'cancelled', finished_at = ?2
+         WHERE account_id = ?1 AND kind = 'empty_trash' AND state = 'pending'",
+        params![account_id, now_ms()],
+    )?;
+    let payload = serde_json::json!({ "folderId": folder_id });
+    enqueue(conn, account_id, "empty_trash", None, None, &payload, None)
 }
 
 /// Due actions for one account, oldest first.
@@ -644,8 +664,11 @@ pub(super) fn fail_empty_trash(
     error: Option<&str>,
 ) -> Result<()> {
     conn.execute(
-        "UPDATE pending_actions SET state = 'failed', last_error = ?2, finished_at = ?3
-         WHERE account_id = ?1 AND kind = 'empty_trash' AND state = 'pending'",
+        &format!(
+            "UPDATE pending_actions SET state = 'failed', last_error = ?2, finished_at = ?3
+             WHERE account_id = ?1 AND kind = 'empty_trash' AND state = 'pending'
+               AND account_id NOT IN {JMAP_ACCOUNTS}"
+        ),
         params![account_id, error, now_ms()],
     )?;
     Ok(())
@@ -660,12 +683,12 @@ pub fn end_empty_trash_for_arrival(
     account_id: i64,
     before: Option<i64>,
 ) -> Result<Vec<i64>> {
-    let mut stmt = conn.prepare(
+    let mut stmt = conn.prepare(&format!(
         "UPDATE pending_actions SET state = 'failed', last_error = ?2, finished_at = ?3
          WHERE account_id = ?1 AND kind = 'empty_trash' AND state = 'pending'
-           AND (?4 IS NULL OR id < ?4)
-         RETURNING id",
-    )?;
+           AND (?4 IS NULL OR id < ?4) AND account_id NOT IN {JMAP_ACCOUNTS}
+         RETURNING id"
+    ))?;
     let ids = stmt
         .query_map(params![account_id, TRASH_GREW, now_ms(), before], |row| {
             row.get(0)
@@ -1287,6 +1310,146 @@ pub fn has_pending_remote_creation(conn: &Connection, message_id: i64) -> Result
         .query_row(params![message_id], |row| row.get(0))?)
 }
 
+/// The folders a message is in before a queued move and after it. A JMAP
+/// move names them all. Gmail's, and those an older version queued, name the
+/// one it leaves and the one it goes into.
+pub fn move_sides(payload: &serde_json::Value) -> [HashSet<i64>; 2] {
+    let side = |every: &str, one: &str| match payload[every].as_array() {
+        Some(folders) => folders.iter().filter_map(|id| id.as_i64()).collect(),
+        None => payload[one].as_i64().into_iter().collect(),
+    };
+    [
+        side("srcFolderIds", "srcFolderId"),
+        side("targetFolderIds", "targetFolderId"),
+    ]
+}
+
+/// SQL over `pending_actions`: one that files a message in another folder.
+const FILES_MAIL: &str = "kind IN ('archive','unarchive','trash','spam','not_spam','move','copy')";
+
+/// Whether an action of this kind files a message in another folder.
+pub fn files_mail(kind: &str) -> bool {
+    matches!(
+        kind,
+        "archive" | "unarchive" | "trash" | "spam" | "not_spam" | "move" | "copy"
+    )
+}
+
+/// Put `deletion` off while a move or copy queued before it is yet to go
+/// out: until then the server may not have the mail in Trash, or not where
+/// else it goes. It comes due with that one's next try, and takes no other
+/// action's turn before. Returns whether it waits.
+pub fn wait_for_moves(conn: &Connection, deletion: &PendingAction) -> Result<bool> {
+    let (of, id) = match deletion.kind.as_str() {
+        "delete_permanently" => ("message_id = ?1", deletion.message_id),
+        "empty_trash" => (
+            "EXISTS (SELECT 1 FROM message_folders
+                     WHERE folder_id = ?1 AND message_id = pending_actions.message_id)",
+            deletion.payload["folderId"].as_i64(),
+        ),
+        _ => return Ok(false),
+    };
+    let next_try: Option<i64> = conn.query_row(
+        &format!(
+            "SELECT MAX(COALESCE(not_before, 0)) FROM pending_actions
+             WHERE {of} AND account_id = ?2 AND state = 'pending' AND {FILES_MAIL}
+               AND (created_at, id) < (?3, ?4)"
+        ),
+        params![id, deletion.account_id, deletion.created_at, deletion.id],
+        |row| row.get(0),
+    )?;
+    let Some(next_try) = next_try else {
+        return Ok(false);
+    };
+    conn.execute(
+        "UPDATE pending_actions SET not_before = ?2 WHERE id = ?1",
+        params![deletion.id, next_try],
+    )?;
+    Ok(true)
+}
+
+/// The mail that `deletion` leaves alone, each message with its JMAP id: what
+/// was moved or copied since, or put back since by an undo or by the server's
+/// refusal, and what is on its way to another account.
+pub fn filed_since(
+    conn: &Connection,
+    deletion: &PendingAction,
+) -> Result<HashMap<i64, Option<String>>> {
+    // The clean-up can queue thousands, each for one message.
+    let (of, id) = match deletion.message_id {
+        Some(message_id) => ("message_id", message_id),
+        None => ("account_id", deletion.account_id),
+    };
+    let mut stmt = conn.prepare_cached(&format!(
+        "SELECT m.id, m.jmap_id FROM messages m WHERE m.id IN (
+           SELECT message_id FROM pending_actions
+           WHERE {of} = ?1 AND {FILES_MAIL}
+             AND (state IN ('pending','inflight') OR (state = 'done' AND id > ?2)
+                  OR (state IN ('failed','cancelled') AND finished_at >= ?3))
+           UNION ALL SELECT source_message_id FROM mail_transfers)"
+    ))?;
+    Ok(stmt
+        .query_map(params![id, deletion.id, deletion.created_at], |row| {
+            Ok((row.get(0)?, row.get(1)?))
+        })?
+        .collect::<rusqlite::Result<_>>()?)
+}
+
+/// The folders of a JMAP message that its queued moves and copies decide on:
+/// those they take it out of or put it in, and Trash and Spam where it isn't
+/// in them, as mail filed elsewhere is no longer thrown away. A move that was
+/// given up while a later one waited isn't taken back, so it counts too. Of
+/// the others the server knows best.
+pub fn jmap_moved_between(conn: &Connection, message_id: i64) -> Result<HashSet<i64>> {
+    let mut stmt = conn.prepare_cached(&format!(
+        "SELECT payload FROM pending_actions
+         WHERE message_id = ?1 AND {FILES_MAIL}
+           AND (state IN ('pending','inflight')
+                OR (state = 'failed' AND kind != 'copy' AND finished_at >= (
+                      SELECT MIN(created_at) FROM pending_actions
+                      WHERE message_id = ?1 AND state IN ('pending','inflight')
+                        AND {FILES_MAIL} AND kind != 'copy')))"
+    ))?;
+    let payloads = stmt.query_map(params![message_id], |row| {
+        parse_json_column::<serde_json::Value>(&row.get::<_, String>(0)?, 0)
+    })?;
+    let mut folders = HashSet::new();
+    for payload in payloads {
+        let payload = payload?;
+        let [before, after] = move_sides(&payload);
+        folders.extend(&before ^ &after);
+        // Where it goes counts even when it was there already.
+        folders.extend(payload["targetFolderId"].as_i64());
+    }
+    if folders.is_empty() {
+        return Ok(folders);
+    }
+    let mut stmt = conn.prepare_cached(
+        "SELECT f.id FROM messages m JOIN folders f ON f.account_id = m.account_id
+         WHERE m.id = ?1 AND f.role IN ('trash','spam') AND f.id IS NOT m.folder_id
+           AND f.id NOT IN (SELECT folder_id FROM message_folders WHERE message_id = m.id)",
+    )?;
+    for folder in stmt.query_map(params![message_id], |row| row.get(0))? {
+        folders.insert(folder?);
+    }
+    Ok(folders)
+}
+
+/// Note that the server may have the message elsewhere by now than it had
+/// when these moves were queued: taking one back then tells it, even one
+/// that still waits.
+pub fn note_server_moved(conn: &Connection, message_id: i64) -> Result<()> {
+    conn.execute(
+        &format!(
+            "UPDATE pending_actions
+             SET payload = json_set(payload, '$.serverMoved', json('true'))
+             WHERE message_id = ?1 AND state IN ('pending','inflight') AND {FILES_MAIL}"
+        ),
+        params![message_id],
+    )?;
+    Ok(())
+}
+
 /// Fields whose optimistic JMAP values must win while the corresponding
 /// remote mutation is active. Keeping these guards separate prevents a star
 /// action from accidentally suppressing an unrelated remote mailbox move.
@@ -1298,7 +1461,7 @@ pub fn jmap_reconciliation_guards(conn: &Connection, message_id: i64) -> Result<
                     AND kind IN ('mark_read','mark_unread','star','unstar','add_label','remove_label')),
            EXISTS(SELECT 1 FROM pending_actions
                   WHERE message_id=?1 AND state IN ('pending','inflight')
-                    AND kind IN ('archive','unarchive','trash','spam','not_spam','move'))",
+                    AND kind IN ('archive','unarchive','trash','spam','not_spam','move','copy'))",
         params![message_id],
         |row| Ok((row.get(0)?, row.get(1)?)),
     )?)

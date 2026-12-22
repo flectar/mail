@@ -756,9 +756,8 @@ async fn a_new_draft_from_the_composer_moves_to_trash_and_to_a_folder() {
             kind,
             target,
             params: target_folder_id.map(|id| ActionParams {
-                wake_at: None,
                 target_folder_id: Some(id),
-                label_id: None,
+                ..Default::default()
             }),
         })
     };
@@ -1091,14 +1090,12 @@ async fn empty_trash_waits_for_a_move_out_of_trash() {
     let emptied = core.empty_trash(Some(1)).await.unwrap().action_ids;
     run_queue(&core, &config, &mut session).await;
     assert_eq!(server.mailbox("Trash").len(), 2);
-    // Asked for again, it is the same one.
-    assert!(
-        core.empty_trash(Some(1))
-            .await
-            .unwrap()
-            .action_ids
-            .is_empty()
-    );
+    // Asked for again, the new one waits in its place.
+    let first = emptied[0];
+    let emptied = core.empty_trash(Some(1)).await.unwrap().action_ids;
+    assert_eq!(outcome(&core, first).await.0, "cancelled");
+    run_queue(&core, &config, &mut session).await;
+    assert_eq!(server.mailbox("Trash").len(), 2);
 
     core.db
         .write(move |conn| repo::actions::expedite(conn, moved))
