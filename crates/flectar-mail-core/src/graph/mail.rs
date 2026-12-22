@@ -23,7 +23,7 @@ mod changes;
 mod delta;
 mod upload;
 
-use batch::BATCH_MOST;
+pub(crate) use batch::BATCH_MOST;
 pub(crate) use upload::{Upload, prepare};
 
 /// Room for the base64 encoding inside a 4 MiB single request.

@@ -14,6 +14,7 @@ use crate::sync::engine::SyncCtx;
 use tokio::time::{Duration, Instant};
 
 pub(crate) mod batch;
+mod exchange_changes;
 mod imap_changes;
 
 const MAX_ATTEMPTS: i64 = 8;
@@ -127,20 +128,12 @@ pub(crate) async fn execute_due_on_exchange(
     config: &AccountConfig,
     client: &crate::sync::exchange::Mailbox,
 ) -> Result<ActionSliceResult> {
-    execute_due_except_send(ctx, config.id, ActionTarget::Exchange(config, client)).await
+    exchange_changes::execute(ctx, config, client).await
 }
 
 /// Complete the due actions of an account whose mail exists only on this
 /// device. Nothing here contacts a server.
 pub async fn execute_due_on_device(ctx: &SyncCtx, account_id: i64) -> Result<ActionSliceResult> {
-    execute_due_except_send(ctx, account_id, ActionTarget::Device).await
-}
-
-async fn execute_due_except_send(
-    ctx: &SyncCtx,
-    account_id: i64,
-    target: ActionTarget<'_>,
-) -> Result<ActionSliceResult> {
     let due = ctx
         .db
         .read(move |conn| {
@@ -148,7 +141,7 @@ async fn execute_due_except_send(
         })
         .await?;
     let ends = Instant::now() + MAX_SLICE_DURATION;
-    let ran = execute_actions(ctx, account_id, target, due, ends).await?;
+    let ran = execute_actions(ctx, account_id, ActionTarget::Device, due, ends).await?;
     turn_over(ctx, account_id, ran.processed).await
 }
 

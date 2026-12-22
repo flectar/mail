@@ -194,6 +194,34 @@ pub(crate) async fn claim<Id: Send + 'static>(
     Ok(claimed)
 }
 
+/// Puts off what of `deleted` is yet to be moved, and returns the rest (see
+/// [`repo::actions::wait_for_moves`]).
+pub(crate) async fn put_off<Id: Send + 'static>(
+    ctx: &SyncCtx,
+    deleted: Vec<Changed<Id>>,
+) -> Result<Vec<Changed<Id>>> {
+    let mut ready = Vec::with_capacity(deleted.len());
+    for some in in_parts(deleted, crate::CHANGES_AT_ONCE) {
+        let some = ctx.db.write(move |conn| {
+            let tx = conn.transaction()?;
+            let mut ready = Vec::with_capacity(some.len());
+            for mail in some {
+                let mut waits = false;
+                for deletion in &mail.actions {
+                    waits |= repo::actions::wait_for_moves(&tx, deletion)?;
+                }
+                if !waits {
+                    ready.push(mail);
+                }
+            }
+            tx.commit()?;
+            Ok(ready)
+        });
+        ready.extend(some.await?);
+    }
+    Ok(ready)
+}
+
 /// Lets the claimed actions of `on` wait again, as they did.
 pub(crate) async fn release<Id>(ctx: &SyncCtx, on: Vec<Changed<Id>>) -> Result<()> {
     let ids = actions_of(on).into_iter().map(|action| action.id);
