@@ -9,11 +9,12 @@
 //! sign-ins and app keys travel sealed (`sign_ins`, `app_keys`).
 
 use super::store::{Incoming, RecordId, body_hash, set_local_hash};
+use crate::accounts::mailbox_key;
 use crate::db::repo;
 use crate::error::Result;
 use crate::models::{
-    AccountSettings, AuthKind, MailProfile, MailProtocol, PortableAccountConfig, Settings,
-    Signature, SignatureDefaults, clean_account_name,
+    AccountConfig, AccountSettings, AuthKind, MailProfile, MailProtocol, PortableAccountConfig,
+    Settings, Signature, SignatureDefaults, clean_account_name,
 };
 use flectar_mail_sync_client::{Entry, Mirrored};
 use rusqlite::{Connection, OptionalExtension, params};
@@ -982,6 +983,22 @@ fn apply_put(
     }
 }
 
+/// Whether `ours` and `theirs` are one account: over the same protocol, and
+/// for a shared mailbox, the same one of the same account. What is shared
+/// with one of the user's accounts can be an account of theirs too, which
+/// they signed in to on another device, and neither may become the other.
+fn same_account(ours: &AccountConfig, theirs: &PortableAccountConfig) -> bool {
+    let kind = |config: &PortableAccountConfig| {
+        let connection = &config.settings.connection;
+        let owner = connection.oauth_login_email.as_deref().map(str::trim);
+        let shared = owner
+            .filter(|owner| !owner.is_empty())
+            .map(|owner| (mailbox_key(owner), config.jmap_account_id.clone()));
+        (config.provider, config.mail_protocol, shared)
+    };
+    kind(&PortableAccountConfig::from(ours)) == kind(theirs)
+}
+
 /// Whether an account that signs in here as `here` takes the sign-in of
 /// `config` from another device: an Exchange account that signs in with the
 /// computer's Kerberos sign-in switches to the password entered on a device
@@ -1021,15 +1038,20 @@ fn apply_account(
     if local.is_none() {
         // The same mailbox added on two devices before they synced: they
         // become one account, under one id every device agrees on.
-        if let Some(existing) = repo::accounts::find_by_mailbox(conn, config.email.trim())? {
-            // The same mailbox over another protocol: this device keeps its
-            // own account, and the other device its own.
-            if (
-                existing.provider,
-                existing.auth_kind,
-                existing.mail_protocol,
-            ) != (config.provider, config.auth_kind, config.mail_protocol)
-            {
+        let existing = match repo::accounts::find_by_mailbox(conn, config.email.trim())? {
+            Some(existing) => repo::accounts::get_config(conn, existing.id)?,
+            // A JMAP shared mailbox is named after its account until the user
+            // may send from it, which only one of the devices may know yet.
+            None if config.jmap_account_id.is_some() => repo::accounts::list_configs(conn)?
+                .into_iter()
+                .find(|ours| ours.jmap_shared_mailbox() && same_account(ours, &config)),
+            None => None,
+        };
+        if let Some(existing) = existing {
+            // The same address over another protocol or sign-in, or shared
+            // with another account on one of the devices: this device keeps
+            // its own account, and the other device its own.
+            if existing.auth_kind != config.auth_kind || !same_account(&existing, &config) {
                 return Ok(Outcome::Ignored);
             }
             let own: Option<String> = conn.query_row(
@@ -1058,11 +1080,11 @@ fn apply_account(
             let Some(current) = repo::accounts::get_config(conn, local_id)? else {
                 return Ok(Outcome::Ignored);
             };
-            if (current.provider, current.mail_protocol) != (config.provider, config.mail_protocol)
+            if !same_account(&current, &config)
                 || !(current.auth_kind == config.auth_kind
                     || takes_password(current.auth_kind, &config))
             {
-                tracing::warn!("a synced account changed protocol; keeping this device's");
+                tracing::warn!("a synced account opens another way; keeping this device's");
                 return Ok(Outcome::Ignored);
             }
             let settings_json = merged_account_settings(&current.settings, &config.settings);
@@ -2154,6 +2176,85 @@ mod tests {
         )
         .unwrap();
         assert_eq!(sync_id_of(&conn, local), smaller);
+    }
+
+    #[test]
+    fn an_account_and_a_mailbox_shared_at_its_address_stay_apart() {
+        let (ours, theirs) = ("ff".repeat(16), "11".repeat(16));
+        for shared_here in [false, true] {
+            let conn = testutil::conn();
+            let local = account(&conn, "team@example.com", &ours);
+            conn.execute(
+                "UPDATE accounts SET mail_protocol = 'jmap', jmap_account_id = 't1'",
+                [],
+            )
+            .unwrap();
+            let own = repo::accounts::get_config(&conn, local).unwrap().unwrap();
+            let mut shared = own.clone();
+            shared.settings.connection.oauth_login_email = Some("me@example.com".into());
+            let (here, there) = if shared_here {
+                (shared, own)
+            } else {
+                (own, shared)
+            };
+            repo::accounts::set_settings(&conn, local, &here.settings).unwrap();
+            let body = account_body(&there, &Settings::default(), 0).unwrap();
+            // Found by its address, or under the id both had before.
+            for id in [&theirs, &ours] {
+                let applied = apply_incoming(
+                    &conn,
+                    sync_id_bytes(id).unwrap(),
+                    Incoming {
+                        previous: None,
+                        next: Some(account_entry(&there, body.clone())),
+                    },
+                );
+                assert!(!applied.accounts_changed);
+                assert_eq!(repo::accounts::list(&conn).unwrap().len(), 1);
+                assert_eq!(sync_id_of(&conn, local), ours);
+                let kept = repo::accounts::get_config(&conn, local).unwrap().unwrap();
+                assert_eq!(kept.settings, here.settings);
+            }
+        }
+    }
+
+    /// A JMAP shared mailbox is named after its account until the user may
+    /// send from it, which one of two devices can know before the other.
+    #[test]
+    fn a_mailbox_shared_under_two_names_becomes_one_account() {
+        let (ours, theirs, another) = ("ff".repeat(16), "11".repeat(16), "22".repeat(16));
+        let conn = testutil::conn();
+        let local = account(&conn, "team", &ours);
+        conn.execute(
+            "UPDATE accounts SET mail_protocol = 'jmap', jmap_account_id = 't1'",
+            [],
+        )
+        .unwrap();
+        let mut here = repo::accounts::get_config(&conn, local).unwrap().unwrap();
+        here.settings.connection.oauth_login_email = Some("me@example.com".into());
+        repo::accounts::set_settings(&conn, local, &here.settings).unwrap();
+        let mut there = here.clone();
+        there.email = "team@example.com".into();
+        // Another mailbox shared with the same account stays its own.
+        let mut other = there.clone();
+        other.email = "sales@example.com".into();
+        other.jmap_account_id = Some("t2".into());
+        for (record, id, accounts) in [(&there, &theirs, 1), (&other, &another, 2)] {
+            let body = account_body(record, &Settings::default(), 0).unwrap();
+            let applied = apply_incoming(
+                &conn,
+                sync_id_bytes(id).unwrap(),
+                Incoming {
+                    previous: None,
+                    next: Some(account_entry(record, body)),
+                },
+            );
+            assert!(applied.accounts_changed);
+            assert_eq!(repo::accounts::list(&conn).unwrap().len(), accounts);
+        }
+        assert_eq!(sync_id_of(&conn, local), theirs);
+        let kept = repo::accounts::get_config(&conn, local).unwrap().unwrap();
+        assert_eq!(kept.email, "team");
     }
 
     /// A folder hidden on another device hides here too, as soon as its
