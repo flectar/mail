@@ -21,6 +21,18 @@ pub struct PlatformAuthorization {
     pub expires_in: Option<i64>,
 }
 
+/// What a platform authorization fails with when the platform can't use
+/// the account it named: one that isn't on the device, is spelled otherwise
+/// there, or isn't signed in. An interactive request then lets the person
+/// pick.
+pub const PLATFORM_ACCOUNT_UNAVAILABLE: &str = "this device can't use this Google account; check that it's signed in on the device, or sign in again";
+
+/// Whether `error` says the account a platform authorization named can't
+/// be used there.
+pub fn is_platform_account_unavailable(error: &CoreError) -> bool {
+    matches!(error, CoreError::Auth(message) if message == PLATFORM_ACCOUNT_UNAVAILABLE)
+}
+
 #[async_trait]
 pub trait OAuthRedirectSession: Send {
     fn redirect_uri(&self) -> &str;
@@ -51,10 +63,17 @@ pub trait OAuthRedirectBroker: Send + Sync {
     /// Use a platform-native authorization API when one exists. `None` means
     /// this broker only supports browser redirects. A non-interactive request
     /// must return `NeedsReauth` rather than opening account or consent UI.
+    ///
+    /// `account` is the address of the account the token is for. With one,
+    /// the platform must authorize that account and no other. Without one,
+    /// which only an interactive request for a new account may send, the
+    /// person picks the account, even when the app already holds a grant
+    /// from another one.
     async fn authorize_platform(
         &self,
         _provider: Provider,
         _scopes: &[&str],
+        _account: Option<&str>,
         _interactive: bool,
     ) -> Option<Result<PlatformAuthorization>> {
         None

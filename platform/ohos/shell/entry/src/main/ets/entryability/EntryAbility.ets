@@ -1,13 +1,16 @@
 import { AbilityConstant, Configuration, ConfigurationConstant, UIAbility, Want } from '@kit.AbilityKit';
 import { window } from '@kit.ArkUI';
+import { workScheduler } from '@kit.BackgroundTasksKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { BusinessError } from '@kit.BasicServicesKit';
+import { keepMailtoLink } from '../common/MailtoLinks';
 import { storedActionToken } from '../common/NotificationPublisher';
 
 const TAG = 'FlectarOhos';
 
 export default class EntryAbility extends UIAbility {
   onCreate(want: Want, launchParam: AbilityConstant.LaunchParam): void {
+    this.deliverMailto(want);
     this.deliverNotification(want).catch((error: BusinessError): void => {
       hilog.error(0x0000, TAG, 'notification payload failed: %{public}s', error.message);
     });
@@ -15,6 +18,7 @@ export default class EntryAbility extends UIAbility {
   }
 
   onNewWant(want: Want, launchParam: AbilityConstant.LaunchParam): void {
+    this.deliverMailto(want);
     this.deliverNotification(want).catch((error: BusinessError): void => {
       hilog.error(0x0000, TAG, 'notification payload failed: %{public}s', error.message);
     });
@@ -32,6 +36,20 @@ export default class EntryAbility extends UIAbility {
     }
     AppStorage.setOrCreate('flectarOAuthRedirect', uri);
     this.context.eventHub.emit('flectarOAuthRedirect', uri);
+  }
+
+  // A mailto: link from another app or the system browser reaches the
+  // ability as its Want URI. Keep it for a page that is still loading and
+  // emit it to one already listening; the native side validates and parses
+  // it before opening the composer.
+  private deliverMailto(want: Want): void {
+    const uri = want.uri;
+    if (typeof uri !== 'string' || !uri.toLowerCase().startsWith('mailto:')) {
+      return;
+    }
+    hilog.info(0x0000, TAG, 'mailto link received');
+    keepMailtoLink(uri);
+    this.context.eventHub.emit('flectarMailtoLink', uri);
   }
 
   // A notification's tap or button carries the shared app's payload in the
@@ -89,7 +107,30 @@ export default class EntryAbility extends UIAbility {
       newConfig.colorMode ?? ConfigurationConstant.ColorMode.COLOR_MODE_NOT_SET);
   }
 
+  // The window is about to open its own mail store. Stop a background check
+  // that may hold the cross-process store lock first; the native side waits
+  // for that lock before opening the store. `needCancel` false stops only the
+  // current run, leaving the repeating schedule intact.
+  private stopRunningCheck(): void {
+    try {
+      const work: workScheduler.WorkInfo = {
+        workId: 1001,
+        bundleName: this.context.abilityInfo.bundleName,
+        abilityName: 'WorkSchedulerAbility',
+        isPersisted: true,
+        isRepeat: true,
+        repeatCycleTime: 20 * 60 * 1000,
+        networkType: workScheduler.NetworkType.NETWORK_TYPE_ANY,
+      };
+      workScheduler.stopWork(work, false);
+    } catch (error) {
+      hilog.info(0x0000, TAG, 'no running background check to stop: %{public}s',
+        (error as BusinessError).message);
+    }
+  }
+
   onWindowStageCreate(windowStage: window.WindowStage): void {
+    this.stopRunningCheck();
     windowStage.loadContent('pages/Index', (err: BusinessError) => {
       if (err.code) {
         hilog.error(0x0000, TAG, 'loadContent failed: %{public}s', JSON.stringify(err));

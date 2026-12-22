@@ -13,7 +13,7 @@
 use crate::error::{CoreError, Result};
 use crate::models::CertificateException;
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
-use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
+use rustls::pki_types::{CertificateDer, ServerName, TrustAnchor, UnixTime};
 use rustls::{CertificateError, DigitallySignedStruct, SignatureScheme};
 use std::fmt;
 use std::sync::Arc;
@@ -41,17 +41,31 @@ pub struct PresentedCertificate {
     /// The start and end of its validity period, in seconds since 1970.
     pub not_before: Option<i64>,
     pub not_after: Option<i64>,
-    /// The certification path the certificate verifies along, its own
-    /// first, then each intermediate, then the root: each one's subject and
-    /// issuer, and the root's subject alone. WebPKI builds it from the
+    /// A certification path for the certificate, its own first, then each
+    /// intermediate, then the root: each one's subject and issuer, and the
+    /// root's subject alone. WebPKI builds it for display from the
     /// certificates the server sent, up to the roots bundled with the app or
-    /// imported for the account, so a certificate the server sent that isn't
-    /// on that path isn't listed. When WebPKI finds no such path, as when
-    /// only the system trusts the root or the system completed the chain
-    /// itself, the path is the server's certificate alone and
-    /// `completed_by_system` is set.
+    /// the account's imported certificates, so a certificate the server sent
+    /// that isn't on that path isn't listed. The connection was judged by
+    /// the system's verifier or the account's imported certificates, which
+    /// may have taken another path. `anchor` says where this one ends.
     pub path: Vec<PathCertificate>,
-    pub completed_by_system: bool,
+    pub anchor: PathAnchor,
+}
+
+/// Where the certification path shown ends, which is all the app knows of
+/// its root.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PathAnchor {
+    /// At a root of the list bundled with the app.
+    Bundled,
+    /// At one of the account's imported certificates. When the server's
+    /// certificate is itself one of them, the path is that certificate alone,
+    /// shown without an issuer.
+    Imported,
+    /// No path to either was found: the path is the server's certificate
+    /// alone.
+    NotFound,
 }
 
 /// One certificate of a server's certification path. A root has no issuer.
@@ -63,11 +77,29 @@ pub struct PathCertificate {
 
 impl PresentedCertificate {
     /// Read what's shown of `certificate`, a certificate that WebPKI parsed,
-    /// with its certification path from the `intermediates` the server sent,
-    /// to the bundled roots or the account's `imported` ones, at `now`.
+    /// with a certification path from the `intermediates` the server sent,
+    /// to the roots bundled with the app or the account's `imported`
+    /// certificates, at `now`.
     fn read(
         certificate: &CertificateDer<'_>,
         intermediates: &[CertificateDer<'_>],
+        imported: &[CertificateDer<'_>],
+        now: UnixTime,
+    ) -> Self {
+        Self::read_with(
+            certificate,
+            intermediates,
+            webpki_roots::TLS_SERVER_ROOTS,
+            imported,
+            now,
+        )
+    }
+
+    /// `read`, with `bundled` standing for the roots bundled with the app.
+    fn read_with(
+        certificate: &CertificateDer<'_>,
+        intermediates: &[CertificateDer<'_>],
+        bundled: &[TrustAnchor<'_>],
         imported: &[CertificateDer<'_>],
         now: UnixTime,
     ) -> Self {
@@ -76,11 +108,23 @@ impl PresentedCertificate {
             subject: summary.subject.clone(),
             issuer: Some(summary.issuer.clone()),
         };
-        let (path, completed_by_system) =
-            match verified_path(certificate, intermediates, imported, now) {
-                Some(rest) => (std::iter::once(own).chain(rest).collect(), false),
-                None => (vec![own], true),
+        let (path, anchor) = if imported
+            .iter()
+            .any(|trusted| trusted.as_ref() == certificate.as_ref())
+        {
+            // Trusted as it is, as a CA certificate that a server presents
+            // as its own may be: nothing above it is needed.
+            let own = PathCertificate {
+                issuer: None,
+                ..own
             };
+            (vec![own], PathAnchor::Imported)
+        } else {
+            match verified_path(certificate, intermediates, bundled, imported, now) {
+                Some((rest, anchor)) => (std::iter::once(own).chain(rest).collect(), anchor),
+                None => (vec![own], PathAnchor::NotFound),
+            }
+        };
         let names = webpki::EndEntityCert::try_from(certificate)
             .map(|parsed| parsed.valid_dns_names().map(str::to_owned).collect())
             .unwrap_or_default();
@@ -92,7 +136,7 @@ impl PresentedCertificate {
             not_before: summary.not_before,
             not_after: summary.not_after,
             path,
-            completed_by_system,
+            anchor,
         }
     }
 
@@ -127,22 +171,23 @@ fn shortened(text: &str) -> String {
 }
 
 /// The intermediates and root that `certificate` verifies along, as WebPKI
-/// builds the path from `intermediates` to the bundled roots or the
-/// `imported` ones, for display: the system's verifier judged the
-/// certificate, and may trust other roots.
+/// builds the path from `intermediates` to the `bundled` roots or the
+/// account's `imported` certificates, and which of them the root is. Only
+/// for display: the system's verifier judged the certificate, and may trust
+/// other roots.
 fn verified_path(
     certificate: &CertificateDer<'_>,
     intermediates: &[CertificateDer<'_>],
+    bundled: &[TrustAnchor<'_>],
     imported: &[CertificateDer<'_>],
     now: UnixTime,
-) -> Option<Vec<PathCertificate>> {
+) -> Option<(Vec<PathCertificate>, PathAnchor)> {
     let parsed = webpki::EndEntityCert::try_from(certificate).ok()?;
-    let mut roots = webpki_roots::TLS_SERVER_ROOTS.to_vec();
-    roots.extend(
-        imported
-            .iter()
-            .filter_map(|root| webpki::anchor_from_trusted_cert(root).ok()),
-    );
+    let imported: Vec<TrustAnchor<'_>> = imported
+        .iter()
+        .filter_map(|root| webpki::anchor_from_trusted_cert(root).ok())
+        .collect();
+    let roots: Vec<TrustAnchor<'_>> = imported.iter().chain(bundled).cloned().collect();
     let provider = super::provider();
     let path = parsed
         .verify_for_usage(
@@ -169,7 +214,13 @@ fn verified_path(
         subject: described(path.anchor().subject.as_ref()),
         issuer: None,
     });
-    Some(shown)
+    // A root both bundled and imported is named as the account's.
+    let anchor = if imported.contains(path.anchor()) {
+        PathAnchor::Imported
+    } else {
+        PathAnchor::Bundled
+    };
+    Some((shown, anchor))
 }
 
 /// `sha256`, lowercase hex, as uppercase pairs separated by colons.
@@ -683,6 +734,13 @@ mod tests {
     /// Issued by `PATH_ROOT`: for client authentication only, and for
     /// `*.provider.example` only.
     const CLIENT_AUTH: &str = include_str!("../../../tests/fixtures/tls/client-auth.pem");
+    /// Another root only these tests trust, and a certificate with the
+    /// intermediate's subject and key that it issued.
+    const CROSS_ROOT: &str = include_str!("../../../tests/fixtures/tls/path-cross-root.pem");
+    const CROSS_INTERMEDIATE: &str =
+        include_str!("../../../tests/fixtures/tls/path-cross-intermediate.pem");
+    /// A self-signed certificate marked as a CA, as Proton Bridge presents.
+    const PROTON_BRIDGE: &str = include_str!("../../../tests/fixtures/tls/proton-bridge.pem");
     const WILDCARD: &str = include_str!("../../../tests/fixtures/tls/wildcard.pem");
 
     /// The account verifier with `ROOT` imported, and the given exceptions.
@@ -756,7 +814,7 @@ mod tests {
                 },
             ]
         );
-        assert!(!certificate.completed_by_system);
+        assert_eq!(certificate.anchor, PathAnchor::Imported);
         assert!(!mismatch.changed);
         assert_eq!(
             mismatch_text(&certificate),
@@ -937,6 +995,109 @@ mod tests {
         }
     }
 
+    /// What's shown of `PATH_SERVER` sent with `intermediates`, with
+    /// `bundled` standing for the roots bundled with the app and `imported`
+    /// the account's.
+    fn read(intermediates: &[&str], bundled: &[&str], imported: &[&str]) -> PresentedCertificate {
+        let intermediates: Vec<_> = intermediates.iter().map(|pem| der(pem)).collect();
+        let bundled: Vec<_> = bundled.iter().map(|pem| der(pem)).collect();
+        let bundled: Vec<_> = bundled
+            .iter()
+            .map(|root| webpki::anchor_from_trusted_cert(root).unwrap())
+            .collect();
+        let imported: Vec<_> = imported.iter().map(|pem| der(pem)).collect();
+        PresentedCertificate::read_with(
+            &der(PATH_SERVER),
+            &intermediates,
+            &bundled,
+            &imported,
+            now(),
+        )
+    }
+
+    const PATH_ROOT_SUBJECT: &str = "Flectar Test Path Root (Flectar Test)";
+    const CROSS_ROOT_SUBJECT: &str = "Flectar Test Cross Root (Flectar Test)";
+
+    #[test]
+    fn a_path_to_a_bundled_root_says_so() {
+        let certificate = read(&[PATH_INTERMEDIATE], &[PATH_ROOT], &[]);
+        assert_eq!(certificate.path.len(), 3);
+        assert_eq!(certificate.path[2], step(PATH_ROOT_SUBJECT, None));
+        assert_eq!(certificate.anchor, PathAnchor::Bundled);
+    }
+
+    #[test]
+    fn a_path_to_an_imported_root_says_so() {
+        let certificate = read(&[PATH_INTERMEDIATE], &[CROSS_ROOT], &[PATH_ROOT]);
+        assert_eq!(certificate.path[2], step(PATH_ROOT_SUBJECT, None));
+        assert_eq!(certificate.anchor, PathAnchor::Imported);
+        // A root that is both is named as the account's.
+        let both = read(&[PATH_INTERMEDIATE], &[PATH_ROOT], &[PATH_ROOT]);
+        assert_eq!(both.anchor, PathAnchor::Imported);
+    }
+
+    #[test]
+    fn of_two_valid_paths_the_one_shown_names_its_own_root() {
+        // Each intermediate leads to one root alone.
+        let cross = read(&[CROSS_INTERMEDIATE], &[CROSS_ROOT], &[PATH_ROOT]);
+        assert_eq!(cross.path[2], step(CROSS_ROOT_SUBJECT, None));
+        assert_eq!(cross.anchor, PathAnchor::Bundled);
+        let path = read(&[PATH_INTERMEDIATE], &[CROSS_ROOT], &[PATH_ROOT]);
+        assert_eq!(path.path[2], step(PATH_ROOT_SUBJECT, None));
+        assert_eq!(path.anchor, PathAnchor::Imported);
+        // Sent both, whichever path WebPKI takes, the root shown and what
+        // it's called agree.
+        for intermediates in [
+            [PATH_INTERMEDIATE, CROSS_INTERMEDIATE],
+            [CROSS_INTERMEDIATE, PATH_INTERMEDIATE],
+        ] {
+            for (bundled, imported) in [(CROSS_ROOT, PATH_ROOT), (PATH_ROOT, CROSS_ROOT)] {
+                let certificate = read(&intermediates, &[bundled], &[imported]);
+                let root = &certificate.path[2];
+                let expected = if root.subject == PATH_ROOT_SUBJECT {
+                    (bundled == PATH_ROOT).then_some(PathAnchor::Bundled)
+                } else {
+                    assert_eq!(root.subject, CROSS_ROOT_SUBJECT);
+                    (bundled == CROSS_ROOT).then_some(PathAnchor::Bundled)
+                };
+                assert_eq!(certificate.anchor, expected.unwrap_or(PathAnchor::Imported));
+            }
+        }
+    }
+
+    #[test]
+    fn an_imported_ca_presented_as_the_servers_own_is_shown_alone() {
+        let bridge = der(PROTON_BRIDGE);
+        let bundled: Vec<_> = webpki_roots::TLS_SERVER_ROOTS.to_vec();
+        let certificate = PresentedCertificate::read_with(
+            &bridge,
+            &[],
+            &bundled,
+            std::slice::from_ref(&bridge),
+            now(),
+        );
+        assert_eq!(certificate.path, [step("127.0.0.1", None)]);
+        assert_eq!(certificate.anchor, PathAnchor::Imported);
+        // Not imported, it has no path.
+        let certificate = PresentedCertificate::read_with(&bridge, &[], &bundled, &[], now());
+        assert_eq!(certificate.anchor, PathAnchor::NotFound);
+    }
+
+    #[test]
+    fn an_imported_certificate_presented_for_other_names_is_shown_alone() {
+        let own = der(SELF_SIGNED);
+        let error = verify(
+            &verifier_with(SELF_SIGNED, &[]),
+            &own,
+            "imap.school.example",
+            now(),
+        )
+        .unwrap_err();
+        let certificate = mismatch(error).certificate;
+        assert_eq!(certificate.path, [step("localhost", None)]);
+        assert_eq!(certificate.anchor, PathAnchor::Imported);
+    }
+
     #[test]
     fn the_path_shown_is_the_one_verified() {
         let verified = [
@@ -952,7 +1113,7 @@ mod tests {
         ];
         let certificate = shown_path(&[PATH_INTERMEDIATE], PATH_ROOT);
         assert_eq!(certificate.path, verified);
-        assert!(!certificate.completed_by_system);
+        assert_eq!(certificate.anchor, PathAnchor::Imported);
         // A certificate the server sent that isn't on the path isn't shown,
         // nor is one that takes the intermediate's subject with another key.
         assert_eq!(
@@ -962,7 +1123,7 @@ mod tests {
     }
 
     #[test]
-    fn a_path_only_the_system_completes_shows_the_certificate_alone() {
+    fn a_path_the_app_cant_rebuild_shows_the_certificate_alone() {
         let certificate = shown_path(&[PATH_INTERMEDIATE], "");
         assert_eq!(
             certificate.path,
@@ -971,7 +1132,7 @@ mod tests {
                 Some("Flectar Test Intermediate CA (Flectar Test)")
             )]
         );
-        assert!(certificate.completed_by_system);
+        assert_eq!(certificate.anchor, PathAnchor::NotFound);
     }
 
     #[test]
@@ -986,7 +1147,7 @@ mod tests {
             not_before: None,
             not_after: None,
             path: Vec::new(),
-            completed_by_system: false,
+            anchor: PathAnchor::NotFound,
         };
         let exception = presented.exception("imap.school.example", 993);
         validate(std::slice::from_ref(&exception)).unwrap();

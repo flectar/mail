@@ -3,6 +3,27 @@
 use crate::{MailListEntry, MailNavigationTarget};
 use slint::{Model, ModelRc, SharedString};
 
+/// The messages from `anchor` to `target` in the order the list shows them,
+/// both included, for Shift to check them all (#710). Headers are left out.
+/// When the anchor isn't in the list, the range is the target alone, and
+/// when the target isn't, it's empty.
+pub(super) fn range(
+    entries: &impl Model<Data = MailListEntry>,
+    anchor: i32,
+    target: i32,
+) -> Vec<i32> {
+    let ids = (0..entries.row_count())
+        .filter_map(|index| entries.row_data(index))
+        .filter(|entry| !entry.is_header)
+        .map(|entry| entry.email.id)
+        .collect::<Vec<_>>();
+    let Some(end) = ids.iter().position(|id| *id == target) else {
+        return Vec::new();
+    };
+    let start = ids.iter().position(|id| *id == anchor).unwrap_or(end);
+    ids[start.min(end)..=start.max(end)].to_vec()
+}
+
 pub(super) fn target(
     entries: ModelRc<MailListEntry>,
     current_id: i32,
@@ -116,5 +137,30 @@ mod tests {
         assert_eq!(target(model.clone(), 3, "first".into(), 0).id, 2);
         assert_eq!(target(model, 2, "last".into(), 1).id, 3);
         assert_eq!(target(ModelRc::default(), -1, "next".into(), 1).id, -1);
+    }
+
+    #[test]
+    fn a_range_runs_in_list_order_either_way_and_skips_headers() {
+        let row = |id| MailListEntry {
+            email: crate::EmailRow {
+                id,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let header = || MailListEntry {
+            is_header: true,
+            ..Default::default()
+        };
+        // Oldest first or by date, the list's order is what counts, not ids.
+        let model =
+            slint::VecModel::from(vec![header(), row(30), row(10), header(), row(20), row(40)]);
+        assert_eq!(range(&model, 10, 40), vec![10, 20, 40]);
+        assert_eq!(range(&model, 40, 10), vec![10, 20, 40]);
+        assert_eq!(range(&model, 20, 20), vec![20]);
+        // An anchor no longer in the list leaves the target alone, and a
+        // target that's gone leaves nothing.
+        assert_eq!(range(&model, 99, 30), vec![30]);
+        assert_eq!(range(&model, 30, 99), Vec::<i32>::new());
     }
 }

@@ -172,14 +172,14 @@ impl OccurrenceChange {
 impl QueuedOccurrence {
     /// `raw`, a copy of the repeating event `uid`, with this change in it:
     /// `raw` itself when it has the change already, None when it has no such
-    /// occurrence (see [`crate::calendar::edit::occurrence_edited`] and
+    /// occurrence (see [`crate::calendar::edit::occurrence_edited_on`] and
     /// [`crate::calendar::edit::without_occurrence`]). `google`: the event is
     /// on a Google calendar (see [`crate::calendar::editor::apply_edited`]).
     pub(crate) fn applied(&self, raw: &str, uid: &str, google: bool) -> Option<String> {
-        use crate::calendar::edit::{OccurrenceEdit, occurrence_edited, without_occurrence};
+        use crate::calendar::edit::{OccurrenceEdit, occurrence_edited_on, without_occurrence};
         match &self.change {
             Some(change) => {
-                let copy = occurrence_edited(
+                let copy = occurrence_edited_on(
                     raw,
                     uid,
                     self.occurrence,
@@ -192,6 +192,7 @@ impl QueuedOccurrence {
                         length: change.length,
                         stamp_ms: self.at,
                     },
+                    google,
                 )?;
                 match &change.editor {
                     Some(patch) => crate::calendar::editor::apply_edited(
@@ -507,11 +508,7 @@ async fn sign_in(
         CalendarConnectionKind::Generic => {
             let password = connection_password(db, credentials.clone(), cfg).await?;
             Ok(Session::Dav {
-                transport: HttpTransport::new(
-                    Owner::Account(cfg.account_id),
-                    DavAuth::Basic(cfg.username.clone(), password),
-                    &cfg.base_url,
-                )?,
+                transport: password_transport(cfg, password)?,
                 google_token: None,
             })
         }
@@ -534,10 +531,8 @@ async fn sign_in(
                 .ok_or_else(|| {
                     CoreError::Jmap("the account no longer reads its mail over JMAP".into())
                 })?;
-            let password =
-                credentials::load_async(credentials.clone(), account_id, Slot::Password).await?;
             // The account's mail asks for the password again.
-            let client = crate::jmap::client::connect(&config, &password)
+            let client = crate::jmap::client::connect_signed_in(mail_db, credentials, &config)
                 .await
                 .map_err(|error| match error {
                     CoreError::Auth(_) => CoreError::NeedsReauth,
@@ -548,6 +543,17 @@ async fn sign_in(
             })
         }
     }
+}
+
+/// Requests of a saved CalDAV connection, whose password goes to its server
+/// and to the home set discovery found there.
+fn password_transport(cfg: &ConnectionConfig, password: String) -> Result<HttpTransport> {
+    let transport = HttpTransport::new(
+        Owner::Account(cfg.account_id),
+        DavAuth::Basic(cfg.username.clone(), password),
+        &cfg.base_url,
+    )?;
+    Ok(transport.with_home_set(cfg.home_set_url.as_deref().unwrap_or_default()))
 }
 
 /// A CalDAV connection's app password. One saved before an account could
@@ -1582,6 +1588,34 @@ mod tests {
     use super::*;
     use crate::accounts::credentials::CredentialStore;
     use crate::db::repo::caldav::tests::add_connection;
+
+    #[test]
+    fn a_saved_connection_reaches_its_server_and_home_set() {
+        let principal = "https://caldav.icloud.com/123/principal/";
+        let transport = |home_set: Option<&str>| {
+            let cfg = ConnectionConfig {
+                id: 1,
+                account_id: 1,
+                kind: CalendarConnectionKind::Generic,
+                base_url: "https://caldav.icloud.com/".into(),
+                username: "me".into(),
+                principal_url: Some(principal.into()),
+                home_set_url: home_set.map(str::to_owned),
+                enabled: true,
+                last_error: None,
+            };
+            password_transport(&cfg, "secret".into()).unwrap()
+        };
+        let calendar = "https://p52-caldav.icloud.com/123/calendars/work/";
+        let saved = transport(Some("https://p52-caldav.icloud.com/123/calendars/"));
+        assert!(saved.reaches(calendar));
+        assert!(saved.reaches(principal));
+
+        let elsewhere = transport(Some("https://caldav.example.com/123/calendars/"));
+        assert!(!elsewhere.reaches("https://caldav.example.com/123/calendars/work/"));
+        assert!(elsewhere.reaches(principal));
+        assert!(!transport(None).reaches(calendar));
+    }
 
     #[derive(Default)]
     struct MemoryStore(std::sync::Mutex<HashMap<(i64, Slot), String>>);

@@ -169,7 +169,7 @@ impl Client {
     pub(super) fn kerberos_eligible(&self) -> bool {
         match &self.access {
             super::SignIn::Password(credentials) => eligible(&credentials.user, &self.server),
-            super::SignIn::Token(_) => false,
+            super::SignIn::Token(_) | super::SignIn::Device(_) => false,
         }
     }
 
@@ -647,7 +647,7 @@ fn negotiate_token(headers: &HeaderMap) -> Option<String> {
 
 /// Whether the server says the connection stays signed in, as IIS does
 /// with `Persistent-Auth: true`.
-fn persistent(headers: &HeaderMap) -> bool {
+pub(super) fn persistent(headers: &HeaderMap) -> bool {
     headers
         .get("persistent-auth")
         .and_then(|value| value.to_str().ok())

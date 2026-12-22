@@ -172,10 +172,12 @@ impl Session {
     }
 
     async fn start(server: &Server<'_>) -> Result<Self> {
-        // The account's certificate exceptions are for its mail servers,
-        // and the ManageSieve server is none of them.
+        // The account's certificate exceptions and the servers it allows
+        // older encryption are for its mail servers, and the ManageSieve
+        // server is none of them.
         let connector = net::tls::connector(
             server.trusted_certificate_pem,
+            &[],
             &[],
             server.host,
             server.port,
