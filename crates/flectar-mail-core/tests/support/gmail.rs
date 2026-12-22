@@ -75,6 +75,8 @@ pub struct Gmail {
     /// Gmail refuses the access token, as it does after the user took back
     /// the grant.
     pub unauthorized: bool,
+    /// The next request whose path ends like this meets a server error.
+    pub failing: Option<&'static str>,
     /// Signal when the next draft upload arrives and wait for permission to finish it.
     pub hold_upload: Option<(oneshot::Sender<()>, oneshot::Receiver<()>)>,
     /// Signal when the next read of the history arrives and wait for
@@ -211,6 +213,12 @@ impl Gmail {
                 json!({"error": {"message": message, "errors": reason}}),
             );
         }
+        if self.failing.take_if(|end| path.ends_with(*end)).is_some() {
+            return (
+                500,
+                json!({"error": {"code": 500, "message": "Backend Error"}}),
+            );
+        }
         let upload = path.strip_prefix("/upload/gmail/v1/users/me/");
         let path = upload
             .or_else(|| path.strip_prefix("/gmail/v1/users/me/"))
@@ -227,6 +235,7 @@ impl Gmail {
         // A request names a message by its id, which a new version changes.
         let full = query.split('&').any(|pair| pair == "format=full");
         let draft = match parts.as_slice() {
+            ["messages", "batchDelete"] => String::new(),
             ["messages", message, ..] => match self.draft_of(message) {
                 Some(id) => id,
                 None => return missing,
@@ -255,6 +264,13 @@ impl Gmail {
             }),
             ("GET", ["settings", "vacation"]) => json!({}),
             // As on Gmail, a query for a Message-ID gives only its messages.
+            // The messages in Trash alone, as emptying it asks for them.
+            ("GET", ["messages"]) if query.starts_with("labelIds=TRASH&") => json!({
+                "messages": self.drafts.values()
+                    .filter(|draft| draft.labels.contains("TRASH"))
+                    .map(|draft| json!({"id": draft.message, "threadId": draft.thread}))
+                    .collect::<Vec<_>>()
+            }),
             ("GET", ["messages"]) => {
                 let message_id = query
                     .split('&')
@@ -367,6 +383,16 @@ impl Gmail {
                 }
                 answer["history"] = json!(changed);
                 answer
+            }
+            ("POST", ["messages", "batchDelete"]) => {
+                let body: Value = serde_json::from_str(body).unwrap();
+                for message in body["ids"].as_array().unwrap() {
+                    let id = self.draft_of(message.as_str().unwrap()).unwrap();
+                    self.calls.push(format!("delete {id}"));
+                    self.drafts.remove(&id);
+                    self.history.push(id);
+                }
+                Value::Null
             }
             // Gmail keeps the DRAFT label of a draft in Trash.
             ("POST", ["messages", _, "trash"]) => {

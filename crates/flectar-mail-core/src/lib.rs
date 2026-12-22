@@ -20438,6 +20438,18 @@ fn revert_action_in(
                     if was_pending && !server_moved {
                         // Remote never changed; restore the original mapping.
                         repo::messages::set_uid_and_folder(tx, mid, src, src_uid)?;
+                        // Back in Trash, it would go with an Empty Trash that
+                        // waited for the move. A JMAP one leaves it alone.
+                        if protocol != MailProtocol::Jmap
+                            && repo::folders::get(tx, src)?
+                                .is_some_and(|folder| folder.role.as_deref() == Some(roles::TRASH))
+                        {
+                            repo::actions::end_empty_trash_for_arrival(
+                                tx,
+                                action.account_id,
+                                None,
+                            )?;
+                        }
                     } else {
                         // Remote moved; move it back. The message's UID there
                         // is known once that mailbox has synced, and the move
