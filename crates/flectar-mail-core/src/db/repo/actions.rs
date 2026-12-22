@@ -1260,7 +1260,6 @@ pub fn has_active_move_from(conn: &Connection, message_id: i64, folder_id: i64) 
     Ok(false)
 }
 
-/// Most recent undoable action (pending or just done, within the window).
 /// Where the first move of `message_id` queued after action `after` takes it
 /// from: its folder, and its UID there when known. Until that move runs, the
 /// server still has the message there, though the local row shows it moved.
@@ -1288,6 +1287,44 @@ pub fn next_move_source(
         .map(|folder_id| (folder_id, payload["srcUid"].as_i64())))
 }
 
+/// Note that the server put the message of the move `done` into the folder
+/// `folder_id`, as `uid` there if it is known. The next move of the message
+/// takes it from there, if one waits, such as one that Undo queued meanwhile,
+/// and it is already shown where that one takes it.
+pub fn note_moved(
+    conn: &Connection,
+    done: &PendingAction,
+    folder_id: i64,
+    uid: Option<i64>,
+) -> Result<()> {
+    let Some(message_id) = done.message_id else {
+        return Ok(());
+    };
+    let waits = conn.execute(
+        "UPDATE pending_actions SET payload = json_set(payload, '$.srcUid',
+           CASE WHEN json_extract(payload, '$.srcFolderId') = ?3 THEN ?4
+                ELSE json_extract(payload, '$.srcUid') END)
+         WHERE id = (
+           SELECT id FROM pending_actions
+           WHERE message_id = ?1 AND id > ?2 AND state IN ('pending', 'inflight')
+             AND kind IN ('archive', 'unarchive', 'trash', 'spam', 'not_spam', 'move')
+           ORDER BY id LIMIT 1)",
+        params![message_id, done.id, folder_id, uid],
+    )?;
+    if waits == 0 {
+        // A search on the server can have listed it by that UID already. The
+        // next sync tells whether the two are the same.
+        let listed = conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM messages WHERE folder_id = ?1 AND uid = ?2 AND id <> ?3)",
+            params![folder_id, uid, message_id],
+            |row| row.get::<_, bool>(0),
+        )?;
+        let uid = uid.filter(|_| !listed);
+        super::messages::set_uid_and_folder(conn, message_id, folder_id, uid)?;
+    }
+    Ok(())
+}
+
 /// Forget the UIDs that mail had in the folder `folder_id` when it was moved
 /// out of there, for the moves that wait. They name other mail there now, so
 /// each finds its message by Message-ID, and one that is taken back leaves
@@ -1303,6 +1340,7 @@ pub fn forget_source_uids(conn: &Connection, account_id: i64, folder_id: i64) ->
     Ok(())
 }
 
+/// Most recent undoable action (pending or just done, within the window).
 pub fn last_undoable(conn: &Connection, since_ms: i64) -> Result<Option<PendingAction>> {
     let mut stmt = conn.prepare(
         "SELECT id, account_id, kind, message_id, thread_id, payload, state,

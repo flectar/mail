@@ -318,8 +318,17 @@ async fn execute_actions(
                     // Exponential backoff with jitter.
                     let delay = (1 << attempts.min(8)) * 1000 + (action_id % 997);
                     let m = msg.clone();
+                    // An IMAP server may have moved the message, and only its
+                    // answer got lost. Undo tells it then, though this waits.
+                    let on_imap = matches!(target, ActionTarget::Imap(..));
+                    let moved = action
+                        .message_id
+                        .filter(|_| on_imap && is_move_kind(&action.kind));
                     ctx.db
                         .write(move |conn| {
+                            if let Some(message_id) = moved {
+                                repo::actions::note_server_moved(conn, message_id)?;
+                            }
                             repo::actions::bump_attempt(conn, action_id, now_ms() + delay, &m)
                         })
                         .await?;
@@ -1005,13 +1014,13 @@ async fn move_action(
         .ok_or_else(|| CoreError::NotFound("message for queued move".into()))?;
     // The server has no copy of a draft written here, nor always its mailbox:
     // the local move is all.
-    let uid = if crate::sync::is_local_only_draft(ctx, message_id).await? {
+    let draft = if crate::sync::is_local_only_draft(ctx, message_id).await? {
         match local_draft_copy(ctx, session, action, message_id).await? {
-            Some(uid) => uid,
+            Some(uid) => Some(uid),
             None => return Ok(()),
         }
     } else {
-        resolve_source(ctx, session, action, message_id).await?.1
+        None
     };
     let tfid = action.payload["targetFolderId"]
         .as_i64()
@@ -1027,15 +1036,39 @@ async fn move_action(
         ));
     }
 
-    imap::uid_move(session, uid, &target.path).await?;
-
-    // The message's new UID in the target is unknown (COPYUID not parsed in
-    // v1); clear it so the next target-folder sync re-links by Message-ID.
-    // Actions that run before then look it up the same way.
+    let source = match draft {
+        Some(uid) => Ok(uid),
+        None => resolve_source(ctx, session, action, message_id)
+            .await
+            .map(|(_, uid)| uid),
+    };
+    let new = match source {
+        // The message's new UID isn't known. The next sync of the folder finds
+        // it by Message-ID, as actions that run before then do.
+        Ok(uid) => {
+            imap::uid_move(session, uid, &target.path).await?;
+            None
+        }
+        // It can be there already, as when the server didn't get to a move
+        // that is taken back.
+        Err(error @ CoreError::NotFound(_)) => {
+            let selected = imap::select(session, &target.path).await?;
+            let row = ctx
+                .db
+                .read(move |conn| repo::messages::get_row(conn, message_id))
+                .await?;
+            let message_id = row.and_then(|row| row.message_id);
+            match uid_by_message_id(session, message_id.as_deref()).await? {
+                Some(uid) => uids_hold(&target, &selected).then_some(i64::from(uid)),
+                None => return Err(error),
+            }
+        }
+        Err(error) => return Err(error),
+    };
+    let moved = action.clone();
     ctx.db
-        .write(move |conn| repo::messages::set_uid_and_folder(conn, message_id, tfid, None))
-        .await?;
-    Ok(())
+        .write(move |conn| repo::actions::note_moved(conn, &moved, tfid, new))
+        .await
 }
 
 /// Removes the original of a message moved to another account, whose copy
