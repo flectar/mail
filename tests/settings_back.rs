@@ -4,7 +4,8 @@
 
 use flectar_mail::{
     AccountMailPreferences, AccountRow, AddressBooksUi, AppWindow, CalendarConnectionRow,
-    CalendarsUi, MailRules, MotionSettings, SharedMailboxes, Shortcuts, SyncUi,
+    CalendarsUi, MailRules, MotionSettings, RemoteImageEntry, RemoteImages, SharedMailboxes,
+    Shortcuts, SyncUi,
 };
 use i_slint_core::accessibility::{AccessibilityAction, AccessibleStringProperty};
 use i_slint_core::item_tree::ItemRc;
@@ -322,6 +323,55 @@ fn back_closes_the_sections_menu_first() {
     draw();
     assert!(shown(&app, "Network").is_none(), "Back closes the menu");
     assert_eq!(app.get_active_view(), "settings");
+    app.hide().unwrap();
+}
+
+/// Allowed senders read from a file wait for their review in the page itself,
+/// so a form or the sections menu over it closes on Back first, and the
+/// review next, without adding anyone.
+#[test]
+fn back_closes_what_covers_an_import_review_before_the_review() {
+    let (app, draw) = settings(390, 844);
+    let added = Rc::new(Cell::new(None));
+    let answer = added.clone();
+    let weak = app.as_weak();
+    let images = app.global::<RemoteImages>();
+    images.on_finish_import(move |confirmed| {
+        answer.set(Some(confirmed));
+        let app = weak.unwrap();
+        app.global::<RemoteImages>().set_preview(ModelRc::default());
+    });
+    images.set_preview(ModelRc::new(VecModel::from(vec![RemoteImageEntry {
+        key: "shop.example".into(),
+        domain: true,
+        ..Default::default()
+    }])));
+    draw();
+
+    let shared = app.global::<SharedMailboxes>();
+    shared.set_account_id(1);
+    draw();
+    assert!(app.invoke_navigate_back());
+    draw();
+    assert!(shared.get_account_id() < 0, "Back closes the form");
+    assert_eq!(added.get(), None, "and keeps the review");
+
+    shown(&app, "Settings sections")
+        .expect("a phone opens the sections from a menu")
+        .accessible_action(&AccessibilityAction::Default);
+    draw();
+    assert!(app.invoke_navigate_back());
+    draw();
+    assert!(shown(&app, "Network").is_none(), "Back closes the menu");
+    assert_eq!(added.get(), None, "and keeps the review");
+
+    assert!(app.invoke_navigate_back());
+    draw();
+    assert_eq!(added.get(), Some(false), "Back closes the review next");
+    assert_eq!(app.get_active_view(), "settings");
+    assert!(app.invoke_navigate_back());
+    draw();
+    assert_eq!(app.get_active_view(), "mail");
     app.hide().unwrap();
 }
 
