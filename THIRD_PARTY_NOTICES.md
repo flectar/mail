@@ -53,8 +53,8 @@ Slint's winit backend opens and drives windows through the locally patched
 `winit` 0.30.13 crate, copyright © the winit contributors and used under the
 Apache-2.0 license, whose text it retains in
 [`crates/winit/LICENSE`](crates/winit/LICENSE). The upstream source is
-<https://github.com/rust-windowing/winit>. Its macOS accent menu fix, source
-checksum, and removal condition are documented in
+<https://github.com/rust-windowing/winit>. The source checksum, the patches, and
+their removal conditions are documented in
 [`patches/winit/README.md`](patches/winit/README.md).
 
 ## smithay-clipboard
