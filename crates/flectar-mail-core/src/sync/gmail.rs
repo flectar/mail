@@ -22,6 +22,7 @@ use crate::models::{
     AccountConfig, AccountSettings, Address, AuthKind, AutoReply, LabelListVisibility, MailHistory,
     Provider, ServerSearchCursor, now_ms, roles,
 };
+use crate::waiting::large_step;
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use futures::{StreamExt, stream};
 use reqwest::{Client, Method, StatusCode, header::CONTENT_TYPE};
@@ -5661,7 +5662,7 @@ async fn run_actor(
         set_state(&ctx, account_id, "syncing").await;
         let settings = settings_rx.borrow_and_update().clone();
         let mail_history = settings.mail_history;
-        let result = async {
+        let result = large_step(async {
             // Provider definitions must exist before replaying actions. This is
             // important on a new account where the user can compose before the
             // first metadata page creates Sent, Drafts and All Mail locally.
@@ -5703,7 +5704,7 @@ async fn run_actor(
                 tracing::warn!(account_id, %error, "Gmail Inbox count failed");
             }
             Ok::<_, CoreError>((actions_remaining, reached))
-        }
+        })
         .await;
         // Sender identities and automatic replies refresh on the first pass
         // and on each explicit sync. A pass that could not reach Google, or
@@ -5908,7 +5909,7 @@ async fn run_reader(ctx: SyncCtx, config: AccountConfig, mut rx: mpsc::Receiver<
     while let Some(command) = rx.recv().await {
         match command {
             PriorityFetchCmd::Attachment { .. } | PriorityFetchCmd::Search { .. } => {
-                answer_reader_command(&ctx, &config, &api, command).await;
+                large_step(answer_reader_command(&ctx, &config, &api, command)).await;
             }
             PriorityFetchCmd::Body(first_message_id) => {
                 let mut message_ids = vec![first_message_id];
@@ -5923,12 +5924,15 @@ async fn run_reader(ctx: SyncCtx, config: AccountConfig, mut rx: mpsc::Receiver<
                 // Attachment and search responses must never be stranded
                 // behind hydration.
                 for command in deferred {
-                    answer_reader_command(&ctx, &config, &api, command).await;
+                    large_step(answer_reader_command(&ctx, &config, &api, command)).await;
                 }
                 let (ctx, config, api) = (&ctx, &config, &api);
-                read_bodies(ctx, account_id, message_ids, |thread_id| async move {
-                    hydrate_thread(ctx, config, api, &thread_id).await
-                })
+                large_step(read_bodies(
+                    ctx,
+                    account_id,
+                    message_ids,
+                    |thread_id| async move { hydrate_thread(ctx, config, api, &thread_id).await },
+                ))
                 .await;
             }
         }

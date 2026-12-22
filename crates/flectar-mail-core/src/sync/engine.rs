@@ -34,6 +34,7 @@ use crate::imap::{self, FetchedHeader, ImapCredentials, Session};
 use crate::models::*;
 use crate::oauth::tokens::TokenProvider;
 use crate::queue;
+use crate::waiting::large_step;
 use rusqlite::OptionalExtension;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -769,7 +770,7 @@ async fn run_send_dispatcher(
     let account_id = config.id;
     tracing::debug!(account_id, "SMTP dispatcher started");
     loop {
-        match queue::execute_due_sends(&ctx, &config).await {
+        match large_step(queue::execute_due_sends(&ctx, &config)).await {
             Ok(result) => {
                 if result.processed != 0 {
                     // A successful submission enqueues durable Sent filing.
@@ -1521,7 +1522,7 @@ async fn run_actor(
                     .unwrap_or_else(std::sync::PoisonError::into_inner),
             )
         };
-        let cycle_result = run_cycle(
+        let cycle_result = large_step(run_cycle(
             &ctx,
             &config,
             &mut s,
@@ -1539,7 +1540,7 @@ async fn run_actor(
                     checks: checks.clone(),
                 },
             },
-        )
+        ))
         .await;
         // A cycle that failed checks them in the next one.
         if cycle_result.is_err() {

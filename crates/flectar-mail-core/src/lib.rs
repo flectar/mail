@@ -79,6 +79,7 @@ mod transfer;
 pub mod translate;
 pub mod unsubscribe;
 pub mod verification_code;
+mod waiting;
 
 use crate::accounts::credentials::{self, CredentialStoreHandle, Slot};
 use crate::config::Paths;
@@ -92,6 +93,7 @@ use crate::models::*;
 use crate::oauth::redirect::{LoopbackRedirectBroker, OAuthRedirectBrokerHandle};
 use crate::oauth::tokens::TokenProvider;
 use crate::sync::engine::{AccountHandle, SyncCmd, SyncCtx, spawn_account};
+use crate::waiting::large_step;
 use rusqlite::OptionalExtension;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -2022,7 +2024,7 @@ impl Core {
         loop {
             match rx.recv().await {
                 Ok(CoreEvent::MailUpdated { .. }) => loop {
-                    match self.classify_pending(50).await {
+                    match large_step(self.classify_pending(50)).await {
                         Ok(0) => break,
                         Ok(_) => continue,
                         Err(e) => {

@@ -2,6 +2,7 @@
 //! completes the actions queued on that mail, such as emptying its Trash.
 
 use super::engine::{PriorityFetchCmd, SyncCmd, SyncCtx};
+use crate::waiting::large_step;
 use tokio::sync::mpsc;
 
 pub(crate) async fn run(
@@ -11,7 +12,7 @@ pub(crate) async fn run(
     mut reads: mpsc::Receiver<PriorityFetchCmd>,
 ) {
     loop {
-        if let Err(error) = super::complete_device_actions(&ctx, account_id).await {
+        if let Err(error) = large_step(super::complete_device_actions(&ctx, account_id)).await {
             tracing::warn!(account_id, %error, "completing actions on local mail failed");
         }
         tokio::select! {
