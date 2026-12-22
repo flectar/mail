@@ -1997,7 +1997,8 @@ impl Core {
             tokio::spawn(async move { c.device_sync_loop().await });
         }
 
-        // Trash and Junk emptied of what sat there too long, as the user set.
+        // Trash and Junk emptied of what sat there too long, as the user set,
+        // and finished actions forgotten after a week.
         {
             let c = core.clone();
             tokio::spawn(async move { c.cleanup_loop().await });
