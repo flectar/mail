@@ -72,6 +72,9 @@ pub struct Gmail {
     /// Gmail says that the account sent too many requests, and names no
     /// time to wait: the account chooses its wait.
     pub limited: bool,
+    /// Gmail changes no labels, and answers each request to with this status:
+    /// 400 as for a change it refuses, or that of a server error.
+    pub refusing: Option<u16>,
     /// Gmail refuses the access token, as it does after the user took back
     /// the grant.
     pub unauthorized: bool,
@@ -214,6 +217,16 @@ impl Gmail {
         if self.unauthorized {
             let message = "Request had invalid authentication credentials.";
             return (401, json!({"error": {"code": 401, "message": message}}));
+        }
+        if let Some(status) = self.refusing
+            && ["/modify", "/trash", "/untrash"]
+                .iter()
+                .any(|change| path.ends_with(change))
+        {
+            return (
+                status,
+                json!({"error": {"code": status, "message": "Invalid label"}}),
+            );
         }
         if self.limited {
             let message = "User-rate limit exceeded.";

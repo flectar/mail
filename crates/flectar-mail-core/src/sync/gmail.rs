@@ -4159,21 +4159,6 @@ async fn read_history_threads_at(
             .await?;
             touched.extend(outcome.touched_threads);
             fresh_threads.extend(outcome.fresh_threads);
-            // What the user did meanwhile failing ends the pass once the
-            // batch leaves the list.
-            let hydrated = hydrate_now_at(
-                ctx,
-                config,
-                api,
-                base,
-                send_rx,
-                outcome
-                    .receipts
-                    .into_iter()
-                    .chain(outcome.waiting)
-                    .collect(),
-            )
-            .await;
             for thread_id in removed {
                 touched.extend(remove_provider_thread(ctx, account_id, thread_id).await?);
             }
@@ -4185,7 +4170,22 @@ async fn read_history_threads_at(
             // wait starts over rather than growing as for a pass that got
             // nowhere.
             ctx.pace.account(account_id).answered();
-            hydrated?;
+            // Only once the batch has left the list: what the user did goes
+            // out meanwhile, and Gmail refusing it lists its conversation
+            // again.
+            hydrate_now_at(
+                ctx,
+                config,
+                api,
+                base,
+                send_rx,
+                outcome
+                    .receipts
+                    .into_iter()
+                    .chain(outcome.waiting)
+                    .collect(),
+            )
+            .await?;
         }
         Ok(())
     }
@@ -5772,6 +5772,16 @@ async fn execute_uploads(
     result
 }
 
+/// Whether an action of this kind changes a message's labels, which on Gmail
+/// also say what folder it is in, and whether it is starred or unread.
+fn changes_labels(kind: &str) -> bool {
+    repo::actions::files_mail(kind)
+        || matches!(
+            kind,
+            "mark_read" | "mark_unread" | "star" | "unstar" | "add_label" | "remove_label"
+        )
+}
+
 async fn execute_claimed(api: &GmailApi, action: repo::actions::PendingAction) -> Result<()> {
     const MAX_ATTEMPTS: i64 = 8;
     let ctx = &api.ctx;
@@ -5815,17 +5825,19 @@ async fn execute_claimed(api: &GmailApi, action: repo::actions::PendingAction) -
                 || message.contains("400 Bad Request")
                 || message.contains("invalidArgument");
             if attempts >= MAX_ATTEMPTS || permanent {
-                let saved = message.clone();
-                ctx.db
-                    .write(move |conn| {
-                        repo::actions::set_state(conn, action_id, "failed", Some(&saved))
-                    })
-                    .await?;
-                ctx.bus.emit(CoreEvent::ActionState {
-                    action_id,
-                    state: "failed".into(),
-                    error: Some(message),
-                });
+                // What it changed here isn't so on Gmail. A move is put back
+                // at once, though only Gmail knows whether the message had
+                // the new folder's label before, or went there with another
+                // message of its conversation. So the conversation is read
+                // again, which puts a star or a read mark back too.
+                if let Some(message_id) = action.message_id
+                    && changes_labels(&action.kind)
+                {
+                    ctx.db
+                        .write(move |conn| repo::gmail::read_again(conn, message_id))
+                        .await?;
+                }
+                crate::queue::fail_action(ctx, &action, message).await?;
             } else {
                 let retry_at =
                     now_ms() + (1_i64 << attempts.min(8)) * 1_000 + action_id.rem_euclid(997);
@@ -8947,6 +8959,58 @@ mod catch_up_tests {
         let reached = catch_up_once(&ctx, &config, &origin).await.unwrap();
         assert_eq!(reached, Reached::End);
         assert!(listed(&ctx).await.is_empty());
+    }
+
+    /// While the new mail of a conversation is fetched, what the user did
+    /// goes out, and Gmail refusing it lists the conversation again. It is
+    /// read once more then, though the pass has just stored it (#1337).
+    #[tokio::test]
+    async fn a_conversation_listed_again_while_its_new_mail_is_fetched_is_read_again() {
+        let (dir, ctx, config) = caught_up_account().await;
+        let mail_db = dir.path().join("mail.db");
+        let refused = AtomicBool::new(false);
+        let (origin, requests) = stand_in_answering(move |(_, target, _)| {
+            let answer = |body: Value| (200, "application/json".into(), body.to_string());
+            if target.contains("/history?startHistoryId=100&") {
+                return answer(json!({"historyId": "200", "history": [
+                    {"messagesAdded": [{"message": {"id": "m-t01", "threadId": "t01"}}]},
+                ]}));
+            }
+            if target.contains("/history?") {
+                return answer(json!({"historyId": "200"}));
+            }
+            if target.contains("/drafts?") {
+                return answer(json!({}));
+            }
+            // A read receipt, which is fetched whole as it arrives.
+            let mut thread = conversation("t01");
+            thread["messages"][0]["payload"]["headers"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!({
+                    "name": "Content-Type",
+                    "value": "multipart/report; report-type=disposition-notification; boundary=b",
+                }));
+            if target.contains("/messages/m-t01?") {
+                if !refused.swap(true, Ordering::SeqCst) {
+                    let conn = rusqlite::Connection::open(&mail_db).unwrap();
+                    let receipt = repo::messages::by_gm_msgid(&conn, 1, "m-t01").unwrap();
+                    repo::gmail::read_again(&conn, receipt.unwrap().id).unwrap();
+                }
+                return answer(thread["messages"][0].clone());
+            }
+            answer(thread)
+        })
+        .await;
+        catch_up_once(&ctx, &config, &origin).await.unwrap();
+        assert_eq!(listed(&ctx).await, ["t01"]);
+        catch_up_once(&ctx, &config, &origin).await.unwrap();
+        assert!(listed(&ctx).await.is_empty());
+        let requests = requests.lock().unwrap();
+        let read = requests
+            .iter()
+            .filter(|(_, target, _)| target.contains("/threads/t01?"));
+        assert_eq!(read.count(), 2);
     }
 
     /// Gmail refusing the whole account, as when the domain's policy turns

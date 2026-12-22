@@ -142,6 +142,17 @@ pub fn history_threads(conn: &Connection, account_id: i64) -> Result<Vec<(String
     Ok(threads)
 }
 
+/// Lists the conversation of `message_id` with those the history names, so
+/// the next pass through the history reads it as Gmail has it.
+pub fn read_again(conn: &Connection, message_id: i64) -> Result<()> {
+    conn.execute(
+        "INSERT OR IGNORE INTO gmail_history_threads (account_id, thread_id)
+         SELECT account_id, gm_thrid FROM messages WHERE id = ?1 AND gm_thrid IS NOT NULL",
+        params![message_id],
+    )?;
+    Ok(())
+}
+
 /// The conversations are read and stored.
 pub fn history_threads_read(
     conn: &Connection,
@@ -178,9 +189,9 @@ pub fn expire_history(conn: &Connection, account_id: i64) -> Result<()> {
 }
 
 /// The Inbox folder and the history id to read its unread count at, when
-/// the sync has caught up with the whole mail history, the mailbox changed
-/// since the count was last read, and no action that changes counts is on
-/// its way to Gmail.
+/// the sync has caught up with the whole mail history, no conversation is
+/// left to read, the mailbox changed since the count was last read, and no
+/// action that changes counts is on its way to Gmail.
 pub fn inbox_count_due(conn: &Connection, account_id: i64) -> Result<Option<(i64, String)>> {
     let due = conn
         .query_row(
@@ -190,6 +201,8 @@ pub fn inbox_count_due(conn: &Connection, account_id: i64) -> Result<Option<(i64
                  WHERE s.account_id = ?1 AND s.backfill_done AND s.history_page_token IS NULL
                    AND s.history_id IS NOT NULL
                    AND s.history_id IS NOT s.count_history_id
+                   AND NOT EXISTS (SELECT 1 FROM gmail_history_threads t
+                                   WHERE t.account_id = s.account_id)
                    AND NOT {}",
                 super::actions::counts_settling_sql("?1")
             ),
@@ -421,7 +434,7 @@ mod tests {
         let conn = testutil::conn();
         testutil::seed_account(&conn);
         // One of the Inbox's unread messages is kept here.
-        testutil::seed_message(&conn, "a@test.dev", "Kept", false);
+        let (_, kept) = testutil::seed_message(&conn, "a@test.dev", "Kept", false);
         let due = |conn: &Connection| inbox_count_due(conn, 1).unwrap();
 
         begin_full_sync(&conn, 1, "100").unwrap();
@@ -439,6 +452,15 @@ mod tests {
         );
         assert_eq!(due(&conn), None, "nothing changed since");
         checkpoint_history_page(&conn, 1, None, Some("300")).unwrap();
+        assert_eq!(due(&conn), Some((1, "300".to_owned())));
+
+        // Not while a conversation is to be read again, as after Gmail
+        // refused to mark it read.
+        conn.execute("UPDATE messages SET gm_thrid = 'thread'", [])
+            .unwrap();
+        read_again(&conn, kept).unwrap();
+        assert_eq!(due(&conn), None);
+        history_threads_read(&conn, 1, &["thread".to_owned()]).unwrap();
         assert_eq!(due(&conn), Some((1, "300".to_owned())));
 
         // Not while an action that changes counts is on its way.
