@@ -97,6 +97,12 @@ logical pixels for winit, and X11 window switchers show the icon at up to 256
 pixels. Drawn from its SVG at 256 pixels, the icon has the same pixels as the
 PNG, which the same resvg drew from the same SVG.
 
+## A window icon drawn once
+
+Drawing the SVG icon at that size takes a few milliseconds. Slint drew it for
+the attributes of a window shown before the event loop runs, as an
+application's first window is, and drew it again to make the window from them.
+
 ## Maximized windows across scale changes
 
 When the display scale changed while Flectar Mail was maximized on Windows, the
@@ -152,10 +158,10 @@ ends in both directions.
 ## Sources and adaptation
 
 `crates/i-slint-backend-winit` is the published 1.19.1 archive, revision
-`5d235f5fbf237c74d18c1c6af4dd1821fe46acd0`, plus sixteen patches.
+`5d235f5fbf237c74d18c1c6af4dd1821fe46acd0`, plus seventeen patches.
 `0001-dependency-scanner.patch` lists five dependencies that the release
 declares but does not import, so `cargo machete` can scan the crate. The other
-fifteen are ours.
+sixteen are ours.
 
 `0002-wayland-file-drops.patch` gives the clipboard a drop handler that sends
 each drag to the event loop, which finds the window by its Wayland surface and
@@ -310,6 +316,11 @@ both as private.
 own, into an LF in text read from the Windows clipboard, and each line end
 into a CRLF in text written to it. The macOS clipboard is left as it was.
 
+`0017-draw-the-window-icon-once.patch` keeps the icon that a window's
+attributes already hold when the window is made, unless the `icon` property
+changed since it was drawn. A window made again after hiding starts from new
+attributes, so its icon is drawn again.
+
 `Cargo.toml.orig` is kept unchanged for provenance. The standalone lockfile is
 omitted, and the application lockfiles resolve the patched manifest.
 
@@ -354,8 +365,8 @@ lists. The frame patches, the macOS one included, stay until a Slint release
 paces and presents software frames the same way, and the window patches until
 it places windows in the work area, keeps their size and place across hiding
 and gives a size set before showing to the client area. The icon patches stay
-until a Slint release leaves the icon alone where it is not shown and draws an
-SVG icon at the size window switchers show. The scale change patch stays until
+until a Slint release leaves the icon alone where it is not shown, draws an SVG
+icon at the size window switchers show and draws it once. The scale change patch stays until
 a Slint release announces the size of a window that keeps its size in pixels
 through a scale change.
 Patch 0012 goes together with the patched winit, as
