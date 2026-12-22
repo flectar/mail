@@ -269,6 +269,15 @@ pub fn create_jmap(
     Ok(conn.last_insert_rowid())
 }
 
+/// Threads of an account's messages that refer to a Message-ID. CROSS JOIN has
+/// SQLite start with the references. Until the store has statistics, as in a
+/// first sync, it could start with the account's mail instead, and read all of
+/// it for each message stored.
+const BY_REFERENCE: &str = "SELECT DISTINCT m.thread_id, m.subject FROM message_refs mr
+     CROSS JOIN messages m ON m.id = mr.message_id
+     WHERE m.account_id = ?1 AND mr.ref_message_id = ?2 AND m.thread_id IS NOT NULL
+       AND m.id IS NOT ?3";
+
 /// Thread of the first message whose subject `accepts` takes, among those
 /// that share a Message-ID in `refs`: the message with that ID, then the
 /// messages that refer to it, for each ID in turn. Message `besides`, the one
@@ -285,12 +294,7 @@ pub fn by_references(
          WHERE m.account_id = ?1 AND m.message_id = ?2 AND m.thread_id IS NOT NULL
            AND m.id IS NOT ?3",
     )?;
-    let mut by_reference = conn.prepare_cached(
-        "SELECT DISTINCT m.thread_id, m.subject FROM message_refs mr
-         JOIN messages m ON m.id = mr.message_id
-         WHERE m.account_id = ?1 AND mr.ref_message_id = ?2 AND m.thread_id IS NOT NULL
-           AND m.id IS NOT ?3",
-    )?;
+    let mut by_reference = conn.prepare_cached(BY_REFERENCE)?;
     for r in refs {
         for statement in [&mut by_id, &mut by_reference] {
             let mut rows = statement.query(params![account_id, r, besides])?;
@@ -1846,6 +1850,23 @@ mod tests {
             [id, account],
         )
         .unwrap();
+    }
+
+    /// Storing a message looks for others that refer to the same mail. That
+    /// took reading all of the account's mail until the store had statistics,
+    /// so a first sync slowed down with each message.
+    #[test]
+    fn looking_up_a_reference_reads_only_what_refers_to_it() {
+        let conn = crate::db::testutil::conn();
+        seed_accounts(&conn, 1);
+        seed_inbox_mail(&conn, 1, 500, 1);
+        let start = ["start@example.com".to_owned()];
+        crate::db::repo::messages::insert_references(&conn, 7, &start).unwrap();
+        let found = by_references(&conn, 1, &start, None, |_| true).unwrap();
+        assert_eq!(found, Some(7));
+        let lookup = conn.prepare_cached(BY_REFERENCE).unwrap();
+        let steps = lookup.get_status(rusqlite::StatementStatus::VmStep);
+        assert!((1..100).contains(&steps), "{steps} steps");
     }
 
     /// A page ends when it is full and takes the steps of what it shows. It
