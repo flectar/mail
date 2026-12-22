@@ -29,6 +29,12 @@ any scale where something is centered on half a pixel. A line in the rest of
 that pixel was painted over, so separators beside a list, a label or a text
 field lost pieces in CPU mode.
 
+## Shapes blended twice
+
+The parts to repaint may overlap. The renderer drew a `Path` into each of them,
+so its smooth edges were blended twice where two parts overlap. The outline of a
+tab and the caret of a tooltip came out darker there until the next repaint.
+
 ## Sources and adaptation
 
 `crates/i-slint-renderer-software` is the published 1.19.1 archive, revision
@@ -52,6 +58,9 @@ it's rendered each time as before.
 `0003-repaint-whole-pixels.patch` is ours. The renderer can already widen the
 part to repaint, for displays that take only aligned areas. It now does so as
 well when the part ends within a pixel.
+
+`0004-blend-shapes-once.patch` is ours. It draws a `Path` along the lines that
+the parts cover together, as the renderer does with everything else.
 
 Slint 1.19.0 also panicked on a rounded `Clip` far out of view or taller than
 32767 physical pixels, so Flectar Mail's CPU mode, the default, crashed on long
