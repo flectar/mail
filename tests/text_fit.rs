@@ -898,18 +898,22 @@ fn load_catalog(language: &str) -> BTreeMap<String, String> {
     };
     let mut catalog = BTreeMap::new();
     let (mut id, mut text, mut field) = (String::new(), String::new(), "");
-    // Slint skips fuzzy entries, so the app shows their source text.
-    let (mut fuzzy, mut next_fuzzy) = (false, false);
+    // Slint skips fuzzy entries, so the app shows their source text. Entries
+    // with a context stay out too: the labels looked up here have none, and
+    // the same words may be translated differently in a context.
+    let (mut skip, mut next_skip) = (false, false);
     for line in std::fs::read_to_string(path).unwrap().lines() {
         if let Some(rest) = line.strip_prefix("msgid ") {
-            if !id.is_empty() && !text.is_empty() && !fuzzy {
+            if !id.is_empty() && !text.is_empty() && !skip {
                 catalog.insert(std::mem::take(&mut id), std::mem::take(&mut text));
             }
             (id, text, field) = (unquote(rest), String::new(), "id");
-            fuzzy = std::mem::take(&mut next_fuzzy);
+            skip = std::mem::take(&mut next_skip);
         } else if let Some(flags) = line.strip_prefix("#,") {
-            next_fuzzy = flags.split(',').any(|flag| flag.trim() == "fuzzy");
+            next_skip |= flags.split(',').any(|flag| flag.trim() == "fuzzy");
             field = "";
+        } else if line.starts_with("msgctxt ") {
+            (next_skip, field) = (true, "");
         } else if let Some(rest) = line.strip_prefix("msgstr ") {
             (text, field) = (unquote(rest), "text");
         } else if line.starts_with('"') {
@@ -922,7 +926,7 @@ fn load_catalog(language: &str) -> BTreeMap<String, String> {
             field = "";
         }
     }
-    if !id.is_empty() && !text.is_empty() && !fuzzy {
+    if !id.is_empty() && !text.is_empty() && !skip {
         catalog.insert(id, text);
     }
     catalog
