@@ -7,6 +7,7 @@ code, but linkers leave functions in the order of their crates, so nearly every
 piece holds some of it. Next to each other, the same functions fill a quarter
 of the pieces, and most of the program stays on the disk. A launch finds them
 in the order it needs them, so that the disk reads on instead of jumping about.
+The app asks for those of a launch as soon as it runs (`src/launch_code.rs`).
 What only the other views use, such as the calendar, follows after mail.
 
 The Linux packages link the app with this script:
@@ -31,7 +32,7 @@ when it first needs a function:
     $callgrind --callgrind-out-file=launch --dump-every-bb=100000 target/release/flectar-mail
     $callgrind --callgrind-out-file=mail target/release/flectar-mail
     $callgrind --callgrind-out-file=views target/release/flectar-mail
-    scripts/link-in-order.py --list $(ls -v launch.*) mail views > packaging/linux/used-functions.txt
+    scripts/link-in-order.py --list $(ls -v launch.*) -- mail views > packaging/linux/used-functions.txt
 
 X11 and Wayland have code of their own, so pass on a launch and mail on each.
 """
@@ -46,6 +47,8 @@ import tempfile
 from pathlib import Path
 
 USED_FUNCTIONS = Path(__file__).resolve().parent.parent / "packaging/linux/used-functions.txt"
+# Functions of the app that the list has around those of a launch.
+START, END = "flectar_launch_code_start", "flectar_launch_code_end"
 SHT_SYMTAB = 2
 STT_FUNC = 2
 
@@ -168,9 +171,12 @@ def recorded(paths):
 
 if __name__ == "__main__":
     if sys.argv[1:2] == ["--list"]:
-        used = recorded(sys.argv[2:])
-        if not any(name.startswith("_R") for name in used):
-            sys.exit("link-in-order: no Rust functions, record them with --demangle=no")
-        print("\n".join(used))
+        given = [*sys.argv[2:], "--"]
+        split = given.index("--")
+        launch, later = recorded(given[:split]), recorded(given[split + 1 : -1])
+        for names in launch, later:
+            if not any(name.startswith("_R") for name in names):
+                sys.exit("link-in-order: --list LAUNCH... -- LATER..., all recorded with --demangle=no")
+        print("\n".join(dict.fromkeys([START, *launch, END, *later])))
     else:
         sys.exit(link(sys.argv[1:]))

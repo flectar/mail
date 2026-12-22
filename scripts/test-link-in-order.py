@@ -78,17 +78,30 @@ class NameTests(unittest.TestCase):
         used = [link_in_order.stable_name(name) for name in (init(12), init(114), "_RNvC3app5other3")]
         self.assertEqual(link_in_order.in_order(names, used), ([init(12), init(113)], 1))
 
+    def test_the_app_has_the_functions_around_those_of_a_launch(self):
+        source = (SCRIPT.parent.parent / "src/launch_code.rs").read_text()
+        used = link_in_order.USED_FUNCTIONS.read_text().split()
+        self.assertEqual(used[0], link_in_order.START)
+        self.assertIn(link_in_order.END, used)
+        for mark in (link_in_order.START, link_in_order.END):
+            self.assertIn(f"fn {mark}()", source)
+
     def test_the_list_holds_the_functions_of_the_app_that_ran(self):
         with tempfile.TemporaryDirectory() as directory:
             launch, mail = Path(directory, "launch"), Path(directory, "mail")
+            command = [sys.executable, SCRIPT, "--list", launch, "--", mail]
             launch.write_text(RECORDING)
-            mail.write_text(RECORDING.replace("(4) _RNvCs9ZJTODg2teD_3app3run", "(4) a_first_name"))
-            self.assertEqual(link_in_order.recorded([launch, mail]), ["_RNvC3app3run", "main", "a_first_name"])
+            mail.write_text(RECORDING.replace("3app3run", "3app4read"))
+            listed = subprocess.run(command, check=True, capture_output=True, text=True).stdout.split()
+            around = link_in_order.START, link_in_order.END
+            self.assertEqual(listed, [around[0], "_RNvC3app3run", "main", around[1], "_RNvC3app4read"])
             # Valgrind makes the names readable unless it's told not to.
-            launch.write_text(RECORDING.replace("_RNvCs9ZJTODg2teD_3app3run", "app::run"))
-            failed = subprocess.run([sys.executable, SCRIPT, "--list", launch], capture_output=True, text=True)
-            self.assertEqual((failed.returncode, failed.stdout), (1, ""))
-            self.assertIn("--demangle=no", failed.stderr)
+            readable = Path(directory, "readable")
+            readable.write_text(RECORDING.replace("_RNvCs9ZJTODg2teD_3app3run", "app::run"))
+            for given in [readable, "--", mail], [launch, "--", readable], [launch]:
+                failed = subprocess.run([*command[:3], *given], capture_output=True, text=True)
+                self.assertEqual((failed.returncode, failed.stdout), (1, ""))
+                self.assertIn("--demangle=no", failed.stderr)
 
 
 class LinkTests(unittest.TestCase):
