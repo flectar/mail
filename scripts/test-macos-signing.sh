@@ -22,6 +22,13 @@ cleanup() {
   rm -rf "$work"
 }
 trap cleanup EXIT
+# macOS's own bash 3.2 goes on after a false [[ ]] in spite of set -e.
+expect() { # VALUE EXPECTED
+  if [[ "$1" != "$2" ]]; then
+    printf 'Expected "%s" at line %s, found "%s".\n' "$2" "${BASH_LINENO[0]}" "$1" >&2
+    exit 1
+  fi
+}
 
 # Make the identity as docs/macos-signing.md tells an owner without a Mac to:
 # a key and a certificate signing request from OpenSSL 3, a DER certificate
@@ -126,7 +133,7 @@ for kind in developer-id distribution; do
     fi
     # All of the intermediates and the identity's own certificate.
     expected=$(($(grep -c 'BEGIN CERTIFICATE' "$(intermediates_of "$kind")") + 1))
-    [[ "$(security find-certificate -a -Z "$keychain" | grep -c '^SHA-1 hash: ')" == "$expected" ]]
+    expect "$(security find-certificate -a -Z "$keychain" | grep -c '^SHA-1 hash: ')" "$expected"
     bash "$scripts/macos-signing-keychain.sh" delete "$keychain"
     printf 'The %s intermediates are in the keychain, imported after %s.p12.\n' "$kind" "$p12"
   done
@@ -146,7 +153,7 @@ grep -q '^Could not import an intermediate certificate from platform/macos/devel
 bash "$scripts/macos-signing-keychain.sh" delete "$keychain"
 
 read -r identity team < <(bash "$scripts/macos-signing-keychain.sh" import "$keychain" --throwaway)
-[[ "$identity" =~ ^[0-9A-F]{40}$ && "$team" == - ]]
+expect "$(grep -cE '^[0-9A-F]{40} -$' <<<"$identity $team")" 1
 security list-keychains -d user | grep -qF "$keychain"
 
 # An app with each kind of nested code: a versioned framework, a loose
@@ -236,8 +243,8 @@ for path in "$contents/MacOS/signing-test" "$contents/MacOS/helper" \
   codesign --display --verbose=2 "$path" 2>&1 | grep -q '^Authority=Flectar Mail CI throwaway identity$'
 done
 # The hardened runtime lets the signed app load its own libraries.
-[[ "$("$contents/MacOS/signing-test")" == "framework library" ]]
-[[ "$("$contents/MacOS/helper")" == helper ]]
+expect "$("$contents/MacOS/signing-test")" "framework library"
+expect "$("$contents/MacOS/helper")" helper
 
 # A changed file inside breaks the signature, and the check notices.
 printf 'changed' >> "$framework/Versions/A/Resources/Info.plist"
@@ -254,9 +261,9 @@ fi
 
 if [[ $# -ge 2 ]]; then
   FLECTAR_MACOS_THROWAWAY_IDENTITY=1 bash "$scripts/sign-macos-release.sh" "$1" "$work/release" "$2"
-  [[ "$(cat "$work/release/macos-signing.txt")" == throwaway ]]
+  expect "$(cat "$work/release/macos-signing.txt")" throwaway
   for download in "$work/release/flectar-mail-macos-$2.zip" "$work/release/flectar-mail-macos-$2.dmg"; do
-    [[ -s "$download" ]]
+    test -s "$download"
   done
   codesign --display --verbose=2 "$work/release/flectar-mail-macos-$2.dmg" 2>&1 |
     grep -q '^Authority=Flectar Mail CI throwaway identity$'
@@ -280,6 +287,6 @@ else
     "$work/test-app.zip" "$work/release" "$architecture"
   mkdir "$work/downloaded"
   ditto -x -k "$work/release/flectar-mail-macos-$architecture.zip" "$work/downloaded"
-  [[ "$("$work/downloaded/Flectar Mail.app/Contents/MacOS/signing-test")" == library ]]
+  expect "$("$work/downloaded/Flectar Mail.app/Contents/MacOS/signing-test")" library
 fi
 printf 'The macOS signing path works with a throwaway identity.\n'
