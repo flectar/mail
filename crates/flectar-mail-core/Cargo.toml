@@ -159,9 +159,11 @@ dirs = "6"
 keyring = { version = "3", features = ["sync-secret-service", "apple-native", "windows-native"] }
 
 # This is `secret_service`. keyring reaches the Secret Service through this
-# client; the core uses it to create a missing default collection and to explain
-# keyring's errors.
+# client; the core uses it to create a missing default collection, to unlock one
+# that hides its items and to explain keyring's errors. dbus is for the calls the
+# client doesn't offer.
 [target.'cfg(all(any(target_os = "linux", target_os = "freebsd", target_os = "openbsd"), not(target_env = "ohos")))'.dependencies]
+dbus = "0.9"
 dbus-secret-service = "4"
 
 # connect_tcp turns off SYN resends for loopback connections and checks the
@@ -175,6 +177,3 @@ windows-sys = { version = "0.61", features = ["Wdk_System_SystemServices", "Win3
 # the system's GSS-API library with dlopen.
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
-
-[target.'cfg(all(any(target_os = "linux", target_os = "freebsd", target_os = "openbsd"), not(target_env = "ohos")))'.dev-dependencies]
-dbus = "0.9"
