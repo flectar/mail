@@ -30,6 +30,7 @@ import { ReadReceipts, ReceiptRequestBar, ReturnedReceiptList } from "../read-re
 import { Translation, TranslationBar } from "../translation.slint";
 import { AiSummary, SummaryCard } from "../ai-summary.slint";
 import { BlockSender } from "../block-sender.slint";
+import { RemoteImages } from "../remote-images.slint";
 import { MessageEvent } from "../message-event.slint";
 import { MailRules } from "../rules.slint";
 import { Invitation } from "../invitation.slint";
@@ -281,6 +282,8 @@ struct SourceBarButton {
     // What `activated` reports.
     id: string,
     title: string,
+    // What a screen reader says, where the title alone doesn't tell.
+    label: string,
     disabled: bool,
 }
 
@@ -354,6 +357,7 @@ component SourceBar {
             // comes near, would need it.
             label-overflow: elide;
             text: button.title;
+            accessible-label: button.label != "" ? button.label : button.title;
             enabled: !button.disabled;
             clicked => {
                 root.activated-with-focus = self.has-focus;
@@ -2552,8 +2556,19 @@ export component MailReadingPane inherits FocusScope {
                                                         compact: root.compact;
                                                         text: @tr("Remote images were blocked to protect your privacy.");
                                                         text-color: root.secondary-text;
-                                                        buttons: [{ id: "load", title: @tr("Load images") }];
-                                                        activated(id) => { root.load-remote-images-for-message(); }
+                                                        buttons: RemoteImages.sender == "" ? [
+                                                            { id: "load", title: @tr("Load images") }
+                                                        ] : [
+                                                            { id: "load", title: @tr("Load images") },
+                                                            { id: "remember", title: @tr("Always load…"), label: @tr("Always load images…"), disabled: RemoteImages.saving }
+                                                        ];
+                                                        activated(id) => {
+                                                            if id == "remember" {
+                                                                RemoteImages.choosing = true;
+                                                            } else {
+                                                                root.load-remote-images-for-message();
+                                                            }
+                                                        }
                                                     }
                                                 }
 

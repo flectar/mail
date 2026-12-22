@@ -356,6 +356,10 @@ impl ReaderRef {
         self.global()
     }
 
+    pub(crate) fn remote_images(&self) -> RemoteImages<'_> {
+        self.global()
+    }
+
     /// The OpenPGP message the reader shows over itself.
     pub(crate) fn preferences(&self) -> AccountMailPreferences<'_> {
         self.global()
