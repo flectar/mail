@@ -864,7 +864,7 @@ fn item(message: &Element) -> Outcome<Item> {
 /// An address of a Mailbox element. Those without an internet address,
 /// such as an Exchange address of someone who left, are left out, as the
 /// MIME parser leaves out addresses without one.
-fn mailbox(mailbox: &Element) -> Option<Address> {
+pub(super) fn mailbox(mailbox: &Element) -> Option<Address> {
     let email = mailbox.text_of("EmailAddress")?;
     let routing = mailbox.text_of("RoutingType").unwrap_or("SMTP");
     if !routing.eq_ignore_ascii_case("SMTP") || !email.contains('@') {
@@ -896,13 +896,13 @@ pub(crate) fn date_ms(text: &str) -> Option<i64> {
         .map(|time| time.and_utc().timestamp_millis())
 }
 
-fn sync_state(state: Option<&str>) -> String {
+pub(super) fn sync_state(state: Option<&str>) -> String {
     state
         .map(|state| format!("<m:SyncState>{}</m:SyncState>", xml::escape(state)))
         .unwrap_or_default()
 }
 
-fn folder_ids(ids: &[String]) -> String {
+pub(super) fn folder_ids(ids: &[String]) -> String {
     ids.iter()
         .map(|id| format!(r#"<t:FolderId Id="{}"/>"#, xml::escape(id)))
         .collect()

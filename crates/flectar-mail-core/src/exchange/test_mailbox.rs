@@ -5,6 +5,9 @@
 //! changes was read, so a test changes the mailbox and the next sync reads
 //! those changes.
 //!
+//! Calendar items answer with the properties a test gives them, as EWS
+//! writes them.
+//!
 //! It takes the changes the app makes too: items marked read or flagged,
 //! moved, deleted, found, sent and saved, read receipts taken back, and
 //! folders made, renamed and deleted. A test can have it turn a request
@@ -22,6 +25,87 @@ use base64::engine::general_purpose::STANDARD as BASE64;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use tokio::sync::mpsc;
+
+/// The global id of a meeting without the date of an occurrence, as
+/// PidLidCleanGlobalObjectId has it ([MS-OXOCAL] 2.2.1.28): one made in
+/// Exchange, or one carrying the UID `vcal` of an invitation from outside.
+pub(crate) fn meeting_id(vcal: Option<&str>) -> Vec<u8> {
+    let mut id = vec![
+        0x04, 0x00, 0x00, 0x00, 0x82, 0x00, 0xE0, 0x00, 0x74, 0xC5, 0xB7, 0x10, 0x1A, 0x82, 0xE0,
+        0x08,
+    ];
+    // No date, then when it was made, then eight reserved bytes.
+    id.extend([0; 4]);
+    id.extend([0x10, 0x9C, 0x3E, 0x5E, 0x7A, 0x64, 0xDB, 0x01]);
+    id.extend([0; 8]);
+    let data = match vcal {
+        Some(uid) => [
+            b"vCal-Uid\x01\x00\x00\x00".as_slice(),
+            uid.as_bytes(),
+            b"\x00".as_slice(),
+        ]
+        .concat(),
+        None => (1..=16).collect(),
+    };
+    id.extend(u32::try_from(data.len()).unwrap().to_le_bytes());
+    id.extend(data);
+    id
+}
+
+/// When a clock changes each year, on a Sunday: the month, which Sunday in
+/// it (-1 for the last), and the time on the clock.
+pub(crate) type SundayChange<'a> = (u32, i32, &'a str);
+
+/// The time zone of an event that Exchange knows by its rules alone, as
+/// for one a phone sent over ActiveSync: how far its clock is from UTC,
+/// counted from the clock, and for one with daylight saving time, how far
+/// it is then, and when that starts and ends.
+pub(crate) fn zone_by_rules(
+    standard: &str,
+    daylight: Option<(&str, [SundayChange<'_>; 2])>,
+) -> String {
+    let id = |name: &str| format!("trule:Microsoft/Registry/Customized Time Zone/1-{name}");
+    let period = |name: &str, bias: &str| {
+        format!(
+            r#"<t:Period Bias="{bias}" Name="{name}" Id="{}"/>"#,
+            id(name)
+        )
+    };
+    let to = |name: &str| format!(r#"<t:To Kind="Period">{}</t:To>"#, id(name));
+    let change = |name: &str, (month, week, time): SundayChange<'_>| {
+        format!(
+            concat!(
+                "<t:RecurringDayTransition>{}<t:TimeOffset>{}</t:TimeOffset>",
+                "<t:Month>{}</t:Month><t:DayOfWeek>Sunday</t:DayOfWeek>",
+                "<t:Occurrence>{}</t:Occurrence></t:RecurringDayTransition>",
+            ),
+            to(name),
+            time,
+            month,
+            week
+        )
+    };
+    let (periods, changes) = match daylight {
+        Some((daylight, [starts, ends])) => (
+            period("Standard", standard) + &period("Daylight", daylight),
+            change("Daylight", starts) + &change("Standard", ends),
+        ),
+        None => (
+            period("Standard", standard),
+            format!("<t:Transition>{}</t:Transition>", to("Standard")),
+        ),
+    };
+    format!(
+        concat!(
+            r#"<t:StartTimeZone Name="" Id="Customized Time Zone">"#,
+            "<t:Periods>{}</t:Periods><t:TransitionsGroups>",
+            r#"<t:TransitionsGroup Id="0">{}</t:TransitionsGroup></t:TransitionsGroups>"#,
+            r#"<t:Transitions><t:Transition><t:To Kind="Group">0</t:To></t:Transition>"#,
+            "</t:Transitions></t:StartTimeZone>",
+        ),
+        periods, changes
+    )
+}
 
 /// When the mailbox received something `days` ago, as EWS writes it.
 pub(crate) fn ago(days: i64) -> String {
@@ -69,6 +153,9 @@ pub(crate) struct Item {
     /// Whether it came through transport, so that the header block it came
     /// with is kept with it.
     pub(crate) delivered: bool,
+    /// The properties it answers with in place of a message's, as EWS
+    /// writes them, as a calendar item's.
+    pub(crate) properties: Option<String>,
 }
 
 impl Item {
@@ -96,6 +183,18 @@ impl Item {
             message_flags: None,
             flag_status: None,
             delivered: false,
+            properties: None,
+        }
+    }
+
+    /// A calendar item in the folder `folder`, which answers with
+    /// `properties` and changes with its change key.
+    pub(crate) fn event(id: &str, folder: &str, properties: &str) -> Self {
+        Self {
+            element: "CalendarItem",
+            mime: String::new(),
+            properties: Some(properties.to_owned()),
+            ..Self::message(id, folder, "", STAMP)
         }
     }
 
@@ -235,6 +334,7 @@ impl Mailbox {
             "CalendarFolder",
             "IPF.Appointment",
         );
+        mailbox.name("calendar", "f-calendar");
         mailbox
     }
 
@@ -1169,6 +1269,7 @@ impl State {
             message_flags: None,
             flag_status: None,
             delivered: false,
+            properties: None,
         };
         match disposition {
             Some(how @ ("SendAndSaveCopy" | "SendOnly")) => {
@@ -1445,7 +1546,7 @@ impl State {
             None => self
                 .folders
                 .iter()
-                .map(|folder| create("Create", folder.element, "FolderId", &folder.id, ""))
+                .map(|folder| create("Create", folder.element, "FolderId", &folder.id, "c", ""))
                 .collect::<String>(),
             Some(from) => self.folder_log[from..]
                 .iter()
@@ -1461,7 +1562,7 @@ impl State {
                         } else {
                             "Update"
                         };
-                        create(name, element, "FolderId", id, "")
+                        create(name, element, "FolderId", id, "c", "")
                     }
                     Change::Deleted(id) => {
                         format!(
@@ -1558,7 +1659,14 @@ impl State {
             .map(|item| {
                 let received =
                     format!("<t:DateTimeReceived>{}</t:DateTimeReceived>", item.received);
-                create("Create", item.listed(), "ItemId", &item.id, &received)
+                create(
+                    "Create",
+                    item.listed(),
+                    "ItemId",
+                    &item.id,
+                    &item.key(),
+                    &received,
+                )
             })
             .collect::<String>();
         if to == items.len() {
@@ -1588,7 +1696,7 @@ impl State {
                     Some(item) => {
                         let received =
                             format!("<t:DateTimeReceived>{}</t:DateTimeReceived>", item.received);
-                        create(name, item.listed(), "ItemId", id, &received)
+                        create(name, item.listed(), "ItemId", id, &item.key(), &received)
                     }
                     // Gone since, as the server's log keeps only the last
                     // change of each item.
@@ -1645,6 +1753,12 @@ impl State {
                         r#"<t:MimeContent CharacterSet="UTF-8">{}</t:MimeContent><t:ItemId Id="{}"/>"#,
                         BASE64.encode(&item.mime),
                         xml::escape(&item.id)
+                    )
+                } else if let Some(properties) = &item.properties {
+                    format!(
+                        r#"<t:ItemId Id="{}" ChangeKey="{}"/>{properties}"#,
+                        xml::escape(&item.id),
+                        item.key()
                     )
                 } else {
                     item_properties(item, &asked)
@@ -1735,10 +1849,18 @@ fn item_properties(item: &Item, asked: &[String]) -> String {
     properties
 }
 
-/// A change of a folder or item: `<t:Create><t:Message><t:ItemId/>…`.
-fn create(change: &str, element: &str, id_element: &str, id: &str, more: &str) -> String {
+/// A change of a folder or item: `<t:Create><t:Message><t:ItemId/>…`,
+/// with its change key.
+fn create(
+    change: &str,
+    element: &str,
+    id_element: &str,
+    id: &str,
+    key: &str,
+    more: &str,
+) -> String {
     format!(
-        r#"<t:{change}><t:{element}><t:{id_element} Id="{id}" ChangeKey="c"/>{more}</t:{element}></t:{change}>"#,
+        r#"<t:{change}><t:{element}><t:{id_element} Id="{id}" ChangeKey="{key}"/>{more}</t:{element}></t:{change}>"#,
         id = xml::escape(id),
     )
 }
