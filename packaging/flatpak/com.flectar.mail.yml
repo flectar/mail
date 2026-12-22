@@ -63,7 +63,7 @@ modules:
         - FLECTAR_GOOGLE_DESKTOP_CLIENT_SECRET
         - FLECTAR_MICROSOFT_DESKTOP_CLIENT_ID
     build-commands:
-      - cargo build --offline --locked --release --no-default-features --features remote-content,gpu-renderer,flatpak --bin flectar-mail
+      - cargo rustc --offline --locked --release --no-default-features --features remote-content,gpu-renderer,flatpak --bin flectar-mail -- -C linker=scripts/link-in-order.py
       - install -Dm0755 target/release/flectar-mail /app/bin/flectar-mail
       - python3 scripts/test-pdf-preview.py /app/bin/flectar-mail
       - python3 scripts/linux-elf.py verify /app/bin/flectar-mail /app/lib/flectar-mail

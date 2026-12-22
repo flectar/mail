@@ -50,7 +50,7 @@ modules:
     # Flathub updates the app itself, so this build leaves out the GitHub
     # update check that the bundle has.
     build-commands:
-      - cargo build --offline --locked --release --no-default-features --features remote-content,gpu-renderer,flatpak --bin flectar-mail
+      - cargo rustc --offline --locked --release --no-default-features --features remote-content,gpu-renderer,flatpak --bin flectar-mail -- -C linker=scripts/link-in-order.py
       - install -Dm0755 target/release/flectar-mail /app/bin/flectar-mail
       - python3 scripts/test-pdf-preview.py /app/bin/flectar-mail
       - python3 scripts/linux-elf.py verify /app/bin/flectar-mail /app/lib/flectar-mail
