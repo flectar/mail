@@ -1288,6 +1288,21 @@ pub fn next_move_source(
         .map(|folder_id| (folder_id, payload["srcUid"].as_i64())))
 }
 
+/// Forget the UIDs that mail had in the folder `folder_id` when it was moved
+/// out of there, for the moves that wait. They name other mail there now, so
+/// each finds its message by Message-ID, and one that is taken back leaves
+/// that to the next sync.
+pub fn forget_source_uids(conn: &Connection, account_id: i64, folder_id: i64) -> Result<()> {
+    conn.execute(
+        "UPDATE pending_actions SET payload = json_remove(payload, '$.srcUid')
+         WHERE account_id = ?1 AND state IN ('pending', 'inflight')
+           AND kind IN ('archive', 'unarchive', 'trash', 'spam', 'not_spam', 'move')
+           AND json_extract(payload, '$.srcFolderId') = ?2",
+        params![account_id, folder_id],
+    )?;
+    Ok(())
+}
+
 pub fn last_undoable(conn: &Connection, since_ms: i64) -> Result<Option<PendingAction>> {
     let mut stmt = conn.prepare(
         "SELECT id, account_id, kind, message_id, thread_id, payload, state,

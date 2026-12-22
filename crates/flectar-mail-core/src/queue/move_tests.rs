@@ -1090,3 +1090,58 @@ async fn empty_trash_ends_when_undo_puts_a_message_back() {
     assert_eq!(outcome(&core, again).await.0, "done");
     assert!(server.mailbox("Trash").is_empty());
 }
+
+/// The server renumbers the Inbox after the user starred and deleted a
+/// message, so its UID names another message there now. Both changes reach the
+/// right one, also once a sync has taken note of the new numbers.
+#[tokio::test]
+async fn changes_find_their_message_in_a_renumbered_folder() {
+    for noticed in [false, true] {
+        let inbox = vec![
+            stored(5, "notes@test.dev", &[]),
+            stored(6, "plans@test.dev", &[]),
+        ];
+        let (_temp, core, config, server) = draft_account(BTreeMap::from([
+            ("INBOX".into(), (7, inbox)),
+            ("Trash".into(), (1, vec![])),
+        ]))
+        .await;
+        server.now(|ways| ways.uid_validity = 8);
+        let (thread_id, plans) = core
+            .db
+            .write(|conn| {
+                let (thread_id, id) =
+                    testutil::seed_message(conn, "alice@test.dev", "Plans", false);
+                conn.execute(
+                    "UPDATE messages SET uid = 5, message_id = 'plans@test.dev' WHERE id = ?1",
+                    [id],
+                )?;
+                Ok((thread_id, id))
+            })
+            .await
+            .unwrap();
+        for kind in [ActionKind::Star, ActionKind::Trash] {
+            core.perform_action(PerformActionArgs {
+                kind,
+                target: ActionTarget::Threads(vec![thread_id]),
+                params: None,
+            })
+            .await
+            .unwrap();
+        }
+        if noticed {
+            let source = core.db.write(move |conn| {
+                repo::folders::reset_uid_mappings(conn, 1)?;
+                repo::folders::set_uid_state(conn, 1, Some(8), Some(7), None)?;
+                repo::actions::next_move_source(conn, plans, 0)
+            });
+            assert_eq!(source.await.unwrap(), Some((1, None)));
+        }
+        let mut session = server.connect().await;
+        run_queue(&core, &config, &mut session).await;
+
+        let trash = [stored(1, "plans@test.dev", &["\\Flagged"])];
+        assert_eq!(server.mailbox("Trash"), trash, "noticed: {noticed}");
+        assert_eq!(server.mailbox("INBOX"), [stored(5, "notes@test.dev", &[])]);
+    }
+}

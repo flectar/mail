@@ -723,11 +723,17 @@ async fn resolve_remote_selected(
         return Ok(None);
     };
     let selected = imap::select(session, &folder.path).await?;
-    let uid = match valid_uid(known_uid) {
+    let uid = match valid_uid(known_uid).filter(|_| uids_hold(&folder, &selected)) {
         Some(uid) => Some(uid),
         None => uid_by_message_id(session, row.message_id.as_deref()).await?,
     };
     Ok(uid.map(|uid| (folder, uid, selected)))
+}
+
+/// Whether the UIDs known here still name the messages of `folder`. They do
+/// until its UIDVALIDITY changes (RFC 9051 section 2.3.1.1).
+fn uids_hold(folder: &repo::folders::Folder, selected: &imap::SelectedFolder) -> bool {
+    folder.uidvalidity == selected.uid_validity
 }
 
 /// As [`resolve_remote_selected`], without what the SELECT reported.
@@ -763,8 +769,10 @@ async fn resolve_source(
             "queued move source belongs to another account".into(),
         ));
     }
-    imap::select(session, &folder.path).await?;
-    if let Some(uid) = valid_uid(action.payload["srcUid"].as_i64()) {
+    let selected = imap::select(session, &folder.path).await?;
+    if let Some(uid) = valid_uid(action.payload["srcUid"].as_i64())
+        && uids_hold(&folder, &selected)
+    {
         return Ok((folder, uid));
     }
     let row = ctx
@@ -1061,12 +1069,10 @@ async fn remove_transferred(
         ));
     }
     let selected = imap::select(session, &folder.path).await?;
-    // A UID stands for the message only while the folder's UIDVALIDITY is
-    // the one it was learned under.
     let known = row
         .as_ref()
         .and_then(|row| row.uid)
-        .filter(|_| folder.uidvalidity.is_some() && folder.uidvalidity == selected.uid_validity);
+        .filter(|_| folder.uidvalidity.is_some() && uids_hold(&folder, &selected));
     let uid = match valid_uid(known) {
         Some(uid) => Some(uid),
         None => uid_by_message_id(session, row.and_then(|row| row.message_id).as_deref()).await?,
