@@ -7,7 +7,7 @@ import { image } from '@kit.ImageKit';
 import { i18n } from '@kit.LocalizationKit';
 import { notificationManager } from '@kit.NotificationKit';
 import { workScheduler } from '@kit.BackgroundTasksKit';
-import { preferences, unifiedDataChannel } from '@kit.ArkData';
+import { preferences, unifiedDataChannel, uniformDataStruct, uniformTypeDescriptor } from '@kit.ArkData';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { window } from '@kit.ArkUI';
 import { util } from '@kit.ArkTS';
@@ -34,6 +34,19 @@ const SURFACE_ID = 'flectar_mail_surface';
 // below the reserve. The same limits apply on Android and iOS.
 const SINGLE_DOCUMENT_LIMIT = 512 * 1024 * 1024;
 const FREE_SPACE_RESERVE = 64 * 1024 * 1024;
+// What other apps drag that holds no file to attach: text, links, HTML and
+// pictures without a file.
+const NOT_FILE_TYPES: string[] = [
+  uniformTypeDescriptor.UniformDataType.TEXT,
+  uniformTypeDescriptor.UniformDataType.PLAIN_TEXT,
+  uniformTypeDescriptor.UniformDataType.HTML,
+  uniformTypeDescriptor.UniformDataType.HYPERLINK,
+  uniformTypeDescriptor.UniformDataType.OPENHARMONY_PIXEL_MAP,
+];
+const FOLDER_TYPES: string[] = [
+  uniformTypeDescriptor.UniformDataType.FOLDER,
+  uniformTypeDescriptor.UniformDataType.DIRECTORY,
+];
 // Answers to the native module's `readClipboard` request.
 const CLIPBOARD_READ = 0;
 const CLIPBOARD_REFUSED = 1;
@@ -363,8 +376,12 @@ struct Index {
               this.installBridge(context);
             }
           })
-          .onDragEnter((_event: DragEvent, _extraParams?: string): void => {
-            this.setDragHover(true);
+          .onDragEnter((event: DragEvent, _extraParams?: string): void => {
+            this.setDragHover(this.dragHasFiles(event));
+            this.acceptDrag(event);
+          })
+          .onDragMove((event: DragEvent, _extraParams?: string): void => {
+            this.acceptDrag(event);
           })
           .onDragLeave((_event: DragEvent, _extraParams?: string): void => {
             this.setDragHover(false);
@@ -872,60 +889,105 @@ struct Index {
     this.nativeModule?.dragHover?.(hovering);
   }
 
-  // Files dropped from another app (such as Files) arrive as UDMF records
-  // carrying provider URIs. Read them during the drop callback, while the
-  // grant is valid, then stage sandbox copies for the shared app.
-  private dragUris(event: DragEvent): string[] {
-    const uris: string[] = [];
+  // Whether a drag from another app may hold files: anything but text,
+  // links, HTML, pictures without a file and folders. Its data can be read
+  // only once it's dropped.
+  private dragHasFiles(event: DragEvent): boolean {
     try {
-      const records = event.getData().getRecords();
-      for (const record of records) {
-        const type = record.getType();
-        let uri = '';
-        if (type === 'general.file-uri') {
-          try {
-            const value = record.getValue();
-            if (typeof value === 'string') {
-              uri = value;
-            }
-          } catch (error) {
-            hilog.info(0x0000, LOG_TAG, 'drag file-uri record unreadable');
-          }
-        }
-        if (uri.length === 0) {
-          try {
-            const file = record as unifiedDataChannel.File;
-            if (typeof file.uri === 'string') {
-              uri = file.uri;
-            }
-            if (uri.length === 0 && file.details !== undefined) {
-              const detailUri = file.details['uri'];
-              if (typeof detailUri === 'string') {
-                uri = detailUri;
-              }
-            }
-          } catch (error) {
-            // Not a file record, or a provider without a URI property.
-          }
-        }
-        if (uri.length > 0 && uris.indexOf(uri) < 0) {
-          uris.push(uri);
+      const types = Object.keys(event.getSummary().summary);
+      return types.some((type: string): boolean =>
+        NOT_FILE_TYPES.indexOf(type) < 0 && FOLDER_TYPES.indexOf(type) < 0);
+    } catch (error) {
+      return false;
+    }
+  }
+
+  // A drag that holds files shows the copy badge; any other can't drop here.
+  private acceptDrag(event: DragEvent): void {
+    if (this.dragHovering) {
+      event.setResult(DragResult.DROP_ENABLED);
+      event.dragBehavior = DragBehavior.COPY;
+    } else {
+      event.setResult(DragResult.DROP_DISABLED);
+    }
+  }
+
+  // The files of a drop: FileUri entries, as the drag guide reads them, or
+  // the File records some apps send instead. Folders are left out.
+  private droppedUris(event: DragEvent): string[] {
+    const uris: string[] = [];
+    let records: unifiedDataChannel.UnifiedRecord[] = [];
+    try {
+      records = event.getData().getRecords();
+    } catch (error) {
+      hilog.error(0x0000, LOG_TAG, 'drop data unavailable: %{public}d', (error as BusinessError).code);
+      return uris;
+    }
+    for (const record of records) {
+      const uri = this.recordUri(record);
+      if (uri.length > 0 && uris.indexOf(uri) < 0) {
+        uris.push(uri);
+      }
+    }
+    return uris;
+  }
+
+  private recordUri(record: unifiedDataChannel.UnifiedRecord): string {
+    try {
+      if (record.getTypes().indexOf(uniformTypeDescriptor.UniformDataType.FILE_URI) >= 0) {
+        const entry = record.getEntry(uniformTypeDescriptor.UniformDataType.FILE_URI) as
+          uniformDataStruct.FileUri;
+        if (entry.oriUri.length > 0) {
+          return FOLDER_TYPES.indexOf(entry.fileType) < 0 ? entry.oriUri : '';
         }
       }
     } catch (error) {
-      hilog.error(0x0000, LOG_TAG, 'drag data unavailable: %{public}s',
-        (error as BusinessError).message);
+      // No FileUri entry: the record may be an older File one.
     }
-    return uris;
+    try {
+      const type = record.getType();
+      if (FOLDER_TYPES.indexOf(type) >= 0) {
+        return '';
+      }
+      if (type === uniformTypeDescriptor.UniformDataType.FILE_URI) {
+        const value = record.getValue();
+        if (typeof value === 'string') {
+          return value;
+        }
+      }
+      // Pictures, videos and sounds name their file in a field of their own.
+      let uri = '';
+      if (type === uniformTypeDescriptor.UniformDataType.IMAGE) {
+        uri = (record as unifiedDataChannel.Image).imageUri;
+      } else if (type === uniformTypeDescriptor.UniformDataType.VIDEO) {
+        uri = (record as unifiedDataChannel.Video).videoUri;
+      } else if (type === uniformTypeDescriptor.UniformDataType.AUDIO) {
+        uri = (record as unifiedDataChannel.Audio).audioUri;
+      }
+      const file = record as unifiedDataChannel.File;
+      if ((uri === undefined || uri.length === 0) && typeof file.uri === 'string') {
+        uri = file.uri;
+      }
+      if ((uri === undefined || uri.length === 0) && file.details !== undefined) {
+        const detailUri = file.details['uri'];
+        if (typeof detailUri === 'string') {
+          uri = detailUri;
+        }
+      }
+      return uri ?? '';
+    } catch (error) {
+      // Not a file record.
+    }
+    return '';
   }
 
   // Files another app drops. The drop lets the app read them only while it
   // lasts, so they're opened here, and copied into the app cache after.
   private receiveDrop(event: DragEvent): void {
     this.setDragHover(false);
-    const uris = this.dragUris(event);
+    const uris = this.droppedUris(event);
     if (uris.length === 0) {
-      hilog.info(0x0000, LOG_TAG, 'drag drop carried no files');
+      event.setResult(DragResult.DRAG_FAILED);
       return;
     }
     const opened: DroppedFile[] = [];
@@ -936,11 +998,15 @@ struct Index {
       }
     } catch (error) {
       this.closeDropped(opened);
+      event.setResult(DragResult.DRAG_FAILED);
       const failure = error as BusinessError;
       hilog.error(0x0000, LOG_TAG, 'a dropped file could not be opened: %{public}d', failure.code);
       this.nativeModule?.dropFailed?.(failure.message ?? String(error));
       return;
     }
+    // The files are copied, so the app they came from keeps them.
+    event.dragBehavior = DragBehavior.COPY;
+    event.setResult(DragResult.DRAG_SUCCESSFUL);
     this.stageDroppedFiles(opened);
   }
 
