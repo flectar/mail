@@ -354,12 +354,18 @@ handled (and asserted) in the script, do not "simplify" them away:
   (`'Family', sans-serif|serif|monospace`), and renders it in the composer.
   Other form factors keep the default/serif/fixed-width choices and preserve a
   named font chosen on another device.
-- **File drops**: the XComponent accepts file drags (`onDragEnter`, `onDragLeave`
-  and `onDrop`). Dropped UDMF file records are read while the drag grant is
-  valid, copied into an app-private cache directory under the original
-  display name, and handed to Rust through the `dragHover`/`filesDropped` NAPI
-  bridge. Files dropped on an open message attach (or insert as pictures in
-  rich text); files dropped on the main window start a new message with them.
+- **File drops**: the XComponent takes files other apps drag onto it. While a
+  drag holds anything but text, links, HTML, a picture without a file or a
+  folder, it shows the copy badge and the shared UI shows where the files
+  would go (`dragHover`). The drop reads the FileUri entries, or the older File
+  records, and opens every file at once, since the drop lets the app read
+  them only while it lasts. The page then copies them as the picker copies
+  several: into the app cache under generated names, within the free space.
+  Rust removes each copy once the message no longer needs it
+  (`filesDropped`), and a drop that couldn't be copied says why in the open
+  message or at the foot of the window (`dropFailed`). Files dropped on an
+  open message attach (or insert as pictures in rich text); files dropped on
+  the main window start a new message with them.
 - **Spell checking**: OpenHarmony has no system spell-checking service for
   third-party apps, so the app bundles the `en_US` Hunspell dictionary from
   `resources/spelling/en_US` and checks with `flectar-spell`. The host names
@@ -420,8 +426,8 @@ HarmonyOS 7.0.0.111 (API 26), 2-in-1 (HUAWEI MateBook Pro):
 - Backup and snapshot import and multi-account setups are not yet exercised on
   device.
 - The clipboard carries text and HTML only, so pictures can't be pasted.
-- Drops accept UDMF file records from other apps; dragging plain text or
-  internal app content into the window is not treated as an attachment.
+- Drops take files from other apps. Text, links and pictures without a file
+  can't be dropped, and folders are left out.
 - The soft keyboard is summoned explicitly (Alt+Shift on 2-in-1) because the
   system suppresses it for native surfaces with a physical keyboard.
 - Alternate app icons need API 26, so Settings offers them only from there,
