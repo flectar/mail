@@ -917,9 +917,12 @@ pub(crate) fn install(app: &AppWindow) -> Rc<RefCell<CalendarForm>> {
     let weak = app.as_weak();
     let kept = state.clone();
     app.global::<CalendarDescription>()
-        .on_selection(move |anchor, cursor| {
+        .on_selection(move |text, anchor, cursor| {
+            // Slint gives the new caret position before `edited`. The document
+            // still has the old text then, which would replace what was typed.
             if let Some(app) = weak.upgrade()
                 && let Ok(mut state) = kept.try_borrow_mut()
+                && text.as_str() == state.document.text()
             {
                 state.document.update_selection(anchor, cursor);
                 state.apply(&app);
@@ -1577,23 +1580,15 @@ mod tests {
         slint::platform::update_timers_and_animations();
     }
 
-    fn description_scroll_surfaces(
-        app: &AppWindow,
-    ) -> (
-        i_slint_core::item_tree::ItemRc,
-        i_slint_core::item_tree::ItemRc,
-    ) {
+    fn description_input(app: &AppWindow) -> i_slint_core::item_tree::ItemRc {
         use i_slint_core::{
-            accessibility::AccessibleStringProperty,
-            item_tree::{ItemRc, ParentItemTraversalMode},
-            items::Flickable,
-            window::WindowInner,
+            accessibility::AccessibleStringProperty, item_tree::ItemRc, window::WindowInner,
         };
         use std::ops::ControlFlow;
         let inner = WindowInner::from_pub(app.window());
         // Find it even while clipped away: is_visible() is deliberately not
         // used until the real wheel events have brought its viewport on screen.
-        let input = ItemRc::new_root(inner.component())
+        ItemRc::new_root(inner.component())
             .visit_descendants(|item| {
                 if item
                     .accessible_string_property(AccessibleStringProperty::Label)
@@ -1605,7 +1600,17 @@ mod tests {
                     ControlFlow::Continue(())
                 }
             })
-            .expect("the production description input exists");
+            .expect("the production description input exists")
+    }
+
+    fn description_scroll_surfaces(
+        app: &AppWindow,
+    ) -> (
+        i_slint_core::item_tree::ItemRc,
+        i_slint_core::item_tree::ItemRc,
+    ) {
+        use i_slint_core::{item_tree::ParentItemTraversalMode, items::Flickable};
+        let input = description_input(app);
         let mut ancestor = input.parent_item(ParentItemTraversalMode::StopAtPopups);
         let mut surfaces = Vec::new();
         while let Some(item) = ancestor {
@@ -1745,9 +1750,14 @@ mod tests {
         );
     }
 
-    #[test]
-    fn a_long_description_shows_the_lines_scrolled_to() {
-        use i_slint_core::{items::Flickable, lengths::LogicalLength};
+    // The event form with this description, on screen without a display.
+    fn shown_form(
+        description: &str,
+    ) -> (
+        Rc<slint::platform::software_renderer::MinimalSoftwareWindow>,
+        AppWindow,
+        Rc<RefCell<CalendarForm>>,
+    ) {
         use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
         let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
         slint::platform::set_platform(Box::new(Headless(window.clone()))).unwrap();
@@ -1760,13 +1770,10 @@ mod tests {
             .set_start_date("2026-12-10".into());
         app.global::<crate::MotionSettings>().set_enabled(false);
         let form = install(&app);
-        let text = (0..120)
-            .map(|line| format!("Line {line}\n"))
-            .collect::<String>();
         form.borrow_mut().open(
             &app,
             EventEditorDetails::default(),
-            &text,
+            description,
             Vec::new(),
             false,
             false,
@@ -1775,24 +1782,35 @@ mod tests {
         app.set_calendar_editor_open(true);
         app.show().unwrap();
         window.set_size(slint::PhysicalSize::new(1320, 1000));
-        let mut pixels = vec![slint::Rgb8Pixel::default(); 1320 * 1000];
-        let mut draw = || {
-            CLOCK.with(|clock| clock.set(clock.get() + std::time::Duration::from_secs(1)));
-            slint::platform::update_timers_and_animations();
-            window.request_redraw();
-            window.draw_if_needed(|renderer| {
-                renderer.render(&mut pixels, 1320);
-            });
-        };
         for _ in 0..3 {
-            draw();
+            draw_form(&window);
         }
+        (window, app, form)
+    }
+
+    fn draw_form(window: &slint::platform::software_renderer::MinimalSoftwareWindow) {
+        CLOCK.with(|clock| clock.set(clock.get() + std::time::Duration::from_secs(1)));
+        slint::platform::update_timers_and_animations();
+        window.request_redraw();
+        let mut pixels = vec![slint::Rgb8Pixel::default(); 1320 * 1000];
+        window.draw_if_needed(|renderer| {
+            renderer.render(&mut pixels, 1320);
+        });
+    }
+
+    #[test]
+    fn a_long_description_shows_the_lines_scrolled_to() {
+        use i_slint_core::{items::Flickable, lengths::LogicalLength};
+        let text = (0..120)
+            .map(|line| format!("Line {line}\n"))
+            .collect::<String>();
+        let (window, app, _form) = shown_form(&text);
         let (viewport, _) = description_scroll_surfaces(&app);
         let height = viewport.geometry().height();
         let scroll = viewport.downcast::<Flickable>().unwrap();
         for top in [0.0, 400.0, 1200.0] {
             scroll.content_y.set(LogicalLength::new(-top));
-            draw();
+            draw_form(&window);
             assert_eq!(scroll.content_y.get_internal().get(), -top);
             let tiles = app.global::<CalendarDescription>().get_tiles();
             for y in [top, top + height - 1.0] {
@@ -1803,6 +1821,36 @@ mod tests {
                 );
             }
         }
+        app.hide().unwrap();
+    }
+
+    #[test]
+    fn a_description_keeps_what_is_typed() {
+        use i_slint_core::{input::FocusReason, window::WindowInner};
+        use slint::platform::{Key, WindowEvent};
+        let (_window, app, form) = shown_form("");
+        WindowInner::from_pub(app.window()).set_focus_item(
+            &description_input(&app),
+            true,
+            FocusReason::PointerClick,
+        );
+        let press = |text: slint::SharedString| {
+            app.window()
+                .dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
+            app.window()
+                .dispatch_event(WindowEvent::KeyReleased { text });
+        };
+        let description = app.global::<CalendarDescription>();
+        for letter in "Agendas".chars() {
+            press(letter.into());
+        }
+        assert_eq!(description.get_text(), "Agendas");
+        press(Key::Backspace.into());
+        press(Key::Return.into());
+        press('1'.into());
+        assert_eq!(description.get_text(), "Agenda\n1");
+        assert_eq!((description.get_anchor(), description.get_cursor()), (8, 8));
+        assert_eq!(form.borrow().document.text(), "Agenda\n1");
         app.hide().unwrap();
     }
 
@@ -1935,7 +1983,7 @@ mod tests {
         assert!(!unchanged());
         app.set_calendar_event_title("".into());
         let description = app.global::<CalendarDescription>();
-        description.invoke_selection(0, 6);
+        description.invoke_selection("Agenda".into(), 0, 6);
         assert!(
             description.get_bold(),
             "the shared toolbar receives loaded active marks"

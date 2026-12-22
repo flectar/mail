@@ -39,7 +39,7 @@ export global CalendarDescription {
     out property <color> selection-color: AppTheme.accent;
     out property <color> selected-text-color: ThemeUtilities.contrasting-foreground(AppTheme.accent);
     callback edited(string, int, int);
-    callback selection(int, int);
+    callback selection(string, int, int);
     callback format(string);
     callback apply-link(string, int, int);
     callback history(string);
@@ -188,7 +188,7 @@ export component CalendarDescriptionEditor inherits VerticalLayout {
                 }
                 cursor-position-changed(position) => {
                     root.input-caret-x = position.x; root.input-caret-y = position.y;
-                    if self.has-focus { CalendarDescription.selection(self.anchor-position-byte-offset,self.cursor-position-byte-offset); }
+                    if self.has-focus { CalendarDescription.selection(self.text,self.anchor-position-byte-offset,self.cursor-position-byte-offset); }
                     if CalendarDescription.caret-y * 1px + scroll.content-y < 0px {
                         scroll.content-y = -CalendarDescription.caret-y * 1px;
                     } else if (CalendarDescription.caret-y + CalendarDescription.caret-height) * 1px + scroll.content-y > scroll.visible-height {
