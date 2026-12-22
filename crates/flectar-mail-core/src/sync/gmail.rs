@@ -6087,6 +6087,68 @@ async fn run_actor(
     }
 }
 
+/// Asks Gmail for something the user waits for, unless the account is
+/// paused: the answer then is why. Being told to wait pauses it.
+async fn while_not_paused<T, F, Fut>(
+    ctx: &SyncCtx,
+    account_id: i64,
+    request: F,
+) -> std::result::Result<T, String>
+where
+    F: FnOnce() -> Fut,
+    Fut: std::future::Future<Output = Result<T>>,
+{
+    if let Some(pause) = ctx.pace.account(account_id).paused() {
+        return Err(pause.reason);
+    }
+    request().await.map_err(|error| {
+        note_limit(ctx, account_id, &error);
+        error.to_string()
+    })
+}
+
+/// Fetches an attachment or searches the server. Bodies are read in batches
+/// (see [`read_bodies`]).
+async fn answer_reader_command(
+    ctx: &SyncCtx,
+    config: &AccountConfig,
+    api: &GmailApi,
+    command: PriorityFetchCmd,
+) {
+    match command {
+        PriorityFetchCmd::Attachment {
+            attachment_id,
+            complete,
+        } => {
+            let result =
+                while_not_paused(ctx, config.id, || fetch_attachment(ctx, api, attachment_id))
+                    .await;
+            let _ = complete.send(result);
+        }
+        PriorityFetchCmd::Search {
+            tree,
+            cursor,
+            limit,
+            complete,
+        } => {
+            let result = while_not_paused(ctx, config.id, || {
+                search_server(
+                    ctx,
+                    config,
+                    api,
+                    (GMAIL_API, GMAIL_BATCH_API),
+                    &tree,
+                    &cursor,
+                    limit,
+                )
+            })
+            .await;
+            let _ = complete.send(result);
+        }
+        PriorityFetchCmd::Body(_) => {}
+    }
+}
+
 async fn run_reader(ctx: SyncCtx, config: AccountConfig, mut rx: mpsc::Receiver<PriorityFetchCmd>) {
     let account_id = config.id;
     let api = match GmailApi::new(ctx.clone(), config.clone()) {
@@ -6098,33 +6160,8 @@ async fn run_reader(ctx: SyncCtx, config: AccountConfig, mut rx: mpsc::Receiver<
     };
     while let Some(command) = rx.recv().await {
         match command {
-            PriorityFetchCmd::Attachment {
-                attachment_id,
-                complete,
-            } => {
-                let result = fetch_attachment(&ctx, &api, attachment_id)
-                    .await
-                    .map_err(|error| error.to_string());
-                let _ = complete.send(result);
-            }
-            PriorityFetchCmd::Search {
-                tree,
-                cursor,
-                limit,
-                complete,
-            } => {
-                let result = search_server(
-                    &ctx,
-                    &config,
-                    &api,
-                    (GMAIL_API, GMAIL_BATCH_API),
-                    &tree,
-                    &cursor,
-                    limit,
-                )
-                .await
-                .map_err(|error| error.to_string());
-                let _ = complete.send(result);
+            PriorityFetchCmd::Attachment { .. } | PriorityFetchCmd::Search { .. } => {
+                answer_reader_command(&ctx, &config, &api, command).await;
             }
             PriorityFetchCmd::Body(first_message_id) => {
                 let mut message_ids = vec![first_message_id];
@@ -6139,37 +6176,7 @@ async fn run_reader(ctx: SyncCtx, config: AccountConfig, mut rx: mpsc::Receiver<
                 // Attachment and search responses must never be stranded
                 // behind hydration.
                 for command in deferred {
-                    match command {
-                        PriorityFetchCmd::Attachment {
-                            attachment_id,
-                            complete,
-                        } => {
-                            let result = fetch_attachment(&ctx, &api, attachment_id)
-                                .await
-                                .map_err(|error| error.to_string());
-                            let _ = complete.send(result);
-                        }
-                        PriorityFetchCmd::Search {
-                            tree,
-                            cursor,
-                            limit,
-                            complete,
-                        } => {
-                            let result = search_server(
-                                &ctx,
-                                &config,
-                                &api,
-                                (GMAIL_API, GMAIL_BATCH_API),
-                                &tree,
-                                &cursor,
-                                limit,
-                            )
-                            .await
-                            .map_err(|error| error.to_string());
-                            let _ = complete.send(result);
-                        }
-                        PriorityFetchCmd::Body(_) => {}
-                    }
+                    answer_reader_command(&ctx, &config, &api, command).await;
                 }
                 let (ctx, config, api) = (&ctx, &config, &api);
                 read_bodies(ctx, account_id, message_ids, |thread_id| async move {
@@ -6183,7 +6190,7 @@ async fn run_reader(ctx: SyncCtx, config: AccountConfig, mut rx: mpsc::Receiver<
 
 /// Downloads and stores the bodies of `message_ids`, which the reader
 /// claimed, with `hydrate` a Gmail thread at a time. When Gmail asks to
-/// wait, the account pauses and the rest of the batch isn't asked for.
+/// wait, the account pauses, and nothing more is asked for while it is.
 /// Then it releases the claim on each body it couldn't store, as IMAP does,
 /// and tells the reader it failed (#1116): one without a Gmail thread and
 /// one whose thread failed to download or wasn't asked for. A message the
@@ -6235,6 +6242,11 @@ async fn read_bodies<F, Fut>(
             thread_ids.sort();
             thread_ids.dedup();
             for thread_id in thread_ids {
+                // The account's sync may have been told to wait, before this
+                // batch or since.
+                if ctx.pace.account(account_id).paused().is_some() {
+                    break;
+                }
                 match hydrate(thread_id.clone()).await {
                     Ok(_) => {}
                     // Asking for the rest now would only make Gmail's wait
@@ -9566,5 +9578,118 @@ mod body_retry_tests {
         assert_eq!(body_state(&ctx, 820).await, "none");
         assert_eq!(body_state(&ctx, 821).await, "none");
         assert!(ctx.pace.account(1).paused().is_some());
+    }
+
+    #[tokio::test]
+    async fn issue_1199_reader_skips_requests_while_account_is_paused() {
+        let (_dir, ctx, config) = gmail_account().await;
+        let api = GmailApi::new(ctx.clone(), config.clone()).unwrap();
+        claimed(&ctx, &[(830, Some("thread-a"))]).await;
+        let limit = CoreError::RateLimited {
+            service: "Gmail".into(),
+            kind: crate::error::LimitKind::Requests,
+            retry_after: Some(Duration::from_secs(60)),
+            detail: "userRateLimitExceeded".into(),
+        };
+        let pause = ctx.pace.account(1).limited_with(&limit, 0.0);
+
+        let asked = std::sync::Mutex::new(Vec::new());
+        read_bodies(&ctx, 1, vec![830], |thread_id| {
+            asked.lock().unwrap().push(thread_id);
+            async { Ok(Vec::new()) }
+        })
+        .await;
+        assert!(asked.lock().unwrap().is_empty());
+        assert_eq!(body_state(&ctx, 830).await, "none");
+
+        let (att_tx, att_rx) = tokio::sync::oneshot::channel();
+        answer_reader_command(
+            &ctx,
+            &config,
+            &api,
+            PriorityFetchCmd::Attachment {
+                attachment_id: 1,
+                complete: att_tx,
+            },
+        )
+        .await;
+        assert_eq!(att_rx.await.unwrap(), Err(pause.reason.clone()));
+
+        let (search_tx, search_rx) = tokio::sync::oneshot::channel();
+        let tree = crate::search::parse("invoice from:ana").tree.unwrap();
+        answer_reader_command(
+            &ctx,
+            &config,
+            &api,
+            PriorityFetchCmd::Search {
+                tree,
+                cursor: ServerSearchCursor::default(),
+                limit: 10,
+                complete: search_tx,
+            },
+        )
+        .await;
+        assert_eq!(search_rx.await.unwrap().unwrap_err(), pause.reason);
+
+        let after = ctx.pace.account(1).paused().unwrap();
+        assert_eq!(after.until, pause.until);
+        assert_eq!(after.reason, pause.reason);
+
+        // Once the pause ends, requests reach Gmail again.
+        ctx.pace.account(1).reached();
+        claimed(&ctx, &[(831, Some("thread-a"))]).await;
+        read_bodies(&ctx, 1, vec![831], |thread_id| {
+            asked.lock().unwrap().push(thread_id);
+            async { Ok(Vec::new()) }
+        })
+        .await;
+        assert_eq!(*asked.lock().unwrap(), ["thread-a"]);
+        let mut called = false;
+        let answer = while_not_paused(&ctx, 1, || {
+            called = true;
+            async { Ok("ok") }
+        })
+        .await;
+        assert!(called);
+        assert_eq!(answer, Ok("ok"));
+    }
+
+    fn told_to_wait() -> CoreError {
+        CoreError::RateLimited {
+            service: "Gmail".into(),
+            kind: crate::error::LimitKind::Requests,
+            retry_after: None,
+            detail: "userRateLimitExceeded".into(),
+        }
+    }
+
+    /// The account's sync can be told to wait while a batch is read.
+    #[tokio::test]
+    async fn issue_1199_a_pause_during_a_batch_stops_the_rest_of_it() {
+        let (_dir, ctx, _config) = gmail_account().await;
+        claimed(&ctx, &[(840, Some("thread-a")), (841, Some("thread-b"))]).await;
+        let asked = std::sync::Mutex::new(Vec::new());
+
+        read_bodies(&ctx, 1, vec![840, 841], |thread_id| {
+            asked.lock().unwrap().push(thread_id);
+            note_limit(&ctx, 1, &told_to_wait());
+            async { Ok(Vec::new()) }
+        })
+        .await;
+
+        assert_eq!(*asked.lock().unwrap(), ["thread-a"]);
+        assert_eq!(body_state(&ctx, 841).await, "none");
+    }
+
+    /// Told to wait for an attachment or a search, the account pauses as it
+    /// does for a body. Another failure doesn't pause it.
+    #[tokio::test]
+    async fn issue_1199_a_refused_attachment_or_search_pauses_the_account() {
+        let (_dir, ctx, _config) = gmail_account().await;
+        for (error, pauses) in [(CoreError::Offline, false), (told_to_wait(), true)] {
+            let answer = while_not_paused(&ctx, 1, || async { Err::<(), _>(error) }).await;
+            assert!(answer.is_err());
+            assert_eq!(ctx.pace.account(1).paused().is_some(), pauses);
+        }
     }
 }
