@@ -5,12 +5,12 @@ published on [GitHub Releases](https://github.com/flectar/mail/releases/latest)
 and [Google Play](https://play.google.com/store/apps/details?id=com.flectar.mail). The
 [README](../README.md#-get-flectar-mail) lists the files for each platform.
 
-The builds from GitHub Releases tell you when a newer version is out. Once a
-day, Flectar Mail asks GitHub for the list of releases, without any account or
-mail details, and a newer one shows up in the sidebar and in Settings → About,
-where you can also turn the check off. Copies that update another way, such as
-Google Play, the Microsoft Store package, Flathub or a distribution's package,
-don't ask.
+Except on iOS, the builds from GitHub Releases tell you when a newer version is
+out. Once a day, Flectar Mail asks GitHub for the list of releases, without any
+account or mail details, and a newer one shows up in the sidebar and in
+Settings → About, where you can also turn the check off. Copies that update
+another way, such as Google Play, the Microsoft Store package, Flathub or a
+distribution's package, don't ask.
 
 ## Signing in to Gmail and Outlook
 
@@ -21,8 +21,9 @@ Microsoft Graph to read and send mail, even if your organization has turned
 off IMAP or SMTP AUTH. Existing accounts keep their mail protocol, including
 when you choose **Reconnect** in Settings → Accounts. If Microsoft blocks
 SMTP AUTH, [existing Microsoft IMAP accounts can send through Graph](features.md#microsoft-graph-mail).
-The separate
-**Exchange** setup still uses Exchange Web Services for Exchange Server.
+Exchange Server, which organizations run themselves, has no setup of its own
+yet. If yours offers IMAP or POP3 with SMTP, add it through
+**Connect another provider**.
 
 Downloads from GitHub Releases and Google Play include Flectar Mail's own
 Microsoft app registration. Microsoft may show Flectar as an unverified
@@ -176,8 +177,7 @@ there. If Discover reports a generic conflict, run the install command above
 and include its dependency error in your bug report.
 
 The older `0.1.0-alpha.7` RPM was built on Fedora 44 and cannot install on
-Fedora 43 because it requires glibc 2.43. Its Flatpak bundle is an alternative
-while waiting for an RPM release built with the compatibility checks above.
+Fedora 43 because it requires glibc 2.43. Install a newer release there.
 
 ### Flatpak preview
 
