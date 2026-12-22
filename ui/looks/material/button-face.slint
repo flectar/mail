@@ -55,7 +55,7 @@ export component ButtonFace inherits Rectangle {
 
     Rectangle {
         // ContainerShapeRound: CornerFull.
-        border-radius: self.height / 2;
+        border-radius: min(self.height, LayoutMetrics.touch-target) / 2;
         background: !root.enabled ? (root.contained ? M3.disabled-container : transparent)
             : root.contained ? M3.with-layer(root.container, root.content, root.hovered, root.held)
             : M3.layer(root.content, root.hovered, root.held);

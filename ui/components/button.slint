@@ -31,7 +31,9 @@ export component Button inherits Rectangle {
     // not fit there; other buttons are given room for the whole label.
     in property <TextOverflow> label-overflow: clip;
     // A full-width phone button may wrap a long label onto more lines;
-    // give it `height: max(…, self.label-height)` so the lines fit.
+    // give it `height: max(…, self.label-height + 8px)` so the lines fit with
+    // room around them, and `label-overflow: elide` so a word too long for a
+    // line, such as a site's name, breaks inside the button.
     in property <bool> wrap-label: false;
     // The width that shows the whole label, for buttons sized to it. The
     // label row moves when pressed, so it does not size the button itself.
