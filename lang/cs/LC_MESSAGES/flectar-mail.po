@@ -265,6 +265,7 @@ msgstr "Nastavení umělé inteligence"
 #: ui/ai-summary.slint ui/components/account-status.slint
 #: ui/dialogs/settings-dialog.slint ui/folder-refusals.slint
 #: ui/translation.slint ui/views/mail-list-pane.slint
+#: ui/views/mail-reading-pane.slint
 msgid "Try again"
 msgstr "Zkusit znovu"
 
@@ -448,13 +449,14 @@ msgstr "Zkraťte to, ale zachovejte to podstatné."
 #: ui/components/account-mail-preferences.slint
 #: ui/components/composer-actions.slint ui/components/composer-controls.slint
 #: ui/device-sync.slint ui/dialogs/settings-dialog.slint
-#: ui/dialogs/shortcut-editor.slint ui/link-services.slint ui/translation.slint
+#: ui/dialogs/shortcut-editor.slint ui/link-services.slint
+#: ui/older-encryption.slint ui/remote-images.slint ui/translation.slint
 #: ui/views/contacts-view.slint
 msgid "Remove"
 msgstr "Odebrat"
 
 #: ui/ai.slint ui/certificate-trust.slint ui/components/composer-controls.slint
-#: ui/translation.slint
+#: ui/older-encryption.slint ui/remote-images.slint ui/translation.slint
 msgid "Remove {}"
 msgstr "Odebrat {}"
 
@@ -3081,6 +3083,12 @@ msgid "Remote body images and sender favicons enabled."
 msgstr "Vzdálené obrázky v těle zprávy a favicony odesílatelů jsou povoleny."
 
 #: ui/app.slint
+#, fuzzy
+#| msgid "Remote images were blocked to protect your privacy."
+msgid "Remote images blocked except for allowed senders."
+msgstr "Vzdálené obrázky byly zablokovány v zájmu ochrany vašeho soukromí."
+
+#: ui/app.slint
 msgid "Remote images blocked."
 msgstr "Vzdálené obrázky jsou blokovány."
 
@@ -3432,6 +3440,66 @@ msgstr "Blokování se nepodařilo: {}"
 #: ui/app.slint
 msgid "Could not unblock: {}"
 msgstr "Odblokování se nepodařilo: {}"
+
+#: ui/app.slint
+msgid "You can allow up to {} senders and domains."
+msgstr ""
+
+#: ui/app.slint
+#, fuzzy
+#| msgid "Blocked senders"
+msgid "Import allowed senders"
+msgstr "Blokovaní odesílatelé"
+
+#: ui/app.slint
+#, fuzzy
+#| msgid "Blocked senders"
+msgid "Export allowed senders"
+msgstr "Blokovaní odesílatelé"
+
+#: ui/app.slint ui/remote-images.slint
+#, fuzzy
+#| msgid "Add sender address"
+msgid "Allowed senders and domains"
+msgstr "Přidat adresu odesílatele"
+
+#: ui/app.slint
+#, fuzzy
+#| msgid "Could not import contacts: {}"
+msgid "Could not import allowed senders: {}"
+msgstr "Kontakty se nepodařilo importovat: {}"
+
+#: ui/app.slint
+msgid "This file is too large for a list of allowed senders."
+msgstr ""
+
+#: ui/app.slint
+msgid "Choose a valid JSON list of allowed senders exported from Flectar Mail."
+msgstr ""
+
+#: ui/app.slint
+#, fuzzy
+#| msgid "Senders from other domains get no reply."
+msgid "No new senders or domains to add."
+msgstr "Odesílatelé z jiných domén odpověď nedostanou."
+
+#: ui/app.slint
+#, fuzzy
+#| msgid "Blocked senders"
+msgid "Allowed senders exported."
+msgstr "Blokovaní odesílatelé"
+
+#: ui/app.slint
+#, fuzzy
+#| msgid "Could not export mail: {}"
+msgid "Could not export allowed senders: {}"
+msgstr "Nepodařilo se exportovat e-mail: {}"
+
+#: ui/app.slint
+#, fuzzy
+#| msgid "Could not save the corners: {}"
+msgid "Could not save allowed senders: {}"
+msgstr "Rohy se nepodařilo uložit: {}"
 
 #: ui/app.slint
 msgid "Moved one message to the other account."
@@ -5120,8 +5188,9 @@ msgstr ""
 #: ui/dialogs/saved-search-dialog.slint ui/dialogs/settings-dialog.slint
 #: ui/dialogs/shortcut-editor.slint ui/dialogs/store-damage-dialog.slint
 #: ui/dialogs/unsubscribe-dialog.slint ui/link-services.slint ui/network.slint
-#: ui/shared-mailboxes.slint ui/views/contacts-view.slint
-#: ui/views/files-view.slint ui/views/mail-reading-pane.slint
+#: ui/older-encryption.slint ui/remote-images.slint ui/shared-mailboxes.slint
+#: ui/views/contacts-view.slint ui/views/files-view.slint
+#: ui/views/mail-reading-pane.slint
 msgid "Cancel"
 msgstr "Zrušit"
 
@@ -5206,32 +5275,44 @@ msgstr "Oznámení"
 
 #: ui/certificate-trust.slint
 #, fuzzy
-#| msgid "{} · On this device"
-msgid "{}, a root this device trusts"
-msgstr "{} · V tomto zařízení"
-
-#: ui/certificate-trust.slint
-#, fuzzy
 #| msgid "{0}, dark {1}"
 msgid "{0}, issued by {1}"
 msgstr "{0}, tmavá {1}"
 
+#. A path's root, from the list of roots built into the app.
 #: ui/certificate-trust.slint
-msgid ""
-"The system completed the rest of the path, up to a root this device trusts."
+msgid "{}, a root built into the app"
 msgstr ""
 
+#. A path's root that the user imported in the account's settings.
 #: ui/certificate-trust.slint
 #, fuzzy
-#| msgid "Custom server certificate…"
-msgid "Trust this certificate"
-msgstr "Vlastní certifikát serveru…"
+#| msgid "Custom certificate added for this account."
+msgid "{}, a certificate imported for this account"
+msgstr "Pro tento účet byl přidán vlastní certifikát."
+
+#. Below the server's certificate when no path above it was found.
+#: ui/certificate-trust.slint
+msgid "The rest of the path couldn't be shown."
+msgstr ""
+
+#. {} is the account's other server, as "SMTP smtp.example.com:465".
+#: ui/certificate-trust.slint
+msgid ""
+"Trusting it also covers {}, if that server presents this same certificate."
+msgstr ""
 
 #: ui/certificate-trust.slint
 #, fuzzy
 #| msgid "Don't remind me"
 msgid "Don't trust"
 msgstr "Nepřipomínat"
+
+#: ui/certificate-trust.slint
+#, fuzzy
+#| msgid "Custom server certificate…"
+msgid "Trust this certificate"
+msgstr "Vlastní certifikát serveru…"
 
 #: ui/certificate-trust.slint
 #, fuzzy
@@ -5496,8 +5577,9 @@ msgstr ""
 "poslední zprávu."
 
 #: ui/components/account-mail-preferences.slint
-#: ui/dialogs/settings-dialog.slint ui/shared-mailboxes.slint
-#: ui/views/contacts-view.slint ui/views/onboarding-view.slint
+#: ui/dialogs/settings-dialog.slint ui/remote-images.slint
+#: ui/shared-mailboxes.slint ui/views/contacts-view.slint
+#: ui/views/onboarding-view.slint
 msgid "Email address"
 msgstr "E-mailová adresa"
 
@@ -8283,6 +8365,7 @@ msgid "Open draft"
 msgstr "Otevřít koncept"
 
 #: ui/components/notice-toast.slint ui/dialogs/settings-dialog.slint
+#: ui/remote-images.slint
 msgid "Allow"
 msgstr "Povolit"
 
@@ -12347,6 +12430,16 @@ msgid "Remote images"
 msgstr "Vzdálené obrázky"
 
 #: ui/dialogs/settings-dialog.slint
+#, fuzzy
+#| msgid "send new messages from account sender address"
+msgid "Load images from all senders"
+msgstr "odesílat nové zprávy z účet adresa odesílatele"
+
+#: ui/dialogs/settings-dialog.slint
+msgid "allowed senders domains exceptions tracking pixels"
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
 msgid "Links"
 msgstr "Odkazy"
 
@@ -12475,13 +12568,21 @@ msgid "Download location"
 msgstr "Umístění stahování"
 
 #: ui/dialogs/settings-dialog.slint
+#, fuzzy
+#| msgid ""
+#| "general theme appearance palette app icon dock taskbar launcher language "
+#| "time clock 12-hour 24-hour workspace layout window frameless title bar "
+#| "renderer privacy remote images sync group messages date inbox tray "
+#| "background startup sign in login download location folder attachments "
+#| "save tabs conversations threads reduce motion animation accessibility "
+#| "text size font"
 msgid ""
 "general theme appearance palette app icon dock taskbar launcher language "
 "time clock 12-hour 24-hour workspace layout window frameless title bar "
-"renderer privacy remote images sync group messages date inbox tray "
-"background startup sign in login download location folder attachments save "
-"tabs conversations threads reduce motion animation accessibility text size "
-"font"
+"renderer privacy remote images allowed senders domains exceptions sync group "
+"messages date inbox tray background startup sign in login download location "
+"folder attachments save tabs conversations threads reduce motion animation "
+"accessibility text size font"
 msgstr ""
 "obecné motiv vzhled paleta ikona aplikace dock hlavní panel spouštěč jazyk "
 "čas hodiny 12hodinový 24hodinový pracovní prostor rozložení okno bez rámu "
@@ -12872,15 +12973,23 @@ msgstr ""
 "zařízení si uchovává vlastní volbu."
 
 #: ui/dialogs/settings-dialog.slint
+#, fuzzy
+#| msgid ""
+#| "When a sender asks to be notified that you read their message. Always "
+#| "send still asks when a request looks unusual."
 msgid ""
 "When a sender asks to be notified that you read their message. Always send "
-"still asks when a request looks unusual."
+"still asks when a request looks unusual or the sender can't be confirmed."
 msgstr ""
 "Kdy odesílateli oznámit, že jste si jeho zprávu přečetli. Volba Vždy "
 "odesílat se stále zeptá, pokud požadavek vypadá neobvykle."
 
 #: ui/dialogs/settings-dialog.slint
-msgid "People you know are those you've emailed or saved as contacts."
+#, fuzzy
+#| msgid "People you know are those you've emailed or saved as contacts."
+msgid ""
+"People you know are those you've emailed or saved as contacts, if Flectar "
+"Mail can confirm the sender. That isn't possible in every account."
 msgstr ""
 "Lidé, které znáte, jsou ti, kterým jste psali nebo které jste uložili jako "
 "kontakty."
@@ -12898,18 +13007,14 @@ msgid "Only when I answer"
 msgstr "Jen když odpovím"
 
 #: ui/dialogs/settings-dialog.slint
-msgid "Load sender favicons and images embedded in message bodies."
-msgstr "Načítat favikony odesílatelů a obrázky vložené v tělech zpráv."
-
-#: ui/dialogs/settings-dialog.slint
 msgid "Unavailable in this minimal build."
 msgstr "V tomto minimálním sestavení není k dispozici."
 
 #: ui/dialogs/settings-dialog.slint
-msgid "Off by default to block tracking pixels and minimize memory use."
+msgid ""
+"Includes sender icons and tracking pixels. When off, images load "
+"automatically only in mail from your allowed senders."
 msgstr ""
-"Ve výchozím nastavení vypnuto, aby se blokovaly sledovací pixely a omezila "
-"spotřeba paměti."
 
 #. "utm_source" is part of web addresses; it stays as it is.
 #: ui/dialogs/settings-dialog.slint
@@ -14790,6 +14895,22 @@ msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
 #, fuzzy
+#| msgid "Remove calendar?"
+msgid "Remove all allowed senders?"
+msgstr "Odebrat kalendář?"
+
+#: ui/dialogs/settings-dialog.slint
+msgid "Images in their mail are blocked again on every device you sync."
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
+#, fuzzy
+#| msgid "Remove email"
+msgid "Remove all"
+msgstr "Odebrat e-mail"
+
+#: ui/dialogs/settings-dialog.slint
+#, fuzzy
 #| msgid "Keyboard shortcuts"
 msgid "Reset all shortcuts?"
 msgstr "Klávesové zkratky"
@@ -16276,6 +16397,39 @@ msgstr "Toto připojení má omezená data, takže stahování čeká."
 msgid "This connection is metered."
 msgstr "Toto připojení má omezená data."
 
+#: ui/older-encryption.slint
+msgid "{} offers only older encryption"
+msgstr ""
+
+#: ui/older-encryption.slint
+msgid ""
+"This server doesn't support the encryption Flectar Mail normally requires. "
+"It offers an older kind, DHE key exchange, which current standards no longer "
+"allow because a client usually can't check its parameters. Flectar Mail has "
+"checked this server's parameters in advance. Your mail and password stay "
+"encrypted, also against someone who later obtains the server's private key, "
+"but the connection lacks some protections of current encryption. Allow it "
+"only for this server. Flectar Mail switches back to current encryption by "
+"itself once the server supports it."
+msgstr ""
+
+#: ui/older-encryption.slint
+#, fuzzy
+#| msgid "Waiting for the server"
+msgid "Allow for this server"
+msgstr "Čekání na server"
+
+#: ui/older-encryption.slint
+msgid "Servers allowed older encryption"
+msgstr ""
+
+#: ui/older-encryption.slint
+msgid ""
+"These servers support only older encryption (DHE key exchange), which you "
+"allowed for them. Connections stay encrypted, without some protections of "
+"current encryption."
+msgstr ""
+
 #: ui/read-receipts.slint
 msgid "{} asked to be notified when you read this message."
 msgstr "{} požádal o oznámení, až si tuto zprávu přečtete."
@@ -16307,6 +16461,136 @@ msgstr[0] "Zobrazit další potvrzení"
 msgstr[1] "Zobrazit další {n} potvrzení"
 msgstr[2] "Zobrazit dalších {n} potvrzení"
 
+#: ui/remote-images.slint
+#, fuzzy
+#| msgid "Load images"
+msgid "Always load images?"
+msgstr "Načíst obrázky"
+
+#: ui/remote-images.slint
+msgid "Allow images from this address across all your accounts."
+msgstr ""
+
+#: ui/remote-images.slint
+msgid ""
+"Allow just this address or everyone at {} across all your accounts. "
+"Subdomains stay blocked."
+msgstr ""
+
+#: ui/remote-images.slint
+msgid "Loading images can tell senders when you read their mail."
+msgstr ""
+
+#: ui/remote-images.slint
+msgid ""
+"Loading images can tell senders when you read their mail. Anyone can have an "
+"address at a shared domain."
+msgstr ""
+
+#: ui/remote-images.slint
+#, fuzzy
+#| msgid "Reply-to address"
+msgid "Only this address"
+msgstr "Adresa pro odpověď"
+
+#: ui/remote-images.slint
+#, fuzzy
+#| msgid "Server allows any address at this domain"
+msgid "Everyone at this domain"
+msgstr "Server povoluje libovolnou adresu na této doméně"
+
+#: ui/remote-images.slint
+#, fuzzy
+#| msgid "Senders from other domains get no reply."
+msgid "Senders and domains to add"
+msgstr "Odesílatelé z jiných domén odpověď nedostanou."
+
+#: ui/remote-images.slint
+msgid "Exact domain"
+msgstr ""
+
+#: ui/remote-images.slint
+msgid "Also allowed by domain"
+msgstr ""
+
+#: ui/remote-images.slint
+#, fuzzy
+#| msgid "Blocked senders"
+msgid "Allowed senders ({})"
+msgstr "Blokovaní odesílatelé"
+
+#: ui/remote-images.slint
+#, fuzzy
+#| msgid "Add invitations to my calendar"
+msgid "Add this to your allowed senders?"
+msgid_plural "Add these {n} to your allowed senders?"
+msgstr[0] "Přidávat pozvánky do mého kalendáře"
+msgstr[1] "Přidávat pozvánky do mého kalendáře"
+msgstr[2] "Přidávat pozvánky do mého kalendáře"
+
+#: ui/remote-images.slint
+msgid ""
+"Allowed senders apply across all your accounts, and a domain allows every "
+"address there."
+msgstr ""
+
+#: ui/remote-images.slint ui/shared-mailboxes.slint
+msgid "Add"
+msgstr "Přidat"
+
+#: ui/remote-images.slint
+msgid ""
+"Allowed senders take effect when you turn off loading images from all "
+"senders."
+msgstr ""
+
+#: ui/remote-images.slint
+msgid ""
+"Images load only when Flectar Mail can confirm who sent the message, which "
+"isn’t possible in every account. Mail in Spam and from blocked senders stays "
+"blocked."
+msgstr ""
+
+#: ui/remote-images.slint
+#, fuzzy
+#| msgid "People you know are those you've emailed or saved as contacts."
+msgid ""
+"No allowed senders yet. Messages offer “Always load…” when Flectar Mail can "
+"confirm their sender, which isn’t possible in every account."
+msgstr ""
+"Lidé, které znáte, jsou ti, kterým jste psali nebo které jste uložili jako "
+"kontakty."
+
+#: ui/remote-images.slint
+#, fuzzy
+#| msgid "Search folders"
+msgid "Search senders"
+msgstr "Hledat složky"
+
+#: ui/remote-images.slint
+#, fuzzy
+#| msgid "No matching folders"
+msgid "No matching senders or domains."
+msgstr "Žádné odpovídající složky"
+
+#: ui/remote-images.slint
+#, fuzzy
+#| msgid "Importing…"
+msgid "Import…"
+msgstr "Importuje se…"
+
+#: ui/remote-images.slint
+#, fuzzy
+#| msgid "Export"
+msgid "Export…"
+msgstr "Exportovat"
+
+#: ui/remote-images.slint
+#, fuzzy
+#| msgid "Remove email"
+msgid "Remove all…"
+msgstr "Odebrat e-mail"
+
 #: ui/shared-mailboxes.slint
 msgid ""
 "Open a mailbox your organization shares with you, such as a team's address. "
@@ -16333,10 +16617,6 @@ msgstr ""
 #: ui/shared-mailboxes.slint
 msgid "Adding…"
 msgstr "Přidávání…"
-
-#: ui/shared-mailboxes.slint
-msgid "Add"
-msgstr "Přidat"
 
 #: ui/shortcuts.slint
 msgid "Compose a new message"
@@ -17768,12 +18048,40 @@ msgid "Reload message"
 msgstr "Znovu načíst zprávu"
 
 #: ui/views/mail-reading-pane.slint
+#, fuzzy
+#| msgid ""
+#| "The translation service can't be reached. Check the connection and try "
+#| "again."
+msgid ""
+"This message couldn't be downloaded. Check the connection and try again."
+msgstr ""
+"Službu překladu nelze kontaktovat. Zkontrolujte připojení a zkuste to znovu."
+
+#: ui/views/mail-reading-pane.slint
+#, fuzzy
+#| msgid "Some images could not be loaded."
+msgid "This message couldn't be downloaded."
+msgstr "Některé obrázky se nepodařilo načíst."
+
+#: ui/views/mail-reading-pane.slint
 msgid "Remote images were blocked to protect your privacy."
 msgstr "Vzdálené obrázky byly zablokovány v zájmu ochrany vašeho soukromí."
 
 #: ui/views/mail-reading-pane.slint
 msgid "Load images"
 msgstr "Načíst obrázky"
+
+#: ui/views/mail-reading-pane.slint
+#, fuzzy
+#| msgid "Always translated"
+msgid "Always load…"
+msgstr "Vždy překládané"
+
+#: ui/views/mail-reading-pane.slint
+#, fuzzy
+#| msgid "Loading image…"
+msgid "Always load images…"
+msgstr "Načítání obrázku…"
 
 #: ui/views/mail-reading-pane.slint
 msgid "Loading image…"
@@ -18043,6 +18351,19 @@ msgstr ""
 #: ui/window-chrome.slint
 msgid "Restore"
 msgstr "Obnovit"
+
+#~ msgid "Load sender favicons and images embedded in message bodies."
+#~ msgstr "Načítat favikony odesílatelů a obrázky vložené v tělech zpráv."
+
+#~ msgid "Off by default to block tracking pixels and minimize memory use."
+#~ msgstr ""
+#~ "Ve výchozím nastavení vypnuto, aby se blokovaly sledovací pixely a "
+#~ "omezila spotřeba paměti."
+
+#, fuzzy
+#~| msgid "{} · On this device"
+#~ msgid "{}, a root this device trusts"
+#~ msgstr "{} · V tomto zařízení"
 
 #~ msgid "Select all messages on this page"
 #~ msgstr "Vybrat všechny zprávy na této stránce"

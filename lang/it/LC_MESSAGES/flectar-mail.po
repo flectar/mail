@@ -265,6 +265,7 @@ msgstr "Impostazioni IA"
 #: ui/ai-summary.slint ui/components/account-status.slint
 #: ui/dialogs/settings-dialog.slint ui/folder-refusals.slint
 #: ui/translation.slint ui/views/mail-list-pane.slint
+#: ui/views/mail-reading-pane.slint
 msgid "Try again"
 msgstr "Riprova"
 
@@ -450,13 +451,14 @@ msgstr "Rendilo più breve, conservando ciò che conta."
 #: ui/components/account-mail-preferences.slint
 #: ui/components/composer-actions.slint ui/components/composer-controls.slint
 #: ui/device-sync.slint ui/dialogs/settings-dialog.slint
-#: ui/dialogs/shortcut-editor.slint ui/link-services.slint ui/translation.slint
+#: ui/dialogs/shortcut-editor.slint ui/link-services.slint
+#: ui/older-encryption.slint ui/remote-images.slint ui/translation.slint
 #: ui/views/contacts-view.slint
 msgid "Remove"
 msgstr "Rimuovi"
 
 #: ui/ai.slint ui/certificate-trust.slint ui/components/composer-controls.slint
-#: ui/translation.slint
+#: ui/older-encryption.slint ui/remote-images.slint ui/translation.slint
 msgid "Remove {}"
 msgstr "Rimuovi {}"
 
@@ -3100,6 +3102,12 @@ msgid "Remote body images and sender favicons enabled."
 msgstr "Immagini remote del corpo e favicon dei mittenti attivate."
 
 #: ui/app.slint
+#, fuzzy
+#| msgid "Remote images were blocked to protect your privacy."
+msgid "Remote images blocked except for allowed senders."
+msgstr "Le immagini remote sono state bloccate per proteggere la tua privacy."
+
+#: ui/app.slint
 msgid "Remote images blocked."
 msgstr "Immagini remote bloccate."
 
@@ -3439,6 +3447,66 @@ msgstr "Impossibile bloccare: {}"
 #: ui/app.slint
 msgid "Could not unblock: {}"
 msgstr "Impossibile sbloccare: {}"
+
+#: ui/app.slint
+msgid "You can allow up to {} senders and domains."
+msgstr ""
+
+#: ui/app.slint
+#, fuzzy
+#| msgid "Blocked senders"
+msgid "Import allowed senders"
+msgstr "Mittenti bloccati"
+
+#: ui/app.slint
+#, fuzzy
+#| msgid "Blocked senders"
+msgid "Export allowed senders"
+msgstr "Mittenti bloccati"
+
+#: ui/app.slint ui/remote-images.slint
+#, fuzzy
+#| msgid "Add sender address"
+msgid "Allowed senders and domains"
+msgstr "Aggiungi indirizzo di mittente"
+
+#: ui/app.slint
+#, fuzzy
+#| msgid "Could not import contacts: {}"
+msgid "Could not import allowed senders: {}"
+msgstr "Impossibile importare i contatti: {}"
+
+#: ui/app.slint
+msgid "This file is too large for a list of allowed senders."
+msgstr ""
+
+#: ui/app.slint
+msgid "Choose a valid JSON list of allowed senders exported from Flectar Mail."
+msgstr ""
+
+#: ui/app.slint
+#, fuzzy
+#| msgid "Senders from other domains get no reply."
+msgid "No new senders or domains to add."
+msgstr "I mittenti di altri domini non ricevono risposta."
+
+#: ui/app.slint
+#, fuzzy
+#| msgid "Blocked senders"
+msgid "Allowed senders exported."
+msgstr "Mittenti bloccati"
+
+#: ui/app.slint
+#, fuzzy
+#| msgid "Could not export mail: {}"
+msgid "Could not export allowed senders: {}"
+msgstr "Impossibile esportare la posta: {}"
+
+#: ui/app.slint
+#, fuzzy
+#| msgid "Could not save the corners: {}"
+msgid "Could not save allowed senders: {}"
+msgstr "Impossibile salvare gli angoli: {}"
 
 #: ui/app.slint
 msgid "Moved one message to the other account."
@@ -5117,8 +5185,9 @@ msgstr ""
 #: ui/dialogs/saved-search-dialog.slint ui/dialogs/settings-dialog.slint
 #: ui/dialogs/shortcut-editor.slint ui/dialogs/store-damage-dialog.slint
 #: ui/dialogs/unsubscribe-dialog.slint ui/link-services.slint ui/network.slint
-#: ui/shared-mailboxes.slint ui/views/contacts-view.slint
-#: ui/views/files-view.slint ui/views/mail-reading-pane.slint
+#: ui/older-encryption.slint ui/remote-images.slint ui/shared-mailboxes.slint
+#: ui/views/contacts-view.slint ui/views/files-view.slint
+#: ui/views/mail-reading-pane.slint
 msgid "Cancel"
 msgstr "Annulla"
 
@@ -5203,32 +5272,44 @@ msgstr "Notifiche"
 
 #: ui/certificate-trust.slint
 #, fuzzy
-#| msgid "{} · On this device"
-msgid "{}, a root this device trusts"
-msgstr "{} · Su questo dispositivo"
-
-#: ui/certificate-trust.slint
-#, fuzzy
 #| msgid "{0}, dark {1}"
 msgid "{0}, issued by {1}"
 msgstr "{0}, scuro {1}"
 
+#. A path's root, from the list of roots built into the app.
 #: ui/certificate-trust.slint
-msgid ""
-"The system completed the rest of the path, up to a root this device trusts."
+msgid "{}, a root built into the app"
 msgstr ""
 
+#. A path's root that the user imported in the account's settings.
 #: ui/certificate-trust.slint
 #, fuzzy
-#| msgid "Custom server certificate…"
-msgid "Trust this certificate"
-msgstr "Certificato personalizzato del server…"
+#| msgid "Custom certificate added for this account."
+msgid "{}, a certificate imported for this account"
+msgstr "Certificato personalizzato aggiunto per questo account."
+
+#. Below the server's certificate when no path above it was found.
+#: ui/certificate-trust.slint
+msgid "The rest of the path couldn't be shown."
+msgstr ""
+
+#. {} is the account's other server, as "SMTP smtp.example.com:465".
+#: ui/certificate-trust.slint
+msgid ""
+"Trusting it also covers {}, if that server presents this same certificate."
+msgstr ""
 
 #: ui/certificate-trust.slint
 #, fuzzy
 #| msgid "Don't remind me"
 msgid "Don't trust"
 msgstr "Non ricordarmelo"
+
+#: ui/certificate-trust.slint
+#, fuzzy
+#| msgid "Custom server certificate…"
+msgid "Trust this certificate"
+msgstr "Certificato personalizzato del server…"
 
 #: ui/certificate-trust.slint
 #, fuzzy
@@ -5495,8 +5576,9 @@ msgstr ""
 "mostra se ha accettato l'ultimo messaggio."
 
 #: ui/components/account-mail-preferences.slint
-#: ui/dialogs/settings-dialog.slint ui/shared-mailboxes.slint
-#: ui/views/contacts-view.slint ui/views/onboarding-view.slint
+#: ui/dialogs/settings-dialog.slint ui/remote-images.slint
+#: ui/shared-mailboxes.slint ui/views/contacts-view.slint
+#: ui/views/onboarding-view.slint
 msgid "Email address"
 msgstr "Indirizzo e-mail"
 
@@ -8361,6 +8443,7 @@ msgid "Open draft"
 msgstr "Apri bozza"
 
 #: ui/components/notice-toast.slint ui/dialogs/settings-dialog.slint
+#: ui/remote-images.slint
 msgid "Allow"
 msgstr "Consenti"
 
@@ -12456,6 +12539,16 @@ msgstr "Immagini remote"
 
 #: ui/dialogs/settings-dialog.slint
 #, fuzzy
+#| msgid "send new messages from account sender address"
+msgid "Load images from all senders"
+msgstr "invia nuovi messaggi dall'indirizzo mittente dell'account"
+
+#: ui/dialogs/settings-dialog.slint
+msgid "allowed senders domains exceptions tracking pixels"
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
+#, fuzzy
 #| msgid "Link: {}"
 msgid "Links"
 msgstr "Link: {}"
@@ -12589,13 +12682,21 @@ msgid "Download location"
 msgstr "Percorso di download"
 
 #: ui/dialogs/settings-dialog.slint
+#, fuzzy
+#| msgid ""
+#| "general theme appearance palette app icon dock taskbar launcher language "
+#| "time clock 12-hour 24-hour workspace layout window frameless title bar "
+#| "renderer privacy remote images sync group messages date inbox tray "
+#| "background startup sign in login download location folder attachments "
+#| "save tabs conversations threads reduce motion animation accessibility "
+#| "text size font"
 msgid ""
 "general theme appearance palette app icon dock taskbar launcher language "
 "time clock 12-hour 24-hour workspace layout window frameless title bar "
-"renderer privacy remote images sync group messages date inbox tray "
-"background startup sign in login download location folder attachments save "
-"tabs conversations threads reduce motion animation accessibility text size "
-"font"
+"renderer privacy remote images allowed senders domains exceptions sync group "
+"messages date inbox tray background startup sign in login download location "
+"folder attachments save tabs conversations threads reduce motion animation "
+"accessibility text size font"
 msgstr ""
 "generale tema aspetto palette icona dell'app dock barra delle applicazioni "
 "selettore lingua ora orologio 12 ore 24 ore layout dell'area di lavoro "
@@ -12996,16 +13097,24 @@ msgstr ""
 "Ogni dispositivo mantiene la propria scelta."
 
 #: ui/dialogs/settings-dialog.slint
+#, fuzzy
+#| msgid ""
+#| "When a sender asks to be notified that you read their message. Always "
+#| "send still asks when a request looks unusual."
 msgid ""
 "When a sender asks to be notified that you read their message. Always send "
-"still asks when a request looks unusual."
+"still asks when a request looks unusual or the sender can't be confirmed."
 msgstr ""
 "Quando un mittente chiede di essere avvisato che hai letto il suo messaggio. "
 "Con Invia sempre viene comunque chiesta conferma se la richiesta sembra "
 "insolita."
 
 #: ui/dialogs/settings-dialog.slint
-msgid "People you know are those you've emailed or saved as contacts."
+#, fuzzy
+#| msgid "People you know are those you've emailed or saved as contacts."
+msgid ""
+"People you know are those you've emailed or saved as contacts, if Flectar "
+"Mail can confirm the sender. That isn't possible in every account."
 msgstr ""
 "Le persone che conosci sono quelle a cui hai scritto o che hai salvato come "
 "contatti."
@@ -13023,20 +13132,14 @@ msgid "Only when I answer"
 msgstr "Solo quando rispondo"
 
 #: ui/dialogs/settings-dialog.slint
-msgid "Load sender favicons and images embedded in message bodies."
-msgstr ""
-"Carica le favicon dei mittenti e le immagini incorporate nei corpi dei "
-"messaggi."
-
-#: ui/dialogs/settings-dialog.slint
 msgid "Unavailable in this minimal build."
 msgstr "Non disponibile in questa versione minima."
 
 #: ui/dialogs/settings-dialog.slint
-msgid "Off by default to block tracking pixels and minimize memory use."
+msgid ""
+"Includes sender icons and tracking pixels. When off, images load "
+"automatically only in mail from your allowed senders."
 msgstr ""
-"Disattivato per impostazione predefinita per bloccare i pixel di "
-"tracciamento e ridurre al minimo l'uso della memoria."
 
 #. "utm_source" is part of web addresses; it stays as it is.
 #: ui/dialogs/settings-dialog.slint
@@ -14921,6 +15024,22 @@ msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
 #, fuzzy
+#| msgid "Remove calendar?"
+msgid "Remove all allowed senders?"
+msgstr "Rimuovere il calendario?"
+
+#: ui/dialogs/settings-dialog.slint
+msgid "Images in their mail are blocked again on every device you sync."
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
+#, fuzzy
+#| msgid "Remove email"
+msgid "Remove all"
+msgstr "Rimuovi e-mail"
+
+#: ui/dialogs/settings-dialog.slint
+#, fuzzy
 #| msgid "Keyboard shortcuts"
 msgid "Reset all shortcuts?"
 msgstr "Scorciatoie da tastiera"
@@ -16404,6 +16523,39 @@ msgstr "Questa connessione è a consumo, quindi i download attendono."
 msgid "This connection is metered."
 msgstr "Questa connessione è a consumo."
 
+#: ui/older-encryption.slint
+msgid "{} offers only older encryption"
+msgstr ""
+
+#: ui/older-encryption.slint
+msgid ""
+"This server doesn't support the encryption Flectar Mail normally requires. "
+"It offers an older kind, DHE key exchange, which current standards no longer "
+"allow because a client usually can't check its parameters. Flectar Mail has "
+"checked this server's parameters in advance. Your mail and password stay "
+"encrypted, also against someone who later obtains the server's private key, "
+"but the connection lacks some protections of current encryption. Allow it "
+"only for this server. Flectar Mail switches back to current encryption by "
+"itself once the server supports it."
+msgstr ""
+
+#: ui/older-encryption.slint
+#, fuzzy
+#| msgid "Waiting for the server"
+msgid "Allow for this server"
+msgstr "In attesa del server"
+
+#: ui/older-encryption.slint
+msgid "Servers allowed older encryption"
+msgstr ""
+
+#: ui/older-encryption.slint
+msgid ""
+"These servers support only older encryption (DHE key exchange), which you "
+"allowed for them. Connections stay encrypted, without some protections of "
+"current encryption."
+msgstr ""
+
 #: ui/read-receipts.slint
 msgid "{} asked to be notified when you read this message."
 msgstr "{} ha chiesto di essere avvisato quando leggi questo messaggio."
@@ -16434,6 +16586,135 @@ msgid_plural "Show {n} more receipts"
 msgstr[0] "Mostra un'altra ricevuta"
 msgstr[1] "Mostra altre {n} ricevute"
 
+#: ui/remote-images.slint
+#, fuzzy
+#| msgid "Load images"
+msgid "Always load images?"
+msgstr "Carica immagini"
+
+#: ui/remote-images.slint
+msgid "Allow images from this address across all your accounts."
+msgstr ""
+
+#: ui/remote-images.slint
+msgid ""
+"Allow just this address or everyone at {} across all your accounts. "
+"Subdomains stay blocked."
+msgstr ""
+
+#: ui/remote-images.slint
+msgid "Loading images can tell senders when you read their mail."
+msgstr ""
+
+#: ui/remote-images.slint
+msgid ""
+"Loading images can tell senders when you read their mail. Anyone can have an "
+"address at a shared domain."
+msgstr ""
+
+#: ui/remote-images.slint
+#, fuzzy
+#| msgid "Reply-to address"
+msgid "Only this address"
+msgstr "Indirizzo di risposta"
+
+#: ui/remote-images.slint
+#, fuzzy
+#| msgid "Server allows any address at this domain"
+msgid "Everyone at this domain"
+msgstr "Il server consente qualsiasi indirizzo in questo dominio"
+
+#: ui/remote-images.slint
+#, fuzzy
+#| msgid "Senders from other domains get no reply."
+msgid "Senders and domains to add"
+msgstr "I mittenti di altri domini non ricevono risposta."
+
+#: ui/remote-images.slint
+msgid "Exact domain"
+msgstr ""
+
+#: ui/remote-images.slint
+msgid "Also allowed by domain"
+msgstr ""
+
+#: ui/remote-images.slint
+#, fuzzy
+#| msgid "Blocked senders"
+msgid "Allowed senders ({})"
+msgstr "Mittenti bloccati"
+
+#: ui/remote-images.slint
+#, fuzzy
+#| msgid "Add invitations to my calendar"
+msgid "Add this to your allowed senders?"
+msgid_plural "Add these {n} to your allowed senders?"
+msgstr[0] "Aggiungi gli inviti al mio calendario"
+msgstr[1] "Aggiungi gli inviti al mio calendario"
+
+#: ui/remote-images.slint
+msgid ""
+"Allowed senders apply across all your accounts, and a domain allows every "
+"address there."
+msgstr ""
+
+#: ui/remote-images.slint ui/shared-mailboxes.slint
+msgid "Add"
+msgstr "Aggiungi"
+
+#: ui/remote-images.slint
+msgid ""
+"Allowed senders take effect when you turn off loading images from all "
+"senders."
+msgstr ""
+
+#: ui/remote-images.slint
+msgid ""
+"Images load only when Flectar Mail can confirm who sent the message, which "
+"isn’t possible in every account. Mail in Spam and from blocked senders stays "
+"blocked."
+msgstr ""
+
+#: ui/remote-images.slint
+#, fuzzy
+#| msgid "People you know are those you've emailed or saved as contacts."
+msgid ""
+"No allowed senders yet. Messages offer “Always load…” when Flectar Mail can "
+"confirm their sender, which isn’t possible in every account."
+msgstr ""
+"Le persone che conosci sono quelle a cui hai scritto o che hai salvato come "
+"contatti."
+
+#: ui/remote-images.slint
+#, fuzzy
+#| msgid "Search folders"
+msgid "Search senders"
+msgstr "Cerca cartelle"
+
+#: ui/remote-images.slint
+#, fuzzy
+#| msgid "No matching folders"
+msgid "No matching senders or domains."
+msgstr "Nessuna cartella corrispondente"
+
+#: ui/remote-images.slint
+#, fuzzy
+#| msgid "Importing…"
+msgid "Import…"
+msgstr "Importazione…"
+
+#: ui/remote-images.slint
+#, fuzzy
+#| msgid "Export"
+msgid "Export…"
+msgstr "Esporta"
+
+#: ui/remote-images.slint
+#, fuzzy
+#| msgid "Remove email"
+msgid "Remove all…"
+msgstr "Rimuovi e-mail"
+
 #: ui/shared-mailboxes.slint
 msgid ""
 "Open a mailbox your organization shares with you, such as a team's address. "
@@ -16460,10 +16741,6 @@ msgstr ""
 #: ui/shared-mailboxes.slint
 msgid "Adding…"
 msgstr "Aggiunta…"
-
-#: ui/shared-mailboxes.slint
-msgid "Add"
-msgstr "Aggiungi"
 
 #: ui/shortcuts.slint
 msgid "Compose a new message"
@@ -17908,12 +18185,41 @@ msgid "Reload message"
 msgstr "Ricarica il messaggio"
 
 #: ui/views/mail-reading-pane.slint
+#, fuzzy
+#| msgid ""
+#| "The translation service can't be reached. Check the connection and try "
+#| "again."
+msgid ""
+"This message couldn't be downloaded. Check the connection and try again."
+msgstr ""
+"Il servizio di traduzione non è raggiungibile. Controlla la connessione e "
+"riprova."
+
+#: ui/views/mail-reading-pane.slint
+#, fuzzy
+#| msgid "Some images could not be loaded."
+msgid "This message couldn't be downloaded."
+msgstr "Alcune immagini non sono state caricate."
+
+#: ui/views/mail-reading-pane.slint
 msgid "Remote images were blocked to protect your privacy."
 msgstr "Le immagini remote sono state bloccate per proteggere la tua privacy."
 
 #: ui/views/mail-reading-pane.slint
 msgid "Load images"
 msgstr "Carica immagini"
+
+#: ui/views/mail-reading-pane.slint
+#, fuzzy
+#| msgid "Always translated"
+msgid "Always load…"
+msgstr "Sempre tradotti"
+
+#: ui/views/mail-reading-pane.slint
+#, fuzzy
+#| msgid "Loading image…"
+msgid "Always load images…"
+msgstr "Caricamento immagine…"
 
 #: ui/views/mail-reading-pane.slint
 msgid "Loading image…"
@@ -18180,6 +18486,21 @@ msgstr ""
 #: ui/window-chrome.slint
 msgid "Restore"
 msgstr "Ripristina"
+
+#~ msgid "Load sender favicons and images embedded in message bodies."
+#~ msgstr ""
+#~ "Carica le favicon dei mittenti e le immagini incorporate nei corpi dei "
+#~ "messaggi."
+
+#~ msgid "Off by default to block tracking pixels and minimize memory use."
+#~ msgstr ""
+#~ "Disattivato per impostazione predefinita per bloccare i pixel di "
+#~ "tracciamento e ridurre al minimo l'uso della memoria."
+
+#, fuzzy
+#~| msgid "{} · On this device"
+#~ msgid "{}, a root this device trusts"
+#~ msgstr "{} · Su questo dispositivo"
 
 #~ msgid "Select all messages on this page"
 #~ msgstr "Seleziona tutti i messaggi in questa pagina"

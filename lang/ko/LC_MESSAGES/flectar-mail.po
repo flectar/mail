@@ -260,6 +260,7 @@ msgstr "AI 설정"
 #: ui/ai-summary.slint ui/components/account-status.slint
 #: ui/dialogs/settings-dialog.slint ui/folder-refusals.slint
 #: ui/translation.slint ui/views/mail-list-pane.slint
+#: ui/views/mail-reading-pane.slint
 msgid "Try again"
 msgstr "다시 시도"
 
@@ -440,13 +441,14 @@ msgstr "중요한 내용은 유지하고 더 짧게 써 주세요."
 #: ui/components/account-mail-preferences.slint
 #: ui/components/composer-actions.slint ui/components/composer-controls.slint
 #: ui/device-sync.slint ui/dialogs/settings-dialog.slint
-#: ui/dialogs/shortcut-editor.slint ui/link-services.slint ui/translation.slint
+#: ui/dialogs/shortcut-editor.slint ui/link-services.slint
+#: ui/older-encryption.slint ui/remote-images.slint ui/translation.slint
 #: ui/views/contacts-view.slint
 msgid "Remove"
 msgstr "제거"
 
 #: ui/ai.slint ui/certificate-trust.slint ui/components/composer-controls.slint
-#: ui/translation.slint
+#: ui/older-encryption.slint ui/remote-images.slint ui/translation.slint
 msgid "Remove {}"
 msgstr "{} 삭제"
 
@@ -3022,6 +3024,12 @@ msgid "Remote body images and sender favicons enabled."
 msgstr "메일 본문의 외부 이미지와 보낸 사람의 사이트 아이콘을 표시합니다."
 
 #: ui/app.slint
+#, fuzzy
+#| msgid "Remote images were blocked to protect your privacy."
+msgid "Remote images blocked except for allowed senders."
+msgstr "개인정보 보호를 위해 외부 이미지를 차단했습니다."
+
+#: ui/app.slint
 msgid "Remote images blocked."
 msgstr "외부 이미지를 차단했습니다."
 
@@ -3340,6 +3348,66 @@ msgstr "차단하지 못했습니다: {}"
 #: ui/app.slint
 msgid "Could not unblock: {}"
 msgstr "차단을 해제하지 못했습니다: {}"
+
+#: ui/app.slint
+msgid "You can allow up to {} senders and domains."
+msgstr ""
+
+#: ui/app.slint
+#, fuzzy
+#| msgid "Blocked senders"
+msgid "Import allowed senders"
+msgstr "차단한 보낸 사람"
+
+#: ui/app.slint
+#, fuzzy
+#| msgid "Blocked senders"
+msgid "Export allowed senders"
+msgstr "차단한 보낸 사람"
+
+#: ui/app.slint ui/remote-images.slint
+#, fuzzy
+#| msgid "Add sender address"
+msgid "Allowed senders and domains"
+msgstr "보내는 주소 추가"
+
+#: ui/app.slint
+#, fuzzy
+#| msgid "Could not import contacts: {}"
+msgid "Could not import allowed senders: {}"
+msgstr "연락처를 가져오지 못했습니다: {}"
+
+#: ui/app.slint
+msgid "This file is too large for a list of allowed senders."
+msgstr ""
+
+#: ui/app.slint
+msgid "Choose a valid JSON list of allowed senders exported from Flectar Mail."
+msgstr ""
+
+#: ui/app.slint
+#, fuzzy
+#| msgid "Senders from other domains get no reply."
+msgid "No new senders or domains to add."
+msgstr "다른 도메인에서 보낸 메일에는 답장하지 않습니다."
+
+#: ui/app.slint
+#, fuzzy
+#| msgid "Blocked senders"
+msgid "Allowed senders exported."
+msgstr "차단한 보낸 사람"
+
+#: ui/app.slint
+#, fuzzy
+#| msgid "Could not export mail: {}"
+msgid "Could not export allowed senders: {}"
+msgstr "메일을 내보내지 못했습니다. {}"
+
+#: ui/app.slint
+#, fuzzy
+#| msgid "Could not save the corners: {}"
+msgid "Could not save allowed senders: {}"
+msgstr "모서리 둥글기를 저장하지 못했습니다. {}"
 
 #: ui/app.slint
 msgid "Moved one message to the other account."
@@ -4965,8 +5033,9 @@ msgstr ""
 #: ui/dialogs/saved-search-dialog.slint ui/dialogs/settings-dialog.slint
 #: ui/dialogs/shortcut-editor.slint ui/dialogs/store-damage-dialog.slint
 #: ui/dialogs/unsubscribe-dialog.slint ui/link-services.slint ui/network.slint
-#: ui/shared-mailboxes.slint ui/views/contacts-view.slint
-#: ui/views/files-view.slint ui/views/mail-reading-pane.slint
+#: ui/older-encryption.slint ui/remote-images.slint ui/shared-mailboxes.slint
+#: ui/views/contacts-view.slint ui/views/files-view.slint
+#: ui/views/mail-reading-pane.slint
 msgid "Cancel"
 msgstr "취소"
 
@@ -5051,32 +5120,44 @@ msgstr "알림"
 
 #: ui/certificate-trust.slint
 #, fuzzy
-#| msgid "{} · On this device"
-msgid "{}, a root this device trusts"
-msgstr "{} · 이 기기에서 실행"
-
-#: ui/certificate-trust.slint
-#, fuzzy
 #| msgid "{0}, dark {1}"
 msgid "{0}, issued by {1}"
 msgstr "{0}, 어두운 단계 {1}"
 
+#. A path's root, from the list of roots built into the app.
 #: ui/certificate-trust.slint
-msgid ""
-"The system completed the rest of the path, up to a root this device trusts."
+msgid "{}, a root built into the app"
 msgstr ""
 
+#. A path's root that the user imported in the account's settings.
 #: ui/certificate-trust.slint
 #, fuzzy
-#| msgid "Custom server certificate…"
-msgid "Trust this certificate"
-msgstr "사용자 지정 서버 인증서…"
+#| msgid "Custom certificate added for this account."
+msgid "{}, a certificate imported for this account"
+msgstr "이 계정에 사용자 지정 인증서를 추가했습니다."
+
+#. Below the server's certificate when no path above it was found.
+#: ui/certificate-trust.slint
+msgid "The rest of the path couldn't be shown."
+msgstr ""
+
+#. {} is the account's other server, as "SMTP smtp.example.com:465".
+#: ui/certificate-trust.slint
+msgid ""
+"Trusting it also covers {}, if that server presents this same certificate."
+msgstr ""
 
 #: ui/certificate-trust.slint
 #, fuzzy
 #| msgid "Don't remind me"
 msgid "Don't trust"
 msgstr "알림 끄기"
+
+#: ui/certificate-trust.slint
+#, fuzzy
+#| msgid "Custom server certificate…"
+msgid "Trust this certificate"
+msgstr "사용자 지정 서버 인증서…"
 
 #: ui/certificate-trust.slint
 #, fuzzy
@@ -5339,8 +5420,9 @@ msgstr ""
 "허용 여부를 결정하며, 여기서 마지막 메일의 수락 여부를 확인할 수 있습니다."
 
 #: ui/components/account-mail-preferences.slint
-#: ui/dialogs/settings-dialog.slint ui/shared-mailboxes.slint
-#: ui/views/contacts-view.slint ui/views/onboarding-view.slint
+#: ui/dialogs/settings-dialog.slint ui/remote-images.slint
+#: ui/shared-mailboxes.slint ui/views/contacts-view.slint
+#: ui/views/onboarding-view.slint
 msgid "Email address"
 msgstr "이메일 주소"
 
@@ -8099,6 +8181,7 @@ msgid "Open draft"
 msgstr "임시보관 메일 열기"
 
 #: ui/components/notice-toast.slint ui/dialogs/settings-dialog.slint
+#: ui/remote-images.slint
 msgid "Allow"
 msgstr "허용"
 
@@ -12091,6 +12174,16 @@ msgstr "외부 이미지"
 
 #: ui/dialogs/settings-dialog.slint
 #, fuzzy
+#| msgid "send new messages from account sender address"
+msgid "Load images from all senders"
+msgstr "새 메일 보내기 계정 발신자 주소"
+
+#: ui/dialogs/settings-dialog.slint
+msgid "allowed senders domains exceptions tracking pixels"
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
+#, fuzzy
 #| msgid "Link: {}"
 msgid "Links"
 msgstr "링크: {}"
@@ -12221,13 +12314,21 @@ msgid "Download location"
 msgstr "다운로드 위치"
 
 #: ui/dialogs/settings-dialog.slint
+#, fuzzy
+#| msgid ""
+#| "general theme appearance palette app icon dock taskbar launcher language "
+#| "time clock 12-hour 24-hour workspace layout window frameless title bar "
+#| "renderer privacy remote images sync group messages date inbox tray "
+#| "background startup sign in login download location folder attachments "
+#| "save tabs conversations threads reduce motion animation accessibility "
+#| "text size font"
 msgid ""
 "general theme appearance palette app icon dock taskbar launcher language "
 "time clock 12-hour 24-hour workspace layout window frameless title bar "
-"renderer privacy remote images sync group messages date inbox tray "
-"background startup sign in login download location folder attachments save "
-"tabs conversations threads reduce motion animation accessibility text size "
-"font"
+"renderer privacy remote images allowed senders domains exceptions sync group "
+"messages date inbox tray background startup sign in login download location "
+"folder attachments save tabs conversations threads reduce motion animation "
+"accessibility text size font"
 msgstr ""
 "일반 테마 화면 모양 색상 모드 팔레트 앱 아이콘 Dock 독 작업 표시줄 런처 언어 "
 "시간 시계 12시간제 24시간제 작업 공간 레이아웃 창 테두리 없는 창 제목 표시줄 "
@@ -12610,15 +12711,23 @@ msgstr ""
 "보낸 사람이 맞춰 놓은 열을 그대로 표시합니다. 기기마다 따로 설정합니다."
 
 #: ui/dialogs/settings-dialog.slint
+#, fuzzy
+#| msgid ""
+#| "When a sender asks to be notified that you read their message. Always "
+#| "send still asks when a request looks unusual."
 msgid ""
 "When a sender asks to be notified that you read their message. Always send "
-"still asks when a request looks unusual."
+"still asks when a request looks unusual or the sender can't be confirmed."
 msgstr ""
 "보낸 사람이 수신 확인을 요청할 때의 동작입니다. ‘항상 보내기’를 선택해도 의심"
 "스러운 요청은 먼저 확인합니다."
 
 #: ui/dialogs/settings-dialog.slint
-msgid "People you know are those you've emailed or saved as contacts."
+#, fuzzy
+#| msgid "People you know are those you've emailed or saved as contacts."
+msgid ""
+"People you know are those you've emailed or saved as contacts, if Flectar "
+"Mail can confirm the sender. That isn't possible in every account."
 msgstr "메일을 보낸 적이 있거나 연락처에 저장한 사람을 아는 사람으로 봅니다."
 
 #: ui/dialogs/settings-dialog.slint
@@ -12634,16 +12743,14 @@ msgid "Only when I answer"
 msgstr "초대에 응답할 때만"
 
 #: ui/dialogs/settings-dialog.slint
-msgid "Load sender favicons and images embedded in message bodies."
-msgstr "보낸 사람의 사이트 아이콘과 메일 본문의 외부 이미지를 불러옵니다."
-
-#: ui/dialogs/settings-dialog.slint
 msgid "Unavailable in this minimal build."
 msgstr "이 경량 버전에서는 사용할 수 없습니다."
 
 #: ui/dialogs/settings-dialog.slint
-msgid "Off by default to block tracking pixels and minimize memory use."
-msgstr "추적 픽셀을 차단하고 메모리 사용량을 줄이기 위해 기본으로 꺼 둡니다."
+msgid ""
+"Includes sender icons and tracking pixels. When off, images load "
+"automatically only in mail from your allowed senders."
+msgstr ""
 
 #. "utm_source" is part of web addresses; it stays as it is.
 #: ui/dialogs/settings-dialog.slint
@@ -14463,6 +14570,22 @@ msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
 #, fuzzy
+#| msgid "Remove calendar?"
+msgid "Remove all allowed senders?"
+msgstr "캘린더를 제거할까요?"
+
+#: ui/dialogs/settings-dialog.slint
+msgid "Images in their mail are blocked again on every device you sync."
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
+#, fuzzy
+#| msgid "Remove email"
+msgid "Remove all"
+msgstr "이메일 주소 제거"
+
+#: ui/dialogs/settings-dialog.slint
+#, fuzzy
 #| msgid "Keyboard shortcuts"
 msgid "Reset all shortcuts?"
 msgstr "키보드 단축키"
@@ -15919,6 +16042,39 @@ msgstr "현재 데이터 통신 연결을 사용하므로 다운로드를 보류
 msgid "This connection is metered."
 msgstr "현재 데이터 통신 연결을 사용합니다."
 
+#: ui/older-encryption.slint
+msgid "{} offers only older encryption"
+msgstr ""
+
+#: ui/older-encryption.slint
+msgid ""
+"This server doesn't support the encryption Flectar Mail normally requires. "
+"It offers an older kind, DHE key exchange, which current standards no longer "
+"allow because a client usually can't check its parameters. Flectar Mail has "
+"checked this server's parameters in advance. Your mail and password stay "
+"encrypted, also against someone who later obtains the server's private key, "
+"but the connection lacks some protections of current encryption. Allow it "
+"only for this server. Flectar Mail switches back to current encryption by "
+"itself once the server supports it."
+msgstr ""
+
+#: ui/older-encryption.slint
+#, fuzzy
+#| msgid "Waiting for the server"
+msgid "Allow for this server"
+msgstr "서버 응답 대기 중"
+
+#: ui/older-encryption.slint
+msgid "Servers allowed older encryption"
+msgstr ""
+
+#: ui/older-encryption.slint
+msgid ""
+"These servers support only older encryption (DHE key exchange), which you "
+"allowed for them. Connections stay encrypted, without some protections of "
+"current encryption."
+msgstr ""
+
 #: ui/read-receipts.slint
 msgid "{} asked to be notified when you read this message."
 msgstr "{} 님이 이 메일을 읽으면 알려 달라고 요청했습니다."
@@ -15948,6 +16104,132 @@ msgid "Show one more receipt"
 msgid_plural "Show {n} more receipts"
 msgstr[0] "수신 확인 {n}건 더 보기"
 
+#: ui/remote-images.slint
+#, fuzzy
+#| msgid "Load images"
+msgid "Always load images?"
+msgstr "이미지 불러오기"
+
+#: ui/remote-images.slint
+msgid "Allow images from this address across all your accounts."
+msgstr ""
+
+#: ui/remote-images.slint
+msgid ""
+"Allow just this address or everyone at {} across all your accounts. "
+"Subdomains stay blocked."
+msgstr ""
+
+#: ui/remote-images.slint
+msgid "Loading images can tell senders when you read their mail."
+msgstr ""
+
+#: ui/remote-images.slint
+msgid ""
+"Loading images can tell senders when you read their mail. Anyone can have an "
+"address at a shared domain."
+msgstr ""
+
+#: ui/remote-images.slint
+#, fuzzy
+#| msgid "Reply-to address"
+msgid "Only this address"
+msgstr "답장 받을 주소"
+
+#: ui/remote-images.slint
+#, fuzzy
+#| msgid "Server allows any address at this domain"
+msgid "Everyone at this domain"
+msgstr "서버가 이 도메인의 모든 주소에서 발송을 허용합니다"
+
+#: ui/remote-images.slint
+#, fuzzy
+#| msgid "Senders from other domains get no reply."
+msgid "Senders and domains to add"
+msgstr "다른 도메인에서 보낸 메일에는 답장하지 않습니다."
+
+#: ui/remote-images.slint
+msgid "Exact domain"
+msgstr ""
+
+#: ui/remote-images.slint
+msgid "Also allowed by domain"
+msgstr ""
+
+#: ui/remote-images.slint
+#, fuzzy
+#| msgid "Blocked senders"
+msgid "Allowed senders ({})"
+msgstr "차단한 보낸 사람"
+
+#: ui/remote-images.slint
+#, fuzzy
+#| msgid "Add invitations to my calendar"
+msgid "Add this to your allowed senders?"
+msgid_plural "Add these {n} to your allowed senders?"
+msgstr[0] "캘린더에 초대 추가"
+
+#: ui/remote-images.slint
+msgid ""
+"Allowed senders apply across all your accounts, and a domain allows every "
+"address there."
+msgstr ""
+
+#: ui/remote-images.slint ui/shared-mailboxes.slint
+msgid "Add"
+msgstr "추가"
+
+#: ui/remote-images.slint
+msgid ""
+"Allowed senders take effect when you turn off loading images from all "
+"senders."
+msgstr ""
+
+#: ui/remote-images.slint
+msgid ""
+"Images load only when Flectar Mail can confirm who sent the message, which "
+"isn’t possible in every account. Mail in Spam and from blocked senders stays "
+"blocked."
+msgstr ""
+
+#: ui/remote-images.slint
+#, fuzzy
+#| msgid "People you know are those you've emailed or saved as contacts."
+msgid ""
+"No allowed senders yet. Messages offer “Always load…” when Flectar Mail can "
+"confirm their sender, which isn’t possible in every account."
+msgstr "메일을 보낸 적이 있거나 연락처에 저장한 사람을 아는 사람으로 봅니다."
+
+#: ui/remote-images.slint
+#, fuzzy
+#| msgid "Search folders"
+msgid "Search senders"
+msgstr "폴더 검색"
+
+#: ui/remote-images.slint
+#, fuzzy
+#| msgid "No matching folders"
+msgid "No matching senders or domains."
+msgstr "일치하는 폴더 없음"
+
+#: ui/remote-images.slint
+#, fuzzy
+#| msgid "Importing…"
+msgid "Import…"
+msgstr "가져오는 중…"
+
+#: ui/remote-images.slint
+#, fuzzy
+#| msgid "Export"
+msgid "Export…"
+msgstr "내보내기"
+
+#: ui/remote-images.slint
+#, fuzzy
+#| msgid "Remove email"
+msgid "Remove all…"
+msgstr "이메일 주소 제거"
+
 #: ui/shared-mailboxes.slint
 msgid ""
 "Open a mailbox your organization shares with you, such as a team's address. "
@@ -15974,10 +16256,6 @@ msgstr ""
 #: ui/shared-mailboxes.slint
 msgid "Adding…"
 msgstr "추가 중…"
-
-#: ui/shared-mailboxes.slint
-msgid "Add"
-msgstr "추가"
 
 #: ui/shortcuts.slint
 msgid "Compose a new message"
@@ -17404,12 +17682,40 @@ msgid "Reload message"
 msgstr "메일 다시 불러오기"
 
 #: ui/views/mail-reading-pane.slint
+#, fuzzy
+#| msgid ""
+#| "The translation service can't be reached. Check the connection and try "
+#| "again."
+msgid ""
+"This message couldn't be downloaded. Check the connection and try again."
+msgstr ""
+"번역 서비스에 연결할 수 없습니다. 네트워크 연결을 확인하고 다시 시도하세요."
+
+#: ui/views/mail-reading-pane.slint
+#, fuzzy
+#| msgid "Some images could not be loaded."
+msgid "This message couldn't be downloaded."
+msgstr "일부 이미지를 불러오지 못했습니다."
+
+#: ui/views/mail-reading-pane.slint
 msgid "Remote images were blocked to protect your privacy."
 msgstr "개인정보 보호를 위해 외부 이미지를 차단했습니다."
 
 #: ui/views/mail-reading-pane.slint
 msgid "Load images"
 msgstr "이미지 불러오기"
+
+#: ui/views/mail-reading-pane.slint
+#, fuzzy
+#| msgid "Always translated"
+msgid "Always load…"
+msgstr "항상 번역할 언어"
+
+#: ui/views/mail-reading-pane.slint
+#, fuzzy
+#| msgid "Loading image…"
+msgid "Always load images…"
+msgstr "이미지를 불러오는 중…"
 
 #: ui/views/mail-reading-pane.slint
 msgid "Loading image…"
@@ -17672,6 +17978,18 @@ msgstr "비워 두면 이메일 도메인의 /.well-known/jmap에서 서버 주�
 #: ui/window-chrome.slint
 msgid "Restore"
 msgstr "이전 크기로 복원"
+
+#~ msgid "Load sender favicons and images embedded in message bodies."
+#~ msgstr "보낸 사람의 사이트 아이콘과 메일 본문의 외부 이미지를 불러옵니다."
+
+#~ msgid "Off by default to block tracking pixels and minimize memory use."
+#~ msgstr ""
+#~ "추적 픽셀을 차단하고 메모리 사용량을 줄이기 위해 기본으로 꺼 둡니다."
+
+#, fuzzy
+#~| msgid "{} · On this device"
+#~ msgid "{}, a root this device trusts"
+#~ msgstr "{} · 이 기기에서 실행"
 
 #~ msgid "Select all messages on this page"
 #~ msgstr "이 페이지의 메일 모두 선택"
