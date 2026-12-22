@@ -11350,11 +11350,11 @@ impl Core {
             .access_token(account_id, Provider::Gmail)
             .await?;
         let base_url = carddav::google::start_url(&email)?;
-        let transport = carddav::google::transport(
+        let transport = carddav::google::transport(carddav::http::HttpTransport::new(
             net::proxy::Owner::Account(account_id),
             carddav::http::DavAuth::Bearer(token),
             &base_url,
-        )?;
+        )?);
         let discovered =
             carddav::discovery::discover_for(CardDavKind::Google, &transport, &base_url)
                 .await
