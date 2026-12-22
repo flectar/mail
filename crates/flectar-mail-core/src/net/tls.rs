@@ -5,7 +5,7 @@
 //! verification.
 
 use crate::error::{CoreError, Result};
-use crate::models::CertificateException;
+use crate::models::{CertificateException, DheServer};
 use rustls::client::WebPkiServerVerifier;
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
 use rustls::crypto::CryptoProvider;
@@ -39,8 +39,16 @@ fn provider() -> Arc<CryptoProvider> {
 
 mod exceptions;
 pub use exceptions::{
-    CertificateMismatch, NameMismatch, PathCertificate, PresentedCertificate, fingerprint,
-    name_mismatch, retain_for_servers, validate as validate_exceptions,
+    CertificateMismatch, NameMismatch, PathAnchor, PathCertificate, PresentedCertificate,
+    fingerprint, name_mismatch, retain_for_servers, validate as validate_exceptions,
+};
+
+mod dhe;
+mod ffdhe;
+pub use dhe::{
+    KeyExchangeFailure, KeyExchangeMismatch, check as check_key_exchange,
+    failure as key_exchange_failure, probe as probe_key_exchange,
+    retain_for_servers as retain_dhe_servers, validate as validate_dhe_servers,
 };
 
 #[cfg(any(platform_trust, test))]
@@ -248,6 +256,56 @@ fn client_config(verifier: Arc<dyn ServerCertVerifier>) -> rustls::ClientConfig 
         .with_no_client_auth()
 }
 
+/// Which key exchanges a connection offers (#721).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum KeyExchanges {
+    /// ECDHE alone, as rustls offers it.
+    Standard,
+    /// ECDHE first, then DHE with the groups checked in advance, for a
+    /// server the account allows DHE.
+    WithDhe,
+    /// Only DHE with those groups, in TLS 1.2, to find out whether a server
+    /// offers it (`dhe::probe`).
+    OnlyDhe,
+}
+
+fn key_exchanges(dhe_servers: &[DheServer], host: &str, port: u16) -> KeyExchanges {
+    if dhe::probing(host, port) {
+        KeyExchanges::OnlyDhe
+    } else if dhe::allowed(dhe_servers, host, port) {
+        KeyExchanges::WithDhe
+    } else {
+        KeyExchanges::Standard
+    }
+}
+
+/// `client_config` offering `key_exchanges`.
+fn key_exchange_config(
+    verifier: Arc<dyn ServerCertVerifier>,
+    key_exchanges: KeyExchanges,
+) -> rustls::ClientConfig {
+    let (provider, versions): (_, &[&'static rustls::SupportedProtocolVersion]) =
+        match key_exchanges {
+            KeyExchanges::Standard => return client_config(verifier),
+            KeyExchanges::WithDhe => (ffdhe::with_dhe(&provider()), rustls::DEFAULT_VERSIONS),
+            KeyExchanges::OnlyDhe => (ffdhe::only_dhe(&provider()), &[&rustls::version::TLS12]),
+        };
+    let mut config = rustls::ClientConfig::builder_with_provider(Arc::new(provider))
+        .with_protocol_versions(versions)
+        .expect("the TLS provider supports these protocol versions")
+        .dangerous()
+        .with_custom_certificate_verifier(verifier)
+        .with_no_client_auth();
+    // A server allowed DHE may send no extended master secret (RFC 7627),
+    // and without it a resumed TLS 1.2 session can be one an attacker set
+    // up with both ends (the triple handshake attack), so every connection
+    // makes a full handshake. Tls12Resumption::Disabled alone would only
+    // stop tickets: a stored session would still resume by its session ID.
+    // So no session is kept at all.
+    config.resumption = rustls::client::Resumption::disabled();
+    config
+}
+
 /// TLS for the app's HTTP clients, with the certificate checks of mail
 /// connections. reqwest takes a preconfigured config as it is, so the
 /// HTTP/2 and HTTP/1.1 it offers in its own configs are offered here.
@@ -334,15 +392,19 @@ pub fn trusted_certificates(pem: &str) -> Result<Vec<rustls::pki_types::Certific
 /// The TLS client of an account's mail server at `host` and `port`: the
 /// operating system's trust, plus any certificates the user imported for
 /// this account, plus the certificates its `exceptions` accept for this
-/// server despite their names (#891).
+/// server despite their names (#891). DHE key exchange comes after the
+/// others when `dhe_servers` allow it for this server (#721), and alone
+/// inside a probe of it (`probe_key_exchange`).
 pub fn connector(
     pem: &str,
     exceptions: &[CertificateException],
+    dhe_servers: &[DheServer],
     host: &str,
     port: u16,
 ) -> Result<TlsConnector> {
     let accepted = exceptions::accepted(exceptions, host, port);
-    if pem.is_empty() && accepted.is_empty() {
+    let key_exchanges = key_exchanges(dhe_servers, host, port);
+    if pem.is_empty() && accepted.is_empty() && key_exchanges == KeyExchanges::Standard {
         return Ok(TlsConnector::from(mail_config()));
     }
     let verifier = if pem.is_empty() {
@@ -350,8 +412,9 @@ pub fn connector(
     } else {
         account_verifier(pem)?
     };
-    Ok(TlsConnector::from(Arc::new(client_config(
+    Ok(TlsConnector::from(Arc::new(key_exchange_config(
         exceptions::verifier(verifier, accepted, trusted_certificates(pem)?),
+        key_exchanges,
     ))))
 }
 
@@ -394,6 +457,56 @@ fn account_verifier(pem: &str) -> Result<Arc<dyn ServerCertVerifier>> {
 /// message.
 pub fn handshake_advice(error: &std::io::Error) -> &'static str {
     certificate_or_version_advice(error).unwrap_or("Check SSL/TLS versus STARTTLS for this port.")
+}
+
+/// Whether an HTTPS request failed in its TLS handshake, such as over a
+/// certificate this device doesn't trust, which an HTTP client also counts
+/// as a failure to connect. The server was reached, so it isn't a matter of
+/// the connection.
+pub fn is_handshake_failure(error: &(dyn std::error::Error + 'static)) -> bool {
+    let mut cause = Some(error);
+    while let Some(error) = cause {
+        if error.is::<rustls::Error>() {
+            return true;
+        }
+        // tokio-rustls puts its error in an `io::Error`, which the client
+        // may wrap in another, and an `io::Error`'s `source` skips the
+        // error it holds.
+        cause = match error.downcast_ref::<std::io::Error>() {
+            Some(io) => io
+                .get_ref()
+                .map(|inner| inner as &(dyn std::error::Error + 'static)),
+            None => error.source(),
+        };
+    }
+    false
+}
+
+/// An HTTPS request whose TLS handshake fails: the server answers it in
+/// plain HTTP. No certificate is involved.
+#[cfg(test)]
+pub(crate) async fn failed_handshake() -> reqwest::Error {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("https://{}/", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move {
+        let (mut stream, _) = listener.accept().await.unwrap();
+        let mut hello = [0; 512];
+        let _ = stream.read(&mut hello).await;
+        let _ = stream
+            .write_all(b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\n\r\n")
+            .await;
+    });
+    let error = client_builder()
+        .build()
+        .unwrap()
+        .get(&url)
+        .timeout(std::time::Duration::from_secs(10))
+        .send()
+        .await
+        .unwrap_err();
+    server.abort();
+    error
 }
 
 /// `handshake_advice` for an HTTPS address, where STARTTLS doesn't apply.
@@ -445,6 +558,9 @@ fn certificate_or_version_advice(error: &std::io::Error) -> Option<&'static str>
         ) => {
             "The server and this app have no TLS version or cipher suite in common. Servers that offer only outdated encryption need an update from their administrator."
         }
+        _ if dhe::failure(error).is_some() => {
+            "Servers that offer only older encryption need an update from their administrator."
+        }
         _ => return None,
     };
     Some(advice)
@@ -452,20 +568,32 @@ fn certificate_or_version_advice(error: &std::io::Error) -> Option<&'static str>
 
 /// The error of a failed handshake with an account's `protocol` server at
 /// `host` and `port`. A certificate issued for other names comes back as
-/// such, so that the user can be offered to accept it for this server.
+/// such, so that the user can be offered to accept it for this server, and
+/// so does a failed key exchange, so that a server offering only DHE can be
+/// allowed it.
 pub fn handshake_error(
     protocol: &'static str,
     host: &str,
     port: u16,
     error: &std::io::Error,
 ) -> CoreError {
-    match name_mismatch(error) {
-        Some(mismatch) => CoreError::CertificateNameMismatch(Box::new(CertificateMismatch {
+    if let Some(mismatch) = name_mismatch(error) {
+        return CoreError::CertificateNameMismatch(Box::new(CertificateMismatch {
             protocol,
             host: host.to_owned(),
             port,
             certificate: mismatch.certificate.clone(),
             changed: mismatch.changed,
+        }));
+    }
+    match dhe::failure(error) {
+        Some(failure) => CoreError::KeyExchange(Box::new(KeyExchangeMismatch {
+            protocol,
+            host: host.to_owned(),
+            port,
+            failure,
+            detail: error.to_string(),
+            asked: false,
         })),
         None => CoreError::Tls(format!(
             "{protocol} {host}:{port}: {error}. {}",
@@ -475,18 +603,39 @@ pub fn handshake_error(
 }
 
 /// Complete a TLS handshake on `tcp`, verifying the certificate for `host`.
+/// A probe's connection (`probe_key_exchange`) ends as soon as it succeeds,
+/// with an error that says the server offers DHE, so nothing is sent over
+/// it.
 pub async fn handshake(
     connector: &TlsConnector,
     tcp: TcpStream,
     host: &str,
 ) -> std::io::Result<TlsStream<TcpStream>> {
+    use tokio::io::AsyncWriteExt;
     let server_name = rustls::pki_types::ServerName::try_from(host.to_owned()).map_err(|_| {
         std::io::Error::new(
             std::io::ErrorKind::InvalidInput,
             format!("invalid server name: {host}"),
         )
     })?;
-    connector.connect(server_name, tcp).await
+    let suites = &connector.config().crypto_provider().cipher_suites;
+    let offers_dhe = suites.iter().any(|suite| ffdhe::is_dhe(*suite));
+    let probe = suites.iter().all(|suite| ffdhe::is_dhe(*suite));
+    let mut tls = match connector.connect(server_name, tcp).await {
+        Ok(tls) => tls,
+        // rustls reports a server's DHE group that isn't listed as an unoffered
+        // group. An ECDHE curve the client didn't offer is reported the same
+        // way, and is called older encryption here too: either way the
+        // connection fails, and only the wording would differ.
+        Err(error) if offers_dhe => return Err(dhe::unchecked_group(error, !probe)),
+        Err(error) => return Err(error),
+    };
+    if probe {
+        // A close_notify, so that the server doesn't log a failure.
+        let _ = tls.shutdown().await;
+        return Err(std::io::Error::other(dhe::DheOffered));
+    }
+    Ok(tls)
 }
 
 #[cfg(test)]
@@ -549,7 +698,7 @@ mod tests {
         exceptions: &[CertificateException],
     ) -> Result<()> {
         let host = "imap.school.example";
-        let connector = connector(root, exceptions, host, port)?;
+        let connector = connector(root, exceptions, &[], host, port)?;
         let tcp = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
         handshake(&connector, tcp, host)
             .await

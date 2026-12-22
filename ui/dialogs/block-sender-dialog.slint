@@ -114,11 +114,12 @@ export component BlockSenderDialog inherits Rectangle {
                 Rectangle { vertical-stretch: 1; }
 
                 // Wide panels put the buttons in a row, the main one last;
-                // narrow ones stack them, the main one first.
-                GridLayout {
+                // narrow ones stack them, the main one first. Each keeps its
+                // order for Tab and screen readers too.
+                if !root.narrow : GridLayout {
                     spacing: 8px;
                     Button {
-                        row: root.narrow ? 1 : 0;
+                        row: 0;
                         col: 0;
                         height: LayoutMetrics.medium-control-height;
                         enabled: !root.working;
@@ -127,12 +128,28 @@ export component BlockSenderDialog inherits Rectangle {
                     }
                     Button {
                         row: 0;
-                        col: root.narrow ? 0 : 1;
+                        col: 1;
                         height: LayoutMetrics.medium-control-height;
                         primary: true;
                         enabled: !root.working;
                         text: root.working ? @tr("Blocking…") : @tr("Block");
                         clicked => { BlockSender.confirm(); }
+                    }
+                }
+                if root.narrow : VerticalLayout {
+                    spacing: 8px;
+                    Button {
+                        height: LayoutMetrics.medium-control-height;
+                        primary: true;
+                        enabled: !root.working;
+                        text: root.working ? @tr("Blocking…") : @tr("Block");
+                        clicked => { BlockSender.confirm(); }
+                    }
+                    Button {
+                        height: LayoutMetrics.medium-control-height;
+                        enabled: !root.working;
+                        text: @tr("Cancel");
+                        clicked => { BlockSender.close(); }
                     }
                 }
             }

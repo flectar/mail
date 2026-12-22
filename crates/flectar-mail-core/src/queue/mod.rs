@@ -49,6 +49,18 @@ pub(crate) async fn defer_limited(ctx: &SyncCtx, action_id: i64, error: &CoreErr
     Ok(retry_at)
 }
 
+/// Tell the UI why each Empty Trash in `ended` did not run (see
+/// [`repo::actions::end_empty_trash_for_arrival`]).
+pub(crate) fn tell_ended(bus: &crate::events::EventBus, ended: Vec<i64>) {
+    for action_id in ended {
+        bus.emit(CoreEvent::ActionState {
+            action_id,
+            state: "failed".into(),
+            error: Some(repo::actions::TRASH_GREW.into()),
+        });
+    }
+}
+
 /// Outcome of one fair pending-action execution slice.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct ActionSliceResult {
@@ -159,11 +171,12 @@ async fn execute_actions(
         // Atomic claim: if undo/cancel got here first, skip.
         let claimed = ctx
             .db
-            .write(move |conn| repo::actions::try_claim(conn, action_id))
+            .write(move |conn| repo::actions::claim(conn, action_id))
             .await?;
-        if !claimed {
+        let Some(ended) = claimed else {
             continue;
-        }
+        };
+        tell_ended(&ctx.bus, ended);
         processed += 1;
 
         let outcome = execute_one(ctx, &mut target, &action).await;
@@ -383,7 +396,7 @@ fn is_move_kind(kind: &str) -> bool {
 /// Mark an exhausted action failed and undo its optimistic move when it is
 /// still the newest intent for that message. A later queued move owns the
 /// visible location and must not be overwritten by an older failure.
-async fn fail_action(
+pub(crate) async fn fail_action(
     ctx: &SyncCtx,
     action: &repo::actions::PendingAction,
     message: String,
@@ -479,24 +492,17 @@ fn mark_failed_and_rollback(
         return Ok(None);
     }
 
+    let before = repo::messages::filed_before(&tx, message_id, &failed.payload)?;
+    let home = before.first().copied().unwrap_or(source_folder);
     let source_uid = failed.payload["srcUid"].as_i64();
-    repo::messages::set_uid_and_folder(&tx, message_id, source_folder, source_uid)?;
+    repo::messages::set_uid_and_folder(&tx, message_id, home, source_uid)?;
     let protocol: crate::models::MailProtocol = tx.query_row(
         "SELECT mail_protocol FROM accounts WHERE id=?1",
         rusqlite::params![failed.account_id],
         |row| row.get(0),
     )?;
     if protocol.has_multi_mailbox_messages() {
-        if let Some(target_folder) = target_folder {
-            tx.execute(
-                "DELETE FROM message_folders WHERE message_id=?1 AND folder_id=?2",
-                rusqlite::params![message_id, target_folder],
-            )?;
-        }
-        tx.execute(
-            "INSERT OR IGNORE INTO message_folders (message_id, folder_id) VALUES (?1, ?2)",
-            rusqlite::params![message_id, source_folder],
-        )?;
+        repo::gmail::set_message_folders(&tx, message_id, &before)?;
     }
     if let Some(thread_id) = failed.thread_id {
         repo::threads::recompute(&tx, thread_id)?;

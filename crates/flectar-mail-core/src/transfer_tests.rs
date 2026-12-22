@@ -657,3 +657,234 @@ async fn a_message_shows_its_original_with_every_header_field() {
     );
     assert!(accounts.core.message_original(i64::MAX).await.is_err());
 }
+
+/// Local mail with a message in Trash that is being copied to the POP3
+/// account, with the next try an hour off, and an Empty Trash asked for
+/// meanwhile. Returns the message and the Empty Trash.
+async fn emptied_during_a_transfer(accounts: &Accounts) -> (i64, i64) {
+    let local = accounts.local;
+    let message = accounts.message(local, "Older trip").await.unwrap();
+    let inbox = accounts.folder(accounts.pop3, "Inbox").await;
+    let core = &accounts.core;
+    core.perform_action(PerformActionArgs {
+        kind: ActionKind::Trash,
+        target: ActionTarget::Messages(vec![message]),
+        params: None,
+    })
+    .await
+    .unwrap();
+    core.db
+        .write(move |conn| {
+            let transfer = NewTransfer {
+                source_message_id: message,
+                source_account_id: local,
+                target_folder_id: inbox,
+                is_move: true,
+                rfc_message_id: Some("z@example.org".into()),
+                seen: true,
+                flagged: false,
+                received_at: Some(DATE),
+            };
+            let id = repo::transfers::insert(conn, &transfer, now_ms())?.unwrap();
+            repo::transfers::retry_at(conn, id, now_ms() + 3_600_000, "offline")
+        })
+        .await
+        .unwrap();
+    let emptied = core.empty_trash(Some(local)).await.unwrap().action_ids[0];
+    sync::complete_device_actions(&core.sync_ctx(), local)
+        .await
+        .unwrap();
+    assert!(accounts.message(local, "Older trip").await.is_some());
+    (message, emptied)
+}
+
+async fn retry_transfers(core: &crate::Core) {
+    core.db
+        .write(|conn| repo::transfers::retry_now(conn))
+        .await
+        .unwrap();
+    core.transfers.notify_one();
+}
+
+/// The state and last error of an action.
+async fn outcome(core: &crate::Core, action: i64) -> (String, Option<String>) {
+    core.db
+        .read(move |conn| {
+            Ok(conn.query_row(
+                "SELECT state, last_error FROM pending_actions WHERE id = ?1",
+                [action],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )?)
+        })
+        .await
+        .unwrap()
+}
+
+/// Until its copy is in the other account, the message in Trash may be the
+/// only one. Empty Trash waits for the copy, and then goes by itself (#1336).
+#[tokio::test]
+async fn empty_trash_waits_for_a_transfer_out_of_trash() {
+    let mut accounts = accounts(tempfile::tempdir().unwrap()).await;
+    let (_, emptied) = emptied_during_a_transfer(&accounts).await;
+    retry_transfers(&accounts.core).await;
+
+    assert_eq!(accounts.report().await.moved, 1);
+    assert!(
+        accounts
+            .message(accounts.pop3, "Older trip")
+            .await
+            .is_some()
+    );
+    assert!(
+        accounts
+            .message(accounts.local, "Older trip")
+            .await
+            .is_none()
+    );
+    let deadline = now_ms() + 10_000;
+    while outcome(&accounts.core, emptied).await.0 != "done" && now_ms() < deadline {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(outcome(&accounts.core, emptied).await.0, "done");
+}
+
+/// A transfer out of Trash that fails for good leaves the message in Trash,
+/// so the Empty Trash that waited for it fails for the same reason.
+#[tokio::test]
+async fn empty_trash_fails_with_a_transfer_out_of_trash() {
+    let mut accounts = accounts(tempfile::tempdir().unwrap()).await;
+    let (message, emptied) = emptied_during_a_transfer(&accounts).await;
+    let original = accounts
+        .core
+        .db
+        .read(move |conn| Ok(repo::messages::get_row(conn, message)?.unwrap().raw_path))
+        .await
+        .unwrap()
+        .unwrap();
+    std::fs::remove_file(Path::new(&original)).unwrap();
+    retry_transfers(&accounts.core).await;
+
+    let report = accounts.report().await;
+    assert_eq!(report.failed, 1);
+    assert_eq!(
+        outcome(&accounts.core, emptied).await,
+        ("failed".into(), report.error)
+    );
+    assert!(
+        accounts
+            .message(accounts.local, "Older trip")
+            .await
+            .is_some()
+    );
+}
+
+/// A message moved into the Trash of an account from another one, while Empty
+/// Trash waits there, ends it, so the copy is not deleted with the rest.
+#[tokio::test]
+async fn empty_trash_ends_when_a_transfer_brings_mail_to_trash() {
+    let mut accounts = accounts(tempfile::tempdir().unwrap()).await;
+    let (_, emptied) = emptied_during_a_transfer(&accounts).await;
+    let (core, pop3, local) = (accounts.core.clone(), accounts.pop3, accounts.local);
+    let receipt = accounts.message(pop3, "Receipt").await.unwrap();
+    let trash = core
+        .db
+        .read(move |conn| {
+            Ok(repo::folders::by_role(conn, local, roles::TRASH)?
+                .unwrap()
+                .id)
+        })
+        .await
+        .unwrap();
+    core.transfer_mail(ActionTarget::Messages(vec![receipt]), trash, true)
+        .await
+        .unwrap();
+    assert_eq!(accounts.report().await.moved, 1);
+    let (state, why) = outcome(&core, emptied).await;
+    assert_eq!(state, "failed");
+    assert!(why.unwrap().contains("Empty Trash again"));
+    retry_transfers(&core).await;
+    assert_eq!(accounts.report().await.moved, 1);
+    assert!(accounts.message(local, "Receipt").await.is_some());
+}
+
+/// Empty Trash of a JMAP account picks what it deletes, but can't tell mail
+/// that a transfer just brought from the rest. So one that waits ends before
+/// the copy is uploaded. The server here takes no connection.
+#[tokio::test]
+async fn empty_trash_of_a_jmap_account_ends_when_a_transfer_brings_mail() {
+    let accounts = accounts(tempfile::tempdir().unwrap()).await;
+    let (core, pop3) = (accounts.core.clone(), accounts.pop3);
+    let receipt = accounts.message(pop3, "Receipt").await.unwrap();
+    let emptied = core
+        .db
+        .write(|conn| {
+            conn.execute_batch(
+                "INSERT INTO accounts (id, email, provider, auth_kind, username, incoming_host,
+                   incoming_port, smtp_host, smtp_port, created_at, mail_protocol, settings_json)
+                 VALUES (90, 'me@jmap.example', 'generic', 'password', 'me', '127.0.0.1', 1,
+                   '127.0.0.1', 1, 0, 'jmap',
+                   '{\"connection\":{\"incomingSecurity\":\"tls\",\"smtpSecurity\":\"tls\"}}');
+                 INSERT INTO folders (id, account_id, path, role, jmap_id)
+                   VALUES (900, 90, 'Trash', 'trash', 'trash-remote');",
+            )?;
+            let emptied = repo::actions::enqueue_empty_trash(conn, 90, 900)?;
+            repo::actions::bump_attempt(conn, emptied, now_ms() + 3_600_000, "busy")?;
+            Ok(emptied)
+        })
+        .await
+        .unwrap();
+    core.transfer_mail(ActionTarget::Messages(vec![receipt]), 900, true)
+        .await
+        .unwrap();
+    // The upload was tried.
+    let untried = "SELECT COUNT(*) FROM mail_transfers WHERE error IS NULL";
+    let deadline = now_ms() + 20_000;
+    while core
+        .db
+        .read(move |conn| Ok(conn.query_row(untried, [], |row| row.get::<_, i64>(0))?))
+        .await
+        .unwrap()
+        > 0
+    {
+        assert!(now_ms() < deadline, "the transfer ran");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(outcome(&core, emptied).await.0, "failed");
+    assert!(accounts.message(pop3, "Receipt").await.is_some());
+}
+
+/// A transfer out of the Trash of a JMAP account that fails for good leaves
+/// the message there, and nothing tells Empty Trash of it any more.
+#[tokio::test]
+async fn empty_trash_of_a_jmap_account_fails_with_a_transfer_out_of_it() {
+    let accounts = accounts(tempfile::tempdir().unwrap()).await;
+    let (message, emptied) = emptied_during_a_transfer(&accounts).await;
+    let local = accounts.local;
+    accounts
+        .core
+        .db
+        .write(move |conn| {
+            conn.execute(
+                "UPDATE accounts SET mail_protocol = 'jmap', email = 'me@jmap.example',
+                   (provider, auth_kind, username, incoming_host, incoming_port, smtp_host,
+                    smtp_port, settings_json)
+                   = (SELECT provider, auth_kind, username, incoming_host, incoming_port,
+                        smtp_host, smtp_port, settings_json
+                      FROM accounts WHERE mail_protocol = 'pop3')
+                 WHERE id = ?1",
+                [local],
+            )?;
+            let transfer: i64 = conn.query_row(
+                "SELECT id FROM mail_transfers WHERE source_message_id = ?1",
+                [message],
+                |row| row.get(0),
+            )?;
+            repo::transfers::fail(conn, transfer, "refused")
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        outcome(&accounts.core, emptied).await,
+        ("failed".into(), Some("refused".into()))
+    );
+}

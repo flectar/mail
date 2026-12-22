@@ -4,8 +4,8 @@
 
 use flectar_mail::{
     AccountRow, AppWindow, AutoReplies, BlockSender, ContactImport, ExchangeSetup, LinkWarning,
-    MailRules, MotionSettings, MovePickerUi, MoveTargetRow, SavedSearchUi, SyncUi, Unsubscribe,
-    WhenUi,
+    MailRules, MotionSettings, MovePickerUi, MoveTargetRow, RemoteImages, SavedSearchUi, SyncUi,
+    Unsubscribe, WhenUi,
 };
 use i_slint_core::accessibility::{AccessibilityAction, AccessibleStringProperty};
 use i_slint_core::item_tree::ItemRc;
@@ -90,7 +90,7 @@ fn close_from_rust(app: &AppWindow) {
 /// A question or a picker: its name, what opens it and whether it is open.
 type Dialog = (&'static str, fn(&AppWindow), fn(&AppWindow) -> bool);
 
-const DIALOGS: [Dialog; 10] = [
+const DIALOGS: [Dialog; 11] = [
     (
         "unsubscribe question",
         |app| app.global::<Unsubscribe>().set_stage("confirm".into()),
@@ -100,6 +100,11 @@ const DIALOGS: [Dialog; 10] = [
         "block sender question",
         |app| app.global::<BlockSender>().set_stage("confirm".into()),
         |app| !app.global::<BlockSender>().get_stage().is_empty(),
+    ),
+    (
+        "remote image question",
+        |app| app.global::<RemoteImages>().set_choosing(true),
+        |app| app.global::<RemoteImages>().get_choosing(),
     ),
     (
         "contact import",

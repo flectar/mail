@@ -88,6 +88,85 @@ pub fn checkpoint_history_page(
     Ok(())
 }
 
+/// Lists the conversations a page of the history names, with the messages it
+/// added to each, and moves the history's cursor past the page: the
+/// conversations are read from here on, and a sync that stops partway goes
+/// on with those still listed (#897).
+pub fn queue_history_page<'a>(
+    conn: &mut Connection,
+    account_id: i64,
+    threads: impl IntoIterator<Item = (&'a String, &'a Vec<String>)>,
+    next_page_token: Option<&str>,
+    completed_history_id: Option<&str>,
+) -> Result<()> {
+    let tx = conn.transaction()?;
+    {
+        // A conversation still listed keeps the messages added before.
+        let mut insert = tx.prepare(
+            "INSERT INTO gmail_history_threads (account_id, thread_id, added)
+             VALUES (?1, ?2, ?3)
+             ON CONFLICT(account_id, thread_id) DO UPDATE SET added = (
+                 SELECT json_group_array(value) FROM (
+                     SELECT value FROM json_each(gmail_history_threads.added)
+                     UNION SELECT value FROM json_each(excluded.added)
+                     ORDER BY 1))",
+        )?;
+        for (thread_id, added) in threads {
+            insert.execute(params![
+                account_id,
+                thread_id,
+                serde_json::to_string(added)?
+            ])?;
+        }
+    }
+    checkpoint_history_page(&tx, account_id, next_page_token, completed_history_id)?;
+    tx.commit()?;
+    Ok(())
+}
+
+/// The conversations still to read of the history's pages, by conversation
+/// id, and the messages the history added to them.
+pub fn history_threads(conn: &Connection, account_id: i64) -> Result<Vec<(String, Vec<String>)>> {
+    let mut stmt = conn.prepare(
+        "SELECT thread_id, added FROM gmail_history_threads
+         WHERE account_id = ?1 ORDER BY thread_id",
+    )?;
+    let rows = stmt.query_map(params![account_id], |row| {
+        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+    })?;
+    let mut threads = Vec::new();
+    for row in rows {
+        let (thread_id, added) = row?;
+        threads.push((thread_id, serde_json::from_str(&added)?));
+    }
+    Ok(threads)
+}
+
+/// Lists the conversation of `message_id` with those the history names, so
+/// the next pass through the history reads it as Gmail has it.
+pub fn read_again(conn: &Connection, message_id: i64) -> Result<()> {
+    conn.execute(
+        "INSERT OR IGNORE INTO gmail_history_threads (account_id, thread_id)
+         SELECT account_id, gm_thrid FROM messages WHERE id = ?1 AND gm_thrid IS NOT NULL",
+        params![message_id],
+    )?;
+    Ok(())
+}
+
+/// The conversations are read and stored.
+pub fn history_threads_read(
+    conn: &Connection,
+    account_id: i64,
+    thread_ids: &[String],
+) -> Result<()> {
+    conn.execute(
+        "DELETE FROM gmail_history_threads
+         WHERE account_id = ?1 AND thread_id IN (SELECT value FROM json_each(?2))",
+        params![account_id, serde_json::to_string(thread_ids)?],
+    )?;
+    Ok(())
+}
+
 /// The History API returns 404 when its start id has aged out. Keep local data
 /// available, but restart an authoritative generation so stale rows can be
 /// removed only after every replacement page has committed.
@@ -101,13 +180,18 @@ pub fn expire_history(conn: &Connection, account_id: i64) -> Result<()> {
              count_history_id = NULL, updated_at = excluded.updated_at",
         params![account_id, now_ms()],
     )?;
+    // The rescan reads every conversation anyway.
+    conn.execute(
+        "DELETE FROM gmail_history_threads WHERE account_id = ?1",
+        params![account_id],
+    )?;
     Ok(())
 }
 
 /// The Inbox folder and the history id to read its unread count at, when
-/// the sync has caught up with the whole mail history, the mailbox changed
-/// since the count was last read, and no action that changes counts is on
-/// its way to Gmail.
+/// the sync has caught up with the whole mail history, no conversation is
+/// left to read, the mailbox changed since the count was last read, and no
+/// action that changes counts is on its way to Gmail.
 pub fn inbox_count_due(conn: &Connection, account_id: i64) -> Result<Option<(i64, String)>> {
     let due = conn
         .query_row(
@@ -117,6 +201,8 @@ pub fn inbox_count_due(conn: &Connection, account_id: i64) -> Result<Option<(i64
                  WHERE s.account_id = ?1 AND s.backfill_done AND s.history_page_token IS NULL
                    AND s.history_id IS NOT NULL
                    AND s.history_id IS NOT s.count_history_id
+                   AND NOT EXISTS (SELECT 1 FROM gmail_history_threads t
+                                   WHERE t.account_id = s.account_id)
                    AND NOT {}",
                 super::actions::counts_settling_sql("?1")
             ),
@@ -285,6 +371,41 @@ mod tests {
         assert!(!expired.backfill_done);
     }
 
+    /// A page's conversations are listed as the cursor moves past the page,
+    /// leave as they are read, and a rescan drops them (#897).
+    #[test]
+    fn the_historys_conversations_stay_listed_until_read() {
+        let mut conn = testutil::conn();
+        testutil::seed_account(&conn);
+        begin_full_sync(&conn, 1, "100").unwrap();
+        checkpoint_full_page(&conn, 1, None).unwrap();
+        let (a, b, c) = ("a".to_owned(), "b".to_owned(), "c".to_owned());
+        let page = [(&b, vec!["m2".to_owned()]), (&a, vec![]), (&c, vec![])];
+        queue_history_page(
+            &mut conn,
+            1,
+            page.iter().map(|(thread, added)| (*thread, added)),
+            None,
+            Some("200"),
+        )
+        .unwrap();
+        assert_eq!(state(&conn, 1).unwrap().history_id.as_deref(), Some("200"));
+        history_threads_read(&conn, 1, std::slice::from_ref(&a)).unwrap();
+        // Listed again, a conversation keeps what the history added before.
+        let again = vec!["m3".to_owned()];
+        queue_history_page(&mut conn, 1, [(&b, &again)], Some("next"), None).unwrap();
+        assert_eq!(
+            history_threads(&conn, 1).unwrap(),
+            vec![
+                (b.clone(), vec!["m2".to_owned(), "m3".to_owned()]),
+                (c.clone(), vec![])
+            ]
+        );
+
+        expire_history(&conn, 1).unwrap();
+        assert!(history_threads(&conn, 1).unwrap().is_empty());
+    }
+
     #[test]
     fn message_folder_memberships_replace_atomically() {
         let conn = testutil::conn();
@@ -313,7 +434,7 @@ mod tests {
         let conn = testutil::conn();
         testutil::seed_account(&conn);
         // One of the Inbox's unread messages is kept here.
-        testutil::seed_message(&conn, "a@test.dev", "Kept", false);
+        let (_, kept) = testutil::seed_message(&conn, "a@test.dev", "Kept", false);
         let due = |conn: &Connection| inbox_count_due(conn, 1).unwrap();
 
         begin_full_sync(&conn, 1, "100").unwrap();
@@ -331,6 +452,15 @@ mod tests {
         );
         assert_eq!(due(&conn), None, "nothing changed since");
         checkpoint_history_page(&conn, 1, None, Some("300")).unwrap();
+        assert_eq!(due(&conn), Some((1, "300".to_owned())));
+
+        // Not while a conversation is to be read again, as after Gmail
+        // refused to mark it read.
+        conn.execute("UPDATE messages SET gm_thrid = 'thread'", [])
+            .unwrap();
+        read_again(&conn, kept).unwrap();
+        assert_eq!(due(&conn), None);
+        history_threads_read(&conn, 1, &["thread".to_owned()]).unwrap();
         assert_eq!(due(&conn), Some((1, "300".to_owned())));
 
         // Not while an action that changes counts is on its way.

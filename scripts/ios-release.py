@@ -23,6 +23,14 @@ from pathlib import Path, PurePosixPath
 
 ROOT = Path(__file__).resolve().parent.parent
 BUNDLE_ID = "com.flectar.mail"
+# The notices platform/ios/project.yml copies into the app. The additional
+# permissions in LICENSING.md and Slint's license only hold if they ship.
+LICENSE_FILES = (
+    "Licenses/Flectar Mail/LICENSE",
+    "Licenses/Flectar Mail/LICENSING.md",
+    "Licenses/Flectar Mail/THIRD_PARTY_NOTICES.md",
+    "Licenses/Flectar Mail/LICENSES/LicenseRef-Slint-Royalty-free-2.0.md",
+)
 # The earliest time a ZIP entry can record.
 ZIP_EPOCH = 315532800
 # People add the latest release's copy to AltStore or SideStore once, and the
@@ -53,7 +61,7 @@ version_code = _version_code()
 
 
 def check_app(app: Path, short_version: str, build_version: str) -> list[Path]:
-    """Check the app's identity and that it is unsigned; return its contents."""
+    """Check the app's identity, its license notices and that it is unsigned; return its contents."""
     info = plistlib.loads((app / "Info.plist").read_bytes())
     for key, expected in (
         ("CFBundleIdentifier", BUNDLE_ID),
@@ -67,6 +75,9 @@ def check_app(app: Path, short_version: str, build_version: str) -> list[Path]:
     executable = app / info.get("CFBundleExecutable", "")
     if executable == app or not executable.is_file() or not executable.stat().st_mode & stat.S_IXUSR:
         raise ValueError("The app's CFBundleExecutable is missing or not executable")
+    for name in LICENSE_FILES:
+        if not (app / name).is_file():
+            raise ValueError(f"The app lacks {name}")
     contents = sorted(app.rglob("*"))
     for path in contents:
         if path.is_symlink():

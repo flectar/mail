@@ -203,6 +203,9 @@ pub(super) fn prepare_for_tray(app: &AppWindow) {
         lifecycle.released_while_minimized.set(false);
         lifecycle.hidden_state.set(state);
     });
+    // A window hidden before its first frame starts again when it is shown.
+    #[cfg(desktop)]
+    crate::gpu_start::abandoned();
     app.invoke_suspend_rendering(true);
     slint::Timer::single_shot(TRIM_DELAY, release_free_memory);
 }
@@ -235,8 +238,19 @@ pub(super) fn window_closed() {
 pub(super) fn show_from_tray(app: &AppWindow) {
     LIFECYCLE.with(|lifecycle| lifecycle.quit_after_composers.set(false));
     crate::window_chrome::before_show();
+    // A window closed to the background was destroyed. The event loop
+    // creates it again, and in GPU mode its device, as at the first start.
+    #[cfg(desktop)]
+    {
+        use slint::winit_030::WinitWindowAccessor;
+        if !app.window().has_winit_window() {
+            crate::gpu_start::showing(app);
+        }
+    }
     if let Err(error) = app.show() {
         eprintln!("could not restore window: {error}");
+        #[cfg(desktop)]
+        crate::gpu_start::abandoned();
         return;
     }
     // A background start shows the window here first.
@@ -370,6 +384,7 @@ pub(super) fn trim_while_hidden(app: &AppWindow) {
 
 /// Run `hook` once the window is visible: now, or when a background start
 /// first shows it.
+#[cfg(desktop)]
 pub(super) fn when_first_shown(app: &AppWindow, hook: impl FnOnce() + 'static) {
     if app.window().is_visible() {
         hook();

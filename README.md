@@ -45,11 +45,12 @@ fraction of the memory of a typical web-based mail client.
 
 Flectar Mail has a look of its own, the one above and in the other pictures
 on this page. On Omarchy it can follow the system's theme, from **Look** in
-its [appearance settings](docs/features.md#appearance). It can also be built
-in the design of Windows 11, of Android or of Apple's systems, each with that
-system's font, icons and window. Those three are
-[build options](docs/design-system.md#looks) for now and aren't in the
-downloads yet.
+its [appearance settings](docs/features.md#appearance). From 0.1.0-beta.2 on,
+the downloads for Windows, macOS, iOS and Android also carry the look of their
+own system, in the design of Windows 11, of Apple's systems or of Android,
+each with that system's font, icons and window. **Look** chooses it there
+too, and Flectar Mail's own look stays the default. A build from source has
+one look, set by a [build option](docs/design-system.md#looks).
 
 <table>
   <thead>

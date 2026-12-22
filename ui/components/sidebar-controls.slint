@@ -483,7 +483,8 @@ export component SidebarSectionHeader inherits SidebarRowSurface {
     // An account's heading offers that account's actions on right-click.
     in property <bool> account-menu: false;
     in property <bool> can-check-mail: true;
-    // A work or school Outlook account's menu adds shared mailboxes.
+    // A work or school Outlook account's or a JMAP account's menu adds
+    // shared mailboxes.
     in property <bool> can-add-shared-mailbox: false;
     // An account's checks: a spinner while one runs, and a button that
     // explains a problem that stops them.

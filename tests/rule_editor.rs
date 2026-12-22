@@ -1,6 +1,6 @@
 //! The rule editor opens over Settings for a rule wherever it runs, and its
 //! buttons stay inside it at desktop and phone sizes, and on a desktop whose
-//! labels don't fit side by side.
+//! labels don't fit side by side, where they stack in one order.
 
 use i_slint_core::accessibility::AccessibleStringProperty;
 use i_slint_core::item_tree::ItemRc;
@@ -184,7 +184,8 @@ fn editor_opens_for_every_place_with_its_buttons_inside() {
 
     // Large text on a desktop makes the four labels wider than the editor,
     // as a long translation does, so the buttons stack in the editor's full
-    // 640 px, Save rule above Cancel.
+    // 640 px, Save rule on top and Cancel at the bottom, with Delete rule just
+    // above Cancel.
     ui.window().set_size(slint::PhysicalSize::new(1320, 800));
     ui.set_compact(false);
     WindowInner::from_pub(ui.window())
@@ -197,8 +198,9 @@ fn editor_opens_for_every_place_with_its_buttons_inside() {
     rules.set_editing(true);
     draw();
     let editor = open_editor(&ui).expect("the editor opens with large text");
+    let stack = ["Save rule", "Run on Inbox…", "Delete rule", "Cancel"];
     let mut tops = Vec::new();
-    for label in ["Save rule", "Cancel", "Run on Inbox…", "Delete rule"] {
+    for label in stack {
         let button = labelled_in(&editor, label)
             .unwrap_or_else(|| panic!("{label} is in the editor with large text"));
         let geometry = button.geometry();
@@ -215,4 +217,19 @@ fn editor_opens_for_every_place_with_its_buttons_inside() {
         tops.is_sorted_by(|above, below| above < below),
         "the buttons stack, Save rule first, with large text: {tops:?}",
     );
+    // Tab and screen readers meet them in the same order. Each label's first
+    // element in the tree is the stack's: the hidden row that measures the
+    // labels comes after it. The bottom of the stack can be scrolled out of
+    // view, so this doesn't ask for it to be shown.
+    let mut read = Vec::new();
+    editor.visit_descendants(|item| {
+        if let Some(label) = item.accessible_string_property(AccessibleStringProperty::Label)
+            && stack.contains(&label.as_str())
+            && !read.contains(&label)
+        {
+            read.push(label);
+        }
+        ControlFlow::<()>::Continue(())
+    });
+    assert_eq!(read, stack, "the stack in reading order with large text");
 }

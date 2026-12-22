@@ -223,6 +223,29 @@ async fn names_ways_of_signing_in_it_lacks_and_sends_no_password() {
 }
 
 #[tokio::test]
+async fn a_server_that_signs_in_only_at_ad_fs_points_to_the_organizations_sign_in_page() {
+    let server = FakeExchange::start(Setup {
+        offers: vec![
+            r#"Bearer authorization_uri="https://adfs.example.com/adfs/oauth2/authorize/""#,
+        ],
+        ..Setup::ntlm()
+    })
+    .await;
+    let error = client(&server, "ana@example.com", "s3cret")
+        .check_sign_in()
+        .await
+        .unwrap_err();
+    let CoreError::Exchange(message) = error else {
+        panic!("{error:?}");
+    };
+    assert!(
+        message.ends_with("sign in through your organization instead of with a password"),
+        "{message}"
+    );
+    assert_eq!(server.steps(), steps(&[(1, "")]));
+}
+
+#[tokio::test]
 async fn trusts_a_certificate_imported_for_the_account() {
     let server = FakeExchange::start(Setup::ntlm()).await;
     let untrusting = Client::new(

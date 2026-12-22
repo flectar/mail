@@ -30,7 +30,69 @@ archive packaged as `target/ios/flectar-mail-ios-arm64.ipa`, stamped with the
 `Cargo.toml` version. `CFBundleShortVersionString` takes only numbers, so
 prereleases share it, and `CFBundleVersion` follows the Android version
 sequence (`0.1.0-beta.1` is build `1001001`), which AltStore and SideStore
-compare to offer updates.
+compare to offer updates. It also packages the archive itself,
+`flectar-mail-ios-archive.zip`, which a separate job signs for the App Store
+and uploads to TestFlight without building again
+([iOS App Store and TestFlight](../../docs/ios-app-store.md)). That archive
+is unsigned and declares no entitlements, and the signed app gets them from
+the App Store profile, so adding a capability (push notifications, App Groups,
+associated domains and the like) needs the signing path checked again.
+
+Each build writes a dSYM with the names of the app's functions and then
+strips the binary (`scripts/split-ios-symbols.sh`), so a crash report shows
+which functions ran but no files or lines. `rustfilt` makes the names
+readable. On a Mac with memory to spare,
+`CARGO_PROFILE_RELEASE_DEBUG=line-tables-only` adds files, lines and inlined
+functions. GitHub's Macs would take hours longer for them, and a job there is
+stopped at 6 hours.
+
+## The Apple-style look
+
+The app carries its Apple-style look as `FlectarMailLook.framework`: the app
+built again with the `look-apple` feature, which the program loads when
+**Look** in Settings chose it
+([docs/design-system.md](../../docs/design-system.md#the-systems-look-in-the-downloads)).
+`scripts/build-ios-look.sh target/ios-look` builds the framework with its
+dSYM, and `scripts/package-ios.sh target/ios --look target/ios-look` puts it
+into the app and checks it against the app. Each of the two builds takes
+hours on GitHub's Macs, so a release runs them as two jobs at once and
+packages in a third: `package-ios.sh --archive-only` stops at the archive,
+and `--archive` packages one that is built already.
+
+To try the look in a simulator, run the app there from Xcode once, then build
+the look for the simulator and copy it into that app:
+
+```sh
+scripts/build-ios-look.sh target/ios-look --simulator
+cp -R target/ios-look/FlectarMailLook.framework path/to/FlectarMail.app/Frameworks/
+```
+
+The program and the framework are one process, and the Objective-C runtime
+keeps one class under a name. `build.rs` therefore gives every class that a
+bridge in this folder defines a name of its own in the look's build, so a new
+class here needs nothing more. A category has no name to change, and neither
+has a class that a dependency compiles in, so
+`scripts/ios-look-framework.py` fails the packaging when either binary
+defines a class from outside this folder.
+
+A start in the look that doesn't finish goes back to Flectar Mail's own look
+at the next launch
+([docs/design-system.md](../../docs/design-system.md#the-systems-look-in-the-downloads)).
+iOS also starts the app in the background, for a check for mail. Such a
+start builds the look's window as any start does, and is guarded while it
+does. Nothing of the look is drawn after that, so the guard goes as the app
+hands its start to the event loop, and is back the first time the app comes
+to the front (`flectar_app_in_background` in `BackgroundChecks.m`).
+
+iOS may start the app ahead of its use as well, which Apple calls prewarming
+([About the app launch sequence](https://developer.apple.com/documentation/uikit/about-the-app-launch-sequence)).
+That page says today that none of the app's code runs in a prewarmed process,
+and said for iOS 15 that the start runs up to the call of
+`UIApplicationMain`, where the process waits until the app is opened or iOS
+ends it. Both are covered: the app keeps no guard while it hands its start to
+the event loop (`entering_event_loop` in `src/system_look.rs`), so a process
+that iOS ends there is no start that failed, and the guard is back on the
+loop's first turn.
 
 ## Accounts and sign-in
 
@@ -51,7 +113,7 @@ the provider's page in a system sheet and hands its redirect back to the app
 - **Microsoft** registrations serve several platforms, so iOS reuses the one
   Android uses. Add the **iOS / macOS** platform for the bundle ID
   `com.flectar.mail` to it, which registers the redirect
-  `msauth.com.flectar.mail://auth`. The iOS job builds with
+  `msauth.com.flectar.mail://auth`. The iOS jobs build with
   `FLECTAR_MICROSOFT_ANDROID_CLIENT_ID`.
 
 Local builds read `FLECTAR_GOOGLE_IOS_CLIENT_ID` and
@@ -62,7 +124,7 @@ depends on.
 
 ## Releases and the AltStore source
 
-Tag pushes run the iOS job in `native-platforms.yml`, and the release
+Tag pushes run the iOS jobs in `native-platforms.yml`, and the release
 publishes `flectar-mail-<version>-ios-arm64.ipa` with its checksum and build
 provenance like every other download.
 

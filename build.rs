@@ -16,14 +16,17 @@ fn main() {
         user_notifications: { any(target_os = "macos", target_os = "ios") },
         // The system suspends the app in the background and wakes it to
         // check for new mail.
-        background_checks: { any(target_os = "ios", target_os = "android") },
+        background_checks: { any(target_os = "ios", target_os = "android", target_env = "ohos") },
         // The system may start the app without its window, for a check for
         // new mail or a button on a notification.
-        background_engine: { target_os = "android" },
+        background_engine: { any(target_os = "android", target_env = "ohos") },
         // The system starts the app by running the flectar-mail binary,
         // src/desktop.rs. Android and OpenHarmony load the library into a
         // host of their own instead.
         app_executable: { any(desktop, target_os = "ios") },
+        // There is no desktop command to launch `flectar-mail mcp`, so the
+        // app serves local MCP clients its Streamable HTTP endpoint itself.
+        http_agents: { target_env = "ohos" },
         // The build's look shows the system's own symbols as its icons:
         // the Apple-style look, on Apple's systems.
         system_symbols: { all(feature = "look-apple", any(target_os = "macos", target_os = "ios")) },
@@ -35,20 +38,52 @@ fn main() {
         look_flectar: {
             not(any(feature = "look-windows", feature = "look-material", feature = "look-apple"))
         },
+        // The system the build is for has a look of its own, which its
+        // package holds beside Flectar Mail's (src/system_look.rs).
+        system_look_windows: { target_os = "windows" },
+        system_look_apple: { any(target_os = "macos", target_os = "ios") },
+        system_look_material: { target_os = "android" },
+        // The program can start in the look of its system, which ships
+        // beside it as a library: on Windows, macOS and iOS.
+        look_host: { all(look_flectar, any(system_look_windows, system_look_apple)) },
+        // The build is in the look of its system and can run as that
+        // library. cfg_aliases takes no comma after a list's last entry.
+        look_library: {
+            any(
+                all(feature = "look-windows", system_look_windows),
+                all(feature = "look-apple", system_look_apple)
+            )
+        },
+        // The system starts the app from a library, and the package holds
+        // one for each look. Its host loads the one to start in before any
+        // of the app runs, and tells the app what it found
+        // (platform/android).
+        look_package: { target_os = "android" },
     }
 
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("ios") {
-        cc::Build::new()
-            .file("platform/ios/Documents.m")
-            .file("platform/ios/PdfPreview.m")
-            .file("platform/ios/AppIcon.m")
-            .file("platform/ios/WebAuthentication.m")
-            .file("platform/ios/MemoryPressure.m")
-            .file("platform/ios/BackgroundChecks.m")
-            .file("platform/ios/ReduceMotion.m")
-            .file("platform/ios/QrScanner.m")
-            .flag("-fobjc-arc")
-            .compile("flectar_documents");
+        let bridges = [
+            "platform/ios/Documents.m",
+            "platform/ios/PdfPreview.m",
+            "platform/ios/AppIcon.m",
+            "platform/ios/WebAuthentication.m",
+            "platform/ios/MemoryPressure.m",
+            "platform/ios/BackgroundChecks.m",
+            "platform/ios/ReduceMotion.m",
+            "platform/ios/QrScanner.m",
+        ];
+        let mut build = cc::Build::new();
+        build.files(bridges).flag("-fobjc-arc");
+        // The app in the Apple-style look is a library that the app in
+        // Flectar Mail's own look loads (src/system_look.rs), so one process
+        // holds this code twice. The Objective-C runtime keeps one class
+        // under a name, so the look's build names its classes for itself.
+        if std::env::var_os("CARGO_FEATURE_LOOK_APPLE").is_some() {
+            for class in objc_classes(&bridges) {
+                build.define(&class, format!("{class}Look").as_str());
+            }
+        }
+        build.compile("flectar_documents");
         println!("cargo:rustc-link-lib=framework=UIKit");
         println!("cargo:rustc-link-lib=framework=Foundation");
         println!("cargo:rustc-link-lib=framework=AuthenticationServices");
@@ -59,14 +94,9 @@ fn main() {
         // appears (slint-ui/slint#14817). Ask for the 8 MiB the same code gets
         // on macOS and Linux; the kernel sizes the main stack from LC_MAIN.
         println!("cargo:rustc-link-arg-bins=-Wl,-stack_size,0x800000");
-        println!("cargo:rerun-if-changed=platform/ios/Documents.m");
-        println!("cargo:rerun-if-changed=platform/ios/PdfPreview.m");
-        println!("cargo:rerun-if-changed=platform/ios/AppIcon.m");
-        println!("cargo:rerun-if-changed=platform/ios/WebAuthentication.m");
-        println!("cargo:rerun-if-changed=platform/ios/MemoryPressure.m");
-        println!("cargo:rerun-if-changed=platform/ios/BackgroundChecks.m");
-        println!("cargo:rerun-if-changed=platform/ios/ReduceMotion.m");
-        println!("cargo:rerun-if-changed=platform/ios/QrScanner.m");
+        for bridge in bridges {
+            println!("cargo:rerun-if-changed={bridge}");
+        }
     }
     if std::env::var_os("CARGO_CFG_TARGET_OS").as_deref() == Some(std::ffi::OsStr::new("windows")) {
         let mut resources = winresource::WindowsResource::new();
@@ -164,6 +194,31 @@ fn look() -> Option<&'static str> {
         asked.join(" and ")
     );
     asked.first().copied()
+}
+
+/// The Objective-C classes that `sources` define. A category has no name
+/// to change, and would add its methods to the same class twice.
+fn objc_classes(sources: &[&str]) -> Vec<String> {
+    let mut classes = Vec::new();
+    for source in sources {
+        let text = std::fs::read_to_string(source)
+            .unwrap_or_else(|error| panic!("{source} can't be read: {error}"));
+        for line in text.lines() {
+            let Some(rest) = line.strip_prefix("@implementation ") else {
+                continue;
+            };
+            let name: String = rest
+                .chars()
+                .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+                .collect();
+            assert!(
+                !name.is_empty() && !rest[name.len()..].trim_start().starts_with('('),
+                "{source} defines a category or a class without a name: {line}"
+            );
+            classes.push(name);
+        }
+    }
+    classes
 }
 
 /// The words of notifications and of the dates reminders give from every

@@ -652,6 +652,20 @@ class ReleaseTests(unittest.TestCase):
             rf'ValueName: ""; ValueData: """{{app}}\flectar-mail.exe"" {argument}"',
             installer,
         )
+        # The app registers its app id at every start and writes the picture
+        # its notifications show, so uninstalling removes both.
+        key = re.search(r'format!\(r"([^"{]+)\{aumid\}"\)', source).group(1)
+        self.assertIn(
+            f'Root: HKCU; Subkey: "{key}{constant("INSTALLED_AUMID")}"; Flags: dontcreatekey uninsdeletekey\n',
+            installer,
+        )
+        folder, picture = re.search(
+            r'var_os\("LOCALAPPDATA"\)\?\)\.join\("([^"]+)"\);\s*Some\(directory\.join\(format!\("([^"]+)"\)\)\)', source,
+        ).groups()
+        picture = picture.replace("{aumid}", constant("INSTALLED_AUMID"))
+        self.assertIn(
+            f'[UninstallDelete]\nType: files; Name: "{{localappdata}}\\{folder}\\{picture}"\n', installer,
+        )
         manifest = ET.parse(root / "platform/windows/msix/AppxManifest.xml.in").getroot()
         com = "{http://schemas.microsoft.com/appx/manifest/com/windows10}"
         desktop = "{http://schemas.microsoft.com/appx/manifest/desktop/windows10}"
@@ -1057,7 +1071,8 @@ output.write_text(json.dumps({
             root = Path(directory)
             layout = root / "package/windows"
             (layout / "LICENSES").mkdir(parents=True)
-            for name in ("flectar-mail.exe", "pdfium.dll", "dxcompiler.dll", "LICENSE", "LICENSES/MIT.txt"):
+            names = ("flectar-mail.exe", "flectar-mail-look.dll", "pdfium.dll", "dxcompiler.dll", "LICENSE", "LICENSES/MIT.txt")
+            for name in names:
                 (layout / name).write_text(name)
             # Stand-ins for the Windows SDK tools record their arguments and
             # keep what they would have packaged.
@@ -1112,6 +1127,7 @@ else:
                 self.assertIn("placeholder identity", result.stdout)
                 packaged = keep / f"flectar-mail-{arch}.msix"
                 self.assertEqual((packaged / "flectar-mail.exe").read_text(), "flectar-mail.exe")
+                self.assertEqual((packaged / "flectar-mail-look.dll").read_text(), "flectar-mail-look.dll")
                 self.assertEqual((packaged / "dxcompiler.dll").read_text(), "dxcompiler.dll")
                 self.assertTrue((packaged / "LICENSES/MIT.txt").is_file())
                 manifest = ET.parse(packaged / "AppxManifest.xml").getroot()
@@ -1238,7 +1254,7 @@ else:
             root = Path(directory)
             app = root / "FlectarMail.app"
             (app / "Frameworks/PDFium.framework").mkdir(parents=True)
-            (app / "Licenses/Flectar Mail").mkdir(parents=True)
+            (app / "Licenses/Flectar Mail/LICENSES").mkdir(parents=True)
             info = {
                 "CFBundleExecutable": "FlectarMail",
                 "CFBundleIdentifier": "com.flectar.mail",
@@ -1251,7 +1267,7 @@ else:
             for name, mode in (
                 ("FlectarMail", 0o755),
                 ("Frameworks/PDFium.framework/PDFium", 0o755),
-                ("Licenses/Flectar Mail/LICENSE", 0o644),
+                *((name, 0o644) for name in ios_release.LICENSE_FILES),
             ):
                 (app / name).write_bytes(name.encode())
                 (app / name).chmod(mode)
@@ -1278,6 +1294,10 @@ else:
                 "Payload/FlectarMail.app/Licenses/",
                 "Payload/FlectarMail.app/Licenses/Flectar Mail/",
                 "Payload/FlectarMail.app/Licenses/Flectar Mail/LICENSE",
+                "Payload/FlectarMail.app/Licenses/Flectar Mail/LICENSES/",
+                "Payload/FlectarMail.app/Licenses/Flectar Mail/LICENSES/LicenseRef-Slint-Royalty-free-2.0.md",
+                "Payload/FlectarMail.app/Licenses/Flectar Mail/LICENSING.md",
+                "Payload/FlectarMail.app/Licenses/Flectar Mail/THIRD_PARTY_NOTICES.md",
             ])
             # Executables stay executable.
             for name, mode in (
@@ -1307,6 +1327,14 @@ else:
             with self.assertRaises(ValueError):
                 ios_release.write_ipa(app, root / "refused.ipa", "0.1.0", "1000008")
             (app / "FlectarMail").chmod(0o755)
+            # An app without one of its license notices is refused.
+            for name in ios_release.LICENSE_FILES:
+                with self.subTest(name=name):
+                    notice = (app / name).read_bytes()
+                    (app / name).unlink()
+                    with self.assertRaisesRegex(ValueError, "lacks"):
+                        ios_release.write_ipa(app, root / "refused.ipa", "0.1.0", "1000008")
+                    (app / name).write_bytes(notice)
             # Sideloading tools sign the app; signing material and symbolic
             # links would not survive that.
             for name in ("_CodeSignature", "Frameworks/PDFium.framework/_CodeSignature", "embedded.mobileprovision"):
@@ -1321,6 +1349,51 @@ else:
             (app / "Frameworks/link").unlink()
             self.assertFalse((root / "refused.ipa").exists())
             ios_release.write_ipa(app, root / "accepted.ipa", "0.1.0", "1000008")
+
+    def test_ios_license_check_matches_what_the_project_bundles(self):
+        # check_app's notices are the ones the Xcode project copies into the
+        # app, so a notice added to or dropped from one is caught in the other.
+        project = (SCRIPTS.parent / "platform/ios/project.yml").read_text()
+        bundled = set(re.findall(r'cp (?:-R )?"\$SRCROOT/\.\./\.\./([^"]+)" "\$app_license_dir/\1"', project))
+        prefix = "Licenses/Flectar Mail/"
+        checked = set()
+        for name in ios_release.LICENSE_FILES:
+            self.assertTrue(name.startswith(prefix), name)
+            source = name.removeprefix(prefix)
+            checked.add(source.split("/")[0])
+            # The source exists, so the copy can produce the checked file.
+            self.assertTrue((SCRIPTS.parent / source).is_file(), source)
+        self.assertEqual(checked, bundled)
+
+    def test_only_the_ios_app_brings_the_chinese_font(self):
+        # Other systems have a Chinese font the app can read, so their
+        # packages go without these 8 MB.
+        root = SCRIPTS.parent
+        project = (root / "platform/ios/project.yml").read_text()
+        fonts = re.findall(r"- path: \.\./\.\./(resources/fonts/noto-sans-sc/\S+)", project)
+        self.assertEqual(len(fonts), 1)
+        self.assertTrue((root / fonts[0]).is_file(), fonts[0])
+        # The name src/platform/ios/fonts.rs looks for beside the program.
+        self.assertIn(f'"{Path(fonts[0]).name}"', (root / "src/platform/ios/fonts.rs").read_text())
+        readme = (root / "resources/fonts/noto-sans-sc/README.md").read_text()
+        self.assertIn(hashlib.sha256((root / fonts[0]).read_bytes()).hexdigest(), readme)
+        packaging = [
+            *(path for path in SCRIPTS.iterdir()
+              if path.suffix in (".sh", ".ps1", ".py") and path.name != Path(__file__).name),
+            # The other hosts, whose folders a build also fills with its output.
+            *(root / name for name in subprocess.run(
+                ["git", "ls-files", "platform/android", "platform/macos", "platform/ohos", "platform/windows"],
+                cwd=root, capture_output=True, text=True, check=True).stdout.splitlines()),
+            *(root / "packaging").rglob("*.yml"),
+            *(root / "resources/rpm").iterdir(),
+            *(root / ".github/workflows").iterdir(),
+            *(root / "ui").rglob("*.slint"),
+        ]
+        for path in packaging:
+            with self.subTest(path=str(path.relative_to(root))):
+                contents = path.read_bytes().lower()
+                self.assertNotIn(b"noto-sans-sc", contents)
+                self.assertNotIn(b"notosanssc", contents)
 
     def test_ios_packaging_stamps_the_release_version(self):
         # Run the real script with stand-ins for the Xcode tools, which only
@@ -1350,6 +1423,9 @@ app = Path(arguments[arguments.index("-archivePath") + 1], "Products/Application
 for name in ("FlectarMail", "Frameworks/PDFium.framework/PDFium"):
     (app / name).write_bytes(b"binary")
     (app / name).chmod(0o755)
+for name in {ios_release.LICENSE_FILES!r}:
+    (app / name).parent.mkdir(parents=True, exist_ok=True)
+    (app / name).write_text("notice")
 (app / "PrivacyInfo.xcprivacy").write_bytes(Path({str(manifest)!r}).read_bytes())
 (app / "Info.plist").write_bytes(plistlib.dumps({{
     "CFBundleExecutable": "FlectarMail",
@@ -1361,6 +1437,9 @@ for name in ("FlectarMail", "Frameworks/PDFium.framework/PDFium"):
 """)
             # `codesign --display` fails for unsigned code.
             (tools / "codesign").write_text('#!/bin/sh\n[ "${FAKE_SIGNED:-}" = 1 ]\n')
+            # macOS's ditto, which zips the archive for the App Store job.
+            (tools / "ditto").write_text(
+                f'#!/bin/sh\necho "ditto $*" >> "{calls}"\nfor last; do :; done\n: > "$last"\n')
             # The stand-in binaries import nothing.
             (tools / "nm").write_text("#!/bin/sh\n")
             for tool in tools.iterdir():
@@ -1385,6 +1464,36 @@ for name in ("FlectarMail", "Frameworks/PDFium.framework/PDFium"):
             self.assertIn(f"xcodegen generate --spec {root}/platform/ios/project.yml", log)
             self.assertIn("CODE_SIGNING_ALLOWED=NO", log)
             self.assertIn(f"-archivePath {root}/out/FlectarMail.xcarchive", log)
+            # The App Store job signs this same archive rather than building again.
+            self.assertIn(f"ditto -c -k --sequesterRsrc --keepParent {root}/out/FlectarMail.xcarchive "
+                          f"{root}/out/flectar-mail-ios-archive.zip", log)
+            self.assertTrue((root / "out/flectar-mail-ios-archive.zip").exists())
+
+            # A release builds the app and its Apple-style look in two jobs
+            # at once. One stops at the archive, and a third job packages it,
+            # without building again, into the same IPA.
+            result = subprocess.run(
+                ["bash", "scripts/package-ios.sh", "built", "--archive-only"], cwd=root, env=environment,
+                capture_output=True, text=True,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertTrue((root / "built/FlectarMail.xcarchive/Products/Applications/FlectarMail.app").is_dir())
+            self.assertFalse((root / "built/flectar-mail-ios-arm64.ipa").exists())
+            builds = calls.read_text().count("xcodebuild ")
+            result = subprocess.run(
+                ["bash", "scripts/package-ios.sh", "packaged", "--archive", "built/FlectarMail.xcarchive"],
+                cwd=root, env=environment, capture_output=True, text=True,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(calls.read_text().count("xcodebuild "), builds)
+            self.assertEqual((root / "packaged/flectar-mail-ios-arm64.ipa").read_bytes(),
+                             (root / "out/flectar-mail-ios-arm64.ipa").read_bytes())
+            result = subprocess.run(
+                ["bash", "scripts/package-ios.sh", "missing", "--archive", "nowhere.xcarchive"],
+                cwd=root, env=environment, capture_output=True, text=True,
+            )
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("holds no FlectarMail.app", result.stderr)
 
             result = subprocess.run(
                 ["bash", "scripts/package-ios.sh", "signed"], cwd=root,
@@ -1497,6 +1606,52 @@ for name in ("FlectarMail", "Frameworks/PDFium.framework/PDFium"):
             self.assertNotEqual(result.returncode, 0)
             self.assertIn("not signed with the hardened runtime", result.stderr)
             self.assertNotIn("test-pdf-preview", calls.read_text())
+
+            # With the library of the Apple-style look, which is signed like
+            # PDFium and then started from in the signed app.
+            for test in ("test-macos-look", "test-look-start-guard"):
+                (root / f"scripts/{test}.py").write_text(
+                    "import json, sys\n"
+                    f"with open({str(calls)!r}, 'a') as log:\n"
+                    f"    log.write(json.dumps([{test!r}, *sys.argv[1:]]) + '\\n')\n"
+                )
+            look = root / "libflectar_mail.dylib"
+            look.write_bytes(b"look")
+            otool = tools / "otool"
+            otool.write_text(
+                "#!/usr/bin/env python3\n"
+                "import os, sys\n"
+                "print(sys.argv[-1] + ':')\n"
+                "print(os.environ['FAKE_LIBRARY_NAME'])\n"
+            )
+            otool.chmod(0o755)
+            packaged = f"{app}/Contents/Frameworks/libflectar-mail-look.dylib"
+            name = "@executable_path/../Frameworks/libflectar-mail-look.dylib"
+            calls.unlink()
+            result = subprocess.run(
+                [*command, str(look)], cwd=root, env={**environment, "FAKE_LIBRARY_NAME": name},
+                capture_output=True, text=True,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(Path(packaged).read_bytes(), b"look")
+            self.assertEqual([json.loads(line) for line in calls.read_text().splitlines()], [
+                ["codesign", "--force", "--sign", "-", f"{app}/Contents/Frameworks/libpdfium.dylib"],
+                ["codesign", "--force", "--sign", "-", packaged],
+                ["codesign", "--force", "--options", "runtime", "--entitlements", entitlements, "--sign", "-", app],
+                ["codesign", "--display", "--verbose=2", app],
+                ["test-pdf-preview", f"{app}/Contents/MacOS/flectar-mail"],
+                ["test-macos-look", app],
+                ["test-look-start-guard", app],
+                ["codesign", "--verify", "--deep", "--strict", app],
+            ])
+            # A library still named by where it was built is refused.
+            result = subprocess.run(
+                [*command, str(look)], cwd=root,
+                env={**environment, "FAKE_LIBRARY_NAME": "/build/target/release/deps/libflectar_mail.dylib"},
+                capture_output=True, text=True,
+            )
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("is not named", result.stderr)
 
     def test_macos_app_quarantines_the_files_it_creates(self):
         # Gatekeeper only checks files that carry the quarantine attribute, so

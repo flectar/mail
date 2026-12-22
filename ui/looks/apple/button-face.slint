@@ -24,6 +24,7 @@ export component ButtonFace inherits Rectangle {
     in property <bool> destructive;
     // The state.
     in property <bool> selected;
+    in property <bool> chosen;
     in property <bool> enabled;
     in property <bool> hovered;
     in property <bool> pressed;
@@ -37,7 +38,7 @@ export component ButtonFace inherits Rectangle {
     private property <color> fill-color: root.destructive
         ? (root.pressed ? AppTheme.destructive-pressed : root.hovered ? AppTheme.destructive-hover : AppTheme.destructive)
         : root.primary ? (root.pressed ? AppTheme.primary-pressed : root.hovered ? AppTheme.primary-hover : AppTheme.primary)
-        : root.pressed || root.selected ? Apple.control-pressed
+        : root.pressed || root.selected || root.chosen ? Apple.control-pressed
         : root.hovered ? Apple.control-hover : Apple.control;
     private property <color> foreground: root.filled ? Apple.on-accent : AppTheme.heading;
 

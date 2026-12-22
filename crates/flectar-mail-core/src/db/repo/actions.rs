@@ -1,6 +1,7 @@
 use crate::error::Result;
 use crate::models::now_ms;
 use rusqlite::{Connection, OptionalExtension, Row, params};
+use std::collections::{HashMap, HashSet};
 
 use super::parse_json_column;
 
@@ -34,6 +35,55 @@ pub const WAITING_SEND: &str = "(pa.kind = 'send'
 pub const SCHEDULED_WAITING_SEND: &str = "(pa.state IN ('pending', 'failed')
     AND json_extract(pa.payload, '$.scheduled') = 1
     AND json_extract(pa.payload, '$.jmapSubmissionAccepted') IS NOT 1)";
+
+/// SQL over a transfer `t` and its source message `m`: the message is in
+/// Trash, and its copy isn't in the other account yet. Until then the one in
+/// Trash may be the only one.
+pub(super) const COPYING_FROM_TRASH: &str = "(t.stage IN ('fetch', 'upload')
+    AND (EXISTS (SELECT 1 FROM folders f WHERE f.id = m.folder_id AND f.role = 'trash')
+         OR EXISTS (SELECT 1 FROM message_folders mf JOIN folders f ON f.id = mf.folder_id
+                    WHERE mf.message_id = m.id AND f.role = 'trash')))";
+
+/// SQL for the accounts whose Empty Trash picks what it deletes.
+const JMAP_ACCOUNTS: &str = "(SELECT id FROM accounts WHERE mail_protocol = 'jmap')";
+
+/// Why Empty Trash ends when mail goes to Trash while it waits.
+pub const TRASH_GREW: &str =
+    "mail was moved to Trash before it was emptied. Empty Trash again to delete everything in it";
+
+/// Whether mail is still on its way out of the Trash of `account` (an SQL
+/// expression), to another folder or another account. The server has it in
+/// Trash until then, and emptying Trash deletes all it finds there, so Empty
+/// Trash waits (#1336). It waits for a move queued after it too, as that
+/// message left Trash here before Trash was emptied. Only moves `mv` that
+/// meet the SQL condition `moves` count.
+///
+/// JMAP deletes message by message, so there Empty Trash leaves such mail
+/// alone instead (see [`filed_since`]).
+fn leaving_trash_sql(account: &str, moves: &str) -> String {
+    format!(
+        "({account} NOT IN {JMAP_ACCOUNTS} AND (
+          EXISTS (SELECT 1 FROM pending_actions mv
+                  JOIN folders f ON f.id = json_extract(mv.payload, '$.srcFolderId')
+                  WHERE mv.account_id = {account} AND {moves}
+                    AND mv.kind IN ('archive', 'unarchive', 'trash', 'spam', 'not_spam', 'move')
+                    AND f.role = 'trash')
+          OR EXISTS (SELECT 1 FROM mail_transfers t JOIN messages m ON m.id = t.source_message_id
+                     WHERE t.source_account_id = {account} AND {COPYING_FROM_TRASH})))"
+    )
+}
+
+/// SQL over `pending_actions` of the account `?1` at the time `?2`: the action
+/// has nothing to wait for (see [`leaving_trash_sql`]) but moves that are due
+/// too. Those run in the same pass, so Empty Trash keeps its place between
+/// what was queued before and after it, and [`claim`] checks how they ended.
+fn may_run_sql() -> String {
+    let moves = "(mv.state = 'inflight' OR (mv.state = 'pending' AND mv.not_before > ?2))";
+    format!(
+        "(kind <> 'empty_trash' OR NOT {})",
+        leaving_trash_sql("?1", moves)
+    )
+}
 
 #[derive(Debug, Clone)]
 pub struct PendingAction {
@@ -91,17 +141,30 @@ pub fn enqueue(
     Ok(conn.last_insert_rowid())
 }
 
+/// Queue emptying `account_id`'s Trash. One that still waits makes way, as it
+/// goes before what was thrown away since.
+pub fn enqueue_empty_trash(conn: &Connection, account_id: i64, folder_id: i64) -> Result<i64> {
+    conn.execute(
+        "UPDATE pending_actions SET state = 'cancelled', finished_at = ?2
+         WHERE account_id = ?1 AND kind = 'empty_trash' AND state = 'pending'",
+        params![account_id, now_ms()],
+    )?;
+    let payload = serde_json::json!({ "folderId": folder_id });
+    enqueue(conn, account_id, "empty_trash", None, None, &payload, None)
+}
+
 /// Due actions for one account, oldest first.
 pub fn due(conn: &Connection, account_id: i64, now: i64, limit: i64) -> Result<Vec<PendingAction>> {
     // cal_% actions belong to the CalDAV task, not the IMAP executor.
-    let mut stmt = conn.prepare(
+    let mut stmt = conn.prepare(&format!(
         "SELECT id, account_id, kind, message_id, thread_id, payload, state,
                 attempts, not_before, created_at
          FROM pending_actions
          WHERE account_id = ?1 AND state = 'pending' AND (not_before IS NULL OR not_before <= ?2)
-           AND kind NOT LIKE 'cal!_%' ESCAPE '!'
+           AND kind NOT LIKE 'cal!_%' ESCAPE '!' AND {}
          ORDER BY created_at ASC, id ASC LIMIT ?3",
-    )?;
+        may_run_sql()
+    ))?;
     let rows = stmt
         .query_map(params![account_id, now, limit], from_row)?
         .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -116,14 +179,15 @@ pub fn due_except_send(
     now: i64,
     limit: i64,
 ) -> Result<Vec<PendingAction>> {
-    let mut stmt = conn.prepare(
+    let mut stmt = conn.prepare(&format!(
         "SELECT id, account_id, kind, message_id, thread_id, payload, state,
                 attempts, not_before, created_at
          FROM pending_actions
          WHERE account_id = ?1 AND state = 'pending' AND (not_before IS NULL OR not_before <= ?2)
-           AND kind NOT LIKE 'cal!_%' ESCAPE '!' AND kind <> 'send'
+           AND kind NOT LIKE 'cal!_%' ESCAPE '!' AND kind <> 'send' AND {}
          ORDER BY created_at ASC, id ASC LIMIT ?3",
-    )?;
+        may_run_sql()
+    ))?;
     let rows = stmt
         .query_map(params![account_id, now, limit], from_row)?
         .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -193,12 +257,15 @@ pub(crate) fn claim_independent_send(
 /// CalDAV actions are owned by the calendar task and intentionally excluded.
 pub fn has_due(conn: &Connection, account_id: i64, now: i64) -> Result<bool> {
     Ok(conn.query_row(
-        "SELECT EXISTS(
-             SELECT 1 FROM pending_actions
-             WHERE account_id = ?1 AND state = 'pending'
-               AND (not_before IS NULL OR not_before <= ?2)
-               AND kind NOT LIKE 'cal!_%' ESCAPE '!'
-         )",
+        &format!(
+            "SELECT EXISTS(
+                 SELECT 1 FROM pending_actions
+                 WHERE account_id = ?1 AND state = 'pending'
+                   AND (not_before IS NULL OR not_before <= ?2)
+                   AND kind NOT LIKE 'cal!_%' ESCAPE '!' AND {}
+             )",
+            may_run_sql()
+        ),
         params![account_id, now],
         |row| row.get(0),
     )?)
@@ -206,12 +273,15 @@ pub fn has_due(conn: &Connection, account_id: i64, now: i64) -> Result<bool> {
 
 pub fn has_due_except_send(conn: &Connection, account_id: i64, now: i64) -> Result<bool> {
     Ok(conn.query_row(
-        "SELECT EXISTS(
-             SELECT 1 FROM pending_actions
-             WHERE account_id = ?1 AND state = 'pending'
-               AND (not_before IS NULL OR not_before <= ?2)
-               AND kind NOT LIKE 'cal!_%' ESCAPE '!' AND kind <> 'send'
-         )",
+        &format!(
+            "SELECT EXISTS(
+                 SELECT 1 FROM pending_actions
+                 WHERE account_id = ?1 AND state = 'pending'
+                   AND (not_before IS NULL OR not_before <= ?2)
+                   AND kind NOT LIKE 'cal!_%' ESCAPE '!' AND kind <> 'send' AND {}
+             )",
+            may_run_sql()
+        ),
         params![account_id, now],
         |row| row.get(0),
     )?)
@@ -532,12 +602,13 @@ pub fn waiting_occurrences(conn: &Connection, account_id: i64) -> Result<Vec<ser
 /// The messages the actions `ids` act on, each once.
 pub fn message_ids(conn: &Connection, ids: &[i64]) -> Result<Vec<i64>> {
     let mut statement = conn.prepare("SELECT message_id FROM pending_actions WHERE id = ?1")?;
+    let mut seen = std::collections::HashSet::new();
     let mut messages = Vec::new();
     for &id in ids {
         let message: Option<Option<i64>> =
             statement.query_row([id], |row| row.get(0)).optional()?;
         if let Some(Some(message)) = message
-            && !messages.contains(&message)
+            && seen.insert(message)
         {
             messages.push(message);
         }
@@ -554,7 +625,29 @@ pub fn get(conn: &Connection, id: i64) -> Result<Option<PendingAction>> {
     Ok(stmt.query_row(params![id], from_row).optional()?)
 }
 
+/// End an action or put it in another state. When a move out of Trash fails
+/// for good, the Empty Trash waiting for it fails with it.
 pub fn set_state(conn: &Connection, id: i64, state: &str, error: Option<&str>) -> Result<()> {
+    if state == "failed" {
+        // Asked in two steps, as the calendar store has no folders.
+        let moved: Option<(i64, Option<i64>)> = conn
+            .query_row(
+                "SELECT account_id, json_extract(payload, '$.srcFolderId') FROM pending_actions
+                 WHERE id = ?1
+                   AND kind IN ('archive', 'unarchive', 'trash', 'spam', 'not_spam', 'move')",
+                params![id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?;
+        if let Some((account_id, Some(source))) = moved
+            && super::folders::get(conn, source)?
+                .is_some_and(|folder| folder.role.as_deref() == Some(crate::models::roles::TRASH))
+            && super::accounts::protocol(conn, account_id)?
+                != Some(crate::models::MailProtocol::Jmap)
+        {
+            fail_empty_trash(conn, account_id, error)?;
+        }
+    }
     conn.execute(
         "UPDATE pending_actions SET state = ?2, last_error = ?3,
                 finished_at = CASE WHEN ?2 IN ('done','failed','cancelled') THEN ?4 ELSE finished_at END
@@ -562,6 +655,109 @@ pub fn set_state(conn: &Connection, id: i64, state: &str, error: Option<&str>) -
         params![id, state, error, now_ms()],
     )?;
     Ok(())
+}
+
+/// Mail the user took out of Trash stays there after all, with `error` as the
+/// reason. An Empty Trash still waiting would delete it, so it fails too, and
+/// runs once the user asks again.
+pub(super) fn fail_empty_trash(
+    conn: &Connection,
+    account_id: i64,
+    error: Option<&str>,
+) -> Result<()> {
+    conn.execute(
+        "UPDATE pending_actions SET state = 'failed', last_error = ?2, finished_at = ?3
+         WHERE account_id = ?1 AND kind = 'empty_trash' AND state = 'pending'",
+        params![account_id, error, now_ms()],
+    )?;
+    Ok(())
+}
+
+/// End the Empty Trash of the account that waits, if one does, as mail the
+/// user put into Trash after asking for it goes there now, and it would delete
+/// that too. Only one asked for before action `before` counts, if given.
+/// Returns the ids of those that ended, for the UI to hear of.
+pub fn end_empty_trash_for_arrival(
+    conn: &Connection,
+    account_id: i64,
+    before: Option<i64>,
+) -> Result<Vec<i64>> {
+    let mut stmt = conn.prepare(
+        "UPDATE pending_actions SET state = 'failed', last_error = ?2, finished_at = ?3
+         WHERE account_id = ?1 AND kind = 'empty_trash' AND state = 'pending'
+           AND (?4 IS NULL OR id < ?4)
+         RETURNING id",
+    )?;
+    let ids = stmt
+        .query_map(params![account_id, TRASH_GREW, now_ms(), before], |row| {
+            row.get(0)
+        })?
+        .collect::<rusqlite::Result<Vec<i64>>>()?;
+    Ok(ids)
+}
+
+/// The folder `folder_id` is gone from the server, and the moves into it that
+/// wait are about to be cancelled. Mail they were to take out of Trash is still
+/// there on the server, so an Empty Trash that waited for them ends too.
+pub fn end_empty_trash_for_lost_folder(conn: &Connection, folder_id: i64) -> Result<()> {
+    let account_id: Option<i64> = conn
+        .query_row(
+            "SELECT pa.account_id FROM pending_actions pa
+             JOIN messages m ON m.id = pa.message_id
+             JOIN folders f ON f.id = json_extract(pa.payload, '$.srcFolderId')
+             WHERE m.folder_id = ?1 AND pa.state IN ('pending', 'inflight')
+               AND pa.kind IN ('archive', 'unarchive', 'trash', 'spam', 'not_spam', 'move')
+               AND f.role = 'trash'
+             LIMIT 1",
+            params![folder_id],
+            |row| row.get(0),
+        )
+        .optional()?;
+    if let Some(account_id) = account_id {
+        end_empty_trash_for_arrival(conn, account_id, None)?;
+    }
+    Ok(())
+}
+
+/// The account in whose Trash the waiting action `id` puts mail, if it does.
+/// Asked by kind first, as the calendar store has no folders. A move within a
+/// JMAP account doesn't count, as Empty Trash leaves its mail alone there (see
+/// [`filed_since`]). It can't tell that of mail from another account.
+fn moves_to_trash_of(conn: &Connection, id: i64, kind: Option<&str>) -> Result<Option<i64>> {
+    if !matches!(
+        kind,
+        Some("archive" | "unarchive" | "trash" | "spam" | "not_spam" | "move" | "copy")
+    ) {
+        return Ok(None);
+    }
+    Ok(conn
+        .query_row(
+            &format!(
+                "SELECT pa.account_id FROM pending_actions pa
+                 JOIN folders f ON f.id = json_extract(pa.payload, '$.targetFolderId')
+                 WHERE pa.id = ?1 AND pa.state = 'pending' AND f.role = 'trash'
+                   AND pa.account_id NOT IN {JMAP_ACCOUNTS}"
+            ),
+            params![id],
+            |row| row.get(0),
+        )
+        .optional()?)
+}
+
+/// Whether an Empty Trash of the account waits and nothing holds it back.
+pub fn empty_trash_ready(conn: &Connection, account_id: i64, now: i64) -> Result<bool> {
+    Ok(conn.query_row(
+        &format!(
+            "SELECT EXISTS(
+                 SELECT 1 FROM pending_actions
+                 WHERE account_id = ?1 AND state = 'pending' AND kind = 'empty_trash'
+                   AND (not_before IS NULL OR not_before <= ?2) AND {}
+             )",
+            may_run_sql()
+        ),
+        params![account_id, now],
+        |row| row.get(0),
+    )?)
 }
 
 /// End a send whose message the mail server may have taken although no
@@ -593,15 +789,37 @@ pub fn set_payload(conn: &Connection, id: i64, payload: &serde_json::Value) -> R
 /// may send it; otherwise it is held again until its claim holds. Sends
 /// live in the mail database only: the calendar store's own queue has no
 /// shared sends to check.
+///
+/// Empty Trash waits while mail is on its way out of Trash, also when that
+/// began after the executor read what is due.
 pub fn try_claim(conn: &Connection, id: i64) -> Result<bool> {
-    let send: bool = conn
+    Ok(claim(conn, id)?.is_some())
+}
+
+/// [`try_claim`], giving the Empty Trash that ended with it, if any: once a
+/// move into Trash starts, one asked for before it must not run any more (see
+/// [`end_empty_trash_for_arrival`]).
+pub fn claim(conn: &Connection, id: i64) -> Result<Option<Vec<i64>>> {
+    let kind: Option<String> = conn
         .query_row(
-            "SELECT kind = 'send' FROM pending_actions WHERE id = ?1",
+            "SELECT kind FROM pending_actions WHERE id = ?1",
             params![id],
             |row| row.get(0),
         )
-        .optional()?
-        .unwrap_or(false);
+        .optional()?;
+    let send = kind.as_deref() == Some("send");
+    if kind.as_deref() == Some("empty_trash")
+        && conn.query_row(
+            &format!(
+                "SELECT {} FROM pending_actions e WHERE e.id = ?1",
+                leaving_trash_sql("e.account_id", "mv.state IN ('pending', 'inflight')")
+            ),
+            params![id],
+            |row| row.get(0),
+        )?
+    {
+        return Ok(None);
+    }
     // A device-sync claim or an older due snapshot cannot grant permission.
     if send
         && conn.execute(
@@ -614,13 +832,19 @@ pub fn try_claim(conn: &Connection, id: i64) -> Result<bool> {
             params![id, HELD, now_ms().saturating_add(CLAIM_MARGIN_MS)],
         )? > 0
     {
-        return Ok(false);
+        return Ok(None);
     }
+    // Before the claim, so a crash between the two can't leave the move
+    // started and Empty Trash waiting.
+    let ended = match moves_to_trash_of(conn, id, kind.as_deref())? {
+        Some(account_id) => end_empty_trash_for_arrival(conn, account_id, Some(id))?,
+        None => Vec::new(),
+    };
     let n = conn.execute(
         "UPDATE pending_actions SET state = 'inflight' WHERE id = ?1 AND state = 'pending'",
         params![id],
     )?;
-    Ok(n > 0)
+    Ok((n > 0).then_some(ended))
 }
 
 /// Reset actions abandoned mid-flight (the app was killed/crashed while one was
@@ -1090,6 +1314,146 @@ pub fn has_pending_remote_creation(conn: &Connection, message_id: i64) -> Result
         .query_row(params![message_id], |row| row.get(0))?)
 }
 
+/// The folders a message is in before a queued move and after it. A JMAP
+/// move names them all. Gmail's, and those an older version queued, name the
+/// one it leaves and the one it goes into.
+pub fn move_sides(payload: &serde_json::Value) -> [HashSet<i64>; 2] {
+    let side = |every: &str, one: &str| match payload[every].as_array() {
+        Some(folders) => folders.iter().filter_map(|id| id.as_i64()).collect(),
+        None => payload[one].as_i64().into_iter().collect(),
+    };
+    [
+        side("srcFolderIds", "srcFolderId"),
+        side("targetFolderIds", "targetFolderId"),
+    ]
+}
+
+/// SQL over `pending_actions`: one that files a message in another folder.
+const FILES_MAIL: &str = "kind IN ('archive','unarchive','trash','spam','not_spam','move','copy')";
+
+/// Whether an action of this kind files a message in another folder.
+pub fn files_mail(kind: &str) -> bool {
+    matches!(
+        kind,
+        "archive" | "unarchive" | "trash" | "spam" | "not_spam" | "move" | "copy"
+    )
+}
+
+/// Put `deletion` off while a move or copy queued before it is yet to go
+/// out: until then the server may not have the mail in Trash, or not where
+/// else it goes. It comes due with that one's next try, and takes no other
+/// action's turn before. Returns whether it waits.
+pub fn wait_for_moves(conn: &Connection, deletion: &PendingAction) -> Result<bool> {
+    let (of, id) = match deletion.kind.as_str() {
+        "delete_permanently" => ("message_id = ?1", deletion.message_id),
+        "empty_trash" => (
+            "EXISTS (SELECT 1 FROM message_folders
+                     WHERE folder_id = ?1 AND message_id = pending_actions.message_id)",
+            deletion.payload["folderId"].as_i64(),
+        ),
+        _ => return Ok(false),
+    };
+    let next_try: Option<i64> = conn.query_row(
+        &format!(
+            "SELECT MAX(COALESCE(not_before, 0)) FROM pending_actions
+             WHERE {of} AND account_id = ?2 AND state = 'pending' AND {FILES_MAIL}
+               AND (created_at, id) < (?3, ?4)"
+        ),
+        params![id, deletion.account_id, deletion.created_at, deletion.id],
+        |row| row.get(0),
+    )?;
+    let Some(next_try) = next_try else {
+        return Ok(false);
+    };
+    conn.execute(
+        "UPDATE pending_actions SET not_before = ?2 WHERE id = ?1",
+        params![deletion.id, next_try],
+    )?;
+    Ok(true)
+}
+
+/// The mail that `deletion` leaves alone, each message with its JMAP id: what
+/// was moved or copied since, or put back since by an undo or by the server's
+/// refusal, and what is on its way to another account.
+pub fn filed_since(
+    conn: &Connection,
+    deletion: &PendingAction,
+) -> Result<HashMap<i64, Option<String>>> {
+    // The clean-up can queue thousands, each for one message.
+    let (of, id) = match deletion.message_id {
+        Some(message_id) => ("message_id", message_id),
+        None => ("account_id", deletion.account_id),
+    };
+    let mut stmt = conn.prepare_cached(&format!(
+        "SELECT m.id, m.jmap_id FROM messages m WHERE m.id IN (
+           SELECT message_id FROM pending_actions
+           WHERE {of} = ?1 AND {FILES_MAIL}
+             AND (state IN ('pending','inflight') OR (state = 'done' AND id > ?2)
+                  OR (state IN ('failed','cancelled') AND finished_at >= ?3))
+           UNION ALL SELECT source_message_id FROM mail_transfers)"
+    ))?;
+    Ok(stmt
+        .query_map(params![id, deletion.id, deletion.created_at], |row| {
+            Ok((row.get(0)?, row.get(1)?))
+        })?
+        .collect::<rusqlite::Result<_>>()?)
+}
+
+/// The folders of a JMAP message that its queued moves and copies decide on:
+/// those they take it out of or put it in, and Trash and Spam where it isn't
+/// in them, as mail filed elsewhere is no longer thrown away. A move that was
+/// given up while a later one waited isn't taken back, so it counts too. Of
+/// the others the server knows best.
+pub fn jmap_moved_between(conn: &Connection, message_id: i64) -> Result<HashSet<i64>> {
+    let mut stmt = conn.prepare_cached(&format!(
+        "SELECT payload FROM pending_actions
+         WHERE message_id = ?1 AND {FILES_MAIL}
+           AND (state IN ('pending','inflight')
+                OR (state = 'failed' AND kind != 'copy' AND finished_at >= (
+                      SELECT MIN(created_at) FROM pending_actions
+                      WHERE message_id = ?1 AND state IN ('pending','inflight')
+                        AND {FILES_MAIL} AND kind != 'copy')))"
+    ))?;
+    let payloads = stmt.query_map(params![message_id], |row| {
+        parse_json_column::<serde_json::Value>(&row.get::<_, String>(0)?, 0)
+    })?;
+    let mut folders = HashSet::new();
+    for payload in payloads {
+        let payload = payload?;
+        let [before, after] = move_sides(&payload);
+        folders.extend(&before ^ &after);
+        // Where it goes counts even when it was there already.
+        folders.extend(payload["targetFolderId"].as_i64());
+    }
+    if folders.is_empty() {
+        return Ok(folders);
+    }
+    let mut stmt = conn.prepare_cached(
+        "SELECT f.id FROM messages m JOIN folders f ON f.account_id = m.account_id
+         WHERE m.id = ?1 AND f.role IN ('trash','spam') AND f.id IS NOT m.folder_id
+           AND f.id NOT IN (SELECT folder_id FROM message_folders WHERE message_id = m.id)",
+    )?;
+    for folder in stmt.query_map(params![message_id], |row| row.get(0))? {
+        folders.insert(folder?);
+    }
+    Ok(folders)
+}
+
+/// Note that the server may have the message elsewhere by now than it had
+/// when these moves were queued: taking one back then tells it, even one
+/// that still waits.
+pub fn note_server_moved(conn: &Connection, message_id: i64) -> Result<()> {
+    conn.execute(
+        &format!(
+            "UPDATE pending_actions
+             SET payload = json_set(payload, '$.serverMoved', json('true'))
+             WHERE message_id = ?1 AND state IN ('pending','inflight') AND {FILES_MAIL}"
+        ),
+        params![message_id],
+    )?;
+    Ok(())
+}
+
 /// Fields whose optimistic JMAP values must win while the corresponding
 /// remote mutation is active. Keeping these guards separate prevents a star
 /// action from accidentally suppressing an unrelated remote mailbox move.
@@ -1101,19 +1465,32 @@ pub fn jmap_reconciliation_guards(conn: &Connection, message_id: i64) -> Result<
                     AND kind IN ('mark_read','mark_unread','star','unstar','add_label','remove_label')),
            EXISTS(SELECT 1 FROM pending_actions
                   WHERE message_id=?1 AND state IN ('pending','inflight')
-                    AND kind IN ('archive','unarchive','trash','spam','not_spam','move'))",
+                    AND kind IN ('archive','unarchive','trash','spam','not_spam','move','copy'))",
         params![message_id],
         |row| Ok((row.get(0)?, row.get(1)?)),
     )?)
 }
 
-pub fn gc(conn: &Connection, older_than_ms: i64) -> Result<()> {
-    conn.execute(
+/// Finished actions are kept this long for undo history.
+pub const KEEP_FINISHED_MS: i64 = 7 * 24 * 60 * 60 * 1000;
+
+/// The most actions [`gc`] forgets in one write, as other writes wait for it.
+const GC_AT_ONCE: usize = 2000;
+
+/// Forget actions done or cancelled before `older_than_ms`, up to
+/// [`GC_AT_ONCE`] of them, and tell whether more may be left. A calendar's
+/// change that gave way to a newer one notes no time, so it counts from when
+/// it was queued.
+pub fn gc(conn: &Connection, older_than_ms: i64) -> Result<bool> {
+    let forgotten = conn.execute(
         "DELETE FROM pending_actions
-         WHERE state IN ('done','cancelled') AND finished_at < ?1",
-        params![older_than_ms],
+         WHERE id IN (SELECT id FROM pending_actions
+                      WHERE state IN ('done','cancelled')
+                        AND COALESCE(finished_at, created_at) < ?1
+                      LIMIT ?2)",
+        params![older_than_ms, GC_AT_ONCE as i64],
     )?;
-    Ok(())
+    Ok(forgotten == GC_AT_ONCE)
 }
 
 #[cfg(test)]
@@ -1166,6 +1543,8 @@ mod tests {
         )
         .unwrap();
         assert!(try_claim(&conn, 1).unwrap());
+        // Nor does it have folders.
+        set_state(&conn, 1, "failed", Some("refused")).unwrap();
     }
 
     #[test]
@@ -1212,6 +1591,57 @@ mod tests {
             [state(whole), state(first), state(second), state(other)],
             ["cancelled", "cancelled", "pending", "pending"]
         );
+
+        // The clean-up forgets those that gave way, once they are old.
+        let left = || -> i64 {
+            conn.query_row("SELECT COUNT(*) FROM pending_actions", [], |row| row.get(0))
+                .unwrap()
+        };
+        gc(&conn, now_ms() - KEEP_FINISHED_MS).unwrap();
+        assert_eq!(left(), 4);
+        gc(&conn, now_ms() + 1).unwrap();
+        assert_eq!(left(), 2);
+    }
+
+    #[test]
+    fn the_clean_up_takes_only_long_finished_actions_a_part_at_a_time() {
+        let conn = testutil::conn();
+        testutil::seed_account(&conn);
+        let (long_ago, cutoff) = (1, 100);
+        // Those that stay come first, so each part looks past them.
+        for (state, finished_at) in [
+            ("done", Some(cutoff)),
+            ("cancelled", Some(cutoff)),
+            ("failed", Some(long_ago)),
+            ("pending", None),
+            ("inflight", None),
+        ] {
+            conn.execute(
+                "INSERT INTO pending_actions (account_id, kind, state, created_at, finished_at)
+                 VALUES (1, 'mark_read', ?1, ?2, ?3)",
+                params![state, long_ago, finished_at],
+            )
+            .unwrap();
+        }
+        let part = GC_AT_ONCE as i64;
+        conn.execute(
+            "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ?1)
+             INSERT INTO pending_actions (account_id, kind, state, created_at, finished_at)
+             SELECT 1, 'mark_read', iif(i % 2, 'done', 'cancelled'), ?2, ?2 FROM n",
+            params![2 * part + 1, long_ago],
+        )
+        .unwrap();
+        let left = || -> i64 {
+            conn.query_row("SELECT COUNT(*) FROM pending_actions", [], |row| row.get(0))
+                .unwrap()
+        };
+
+        assert!(gc(&conn, cutoff).unwrap());
+        assert_eq!(left(), 5 + part + 1);
+        assert!(gc(&conn, cutoff).unwrap());
+        assert_eq!(left(), 5 + 1);
+        assert!(!gc(&conn, cutoff).unwrap());
+        assert_eq!(left(), 5);
     }
 
     #[test]
@@ -1307,6 +1737,174 @@ mod tests {
         assert_eq!(calendar_due.len(), 1);
         assert_eq!(calendar_due[0].id, calendar);
         assert_eq!(future, due(&conn, 1, 20_000, 20).unwrap()[0].id);
+    }
+
+    /// Empty Trash waits for each kind of move out of Trash until it is
+    /// settled, and the queries that wake its worker say the same (#1336).
+    #[test]
+    fn empty_trash_waits_until_nothing_is_leaving_trash() {
+        let conn = testutil::conn();
+        testutil::seed_account(&conn);
+        conn.execute_batch(
+            "INSERT INTO accounts (id, email, provider, auth_kind, username, incoming_host,
+               incoming_port, smtp_host, smtp_port, created_at, mail_protocol, settings_json)
+             SELECT 2, 'two@test.dev', provider, auth_kind, username, incoming_host,
+               incoming_port, smtp_host, smtp_port, created_at, mail_protocol, settings_json
+             FROM accounts WHERE id = 1;
+             INSERT INTO folders (id, account_id, path, role)
+               VALUES (2, 1, 'Trash', 'trash'), (3, 2, 'Trash', 'trash');",
+        )
+        .unwrap();
+        let queue = |account: i64, kind: &str, source: i64| {
+            let payload = serde_json::json!({ "srcFolderId": source });
+            enqueue(&conn, account, kind, None, None, &payload, None).unwrap()
+        };
+        let empty = queue(1, "empty_trash", 0);
+        // Whether it is ready, as every query has it.
+        let ready = || {
+            let listed = |actions: Vec<PendingAction>| actions.iter().any(|a| a.id == empty);
+            let answers = [
+                listed(due(&conn, 1, now_ms(), 20).unwrap()),
+                listed(due_except_send(&conn, 1, now_ms(), 20).unwrap()),
+                empty_trash_ready(&conn, 1, now_ms()).unwrap(),
+            ];
+            assert!(answers.iter().all(|answer| *answer == answers[0]));
+            answers[0]
+        };
+        assert!(ready());
+        // Into Trash, in Trash, or out of another account's.
+        for (account, kind, source) in [(1, "trash", 1), (1, "mark_read", 2), (2, "move", 3)] {
+            queue(account, kind, source);
+            assert!(ready(), "{kind}");
+        }
+        conn.execute("DELETE FROM pending_actions WHERE id <> ?1", [empty])
+            .unwrap();
+        for kind in ["archive", "unarchive", "spam", "not_spam", "move"] {
+            for ended in ["done", "cancelled"] {
+                // Queued after it, as when a worker already read what is due.
+                // While both are due they are in the same pass, where the
+                // claim has Empty Trash wait.
+                let moved = queue(1, kind, 2);
+                assert!(ready(), "{kind}");
+                assert!(!try_claim(&conn, empty).unwrap());
+                set_state(&conn, moved, "inflight", None).unwrap();
+                assert!(!ready(), "{kind} in flight");
+                // Nothing to spin on while it waits for its next try.
+                bump_attempt(&conn, moved, now_ms() + 60_000, "busy").unwrap();
+                assert!(!ready(), "{kind} waiting");
+                assert!(!has_due(&conn, 1, now_ms()).unwrap());
+                assert!(!has_due_except_send(&conn, 1, now_ms()).unwrap());
+                set_state(&conn, moved, ended, None).unwrap();
+                assert!(ready(), "{kind} {ended}");
+                assert!(has_due(&conn, 1, now_ms()).unwrap());
+                assert!(has_due_except_send(&conn, 1, now_ms()).unwrap());
+            }
+        }
+
+        // One a crash left in flight goes first again.
+        let moved = queue(1, "move", 2);
+        assert!(try_claim(&conn, moved).unwrap());
+        recover_inflight(&conn).unwrap();
+        assert!(!try_claim(&conn, empty).unwrap());
+        assert!(try_claim(&conn, moved).unwrap());
+        // It fails for good, and Empty Trash with it.
+        set_state(&conn, moved, "failed", Some("refused")).unwrap();
+        let (state, error): (String, String) = conn
+            .query_row(
+                "SELECT state, last_error FROM pending_actions WHERE id = ?1",
+                [empty],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!((state.as_str(), error.as_str()), ("failed", "refused"));
+        // Asked for again, it goes.
+        let again = queue(1, "empty_trash", 0);
+        assert!(try_claim(&conn, again).unwrap());
+    }
+
+    /// Empty Trash asked for before mail goes to Trash ends when that move
+    /// starts, however the move ends, and one asked for later doesn't.
+    #[test]
+    fn empty_trash_ends_when_later_mail_goes_to_trash() {
+        let conn = testutil::conn();
+        testutil::seed_account(&conn);
+        conn.execute_batch(
+            "INSERT INTO accounts (id, email, provider, auth_kind, username, incoming_host,
+               incoming_port, smtp_host, smtp_port, created_at, mail_protocol, settings_json)
+             SELECT 2, 'two@test.dev', provider, auth_kind, username, incoming_host,
+               incoming_port, smtp_host, smtp_port, created_at, mail_protocol, settings_json
+             FROM accounts WHERE id = 1;
+             INSERT INTO folders (id, account_id, path, role)
+               VALUES (2, 1, 'Trash', 'trash'), (3, 2, 'Trash', 'trash'), (4, 1, 'Spam', 'spam');",
+        )
+        .unwrap();
+        let queue = |account: i64, kind: &str, source: i64, target: i64| {
+            let payload = serde_json::json!({ "srcFolderId": source, "targetFolderId": target });
+            enqueue(&conn, account, kind, None, None, &payload, None).unwrap()
+        };
+        let state = |id: i64| get(&conn, id).unwrap().unwrap().state;
+
+        // It waits for a move that is tried again later.
+        let earlier = queue(1, "trash", 1, 2);
+        let leaving = queue(1, "move", 2, 1);
+        let empty = queue(1, "empty_trash", 0, 0);
+        bump_attempt(&conn, leaving, now_ms() + 60_000, "busy").unwrap();
+        // Deleted before it, deleted in another account, and moved elsewhere.
+        assert_eq!(claim(&conn, earlier).unwrap(), Some(vec![]));
+        for (account, kind, source, target) in [(2, "trash", 3, 3), (1, "spam", 1, 4)] {
+            let other = queue(account, kind, source, target);
+            assert_eq!(claim(&conn, other).unwrap(), Some(vec![]), "{kind}");
+        }
+        // Undone before it started.
+        let undone = queue(1, "trash", 1, 2);
+        assert!(try_cancel(&conn, undone).unwrap());
+        assert_eq!(claim(&conn, undone).unwrap(), None);
+        assert_eq!(state(empty), "pending");
+
+        let mut waiting = empty;
+        for kind in ["trash", "move", "copy"] {
+            let deleted = queue(1, kind, 1, 2);
+            assert_eq!(claim(&conn, deleted).unwrap(), Some(vec![waiting]));
+            assert_eq!(state(waiting), "failed", "{kind}");
+            // A connection lost halfway says nothing of where the mail is.
+            defer_offline(&conn, deleted, now_ms(), "offline").unwrap();
+            waiting = queue(1, "empty_trash", 0, 0);
+            // Asked for after that mail, it may delete it.
+            assert_eq!(claim(&conn, deleted).unwrap(), Some(vec![]));
+            assert_eq!(state(waiting), "pending");
+        }
+        set_state(&conn, leaving, "done", None).unwrap();
+        assert!(try_claim(&conn, waiting).unwrap());
+    }
+
+    /// The folder a message goes to from Trash is gone from the server before
+    /// the move ran, so the message is still in Trash there.
+    #[test]
+    fn empty_trash_ends_when_the_folder_of_a_move_out_of_trash_is_gone() {
+        let conn = testutil::conn();
+        testutil::seed_account(&conn);
+        conn.execute_batch(
+            "INSERT INTO folders (id, account_id, path, role)
+               VALUES (2, 1, 'Trash', 'trash'), (3, 1, 'Projects', NULL), (4, 1, 'Notes', NULL);",
+        )
+        .unwrap();
+        let (_, message) = testutil::seed_message(&conn, "a@test.dev", "plans", false);
+        let listed = |folders: &[&str]| {
+            let folders = folders.iter().map(|path| path.to_string()).collect();
+            crate::db::repo::folders::mark_missing_on_server(&conn, 1, &folders).unwrap();
+        };
+        conn.execute("UPDATE messages SET folder_id = 3 WHERE id = ?1", [message])
+            .unwrap();
+        let payload = serde_json::json!({ "srcFolderId": 2, "targetFolderId": 3 });
+        let moved = enqueue(&conn, 1, "move", Some(message), None, &payload, None).unwrap();
+        let empty = enqueue(&conn, 1, "empty_trash", None, None, &payload, None).unwrap();
+        let state = |id: i64| get(&conn, id).unwrap().unwrap().state;
+
+        // Another folder is gone.
+        listed(&["Trash", "Projects"]);
+        assert_eq!([state(moved), state(empty)], ["pending", "pending"]);
+        listed(&["Trash"]);
+        assert_eq!([state(moved), state(empty)], ["cancelled", "failed"]);
     }
 
     #[test]

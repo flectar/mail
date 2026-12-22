@@ -341,15 +341,16 @@ pub(crate) async fn mirror_now(
             }
         };
     }
-    let password =
-        credentials::load_async(ctx.credentials.clone(), config.id, Slot::Password).await?;
     let mirrored = if config.mail_protocol == MailProtocol::Jmap {
-        let connected = crate::jmap::client::connect(config, &password).await?;
+        let connected =
+            crate::jmap::client::connect_signed_in(&ctx.db, &ctx.credentials, config).await?;
         match crate::jmap::sieve::scripts(&connected) {
             Some(mut scripts) => Some(mirror(ctx, config.id, &mut scripts, answer).await),
             None => None,
         }
     } else {
+        let password =
+            credentials::load_async(ctx.credentials.clone(), config.id, Slot::Password).await?;
         match sieve::open(
             &sieve::server(config),
             &config.username,
@@ -823,6 +824,7 @@ impl Core {
         account_id: i64,
         answer: Option<ServerRulesAnswer>,
     ) -> Result<Option<ServerRules>> {
+        self.credentials.ask_again();
         let config = self
             .db
             .read(move |conn| repo::accounts::get_config(conn, account_id))

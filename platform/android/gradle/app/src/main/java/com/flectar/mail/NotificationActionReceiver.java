@@ -12,7 +12,7 @@ import android.content.Intent;
  */
 public final class NotificationActionReceiver extends BroadcastReceiver {
     static {
-        System.loadLibrary("flectar_mail_android");
+        FlectarApplication.loadIfNone();
     }
 
     /**

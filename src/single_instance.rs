@@ -25,7 +25,7 @@ use std::{
     fs::{File, TryLockError},
     io,
     path::Path,
-    sync::Arc,
+    sync::{Arc, Mutex, PoisonError, Weak},
     time::Duration,
 };
 use tokio::{io::AsyncReadExt, runtime::Handle, task::JoinHandle};
@@ -155,9 +155,12 @@ fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
+/// The owner's lock on the profile, for `release` to give up.
+static OWNED: Mutex<Weak<File>> = Mutex::new(Weak::new());
+
 /// Lock the profile for this process, or `None` while another process holds
 /// the lock. The kernel drops it when the process exits.
-fn lock(data_dir: &Path) -> io::Result<Option<File>> {
+fn lock(data_dir: &Path) -> io::Result<Option<Arc<File>>> {
     let lock = File::options()
         .read(true)
         .write(true)
@@ -165,9 +168,33 @@ fn lock(data_dir: &Path) -> io::Result<Option<File>> {
         .truncate(false)
         .open(data_dir.join("instance.lock"))?;
     match lock.try_lock() {
-        Ok(()) => Ok(Some(lock)),
+        Ok(()) => {
+            let lock = Arc::new(lock);
+            *OWNED.lock().unwrap_or_else(PoisonError::into_inner) = Arc::downgrade(&lock);
+            Ok(Some(lock))
+        }
         Err(TryLockError::WouldBlock) => Ok(None),
         Err(TryLockError::Error(error)) => Err(error),
+    }
+}
+
+/// Give the profile up while its owner still runs, so the process started
+/// next can own it. Only a process that is about to be replaced without
+/// being able to end in order does this: one whose UI thread is stuck in the
+/// graphics driver (`gpu_start`).
+pub(crate) fn release() {
+    let lock = OWNED
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .upgrade();
+    if let Some(lock) = lock {
+        unlock(&lock);
+    }
+}
+
+fn unlock(lock: &File) {
+    if let Err(error) = lock.unlock() {
+        eprintln!("could not release the profile: {error}");
     }
 }
 
@@ -262,7 +289,7 @@ mod imp {
     pub(super) struct Endpoint {
         /// Held for the life of the process; the kernel drops the lock when
         /// the process exits.
-        _lock: File,
+        _lock: Arc<File>,
         listener: Option<UnixListener>,
         /// The bound socket file and its device and inode numbers.
         socket: Option<(PathBuf, (u64, u64))>,
@@ -404,7 +431,7 @@ mod imp {
         server: Option<NamedPipeServer>,
         /// Held for the life of the process; the kernel drops the lock when
         /// the process exits.
-        _lock: File,
+        _lock: Arc<File>,
     }
 
     impl Endpoint {
@@ -646,6 +673,21 @@ mod tests {
             acquire(runtime.handle(), directory.path(), Request::Nothing).unwrap(),
             Acquired::Primary(_)
         ));
+    }
+
+    /// A process stuck in the graphics driver cannot end in order. It gives
+    /// the profile up so that the one replacing it can own it at once.
+    #[test]
+    fn a_released_profile_can_be_owned_while_its_last_owner_still_runs() {
+        let runtime = runtime();
+        let directory = tempfile::tempdir().unwrap();
+        let held = lock(directory.path()).unwrap().unwrap();
+        unlock(&held);
+        assert!(matches!(
+            acquire(runtime.handle(), directory.path(), Request::Nothing).unwrap(),
+            Acquired::Primary(_)
+        ));
+        drop(held);
     }
 
     /// Another user could create a pipe under a name known in advance and

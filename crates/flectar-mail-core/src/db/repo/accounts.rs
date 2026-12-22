@@ -8,6 +8,12 @@ use super::parse_json_column;
 
 pub const CREDENTIAL_SETUP_STATE: &str = "credential_setup";
 
+/// Whether the account `a` is a shared mailbox, as
+/// [`AccountConfig::is_shared_mailbox`] says. Others use it too, so what the
+/// app does by itself to the mail of every account leaves it alone.
+pub(crate) const IS_SHARED: &str =
+    "(COALESCE(TRIM(json_extract(a.settings_json, '$.connection.oauthLoginEmail')), '') <> '')";
+
 fn account_from_row(row: &Row) -> rusqlite::Result<Account> {
     Ok(Account {
         id: row.get("id")?,
@@ -87,6 +93,15 @@ pub fn list_configs(conn: &Connection) -> Result<Vec<AccountConfig>> {
     Ok(rows)
 }
 
+/// When the account was added to this device.
+pub fn created_at(conn: &Connection, id: i64) -> Result<i64> {
+    Ok(conn.query_row(
+        "SELECT created_at FROM accounts WHERE id = ?1",
+        params![id],
+        |row| row.get(0),
+    )?)
+}
+
 pub fn get_config(conn: &Connection, id: i64) -> Result<Option<AccountConfig>> {
     let mut stmt = conn.prepare(
         "SELECT id, email, display_name, name, avatar_url, provider, auth_kind,
@@ -137,27 +152,38 @@ pub fn find_by_mailbox(conn: &Connection, email: &str) -> Result<Option<Account>
     }
 }
 
-/// The account whose OAuth sign-in `config` uses: its own, or for a
-/// Microsoft 365 shared mailbox, the Outlook account it was added from.
-/// That account keeps the only tokens, refreshed for both.
+/// The account whose sign-in `config` uses: its own, or for a shared
+/// mailbox, the account it was added from. That account keeps the only
+/// tokens, refreshed for both, or for JMAP the only password.
 pub fn token_owner(conn: &Connection, config: &AccountConfig) -> Result<i64> {
+    Ok(sign_in_owner(conn, config)?.map_or(config.id, |owner| owner.id))
+}
+
+/// For a shared mailbox, the account whose sign-in opens it, or `None` for
+/// any other account.
+pub fn sign_in_owner(conn: &Connection, config: &AccountConfig) -> Result<Option<AccountConfig>> {
     let Some(owner) = config.shared_mailbox_owner() else {
-        return Ok(config.id);
+        return Ok(None);
+    };
+    let kind = if config.mail_protocol == MailProtocol::Jmap {
+        "JMAP"
+    } else {
+        "Outlook"
     };
     list_configs(conn)?
-        .iter()
+        .into_iter()
         .find(|account| account.opens_shared_mailbox(config))
-        .map(|account| account.id)
+        .map(Some)
         .ok_or_else(|| {
             crate::error::CoreError::Other(format!(
-                "{} opens with the Outlook account {owner}, which isn't on this device. Add {owner} to open it.",
+                "{} opens with the {kind} account {owner}, which isn't on this device. Add {owner} to open it.",
                 config.email
             ))
         })
 }
 
-/// The shared mailboxes added from the Outlook account `owner`, which open
-/// with its sign-in, in the order of the account list.
+/// The shared mailboxes added from the account `owner`, which open with its
+/// sign-in, in the order of the account list.
 pub fn shared_mailboxes_of(conn: &Connection, owner: &AccountConfig) -> Result<Vec<AccountConfig>> {
     Ok(list_configs(conn)?
         .into_iter()
@@ -575,6 +601,8 @@ pub fn set_microsoft_tenant(conn: &Connection, id: i64, tenant: Option<&str>) ->
     if config.settings.microsoft_tenant.as_deref() == Some(tenant) {
         return Ok(());
     }
+    // Permission to send searches to one organization never carries over.
+    config.settings.company_directory = false;
     config.settings.microsoft_tenant = Some(tenant.to_owned());
     set_settings(conn, id, &config.settings)
 }

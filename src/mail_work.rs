@@ -1,6 +1,6 @@
 //! Bounded database work for interactive mail navigation and mutations.
 use super::*;
-use flectar_mail_core::models::{ActionKind, CancelledSend, KeptForSending};
+use flectar_mail_core::models::{ActionKind, ActionParams, CancelledSend, KeptForSending};
 
 #[derive(Clone)]
 struct PageRequest {
@@ -68,7 +68,7 @@ struct Asking {
     operations: Vec<(i32, MailTarget, Operation)>,
 }
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq, Eq)]
 pub(super) enum Operation {
     Action(String),
     EmptyTrash(Option<i64>),
@@ -125,37 +125,57 @@ impl Operation {
             Self::EmptyTrash(_) => false,
             // Snoozed mail leaves the inbox; unsnoozed mail leaves Snoozed.
             Self::Snooze(_) => true,
-            Self::Drop(MailDropDestination::Folder(_)) => true,
+            Self::Drop(MailDropDestination::Folder { .. }) => true,
             Self::Drop(MailDropDestination::Action(a)) => Self::Action((*a).into()).moves(),
             _ => false,
         }
     }
 
-    /// The action it takes as the core names it, where that action keeps
-    /// mail that waits to be sent out (a move, or a permanent deletion; see
-    /// `ActionKind::keeps_waiting_mail_out`): its kind, and the folder of a
-    /// move to one.
-    fn core_action(&self) -> Option<(ActionKind, Option<i64>)> {
-        let action = match self {
-            Self::Action(action) => action.as_str(),
-            Self::Drop(MailDropDestination::Action(action)) => action,
-            Self::Drop(MailDropDestination::Folder(id)) => {
-                return Some((ActionKind::Move, Some(*id)));
-            }
-            _ => return None,
+    /// The action of the core that carries it out, which takes many rows in
+    /// one go. `None` for what goes row by row.
+    fn core_action(&self) -> Option<(ActionKind, Option<ActionParams>)> {
+        let folder = |id: &i64| {
+            Some(ActionParams {
+                target_folder_id: Some(*id),
+                ..ActionParams::default()
+            })
         };
-        ActionKind::parse(action)
-            .filter(ActionKind::keeps_waiting_mail_out)
-            .map(|kind| (kind, None))
+        let label = |id: &i64| {
+            Some(ActionParams {
+                label_id: Some(*id),
+                ..ActionParams::default()
+            })
+        };
+        Some(match self {
+            Self::Action(action) => (ActionKind::parse(action)?, None),
+            Self::Drop(MailDropDestination::Action(action)) => (ActionKind::parse(action)?, None),
+            Self::Drop(MailDropDestination::Folder { id, from }) => {
+                let params = ActionParams {
+                    target_folder_id: Some(*id),
+                    source_folder_id: *from,
+                    ..ActionParams::default()
+                };
+                (ActionKind::Move, Some(params))
+            }
+            Self::Copy {
+                folder_id,
+                other_account: false,
+            } => (ActionKind::Copy, folder(folder_id)),
+            Self::Label(id, true) | Self::Drop(MailDropDestination::Label(id)) => {
+                (ActionKind::AddLabel, label(id))
+            }
+            Self::Label(id, false) => (ActionKind::RemoveLabel, label(id)),
+            _ => return None,
+        })
     }
 
     /// What the notice that offers Undo calls it. Permanent deletion,
     /// labels, copies and moves to another account have none.
-    fn undo_kind(&self) -> Option<&'static str> {
+    pub(super) fn undo_kind(&self) -> Option<&'static str> {
         let action = match self {
             Self::Action(action) => action.as_str(),
             Self::Drop(MailDropDestination::Action(action)) => *action,
-            Self::Drop(MailDropDestination::Folder(_)) => return Some("move"),
+            Self::Drop(MailDropDestination::Folder { .. }) => return Some("move"),
             _ => return None,
         };
         match action {
@@ -170,36 +190,35 @@ impl Operation {
         }
     }
 
-    /// Carry it out, returning the actions it queued that Undo can take back.
-    async fn perform(&self, core: &CoreMailSource, target: MailTarget) -> Result<Vec<i64>, String> {
-        let none = |result: Result<(), String>| result.map(|()| Vec::new());
-        match self {
-            Self::Action(a) => core.perform_message_action(target, a).await,
-            Self::EmptyTrash(account_id) => none(core.empty_trash(*account_id).await),
-            Self::Label(id, add) => none(core.perform_label_action(target, *id, *add).await),
-            Self::Drop(MailDropDestination::Action(a)) => {
-                core.perform_message_action(target, a).await
-            }
-            Self::Drop(MailDropDestination::Folder(id)) => core.move_to_folder(target, *id).await,
-            Self::Drop(MailDropDestination::Transfer(id)) => {
-                none(core.transfer_to_folder(target, *id, true).await)
-            }
-            Self::Copy {
-                folder_id,
-                other_account: true,
-            } => none(core.transfer_to_folder(target, *folder_id, false).await),
-            Self::Copy {
-                folder_id,
-                other_account: false,
-            } => none(core.copy_to_folder(target, *folder_id).await),
-            Self::Drop(MailDropDestination::Label(id)) => {
-                none(core.perform_label_action(target, *id, true).await)
-            }
-            Self::Drop(MailDropDestination::Route(tab)) => {
-                none(core.route_to_tab(target, tab.clone()).await)
-            }
-            Self::Snooze(wake_at) => none(core.snooze(target, *wake_at).await),
+    /// Carry it out on each of `targets`. Returns what came of each, in
+    /// their order: the actions it queued, or why it failed.
+    async fn perform(
+        &self,
+        core: &CoreMailSource,
+        targets: Vec<MailTarget>,
+    ) -> Vec<Result<Vec<i64>, String>> {
+        if let Some((kind, params)) = self.core_action() {
+            return core.perform_on_each(kind, targets, params).await;
         }
+        let mut results = Vec::with_capacity(targets.len());
+        for target in targets {
+            let result = match self {
+                Self::EmptyTrash(account_id) => core.empty_trash(*account_id).await,
+                Self::Drop(MailDropDestination::Transfer(id)) => {
+                    core.transfer_to_folder(target, *id, true).await
+                }
+                Self::Copy { folder_id, .. } => {
+                    core.transfer_to_folder(target, *folder_id, false).await
+                }
+                Self::Drop(MailDropDestination::Route(tab)) => {
+                    core.route_to_tab(target, tab.clone()).await
+                }
+                Self::Snooze(wake_at) => core.snooze(target, *wake_at).await,
+                _ => Err("unsupported message action".to_owned()),
+            };
+            results.push(result.map(|()| Vec::new()));
+        }
+        results
     }
 }
 struct ActionRequest {
@@ -490,20 +509,25 @@ pub(super) fn register(
             return;
         };
         while let Ok(mut result) = action_results.try_recv() {
-            let same_view = {
+            let (same_view, idle) = {
                 let mut state = action_state.borrow_mut();
                 let work = state.mail_work.as_mut().unwrap();
                 for id in &result.ids {
                     work.pending.remove(id);
                 }
                 let same_view = work.epoch == result.epoch;
+                let idle = work.pending.is_empty();
                 if same_view {
                     for id in &result.completed {
                         state.checked_ids.remove(id);
                     }
+                    state.whole_list.left(&result.moved);
                 }
-                same_view
+                (same_view, idle)
             };
+            if idle {
+                crate::undo::worked();
+            }
             if same_view && !result.completed.is_empty() {
                 refresh_rows_only(&app, &action_state, &action_runtime);
             }
@@ -580,9 +604,9 @@ async fn run(request: ActionRequest) -> ActionResult {
             return ActionResult::stopped(epoch, ids(), Stopped::Tells(message));
         }
     }
-    let mut result = collect_results(epoch, operations, move |target, operation| {
+    let mut result = collect_results(epoch, operations, move |targets, operation| {
         let core = core.clone();
-        async move { operation.perform(&core, target).await }
+        async move { operation.perform(&core, targets).await }
     })
     .await;
     result.may_still_go_out = may_still_go_out;
@@ -601,7 +625,8 @@ async fn check_sends(
         .filter_map(|(_, target, operation)| {
             operation
                 .core_action()
-                .map(|(kind, folder)| (kind, *target, folder))
+                .filter(|(kind, _)| kind.keeps_waiting_mail_out())
+                .map(|(kind, params)| (kind, *target, params))
         })
         .collect();
     let emptied: Vec<_> = operations
@@ -912,9 +937,6 @@ fn enqueue_request(
     if operations.is_empty() {
         return Err("no message is selected".into());
     }
-    if operations.len() > 10_000 {
-        return Err("select at most 10000 messages per action".into());
-    }
     // Marking by hand settles the read state: a wait for the open message
     // mustn't change it afterwards.
     if operations
@@ -977,14 +999,16 @@ pub(super) fn invalidate(state: &mut InboxState) {
     }
 }
 
+/// Carry out `operations` with `perform`, which takes the rows next to each
+/// other that do the same in one go, and returns what came of each.
 async fn collect_results<F, Fut>(
     epoch: u64,
     operations: Vec<(i32, MailTarget, Operation)>,
     perform: F,
 ) -> ActionResult
 where
-    F: Fn(MailTarget, Operation) -> Fut,
-    Fut: std::future::Future<Output = Result<Vec<i64>, String>>,
+    F: Fn(Vec<MailTarget>, Operation) -> Fut,
+    Fut: std::future::Future<Output = Vec<Result<Vec<i64>, String>>>,
 {
     let undo_kind = operations
         .first()
@@ -1011,24 +1035,29 @@ where
         stopped: None,
         may_still_go_out: false,
     };
-    for (id, target, operation) in operations {
+    for alike in operations.chunk_by(|(_, _, one), (_, _, next)| one == next) {
+        let operation = &alike[0].2;
         result.reported &= operation.reports_itself();
         let deletion = operation.queues_permanent_deletion();
         let transfer = operation.starts_transfer();
-        result.ids.push(id);
         let moves = operation.moves();
-        match perform(target, operation).await {
-            Ok(action_ids) => {
-                result.action_ids.extend(action_ids);
-                result.deletion_queued |= deletion;
-                result.transfer_started = result.transfer_started.or(transfer);
-                result.completed.push(id);
-                if moves {
-                    result.moved.push(id);
+        let targets = alike.iter().map(|(_, target, _)| *target).collect();
+        let done = perform(targets, operation.clone()).await;
+        for ((id, _, _), done) in alike.iter().zip(done) {
+            result.ids.push(*id);
+            match done {
+                Ok(action_ids) => {
+                    result.action_ids.extend(action_ids);
+                    result.deletion_queued |= deletion;
+                    result.transfer_started = result.transfer_started.or(transfer);
+                    result.completed.push(*id);
+                    if moves {
+                        result.moved.push(*id);
+                    }
                 }
-            }
-            Err(error) => {
-                result.error.get_or_insert(error);
+                Err(error) => {
+                    result.error.get_or_insert(error);
+                }
             }
         }
     }
@@ -1093,6 +1122,22 @@ mod tests {
         );
     }
 
+    /// Carries out all it is asked and queues nothing.
+    async fn nothing_queued(
+        targets: Vec<MailTarget>,
+        _: Operation,
+    ) -> Vec<Result<Vec<i64>, String>> {
+        vec![Ok(Vec::new()); targets.len()]
+    }
+
+    /// Queues an action for each target, with its conversation's id.
+    async fn queued(targets: Vec<MailTarget>, _: Operation) -> Vec<Result<Vec<i64>, String>> {
+        targets
+            .iter()
+            .map(|target| Ok(vec![target.thread_id()]))
+            .collect()
+    }
+
     #[tokio::test]
     async fn partial_failure_keeps_failed_ids_and_only_removes_successful_moves() {
         let calls = RefCell::new(Vec::new());
@@ -1110,18 +1155,22 @@ mod tests {
                         id: 202,
                         thread_id: 102,
                     },
-                    Operation::Action("trash".into()),
+                    Operation::Action("archive".into()),
                 ),
                 (3, MailTarget::Thread(103), Operation::Action("star".into())),
             ],
-            |target, _| {
-                calls.borrow_mut().push(target.thread_id());
+            |targets, _| {
+                let threads = targets.iter().map(|target| target.thread_id());
+                let threads = threads.collect::<Vec<_>>();
+                calls.borrow_mut().push(threads.clone());
                 async move {
-                    if target.thread_id() == 102 {
-                        Err("database busy".into())
-                    } else {
-                        Ok(vec![target.thread_id() * 10])
-                    }
+                    threads
+                        .into_iter()
+                        .map(|thread| match thread {
+                            102 => Err("database busy".into()),
+                            _ => Ok(vec![thread * 10]),
+                        })
+                        .collect()
                 }
             },
         )
@@ -1134,16 +1183,17 @@ mod tests {
         // A batch that partly failed offers no Undo.
         assert_eq!(result.undoable, None);
         assert_eq!(result.error.as_deref(), Some("database busy"));
-        assert_eq!(*calls.borrow(), vec![101, 102, 103]);
+        // Those that do the same go in one call.
+        assert_eq!(*calls.borrow(), [vec![101, 102], vec![103]]);
     }
 
     #[tokio::test]
     async fn a_snooze_keeps_the_time_it_reported() {
         let snooze = |at| vec![(1, MailTarget::Thread(101), Operation::Snooze(at))];
-        let result = collect_results(0, snooze(Some(5_000)), |_, _| async { Ok(Vec::new()) }).await;
+        let result = collect_results(0, snooze(Some(5_000)), nothing_queued).await;
         assert!(result.reported);
         // Unsnoozing says nothing of its own.
-        let result = collect_results(0, snooze(None), |_, _| async { Ok(Vec::new()) }).await;
+        let result = collect_results(0, snooze(None), nothing_queued).await;
         assert!(!result.reported);
         let mut mixed = snooze(Some(5_000));
         mixed.push((
@@ -1151,7 +1201,7 @@ mod tests {
             MailTarget::Thread(102),
             Operation::Action("archive".into()),
         ));
-        let result = collect_results(0, mixed, |_, _| async { Ok(Vec::new()) }).await;
+        let result = collect_results(0, mixed, nothing_queued).await;
         assert!(!result.reported);
     }
 
@@ -1164,7 +1214,6 @@ mod tests {
                 Operation::Action("archive".into()),
             )
         };
-        let queued = |target: MailTarget, _| async move { Ok(vec![target.thread_id()]) };
         let result = collect_results(1, vec![archive(1), archive(2)], queued).await;
         assert_eq!(result.action_ids, vec![1, 2]);
         assert_eq!(
@@ -1183,7 +1232,11 @@ mod tests {
         };
         let moved = collect_results(
             1,
-            vec![(0, message, Operation::Drop(MailDropDestination::Folder(9)))],
+            vec![(
+                0,
+                message,
+                Operation::Drop(MailDropDestination::Folder { id: 9, from: None }),
+            )],
             queued,
         )
         .await;
@@ -1221,22 +1274,68 @@ mod tests {
     }
 
     #[test]
-    fn moves_and_deletions_name_their_kind_and_folder_for_the_core() {
-        let trash = Operation::Action("trash".into());
-        assert_eq!(trash.core_action(), Some((ActionKind::Trash, None)));
-        let archive = Operation::Drop(MailDropDestination::Action("archive"));
-        assert_eq!(archive.core_action(), Some((ActionKind::Archive, None)));
-        let folder = Operation::Drop(MailDropDestination::Folder(9));
-        assert_eq!(folder.core_action(), Some((ActionKind::Move, Some(9))));
-        let deletion = Operation::Action("delete_permanently".into());
-        assert_eq!(
-            deletion.core_action(),
-            Some((ActionKind::DeletePermanently, None))
-        );
+    fn operations_name_their_action_folder_and_label_for_the_core() {
+        let folder = |id| {
+            Some(ActionParams {
+                target_folder_id: Some(id),
+                ..ActionParams::default()
+            })
+        };
+        let label = |id| {
+            Some(ActionParams {
+                label_id: Some(id),
+                ..ActionParams::default()
+            })
+        };
+        let copy = |other_account| Operation::Copy {
+            folder_id: 9,
+            other_account,
+        };
+        for (operation, kind, params) in [
+            (Operation::Action("trash".into()), ActionKind::Trash, None),
+            (Operation::Action("star".into()), ActionKind::Star, None),
+            (
+                Operation::Action("delete_permanently".into()),
+                ActionKind::DeletePermanently,
+                None,
+            ),
+            (
+                Operation::Drop(MailDropDestination::Action("archive")),
+                ActionKind::Archive,
+                None,
+            ),
+            (
+                Operation::Drop(MailDropDestination::Folder {
+                    id: 9,
+                    from: Some(3),
+                }),
+                ActionKind::Move,
+                Some(ActionParams {
+                    target_folder_id: Some(9),
+                    source_folder_id: Some(3),
+                    ..ActionParams::default()
+                }),
+            ),
+            (copy(false), ActionKind::Copy, folder(9)),
+            (Operation::Label(7, true), ActionKind::AddLabel, label(7)),
+            (
+                Operation::Drop(MailDropDestination::Label(7)),
+                ActionKind::AddLabel,
+                label(7),
+            ),
+            (
+                Operation::Label(7, false),
+                ActionKind::RemoveLabel,
+                label(7),
+            ),
+        ] {
+            assert_eq!(operation.core_action(), Some((kind, params)));
+        }
+        // These go row by row, each in its own way.
         for other in [
-            Operation::Action("star".into()),
             Operation::EmptyTrash(None),
             Operation::Drop(MailDropDestination::Transfer(9)),
+            copy(true),
             Operation::Snooze(None),
         ] {
             assert_eq!(other.core_action(), None);
@@ -1411,7 +1510,7 @@ mod tests {
             Operation::Action("archive".into()),
         )];
         let result = runtime.block_on(collect_results(0, operations, |_, _| async {
-            Err("database busy".to_owned())
+            vec![Err("database busy".to_owned())]
         }));
         report(&app, result);
         let message = notice.get_message();
@@ -1434,16 +1533,33 @@ mod tests {
             MailProtocol, Provider, QueueSendArgs, SaveDraftArgs, roles,
         };
         use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
-        struct Headless(Rc<MinimalSoftwareWindow>);
+        use std::sync::mpsc;
+        type Event = Box<dyn FnOnce() + Send>;
+        /// Hands what comes back to the window's thread to the test.
+        struct Events(mpsc::Sender<Event>);
+        impl slint::platform::EventLoopProxy for Events {
+            fn quit_event_loop(&self) -> Result<(), slint::EventLoopError> {
+                Ok(())
+            }
+            fn invoke_from_event_loop(&self, event: Event) -> Result<(), slint::EventLoopError> {
+                let sent = self.0.send(event);
+                sent.map_err(|_| slint::EventLoopError::EventLoopTerminated)
+            }
+        }
+        struct Headless(Rc<MinimalSoftwareWindow>, mpsc::Sender<Event>);
         impl slint::platform::Platform for Headless {
             fn create_window_adapter(
                 &self,
             ) -> Result<Rc<dyn slint::platform::WindowAdapter>, slint::PlatformError> {
                 Ok(self.0.clone())
             }
+            fn new_event_loop_proxy(&self) -> Option<Box<dyn slint::platform::EventLoopProxy>> {
+                Some(Box::new(Events(self.1.clone())))
+            }
         }
         let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
-        slint::platform::set_platform(Box::new(Headless(window))).unwrap();
+        let (events, waiting) = mpsc::channel();
+        slint::platform::set_platform(Box::new(Headless(window, events))).unwrap();
         let app = AppWindow::new().unwrap();
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .enable_all()
@@ -1651,8 +1767,13 @@ mod tests {
         assert_eq!(notice.get_action(), "undo");
 
         // Undo puts the draft back in Drafts, and its send stays cancelled.
+        // Meanwhile the notice stays, without its button.
         notice.invoke_act();
-        assert!(!notice.get_shown());
+        assert!(notice.get_shown());
+        assert_eq!(notice.get_action(), "");
+        while notice.get_shown() {
+            waiting.recv_timeout(Duration::from_secs(5)).unwrap()();
+        }
         assert_eq!(folder_role(), roles::DRAFTS);
         assert_eq!(scheduled(), 0);
     }
@@ -1672,7 +1793,7 @@ mod tests {
                 let gate = worker_gate.clone();
                 async move {
                     gate.acquire().await.unwrap().forget();
-                    Ok(Vec::new())
+                    vec![Ok(Vec::new())]
                 }
             },
         ));

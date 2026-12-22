@@ -135,6 +135,7 @@ impl SyncController {
         ui.on_redeem_code(move |code| redeem.redeem_code(code.to_string()));
         ui.on_sync_now(move || {
             if let Some(core) = actions.core() {
+                core.ask_for_credentials_again();
                 core.device_sync_now();
             }
         });

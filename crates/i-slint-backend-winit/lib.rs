@@ -44,6 +44,8 @@ mod macos;
 mod macos_ime;
 mod touch_finger_id;
 #[cfg(target_os = "windows")]
+mod windows_clipboard;
+#[cfg(target_os = "windows")]
 mod windows_settings;
 
 /// Re-export of the winit crate.

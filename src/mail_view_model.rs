@@ -685,19 +685,13 @@ pub(super) fn render_current(
         )
     };
 
-    let (selection_changed, allow_remote_images, checked_ids) = {
+    let (selection_changed, checked_ids) = {
         let mut state = state.borrow_mut();
         let selection_changed = state.rendered_id != selected_id;
         state.selected_id = selected_id;
         state.rendered_id = selected_id;
-        state.checked_ids.retain(|id| visible_ids.contains(id));
-        let allow_remote_images = state.remote_images_enabled
-            || selected_id.is_some_and(|id| state.remote_images_override_id == Some(id));
-        (
-            selection_changed,
-            allow_remote_images,
-            state.checked_ids.clone(),
-        )
+        state.checked_ids = state.checked_rows(&visible_ids);
+        (selection_changed, state.checked_ids.clone())
     };
     let mut opened_from_cache = false;
     if selection_changed {
@@ -801,7 +795,7 @@ pub(super) fn render_current(
         same_mail_list_entry,
     );
     server_search::show(app, &state.borrow());
-    app.set_mail_selection_count(checked_ids.len() as i32);
+    crate::whole_list::show(app, state, visible_ids.len());
     refresh_sidebar(state);
     saved_searches::show(app, &state.borrow());
     let title = list_title(&state.borrow());
@@ -866,7 +860,6 @@ pub(super) fn render_current(
                     &favicon_icons,
                     &email_renderer,
                     use_wgpu,
-                    allow_remote_images,
                     using_core,
                 )
             }
@@ -934,6 +927,7 @@ pub(super) fn render_current(
         app.global::<ReaderUi>().set_selected_source("".into());
         app.global::<ReaderUi>().set_selected_text("".into());
         app.global::<ReaderUi>().set_has_selection(false);
+        app.global::<RemoteImages>().set_choosing(false);
         app.global::<ReaderUi>().set_remote_images_blocked(false);
         state.borrow().conversation_rows.set_vec(Vec::new());
         app.global::<ReaderUi>().set_selected_thread_index(0);
@@ -1003,7 +997,6 @@ fn show_selected(
     favicon_icons: &HashMap<String, FaviconImages>,
     email_renderer: &Rc<RefCell<GpuEmailRenderer>>,
     use_wgpu: bool,
-    allow_remote_images: bool,
     using_core: bool,
 ) -> Result<(), String> {
     if selection_changed {
@@ -1116,6 +1109,13 @@ fn show_selected(
     );
     reminder.set_open_due(display_email.reply_reminder_due);
     reminder.set_can_remind(sent_here);
+    let allow_remote_images = {
+        let state = state.borrow();
+        state.allow_remote_images(
+            &display_email,
+            state.kept.open.images_loaded(display_email.id),
+        )
+    };
     let applied = apply_email(
         &ReaderRef::main(app),
         display_email,
@@ -1185,7 +1185,8 @@ pub(super) fn make_thread_rows(
                 to: message.to.clone().into(),
                 unread: message.unread,
                 outgoing: message.is_outgoing,
-                body_pending: message.body_pending,
+                // A body that couldn't be downloaded shows its preview.
+                body_pending: message.body_pending && message.body_failure.is_empty(),
                 selected: index == selected_index,
                 open: kept.layout.open,
                 body_aspect: kept.layout.body_aspect,
@@ -1861,11 +1862,7 @@ pub(super) fn refresh_rows_only(
                 .or_else(|| visible.first().map(|email| email.id))
         };
         let visible_ids = visible.iter().map(|message| message.id).collect::<HashSet<_>>();
-        let checked_ids = state
-            .checked_ids
-            .intersection(&visible_ids)
-            .copied()
-            .collect::<HashSet<_>>();
+        let checked_ids = state.checked_rows(&visible_ids);
         let selected_email = selected_id
             .and_then(|id| visible.iter().find(|email| email.id == id))
             .map(|email| (**email).clone());
@@ -1915,6 +1912,7 @@ pub(super) fn refresh_rows_only(
         state.selected_id = selected_id;
         state.checked_ids.clone_from(&checked_ids);
     }
+    let shown = projected_rows.len();
     reconcile_model_rows_by(
         &email_rows,
         projected_rows,
@@ -1928,7 +1926,7 @@ pub(super) fn refresh_rows_only(
         same_mail_list_entry,
     );
     server_search::show(app, &state.borrow());
-    app.set_mail_selection_count(checked_ids.len() as i32);
+    crate::whole_list::show(app, state, shown);
     // The rows next to the open one change with the list.
     app.set_previous_email_id(neighbors.0);
     app.set_next_email_id(neighbors.1);
@@ -2466,7 +2464,7 @@ fn show_open_folder_refusal(app: &AppWindow, state: &InboxState) {
     refusals.set_reply(reply.into());
 }
 
-fn scope_title(
+pub(super) fn scope_title(
     scope: Scope,
     mailboxes: &[MailboxEntry],
     labels: &[flectar_mail_core::models::Label],
@@ -2805,9 +2803,12 @@ mod tests {
             text: None,
             attachments: Vec::new(),
             body_pending: true,
+            body_failure: String::new(),
             sender_verification: String::new(),
+            remote_image_sender: None,
             can_unsubscribe: false,
             can_block: false,
+            in_shared_mailbox: false,
             sender_blocked: false,
             invitation: None,
             receipt: None,

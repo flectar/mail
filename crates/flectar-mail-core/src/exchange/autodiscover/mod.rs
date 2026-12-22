@@ -15,12 +15,18 @@
 //! in any other domain gets it only once the user agrees, as MS-OXDISCO
 //! 3.1.5.4 asks. The user is asked about one domain at most.
 //!
+//! An account that signs in through its organization's sign-in page has
+//! no password to give, and finds its server with [`v2`] instead.
+//!
 //! [MS-OXDISCO]: https://learn.microsoft.com/en-us/openspecs/exchange_server_protocols/ms-oxdisco/
 //! [MS-OXDSCLI]: https://learn.microsoft.com/en-us/openspecs/exchange_server_protocols/ms-oxdscli/
 
 mod pox;
 #[cfg(test)]
 mod tests;
+pub mod v2;
+#[cfg(test)]
+mod v2_tests;
 
 use super::{Client, Credentials, Endpoint, Read, auth, lock};
 use crate::accounts::autoconfig::split_address;

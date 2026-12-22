@@ -654,6 +654,18 @@ fn a_rule_counts_and_runs_on_the_inbox_mail_it_matches_now() {
     let found = inbox_matches(&conn, &on_body).unwrap();
     assert_eq!((found.message_ids, found.unknown), (vec![note], 1));
 
+    // A rule for every account looks there too, but not in a shared
+    // mailbox, where only the rules made for it run.
+    let for_every_account = MailRule {
+        account_id: None,
+        ..from_news.clone()
+    };
+    let matches = |rule: &MailRule| inbox_matches(&conn, rule).unwrap().message_ids;
+    assert_eq!(matches(&for_every_account), [digest]);
+    testutil::share_account(&conn, 1);
+    assert!(matches(&for_every_account).is_empty());
+    assert_eq!(matches(&from_news), [digest]);
+
     let tx = conn.transaction().unwrap();
     let queued = run_on(&tx, &from_news, &[digest, archived]).unwrap();
     tx.commit().unwrap();

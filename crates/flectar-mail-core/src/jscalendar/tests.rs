@@ -1122,6 +1122,59 @@ fn html_descriptions_carry_a_plain_one() {
     assert_same(&imported, &expected);
 }
 
+/// A description is plain text unless its type says otherwise (RFC 8984
+/// section 4.2.3), so text that only looks like HTML reads as written, and
+/// an HTML one reads as its text. (Google's product: see `jmap::calendars`.)
+#[test]
+fn a_description_reads_as_its_type_says() {
+    let text = "Discuss the <b>literal</b> syntax\nUse &amp; here\n\
+        https://example.com/r?id=1&notify=yes";
+    let read = |event: &Value| {
+        let ics = round_trip(event);
+        let description = crate::calendar::parse_ics(&ics)
+            .remove(0)
+            .description
+            .unwrap();
+        let html = crate::calendar::editor::read(&ics, "plain@example.com", None).html;
+        (description, html, ics)
+    };
+    for prod_id in [None, Some("-//Example//EN")] {
+        for content_type in [None, Some("text/plain")] {
+            let mut event = json!({
+                "uid": "plain@example.com",
+                "start": "2024-01-01T09:00:00",
+                "description": text,
+            });
+            if let Some(prod_id) = prod_id {
+                event["prodId"] = prod_id.into();
+            }
+            if let Some(content_type) = content_type {
+                event["descriptionContentType"] = content_type.into();
+            }
+            let (description, html, ics) = read(&event);
+            assert_eq!(description, text, "{ics}");
+            assert_eq!(html, None, "{ics}");
+            // Read back for the server as it was.
+            assert_same(
+                &Value::Object(from_icalendar(&ics).unwrap().remove(0)),
+                &event,
+            );
+        }
+    }
+    let html = json!({
+        "uid": "plain@example.com",
+        "start": "2024-01-01T09:00:00",
+        "description": "<p>Use <b>this</b> &amp; that</p>",
+        "descriptionContentType": "text/html",
+    });
+    let (description, formatted, ics) = read(&html);
+    assert_eq!(description.trim_end(), "Use this & that", "{ics}");
+    assert!(
+        formatted.is_some_and(|html| html.contains("<b>this</b>")),
+        "{ics}"
+    );
+}
+
 #[test]
 fn show_without_time_needs_a_time_without_zone() {
     let floating = json!({

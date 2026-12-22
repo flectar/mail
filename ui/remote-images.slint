@@ -1,0 +1,257 @@
+import { ConfirmationDialog } from "components/confirmation-dialog.slint";
+import { AppTheme, LayoutMetrics } from "design-system.slint";
+import { ListView } from "std-widgets.slint";
+import { Button } from "components/button.slint";
+import { LineEdit } from "components/controls.slint";
+import { TypeScale } from "typography.slint";
+import { Icons } from "look.slint";
+
+export struct RemoteImageEntry {
+    key: string,
+    domain: bool,
+    covered: bool,
+}
+
+export global RemoteImages {
+    // Each reader only receives the choices for its current message.
+    in property <string> sender;
+    in property <string> domain;
+    in-out property <bool> choosing;
+    in property <bool> saving;
+    callback allow(string);
+
+    // Settings in the main window.
+    in-out property <bool> expanded;
+    in-out property <string> query;
+    in property <int> count;
+    in property <[RemoteImageEntry]> senders;
+    callback search();
+    // Asked over Settings before every allowed sender goes.
+    in-out property <bool> clearing;
+    callback clear();
+    callback remove(string);
+    in property <bool> picking;
+    in property <[RemoteImageEntry]> preview;
+    callback choose-file();
+    callback export-file();
+    callback finish-import(bool);
+}
+
+export component RemoteImageDialog inherits ConfirmationDialog {
+    open <=> RemoteImages.choosing;
+    destructive: false;
+    stacked-buttons: true;
+    title: @tr("Always load images?");
+    subject: RemoteImages.sender;
+    // No domain is offered where anyone can have an address.
+    description: RemoteImages.domain == ""
+        ? @tr("Allow images from this address across all your accounts.")
+        : @tr("Allow just this address or everyone at {} across all your accounts. Subdomains stay blocked.", RemoteImages.domain);
+    detail: RemoteImages.domain == ""
+        ? @tr("Loading images can tell senders when you read their mail.")
+        : @tr("Loading images can tell senders when you read their mail. Anyone can have an address at a shared domain.");
+    confirm-label: RemoteImages.domain == "" ? @tr("Allow") : @tr("Only this address");
+    alternative-label: RemoteImages.domain == "" ? "" : @tr("Everyone at this domain");
+    confirmed => { RemoteImages.allow(RemoteImages.sender); }
+    alternative-confirmed => { RemoteImages.allow(RemoteImages.domain); }
+    icon: Icons.shield;
+    surface: AppTheme.surface;
+    dialog-border-color: AppTheme.border;
+    title-color: AppTheme.title;
+    body-color: AppTheme.body;
+    muted-color: AppTheme.muted;
+}
+
+// A bounded, virtualized list keeps large sets out of the Settings layout.
+component RemoteImageList inherits ListView {
+    in property <[RemoteImageEntry]> entries;
+    in property <bool> compact;
+    in property <bool> reviewing;
+    private property <length> row-height: root.compact ? 60px : 52px;
+    height: min(4, root.entries.length) * root.row-height;
+    content-width: self.visible-width;
+    horizontal-scrollbar-policy: always-off;
+    mouse-drag-pan-enabled: root.compact;
+    accessible-label: root.reviewing ? @tr("Senders and domains to add") : @tr("Allowed senders and domains");
+    accessible-item-count: root.entries.length;
+
+    pure function kind(rule: RemoteImageEntry) -> string {
+        return rule.domain ? @tr("Exact domain") : rule.covered ? @tr("Also allowed by domain") : @tr("Email address");
+    }
+
+    for rule[index] in root.entries : Rectangle {
+        width: root.visible-width;
+        height: max(root.row-height, row.preferred-height + 8px);
+        accessible-role: list-item;
+        accessible-label: rule.key + ", " + root.kind(rule);
+        accessible-item-index: index;
+        row := HorizontalLayout {
+            y: (parent.height - self.height) / 2;
+            width: parent.width;
+            height: self.preferred-height;
+            spacing: 8px;
+            // Clear of the scroll bar, which takes its own clicks.
+            padding-right: 16px;
+            VerticalLayout {
+                horizontal-stretch: 1;
+                min-width: 0px;
+                alignment: center;
+                spacing: 2px;
+                Text {
+                    text: rule.key;
+                    wrap: char-wrap;
+                    color: AppTheme.body;
+                    font-size: TypeScale.secondary;
+                }
+                Text {
+                    text: root.kind(rule);
+                    wrap: word-wrap;
+                    color: AppTheme.secondary;
+                    font-size: TypeScale.caption;
+                }
+            }
+            if !root.reviewing : Button {
+                width: self.content-width;
+                height: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.medium-control-height;
+                text: @tr("Remove");
+                accessible-label: @tr("Remove {}", rule.key);
+                enabled: !RemoteImages.saving;
+                clicked => { RemoteImages.remove(rule.key); }
+            }
+        }
+        Rectangle { y: parent.height - 1px; height: 1px; background: AppTheme.border-subtle; }
+    }
+}
+
+export component RemoteImageSettings inherits VerticalLayout {
+    in property <bool> compact;
+    in property <bool> allow-all;
+    private property <int> count: RemoteImages.count;
+    private property <bool> reviewing: RemoteImages.preview.length > 0;
+    private property <bool> busy: RemoteImages.saving || RemoteImages.picking;
+    private property <length> control-height: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.medium-control-height;
+    spacing: 10px;
+    padding-top: 6px;
+
+    HorizontalLayout {
+        alignment: start;
+        Button {
+            text: @tr("Allowed senders ({})", root.count);
+            width: min(parent.width, self.content-width);
+            height: root.control-height;
+            accessible-expandable: true;
+            accessible-expanded: RemoteImages.expanded;
+            has-icon: true;
+            icon: RemoteImages.expanded ? Icons.chevron-up : Icons.chevron-down;
+            clicked => {
+                if root.reviewing { RemoteImages.finish-import(false); }
+                RemoteImages.expanded = !RemoteImages.expanded;
+                RemoteImages.query = "";
+                RemoteImages.search();
+            }
+        }
+    }
+
+    if RemoteImages.expanded && root.reviewing : VerticalLayout {
+        spacing: 8px;
+        Text {
+            text: @tr("Add this to your allowed senders?" | "Add these {n} to your allowed senders?" % RemoteImages.preview.length);
+            wrap: word-wrap;
+            color: AppTheme.body;
+            font-size: TypeScale.body;
+            font-weight: 600;
+        }
+        Text {
+            text: @tr("Loading images can tell senders when you read their mail.") + " "
+                + @tr("Allowed senders apply across all your accounts, and a domain allows every address there.");
+            wrap: word-wrap;
+            color: AppTheme.secondary;
+            font-size: TypeScale.secondary;
+        }
+        RemoteImageList {
+            compact: root.compact;
+            entries: RemoteImages.preview;
+            reviewing: true;
+        }
+        FlexboxLayout {
+            height: self.preferred-height;
+            spacing: 8px;
+            Button {
+                height: root.control-height;
+                preferred-width: self.content-width;
+                text: @tr("Cancel");
+                clicked => { RemoteImages.finish-import(false); }
+            }
+            Button {
+                height: root.control-height;
+                preferred-width: self.content-width;
+                text: @tr("Add");
+                primary: true;
+                enabled: !root.busy;
+                clicked => { RemoteImages.finish-import(true); }
+            }
+        }
+    }
+
+    if RemoteImages.expanded && !root.reviewing : VerticalLayout {
+        spacing: 8px;
+        Text {
+            text: root.allow-all ? @tr("Allowed senders take effect when you turn off loading images from all senders.")
+                : @tr("Images load only when Flectar Mail can confirm who sent the message, which isn’t possible in every account. Mail in Spam and from blocked senders stays blocked.");
+            wrap: word-wrap;
+            color: AppTheme.secondary;
+            font-size: TypeScale.secondary;
+        }
+        if root.count == 0 : Text {
+            text: @tr("No allowed senders yet. Messages offer “Always load…” when Flectar Mail can confirm their sender, which isn’t possible in every account.");
+            color: AppTheme.secondary;
+            font-size: TypeScale.secondary;
+            wrap: word-wrap;
+        }
+        if root.count > 0 : LineEdit {
+            height: root.control-height;
+            text <=> RemoteImages.query;
+            placeholder-text: @tr("Search senders");
+            input-label: self.placeholder-text;
+            show-leading-icon: true;
+            leading-icon: Icons.search;
+            clearable: true;
+            edited => { RemoteImages.search(); }
+        }
+        if RemoteImages.senders.length > 0 : RemoteImageList {
+            compact: root.compact;
+            entries: RemoteImages.senders;
+        }
+        if root.count > 0 && RemoteImages.senders.length == 0 : Text {
+            text: @tr("No matching senders or domains.");
+            color: AppTheme.secondary;
+            font-size: TypeScale.secondary;
+            wrap: word-wrap;
+        }
+        if RemoteImages.query == "" : FlexboxLayout {
+            height: self.preferred-height;
+            spacing: 8px;
+            Button {
+                height: root.control-height;
+                text: @tr("Import…");
+                preferred-width: self.content-width;
+                enabled: !root.busy;
+                clicked => { RemoteImages.choose-file(); }
+            }
+            if root.count > 0 : Button {
+                height: root.control-height;
+                text: @tr("Export…");
+                preferred-width: self.content-width;
+                enabled: !root.busy;
+                clicked => { RemoteImages.export-file(); }
+            }
+            if root.count > 0 : Button {
+                height: root.control-height;
+                text: @tr("Remove all…");
+                preferred-width: self.content-width;
+                enabled: !root.busy;
+                clicked => { RemoteImages.clearing = true; }
+            }
+        }
+    }
+}

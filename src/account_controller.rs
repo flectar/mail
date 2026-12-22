@@ -281,7 +281,7 @@ pub(super) fn reconcile_removed_account(state: &mut InboxState, account_id: i64)
     {
         state.selected_id = None;
         state.preview_closed = true;
-        state.remote_images_override_id = None;
+        state.kept.open.reset_images();
     }
     state
         .messages
@@ -341,7 +341,7 @@ pub(super) fn reconcile_removed_account(state: &mut InboxState, account_id: i64)
             .iter()
             .any(|mailbox| mailbox.folder_id == *id)
     });
-    state.checked_ids.clear();
+    state.clear_checks();
     state.next_cursor = None;
     state.page = 1;
     state.inbox_count = 0;
@@ -415,6 +415,8 @@ pub(super) fn apply_connected_accounts(
             } else {
                 (-1, String::new())
             };
+            let device_account = account.mail_protocol == MailProtocol::Exchange
+                && account.auth_kind == flectar_mail_core::models::AuthKind::Device;
             Some(AccountRow {
                 id: i32::try_from(account.id).ok()?,
                 drag_key: account.id.to_string().into(),
@@ -458,6 +460,11 @@ pub(super) fn apply_connected_accounts(
                 username: config.username.clone().into(),
                 jmap_url: config.jmap_url.clone().into(),
                 ews_url: config.ews_url.clone().into(),
+                organization_sign_in: account.mail_protocol == MailProtocol::Exchange
+                    && account.auth_kind == flectar_mail_core::models::AuthKind::Oauth2,
+                device_account,
+                device_sign_in: device_account
+                    && exchange_setup::holds_device_sign_in(app, &config.username),
                 incoming_security: config.settings.connection.incoming_security.as_str().into(),
                 smtp_security: config.settings.connection.smtp_security.as_str().into(),
                 trusted_certificate_pem: config
@@ -469,6 +476,7 @@ pub(super) fn apply_connected_accounts(
                 certificate_exceptions: certificate_trust::rows(
                     &config.settings.connection.certificate_exceptions,
                 ),
+                dhe_servers: older_encryption::rows(&config.settings.connection.dhe_servers),
                 incoming_host: config.incoming_host.clone().into(),
                 incoming_port: config.incoming_port.to_string().into(),
                 smtp_host: config.smtp_host.clone().into(),
@@ -515,6 +523,15 @@ pub(super) fn apply_connected_accounts(
                     .unwrap_or_default()
                     .into(),
                 carddav_connected: carddav.is_some(),
+                directory_available: config.can_search_company_directory(),
+                directory_enabled: config.can_search_company_directory()
+                    && config.settings.company_directory,
+                outlook_contacts: carddav.map_or_else(
+                    || config.can_sync_outlook_contacts(),
+                    |connection| {
+                        connection.kind == flectar_mail_core::models::CardDavKind::Microsoft
+                    },
+                ),
                 carddav_google: carddav.is_some_and(|connection| {
                     connection.kind == flectar_mail_core::models::CardDavKind::Google
                 }),
@@ -538,6 +555,11 @@ pub(super) fn apply_connected_accounts(
                     .unwrap_or_default()
                     .into(),
                 opened_with: config.shared_mailbox_owner().unwrap_or_default().into(),
+                opened_with_id: configs
+                    .values()
+                    .find(|owner| owner.opens_shared_mailbox(config))
+                    .and_then(|owner| i32::try_from(owner.id).ok())
+                    .unwrap_or(-1),
                 opens_shared_mailboxes: config.opens_shared_mailboxes(),
                 shared_mailbox_count: i32::try_from(
                     configs
@@ -638,7 +660,7 @@ pub(super) fn refresh_connected_accounts(app: &AppWindow, state: &Rc<RefCell<Inb
     ui.set_size(
         state
             .local_mail
-            .map(|local| crate::data_controller::format_storage_size(local.bytes))
+            .map(|local| crate::number_format::bytes(local.bytes))
             .unwrap_or_default()
             .into(),
     );
@@ -756,7 +778,7 @@ pub(super) fn update_connected_accounts(
             let mut state = state.borrow_mut();
             state.page = 1;
             state.next_cursor = None;
-            state.checked_ids.clear();
+            state.clear_checks();
         }
         if let Err(error) = refresh_from_source(app, state, runtime, false, &[]) {
             app.set_render_status(UiMessage::detail("Mail refresh failed: {}", error));
@@ -832,6 +854,7 @@ pub(super) fn apply_connected_account_rows(app: &AppWindow, rows: Vec<AccountRow
         set_compose_account(app, selected);
     }
     app.set_connected_accounts(ModelRc::new(VecModel::from(rows)));
+    crate::company_directory::accounts_changed(app);
     show_new_mail_accounts(app);
     composer::accounts_changed(app);
     #[cfg(mobile)]

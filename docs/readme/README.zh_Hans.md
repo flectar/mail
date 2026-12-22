@@ -41,7 +41,7 @@ Flectar Mail 是一个轻量、原生的客户端，用来承载你的邮件、�
 
 ## 🎨 风格
 
-Flectar Mail 有自己的风格，也就是上图和本页其他图片中的样子。在 Omarchy 上，它可以跟随系统主题，在[外观设置](../features.md#appearance)的**风格**中选择即可。它也可以按 Windows 11、Android 或 Apple 系统的设计来构建，并采用对应系统的字体、图标和窗口。这三种目前只是[构建选项](../design-system.md#looks)，尚未包含在下载中。
+Flectar Mail 有自己的风格，也就是上图和本页其他图片中的样子。在 Omarchy 上，它可以跟随系统主题，在[外观设置](../features.md#appearance)的**风格**中选择即可。从 0.1.0-beta.2 起，Windows、macOS、iOS 和 Android 的下载包还自带各自系统的风格，分别采用 Windows 11、Apple 系统或 Android 的设计，并使用对应系统的字体、图标和窗口。同样在**风格**中选择即可，Flectar Mail 自己的风格仍是默认。从源代码构建时只有一种风格，由[构建选项](../design-system.md#looks)决定。
 
 <table>
   <thead>

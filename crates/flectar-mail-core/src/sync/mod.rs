@@ -1,3 +1,4 @@
+pub mod body_failures;
 pub mod engine;
 pub(crate) mod exchange;
 pub(crate) mod exchange_actions;
@@ -18,19 +19,14 @@ use crate::{
 use engine::SyncCtx;
 use rusqlite::{OptionalExtension, params};
 
-/// Finished actions are kept this long for undo history.
-const ACTION_HISTORY_MS: i64 = 7 * 24 * 60 * 60 * 1000;
-
 /// Complete every due action of an account whose mail exists only on this
-/// device, then forget finished actions past their undo history.
+/// device.
 pub(crate) async fn complete_device_actions(ctx: &SyncCtx, account_id: i64) -> Result<()> {
     while crate::queue::execute_due_on_device(ctx, account_id)
         .await?
         .due_remaining
     {}
-    ctx.db
-        .write(|conn| repo::actions::gc(conn, now_ms() - ACTION_HISTORY_MS))
-        .await
+    Ok(())
 }
 
 /// Only a draft made here (`drafts_meta`), by the composer or kept from
@@ -187,7 +183,8 @@ pub(crate) async fn finish_permanent_delete(ctx: &SyncCtx, message_id: Option<i6
 
 /// Capture local Trash rows before provider I/O. A sync may insert new mail
 /// while the purge is running, and that mail was not necessarily deleted by
-/// the provider-side operation.
+/// the provider-side operation. Mail whose move into Trash still waits isn't
+/// there on the server yet, so it stays for that move.
 pub(crate) async fn snapshot_trash_ids(
     ctx: &SyncCtx,
     account_id: i64,
@@ -199,6 +196,12 @@ pub(crate) async fn snapshot_trash_ids(
                    EXISTS (SELECT 1 FROM folders f WHERE f.id = m.folder_id AND f.role = 'trash')
                    OR EXISTS (SELECT 1 FROM message_folders mf JOIN folders f ON f.id = mf.folder_id
                               WHERE mf.message_id = m.id AND f.role = 'trash')
+                 ) AND NOT EXISTS (
+                   SELECT 1 FROM pending_actions pa
+                   JOIN folders f ON f.id = json_extract(pa.payload, '$.targetFolderId')
+                   WHERE pa.message_id = m.id AND pa.state = 'pending' AND f.role = 'trash'
+                     AND pa.kind IN ('archive', 'unarchive', 'trash', 'spam', 'not_spam', 'move',
+                                     'copy')
                  )",
             )?;
             Ok(stmt

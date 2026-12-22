@@ -24,6 +24,7 @@ export component ButtonFace inherits Rectangle {
     in property <bool> destructive;
     // The state.
     in property <bool> selected;
+    in property <bool> chosen;
     in property <bool> enabled;
     in property <bool> hovered;
     in property <bool> pressed;
@@ -34,15 +35,16 @@ export component ButtonFace inherits Rectangle {
     public pure function label-height() -> length { label-row.preferred-height }
 
     private property <bool> filled: root.primary || root.destructive;
-    private property <bool> contained: root.filled || root.selected;
+    private property <bool> tonal: root.selected || root.chosen;
+    private property <bool> contained: root.filled || root.tonal;
     // FilledButtonTokens, FilledTonalButtonTokens and OutlinedButtonTokens:
     // the container, and the label and icon on it.
     private property <color> container: root.destructive ? M3.error
         : root.primary ? M3.primary
-        : root.selected ? M3.secondary-container : transparent;
+        : root.tonal ? M3.secondary-container : transparent;
     private property <color> content: root.destructive ? M3.on-error
         : root.primary ? M3.on-primary
-        : root.selected ? M3.on-secondary-container : M3.on-surface-variant;
+        : root.tonal ? M3.on-secondary-container : M3.on-surface-variant;
     private property <bool> held: root.pressed || root.focus-visible;
 
     // The button hands its own corners to this box, which draws nothing: a
@@ -53,7 +55,7 @@ export component ButtonFace inherits Rectangle {
 
     Rectangle {
         // ContainerShapeRound: CornerFull.
-        border-radius: self.height / 2;
+        border-radius: min(self.height, LayoutMetrics.touch-target) / 2;
         background: !root.enabled ? (root.contained ? M3.disabled-container : transparent)
             : root.contained ? M3.with-layer(root.container, root.content, root.hovered, root.held)
             : M3.layer(root.content, root.hovered, root.held);

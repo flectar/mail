@@ -4,12 +4,14 @@
 //! checked, on a desktop and on a phone. A message opened in place of a
 //! minimized one starts there too (#1134).
 use slint::platform::{
-    Platform, WindowAdapter, WindowEvent,
+    Key, Platform, WindowAdapter, WindowEvent,
     software_renderer::{MinimalSoftwareWindow, RepaintBufferType},
 };
 use slint::{ComponentHandle, Rgb8Pixel, SharedString};
 use std::rc::Rc;
 
+#[path = "../crates/i-slint-backend-android-activity/ime.rs"]
+mod android_ime;
 #[path = "../src/recipient_chips.rs"]
 #[allow(dead_code)]
 mod recipient_chips;
@@ -142,8 +144,8 @@ fn where_typed(
 }
 
 /// A key typed where the focus is, with nothing clicked first.
-fn type_key(window: &slint::Window, draw: &impl Fn(), text: &str) {
-    let text = SharedString::from(text);
+fn type_key(window: &slint::Window, draw: &impl Fn(), key: impl Into<SharedString>) {
+    let text = key.into();
     window.dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
     window.dispatch_event(WindowEvent::KeyReleased { text });
     draw();
@@ -218,6 +220,51 @@ fn main_window(compact: bool, message: Message) -> [&'static str; 2] {
     draw();
     let composer = ui.global::<ComposerUi>();
     [(); 2].map(|()| typing_goes_to(&composer, ui.window(), &draw, message))
+}
+
+#[test]
+fn android_period_and_backspace_edit_the_domain_in_to() {
+    let (ui, draw) = shown!(MainWindowComposer, 390, 844);
+    ui.set_compact(true);
+    let composer = ui.global::<ComposerUi>();
+    open(&composer, message("new", ""));
+    draw();
+    let address = "ann@example";
+    android_ime::ImeEditState::new(address.into(), 11, 11, 4, 11).apply(ui.window(), true);
+    draw();
+    android_ime::ImeEditState::new(address.into(), 11, 11, -1, -1).apply(ui.window(), false);
+    type_key(ui.window(), &draw, ".");
+    assert_eq!(composer.get_to(), "ann@example.");
+    type_key(ui.window(), &draw, Key::Backspace);
+    assert_eq!(composer.get_to(), address);
+}
+
+#[test]
+fn android_composition_keeps_the_reply_caret_before_the_signature() {
+    let (ui, draw) = shown!(MainWindowComposer, 390, 844);
+    ui.set_compact(true);
+    let composer = ui.global::<ComposerUi>();
+    // The body editor gives the selection back to its input after each edit.
+    let weak = ui.as_weak();
+    composer.on_edit_body(move |_, anchor, cursor, _| {
+        let ui = weak.unwrap();
+        let composer = ui.global::<ComposerUi>();
+        composer.set_selection_start(anchor);
+        composer.set_selection_end(cursor);
+    });
+    open(
+        &composer,
+        Message {
+            body: "\n\n-- \nAnn",
+            ..message("reply", ANN)
+        },
+    );
+    draw();
+    android_ime::ImeEditState::new("Hello\n\n-- \nAnn".into(), 5, 5, 0, 5).apply(ui.window(), true);
+    draw();
+    type_key(ui.window(), &draw, ".");
+    assert_eq!(composer.get_body(), "Hello.\n\n-- \nAnn");
+    assert_eq!(composer.get_selection_end(), 6);
 }
 
 #[test]

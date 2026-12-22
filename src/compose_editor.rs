@@ -2,8 +2,7 @@ use crate::message_appearance::EmailAppearance;
 use crate::renderer::LayoutPicture;
 use crate::rich_compose::{
     Alignment, BOLD, CODE, CharacterStyle, ComposeSelection, Embed, Followed, FontFamily, ITALIC,
-    InlineImage, LayoutBlock, OBJECT_PLACEHOLDER, Rgb, RichComposeDocument, STRIKE, TextSize,
-    UNDERLINE,
+    InlineImage, LayoutBlock, OBJECT_PLACEHOLDER, Rgb, RichComposeDocument, STRIKE, UNDERLINE,
 };
 use cosmic_text::{
     Action, Align, Attrs, AttrsList, BidiParagraphs, Buffer, BufferLine, Color as CosmicColor,
@@ -182,16 +181,13 @@ impl Default for CosmicComposeEditor {
         font_system
             .db_mut()
             .load_font_source(Source::Binary(Arc::new(UI_FONT_DATA)));
-        // OpenHarmony ships no Fontconfig, so fontdb's system scan finds
-        // nothing; load the platform font directory explicitly. Without it
-        // the composer falls back to the bundled UI font alone, which has no
-        // CJK coverage (typed Chinese renders as missing glyphs).
-        if let Some(fonts) = crate::platform::email_fonts() {
-            font_system.db_mut().load_fonts_dir(fonts.dir);
-        }
         // The fonts the composer offers by name, without loading them again.
         crate::installed_fonts::remember(font_system.db());
-        choose_generic_families(font_system.db_mut());
+        // On a phone, which offers no fonts by name, serif and fixed-width text
+        // shows in the UI font.
+        if crate::platform::composer_fonts().is_none() {
+            choose_generic_families(font_system.db_mut());
+        }
         Self::with_fonts(font_system)
     }
 }
@@ -1594,8 +1590,14 @@ fn character_attrs<'a>(
     if style.marks & CODE != 0 || look.fixed_width {
         attrs = attrs.family(Family::Monospace);
     }
-    if style.size != TextSize::Normal {
-        let scale = style.size.scale();
+    // A heading shows bold at its own size, whatever size its text has, as it goes out.
+    let scale = if style.heading > 0 {
+        attrs = attrs.weight(Weight::BOLD);
+        crate::rich_compose::heading_scale(style.heading)
+    } else {
+        style.size.scale()
+    };
+    if scale != 1.0 {
         attrs = attrs.metrics(Metrics::new(
             look.metrics.font_size * scale,
             look.metrics.line_height * scale,
@@ -2069,6 +2071,73 @@ mod tests {
                 valid_offset(text, offset) as i32
             );
         }
+    }
+
+    #[test]
+    fn text_pasted_with_crlf_shows_and_takes_clicks_as_typed_text() {
+        // Windows puts text on the clipboard with CRLF line ends, and in text that isn't plain
+        // ASCII, cosmic-text starts a paragraph at the CR as at the LF.
+        let pasted = "Café\r\nnext";
+        let mut document = RichComposeDocument::default();
+        let end = pasted.len() as i32;
+        document.synchronize_key_edit(pasted, end, end, "");
+        let mut typed = RichComposeDocument::default();
+        typed.load("Café\nnext", 10, 10);
+        let render = |editor: &mut CosmicComposeEditor, document: &RichComposeDocument| {
+            editor.render(
+                document,
+                document.selection(),
+                320.0,
+                200.0,
+                0.0,
+                1.0,
+                spelling_style(),
+                "",
+            )
+        };
+        let mut editor = CosmicComposeEditor::default();
+        let shown = render(&mut editor, &document);
+        let expected = render(&mut CosmicComposeEditor::default(), &typed);
+        assert_eq!(shown.content_height, LINE_HEIGHT_LOGICAL * 2.0);
+        assert_eq!(
+            (shown.content_height, shown.caret_x, shown.caret_y),
+            (expected.content_height, expected.caret_x, expected.caret_y)
+        );
+        assert!(shown.caret_x > 0.0);
+
+        // A click on the first letter of the second line puts the caret before it.
+        let (x, y) = editor.editor.with_buffer(|buffer| {
+            buffer
+                .layout_runs()
+                .find_map(|run| {
+                    let start = run.text.find("next")?;
+                    let glyph = run.glyphs.iter().find(|glyph| glyph.start == start)?;
+                    Some((glyph.x + 0.5, run.line_top + run.line_height / 2.0))
+                })
+                .expect("the second line in the layout")
+        });
+        let selection = editor
+            .handle_pointer(
+                &document,
+                document.selection(),
+                320.0,
+                1.0,
+                spelling_style(),
+                "",
+                x,
+                y,
+                "down",
+                false,
+            )
+            .unwrap();
+        let next = document.text().find("next").unwrap() as i32;
+        assert_eq!(
+            selection,
+            ComposeSelection {
+                start: next,
+                end: next
+            }
+        );
     }
 
     #[test]

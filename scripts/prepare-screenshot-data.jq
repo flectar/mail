@@ -74,6 +74,8 @@ def event_defaults:
     | .has_account_color = false
     | .jmap_url = (.jmap_url // "")
     | .ews_url = (.ews_url // "")
+    | .device_account = (.device_account // false)
+    | .device_sign_in = (.device_sign_in // false)
     | .incoming_security = (.incoming_security // "tls")
     | .smtp_security = (.smtp_security // "tls")
     | .trusted_certificate_pem = (.trusted_certificate_pem // "")
@@ -96,6 +98,7 @@ def event_defaults:
     | .provider_calendar_error = (.provider_calendar_error // "")
     | .carddav_connected = (.carddav_connected // false)
     | .carddav_google = (.carddav_google // false)
+    | .outlook_contacts = (.outlook_contacts // (.provider == "microsoft" and (.opened_with // "") == "" and (.carddav_connected | not)))
     | .carddav_enabled = (.carddav_enabled // false)
     | .carddav_status = (.carddav_status // "")
     | .carddav_url = (.carddav_url // "")

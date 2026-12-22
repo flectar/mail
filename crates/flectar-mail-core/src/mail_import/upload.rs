@@ -854,13 +854,9 @@ impl crate::Core {
         client: &'a mut Option<Box<jmap::client::ConnectedClient>>,
     ) -> Result<&'a mut jmap::client::ConnectedClient> {
         if client.is_none() {
-            let secret = crate::accounts::credentials::load_async(
-                self.credentials.clone(),
-                config.id,
-                crate::accounts::credentials::Slot::Password,
-            )
-            .await?;
-            *client = Some(Box::new(jmap::client::connect(config, &secret).await?));
+            *client = Some(Box::new(
+                jmap::client::connect_signed_in(&self.db, &self.credentials, config).await?,
+            ));
         }
         client
             .as_deref_mut()

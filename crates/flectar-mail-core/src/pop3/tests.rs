@@ -142,6 +142,7 @@ fn server_at(port: u16, security: ConnectionSecurity) -> Server<'static> {
         security,
         trusted_certificate_pem: CERT,
         certificate_exceptions: &[],
+        dhe_servers: &[],
         login: crate::models::LoginMethod::Automatic,
         timeout: crate::net::timeouts::STANDARD,
     }
@@ -213,6 +214,24 @@ async fn per_user_capabilities_come_from_the_second_capa() {
         session.capabilities().login_delay,
         Some(Duration::from_secs(300))
     );
+}
+
+#[tokio::test]
+async fn expire_left_out_after_sign_in_still_holds() {
+    let (port, _, _task) = server(
+        false,
+        vec![
+            send("+OK ready\r\n"),
+            reply("CAPA", capa(&["USER", "EXPIRE 0", "TOP", "UIDL"])),
+            reply("USER me", "+OK\r\n"),
+            reply("PASS pw", "+OK\r\n"),
+            reply("CAPA", capa(&["USER", "TOP", "UIDL"])),
+        ],
+    )
+    .await;
+    let session = connect(port).await;
+    assert_eq!(session.capabilities().expire, Some(Expire::Days(0)));
+    assert!(session.capabilities().keeps_no_mail());
 }
 
 #[tokio::test]
@@ -475,6 +494,7 @@ async fn implicit_tls_verifies_the_account_certificate() {
     let untrusted = Server {
         trusted_certificate_pem: "",
         certificate_exceptions: &[],
+        dhe_servers: &[],
         ..server_at(port, ConnectionSecurity::Tls)
     };
     assert!(matches!(

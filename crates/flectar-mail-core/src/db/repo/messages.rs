@@ -3,6 +3,7 @@ use crate::mime::{MimePlan, PlannedAttachment};
 use crate::models::*;
 use rusqlite::{Connection, OptionalExtension, Row, params};
 
+use super::accounts::IS_SHARED;
 use super::parse_addrs;
 
 /// SQL that holds for a message `m` in a folder this device syncs: one not in
@@ -777,6 +778,41 @@ pub fn set_uid_and_folder(
     Ok(())
 }
 
+/// The folders a message is in, each with its role: the one it is at home
+/// in first, then the others a Gmail or JMAP message is in besides.
+pub fn filed_in(conn: &Connection, id: i64) -> Result<Vec<(i64, Option<String>)>> {
+    let mut stmt = conn.prepare_cached(
+        "SELECT f.id, f.role FROM messages m
+         JOIN folders f ON f.id = m.folder_id
+              OR f.id IN (SELECT folder_id FROM message_folders WHERE message_id = m.id)
+         WHERE m.id = ?1
+         ORDER BY f.id != m.folder_id, f.id",
+    )?;
+    Ok(stmt
+        .query_map(params![id], |row| Ok((row.get(0)?, row.get(1)?)))?
+        .collect::<rusqlite::Result<_>>()?)
+}
+
+/// The folders a message is in again once the queued move with this
+/// `payload` is taken back, its home first: those the move took it out of,
+/// and any it is in now but for those the move put it in.
+pub fn filed_before(conn: &Connection, id: i64, payload: &serde_json::Value) -> Result<Vec<i64>> {
+    let [before, after] = super::actions::move_sides(payload);
+    let left = serde_json::to_string(&(&before - &after))?;
+    let joined = serde_json::to_string(&(&after - &before))?;
+    let mut stmt = conn.prepare(
+        "SELECT f.id FROM folders f
+         WHERE f.id IN (SELECT value FROM json_each(?2))
+            OR (f.id IN (SELECT folder_id FROM message_folders WHERE message_id = ?1)
+                AND f.id NOT IN (SELECT value FROM json_each(?3)))
+         ORDER BY f.id != ?4, f.id",
+    )?;
+    let home = payload["srcFolderId"].as_i64();
+    Ok(stmt
+        .query_map(params![id, left, joined, home], |row| row.get(0))?
+        .collect::<rusqlite::Result<_>>()?)
+}
+
 /// What the server said about the account's mail, or a folder's, no longer
 /// holds: another server or protocol took over, or the mailbox was recreated.
 /// UIDs go, and the mail that came from a server waits to be matched by
@@ -1038,13 +1074,31 @@ pub fn begin_body_fetch(conn: &Connection, id: i64) -> Result<bool> {
 }
 
 /// Release a body-fetch claim only if it has not completed in the meantime.
-pub fn cancel_body_fetch(conn: &Connection, id: i64) -> Result<()> {
-    conn.execute(
+/// Whether it was still open.
+pub fn cancel_body_fetch(conn: &Connection, id: i64) -> Result<bool> {
+    Ok(conn.execute(
         "UPDATE messages SET body_state = 'none'
          WHERE id = ?1 AND body_state = 'fetching'",
         [id],
+    )? != 0)
+}
+
+/// Release every body-fetch claim of an account whose worker stopped, so
+/// that opening those messages asks for them again. A body stored in the
+/// meantime stays. Returns the threads of the released messages.
+pub fn release_account_body_fetches(conn: &Connection, account_id: i64) -> Result<Vec<i64>> {
+    let mut statement = conn.prepare(
+        "UPDATE messages SET body_state = 'none'
+         WHERE account_id = ?1 AND body_state = 'fetching'
+         RETURNING thread_id",
     )?;
-    Ok(())
+    let mut thread_ids = statement
+        .query_map([account_id], |row| row.get::<_, Option<i64>>(0))?
+        .filter_map(|thread_id| thread_id.transpose())
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    thread_ids.sort_unstable();
+    thread_ids.dedup();
+    Ok(thread_ids)
 }
 
 pub fn set_mime_plan(conn: &Connection, id: i64, plan: Option<&MimePlan>) -> Result<()> {
@@ -1227,6 +1281,7 @@ pub fn show_messages_inside(conn: &Connection, details: &mut [MessageDetail]) ->
             crate::mime::with_messages(detail.text_body.take(), detail.html_body.take(), &messages);
         detail.text_body = text;
         detail.html_body = html;
+        detail.shows_messages_inside = true;
     }
     Ok(())
 }
@@ -1972,6 +2027,7 @@ fn detail_from_row(row: &rusqlite::Row) -> rusqlite::Result<MessageDetail> {
         is_outgoing: row.get::<_, i64>("is_outgoing")? != 0,
         snippet: row.get("snippet")?,
         body_state: row.get("body_state")?,
+        body_failure: None,
         text_body: row.get("text_body")?,
         html_body: row.get("html_body")?,
         automation_note: (!automation_note.trim().is_empty()).then_some(automation_note),
@@ -1985,9 +2041,11 @@ fn detail_from_row(row: &rusqlite::Row) -> rusqlite::Result<MessageDetail> {
         send_state: row.get("send_state")?,
         send_error: row.get("send_error")?,
         in_spam: row.get("in_spam")?,
+        in_shared_mailbox: row.get("in_shared_mailbox")?,
         sender_blocked: row.get("sender_blocked")?,
         receipt_request: receipt_request_from_row(row)?,
         returned_receipts: Vec::new(),
+        shows_messages_inside: row.get("shows_messages_inside")?,
     })
 }
 
@@ -2101,7 +2159,9 @@ const SEND_STATE_COLS: &str = "
 // paths, and address fields the reader never touches. Besides avoiding large
 // unused text values, the explicit projection keeps decoding independent of
 // the physical table column order.
-const DETAIL_MESSAGE_COLS: &str = "
+fn detail_message_cols() -> String {
+    format!(
+        "
     m.id AS id, m.thread_id AS thread_id, m.account_id AS account_id,
     m.from_name AS from_name, m.from_addr AS from_addr, m.to_json AS to_json,
     m.cc_json AS cc_json, m.reply_to AS reply_to, m.subject AS subject,
@@ -2119,8 +2179,14 @@ const DETAIL_MESSAGE_COLS: &str = "
     EXISTS (SELECT 1 FROM folders f WHERE f.id = m.folder_id AND f.role = 'trash')
         OR EXISTS (SELECT 1 FROM message_folders mf JOIN folders f ON f.id = mf.folder_id
                    WHERE mf.message_id = m.id AND f.role = 'trash') AS in_trash,
+    EXISTS (SELECT 1 FROM accounts a WHERE a.id = m.account_id AND {IS_SHARED})
+        AS in_shared_mailbox,
     EXISTS (SELECT 1 FROM blocked_senders b WHERE b.address = LOWER(m.from_addr))
-        AS sender_blocked";
+        AS sender_blocked,
+    EXISTS (SELECT 1 FROM written_bodies w WHERE w.message_id = m.id)
+        AS shows_messages_inside"
+    )
+}
 
 /// The columns [`attachment_meta_from_row`] reads, of the attachments
 /// table as `a`, and what the reader leaves out and in which order it lists
@@ -2191,8 +2257,9 @@ pub fn in_folder_for_export(conn: &Connection, folder_id: i64) -> Result<Vec<Exp
 }
 
 pub fn detail(conn: &Connection, id: i64) -> Result<MessageDetail> {
+    let columns = detail_message_cols();
     let sql = format!(
-        "SELECT {DETAIL_MESSAGE_COLS}, b.text_body, b.html_body, {SEND_STATE_COLS}
+        "SELECT {columns}, b.text_body, b.html_body, {SEND_STATE_COLS}
          FROM messages m LEFT JOIN message_bodies b ON b.message_id = m.id
          WHERE m.id = ?1"
     );
@@ -2347,8 +2414,9 @@ pub fn agent_folder_ids(conn: &Connection, message_id: i64) -> Result<Vec<i64>> 
 }
 
 pub fn list_for_thread(conn: &Connection, thread_id: i64) -> Result<Vec<MessageDetail>> {
+    let columns = detail_message_cols();
     let sql = format!(
-        "SELECT {DETAIL_MESSAGE_COLS}, b.text_body, b.html_body, {SEND_STATE_COLS}
+        "SELECT {columns}, b.text_body, b.html_body, {SEND_STATE_COLS}
          FROM messages m LEFT JOIN message_bodies b ON b.message_id = m.id
          WHERE m.thread_id = ?1
          ORDER BY m.date ASC"
@@ -2390,8 +2458,9 @@ pub fn list_for_thread(conn: &Connection, thread_id: i64) -> Result<Vec<MessageD
 /// attachment rows. The reader uses this for its virtualized thread timeline
 /// and loads only the expanded message body separately.
 pub fn list_outline_for_thread(conn: &Connection, thread_id: i64) -> Result<Vec<MessageDetail>> {
+    let columns = detail_message_cols();
     let sql = format!(
-        "SELECT {DETAIL_MESSAGE_COLS}, NULL AS text_body, NULL AS html_body, {SEND_STATE_COLS}
+        "SELECT {columns}, NULL AS text_body, NULL AS html_body, {SEND_STATE_COLS}
          FROM messages m
          WHERE m.thread_id = ?1
          ORDER BY m.date ASC, m.id ASC"
@@ -2671,6 +2740,34 @@ mod tests {
                 "parent@mail.test"
             ])
         );
+    }
+
+    /// A body that shows the messages its mail carries says so: their
+    /// senders aren't the one the user may have allowed remote images from.
+    #[test]
+    fn a_detail_says_whether_its_body_shows_messages_inside() {
+        let conn = testutil::conn();
+        testutil::seed_account(&conn);
+        conn.execute(
+            "INSERT INTO messages (account_id, folder_id, subject, from_addr, date,
+                                   is_read, is_draft, is_outgoing)
+             VALUES (1, 1, 'Fwd: Offer', 'news@shop.example', 1, 1, 0, 0)",
+            [],
+        )
+        .unwrap();
+        let id = conn.last_insert_rowid();
+        store_body(&conn, id, Some("See below"), None, None, false, None).unwrap();
+        assert!(!detail(&conn, id).unwrap().shows_messages_inside);
+        store_written_body(
+            &conn,
+            id,
+            &crate::mime::WrittenBody {
+                text: Some("See below".into()),
+                html: None,
+            },
+        )
+        .unwrap();
+        assert!(detail(&conn, id).unwrap().shows_messages_inside);
     }
 
     #[test]
@@ -3325,6 +3422,66 @@ mod tests {
         assert!(!begin_body_fetch(&conn, message_id).unwrap());
         cancel_body_fetch(&conn, message_id).unwrap();
         assert!(begin_body_fetch(&conn, message_id).unwrap());
+    }
+
+    /// A release that comes after the body was stored leaves it stored.
+    #[test]
+    fn releasing_a_claim_keeps_a_stored_body() {
+        let conn = testutil::conn();
+        testutil::seed_account(&conn);
+        let (_, message_id) = testutil::seed_message(&conn, "sender@test.dev", "Subject", false);
+        let state = |conn: &Connection| -> String {
+            conn.query_row(
+                "SELECT body_state FROM messages WHERE id = ?1",
+                [message_id],
+                |row| row.get(0),
+            )
+            .unwrap()
+        };
+
+        assert!(begin_body_fetch(&conn, message_id).unwrap());
+        set_body_state(&conn, message_id, "cached").unwrap();
+        cancel_body_fetch(&conn, message_id).unwrap();
+        assert_eq!(state(&conn), "cached");
+        assert!(release_account_body_fetches(&conn, 1).unwrap().is_empty());
+        assert_eq!(state(&conn), "cached");
+    }
+
+    #[test]
+    fn releasing_an_account_frees_only_its_claims() {
+        let conn = testutil::conn();
+        testutil::seed_account(&conn);
+        let (first_thread, first) = testutil::seed_message(&conn, "a@test.dev", "One", false);
+        let (_, second) = testutil::seed_message(&conn, "b@test.dev", "Two", false);
+        let (_, third) = testutil::seed_message(&conn, "c@test.dev", "Three", false);
+        conn.execute(
+            "INSERT INTO accounts (id, email, provider, auth_kind, username, incoming_host,
+             incoming_port, smtp_host, smtp_port, created_at, mail_protocol, settings_json)
+             SELECT 2, 'other@test.dev', provider, auth_kind, username, incoming_host,
+                    incoming_port, smtp_host, smtp_port, created_at, mail_protocol, settings_json
+               FROM accounts WHERE id = 1",
+            [],
+        )
+        .unwrap();
+        conn.execute("UPDATE messages SET account_id = 2 WHERE id = ?1", [third])
+            .unwrap();
+        for id in [first, second, third] {
+            assert!(begin_body_fetch(&conn, id).unwrap());
+        }
+        set_body_state(&conn, second, "cached").unwrap();
+
+        assert_eq!(
+            release_account_body_fetches(&conn, 1).unwrap(),
+            [first_thread]
+        );
+        let states = conn
+            .prepare("SELECT body_state FROM messages ORDER BY id")
+            .unwrap()
+            .query_map([], |row| row.get::<_, String>(0))
+            .unwrap()
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .unwrap();
+        assert_eq!(states, ["none", "cached", "fetching"]);
     }
 
     /// The batched list_for_thread must return exactly what per-message
