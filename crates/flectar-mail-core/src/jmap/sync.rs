@@ -4460,6 +4460,14 @@ async fn save_draft_action(
         if !there && saving && crate::sync::drop_agent_save(ctx, draft_id).await? {
             return Ok(());
         }
+        // The draft is only here until the import below, and stays when the
+        // server doesn't take it: a sync that finds the old Email gone has
+        // nothing to delete.
+        if standing != Standing::Sent {
+            ctx.db
+                .write(move |conn| repo::messages::forget_jmap_remote(conn, draft_id))
+                .await?;
+        }
     }
     if !action_is_inflight(ctx, action.id).await? {
         return Ok(());

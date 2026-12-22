@@ -392,6 +392,52 @@ async fn a_change_that_meets_another_goes_through_the_next_time() {
     mock.task.abort();
 }
 
+/// Saving a draft replaces its Email, so one the server doesn't take is no
+/// longer there at all.
+#[tokio::test]
+async fn a_draft_the_server_does_not_take_stays_on_this_device() {
+    let (_dir, ctx, config, mock, draft) = with_draft(MockJmap {
+        emails: vec![plans_draft("E1")],
+        places: draft_e1(),
+        changes: Some(json!({"created": [], "updated": [], "destroyed": ["E1"]})),
+        refuse_imports: true,
+        ..MockJmap::default()
+    })
+    .await;
+    let save = ctx
+        .db
+        .write(move |conn| {
+            conn.execute(
+                "UPDATE jmap_sync_state SET email_state = 'state-0' WHERE account_id = 1",
+                [],
+            )?;
+            let payload = json!({"draftId": draft});
+            repo::actions::enqueue(conn, 1, "save_draft", Some(draft), Some(40), &payload, None)
+        })
+        .await
+        .unwrap();
+    for (before, state) in [(0, "pending"), (MAX_REFUSALS - 1, "failed")] {
+        try_again(&ctx, &config, &mock, save, before).await;
+        assert_eq!(action(&ctx, save).await.0, state);
+    }
+    assert_eq!(destroyed(&mock), [json!("E1")]);
+
+    run_sync(&ctx, &config, &mock.connected).await.unwrap();
+    assert!(!mock.calls("Email/changes").is_empty());
+    let kept = ctx
+        .db
+        .read(move |conn| repo::messages::get_row(conn, draft))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(kept.jmap_id, None);
+    assert_eq!(
+        folder_role_of(&ctx, draft).await.as_deref(),
+        Some(roles::DRAFTS)
+    );
+    mock.task.abort();
+}
+
 #[tokio::test]
 async fn marking_a_mailbox_read_leaves_what_the_server_turns_down() {
     let server = MockJmap {

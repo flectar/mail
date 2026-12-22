@@ -606,6 +606,15 @@ pub fn set_jmap_remote(
     Ok(())
 }
 
+/// Forget the Email of a message the server no longer has.
+pub fn forget_jmap_remote(conn: &Connection, id: i64) -> Result<()> {
+    conn.execute(
+        "UPDATE messages SET jmap_id = NULL, jmap_blob_id = NULL WHERE id = ?1",
+        params![id],
+    )?;
+    Ok(())
+}
+
 pub fn insert(conn: &Connection, m: &NewMessage, thread_id: i64) -> Result<i64> {
     // The body may arrive later; until then the subject and preview are
     // all there is to read, and storing the body reads it again.
