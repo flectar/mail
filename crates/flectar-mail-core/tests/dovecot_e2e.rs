@@ -324,8 +324,7 @@ async fn full_sync_triage_and_search() {
         target: ActionTarget::Threads(vec![alice_id]),
         params: Some(ActionParams {
             wake_at: Some(now_ms() + 3_600_000),
-            target_folder_id: None,
-            label_id: None,
+            ..Default::default()
         }),
     })
     .await

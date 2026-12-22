@@ -3066,6 +3066,9 @@ impl ActionKind {
 pub struct ActionParams {
     pub wake_at: Option<i64>,
     pub target_folder_id: Option<i64>,
+    /// The folder whose list a move was made from, which a JMAP message in
+    /// several leaves. Without one, it leaves the folder it is at home in.
+    pub source_folder_id: Option<i64>,
     pub label_id: Option<i64>,
 }
 

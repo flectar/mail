@@ -286,9 +286,8 @@ impl Core {
                 },
                 target: ActionTarget::Messages(message_ids),
                 params: Some(ActionParams {
-                    wake_at: None,
-                    target_folder_id: None,
                     label_id: Some(label_id),
+                    ..Default::default()
                 }),
             })
             .await?;
@@ -1105,9 +1104,8 @@ mod tests {
             kind: ActionKind::AddLabel,
             target: ActionTarget::Messages(vec![message_id]),
             params: Some(ActionParams {
-                wake_at: None,
-                target_folder_id: None,
                 label_id: Some(7),
+                ..Default::default()
             }),
         })
         .await

@@ -125,7 +125,7 @@ impl Operation {
             Self::EmptyTrash(_) => false,
             // Snoozed mail leaves the inbox; unsnoozed mail leaves Snoozed.
             Self::Snooze(_) => true,
-            Self::Drop(MailDropDestination::Folder(_)) => true,
+            Self::Drop(MailDropDestination::Folder { .. }) => true,
             Self::Drop(MailDropDestination::Action(a)) => Self::Action((*a).into()).moves(),
             _ => false,
         }
@@ -149,7 +149,14 @@ impl Operation {
         Some(match self {
             Self::Action(action) => (ActionKind::parse(action)?, None),
             Self::Drop(MailDropDestination::Action(action)) => (ActionKind::parse(action)?, None),
-            Self::Drop(MailDropDestination::Folder(id)) => (ActionKind::Move, folder(id)),
+            Self::Drop(MailDropDestination::Folder { id, from }) => {
+                let params = ActionParams {
+                    target_folder_id: Some(*id),
+                    source_folder_id: *from,
+                    ..ActionParams::default()
+                };
+                (ActionKind::Move, Some(params))
+            }
             Self::Copy {
                 folder_id,
                 other_account: false,
@@ -168,7 +175,7 @@ impl Operation {
         let action = match self {
             Self::Action(action) => action.as_str(),
             Self::Drop(MailDropDestination::Action(action)) => *action,
-            Self::Drop(MailDropDestination::Folder(_)) => return Some("move"),
+            Self::Drop(MailDropDestination::Folder { .. }) => return Some("move"),
             _ => return None,
         };
         match action {
@@ -619,10 +626,7 @@ async fn check_sends(
             operation
                 .core_action()
                 .filter(|(kind, _)| kind.keeps_waiting_mail_out())
-                .map(|(kind, params)| {
-                    let folder = params.and_then(|params| params.target_folder_id);
-                    (kind, *target, folder)
-                })
+                .map(|(kind, params)| (kind, *target, params))
         })
         .collect();
     let emptied: Vec<_> = operations
@@ -1228,7 +1232,11 @@ mod tests {
         };
         let moved = collect_results(
             1,
-            vec![(0, message, Operation::Drop(MailDropDestination::Folder(9)))],
+            vec![(
+                0,
+                message,
+                Operation::Drop(MailDropDestination::Folder { id: 9, from: None }),
+            )],
             queued,
         )
         .await;
@@ -1297,9 +1305,16 @@ mod tests {
                 None,
             ),
             (
-                Operation::Drop(MailDropDestination::Folder(9)),
+                Operation::Drop(MailDropDestination::Folder {
+                    id: 9,
+                    from: Some(3),
+                }),
                 ActionKind::Move,
-                folder(9),
+                Some(ActionParams {
+                    target_folder_id: Some(9),
+                    source_folder_id: Some(3),
+                    ..ActionParams::default()
+                }),
             ),
             (copy(false), ActionKind::Copy, folder(9)),
             (Operation::Label(7, true), ActionKind::AddLabel, label(7)),
