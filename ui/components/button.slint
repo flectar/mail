@@ -18,6 +18,9 @@ export component Button inherits Rectangle {
     in property <bool> primary: false;
     in property <bool> destructive: false;
     in property <bool> selected: false;
+    // In a dialog that takes the keys itself, Return presses the `chosen`
+    // button.
+    in property <bool> chosen: false;
     // A button that is on or off, such as one of a set of choices: it
     // reads as checked while selected.
     in property <bool> checkable: false;
@@ -69,6 +72,7 @@ export component Button inherits Rectangle {
         primary: root.primary;
         destructive: root.destructive;
         selected: root.selected;
+        chosen: root.chosen;
         enabled: root.enabled;
         hovered: button-area.has-hover && root.enabled;
         pressed: button-area.pressed;

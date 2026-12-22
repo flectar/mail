@@ -175,8 +175,8 @@ export component ConfirmationDialog inherits Rectangle {
                     GridLayout {
                         height: root.stacked ? (root.has-alternative ? 118px : 76px) : 34px;
                         spacing: 8px;
-                        Button { row: 0; col: 0; height: LayoutMetrics.medium-control-height; text: root.cancel-label; label-overflow: elide; selected: root.chosen == 0; clicked => { root.cancel(); } }
-                        if root.has-alternative : Button { row: root.stacked ? 1 : 0; col: root.stacked ? 0 : 1; height: LayoutMetrics.medium-control-height; text: root.alternative-label; label-overflow: elide; selected: root.chosen == 1; clicked => { root.confirm-alternative(); } }
+                        Button { row: 0; col: 0; height: LayoutMetrics.medium-control-height; text: root.cancel-label; label-overflow: elide; chosen: root.chosen == 0; clicked => { root.cancel(); } }
+                        if root.has-alternative : Button { row: root.stacked ? 1 : 0; col: root.stacked ? 0 : 1; height: LayoutMetrics.medium-control-height; text: root.alternative-label; label-overflow: elide; chosen: root.chosen == 1; clicked => { root.confirm-alternative(); } }
                         Button { row: root.stacked ? (root.has-alternative ? 2 : 1) : 0; col: root.stacked ? 0 : (root.has-alternative ? 2 : 1); height: LayoutMetrics.medium-control-height; text: root.confirm-label; label-overflow: elide; destructive: root.destructive; primary: !root.destructive; clicked => { root.confirm(); } }
                     }
                 }
