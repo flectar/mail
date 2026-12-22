@@ -1653,6 +1653,79 @@ for name in {ios_release.LICENSE_FILES!r}:
             self.assertNotEqual(result.returncode, 0)
             self.assertIn("is not named", result.stderr)
 
+    def test_macos_disk_image_waits_while_it_is_in_use(self):
+        # Run the real script with a stand-in hdiutil that fails with the
+        # messages planned for each command, then works.
+        busy = "hdiutil: create failed - Resource busy"
+        locked = (
+            'hdiutil: verify: unable to recognize "Mail.dmg" as a disk image. (Resource temporarily unavailable)\n'
+            "hdiutil: verify failed - Resource temporarily unavailable"
+        )
+        broken = "hdiutil: verify failed - image not recognized"
+        full = "hdiutil: create failed - No space left on device"
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            tools = root / "bin"
+            tools.mkdir()
+            calls = root / "calls"
+            plan = root / "plan.json"
+            (tools / "ditto").write_text('#!/usr/bin/env bash\ncp -R "$1" "$2"\n')
+            (tools / "sleep").write_text(f'#!/usr/bin/env bash\necho "sleep $*" >> {str(calls)!r}\n')
+            (tools / "hdiutil").write_text(
+                "#!/usr/bin/env python3\n"
+                "import json, pathlib, sys\n"
+                f"calls, plan = pathlib.Path({str(calls)!r}), pathlib.Path({str(plan)!r})\n"
+                "with calls.open('a') as log:\n"
+                "    log.write(sys.argv[1] + '\\n')\n"
+                "failures = json.loads(plan.read_text())\n"
+                "if failures.get(sys.argv[1]):\n"
+                "    message = failures[sys.argv[1]].pop(0)\n"
+                "    plan.write_text(json.dumps(failures))\n"
+                "    print(message, file=sys.stderr)\n"
+                "    sys.exit(7)\n"
+                "if sys.argv[1] == 'create':\n"
+                "    pathlib.Path(sys.argv[-1]).write_bytes(b'disk image')\n"
+            )
+            for tool in tools.iterdir():
+                tool.chmod(0o755)
+            app = root / "Flectar Mail.app"
+            app.mkdir()
+
+            def run(**failures):
+                calls.write_text("")
+                plan.write_text(json.dumps(failures))
+                result = subprocess.run(
+                    ["bash", str(SCRIPTS / "macos-disk-image.sh"), str(app), str(root / "Mail.dmg")],
+                    env={**os.environ, "PATH": f"{tools}:{os.environ['PATH']}"}, capture_output=True, text=True,
+                )
+                return result, calls.read_text().splitlines()
+
+            again = ["sleep 3"]
+            with self.subTest("in use at first"):
+                result, log = run(create=[busy], verify=[locked, locked])
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(log, ["create", *again, "create", "verify", *again, "verify", *again, "verify"])
+                self.assertIn(busy, result.stderr)
+                self.assertIn(locked, result.stderr)
+                self.assertEqual(result.stderr.count("Trying hdiutil create again"), 1)
+                self.assertEqual(result.stderr.count("Trying hdiutil verify again"), 2)
+            for command, message, before in (("create", busy, []), ("verify", locked, ["create"])):
+                with self.subTest("in use for good", command=command):
+                    result, log = run(**{command: [message] * 50})
+                    self.assertEqual(result.returncode, 7)
+                    self.assertEqual(log, [*before, *[command, *again] * 9, command])
+            # Another error ends it at once, also after a wait.
+            for command, message, error, before in (
+                ("create", busy, full, []), ("verify", locked, broken, ["create"]),
+            ):
+                with self.subTest("another error", command=command):
+                    result, log = run(**{command: [error]})
+                    self.assertEqual((result.returncode, log), (7, [*before, command]))
+                    self.assertNotIn("again", result.stderr)
+                    result, log = run(**{command: [message, error]})
+                    self.assertEqual((result.returncode, log), (7, [*before, command, *again, command]))
+                    self.assertIn(error, result.stderr)
+
     def test_macos_app_quarantines_the_files_it_creates(self):
         # Gatekeeper only checks files that carry the quarantine attribute, so
         # macOS has to quarantine what the app saves: attachments, files from
