@@ -118,6 +118,7 @@ pub(crate) const SYNCED_PREFERENCES: &[&str] = &[
     "firstWeekday",
     "undoSendSeconds",
     "loadRemoteImages",
+    "remoteImageSenders",
     "removeLinkTracking",
     "markRead",
     "messageView",
@@ -755,10 +756,7 @@ pub(crate) fn apply(
                     .get(&id)
                     .filter(|before| before.collection == next.collection)
                     .map(|before| &before.body);
-                let mut body = super::merge::merge(base, &local.body, &next.body, false);
-                if next.collection == SCHEDULED {
-                    super::scheduled::settle(base, &local.body, &next.body, &mut body);
-                }
+                let body = super::merge::body(base, local, next, false);
                 let merged = Entry {
                     collection: next.collection.clone(),
                     schema: next.schema,
@@ -3593,6 +3591,102 @@ mod tests {
                 "macos": {"reply": [["Control", "y"]]},
             })
         );
+    }
+
+    #[test]
+    fn remote_image_revocation_survives_an_unrelated_grant() {
+        use crate::remote_images::RemoteImageRule;
+        let conn = testutil::conn();
+        let id = [7; 16];
+        let key = "remoteImageSenders";
+        let mut names = Names::default();
+        names.insert(pref_name(key), id);
+        let save = |addresses: &[&str]| {
+            let mut settings = Settings::default();
+            for address in addresses {
+                let rule = RemoteImageRule::parse(address).unwrap();
+                assert!(settings.remote_image_senders.extend(&[rule]));
+            }
+            repo::settings::set(&conn, &settings).unwrap();
+            snapshot(&conn, &names, &BTreeMap::new(), ([1; 16], json!({}))).unwrap()
+        };
+        let base = save(&["shop.example"]);
+        let removed = save(&[]);
+        let added = save(&["shop.example", "a@news.example"]);
+        assert_eq!(removed[&id].body["value"], json!({}));
+        for newer in [true, false] {
+            let merged =
+                super::super::merge::body(Some(&base[&id].body), &removed[&id], &added[&id], newer);
+            assert_eq!(merged["value"], json!({"a@news.example": true}));
+        }
+        // The user removed the last entry while a sync was in flight.
+        save(&[]);
+        let incoming = Incoming {
+            previous: Some(base[&id].clone()),
+            next: Some(added[&id].clone()),
+        };
+        let applied = apply(
+            &conn,
+            &BTreeMap::from([(id, incoming)]),
+            &BTreeMap::new(),
+            &base,
+            &removed,
+        )
+        .unwrap();
+        assert!(applied.settings_changed);
+        let rules = repo::settings::get(&conn).unwrap().remote_image_senders;
+        assert_eq!(json!(rules), json!({"a@news.example": true}));
+    }
+
+    #[test]
+    fn remote_image_sync_keeps_individual_addresses_at_shared_domains() {
+        let conn = testutil::conn();
+        let incoming = entry(
+            PREF,
+            json!({
+                "key": "remoteImageSenders",
+                "value": {"gmail.com": true, "news@gmail.com": true, "shop.example": true}
+            }),
+        );
+        apply_incoming(
+            &conn,
+            [7; 16],
+            Incoming {
+                previous: None,
+                next: Some(incoming),
+            },
+        );
+        let rules = repo::settings::get(&conn).unwrap().remote_image_senders;
+        assert_eq!(
+            json!(rules),
+            json!({"news@gmail.com": true, "shop.example": true})
+        );
+    }
+
+    #[test]
+    fn remote_image_merges_fit_a_single_record_even_at_capacity() {
+        use crate::remote_images::MAX_RULES;
+        let full = |prefix| {
+            let mut keys = Map::new();
+            for n in 0..MAX_RULES {
+                keys.insert(
+                    format!(
+                        "{prefix}{n}@{}.{}.{}.example",
+                        "a".repeat(62),
+                        "b".repeat(62),
+                        "c".repeat(62)
+                    ),
+                    json!(true),
+                );
+            }
+            entry(PREF, json!({"key": "remoteImageSenders", "value": keys}))
+        };
+        let a = full("a");
+        let b = full("b");
+        let merged = super::super::merge::body(None, &a, &b, true);
+        assert_eq!(merged, super::super::merge::body(None, &b, &a, false));
+        assert_eq!(merged["value"].as_object().unwrap().len(), MAX_RULES);
+        assert!(serde_json::to_vec(&merged).unwrap().len() < MAX_BODY_BYTES);
     }
 
     /// Apply `incoming` as a run would, with nothing edited here meanwhile.

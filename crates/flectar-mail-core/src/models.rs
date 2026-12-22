@@ -2303,6 +2303,10 @@ pub struct MessageDetail {
     /// For a message one sent, the read receipts that came back for it,
     /// earliest first.
     pub returned_receipts: Vec<ReturnedReceipt>,
+    /// Its body shows messages it carries below its own text, such as a
+    /// forward sent as an attachment or the messages of a digest (#455,
+    /// #257). Their senders wrote those, not its own.
+    pub shows_messages_inside: bool,
 }
 
 /// A read receipt a received message asks for (RFC 8098), which this client
@@ -4413,6 +4417,9 @@ pub struct Settings {
     pub link_password: bool,
     #[serde(default)]
     pub load_remote_images: bool,
+    /// Exceptions to blocking remote images, shared by all accounts.
+    #[serde(default)]
+    pub remote_image_senders: crate::remote_images::RemoteImageRules,
     /// When an unread message the user opens counts as read.
     #[serde(default)]
     pub mark_read: MarkRead,
@@ -4916,6 +4923,7 @@ impl Default for Settings {
             link_expiry_days: default_link_expiry_days(),
             link_password: false,
             load_remote_images: false,
+            remote_image_senders: Default::default(),
             mark_read: MarkRead::Immediately,
             message_view: MessageView::Original,
             plain_text_fixed_width: default_plain_text_fixed_width(),
@@ -5519,6 +5527,7 @@ mod tests {
         assert!(s.auto_advance);
         assert!(s.auto_labels_enabled);
         assert!(s.signature_list.is_empty());
+        assert!(s.remote_image_senders.is_empty());
         // Nothing is preset for AI: no server, no model.
         assert_eq!(s.ai, AiSettings::default());
         assert!(!s.ai.ready());

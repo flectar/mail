@@ -707,10 +707,7 @@ impl Store for RunStore {
                         .as_ref()
                         .filter(|base| base.collection == remote.collection)
                         .map(|base| &base.body);
-                    let mut body = merge::merge(base_body, &local.body, &remote.body, remote_newer);
-                    if remote.collection == super::collections::SCHEDULED {
-                        super::scheduled::settle(base_body, &local.body, &remote.body, &mut body);
-                    }
+                    let body = merge::body(base_body, &local, remote, remote_newer);
                     if body == remote.body {
                         self.outbox.remove(&id);
                         self.take(id, base_entry, Some(remote.clone()));
