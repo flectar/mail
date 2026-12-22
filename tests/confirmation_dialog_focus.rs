@@ -28,7 +28,7 @@ slint::slint! {
         in property <string> alternative;
         in property <bool> alternative-first;
         preferred-width: 400px;
-        preferred-height: 300px;
+        preferred-height: 480px;
 
         if root.open : ConfirmationDialog {
             width: parent.width;
@@ -47,7 +47,8 @@ slint::slint! {
 }
 
 const WIDTH: usize = 400;
-const HEIGHT: usize = 300;
+// Tall enough for the whole stack of three, which a shorter window scrolls.
+const HEIGHT: usize = 480;
 
 struct Headless(Rc<MinimalSoftwareWindow>);
 
