@@ -616,24 +616,37 @@ devices, where they open once the Outlook account is signed in there.
 ### JMAP shared mailboxes
 
 A JMAP server can share other mail accounts with yours, such as a team's
-address that Stalwart shares with the members of a group. Flectar Mail adds
-them by itself: each time it reads the JMAP account's session from the server,
-every mailbox shared with it gets a card and a place in the sidebar like any
-other account, and one the server no longer shares, or deleted, goes with its
-mail on this device. A new share shows at one of the account's next checks of
-its mail, as Flectar Mail reads the session again whenever the server says it
-changed, and after 15 minutes otherwise. The mailbox opens with the JMAP
-account's password and keeps none of its own, and its mail, folders and sent
-mail stay apart from the account's own. Flectar Mail opens a shared mailbox the
-server lets the account change and send from, not one shared for reading only.
-It takes the address the server lets you send from there, which is usually the
-one the server names it by. Only its mail opens here, not the calendars or
-address books of its account on the server.
+address that Stalwart shares with the members of a group, or some folders of
+another person's mail. Flectar Mail adds them by itself: each time it reads the
+JMAP account's session from the server, every mailbox shared with it gets a
+card and a place in the sidebar like any other account, and one the server no
+longer shares, or deleted, goes with its mail on this device. A new share shows
+at one of the account's next checks of its mail, as Flectar Mail reads the
+session again whenever the server says it changed, and after 15 minutes
+otherwise. The mailbox opens with the JMAP account's password and keeps none of
+its own, and its mail, folders and sent mail stay apart from the account's own.
+It takes the address the server lets you send from there, or else the name the
+server gives it. Only its mail opens here, not the calendars or address books
+of its account on the server.
+
+The server decides what you can do in each folder of a shared mailbox, and
+Flectar Mail offers only that. Where a folder lets you read its mail and no
+more, you can still copy a message elsewhere, reply to it and forward it, and
+dragging it to another folder makes a copy. When you select several messages,
+an action changes the ones that allow it and a notice says that others stayed
+as they were. A shared mailbox in which you can only read shows **Read-only**
+on its card. Opening a message marks it read only where the server lets you
+mark it, and some servers keep one read state for everyone who shares the
+folder.
+
+When the server doesn't let you send from a shared mailbox, it isn't among the
+sender addresses. Replies to its mail go from the account the mail was
+addressed to, or else from the account the mailbox opens with.
 
 A shared mailbox you remove isn't added again by itself. To bring it back,
 choose **Add…** next to **Shared mailboxes** on the JMAP account's card, or
-**Add shared mailbox…** in its menu in the sidebar, and type an address you
-send from in it. When the server shares no mailbox at that address, Flectar
+**Add shared mailbox…** in its menu in the sidebar, and type its address or
+the name the server gives it. When the server shares no such mailbox, Flectar
 Mail lists the ones it does share.
 
 **Edit** on the shared mailbox's card edits the JMAP account it opens with: a

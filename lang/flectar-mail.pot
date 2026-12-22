@@ -173,6 +173,7 @@ msgstr ""
 
 #: ui/address-books.slint
 #: ui/calendars.slint
+#: ui/dialogs/settings-dialog.slint
 #: ui/views/contacts-view.slint
 msgid "Read-only"
 msgstr ""
@@ -2422,12 +2423,6 @@ msgid ""
 msgstr ""
 
 #: ui/app.slint
-msgid ""
-"The server shares {} with this account but doesn't let it send from that "
-"mailbox. Ask the server's administrator to allow sending from it."
-msgstr ""
-
-#: ui/app.slint
 msgid "Connect an account before creating a backup."
 msgstr ""
 
@@ -3042,6 +3037,14 @@ msgstr ""
 
 #: ui/app.slint
 msgid "Message action failed: message is no longer available"
+msgstr ""
+
+#: ui/app.slint
+msgid "You don't have permission to change this mail."
+msgstr ""
+
+#: ui/app.slint
+msgid "You don't have permission to change some of this mail."
 msgstr ""
 
 #: ui/app.slint
@@ -15435,6 +15438,10 @@ msgid "Remove all…"
 msgstr ""
 
 #: ui/shared-mailboxes.slint
+msgid "Email address or name"
+msgstr ""
+
+#: ui/shared-mailboxes.slint
 msgid ""
 "Open a mailbox your organization shares with you, such as a team's address. "
 "It signs in with this account."
@@ -15448,8 +15455,9 @@ msgstr ""
 
 #: ui/shared-mailboxes.slint
 msgid ""
-"Type the address your server shares the mailbox under, such as a team's. The "
-"server must let this account change it and send from it."
+"Type the address or name your server shares the mailbox under, such as a "
+"team's. The server decides what you can change in it and whether you can "
+"send from it."
 msgstr ""
 
 #: ui/shared-mailboxes.slint

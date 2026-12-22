@@ -488,8 +488,11 @@ export struct AccountRow {
     incoming_port: string,
     smtp_host: string,
     smtp_port: string,
-    // An IMAP or POP3 account with no SMTP server, which only receives mail.
+    // An account that only receives mail: IMAP or POP3 with no SMTP server,
+    // or a shared mailbox its server doesn't let this account send from.
     receive_only: bool,
+    // A shared mailbox whose folders its server lets this account only read.
+    read_only: bool,
     // How the incoming and SMTP servers are signed in to, as "automatic",
     // "plain" or "login", and for SMTP also "none".
     incoming_login: string,

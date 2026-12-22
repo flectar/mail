@@ -88,6 +88,7 @@ def event_defaults:
     | .server_timeout = (.server_timeout // "30")
     | .download = (.download // "messages")
     | .receive_only = (.receive_only // false)
+    | .read_only = (.read_only // false)
     | .incoming_login = (.incoming_login // "automatic")
     | .smtp_login = (.smtp_login // "automatic")
     | .smtp_username = (.smtp_username // "")
