@@ -96,7 +96,7 @@ impl From<Error> for crate::error::CoreError {
 /// The UUIDv5 (RFC 9562 section 5.5) of `name` in the mapping's
 /// namespace, which both servers use as the key of a participant, link,
 /// location or virtual location converted from a property without JSID.
-fn uuid5(name: &str) -> String {
+pub(crate) fn uuid5(name: &str) -> String {
     let mut context = ring::digest::Context::new(&ring::digest::SHA1_FOR_LEGACY_USE_ONLY);
     context.update(&NAMESPACE);
     context.update(name.as_bytes());

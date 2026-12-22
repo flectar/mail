@@ -284,6 +284,7 @@ pub(crate) fn calendar_sources(calendars: Vec<Calendar>) -> Vec<LocalCalendarSou
                 CalendarConnectionKind::Microsoft => "microsoft",
                 CalendarConnectionKind::Generic => "generic",
                 CalendarConnectionKind::Jmap => "jmap",
+                CalendarConnectionKind::Exchange => "exchange",
             },
             name: calendar.display_name.unwrap_or_default(),
             color: calendar.color.unwrap_or_default(),

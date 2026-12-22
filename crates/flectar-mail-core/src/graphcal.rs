@@ -1003,7 +1003,7 @@ fn third_party_uid(ical_uid: &str) -> Option<String> {
 /// invitation carried, or, for a meeting made in Exchange, Exchange's id for
 /// the series, which is the occurrence's with its date left out
 /// (PidLidCleanGlobalObjectId, MS-OXOCAL 2.2.1.28).
-fn series_uid(ical_uid: &str) -> String {
+pub(crate) fn series_uid(ical_uid: &str) -> String {
     if let Some(uid) = third_party_uid(ical_uid) {
         return uid;
     }
@@ -1017,7 +1017,7 @@ fn series_uid(ical_uid: &str) -> String {
     format!("{}00000000{}", &ical_uid[..32], &ical_uid[40..]).to_ascii_uppercase()
 }
 
-fn hex(bytes: &[u8]) -> String {
+pub(crate) fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02X}")).collect()
 }
 

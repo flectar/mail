@@ -5100,6 +5100,9 @@ pub enum CalendarConnectionKind {
     /// A JMAP account's server, which offers its calendars
     /// (draft-ietf-jmap-calendars). It comes and goes with that offer.
     Jmap,
+    /// An Exchange account's mailbox, whose calendars sync over Exchange Web
+    /// Services as its mail does (#809). It comes and goes with the account.
+    Exchange,
 }
 
 impl CalendarConnectionKind {
@@ -5109,6 +5112,7 @@ impl CalendarConnectionKind {
             Self::Generic => "generic",
             Self::Microsoft => "microsoft",
             Self::Jmap => "jmap",
+            Self::Exchange => "exchange",
         }
     }
 
@@ -5118,6 +5122,7 @@ impl CalendarConnectionKind {
             "generic" => Some(Self::Generic),
             "microsoft" => Some(Self::Microsoft),
             "jmap" => Some(Self::Jmap),
+            "exchange" => Some(Self::Exchange),
             _ => None,
         }
     }

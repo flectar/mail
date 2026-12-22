@@ -173,6 +173,9 @@ CREATE INDEX idx_calendar_actions_due
         "migrations/calendar_019_jmap_calendar_switch.sql"
     )),
     Migration::Rows(super::repo::calendar::reread_plain_descriptions),
+    Migration::TableRebuild(include_str!(
+        "migrations/calendar_020_exchange_calendars.sql"
+    )),
 ];
 pub const LATEST_VERSION: i64 = MIGRATIONS.len() as i64;
 
