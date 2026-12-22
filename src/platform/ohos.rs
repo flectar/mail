@@ -58,12 +58,34 @@ pub fn set_app_active(active: bool) {
             crate::notifications::app_became_active();
             let _ = slint::invoke_from_event_loop(crate::notifications::ui::came_to_front);
         }
+    } else {
+        #[cfg(background_checks)]
+        crate::notifications::app_left_the_front();
     }
 }
 
 /// Whether the app is in front of the user.
 pub(crate) fn app_is_active() -> bool {
     ACTIVE.load(Ordering::Relaxed)
+}
+
+/// Whether the app may check for new mail in the background. The host
+/// schedules the check through WorkScheduler; the user can turn it off in
+/// Settings, which the shared dispatcher reports through
+/// `checks_wanted`.
+#[cfg(background_checks)]
+pub(crate) fn background_refresh() -> super::BackgroundRefresh {
+    super::BackgroundRefresh::On
+}
+
+#[cfg(background_checks)]
+pub(crate) fn open_app_settings() {}
+
+/// Keep the mail store open for a button's action to reach the server, as
+/// Android does with its background engine.
+#[cfg(background_engine)]
+pub(crate) fn stay_awake() -> crate::notifications::engine::Hold {
+    crate::notifications::engine::hold()
 }
 
 /// OpenHarmony has no spell checker for apps.
@@ -166,6 +188,20 @@ pub fn configure_email_fonts(fonts: super::EmailFonts) {
 
 pub(crate) fn email_fonts() -> Option<&'static super::EmailFonts> {
     EMAIL_FONTS.get()
+}
+
+/// Whether this form factor offers the system's installed fonts by name. The
+/// 2in1 desktop lists them; the host sets this before the application starts.
+static LISTS_INSTALLED_FONTS: AtomicBool = AtomicBool::new(false);
+
+/// Say whether this device lists its installed fonts (2in1), before the
+/// application starts.
+pub fn configure_installed_fonts(offered: bool) {
+    LISTS_INSTALLED_FONTS.store(offered, Ordering::Relaxed);
+}
+
+pub(crate) fn lists_installed_fonts() -> bool {
+    LISTS_INSTALLED_FONTS.load(Ordering::Relaxed)
 }
 
 /// Google sign-in here names its OAuth client by client ID, whatever key

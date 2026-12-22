@@ -231,6 +231,7 @@ export global I18n {
     pure callback ui-message-actions(string, string, string, string) -> string;
     pure callback ui-message-compose(string, string, string, string) -> string;
     pure callback ui-message-oauth(string, string, string, string) -> string;
+    pure callback ui-message-files(string, string, string, string) -> string;
 
     date-month(month, form) => {
         if (form == "abbreviated") {
@@ -402,6 +403,8 @@ export global I18n {
         if (compose != "") { return compose; }
         let oauth = root.ui-message-oauth(key, argument, second-argument, third-argument);
         if (oauth != "") { return oauth; }
+        let files = root.ui-message-files(key, argument, second-argument, third-argument);
+        if (files != "") { return files; }
         return @tr("An unexpected interface message occurred.");
     }
 
@@ -1105,6 +1108,7 @@ export global I18n {
         if (key == "No Exchange server was found for {}. Enter its server address.") { return @tr("No Exchange server was found for {}. Enter its server address.", argument); }
         if (key == "Autodiscover signs in with your password. Enter it to find the Exchange server.") { return @tr("Autodiscover signs in with your password. Enter it to find the Exchange server."); }
         if (key == "Finding your organization's sign-in page…") { return @tr("Finding your organization's sign-in page…"); }
+        if (key == "Signing in as {}…") { return @tr("Signing in as {}…", argument); }
         if (key == "Complete sign-in in your browser, or choose Cancel here. If the sign-in page shows an error, your organization's administrator may need to set up Flectar Mail first.") { return @tr("Complete sign-in in your browser, or choose Cancel here. If the sign-in page shows an error, your organization's administrator may need to set up Flectar Mail first."); }
         if (key == "Certificate imported. Connect to verify the server.") { return @tr("Certificate imported. Connect to verify the server."); }
         if (key == "Could not load account preferences: {}") { return @tr("Could not load account preferences: {}", argument); }
@@ -1160,6 +1164,56 @@ export global I18n {
         if (key == "Mail pagination failed: {}") { return @tr("Mail pagination failed: {}", argument); }
         if (key == "Could not mark message as read: {}") { return @tr("Could not mark message as read: {}", argument); }
         if (key == "Loading message…") { return @tr("Loading message…"); }
+        return "";
+    }
+
+    // Files (src/files_controller.rs), and the previews it shares with Mail
+    // (src/document_preview.rs). Its "All accounts", "Folder created.",
+    // "From: {}" and "Subject: {}" are the ones above.
+    ui-message-files(key, argument, second-argument, third-argument) => {
+        if (key == "Uploading · {} of {}") { return @tr("a file's transfer, then how much of it is done" => "Uploading · {} of {}", argument, second-argument); }
+        if (key == "Uploading · {}") { return @tr("a file's transfer, then how much of it is done" => "Uploading · {}", argument); }
+        if (key == "Downloading · {} of {}") { return @tr("a file's transfer, then how much of it is done" => "Downloading · {} of {}", argument, second-argument); }
+        if (key == "Downloading · {}") { return @tr("a file's transfer, then how much of it is done" => "Downloading · {}", argument); }
+        if (key == "Copying · {} of {}") { return @tr("a file's transfer, then how much of it is done" => "Copying · {} of {}", argument, second-argument); }
+        if (key == "Copying · {}") { return @tr("a file's transfer, then how much of it is done" => "Copying · {}", argument); }
+        if (key == "Working · {} of {}") { return @tr("a file's transfer, then how much of it is done" => "Working · {} of {}", argument, second-argument); }
+        if (key == "Working · {}") { return @tr("a file's transfer, then how much of it is done" => "Working · {}", argument); }
+        if (key == "{} attachments · synchronized mail") { return @tr("{n} attachment · synchronized mail" | "{n} attachments · synchronized mail" % round(argument.to-float())); }
+        if (key == "{} items · search covers this folder") { return @tr("{n} item · search covers this folder" | "{n} items · search covers this folder" % round(argument.to-float())); }
+        if (key == "{} items") { return @tr("{n} item" | "{n} items" % round(argument.to-float())); }
+        if (key == "Queued operation #{}. Reconnect and review it in Transfers.") { return @tr("Queued operation #{}. Reconnect and review it in Transfers.", argument); }
+        if (key == "Indexed {} cached text attachments. Text, JSON and XML up to 1 MiB are supported; other formats remain searchable by metadata.") { return @tr("Indexed {n} cached text attachment. Text, JSON and XML up to 1 MiB are supported; other formats remain searchable by metadata." | "Indexed {n} cached text attachments. Text, JSON and XML up to 1 MiB are supported; other formats remain searchable by metadata." % round(argument.to-float())); }
+        if (key == "Offline copy may now be removed when cache space is needed.") { return @tr("Offline copy may now be removed when cache space is needed."); }
+        if (key == "File is available offline.") { return @tr("File is available offline."); }
+        if (key == "File downloaded.") { return @tr("File downloaded."); }
+        if (key == "Export cancelled; the cached file is still available.") { return @tr("Export cancelled; the cached file is still available."); }
+        if (key == "File uploaded.") { return @tr("File uploaded."); }
+        if (key == "File selection cancelled.") { return @tr("File selection cancelled."); }
+        if (key == "File copied to the selected storage space.") { return @tr("File copied to the selected storage space."); }
+        if (key == "File updated.") { return @tr("File updated."); }
+        if (key == "Cancelled. Refresh storage before retrying; a server change may have completed.") { return @tr("Cancelled. Refresh storage before retrying; a server change may have completed."); }
+        if (key == "Mail is still starting. Try again shortly.") { return @tr("Mail is still starting. Try again shortly."); }
+        if (key == "Enter file sizes as whole bytes between 0 and 4294967295.") { return @tr("Enter file sizes as whole bytes between 0 and 4294967295."); }
+        if (key == "This file is too large to preview. Download it to view locally.") { return @tr("This file is too large to preview. Download it to view locally."); }
+        if (key == "This image is too large to preview. Download it to view locally.") { return @tr("This image is too large to preview. Download it to view locally."); }
+        if (key == "Preview is available for PDF, images and text files. Download this file to view it in a local application.") { return @tr("Preview is available for PDF, images and text files. Download this file to view it in a local application."); }
+        if (key == "No sharing notifications.") { return @tr("No sharing notifications."); }
+        if (key == "Access removed") { return @tr("a change to who may use a shared file" => "Access removed"); }
+        if (key == "Permissions updated") { return @tr("a change to who may use a shared file" => "Permissions updated"); }
+        if (key == "Available offline") { return @tr("an email attachment in Files" => "Available offline"); }
+        if (key == "Downloads on demand") { return @tr("an email attachment in Files" => "Downloads on demand"); }
+        if (key == "Created: {}") { return @tr("a stored file's details, then a date" => "Created: {}", argument); }
+        if (key == "Modified: {}") { return @tr("a stored file's details, then a date" => "Modified: {}", argument); }
+        if (key == "Accessed: {}") { return @tr("a stored file's details, then a date" => "Accessed: {}", argument); }
+        if (key == "Role: {}") { return @tr("a stored file's details, then the folder's role on the server, such as trash" => "Role: {}", argument); }
+        if (key == "Executable: Yes") { return @tr("a stored file's details" => "Executable: Yes"); }
+        if (key == "Executable: No") { return @tr("a stored file's details" => "Executable: No"); }
+        if (key == "Subscribed: Yes") { return @tr("a stored file's details" => "Subscribed: Yes"); }
+        if (key == "Subscribed: No") { return @tr("a stored file's details" => "Subscribed: No"); }
+        if (key == "Sharing:") { return @tr("a stored file's details, before who it is shared with" => "Sharing:"); }
+        if (key == "No sharing details returned") { return @tr("a stored file's details" => "No sharing details returned"); }
+        if (key == "WebDAV properties:") { return @tr("a stored file's details, before the properties its server keeps" => "WebDAV properties:"); }
         return "";
     }
 }
@@ -1329,6 +1383,7 @@ export component AppWindow inherits Window {
     callback send_trash_cancelled();
     callback set_email_checked(int, bool);
     callback set_all_emails_checked(bool);
+    callback check_email_range(int, int, int);
     callback toggle_mail_label(int, bool);
     callback save_mail_label(int, int, string, color, bool, int);
     callback delete_mail_label(int);
@@ -1398,6 +1453,9 @@ export component AppWindow inherits Window {
     // The account forms' Exchange account that signs in through its
     // organization's sign-in page (src/exchange_setup.rs).
     callback add_exchange_oauth_account();
+    // The same, signing in as the account this computer holds a Kerberos
+    // sign-in for.
+    callback add_exchange_device_account();
     callback suggest_account_settings(string);
     callback start_oauth(string);
     callback reauth_account(int);
@@ -2693,6 +2751,7 @@ export component AppWindow inherits Window {
             }
             set_email_checked(id, checked) => { root.set_email_checked(id, checked); }
             set_all_emails_checked(checked) => { root.set_all_emails_checked(checked); }
+            check_email_range(anchor, target, previous) => { root.check_email_range(anchor, target, previous); }
             toggle_mail_label(id, applied) => { root.toggle_mail_label(id, applied); }
             save_mail_label(id, account-id, name, color, global, parent-id) => {
                 root.save_mail_label(id, account-id, name, color, global, parent-id);
@@ -3214,6 +3273,7 @@ export component AppWindow inherits Window {
                 root.add_password_account(protocol, email, username, password, jmap-url, incoming-host, incoming-port, smtp-host, smtp-port);
             }
             add_exchange_oauth_account => { root.add_exchange_oauth_account(); }
+            add_exchange_device_account => { root.add_exchange_device_account(); }
             suggest_account_settings(email) => { root.suggest_account_settings(email); }
             start_oauth(provider) => { root.start_oauth(provider); }
             reauth_account(account-id) => { root.reauth_account(account-id); }
@@ -3801,6 +3861,7 @@ export component AppWindow inherits Window {
             root.add_password_account(protocol, email, username, password, jmap-url, incoming-host, incoming-port, smtp-host, smtp-port);
         }
         add-exchange-oauth-account => { root.add_exchange_oauth_account(); }
+        add-exchange-device-account => { root.add_exchange_device_account(); }
         suggest-account-settings(email) => { root.suggest_account_settings(email); }
         start-oauth(provider) => {
             root.connect_calendar_on_add = false;

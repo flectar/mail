@@ -3,8 +3,10 @@
 //! by searching their names, as the sender picker finds an address, and opens on the font in
 //! use.
 //!
-//! Desktops list them. Phones don't: Android's and iOS's fonts aren't files the composer
-//! reads, and HarmonyOS's are the system's own.
+//! Desktops and OpenHarmony's 2in1 form factor list them. Phones and tablets don't:
+//! Android's and iOS's fonts aren't files the composer reads, and OpenHarmony lists the
+//! system's fonts to apps only on PCs and 2-in-1 devices, though every device has them in
+//! `/system/fonts`.
 //!
 //! Listing them reads every font file's names, so it happens once. A compose editor loads the
 //! system's fonts anyway, and lists them from its own database when it's made. Without one,
@@ -28,6 +30,13 @@ fn cached_families() -> Option<Arc<[SharedString]>> {
 pub(crate) fn system_fonts() -> Database {
     let mut db = Database::new();
     db.load_system_fonts();
+    // OpenHarmony ships no Fontconfig, so fontdb's system scan finds
+    // nothing; load the platform font directory explicitly. Without it the
+    // composer falls back to the bundled UI font alone, which has no CJK
+    // coverage (typed Chinese renders as missing glyphs).
+    if let Some(fonts) = crate::platform::email_fonts() {
+        db.load_fonts_dir(fonts.dir);
+    }
     if cfg!(target_os = "macos") {
         remove_bitmap_only_monospace_fonts(&mut db);
     }
@@ -201,7 +210,7 @@ where
     T: ComponentHandle + 'static,
     for<'a> InstalledFonts<'a>: slint::Global<'a, T>,
 {
-    if !cfg!(desktop) {
+    if !crate::platform::lists_installed_fonts() {
         return;
     }
     let fonts = window.global::<InstalledFonts>();

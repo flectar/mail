@@ -135,6 +135,7 @@ const MIGRATIONS: &[Migration] = &[
     Migration::Plain(include_str!("migrations/108_graph_contacts.sql")),
     Migration::Plain(include_str!("migrations/109_pop3_retrieved_in.sql")),
     Migration::Plain(include_str!("migrations/110_gmail_history_threads.sql")),
+    Migration::TableRebuild(include_str!("migrations/111_device_sign_in.sql")),
 ];
 pub const LATEST_VERSION: i64 = MIGRATIONS.len() as i64;
 
@@ -2154,6 +2155,69 @@ mod tests {
             .unwrap();
         assert_eq!(recipient, "team@example.test");
         conn.prepare("SELECT * FROM directory_accounts").unwrap();
+    }
+
+    #[test]
+    fn device_sign_in_upgrade_keeps_accounts_and_takes_only_exchange_ones() {
+        let mut conn = staged(110);
+        seed_mail_graph(&conn);
+        conn.execute_batch(
+            "INSERT INTO pending_actions (account_id, kind, message_id, thread_id, payload, created_at)
+               VALUES (1, 'star', 1, 1, '{}', 1);
+             INSERT INTO accounts (
+                email, provider, auth_kind, mail_protocol, username, ews_url, incoming_host,
+                incoming_port, smtp_host, smtp_port, created_at, settings_json
+             ) VALUES
+                ('work@example.test', 'microsoft', 'oauth2', 'graph', 'me', '', '', 0, '', 0, 1, '{}'),
+                ('home@example.test', 'generic', 'oauth2', 'exchange', 'me', 'https://home.test/EWS/Exchange.asmx', '', 0, '', 0, 2, '{}');
+             CREATE TEMP TABLE old_accounts AS SELECT * FROM accounts;",
+        )
+        .unwrap();
+        let before = account_dependents(&conn);
+        upgrade_to(&mut conn, 111).unwrap();
+        assert_eq!(account_dependents(&conn), before);
+        assert_eq!(foreign_key_violations(&conn).unwrap(), 0);
+        let lost: i64 = conn
+            .query_row(
+                "SELECT count(*) FROM (SELECT * FROM old_accounts EXCEPT SELECT * FROM accounts)",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(lost, 0);
+        conn.prepare("SELECT * FROM directory_accounts").unwrap();
+        // A new account gets its sync id and contact learning state.
+        conn.execute(
+            "INSERT INTO accounts (
+                email, provider, auth_kind, mail_protocol, username, ews_url, incoming_host,
+                incoming_port, smtp_host, smtp_port, created_at, settings_json
+             ) VALUES ('ana@example.test', 'generic', 'device', 'exchange', 'ana@CORP.EXAMPLE.TEST',
+                       'https://mail.example.test/EWS/Exchange.asmx', '', 0, '', 0, 3, '{}')",
+            [],
+        )
+        .unwrap();
+        let (sync_id, learning): (Option<String>, i64) = conn
+            .query_row(
+                "SELECT a.sync_id, (SELECT count(*) FROM contact_learning_state s WHERE s.account_id = a.id)
+                 FROM accounts a WHERE a.email = 'ana@example.test'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(sync_id.map(|id| id.len()), Some(32));
+        assert_eq!(learning, 1);
+        assert!(
+            conn.execute(
+                "INSERT INTO accounts (
+                    email, provider, auth_kind, mail_protocol, username, incoming_host,
+                    incoming_port, smtp_host, smtp_port, created_at, settings_json
+                 ) VALUES ('bob@example.test', 'generic', 'device', 'imap', 'bob', 'h', 993,
+                           'h', 465, 4, '{}')",
+                [],
+            )
+            .is_err(),
+            "only Exchange accounts sign in with the computer's Kerberos"
+        );
     }
 
     #[test]
