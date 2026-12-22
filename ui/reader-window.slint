@@ -16,6 +16,7 @@ import { LinkWarningDialog } from "dialogs/link-warning-dialog.slint";
 import { LinkWarning } from "link-warning.slint";
 import { WhenDialog, WhenUi } from "dialogs/when-dialog.slint";
 import { BlockSender } from "block-sender.slint";
+import { RemoteImages, RemoteImageDialog } from "remote-images.slint";
 import { Unsubscribe } from "unsubscribe.slint";
 import { Icons } from "look.slint";
 
@@ -87,7 +88,7 @@ export component ReaderWindow inherits Window {
             if event.modifiers.control || event.modifiers.meta || event.modifiers.alt { return reject; }
             if event.text == Key.Escape && !EmailReader.find-open && !ReaderUi.has_selection
                 && !EmailReader.caret-mode && !ReaderUi.rendering_info_open && !root.trash-delete-open
-                && !MovePickerUi.open && !WhenUi.open && Unsubscribe.stage == "" && BlockSender.stage == ""
+                && !MovePickerUi.open && !WhenUi.open && Unsubscribe.stage == "" && BlockSender.stage == "" && !RemoteImages.choosing
                 && !MailAttachments.open && !AccountMailPreferences.reader-open {
                 root.request-close();
                 return accept;
@@ -155,6 +156,12 @@ export component ReaderWindow inherits Window {
     }
 
     if BlockSender.stage != "" : BlockSenderDialog {
+        width: parent.width;
+        height: parent.height;
+        z: 16000;
+    }
+
+    if RemoteImages.choosing : RemoteImageDialog {
         width: parent.width;
         height: parent.height;
         z: 16000;

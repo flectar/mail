@@ -685,19 +685,13 @@ pub(super) fn render_current(
         )
     };
 
-    let (selection_changed, allow_remote_images, checked_ids) = {
+    let (selection_changed, checked_ids) = {
         let mut state = state.borrow_mut();
         let selection_changed = state.rendered_id != selected_id;
         state.selected_id = selected_id;
         state.rendered_id = selected_id;
         state.checked_ids = state.checked_rows(&visible_ids);
-        let allow_remote_images = state.remote_images_enabled
-            || selected_id.is_some_and(|id| state.remote_images_override_id == Some(id));
-        (
-            selection_changed,
-            allow_remote_images,
-            state.checked_ids.clone(),
-        )
+        (selection_changed, state.checked_ids.clone())
     };
     let mut opened_from_cache = false;
     if selection_changed {
@@ -866,7 +860,6 @@ pub(super) fn render_current(
                     &favicon_icons,
                     &email_renderer,
                     use_wgpu,
-                    allow_remote_images,
                     using_core,
                 )
             }
@@ -934,6 +927,7 @@ pub(super) fn render_current(
         app.global::<ReaderUi>().set_selected_source("".into());
         app.global::<ReaderUi>().set_selected_text("".into());
         app.global::<ReaderUi>().set_has_selection(false);
+        app.global::<RemoteImages>().set_choosing(false);
         app.global::<ReaderUi>().set_remote_images_blocked(false);
         state.borrow().conversation_rows.set_vec(Vec::new());
         app.global::<ReaderUi>().set_selected_thread_index(0);
@@ -1003,7 +997,6 @@ fn show_selected(
     favicon_icons: &HashMap<String, FaviconImages>,
     email_renderer: &Rc<RefCell<GpuEmailRenderer>>,
     use_wgpu: bool,
-    allow_remote_images: bool,
     using_core: bool,
 ) -> Result<(), String> {
     if selection_changed {
@@ -1116,6 +1109,13 @@ fn show_selected(
     );
     reminder.set_open_due(display_email.reply_reminder_due);
     reminder.set_can_remind(sent_here);
+    let allow_remote_images = {
+        let state = state.borrow();
+        state.allow_remote_images(
+            &display_email,
+            state.kept.open.images_loaded(display_email.id),
+        )
+    };
     let applied = apply_email(
         &ReaderRef::main(app),
         display_email,
@@ -2805,6 +2805,7 @@ mod tests {
             body_pending: true,
             body_failure: String::new(),
             sender_verification: String::new(),
+            remote_image_sender: None,
             can_unsubscribe: false,
             can_block: false,
             sender_blocked: false,

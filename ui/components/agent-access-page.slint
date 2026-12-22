@@ -355,11 +355,12 @@ export component AgentAccessPage inherits VerticalLayout {
                             : @tr("Setup for the chosen app");
                     }
                 }
-                HorizontalLayout {
+                // Buttons that don't fit side by side wrap onto the next line.
+                FlexboxLayout {
                     spacing: 10px;
                     alignment: start;
                     Button {
-                        width: max(110px, self.content-width);
+                        min-width: max(110px, self.content-width);
                         height: LayoutMetrics.small-control-height;
                         text: @tr("Copy");
                         icon: Icons.copy;
@@ -371,7 +372,7 @@ export component AgentAccessPage inherits VerticalLayout {
                         }
                     }
                     if AgentAccess.install-label != "" : Button {
-                        width: max(150px, self.content-width);
+                        min-width: max(150px, self.content-width);
                         height: LayoutMetrics.small-control-height;
                         text: AgentAccess.install-label;
                         icon: Icons.external-link;
