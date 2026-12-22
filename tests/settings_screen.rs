@@ -4,7 +4,7 @@
 
 use flectar_mail::{
     AccountRow, AppWindow, CalendarDescription, CalendarEditorCalendars, CalendarEditorForm,
-    CalendarEditorTarget, EmailRow, InstalledFonts, MailListEntry, MailListNavigation,
+    CalendarEditorTarget, ComposerUi, EmailRow, InstalledFonts, MailListEntry, MailListNavigation,
     MailNavigationTarget, MotionSettings, SearchChoice, TabRow, TabsUi,
 };
 use i_slint_core::accessibility::{AccessibilityAction, AccessibleStringProperty};
@@ -485,6 +485,62 @@ fn the_event_editor_works_from_the_keyboard() {
 #[test]
 fn a_phones_event_editor_works_from_the_keyboard() {
     use_the_event_editor_from_the_keyboard(390, 844);
+}
+
+/// The names of the text fields shown.
+fn text_fields(app: &AppWindow) -> Vec<String> {
+    let inner = WindowInner::from_pub(app.window());
+    let mut names = Vec::new();
+    ItemRc::new_root(inner.component()).visit_descendants(|item| {
+        if item.is_visible() && item.accessible_role() == AccessibleRole::TextInput {
+            names.push(label(item));
+        }
+        ControlFlow::<()>::Continue(())
+    });
+    names
+}
+
+/// Screen readers name the search fields and the composer's fields as the
+/// window shows them.
+#[test]
+fn the_search_and_the_composer_name_their_text_fields() {
+    let (app, window) = window(1320, 800);
+    let draw = show(&window, &app);
+    for (view, name) in [
+        ("contacts", "Search contacts"),
+        ("files", "Search files"),
+        ("mail", "Search mail"),
+    ] {
+        app.set_active_view(view.into());
+        draw();
+        let fields = text_fields(&app);
+        assert!(fields.iter().any(|field| field == name), "{fields:?}");
+        assert!(!fields.contains(&String::new()), "{view}: {fields:?}");
+    }
+
+    let composer = app.global::<ComposerUi>();
+    composer.set_cc("sam@example.com".into());
+    composer.set_bcc("alex@example.com".into());
+    composer.set_open(true);
+    draw();
+    draw();
+    let fields = text_fields(&app);
+    for name in ["To", "Cc", "Bcc", "Subject", "Write your message…"] {
+        assert!(
+            fields.iter().any(|field| field == name),
+            "{name}: {fields:?}"
+        );
+    }
+    assert!(!fields.contains(&String::new()), "{fields:?}");
+
+    // The subject field holds a signature's name.
+    composer.set_mode("signature".into());
+    draw();
+    draw();
+    let fields = text_fields(&app);
+    assert!(fields.iter().any(|field| field == "Name"), "{fields:?}");
+    assert!(!fields.iter().any(|field| field == "Subject"), "{fields:?}");
+    app.hide().unwrap();
 }
 
 /// On phones Settings has the tab switcher, and the overview it opens shows
