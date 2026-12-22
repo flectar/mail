@@ -42,6 +42,7 @@
 //! - `ComposeFallback` is about cosmic-text, not fontique: it stays while the
 //!   composer uses cosmic-text.
 
+use crate::platform::ComposerFonts;
 use parley::fontique::{Collection, FallbackKey, FamilyId, Language, Script};
 use std::cell::RefCell;
 use std::io::Read;
@@ -64,7 +65,7 @@ pub(crate) enum HanLanguage {
 impl HanLanguage {
     /// Firefox's default `font.cjk_pref_fallback_order`, tried after the
     /// languages the user prefers.
-    const FALLBACK_ORDER: [Self; 5] = [
+    pub(crate) const FALLBACK_ORDER: [Self; 5] = [
         Self::Simplified,
         Self::HongKong,
         Self::Traditional,
@@ -472,35 +473,69 @@ fn intern(name: &str) -> &'static str {
 /// cosmic-text's fallback lists for the composer, with the UI's Han
 /// families first, so typed CJK text uses the fonts the UI and mail bodies
 /// draw it with. cosmic-text picks one family by the system language.
+///
+/// On a phone, `ComposerFonts` names the families, as cosmic-text knows none
+/// there. The app's own fonts come first for the signs scripts share.
 pub(crate) struct ComposeFallback {
     platform: cosmic_text::PlatformFallback,
+    phone: Option<&'static ComposerFonts>,
+    common: Vec<&'static str>,
     han: Vec<&'static str>,
 }
 
 impl ComposeFallback {
     pub(crate) fn new(locale: &str) -> Self {
+        Self::with(locale, crate::platform::composer_fonts(), &current_order())
+    }
+
+    pub(crate) fn with(
+        locale: &str,
+        phone: Option<&'static ComposerFonts>,
+        order: &[HanLanguage],
+    ) -> Self {
         use cosmic_text::Fallback;
+        use unicode_script::Script;
         let platform = cosmic_text::PlatformFallback;
         let ui = UI_NAMES
             .lock()
             .unwrap_or_else(|error| error.into_inner())
             .clone();
+        let named = phone.into_iter().flat_map(|phone| {
+            order
+                .iter()
+                .flat_map(|language| (phone.han_families)(*language))
+                .copied()
+        });
         let han = ui
             .into_iter()
+            .chain(named)
             .chain(
                 platform
-                    .script_fallback(unicode_script::Script::Han, locale)
+                    .script_fallback(Script::Han, locale)
                     .iter()
                     .copied(),
             )
             .fold(Vec::new(), push_new);
-        Self { platform, han }
+        let common = match phone {
+            Some(phone) => [crate::compose_editor::UI_FONT_FAMILY, "Noto Emoji"]
+                .iter()
+                .chain((phone.families)(Script::Common))
+                .copied()
+                .collect(),
+            None => platform.common_fallback().to_vec(),
+        };
+        Self {
+            platform,
+            phone,
+            common,
+            han,
+        }
     }
 }
 
 impl cosmic_text::Fallback for ComposeFallback {
     fn common_fallback(&self) -> &[&'static str] {
-        self.platform.common_fallback()
+        &self.common
     }
 
     fn forbidden_fallback(&self) -> &[&'static str] {
@@ -510,6 +545,8 @@ impl cosmic_text::Fallback for ComposeFallback {
     fn script_fallback(&self, script: unicode_script::Script, locale: &str) -> &[&'static str] {
         if script == unicode_script::Script::Han {
             &self.han
+        } else if let Some(phone) = self.phone {
+            (phone.families)(script)
         } else {
             self.platform.script_fallback(script, locale)
         }

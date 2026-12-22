@@ -3,9 +3,9 @@
 //! by searching their names, as the sender picker finds an address, and opens on the font in
 //! use.
 //!
-//! Desktops and OpenHarmony's 2in1 form factor list them. Phones and tablets don't:
-//! the composer doesn't look for Android's and iOS's fonts, and OpenHarmony lists the
-//! system's fonts to apps only on PCs and 2-in-1 devices, though every device has them in
+//! Desktops and OpenHarmony's 2in1 form factor list them. Phones and tablets don't: the
+//! composer reads Android's and iOS's fonts only to fall back to them, and OpenHarmony lists
+//! the system's fonts to apps only on PCs and 2-in-1 devices, though every device has them in
 //! `/system/fonts`.
 //!
 //! Listing them reads every font file's names, so it happens once. A compose editor loads the
@@ -13,10 +13,11 @@
 //! as when Settings asks first, a thread of its own loads them.
 
 use crate::InstalledFonts;
+use crate::han_fallback::HanLanguage;
 use crate::rich_compose::FontFamily;
 use cosmic_text::fontdb::{Database, FaceInfo, Source, Weight};
 use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
-use std::path::Path;
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 static FAMILIES: Mutex<Option<Arc<[SharedString]>>> = Mutex::new(None);
@@ -38,9 +39,13 @@ pub(crate) fn system_fonts() -> Database {
     if let Some(fonts) = crate::platform::email_fonts() {
         db.load_fonts_dir(fonts.dir);
     }
-    // fontdb knows no font folder of iOS either.
-    for font in crate::platform::composer_fonts() {
-        load_fallback_font(&mut db, &font);
+    if let Some(fonts) = crate::platform::composer_fonts() {
+        let han = HanLanguage::FALLBACK_ORDER
+            .iter()
+            .flat_map(|language| (fonts.han_families)(*language))
+            .copied()
+            .collect::<Vec<_>>();
+        load_phone_fonts(&mut db, &(fonts.files)(), &han);
     }
     if cfg!(target_os = "macos") {
         remove_bitmap_only_monospace_fonts(&mut db);
@@ -48,27 +53,54 @@ pub(crate) fn system_fonts() -> Database {
     db
 }
 
-/// Loads a file for the composer to fall back to. cosmic-text's fallback lists
-/// only take faces of the very weight the text has. After them it tries every
-/// face, bold ones first for bold text, so without a bold face of its own a
-/// Chinese font would lose part of that text to the Korean font's. The regular
-/// face stands in. A file that can't be read adds nothing.
-fn load_fallback_font(db: &mut Database, font: &Path) {
-    let mut file = Database::new();
-    if !crate::han_fallback::is_whole(font) || file.load_font_file(font).is_err() {
-        tracing::warn!("composer: could not read a font file");
-        return;
+/// Loads a phone's fonts, `files` or folders of them, for the composer to fall
+/// back to, and the app's emoji font, which the interface shows as well. The
+/// system's color emoji stay out, because cosmic-text draws nothing for those
+/// of newer Android versions. A file that can't be read adds nothing. `han`
+/// names the families for Han ideographs.
+fn load_phone_fonts(db: &mut Database, files: &[PathBuf], han: &[&str]) {
+    let mut found = Database::new();
+    for path in files {
+        if path.is_dir() {
+            found.load_fonts_dir(path);
+        } else if !crate::han_fallback::is_whole(path) || found.load_font_file(path).is_err() {
+            tracing::warn!("composer: could not read a font file");
+        }
     }
-    let has_bold = file.faces().any(|face| face.weight == Weight::BOLD);
-    for face in file.faces() {
-        db.push_face_info(face.clone());
-        if !has_bold && face.weight == Weight::NORMAL {
+    let named =
+        |face: &FaceInfo, family: &str| face.families.iter().any(|(name, _)| name == family);
+    let bold = |family: &str| {
+        found
+            .faces()
+            .any(|face| face.weight == Weight::BOLD && named(face, family))
+    };
+    for face in found.faces() {
+        if face.post_script_name.contains("Emoji") {
+            continue;
+        }
+        let face = FaceInfo {
+            // cosmic-text tries every fixed-width face for fixed-width text
+            // before the lists, whatever script it's made for.
+            monospaced: false,
+            ..face.clone()
+        };
+        // Its lists only take faces of the very weight the text has. After them
+        // it tries every face, bold ones first for bold text. Older Android
+        // versions and the font iOS gets from the app have no bold Chinese, so
+        // the regular face stands in, or the text would take other fonts'.
+        if face.weight == Weight::NORMAL
+            && han
+                .iter()
+                .any(|family| named(&face, family) && !bold(family))
+        {
             db.push_face_info(FaceInfo {
                 weight: Weight::BOLD,
                 ..face.clone()
             });
         }
+        db.push_face_info(face);
     }
+    db.load_font_source(Source::Binary(Arc::new(crate::NOTO_EMOJI)));
 }
 
 /// macOS's GB18030 Bitmap has a bitmap header (`bhed`) in place of `head`.
@@ -274,43 +306,31 @@ mod tests {
         }
     }
 
-    /// The family and weight of the face the composer takes each ideograph of
-    /// `text` from, or none where no face has it. Han text falls back to Noto
-    /// Sans SC first, as on an iPhone.
-    fn han_faces(db: &Database, text: &str, weight: Weight) -> Vec<Option<(String, Weight)>> {
-        use cosmic_text::{
-            Attrs, Buffer, Fallback, FontSystem, Metrics, PlatformFallback, Shaping,
-        };
-        use unicode_script::{Script, UnicodeScript};
-        struct NotoFirst;
-        impl Fallback for NotoFirst {
-            fn common_fallback(&self) -> &[&'static str] {
-                PlatformFallback.common_fallback()
-            }
-            fn forbidden_fallback(&self) -> &[&'static str] {
-                PlatformFallback.forbidden_fallback()
-            }
-            fn script_fallback(&self, script: Script, locale: &str) -> &[&'static str] {
-                match script {
-                    Script::Han => &["Noto Sans SC"],
-                    _ => PlatformFallback.script_fallback(script, locale),
-                }
-            }
-        }
+    /// The family and weight of the face the composer takes each character of
+    /// `text` from on a phone, or none where no face has it.
+    fn phone_faces(
+        db: &Database,
+        han: fn(HanLanguage) -> &'static [&'static str],
+        text: &str,
+        attrs: &cosmic_text::Attrs,
+    ) -> Vec<Option<(String, Weight)>> {
+        use crate::han_fallback::han_order;
+        use cosmic_text::{Buffer, FontSystem, Metrics, Shaping};
+        let phone = Box::leak(Box::new(crate::platform::ComposerFonts {
+            files: Vec::new,
+            families: |_| &[],
+            han_families: han,
+        }));
+        let fallback =
+            crate::han_fallback::ComposeFallback::with("en-US", Some(phone), &han_order([]));
         let mut fonts =
-            FontSystem::new_with_locale_and_db_and_fallback("en-US".into(), db.clone(), NotoFirst);
+            FontSystem::new_with_locale_and_db_and_fallback("en-US".into(), db.clone(), fallback);
         let mut buffer = Buffer::new(&mut fonts, Metrics::new(16.0, 20.0));
-        let attrs = Attrs::new().weight(weight);
-        buffer.set_text(text, &attrs, Shaping::Advanced, None);
+        buffer.set_text(text, attrs, Shaping::Advanced, None);
         buffer.shape_until_scroll(&mut fonts, false);
         buffer
             .layout_runs()
             .flat_map(|run| run.glyphs)
-            .filter(|glyph| {
-                text[glyph.start..glyph.end]
-                    .chars()
-                    .any(|c| c.script() == Script::Han)
-            })
             .map(|glyph| {
                 let face = fonts.db().face(glyph.font_id).unwrap();
                 (glyph.glyph_id != 0).then(|| (face.families[0].0.clone(), face.weight))
@@ -318,32 +338,81 @@ mod tests {
             .collect()
     }
 
+    fn outline_test_font() -> PathBuf {
+        PathBuf::from(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/resources/test-fonts/ComposerFallback.ttc"
+        ))
+    }
+
     #[test]
-    fn bold_chinese_keeps_to_a_font_that_has_no_bold_face() {
-        let font = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("resources/fonts/noto-sans-sc/NotoSansSC-Regular.otf");
+    fn a_phones_fonts_and_the_apps_emoji_back_up_the_composers_font() {
+        use cosmic_text::{Attrs, Family};
         let mut db = Database::new();
+        // The folder holds a color emoji font and one with Han ideographs but
+        // no bold face.
+        let folder = outline_test_font().parent().unwrap().to_owned();
+        load_phone_fonts(&mut db, &[folder], &["Flectar Outline Test"]);
+        let ui = crate::compose_editor::UI_FONT_FAMILY;
         db.load_font_source(Source::Binary(Arc::new(
             crate::compose_editor::UI_FONT_DATA,
         )));
+        let families = |emoji: bool| {
+            db.faces()
+                .filter(|face| face.post_script_name.contains("Emoji") == emoji)
+                .map(|face| face.families[0].0.as_str())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(families(true), ["Noto Emoji"]);
+        assert!(families(false).contains(&"Flectar Mono Test"));
+        assert!(db.faces().all(|face| !face.monospaced));
+
+        let faces = |text: &str, attrs: &Attrs| {
+            phone_faces(&db, |_| &["Flectar Outline Test"], text, attrs)
+        };
+        let plain = Attrs::new().family(Family::Name(ui));
+        for weight in [Weight::NORMAL, Weight::BOLD] {
+            let attrs = plain.clone().weight(weight);
+            let han = Some(("Flectar Outline Test".to_owned(), weight));
+            assert_eq!(faces("漢", &attrs), [han]);
+            let emoji = faces("😀", &attrs);
+            assert_eq!(emoji.len(), 1);
+            assert_eq!(emoji[0].as_ref().unwrap().0, "Noto Emoji");
+            // Latin text and its digits stay in the app's font, whichever
+            // font the message names.
+            for family in [Family::Name(ui), Family::Serif, Family::Monospace] {
+                let latin = faces("Hello2", &attrs.clone().family(family));
+                assert_eq!(latin.len(), 6);
+                for face in latin {
+                    assert_eq!(face.unwrap().0, ui);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn bold_chinese_keeps_to_a_font_that_has_no_bold_face() {
+        let font = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("resources/fonts/noto-sans-sc/NotoSansSC-Regular.otf");
+        let han = ["Noto Sans SC"];
+        let mut db = Database::new();
         // A file that is missing, no font or cut short adds nothing.
-        load_fallback_font(&mut db, &font.with_file_name("missing.otf"));
-        load_fallback_font(&mut db, &font.with_file_name("OFL.txt"));
         let directory = tempfile::tempdir().unwrap();
         let cut = directory.path().join("cut.otf");
         std::fs::write(&cut, &std::fs::read(&font).unwrap()[..100_000]).unwrap();
-        load_fallback_font(&mut db, &cut);
-        assert_eq!(db.len(), 1);
+        let unreadable = [
+            font.with_file_name("missing.otf"),
+            font.with_file_name("OFL.txt"),
+            cut,
+        ];
+        load_phone_fonts(&mut db, &unreadable, &han);
+        let families: Vec<_> = db.faces().map(|face| face.families[0].0.as_str()).collect();
+        assert_eq!(families, ["Noto Emoji"]);
 
         // Like the Korean font, this one has a bold face and some ideographs,
         // here 漢.
         let mut other = Database::new();
-        other
-            .load_font_file(concat!(
-                env!("CARGO_MANIFEST_DIR"),
-                "/resources/test-fonts/ComposerFallback.ttc"
-            ))
-            .unwrap();
+        other.load_font_file(outline_test_font()).unwrap();
         let outline = other
             .faces()
             .find(|face| face.families[0].0 == "Flectar Outline Test")
@@ -354,16 +423,24 @@ mod tests {
                 ..outline.clone()
             });
         }
-        let text = "Hi 漢字简体中文";
-        let elsewhere = Some(("Flectar Outline Test".to_owned(), Weight::BOLD));
+        let faces = |db: &Database, weight| {
+            let attrs = cosmic_text::Attrs::new().weight(weight);
+            phone_faces(db, |_| &["Noto Sans SC"], "漢字简体中文", &attrs)
+        };
         let mut without = vec![None; 6];
-        without[0] = elsewhere;
-        assert_eq!(han_faces(&db, text, Weight::BOLD), without);
+        without[0] = Some(("Flectar Outline Test".to_owned(), Weight::BOLD));
+        assert_eq!(faces(&db, Weight::BOLD), without);
 
-        load_fallback_font(&mut db, &font);
+        load_phone_fonts(&mut db, &[font], &han);
         for weight in [Weight::NORMAL, Weight::BOLD] {
             let noto = Some(("Noto Sans SC".to_owned(), weight));
-            assert_eq!(han_faces(&db, text, weight), vec![noto; 6]);
+            assert_eq!(faces(&db, weight), vec![noto; 6]);
+            // Both have 漢. The list decides, also when a phone lacks its
+            // first family, so no search through every font is needed.
+            let attrs = cosmic_text::Attrs::new().weight(weight);
+            let listed = |_| -> &'static [&'static str] { &["Missing", "Flectar Outline Test"] };
+            let outline = Some(("Flectar Outline Test".to_owned(), weight));
+            assert_eq!(phone_faces(&db, listed, "漢", &attrs), [outline]);
         }
     }
 

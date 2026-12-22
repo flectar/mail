@@ -9840,6 +9840,12 @@ async fn send_contact_connections(core: &CoreMailSource, updates: &UiSender<Star
     }
 }
 
+/// The bundled outline emoji font, for the UI and a phone's composer.
+static NOTO_EMOJI: &[u8] = include_bytes!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/resources/fonts/noto-emoji/NotoEmoji[wght].ttf"
+));
+
 /// Put the bundled outline emoji face in Parley's dedicated emoji slot.
 ///
 /// Slint's software renderer does not reliably rasterize the color emoji fonts
@@ -9848,11 +9854,6 @@ async fn send_contact_connections(core: &CoreMailSource, updates: &UiSender<Star
 /// font and emoji font separate without rewriting folder names into image runs.
 fn configure_emoji_font_fallback() -> Result<(), Box<dyn std::error::Error>> {
     use slint::fontique_012::fontique::{Blob, GenericFamily};
-
-    const NOTO_EMOJI: &[u8] = include_bytes!(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/resources/fonts/noto-emoji/NotoEmoji[wght].ttf"
-    ));
 
     let mut fonts = slint::fontique_012::shared_collection();
     let noto_emoji = fonts

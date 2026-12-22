@@ -237,8 +237,8 @@ pub(crate) fn bundled_chinese_font() -> Option<PathBuf> {
 }
 
 /// The composer reads the fonts in the directory `email_fonts` names.
-pub(crate) fn composer_fonts() -> Vec<PathBuf> {
-    Vec::new()
+pub(crate) fn composer_fonts() -> Option<&'static super::ComposerFonts> {
+    None
 }
 
 /// Whether this form factor offers the system's installed fonts by name. The

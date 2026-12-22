@@ -133,12 +133,11 @@ pub(crate) fn bundled_chinese_font() -> Option<PathBuf> {
     None
 }
 
-/// The composer gets no font files from this host.
-pub(crate) fn composer_fonts() -> Vec<PathBuf> {
-    Vec::new()
+pub(crate) fn composer_fonts() -> Option<&'static super::ComposerFonts> {
+    Some(&super::android_fonts::COMPOSER_FONTS)
 }
 
-/// Android's fonts are not files the composer reads by family name.
+/// The composer reads Android's fonts only to fall back to them.
 pub(crate) fn lists_installed_fonts() -> bool {
     false
 }
