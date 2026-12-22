@@ -13,6 +13,7 @@ pub(crate) mod css_colors;
 pub(crate) mod held;
 pub(crate) mod methods;
 pub(crate) mod push;
+pub(crate) mod shares;
 pub(crate) mod sieve;
 pub mod sync;
 pub(crate) mod vacation;

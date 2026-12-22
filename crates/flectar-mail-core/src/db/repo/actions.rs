@@ -1253,7 +1253,8 @@ pub(crate) fn counts_settling_sql(account: &str) -> String {
                  WHERE a.account_id = {account} AND a.state IN ('pending', 'inflight')
                    AND a.kind IN ('mark_read', 'mark_unread', 'archive', 'unarchive', 'trash',
                                   'delete_permanently', 'spam', 'not_spam', 'move', 'copy',
-                                  'empty_trash', 'remove_transferred', 'mark_folder_read'))"
+                                  'empty_trash', 'remove_transferred', 'mark_folder_read',
+                                  'delete_draft'))"
     )
 }
 

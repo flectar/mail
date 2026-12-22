@@ -63,6 +63,10 @@ pub struct ConnectedClient {
     own_account_id: Option<String>,
     /// The server took no upload into the shared account.
     uploads_to_own: AtomicBool,
+    /// How much mail from before the account's history each mailbox of a
+    /// shared account held when what is here of it was last looked up (see
+    /// [`super::shares::check`]).
+    pub(super) older_mail: Mutex<HashMap<String, usize>>,
     pub base_url: String,
     /// Whether the user can send from the account.
     pub supports_submission: bool,
@@ -95,6 +99,13 @@ pub enum Answer {
 }
 
 impl Answer {
+    /// Whether the server failed to answer just now, rather than turned the
+    /// call down.
+    pub(super) fn failed_for_now(&self) -> bool {
+        matches!(self, Self::Failed { kind, .. }
+            if matches!(kind.as_str(), "serverUnavailable" | "serverFail" | "serverPartialFail"))
+    }
+
     /// Whether this is the server's word on what the user may do in the
     /// account: an answer, or a refusal because the account has none of it
     /// for them. Any other error may pass, as a client has to take one it
@@ -372,7 +383,7 @@ impl ConnectedClient {
     }
 
     /// How many calls the server takes in one request.
-    fn calls_per_request(&self) -> usize {
+    pub(super) fn calls_per_request(&self) -> usize {
         self.client
             .session()
             .core_capabilities()
@@ -1083,6 +1094,7 @@ pub(crate) async fn connect_as(
         shared,
         own_account_id,
         uploads_to_own: AtomicBool::new(false),
+        older_mail: Mutex::default(),
         base_url,
         supports_submission,
         may_create_top_level_mailbox,
