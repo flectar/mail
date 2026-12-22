@@ -72,8 +72,10 @@ face lit from above. `primary` fills it with the brand color for the main action
 of a view or a form, such as New email, New event or Save. Each view or form has
 one primary button at most. `destructive` is for removing something, and
 `selected` marks a toggle that is on, such as Bold, or the chosen one of a few
-options, which looks pushed in. A button is 36 px tall, 32 px in a dense row and
-44 px on a phone. Give it room for its whole label with
+options, which looks pushed in. In a dialog that takes the keys itself, `chosen`
+marks the button Return presses, and `shows-focus` puts the focus ring on it
+once Tab has moved. A button is 36 px tall, 32 px in a dense row and 44 px on a
+phone. Give it room for its whole label with
 `min-width: max(64px, self.content-width)`.
 
 **Icon button** (`controls.slint`) is ghost by default, with no fill until the
@@ -268,6 +270,16 @@ measures in `SidebarStyle`. Every sidebar has the same background.
 
 - Controls are 44 px tall, and a row of buttons stacks into full-width buttons
   whose labels wrap rather than get cut.
+- Stacked buttons put the main action on top and Cancel at the bottom, as
+  [Apple's alerts](https://developer.apple.com/design/human-interface-guidelines/alerts)
+  do. Other actions go between them. A destructive action, such as Delete, goes
+  last of these, just above Cancel, as far from the main action as it can be
+  while Cancel stays at the bottom. When the main action is itself the
+  destructive one that the person asked for, as in a dialog that asks before
+  deleting, it goes on top. A warning whose risky choice overrides it, such as
+  opening a link anyway, keeps the safe choice on top and the risky one just
+  above Cancel. A narrow window or a long translation stacks the buttons in the
+  same order, and Tab and screen readers reach them from top to bottom.
 - Tabs stack when their labels don't fit.
 - Each workspace's create action, such as New email, is the floating button in
   the bottom corner.
@@ -377,8 +389,8 @@ has and the look draws the rest.
 
 A face takes its control's content, such as `text` and `icon`, and its state:
 `enabled`, `hovered`, `pressed`, `focus-visible`, and `checked`, `selected`,
-`current` or `open` where the control has them. It takes every state its
-control has, even one it draws nothing for, since Slint drops an input that
+`chosen`, `current` or `open` where the control has them. It takes every state
+its control has, even one it draws nothing for, since Slint drops an input that
 nothing reads. It tells the control how much room its content needs, as
 `content-width` and `content-height`, and the control sizes itself from that.
 A size or an inset that is the look's to choose, such as a switch's
@@ -694,6 +706,192 @@ takes the window's width where a view has no such button. A list runs on under
 both. The files view keeps the line about its list above the capsule and its
 button over that line, so the capsule stands on the content's color there. A
 phone's layout keeps its toolbars and the raised ground under a message.
+
+### The system's look in the downloads
+
+A download carries the look of its system beside Flectar Mail's own, and
+**Look** in Settings chooses between the two. A build has one look, so the
+second is the same app built again with that look's Cargo feature, as a
+library beside the program:
+
+| System | Look | The library |
+| --- | --- | --- |
+| Windows | Windows-style, `look-windows` | `flectar-mail-look.dll`, beside `flectar-mail.exe` |
+| macOS | Apple-style, `look-apple` | `libflectar-mail-look.dylib`, in the app's `Contents/Frameworks` |
+| iOS | Apple-style, `look-apple` | `FlectarMailLook.framework`, in the app's `Frameworks` |
+| Android | Material-style, `look-material` | `libflectar_mail_android_look.so`, with the package's other libraries |
+
+`src/system_look.rs` keeps the choice in `look.json` in the data folder. It is
+this device's and must be known before the window and the databases exist, as
+the renderer's is. The program reads it once its own start is set up. When it
+names the system's look, the program loads the library and calls its entry,
+`flectar_mail_look_main`, which starts the app in the program's place.
+Otherwise the library is never opened. The program hands the entry its
+version, and a library of another version answers that it won't start. The
+program then starts in its own look, and **Look** says that the other
+couldn't start. A choice takes effect at the next start. For one start,
+`FLECTAR_LOOK` stands in for the saved choice, as `flectar` or the system's
+look, which the tests use.
+
+The program keeps what the system reads from a program, such as the icons and
+the manifest on Windows. The processes the app starts itself as, the PDF
+worker and the agents' bridge, run from the program and never load the
+library. On a Mac the library is signed with the rest of the app, and the
+hardened runtime loads it as it loads PDFium (`scripts/package-macos.sh`).
+`scripts/test-macos-look.py` starts the signed app in each look and checks
+which code ran.
+
+An iOS app carries code beside its program only as a framework, so there the
+library is `FlectarMailLook.framework`. `scripts/build-ios-look.sh` builds it
+with its dSYM, and `scripts/package-ios.sh` puts it into the app and checks
+it against the app (`scripts/ios-look-framework.py`). Sideloading tools and
+the App Store sign it with the app, as they sign PDFium. One process holds
+the program and the library, and the Objective-C runtime keeps one class
+under a name. The classes the app registers as it runs are registered by the
+one copy that runs. Those compiled from `platform/ios` exist as soon as
+their code is loaded, so `build.rs` gives each of them a name of its own in
+the look's build, and the check fails when either binary defines a class
+from anywhere else. iOS gives an app no way to end itself, so a choice takes
+effect once the app was closed from the app switcher and opened again.
+
+Android has no program. It starts an app from a library of its package, so
+the package holds the app as two libraries, `libflectar_mail_android.so` and
+`libflectar_mail_android_look.so`, and its Java host stands in for the
+program. `FlectarApplication` reads `look.json` as a process starts and loads
+the one to start in, before any activity, job or receiver exists. A process
+so holds the app once, and a check for new mail in the background runs from
+the same library as the window. `NativeActivity` takes the name of the
+library it starts from the manifest, where every launcher entry names
+`libflectar_mail_entry.so`. That one passes the start on to whichever of the
+two is loaded (`platform/android/entry.c`). When the last window has closed
+and the saved look is not the one the process runs, the process ends, since
+only a new one loads the other library. The two come from one package, so no
+version is handed over. When the Material library doesn't load, the app
+starts in its own look and **Look** says that the other couldn't start.
+Android runs no `FlectarApplication` in a process it starts for a backup or
+a transfer to another device
+([restricted backup mode](https://developer.android.com/identity/data/autobackup)).
+So every class that Android starts asks for the app as the class loads
+(`loadIfNone`), and such a process gets Flectar Mail's own look.
+
+A look that ended the app as it starts would do so at every launch, and
+**Look**, where another is chosen, could not be reached. So a start in the
+system's look is guarded (`src/system_look/guard.rs`). From before its window
+exists until the window has been in front of the user for 10 seconds, the app
+keeps a file, `look.guard`, beside the choice. It holds a lock on the file,
+which the system releases when the process ends, however it ends. A launch
+that finds the file with nothing holding it knows that the last such start
+didn't get that far. It saves Flectar Mail's own look as the choice, with the
+look that stopped, and starts in its own look. The program does that on
+Windows, macOS and iOS, and `FlectarApplication` on Android. **Look** then
+says that Flectar Mail didn't finish starting in that look, and choosing the
+look again tries it again. One such start is enough, where browsers count
+several before their safe mode, since going back takes nothing from the user.
+
+The guard stays behind whenever the app ends within that time other than in
+order: its process is ended or dies, it panics, or it gives up with an error
+(`Start` in `src/system_look.rs`). One such error is no fault of the look. A
+GPU that doesn't start ends the app, which starts again without it, and that
+start takes the old guard along and keeps one of its own (`starting_again`).
+The same goes for a graphics driver that never returns, where the app ends
+its own process after 30 seconds and starts again (`src/gpu_start.rs`). A
+driver that ends the process outright leaves both its own guard and the
+look's, and the next launch goes back to CPU and to Flectar Mail's own look.
+An app that is ended from outside within those 10 seconds, as by signing out
+of Windows, can't be told from one that failed, and the next launch goes back
+as well. So does a second launch within them where the data folder's file
+system has no locks, since the file alone tells of the start there.
+
+An app that ends in order takes its guard along, and so does one that the
+user leaves for another app on a phone, which the system may end at any time
+from then on. Android says so on a thread of its own, and the guard goes from
+the window's thread, so a window that is stuck keeps it. A start without the
+window, in the background at sign-in or for a check for mail on iOS, guards
+the first time the window shows instead. iOS may also start the app ahead of
+its use and keep the process waiting where it hands its start to the event
+loop, or end it there, which Apple calls prewarming. No guard is kept across
+that wait (`entering_event_loop`), and the guard is back on the loop's first
+turn. A look that `FLECTAR_LOOK` names for one start isn't guarded, and
+starts whatever became of the last one.
+
+On Android an error or a panic closes the window and keeps the process,
+which would start the same library the next time. `FlectarApplication`
+therefore ends a process in the Material look once its last window has
+closed with the guard still there, as it ends one whose saved look is no
+longer the one it runs, and the next start finds the guard as on the other
+systems.
+
+The guard can't tell of a look that runs and shows a window nobody can use,
+which only the person in front of it knows. On a desktop, starting the app
+with `FLECTAR_LOOK=flectar` opens it in its own look, where **Look** is
+within reach. A phone has no such way short of clearing the app's data.
+
+`scripts/test-look-start-guard.py` takes the packaged app through the guard
+on Windows and macOS: ended as it starts, the next launch in its own look,
+the look chosen again with a second launch beside it, and closed in order.
+
+Only the release jobs build the library, with `cargo rustc --lib
+--crate-type cdylib` and the look's feature. A crate of its own for it would
+have the workspace's checks and tests build the app in that look. On Android
+it is the Android crate built again with its `look-material` feature
+(`scripts/build-android-libraries.sh`). The iOS app takes hours to build
+once, so its two builds are two jobs that run at once, and a third packages
+what they made. The Mac app is built the same way on Intel, where one job
+for both builds would come close to the six hours a job gets. On Apple
+silicon one job builds both, which leaves macOS runners for the iOS builds.
+
+It was measured on Windows on x64 on 2026-12-20, with 12 starts of each side
+by turns, each on a fresh profile. Flectar Mail's own look with the check
+showed its window 0.0 ms apart from the same commit without it (8.8 ms sooner
+to 7.4 ms later) and took 6 KiB more private memory (188 KiB less to 236 KiB
+more). It never loaded the library, and its first screen was the same pixel
+for pixel. The Windows-style look from the library showed its window 2.7 ms
+later than the same look built as a program (4.2 ms sooner to 66.4 ms later)
+and took 712 KiB more private memory (580 to 1,032 KiB).
+
+What the second build costs is size. Most of the code of the two files is the
+same byte for byte, 70% of it in the Linux builds that were compared, and
+only an archive that packs its files as one stream stores that once:
+
+| Windows, x64 | One look | Both |
+| --- | --- | --- |
+| Installer | 54,982,355 bytes | 70,748,589 bytes |
+| Portable ZIP | 82,076,585 bytes | 150,042,164 bytes |
+| Store package | 81,447,395 bytes | 148,665,140 bytes |
+| Installed | 218.7 MB | 406.7 MB |
+
+The installer stores the shared code once because its dictionary is larger
+than either file (`LZMADictionarySize` in `platform/windows/installer.iss`,
+which the Windows job checks). With the default dictionary it is 98,763,702
+bytes. Setup then takes 9.0 s and 289 MiB of memory to install, where it took
+5.8 s and 41 MiB.
+
+A ZIP, a disk image, an Android package and an iOS package pack each file by
+itself, so there the second build is stored in full:
+
+| Package | One look | Both |
+| --- | --- | --- |
+| macOS ZIP, Apple silicon | 57,785,066 bytes | 112,190,133 bytes |
+| macOS disk image, Apple silicon | 64,068,826 bytes | 122,341,413 bytes |
+| macOS app, Apple silicon | 138,883,305 bytes | 270,778,513 bytes |
+| macOS ZIP, Intel | 63,123,333 bytes | 122,845,007 bytes |
+| macOS disk image, Intel | 70,199,625 bytes | 135,346,335 bytes |
+| macOS app, Intel | 151,231,143 bytes | 295,588,287 bytes |
+| Android package, arm64 | 60,388,311 bytes | 115,217,502 bytes |
+| Android libraries as installed, arm64 | 141,551,680 bytes | 277,587,760 bytes |
+| iOS package | 54,303,718 bytes | 107,163,660 bytes |
+| iOS app | 132,493,624 bytes | 263,335,816 bytes |
+
+The packages with both looks are the first such builds, of 2026-12-20. Those
+with one look are the builds of `main` before them, of 2026-12-18 for iOS, of
+2026-12-19 for macOS and of 2026-12-20 for Android.
+
+Google Play allows an app's base module 500 MB as it is downloaded
+([Play Console Help](https://support.google.com/googleplay/android-developer/answer/9859372)).
+The App Store allows an iOS app 4 GB uncompressed, and each of its binaries
+500 MB of `__TEXT` sections
+([App Store Connect Help](https://developer.apple.com/help/app-store-connect/reference/maximum-build-file-sizes/)).
+The program has 121,896,960 bytes of them and the look's library 121,782,272.
 
 ### A look's pictures
 

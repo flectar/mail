@@ -62,7 +62,7 @@ pub const VERSION: &str = "2.0";
 /// The PRODID of the iCalendar objects this module writes, the app's own.
 /// It says only that this module wrote the object, so it converts to no
 /// `prodId`.
-const PRODID: &str = "-//FlectarMail//FlectarMail Calendar//EN";
+pub(crate) const PRODID: &str = "-//FlectarMail//FlectarMail Calendar//EN";
 
 /// The namespace of the UUIDv5 keys the mapping suggests (section 2.1.4):
 /// 7f1e1965-ae73-4454-b088-232c90730ce2.

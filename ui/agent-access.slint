@@ -40,8 +40,19 @@ export struct AgentActivityEntry {
 }
 
 export global AgentAccess {
-    // Agents can connect on this platform: the desktop apps.
+    // Agents can connect on this device: on desktops, and on OpenHarmony's
+    // 2-in-1 devices.
     in property <bool> available;
+    // The app serves the local Streamable HTTP endpoint itself, rather than
+    // connecting through a desktop bridge command.
+    in property <bool> local-http;
+    // The local endpoint could not start while access is on.
+    in property <bool> setup-failed: false;
+    // Whether the platform can show an agent's draft in its own review window.
+    in property <bool> ask-to-send: true;
+    // Whether agents' apps can open the files Flectar Mail does, so agents
+    // can attach and save files. Apps on OpenHarmony see only their own.
+    in property <bool> shares-files: true;
     // Settings shows the page, or stopped showing it.
     callback page-shown(bool);
     in-out property <bool> enabled;

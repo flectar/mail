@@ -735,9 +735,8 @@ async fn a_new_draft_from_the_composer_moves_to_trash_and_to_a_folder() {
             kind,
             target,
             params: target_folder_id.map(|id| ActionParams {
-                wake_at: None,
                 target_folder_id: Some(id),
-                label_id: None,
+                ..Default::default()
             }),
         })
     };

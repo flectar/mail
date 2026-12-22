@@ -24,6 +24,7 @@ unsafe extern "C" {
     fn flectar_register_background_checks();
     fn flectar_check_finished(context: *mut c_void, checked: bool);
     fn flectar_app_is_active() -> bool;
+    fn flectar_app_in_background() -> bool;
     fn flectar_background_refresh_state() -> std::ffi::c_int;
     fn flectar_open_notification_settings();
     fn flectar_open_app_settings();
@@ -150,6 +151,13 @@ pub(crate) fn app_is_active() -> bool {
     unsafe { flectar_app_is_active() }
 }
 
+/// Whether the app runs in the background, as when iOS started all of it
+/// for a check for mail. Main thread only.
+pub(crate) fn in_background() -> bool {
+    // SAFETY: called on the main thread, as the Objective-C side requires.
+    unsafe { flectar_app_in_background() }
+}
+
 /// Whether iOS checks for new mail in the background now.
 pub(crate) fn background_refresh() -> super::BackgroundRefresh {
     // SAFETY: called on the main thread, as the Objective-C side requires.
@@ -192,13 +200,25 @@ pub(crate) fn open_app_settings() {
     unsafe { flectar_open_app_settings() }
 }
 
-/// Build the platform context for the process launcher in src/desktop.rs.
-pub fn launch_context() -> Result<crate::PlatformContext, flectar_mail_core::error::CoreError> {
+/// The app's folders in its sandbox. Nothing is created or started here:
+/// the launcher reads the look to start in from the data folder before the
+/// app starts (src/system_look.rs).
+pub(crate) fn sandbox_paths()
+-> Result<flectar_mail_core::config::Paths, flectar_mail_core::error::CoreError> {
     let root = std::env::var_os("HOME").map(PathBuf::from).ok_or_else(|| {
         flectar_mail_core::error::CoreError::Other(
             "iOS did not supply the application sandbox.".into(),
         )
     })?;
+    Ok(flectar_mail_core::config::Paths::new(
+        root.join("Library/Application Support/Flectar"),
+        root.join("Library/Caches/Flectar"),
+    ))
+}
+
+/// Build the platform context for the process launcher in src/desktop.rs.
+pub fn launch_context() -> Result<crate::PlatformContext, flectar_mail_core::error::CoreError> {
+    let paths = sandbox_paths()?;
     let sign_in = oauth::broker();
     let authorize = sign_in.clone();
     // SAFETY: on the main thread before the app finishes launching, where iOS
@@ -217,10 +237,7 @@ pub fn launch_context() -> Result<crate::PlatformContext, flectar_mail_core::err
         // The app's own, through crate::platform::spell_checker.
         spelling: None,
         qr_scanner: Some(Arc::new(qr_scanner::IosQrScanner)),
-        paths: flectar_mail_core::config::Paths::new(
-            root.join("Library/Application Support/Flectar"),
-            root.join("Library/Caches/Flectar"),
-        ),
+        paths,
         documents: Arc::new(documents::IosDocuments),
         credentials: Arc::new(super::keychain::KeychainCredentialStore::new(
             security::SecurityKeychain,
@@ -260,7 +277,9 @@ pub(crate) fn install_preview_lifecycle() {
 }
 
 /// iOS apps may switch to alternate icons, so Settings offers the choice.
-pub(crate) const SWITCHES_APP_ICON: bool = true;
+pub(crate) fn switches_app_icon() -> bool {
+    true
+}
 
 /// Show the alternate icon set declared in project.yml, or the primary icon.
 pub(crate) fn show_app_icon(icon: AppIcon) {
@@ -280,6 +299,11 @@ pub(crate) fn show_app_icon(icon: AppIcon) {
 /// iOS reaches system fonts through the fontique system backend.
 pub(crate) fn email_fonts() -> Option<&'static super::EmailFonts> {
     None
+}
+
+/// iOS's fonts aren't files the composer reads by family name.
+pub(crate) fn lists_installed_fonts() -> bool {
+    false
 }
 
 /// Google sign-in here names its OAuth client by client ID, whatever key

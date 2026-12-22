@@ -13,13 +13,16 @@ is the master itself and is not generated. Outputs:
 - platform/ios/Assets.xcassets/AppIcon<Name>.appiconset: opaque 1024 px
   alternate icons;
 - platform/android/.../res: adaptive launcher icons for the launcher aliases;
+- platform/ohos/shell/.../base/media: 512 px alternate icons for
+  OpenHarmony, full bleed like its primary app_icon.png, in the app's and
+  the entry module's resources;
 - platform/windows/msix/Assets: the master icon's logos for the Store package;
 - fastlane/metadata/android/en-US/images/icon.png: the Google Play listing's
   512 px icon, full bleed because Play rounds its corners.
 
 Rasterizing needs the resvg command-line tool (`cargo install resvg`); --check
-only reads files, and also checks that the Android manifest and the iOS
-project declare every icon.
+only reads files, and also checks that the Android manifest, the iOS
+project and OpenHarmony's app.json5 declare every icon.
 """
 
 import argparse
@@ -40,6 +43,9 @@ IOS_PROJECT = PROJECT / "platform/ios/project.yml"
 ANDROID_MAIN = PROJECT / "platform/android/gradle/app/src/main"
 ANDROID_RES = ANDROID_MAIN / "res"
 WINDOWS_ASSETS = PROJECT / "platform/windows/msix/Assets"
+OHOS_APP = PROJECT / "platform/ohos/shell/AppScope/app.json5"
+OHOS_MEDIA = (PROJECT / "platform/ohos/shell/AppScope/resources/base/media",
+              PROJECT / "platform/ohos/shell/entry/src/main/resources/base/media")
 PLAY_ICON = PROJECT / "fastlane/metadata/android/en-US/images/icon.png"
 
 # Background gradients run from the bottom stop to the top stop, like the
@@ -356,6 +362,7 @@ def expected_rasters():
                     for name in VARIANTS})
     rasters.update({WINDOWS_ASSETS / name: (size, 6) for name, (size, _) in windows_logos().items()})
     rasters[PLAY_ICON] = (512, 6)
+    rasters.update({media / f"app_icon_{name}.png": (512, 6) for media in OHOS_MEDIA for name in VARIANTS})
     return rasters
 
 
@@ -454,6 +461,11 @@ def check_declarations():
     expected = " ".join(f"AppIcon{title(name)}" for name in VARIANTS)
     if not declared or declared.group(1) != expected:
         raise ValueError(f"project.yml must list the alternate icons as \"{expected}\"")
+    app = OHOS_APP.read_text(encoding="utf-8")
+    alternates = re.findall(r"\{\s*name:\s*['\"](\w+)['\"],\s*icon:\s*['\"]\$media:(\w+)['\"]\s*\}", app)
+    if alternates != [(name, f"app_icon_{name}") for name in VARIANTS]:
+        raise ValueError(f"app.json5 declares the alternate icons {alternates}, expected "
+                         + ", ".join(f"{name} as $media:app_icon_{name}" for name in VARIANTS))
 
 
 def main():
@@ -515,6 +527,8 @@ def main():
                 png = IOS_ASSETS / f"AppIcon{title(name)}.appiconset/AppIcon-1024.png"
                 rasterize(svg, png, 1024)
                 opaque_rgb(png)
+                for media in OHOS_MEDIA:
+                    rasterize(svg, media / f"app_icon_{name}.png", 512)
             masked = (ROOT / "flectar-mail-masked.svg").read_text(encoding="utf-8")
             macos = {MACOS_ICONSET / file: (masked, size, "flectar-mail-masked.svg", False)
                      for file, size in ICONSET_FILES.items()}

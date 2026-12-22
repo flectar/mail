@@ -42,6 +42,11 @@ pub struct ParsedHeaders {
     /// place of From. Empty when the message names none.
     pub reply_to: Vec<Address>,
     pub date_ms: Option<i64>,
+    /// The date of the topmost Received field: when the last server on the
+    /// way, normally the recipient's own, took the message in (RFC 5322
+    /// section 3.6.7). It is the closest the message comes to recording its
+    /// arrival, as that server adds it on top of any a sender wrote.
+    pub received_ms: Option<i64>,
     /// The Message-IDs of In-Reply-To, then those of References it lacks, in
     /// the order threading looks for them.
     pub references: Vec<String>,
@@ -3850,8 +3855,10 @@ fn dkim_domain<'a>(result: &AuthenticationResult<'a>) -> Option<&'a str> {
 
 /// Classify only strong, receiver-reported authentication. SPF alone never
 /// qualifies: it authenticates the envelope sender and survives neither From
-/// spoofing nor many forwarding paths. Standard domain authentication needs
-/// both DMARC and a DKIM signature aligned with the visible From domain.
+/// spoofing nor many forwarding paths. Every result needs both DMARC and a
+/// DKIM signature aligned with the visible From domain, a logo too: DMARC
+/// also passes on an aligned SPF result alone (RFC 7489 section 4.2), which
+/// anyone sending through the same servers may get.
 fn sender_verification(
     results: &[AuthenticationResult<'_>],
     from: Option<&Address>,
@@ -3869,10 +3876,16 @@ fn sender_verification(
             && auth_property(result, "header.from")
                 .is_some_and(|domain| domains_aligned(domain, from_domain))
     });
+    let aligned_dkim_pass = results.iter().any(|result| {
+        result.method.eq_ignore_ascii_case("dkim")
+            && result.result.eq_ignore_ascii_case("pass")
+            && dkim_domain(result).is_some_and(|domain| domains_aligned(domain, from_domain))
+    });
     // A logo means something only for mail that passed DMARC for its From
     // domain, which BIMI asks receivers to check before they look for one.
     // A bimi=pass on its own is anyone's claim.
     if dmarc_pass
+        && aligned_dkim_pass
         && let Some(bimi) = results.iter().find(|result| {
             result.method.eq_ignore_ascii_case("bimi")
                 && result.result.eq_ignore_ascii_case("pass")
@@ -3888,11 +3901,6 @@ fn sender_verification(
             SenderVerification::Bimi
         };
     }
-    let aligned_dkim_pass = results.iter().any(|result| {
-        result.method.eq_ignore_ascii_case("dkim")
-            && result.result.eq_ignore_ascii_case("pass")
-            && dkim_domain(result).is_some_and(|domain| domains_aligned(domain, from_domain))
-    });
     if dmarc_pass && aligned_dkim_pass {
         return SenderVerification::Domain;
     }
@@ -4145,6 +4153,11 @@ fn parse_headers(msg: &mail_parser::Message) -> ParsedHeaders {
         bcc: collect_addrs(msg.bcc()),
         reply_to: collect_addrs(msg.reply_to()),
         date_ms: msg.date().map(|d| d.to_timestamp() * 1000),
+        received_ms: msg
+            .received_all()
+            .next()
+            .and_then(|received| received.date.as_ref())
+            .map(|date| date.to_timestamp() * 1000),
         references: refs,
         reference_chain,
         is_automated,
@@ -6649,12 +6662,36 @@ mod tests {
     #[test]
     fn bimi_authority_pass_is_a_verified_brand() {
         let raw = concat!(
-            "Authentication-Results: mx.example; dmarc=pass header.from=brand.example; ",
+            "Authentication-Results: mx.example; dkim=pass header.d=brand.example; ",
+            "dmarc=pass header.from=brand.example; ",
             "bimi=pass header.d=brand.example header.selector=default policy.authority=pass\r\n",
             "From: Brand <hello@brand.example>\r\nSubject: hi\r\n\r\nbody"
         );
         let headers = parse_message(raw.as_bytes()).unwrap().headers;
         assert_eq!(headers.sender_verification, SenderVerification::Brand);
+    }
+
+    /// DMARC passes on an aligned SPF result too, which a sender using the
+    /// same servers as the brand may get. A logo needs the brand's DKIM
+    /// signature as well.
+    #[test]
+    fn bimi_without_an_aligned_dkim_pass_verifies_nothing() {
+        for dkim in ["", "dkim=none; ", "dkim=pass header.d=attacker.example; "] {
+            let raw = format!(
+                "Authentication-Results: mx.example; {dkim}spf=pass smtp.mailfrom=brand.example; \
+                 dmarc=pass header.from=brand.example; \
+                 bimi=pass header.d=brand.example policy.authority=pass\r\n\
+                 From: Brand <hello@brand.example>\r\nSubject: hi\r\n\r\nbody"
+            );
+            assert_eq!(
+                parse_message(raw.as_bytes())
+                    .unwrap()
+                    .headers
+                    .sender_verification,
+                SenderVerification::None,
+                "{dkim}"
+            );
+        }
     }
 
     #[test]
@@ -7154,6 +7191,24 @@ mod tests {
         let headers =
             parse_header_block(b"Subject: Now\r\nX-Priority: 1 (Highest)\r\n\r\n").unwrap();
         assert_eq!(headers.importance, Importance::High);
+    }
+
+    #[test]
+    fn the_topmost_received_field_dates_the_arrival() {
+        let headers = parse_header_block(
+            b"Received: from mx.example.net by mail.example.org with LMTP;\r\n \
+              Tue, 15 Dec 2026 10:00:05 +0100\r\n\
+              Received: from sender.example.com by mx.example.net;\r\n \
+              Mon, 14 Dec 2026 09:00:00 +0000\r\n\
+              Date: Sun, 13 Dec 2026 08:00:00 +0000\r\n\
+              Subject: Late\r\n\r\n",
+        )
+        .unwrap();
+        assert_eq!(headers.received_ms, Some(1_797_325_205_000));
+        assert_eq!(headers.date_ms, Some(1_797_148_800_000));
+        // A message that never passed a server records no arrival.
+        let headers = parse_header_block(b"Subject: Draft\r\n\r\n").unwrap();
+        assert_eq!(headers.received_ms, None);
     }
 
     #[test]

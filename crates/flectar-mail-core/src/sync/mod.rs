@@ -1,3 +1,4 @@
+pub mod body_failures;
 pub mod engine;
 pub(crate) mod exchange;
 pub(crate) mod exchange_actions;
@@ -18,9 +19,6 @@ use crate::{
 use engine::SyncCtx;
 use rusqlite::{OptionalExtension, params};
 
-/// Finished actions are kept this long for undo history.
-const ACTION_HISTORY_MS: i64 = 7 * 24 * 60 * 60 * 1000;
-
 /// Complete every due action of an account whose mail exists only on this
 /// device, then forget finished actions past their undo history.
 pub(crate) async fn complete_device_actions(ctx: &SyncCtx, account_id: i64) -> Result<()> {
@@ -29,7 +27,7 @@ pub(crate) async fn complete_device_actions(ctx: &SyncCtx, account_id: i64) -> R
         .due_remaining
     {}
     ctx.db
-        .write(|conn| repo::actions::gc(conn, now_ms() - ACTION_HISTORY_MS))
+        .write(|conn| repo::actions::gc(conn, now_ms() - repo::actions::KEEP_FINISHED_MS))
         .await
 }
 

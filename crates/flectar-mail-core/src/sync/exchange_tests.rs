@@ -266,9 +266,8 @@ impl<T> Fixture<T> {
             .write(move |conn| {
                 let tx = conn.transaction()?;
                 let params = ActionParams {
-                    wake_at: None,
                     target_folder_id: folder,
-                    label_id: None,
+                    ..Default::default()
                 };
                 crate::apply_thread_action_in(
                     &tx,
@@ -990,6 +989,59 @@ async fn a_folder_left_out_syncs_when_it_is_checked() {
         fixture.messages().await,
         vec![kept("Archive 2020", "Old project", false, false)]
     );
+}
+
+/// A body Exchange couldn't download is released as failed, and the reader
+/// is told, instead of loading until the message is opened again (#1116).
+#[tokio::test]
+async fn an_exchange_body_that_failed_to_download_says_so() {
+    use crate::sync::body_failures::{BodyFailure, testing};
+    // Without a password, the request fails before it reaches the server.
+    let mut fixture = testing::refused("exchange", false).await;
+    let requests = fixture.request();
+    body_actor(fixture.ctx.clone(), fixture.config.clone(), requests).await;
+    fixture.assert_failed(BodyFailure::Failed).await;
+}
+
+/// An Exchange server that can't be reached says to check the connection.
+#[tokio::test]
+async fn an_exchange_server_out_of_reach_says_to_check_the_connection() {
+    use crate::sync::body_failures::{BodyFailure, testing};
+    let mut fixture = testing::refused("exchange", true).await;
+    let requests = fixture.request();
+    body_actor(fixture.ctx.clone(), fixture.config.clone(), requests).await;
+    fixture.assert_failed(BodyFailure::Unreachable).await;
+}
+
+/// An Exchange server that answers it's unavailable for now was reached,
+/// so the reader only says the message couldn't be downloaded.
+#[tokio::test]
+async fn an_exchange_server_unavailable_for_now_is_not_a_connection_problem() {
+    use crate::exchange::test_server::Reply;
+    use crate::sync::body_failures::{BodyFailure, testing};
+    let mut fixture = testing::refused("exchange", true).await;
+    let server = FakeExchange::start(Setup {
+        offers: Vec::new(),
+        answer: Arc::new(|_| Reply::new(503, "")),
+        ..Setup::ntlm()
+    })
+    .await;
+    let url = server.url();
+    let mut settings = fixture.config.settings.clone();
+    settings.connection.trusted_certificate_pem = CERT.into();
+    fixture.config = fixture
+        .ctx
+        .db
+        .write(move |conn| {
+            conn.execute("UPDATE accounts SET ews_url = ?1 WHERE id = 1", [&url])?;
+            repo::accounts::set_settings(conn, 1, &settings)?;
+            Ok(repo::accounts::get_config(conn, 1)?.unwrap())
+        })
+        .await
+        .unwrap();
+    let requests = fixture.request();
+    body_actor(fixture.ctx.clone(), fixture.config.clone(), requests).await;
+    fixture.assert_failed(BodyFailure::Failed).await;
 }
 
 #[tokio::test]

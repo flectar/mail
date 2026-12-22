@@ -237,12 +237,11 @@ component ActionCard inherits Rectangle {
     in property <color> heading;
     in property <color> secondary-text;
     in property <color> faint-text;
-    // Width of the buttons area beside the note, when not compact.
+    // Width of the buttons area beside the note, when not compact. A button
+    // whose label needs more makes it wider.
     in property <length> actions-width: 190px;
-    // Height of the buttons area: one row, or a stack below a compact note.
-    in property <length> actions-height: 32px;
 
-    height: note-text.y + note-text.height + (root.compact ? root.actions-height + 42px : 22px);
+    height: note-text.y + note-text.height + (root.compact ? actions.height + 42px : 22px);
     vertical-stretch: 0;
 
     card := SettingsCard {
@@ -266,20 +265,24 @@ component ActionCard inherits Rectangle {
     note-text := Text {
         x: 48px;
         y: card.content-y + 14px;
-        width: root.compact ? parent.width - 68px : parent.width - root.actions-width - 90px;
-        height: max(42px, self.preferred-height);
+        width: root.compact ? parent.width - 68px : parent.width - actions.width - 90px;
+        height: max(42px, self.preferred-height, root.compact ? 0px : actions.height);
         text: root.note;
         color: root.secondary-text;
         font-size: TypeScale.caption;
         wrap: word-wrap;
         vertical-alignment: center;
     }
-    HorizontalLayout {
+    // The buttons fill a row, and those that don't fit on it wrap onto the
+    // next, so each one's `min-width` is the room its label needs. The rows
+    // are measured from the `height` set on the buttons here.
+    actions := FlexboxLayout {
         x: root.compact ? 20px : parent.width - self.width - 20px;
         y: root.compact ? note-text.y + note-text.height + 25px : note-text.y + (note-text.height - self.height) / 2;
-        width: root.compact ? parent.width - 40px : root.actions-width;
-        height: root.actions-height;
+        width: root.compact ? parent.width - 40px : max(root.actions-width, self.min-width);
+        height: self.preferred-height;
         spacing: 8px;
+        alignment: stretch;
         @children
     }
 }
@@ -413,6 +416,7 @@ component PricingCard inherits Rectangle {
             text: root.detail;
             color: AppTheme.secondary;
             font-size: TypeScale.caption;
+            wrap: word-wrap;
         }
         Rectangle {
             height: 1px;
@@ -615,6 +619,7 @@ export component SyncSettingsPage inherits VerticalBox {
         font-size: TypeScale.display;
         font-weight: 600;
         letter-spacing: -0.5px;
+        wrap: word-wrap;
         vertical-alignment: center;
     }
     Text {
@@ -662,6 +667,8 @@ export component SyncSettingsPage inherits VerticalBox {
         secondary-text: root.secondary-text;
         faint-text: root.faint-text;
         Button {
+            height: LayoutMetrics.medium-control-height;
+            min-width: self.content-width;
             text: @tr("Turn on sync");
             primary: true;
             enabled: !SyncUi.busy;
@@ -681,24 +688,24 @@ export component SyncSettingsPage inherits VerticalBox {
         icon: Icons.link;
         icon-color: root.accent;
         actions-width: root.join-options == 3 ? 430px : 286px;
-        // The labels don't fit side by side on a phone.
-        actions-height: root.compact ? root.join-options * 32px + (root.join-options - 1) * 8px : 32px;
         surface: root.surface;
         card-border-color: root.card-border-color;
         heading: root.heading;
         secondary-text: root.secondary-text;
         faint-text: root.faint-text;
+        // The labels don't fit side by side on a phone.
         if root.compact : VerticalLayout {
+            horizontal-stretch: 1;
             spacing: 8px;
             Button { height: LayoutMetrics.small-control-height; text: @tr("Enter code"); enabled: !SyncUi.busy; clicked => { SyncUi.open-join("code"); } }
             if SyncUi.can-scan : Button { height: LayoutMetrics.small-control-height; text: @tr("Scan QR code"); enabled: !SyncUi.busy; clicked => { SyncUi.open-join("scan"); } }
             if SyncUi.qr-pairing && !SyncUi.can-scan : Button { height: LayoutMetrics.small-control-height; text: @tr("Show QR code"); enabled: !SyncUi.busy; clicked => { SyncUi.open-join("qr"); } }
             Button { height: LayoutMetrics.small-control-height; text: @tr("Recovery code"); enabled: !SyncUi.busy; clicked => { SyncUi.open-join("recovery"); } }
         }
-        if !root.compact : Button { text: @tr("Enter code"); enabled: !SyncUi.busy; clicked => { SyncUi.open-join("code"); } }
-        if !root.compact && SyncUi.can-scan : Button { text: @tr("Scan QR code"); enabled: !SyncUi.busy; clicked => { SyncUi.open-join("scan"); } }
-        if !root.compact && SyncUi.qr-pairing && !SyncUi.can-scan : Button { text: @tr("Show QR code"); enabled: !SyncUi.busy; clicked => { SyncUi.open-join("qr"); } }
-        if !root.compact : Button { text: @tr("Recovery code"); enabled: !SyncUi.busy; clicked => { SyncUi.open-join("recovery"); } }
+        if !root.compact : Button { height: LayoutMetrics.medium-control-height; min-width: max(120px, self.content-width); text: @tr("Enter code"); enabled: !SyncUi.busy; clicked => { SyncUi.open-join("code"); } }
+        if !root.compact && SyncUi.can-scan : Button { height: LayoutMetrics.medium-control-height; min-width: max(120px, self.content-width); text: @tr("Scan QR code"); enabled: !SyncUi.busy; clicked => { SyncUi.open-join("scan"); } }
+        if !root.compact && SyncUi.qr-pairing && !SyncUi.can-scan : Button { height: LayoutMetrics.medium-control-height; min-width: max(120px, self.content-width); text: @tr("Show QR code"); enabled: !SyncUi.busy; clicked => { SyncUi.open-join("qr"); } }
+        if !root.compact : Button { height: LayoutMetrics.medium-control-height; min-width: max(120px, self.content-width); text: @tr("Recovery code"); enabled: !SyncUi.busy; clicked => { SyncUi.open-join("recovery"); } }
     }
 
     if root.on : ActionCard {
@@ -721,6 +728,8 @@ export component SyncSettingsPage inherits VerticalBox {
         secondary-text: root.secondary-text;
         faint-text: root.faint-text;
         Button {
+            height: LayoutMetrics.medium-control-height;
+            min-width: self.content-width;
             text: @tr("Sync now");
             icon: Icons.sync;
             has-icon: true;
@@ -773,11 +782,15 @@ export component SyncSettingsPage inherits VerticalBox {
         secondary-text: root.secondary-text;
         faint-text: root.faint-text;
         if SyncUi.can-buy : Button {
+            height: LayoutMetrics.medium-control-height;
+            min-width: max(122px, self.content-width);
             text: @tr("Redeem a code");
             enabled: !SyncUi.busy;
             clicked => { SyncUi.dialog = "redeem"; }
         }
         if root.can-manage : Button {
+            height: LayoutMetrics.medium-control-height;
+            min-width: max(122px, self.content-width);
             text: @tr("Manage");
             primary: SyncUi.billing == "past-due";
             enabled: !SyncUi.busy;
@@ -856,6 +869,8 @@ export component SyncSettingsPage inherits VerticalBox {
         secondary-text: root.secondary-text;
         faint-text: root.faint-text;
         Button {
+            height: LayoutMetrics.medium-control-height;
+            min-width: self.content-width;
             text: @tr("Replace code");
             enabled: !SyncUi.busy;
             clicked => { SyncUi.reset-recovery(); }
@@ -871,8 +886,7 @@ export component SyncSettingsPage inherits VerticalBox {
             : @tr("Passwords go to all your devices. Google and Microsoft sign-ins and your own app keys go to your devices of the same kind. Anyone with your recovery code can sign in to your accounts.");
         icon: Icons.key;
         icon-color: root.accent;
-        actions-width: root.asking-sign-ins ? 160px : 38px;
-        actions-height: root.asking-sign-ins ? 32px : 22px;
+        actions-width: root.asking-sign-ins ? 170px : 38px;
         surface: root.surface;
         card-border-color: root.card-border-color;
         heading: root.heading;
@@ -885,6 +899,7 @@ export component SyncSettingsPage inherits VerticalBox {
             toggled => { SyncUi.set-sync-sign-ins(SyncUi.sync-sign-ins); }
         }
         if root.asking-sign-ins : Button {
+            height: LayoutMetrics.medium-control-height;
             min-width: max(110px, self.content-width);
             horizontal-stretch: 1;
             text: @tr("Share");
@@ -915,8 +930,8 @@ export component SyncSettingsPage inherits VerticalBox {
         heading: root.heading;
         secondary-text: root.secondary-text;
         faint-text: root.faint-text;
-        Button { text: @tr("Turn off"); enabled: !SyncUi.busy; clicked => { SyncUi.turn-off(); } }
-        Button { text: @tr("Delete…"); destructive: true; enabled: !SyncUi.busy; clicked => { root.confirm-delete(); } }
+        Button { height: LayoutMetrics.medium-control-height; min-width: max(110px, self.content-width); text: @tr("Turn off"); enabled: !SyncUi.busy; clicked => { SyncUi.turn-off(); } }
+        Button { height: LayoutMetrics.medium-control-height; min-width: max(110px, self.content-width); text: @tr("Delete…"); destructive: true; enabled: !SyncUi.busy; clicked => { root.confirm-delete(); } }
     }
 }
 

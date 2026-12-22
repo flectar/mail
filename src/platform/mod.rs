@@ -38,6 +38,11 @@ mod ohos;
 #[cfg(target_env = "ohos")]
 pub use ohos::*;
 
+/// The spelling dictionaries OpenHarmony builds bundle, whose rules every
+/// platform tests.
+#[cfg(any(test, target_env = "ohos"))]
+mod bundled_spelling;
+
 /// The most clipboard HTML a formatted paste uses, so a host that reads the
 /// clipboard's HTML can leave longer HTML out.
 pub use crate::compose_paste::MAX_HTML_BYTES as MAX_CLIPBOARD_HTML_BYTES;
@@ -88,6 +93,13 @@ pub struct EmailFonts {
 #[cfg(desktop)]
 pub(crate) fn email_fonts() -> Option<&'static EmailFonts> {
     None
+}
+
+/// Whether Settings and the composer offer the device's installed fonts by name.
+/// Desktops do; mobile platforms say whether their form factor can read system font files.
+#[cfg(desktop)]
+pub(crate) fn lists_installed_fonts() -> bool {
+    true
 }
 
 /// The certificate that signed an Android copy of the app. Google picks the

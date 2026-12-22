@@ -99,7 +99,7 @@ component RepairProgress inherits Rectangle {
                     }
                 }
                 Rectangle { vertical-stretch: 1; }
-                if root.done : Button { height: LayoutMetrics.medium-control-height; text: @tr("Close"); selected: true; clicked => { root.close(); } }
+                if root.done : Button { height: LayoutMetrics.medium-control-height; text: @tr("Close"); chosen: true; clicked => { root.close(); } }
             }
         }
     }

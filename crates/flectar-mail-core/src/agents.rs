@@ -85,7 +85,9 @@ impl Core {
             .read(move |conn| repo::messages::detail(conn, message_id))
             .await?;
         if message.body_state == "none" {
-            self.request_body(message.account_id, message_id).await;
+            let _ = self
+                .request_body(message.account_id, message_id, false)
+                .await;
         }
         self.show_staged_attachments(std::slice::from_mut(&mut message))
             .await?;
@@ -284,9 +286,8 @@ impl Core {
                 },
                 target: ActionTarget::Messages(message_ids),
                 params: Some(ActionParams {
-                    wake_at: None,
-                    target_folder_id: None,
                     label_id: Some(label_id),
+                    ..Default::default()
                 }),
             })
             .await?;
@@ -1103,9 +1104,8 @@ mod tests {
             kind: ActionKind::AddLabel,
             target: ActionTarget::Messages(vec![message_id]),
             params: Some(ActionParams {
-                wake_at: None,
-                target_folder_id: None,
                 label_id: Some(7),
+                ..Default::default()
             }),
         })
         .await

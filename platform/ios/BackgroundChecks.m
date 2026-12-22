@@ -216,6 +216,13 @@ bool flectar_app_is_active(void) {
     return UIApplication.sharedApplication.applicationState == UIApplicationStateActive;
 }
 
+// Whether the app runs in the background, as when iOS started it for a check
+// for mail with nobody to see its window. A start for the user is inactive
+// until it is in front. Main thread only.
+bool flectar_app_in_background(void) {
+    return UIApplication.sharedApplication.applicationState == UIApplicationStateBackground;
+}
+
 // 0 when iOS checks for mail in the background, 1 when Background App Refresh
 // is off for the app or restricted, 2 in Low Power Mode, which turns it off
 // for every app. Main thread only.

@@ -1,3 +1,4 @@
+use crate::accounts::credentials::{self, CredentialStoreHandle, Slot};
 use crate::error::{CoreError, LimitKind, Result};
 use crate::models::AccountConfig;
 use crate::net::{self, proxy::Owner};
@@ -151,22 +152,6 @@ impl ConnectedClient {
     ) -> jmap_client::Result<Option<Email>> {
         let mut request = self.request();
         request.set_email().update(id).keyword(keyword, set);
-        self.send_single::<EmailSetResponse>(request)
-            .await?
-            .updated(id)
-    }
-
-    pub async fn email_set_mailboxes<T, U>(
-        &self,
-        id: &str,
-        mailbox_ids: T,
-    ) -> jmap_client::Result<Option<Email>>
-    where
-        T: IntoIterator<Item = U>,
-        U: Into<String>,
-    {
-        let mut request = self.request();
-        request.set_email().update(id).mailbox_ids(mailbox_ids);
         self.send_single::<EmailSetResponse>(request)
             .await?
             .updated(id)
@@ -405,6 +390,48 @@ impl ConnectedClient {
         url
     }
 
+    /// Opens the Session's event source (RFC 8620 section 7.3) for changes
+    /// of `types`, which the server ends after the first change if
+    /// `close_after_state`, and pings every `ping` seconds while quiet.
+    /// `last_event_id` asks a server that keeps event ids for what changed
+    /// since that one. It has no deadline, as it stays open.
+    pub(crate) async fn event_source(
+        &self,
+        types: &[jmap_client::DataType],
+        close_after_state: bool,
+        ping: u32,
+        last_event_id: Option<&str>,
+    ) -> jmap_client::Result<reqwest::Response> {
+        use jmap_client::event_source::URLParameter;
+        let mut url = String::new();
+        for part in self.client.event_source_url() {
+            match part {
+                URLPart::Value(value) => url.push_str(value),
+                URLPart::Parameter(URLParameter::Types) => url.push_str(
+                    &types
+                        .iter()
+                        .map(ToString::to_string)
+                        .collect::<Vec<_>>()
+                        .join(","),
+                ),
+                URLPart::Parameter(URLParameter::CloseAfter) => {
+                    url.push_str(if close_after_state { "state" } else { "no" });
+                }
+                URLPart::Parameter(URLParameter::Ping) => url.push_str(&ping.to_string()),
+            }
+        }
+        let mut request = self
+            .http
+            .get(url)
+            .header(reqwest::header::ACCEPT, "text/event-stream");
+        if let Some(id) = last_event_id
+            && let Ok(id) = reqwest::header::HeaderValue::from_str(id)
+        {
+            request = request.header("Last-Event-ID", id);
+        }
+        Client::handle_error(asked_to_wait(request.send().await?)?).await
+    }
+
     /// Starts a download over the session's connection.
     pub fn get(&self, url: impl reqwest::IntoUrl) -> reqwest::RequestBuilder {
         self.http.get(url).timeout(self.timeout)
@@ -414,6 +441,27 @@ impl ConnectedClient {
     /// accounts or endpoints may have changed.
     pub fn session_changed(&self) -> bool {
         self.session_changed.load(Ordering::Relaxed)
+    }
+
+    /// Reads the Session again over this session's connection, and tells
+    /// whether anything in it changed since it was read. A server names
+    /// another state whenever anything in its Session does (RFC 8620 section
+    /// 2), which [`Self::session_changed`] catches from any response, but
+    /// Apache James keeps one state whatever accounts it lists.
+    pub async fn session_moved(&self) -> jmap_client::Result<bool> {
+        let body = Client::handle_error(asked_to_wait(
+            self.http
+                .get(self.client.session_url())
+                .timeout(self.timeout)
+                .send()
+                .await?,
+        )?)
+        .await?
+        .bytes()
+        .await?;
+        let fresh: Session = serde_json::from_slice(&body)?;
+        // Both as this crate reads them, so that only a change differs.
+        Ok(serde_json::to_value(&fresh)? != serde_json::to_value(&*self.client.session())?)
     }
 }
 
@@ -487,6 +535,197 @@ pub async fn connect(config: &AccountConfig, secret: &str) -> Result<ConnectedCl
         ),
     )
     .await
+}
+
+/// Connect `config` with the password it signs in with: its own, or for a
+/// shared mailbox, that of the account it was added from, whose login and
+/// server it takes too. A shared mailbox stays on its own account in that
+/// account's Session, and keeps no password of its own.
+pub(crate) async fn connect_signed_in(
+    db: &crate::db::Db,
+    credentials: &CredentialStoreHandle,
+    config: &AccountConfig,
+) -> Result<ConnectedClient> {
+    let (signs_in, secret) = sign_in(db, credentials, config).await?;
+    connect(&signs_in, &secret).await
+}
+
+/// How `config` signs in to its JMAP server: the account with the login and
+/// server it uses, and the password. A shared mailbox takes those of the
+/// account it was added from, and keeps its own address and shared account.
+pub(crate) async fn sign_in(
+    db: &crate::db::Db,
+    credentials: &CredentialStoreHandle,
+    config: &AccountConfig,
+) -> Result<(AccountConfig, String)> {
+    if !config.is_shared_mailbox() {
+        let secret =
+            credentials::load_async(credentials.clone(), config.id, Slot::Password).await?;
+        return Ok((config.clone(), secret));
+    }
+    // Without its own account, the Session's primary one would open: the
+    // owner's own mail.
+    if config.jmap_account_id.is_none() {
+        return Err(CoreError::Jmap(format!(
+            "the shared mailbox {} doesn't name its account on the server; add it again",
+            config.email
+        )));
+    }
+    let shared = config.clone();
+    let owner = db
+        .read(move |conn| crate::db::repo::accounts::sign_in_owner(conn, &shared))
+        .await?
+        .ok_or_else(|| CoreError::NotFound(format!("the account that opens {}", config.email)))?;
+    let secret = credentials::load_async(credentials.clone(), owner.id, Slot::Password).await?;
+    let signs_in = AccountConfig {
+        username: owner.username,
+        jmap_url: owner.jmap_url,
+        ..config.clone()
+    };
+    Ok((signs_in, secret))
+}
+
+/// The mail accounts of `connected`'s Session besides the one it opened, such
+/// as a team's, which the server shares with the user who signed in, with
+/// the addresses each lets the user send from. Only those the user may
+/// change and send from are asked for their identities (RFC 8621 section
+/// 6), as many in a request as the server takes: accounts a request fails
+/// for are left without addresses, so none of them opens until the Session
+/// is read again.
+pub async fn other_mail_accounts(connected: &ConnectedClient) -> Vec<SessionMailAccount> {
+    let (mut accounts, sending) = {
+        let session = connected.client.session();
+        let mut accounts = Vec::new();
+        let mut sending = Vec::new();
+        for id in session.accounts().filter(|id| **id != connected.account_id) {
+            let Some(account) = session.account(id) else {
+                continue;
+            };
+            if account.capability(MAIL_CAPABILITY).is_none() {
+                continue;
+            }
+            if account_is_eligible(&session, id) {
+                sending.push(id.clone());
+            }
+            accounts.push(SessionMailAccount {
+                id: id.clone(),
+                name: account.name().trim().to_owned(),
+                personal: account.is_personal(),
+                addresses: Vec::new(),
+            });
+        }
+        (accounts, sending)
+    };
+    let per_request = connected
+        .client
+        .session()
+        .core_capabilities()
+        .map_or(16, |core| core.max_calls_in_request())
+        .max(1);
+    for ids in sending.chunks(per_request) {
+        let calls = ids
+            .iter()
+            .map(|id| {
+                (
+                    "Identity/get",
+                    serde_json::json!({ "accountId": id, "ids": null, "properties": ["email"] }),
+                )
+            })
+            .collect();
+        match connected
+            .calls(
+                &[CORE_CAPABILITY, MAIL_CAPABILITY, SUBMISSION_CAPABILITY],
+                calls,
+            )
+            .await
+        {
+            Ok(answers) => {
+                for (id, answer) in ids.iter().zip(answers) {
+                    if let Some(account) = accounts.iter_mut().find(|account| account.id == *id) {
+                        account.addresses = sending_addresses(&account.name, &answer);
+                    }
+                }
+            }
+            Err(error) => {
+                tracing::warn!(%error, "JMAP: the identities of shared accounts couldn't be read");
+            }
+        }
+    }
+    accounts.sort_by(|a, b| a.name.cmp(&b.name).then_with(|| a.id.cmp(&b.id)));
+    accounts
+}
+
+/// The addresses an account named `name` lets the user send from, as its
+/// identities in `answer` say: each mailbox once, as its first identity
+/// spells it, in the server's order but its name first when the user may
+/// send from that. None when the server refused to list them, as Stalwart
+/// up to 0.16 does for an account that only shared folders with the user,
+/// while it offers to submit mail there.
+fn sending_addresses(name: &str, answer: &Answer) -> Vec<String> {
+    let Answer::Done(arguments) = answer else {
+        return Vec::new();
+    };
+    let identities = arguments["list"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|identity| identity["email"].as_str())
+        .filter_map(crate::normalize_account_email)
+        .collect::<Vec<_>>();
+    let mut addresses = Vec::<String>::new();
+    // RFC 8621 §6: `*@domain` is no address of its own, but lets the user
+    // send from any address at the domain.
+    for address in identities.iter().filter(|email| !email.starts_with("*@")) {
+        if !addresses
+            .iter()
+            .any(|known| crate::accounts::same_mailbox(known, address))
+        {
+            addresses.push(address.clone());
+        }
+    }
+    if let Some(at) = addresses
+        .iter()
+        .position(|address| crate::accounts::same_mailbox(address, name))
+    {
+        let named = addresses.remove(at);
+        addresses.insert(0, named);
+    } else if let Some(named) = crate::normalize_account_email(name)
+        && identities
+            .iter()
+            .any(|email| super::sync::identity_matches(email, &named))
+    {
+        addresses.insert(0, named);
+    }
+    addresses
+}
+
+/// A mail account a JMAP Session lists.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SessionMailAccount {
+    pub id: String,
+    /// What the server calls it. RFC 8620 makes it only a name to show:
+    /// Stalwart's is the account's address, Cyrus's the user's login.
+    pub name: String,
+    /// Whether it's the user's own, rather than shared with them.
+    pub personal: bool,
+    /// The addresses the user may send from in it, from its identities: none
+    /// for an account the user may not change and send from, which Flectar
+    /// Mail doesn't open.
+    pub addresses: Vec<String>,
+}
+
+impl SessionMailAccount {
+    /// Whether Flectar Mail opens it: the user may change it and send from
+    /// it.
+    pub fn opens(&self) -> bool {
+        !self.addresses.is_empty()
+    }
+
+    /// The address its shared mailbox has: its name when the user may send
+    /// from that, as on Stalwart, or else its first identity's.
+    pub fn address(&self) -> Option<&str> {
+        self.addresses.first().map(String::as_str)
+    }
 }
 
 /// Connect through the app's proxy settings.
@@ -987,7 +1226,9 @@ pub fn map_error(error: jmap_client::Error) -> CoreError {
 
 /// What went wrong in an HTTP exchange, in place of reqwest's generic "error
 /// sending request": no answer in time, or the innermost cause, such as a
-/// refused connection, a failed DNS lookup or an untrusted certificate.
+/// refused connection, a failed DNS lookup or an untrusted certificate. A
+/// failed TLS handshake isn't worded as a failure to connect, which the
+/// reader would take for a connection problem (#1116).
 pub(crate) fn transport_failure(error: &reqwest::Error) -> String {
     let url = error
         .url()
@@ -1002,7 +1243,10 @@ pub(crate) fn transport_failure(error: &reqwest::Error) -> String {
         cause = source;
         nested = true;
     }
-    if error.is_connect() {
+    if crate::net::tls::is_handshake_failure(error) {
+        // The server was reached: this isn't a failure to connect.
+        format!("the TLS handshake failed{url}: {cause}")
+    } else if error.is_connect() {
         format!("could not connect{url}: {cause}")
     } else if nested {
         format!("{error}: {cause}")
@@ -1036,6 +1280,47 @@ pub(crate) mod tests {
             SUBMISSION_CAPABILITY: {"maxDelayedSend": 0, "submissionExtensions": {}}
         }}}});
         assert_eq!(submission_delay(&none, "u1"), 0);
+    }
+
+    #[test]
+    fn a_shared_account_sends_from_its_identities_and_its_name_first() {
+        let identities = |emails: &[&str]| {
+            Answer::Done(serde_json::json!({
+                "list": emails
+                    .iter()
+                    .map(|email| serde_json::json!({ "email": email }))
+                    .collect::<Vec<_>>(),
+            }))
+        };
+        // Each mailbox once, as its first identity spells it.
+        assert_eq!(
+            sending_addresses(
+                "team@example.test",
+                &identities(&[
+                    "sales@example.test",
+                    "Team@Example.test",
+                    "Sales@example.test",
+                    "team@example.test"
+                ])
+            ),
+            ["Team@example.test", "sales@example.test"]
+        );
+        // `*@domain` is no address, but lets the name be one.
+        let wildcard = identities(&["*@example.test", "help@example.test"]);
+        assert_eq!(
+            sending_addresses("team@example.test", &wildcard),
+            ["team@example.test", "help@example.test"]
+        );
+        assert_eq!(
+            sending_addresses("team@other.test", &wildcard),
+            ["help@example.test"]
+        );
+        assert!(sending_addresses("IT team", &identities(&["*@example.test"])).is_empty());
+        let refused = Answer::Failed {
+            kind: "accountNotSupportedByMethod".into(),
+            description: None,
+        };
+        assert!(sending_addresses("team@example.test", &refused).is_empty());
     }
 
     async fn read_request_head(stream: &mut tokio::net::TcpStream) -> String {
@@ -1530,6 +1815,23 @@ pub(crate) mod tests {
             Some(std::io::ErrorKind::ConnectionRefused),
             "{failure}"
         );
+    }
+
+    /// A TLS handshake that fails reached the server, so it isn't worded
+    /// as a failure to connect, and the reader doesn't say to check the
+    /// connection for it (#1116).
+    #[tokio::test]
+    async fn a_failed_tls_handshake_is_not_a_connection_problem() {
+        use crate::sync::body_failures::BodyFailure;
+        let error = crate::net::tls::failed_handshake().await;
+        assert!(crate::net::tls::is_handshake_failure(&error), "{error:?}");
+        let failure = transport_failure(&error);
+        assert!(
+            failure.starts_with("the TLS handshake failed ("),
+            "{failure}"
+        );
+        let mapped = map_error(jmap_client::Error::Transport(error));
+        assert_eq!(BodyFailure::of(&mapped), BodyFailure::Failed, "{mapped}");
     }
 
     async fn answer_once(status: &'static str, headers: &'static str) -> String {

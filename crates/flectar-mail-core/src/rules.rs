@@ -733,9 +733,9 @@ fn apply(
     }
     let params = |target_folder_id, label_id| {
         Some(ActionParams {
-            wake_at: None,
             target_folder_id,
             label_id,
+            ..Default::default()
         })
     };
     let (kind, params) = match action {
