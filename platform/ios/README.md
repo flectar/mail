@@ -38,6 +38,14 @@ is unsigned and declares no entitlements, and the signed app gets them from
 the App Store profile, so adding a capability (push notifications, App Groups,
 associated domains and the like) needs the signing path checked again.
 
+Each build writes a dSYM with the names of the app's functions and then
+strips the binary (`scripts/split-ios-symbols.sh`), so a crash report shows
+which functions ran but no files or lines. `rustfilt` makes the names
+readable. On a Mac with memory to spare,
+`CARGO_PROFILE_RELEASE_DEBUG=line-tables-only` adds files, lines and inlined
+functions. GitHub's Macs would take hours longer for them, and a job there is
+stopped at 6 hours.
+
 ## The Apple-style look
 
 The app carries its Apple-style look as `FlectarMailLook.framework`: the app
