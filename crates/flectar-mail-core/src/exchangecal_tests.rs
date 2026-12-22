@@ -587,6 +587,67 @@ fn a_series_counted_or_ended_stops_where_exchange_stops_it() {
     );
 }
 
+#[test]
+fn an_occurrence_given_hours_in_an_all_day_series_stays_on_its_days() {
+    // All day on Mondays in Berlin, with the second one from 14:00 to
+    // 15:00, and the third moved to the night from Tuesday to Wednesday.
+    let original = |day: &str| ms(&format!("2027-01-{day}T23:00:00Z"));
+    let given = |id: &str, day: &str, start: &str, end: &str| CalendarItem {
+        id: id.into(),
+        kind: ItemType::Exception,
+        subject: Some("Checkup".into()),
+        start_ms: Some(ms(start)),
+        end_ms: Some(ms(end)),
+        original_start_ms: Some(original(day)),
+        meeting: false,
+        ..meeting()
+    };
+    let afternoon = given(
+        "e-1-a",
+        "10",
+        "2027-01-11T13:00:00Z",
+        "2027-01-11T14:00:00Z",
+    );
+    let night = given(
+        "e-1-n",
+        "17",
+        "2027-01-19T21:00:00Z",
+        "2027-01-20T01:00:00Z",
+    );
+    let item = CalendarItem {
+        all_day: true,
+        end_ms: Some(original("04")),
+        modified: [(&afternoon, "10"), (&night, "17")]
+            .map(|(exception, day)| Occurrence {
+                id: exception.id.clone(),
+                start_ms: exception.start_ms,
+                end_ms: exception.end_ms,
+                original_start_ms: original(day),
+            })
+            .to_vec(),
+        ..repeating(
+            "2027-01-03T23:00:00Z",
+            Pattern::Weekly {
+                interval: 1,
+                days: vec![Day::Monday],
+                first_day: None,
+            },
+        )
+    };
+    let ics = ics_of(&item, vec![("e-1-a", afternoon), ("e-1-n", night)]);
+    assert_eq!(
+        days(&ics, "2027-01-01T00:00:00Z", "2027-02-01T00:00:00Z"),
+        ["2027-01-04", "2027-01-11", "2027-01-19", "2027-01-25"]
+    );
+    let night = parsed(&ics).pop().unwrap();
+    assert!(night.all_day, "{ics}");
+    assert_eq!(
+        night.ends_at_ms,
+        Some(night.starts_at_ms + 2 * 86_400_000),
+        "{ics}"
+    );
+}
+
 async fn start(mailbox: &Mailbox) -> (FakeExchange, Client) {
     let server = FakeExchange::start(Setup {
         answer: mailbox.answer(),

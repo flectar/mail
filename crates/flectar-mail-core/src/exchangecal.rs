@@ -477,6 +477,15 @@ impl Clock {
         }
         Some(exact(end.saturating_sub(start).max(0) / 1_000))
     }
+
+    /// The days that something with hours of its own is on: the midnight
+    /// that starts the first, and how many there are.
+    fn days(&self, start: i64, end: i64) -> Option<(NaiveDateTime, String)> {
+        let first = iana_wall(&self.zone, start)?.date();
+        let last = iana_wall(&self.zone, end.saturating_sub(1).max(start))?.date();
+        let days = (last - first).num_days() + 1;
+        Some((first.and_time(NaiveTime::MIN), format!("P{days}D")))
+    }
 }
 
 /// A JSCalendar duration of `seconds`, in hours, minutes and seconds.
@@ -928,19 +937,24 @@ impl Series<'_> {
             let end = exception
                 .and_then(|exception| exception.end_ms)
                 .or(occurrence.end_ms);
-            let mut patch = Map::new();
-            if let Some(at) = start.and_then(|start| self.clock.local(start)) {
-                let at = local_text(at);
-                if at != key {
-                    patch.insert("start".into(), at.into());
+            // An all-day series shows by its days, also where an occurrence
+            // was given hours.
+            let hours = self.clock.all_day && exception.is_some_and(|exception| !exception.all_day);
+            let times = start.zip(end).and_then(|(start, end)| {
+                if hours {
+                    return self.clock.days(start, end);
                 }
-            }
-            if let Some(duration) = start
-                .zip(end)
-                .and_then(|(start, end)| self.clock.duration(start, end))
-                .filter(|duration| duration != self.duration)
-            {
-                patch.insert("duration".into(), duration.into());
+                Some((self.clock.local(start)?, self.clock.duration(start, end)?))
+            });
+            let mut patch = Map::new();
+            if let Some((start, duration)) = times {
+                let start = local_text(start);
+                if start != key {
+                    patch.insert("start".into(), start.into());
+                }
+                if duration != self.duration {
+                    patch.insert("duration".into(), duration.into());
+                }
             }
             if let Some(exception) = exception {
                 let details = details(exception, self.uid, me);
