@@ -494,11 +494,11 @@ fn keyboard_navigation_keeps_focus_scrolls_and_respects_text_inputs() {
     key(workspace.window(), Key::DownArrow);
     assert_eq!(selected.get(), 2, "F6 restores message-list navigation");
     workspace.set_layout_mode("minimal".into());
+    render(&window, 1200, 600, "workspace-minimal");
     assert!(
         !workspace.get_list_ring(),
         "layout changes restore list focus without an outline"
     );
-    render(&window, 1200, 600, "workspace-minimal");
     selected.set(-1);
     key(workspace.window(), Key::DownArrow);
     assert_eq!(workspace.get_page(), "list");
@@ -567,7 +567,7 @@ fn keyboard_navigation_keeps_focus_scrolls_and_respects_text_inputs() {
     key(workspace.window(), Key::Return);
     assert_eq!(
         selected.get(),
-        1,
+        2,
         "resizing into compact mode preserves navigation"
     );
     assert_eq!(workspace.get_page(), "message");
@@ -599,6 +599,74 @@ fn keyboard_navigation_keeps_focus_scrolls_and_respects_text_inputs() {
                 &format!("{name}-{}", if dark { "dark" } else { "light" }),
             );
         }
+    }
+}
+
+#[test]
+fn another_layout_keeps_the_lists_place_and_goes_to_the_open_message() {
+    use slint::platform::Key;
+    let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    slint::platform::set_platform(Box::new(Headless(window.clone()))).unwrap();
+    let ui = MailViewKeyboardHarness::new().unwrap();
+    ui.global::<MailListNavigation>()
+        .on_target(mail_navigation::target);
+    ui.global::<MotionSettings>().set_enabled(false);
+    ui.window().set_size(slint::PhysicalSize::new(1200, 600));
+    ui.set_emails(ModelRc::new(VecModel::from(
+        (1..=60).map(|id| message(id).email).collect::<Vec<_>>(),
+    )));
+    let entries = Rc::new(VecModel::from((1..=60).map(message).collect::<Vec<_>>()));
+    ui.set_entries(ModelRc::from(entries.clone()));
+    let open = |id: i32, open: bool| {
+        let row = id as usize - 1;
+        let mut entry = entries.row_data(row).unwrap();
+        entry.email.selected = open;
+        entries.set_row_data(row, entry);
+    };
+    let selected = Rc::new(Cell::new(-1));
+    let count = selected.clone();
+    ui.on_selected(move |id| count.set(id));
+    ui.show().unwrap();
+    let settle = |name: &str| {
+        render(&window, 1200, 600, name);
+        // The list's place is noted before the next frame.
+        render(&window, 1200, 600, name);
+        ui.global::<TabsUi>().get_list_offset()
+    };
+    settle("layouts-wide");
+    key(ui.window(), Key::DownArrow);
+    key(ui.window(), Key::DownArrow);
+    assert_eq!(selected.get(), 3);
+
+    // Reading on opened a message further down, while the cursor stayed.
+    open(23, true);
+    ui.set_compact(true);
+    settle("layouts-narrow");
+    row_text(ui.window(), 23);
+    key(ui.window(), Key::Return);
+    assert_eq!(selected.get(), 23, "keys act on the open message");
+    key(ui.window(), Key::Escape);
+    open(23, false);
+
+    // With nothing open, a list scrolled away from its cursor stays there.
+    ui.window().dispatch_event(WindowEvent::PointerScrolled {
+        position: slint::LogicalPosition::new(450., 300.),
+        delta_x: 0.,
+        delta_y: -1000.,
+    });
+    let place = settle("layouts-scrolled");
+    assert!(place > 0.);
+    for compact in [false, true, false] {
+        ui.set_compact(compact);
+        assert_eq!(settle("layouts-resized"), place);
+    }
+
+    // Minimal's rows are lower. The open message stays in view in both.
+    open(35, true);
+    for layout in ["minimal", "default", "minimal"] {
+        ui.set_layout_mode(layout.into());
+        settle(layout);
+        row_text(ui.window(), 35);
     }
 }
 

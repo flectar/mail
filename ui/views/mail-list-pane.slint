@@ -495,8 +495,6 @@ export component MailListPane inherits FocusScope {
     in property <bool> account-problem: false;
     in property <bool> can_load_more: false;
     in property <bool> loading_more: false;
-    // Only the pane on screen scrolls back for a shown tab; both exist.
-    in property <bool> restores-scroll: true;
     in property <int> content_revision: 0;
     in property <int> selection-count: 0;
     private property <bool> selection-mode: root.selection-count > 0;
@@ -641,6 +639,21 @@ export component MailListPane inherits FocusScope {
         list-keyboard.focus();
         if !show-focus { list-keyboard.pointer-activated(); }
         root.move-cursor("current", 1, false);
+    }
+
+    // The window's layout changed around the list. It goes on from the open
+    // message, which reading on can have moved away from the cursor, and
+    // without one it stays where it is.
+    public function follow-layout() {
+        list-keyboard.focus();
+        list-keyboard.pointer-activated();
+        let open = root.open-message-id();
+        if open < 0 { return; }
+        root.keyboard-email-id = open;
+        root.keyboard-entry-index = MailListNavigation.target(root.list_entries, open, "current", 1).entry_index;
+        // Rows can have another height now, which the list only knows once it
+        // has laid them out. So it looks for the row by its number.
+        mail-list-scroll.ensure-row-visible(root.keyboard-entry-index, ScrollBehavior.instant);
     }
 
     public function focus-search() { search-toolbar.focus-search(); }
@@ -957,7 +970,7 @@ export component MailListPane inherits FocusScope {
         return TabsUi.list-restore-view == root.selected_scope + "\n" + root.search_query + "\n" + root.search_filter;
     }
     function scroll-restorable() -> bool {
-        return root.restores-scroll && TabsUi.list-restore >= 0px && root.restore-view-shown()
+        return TabsUi.list-restore >= 0px && root.restore-view-shown()
             && root.list_entries.length > 0 && mail-list-scroll.visible-height > 0px
             && mail-list-scroll.content-height > 0px;
     }

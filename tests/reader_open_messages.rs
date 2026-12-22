@@ -120,15 +120,19 @@ impl Harness {
         harness
     }
 
-    fn settle(&self) {
+    fn draw(&self, ms: u64) {
         let size = self.ui.window().size();
         let mut pixels = vec![Rgb8Pixel::default(); (size.width * size.height) as usize];
+        self.clock.set(self.clock.get() + Duration::from_millis(ms));
+        slint::platform::update_timers_and_animations();
+        self.window.draw_if_needed(|renderer| {
+            renderer.render(&mut pixels, size.width as usize);
+        });
+    }
+
+    fn settle(&self) {
         for ms in [40, 40, 40, 40, 80, 500, 500] {
-            self.clock.set(self.clock.get() + Duration::from_millis(ms));
-            slint::platform::update_timers_and_animations();
-            self.window.draw_if_needed(|renderer| {
-                renderer.render(&mut pixels, size.width as usize);
-            });
+            self.draw(ms);
         }
     }
 
@@ -266,4 +270,33 @@ fn a_kept_message_in_view_is_painted_after_coming_back_to_mail() {
     h.ui.set_mail(true);
     h.settle();
     assert_eq!(h.part(1), before);
+}
+
+#[test]
+fn the_open_message_is_in_view_after_coming_back_to_mail() {
+    let h = Harness::new(WIDE, 3.0, 0);
+    let reader = h.ui.global::<ReaderUi>();
+    // The last message of a long conversation, far below the first one.
+    let rows = (0..20)
+        .map(|index| ThreadMessageRow {
+            index,
+            selected: index == 19,
+            ..Default::default()
+        })
+        .collect::<Vec<_>>();
+    reader.set_thread_messages(ModelRc::new(VecModel::from(rows)));
+    reader.set_selected_thread_index(19);
+    for size in [WIDE, NARROW] {
+        h.resize(size);
+        let before = h.view.get();
+        assert!(before.0 > -300.0, "its body starts at {}", -before.0);
+        h.ui.set_mail(false);
+        h.settle();
+        h.view.set((f32::NAN, f32::NAN));
+        h.ui.set_mail(true);
+        h.draw(0);
+        assert_eq!(h.view.get(), before, "in the first picture");
+        h.settle();
+        assert_eq!(h.view.get(), before);
+    }
 }
