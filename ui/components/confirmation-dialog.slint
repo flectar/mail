@@ -51,6 +51,8 @@ export component ConfirmationDialog inherits Rectangle {
     // The button Return and Space press, which Tab moves on: 0 cancels, 1 is
     // the alternative and 2 confirms.
     private property <int> chosen: 0;
+    // Tab moved, so the chosen button shows the focus.
+    private property <bool> tabbed;
     private property <bool> has-alternative: root.alternative-label != "";
     // Narrow panels stack their buttons, three sooner than two.
     private property <bool> stacked: root.stacked-buttons || panel.width < (root.has-alternative ? 420px : 360px);
@@ -80,6 +82,7 @@ export component ConfirmationDialog inherits Rectangle {
     // around the row. Stacked buttons run the other way, the one that
     // confirms on top and Cancel at the bottom, and Tab goes down them.
     function step(back: bool) {
+        root.tabbed = true;
         if root.has-alternative && root.stacked && root.alternative-first {
             // Top to bottom: the alternative (1), the one that confirms (2)
             // and Cancel (0).
@@ -101,6 +104,7 @@ export component ConfirmationDialog inherits Rectangle {
     function take-focus() {
         if root.open {
             root.chosen = 0;
+            root.tabbed = false;
             dialog-focus.focus();
         }
     }
@@ -189,17 +193,17 @@ export component ConfirmationDialog inherits Rectangle {
                     if !root.stacked : GridLayout {
                         height: 34px;
                         spacing: 8px;
-                        Button { row: 0; col: 0; height: LayoutMetrics.medium-control-height; text: root.cancel-label; label-overflow: elide; selected: root.chosen == 0; clicked => { root.cancel(); } }
-                        if root.has-alternative : Button { row: 0; col: 1; height: LayoutMetrics.medium-control-height; text: root.alternative-label; label-overflow: elide; selected: root.chosen == 1; clicked => { root.confirm-alternative(); } }
-                        Button { row: 0; col: root.has-alternative ? 2 : 1; height: LayoutMetrics.medium-control-height; text: root.confirm-label; label-overflow: elide; destructive: root.destructive; primary: !root.destructive; clicked => { root.confirm(); } }
+                        Button { row: 0; col: 0; height: LayoutMetrics.medium-control-height; text: root.cancel-label; label-overflow: elide; chosen: root.chosen == 0; shows-focus: self.chosen && root.tabbed; clicked => { root.cancel(); } }
+                        if root.has-alternative : Button { row: 0; col: 1; height: LayoutMetrics.medium-control-height; text: root.alternative-label; label-overflow: elide; chosen: root.chosen == 1; shows-focus: self.chosen && root.tabbed; clicked => { root.confirm-alternative(); } }
+                        Button { row: 0; col: root.has-alternative ? 2 : 1; height: LayoutMetrics.medium-control-height; text: root.confirm-label; label-overflow: elide; destructive: root.destructive; primary: !root.destructive; chosen: root.chosen == 2; shows-focus: self.chosen && root.tabbed; clicked => { root.confirm(); } }
                     }
                     if root.stacked : GridLayout {
                         height: root.has-alternative ? 118px : 76px;
                         spacing: 8px;
-                        if root.has-alternative && root.alternative-first : Button { row: 0; col: 0; height: LayoutMetrics.medium-control-height; text: root.alternative-label; label-overflow: elide; primary: true; selected: root.chosen == 1; clicked => { root.confirm-alternative(); } }
-                        Button { row: root.has-alternative && root.alternative-first ? 1 : 0; col: 0; height: LayoutMetrics.medium-control-height; text: root.confirm-label; label-overflow: elide; destructive: root.destructive; primary: !root.destructive; clicked => { root.confirm(); } }
-                        if root.has-alternative && !root.alternative-first : Button { row: 1; col: 0; height: LayoutMetrics.medium-control-height; text: root.alternative-label; label-overflow: elide; selected: root.chosen == 1; clicked => { root.confirm-alternative(); } }
-                        Button { row: root.has-alternative ? 2 : 1; col: 0; height: LayoutMetrics.medium-control-height; text: root.cancel-label; label-overflow: elide; selected: root.chosen == 0; clicked => { root.cancel(); } }
+                        if root.has-alternative && root.alternative-first : Button { row: 0; col: 0; height: LayoutMetrics.medium-control-height; text: root.alternative-label; label-overflow: elide; primary: true; chosen: root.chosen == 1; shows-focus: self.chosen && root.tabbed; clicked => { root.confirm-alternative(); } }
+                        Button { row: root.has-alternative && root.alternative-first ? 1 : 0; col: 0; height: LayoutMetrics.medium-control-height; text: root.confirm-label; label-overflow: elide; destructive: root.destructive; primary: !root.destructive; chosen: root.chosen == 2; shows-focus: self.chosen && root.tabbed; clicked => { root.confirm(); } }
+                        if root.has-alternative && !root.alternative-first : Button { row: 1; col: 0; height: LayoutMetrics.medium-control-height; text: root.alternative-label; label-overflow: elide; chosen: root.chosen == 1; shows-focus: self.chosen && root.tabbed; clicked => { root.confirm-alternative(); } }
+                        Button { row: root.has-alternative ? 2 : 1; col: 0; height: LayoutMetrics.medium-control-height; text: root.cancel-label; label-overflow: elide; chosen: root.chosen == 0; shows-focus: self.chosen && root.tabbed; clicked => { root.cancel(); } }
                     }
                 }
             }
