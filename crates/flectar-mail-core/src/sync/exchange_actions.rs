@@ -16,7 +16,7 @@
 use super::exchange::Mailbox;
 use crate::db::repo::{self, actions::PendingAction, ews::TreeFolder};
 use crate::error::{CoreError, Result};
-use crate::exchange::changes::{FolderRef, ItemUpdate, Saved};
+use crate::exchange::changes::{CHANGED_MOST, FolderRef, Marks, Saved};
 use crate::exchange::{BeforeSend, Client, Problem};
 use crate::models::{AccountConfig, roles};
 use crate::sync::engine::SyncCtx;
@@ -34,9 +34,6 @@ const SEND_AS_DENIED: &str = "ErrorSendAsDenied";
 /// What it answers for a folder named as another in the same folder is.
 const FOLDER_EXISTS: &str = "ErrorFolderExists";
 
-/// Messages one request marks read when a whole folder is.
-const MARK_BATCH: usize = 100;
-
 /// Carries out `action` on the account's mailbox.
 pub(crate) async fn execute(
     ctx: &SyncCtx,
@@ -44,11 +41,12 @@ pub(crate) async fn execute(
     client: &Mailbox,
     action: &PendingAction,
 ) -> Result<()> {
+    let marks = |read, flagged| Marks { read, flagged };
     match action.kind.as_str() {
-        "mark_read" => update(ctx, client, action, ItemUpdate::Read(true)).await,
-        "mark_unread" => update(ctx, client, action, ItemUpdate::Read(false)).await,
-        "star" => update(ctx, client, action, ItemUpdate::Flagged(true)).await,
-        "unstar" => update(ctx, client, action, ItemUpdate::Flagged(false)).await,
+        "mark_read" => mark(ctx, client, action, Marks::READ).await,
+        "mark_unread" => mark(ctx, client, action, marks(Some(false), None)).await,
+        "star" => mark(ctx, client, action, marks(None, Some(true))).await,
+        "unstar" => mark(ctx, client, action, marks(None, Some(false))).await,
         "archive" | "unarchive" | "trash" | "spam" | "not_spam" | "move" => {
             move_message(ctx, config, client, action).await
         }
@@ -152,12 +150,7 @@ async fn moot_or_failed(
     }
 }
 
-async fn update(
-    ctx: &SyncCtx,
-    client: &Mailbox,
-    action: &PendingAction,
-    update: ItemUpdate,
-) -> Result<()> {
+async fn mark(ctx: &SyncCtx, client: &Mailbox, action: &PendingAction, marks: Marks) -> Result<()> {
     let Some(message_id) = action.message_id else {
         return Ok(());
     };
@@ -167,13 +160,13 @@ async fn update(
     let client = match client {
         Mailbox::Ews(client) => client,
         Mailbox::Graph(graph) => {
-            return match graph.update(&id, update).await {
+            return match first(graph.mark(&[(id, marks)]).await?)? {
                 Err(CoreError::NotFound(_)) => forget(ctx, message_id).await,
                 result => result,
             };
         }
     };
-    match first(client.update_items(&[id], update).await?)? {
+    match first(client.mark_items(&[(id, marks)]).await?)? {
         Ok(()) => Ok(()),
         Err(problem) => moot_or_failed(ctx, client, message_id, problem).await,
     }
@@ -211,7 +204,10 @@ async fn move_message(
         },
         // A missing destination can also give 404. Keep the local message
         // until delta sync establishes what happened.
-        Mailbox::Graph(graph) => Some(graph.move_message(&id, &target_id).await?),
+        Mailbox::Graph(graph) => {
+            let ids = std::slice::from_ref(&id);
+            Some(first(graph.move_messages(ids, &target_id).await?)??)
+        }
     };
     let removed = ctx
         .db
@@ -272,7 +268,8 @@ async fn delete_graph_item(
         })
         .await?
         .ok_or_else(|| CoreError::NotFound("message in the original folder".into()))?;
-    let Some(parent) = graph.delete_permanently(&folder, &id).await? else {
+    let ids = std::slice::from_ref(&id);
+    let Some(parent) = first(graph.delete_permanently(&folder, ids).await?)?? else {
         return crate::sync::finish_permanent_delete(ctx, Some(message_id)).await;
     };
 
@@ -369,7 +366,7 @@ async fn mark_folder_read(
     let mut previous = Vec::new();
     loop {
         let ids = match client
-            .unread_before(FolderRef::Id(&folder), before, MARK_BATCH)
+            .unread_before(FolderRef::Id(&folder), before, CHANGED_MOST)
             .await?
         {
             Ok(ids) => ids,
@@ -386,7 +383,8 @@ async fn mark_folder_read(
                 "the server still lists the messages it was asked to mark read".into(),
             ));
         }
-        for outcome in client.update_items(&ids, ItemUpdate::Read(true)).await? {
+        let read = ids.iter().map(|id| (id.clone(), Marks::READ));
+        for outcome in client.mark_items(&read.collect::<Vec<_>>()).await? {
             match outcome {
                 Ok(()) => {}
                 Err(problem) if problem.code() == ITEM_NOT_FOUND => {}
