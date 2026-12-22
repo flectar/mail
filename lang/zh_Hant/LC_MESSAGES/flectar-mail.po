@@ -5401,6 +5401,13 @@ msgstr ""
 
 #: ui/components/agent-access-page.slint
 msgid ""
+"Let AI apps on this device, such as an assistant or a local model, read your "
+"mail through the Model Context Protocol (MCP). Flectar Mail runs no AI "
+"itself."
+msgstr ""
+
+#: ui/components/agent-access-page.slint
+msgid ""
 "Let AI apps on this computer, such as a desktop assistant or a local model, "
 "read your mail through the Model Context Protocol (MCP). Flectar Mail runs "
 "no AI itself."
@@ -5518,6 +5525,27 @@ msgstr ""
 
 #: ui/components/agent-access-page.slint
 msgid "The app that runs your agent."
+msgstr ""
+
+#: ui/components/agent-access-page.slint
+msgid "MCP app (Streamable HTTP)"
+msgstr ""
+
+#: ui/components/agent-access-page.slint
+msgid ""
+"Use this address in an MCP app on this device that supports Streamable HTTP. "
+"Keep Flectar Mail open while an agent works. The address changes each time "
+"Flectar Mail starts or AI agents are turned on, and only apps on this device "
+"can use it."
+msgstr ""
+
+#: ui/components/agent-access-page.slint
+msgid ""
+"The local MCP server couldn't start. Turn AI agents off and on to try again."
+msgstr ""
+
+#: ui/components/agent-access-page.slint
+msgid "Address for MCP apps"
 msgstr ""
 
 #: ui/components/agent-access-page.slint

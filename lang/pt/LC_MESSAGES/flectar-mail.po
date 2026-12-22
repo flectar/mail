@@ -1463,7 +1463,8 @@ msgstr "Não foi possível guardar a preferência de abertura de mensagens: {}"
 
 #: ui/app.slint
 msgid "Contact suggestion preferences are active for this session."
-msgstr "As preferências de sugestão de contactos estão ativas para esta sessão."
+msgstr ""
+"As preferências de sugestão de contactos estão ativas para esta sessão."
 
 #: ui/app.slint
 msgid "Contact suggestion preferences saved."
@@ -3650,7 +3651,8 @@ msgstr "As imagens e os anexos podem ocupar no total até 25 MB."
 
 #: ui/app.slint
 msgid "At full size, the photos would take the message over 25 MB."
-msgstr "Em tamanho real, as fotografias fariam a mensagem ultrapassar os 25 MB."
+msgstr ""
+"Em tamanho real, as fotografias fariam a mensagem ultrapassar os 25 MB."
 
 #: ui/app.slint
 msgid "Formatting and pictures removed. Undo restores them."
@@ -3890,8 +3892,8 @@ msgid ""
 "letter, .pdf, .doc, .docx, .xls, .xlsx, .ppt, .pptx, .odt, .ods, .odp, .rtf, .zip"
 msgstr ""
 "anexar, anexado, anexando, anexo, anexos, em anexo, junto, currículo, carta "
-"de apresentação, .pdf, .doc, .docx, .xls, .xlsx, .ppt, .pptx, .odt, .ods, "
-".odp, .rtf, .zip"
+"de "
+"apresentação, .pdf, .doc, .docx, .xls, .xlsx, .ppt, .pptx, .odt, .ods, .odp, .rtf, .zip"
 
 #: ui/app.slint
 msgid "Email template inserted, but its usage could not be saved: {}"
@@ -4592,7 +4594,8 @@ msgstr[1] "Corresponde a {n} mensagens lá neste momento."
 #: ui/app.slint
 msgid "One more can only be checked once its body is downloaded."
 msgid_plural "{n} more can only be checked once their bodies are downloaded."
-msgstr[0] "Mais uma só pode ser verificada depois de o seu corpo ser transferido."
+msgstr[0] ""
+"Mais uma só pode ser verificada depois de o seu corpo ser transferido."
 msgstr[1] ""
 "Mais {n} só podem ser verificadas depois de os respetivos corpos serem "
 "transferidos."
@@ -5782,6 +5785,21 @@ msgid "Try now"
 msgstr "Tentar agora"
 
 #: ui/components/agent-access-page.slint
+#, fuzzy
+#| msgid ""
+#| "Let AI apps on this computer, such as a desktop assistant or a local "
+#| "model, read your mail through the Model Context Protocol (MCP). Flectar "
+#| "Mail runs no AI itself."
+msgid ""
+"Let AI apps on this device, such as an assistant or a local model, read your "
+"mail through the Model Context Protocol (MCP). Flectar Mail runs no AI "
+"itself."
+msgstr ""
+"Permita que as aplicações de IA neste computador, como um assistente de "
+"ambiente de trabalho ou um modelo local, leiam o seu correio através do "
+"Model Context Protocol (MCP). O Flectar Mail não executa IA própria."
+
+#: ui/components/agent-access-page.slint
 msgid ""
 "Let AI apps on this computer, such as a desktop assistant or a local model, "
 "read your mail through the Model Context Protocol (MCP). Flectar Mail runs "
@@ -5894,7 +5912,8 @@ msgstr "Etiquetar mensagens"
 
 #: ui/components/agent-access-page.slint
 msgid "Agents can add your labels to messages and take them off."
-msgstr "Os agentes podem adicionar as suas etiquetas às mensagens e removê-las."
+msgstr ""
+"Os agentes podem adicionar as suas etiquetas às mensagens e removê-las."
 
 #: ui/components/agent-access-page.slint
 msgid "Ask to send"
@@ -5919,6 +5938,29 @@ msgstr "Aplicação"
 #: ui/components/agent-access-page.slint
 msgid "The app that runs your agent."
 msgstr "A aplicação que executa o seu agente."
+
+#: ui/components/agent-access-page.slint
+msgid "MCP app (Streamable HTTP)"
+msgstr ""
+
+#: ui/components/agent-access-page.slint
+msgid ""
+"Use this address in an MCP app on this device that supports Streamable HTTP. "
+"Keep Flectar Mail open while an agent works. The address changes each time "
+"Flectar Mail starts or AI agents are turned on, and only apps on this device "
+"can use it."
+msgstr ""
+
+#: ui/components/agent-access-page.slint
+msgid ""
+"The local MCP server couldn't start. Turn AI agents off and on to try again."
+msgstr ""
+
+#: ui/components/agent-access-page.slint
+#, fuzzy
+#| msgid "Address books"
+msgid "Address for MCP apps"
+msgstr "Livros de endereços"
 
 #: ui/components/agent-access-page.slint
 msgid "Setup for the chosen app"
@@ -9997,7 +10039,8 @@ msgstr "O correio futuro de {} será enviado para Spam."
 #: ui/dialogs/block-sender-dialog.slint
 msgid "Their message in your inbox moves there now."
 msgid_plural "Their {n} messages in your inbox move there now."
-msgstr[0] "A mensagem dessa pessoa na sua Caixa de entrada é movida para lá agora."
+msgstr[0] ""
+"A mensagem dessa pessoa na sua Caixa de entrada é movida para lá agora."
 msgstr[1] ""
 "As {n} mensagens dessa pessoa na sua Caixa de entrada são movidas para lá "
 "agora."
@@ -13633,7 +13676,8 @@ msgstr "Do servidor JMAP desta conta"
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Sync contacts with a standards-compliant CardDAV server."
-msgstr "Sincronizar contactos com um servidor CardDAV compatível com as normas."
+msgstr ""
+"Sincronizar contactos com um servidor CardDAV compatível com as normas."
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Outlook Contacts"
@@ -13916,7 +13960,8 @@ msgstr "Mostrar quantas mensagens não lidas há na Caixa de entrada."
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Show how many unread Important messages are in your Inbox."
-msgstr "Mostrar quantas mensagens importantes não lidas há na Caixa de entrada."
+msgstr ""
+"Mostrar quantas mensagens importantes não lidas há na Caixa de entrada."
 
 #: ui/dialogs/settings-dialog.slint
 msgid ""
@@ -14159,7 +14204,8 @@ msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Uses Exchange Web Services on your organization's Exchange Server."
-msgstr "Utiliza os Exchange Web Services no Exchange Server da sua organização."
+msgstr ""
+"Utiliza os Exchange Web Services no Exchange Server da sua organização."
 
 #: ui/dialogs/settings-dialog.slint
 msgid ""
@@ -14176,9 +14222,7 @@ msgstr ""
 
 #: ui/dialogs/settings-dialog.slint ui/views/onboarding-view.slint
 msgid "Email address or DOMAIN\\name"
-msgstr ""
-"Endereço de e-mail ou DOMÍNIO\\n"
-"ome"
+msgstr "Endereço de e-mail ou DOMÍNIO\\nome"
 
 #: ui/dialogs/settings-dialog.slint ui/views/onboarding-view.slint
 msgid "Password, app password, or API token"
@@ -15864,7 +15908,8 @@ msgstr ""
 
 #: ui/network.slint
 msgid "Your mail server can't be reached through the proxy. {}"
-msgstr "Não é possível contactar o seu servidor de correio através do proxy. {}"
+msgstr ""
+"Não é possível contactar o seu servidor de correio através do proxy. {}"
 
 #: ui/network.slint
 msgid "Your mail server can't be reached through the proxy."
@@ -16299,7 +16344,8 @@ msgstr "O limite atual do serviço de tradução foi atingido."
 
 #: ui/translation.slint
 msgid "The translation service is busy. Try again in a moment."
-msgstr "O serviço de tradução está ocupado. Tente novamente dentro de momentos."
+msgstr ""
+"O serviço de tradução está ocupado. Tente novamente dentro de momentos."
 
 #: ui/translation.slint
 msgid ""
