@@ -1312,22 +1312,8 @@ export component MailReadingPane inherits FocusScope {
 
     private property <bool> viewport-pending: false;
     private property <int> transition-message-id: EmailReader.message-id;
-    private property <float> animated-content-reveal: 1;
-    private property <float> content-reveal: MotionSettings.enabled ? root.animated-content-reveal : 1;
-    private property <bool> content-reveal-pending: false;
-
-    function restart-content-reveal() {
-        if MotionSettings.enabled {
-            root.animated-content-reveal = 0;
-            root.content-reveal-pending = true;
-        } else {
-            root.animated-content-reveal = 1;
-            root.content-reveal-pending = false;
-        }
-    }
 
     changed transition-message-id => {
-        root.restart-content-reveal();
         root.show-message-header();
     }
     // Where the scroll stops to show a message from its header. It stops one
@@ -1391,7 +1377,6 @@ export component MailReadingPane inherits FocusScope {
         root.sync-email-scroll();
     }
     changed selected-thread-index => {
-        root.restart-content-reveal();
         root.show-message-header();
     }
     // The card can scroll through the sender and toolbar while the body's
@@ -1476,14 +1461,6 @@ export component MailReadingPane inherits FocusScope {
         root.viewport-pending = false;
         if EmailReader.available { EmailReader.command("viewport"); }
     } }
-    Timer {
-        interval: 16ms;
-        running: MotionSettings.enabled && root.content-reveal-pending;
-        triggered => {
-            root.content-reveal-pending = false;
-            root.animated-content-reveal = 1;
-        }
-    }
     private property <bool> selecting: false;
     private property <bool> touch-pending: false;
     private property <float> touch-x: 0;
@@ -2063,12 +2040,6 @@ export component MailReadingPane inherits FocusScope {
                     // left it.
                     message-content := Rectangle {
                         vertical-stretch: 1;
-                        opacity: 0.28 + root.content-reveal * 0.72;
-                        animate opacity {
-                            duration: 190ms;
-                            easing: ease-out;
-                            enabled: MotionSettings.enabled && root.content-reveal > 0;
-                        }
 
                         VerticalLayout {
                             email-surface := Rectangle {
