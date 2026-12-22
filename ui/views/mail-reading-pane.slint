@@ -2923,10 +2923,14 @@ export component MailReadingPane inherits FocusScope {
                                                 changed has-focus => {
                                                     if self.has-focus {
                                                         EmailReader.destination = link.url; EmailReader.context-link = link.url; EmailReader.context-link-text = link.text;
+                                                        // Clear of the edge fades, and of the address over the lower one.
+                                                        let fade = message-fade.fade-height;
                                                         let document-y = self.y - root.message-body-y;
                                                         let top = document-y + root.email-scroll-y;
-                                                        if top < 0px { root.email-scroll-y = -document-y; }
-                                                        if top + self.height > root.below-heading-height { root.email-scroll-y = min(0px,root.below-heading-height - document-y - self.height); }
+                                                        if top < fade { root.email-scroll-y = min(0px, fade - document-y); }
+                                                        if top + self.height > root.below-heading-height - fade { root.email-scroll-y = min(0px, root.below-heading-height - fade - document-y - self.height); }
+                                                    } else if EmailReader.destination == link.url {
+                                                        EmailReader.destination = "";
                                                     }
                                                 }
                                                 key-pressed(event) => {
@@ -3479,11 +3483,17 @@ export component MailReadingPane inherits FocusScope {
                                 // The address of the link under the pointer, over the
                                 // bottom of the message. A line below it would take its
                                 // height from the message and move the link away from
-                                // the pointer, which would hide the line again.
+                                // the pointer, which would hide the line again. With the
+                                // pointer at the bottom too, the address keeps to the
+                                // other half, as in a browser, so it covers no link
+                                // that's pointed at.
                                 if EmailReader.destination != "": Rectangle {
-                                    x: root.page-padding;
+                                    private property <length> pointer-x: email-input.absolute-position.x + email-input.mouse-x - email-surface.absolute-position.x;
+                                    private property <length> pointer-y: email-input.absolute-position.y + email-input.mouse-y - email-surface.absolute-position.y;
+                                    private property <bool> beside-pointer: email-input.has-hover && self.pointer-y > parent.height - message-fade.fade-height;
+                                    x: self.beside-pointer && self.pointer-x < parent.width / 2 ? parent.width - self.width - root.page-padding : root.page-padding;
                                     y: parent.height - self.height - 4px;
-                                    width: min(address.preferred-width + 16px, parent.width - 2 * root.page-padding);
+                                    width: min(address.preferred-width + 16px, (self.beside-pointer ? parent.width / 2 : parent.width - root.page-padding) - root.page-padding);
                                     height: 20px;
                                     background: root.surface-raised;
                                     border-color: root.border;
