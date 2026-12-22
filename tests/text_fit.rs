@@ -1269,6 +1269,12 @@ fn states() -> Vec<State> {
         "About",
     ] {
         states.push(state(&format!("settings {tab}"), move |app| {
+            if tab == "Agents" {
+                // With access on, the page shows all its cards.
+                let agents = app.global::<AgentAccess>();
+                agents.set_enabled(true);
+                agents.set_install_label(translate("Add to LM Studio").into());
+            }
             app.set_settings_tab(tab.into());
             app.invoke_open_settings();
         }));
