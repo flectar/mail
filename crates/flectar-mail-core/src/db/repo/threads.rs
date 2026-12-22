@@ -13,6 +13,7 @@ fn summary_from_row(row: &Row) -> rusqlite::Result<ThreadSummary> {
         subject: row.get::<_, Option<String>>("subject")?.unwrap_or_default(),
         snippet: row.get("snippet")?,
         participants: parse_addrs(&row.get::<_, String>("participants_json")?, 6)?,
+        sent_to: sent_to(row)?,
         last_message_at: row.get("last_message_at")?,
         message_count: row.get("message_count")?,
         unread_count: row.get("unread_count")?,
@@ -31,6 +32,29 @@ fn summary_from_row(row: &Row) -> rusqlite::Result<ThreadSummary> {
         first_attachment: first_attachment(row)?,
         attachment_total: row.get("attachment_total")?,
     })
+}
+
+/// The people in the `sent_to` column of a list row: the message's To, else
+/// its Cc, else its Bcc, without the account's own addresses. Mail kept on this
+/// device has an account without addresses, so its senders count as own too.
+/// Empty for mail to oneself, which its sender names.
+fn sent_to(row: &Row) -> rusqlite::Result<Vec<Address>> {
+    let column = row.as_ref().column_index("sent_to")?;
+    let Some(json) = row.get::<_, Option<String>>(column)? else {
+        return Ok(Vec::new());
+    };
+    let mut own: Vec<String> = parse_json_column(&row.get::<_, String>("account_addresses")?, 3)?;
+    let senders = parse_addrs(&row.get::<_, String>("participants_json")?, 6)?;
+    own.extend(senders.into_iter().map(|sender| sender.email));
+    let mut people: [Vec<Address>; 3] = parse_json_column(&json, column)?;
+    for list in &mut people {
+        list.retain(|person| {
+            !own.iter()
+                .any(|own| own.eq_ignore_ascii_case(&person.email))
+        });
+    }
+    let named = people.into_iter().find(|list| !list.is_empty());
+    Ok(named.unwrap_or_default())
 }
 
 /// The `first_attachment` column of a list row. A file of a draft can have no
@@ -96,7 +120,10 @@ macro_rules! has_staged_files {
     };
 }
 
-/// A conversation as a list row.
+/// A conversation as a list row. `sent_to` has the To, Cc and Bcc of its
+/// newest message that names anyone, unless someone else wrote in it. What the
+/// account sent from another program can lack `is_outgoing`, so its addresses
+/// count as well.
 const SUMMARY_SELECT: &str = concat!(
     "
     SELECT t.id, t.account_id, a.email AS account_email,
@@ -109,6 +136,21 @@ const SUMMARY_SELECT: &str = concat!(
               FROM messages m WHERE m.thread_id = t.id ORDER BY m.date DESC LIMIT 1) AS subject,
            t.snippet, t.participants_json, t.last_message_at, t.message_count,
            t.unread_count, t.starred_count, t.attachment_count, t.important_count,
+           CASE WHEN EXISTS (
+               SELECT 1 FROM messages theirs
+               WHERE theirs.thread_id = t.id AND theirs.is_outgoing = 0 AND theirs.is_draft = 0
+                 AND NOT EXISTS (
+                     SELECT 1 FROM sender_identities si
+                     WHERE si.account_id = t.account_id
+                       AND (si.is_primary = 1 OR si.verification_status = 'accepted')
+                       AND si.email = theirs.from_addr COLLATE NOCASE)
+           ) THEN NULL ELSE (
+               SELECT '[' || ours.to_json || ',' || ours.cc_json || ',' || ours.bcc_json || ']'
+               FROM messages ours
+               WHERE ours.thread_id = t.id
+                 AND (ours.to_json <> '[]' OR ours.cc_json <> '[]' OR ours.bcc_json <> '[]')
+               ORDER BY ours.date DESC LIMIT 1
+           ) END AS sent_to,
            EXISTS (
                SELECT 1 FROM messages reply
                JOIN message_refs mr ON mr.message_id = reply.id
@@ -1178,6 +1220,101 @@ mod tests {
         assert!(get_summary(&conn, thread_id).unwrap().unwrap().has_replied);
     }
 
+    /// Whom a conversation's row names until someone else has written in it.
+    #[test]
+    fn a_conversation_only_the_user_wrote_in_names_whom_it_went_to() {
+        const ME: &str = "me@test.dev";
+        const SENT: (bool, bool) = (true, false);
+        const DRAFT: (bool, bool) = (true, true);
+        const RECEIVED: (bool, bool) = (false, false);
+        // From, whether it's outgoing and a draft, then To, Cc and Bcc.
+        type Mail<'a> = (&'a str, (bool, bool), [&'a [&'a str]; 3]);
+        let conn = crate::db::testutil::conn();
+        crate::db::testutil::seed_account(&conn);
+        conn.execute_batch(
+            "INSERT OR REPLACE INTO sender_identities (account_id, email, is_primary,
+                                                       verification_status)
+             VALUES (1, 'me@test.dev', 1, 'accepted'), (1, 'alias@test.dev', 0, 'accepted'),
+                    (1, 'claimed@test.dev', 0, 'pending')",
+        )
+        .unwrap();
+        let named =
+            |mails: &[Mail]| {
+                conn.execute(
+                    "INSERT INTO threads (account_id, subject_norm) VALUES (1, 'plans')",
+                    [],
+                )
+                .unwrap();
+                let thread = conn.last_insert_rowid();
+                for (index, (from, (outgoing, draft), people)) in mails.iter().enumerate() {
+                    let [to, cc, bcc] = people.map(|list| {
+                        let list = list.iter().map(|email| Address {
+                            name: None,
+                            email: (*email).into(),
+                        });
+                        serde_json::to_string(&list.collect::<Vec<_>>()).unwrap()
+                    });
+                    conn.execute(
+                    "INSERT INTO messages (thread_id, account_id, folder_id, subject, from_addr,
+                                           is_outgoing, is_draft, to_json, cc_json, bcc_json, date)
+                     VALUES (?1, 1, 1, 'Plans', ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                    params![thread, from, outgoing, draft, to, cc, bcc, 1000 + index as i64],
+                )
+                .unwrap();
+                }
+                recompute(&conn, thread).unwrap();
+                let sent_to = get_summary(&conn, thread).unwrap().unwrap().sent_to;
+                Vec::from_iter(sent_to.into_iter().map(|person| person.email))
+            };
+
+        let to_ann: Mail = (ME, SENT, [&["ann@x.test"], &["cc@x.test"], &[]]);
+        assert_eq!(named(&[to_ann]), ["ann@x.test"]);
+        assert_eq!(
+            named(&[(ME, SENT, [&[], &["cc@x.test"], &[]])]),
+            ["cc@x.test"]
+        );
+        // A mailing goes to its sender, and to everyone else in Bcc.
+        let mailing: Mail = (ME, SENT, [&[ME], &[], &["b@x.test", "c@x.test"]]);
+        assert_eq!(named(&[mailing]), ["b@x.test", "c@x.test"]);
+        // Only to oneself: the sender names it.
+        assert!(named(&[(ME, SENT, [&["ME@test.dev"], &[], &[]])]).is_empty());
+        assert!(named(&[(ME, SENT, [&["alias@test.dev"], &[], &[]])]).is_empty());
+
+        // The newest message tells, unless it's a draft for no one yet.
+        let to_ben: Mail = ("alias@test.dev", SENT, [&["ben@x.test", ME], &[], &[]]);
+        assert_eq!(named(&[to_ann, to_ben]), ["ben@x.test"]);
+        let empty: Mail = (ME, DRAFT, [&[], &[], &[]]);
+        assert_eq!(named(&[to_ann, empty]), ["ann@x.test"]);
+        assert!(named(&[empty]).is_empty());
+        assert_eq!(
+            named(&[(ME, DRAFT, [&["ann@x.test"], &[], &[]])]),
+            ["ann@x.test"]
+        );
+
+        // Sent from another program, or as an address not confirmed yet.
+        let elsewhere: Mail = ("Me@Test.dev", RECEIVED, [&["ann@x.test"], &[], &[]]);
+        assert_eq!(named(&[elsewhere]), ["ann@x.test"]);
+        let claimed: Mail = ("claimed@test.dev", SENT, [&["ann@x.test"], &[], &[]]);
+        assert_eq!(named(&[claimed]), ["ann@x.test"]);
+
+        // Someone else wrote, before or after.
+        let from_ann: Mail = ("ann@x.test", RECEIVED, [&[ME, "carl@x.test"], &[], &[]]);
+        for mails in [
+            &[from_ann][..],
+            &[to_ann, from_ann],
+            &[from_ann, to_ann],
+            &[from_ann, (ME, DRAFT, [&["ann@x.test"], &[], &[]])],
+        ] {
+            assert!(named(mails).is_empty());
+        }
+
+        // Mail kept on this device: its account has no address.
+        conn.execute("DELETE FROM sender_identities", []).unwrap();
+        assert_eq!(named(&[to_ann, to_ben]), ["ben@x.test"]);
+        assert!(named(&[(ME, SENT, [&[ME], &[], &[]])]).is_empty());
+        assert!(named(&[from_ann]).is_empty());
+    }
+
     #[test]
     fn summary_takes_the_code_the_server_received_last() {
         let conn = crate::db::testutil::conn();
@@ -1501,6 +1638,18 @@ mod tests {
             2,
             "{plan:?}"
         );
+    }
+
+    /// Whom a conversation went to is looked up among its own messages, in
+    /// the order of their dates.
+    #[test]
+    fn the_list_finds_whom_mail_went_to_in_its_conversation() {
+        let conn = crate::db::testutil::conn();
+        let plan = list_query_plan(&conn, &scope(View::Sent)).unwrap();
+        for step in ["SEARCH theirs", "SEARCH ours"] {
+            let step = format!("{step} USING INDEX idx_messages_thread (thread_id=?)");
+            assert!(plan.contains(&step), "{step}: {plan:?}");
+        }
     }
 
     #[test]

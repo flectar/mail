@@ -4884,25 +4884,87 @@ pub(crate) struct EmbeddedImages {
     pub(crate) image_bytes: usize,
 }
 
-/// Measures the `src="data:image/...;base64,..."` images of `html` without
-/// decoding them.
-pub(crate) fn embedded_images(html: &str) -> EmbeddedImages {
-    const MARKER: &str = "src=\"data:image/";
-    let mut found = EmbeddedImages::default();
-    let mut rest = html;
-    while let Some(pos) = rest.find(MARKER) {
-        let after = &rest[pos + 5..];
-        let Some(end) = after.find('"') else {
-            break;
-        };
-        let uri = &after[..end];
-        if let Some((_, data)) = uri.split_once(";base64,") {
-            found.source_bytes = found.source_bytes.saturating_add(uri.len());
-            found.image_bytes = found.image_bytes.saturating_add(data.trim().len() / 4 * 3);
+/// The `src="data:image/...;base64,..."` images of `html`: where each one's
+/// address is, its media type and its base64 data, not decoded.
+fn data_uri_images(html: &str) -> impl Iterator<Item = (std::ops::Range<usize>, &str, &str)> {
+    const SRC: &str = "src=\"";
+    let mut offset = 0;
+    std::iter::from_fn(move || {
+        loop {
+            let start = offset + html[offset..].find("src=\"data:image/")? + SRC.len();
+            let uri = start..start + html[start..].find('"')?;
+            offset = uri.end + 1;
+            let address = &html[uri.start + "data:".len()..uri.end];
+            if let Some((media_type, data)) = address.split_once(";base64,") {
+                return Some((uri, media_type, data));
+            }
         }
-        rest = &after[end + 1..];
+    })
+}
+
+/// The `data:` images of `html` that [`build_message`] sends as parts of their
+/// own, numbered as they go out: where each one's address is, its file name,
+/// its media type and its bytes.
+fn images_to_send(
+    html: &str,
+) -> impl Iterator<Item = (std::ops::Range<usize>, String, String, Vec<u8>)> {
+    use base64::Engine;
+
+    data_uri_images(html)
+        .filter_map(|(uri, media_type, data)| {
+            let mime_type = image_media_type(media_type)?;
+            let bytes = base64::engine::general_purpose::STANDARD
+                .decode(data.trim())
+                .ok()?;
+            Some((uri, mime_type, bytes))
+        })
+        .enumerate()
+        .map(|(index, (uri, mime_type, bytes))| {
+            let filename = inline_image_filename(index + 1, &mime_type);
+            (uri, filename, mime_type, bytes)
+        })
+}
+
+/// Measures the `data:` images of `html` without decoding them.
+pub(crate) fn embedded_images(html: &str) -> EmbeddedImages {
+    let mut found = EmbeddedImages::default();
+    for (uri, _, data) in data_uri_images(html) {
+        found.source_bytes = found.source_bytes.saturating_add(uri.len());
+        found.image_bytes = found.image_bytes.saturating_add(data.trim().len() / 4 * 3);
     }
     found
+}
+
+/// Which of a sent message's own parts, `parts` by file name, the images in
+/// `html`, its local copy, are: that keeps them as `data:` addresses. With
+/// `mark`, each image's `src` then names its part
+/// ([`IMAGE_ATTACHMENT_ATTRIBUTE`]).
+pub(crate) fn sent_images_shown(
+    html: &mut String,
+    parts: &std::collections::HashMap<String, i64>,
+    mark: bool,
+) -> std::collections::HashSet<i64> {
+    // Where each image's `src` ends, and the part it is.
+    let images = images_to_send(html)
+        .filter_map(|(uri, filename, ..)| Some((uri.end + 1, *parts.get(&filename)?)))
+        .collect::<Vec<_>>();
+    if mark && !images.is_empty() {
+        let marks = images
+            .iter()
+            .map(|(_, id)| format!(" {IMAGE_ATTACHMENT_ATTRIBUTE}=\"{id}\""))
+            .collect::<Vec<_>>();
+        let marks_len = marks.iter().map(String::len).sum::<usize>();
+        let mut marked = String::with_capacity(html.len() + marks_len);
+        let mut copied = 0;
+        for ((src_end, _), mark) in images.iter().zip(&marks) {
+            marked.push_str(&html[copied..*src_end]);
+            marked.push_str(mark);
+            copied = *src_end;
+        }
+        marked.push_str(&html[copied..]);
+        *html = marked;
+    }
+    images.into_iter().map(|(_, id)| id).collect()
 }
 
 /// Replace `src="data:image/...;base64,..."` with `src="cid:..."` and return
@@ -4913,58 +4975,27 @@ fn extract_data_uri_images<'h>(
     html: &'h str,
     domain: &str,
 ) -> (std::borrow::Cow<'h, str>, Vec<InlineImage>) {
-    use base64::Engine;
-    const MARKER: &str = "src=\"data:image/";
-
-    if !html.contains(MARKER) {
-        return (std::borrow::Cow::Borrowed(html), Vec::new());
-    }
-    let mut out: Option<String> = None;
+    let mut out = String::new();
     let mut images = Vec::new();
-    let mut rest = html;
     let mut copied = 0;
-    while let Some(pos) = rest.find(MARKER) {
-        let source_start = html.len() - rest.len() + pos;
-        let after = &rest[pos + 5..]; // past `src="`, starts at `data:image/`
-        let Some(endq) = after.find('"') else {
-            break;
-        };
-        let uri = &after[..endq];
-        let decoded = uri
-            .strip_prefix("data:")
-            .and_then(|u| u.split_once(";base64,"))
-            .and_then(|(mime, b64)| {
-                let mime_type = image_media_type(mime)?;
-                base64::engine::general_purpose::STANDARD
-                    .decode(b64.trim())
-                    .ok()
-                    .map(|bytes| (mime_type, bytes))
-            });
-        if let Some((mime_type, bytes)) = decoded {
-            let index = images.len() + 1;
-            let cid = format!("img{index}.{}@{domain}", rand_token());
-            let output = out.get_or_insert_with(String::new);
-            output.push_str(&html[copied..source_start]);
-            output.push_str("src=\"cid:");
-            output.push_str(&cid);
-            output.push('"');
-            copied = source_start + 5 + endq + 1;
-            images.push(InlineImage {
-                filename: inline_image_filename(index, &mime_type),
-                mime_type,
-                cid,
-                bytes,
-            });
-        }
-        rest = &after[endq + 1..];
+    for (uri, filename, mime_type, bytes) in images_to_send(html) {
+        let cid = format!("img{}.{}@{domain}", images.len() + 1, rand_token());
+        out.push_str(&html[copied..uri.start]);
+        out.push_str("cid:");
+        out.push_str(&cid);
+        copied = uri.end;
+        images.push(InlineImage {
+            filename,
+            mime_type,
+            cid,
+            bytes,
+        });
     }
-    match out {
-        Some(mut output) => {
-            output.push_str(&html[copied..]);
-            (std::borrow::Cow::Owned(output), images)
-        }
-        None => (std::borrow::Cow::Borrowed(html), images),
+    if images.is_empty() {
+        return (std::borrow::Cow::Borrowed(html), images);
     }
+    out.push_str(&html[copied..]);
+    (std::borrow::Cow::Owned(out), images)
 }
 
 /// The HTML part of a message with the images it shows: on their own, the
@@ -7994,6 +8025,40 @@ mod tests {
             }
         );
         assert_eq!(embedded_images("<p>none</p>"), EmbeddedImages::default());
+    }
+
+    /// The images in a sent message's own copy name the parts they went out
+    /// as. An image that didn't go out doesn't count.
+    #[test]
+    fn embedded_images_name_the_parts_they_are_sent_as() {
+        let html = concat!(
+            r#"<img src="data:image/png;base64,AQID"><img src="data:image/;base64,AQID">"#,
+            r#"<img src="data:image/png;base64,invalid!"><img src="https://example.com/x.png">"#,
+            r#"<img src="data:image/JPEG;base64,/9j/" alt="é">"#,
+        );
+        let (_, images) = extract_data_uri_images(html, "example.com");
+        let sent = Vec::from_iter(images.into_iter().map(|image| image.filename));
+        assert_eq!(sent, ["image1.png", "image2.jpg"]);
+
+        let parts = std::collections::HashMap::from_iter(sent.into_iter().zip([7, 8]));
+        let both = std::collections::HashSet::from([7, 8]);
+        let mut unmarked = html.to_owned();
+        assert_eq!(sent_images_shown(&mut unmarked, &parts, false), both);
+        assert_eq!(unmarked, html);
+        let mut marked = html.to_owned();
+        assert_eq!(sent_images_shown(&mut marked, &parts, true), both);
+        assert_eq!(
+            marked,
+            concat!(
+                r#"<img src="data:image/png;base64,AQID" data-attachment="7">"#,
+                r#"<img src="data:image/;base64,AQID">"#,
+                r#"<img src="data:image/png;base64,invalid!"><img src="https://example.com/x.png">"#,
+                r#"<img src="data:image/JPEG;base64,/9j/" data-attachment="8" alt="é">"#,
+            )
+        );
+        let mut other = html.to_owned();
+        assert!(sent_images_shown(&mut other, &Default::default(), true).is_empty());
+        assert_eq!(other, html);
     }
 
     #[test]

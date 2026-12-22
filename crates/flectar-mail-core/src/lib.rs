@@ -180,10 +180,24 @@ impl DrawnBody {
 
 /// Says which of `detail`'s files its body shows, once the body is here:
 /// those of `shown`, which its HTML draws. Until then, the guess from their
-/// headers that the database read stands.
-fn mark_shown_attachments(detail: &mut MessageDetail, shown: &HashSet<i64>) {
+/// headers that the database read stands. The local copy of a sent message
+/// has its images in its HTML, so there their names tell, and with `mark` each
+/// names its attachment for the reader's menu, as one drawn in does.
+fn mark_shown_attachments(detail: &mut MessageDetail, mut shown: HashSet<i64>, mark: bool) {
     if detail.html_body.is_none() && detail.body_state != "cached" {
         return;
+    }
+    if let Some(html) = &mut detail.html_body
+        && detail.is_outgoing
+        && shown.is_empty()
+    {
+        let parts = detail.attachments.iter().filter(|part| part.in_body);
+        let parts = parts
+            .filter_map(|part| Some((part.filename.clone()?, part.id)))
+            .collect::<HashMap<_, _>>();
+        if !parts.is_empty() {
+            shown = crate::mime::sent_images_shown(html, &parts, mark);
+        }
     }
     for attachment in &mut detail.attachments {
         attachment.in_body = shown.contains(&attachment.id);
@@ -6281,7 +6295,7 @@ impl Core {
                 }
                 None => HashSet::new(),
             };
-            mark_shown_attachments(m, &shown);
+            mark_shown_attachments(m, shown, true);
         }
         self.show_draft_files(&mut detail.messages).await?;
         // A winmail.dat lists the files inside it, and an Outlook message
@@ -6466,7 +6480,7 @@ impl Core {
             detail.html_body = Some(drawn.html);
             shown = drawn.shown;
         }
-        mark_shown_attachments(&mut detail, &shown);
+        mark_shown_attachments(&mut detail, shown, true);
         self.show_draft_files(std::slice::from_mut(&mut detail))
             .await?;
         Ok(Some(detail))
@@ -6686,7 +6700,7 @@ impl Core {
                 shown = drawn.shown;
             }
         }
-        mark_shown_attachments(&mut detail, &shown);
+        mark_shown_attachments(&mut detail, shown, limits.mark);
         self.show_draft_files(std::slice::from_mut(&mut detail))
             .await?;
         // A winmail.dat lists the files inside it, and an Outlook message
@@ -27775,6 +27789,145 @@ mod body_image_tests {
         );
         let shown = quoted.attachments.iter().filter(|file| file.in_body);
         assert_eq!(shown.map(|file| file.id).collect::<Vec<_>>(), [logo]);
+    }
+
+    /// The copy of a sent message this device keeps has its images in its HTML
+    /// (#1384). In the reader each names its own part, to open or save it, but
+    /// not in what a reply or forward carries. An image attached as a file
+    /// stays a file, as do the images of received mail that comes this way.
+    #[tokio::test]
+    async fn a_sent_message_lists_its_files_without_the_images_it_shows() {
+        let temp = tempfile::tempdir().unwrap();
+        let core = Core::start_mail_ui(Paths::for_tests(temp.path()))
+            .await
+            .unwrap();
+        let me = Address {
+            name: None,
+            email: "me@test.dev".into(),
+        };
+        // The second image doesn't decode, so it has no part and no number.
+        let html = "<p>Hi</p><img src=\"data:image/png;base64,AQID\">\
+                    <img src=\"data:image/png;base64,invalid!\">\
+                    <img src=\"data:image/gif;base64,BAUG\">";
+        let file = |name: &str, mime_type: &str| crate::mime::OutgoingAttachment {
+            filename: name.into(),
+            mime_type: mime_type.into(),
+            bytes: vec![7, 8, 9],
+        };
+        let (_, raw) = crate::mime::build_message(&crate::mime::OutgoingMessage {
+            from: me.clone(),
+            reply_to: None,
+            to: std::slice::from_ref(&me),
+            cc: &[],
+            bcc: &[],
+            subject: "Pictures",
+            body_text: "Hi",
+            body_html: Some(html),
+            in_reply_to: None,
+            references: &[],
+            message_id: None,
+            message_id_domain: "test.dev",
+            attachments: vec![
+                file("image1.png", "image/png"),
+                file("notes.pdf", "application/pdf"),
+            ],
+            receipt_to: &[],
+            importance: Default::default(),
+        })
+        .unwrap();
+        let raw_path = temp.path().join("sent.eml").to_string_lossy().into_owned();
+        std::fs::write(&raw_path, &raw).unwrap();
+        let parsed = crate::mime::parse_message(&raw).unwrap();
+        // The same parts, as the server's copy lists them.
+        let planned = Vec::from_iter(parsed.attachments.iter().enumerate().map(|(index, part)| {
+            crate::mime::PlannedAttachment {
+                section: format!("{}", index + 2),
+                filename: part.filename.clone(),
+                mime_type: part.mime_type.clone().unwrap(),
+                size: u32::try_from(part.size).unwrap(),
+                content_id: part.content_id.clone(),
+                is_inline: part.is_inline,
+                transfer_encoding: "base64".into(),
+                message: None,
+                whole_body: false,
+            }
+        }));
+        let (id, thread) = core
+            .db
+            .write(move |conn| {
+                db::testutil::seed_account(conn);
+                let (thread, id) =
+                    db::testutil::seed_message(conn, "me@test.dev", "Pictures", false);
+                conn.execute("UPDATE messages SET is_outgoing = 1", [])?;
+                sync::ingest::store_body(conn, id, &raw_path, &parsed)?;
+                // What the composer wrote, as sending leaves it.
+                conn.execute("UPDATE message_bodies SET html_body = ?1", [html])?;
+                Ok((id, thread))
+            })
+            .await
+            .unwrap();
+        let named = |detail: &MessageDetail, in_body: bool| {
+            let files = detail.attachments.iter();
+            let files = files.filter(|file| file.in_body == in_body);
+            let mut files =
+                Vec::from_iter(files.map(|file| (file.filename.clone().unwrap(), file.id)));
+            files.sort();
+            files
+        };
+        // Then the same once the server's copy was met.
+        for server_copy in [false, true] {
+            if server_copy {
+                let planned = planned.clone();
+                core.db
+                    .write(move |conn| {
+                        repo::messages::upsert_planned_attachments(conn, id, &planned)
+                    })
+                    .await
+                    .unwrap();
+            }
+            let quoted = core.get_body_for_compose(id).await.unwrap();
+            // What goes out names nothing of this device's, and a forward
+            // carries the images once, in its text.
+            assert_eq!(quoted.html_body.as_deref(), Some(html));
+            let images = named(&quoted, true);
+            let files = named(&quoted, false);
+            let names = |files: &[(String, i64)]| {
+                Vec::from_iter(files.iter().map(|(name, _)| name.clone()))
+            };
+            assert_eq!(names(&images), ["image1.png", "image2.gif"]);
+            assert_eq!(names(&files), ["image1.png", "notes.pdf"]);
+
+            let [png, gif] = [images[0].1, images[1].1];
+            let marked = format!(
+                "<p>Hi</p><img src=\"data:image/png;base64,AQID\" data-attachment=\"{png}\">\
+                 <img src=\"data:image/png;base64,invalid!\">\
+                 <img src=\"data:image/gif;base64,BAUG\" data-attachment=\"{gif}\">"
+            );
+            let mut conversation = core.get_thread(thread).await.unwrap();
+            for detail in [
+                conversation.messages.remove(0),
+                core.get_body(id).await.unwrap(),
+                core.get_stored_body(id).await.unwrap().unwrap(),
+                core.get_latest_thread_body(thread).await.unwrap(),
+            ] {
+                assert_eq!(detail.html_body.as_deref(), Some(marked.as_str()));
+                assert_eq!(named(&detail, true), images);
+                assert_eq!(named(&detail, false), files);
+            }
+            // The image the menu then opens or saves is the one shown.
+            for (image, bytes) in [(png, [1, 2, 3]), (gif, [4, 5, 6])] {
+                let path = core.get_attachment(image).await.unwrap();
+                assert_eq!(std::fs::read(path).unwrap(), bytes);
+            }
+        }
+
+        core.db
+            .write(|conn| Ok(conn.execute("UPDATE messages SET is_outgoing = 0", [])?))
+            .await
+            .unwrap();
+        let received = core.get_body(id).await.unwrap();
+        assert_eq!(received.html_body.as_deref(), Some(html));
+        assert_eq!(named(&received, false).len(), 4);
     }
 
     /// A message read ahead from what is stored (#1066) comes back as the

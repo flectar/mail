@@ -1676,6 +1676,16 @@ impl CoreMailSource {
                 .ok_or_else(|| "message id is out of range".to_owned())?;
             message.invitation = self.invitation_card(message_id).await;
             message.reply_to_line = reply_to_line;
+            let summary = self
+                .core
+                .get_message_summary(message_id)
+                .await
+                .map_err(|error| error.to_string())?;
+            if let Some(summary) = summary {
+                message.starred = summary.is_starred;
+                message.reply_reminder_at = summary.reply_reminder_at;
+                message.reply_reminder_due = summary.reply_reminder_due;
+            }
             return Ok(Some(MailConversation {
                 messages: vec![message],
             }));
@@ -1712,6 +1722,13 @@ impl CoreMailSource {
             .collect::<Vec<_>>();
         if messages.is_empty() {
             return Err("thread has no messages".to_owned());
+        }
+        // The list may not have read the change yet that this load is for, so
+        // what the conversation has as a whole comes from the core, not `row`.
+        for message in &mut messages {
+            message.starred = thread.thread.is_starred;
+            message.reply_reminder_at = thread.thread.reply_reminder_at;
+            message.reply_reminder_due = thread.thread.reply_reminder_due;
         }
         // The open message's card comes with its body, so the message
         // doesn't move down when the card arrives.
@@ -5060,6 +5077,7 @@ fn summary_to_message(
     // A conversation can be visible in Inbox and Sent at the same time. Keep
     // the row identified by the people on the other side of the exchange so a
     // newly sent reply does not make an Inbox row look like mail from oneself.
+    // Until someone else has written, those are the people it went to.
     let mut display_participants = thread
         .participants
         .iter()
@@ -5070,7 +5088,9 @@ fn summary_to_message(
                 .any(|own| own.eq_ignore_ascii_case(&person.email))
         })
         .collect::<Vec<_>>();
-    if display_participants.is_empty() {
+    if !thread.sent_to.is_empty() {
+        display_participants = thread.sent_to.iter().collect();
+    } else if display_participants.is_empty() {
         display_participants.extend(thread.participants.iter());
     }
     let (sender, address) = display_people(&display_participants);
@@ -6259,6 +6279,7 @@ mod tests {
                     email: "lee@example.com".into(),
                 },
             ],
+            sent_to: Vec::new(),
             last_message_at: 0,
             message_count: 4,
             unread_count: 1,
@@ -6312,6 +6333,30 @@ mod tests {
             !row.account_uses_labels,
             "IMAP labels are filed like folders"
         );
+        // Mail nobody has answered names the people it went to (#1385).
+        let person = |name: &str, email: &str| Address {
+            name: Some(name.into()),
+            email: email.into(),
+        };
+        let sent = ThreadSummary {
+            participants: vec![person("Me", "person@example.com")],
+            sent_to: vec![
+                person("Ben Okoro", "ben@example.net"),
+                person("Ada", "ada@example.com"),
+            ],
+            ..thread.clone()
+        };
+        let row = summary_to_message(sent.clone(), &[test_account()], "Sent").unwrap();
+        assert_eq!(row.sender, "Ben Okoro, Ada");
+        assert_eq!(row.address, "ben@example.net");
+        assert_eq!(row.domain, "example.net");
+        assert_eq!(row.initials, super::initials("Ben Okoro, Ada"));
+        let to_oneself = ThreadSummary {
+            sent_to: Vec::new(),
+            ..sent
+        };
+        let row = summary_to_message(to_oneself, &[test_account()], "Sent").unwrap();
+        assert_eq!(row.sender, "Me");
         let gmail = Account {
             provider: Provider::Gmail,
             mail_protocol: MailProtocol::Gmail,
