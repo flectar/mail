@@ -3,11 +3,12 @@
 //! closing Settings shows that screen again.
 
 use flectar_mail::{
-    AccountRow, AppWindow, EmailRow, InstalledFonts, MailListEntry, MailListNavigation,
+    AccountRow, AppWindow, CalendarDescription, CalendarEditorCalendars, CalendarEditorForm,
+    CalendarEditorTarget, EmailRow, InstalledFonts, MailListEntry, MailListNavigation,
     MailNavigationTarget, MotionSettings, SearchChoice, TabRow, TabsUi,
 };
 use i_slint_core::accessibility::{AccessibilityAction, AccessibleStringProperty};
-use i_slint_core::item_tree::ItemRc;
+use i_slint_core::item_tree::{ItemRc, ParentItemTraversalMode};
 use i_slint_core::items::AccessibleRole;
 use i_slint_core::window::WindowInner;
 use slint::platform::{
@@ -303,6 +304,187 @@ fn the_event_editor_stays_with_the_calendar() {
     assert!(app.get_calendar_editor_shown());
     assert!(find(&app, "New calendar event").is_some());
     app.hide().unwrap();
+}
+
+/// What has the keyboard, and the labels of what it is in.
+fn focused(app: &AppWindow) -> Option<(ItemRc, Vec<String>)> {
+    let item = WindowInner::from_pub(app.window())
+        .focus_item
+        .borrow()
+        .upgrade()?;
+    let mut labels = Vec::new();
+    let mut within = Some(item.clone());
+    while let Some(at) = within {
+        labels.extend(
+            at.accessible_string_property(AccessibleStringProperty::Label)
+                .map(String::from),
+        );
+        within = at.parent_item(ParentItemTraversalMode::StopAtPopups);
+    }
+    Some((item, labels))
+}
+
+/// Presses Tab `count` times, or Shift+Tab, which must come to the control
+/// labelled `label` more than once. Every control on the way is in the dialog
+/// labelled `dialog`, or has no size, as the dialog's own markers.
+fn tab_within(
+    app: &AppWindow,
+    draw: &impl Fn(),
+    (count, back): (usize, bool),
+    (dialog, label): (&str, &str),
+) {
+    let path = (0..count)
+        .map(|_| {
+            key(app, if back { Key::Backtab } else { Key::Tab });
+            draw();
+            let (item, labels) = focused(app).expect("Tab lost the keyboard");
+            let marker = item.geometry().width() == 0.0;
+            assert!(
+                marker || labels.iter().any(|within| within == dialog),
+                "Tab left {dialog} for {labels:?}"
+            );
+            labels.into_iter().next().unwrap_or_default()
+        })
+        .collect::<Vec<_>>();
+    let visits = path.iter().filter(|name| *name == label).count();
+    assert!(visits > 1, "{visits} visits to {label} in {path:?}");
+}
+
+/// The event editor takes the keyboard as it opens, keeps it while it is
+/// open, closes with Escape and gives the keyboard back to the calendar.
+fn use_the_event_editor_from_the_keyboard(width: u32, height: u32) {
+    let (app, window) = window(width, height);
+    let form = app.global::<CalendarEditorForm>();
+    let weak = app.as_weak();
+    form.on_unchanged(move || weak.unwrap().get_calendar_event_title().is_empty());
+    let calendars = app.global::<CalendarEditorCalendars>();
+    calendars.set_labels(ModelRc::new(VecModel::from(vec![
+        "Home".into(),
+        "Work".into(),
+    ])));
+    calendars.set_targets(ModelRc::new(VecModel::from(vec![
+        CalendarEditorTarget::default(),
+        CalendarEditorTarget::default(),
+    ])));
+    let weak = app.as_weak();
+    app.on_calendar_open_editor(move || {
+        let app = weak.unwrap();
+        app.set_calendar_event_title("".into());
+        app.set_calendar_editor_open(true);
+    });
+    app.set_active_view("calendar".into());
+    let draw = show(&window, &app);
+    let press = |text: slint::SharedString| {
+        key(&app, text);
+        draw();
+        draw();
+    };
+    let open = || {
+        click(&app, centre(&rail(&app, "New event")));
+        draw();
+        draw();
+        assert!(app.get_calendar_editor_shown());
+    };
+    let popup_open = || {
+        !WindowInner::from_pub(app.window())
+            .active_popups()
+            .is_empty()
+    };
+    let question = "Discard event changes?";
+    let editor = "New calendar event";
+
+    // Escape closes an editor nothing was typed in, and the calendar has the
+    // keyboard again.
+    for mode in ["week", "agenda"] {
+        app.set_calendar_view_mode(mode.into());
+        draw();
+        open();
+        press(Key::Escape.into());
+        assert!(!app.get_calendar_editor_open(), "{mode}");
+        let (item, _) = focused(&app).expect("the calendar has no keyboard");
+        assert!(item.is_visible(), "{mode}");
+    }
+
+    // The title takes what is typed, without a click. Escape asks before it
+    // drops that, and closes the question first.
+    open();
+    press("Lunch".into());
+    assert_eq!(app.get_calendar_event_title(), "Lunch");
+    press(Key::Escape.into());
+    assert!(shown(&app, question));
+    press(Key::Escape.into());
+    assert!(!shown(&app, question));
+    assert!(app.get_calendar_editor_open());
+    assert_eq!(app.get_calendar_event_title(), "Lunch");
+
+    // Tab and Shift+Tab go around the editor.
+    tab_within(&app, &draw, (90, false), (editor, "Event title"));
+    tab_within(&app, &draw, (90, true), (editor, "Event title"));
+
+    // Escape closes an open list, and not the editor.
+    while !focused(&app)
+        .unwrap()
+        .1
+        .iter()
+        .any(|label| label == "Calendar")
+    {
+        press(Key::Tab.into());
+    }
+    press(Key::Return.into());
+    assert!(popup_open());
+    press(Key::Escape.into());
+    assert!(!popup_open());
+    assert!(app.get_calendar_editor_open() && !shown(&app, question));
+
+    // The link editor keeps the keyboard too, and closes alone.
+    let description = app.global::<CalendarDescription>();
+    description.set_link_editor_open(true);
+    draw();
+    draw();
+    for back in [false, true] {
+        let mut visits = 0;
+        for _ in 0..12 {
+            press(if back { Key::Backtab } else { Key::Tab }.into());
+            let (_, labels) = focused(&app).expect("Tab lost the keyboard");
+            assert!(
+                !labels.iter().any(|label| label == editor),
+                "Tab left the link editor for {labels:?}"
+            );
+            visits += usize::from(labels.iter().any(|label| label == "Link address"));
+        }
+        assert!(visits > 1, "Tab came to the link address {visits} times");
+    }
+    press(Key::Escape.into());
+    assert!(!description.get_link_editor_open());
+    assert!(app.get_calendar_editor_open() && !shown(&app, question));
+
+    // The question's own buttons work from the keyboard.
+    press(Key::Escape.into());
+    assert!(shown(&app, question));
+    press(Key::Tab.into());
+    press(Key::Return.into());
+    assert!(!app.get_calendar_editor_open());
+    assert!(focused(&app).is_some_and(|(item, _)| item.is_visible()));
+
+    // An event being edited starts in its title too.
+    app.set_calendar_event_editing(true);
+    app.set_calendar_event_title("Dinner".into());
+    app.set_calendar_editor_open(true);
+    draw();
+    draw();
+    press("!".into());
+    assert!(app.get_calendar_event_title().contains('!'));
+    app.hide().unwrap();
+}
+
+#[test]
+fn the_event_editor_works_from_the_keyboard() {
+    use_the_event_editor_from_the_keyboard(1320, 800);
+}
+
+#[test]
+fn a_phones_event_editor_works_from_the_keyboard() {
+    use_the_event_editor_from_the_keyboard(390, 844);
 }
 
 /// On phones Settings has the tab switcher, and the overview it opens shows
