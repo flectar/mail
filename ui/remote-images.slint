@@ -197,13 +197,13 @@ export component RemoteImageSettings inherits VerticalLayout {
         spacing: 8px;
         Text {
             text: root.allow-all ? @tr("Allowed senders take effect when you turn off loading images from all senders.")
-                : @tr("Allowed senders apply across all your accounts to authenticated mail outside Spam. Blocked senders stay blocked.");
+                : @tr("Images load only when Flectar Mail can confirm who sent the message, which isn’t possible in every account. Mail in Spam and from blocked senders stays blocked.");
             wrap: word-wrap;
             color: AppTheme.secondary;
             font-size: TypeScale.secondary;
         }
         if root.count == 0 : Text {
-            text: @tr("No allowed senders yet. Choose “Always load…” on a message to add its sender or domain.");
+            text: @tr("No allowed senders yet. Messages offer “Always load…” when Flectar Mail can confirm their sender, which isn’t possible in every account.");
             color: AppTheme.secondary;
             font-size: TypeScale.secondary;
             wrap: word-wrap;
