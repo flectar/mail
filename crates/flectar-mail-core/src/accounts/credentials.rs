@@ -23,6 +23,10 @@ mod sealed_file;
 #[cfg(desktop)]
 pub use migrating::MigratingCredentialStore;
 #[cfg(desktop)]
+mod portal;
+#[cfg(desktop)]
+pub use portal::{PortalCredentialStore, PortalSecret};
+#[cfg(desktop)]
 pub use sealed_file::SealedFileCredentialStore;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]

@@ -36,6 +36,7 @@ mod calendar_form;
 mod calendar_layout;
 mod calendars;
 mod certificate_trust;
+mod company_directory;
 mod compose_controller;
 mod compose_editor;
 mod compose_paste;
@@ -64,6 +65,8 @@ mod files_controller;
 mod flatpak_secrets;
 mod folder_roles;
 mod folder_visibility;
+#[cfg(desktop)]
+mod gpu_start;
 mod han_fallback;
 mod import_controller;
 mod installed_fonts;
@@ -117,6 +120,7 @@ mod number_format;
 mod privacy_consent;
 pub use privacy_consent::PrivacyConsent;
 mod oauth_browser;
+mod older_encryption;
 mod open_messages;
 pub mod pdf_preview;
 mod photo_shrink;
@@ -176,6 +180,7 @@ mod shortcuts;
 #[cfg(feature = "remote-content")]
 mod signature_pictures;
 pub mod spelling;
+pub use mailto_links::open_external_links;
 pub use spelling::{SpellingHost, SpellingSession};
 mod sidebar_drag;
 mod sidebar_model;
@@ -188,6 +193,7 @@ mod store_damage;
 #[cfg(test)]
 mod svg_cache_tests;
 mod sync_controller;
+pub mod system_look;
 mod tabs;
 #[cfg(test)]
 mod tall_surface_tests;
@@ -204,6 +210,7 @@ mod undo;
 mod unsubscribe;
 mod updates;
 mod when_picker;
+mod whole_list;
 mod window_chrome;
 mod window_controller;
 #[cfg(desktop)]
@@ -851,6 +858,9 @@ struct InboxState {
     /// rather than the newest one.
     restore_thread_message: Option<(i32, i32)>,
     checked_ids: HashSet<i32>,
+    /// The rest of the list, past its loaded rows, once all of it is
+    /// selected (#710).
+    whole_list: whole_list::WholeList,
     rendered_id: Option<i32>,
     preview_closed: bool,
     favicon_loader: Option<FaviconLoader>,
@@ -905,6 +915,9 @@ struct InboxState {
 #[derive(Debug)]
 struct MailDragPayload {
     items: Vec<MailDragItem>,
+    /// The drag carries a selection that reaches past the loaded rows,
+    /// which `items` holds.
+    past_loaded: bool,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -1307,7 +1320,7 @@ fn apply_mail_grouping(
         state.page = 1;
         state.next_cursor = None;
         state.selected_id = None;
-        state.checked_ids.clear();
+        state.clear_checks();
         state.preview_closed = true;
         state.conversation_owner_id = None;
         state.conversation_messages.clear();
@@ -1511,6 +1524,7 @@ impl InboxState {
             pending_selection_opens: false,
             restore_thread_message: None,
             checked_ids: HashSet::new(),
+            whole_list: Default::default(),
             rendered_id: None,
             preview_closed: false,
             favicon_loader,
@@ -2053,13 +2067,30 @@ pub unsafe fn take_launch_activation_token() {
 
 /// Slint installs one backend per process. Retry failed GPU startup in a fresh
 /// CPU process, releasing the failed device and keeping the saved choice intact.
+/// A graphics device lost later, while the window is shown, gets the same
+/// answer: Slint cannot draw with it again, and ends the event loop.
+/// A panic that ends the app before the GPU window's first frame is a failed
+/// startup too, as the graphics stack reports some driver faults that way.
+/// Its guard file stays (`gpu_start`), so GPU mode is off from then on.
 pub fn run_desktop(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> {
+    #[cfg(desktop)]
+    let result = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(platform))) {
+        Ok(result) => result,
+        Err(_) if gpu_start::failed() => Err(renderer_preferences::startup_error(
+            "GPU startup panicked",
+            true,
+        )),
+        Err(panic) => std::panic::resume_unwind(panic),
+    };
+    #[cfg(not(desktop))]
     let result = run(platform);
     #[cfg(desktop)]
     if let Err(error) = &result
         && error.is::<renderer_preferences::GpuStartupError>()
         && !renderer_preferences::gpu_startup_failed()
     {
+        // The GPU failed, not the look the app started in.
+        system_look::starting_again();
         return renderer_preferences::restart_cpu(error.as_ref());
     }
     result
@@ -2125,8 +2156,25 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     };
 
     let renderer_preference_path = platform.paths.data_dir.join("renderer.json");
+    let look_choice_path = system_look::choice_file(&platform.paths.data_dir);
+    // Before anything of the window exists: a start in the system's look is
+    // guarded from here until the window has been in front of the user for a
+    // while (src/system_look/guard.rs). An error that ends the app before
+    // then leaves the guard for the next launch to find.
+    let look_start = system_look::starting(&platform.paths.data_dir);
     let tabs_path = platform.paths.data_dir.join("tabs.json");
     let preferred_renderer = renderer_preferences::load(&renderer_preference_path);
+    // A GPU start that never finished put an end to GPU mode.
+    #[cfg(desktop)]
+    let gpu_guard_path = gpu_start::guard_path(&platform.paths.data_dir);
+    #[cfg(desktop)]
+    let (preferred_renderer, gpu_start_unfinished) = renderer_preferences::recover(
+        &renderer_preference_path,
+        &gpu_guard_path,
+        preferred_renderer,
+    );
+    #[cfg(not(desktop))]
+    let gpu_start_unfinished = false;
     let requested_renderer = renderer_preferences::requested(preferred_renderer);
     eprintln!(
         "FLECTAR_RENDERER {}",
@@ -2134,6 +2182,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             "event": "requested", "pid": std::process::id(),
             "preferred": preferred_renderer.key(), "requested": requested_renderer.key(),
             "gpu_supported": renderer_preferences::GPU_SUPPORTED,
+            "last_gpu_start_unfinished": gpu_start_unfinished,
         })
     );
     // Read before the backend is selected: native frame attributes are fixed
@@ -2144,11 +2193,22 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         window_chrome::WindowFrame::default,
         window_chrome::WindowFrame::parse,
     );
+    // A GPU start calls the graphics driver from here on: selecting the
+    // backend already looks for a GPU. Until the window's first frame is on
+    // screen, a driver can end the process or never return.
+    #[cfg(desktop)]
+    let _gpu_start = (requested_renderer == renderer_preferences::RendererMode::Gpu
+        && renderer_preferences::GPU_SUPPORTED)
+        .then(|| gpu_start::guard(gpu_guard_path));
+    #[cfg(desktop)]
+    gpu_start::calling();
     #[cfg(desktop)]
     let (use_wgpu, cpu_renderer) = (
         renderer_preferences::select_backend(requested_renderer, window_frame)?,
         "software",
     );
+    #[cfg(desktop)]
+    gpu_start::returned();
     // The platform layer installs the mobile backend and names its renderer.
     #[cfg(mobile)]
     let (use_wgpu, cpu_renderer) = (false, platform::select_renderer()?);
@@ -2185,7 +2245,12 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     // saved list width and window frame. Full settings validation still
     // happens during normal background startup.
     window_chrome::prepare(window_frame);
+    // In GPU mode the window looks for a GPU again as it is created.
+    #[cfg(desktop)]
+    gpu_start::calling();
     let app = renderer_preferences::initialize_step(use_wgpu, AppWindow::new)?;
+    #[cfg(desktop)]
+    gpu_start::returned();
     #[cfg(system_symbols)]
     look::apple::show(&app);
     #[cfg(system_material)]
@@ -2237,8 +2302,9 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         preferred_renderer,
         use_wgpu,
         renderer_preferences::GPU_SUPPORTED,
-        renderer_preferences::gpu_startup_failed(),
+        !use_wgpu && (renderer_preferences::gpu_startup_failed() || gpu_start_unfinished),
     );
+    system_look::register(&app, look_choice_path);
     app.global::<ZoomApi>()
         .on_resolve(|action, current, minimum, maximum| {
             crate::preview_controls::zoom_or_invalid(&action, current, minimum, maximum)
@@ -2282,6 +2348,11 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     #[cfg(mobile)]
     let (start_in_background, start_for_reader) = (false, false);
     let start_hidden = start_in_background || start_for_reader;
+    // A window that stays hidden starts its GPU when it is first shown.
+    #[cfg(desktop)]
+    if start_hidden {
+        gpu_start::abandoned();
+    }
     if start_in_background {
         startup_metrics.emit("started_in_tray", serde_json::Value::Null);
     } else if !start_for_reader {
@@ -2396,7 +2467,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     }
     let email_renderer = Rc::clone(&initial_state.email_renderer);
 
-    let gpu_startup_error = Rc::new(RefCell::new(None::<String>));
+    #[cfg(any(desktop, feature = "gpu-renderer"))]
     let gpu_startup_completed = Rc::new(Cell::new(false));
     #[cfg(feature = "gpu-renderer")]
     if use_wgpu {
@@ -2420,6 +2491,13 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                 let slint::GraphicsAPI::WGPU30 { device, queue, .. } = graphics_api else {
                     return;
                 };
+                // The first frame's calls into the driver are the last that
+                // a GPU start can end in.
+                #[cfg(desktop)]
+                if gpu_start::frame() {
+                    // Runs once this frame is presented.
+                    Timer::single_shot(Duration::ZERO, gpu_start::presented);
+                }
                 if !reported_device {
                     // A layer (a rounded clip, for example) must not ask the
                     // GPU for a texture larger than the device supports.
@@ -2626,9 +2704,11 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     let state_for_mail_drag = Rc::clone(&state);
     app.global::<MailDragApi>()
         .on_make_transfer(move |message_id, account_id| {
-            let items = {
+            let (items, past_loaded) = {
                 let state = state_for_mail_drag.borrow();
-                mail_operation_ids(&state.messages, &state.checked_ids, message_id)
+                let past_loaded =
+                    whole_list::picks_past_loaded(&state, ReaderKey::Main, "row", message_id);
+                let items = mail_operation_ids(&state.messages, &state.checked_ids, message_id)
                     .into_iter()
                     .map(|id| {
                         state
@@ -2644,10 +2724,11 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                                 account_id,
                             })
                     })
-                    .collect()
+                    .collect();
+                (items, past_loaded)
             };
             let mut transfer = DataTransfer::default();
-            transfer.set_user_data(Rc::new(MailDragPayload { items }));
+            transfer.set_user_data(Rc::new(MailDragPayload { items, past_loaded }));
             transfer
         });
     app.global::<MailDragApi>()
@@ -2715,6 +2796,16 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                 ));
                 return false;
             };
+            // A selection past the loaded rows goes once the user says yes.
+            if payload.past_loaded {
+                let intent = whole_list::Intent::Drop {
+                    scope: target_scope,
+                    account_id: target_account_id,
+                    folder_id: target_folder_id,
+                };
+                whole_list::ask(&app, &state_for_mail_drop, intent);
+                return true;
+            }
             match perform_mail_drop(
                 &app,
                 &state_for_mail_drop,
@@ -3528,7 +3619,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             Local::now().date_naive(),
         );
         apply_contact_rows(&app, &contacts_for_dates);
-        files_controller::refresh_dates(&app);
+        files_controller::refresh_words(&app);
         #[cfg(desktop)]
         {
             let today = Local::now().date_naive();
@@ -5220,7 +5311,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         {
             store_damage.tell(&app, pending.damaged_stores);
         }
-        if pending.calendar_changed
+        if (pending.calendar_changed || pending.contacts_changed)
             && let Some(app) = mail_update_app.upgrade()
             && app.get_active_view() == "settings"
         {
@@ -6451,6 +6542,9 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                 app.global::<CertificateTrust>()
                     .set_exceptions(ModelRc::default());
                 certificate_trust::dismiss(&app);
+                app.global::<OlderEncryption>()
+                    .set_servers(ModelRc::default());
+                older_encryption::dismiss(&app);
                 app.set_account_email("".into());
                 app.set_account_username("".into());
                 app.set_account_password("".into());
@@ -7197,6 +7291,23 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         }
     });
 
+    let retry_body_app = app.as_weak();
+    let retry_body_state = Rc::clone(&state);
+    let retry_body_runtime = runtime.clone();
+    app.global::<EmailReader>()
+        .on_retry_body(move |message_id| {
+            let Some(app) = retry_body_app.upgrade() else {
+                return;
+            };
+            let core = retry_body_state.borrow().core.clone();
+            retry_body(
+                &ReaderRef::main(&app),
+                core,
+                &retry_body_runtime,
+                message_id,
+            );
+        });
+
     let retry_app = app.as_weak();
     let retry_state = Rc::clone(&state);
     let retry_runtime = runtime.clone();
@@ -7386,10 +7497,13 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         if !is_visible {
             return;
         }
-        if checked {
-            state_for_check.borrow_mut().checked_ids.insert(id);
-        } else {
-            state_for_check.borrow_mut().checked_ids.remove(&id);
+        {
+            let mut state = state_for_check.borrow_mut();
+            if checked {
+                state.check(id);
+            } else {
+                state.uncheck(id);
+            }
         }
         refresh_rows_only(&app, &state_for_check, &runtime_for_check);
     });
@@ -7401,22 +7515,50 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         let Some(app) = app_weak.upgrade() else {
             return;
         };
-        let rows = Rc::clone(&state_for_check_all.borrow().email_rows);
-        let visible_ids = (0..rows.row_count())
-            .filter_map(|index| rows.row_data(index))
-            .map(|row| row.id)
-            .collect::<Vec<_>>();
-        {
-            let mut state = state_for_check_all.borrow_mut();
-            if checked {
-                state.checked_ids.extend(visible_ids);
-            } else {
-                for id in visible_ids {
-                    state.checked_ids.remove(&id);
-                }
-            }
+        if checked {
+            let rows = Rc::clone(&state_for_check_all.borrow().email_rows);
+            let loaded = (0..rows.row_count())
+                .filter_map(|index| rows.row_data(index))
+                .map(|row| row.id)
+                .collect();
+            whole_list::select(&app, &state_for_check_all, &runtime_for_check_all, loaded);
+        } else {
+            state_for_check_all.borrow_mut().clear_checks();
         }
         refresh_rows_only(&app, &state_for_check_all, &runtime_for_check_all);
+    });
+
+    // Shift with a click or a key checks a range of the list (#710). Going
+    // back toward the anchor unchecks what the range no longer reaches, and
+    // checks outside it stay.
+    let app_weak = app.as_weak();
+    let state_for_range = Rc::clone(&state);
+    let runtime_for_range = runtime.clone();
+    app.on_check_email_range(move |anchor, target, previous| {
+        let Some(app) = app_weak.upgrade() else {
+            return;
+        };
+        let entries = Rc::clone(&state_for_range.borrow().mail_list_entries);
+        let range = mail_navigation::range(&*entries, anchor, target);
+        if range.is_empty() {
+            return;
+        }
+        let range = range.into_iter().collect::<HashSet<_>>();
+        let reached = if previous >= 0 {
+            mail_navigation::range(&*entries, anchor, previous)
+        } else {
+            Vec::new()
+        };
+        {
+            let mut state = state_for_range.borrow_mut();
+            for id in reached.iter().filter(|id| !range.contains(*id)) {
+                state.uncheck(*id);
+            }
+            for id in range {
+                state.check(id);
+            }
+        }
+        refresh_rows_only(&app, &state_for_range, &runtime_for_range);
     });
 
     let app_weak = app.as_weak();
@@ -7463,6 +7605,19 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         let Some(app) = app_weak.upgrade() else {
             return;
         };
+        // A checked row acts with the rest of the selection, which asks first
+        // where it reaches past the loaded rows.
+        let past_loaded = whole_list::picks_past_loaded(
+            &state_for_row_action.borrow(),
+            ReaderKey::Main,
+            "row",
+            id,
+        );
+        if past_loaded && action != "delete_permanently" {
+            let intent = whole_list::Intent::Action(action.to_string());
+            whole_list::ask(&app, &state_for_row_action, intent);
+            return;
+        }
         if let Err(error) = perform_mail_list_action(
             &app,
             &state_for_row_action,
@@ -7482,6 +7637,12 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         let Some(app) = app_weak.upgrade() else {
             return;
         };
+        // A selection that reaches past the loaded rows asks first.
+        if state_for_bulk_action.borrow().selects_past_loaded() {
+            let intent = whole_list::Intent::Action(action.to_string());
+            whole_list::ask(&app, &state_for_bulk_action, intent);
+            return;
+        }
         let Some(trigger_id) = state_for_bulk_action
             .borrow()
             .checked_ids
@@ -7854,11 +8015,18 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     saved_searches::install(&app, &state, &runtime);
     sidebar_views::install(&app, &state, &runtime);
     server_search::install(&app, &state, &runtime);
+    whole_list::install(&app, &state, &runtime);
     mail_rules::install(&app, &state, &runtime, platform.external_urls.clone());
     invitation::install(&app, &state, &calendar_state, &runtime);
     event_from_message::install(&app, &state, &calendar_state, &runtime);
     event_reminder_choice::install(&app, &state, &runtime);
-    exchange_setup::install(&app);
+    exchange_setup::install(
+        &app,
+        &state,
+        &runtime,
+        &ui_task_tx,
+        platform.external_urls.clone(),
+    );
     #[cfg(target_os = "macos")]
     mailto_links::receive_from_macos(&app);
     notifications::ui::attach(
@@ -7889,6 +8057,15 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     );
     mail_setup::register(&app, &runtime, &platform.documents);
     certificate_trust::register(&app);
+    older_encryption::register(&app);
+    company_directory::install(
+        &app,
+        &state,
+        &contact_state,
+        &runtime,
+        ui_task_tx.clone(),
+        platform.external_urls.clone(),
+    );
     contact_import::install(
         &app,
         &state,
@@ -7933,6 +8110,10 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
               incoming_port,
               smtp_host,
               smtp_port| {
+            // The certificate the user just trusted, if this is the form
+            // connecting again with it. Taken first, so that it belongs to
+            // this run alone, even one that stops before it connects.
+            let consent = certificate_trust::take_consent();
             let Some(app) = app_weak.upgrade() else {
                 return;
             };
@@ -8072,6 +8253,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                 connection: MailConnectionSettings {
                     trusted_certificate_pem: app.get_trusted_certificate_pem().to_string(),
                     certificate_exceptions: certificate_trust::form_exceptions(&app),
+                    dhe_servers: older_encryption::form_servers(&app),
                     incoming_login,
                     smtp_login,
                     smtp_username: Some(app.get_smtp_username().trim().to_owned())
@@ -8081,6 +8263,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             };
             app.set_account_setup_in_progress(true);
             certificate_trust::dismiss(&app);
+            older_encryption::dismiss(&app);
             let updates = ui_task_tx_for_account.clone();
             let window = app.as_weak();
             runtime_for_account.spawn(async move {
@@ -8094,17 +8277,31 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                         // A certificate issued for other names is shown in
                         // the form, which may accept it (#891). The one the
                         // user just trusted for the account's other server
-                        // is accepted for this one too, and the setup runs
-                        // again: each round adds an exception, so it ends.
+                        // is accepted for this one too, when the form said it
+                        // would be, and the setup runs again: each round adds
+                        // an exception, so it ends.
                         let flectar_mail_core::error::CoreError::CertificateNameMismatch(mismatch) =
                             &error
                         else {
+                            // So is a server that offers only older
+                            // encryption with parameters checked in advance,
+                            // which the form may allow (#721).
+                            if let flectar_mail_core::error::CoreError::KeyExchange(mismatch) = &error
+                                && mismatch.failure
+                                    == flectar_mail_core::net::tls::KeyExchangeFailure::DheAvailable
+                            {
+                                let server = mismatch.allowed();
+                                let _ = window.upgrade_in_event_loop(move |app| {
+                                    older_encryption::show(&app, server);
+                                });
+                            }
                             break Err(UiMessage::detail("Account setup failed: {}", error));
                         };
                         let mismatch = (**mismatch).clone();
                         if let Some(exceptions) = certificate_trust::trusted_elsewhere(
                             &args.connection.certificate_exceptions,
                             &mismatch,
+                            consent.as_ref(),
                         ) {
                             args.connection.certificate_exceptions = exceptions.clone();
                             let _ = window.upgrade_in_event_loop(move |app| {
@@ -8112,8 +8309,9 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                             });
                             continue;
                         }
+                        let servers = certificate_trust::other_servers(&args, &mismatch);
                         let _ = window.upgrade_in_event_loop(move |app| {
-                            certificate_trust::show(&app, mismatch);
+                            certificate_trust::show(&app, mismatch, servers);
                         });
                         break Err(UiMessage::detail("Account setup failed: {}", error));
                     },
@@ -8226,13 +8424,19 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                 })
                 .await;
             let update = match result {
-                Ok(account) => {
+                Ok(added) => {
                     let accounts = core.load_account_snapshot().await.ok();
                     UiTaskUpdate {
-                        message: UiMessage::detail(
-                            "Connected {}. Initial sync is running in the background.",
-                            account.email,
-                        ),
+                        // Picking an account that is here already signs it
+                        // in again, and says so.
+                        message: if added.already_added {
+                            UiMessage::detail("{} is added already.", added.account.email)
+                        } else {
+                            UiMessage::detail(
+                                "Connected {}. Initial sync is running in the background.",
+                                added.account.email,
+                            )
+                        },
                         accounts,
                         calendar_connections: core.load_calendar_connections().await.ok(),
                         carddav_connections: core.load_carddav_connections().await.ok(),
@@ -8269,6 +8473,19 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             return;
         };
         if app.get_oauth_settings_saving() {
+            return;
+        }
+        // One that signs in with the computer's Kerberos sign-in asks for it
+        // again, without the browser.
+        if let Some(principal) = exchange_setup::device_principal(&app, account_id) {
+            exchange_setup::reconnect_device(
+                &app,
+                &state_for_reauth,
+                &runtime_for_reauth,
+                &ui_task_tx_for_reauth,
+                account_id,
+                &principal,
+            );
             return;
         }
         if app.get_oauth_in_progress() {
@@ -8650,9 +8867,9 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                 .set_account_carddav_enabled(i64::from(account_id), enabled)
                 .await
             {
-                Ok(()) if enabled => UiMessage::plain("CardDAV sync enabled."),
-                Ok(()) => UiMessage::plain("CardDAV sync paused."),
-                Err(error) => UiMessage::detail("Could not update CardDAV sync: {}", error),
+                Ok(()) if enabled => UiMessage::plain("Contacts sync enabled."),
+                Ok(()) => UiMessage::plain("Contacts sync paused."),
+                Err(error) => UiMessage::detail("Could not update contacts sync: {}", error),
             };
             let connections = core.load_carddav_connections().await.ok();
             let _ = updates
@@ -8681,8 +8898,8 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         let updates = updates_for_carddav_disconnect.clone();
         runtime_for_carddav_disconnect.spawn(async move {
             let message = match core.disconnect_carddav(i64::from(account_id)).await {
-                Ok(()) => UiMessage::plain("CardDAV disconnected."),
-                Err(error) => UiMessage::detail("Could not disconnect CardDAV: {}", error),
+                Ok(()) => UiMessage::plain("Contacts disconnected."),
+                Err(error) => UiMessage::detail("Could not disconnect contacts: {}", error),
             };
             let connections = core.load_carddav_connections().await.ok();
             let _ = updates
@@ -8769,13 +8986,13 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         });
     });
 
-    let app_for_google_contacts = app.as_weak();
-    let state_for_google_contacts = Rc::clone(&state);
-    let runtime_for_google_contacts = runtime.clone();
-    let updates_for_google_contacts = ui_task_tx.clone();
-    let opener_for_google_contacts = platform.external_urls.clone();
-    app.on_connect_google_contacts(move |account_id| {
-        let Some(app) = app_for_google_contacts.upgrade() else {
+    let app_for_provider_contacts = app.as_weak();
+    let state_for_provider_contacts = Rc::clone(&state);
+    let runtime_for_provider_contacts = runtime.clone();
+    let updates_for_provider_contacts = ui_task_tx.clone();
+    let opener_for_provider_contacts = platform.external_urls.clone();
+    app.on_connect_provider_contacts(move |account_id, outlook| {
+        let Some(app) = app_for_provider_contacts.upgrade() else {
             return;
         };
         if app.get_oauth_settings_saving() {
@@ -8787,7 +9004,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             ));
             return;
         }
-        let Some(core) = state_for_google_contacts.borrow().core.clone() else {
+        let Some(core) = state_for_provider_contacts.borrow().core.clone() else {
             return;
         };
         app.set_contacts_connect_error_account(-1);
@@ -8798,17 +9015,23 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         app.set_sync_status(UiMessage::plain(
             "Authorize contacts access in your browser.",
         ));
-        let updates = updates_for_google_contacts.clone();
+        let updates = updates_for_provider_contacts.clone();
         let browser_app = app.as_weak();
         let error_app = app.as_weak();
-        let opener = opener_for_google_contacts.clone();
-        runtime_for_google_contacts.spawn(async move {
+        let opener = opener_for_provider_contacts.clone();
+        runtime_for_provider_contacts.spawn(async move {
             let result = core
-                .connect_google_contacts(i64::from(account_id), move |url| {
+                .connect_provider_contacts(i64::from(account_id), outlook, move |url| {
                     oauth_browser::begin(browser_app.clone(), url, opener.clone())
                 })
                 .await;
             let message = match &result {
+                Ok(()) if outlook => {
+                    UiMessage::plain("Outlook Contacts connected and initial sync started.")
+                }
+                Err(error) if outlook => {
+                    UiMessage::detail("Could not connect Outlook Contacts: {}", error)
+                }
                 Ok(()) => UiMessage::plain("Google Contacts connected and initial sync started."),
                 Err(error) => UiMessage::detail("Could not connect Google Contacts: {}", error),
             };
@@ -8903,7 +9126,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             state.page = 1;
             state.next_cursor = None;
             state.selected_id = None;
-            state.checked_ids.clear();
+            state.clear_checks();
             state.preview_closed = false;
         }
         if let Err(error) =
@@ -8926,7 +9149,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             state.mail_groups.clear();
             state.page = 1;
             state.selected_id = None;
-            state.checked_ids.clear();
+            state.clear_checks();
         }
         if let Err(error) = render_current(&app, &state_for_filter, &runtime_for_filter) {
             app.set_render_status(UiMessage::detail("Mail filter failed: {}", error));
@@ -8973,7 +9196,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             state.page = 1;
             state.next_cursor = None;
             state.selected_id = None;
-            state.checked_ids.clear();
+            state.clear_checks();
             state.preview_closed = false;
         }
         if let Err(error) =
@@ -9033,7 +9256,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             state.page = 1;
             state.next_cursor = None;
             state.selected_id = None;
-            state.checked_ids.clear();
+            state.clear_checks();
             state.preview_closed = false;
         }
         if let Err(error) =
@@ -9076,7 +9299,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             state.page = 1;
             state.next_cursor = None;
             state.selected_id = None;
-            state.checked_ids.clear();
+            state.clear_checks();
             state.preview_closed = false;
             // Accounts the profile leaves out leave the sidebar at once; those
             // it adds arrive with the counts.
@@ -9390,20 +9613,19 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             }
         });
 
+    #[cfg(desktop)]
     if use_wgpu {
         // Slint can retain a deferred window-surface error without
         // immediately exiting its event loop. Bound that otherwise blank-window
         // startup; normal GPU rendering marks completion in the notifier above.
         // A background start creates the surface when the window first opens.
         let completed = gpu_startup_completed.clone();
-        let error = gpu_startup_error.clone();
         window_controller::when_first_shown(&app, move || {
             Timer::single_shot(Duration::from_secs(15), move || {
                 if !completed.get() {
-                    error.borrow_mut().get_or_insert_with(|| {
-                        "GPU did not produce its first frame within 15 seconds".into()
-                    });
-                    let _ = slint::quit_event_loop();
+                    gpu_start::refused(
+                        "GPU did not produce its first frame within 15 seconds".into(),
+                    );
                 }
             });
         });
@@ -9472,7 +9694,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         }
         composer::main_window_suspended(suspended);
         if suspended {
-            app.global::<ReaderUi>().set_email_tiles(ModelRc::default());
+            release_email_tiles(&ReaderRef::main(&app));
         } else {
             if !use_wgpu {
                 let (width, height) = email_viewport_size(&ReaderRef::main(&app));
@@ -9538,7 +9760,16 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     if start_hidden {
         app.invoke_suspend_rendering(true);
     }
+    // `show` only asked for the window. The event loop creates it on its
+    // first turn, and in GPU mode the device it draws with.
+    #[cfg(desktop)]
+    if !start_hidden {
+        gpu_start::showing(&app);
+    }
 
+    // iOS may keep the app waiting here before it runs it, with nothing
+    // guarded meanwhile (src/system_look.rs).
+    system_look::entering_event_loop();
     // On desktop the last window can close without ending the app, even
     // without a tray icon. The close and quit handlers end the loop.
     startup_metrics.emit("event_loop_entered", serde_json::Value::Null);
@@ -9563,12 +9794,16 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     notifications::withdraw_before_exit(&runtime, core, platform.notifications.clone());
     // The runtime ends with this function.
     notifications::core_closed();
-    event_loop_result.map_err(|error| {
-        renderer_preferences::startup_error(error, use_wgpu && !gpu_startup_completed.get())
-    })?;
-    if let Some(error) = gpu_startup_error.borrow_mut().take() {
+    // In GPU mode the event loop ends with the error of a window it could
+    // not create or draw: at the start, on a return from the background, and
+    // when the graphics device is lost while the window is shown (#1280).
+    // A CPU process takes over for this run each time.
+    event_loop_result.map_err(|error| renderer_preferences::startup_error(error, use_wgpu))?;
+    #[cfg(desktop)]
+    if let Some(error) = gpu_start::take_error() {
         return Err(Box::new(renderer_preferences::GpuStartupError(error)));
     }
+    look_start.ended();
     Ok(())
 }
 

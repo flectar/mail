@@ -1282,6 +1282,9 @@ async fn update_draft(
     }
     let started = Instant::now();
     let draft_id = arguments.required_integer("draft_id")?;
+    // The files this call opens stay while it runs, even when another call
+    // replaces them (#1023).
+    let _open = core.hold_draft(draft_id);
     // The user's own drafts, and an agent's the user has edited or thrown
     // away since, stay as they are.
     if !core.agent_draft_unchanged(draft_id).await? {
@@ -2213,6 +2216,7 @@ mod tests {
             is_outgoing: false,
             snippet: String::new(),
             body_state: "cached".into(),
+            body_failure: None,
             text_body: Some(text.into()),
             html_body: None,
             automation_note: None,

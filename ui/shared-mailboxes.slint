@@ -4,14 +4,16 @@ import { Button } from "components/button.slint";
 import { IconButton, LineEdit } from "components/controls.slint";
 import { Icons } from "look.slint";
 
-// Microsoft 365 shared mailboxes (src/shared_mailboxes.rs). A work or school
-// Outlook account adds one it has Full Access to, and it opens with that
-// account's sign-in.
+// Shared mailboxes (src/shared_mailboxes.rs). A work or school Outlook
+// account adds a Microsoft 365 one it has Full Access to, and a JMAP account
+// one its server shares with it. It opens with that account's sign-in.
 export global SharedMailboxes {
-    // The Outlook account the dialog adds a shared mailbox to, and its
-    // address; -1 while the dialog is closed.
+    // The account the dialog adds a shared mailbox to, and its address; -1
+    // while the dialog is closed.
     in-out property <int> account-id: -1;
     in-out property <string> account-email;
+    // The account is an Outlook one, rather than a JMAP one.
+    in-out property <bool> microsoft: true;
     // The address typed in the dialog.
     in-out property <string> address;
     // The address is being opened, which proves the access before it's
@@ -134,13 +136,15 @@ export component SharedMailboxDialog inherits Rectangle {
                 }
 
                 Text {
-                    text: @tr("This account needs Full Access to the mailbox, and Send As to send from it. New permissions can take up to an hour to apply.");
+                    text: SharedMailboxes.microsoft
+                        ? @tr("This account needs Full Access to the mailbox, and Send As to send from it. New permissions can take up to an hour to apply.")
+                        : @tr("Type the address your server shares the mailbox under, such as a team's. The server must let this account change it and send from it.");
                     color: AppTheme.faint;
                     font-size: TypeScale.caption;
                     wrap: word-wrap;
                 }
 
-                // Phones stack the buttons at full width.
+                // Phones stack the buttons at full width, Add on top.
                 if !root.compact : HorizontalLayout {
                     alignment: end;
                     spacing: 8px;
@@ -161,15 +165,15 @@ export component SharedMailboxDialog inherits Rectangle {
                     spacing: 8px;
                     Button {
                         height: LayoutMetrics.touch-target;
-                        text: @tr("Cancel");
-                        clicked => { root.close(); }
-                    }
-                    Button {
-                        height: LayoutMetrics.touch-target;
                         text: SharedMailboxes.adding ? @tr("Adding…") : @tr("Add");
                         primary: true;
                         enabled: root.can-add;
                         clicked => { root.add(); }
+                    }
+                    Button {
+                        height: LayoutMetrics.touch-target;
+                        text: @tr("Cancel");
+                        clicked => { root.close(); }
                     }
                 }
             }

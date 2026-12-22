@@ -10,7 +10,7 @@
 
 use crate::rich_compose::{
     Alignment, BOLD, CODE, CharacterStyle, ComposeStyleRun, Embed, FontFamily, ITALIC, InlineImage,
-    OBJECT_PLACEHOLDER, QUOTE_MARKER, Rgb, STRIKE, TextSize, UNDERLINE,
+    OBJECT_PLACEHOLDER, QUOTE_MARKER, Rgb, STRIKE, TextSize, UNDERLINE, is_forced_line_break,
 };
 use html5ever::tokenizer::{
     BufferQueue, TagKind, Token, TokenSink, TokenSinkResult, Tokenizer, states::RawKind,
@@ -710,13 +710,17 @@ impl Reader {
             self.quote_has_text = false;
         }
         if name == "li" || word_list_item {
+            // An item of a nested list is indented a step for each list around it.
+            let indent = crate::rich_compose::INDENT
+                .to_string()
+                .repeat(self.lists.len().saturating_sub(1).min(8));
             self.marker = Some(match self.lists.last_mut() {
                 Some(list) if list.ordered => {
                     let number = list.next;
                     list.next += 1;
-                    format!("{number}. ")
+                    format!("{indent}{number}. ")
                 }
-                _ => "• ".to_owned(),
+                _ => format!("{indent}• "),
             });
         }
         let item = name == "li" || word_list_item;
@@ -758,15 +762,18 @@ impl Reader {
     }
 
     /// Writes text as HTML shows it: runs of white space as one space, none at the start or end
-    /// of a line, except in preformatted text, which keeps its spaces and line breaks.
+    /// of a line, except in preformatted text, which keeps its spaces and line breaks. As CSS
+    /// has it, a CR is a space, and a forced line break ends the line in either.
     fn text_in(&mut self, text: &str, look: &Look) {
         if look.preformatted {
-            for line in text.split_inclusive('\n') {
-                let content = line.trim_end_matches(['\n', '\r']);
-                if !content.is_empty() {
-                    self.write(content, look);
+            let mut lines = text
+                .split(|character| character == '\n' || is_forced_line_break(character))
+                .peekable();
+            while let Some(line) = lines.next() {
+                if !line.is_empty() {
+                    self.write(&line.replace('\r', " "), look);
                 }
-                if line.ends_with('\n') {
+                if lines.peek().is_some() {
                     self.line_break(look);
                 }
             }
@@ -774,12 +781,15 @@ impl Reader {
         }
         let mut word = String::new();
         for character in text.chars() {
-            if matches!(character, ' ' | '\t' | '\n' | '\r' | '\u{c}') {
+            let forced_break = is_forced_line_break(character);
+            if forced_break || matches!(character, ' ' | '\t' | '\n' | '\r') {
                 if !word.is_empty() {
                     self.write(&word, look);
                     word.clear();
                 }
-                if self.line_has_text {
+                if forced_break {
+                    self.line_break(look);
+                } else if self.line_has_text {
                     self.pending_space = true;
                 }
             } else {
@@ -979,6 +989,7 @@ impl Reader {
                             family,
                             align: look.align,
                             embed: None,
+                            heading: 0,
                         }
                     }
                 };
@@ -1543,6 +1554,31 @@ mod tests {
         assert_eq!(style(&pasted, "Item").marks, BOLD);
         assert_eq!(style(&pasted, "  indented").marks, CODE);
         assert_eq!(style(&pasted, "Centered").align, Alignment::Center);
+    }
+
+    #[test]
+    fn line_breaks_read_as_css_reads_them() {
+        // A CR is a space, also next to the LF it ends a line with in the HTML.
+        assert_eq!(paste("<p>one&#13;two</p>").0, "one two");
+        assert_eq!(paste("<p>one&#13;\ntwo</p>").0, "one two");
+        assert_eq!(
+            paste("<pre>one&#13;\ntwo&#13;three</pre>").0,
+            "one\ntwo three"
+        );
+        // A line break Unicode makes mandatory ends the line as <br> does, whatever the white
+        // space style.
+        for line_break in ["\u{b}", "&#12;", "\u{85}", "\u{2028}", "\u{2029}", "\u{1e}"] {
+            assert_eq!(
+                paste(&format!("<p>one {line_break} two</p>")).0,
+                "one\ntwo",
+                "{line_break:?}"
+            );
+            assert_eq!(
+                paste(&format!("<pre>one{line_break}two</pre>")).0,
+                "one\ntwo",
+                "{line_break:?}"
+            );
+        }
     }
 
     #[test]

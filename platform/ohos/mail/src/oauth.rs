@@ -18,7 +18,6 @@ use flectar_mail::flectar_mail_core::{
         loopback::AuthCode,
         redirect::{
             OAUTH_REDIRECT_TIMEOUT, OAuthRedirectBroker, OAuthRedirectGuard, OAuthRedirectSession,
-            PlatformAuthorization,
         },
     },
 };
@@ -192,15 +191,6 @@ impl OAuthRedirectBroker for OhosOAuthBroker {
         } else {
             self.loopback.submit_redirect(uri)
         }
-    }
-
-    async fn authorize_platform(
-        &self,
-        _provider: Provider,
-        _scopes: &[&str],
-        _interactive: bool,
-    ) -> Option<Result<PlatformAuthorization>> {
-        None
     }
 }
 

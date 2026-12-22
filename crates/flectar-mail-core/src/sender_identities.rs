@@ -85,13 +85,9 @@ impl Core {
         let identities = match account.mail_protocol {
             MailProtocol::Gmail => self.gmail_sender_identities(&account).await?,
             MailProtocol::Jmap => {
-                let secret = crate::accounts::credentials::load_async(
-                    self.credentials.clone(),
-                    account.id,
-                    crate::accounts::credentials::Slot::Password,
-                )
-                .await?;
-                let connected = crate::jmap::client::connect(&account, &secret).await?;
+                let connected =
+                    crate::jmap::client::connect_signed_in(&self.db, &self.credentials, &account)
+                        .await?;
                 jmap_sender_identities(&account, &connected).await?
             }
             // SMTP servers publish no identity list, and Flectar Mail doesn't

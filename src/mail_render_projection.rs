@@ -144,6 +144,7 @@ pub(super) fn clear_reader_projection(host: &ReaderRef) {
     let reader = host.email();
     reader.set_available(false);
     reader.set_body_pending(false);
+    reader.set_body_failure("".into());
     reader.set_reader_mode(false);
     reader.set_find_open(false);
     reader.set_find_status("".into());
@@ -160,6 +161,21 @@ pub(super) fn clear_reader_projection(host: &ReaderRef) {
     ui.set_email_links(ModelRc::default());
     ui.set_selected_text("".into());
     ui.set_has_selection(false);
+}
+
+/// Ask again for a body that couldn't be downloaded. The reader shows it
+/// loading until the core's update loads the message again (#1116).
+pub(super) fn retry_body(
+    host: &ReaderRef,
+    core: Option<CoreMailSource>,
+    runtime: &tokio::runtime::Handle,
+    message_id: i32,
+) {
+    let Some(core) = core else {
+        return;
+    };
+    host.email().set_body_failure("".into());
+    runtime.spawn(async move { core.retry_body(i64::from(message_id)).await });
 }
 
 /// A name and address as one mailbox for the clipboard, as a header writes it
@@ -283,6 +299,7 @@ pub(super) fn apply_email(
     crate::ai_features::project(host, &email);
     let reader = host.email();
     reader.set_body_pending(email.body_pending);
+    reader.set_body_failure(email.body_failure.as_str().into());
     reader.set_authored_text(email.text.clone().unwrap_or_default().into());
     let same_message = reader.get_message_id() == email.id;
     crate::remote_images::project(host, &email, same_message && !allow_remote_images);
@@ -510,6 +527,15 @@ pub(super) fn retain_email_tiles(host: &ReaderRef, tiles: Vec<renderer::Rendered
     }
 }
 
+/// Give back the tiles of a reader whose window is out of sight. The model is
+/// emptied in place: a hidden or minimized window lays nothing out, and until
+/// its next layout Slint keeps the rows of a model that was only replaced.
+/// Their images would hold on to the pixels, and in GPU mode to the graphics
+/// device they were painted with.
+pub(super) fn release_email_tiles(host: &ReaderRef) {
+    retain_email_tiles(host, Vec::new());
+}
+
 pub(super) fn open_email_link(opener: &ExternalUrlOpener, url: &str) -> Result<(), String> {
     if !url.contains(':') {
         return Err("only absolute links can be opened".into());
@@ -581,7 +607,41 @@ pub(super) fn sync_reader_metadata(host: &ReaderRef, renderer: &Rc<RefCell<GpuEm
 
 #[cfg(test)]
 mod tests {
-    use super::mailbox_text;
+    use super::{mailbox_text, release_email_tiles};
+    use crate::{AppWindow, EmailTile, ReaderRef, ReaderUi};
+    use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
+    use slint::{ComponentHandle, Model, ModelRc, VecModel};
+    use std::rc::Rc;
+
+    struct Headless(Rc<MinimalSoftwareWindow>);
+    impl slint::platform::Platform for Headless {
+        fn create_window_adapter(
+            &self,
+        ) -> Result<Rc<dyn slint::platform::WindowAdapter>, slint::PlatformError> {
+            Ok(self.0.clone())
+        }
+    }
+
+    #[test]
+    fn a_reader_out_of_sight_gives_its_tiles_back_at_once() {
+        let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+        slint::platform::set_platform(Box::new(Headless(window))).unwrap();
+        let app = AppWindow::new().unwrap();
+        let tile = EmailTile {
+            image: slint::Image::from_rgba8(slint::SharedPixelBuffer::new(1, 1)),
+            y: 0.0,
+            height: 1.0,
+        };
+        let ui = app.global::<ReaderUi>();
+        ui.set_email_tiles(ModelRc::new(VecModel::from(vec![tile])));
+        // What the reader's rows hold until the window is laid out again.
+        let shown = ui.get_email_tiles();
+
+        release_email_tiles(&ReaderRef::main(&app));
+
+        assert_eq!(shown.row_count(), 0);
+        assert_eq!(ui.get_email_tiles().row_count(), 0);
+    }
 
     #[test]
     fn copied_mailboxes_quote_names_that_are_not_plain_words() {

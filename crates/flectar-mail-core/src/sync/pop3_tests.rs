@@ -18,10 +18,14 @@ struct Stored {
 
 /// A POP3 server whose maildrop and behavior tests change between sessions.
 /// Every session's commands are recorded. Messages marked with DELE leave
-/// the maildrop when their session ends with QUIT.
+/// the maildrop when their session ends with QUIT, and so do those retrieved
+/// with RETR when the server announces EXPIRE 0.
 struct Server {
     capabilities: Vec<&'static str>,
     maildrop: Vec<Stored>,
+    /// How many of the oldest messages a session lists, as Gmail's server
+    /// lists about 250 of the oldest it hasn't handed over yet.
+    window: Option<usize>,
     /// Answer to PASS; `None` accepts the password.
     pass_reply: Option<&'static str>,
     /// UIDLs whose RETR is refused.
@@ -30,6 +34,8 @@ struct Server {
     kept: HashSet<String>,
     /// The connection drops instead of answering this DELE of a session.
     drop_at_delete: Option<usize>,
+    /// The connection drops instead of answering this RETR of a session.
+    drop_at_retrieve: Option<usize>,
     sessions: Vec<Vec<String>>,
 }
 
@@ -38,10 +44,12 @@ impl Server {
         Self {
             capabilities: vec!["USER", "UIDL", "TOP", "PIPELINING", "RESP-CODES"],
             maildrop,
+            window: None,
             pass_reply: None,
             refused: HashSet::new(),
             kept: HashSet::new(),
             drop_at_delete: None,
+            drop_at_retrieve: None,
             sessions: Vec::new(),
         }
     }
@@ -63,6 +71,39 @@ fn message(id: &str, subject: &str, date: &str) -> Stored {
 
 fn recent(id: &str, subject: &str) -> Stored {
     message(id, subject, &chrono::Utc::now().to_rfc2822())
+}
+
+/// A message written at `written` that its server took in at `received`, as
+/// the Received field the server adds on top says.
+fn delivered(
+    id: &str,
+    subject: &str,
+    written: chrono::DateTime<chrono::Utc>,
+    received: chrono::DateTime<chrono::Utc>,
+) -> Stored {
+    let mut stored = message(id, subject, &written.to_rfc2822());
+    stored.raw = [
+        format!(
+            "Received: from mx.example.net by pop.example.com with LMTP;\r\n {}\r\n",
+            received.to_rfc2822()
+        )
+        .into_bytes(),
+        stored.raw,
+    ]
+    .concat();
+    stored
+}
+
+fn hours_ago(hours: i64) -> chrono::DateTime<chrono::Utc> {
+    chrono::Utc::now() - chrono::Duration::hours(hours)
+}
+
+/// A server that keeps no mail once it's retrieved and lists only its
+/// oldest `window` messages, as Gmail's does.
+fn hand_over_oldest_first(fixture: &Fixture, window: usize) {
+    let mut server = fixture.server.lock().unwrap();
+    server.capabilities = vec!["USER", "UIDL", "TOP", "EXPIRE 0"];
+    server.window = Some(window);
 }
 
 fn dot_stuffed(data: &[u8]) -> Vec<u8> {
@@ -100,20 +141,27 @@ async fn serve(server: Shared) -> u16 {
 async fn session(tcp: tokio::net::TcpStream, server: Shared) {
     let (read, mut write) = tcp.into_split();
     let mut reader = BufReader::new(read);
-    let (maildrop, capabilities, pass_reply, refused, kept, drop_at_delete) = {
+    let (maildrop, capabilities, pass_reply, refused, kept, drop_at_delete, drop_at_retrieve) = {
         let mut server = server.lock().unwrap();
         server.sessions.push(Vec::new());
+        let listed = server.window.map_or(server.maildrop.len(), |window| {
+            window.min(server.maildrop.len())
+        });
         (
-            server.maildrop.clone(),
+            server.maildrop[..listed].to_vec(),
             server.capabilities.clone(),
             server.pass_reply,
             server.refused.clone(),
             server.kept.clone(),
             server.drop_at_delete,
+            server.drop_at_retrieve,
         )
     };
     let mut deleted = vec![false; maildrop.len()];
+    let mut retrieved = vec![false; maildrop.len()];
+    let expire_zero = capabilities.contains(&"EXPIRE 0");
     let mut deletes = 0;
+    let mut retrieves = 0;
     write.write_all(b"+OK ready\r\n").await.unwrap();
     loop {
         let mut line = String::new();
@@ -180,11 +228,18 @@ async fn session(tcp: tokio::net::TcpStream, server: Shared) {
                 .concat(),
                 None => b"-ERR no such message\r\n".to_vec(),
             },
-            "RETR" => match number(words.next()) {
-                Some(message) if refused.contains(&message.uidl) => {
+            "RETR" => match index(words.next()).filter(|&index| !deleted[index]) {
+                Some(index) if refused.contains(&maildrop[index].uidl) => {
                     b"-ERR [SYS/TEMP] try later\r\n".to_vec()
                 }
-                Some(message) => [b"+OK\r\n".to_vec(), dot_stuffed(&message.raw)].concat(),
+                Some(index) => {
+                    retrieves += 1;
+                    if drop_at_retrieve == Some(retrieves) {
+                        return;
+                    }
+                    retrieved[index] = true;
+                    [b"+OK\r\n".to_vec(), dot_stuffed(&maildrop[index].raw)].concat()
+                }
                 None => b"-ERR no such message\r\n".to_vec(),
             },
             "DELE" => match index(words.next()) {
@@ -205,11 +260,15 @@ async fn session(tcp: tokio::net::TcpStream, server: Shared) {
             "QUIT" => {
                 {
                     let mut server = server.lock().unwrap();
-                    assert_eq!(server.maildrop.len(), deleted.len());
+                    // Tests add mail only between sessions, after what this
+                    // one listed.
+                    assert!(server.maildrop.len() >= deleted.len());
                     let mut index = 0;
                     server.maildrop.retain(|_| {
                         index += 1;
-                        !deleted[index - 1]
+                        let listed = index - 1;
+                        listed >= deleted.len()
+                            || !(deleted[listed] || (expire_zero && retrieved[listed]))
                     });
                 }
                 let _ = write.write_all(b"+OK bye\r\n").await;
@@ -229,7 +288,7 @@ struct Fixture {
     config: AccountConfig,
     server: Shared,
     /// What the account's worker keeps between sessions.
-    catch_up: Mutex<Option<HashSet<String>>>,
+    catch_up: Mutex<Option<CatchUp>>,
 }
 
 async fn fixture(maildrop: Vec<Stored>) -> Fixture {
@@ -316,6 +375,71 @@ impl Fixture {
                         row.get::<_, i64>(0)
                     })?,
                 )
+            })
+            .await
+            .unwrap()
+    }
+
+    /// Date the account's addition `hours` back.
+    async fn added_hours_ago(&self, hours: i64) {
+        let account_id = self.config.id;
+        let at = hours_ago(hours).timestamp_millis();
+        self.ctx
+            .db
+            .write(move |conn| {
+                conn.execute(
+                    "UPDATE accounts SET created_at = ?2 WHERE id = ?1",
+                    rusqlite::params![account_id, at],
+                )?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+    }
+
+    /// A rule that archives new mail whose subject starts with "Report:".
+    async fn archive_reports(&self) {
+        use crate::models::{MailRule, RuleAction, RuleCondition, RuleField, RuleOp};
+        self.ctx
+            .db
+            .write(|conn| {
+                repo::rules::save(
+                    conn,
+                    &MailRule {
+                        id: 0,
+                        account_id: None,
+                        name: "Reports".into(),
+                        enabled: true,
+                        match_all: true,
+                        conditions: vec![RuleCondition {
+                            field: RuleField::Subject,
+                            header: String::new(),
+                            op: RuleOp::StartsWith,
+                            value: "report:".into(),
+                            negate: false,
+                        }],
+                        actions: vec![RuleAction::Archive],
+                        stop: false,
+                    },
+                    0,
+                )
+            })
+            .await
+            .unwrap();
+    }
+
+    /// Archived subjects, in the order they arrived.
+    async fn archived(&self) -> Vec<String> {
+        self.ctx
+            .db
+            .read(|conn| {
+                let mut statement = conn.prepare(
+                    "SELECT m.subject FROM messages m JOIN folders f ON f.id = m.folder_id
+                     WHERE f.role = 'archive' ORDER BY m.id",
+                )?;
+                Ok(statement
+                    .query_map([], |row| row.get(0))?
+                    .collect::<rusqlite::Result<Vec<String>>>()?)
             })
             .await
             .unwrap()
@@ -625,6 +749,228 @@ async fn without_top_the_mail_history_cannot_apply() {
 }
 
 #[tokio::test]
+async fn a_server_that_keeps_no_mail_hands_over_old_mail_too() {
+    // Mail left on such a server would stay first in its listing for good,
+    // and the new mail behind it would never arrive (#1282).
+    let old = |name: &str| message(name, name, "Mon, 01 Jan 2018 10:00:00 +0000");
+    let mut fixture = fixture(vec![
+        old("First"),
+        old("Second"),
+        old("Third"),
+        recent("new", "New"),
+    ])
+    .await;
+    hand_over_oldest_first(&fixture, 2);
+    fixture.config.settings.mail_history = MailHistory::SixMonths;
+    fixture.sync().await.unwrap();
+    // No header section is read to date mail the history can't leave.
+    assert!(
+        !fixture
+            .last_session()
+            .iter()
+            .any(|command| command.starts_with("TOP"))
+    );
+    assert_eq!(fixture.retrieved(), ["RETR 2", "RETR 1"]);
+    fixture.sync().await.unwrap();
+    assert_eq!(fixture.retrieved(), ["RETR 2", "RETR 1"]);
+    assert_eq!(fixture.inbox().await, ["Second", "First", "New", "Third"]);
+    assert!(fixture.maildrop().is_empty());
+}
+
+#[tokio::test]
+async fn mail_skipped_before_arrives_once_the_server_keeps_no_mail() {
+    let old = message("old", "Old", "Mon, 01 Jan 2018 10:00:00 +0000");
+    let mut fixture = fixture(vec![old, recent("new", "New")]).await;
+    fixture.config.settings.mail_history = MailHistory::SixMonths;
+    fixture.sync().await.unwrap();
+    assert_eq!(fixture.known().await["uidl-old"].state, UidlState::Skipped);
+
+    // Earlier versions skipped old mail on servers that keep none too, so
+    // accounts carry such mail over.
+    fixture.server.lock().unwrap().capabilities = vec!["USER", "UIDL", "TOP", "EXPIRE 0"];
+    fixture.sync().await.unwrap();
+    assert_eq!(fixture.retrieved(), ["RETR 1"]);
+    assert_eq!(fixture.inbox().await, ["New", "Old"]);
+}
+
+#[tokio::test]
+async fn mail_from_before_the_account_stays_history_when_it_comes_late() {
+    let fixture = fixture(vec![
+        message("older", "Older", "Mon, 01 Jan 2018 10:00:00 +0000"),
+        delivered("report", "Report: yesterday", hours_ago(21), hours_ago(20)),
+        delivered("note", "Yesterday", hours_ago(19), hours_ago(19)),
+    ])
+    .await;
+    hand_over_oldest_first(&fixture, 1);
+    fixture.archive_reports().await;
+    // The first complete download gets only the oldest message.
+    fixture.sync().await.unwrap();
+    assert_eq!(fixture.inbox().await, ["Older"]);
+
+    // The rest reached the server before the account was added, so it's
+    // history whenever the server hands it over. Rules leave it alone and
+    // it stays silent.
+    fixture.sync().await.unwrap();
+    fixture.sync().await.unwrap();
+    assert_eq!(
+        fixture.inbox().await,
+        ["Older", "Report: yesterday", "Yesterday"]
+    );
+    assert!(fixture.archived().await.is_empty());
+    assert_eq!(fixture.queued_notifications().await, 0);
+
+    fixture
+        .server
+        .lock()
+        .unwrap()
+        .maildrop
+        .push(recent("fresh", "Fresh"));
+    fixture.sync().await.unwrap();
+    assert_eq!(fixture.queued_notifications().await, 1);
+}
+
+#[tokio::test]
+async fn mail_from_while_the_app_was_closed_stays_silent_when_it_comes_late() {
+    let fixture = fixture(Vec::new()).await;
+    fixture.added_hours_ago(5).await;
+    hand_over_oldest_first(&fixture, 1);
+    fixture.archive_reports().await;
+    fixture.sync().await.unwrap();
+
+    fixture.restart();
+    {
+        let mut server = fixture.server.lock().unwrap();
+        server.maildrop.push(delivered(
+            "report",
+            "Report: while closed",
+            hours_ago(2),
+            hours_ago(2),
+        ));
+        server.maildrop.push(delivered(
+            "note",
+            "While closed",
+            hours_ago(1),
+            hours_ago(1),
+        ));
+    }
+    fixture.sync().await.unwrap();
+    fixture.sync().await.unwrap();
+    // Rules sort it as new mail, and it stays silent, however long the
+    // server took to hand it over.
+    assert_eq!(fixture.inbox().await, ["While closed"]);
+    assert_eq!(fixture.archived().await, ["Report: while closed"]);
+    assert_eq!(fixture.queued_notifications().await, 0);
+
+    fixture
+        .server
+        .lock()
+        .unwrap()
+        .maildrop
+        .push(recent("fresh", "Fresh"));
+    fixture.sync().await.unwrap();
+    assert_eq!(fixture.queued_notifications().await, 1);
+}
+
+#[tokio::test]
+async fn the_servers_received_field_dates_arrivals_before_the_message_date() {
+    let fixture = fixture(Vec::new()).await;
+    fixture.archive_reports().await;
+    fixture.sync().await.unwrap();
+    {
+        let mut server = fixture.server.lock().unwrap();
+        // Written before the account was added, delivered since.
+        server.maildrop.push(delivered(
+            "late",
+            "Report: late",
+            hours_ago(30),
+            hours_ago(0),
+        ));
+        // Delivered before the account was added, whatever its date says.
+        server.maildrop.push(delivered(
+            "misdated",
+            "Report: misdated",
+            hours_ago(0),
+            hours_ago(30),
+        ));
+    }
+    fixture.sync().await.unwrap();
+    assert_eq!(fixture.archived().await, ["Report: late"]);
+    assert_eq!(fixture.inbox().await, ["Report: misdated"]);
+}
+
+#[tokio::test]
+async fn mail_a_dropped_session_left_on_a_server_that_keeps_no_mail_comes_again() {
+    // Such a server lets go of what a session retrieved only at QUIT, and
+    // Gmail lists the oldest mail it holds first, so mail left there would
+    // hold up the rest.
+    let fixture = fixture(vec![
+        recent("a", "First"),
+        recent("b", "Second"),
+        recent("c", "Third"),
+    ])
+    .await;
+    hand_over_oldest_first(&fixture, 2);
+    fixture.server.lock().unwrap().drop_at_retrieve = Some(2);
+    assert!(fixture.sync().await.is_err());
+    assert_eq!(fixture.inbox().await, ["Second"]);
+    assert_eq!(fixture.maildrop().len(), 3);
+
+    fixture.server.lock().unwrap().drop_at_retrieve = None;
+    fixture.sync().await.unwrap();
+    assert_eq!(fixture.retrieved(), ["RETR 2", "RETR 1"]);
+    fixture.sync().await.unwrap();
+    assert_eq!(fixture.retrieved(), ["RETR 1"]);
+    // Nothing arrived twice.
+    assert_eq!(fixture.inbox().await, ["Second", "First", "Third"]);
+    assert!(fixture.maildrop().is_empty());
+}
+
+#[tokio::test]
+async fn mail_listed_again_after_quit_is_never_downloaded_twice() {
+    // Gmail's recent mode lists the last 30 days of mail, retrieved or not.
+    let recent_mode = fixture(vec![recent("a", "First")]).await;
+    hand_over_oldest_first(&recent_mode, 250);
+    recent_mode.sync().await.unwrap();
+    assert!(recent_mode.maildrop().is_empty());
+    recent_mode
+        .server
+        .lock()
+        .unwrap()
+        .maildrop
+        .push(recent("a", "First"));
+    recent_mode.sync().await.unwrap();
+    assert!(recent_mode.retrieved().is_empty());
+
+    // Nor is mail a dropped session left on a server that keeps it.
+    let keeping = fixture(vec![recent("a", "First"), recent("b", "Second")]).await;
+    keeping.server.lock().unwrap().drop_at_retrieve = Some(2);
+    assert!(keeping.sync().await.is_err());
+    keeping.server.lock().unwrap().drop_at_retrieve = None;
+    keeping.sync().await.unwrap();
+    assert_eq!(keeping.retrieved(), ["RETR 1"]);
+    assert_eq!(keeping.inbox().await, ["Second", "First"]);
+}
+
+#[test]
+fn news_follows_when_mail_reached_the_server() {
+    let history = News::default();
+    assert!(!history.arrival(Some(5)) && !history.live(None));
+    let caught_up = News {
+        arrival_since: Some(10),
+        live_since: None,
+    };
+    assert!(caught_up.arrival(Some(10)) && caught_up.arrival(None));
+    assert!(!caught_up.arrival(Some(9)) && !caught_up.live(Some(50)));
+    let followed = News {
+        arrival_since: Some(10),
+        live_since: Some(20),
+    };
+    assert!(followed.live(Some(20)) && followed.live(None));
+    assert!(followed.arrival(Some(15)) && !followed.live(Some(15)));
+    assert!(!followed.live(Some(5)));
+}
+
+#[tokio::test]
 async fn a_busy_mailbox_and_a_login_delay_are_retried_quietly() {
     let fixture = fixture(vec![recent("a", "A")]).await;
     for reply in ["-ERR [IN-USE] locked\r\n", "-ERR [LOGIN-DELAY] wait\r\n"] {
@@ -703,7 +1049,7 @@ async fn a_certificate_for_other_names_is_reported_for_pop3() {
         not_before: None,
         not_after: None,
         path: Vec::new(),
-        completed_by_system: true,
+        anchor: crate::net::tls::PathAnchor::NotFound,
     };
     let error = failure(
         &fixture.config,
@@ -848,51 +1194,8 @@ async fn a_blocked_senders_mail_goes_to_junk_unannounced() {
 
 #[tokio::test]
 async fn rules_sort_mail_after_the_first_download() {
-    use crate::models::{MailRule, RuleAction, RuleCondition, RuleField, RuleOp};
     let fixture = fixture(vec![recent("a", "Report: backlog")]).await;
-    fixture
-        .ctx
-        .db
-        .write(|conn| {
-            repo::rules::save(
-                conn,
-                &MailRule {
-                    id: 0,
-                    account_id: None,
-                    name: "Reports".into(),
-                    enabled: true,
-                    match_all: true,
-                    conditions: vec![RuleCondition {
-                        field: RuleField::Subject,
-                        header: String::new(),
-                        op: RuleOp::StartsWith,
-                        value: "report:".into(),
-                        negate: false,
-                    }],
-                    actions: vec![RuleAction::Archive],
-                    stop: false,
-                },
-                0,
-            )
-        })
-        .await
-        .unwrap();
-    let archived = || async {
-        fixture
-            .ctx
-            .db
-            .read(|conn| {
-                let mut statement = conn.prepare(
-                    "SELECT m.subject FROM messages m JOIN folders f ON f.id = m.folder_id
-                     WHERE f.role = 'archive' ORDER BY m.id",
-                )?;
-                Ok(statement
-                    .query_map([], |row| row.get(0))?
-                    .collect::<rusqlite::Result<Vec<String>>>()?)
-            })
-            .await
-            .unwrap()
-    };
+    fixture.archive_reports().await;
     // The first download is history.
     fixture.sync().await.unwrap();
     assert_eq!(fixture.inbox().await, ["Report: backlog"]);
@@ -905,7 +1208,7 @@ async fn rules_sort_mail_after_the_first_download() {
         .push(recent("b", "Report: fresh"));
     fixture.sync().await.unwrap();
     assert_eq!(fixture.inbox().await, ["Report: backlog"]);
-    assert_eq!(archived().await, ["Report: fresh"]);
+    assert_eq!(fixture.archived().await, ["Report: fresh"]);
     assert_eq!(fixture.queued_notifications().await, 0);
 
     // Mail that came while the app was closed is new mail too.
@@ -917,7 +1220,10 @@ async fn rules_sort_mail_after_the_first_download() {
         .maildrop
         .push(recent("c", "Report: while closed"));
     fixture.sync().await.unwrap();
-    assert_eq!(archived().await, ["Report: fresh", "Report: while closed"]);
+    assert_eq!(
+        fixture.archived().await,
+        ["Report: fresh", "Report: while closed"]
+    );
 }
 
 #[tokio::test]
@@ -1093,6 +1399,7 @@ fn plans_list_the_newest_first_and_skip_what_is_settled() {
         missing_since: None,
         attempts: 1,
         retry_at,
+        retrieved_in: None,
     };
     let known = HashMap::from([
         ("stored".to_owned(), entry(UidlState::Stored, None, None)),
@@ -1108,6 +1415,14 @@ fn plans_list_the_newest_first_and_skip_what_is_settled() {
             entry(UidlState::Failed, None, Some(200)),
         ),
         ("never".to_owned(), entry(UidlState::Failed, None, None)),
+        // Retrieved in a session that ended without QUIT.
+        (
+            "unsettled".to_owned(),
+            KnownUidl {
+                retrieved_in: Some(60),
+                ..entry(UidlState::Stored, None, None)
+            },
+        ),
     ]);
     let listing = [
         listed(1, "stored"),
@@ -1118,17 +1433,33 @@ fn plans_list_the_newest_first_and_skip_what_is_settled() {
         listed(6, "never"),
         listed(7, "new"),
         listed(8, "matched"),
+        listed(9, "unsettled"),
     ];
-    let planned: Vec<_> = plan(&listing, &known, Some(10), 100)
+    let planned: Vec<_> = plan(&listing, &known, Some(10), false, 100)
         .into_iter()
         .map(|candidate| candidate.uidl)
         .collect();
     assert_eq!(planned, ["new", "due", "recent"]);
-    let planned: Vec<_> = plan(&listing, &known, None, 100)
+    let planned: Vec<_> = plan(&listing, &known, None, false, 100)
         .into_iter()
         .map(|candidate| candidate.uidl)
         .collect();
     assert_eq!(planned, ["new", "due", "recent", "old"]);
+    // A server that keeps no mail gets what a session left there again.
+    let planned: Vec<_> = plan(&listing, &known, None, true, 100)
+        .into_iter()
+        .map(|candidate| (candidate.uidl, candidate.release))
+        .collect();
+    assert_eq!(
+        planned,
+        [
+            ("unsettled".to_owned(), true),
+            ("new".to_owned(), false),
+            ("due".to_owned(), false),
+            ("recent".to_owned(), false),
+            ("old".to_owned(), false),
+        ]
+    );
 }
 
 #[tokio::test]

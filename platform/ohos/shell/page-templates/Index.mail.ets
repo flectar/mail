@@ -1,4 +1,4 @@
-import { abilityAccessCtrl, common, ConfigurationConstant, PermissionRequestResult, Permissions, Want } from '@kit.AbilityKit';
+import { abilityAccessCtrl, bundleManager, common, ConfigurationConstant, PermissionRequestResult, Permissions, Want } from '@kit.AbilityKit';
 import { accessibility } from '@kit.AccessibilityKit';
 import { BusinessError, deviceInfo, pasteboard } from '@kit.BasicServicesKit';
 import { fileIo, fileUri, picker, statfs } from '@kit.CoreFileKit';
@@ -6,12 +6,14 @@ import { inputMethod } from '@kit.IMEKit';
 import { image } from '@kit.ImageKit';
 import { i18n } from '@kit.LocalizationKit';
 import { notificationManager } from '@kit.NotificationKit';
+import { workScheduler } from '@kit.BackgroundTasksKit';
 import { preferences } from '@kit.ArkData';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { window } from '@kit.ArkUI';
 import { util } from '@kit.ArkTS';
 import { copyFileBounded } from './FileStaging';
 import { scanQr as scanWithKit } from './ScanQr';
+import { keepMailtoLink, MAILTO_LINKS } from '../common/MailtoLinks';
 import { publishNotification, setBadge, withdrawNotifications } from '../common/NotificationPublisher';
 
 const LOG_TAG = 'FlectarOhos';
@@ -64,10 +66,12 @@ interface FlectarBridge {
   notify: (request: string) => void;
   withdrawNotifications: (ids: string) => void;
   setBadge: (count: number) => void;
+  checksWanted: (wanted: boolean) => void;
   withdrawPrivacyConsent: () => void;
   requestNotificationPermission: () => void;
   openNotificationSettings: () => void;
   setAppPreferredLanguage: (language: string) => void;
+  setAppIcon: (icon: string) => void;
 }
 
 interface ImeCursor {
@@ -100,6 +104,7 @@ interface FlectarNativeModule {
     imagePath: string) => void;
   setNotificationAvailability?: (state: number) => void;
   notificationResponse?: (payload: string, openOnly: boolean) => void;
+  mailtoLink?: (uri: string) => void;
   oauthRedirect?: (uri: string) => void;
   appSetActive?: (active: boolean) => void;
 }
@@ -179,9 +184,32 @@ struct Index {
       AppStorage.setOrCreate('flectarNotificationOpenOnly', only);
     }
   };
+  private mailtoHandler: (uri: string) => void = (uri: string): void => {
+    // A mailto: link from the system, already while the app was running.
+    // Take the matching queued copy so a later page load doesn't replay it.
+    const queued = AppStorage.get<string[]>(MAILTO_LINKS) ?? [];
+    const index = queued.indexOf(uri);
+    if (index >= 0) {
+      const next = queued.slice();
+      next.splice(index, 1);
+      AppStorage.setOrCreate(MAILTO_LINKS, next);
+    }
+    if (this.nativeModule?.mailtoLink !== undefined) {
+      hilog.info(0x0000, LOG_TAG, 'mailto link handed to native');
+      this.nativeModule.mailtoLink(uri);
+    } else {
+      // The page is still waiting for the XComponent module; keep the link
+      // until the native module is ready.
+      keepMailtoLink(uri);
+    }
+  };
   private memoryLevelHandler: (level: number) => void = (level: number): void => {
     this.nativeModule?.memoryLevel?.(level);
   };
+  // The alternate icon Settings chose last ('' for the primary icon), and
+  // whether a switch is under way.
+  private wantedAppIcon: string = '';
+  private switchingAppIcon: boolean = false;
   // Animation reduction in the accessibility settings, which apps can read
   // from API 23.
   private reduceMotionHandler: (reduced: boolean) => void = (reduced: boolean): void => {
@@ -208,6 +236,7 @@ struct Index {
       context.eventHub.on('flectarBackground', this.appBackgroundHandler);
       context.eventHub.on('flectarMemoryLevel', this.memoryLevelHandler);
       context.eventHub.on('flectarNotificationPayload', this.notificationResponseHandler);
+      context.eventHub.on('flectarMailtoLink', this.mailtoHandler);
       context.eventHub.on('flectarOAuthRedirect', this.oauthRedirectHandler);
     } catch (error) {
       hilog.error(0x0000, LOG_TAG, 'could not read the system color mode: %{public}s',
@@ -265,6 +294,7 @@ struct Index {
       context.eventHub.off('flectarBackground', this.appBackgroundHandler);
       context.eventHub.off('flectarMemoryLevel', this.memoryLevelHandler);
       context.eventHub.off('flectarNotificationPayload', this.notificationResponseHandler);
+      context.eventHub.off('flectarMailtoLink', this.mailtoHandler);
       context.eventHub.off('flectarOAuthRedirect', this.oauthRedirectHandler);
     } catch (error) {
       hilog.error(0x0000, LOG_TAG, 'background listener cleanup failed: %{public}s',
@@ -769,6 +799,9 @@ struct Index {
       setBadge: (count: number): void => {
         this.setBadge(count);
       },
+      checksWanted: (wanted: boolean): void => {
+        this.checksWanted(wanted);
+      },
       withdrawPrivacyConsent: (): void => {
         this.withdrawPrivacy();
       },
@@ -781,14 +814,101 @@ struct Index {
       setAppPreferredLanguage: (language: string): void => {
         this.updateAppPreferredLanguage(language);
       },
+      setAppIcon: (icon: string): void => {
+        this.applyAppIcon(icon);
+      },
     });
     this.applySystemColorScheme(this.colorMode);
     this.applyReduceMotion();
     this.observeWindow();
     this.refreshNotificationAvailability();
     this.deliverPendingNotification();
+    this.deliverPendingMailto();
     this.deliverPendingOAuthRedirect();
     this.nativeModule?.appSetActive?.(this.pageActive);
+  }
+
+  // Mailto links that arrived before the XComponent installed the bridge
+  // wait in order; hand them all over now that the native module is ready.
+  private deliverPendingMailto(): void {
+    const pending = AppStorage.get<string[]>(MAILTO_LINKS);
+    if (pending === undefined || pending.length === 0) {
+      return;
+    }
+    if (this.nativeModule?.mailtoLink === undefined) {
+      return;
+    }
+    AppStorage.setOrCreate(MAILTO_LINKS, []);
+    for (const uri of pending) {
+      hilog.info(0x0000, LOG_TAG, 'pending mailto link handed to native');
+      this.nativeModule.mailtoLink(uri);
+    }
+  }
+
+  // The icon picker in Settings sends the icon's stable name; the system
+  // wants the alternate icon name from app.json5, or an empty name for the
+  // primary orange icon.
+  private applyAppIcon(icon: string): void {
+    this.wantedAppIcon = icon === '' || icon === 'orange' ? '' : icon;
+    if (!this.switchingAppIcon) {
+      this.switchAppIcon().catch((error: BusinessError): void => {
+        hilog.error(0x0000, LOG_TAG, 'app icon switch failed: %{public}s', error.message);
+      });
+    }
+  }
+
+  // Bring the system's icon to the one Settings chose last, one call at a
+  // time, since the system may apply calls made together in either order.
+  // It sets and announces an icon again even when it already shows it, as
+  // the replay at every start would, so it is asked only for a different one.
+  private async switchAppIcon(): Promise<void> {
+    if (deviceInfo.sdkApiVersion < 26
+      || typeof bundleManager.setAlternateIcon !== 'function') {
+      hilog.warn(0x0000, LOG_TAG, 'alternate app icons need API 26');
+      return;
+    }
+    this.switchingAppIcon = true;
+    try {
+      // Undefined when the system didn't say, so the icon is set anyway.
+      let shown: string | undefined = undefined;
+      try {
+        const icons = await bundleManager.getAlternateIcons();
+        shown = '';
+        for (const info of icons) {
+          if (info.enabled) {
+            shown = info.iconName;
+          }
+        }
+      } catch (error) {
+        hilog.warn(0x0000, LOG_TAG, 'could not read the app icon: %{public}d',
+          (error as BusinessError).code);
+      }
+      while (shown !== this.wantedAppIcon) {
+        const wanted = this.wantedAppIcon;
+        try {
+          await bundleManager.setAlternateIcon(wanted);
+          shown = wanted;
+          hilog.info(0x0000, LOG_TAG, 'app icon set: %{public}s',
+            wanted.length > 0 ? wanted : 'orange');
+        } catch (error) {
+          const failure = error as BusinessError;
+          if (wanted.length === 0 && failure.code === 17700309) {
+            // No alternate icon was enabled, so the primary one shows.
+            shown = '';
+          } else {
+            hilog.error(0x0000, LOG_TAG, 'app icon switch failed: %{public}d %{public}s',
+              failure.code, failure.message);
+            if (wanted === this.wantedAppIcon) {
+              return;
+            }
+            // Settings chose another icon meanwhile; try that one.
+            shown = undefined;
+          }
+        }
+      }
+    } finally {
+      this.switchingAppIcon = false;
+    }
   }
 
   // A notification that launched the app arrives before the XComponent has
@@ -1729,6 +1849,39 @@ struct Index {
 
   private setBadge(count: number): void {
     setBadge(count);
+  }
+
+  // Start or stop the deferred task the host runs for new mail. The system
+  // decides the exact time; the request asks for a check about every twenty
+  // minutes, persisted across restarts, on any network.
+  private checksWanted(wanted: boolean): void {
+    try {
+      const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
+      const work: workScheduler.WorkInfo = {
+        workId: 1001,
+        bundleName: context.abilityInfo.bundleName,
+        abilityName: 'WorkSchedulerAbility',
+        isPersisted: true,
+        isRepeat: true,
+        repeatCycleTime: 20 * 60 * 1000,
+        networkType: workScheduler.NetworkType.NETWORK_TYPE_ANY,
+      };
+      if (wanted) {
+        workScheduler.startWork(work);
+        hilog.info(0x0000, LOG_TAG, 'background check scheduled');
+      } else {
+        workScheduler.stopWork(work, true);
+        hilog.info(0x0000, LOG_TAG, 'background check stopped');
+      }
+    } catch (error) {
+      const failure = error as BusinessError;
+      if (failure.message.includes('already added')) {
+        hilog.info(0x0000, LOG_TAG, 'background check already scheduled');
+      } else {
+        hilog.error(0x0000, LOG_TAG, 'background check scheduling failed: %{public}s',
+          failure.message);
+      }
+    }
   }
 
   // Copy a picked (URI-granted) file into the app cache so native code never

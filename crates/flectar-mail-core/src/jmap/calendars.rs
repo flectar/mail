@@ -430,7 +430,7 @@ fn back_to_server_copy(
     let event_id = row.event.id;
     let copy = row.server_raw.as_deref().or(row.ical_raw.as_deref());
     let read = copy.and_then(|ics| {
-        let events = crate::calendar::parse_ics(ics);
+        let events = crate::calendar::parse_ics_on(ics, row.on_google);
         let main = events
             .iter()
             .find(|event| event.recurrence_id_ms.is_none())
@@ -2406,6 +2406,18 @@ fn prepare(object: Value, known: &HashMap<String, Value>) -> Option<StoredEvent>
     for member in JMAP_MEMBERS {
         event.remove(member);
     }
+    // The iCalendar copy is this app's, and the product never goes back to
+    // the server (see `jscalendar::changes`). Under Google Calendar's PRODID
+    // its DESCRIPTION would read as HTML (see `calendar::from_google`), where
+    // the event gives its description a type, plain text by default (RFC
+    // 8984 section 4.2.3), which an HTML one converts to STYLED-DESCRIPTION.
+    if event
+        .get("prodId")
+        .and_then(Value::as_str)
+        .is_some_and(crate::calendar::from_google)
+    {
+        event.remove("prodId");
+    }
     let ical = match crate::jscalendar::to_icalendar(&event) {
         Ok(ical) => Some(ical),
         Err(error) => {
@@ -2665,6 +2677,185 @@ mod tests {
         ] {
             assert_eq!(same_site(a, b), same, "{a} {b}");
         }
+    }
+
+    /// A description is plain text unless its type says otherwise (RFC 8984
+    /// section 4.2.3), even in an event Google's product wrote, as when a
+    /// server kept an invitation from Google, and stays so after an edit here.
+    #[test]
+    fn a_plain_description_stays_plain_under_googles_product() {
+        use crate::calendar::edit::{EditAttendee, EventEdit, edited};
+        use crate::calendar::{editor, parse_ics};
+        let text = "Discuss the <b>literal</b> syntax\nUse &amp; here";
+        for content_type in [None, Some("text/plain")] {
+            let mut event = json!({
+                "@type": "Event", "id": "e1", "uid": "u1@example.com",
+                "calendarIds": {"a": true},
+                "prodId": "-//Google Inc//Google Calendar 70.9054//EN",
+                "title": "Syntax", "start": "2026-12-10T09:00:00",
+                "timeZone": "Europe/Madrid", "duration": "PT1H",
+                "description": text,
+            });
+            if let Some(content_type) = content_type {
+                event["descriptionContentType"] = content_type.into();
+            }
+            let ical = prepare(event, &known()).unwrap().ical.unwrap();
+            let shown = parse_ics(&ical).remove(0);
+            assert_eq!(shown.description.as_deref(), Some(text), "{ical}");
+            assert_eq!(editor::read(&ical, "u1@example.com", None).html, None);
+
+            // Its description edited here, as the event's form saves it.
+            let typed = "Use <b>bold</b> &amp; more";
+            let changed = edited(
+                &ical,
+                &EventEdit {
+                    uid: &shown.uid,
+                    sequence: shown.sequence,
+                    stamp_ms: 0,
+                    starts_at: shown.starts_at_ms,
+                    ends_at: shown.ends_at_ms,
+                    all_day: shown.all_day,
+                    summary: shown.summary.as_deref(),
+                    location: shown.location.as_deref(),
+                    description: Some(typed),
+                    url: shown.url.as_deref(),
+                    join_url: shown.join_url.as_deref(),
+                    status: shown.status.as_deref(),
+                    rrule: shown.rrule.as_deref(),
+                    organizer: shown.organizer.as_deref(),
+                    client_schedules: false,
+                    attendees: Vec::<EditAttendee<'_>>::new(),
+                    google: false,
+                },
+            )
+            .unwrap();
+            assert_eq!(
+                parse_ics(&changed).remove(0).description.as_deref(),
+                Some(typed),
+                "{changed}"
+            );
+            assert_eq!(editor::read(&changed, "u1@example.com", None).html, None);
+            // What goes up says so too.
+            let back = read(&changed);
+            assert_eq!(back["description"], typed);
+            assert!(
+                back.get("descriptionContentType")
+                    .is_none_or(|kind| kind == "text/plain")
+            );
+        }
+        // One whose type is HTML reads as its text, and opens formatted.
+        let html = json!({
+            "@type": "Event", "id": "e2", "uid": "u2@example.com",
+            "calendarIds": {"a": true},
+            "prodId": "-//Google Inc//Google Calendar 70.9054//EN",
+            "title": "Syntax", "start": "2026-12-10T09:00:00",
+            "timeZone": "Europe/Madrid", "duration": "PT1H",
+            "description": "<p>Use <b>this</b> &amp; that</p>",
+            "descriptionContentType": "text/html",
+        });
+        let ical = prepare(html, &known()).unwrap().ical.unwrap();
+        assert_eq!(
+            parse_ics(&ical)
+                .remove(0)
+                .description
+                .as_deref()
+                .map(str::trim_end),
+            Some("Use this & that")
+        );
+        assert!(
+            editor::read(&ical, "u2@example.com", None)
+                .html
+                .is_some_and(|html| html.contains("<b>this</b>"))
+        );
+    }
+
+    #[test]
+    fn an_unsent_edit_switched_over_reads_its_server_copy_as_its_calendar_does() {
+        let conn = crate::db::testutil::calendar_conn();
+        let offer = repo::jmap_calendars::JmapOffer {
+            account_id: 1,
+            base_url: "https://jmap.example.com".into(),
+            remote_account_id: "u1".into(),
+        };
+        // A copy another product wrote, with markup typed as text.
+        let copy = |uid: &str| {
+            format!(
+                "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Example Corp//Calendar//EN\r\n\
+                 BEGIN:VEVENT\r\nUID:{uid}\r\nDTSTAMP:20261201T000000Z\r\n\
+                 DTSTART:20261221T090000Z\r\nDTEND:20261221T100000Z\r\nSUMMARY:Syntax\r\n\
+                 DESCRIPTION:Use <b>literal</b> &amp\\; here\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+            )
+        };
+        let mut switching = Vec::new();
+        let mut events = Vec::new();
+        for (username, url, uid) in [
+            (
+                "alice",
+                "https://jmap.example.com/dav/work/",
+                "a@example.com",
+            ),
+            (
+                "alice@gmail.com",
+                "https://apidata.googleusercontent.com/caldav/v2/alice%40gmail.com/events",
+                "g@example.com",
+            ),
+        ] {
+            let mut connection = repo::caldav::ConnectionConfig {
+                id: 0,
+                account_id: 1,
+                kind: CalendarConnectionKind::Generic,
+                base_url: url.to_owned(),
+                username: username.to_owned(),
+                principal_url: None,
+                home_set_url: None,
+                enabled: false,
+                last_error: None,
+            };
+            connection.id = repo::caldav::insert_connection(&conn, &connection).unwrap();
+            let calendar = repo::caldav::upsert_calendar_with_initial_enabled(
+                &conn,
+                &connection,
+                url,
+                Some(uid),
+                None,
+                false,
+                true,
+            )
+            .unwrap();
+            let ics = copy(uid);
+            let event = crate::calendar::parse_ics(&ics).remove(0);
+            let href = format!("/{uid}.ics");
+            repo::calendar::upsert_remote(&conn, 1, calendar, &href, "\"1\"", &ics, &event)
+                .unwrap();
+            // Renamed here, which never reached the server.
+            conn.execute(
+                "UPDATE calendar_events SET dirty = 1, summary = 'Renamed' WHERE ical_uid = ?1",
+                [uid],
+            )
+            .unwrap();
+            switching.push(connection);
+            events.push(uid);
+        }
+        take_over(&conn, &offer, &switching).unwrap();
+        let description = |uid: &str| -> Option<String> {
+            conn.query_row(
+                "SELECT description FROM calendar_events
+                 WHERE ical_uid = ?1 AND summary = 'Syntax'",
+                [uid],
+                |row| row.get(0),
+            )
+            .unwrap()
+        };
+        // As written, its calendar not being on Google.
+        assert_eq!(
+            description(events[0]).as_deref(),
+            Some("Use <b>literal</b> &amp; here")
+        );
+        // On Google, whatever its product, read as Google writes it.
+        assert_eq!(
+            description(events[1]).as_deref(),
+            Some("Use literal & here")
+        );
     }
 
     #[test]

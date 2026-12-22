@@ -27,6 +27,8 @@ struct CachedToken {
 enum MailGrant {
     Primary,
     GraphShared,
+    GraphContacts,
+    GraphDirectory,
     GraphSubmission(crate::SendPermission),
 }
 
@@ -42,6 +44,9 @@ pub struct TokenProvider {
     refresh_locks: Arc<Mutex<HashMap<i64, Arc<Mutex<()>>>>>,
     credentials: CredentialStoreHandle,
     oauth_platform: OAuthRedirectBrokerHandle,
+    /// Where an account's address is read, which a platform refresh names
+    /// so that the platform answers for that account and no other.
+    accounts: Option<crate::db::Db>,
 }
 
 const PLATFORM_GOOGLE_PREFIX: &str = "flectar-platform-google-v1:";
@@ -160,14 +165,43 @@ fn is_missing_credential(error: &CoreError) -> bool {
     crate::accounts::credentials::is_missing(error)
 }
 
-pub fn platform_google_marker(scopes: &[&str]) -> std::result::Result<String, &'static str> {
+/// The longest address a Play services marker keeps.
+const MAX_PLATFORM_ACCOUNT_BYTES: usize = 320;
+
+/// What a Play services sign-in stores in place of a refresh token: the
+/// scopes it was granted and, when known, the Google account it was for,
+/// spelled as Google reported it. That is how the device names the account,
+/// which a stored address imported with other capitals or dots may not be.
+/// A marker without an account, as sign-ins before it was kept wrote, still
+/// reads.
+pub fn platform_google_marker(
+    scopes: &[&str],
+    account: Option<&str>,
+) -> std::result::Result<String, &'static str> {
     if scopes.is_empty() || scopes.iter().any(|scope| scope.contains('\n')) {
         return Err("invalid platform OAuth scopes");
     }
-    Ok(format!(
+    let engine = base64::engine::general_purpose::URL_SAFE_NO_PAD;
+    let mut marker = format!(
         "{PLATFORM_GOOGLE_PREFIX}{}",
-        base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(scopes.join("\n"))
-    ))
+        engine.encode(scopes.join("\n"))
+    );
+    if let Some(account) = account {
+        if !valid_platform_account(account) {
+            return Err("invalid platform OAuth account");
+        }
+        // The base64url alphabet has no dot, so it can't be mistaken for
+        // part of the scopes.
+        marker.push('.');
+        marker.push_str(&engine.encode(account));
+    }
+    Ok(marker)
+}
+
+fn valid_platform_account(account: &str) -> bool {
+    !account.trim().is_empty()
+        && account.len() <= MAX_PLATFORM_ACCOUNT_BYTES
+        && !account.chars().any(char::is_control)
 }
 
 /// Whether a stored OAuth bundle holds a Play services marker instead of a
@@ -177,18 +211,38 @@ pub(crate) fn is_platform_managed(bundle: &str) -> bool {
         .is_ok_and(|bundle| bundle.refresh_token.starts_with(PLATFORM_GOOGLE_PREFIX))
 }
 
-fn platform_google_scopes(marker: &str) -> Option<Vec<String>> {
+/// What a Play services marker holds.
+#[derive(Debug, PartialEq, Eq)]
+struct PlatformGrant {
+    scopes: Vec<String>,
+    /// The Google account as Google spelled it, if the sign-in kept it.
+    account: Option<String>,
+}
+
+fn platform_google_grant(marker: &str) -> Option<PlatformGrant> {
+    let engine = base64::engine::general_purpose::URL_SAFE_NO_PAD;
     let encoded = marker.strip_prefix(PLATFORM_GOOGLE_PREFIX)?;
-    let decoded = base64::engine::general_purpose::URL_SAFE_NO_PAD
-        .decode(encoded)
-        .ok()?;
-    let decoded = String::from_utf8(decoded).ok()?;
+    let (encoded_scopes, encoded_account) = match encoded.split_once('.') {
+        Some((scopes, account)) => (scopes, Some(account)),
+        None => (encoded, None),
+    };
+    let decoded = String::from_utf8(engine.decode(encoded_scopes).ok()?).ok()?;
     let scopes = decoded
         .split('\n')
         .filter(|scope| !scope.is_empty())
         .map(str::to_owned)
         .collect::<Vec<_>>();
-    (!scopes.is_empty()).then_some(scopes)
+    if scopes.is_empty() {
+        return None;
+    }
+    let account = match encoded_account {
+        Some(encoded) => {
+            let account = String::from_utf8(engine.decode(encoded).ok()?).ok()?;
+            Some(valid_platform_account(&account).then_some(account)?)
+        }
+        None => None,
+    };
+    Some(PlatformGrant { scopes, account })
 }
 
 #[derive(serde::Deserialize)]
@@ -210,6 +264,45 @@ impl TokenProvider {
             refresh_locks: Arc::default(),
             credentials,
             oauth_platform,
+            accounts: None,
+        }
+    }
+
+    /// Read each account's address from `db`, which a refresh through the
+    /// platform needs.
+    pub fn with_accounts(mut self, db: crate::db::Db) -> Self {
+        self.accounts = Some(db);
+        self
+    }
+
+    /// The address of the account with id `account_id`, which a platform
+    /// refresh asks the platform for.
+    async fn platform_account(&self, account_id: i64) -> Result<String> {
+        let db = self.accounts.clone().ok_or_else(|| {
+            CoreError::Auth(
+                "platform-managed Google authorization needs the account's address".into(),
+            )
+        })?;
+        db.read(move |conn| crate::db::repo::accounts::get(conn, account_id))
+            .await?
+            .map(|account| account.email)
+            .filter(|email| !email.trim().is_empty())
+            .ok_or_else(|| CoreError::NotFound(format!("account {account_id}")))
+    }
+
+    /// The address an interactive Google sign-in for account `account_id`
+    /// names: Google's spelling from a Play services sign-in when it kept
+    /// one, as a refresh names it, otherwise `stored`. Credentials that
+    /// can't be read name `stored` too, since signing in again repairs them.
+    pub(crate) async fn google_login_hint(&self, account_id: i64, stored: &str) -> String {
+        match self
+            .oauth_credentials(account_id, Some(Provider::Gmail))
+            .await
+        {
+            Ok(bundle) => platform_google_grant(&bundle.refresh_token)
+                .and_then(|grant| grant.account)
+                .unwrap_or_else(|| stored.to_owned()),
+            Err(_) => stored.to_owned(),
         }
     }
 
@@ -395,6 +488,22 @@ impl TokenProvider {
             .is_some_and(|token| token.expires_at_ms - crate::models::now_ms() > 5 * 60 * 1000)
     }
 
+    pub(crate) async fn forget_graph_contacts(&self, account_id: i64) {
+        self.cache
+            .lock()
+            .await
+            .remove(&(account_id, MailGrant::GraphContacts));
+    }
+
+    pub(crate) async fn forget_graph_directory(&self, account_id: i64) {
+        let lock = self.refresh_lock(account_id).await;
+        let _guard = lock.lock().await;
+        self.cache
+            .lock()
+            .await
+            .remove(&(account_id, MailGrant::GraphDirectory));
+    }
+
     pub(crate) async fn shared_graph_token(&self, owner: i64) -> Result<String> {
         self.cached_mail_token(
             owner,
@@ -445,6 +554,14 @@ impl TokenProvider {
             }
         }
         let refreshed = match grant {
+            MailGrant::GraphDirectory => {
+                self.refresh_scoped(account_id, provider, providers::MS_DIRECTORY_SCOPE)
+                    .await?
+            }
+            MailGrant::GraphContacts => {
+                self.refresh_scoped(account_id, provider, providers::MS_CONTACTS_SCOPE)
+                    .await?
+            }
             MailGrant::GraphSubmission(permission) => {
                 self.refresh_scoped(account_id, provider, &permission.scopes().join(" "))
                     .await?
@@ -471,6 +588,19 @@ impl TokenProvider {
         provider: Provider,
         scope: &str,
     ) -> Result<String> {
+        // Frequent lookups and contact sync use independent, narrow grants.
+        let grant = match scope {
+            providers::MS_DIRECTORY_SCOPE => Some(MailGrant::GraphDirectory),
+            providers::MS_CONTACTS_SCOPE => Some(MailGrant::GraphContacts),
+            _ => None,
+        };
+        if provider == Provider::Microsoft
+            && let Some(grant) = grant
+        {
+            return self
+                .cached_mail_token(account_id, grant, provider, None)
+                .await;
+        }
         let refresh_lock = self.refresh_lock(account_id).await;
         let _refresh_guard = refresh_lock.lock().await;
         Ok(self
@@ -550,12 +680,20 @@ impl TokenProvider {
         }
 
         if provider == Provider::Gmail
-            && let Some(scopes) = platform_google_scopes(&oauth.refresh_token)
+            && let Some(grant) = platform_google_grant(&oauth.refresh_token)
         {
-            let scope_refs = scopes.iter().map(String::as_str).collect::<Vec<_>>();
+            let scope_refs = grant.scopes.iter().map(String::as_str).collect::<Vec<_>>();
+            // Name the account: without one, the platform answers for
+            // whichever account it picks, which with two Google accounts on
+            // the device can be the other one. Google's own spelling from
+            // the sign-in comes first, as the device names the account so.
+            let account = match grant.account {
+                Some(account) => account,
+                None => self.platform_account(account_id).await?,
+            };
             let result = self
                 .oauth_platform
-                .authorize_platform(provider, &scope_refs, false)
+                .authorize_platform(provider, &scope_refs, Some(&account), false)
                 .await
                 .ok_or_else(|| {
                     CoreError::Auth("platform-managed Google authorization is unavailable".into())
@@ -761,11 +899,30 @@ mod platform_marker_tests {
 
     #[test]
     fn platform_google_marker_round_trips_scopes() {
-        let marker = platform_google_marker(&["openid", "scope/a"]).unwrap();
+        let marker = platform_google_marker(&["openid", "scope/a"], None).unwrap();
         assert_eq!(
-            platform_google_scopes(&marker).unwrap(),
-            vec!["openid".to_owned(), "scope/a".to_owned()]
+            platform_google_grant(&marker).unwrap(),
+            PlatformGrant {
+                scopes: vec!["openid".to_owned(), "scope/a".to_owned()],
+                account: None,
+            }
         );
+    }
+
+    #[test]
+    fn platform_google_marker_keeps_the_account_as_google_spelled_it() {
+        let marker =
+            platform_google_marker(&["openid", "scope/a"], Some("john.doe@gmail.com")).unwrap();
+        assert_eq!(
+            platform_google_grant(&marker).unwrap(),
+            PlatformGrant {
+                scopes: vec!["openid".to_owned(), "scope/a".to_owned()],
+                account: Some("john.doe@gmail.com".to_owned()),
+            }
+        );
+        assert!(platform_google_marker(&["openid"], Some("a\nb@gmail.com")).is_err());
+        // A marker whose account part is damaged is no marker at all.
+        assert!(platform_google_grant(&format!("{marker}!")).is_none());
     }
 }
 
@@ -1037,6 +1194,199 @@ mod tests {
                     .is_err()
             );
         }
+    }
+
+    /// A platform that answers every request with a token, and keeps what
+    /// it was asked for.
+    #[derive(Default)]
+    struct RecordingPlatform {
+        asked: std::sync::Mutex<Vec<(Option<String>, bool)>>,
+    }
+
+    #[async_trait::async_trait]
+    impl crate::oauth::redirect::OAuthRedirectBroker for RecordingPlatform {
+        async fn begin(
+            &self,
+            _provider: Provider,
+            _expected_state: &str,
+        ) -> Result<Box<dyn crate::oauth::redirect::OAuthRedirectSession>> {
+            panic!("a platform refresh opens no browser")
+        }
+
+        async fn authorize_platform(
+            &self,
+            _provider: Provider,
+            _scopes: &[&str],
+            account: Option<&str>,
+            interactive: bool,
+        ) -> Option<Result<crate::oauth::redirect::PlatformAuthorization>> {
+            self.asked
+                .lock()
+                .unwrap()
+                .push((account.map(str::to_owned), interactive));
+            Some(Ok(crate::oauth::redirect::PlatformAuthorization {
+                access_token: "platform-access".into(),
+                expires_in: Some(3600),
+            }))
+        }
+    }
+
+    /// Two Gmail accounts whose tokens come from the platform.
+    async fn platform_accounts(
+        directory: &std::path::Path,
+        with_accounts: bool,
+    ) -> (TokenProvider, Arc<RecordingPlatform>) {
+        let db = crate::db::Db::open(&directory.join("mail.db")).unwrap();
+        db.write(|conn| {
+            for (id, email) in [(7, "first@gmail.com"), (8, "second@gmail.com")] {
+                conn.execute(
+                    "INSERT INTO accounts (id, email, provider, auth_kind, username,
+                     incoming_host, incoming_port, smtp_host, smtp_port, created_at,
+                     mail_protocol, settings_json)
+                     VALUES (?1, ?2, 'gmail', 'oauth2', ?2, 'imap.gmail.com', 993,
+                     'smtp.gmail.com', 465, 0, 'gmail',
+                     '{\"connection\":{\"incomingSecurity\":\"tls\",\"smtpSecurity\":\"tls\"}}')",
+                    rusqlite::params![id, email],
+                )?;
+            }
+            Ok(())
+        })
+        .await
+        .unwrap();
+        let credentials: CredentialStoreHandle = Arc::new(
+            credentials::DevelopmentFileCredentialStore::new(directory.join("credentials.json")),
+        );
+        let platform = Arc::new(RecordingPlatform::default());
+        let mut provider = TokenProvider::new(credentials, platform.clone());
+        if with_accounts {
+            provider = provider.with_accounts(db);
+        }
+        let marker = platform_google_marker(&["https://mail.google.com/", "email"], None).unwrap();
+        for id in [7, 8] {
+            provider
+                .store_initial(
+                    id,
+                    "signed-in-access".into(),
+                    Some(3600),
+                    Some(marker.clone()),
+                    PLATFORM_GOOGLE_CLIENT.into(),
+                    None,
+                )
+                .await
+                .unwrap();
+            provider.invalidate(id).await;
+        }
+        (provider, platform)
+    }
+
+    // With two Google accounts on the device, a refresh that named none
+    // could come back with the other account's token.
+    #[tokio::test]
+    async fn a_platform_refresh_names_the_account_it_is_for() {
+        let directory = tempfile::tempdir().unwrap();
+        let (provider, platform) = platform_accounts(directory.path(), true).await;
+
+        assert_eq!(
+            provider.access_token(8, Provider::Gmail).await.unwrap(),
+            "platform-access"
+        );
+        assert_eq!(
+            provider.access_token(7, Provider::Gmail).await.unwrap(),
+            "platform-access"
+        );
+        assert_eq!(
+            *platform.asked.lock().unwrap(),
+            vec![
+                (Some("second@gmail.com".to_owned()), false),
+                (Some("first@gmail.com".to_owned()), false),
+            ]
+        );
+    }
+
+    // A stored address imported with other capitals isn't how the device
+    // names the account: the spelling Google reported at sign-in is.
+    #[tokio::test]
+    async fn a_platform_refresh_names_the_account_as_google_spelled_it() {
+        let directory = tempfile::tempdir().unwrap();
+        let (provider, platform) = platform_accounts(directory.path(), false).await;
+        let marker = platform_google_marker(
+            &["https://mail.google.com/", "email"],
+            Some("first@gmail.com"),
+        )
+        .unwrap();
+        provider
+            .store_initial(
+                7,
+                "signed-in-access".into(),
+                Some(3600),
+                Some(marker),
+                PLATFORM_GOOGLE_CLIENT.into(),
+                None,
+            )
+            .await
+            .unwrap();
+        provider.invalidate(7).await;
+
+        // No address store is attached, so the name can only come from the
+        // marker.
+        assert_eq!(
+            provider.access_token(7, Provider::Gmail).await.unwrap(),
+            "platform-access"
+        );
+        assert_eq!(
+            *platform.asked.lock().unwrap(),
+            vec![(Some("first@gmail.com".to_owned()), false)]
+        );
+    }
+
+    // Signing in again names the account as a refresh does: Google's
+    // spelling when the sign-in kept it, the stored address otherwise.
+    #[tokio::test]
+    async fn a_google_sign_in_again_names_the_account_as_a_refresh_does() {
+        let directory = tempfile::tempdir().unwrap();
+        let (provider, _platform) = platform_accounts(directory.path(), false).await;
+        let marker = platform_google_marker(
+            &["https://mail.google.com/", "email"],
+            Some("john.doe@gmail.com"),
+        )
+        .unwrap();
+        provider
+            .store_initial(
+                7,
+                "signed-in-access".into(),
+                Some(3600),
+                Some(marker),
+                PLATFORM_GOOGLE_CLIENT.into(),
+                None,
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(
+            provider.google_login_hint(7, "John.Doe@gmail.com").await,
+            "john.doe@gmail.com"
+        );
+        // A marker without an account, as older sign-ins wrote.
+        assert_eq!(
+            provider.google_login_hint(8, "Second@gmail.com").await,
+            "Second@gmail.com"
+        );
+        // Nothing stored, as when the credentials were lost.
+        assert_eq!(
+            provider.google_login_hint(9, "third@gmail.com").await,
+            "third@gmail.com"
+        );
+    }
+
+    // Without the account's address there is nothing to name, so the
+    // platform is not asked at all.
+    #[tokio::test]
+    async fn a_platform_refresh_without_the_address_asks_nobody() {
+        let directory = tempfile::tempdir().unwrap();
+        let (provider, platform) = platform_accounts(directory.path(), false).await;
+
+        assert!(provider.access_token(7, Provider::Gmail).await.is_err());
+        assert!(platform.asked.lock().unwrap().is_empty());
     }
 
     #[cfg(desktop)]

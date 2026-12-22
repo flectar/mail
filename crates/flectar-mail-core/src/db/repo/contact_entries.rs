@@ -155,7 +155,7 @@ pub fn load_details(conn: &Connection, records: &mut [ContactRecord]) -> Result<
                     COALESCE(o.dirty, j.dirty, 0),
                     o.conflict_vcard IS NOT NULL OR COALESCE(o.conflict_deleted, 0)
                       OR j.conflict_card IS NOT NULL OR COALESCE(j.conflict_deleted, 0),
-                    COALESCE(o.last_error, j.last_error), j.refused
+                    COALESCE(o.last_error, j.last_error), COALESCE(j.refused, o.graph_refused)
              FROM contact_entries e
              LEFT JOIN carddav_objects o ON o.entry_id = e.id
              LEFT JOIN carddav_addressbooks b ON b.id = o.addressbook_id
@@ -394,7 +394,7 @@ pub fn save(conn: &Connection, record: &ContactRecord) -> Result<i64> {
         .is_some_and(|(_, previous)| !vcard::equivalent(previous, card.document()))
     {
         conn.execute(
-            "UPDATE carddav_objects SET dirty = 1, revision = revision + 1
+            "UPDATE carddav_objects SET dirty = 1, revision = revision + 1, graph_refused = NULL
              WHERE entry_id = ?1 AND deleted = 0",
             [id],
         )?;
@@ -552,7 +552,7 @@ pub fn delete(conn: &Connection, id: i64, revision: i64) -> Result<()> {
     // A contact made here whose JMAP card the server hasn't created is
     // only on this device.
     let pending = conn.execute(
-        "UPDATE carddav_objects SET dirty = 1, deleted = 1, revision = revision + 1
+        "UPDATE carddav_objects SET dirty = 1, deleted = 1, revision = revision + 1, graph_refused = NULL
          WHERE entry_id = ?1",
         [id],
     )? + conn.execute(
