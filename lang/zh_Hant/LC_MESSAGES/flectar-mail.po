@@ -3,14 +3,16 @@ msgid ""
 msgstr ""
 "Project-Id-Version: flectar-mail 0.1.0\n"
 "POT-Creation-Date: 2026-10-16 12:17+0000\n"
-"PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
-"Last-Translator: Automatically generated\n"
-"Language-Team: none\n"
+"PO-Revision-Date: 2026-12-21 21:59+0000\n"
+"Last-Translator: Anonymous <noreply@weblate.org>\n"
+"Language-Team: Chinese (Traditional Han script) <https://"
+"translate.flectar.com/projects/flectar-mail/mail/zh_Hant/>\n"
 "Language: zh_Hant\n"
 "MIME-Version: 1.0\n"
 "Content-Type: text/plain; charset=UTF-8\n"
 "Content-Transfer-Encoding: 8bit\n"
 "Plural-Forms: nplurals=1; plural=0;\n"
+"X-Generator: Weblate 2026.11.2\n"
 
 #: ui/account-discovery.slint
 msgid "Looking up the server settings for {}…"
@@ -779,7 +781,6 @@ msgstr ""
 msgid "{n} interaction"
 msgid_plural "{n} interactions"
 msgstr[0] ""
-msgstr[1] ""
 
 #: ui/app.slint ui/components/composer-fields.slint
 msgid "New message"
@@ -794,14 +795,12 @@ msgstr ""
 msgid "{n} new message"
 msgid_plural "{n} new messages"
 msgstr[0] ""
-msgstr[1] ""
 
 #: ui/app.slint
 msgctxt "the first senders of new mail, then how many others"
 msgid "{0} and {n} more"
 msgid_plural "{0} and {n} more"
 msgstr[0] ""
-msgstr[1] ""
 
 #: ui/app.slint
 msgid "Open"
@@ -817,13 +816,11 @@ msgstr ""
 msgid "{n} unread message"
 msgid_plural "{n} unread messages"
 msgstr[0] ""
-msgstr[1] ""
 
 #: ui/app.slint ui/tray.slint
 msgid "{n} unread conversation"
 msgid_plural "{n} unread conversations"
 msgstr[0] ""
-msgstr[1] ""
 
 #: ui/app.slint ui/components/rule-editor.slint
 #: ui/dialogs/settings-dialog.slint ui/dialogs/unsubscribe-dialog.slint
@@ -979,7 +976,6 @@ msgstr ""
 msgid "Rule applied to one message."
 msgid_plural "Rule applied to {0} messages."
 msgstr[0] ""
-msgstr[1] ""
 
 #: ui/app.slint
 msgid "Cleanup preference saved."
@@ -1102,7 +1098,6 @@ msgstr ""
 msgid "{n} message"
 msgid_plural "{n} messages"
 msgstr[0] ""
-msgstr[1] ""
 
 #: ui/app.slint
 msgid "There's nothing left to undo."
@@ -1112,7 +1107,6 @@ msgstr ""
 msgid "To {n} person"
 msgid_plural "To {n} people"
 msgstr[0] ""
-msgstr[1] ""
 
 #: ui/app.slint
 msgid "Refused, outside what agents can read"
@@ -1198,7 +1192,6 @@ msgstr ""
 msgid "{n} result"
 msgid_plural "{n} results"
 msgstr[0] ""
-msgstr[1] ""
 
 #: ui/app.slint
 msgid "Could not open the app: {}"
@@ -1220,7 +1213,6 @@ msgstr ""
 msgid "{0} of {n} folder"
 msgid_plural "{0} of {n} folders"
 msgstr[0] ""
-msgstr[1] ""
 
 #: ui/app.slint
 msgid "Undo send preference saved."
@@ -2576,7 +2568,6 @@ msgstr ""
 msgid "Imported one contact."
 msgid_plural "Imported {0} contacts."
 msgstr[0] ""
-msgstr[1] ""
 
 #: ui/app.slint
 msgid "No new contacts to import."
@@ -2590,7 +2581,6 @@ msgstr ""
 msgid "Exported one contact."
 msgid_plural "Exported {0} contacts."
 msgstr[0] ""
-msgstr[1] ""
 
 #: ui/app.slint
 msgid "No saved contacts to export."
@@ -2826,97 +2816,81 @@ msgstr ""
 msgid "Conversation archived."
 msgid_plural "{0} conversations archived."
 msgstr[0] ""
-msgstr[1] ""
 
 #: ui/app.slint
 msgid "Message archived."
 msgid_plural "{0} messages archived."
 msgstr[0] ""
-msgstr[1] ""
 
 #: ui/app.slint
 msgid "Conversation moved to Trash."
 msgid_plural "{0} conversations moved to Trash."
 msgstr[0] ""
-msgstr[1] ""
 
 #: ui/app.slint
 msgid "Message moved to Trash."
 msgid_plural "{0} messages moved to Trash."
 msgstr[0] ""
-msgstr[1] ""
 
 #: ui/app.slint
 msgid "Conversation marked as spam."
 msgid_plural "{0} conversations marked as spam."
 msgstr[0] ""
-msgstr[1] ""
 
 #: ui/app.slint
 msgid "Message marked as spam."
 msgid_plural "{0} messages marked as spam."
 msgstr[0] ""
-msgstr[1] ""
 
 #: ui/app.slint
 msgid "Conversation moved."
 msgid_plural "{0} conversations moved."
 msgstr[0] ""
-msgstr[1] ""
 
 #: ui/app.slint
 msgid "Message moved."
 msgid_plural "{0} messages moved."
 msgstr[0] ""
-msgstr[1] ""
 
 #: ui/app.slint
 msgid "Conversation marked as read."
 msgid_plural "{0} conversations marked as read."
 msgstr[0] ""
-msgstr[1] ""
 
 #: ui/app.slint
 msgid "Message marked as read."
 msgid_plural "{0} messages marked as read."
 msgstr[0] ""
-msgstr[1] ""
 
 #: ui/app.slint
 msgid "Conversation marked as unread."
 msgid_plural "{0} conversations marked as unread."
 msgstr[0] ""
-msgstr[1] ""
 
 #: ui/app.slint
 msgid "Message marked as unread."
 msgid_plural "{0} messages marked as unread."
 msgstr[0] ""
-msgstr[1] ""
 
 #: ui/app.slint
 msgid "Conversation starred."
 msgid_plural "{0} conversations starred."
 msgstr[0] ""
-msgstr[1] ""
 
 #: ui/app.slint
 msgid "Message starred."
 msgid_plural "{0} messages starred."
 msgstr[0] ""
-msgstr[1] ""
 
 #: ui/app.slint
 msgid "Conversation unstarred."
 msgid_plural "{0} conversations unstarred."
 msgstr[0] ""
-msgstr[1] ""
 
 #: ui/app.slint
 msgid "Message unstarred."
 msgid_plural "{0} messages unstarred."
 msgstr[0] ""
-msgstr[1] ""
 
 #: ui/app.slint
 msgid "This can no longer be undone."
@@ -2962,31 +2936,26 @@ msgstr ""
 msgid "Moved one message to the other account."
 msgid_plural "Moved {0} messages to the other account."
 msgstr[0] ""
-msgstr[1] ""
 
 #: ui/app.slint
 msgid "Copied one message to the other account."
 msgid_plural "Copied {0} messages to the other account."
 msgstr[0] ""
-msgstr[1] ""
 
 #: ui/app.slint
 msgid "Moved or copied one message to the other account."
 msgid_plural "Moved or copied {0} messages to the other account."
 msgstr[0] ""
-msgstr[1] ""
 
 #: ui/app.slint
 msgid "The other account had that message already."
 msgid_plural "The other account had those {0} messages already."
 msgstr[0] ""
-msgstr[1] ""
 
 #: ui/app.slint
 msgid "Could not move or copy one message: {1}"
 msgid_plural "Could not move or copy {0} messages: {1}"
 msgstr[0] ""
-msgstr[1] ""
 
 #: ui/app.slint
 msgid "Could not update label: {}"
@@ -3214,7 +3183,6 @@ msgstr ""
 msgid "Attaching the message…"
 msgid_plural "Attaching {0} messages…"
 msgstr[0] ""
-msgstr[1] ""
 
 #: ui/app.slint
 msgid "Could not attach a forwarded message: {}"
@@ -3252,7 +3220,6 @@ msgstr ""
 msgid "Couldn't download a picture for the signature."
 msgid_plural "Couldn't download {0} pictures for the signature."
 msgstr[0] ""
-msgstr[1] ""
 
 #: ui/app.slint
 msgid ""
@@ -3385,7 +3352,6 @@ msgstr ""
 msgid "1 file shared by link"
 msgid_plural "{0} files shared by link"
 msgstr[0] ""
-msgstr[1] ""
 
 #: ui/app.slint
 msgid "available until {}"
@@ -3519,7 +3485,6 @@ msgstr ""
 msgid "{n} account"
 msgid_plural "{n} accounts"
 msgstr[0] ""
-msgstr[1] ""
 
 #: ui/app.slint
 msgid "{} · from {}"
@@ -3767,7 +3732,6 @@ msgid_plural ""
 "This conversation has {n} scheduled messages. Moving it to Trash cancels "
 "their sends."
 msgstr[0] ""
-msgstr[1] ""
 
 #: ui/app.slint
 msgid ""
@@ -3777,13 +3741,11 @@ msgid_plural ""
 "The selected mail has {n} scheduled messages. Moving it to Trash cancels "
 "their sends."
 msgstr[0] ""
-msgstr[1] ""
 
 #: ui/app.slint
 msgid "Undo brings the mail back, but the send stays cancelled."
 msgid_plural "Undo brings the mail back, but the sends stay cancelled."
 msgstr[0] ""
-msgstr[1] ""
 
 #: ui/app.slint
 msgid "Move to Trash"
@@ -3809,13 +3771,11 @@ msgstr ""
 msgid "It matches one message there now."
 msgid_plural "It matches {n} messages there now."
 msgstr[0] ""
-msgstr[1] ""
 
 #: ui/app.slint
 msgid "One more can only be checked once its body is downloaded."
 msgid_plural "{n} more can only be checked once their bodies are downloaded."
 msgstr[0] ""
-msgstr[1] ""
 
 #: ui/app.slint
 msgid "Undo takes it back."
@@ -3945,7 +3905,6 @@ msgstr ""
 msgid "One calendar"
 msgid_plural "{n} calendars"
 msgstr[0] ""
-msgstr[1] ""
 
 #: ui/components/account-calendars.slint ui/components/calendar.slint
 #: ui/dialogs/settings-dialog.slint
@@ -4762,7 +4721,6 @@ msgstr ""
 msgid "{n} event"
 msgid_plural "{n} events"
 msgstr[0] ""
-msgstr[1] ""
 
 #: ui/components/calendar-agenda.slint ui/components/calendar.slint
 msgid "Cancelled"
@@ -5189,7 +5147,6 @@ msgstr ""
 msgid "+{n} more"
 msgid_plural "+{n} more"
 msgstr[0] ""
-msgstr[1] ""
 
 #: ui/components/calendar.slint
 msgid "Show all events on {}"
@@ -5631,13 +5588,11 @@ msgstr ""
 msgid "{n} photo, {0} ({1} at full size)"
 msgid_plural "{n} photos, {0} ({1} at full size)"
 msgstr[0] ""
-msgstr[1] ""
 
 #: ui/components/composer-actions.slint
 msgid "{n} photo, {0}"
 msgid_plural "{n} photos, {0}"
 msgstr[0] ""
-msgstr[1] ""
 
 #: ui/components/composer-actions.slint
 msgid "Save signature"
@@ -6380,13 +6335,11 @@ msgstr ""
 msgid "With {} and one more"
 msgid_plural "With {} and {n} more"
 msgstr[0] ""
-msgstr[1] ""
 
 #: ui/components/invitation-card.slint
 msgid "One accepted"
 msgid_plural "{n} accepted"
 msgstr[0] ""
-msgstr[1] ""
 
 #: ui/components/invitation-card.slint
 msgid "This occurrence"
@@ -6468,7 +6421,6 @@ msgstr ""
 msgid "At the same time as {} and one other event"
 msgid_plural "At the same time as {} and {n} other events"
 msgstr[0] ""
-msgstr[1] ""
 
 #: ui/components/invitation-card.slint ui/dialogs/calendar-details-dialog.slint
 msgid "Accept"
@@ -7453,7 +7405,6 @@ msgstr ""
 msgid "{n} tab open"
 msgid_plural "{n} tabs open"
 msgstr[0] ""
-msgstr[1] ""
 
 #: ui/components/tab-overview.slint ui/components/workspace-navigation.slint
 #: ui/dialogs/settings-dialog.slint ui/views/files-view.slint
@@ -7484,7 +7435,6 @@ msgstr ""
 msgid "{n} tab"
 msgid_plural "{n} tabs"
 msgstr[0] ""
-msgstr[1] ""
 
 #: ui/components/tab-overview.slint ui/components/workspace-navigation.slint
 #: ui/dialogs/settings-dialog.slint
@@ -7860,7 +7810,6 @@ msgstr ""
 msgid "Free for {n} day, then {}."
 msgid_plural "Free for {n} days, then {}."
 msgstr[0] ""
-msgstr[1] ""
 
 #: ui/device-sync.slint
 msgctxt "the price of sync, as a sentence"
@@ -8396,7 +8345,6 @@ msgstr ""
 msgid "Their message in your inbox moves there now."
 msgid_plural "Their {n} messages in your inbox move there now."
 msgstr[0] ""
-msgstr[1] ""
 
 #: ui/dialogs/block-sender-dialog.slint
 msgid "Blocking…"
@@ -8670,19 +8618,16 @@ msgstr ""
 msgid "{n} new contact"
 msgid_plural "{n} new contacts"
 msgstr[0] ""
-msgstr[1] ""
 
 #: ui/dialogs/contact-import-dialog.slint
 msgid "{n} contact you already have"
 msgid_plural "{n} contacts you already have"
 msgstr[0] ""
-msgstr[1] ""
 
 #: ui/dialogs/contact-import-dialog.slint
 msgid "{n} card can't be read and is left out"
 msgid_plural "{n} cards can't be read and are left out"
 msgstr[0] ""
-msgstr[1] ""
 
 #: ui/dialogs/contact-import-dialog.slint
 msgid "Contacts you already have"
@@ -8922,7 +8867,6 @@ msgid "One other address is managed by Gmail and appears after you sign in."
 msgid_plural ""
 "{n} other addresses are managed by Gmail and appear after you sign in."
 msgstr[0] ""
-msgstr[1] ""
 
 #: ui/dialogs/import-dialog.slint
 msgid ""
@@ -8932,7 +8876,6 @@ msgid_plural ""
 "{n} sending addresses were not imported because they are invalid or use "
 "another outgoing server."
 msgstr[0] ""
-msgstr[1] ""
 
 #: ui/dialogs/import-dialog.slint
 msgid "A signature stored in a file outside the profile was not imported."
@@ -9087,7 +9030,6 @@ msgstr ""
 msgid "Import one account"
 msgid_plural "Import {n} accounts"
 msgstr[0] ""
-msgstr[1] ""
 
 #: ui/dialogs/import-dialog.slint
 msgid "Open accounts"
@@ -9163,7 +9105,6 @@ msgstr ""
 msgid "One message · {1} of {2}"
 msgid_plural "{0} messages · {1} of {2}"
 msgstr[0] ""
-msgstr[1] ""
 
 #: ui/dialogs/import-dialog.slint
 msgid ""
@@ -9219,13 +9160,11 @@ msgstr ""
 msgid "One folder chosen, {}"
 msgid_plural "{n} folders chosen, {}"
 msgstr[0] ""
-msgstr[1] ""
 
 #: ui/dialogs/import-dialog.slint
 msgid "Imported one account. Sign in to it to start syncing."
 msgid_plural "Imported {n} accounts. Sign in to each one to start syncing."
 msgstr[0] ""
-msgstr[1] ""
 
 #: ui/dialogs/import-dialog.slint
 msgid "No accounts were imported."
@@ -9236,7 +9175,6 @@ msgid "One account was already in Flectar Mail and was left unchanged."
 msgid_plural ""
 "{n} accounts were already in Flectar Mail and were left unchanged."
 msgstr[0] ""
-msgstr[1] ""
 
 #: ui/dialogs/import-dialog.slint
 msgid ""
@@ -9247,7 +9185,6 @@ msgstr ""
 msgid "Imported one message."
 msgid_plural "Imported {} messages."
 msgstr[0] ""
-msgstr[1] ""
 
 #: ui/dialogs/import-dialog.slint
 msgid "No new messages were imported."
@@ -9257,19 +9194,16 @@ msgstr ""
 msgid "One message was already here and was skipped."
 msgid_plural "{} messages were already here and were skipped."
 msgstr[0] ""
-msgstr[1] ""
 
 #: ui/dialogs/import-dialog.slint
 msgid "One message larger than 128 MB was skipped."
 msgid_plural "{} messages larger than 128 MB were skipped."
 msgstr[0] ""
-msgstr[1] ""
 
 #: ui/dialogs/import-dialog.slint
 msgid "The server refused one message: {1}"
 msgid_plural "The server refused {0} messages: {1}"
 msgstr[0] ""
-msgstr[1] ""
 
 #: ui/dialogs/import-dialog.slint
 msgid "The import was stopped. Importing the same mail again adds the rest."
@@ -11362,7 +11296,6 @@ msgstr ""
 msgid "This server removes downloaded mail after one day."
 msgid_plural "This server removes downloaded mail after {n} days."
 msgstr[0] ""
-msgstr[1] ""
 
 #: ui/dialogs/settings-dialog.slint
 msgid ""
@@ -11511,7 +11444,6 @@ msgstr ""
 msgid "One message"
 msgid_plural "{} messages"
 msgstr[0] ""
-msgstr[1] ""
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Export mail…"
@@ -11549,7 +11481,6 @@ msgid_plural ""
 "Import accounts and mail from Thunderbird, K-9 Mail, mail files, or a "
 "backup, or export {n} connected accounts and your preferences."
 msgstr[0] ""
-msgstr[1] ""
 
 #: ui/dialogs/settings-dialog.slint
 msgid ""
@@ -12168,7 +12099,6 @@ msgid_plural ""
 "Remove this account and its downloaded mail from this device, with the {n} "
 "shared mailboxes it opens."
 msgstr[0] ""
-msgstr[1] ""
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Remove this account and its downloaded mail from this device."
@@ -12330,7 +12260,6 @@ msgstr ""
 msgid "One message from this list is still in your inbox."
 msgid_plural "{n} messages from this list are still in your inbox."
 msgstr[0] ""
-msgstr[1] ""
 
 #: ui/dialogs/unsubscribe-dialog.slint
 msgid "Review email"
@@ -12436,37 +12365,31 @@ msgstr ""
 msgid "{n} minute before"
 msgid_plural "{n} minutes before"
 msgstr[0] ""
-msgstr[1] ""
 
 #: ui/event-reminders.slint
 msgid "{n} hour before"
 msgid_plural "{n} hours before"
 msgstr[0] ""
-msgstr[1] ""
 
 #: ui/event-reminders.slint
 msgid "{n} day before"
 msgid_plural "{n} days before"
 msgstr[0] ""
-msgstr[1] ""
 
 #: ui/event-reminders.slint
 msgid "{n} week before"
 msgid_plural "{n} weeks before"
 msgstr[0] ""
-msgstr[1] ""
 
 #: ui/event-reminders.slint
 msgid "{n} minute"
 msgid_plural "{n} minutes"
 msgstr[0] ""
-msgstr[1] ""
 
 #: ui/event-reminders.slint
 msgid "{n} hour"
 msgid_plural "{n} hours"
 msgstr[0] ""
-msgstr[1] ""
 
 #: ui/folder-roles.slint
 msgid ""
@@ -12895,7 +12818,6 @@ msgstr ""
 msgid "Show one more receipt"
 msgid_plural "Show {n} more receipts"
 msgstr[0] ""
-msgstr[1] ""
 
 #: ui/shared-mailboxes.slint
 msgid ""
@@ -13763,13 +13685,11 @@ msgstr ""
 msgid "{n} more file"
 msgid_plural "{n} more files"
 msgstr[0] ""
-msgstr[1] ""
 
 #: ui/views/mail-list-pane.slint
 msgid "{n} older unread message is only on the server."
 msgid_plural "{n} older unread messages are only on the server."
 msgstr[0] ""
-msgstr[1] ""
 
 #: ui/views/mail-list-pane.slint
 msgid "Change mail history"
@@ -13783,13 +13703,11 @@ msgstr ""
 msgid "Couldn't search {n} account."
 msgid_plural "Couldn't search {n} accounts."
 msgstr[0] ""
-msgstr[1] ""
 
 #: ui/views/mail-list-pane.slint
 msgid "Found {n} more on the server."
 msgid_plural "Found {n} more on the server."
 msgstr[0] ""
-msgstr[1] ""
 
 #: ui/views/mail-list-pane.slint
 msgid "Nothing more on the server."

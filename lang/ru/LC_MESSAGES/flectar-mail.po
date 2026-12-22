@@ -7,8 +7,7 @@ msgstr ""
 "Project-Id-Version: flectar-mail 0.1.0\n"
 "POT-Creation-Date: 2026-10-16 12:17+0000\n"
 "PO-Revision-Date: 2026-12-21 21:58+0000\n"
-"Last-Translator: GitHub webhook <noreply-webhook-github-"
-"integration@weblate.org>\n"
+"Last-Translator: Anonymous <noreply@weblate.org>\n"
 "Language-Team: Russian <https://translate.flectar.com/projects/flectar-mail/"
 "mail/ru/>\n"
 "Language: ru\n"
@@ -1612,8 +1611,7 @@ msgstr "Не удалось сохранить настройку проверк
 
 #: ui/app.slint
 msgid "At most {} tabs can be open. Close a tab to open another."
-msgstr ""
-"Можно открыть не более {} вкладок. Закройте одну, чтобы открыть другую."
+msgstr "Можно открыть не более {} вкладок. Закройте одну, чтобы открыть другую."
 
 #: ui/app.slint
 msgid "Mail grouping is active for this session."
@@ -2000,8 +1998,7 @@ msgstr "Почта на этом устройстве удалена. Обнов
 
 #: ui/app.slint
 msgid "Mail on this device deleted; local cleanup needs a retry: {}"
-msgstr ""
-"Почта на этом устройстве удалена; локальная очистка требует повтора: {}"
+msgstr "Почта на этом устройстве удалена; локальная очистка требует повтора: {}"
 
 #: ui/app.slint
 msgid "Could not delete mail on this device: {}"
@@ -2764,8 +2761,7 @@ msgstr "Внешние изображения недоступны: {}"
 
 #: ui/app.slint
 msgid "Remote body images and sender favicons enabled."
-msgstr ""
-"Загрузка внешних изображений в письмах и значков отправителей включена."
+msgstr "Загрузка внешних изображений в письмах и значков отправителей включена."
 
 #: ui/app.slint
 msgid "Remote images blocked."
@@ -3708,8 +3704,8 @@ msgid ""
 "Another browser authorization is already in progress; finish it or choose "
 "Cancel."
 msgstr ""
-"Другая авторизация в браузере уже выполняется; завершите её или выберите "
-"«Отмена»."
+"Другая авторизация в браузере уже выполняется; завершите её или выберите «"
+"Отмена»."
 
 #: ui/app.slint
 msgid "{n} account"
@@ -9400,8 +9396,7 @@ msgstr "Удалить папку?"
 #: ui/dialogs/folder-dialog.slint
 msgid ""
 "Delete “{}” and all nested labels from “{}”? Messages will not be deleted."
-msgstr ""
-"Удалить «{}» и все вложенные метки из «{}»? Сообщения не будут удалены."
+msgstr "Удалить «{}» и все вложенные метки из «{}»? Сообщения не будут удалены."
 
 #: ui/dialogs/folder-dialog.slint
 msgid "Delete “{}” from “{}”? Messages will not be deleted."
@@ -9563,8 +9558,7 @@ msgstr "Этот адрес уже встречается выше в файле
 msgid ""
 "Your password will be sent over the encrypted connection instead of with "
 "CRAM-MD5."
-msgstr ""
-"Пароль будет передаваться по зашифрованному соединению вместо CRAM-MD5."
+msgstr "Пароль будет передаваться по зашифрованному соединению вместо CRAM-MD5."
 
 #: ui/dialogs/import-dialog.slint
 msgid "You will sign in with Microsoft instead of a password."
@@ -9595,8 +9589,7 @@ msgstr "Стандартный сервер исходящей почты про
 
 #: ui/dialogs/import-dialog.slint
 msgid "This account syncs with {} instead of downloading mail with POP3."
-msgstr ""
-"Эта учётная запись синхронизируется с {}, а не загружает почту по POP3."
+msgstr "Эта учётная запись синхронизируется с {}, а не загружает почту по POP3."
 
 #: ui/dialogs/import-dialog.slint ui/dialogs/settings-dialog.slint
 msgid "Mail is removed from the server once it's on this device."
@@ -9987,12 +9980,9 @@ msgstr "Учётные записи не импортированы."
 msgid "One account was already in Flectar Mail and was left unchanged."
 msgid_plural ""
 "{n} accounts were already in Flectar Mail and were left unchanged."
-msgstr[0] ""
-"{n} учётная запись уже была в Flectar Mail и осталась без изменений."
-msgstr[1] ""
-"{n} учётные записи уже были в Flectar Mail и остались без изменений."
-msgstr[2] ""
-"{n} учётных записей уже были в Flectar Mail и остались без изменений."
+msgstr[0] "{n} учётная запись уже была в Flectar Mail и осталась без изменений."
+msgstr[1] "{n} учётные записи уже были в Flectar Mail и остались без изменений."
+msgstr[2] "{n} учётных записей уже были в Flectar Mail и остались без изменений."
 
 #: ui/dialogs/import-dialog.slint
 msgid ""
@@ -11334,13 +11324,11 @@ msgstr "Как в теме приложения"
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Use one neutral color for mailbox and folder icons."
-msgstr ""
-"Использовать один нейтральный цвет для значков почтовых ящиков и папок."
+msgstr "Использовать один нейтральный цвет для значков почтовых ящиков и папок."
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Hide sender images in the message list and reader."
-msgstr ""
-"Скрывать изображения отправителей в списке сообщений и средстве чтения."
+msgstr "Скрывать изображения отправителей в списке сообщений и средстве чтения."
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Compact rows fit more messages on the screen."
@@ -11730,8 +11718,7 @@ msgstr "Удалить из Windows"
 
 #: ui/dialogs/settings-dialog.slint
 msgid "How often to refresh when an instant provider update is unavailable."
-msgstr ""
-"Как часто обновлять, когда мгновенное обновление провайдера недоступно."
+msgstr "Как часто обновлять, когда мгновенное обновление провайдера недоступно."
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Choose which incoming messages can alert you."
@@ -12443,8 +12430,7 @@ msgstr "Синхронизируйте контакты с аккаунтом Go
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Sync contacts with a standards-compliant CardDAV server."
-msgstr ""
-"Синхронизируйте контакты с сервером CardDAV, соответствующим стандарту."
+msgstr "Синхронизируйте контакты с сервером CardDAV, соответствующим стандарту."
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Google Contacts"
@@ -13279,8 +13265,7 @@ msgstr "Удалить эту почту и её папки с этого уст
 
 #: ui/dialogs/settings-dialog.slint
 msgid "It exists only here. Export it first to keep a copy."
-msgstr ""
-"Она есть только здесь. Сначала экспортируйте её, чтобы сохранить копию."
+msgstr "Она есть только здесь. Сначала экспортируйте её, чтобы сохранить копию."
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Delete mail"
