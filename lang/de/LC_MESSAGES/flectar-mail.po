@@ -4,8 +4,7 @@ msgstr ""
 "Project-Id-Version: flectar-mail 0.1.0\n"
 "POT-Creation-Date: 2026-10-16 12:17+0000\n"
 "PO-Revision-Date: 2026-12-21 21:57+0000\n"
-"Last-Translator: GitHub webhook <noreply-webhook-github-"
-"integration@weblate.org>\n"
+"Last-Translator: MoeShinX <lajimao520@gmail.com>\n"
 "Language-Team: German <https://translate.flectar.com/projects/flectar-mail/"
 "mail/de/>\n"
 "Language: de\n"
@@ -176,8 +175,7 @@ msgstr "Erneut versuchen"
 
 #: ui/ai-summary.slint
 msgid "A message in this conversation tries to instruct the AI."
-msgstr ""
-"Eine Nachricht in dieser Unterhaltung versucht, die KI zu beeinflussen."
+msgstr "Eine Nachricht in dieser Unterhaltung versucht, die KI zu beeinflussen."
 
 #: ui/ai-summary.slint
 msgid "Next: {}"
@@ -1435,8 +1433,7 @@ msgstr "Reduzierte Bewegung für diese Sitzung aktualisiert."
 
 #: ui/app.slint
 msgid "Could not save the reduce motion preference: {}"
-msgstr ""
-"Einstellung für reduzierte Bewegung konnte nicht gespeichert werden: {}"
+msgstr "Einstellung für reduzierte Bewegung konnte nicht gespeichert werden: {}"
 
 #: ui/app.slint
 msgid "Interface text size saved."
@@ -2256,8 +2253,7 @@ msgstr "Wählen Sie, wohin der Datenbank-Snapshot exportiert werden soll"
 
 #: ui/app.slint
 msgid "Backup exported. Passwords and OAuth tokens were not included."
-msgstr ""
-"Sicherung exportiert. Passwörter und OAuth-Token waren nicht enthalten."
+msgstr "Sicherung exportiert. Passwörter und OAuth-Token waren nicht enthalten."
 
 #: ui/app.slint
 msgid "Could not export backup: {}"
@@ -2513,8 +2509,7 @@ msgstr ""
 
 #: ui/app.slint
 msgid "The AI server didn't accept the key in Settings."
-msgstr ""
-"Der KI-Server hat den Schlüssel aus den Einstellungen nicht akzeptiert."
+msgstr "Der KI-Server hat den Schlüssel aus den Einstellungen nicht akzeptiert."
 
 #: ui/app.slint
 msgid "The AI server didn't answer as expected. It said: {}"
@@ -2943,8 +2938,7 @@ msgstr ""
 
 #: ui/app.slint
 msgid "A message that is being sent can't be moved."
-msgstr ""
-"Eine Nachricht, die gerade gesendet wird, kann nicht verschoben werden."
+msgstr "Eine Nachricht, die gerade gesendet wird, kann nicht verschoben werden."
 
 #: ui/app.slint
 msgid "A message that is being sent can't be deleted."
@@ -2985,8 +2979,7 @@ msgstr "Dateien der ursprünglichen Nachricht werden angehängt…"
 
 #: ui/app.slint
 msgid "Could not attach the original's files: {}"
-msgstr ""
-"Dateien der ursprünglichen Nachricht konnten nicht angehängt werden: {}"
+msgstr "Dateien der ursprünglichen Nachricht konnten nicht angehängt werden: {}"
 
 #: ui/app.slint
 msgid "Some of the original's files are over the 25 MB limit for attachments."
@@ -3301,8 +3294,7 @@ msgstr "Auf diesem Gerät"
 
 #: ui/app.slint
 msgid "Could not open composer: invalid account identifier"
-msgstr ""
-"Verfassen-Fenster konnte nicht geöffnet werden: ungültige Konto-Kennung"
+msgstr "Verfassen-Fenster konnte nicht geöffnet werden: ungültige Konto-Kennung"
 
 #. Reply and forward quotation headers, written into the draft.
 #: ui/app.slint
@@ -3623,8 +3615,8 @@ msgid ""
 "letter, .pdf, .doc, .docx, .xls, .xlsx, .ppt, .pptx, .odt, .ods, .odp, .rtf, .zip"
 msgstr ""
 "Anhang, Anhänge, angehängt, beigefügt, beizufügen, Anlage, Lebenslauf, "
-"Bewerbung, "
-"Anschreiben, .pdf, .doc, .docx, .xls, .xlsx, .ppt, .pptx, .odt, .ods, .odp, .rtf, .zip"
+"Bewerbung, Anschreiben, .pdf, .doc, .docx, .xls, .xlsx, .ppt, .pptx, .odt, "
+".ods, .odp, .rtf, .zip"
 
 #: ui/app.slint
 msgid "Email template inserted, but its usage could not be saved: {}"
@@ -6242,8 +6234,7 @@ msgstr "Diesen Entwurf verwerfen?"
 
 #: ui/components/composer-actions.slint
 msgid "What you changed since it was last saved won't be kept."
-msgstr ""
-"Was Sie seit dem letzten Speichern geändert haben, wird nicht behalten."
+msgstr "Was Sie seit dem letzten Speichern geändert haben, wird nicht behalten."
 
 #: ui/components/composer-actions.slint
 msgid "The message and its attachments will be removed from this composer."
@@ -7652,8 +7643,8 @@ msgid ""
 "Runs while Flectar Mail is open, as the server only compares whole addresses "
 "in From, or in To or Cc."
 msgstr ""
-"Läuft, während Flectar Mail geöffnet ist, da der Server in „Von“ oder „An/"
-"Cc“ nur vollständige Adressen vergleicht."
+"Läuft, während Flectar Mail geöffnet ist, da der Server in „Von“ oder „An/Cc"
+"“ nur vollständige Adressen vergleicht."
 
 #: ui/components/rule-editor.slint
 msgid ""
@@ -8806,8 +8797,8 @@ msgid ""
 "On a new device, open Settings in Flectar Mail, then Sync, choose Recovery "
 "code and enter these 24 words in order."
 msgstr ""
-"Öffnen Sie auf einem neuen Gerät in Flectar Mail die Einstellungen, dann "
-"„Synchronisierung“, wählen Sie „Wiederherstellungscode“ und geben Sie diese "
+"Öffnen Sie auf einem neuen Gerät in Flectar Mail die Einstellungen, dann „"
+"Synchronisierung“, wählen Sie „Wiederherstellungscode“ und geben Sie diese "
 "24 Wörter in der Reihenfolge ein."
 
 #: ui/device-sync.slint
@@ -9353,8 +9344,7 @@ msgstr "Nur diesen Termin ändern oder alle Termine der Serie?"
 
 #: ui/dialogs/calendar-event-dialog.slint
 msgid "Events changed on their own keep those changes."
-msgstr ""
-"Termine, die sich von selbst geändert haben, behalten diese Änderungen."
+msgstr "Termine, die sich von selbst geändert haben, behalten diese Änderungen."
 
 #: ui/dialogs/calendar-event-dialog.slint
 #, fuzzy
@@ -10373,8 +10363,8 @@ msgid ""
 "Gmail also works without app keys. Close this, choose Connect another "
 "provider, and sign in with a Google app password."
 msgstr ""
-"Gmail funktioniert auch ohne App-Schlüssel. Schließen Sie dies, wählen Sie "
-"„Anderen Anbieter verbinden“ und melden Sie sich mit einem Google-App-"
+"Gmail funktioniert auch ohne App-Schlüssel. Schließen Sie dies, wählen Sie „"
+"Anderen Anbieter verbinden“ und melden Sie sich mit einem Google-App-"
 "Passwort an."
 
 #: ui/dialogs/oauth-setup-dialog.slint
@@ -14008,8 +13998,7 @@ msgstr ""
 #: ui/network.slint
 msgid ""
 "The proxy asks for a way of signing in that Flectar Mail doesn't support."
-msgstr ""
-"Der Proxy verlangt eine Anmeldeart, die Flectar Mail nicht unterstützt."
+msgstr "Der Proxy verlangt eine Anmeldeart, die Flectar Mail nicht unterstützt."
 
 #: ui/network.slint
 msgid ""
@@ -15774,8 +15763,7 @@ msgstr "Serveradresse (optional)"
 
 #: ui/views/onboarding-view.slint
 msgid "Leave blank to discover /.well-known/jmap from your email domain."
-msgstr ""
-"Leer lassen, um /.well-known/jmap über Ihre E-Mail-Domain zu ermitteln."
+msgstr "Leer lassen, um /.well-known/jmap über Ihre E-Mail-Domain zu ermitteln."
 
 #: ui/views/onboarding-view.slint
 #, fuzzy
