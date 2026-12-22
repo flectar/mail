@@ -204,6 +204,10 @@ the provider to create one, and the provider asks you to choose its password.
 Without a provider, adding an account stops with an error that says what is
 missing, because Flectar Mail never stores secrets anywhere less safe.
 
+While the keyring is locked, its prompt comes up once. If you dismiss it, your
+accounts stay offline, and the prompt comes back when you check for mail, send
+or sign in.
+
 The Flatpak doesn't reach into your keyring. It asks the desktop's Secret
 portal for a key that the keyring keeps for Flectar Mail alone, and keeps its
 secrets in a file sealed with that key, in

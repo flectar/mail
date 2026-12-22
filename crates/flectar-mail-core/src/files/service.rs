@@ -234,6 +234,10 @@ impl FilesService {
                     | "attachment-source"
             ))
             || (matches!(action, "account" | "account-id") && b == "attachments");
+        // The Files view loads and polls by itself.
+        if !metadata_only && !matches!(action, "load" | "poll") {
+            core.credentials.ask_again();
+        }
         let _files_guard = if metadata_only {
             None
         } else {

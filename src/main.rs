@@ -7481,6 +7481,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             let Some(core) = state.borrow().core.clone() else {
                 return;
             };
+            core.file_core().ask_for_credentials_again();
             let folder_id = i64::from(folder_id);
             runtime.spawn(async move {
                 if let Err(error) = core.check_folder(folder_id).await {

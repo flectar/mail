@@ -261,7 +261,7 @@ fn ask_offer(key: ReaderKey, message_id: i64) {
                     return;
                 }
                 if offer.automatic {
-                    translate(&reader, message_id);
+                    translate(&reader, message_id, false);
                 } else if offer.offer {
                     ui.set_state("offer".into());
                 }
@@ -278,7 +278,8 @@ fn render_again(reader: &ReaderRef) {
     });
 }
 
-fn translate(reader: &ReaderRef, message_id: i64) {
+/// Translates the message, as the user `asked` or by itself.
+fn translate(reader: &ReaderRef, message_id: i64, asked: bool) {
     let ui = reader.global::<Translation>();
     if ui.get_state() == "translating" {
         return;
@@ -288,6 +289,9 @@ fn translate(reader: &ReaderRef, message_id: i64) {
     ENV.with_borrow(|env| {
         let Some(env) = env else { return };
         let Some(core) = core(&env.state) else { return };
+        if asked {
+            core.ask_for_credentials_again();
+        }
         let weak = env.app.clone();
         let languages = reader_languages();
         env.runtime.spawn(async move {
@@ -393,7 +397,7 @@ fn choose(reader: &ReaderRef, choice: &str) {
     ui.set_always(choice == LanguageChoice::Always);
     match choice {
         // Firefox translates the page as its language goes on the list.
-        LanguageChoice::Always if ui.get_state() == "offer" => translate(reader, message_id),
+        LanguageChoice::Always if ui.get_state() == "offer" => translate(reader, message_id, true),
         LanguageChoice::Never if ui.get_state() == "offer" => ui.set_state("".into()),
         _ => {}
     }
@@ -778,7 +782,7 @@ pub(super) fn attach(reader: &ReaderRef) {
     ui.on_translate(move || {
         let Some(reader) = host.upgrade() else { return };
         if let Some(message_id) = open_message(reader.key()) {
-            translate(&reader, message_id);
+            translate(&reader, message_id, true);
         }
     });
     let host = reader.host();

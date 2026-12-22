@@ -136,6 +136,7 @@ impl Core {
         address: &str,
         open_url: Option<impl FnOnce(String) -> std::result::Result<(), String> + Send>,
     ) -> Result<std::result::Result<Account, SharedMailboxRefusal>> {
+        self.credentials.ask_again();
         let protocol = self
             .db
             .read(move |conn| repo::accounts::protocol(conn, owner_id))
