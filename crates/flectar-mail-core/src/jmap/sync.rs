@@ -38,6 +38,9 @@ use tokio::sync::{mpsc, oneshot, watch};
 const PAGE: usize = 500;
 const MAX_QUERY_RESTARTS: usize = 3;
 const MAX_CHANGE_PAGES: usize = 10_000;
+/// How often a purge reads a batch of mail again that changed before the
+/// server deleted it.
+const MAX_PURGE_TRIES: usize = 5;
 const MAX_JMAP_MESSAGE_BYTES: usize = 128 * 1024 * 1024;
 /// Stalwart reads a message in full to list its attachments, so one listing
 /// request covers at most this many message bytes, or a single larger
@@ -3206,17 +3209,24 @@ async fn execute_actions(
         .db
         .read(move |conn| repo::actions::due(conn, account_id, now_ms(), LIMIT))
         .await?;
-    let mut claimed = false;
+    let mut went_on = false;
     for action in actions {
         let action_id = action.id;
-        if !ctx
+        let due = action.clone();
+        let (put_off, claimed) = ctx
             .db
-            .write(move |conn| repo::actions::try_claim(conn, action_id))
-            .await?
-        {
+            .write(move |conn| {
+                if repo::actions::wait_for_moves(conn, &due)? {
+                    return Ok((true, false));
+                }
+                Ok((false, repo::actions::try_claim(conn, action_id)?))
+            })
+            .await?;
+        // One put off makes room for the next, as one that ran does.
+        went_on |= put_off || claimed;
+        if !claimed {
             continue;
         }
-        claimed = true;
         // A send can end held or cancelled, not only done.
         let outcome = if action.kind == "send" {
             super::held::send(ctx, config, c, &action).await
@@ -3297,7 +3307,7 @@ async fn execute_actions(
             }
         }
     }
-    Ok(claimed
+    Ok(went_on
         && ctx
             .db
             .read(move |conn| repo::actions::has_due(conn, account_id, now_ms()))
@@ -3378,42 +3388,38 @@ async fn execute_action(
             let mailbox_id = folder
                 .jmap_id
                 .ok_or_else(|| CoreError::Jmap("Trash mailbox has no remote id".into()))?;
-            let snapshot_ids = crate::sync::snapshot_trash_ids(ctx, config.id).await?;
+            let mut snapshot_ids = crate::sync::snapshot_trash_ids(ctx, config.id).await?;
             let ids = query_mailbox_ids(c, &mailbox_id).await?;
-            let batch_size = c
-                .client
-                .session()
-                .core_capabilities()
-                .map_or(1, |caps| caps.max_objects_in_set().clamp(1, 500));
-            for batch in ids.chunks(batch_size) {
-                let mut request = c.request();
-                request
-                    .set_email()
-                    .account_id(&c.account_id)
-                    .destroy(batch.iter().cloned());
-                let mut response: EmailSetResponse =
-                    c.send_single(request).await.map_err(client::map_error)?;
-                for id in batch {
-                    match response.destroyed(id) {
-                        Ok(()) => {}
-                        Err(jmap_client::Error::Set(error))
-                            if error.type_ == SetErrorType::NotFound => {}
-                        Err(error) => return Err(client::map_error(error)),
-                    }
-                }
-            }
+            let kept = purge_emails(ctx, c, action, &ids, &[mailbox_id]).await?;
+            let kept = refile(ctx, config.id, kept, None).await?;
+            let filed = filed_since(ctx, action).await?;
+            snapshot_ids.retain(|id| !kept.contains(id) && !filed.contains_key(id));
             crate::sync::finish_empty_trash(ctx, config.id, snapshot_ids).await
         }
         // The original of a message moved to another account goes once
         // the copy is in place, as RFC 8620 (5.4) moves between accounts.
         "delete_permanently" | "remove_transferred" => {
-            if let Some(message_id) = action.message_id
-                && crate::sync::is_local_only_draft(ctx, message_id).await?
-            {
-                return crate::sync::finish_permanent_delete(ctx, Some(message_id)).await;
+            let only_here = match action.message_id {
+                Some(message_id) => crate::sync::is_local_only_draft(ctx, message_id).await?,
+                None => false,
+            };
+            if !only_here && let Some(remote_id) = linked_or_retry(&remote_id)? {
+                if action.kind == "remove_transferred" {
+                    destroy_email_if_present(c, remote_id).await?;
+                } else {
+                    let thrown_away = thrown_away_mailboxes(ctx, config.id).await?;
+                    let ids = [remote_id.to_owned()];
+                    let kept = purge_emails(ctx, c, action, &ids, &thrown_away).await?;
+                    if !refile(ctx, config.id, kept, None).await?.is_empty() {
+                        return Ok(());
+                    }
+                }
             }
-            if let Some(remote_id) = linked_or_retry(&remote_id)? {
-                destroy_email_if_present(c, remote_id).await?;
+            if action.kind == "delete_permanently"
+                && let Some(message_id) = action.message_id
+                && filed_since(ctx, action).await?.contains_key(&message_id)
+            {
+                return Ok(());
             }
             crate::sync::finish_permanent_delete(ctx, action.message_id).await
         }
@@ -3692,6 +3698,113 @@ async fn read_filed(
     Ok((state, mail.collect()))
 }
 
+/// The account's Trash and Spam, by JMAP id.
+async fn thrown_away_mailboxes(ctx: &SyncCtx, account_id: i64) -> Result<Vec<String>> {
+    ctx.db
+        .read(move |conn| {
+            Ok(conn
+                .prepare(
+                    "SELECT jmap_id FROM folders
+                     WHERE account_id = ?1 AND role IN ('trash', 'spam') AND jmap_id IS NOT NULL",
+                )?
+                .query_map(params![account_id], |row| row.get(0))?
+                .collect::<rusqlite::Result<_>>()?)
+        })
+        .await
+}
+
+/// See [`repo::actions::filed_since`].
+async fn filed_since(
+    ctx: &SyncCtx,
+    deletion: &repo::actions::PendingAction,
+) -> Result<HashMap<i64, Option<String>>> {
+    let deletion = deletion.clone();
+    ctx.db
+        .read(move |conn| repo::actions::filed_since(conn, &deletion))
+        .await
+}
+
+/// Delete Emails for good from the mailboxes `emptied`, but for those filed
+/// elsewhere since `deletion` was queued. Destroying one takes it out of
+/// every mailbox, so one that is also in another only leaves these (RFC 8621
+/// sections 2 and 4.6). Returns those, with where they still are.
+async fn purge_emails(
+    ctx: &SyncCtx,
+    c: &ConnectedClient,
+    deletion: &repo::actions::PendingAction,
+    ids: &[String],
+    emptied: &[String],
+) -> Result<Vec<Filed>> {
+    let batch_size = c
+        .client
+        .session()
+        .core_capabilities()
+        .map_or(1, |caps| caps.max_objects_in_set().clamp(1, 500))
+        .min(max_objects_in_get(c));
+    let mut kept = Vec::new();
+    for batch in ids.chunks(batch_size) {
+        let mut tries = 1;
+        kept.extend(loop {
+            let (state, mut mail) = read_filed(c, batch).await.map_err(client::map_error)?;
+            // Looked up last, so that mail just taken out of there stays.
+            let filed = filed_since(ctx, deletion).await?;
+            let filed: HashSet<_> = filed.into_values().flatten().collect();
+            mail.retain(|(id, _)| !filed.contains(id));
+            match purge_batch(c, state, mail, emptied).await {
+                // Mail changed since the batch was read, so one of these may
+                // be in another mailbox by now.
+                Err(jmap_client::Error::Method(error))
+                    if error.p_type == MethodErrorType::StateMismatch
+                        && tries < MAX_PURGE_TRIES =>
+                {
+                    tries += 1;
+                }
+                purged => break purged.map_err(client::map_error)?,
+            }
+        });
+    }
+    Ok(kept)
+}
+
+/// One batch of [`purge_emails`]. The server refuses it, as a
+/// `stateMismatch`, when any mail changed after this read where it is.
+async fn purge_batch(
+    c: &ConnectedClient,
+    state: String,
+    mut mail: Vec<Filed>,
+    emptied: &[String],
+) -> jmap_client::Result<Vec<Filed>> {
+    for (_, mailboxes) in &mut mail {
+        mailboxes.retain(|mailbox| !emptied.contains(mailbox));
+    }
+    let (kept, destroyed): (Vec<_>, Vec<_>) = mail
+        .into_iter()
+        .partition(|(_, elsewhere)| !elsewhere.is_empty());
+    if kept.is_empty() && destroyed.is_empty() {
+        return Ok(kept);
+    }
+    let mut request = c.request();
+    let set = request
+        .set_email()
+        .account_id(&c.account_id)
+        .if_in_state(state)
+        .destroy(destroyed.iter().map(|(id, _)| id));
+    for (id, _) in &kept {
+        let email = set.update(id);
+        for mailbox in emptied {
+            email.mailbox_id(mailbox, false);
+        }
+    }
+    let mut response: EmailSetResponse = c.send_single(request).await?;
+    for (id, _) in &destroyed {
+        still_there(response.destroyed(id))?;
+    }
+    for (id, _) in &kept {
+        response.updated(id)?;
+    }
+    Ok(kept)
+}
+
 /// File mail as the server has it, but for its queued moves and copies, and
 /// return those messages. `moved` is the move that put it there, which is
 /// done then. One only in mailboxes not listed here yet isn't among them:
@@ -3795,10 +3908,15 @@ async fn destroy_email_if_present(c: &ConnectedClient, remote_id: &str) -> Resul
 
 /// Destroy Email `remote_id`, and say whether it was still there.
 async fn destroy_email(c: &ConnectedClient, remote_id: &str) -> Result<bool> {
-    match c.email_destroy(remote_id).await {
+    still_there(c.email_destroy(remote_id).await).map_err(client::map_error)
+}
+
+/// Whether an Email the server was asked to destroy was still there.
+fn still_there(destroyed: jmap_client::Result<()>) -> jmap_client::Result<bool> {
+    match destroyed {
         Ok(()) => Ok(true),
         Err(jmap_client::Error::Set(error)) if error.type_ == SetErrorType::NotFound => Ok(false),
-        Err(error) => Err(client::map_error(error)),
+        Err(error) => Err(error),
     }
 }
 

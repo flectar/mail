@@ -1,7 +1,7 @@
 use crate::error::Result;
 use crate::models::now_ms;
 use rusqlite::{Connection, OptionalExtension, Row, params};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use super::parse_json_column;
 
@@ -90,6 +90,18 @@ pub fn enqueue(
         ],
     )?;
     Ok(conn.last_insert_rowid())
+}
+
+/// Queue emptying `account_id`'s Trash. One that still waits makes way, as it
+/// goes before what was thrown away since.
+pub fn enqueue_empty_trash(conn: &Connection, account_id: i64, folder_id: i64) -> Result<i64> {
+    conn.execute(
+        "UPDATE pending_actions SET state = 'cancelled', finished_at = ?2
+         WHERE account_id = ?1 AND kind = 'empty_trash' AND state = 'pending'",
+        params![account_id, now_ms()],
+    )?;
+    let payload = serde_json::json!({ "folderId": folder_id });
+    enqueue(conn, account_id, "empty_trash", None, None, &payload, None)
 }
 
 /// Due actions for one account, oldest first.
@@ -1115,6 +1127,66 @@ pub fn files_mail(kind: &str) -> bool {
         kind,
         "archive" | "unarchive" | "trash" | "spam" | "not_spam" | "move" | "copy"
     )
+}
+
+/// Put `deletion` off while a move or copy queued before it is yet to go
+/// out: until then the server may not have the mail in Trash, or not where
+/// else it goes. It comes due with that one's next try, and takes no other
+/// action's turn before. Returns whether it waits.
+pub fn wait_for_moves(conn: &Connection, deletion: &PendingAction) -> Result<bool> {
+    let (of, id) = match deletion.kind.as_str() {
+        "delete_permanently" => ("message_id = ?1", deletion.message_id),
+        "empty_trash" => (
+            "EXISTS (SELECT 1 FROM message_folders
+                     WHERE folder_id = ?1 AND message_id = pending_actions.message_id)",
+            deletion.payload["folderId"].as_i64(),
+        ),
+        _ => return Ok(false),
+    };
+    let next_try: Option<i64> = conn.query_row(
+        &format!(
+            "SELECT MAX(COALESCE(not_before, 0)) FROM pending_actions
+             WHERE {of} AND account_id = ?2 AND state = 'pending' AND {FILES_MAIL}
+               AND (created_at, id) < (?3, ?4)"
+        ),
+        params![id, deletion.account_id, deletion.created_at, deletion.id],
+        |row| row.get(0),
+    )?;
+    let Some(next_try) = next_try else {
+        return Ok(false);
+    };
+    conn.execute(
+        "UPDATE pending_actions SET not_before = ?2 WHERE id = ?1",
+        params![deletion.id, next_try],
+    )?;
+    Ok(true)
+}
+
+/// The mail that `deletion` leaves alone, each message with its JMAP id: what
+/// was moved or copied since, or put back since by an undo or by the server's
+/// refusal, and what is on its way to another account.
+pub fn filed_since(
+    conn: &Connection,
+    deletion: &PendingAction,
+) -> Result<HashMap<i64, Option<String>>> {
+    // The clean-up can queue thousands, each for one message.
+    let (of, id) = match deletion.message_id {
+        Some(message_id) => ("message_id", message_id),
+        None => ("account_id", deletion.account_id),
+    };
+    let mut stmt = conn.prepare_cached(&format!(
+        "SELECT m.id, m.jmap_id FROM messages m WHERE m.id IN (
+           SELECT message_id FROM pending_actions
+           WHERE {of} = ?1 AND {FILES_MAIL}
+             AND (state IN ('pending','inflight') OR (state = 'done' AND id > ?2)
+                  OR (state IN ('failed','cancelled') AND finished_at >= ?3))
+           UNION ALL SELECT source_message_id FROM mail_transfers)"
+    ))?;
+    Ok(stmt
+        .query_map(params![id, deletion.id, deletion.created_at], |row| {
+            Ok((row.get(0)?, row.get(1)?))
+        })?
+        .collect::<rusqlite::Result<_>>()?)
 }
 
 /// The folders of a JMAP message that its queued moves and copies decide on:

@@ -149,6 +149,9 @@ struct MockJmap {
     /// Each change to these, for a server that keeps track of them: what
     /// Email/changes tells then, in place of `changes`.
     mail_log: Option<MailLog>,
+    /// Another app files this Email in this mailbox too, right before the
+    /// first Email/set that destroys it.
+    filed_meanwhile: Option<(&'static str, &'static str)>,
     /// What goes wrong with every Email/set, until a test ends it.
     trouble: Arc<std::sync::Mutex<Option<Trouble>>>,
     /// Like Cyrus, only a submission's `onSuccessUpdateEmail` moves an Email
@@ -169,10 +172,12 @@ struct MockJmap {
 type MailLog = Arc<std::sync::Mutex<Vec<(String, Change)>>>;
 
 /// What can go wrong with a change of mail.
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 enum Trouble {
     /// The server refuses it, as in a mailbox shared only to read.
     Refused,
+    /// The server makes it, and its answer never arrives.
+    AnswerLost,
 }
 
 impl Default for MockJmap {
@@ -199,6 +204,7 @@ impl Default for MockJmap {
             gone: Vec::new(),
             places: Arc::default(),
             mail_log: None,
+            filed_meanwhile: None,
             trouble: Arc::default(),
             guard_scheduled: false,
             contacts: None,
@@ -606,7 +612,32 @@ impl MockJmap {
                     "total": matching.len(), "ids": ids
                 })
             }
-            "Email/set" => self.email_set(args, false),
+            "Email/set" => {
+                if let Some((id, mailbox)) = self.filed_meanwhile
+                    && args["destroy"]
+                        .as_array()
+                        .is_some_and(|ids| ids.contains(&json!(id)))
+                {
+                    let mut places = self.places.lock().unwrap();
+                    let filed = &mut places.get_mut(id).unwrap()["mailboxIds"];
+                    if filed.get(mailbox).is_none() {
+                        filed[mailbox] = json!(true);
+                        self.log_mail(id, Change::Updated);
+                    }
+                }
+                // Nothing changes once the state asked for has passed (RFC
+                // 8620 section 5.3).
+                if let (Some(log), Some(state)) = (&self.mail_log, args["ifInState"].as_str())
+                    && state != logged_state(log.lock().unwrap().len())
+                {
+                    return Err(json!({"type": "stateMismatch"}));
+                }
+                let answer = self.email_set(args, false);
+                if *self.trouble.lock().unwrap() == Some(Trouble::AnswerLost) {
+                    return Err(json!({"type": "serverPartialFail"}));
+                }
+                answer
+            }
             // Each import is a new Email, named after its blob.
             "Email/import" => {
                 let mut created = serde_json::Map::new();

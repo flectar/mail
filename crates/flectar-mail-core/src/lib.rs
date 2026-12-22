@@ -8645,25 +8645,8 @@ impl Core {
                 }
                 let mut queued = Vec::new();
                 for (account_id, folder_id) in folders {
-                    let active: bool = tx.query_row(
-                        "SELECT EXISTS(SELECT 1 FROM pending_actions
-                     WHERE account_id = ?1 AND kind = 'empty_trash'
-                       AND state IN ('pending','inflight'))",
-                        rusqlite::params![account_id],
-                        |row| row.get(0),
-                    )?;
-                    if !active {
-                        let action_id = repo::actions::enqueue(
-                            &tx,
-                            account_id,
-                            "empty_trash",
-                            None,
-                            None,
-                            &serde_json::json!({"folderId": folder_id}),
-                            None,
-                        )?;
-                        queued.push((action_id, account_id));
-                    }
+                    let action_id = repo::actions::enqueue_empty_trash(&tx, account_id, folder_id)?;
+                    queued.push((action_id, account_id));
                 }
                 tx.commit()?;
                 Ok(queued)

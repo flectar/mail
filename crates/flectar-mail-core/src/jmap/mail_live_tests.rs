@@ -184,6 +184,45 @@ async fn there(c: &ConnectedClient, id: &str) -> Vec<String> {
     mailboxes
 }
 
+/// Emptying Trash destroys mail that is only there. Mail in another mailbox
+/// too only leaves Trash (RFC 8621 section 4.6), here as on the server.
+#[tokio::test]
+#[ignore = "needs a disposable Stalwart or Cyrus account on loopback"]
+async fn real_server_keeps_mail_that_is_elsewhere_when_trash_is_emptied() {
+    let (url, user, password) = real_server(
+        "FLECTAR_CONTACTS_TEST_USER",
+        "FLECTAR_CONTACTS_TEST_PASSWORD",
+    );
+    let c = client::connect_with(&user, &user, &password, &url, None)
+        .await
+        .unwrap();
+    let trash = mailbox_with(&c, "trash").await;
+    let project = new_mailbox(&c, "Project").await;
+    let only = new_mail(&c, &[&trash]).await;
+    let both = new_mail(&c, &[&trash, &project]).await;
+
+    let (_dir, ctx, config) = fixture().await;
+    persist_session(&ctx, config.id, &c).await.unwrap();
+    sync_mailboxes(&ctx, config.id, &c).await.unwrap();
+    run_sync(&ctx, &config, &c).await.unwrap();
+    assert_eq!(filing_tests::here(&ctx, &only).await, [trash]);
+    let emptied = filing_tests::empty_trash(&ctx).await;
+    execute_actions(&ctx, &config, &c).await.unwrap();
+    assert_eq!(action(&ctx, emptied).await.0, "done");
+
+    assert!(there(&c, &only).await.is_empty());
+    assert_eq!(there(&c, &both).await, std::slice::from_ref(&project));
+    // The next sync has nothing to put right.
+    for _ in 0..2 {
+        assert!(filing_tests::here(&ctx, &only).await.is_empty());
+        assert_eq!(
+            filing_tests::here(&ctx, &both).await,
+            std::slice::from_ref(&project)
+        );
+        run_sync(&ctx, &config, &c).await.unwrap();
+    }
+}
+
 /// A move or copy that waited changes only the mailboxes it is about: what
 /// another app did to the others meanwhile stays.
 #[tokio::test]
