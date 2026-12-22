@@ -49,11 +49,15 @@ text and caret itself and keeps such an input over them, for typing and the
 input method. Each letter and each blink then painted the whole message area
 again.
 
+Slint 1.19 allocates a node for each property that a binding or a drawn frame
+reads, and frees all of them when it is evaluated again. That took about 14% of
+the UI thread while the pointer moved over the mail list.
+
 ## Sources and adaptation
 
 `crates/i-slint-core` is the published 1.19.1 archive, revision
-`5d235f5fbf237c74d18c1c6af4dd1821fe46acd0`, plus eleven patches. The ninth and
-the eleventh are Slint's own changes, the others are ours.
+`5d235f5fbf237c74d18c1c6af4dd1821fe46acd0`, plus twelve patches. The ninth and
+the last two are Slint's own changes, the others are ours.
 
 `0001-keep-flings-with-reduced-motion.patch` lets a release fling as
 usual while motion is reduced. What stays reduced is the decoration around it.
@@ -131,6 +135,11 @@ with a table of ranges. It is the core's part of
 [Slint #15133](https://github.com/slint-ui/slint/pull/15133), which the code
 from the patched compiler needs; see `patches/slint-compiler/README.md`.
 
+`0012-reuse-dependency-nodes.patch` takes the nodes of the last evaluation
+first and allocates only those that are missing. It is
+[Slint #15230](https://github.com/slint-ui/slint/pull/15230), merged after
+1.19.1, without its integration test.
+
 `Cargo.toml.orig` is kept unchanged for provenance. The standalone lockfile is
 omitted, and the application lockfiles resolve the patched crate.
 
@@ -145,12 +154,13 @@ applies the patches, and compares every file with the vendored crate. It also
 checks that the root, Android and OpenHarmony workspaces patch the crate and
 that their lockfiles resolve it locally for Slint 1.19.1.
 
-When a Slint release keeps flings with reduced motion, scrolls a `Flickable`
-for a drag near its edge, reports a reliable layer texture limit, places the
-Android text menu of read-only text, shows an image the application draws at
-the size it takes, lets the application choose its own motion preference, stops
-blinking the text cursor after a while and doesn't repaint an input of which
-nothing shows, remove the vendored crate, this directory, the three manifest
-patches, the root workspace exclusion, the `.gitattributes` entry, the
-verifier, its CI step, and its paragraph in `THIRD_PARTY_NOTICES.md`. Then
-update the three lockfiles and `packaging/flatpak/cargo-sources.json`.
+Slint 1.20 has the changes of the last two patches. When a Slint release keeps
+flings with reduced motion, scrolls a `Flickable` for a drag near its edge,
+reports a reliable layer texture limit, places the Android text menu of
+read-only text, shows an image the application draws at the size it takes, lets
+the application choose its own motion preference, stops blinking the text cursor
+after a while and doesn't repaint an input of which nothing shows, remove the
+vendored crate, this directory, the three manifest patches, the root workspace
+exclusion, the `.gitattributes` entry, the verifier, its CI step, and its
+paragraph in `THIRD_PARTY_NOTICES.md`. Then update the three lockfiles and
+`packaging/flatpak/cargo-sources.json`.
