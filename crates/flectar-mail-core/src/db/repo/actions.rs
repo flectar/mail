@@ -674,6 +674,29 @@ pub fn end_empty_trash_for_arrival(
     Ok(ids)
 }
 
+/// The folder `folder_id` is gone from the server, and the moves into it that
+/// wait are about to be cancelled. Mail they were to take out of Trash is still
+/// there on the server, so an Empty Trash that waited for them ends too.
+pub fn end_empty_trash_for_lost_folder(conn: &Connection, folder_id: i64) -> Result<()> {
+    let account_id: Option<i64> = conn
+        .query_row(
+            "SELECT pa.account_id FROM pending_actions pa
+             JOIN messages m ON m.id = pa.message_id
+             JOIN folders f ON f.id = json_extract(pa.payload, '$.srcFolderId')
+             WHERE m.folder_id = ?1 AND pa.state IN ('pending', 'inflight')
+               AND pa.kind IN ('archive', 'unarchive', 'trash', 'spam', 'not_spam', 'move')
+               AND f.role = 'trash'
+             LIMIT 1",
+            params![folder_id],
+            |row| row.get(0),
+        )
+        .optional()?;
+    if let Some(account_id) = account_id {
+        end_empty_trash_for_arrival(conn, account_id, None)?;
+    }
+    Ok(())
+}
+
 /// The account in whose Trash the waiting action `id` puts mail, if it does.
 /// Asked by kind first, as the calendar store has no folders.
 fn moves_to_trash_of(conn: &Connection, id: i64, kind: Option<&str>) -> Result<Option<i64>> {
@@ -1637,6 +1660,36 @@ mod tests {
         }
         set_state(&conn, leaving, "done", None).unwrap();
         assert!(try_claim(&conn, waiting).unwrap());
+    }
+
+    /// The folder a message goes to from Trash is gone from the server before
+    /// the move ran, so the message is still in Trash there.
+    #[test]
+    fn empty_trash_ends_when_the_folder_of_a_move_out_of_trash_is_gone() {
+        let conn = testutil::conn();
+        testutil::seed_account(&conn);
+        conn.execute_batch(
+            "INSERT INTO folders (id, account_id, path, role)
+               VALUES (2, 1, 'Trash', 'trash'), (3, 1, 'Projects', NULL), (4, 1, 'Notes', NULL);",
+        )
+        .unwrap();
+        let (_, message) = testutil::seed_message(&conn, "a@test.dev", "plans", false);
+        let listed = |folders: &[&str]| {
+            let folders = folders.iter().map(|path| path.to_string()).collect();
+            crate::db::repo::folders::mark_missing_on_server(&conn, 1, &folders).unwrap();
+        };
+        conn.execute("UPDATE messages SET folder_id = 3 WHERE id = ?1", [message])
+            .unwrap();
+        let payload = serde_json::json!({ "srcFolderId": 2, "targetFolderId": 3 });
+        let moved = enqueue(&conn, 1, "move", Some(message), None, &payload, None).unwrap();
+        let empty = enqueue(&conn, 1, "empty_trash", None, None, &payload, None).unwrap();
+        let state = |id: i64| get(&conn, id).unwrap().unwrap().state;
+
+        // Another folder is gone.
+        listed(&["Trash", "Projects"]);
+        assert_eq!([state(moved), state(empty)], ["pending", "pending"]);
+        listed(&["Trash"]);
+        assert_eq!([state(moved), state(empty)], ["cancelled", "failed"]);
     }
 
     #[test]

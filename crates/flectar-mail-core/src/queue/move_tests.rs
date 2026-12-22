@@ -1269,3 +1269,28 @@ async fn empty_trash_ends_when_mail_is_deleted_while_it_waits() {
     assert_eq!(message_ids(&server, "INBOX"), ["trips@test.dev"]);
     assert_eq!(folder_of(&core, trips).await, Some(1));
 }
+
+/// Undo takes back a move out of Trash that hasn't run yet, so the message is
+/// in Trash again. The Empty Trash that waited for the move would delete it, so
+/// it ends, and the user can ask again.
+#[tokio::test]
+async fn empty_trash_ends_when_undo_puts_a_message_back() {
+    let (_temp, core, config, server, (plans, moved)) = taken_out_of_trash(10).await;
+    let emptied = core.empty_trash(Some(1)).await.unwrap().action_ids[0];
+    assert!(core.undo_actions(vec![moved]).await.unwrap());
+    let mut session = server.connect().await;
+    run_queue(&core, &config, &mut session).await;
+
+    assert_eq!(
+        message_ids(&server, "Trash"),
+        ["plans@test.dev", "notes@test.dev"]
+    );
+    assert_eq!(folder_of(&core, plans).await, Some(3));
+    assert_eq!(outcome(&core, moved).await.0, "cancelled");
+    assert_eq!(outcome(&core, emptied).await.0, "failed");
+
+    let again = core.empty_trash(Some(1)).await.unwrap().action_ids[0];
+    run_queue(&core, &config, &mut session).await;
+    assert_eq!(outcome(&core, again).await.0, "done");
+    assert!(server.mailbox("Trash").is_empty());
+}
