@@ -238,6 +238,20 @@ fn leading_response_code(text: &str) -> Option<String> {
     .then(|| atom.to_ascii_uppercase())
 }
 
+/// The response code of a refusal, as [`CoreError::ImapRefused`] quotes it.
+fn refusal_code(reply: &str) -> Option<String> {
+    leading_response_code(reply.split_once(' ')?.1)
+}
+
+/// Whether a server refused a command only for now: with UNAVAILABLE, as part
+/// of it is down, or INUSE, as something else holds the mailbox (RFC 5530).
+pub(crate) fn refused_for_now(reply: &str) -> bool {
+    matches!(
+        refusal_code(reply).as_deref(),
+        Some("UNAVAILABLE" | "INUSE")
+    )
+}
+
 /// Read back a string written with `{:?}`.
 fn read_debug_str(quoted: &str) -> Option<String> {
     let mut chars = quoted.strip_prefix('"')?.strip_suffix('"')?.chars();

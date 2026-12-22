@@ -375,8 +375,9 @@ fn is_permanent(error: &CoreError) -> bool {
     match error {
         CoreError::NotFound(_) => true,
         // A tagged NO or BAD turns down the command itself, as an Exchange
-        // refusal does the change.
-        CoreError::ImapRefused(_) | CoreError::ExchangeRefused(_) => true,
+        // refusal does the change, unless the server says it is only for now.
+        CoreError::ImapRefused(reply) => !imap::refused_for_now(reply),
+        CoreError::ExchangeRefused(_) => true,
         CoreError::Imap(message) => message
             .trim()
             .to_ascii_lowercase()
@@ -2068,6 +2069,12 @@ mod tests {
         assert!(is_permanent(&CoreError::ImapRefused(
             "BAD invalid command".into()
         )));
+        for busy in [
+            "NO [UNAVAILABLE] Storage is down",
+            "NO [INUSE] Mailbox is locked",
+        ] {
+            assert!(!is_permanent(&CoreError::ImapRefused(busy.into())));
+        }
         // Only the server's own NO or BAD says so, not words of ours.
         assert!(!is_permanent(&CoreError::Imap("no IMAP session".into())));
         assert!(is_permanent(&CoreError::Smtp(

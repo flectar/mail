@@ -776,8 +776,9 @@ async fn a_draft_with_a_message_id_moves_its_server_copy_if_there_is_one() {
 }
 
 /// The server's word on a draft's mailbox decides: one it doesn't have holds
-/// no copy, so the draft moves on this device only. One it refuses for now
-/// may hold one, so the move fails and the draft stays where it was.
+/// no copy, so the draft moves on this device only. One it refuses may hold
+/// one, so the move waits for the next try if that is only for now. Otherwise
+/// it fails, and the draft is back where it was.
 #[tokio::test]
 async fn a_draft_moves_on_this_device_only_if_the_server_has_no_mailbox_for_it() {
     let (_temp, core, config, server) = draft_account(BTreeMap::from([
@@ -797,8 +798,21 @@ async fn a_draft_moves_on_this_device_only_if_the_server_has_no_mailbox_for_it()
     );
     assert_eq!(
         trash_and_run(&core, &config, &mut session, refused).await,
-        ("failed".into(), Some(2))
+        ("pending".into(), Some(3))
     );
+
+    let denied = ("SELECT \"Drafts\"", "NO [NOPERM] Access denied");
+    server.now(|ways| ways.answers.push(denied));
+    let (_, draft_id) = refused;
+    let moved = core.db.write(move |conn| {
+        let moved = repo::actions::waiting_on(conn, draft_id)?[0].id;
+        repo::actions::expedite(conn, moved)?;
+        Ok(moved)
+    });
+    let moved = moved.await.unwrap();
+    run_queue(&core, &config, &mut session).await;
+    assert_eq!(outcome(&core, moved).await.0, "failed");
+    assert_eq!(folder_of(&core, draft_id).await, Some(2));
     assert_eq!(server.mailboxes(), before);
 }
 
