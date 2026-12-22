@@ -145,6 +145,7 @@ fn account_targets(
             mailbox.account_id == account_id
                 && !mailbox.is_account
                 && mailbox.is_selectable
+                && mailbox.mail_rights.add
                 && mailbox.folder_id >= 0
         })
         .filter_map(|mailbox| {
@@ -484,6 +485,16 @@ pub(super) fn attach(
         } else {
             picker_rows_of(&request_state, reader.key(), &source, id)
         };
+        // The menus leave Move out then, but its key asks still.
+        let leaves = if past_loaded {
+            request_state.borrow().selected_rights().remove
+        } else {
+            mail.is_empty() || mail.iter().any(|message| message.rights.remove)
+        };
+        if mode == PickerMode::Move && !leaves {
+            crate::undo::not_allowed(reader.app());
+            return;
+        }
         let from = crate::reader_host::scope(&request_state, reader.key());
         let (targets, core, local, named, new_device_folder) = {
             let state = request_state.borrow();
@@ -845,6 +856,7 @@ mod tests {
             is_account: false,
             spam_trash_overlap: 0,
             count: 0,
+            mail_rights: Default::default(),
         }
     }
 
@@ -965,6 +977,21 @@ mod tests {
         assert_eq!(labels(&home)[0], "Home: Travel");
         assert!(home.iter().any(|target| target.folder_id == 10));
         assert!(!home.iter().any(|target| target.folder_id == 40));
+
+        // Nor is a folder that takes no mail, as in a shared mailbox.
+        let mut mailboxes = sidebar();
+        for mailbox in &mut mailboxes {
+            mailbox.mail_rights.add = mailbox.folder_id != 10;
+        }
+        let home = move_targets(
+            &mailboxes,
+            &[2],
+            Scope::Unified(StandardMailbox::Inbox),
+            PickerMode::Move,
+            &not_jmap,
+        );
+        assert!(!home.iter().any(|target| target.folder_id == 10));
+        assert!(home.iter().any(|target| target.folder_id == 22));
     }
 
     #[test]

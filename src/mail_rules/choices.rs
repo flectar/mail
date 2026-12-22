@@ -662,6 +662,7 @@ mod tests {
             can_create_children: true,
             can_rename: true,
             can_delete: true,
+            mail_rights: Default::default(),
         };
         let label = |id, name: &str, owner: Option<i64>, is_auto| Label {
             id,

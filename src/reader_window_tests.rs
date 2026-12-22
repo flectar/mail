@@ -2,6 +2,7 @@
 //! conversation, which shows it, acts on it alone, and closes once the
 //! conversation leaves.
 use super::*;
+use crate::mail::Acted;
 use flectar_mail_core::accounts::credentials::DevelopmentFileCredentialStore;
 use slint::platform::{
     Platform, WindowAdapter,
@@ -337,11 +338,13 @@ fn the_star_above_a_message_does_not_wait_for_the_list() {
         let target = || MailTarget::of(row).unwrap();
         assert_eq!(shown(row), [(false, false); 2]);
 
-        let starred = runtime
-            .block_on(core.perform_message_action(target(), "star"))
-            .unwrap();
+        let Ok(Acted::Done { action_ids, .. }) =
+            runtime.block_on(core.perform_message_action(target(), "star"))
+        else {
+            panic!("the star wasn't set");
+        };
         assert_eq!(shown(row), [(true, false); 2]);
-        runtime.block_on(core.undo_actions(starred)).unwrap();
+        runtime.block_on(core.undo_actions(action_ids)).unwrap();
         assert_eq!(shown(row), [(false, false); 2]);
 
         let at = Local::now().timestamp_millis() + 86_400_000;
@@ -351,6 +354,26 @@ fn the_star_above_a_message_does_not_wait_for_the_list() {
         assert_eq!(shown(row), [(false, false); 2]);
     }
     reader_window::close_all();
+
+    // Nor does what its folder allows.
+    runtime
+        .block_on(core.file_core().db.write(|conn| {
+            conn.execute_batch(
+                "UPDATE accounts SET mail_protocol='jmap';
+                 UPDATE folders SET jmap_id='inbox', can_set_keywords=0;",
+            )?;
+            Ok(())
+        }))
+        .unwrap();
+    for row in [&conversation, &single] {
+        assert!(row.rights.set_keywords);
+        let opened = runtime
+            .block_on(core.load_conversation(row, Some(3)))
+            .unwrap();
+        for message in &opened.messages {
+            assert!(!message.rights.set_keywords);
+        }
+    }
 }
 
 /// The rows of a mail database that starts over (#948) are other rows' in

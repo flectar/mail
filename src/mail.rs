@@ -4,20 +4,22 @@ use crate::recipient_field::{parse_address, recipient_entries};
 use flectar_mail_core::{
     Core, DraftHold, ReminderChoice,
     config::Paths,
+    error::CoreError,
     events::CoreEvent,
     models::{
-        Account, AccountConfig, ActionKind, ActionParams, ActionTarget, AddExchangeOAuthArgs,
-        AddPasswordAccountArgs, Address, AddressBookChange, BlockOffer, BlockResult,
-        CalendarChange, CalendarConnection, CalendarEvent, CancelledSend, CardDavConnection,
-        ConnectCaldavArgs, ConnectCardDavArgs, ContactRecordCursor, ContactRecordPage,
-        CreateEventArgs, CustomTheme, DraftAttachmentIn, FolderInfo, ForwardedMessage, Importance,
-        InvitationCard, JmapAddressBooks, JmapCalendars, JmapContacts, KeptForSending, Label,
-        ListOrder, ListOwner, MailGrouping, MailHistory, MailProfile, MailProtocol, MailRule,
-        MailboxBadgeCounts, MessageCursor, MessageDetail, MessageSearchCursor, MessageSummary,
-        PerformActionArgs, PortableAccountConfig, Provider, QueueSendArgs, QueueSendResult,
-        RsvpEventArgs, SaveDraftArgs, ScheduledSend, SearchCursor, SenderIdentity, ServerRules,
-        ServerRulesAnswer, ServerSearchCursor, Settings, Snippet, ThreadCursor, ThreadSummary,
-        UnsubscribeOffer, UnsubscribeOutcome, View, normalized_workspace_list_pane_width, roles,
+        Account, AccountConfig, ActionKind, ActionParams, ActionResult, ActionTarget,
+        AddExchangeOAuthArgs, AddPasswordAccountArgs, Address, AddressBookChange, BlockOffer,
+        BlockResult, CalendarChange, CalendarConnection, CalendarEvent, CancelledSend,
+        CardDavConnection, ConnectCaldavArgs, ConnectCardDavArgs, ContactRecordCursor,
+        ContactRecordPage, CreateEventArgs, CustomTheme, DraftAttachmentIn, FolderInfo,
+        ForwardedMessage, Importance, InvitationCard, JmapAddressBooks, JmapCalendars,
+        JmapContacts, KeptForSending, Label, ListOrder, ListOwner, MailGrouping, MailHistory,
+        MailProfile, MailProtocol, MailRights, MailRule, MailboxBadgeCounts, MessageCursor,
+        MessageDetail, MessageSearchCursor, MessageSummary, PerformActionArgs,
+        PortableAccountConfig, Provider, QueueSendArgs, QueueSendResult, RowRights, RsvpEventArgs,
+        SaveDraftArgs, ScheduledSend, SearchCursor, SenderIdentity, ServerRules, ServerRulesAnswer,
+        ServerSearchCursor, Settings, Snippet, ThreadCursor, ThreadSummary, UnsubscribeOffer,
+        UnsubscribeOutcome, View, normalized_workspace_list_pane_width, roles,
     },
 };
 use std::pin::Pin;
@@ -156,6 +158,8 @@ pub struct MailMessage {
     pub verification_code: Option<String>,
     /// Gmail labels are tags; other accounts file labels like folders.
     pub account_uses_labels: bool,
+    /// What the user may do with the row's mail.
+    pub rights: RowRights,
     /// The conversation's first file and how many files it holds, for the
     /// list; `attachments` holds the open message's files.
     pub first_attachment: Option<flectar_mail_core::models::AttachmentMeta>,
@@ -222,9 +226,48 @@ impl MailMessage {
             returned_receipts: Vec::new(),
             verification_code: None,
             account_uses_labels: false,
+            rights: RowRights::ALL,
             first_attachment: None,
             attachment_total: 0,
             detached: false,
+        }
+    }
+}
+
+/// What became of an action on mail.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Acted {
+    Done {
+        /// The actions queued for it. [`CoreMailSource::undo_actions`] takes
+        /// back a move or a change of marks.
+        action_ids: Vec<i64>,
+        /// Some of the mail stays as it was, as its folders allow no such
+        /// change.
+        partly: bool,
+    },
+    /// All of the mail stays as it was for that reason.
+    NotAllowed,
+}
+
+impl Acted {
+    /// An action that no folder limits.
+    pub fn done() -> Self {
+        Self::Done {
+            action_ids: Vec::new(),
+            partly: false,
+        }
+    }
+
+    fn from_core(result: Result<ActionResult, CoreError>) -> Result<Self, String> {
+        match result {
+            Ok(result) => Ok(Self::Done {
+                action_ids: result.action_ids,
+                partly: !result.refused.is_empty(),
+            }),
+            // It's the folder a copy would go to that takes no mail.
+            Err(error @ CoreError::NotAllowed(ActionKind::Copy)) => Err(error.to_string()),
+            Err(CoreError::NotAllowed(_)) => Ok(Self::NotAllowed),
+            Err(error) => Err(error.to_string()),
         }
     }
 }
@@ -243,6 +286,8 @@ pub struct MailboxEntry {
     pub can_delete: bool,
     /// A folder the user can hide from the sidebar (#253).
     pub can_hide: bool,
+    /// What its folder lets the user do with its mail.
+    pub mail_rights: MailRights,
     pub label: String,
     /// Absent for account headings, which are not navigation targets.
     pub scope: Option<Scope>,
@@ -949,7 +994,7 @@ impl CoreMailSource {
     /// Mark everything `scope` lists as read (#234): a whole mailbox on its
     /// server too, part of one as ordinary read actions. The list is the one
     /// [`Self::load_page`] shows for the scope.
-    pub async fn mark_all_read(&self, scope: Scope) -> Result<(), String> {
+    pub async fn mark_all_read(&self, scope: Scope) -> Result<Acted, String> {
         let profile = self.profile_accounts();
         let mut accounts = self
             .core
@@ -981,18 +1026,18 @@ impl CoreMailSource {
             .as_deref()
             .filter(|_| resolved.account_id.is_none())
             .map(<[i64]>::to_vec);
-        self.core
-            .mark_all_read(
-                resolved.view,
-                resolved.split_id,
-                resolved.account_id,
-                profile_accounts,
-                resolved.label_id,
-                resolved.folder_id,
-            )
-            .await
-            .map(|_| ())
-            .map_err(|error| error.to_string())
+        Acted::from_core(
+            self.core
+                .mark_all_read(
+                    resolved.view,
+                    resolved.split_id,
+                    resolved.account_id,
+                    profile_accounts,
+                    resolved.label_id,
+                    resolved.folder_id,
+                )
+                .await,
+        )
     }
 
     /// Startup needs the account list and first page together. Loading them in
@@ -1689,6 +1734,7 @@ impl CoreMailSource {
                 message.starred = summary.is_starred;
                 message.reply_reminder_at = summary.reply_reminder_at;
                 message.reply_reminder_due = summary.reply_reminder_due;
+                message.rights = summary.rights;
             }
             return Ok(Some(MailConversation {
                 messages: vec![message],
@@ -1733,6 +1779,7 @@ impl CoreMailSource {
             message.starred = thread.thread.is_starred;
             message.reply_reminder_at = thread.thread.reply_reminder_at;
             message.reply_reminder_due = thread.thread.reply_reminder_due;
+            message.rights = thread.thread.rights;
         }
         // The open message's card comes with its body, so the message
         // doesn't move down when the card arrives.
@@ -3284,35 +3331,51 @@ impl CoreMailSource {
         .map_err(|error| error.to_string())
     }
 
-    /// Act on mail, returning the actions queued for it, which
-    /// [`Self::undo_actions`] can take back.
+    /// Act on mail.
     pub async fn perform_message_action(
         &self,
         target: MailTarget,
         action: &str,
-    ) -> Result<Vec<i64>, String> {
+    ) -> Result<Acted, String> {
+        self.perform_named_action(target.action_target(), action)
+            .await
+    }
+
+    async fn perform_named_action(
+        &self,
+        target: ActionTarget,
+        action: &str,
+    ) -> Result<Acted, String> {
         let kind = ActionKind::parse(action)
             .ok_or_else(|| format!("unsupported message action: {action}"))?;
-        self.core
-            .perform_action(PerformActionArgs {
-                kind,
-                target: target.action_target(),
-                params: None,
-            })
-            .await
-            .map(|result| result.action_ids)
-            .map_err(|error| error.to_string())
+        self.perform(kind, target, None).await
+    }
+
+    async fn perform(
+        &self,
+        kind: ActionKind,
+        target: ActionTarget,
+        params: Option<ActionParams>,
+    ) -> Result<Acted, String> {
+        Acted::from_core(
+            self.core
+                .perform_action(PerformActionArgs {
+                    kind,
+                    target,
+                    params,
+                })
+                .await,
+        )
     }
 
     /// Carry out one action on each of `targets` by itself, many to a
-    /// transaction. Returns what came of each, in their order: the actions
-    /// queued for it, which [`Self::undo_actions`] can take back.
+    /// transaction. Returns what came of each, in their order.
     pub async fn perform_on_each(
         &self,
         kind: ActionKind,
         targets: Vec<MailTarget>,
         params: Option<ActionParams>,
-    ) -> Vec<Result<Vec<i64>, String>> {
+    ) -> Vec<Result<Acted, String>> {
         let count = targets.len();
         let targets = targets.into_iter().map(MailTarget::action_target).collect();
         match self
@@ -3320,14 +3383,7 @@ impl CoreMailSource {
             .perform_action_on_each(kind, targets, params)
             .await
         {
-            Ok(results) => results
-                .into_iter()
-                .map(|result| {
-                    result
-                        .map(|done| done.action_ids)
-                        .map_err(|error| error.to_string())
-                })
-                .collect(),
+            Ok(results) => results.into_iter().map(Acted::from_core).collect(),
             Err(error) => vec![Err(error.to_string()); count],
         }
     }
@@ -3415,23 +3471,14 @@ impl CoreMailSource {
             .map_err(|error| error.to_string())
     }
 
-    /// Archive or delete these messages; the ids of the actions, for Undo.
+    /// Archive or delete these messages.
     pub async fn act_on_messages(
         &self,
         message_ids: Vec<i64>,
         action: &str,
-    ) -> Result<Vec<i64>, String> {
-        let kind = ActionKind::parse(action)
-            .ok_or_else(|| format!("unsupported message action: {action}"))?;
-        self.core
-            .perform_action(PerformActionArgs {
-                kind,
-                target: ActionTarget::Messages(message_ids),
-                params: None,
-            })
+    ) -> Result<Acted, String> {
+        self.perform_named_action(ActionTarget::Messages(message_ids), action)
             .await
-            .map(|result| result.action_ids)
-            .map_err(|error| error.to_string())
     }
 
     /// `address` as it would be blocked, for the confirmation first.
@@ -3591,12 +3638,8 @@ impl CoreMailSource {
             .map_err(|error| error.to_string())
     }
 
-    pub async fn empty_trash(&self, account_id: Option<i64>) -> Result<(), String> {
-        self.core
-            .empty_trash(account_id)
-            .await
-            .map(|_| ())
-            .map_err(|error| error.to_string())
+    pub async fn empty_trash(&self, account_id: Option<i64>) -> Result<Acted, String> {
+        Acted::from_core(self.core.empty_trash(account_id).await)
     }
 
     pub async fn perform_label_action(
@@ -3604,23 +3647,18 @@ impl CoreMailSource {
         target: MailTarget,
         label_id: i64,
         add: bool,
-    ) -> Result<(), String> {
-        self.core
-            .perform_action(PerformActionArgs {
-                kind: if add {
-                    ActionKind::AddLabel
-                } else {
-                    ActionKind::RemoveLabel
-                },
-                target: target.action_target(),
-                params: Some(ActionParams {
-                    label_id: Some(label_id),
-                    ..Default::default()
-                }),
-            })
+    ) -> Result<Acted, String> {
+        let kind = if add {
+            ActionKind::AddLabel
+        } else {
+            ActionKind::RemoveLabel
+        };
+        let params = ActionParams {
+            label_id: Some(label_id),
+            ..Default::default()
+        };
+        self.perform(kind, target.action_target(), Some(params))
             .await
-            .map(|_| ())
-            .map_err(|error| error.to_string())
     }
 
     /// Remind the user at `remind_at` (ms since the epoch) unless someone
@@ -3690,12 +3728,15 @@ impl CoreMailSource {
         target: MailTarget,
         folder_id: i64,
         is_move: bool,
-    ) -> Result<(), String> {
-        self.core
+    ) -> Result<Acted, String> {
+        let started = self
+            .core
             .transfer_mail(target.action_target(), folder_id, is_move)
-            .await
-            .map(|_| ())
-            .map_err(|error| error.to_string())
+            .await;
+        Acted::from_core(started.map(|started| ActionResult {
+            action_ids: Vec::new(),
+            refused: started.refused,
+        }))
     }
 
     /// Inbox tabs route conversations, so a message's routes its conversation.
@@ -4424,6 +4465,7 @@ fn append_folder_tree<'a>(
                 && !is_standard
                 && folder.role.is_none()
                 && !folder.path.eq_ignore_ascii_case("INBOX"),
+            mail_rights: folder.mail_rights,
             label,
             scope: Some(
                 standard_mailbox.map_or(Scope::Folder(folder.id), |mailbox| Scope::Account {
@@ -4474,6 +4516,7 @@ fn mailbox_entries(
             can_rename: false,
             can_delete: false,
             can_hide: false,
+            mail_rights: MailRights::ALL,
             label: account_label.clone(),
             scope: None,
             context: account_label.clone(),
@@ -4488,8 +4531,11 @@ fn mailbox_entries(
             account.id,
             &account_label,
             folders,
-            account.mail_protocol == MailProtocol::Gmail,
-            false,
+            match account.mail_protocol {
+                MailProtocol::Gmail => Listed::Gmail,
+                MailProtocol::Jmap if account.shared => Listed::Shared,
+                _ => Listed::Account,
+            },
         );
     }
     // Local mail follows the accounts, with only the folders it has: those
@@ -4511,6 +4557,7 @@ fn mailbox_entries(
             can_rename: false,
             can_delete: false,
             can_hide: false,
+            mail_rights: MailRights::ALL,
             label: String::new(),
             scope: None,
             context: String::new(),
@@ -4520,23 +4567,36 @@ fn mailbox_entries(
             spam_trash_overlap: 0,
             count: 0,
         });
-        append_mailboxes(&mut entries, account_id, "", folders, false, true);
+        append_mailboxes(&mut entries, account_id, "", folders, Listed::Local);
     }
     entries
 }
 
+/// Whose mailboxes [`append_mailboxes`] lists.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Listed {
+    Account,
+    /// Only folders with a role; its other labels are labels.
+    Gmail,
+    /// A JMAP shared mailbox: of the standard mailboxes without a folder only
+    /// the Inbox, where the account opens, and Starred, as its owner may
+    /// share just some of its folders.
+    Shared,
+    /// Mail kept on this device: the folders it was given first, then only
+    /// the standard mailboxes it has.
+    Local,
+}
+
 /// One account's mailboxes: its standard mailboxes, each listed even
-/// without a folder, then its own folders as a tree. Gmail lists only
-/// folders with a role; its other labels are labels. Local mail lists the
-/// folders it was given first, then only the standard mailboxes it has.
+/// without a folder, then its own folders as a tree.
 fn append_mailboxes(
     entries: &mut Vec<MailboxEntry>,
     account_id: i64,
     account_label: &str,
     folders: &[FolderInfo],
-    gmail: bool,
-    local: bool,
+    listed: Listed,
 ) {
+    let (gmail, local) = (listed == Listed::Gmail, listed == Listed::Local);
     let account_folders = folders
         .iter()
         .filter(|folder| folder.account_id == account_id)
@@ -4636,7 +4696,14 @@ fn append_mailboxes(
                 );
                 continue;
             }
-            if local {
+            let always = match listed {
+                Listed::Account | Listed::Gmail => true,
+                Listed::Shared => {
+                    matches!(mailbox, StandardMailbox::Inbox | StandardMailbox::Starred)
+                }
+                Listed::Local => false,
+            };
+            if !always {
                 continue;
             }
             entries.push(MailboxEntry {
@@ -4651,6 +4718,7 @@ fn append_mailboxes(
                 can_rename: false,
                 can_delete: false,
                 can_hide: false,
+                mail_rights: MailRights::ALL,
                 label: mailbox.label().to_owned(),
                 scope: Some(Scope::Account {
                     account_id,
@@ -4789,6 +4857,7 @@ fn unified_mailbox_entries(badges: &[MailboxBadgeCounts]) -> Vec<MailboxEntry> {
             can_rename: false,
             can_delete: false,
             can_hide: false,
+            mail_rights: MailRights::ALL,
             label: mailbox.label().to_owned(),
             scope: Some(Scope::Unified(mailbox)),
             context: "Unified".to_owned(),
@@ -5164,6 +5233,7 @@ fn summary_to_message(
         verification_code: thread.verification_code,
         account_uses_labels: thread_account
             .is_some_and(|account| account.mail_protocol == MailProtocol::Gmail),
+        rights: thread.rights,
         first_attachment: thread.first_attachment,
         attachment_total: thread.attachment_total,
         detached: false,
@@ -5301,6 +5371,7 @@ fn message_summary_to_message(
         verification_code: message.verification_code,
         account_uses_labels: message_account
             .is_some_and(|account| account.mail_protocol == MailProtocol::Gmail),
+        rights: message.rights,
         first_attachment: message.first_attachment,
         attachment_total: message.attachment_total,
         detached: false,
@@ -5464,6 +5535,7 @@ fn detail_to_message(row: &MailMessage, message: &MessageDetail, body_loaded: bo
         returned_receipts: message.returned_receipts.clone(),
         verification_code: row.verification_code.clone(),
         account_uses_labels: row.account_uses_labels,
+        rights: row.rights,
         first_attachment: row.first_attachment.clone(),
         attachment_total: row.attachment_total,
         detached: false,

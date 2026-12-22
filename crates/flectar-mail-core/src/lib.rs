@@ -508,6 +508,7 @@ pub use crate::event_reminders::{
 pub use crate::graph_send::{SendPermission, SendPermissionRequest};
 pub use crate::network::{AccountNetwork, NetworkCheck, NetworkSettings, ProxyPassword};
 pub use crate::open_drafts::DraftHold;
+pub use crate::transfer::Transferring;
 
 /// Read the presentation state needed to lay out the first application frame.
 ///

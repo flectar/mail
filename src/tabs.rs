@@ -3223,6 +3223,7 @@ mod tests {
             is_account: false,
             spam_trash_overlap: 0,
             count: 0,
+            mail_rights: Default::default(),
         }
     }
 

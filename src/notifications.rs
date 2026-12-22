@@ -1465,11 +1465,17 @@ fn senders<'a>(mail: impl Iterator<Item = &'a NewMailNotification>) -> Vec<Strin
 fn message_alert(mail: &NewMailNotification, words: &FixedWords) -> Alert {
     let sender = mail.sender.trim();
     let subject = mail.subject.trim();
-    let delete = if mail.can_archive {
-        (Act::Archive, words.archive.clone())
-    } else {
-        (Act::Delete, words.delete.clone())
-    };
+    // What the message's folders allow. Mail that can't be archived can go
+    // to the Trash.
+    let mut actions = Vec::with_capacity(2);
+    if mail.can_mark_read {
+        actions.push((Act::MarkRead, words.mark_read.clone()));
+    }
+    if mail.can_archive {
+        actions.push((Act::Archive, words.archive.clone()));
+    } else if mail.can_delete {
+        actions.push((Act::Delete, words.delete.clone()));
+    }
     Alert {
         id: AlertId::Message {
             account_id: mail.account_id,
@@ -1497,7 +1503,7 @@ fn message_alert(mail: &NewMailNotification, words: &FixedWords) -> Alert {
             message_id: Some(mail.message_id),
             event: None,
         },
-        actions: vec![(Act::MarkRead, words.mark_read.clone()), delete],
+        actions,
     }
 }
 
@@ -2353,6 +2359,22 @@ mod tests {
                 (Act::Delete, "Delete".into())
             ]
         );
+        // The buttons do only what the message's folders allow.
+        let buttons = |can_mark_read, can_archive, can_delete| {
+            let mail = NewMailNotification {
+                can_mark_read,
+                can_archive,
+                can_delete,
+                ..mail.clone()
+            };
+            let acts = message_alert(&mail, &words).actions.into_iter();
+            acts.map(|(act, _)| act).collect::<Vec<_>>()
+        };
+        assert_eq!(buttons(true, true, true), [Act::MarkRead, Act::Archive]);
+        assert_eq!(buttons(true, false, false), [Act::MarkRead]);
+        assert_eq!(buttons(false, true, false), [Act::Archive]);
+        assert_eq!(buttons(false, false, true), [Act::Delete]);
+        assert!(buttons(false, false, false).is_empty());
         assert_eq!(
             alert.open,
             Route {

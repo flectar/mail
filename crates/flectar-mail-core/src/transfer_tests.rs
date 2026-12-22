@@ -217,13 +217,13 @@ async fn a_move_to_another_account_keeps_the_message_and_its_state() {
     let receipt = accounts.message(accounts.pop3, "Receipt").await.unwrap();
     let trips = accounts.folder(accounts.local, "Trips").await;
 
-    let started = accounts
+    let transferring = accounts
         .core
         .transfer_mail(ActionTarget::Messages(vec![receipt]), trips, true)
         .await
         .unwrap();
 
-    assert_eq!(started, 1);
+    assert_eq!(transferring.started, 1);
     assert_eq!(
         accounts.report().await,
         TransferReport {
@@ -284,7 +284,7 @@ async fn mail_goes_to_another_account_only_as_both_folders_allow() {
         matches!(refused, Err(CoreError::NotAllowed(ActionKind::Move))),
         "{refused:?}"
     );
-    assert_eq!(transfer(false).await.unwrap(), 1);
+    assert_eq!(transfer(false).await.unwrap().started, 1);
     assert_eq!(
         accounts.report().await,
         TransferReport {
@@ -292,6 +292,58 @@ async fn mail_goes_to_another_account_only_as_both_folders_allow() {
             ..TransferReport::default()
         }
     );
+}
+
+#[tokio::test]
+async fn a_move_to_another_account_leaves_what_a_folder_keeps() {
+    let mut accounts = accounts(tempfile::tempdir().unwrap()).await;
+    let receipt = accounts.message(accounts.pop3, "Receipt").await.unwrap();
+    let itinerary = accounts.message(accounts.pop3, "Itinerary").await;
+    let trips = accounts.folder(accounts.local, "Trips").await;
+    // The receipt is in a second folder, which doesn't let it out.
+    accounts
+        .core
+        .db
+        .write(move |conn| {
+            conn.execute(
+                "INSERT INTO folders (account_id, path, can_remove_mail)
+                 SELECT account_id, 'Keeps', 0 FROM messages WHERE id = ?1",
+                [receipt],
+            )?;
+            conn.execute(
+                "INSERT INTO message_folders (message_id, folder_id)
+                 VALUES (?1, last_insert_rowid())",
+                [receipt],
+            )?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+
+    let both = ActionTarget::Messages(vec![receipt, itinerary.unwrap()]);
+    assert_eq!(
+        accounts
+            .core
+            .transfer_mail(both, trips, true)
+            .await
+            .unwrap(),
+        Transferring {
+            started: 1,
+            refused: vec![receipt],
+        }
+    );
+    assert_eq!(
+        accounts.report().await,
+        TransferReport {
+            moved: 1,
+            ..TransferReport::default()
+        }
+    );
+    assert_eq!(
+        accounts.message(accounts.pop3, "Receipt").await,
+        Some(receipt)
+    );
+    assert_eq!(accounts.message(accounts.pop3, "Itinerary").await, None);
 }
 
 #[tokio::test]
@@ -414,7 +466,8 @@ async fn a_copy_leaves_the_original_and_is_made_once() {
             .core
             .transfer_mail(conversation.clone(), trips, false)
             .await
-            .unwrap(),
+            .unwrap()
+            .started,
         1
     );
     assert_eq!(
@@ -452,7 +505,8 @@ async fn a_copy_leaves_the_original_and_is_made_once() {
             .core
             .transfer_mail(ActionTarget::Messages(vec![receipt]), inbox, true)
             .await
-            .unwrap(),
+            .unwrap()
+            .started,
         0
     );
 }

@@ -22,7 +22,8 @@ use flectar_mail_core::{
     events::{CoreEvent, TransferReport},
     models::{
         Account, AccountConfig, CalendarConnection, CardDavConnection, JmapContacts, ListOrder,
-        MailGrouping, MessageCursor, Settings, ThreadCursor, normalized_workspace_list_pane_width,
+        MailGrouping, MailRights, MessageCursor, RowRights, Settings, ThreadCursor,
+        normalized_workspace_list_pane_width,
     },
 };
 use serde::{Deserialize, Serialize};
@@ -82,6 +83,8 @@ pub(crate) struct WarmStartMessage {
     pub(crate) sender_verification: String,
     #[serde(default)]
     pub(crate) account_uses_labels: bool,
+    #[serde(default)]
+    pub(crate) rights: RowRights,
     // Verification codes come from message bodies, which stay out of this
     // file, and file chips act on attachment ids that a stored body can
     // replace; the list shows both once the mail store answers.
@@ -113,6 +116,7 @@ impl From<&mail::MailMessage> for WarmStartMessage {
             labels: message.labels.clone(),
             sender_verification: message.sender_verification.clone(),
             account_uses_labels: message.account_uses_labels,
+            rights: message.rights,
         }
     }
 }
@@ -172,6 +176,7 @@ impl From<WarmStartMessage> for mail::MailMessage {
             returned_receipts: Vec::new(),
             verification_code: None,
             account_uses_labels: message.account_uses_labels,
+            rights: message.rights,
             first_attachment: None,
             attachment_total: 0,
             detached: false,
@@ -206,6 +211,8 @@ pub(crate) struct WarmStartMailbox {
     pub(crate) can_delete: bool,
     #[serde(default)]
     pub(crate) can_hide: bool,
+    #[serde(default)]
+    pub(crate) mail_rights: MailRights,
     pub(crate) label: String,
     /// Absent for account headings, which are not navigation targets.
     #[serde(default)]
@@ -241,6 +248,7 @@ impl From<&mail::MailboxEntry> for WarmStartMailbox {
             can_rename: mailbox.can_rename,
             can_delete: mailbox.can_delete,
             can_hide: mailbox.can_hide,
+            mail_rights: mailbox.mail_rights,
             label: mailbox.label.clone(),
             scope: mailbox.scope,
             context: mailbox.context.clone(),
@@ -267,6 +275,7 @@ impl From<WarmStartMailbox> for mail::MailboxEntry {
             can_rename: mailbox.can_rename,
             can_delete: mailbox.can_delete,
             can_hide: mailbox.can_hide,
+            mail_rights: mailbox.mail_rights,
             label: mailbox.label,
             scope: mailbox.scope,
             context: mailbox.context,
@@ -1903,6 +1912,7 @@ mod warm_start_tests {
             }),
             attachment_total: 1,
             detached: false,
+            rights: Default::default(),
         }
     }
 
@@ -1927,6 +1937,7 @@ mod warm_start_tests {
             is_account: false,
             spam_trash_overlap: 0,
             count: 3,
+            mail_rights: Default::default(),
         }
     }
 

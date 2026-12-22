@@ -1500,6 +1500,105 @@ fn one_account(messages: &[MessageDetail]) -> Option<i64> {
         .then_some(first)
 }
 
+/// What a call did to its messages, and what the folders of some of them
+/// don't allow, as in a mailbox someone shares to be read.
+#[derive(Default)]
+struct Done {
+    action_ids: Vec<i64>,
+    changed: HashSet<i64>,
+    refusals: Vec<(ActionKind, Vec<i64>)>,
+}
+
+impl Done {
+    /// Do `kind` to the messages `ids`, and return the ones it changed.
+    async fn change(
+        &mut self,
+        core: &Core,
+        kind: ActionKind,
+        ids: &[i64],
+        params: Option<ActionParams>,
+    ) -> Result<Vec<i64>, Failure> {
+        let done = core
+            .perform_action(PerformActionArgs {
+                kind,
+                target: ActionTarget::Messages(ids.to_vec()),
+                params,
+            })
+            .await;
+        let refused = match done {
+            Ok(done) => {
+                self.action_ids.extend(done.action_ids);
+                done.refused
+            }
+            Err(CoreError::NotAllowed(_)) => ids.to_vec(),
+            Err(error) => return Err(error.into()),
+        };
+        let changed = ids
+            .iter()
+            .copied()
+            .filter(|id| !refused.contains(id))
+            .collect::<Vec<_>>();
+        self.changed.extend(&changed);
+        if !refused.is_empty() {
+            self.refusals.push((kind, refused));
+        }
+        Ok(changed)
+    }
+
+    /// The answer to the call about `messages`: `says` tells what was done to
+    /// how many of them, and a line for each change that was refused follows.
+    /// It fails when none of them changed.
+    fn answer(
+        self,
+        messages: &[MessageDetail],
+        says: impl FnOnce(&str) -> String,
+        folder_id: Option<i64>,
+        changes: Changes,
+    ) -> Result<Answer, Failure> {
+        let refused = self
+            .refusals
+            .iter()
+            .flat_map(|(_, ids)| ids)
+            .copied()
+            .collect::<HashSet<_>>();
+        let left = |id: &i64| refused.contains(id) && !self.changed.contains(id);
+        let ids = messages
+            .iter()
+            .map(|message| message.id)
+            .filter(|id| !left(id))
+            .collect::<Vec<_>>();
+        if ids.is_empty()
+            && let Some((kind, _)) = self.refusals.first()
+        {
+            return Err(CoreError::NotAllowed(*kind).into());
+        }
+        let mut text = says(&message_count(ids.len()));
+        for (kind, refused) in &self.refusals {
+            text.push_str(&format!(
+                " This did not work for {}, since {}.",
+                message_count(refused.len()),
+                kind.not_allowed()
+            ));
+        }
+        let mut structured = json!({ "message_ids": ids });
+        if !refused.is_empty() {
+            structured["refused_message_ids"] = messages
+                .iter()
+                .map(|message| message.id)
+                .filter(|id| refused.contains(id))
+                .collect();
+        }
+        Ok(Answer {
+            text,
+            structured,
+            account_id: one_account(messages),
+            folder_id,
+            items: ids.len(),
+            changes,
+        })
+    }
+}
+
 /// "1 message", "3 messages".
 fn message_count(count: usize) -> String {
     match count {
@@ -1545,28 +1644,15 @@ async fn mark_messages(
             }
         }),
     ];
-    let mut action_ids = Vec::new();
+    let mut done = Done::default();
     for kind in kinds.into_iter().flatten() {
-        let done = core
-            .perform_action(PerformActionArgs {
-                kind,
-                target: ActionTarget::Messages(ids.clone()),
-                params: None,
-            })
-            .await?;
-        action_ids.extend(done.action_ids);
+        done.change(core, kind, &ids, None).await?;
     }
-    Ok(Answer {
-        text: format!("Marked {}.", message_count(ids.len())),
-        structured: json!({ "message_ids": ids }),
-        account_id: one_account(&messages),
-        folder_id: None,
-        items: ids.len(),
-        changes: Changes {
-            action_ids,
-            label_changes: Vec::new(),
-        },
-    })
+    let changes = Changes {
+        action_ids: std::mem::take(&mut done.action_ids),
+        label_changes: Vec::new(),
+    };
+    done.answer(&messages, |count| format!("Marked {count}."), None, changes)
 }
 
 async fn move_messages(
@@ -1624,32 +1710,27 @@ async fn move_messages(
         .iter()
         .map(|message| message.id)
         .collect::<Vec<_>>();
-    let done = core
-        .perform_action(PerformActionArgs {
-            kind,
-            target: ActionTarget::Messages(ids.clone()),
-            params: folder.map(|folder| ActionParams {
-                target_folder_id: Some(folder.id),
-                ..Default::default()
-            }),
-        })
-        .await?;
+    let mut done = Done::default();
+    let params = folder.map(|folder| ActionParams {
+        target_folder_id: Some(folder.id),
+        ..Default::default()
+    });
+    done.change(core, kind, &ids, params).await?;
     let place = match (kind, folder) {
         (_, Some(folder)) => folder.display_name.clone(),
         (ActionKind::Archive, _) => "the archive".to_owned(),
         _ => "Trash".to_owned(),
     };
-    Ok(Answer {
-        text: format!("Moved {} to {place}.", message_count(ids.len())),
-        structured: json!({ "message_ids": ids }),
-        account_id: one_account(&messages),
-        folder_id: folder.map(|folder| folder.id),
-        items: ids.len(),
-        changes: Changes {
-            action_ids: done.action_ids,
-            label_changes: Vec::new(),
-        },
-    })
+    let changes = Changes {
+        action_ids: std::mem::take(&mut done.action_ids),
+        label_changes: Vec::new(),
+    };
+    done.answer(
+        &messages,
+        |count| format!("Moved {count} to {place}."),
+        folder.map(|folder| folder.id),
+        changes,
+    )
 }
 
 async fn label_messages(
@@ -1698,6 +1779,7 @@ async fn label_messages(
         .map(|message| message.id)
         .collect::<Vec<_>>();
     // Only messages whose labels change are changed and remembered for undo.
+    let mut done = Done::default();
     let mut label_changes = Vec::new();
     for (label_ids, added) in [(&add, true), (&remove, false)] {
         for &label_id in label_ids {
@@ -1710,37 +1792,33 @@ async fn label_messages(
             if changing.is_empty() {
                 continue;
             }
-            core.perform_action(PerformActionArgs {
-                kind: if added {
-                    ActionKind::AddLabel
-                } else {
-                    ActionKind::RemoveLabel
-                },
-                target: ActionTarget::Messages(changing.clone()),
-                params: Some(ActionParams {
-                    label_id: Some(label_id),
-                    ..Default::default()
-                }),
-            })
-            .await?;
-            label_changes.extend(changing.into_iter().map(|message_id| LabelChange {
+            let kind = if added {
+                ActionKind::AddLabel
+            } else {
+                ActionKind::RemoveLabel
+            };
+            let params = ActionParams {
+                label_id: Some(label_id),
+                ..Default::default()
+            };
+            let changed = done.change(core, kind, &changing, Some(params)).await?;
+            label_changes.extend(changed.into_iter().map(|message_id| LabelChange {
                 message_id,
                 label_id,
                 added,
             }));
         }
     }
-    Ok(Answer {
-        text: format!("Labeled {}.", message_count(ids.len())),
-        structured: json!({ "message_ids": ids }),
-        account_id: one_account(&messages),
-        folder_id: None,
-        items: ids.len(),
-        changes: Changes {
-            action_ids: Vec::new(),
-            label_changes,
-        },
-    })
+    let changes = Changes {
+        action_ids: Vec::new(),
+        label_changes,
+    };
+    done.answer(
+        &messages,
+        |count| format!("Labeled {count}."),
+        None,
+        changes,
+    )
 }
 
 async fn search_contacts(
@@ -2313,6 +2391,7 @@ mod tests {
             can_create_children: true,
             can_rename: true,
             can_delete: true,
+            mail_rights: Default::default(),
         }
     }
 
@@ -2352,6 +2431,55 @@ mod tests {
             ..message("")
         };
         assert!(!scope.shows_message(&elsewhere, &[1]));
+    }
+
+    #[test]
+    fn an_answer_tells_what_the_folders_of_some_messages_kept() {
+        let messages = [1, 2, 3].map(|id| MessageDetail { id, ..message("") });
+        let answer = |changed: &[i64], refusals| {
+            let done = Done {
+                changed: changed.iter().copied().collect(),
+                refusals,
+                ..Done::default()
+            };
+            done.answer(
+                &messages,
+                |count| format!("Marked {count}."),
+                None,
+                Changes::NONE,
+            )
+        };
+        let all = answer(&[1, 2, 3], Vec::new()).ok().unwrap();
+        assert_eq!(all.text, "Marked 3 messages.");
+        assert_eq!(all.structured, json!({ "message_ids": [1, 2, 3] }));
+
+        // The second was marked read but not flagged, and the third neither.
+        let some = answer(
+            &[1, 2],
+            vec![
+                (ActionKind::MarkRead, vec![3]),
+                (ActionKind::Star, vec![2, 3]),
+            ],
+        )
+        .ok()
+        .unwrap();
+        assert_eq!(
+            some.text,
+            "Marked 2 messages. This did not work for 1 message, since the folder does not \
+             allow marking its mail as read or unread. This did not work for 2 messages, since \
+             the folder does not allow starring its mail."
+        );
+        assert_eq!(
+            some.structured,
+            json!({ "message_ids": [1, 2], "refused_message_ids": [2, 3] })
+        );
+        assert_eq!(some.items, 2);
+
+        let none = answer(&[], vec![(ActionKind::Star, vec![1, 2, 3])]);
+        assert!(matches!(
+            none,
+            Err(Failure::Failed(text)) if text.ends_with("the folder does not allow starring its mail")
+        ));
     }
 
     #[test]

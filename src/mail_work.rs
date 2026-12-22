@@ -1,5 +1,6 @@
 //! Bounded database work for interactive mail navigation and mutations.
 use super::*;
+use crate::mail::Acted;
 use flectar_mail_core::models::{ActionKind, ActionParams, CancelledSend, KeptForSending};
 
 #[derive(Clone)]
@@ -68,7 +69,7 @@ struct Asking {
     operations: Vec<(i32, MailTarget, Operation)>,
 }
 
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum Operation {
     Action(String),
     EmptyTrash(Option<i64>),
@@ -191,15 +192,17 @@ impl Operation {
     }
 
     /// Carry it out on each of `targets`. Returns what came of each, in
-    /// their order: the actions it queued, or why it failed.
+    /// their order, or why it failed.
     async fn perform(
         &self,
         core: &CoreMailSource,
         targets: Vec<MailTarget>,
-    ) -> Vec<Result<Vec<i64>, String>> {
+    ) -> Vec<Result<Acted, String>> {
         if let Some((kind, params)) = self.core_action() {
             return core.perform_on_each(kind, targets, params).await;
         }
+        // No folder limits these.
+        let done = |result: Result<(), String>| result.map(|()| Acted::done());
         let mut results = Vec::with_capacity(targets.len());
         for target in targets {
             let result = match self {
@@ -211,12 +214,12 @@ impl Operation {
                     core.transfer_to_folder(target, *folder_id, false).await
                 }
                 Self::Drop(MailDropDestination::Route(tab)) => {
-                    core.route_to_tab(target, tab.clone()).await
+                    done(core.route_to_tab(target, tab.clone()).await)
                 }
-                Self::Snooze(wake_at) => core.snooze(target, *wake_at).await,
+                Self::Snooze(wake_at) => done(core.snooze(target, *wake_at).await),
                 _ => Err("unsupported message action".to_owned()),
             };
-            results.push(result.map(|()| Vec::new()));
+            results.push(result);
         }
         results
     }
@@ -280,6 +283,8 @@ pub(super) struct UndoableBatch {
     /// Whole conversations, rather than single messages.
     pub conversations: bool,
     pub count: usize,
+    /// Some of the mail stays as it was, as its folders allow no such change.
+    pub partly: bool,
 }
 
 struct ActionResult {
@@ -289,7 +294,10 @@ struct ActionResult {
     moved: Vec<i32>,
     /// The actions the batch queued, which Undo takes back.
     action_ids: Vec<i64>,
-    /// Set when every operation was the same undoable one, and all went.
+    /// Some or all of the mail stays as it was, as its folders allow no such
+    /// change.
+    refused: bool,
+    /// Set when every operation was the same undoable one, and none failed.
     undoable: Option<UndoableBatch>,
     error: Option<String>,
     deletion_queued: bool,
@@ -315,6 +323,7 @@ impl ActionResult {
             completed: vec![],
             moved: vec![],
             action_ids: vec![],
+            refused: false,
             undoable: None,
             error: None,
             deletion_queued: false,
@@ -782,6 +791,9 @@ fn report(app: &AppWindow, result: ActionResult) {
             app,
             UiMessage::plain("Send cancelled here, but another of your devices may still send it."),
         ),
+        None if result.refused && result.completed.is_empty() => crate::undo::not_allowed(app),
+        // Undo's notice says it for what can be taken back.
+        None if result.refused && result.undoable.is_none() => crate::undo::partly_allowed(app),
         // What became of it is told once the other account has it.
         None if result.transfer_started == Some(true) => {
             app.set_render_status(UiMessage::plain("Moving mail to the other account…"))
@@ -1008,7 +1020,7 @@ async fn collect_results<F, Fut>(
 ) -> ActionResult
 where
     F: Fn(Vec<MailTarget>, Operation) -> Fut,
-    Fut: std::future::Future<Output = Vec<Result<Vec<i64>, String>>>,
+    Fut: std::future::Future<Output = Vec<Result<Acted, String>>>,
 {
     let undo_kind = operations
         .first()
@@ -1027,6 +1039,7 @@ where
         completed: vec![],
         moved: vec![],
         action_ids: vec![],
+        refused: false,
         undoable: None,
         error: None,
         deletion_queued: false,
@@ -1046,8 +1059,9 @@ where
         for ((id, _, _), done) in alike.iter().zip(done) {
             result.ids.push(*id);
             match done {
-                Ok(action_ids) => {
+                Ok(Acted::Done { action_ids, partly }) => {
                     result.action_ids.extend(action_ids);
+                    result.refused |= partly;
                     result.deletion_queued |= deletion;
                     result.transfer_started = result.transfer_started.or(transfer);
                     result.completed.push(*id);
@@ -1055,6 +1069,8 @@ where
                         result.moved.push(*id);
                     }
                 }
+                // The row stays where it is, and checked.
+                Ok(Acted::NotAllowed) => result.refused = true,
                 Err(error) => {
                     result.error.get_or_insert(error);
                 }
@@ -1066,6 +1082,7 @@ where
             kind,
             conversations,
             count: result.completed.len(),
+            partly: result.refused,
         });
     }
     result
@@ -1122,19 +1139,24 @@ mod tests {
         );
     }
 
+    /// All of it was done, which queued these actions.
+    fn queued_actions(action_ids: Vec<i64>) -> Acted {
+        Acted::Done {
+            action_ids,
+            partly: false,
+        }
+    }
+
     /// Carries out all it is asked and queues nothing.
-    async fn nothing_queued(
-        targets: Vec<MailTarget>,
-        _: Operation,
-    ) -> Vec<Result<Vec<i64>, String>> {
-        vec![Ok(Vec::new()); targets.len()]
+    async fn nothing_queued(targets: Vec<MailTarget>, _: Operation) -> Vec<Result<Acted, String>> {
+        vec![Ok(Acted::done()); targets.len()]
     }
 
     /// Queues an action for each target, with its conversation's id.
-    async fn queued(targets: Vec<MailTarget>, _: Operation) -> Vec<Result<Vec<i64>, String>> {
+    async fn queued(targets: Vec<MailTarget>, _: Operation) -> Vec<Result<Acted, String>> {
         targets
             .iter()
-            .map(|target| Ok(vec![target.thread_id()]))
+            .map(|target| Ok(queued_actions(vec![target.thread_id()])))
             .collect()
     }
 
@@ -1168,7 +1190,7 @@ mod tests {
                         .into_iter()
                         .map(|thread| match thread {
                             102 => Err("database busy".into()),
-                            _ => Ok(vec![thread * 10]),
+                            _ => Ok(queued_actions(vec![thread * 10])),
                         })
                         .collect()
                 }
@@ -1222,6 +1244,7 @@ mod tests {
                 kind: "archive",
                 conversations: true,
                 count: 2,
+                partly: false,
             })
         );
 
@@ -1246,6 +1269,7 @@ mod tests {
                 kind: "move",
                 conversations: false,
                 count: 1,
+                partly: false,
             })
         );
 
@@ -1271,6 +1295,52 @@ mod tests {
         )
         .await;
         assert_eq!(deleted.undoable, None);
+    }
+
+    /// Archives conversations 1, 2 and 3: the folders of the second keep its
+    /// mail, and those of the third keep some of it.
+    #[tokio::test]
+    async fn mail_its_folders_keep_stays_in_the_list_and_checked() {
+        let archive = [1, 2, 3].map(|id| {
+            (
+                i32::try_from(id).unwrap(),
+                MailTarget::Thread(id),
+                Operation::Action("archive".into()),
+            )
+        });
+        let result = collect_results(1, archive.to_vec(), |targets, _| async move {
+            targets
+                .iter()
+                .map(|target| match target.thread_id() {
+                    2 => Ok(Acted::NotAllowed),
+                    id => Ok(Acted::Done {
+                        action_ids: vec![id],
+                        partly: id == 3,
+                    }),
+                })
+                .collect()
+        })
+        .await;
+        assert_eq!(result.ids, vec![1, 2, 3]);
+        assert_eq!(result.completed, vec![1, 3]);
+        assert_eq!(result.moved, vec![1, 3]);
+        assert!(result.refused);
+        assert!(result.error.is_none());
+        assert_eq!(
+            result.undoable,
+            Some(UndoableBatch {
+                kind: "archive",
+                conversations: true,
+                count: 2,
+                partly: true,
+            })
+        );
+
+        let [_, kept, _] = archive;
+        let refused = |_, _| async { vec![Ok(Acted::NotAllowed)] };
+        let result = collect_results(1, vec![kept], refused).await;
+        assert!(result.refused && result.completed.is_empty() && result.moved.is_empty());
+        assert_eq!(result.undoable, None);
     }
 
     #[test]
@@ -1517,6 +1587,57 @@ mod tests {
         assert_eq!(message.key, "Message action failed: {}");
         assert_eq!(message.argument, "database busy");
         assert_eq!(notice.get_action(), "");
+
+        // So does mail that its folders keep as it is. Next to mail that was
+        // archived, which Undo takes back, a second line says so.
+        let archive = |allowed: i64| {
+            let operations = [101, 102].map(|id| {
+                (
+                    i32::try_from(id).unwrap(),
+                    MailTarget::Thread(id),
+                    Operation::Action("archive".into()),
+                )
+            });
+            let result = runtime.block_on(collect_results(
+                0,
+                operations.to_vec(),
+                |targets, _| async move {
+                    let allows = |target: &MailTarget| target.thread_id() <= allowed;
+                    targets
+                        .iter()
+                        .map(|target| match allows(target) {
+                            true => Ok(queued_actions(vec![7])),
+                            false => Ok(Acted::NotAllowed),
+                        })
+                        .collect()
+                },
+            ));
+            report(&app, result);
+            (
+                notice.get_message().key.to_string(),
+                notice.get_note_message().key.to_string(),
+                notice.get_action().to_string(),
+            )
+        };
+        let shows = |message: &str, note: &str, action: &str| {
+            (message.to_owned(), note.to_owned(), action.to_owned())
+        };
+        assert_eq!(
+            archive(101),
+            shows(
+                "{} conversations archived.",
+                "You don't have permission to change some of this mail.",
+                "undo"
+            )
+        );
+        assert_eq!(
+            archive(0),
+            shows("You don't have permission to change this mail.", "", "")
+        );
+        assert_eq!(
+            archive(102),
+            shows("{} conversations archived.", "", "undo")
+        );
     }
 
     /// The user moves a draft that waits in Scheduled on an IMAP account.
@@ -1793,7 +1914,7 @@ mod tests {
                 let gate = worker_gate.clone();
                 async move {
                     gate.acquire().await.unwrap().forget();
-                    vec![Ok(Vec::new())]
+                    vec![Ok(Acted::done())]
                 }
             },
         ));
