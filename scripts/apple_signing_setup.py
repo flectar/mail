@@ -19,10 +19,12 @@ ROOT = Path(__file__).resolve().parent.parent
 TEAM_ID = re.compile(r"[A-Z0-9]{10}")
 KEY_ID = re.compile(r"[A-Z0-9]{10}")
 ISSUER_ID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
-DEVELOPER_ID_CA = "CN=Developer ID Certification Authority,OU=G2,O=Apple Inc.,C=US"
+# RFC 2253 prints a name from its last part to its first, so the country that
+# ends Apple's names comes first here.
+DEVELOPER_ID_CA = "C=US,O=Apple Inc.,OU=G2,CN=Developer ID Certification Authority"
 # The intermediates that issue Apple Distribution certificates
 # (https://www.apple.com/certificateauthority/), as OpenSSL prints them.
-WWDR_CA = re.compile(r"CN=Apple Worldwide Developer Relations Certification Authority,OU=G[3-9],O=Apple Inc\.,C=US")
+WWDR_CA = re.compile(r"C=US,O=Apple Inc\.,OU=G[3-9],CN=Apple Worldwide Developer Relations Certification Authority")
 # Each kind of certificate: the start of its common name and its issuer.
 KINDS = {
     "developer-id": ("Developer ID Application: ", re.compile(re.escape(DEVELOPER_ID_CA))),
