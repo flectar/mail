@@ -70,16 +70,16 @@ msgid ""
 "No calendar server was found for {}. Your provider's help pages give its "
 "address."
 msgstr ""
-"{} のカレンダーサーバーが見つかりませんでした。プロバイダーのヘルプページに"
-"アドレスが記載されています。"
+"{} のカレンダーサーバーが見つかりませんでした。プロバイダーのヘルプページにア"
+"ドレスが記載されています。"
 
 #: ui/account-discovery.slint
 msgid ""
 "No contacts server was found for {}. Your provider's help pages give its "
 "address."
 msgstr ""
-"{} の連絡先サーバーが見つかりませんでした。プロバイダーのヘルプページに"
-"アドレスが記載されています。"
+"{} の連絡先サーバーが見つかりませんでした。プロバイダーのヘルプページにアドレ"
+"スが記載されています。"
 
 #: ui/account-discovery.slint
 msgid ""
@@ -129,6 +129,102 @@ msgstr "{} の独自設定からサーバーアドレスを自動入力しまし
 msgid "I checked this server and trust it"
 msgstr "このサーバーを確認し、信頼します"
 
+#: ui/address-books.slint ui/dialogs/settings-dialog.slint
+msgid "Address books"
+msgstr ""
+
+#: ui/address-books.slint ui/calendars.slint
+#: ui/components/account-mail-preferences.slint ui/components/calendar.slint
+#: ui/components/composer-fields.slint ui/components/email-templates.slint
+#: ui/components/notice-toast.slint ui/components/profile-controls.slint
+#: ui/components/rule-editor.slint ui/components/search-picker.slint
+#: ui/device-sync.slint ui/dialogs/attachment-preview-dialog.slint
+#: ui/dialogs/calendar-details-dialog.slint
+#: ui/dialogs/company-directory-dialog.slint ui/dialogs/compose-dialog.slint
+#: ui/dialogs/import-dialog.slint ui/dialogs/move-dialog.slint
+#: ui/dialogs/rendering-info-dialog.slint ui/dialogs/settings-dialog.slint
+#: ui/dialogs/shortcut-editor.slint ui/dialogs/store-damage-dialog.slint
+#: ui/dialogs/unsubscribe-dialog.slint ui/dialogs/when-dialog.slint
+#: ui/folder-roles.slint ui/folder-visibility.slint ui/shared-mailboxes.slint
+#: ui/views/files-view.slint ui/window-chrome.slint
+msgid "Close"
+msgstr "閉じる"
+
+#: ui/address-books.slint
+msgid ""
+"The address books on this account's server. New contacts go to the default "
+"one, and contacts only in address books that don't sync stay on the server."
+msgstr ""
+
+#: ui/address-books.slint
+#, fuzzy
+#| msgid "Reading the folders…"
+msgid "Reading the address books…"
+msgstr "フォルダーを読み込んでいます…"
+
+#: ui/address-books.slint ui/calendars.slint ui/device-sync.slint
+#: ui/dialogs/settings-dialog.slint ui/folder-visibility.slint
+msgid "Sync"
+msgstr "同期"
+
+#: ui/address-books.slint
+#, fuzzy
+#| msgid "Default"
+msgctxt "address book"
+msgid "Default"
+msgstr "デフォルト"
+
+#: ui/address-books.slint ui/calendars.slint
+#, fuzzy
+#| msgid "Share"
+msgid "Shared"
+msgstr "共有"
+
+#: ui/address-books.slint ui/calendars.slint ui/views/contacts-view.slint
+msgid "Read-only"
+msgstr "読み取り専用"
+
+#: ui/address-books.slint ui/calendars.slint
+#: ui/components/account-calendars.slint ui/folder-visibility.slint
+msgid "Sync {}"
+msgstr "{} を同期"
+
+#: ui/address-books.slint ui/calendars.slint
+#, fuzzy
+#| msgid "Action {}"
+msgid "Actions for {}"
+msgstr "アクション {}"
+
+#: ui/address-books.slint
+#, fuzzy
+#| msgid "New address-book entry"
+msgid "No address books"
+msgstr "新しいアドレス帳エントリ"
+
+#: ui/address-books.slint ui/dialogs/folder-dialog.slint
+#, fuzzy
+#| msgid "New address-book entry"
+msgid "New address book"
+msgstr "新しいアドレス帳エントリ"
+
+#: ui/address-books.slint ui/calendars.slint
+#, fuzzy
+#| msgid "Rename"
+msgid "Rename…"
+msgstr "名前を変更"
+
+#: ui/address-books.slint
+#, fuzzy
+#| msgid "Make default"
+msgctxt "address book"
+msgid "Make default"
+msgstr "デフォルトにする"
+
+#: ui/address-books.slint ui/calendars.slint ui/device-sync.slint
+#: ui/dialogs/settings-dialog.slint ui/views/files-view.slint
+msgid "Delete…"
+msgstr "削除…"
+
 #: ui/ai-summary.slint
 msgid "Answer by AI"
 msgstr "AI による回答"
@@ -162,8 +258,8 @@ msgid "AI settings"
 msgstr "AI 設定"
 
 #: ui/ai-summary.slint ui/components/account-status.slint
-#: ui/dialogs/settings-dialog.slint ui/translation.slint
-#: ui/views/mail-list-pane.slint
+#: ui/dialogs/settings-dialog.slint ui/folder-refusals.slint
+#: ui/translation.slint ui/views/mail-list-pane.slint
 msgid "Try again"
 msgstr "再試行"
 
@@ -216,8 +312,8 @@ msgid ""
 "The server can't be reached. Check the address and that the server is "
 "running."
 msgstr ""
-"サーバーに接続できません。アドレスとサーバーが起動しているか確認してください"
-"。"
+"サーバーに接続できません。アドレスとサーバーが起動しているか確認してくださ"
+"い。"
 
 #: ui/ai.slint ui/translation.slint
 msgid ""
@@ -255,7 +351,7 @@ msgstr ""
 "要約、返信の提案、文章の支援は、選択した AI サーバー（このコンピューター上ま"
 "たはホスト型）から提供されます。これらを使用するまで、何も送信されません。"
 
-#: ui/ai.slint ui/network.slint
+#: ui/ai.slint ui/certificate-trust.slint ui/network.slint
 msgid "Server"
 msgstr "サーバー"
 
@@ -297,7 +393,7 @@ msgstr "API キーを削除"
 msgid "API key, if the server asks for one"
 msgstr "API キー（サーバーが要求する場合）"
 
-#: ui/ai.slint ui/components/account-mail-preferences.slint
+#: ui/ai.slint ui/calendars.slint ui/components/account-mail-preferences.slint
 #: ui/components/composer-actions.slint ui/components/theme-editor.slint
 #: ui/dialogs/calendar-event-dialog.slint ui/dialogs/folder-dialog.slint
 #: ui/dialogs/saved-search-dialog.slint ui/network.slint ui/translation.slint
@@ -345,14 +441,17 @@ msgstr "依頼内容"
 msgid "Make it shorter, keeping what matters."
 msgstr "大事な内容を保ちながら短くする。"
 
-#: ui/ai.slint ui/components/account-mail-preferences.slint
-#: ui/components/composer-actions.slint ui/device-sync.slint
-#: ui/dialogs/settings-dialog.slint ui/link-services.slint ui/translation.slint
+#: ui/ai.slint ui/certificate-trust.slint
+#: ui/components/account-mail-preferences.slint
+#: ui/components/composer-actions.slint ui/components/composer-controls.slint
+#: ui/device-sync.slint ui/dialogs/settings-dialog.slint
+#: ui/dialogs/shortcut-editor.slint ui/link-services.slint ui/translation.slint
 #: ui/views/contacts-view.slint
 msgid "Remove"
 msgstr "削除"
 
-#: ui/ai.slint ui/translation.slint
+#: ui/ai.slint ui/certificate-trust.slint ui/components/composer-controls.slint
+#: ui/translation.slint
 msgid "Remove {}"
 msgstr "{} を削除"
 
@@ -385,7 +484,7 @@ msgstr ""
 "Mail は AI による文章であることを明示します。また、AI が作成した文章は、送信"
 "するまで外部へ送信されません。"
 
-#: ui/app-icon.slint ui/components/composer-actions.slint
+#: ui/app-icon.slint ui/calendars.slint ui/components/composer-actions.slint
 msgid "Orange"
 msgstr "オレンジ"
 
@@ -398,17 +497,17 @@ msgstr "グラファイト"
 msgid "Light"
 msgstr "ライト"
 
-#: ui/app-icon.slint ui/components/composer-actions.slint
+#: ui/app-icon.slint ui/calendars.slint ui/components/composer-actions.slint
 #: ui/views/mail-reading-pane.slint
 msgid "Blue"
 msgstr "青"
 
-#: ui/app-icon.slint ui/components/composer-actions.slint
+#: ui/app-icon.slint ui/calendars.slint ui/components/composer-actions.slint
 #: ui/components/theme-editor.slint ui/views/mail-reading-pane.slint
 msgid "Green"
 msgstr "緑"
 
-#: ui/app-icon.slint ui/components/composer-actions.slint
+#: ui/app-icon.slint ui/calendars.slint ui/components/composer-actions.slint
 #: ui/components/theme-editor.slint ui/views/mail-reading-pane.slint
 msgid "Purple"
 msgstr "紫"
@@ -787,6 +886,12 @@ msgid "(untitled event)"
 msgstr "（無題の予定）"
 
 #: ui/app.slint
+#, fuzzy
+#| msgid "Remove email"
+msgid "Recovered mail"
+msgstr "メールアドレスを削除"
+
+#: ui/app.slint
 msgctxt "title of a collapsible section in a message"
 msgid "Details"
 msgstr "詳細"
@@ -845,9 +950,8 @@ msgstr[0] "{0} と他 {n}人"
 msgid "Open"
 msgstr "開く"
 
-#: ui/app.slint ui/components/rule-editor.slint
-#: ui/dialogs/settings-dialog.slint ui/views/mail-list-pane.slint
-#: ui/views/mail-reading-pane.slint
+#: ui/app.slint ui/components/rule-editor.slint ui/shortcuts.slint
+#: ui/views/mail-list-pane.slint ui/views/mail-reading-pane.slint
 msgid "Mark as read"
 msgstr "既読にする"
 
@@ -862,7 +966,7 @@ msgid_plural "{n} unread conversations"
 msgstr[0] "{n}件の未読スレッド"
 
 #: ui/app.slint ui/components/rule-editor.slint
-#: ui/dialogs/settings-dialog.slint ui/dialogs/unsubscribe-dialog.slint
+#: ui/dialogs/unsubscribe-dialog.slint ui/shortcuts.slint
 #: ui/views/mail-list-pane.slint ui/views/mail-reading-pane.slint
 msgid "Archive"
 msgstr "アーカイブ"
@@ -946,7 +1050,8 @@ msgid "An unexpected interface message occurred."
 msgstr "予期しないインターフェースメッセージが発生しました。"
 
 #: ui/app.slint ui/components/profile-switcher.slint
-#: ui/dialogs/move-dialog.slint ui/dialogs/settings-dialog.slint
+#: ui/components/sidebar.slint ui/dialogs/move-dialog.slint
+#: ui/dialogs/settings-dialog.slint ui/views/contacts-view.slint
 #: ui/views/files-view.slint
 msgid "All accounts"
 msgstr "すべてのアカウント"
@@ -982,8 +1087,8 @@ msgid ""
 "Action {}: this account keeps each message in one folder, so it can't copy "
 "mail."
 msgstr ""
-"アクション {}：このアカウントは各メールを 1つのフォルダーに保持するため、"
-"メールをコピーできません。"
+"アクション {}：このアカウントは各メールを 1つのフォルダーに保持するため、メー"
+"ルをコピーできません。"
 
 #: ui/app.slint
 msgid "Action {}: choose a folder."
@@ -998,8 +1103,8 @@ msgid ""
 "A rule can move mail out of the Inbox only once. Keep one of moving, "
 "archiving, trash and spam."
 msgstr ""
-"受信トレイからメールを出す操作は 1つだけにできます。移動、アーカイブ、ゴミ箱"
-"、迷惑メールのいずれか 1つを残してください。"
+"受信トレイからメールを出す操作は 1つだけにできます。移動、アーカイブ、ゴミ"
+"箱、迷惑メールのいずれか 1つを残してください。"
 
 #: ui/app.slint
 msgid "Could not save the rule: {}"
@@ -1032,7 +1137,8 @@ msgstr "自動削除の設定を保存できませんでした：{}"
 
 #: ui/app.slint
 msgid "Allow Flectar Mail to change Outlook settings in your browser."
-msgstr "ブラウザーで、Flectar Mail による Outlook 設定の変更を許可してください。"
+msgstr ""
+"ブラウザーで、Flectar Mail による Outlook 設定の変更を許可してください。"
 
 #: ui/app.slint
 msgid "Could not run the rules on the server: {}"
@@ -1097,6 +1203,12 @@ msgstr "メールを検索"
 #: ui/app.slint
 msgid "Read a message"
 msgstr "メールを閲覧"
+
+#: ui/app.slint
+#, fuzzy
+#| msgid "Forward as attachment"
+msgid "Saved an attachment"
+msgstr "添付ファイルとして転送"
 
 #: ui/app.slint
 msgid "Read a conversation"
@@ -1202,7 +1314,8 @@ msgstr "~/.cursor/mcp.json の mcpServers に flectar-mail を追加してくだ
 
 #: ui/app.slint
 msgid "Add flectar-mail to the context_servers in Zed's settings.json."
-msgstr "Zed の settings.json の context_servers に flectar-mail を追加してください。"
+msgstr ""
+"Zed の settings.json の context_servers に flectar-mail を追加してください。"
 
 #: ui/app.slint
 msgid ""
@@ -1368,7 +1481,8 @@ msgstr "連絡先の候補設定を保存できませんでした：{}"
 
 #: ui/app.slint
 msgid "Contact storage is still starting. Try again shortly."
-msgstr "連絡先のストレージはまだ起動中です。しばらくしてからもう一度お試しください。"
+msgstr ""
+"連絡先のストレージはまだ起動中です。しばらくしてからもう一度お試しください。"
 
 #: ui/app.slint
 msgid "Cleared {} suggested people."
@@ -1433,6 +1547,12 @@ msgstr "角丸の設定をこのセッション用に更新しました。"
 #: ui/app.slint
 msgid "Could not save the corners: {}"
 msgstr "角丸の設定を保存できませんでした：{}"
+
+#: ui/app.slint
+#, fuzzy
+#| msgid "Could not save the rule: {}"
+msgid "Could not save the look: {}"
+msgstr "ルールを保存できませんでした：{}"
 
 #: ui/app.slint
 #, fuzzy
@@ -1592,7 +1712,8 @@ msgstr "スペルチェックの設定を保存できませんでした：{}"
 
 #: ui/app.slint
 msgid "At most {} tabs can be open. Close a tab to open another."
-msgstr "開けるタブは最大 {}個です。ほかのタブを開くには、タブを 1つ閉じてください。"
+msgstr ""
+"開けるタブは最大 {}個です。ほかのタブを開くには、タブを 1つ閉じてください。"
 
 #: ui/app.slint
 msgid "Mail grouping is active for this session."
@@ -1719,6 +1840,12 @@ msgid "This email link is too long to open."
 msgstr "このメールリンクは長すぎて開けません。"
 
 #: ui/app.slint
+#, fuzzy
+#| msgid "This email link is too long to open."
+msgid "Too many email links are waiting to open."
+msgstr "このメールリンクは長すぎて開けません。"
+
+#: ui/app.slint
 msgid "The email link will open when you close this message."
 msgstr "このメールを閉じると、メールリンクが開きます。"
 
@@ -1775,52 +1902,45 @@ msgid "Message ready."
 msgstr "メールの準備ができました。"
 
 #: ui/app.slint
-msgid "System tray behavior is unavailable in this package."
-msgstr "このパッケージではシステムトレイの動作を利用できません。"
-
-#: ui/app.slint
-msgid "Close-to-tray is active for this session."
-msgstr "閉じてトレイに格納する設定はこのセッション中のみ適用されます。"
+#, fuzzy
+#| msgid "Corners updated for this session."
+msgid "Close behavior updated for this session."
+msgstr "角丸の設定をこのセッション用に更新しました。"
 
 #: ui/app.slint
 msgid "Saving close behavior…"
 msgstr "閉じたときの動作を保存しています…"
 
 #: ui/app.slint
-msgid "Tray icon updated for this session."
-msgstr "トレイアイコンをこのセッション用に更新しました。"
+#, fuzzy
+#| msgid "Tabs preference updated for this session."
+msgid "Icon preference updated for this session."
+msgstr "タブの設定をこのセッション用に更新しました。"
 
 #: ui/app.slint
 msgid "Startup changes require local mail data."
 msgstr "起動設定の変更にはローカルのメールデータが必要です。"
 
 #: ui/app.slint
-msgid "Flectar Mail will show its icon in the system tray."
-msgstr "Flectar Mail のアイコンをシステムトレイに表示するようになりました。"
+#, fuzzy
+#| msgid "Language preference saved."
+msgid "Icon preference saved."
+msgstr "言語設定を保存しました。"
 
 #: ui/app.slint
-msgid "Flectar Mail will no longer show its icon in the system tray."
-msgstr "システムトレイに Flectar Mail のアイコンを表示しなくなりました。"
-
-#: ui/app.slint
-msgid "Could not save tray icon preference: {}"
+#, fuzzy
+#| msgid "Could not save tray icon preference: {}"
+msgid "Could not save icon preference: {}"
 msgstr "トレイアイコンの設定を保存できませんでした：{}"
 
 #: ui/app.slint
-msgid "Flectar Mail will start in the system tray when you sign in."
-msgstr "サインイン時に Flectar Mail がシステムトレイで起動するようになりました。"
-
-#: ui/app.slint
 msgid "Flectar Mail will start in the background when you sign in."
-msgstr "サインイン時に Flectar Mail がバックグラウンドで起動するようになりました。"
+msgstr ""
+"サインイン時に Flectar Mail がバックグラウンドで起動するようになりました。"
 
 #: ui/app.slint
 msgid "Flectar Mail will open its window when you sign in."
 msgstr "サインイン時に Flectar Mail のウィンドウを開くようになりました。"
-
-#: ui/app.slint
-msgid "Closing the window will now keep Flectar Mail in the tray."
-msgstr "ウィンドウを閉じても、Flectar Mail はトレイに残るようになりました。"
 
 #: ui/app.slint
 msgid "Closing the window will now quit Flectar Mail."
@@ -1835,7 +1955,8 @@ msgstr ""
 
 #: ui/app.slint
 msgid "Your desktop did not allow Flectar Mail to run in the background."
-msgstr "デスクトップ環境が Flectar Mail のバックグラウンド実行を許可しませんでした。"
+msgstr ""
+"デスクトップ環境が Flectar Mail のバックグラウンド実行を許可しませんでした。"
 
 #: ui/app.slint
 msgid "Could not save close behavior: {}"
@@ -1851,7 +1972,8 @@ msgstr "Flectar Mail がデフォルトのメールアプリになりました�
 
 #: ui/app.slint
 msgid "Choose Flectar Mail for MAILTO in Windows Settings to finish."
-msgstr "完了するには、Windows 設定で MAILTO に Flectar Mail を選択してください。"
+msgstr ""
+"完了するには、Windows 設定で MAILTO に Flectar Mail を選択してください。"
 
 #: ui/app.slint
 msgid "Windows no longer offers this copy for email links."
@@ -1902,8 +2024,8 @@ msgid ""
 "Mail exported to {}. Some messages could not be found on this device or the "
 "mail server."
 msgstr ""
-"メールを {} にエクスポートしました。一部のメールがこのデバイスまたは"
-"メールサーバーで見つかりませんでした。"
+"メールを {} にエクスポートしました。一部のメールがこのデバイスまたはメール"
+"サーバーで見つかりませんでした。"
 
 #: ui/app.slint
 msgid "Could not export mail: {}"
@@ -1923,7 +2045,8 @@ msgstr "アカウントの順序を保存できませんでした：{}"
 
 #: ui/app.slint
 msgid "Mail history updated. Background sync is adjusting now."
-msgstr "メールの履歴を更新しました。バックグラウンドの同期が調整を行っています。"
+msgstr ""
+"メールの履歴を更新しました。バックグラウンドの同期が調整を行っています。"
 
 #: ui/app.slint
 msgid "Account removed from this device."
@@ -1939,7 +2062,8 @@ msgstr "アカウントを削除しました。メールの更新は再試行さ
 
 #: ui/app.slint
 msgid "Account removed; local cleanup needs a retry: {}"
-msgstr "アカウントを削除しました。ローカルのクリーンアップには再試行が必要です：{}"
+msgstr ""
+"アカウントを削除しました。ローカルのクリーンアップには再試行が必要です：{}"
 
 #: ui/app.slint
 msgid "Could not remove account: {}"
@@ -2036,6 +2160,18 @@ msgid "Could not remove calendar: {}"
 msgstr "カレンダーを削除できませんでした：{}"
 
 #: ui/app.slint
+#, fuzzy
+#| msgid "Calendar sync error: {}"
+msgid "Calendars now sync over JMAP."
+msgstr "カレンダーの同期エラー：{}"
+
+#: ui/app.slint
+#, fuzzy
+#| msgid "Could not load calendar: {}"
+msgid "Could not switch calendars to JMAP: {}"
+msgstr "カレンダーを読み込めませんでした：{}"
+
+#: ui/app.slint
 msgid "CardDAV connected and initial sync started."
 msgstr "CardDAV に接続し、初期同期を開始しました。"
 
@@ -2048,6 +2184,28 @@ msgid "Authorize contacts access in your browser."
 msgstr "ブラウザーで連絡先へのアクセスを承認してください。"
 
 #: ui/app.slint
+#, fuzzy
+#| msgid "Calendar sync enabled."
+msgid "Company directory search enabled."
+msgstr "カレンダーの同期を有効にしました。"
+
+#: ui/app.slint
+msgid "Company directory search turned off."
+msgstr ""
+
+#: ui/app.slint
+#, fuzzy
+#| msgid "Google Contacts connected and initial sync started."
+msgid "Outlook Contacts connected and initial sync started."
+msgstr "Google の連絡先に接続し、初期同期を開始しました。"
+
+#: ui/app.slint ui/dialogs/settings-dialog.slint
+#, fuzzy
+#| msgid "Could not connect Google Contacts: {}"
+msgid "Could not connect Outlook Contacts: {}"
+msgstr "Google の連絡先に接続できませんでした：{}"
+
+#: ui/app.slint
 msgid "Google Contacts connected and initial sync started."
 msgstr "Google の連絡先に接続し、初期同期を開始しました。"
 
@@ -2056,24 +2214,164 @@ msgid "Could not connect Google Contacts: {}"
 msgstr "Google の連絡先に接続できませんでした：{}"
 
 #: ui/app.slint
-msgid "CardDAV sync enabled."
-msgstr "CardDAV の同期を有効にしました。"
+#, fuzzy
+#| msgid "Calendar sync enabled."
+msgid "Contacts sync enabled."
+msgstr "カレンダーの同期を有効にしました。"
 
 #: ui/app.slint
-msgid "CardDAV sync paused."
-msgstr "CardDAV の同期を一時停止しました。"
+#, fuzzy
+#| msgid "Calendar sync paused."
+msgid "Contacts sync paused."
+msgstr "カレンダーの同期を一時停止しました。"
 
 #: ui/app.slint
-msgid "Could not update CardDAV sync: {}"
-msgstr "CardDAV の同期を更新できませんでした：{}"
+#, fuzzy
+#| msgid "Could not update calendar sync: {}"
+msgid "Could not update contacts sync: {}"
+msgstr "カレンダーの同期を更新できませんでした：{}"
 
 #: ui/app.slint
-msgid "CardDAV disconnected."
+#, fuzzy
+#| msgid "CardDAV disconnected."
+msgid "Contacts disconnected."
 msgstr "CardDAV の接続を解除しました。"
 
 #: ui/app.slint
-msgid "Could not disconnect CardDAV: {}"
-msgstr "CardDAV の接続を解除できませんでした：{}"
+#, fuzzy
+#| msgid "Could not import contacts: {}"
+msgid "Could not disconnect contacts: {}"
+msgstr "連絡先をインポートできませんでした：{}"
+
+#: ui/app.slint
+#, fuzzy
+#| msgid "Calendar sync enabled."
+msgid "JMAP contacts sync enabled."
+msgstr "カレンダーの同期を有効にしました。"
+
+#: ui/app.slint
+#, fuzzy
+#| msgid "Calendar sync paused."
+msgid "JMAP contacts sync paused."
+msgstr "カレンダーの同期を一時停止しました。"
+
+#: ui/app.slint
+#, fuzzy
+#| msgid "Could not update calendar sync: {}"
+msgid "Could not update JMAP contacts sync: {}"
+msgstr "カレンダーの同期を更新できませんでした：{}"
+
+#: ui/app.slint
+#, fuzzy
+#| msgid "Contacts sync error: {}"
+msgid "Contacts now sync over JMAP."
+msgstr "連絡先の同期エラー：{}"
+
+#: ui/app.slint
+#, fuzzy
+#| msgid "Could not import contacts: {}"
+msgid "Could not switch contacts to JMAP: {}"
+msgstr "連絡先をインポートできませんでした：{}"
+
+#: ui/app.slint
+#, fuzzy
+#| msgid "Could not read the folders: {}"
+msgid "Could not read the address books: {}"
+msgstr "フォルダーを読み込めませんでした：{}"
+
+#: ui/app.slint
+#, fuzzy
+#| msgid "Could not take the message back: {}"
+msgid "Could not create the address book: {}"
+msgstr "メールの送信を取り消せませんでした：{}"
+
+#: ui/app.slint
+#, fuzzy
+#| msgid "Could not take the message back: {}"
+msgid "Could not rename the address book: {}"
+msgstr "メールの送信を取り消せませんでした：{}"
+
+#: ui/app.slint
+#, fuzzy
+#| msgid "Could not delete the rule: {}"
+msgid "Could not delete the address book: {}"
+msgstr "ルールを削除できませんでした：{}"
+
+#: ui/app.slint
+#, fuzzy
+#| msgid "Could not use that browser address: {}"
+msgid "Could not sync the address book: {}"
+msgstr "そのブラウザーアドレスは利用できません：{}"
+
+#: ui/app.slint
+#, fuzzy
+#| msgid "Could not use that browser address: {}"
+msgid "Could not stop syncing the address book: {}"
+msgstr "そのブラウザーアドレスは利用できません：{}"
+
+#: ui/app.slint
+#, fuzzy
+#| msgid "Could not save the order of this list: {}"
+msgid "Could not make the address book the default: {}"
+msgstr "このリストの順序を保存できませんでした：{}"
+
+#: ui/app.slint
+msgid "The server kept its default address book."
+msgstr ""
+
+#: ui/app.slint
+#, fuzzy
+#| msgid "Could not read the folders: {}"
+msgid "Could not read the calendars: {}"
+msgstr "フォルダーを読み込めませんでした：{}"
+
+#: ui/app.slint
+#, fuzzy
+#| msgid "Could not remove calendar: {}"
+msgid "Could not create the calendar: {}"
+msgstr "カレンダーを削除できませんでした：{}"
+
+#: ui/app.slint
+#, fuzzy
+#| msgid "Could not remove calendar: {}"
+msgid "Could not rename the calendar: {}"
+msgstr "カレンダーを削除できませんでした：{}"
+
+#: ui/app.slint
+#, fuzzy
+#| msgid "Could not change the folder: {}"
+msgid "Could not change the calendar's color: {}"
+msgstr "フォルダーを変更できませんでした：{}"
+
+#: ui/app.slint
+#, fuzzy
+#| msgid "Could not delete the rule: {}"
+msgid "Could not delete the calendar: {}"
+msgstr "ルールを削除できませんでした：{}"
+
+#: ui/app.slint
+#, fuzzy
+#| msgid "Could not connect calendar: {}"
+msgid "Could not sync the calendar: {}"
+msgstr "カレンダーに接続できませんでした：{}"
+
+#: ui/app.slint
+#, fuzzy
+#| msgid "Could not connect calendar: {}"
+msgid "Could not stop syncing the calendar: {}"
+msgstr "カレンダーに接続できませんでした：{}"
+
+#: ui/app.slint
+#, fuzzy
+#| msgid "Could not update calendar sync: {}"
+msgid "Could not make the calendar the default: {}"
+msgstr "カレンダーの同期を更新できませんでした：{}"
+
+#: ui/app.slint
+#, fuzzy
+#| msgid "The server is ready."
+msgid "The server kept its default calendar."
+msgstr "サーバーの準備ができました。"
 
 #: ui/app.slint
 msgid "Updating download settings…"
@@ -2125,7 +2423,8 @@ msgid "Enter the shared mailbox's email address."
 msgstr ""
 
 #: ui/app.slint
-msgid "Only work or school Outlook accounts open shared mailboxes."
+msgid ""
+"Only work or school Outlook accounts and JMAP accounts open shared mailboxes."
 msgstr ""
 
 #: ui/app.slint
@@ -2165,6 +2464,29 @@ msgstr ""
 #| msgid "Could not add the event: {}"
 msgid "Could not add the shared mailbox: {}"
 msgstr "予定を追加できませんでした：{}"
+
+#: ui/app.slint
+#, fuzzy
+#| msgid ""
+#| "The server can't be reached. Check the address and that the server is "
+#| "running."
+msgid ""
+"The server doesn't share a mailbox at {} with {}. Check the address, or ask "
+"the server's administrator to share it."
+msgstr ""
+"サーバーに接続できません。アドレスとサーバーが起動しているか確認してくださ"
+"い。"
+
+#: ui/app.slint
+msgid ""
+"The server doesn't share a mailbox at {} with this account. It shares {}."
+msgstr ""
+
+#: ui/app.slint
+msgid ""
+"The server shares {} with this account but doesn't let it send from that "
+"mailbox. Ask the server's administrator to allow sending from it."
+msgstr ""
 
 #: ui/app.slint
 msgid "Connect an account before creating a backup."
@@ -2316,7 +2638,7 @@ msgstr "カレンダー"
 msgid "Choose a calendar before saving."
 msgstr "カレンダーの詳細を閉じる"
 
-#: ui/app.slint
+#: ui/app.slint ui/components/composer-controls.slint
 #, fuzzy
 #| msgid "Copy name and email address"
 msgid "“{}” is not an email address."
@@ -2445,8 +2767,8 @@ msgid ""
 "The AI server's address in Settings has to start with https://, or with "
 "http://localhost for a server on this computer."
 msgstr ""
-"設定の AI サーバーアドレスは https:// で始まる必要があります。この"
-"コンピューター上のサーバーの場合は http://localhost で始められます。"
+"設定の AI サーバーアドレスは https:// で始まる必要があります。このコンピュー"
+"ター上のサーバーの場合は http://localhost で始められます。"
 
 #: ui/app.slint
 msgid "The AI server didn't accept the key in Settings."
@@ -2498,7 +2820,8 @@ msgstr "予定のタイトル"
 
 #: ui/app.slint
 msgid "This event changed since you opened it. Open it again to edit it."
-msgstr "この予定は開いた後に変更されました。編集するにはもう一度開いてください。"
+msgstr ""
+"この予定は開いた後に変更されました。編集するにはもう一度開いてください。"
 
 #: ui/app.slint
 msgid "Could not save event: {}"
@@ -2541,6 +2864,12 @@ msgid ""
 msgstr ""
 "ローカルのメールボックスを開けませんでした。アカウント操作は開始されていませ"
 "ん。再試行するか、診断情報をコピーしてサポートに問い合わせてください。"
+
+#: ui/app.slint
+msgid ""
+"The mail database on this device is damaged. Mail on your mail servers is "
+"not affected. A repair keeps everything the database holds."
+msgstr ""
 
 #: ui/app.slint
 msgid "Local storage startup failed."
@@ -2754,7 +3083,8 @@ msgstr "同期に失敗しました：{}"
 
 #: ui/app.slint
 msgid "Local mail data is unavailable; preview data is read-only."
-msgstr "ローカルのメールデータを利用できません。プレビューデータは読み取り専用です。"
+msgstr ""
+"ローカルのメールデータを利用できません。プレビューデータは読み取り専用です。"
 
 #: ui/app.slint
 msgid "Synchronizing accounts…"
@@ -2860,8 +3190,8 @@ msgid ""
 "A scheduled message stays where it is until it's sent. Cancel send to move "
 "it."
 msgstr ""
-"送信予約されたメールは送信されるまでその場に残ります。移動するには送信を"
-"キャンセルしてください。"
+"送信予約されたメールは送信されるまでその場に残ります。移動するには送信をキャ"
+"ンセルしてください。"
 
 #: ui/app.slint
 msgid "A message that is being sent can't be moved."
@@ -2910,7 +3240,8 @@ msgstr "元のメールのファイルを添付できませんでした：{}"
 
 #: ui/app.slint
 msgid "Some of the original's files are over the 25 MB limit for attachments."
-msgstr "元のメールのファイルの一部が添付ファイルの 25 MB の上限を超えています。"
+msgstr ""
+"元のメールのファイルの一部が添付ファイルの 25 MB の上限を超えています。"
 
 #: ui/app.slint
 msgid "Could not copy mail: {}"
@@ -3107,7 +3438,8 @@ msgstr "フォルダーを削除できませんでした：{}"
 
 #: ui/app.slint
 msgid "Folder hidden. Show it again in Settings → Accounts."
-msgstr "フォルダーを非表示にしました。「設定」→「アカウント」から再表示できます。"
+msgstr ""
+"フォルダーを非表示にしました。「設定」→「アカウント」から再表示できます。"
 
 #: ui/app.slint
 msgid "Could not hide folder: {}"
@@ -3274,8 +3606,8 @@ msgid ""
 "Attachments added: {}. Skipped: {} (duplicate, unreadable, or over the 25 MB "
 "total limit)."
 msgstr ""
-"追加された添付ファイル：{}。スキップ：{}（重複、読み取れない、または合計 25 "
-"MB の上限を超えています）。"
+"追加された添付ファイル：{}。スキップ：{}（重複、読み取れない、または合計 "
+"25 MB の上限を超えています）。"
 
 #: ui/app.slint
 msgid "Attachment removed."
@@ -3382,6 +3714,30 @@ msgid "Message was not sent: {} Your draft is preserved."
 msgstr "メールは送信されませんでした：{} 下書きは保存されています。"
 
 #: ui/app.slint
+msgid ""
+"Microsoft blocked SMTP for {}. Allow Flectar Mail to send queued messages "
+"through Microsoft Graph?"
+msgstr ""
+
+#: ui/app.slint
+msgid ""
+"Large attachments from {} need a draft in Microsoft 365. Allow Flectar Mail "
+"to read, write and send mail?"
+msgstr ""
+
+#: ui/app.slint
+#, fuzzy
+#| msgid "Finish signing in in your browser."
+msgid "Finish signing in to {} in your browser to send your queued mail."
+msgstr "ブラウザーでサインインを完了してください。"
+
+#: ui/app.slint
+msgid ""
+"Microsoft did not grant permission for {}. Try again or contact your "
+"administrator."
+msgstr ""
+
+#: ui/app.slint
 msgid "Draft saved locally (#{})."
 msgstr "下書きをローカルに保存しました（#{}）。"
 
@@ -3444,7 +3800,8 @@ msgstr "リンクでファイルを共有"
 
 #: ui/app.slint
 msgid "Connect a storage service in Settings to send files by link."
-msgstr "リンクでファイルを送るには、設定でストレージサービスを接続してください。"
+msgstr ""
+"リンクでファイルを送るには、設定でストレージサービスを接続してください。"
 
 #: ui/app.slint
 msgid "{} asks for the password {}. Pass it on another way."
@@ -3554,13 +3911,24 @@ msgstr ""
 #| "address."
 msgid "No Exchange server was found for {}. Enter its server address."
 msgstr ""
-"{} のカレンダーサーバーが見つかりませんでした。プロバイダーのヘルプページに"
-"アドレスが記載されています。"
+"{} のカレンダーサーバーが見つかりませんでした。プロバイダーのヘルプページにア"
+"ドレスが記載されています。"
 
 #: ui/app.slint
 msgid ""
 "Autodiscover signs in with your password. Enter it to find the Exchange "
 "server."
+msgstr ""
+
+#: ui/app.slint
+msgid "Finding your organization's sign-in page…"
+msgstr ""
+
+#: ui/app.slint
+msgid ""
+"Complete sign-in in your browser, or choose Cancel here. If the sign-in page "
+"shows an error, your organization's administrator may need to set up Flectar "
+"Mail first."
 msgstr ""
 
 #: ui/app.slint
@@ -3604,8 +3972,8 @@ msgid ""
 "Another browser authorization is already in progress; finish it or choose "
 "Cancel."
 msgstr ""
-"別のブラウザー認証が進行中です。完了するか、「キャンセル」を選択してください"
-"。"
+"別のブラウザー認証が進行中です。完了するか、「キャンセル」を選択してくださ"
+"い。"
 
 #: ui/app.slint
 msgid "{n} account"
@@ -3621,8 +3989,8 @@ msgid ""
 "POP3 accounts can't have automatic replies from Flectar Mail. Your "
 "provider's webmail may offer them."
 msgstr ""
-"POP3 アカウントでは、Flectar Mail による自動返信は利用できません。"
-"プロバイダーのウェブメールで提供されている場合があります。"
+"POP3 アカウントでは、Flectar Mail による自動返信は利用できません。プロバイ"
+"ダーのウェブメールで提供されている場合があります。"
 
 #: ui/app.slint
 msgid ""
@@ -3654,7 +4022,8 @@ msgstr "Outlook は、自動返信が有効な間、各差出人に 1回だけ�
 #: ui/app.slint
 msgid ""
 "Your server answers each sender once every few days, and never mailing lists."
-msgstr "サーバーは各差出人に数日ごとに 1回返信し、メーリングリストには返信しません。"
+msgstr ""
+"サーバーは各差出人に数日ごとに 1回返信し、メーリングリストには返信しません。"
 
 #: ui/app.slint
 msgid ""
@@ -3721,7 +4090,7 @@ msgstr "保存しました。"
 msgid "Could not save automatic replies: {}"
 msgstr "自動返信を保存できませんでした：{}"
 
-#: ui/app.slint ui/dialogs/settings-dialog.slint ui/views/onboarding-view.slint
+#: ui/app.slint ui/dialogs/settings-dialog.slint
 msgid "Add app keys in Sign-in settings to enable this provider."
 msgstr ""
 "このプロバイダーを有効にするには、サインイン設定でアプリキーを追加してくださ"
@@ -3739,7 +4108,8 @@ msgstr "Gmail または Outlook の OAuth を選択してください。"
 
 #: ui/app.slint
 msgid "Complete sign-in in your browser, or choose Cancel here."
-msgstr "ブラウザーでサインインを完了するか、ここで「キャンセル」を選択してください。"
+msgstr ""
+"ブラウザーでサインインを完了するか、ここで「キャンセル」を選択してください。"
 
 #: ui/app.slint
 msgid "Cancelling browser sign-in…"
@@ -3797,6 +4167,280 @@ msgstr "メールを既読にできませんでした：{}"
 msgid "Loading message…"
 msgstr "メールを読み込んでいます…"
 
+#: ui/app.slint
+#, fuzzy
+#| msgid "Uploading… {}%"
+msgctxt "a file's transfer, then how much of it is done"
+msgid "Uploading · {} of {}"
+msgstr "アップロードしています… {}%"
+
+#: ui/app.slint
+#, fuzzy
+#| msgid "Uploading… {}%"
+msgctxt "a file's transfer, then how much of it is done"
+msgid "Uploading · {}"
+msgstr "アップロードしています… {}%"
+
+#: ui/app.slint
+#, fuzzy
+#| msgid "Download {}"
+msgctxt "a file's transfer, then how much of it is done"
+msgid "Downloading · {} of {}"
+msgstr "{} をダウンロード"
+
+#: ui/app.slint
+#, fuzzy
+#| msgid "Download {}"
+msgctxt "a file's transfer, then how much of it is done"
+msgid "Downloading · {}"
+msgstr "{} をダウンロード"
+
+#: ui/app.slint
+#, fuzzy
+#| msgid "One message · {1} of {2}"
+#| msgid_plural "{0} messages · {1} of {2}"
+msgctxt "a file's transfer, then how much of it is done"
+msgid "Copying · {} of {}"
+msgstr "{0}件のメール・{1} / {2}"
+
+#: ui/app.slint
+#, fuzzy
+#| msgid "Now · {}"
+msgctxt "a file's transfer, then how much of it is done"
+msgid "Copying · {}"
+msgstr "現在・{}"
+
+#: ui/app.slint
+#, fuzzy
+#| msgid "One message · {1} of {2}"
+#| msgid_plural "{0} messages · {1} of {2}"
+msgctxt "a file's transfer, then how much of it is done"
+msgid "Working · {} of {}"
+msgstr "{0}件のメール・{1} / {2}"
+
+#: ui/app.slint
+#, fuzzy
+#| msgid "Now · {}"
+msgctxt "a file's transfer, then how much of it is done"
+msgid "Working · {}"
+msgstr "現在・{}"
+
+#: ui/app.slint
+#, fuzzy
+#| msgid "Attachments from synchronized messages will appear here."
+msgid "{n} attachment · synchronized mail"
+msgid_plural "{n} attachments · synchronized mail"
+msgstr[0] "同期したメールの添付ファイルがここに表示されます。"
+
+#: ui/app.slint
+#, fuzzy
+#| msgid "Enter a new name for this folder."
+msgid "{n} item · search covers this folder"
+msgid_plural "{n} items · search covers this folder"
+msgstr[0] "このフォルダーの新しい名前を入力してください。"
+
+#: ui/app.slint
+#, fuzzy
+#| msgid "{n} minute"
+#| msgid_plural "{n} minutes"
+msgid "{n} item"
+msgid_plural "{n} items"
+msgstr[0] "{n}分"
+
+#: ui/app.slint
+msgid "Queued operation #{}. Reconnect and review it in Transfers."
+msgstr ""
+
+#: ui/app.slint
+msgid ""
+"Indexed {n} cached text attachment. Text, JSON and XML up to 1 MiB are "
+"supported; other formats remain searchable by metadata."
+msgid_plural ""
+"Indexed {n} cached text attachments. Text, JSON and XML up to 1 MiB are "
+"supported; other formats remain searchable by metadata."
+msgstr[0] ""
+
+#: ui/app.slint
+msgid "Offline copy may now be removed when cache space is needed."
+msgstr ""
+
+#: ui/app.slint
+msgid "File is available offline."
+msgstr ""
+
+#: ui/app.slint
+#, fuzzy
+#| msgid "Until downloaded"
+msgid "File downloaded."
+msgstr "ダウンロードするまで"
+
+#: ui/app.slint
+msgid "Export cancelled; the cached file is still available."
+msgstr ""
+
+#: ui/app.slint
+#, fuzzy
+#| msgid "Until downloaded"
+msgid "File uploaded."
+msgstr "ダウンロードするまで"
+
+#: ui/app.slint
+#, fuzzy
+#| msgid "This event was cancelled"
+msgid "File selection cancelled."
+msgstr "この予定はキャンセルされました"
+
+#: ui/app.slint
+msgid "File copied to the selected storage space."
+msgstr ""
+
+#: ui/app.slint
+#, fuzzy
+#| msgid "Label updated."
+msgid "File updated."
+msgstr "ラベルを更新しました。"
+
+#: ui/app.slint
+msgid ""
+"Cancelled. Refresh storage before retrying; a server change may have "
+"completed."
+msgstr ""
+
+#: ui/app.slint
+#, fuzzy
+#| msgid "Contact storage is still starting. Try again shortly."
+msgid "Mail is still starting. Try again shortly."
+msgstr ""
+"連絡先のストレージはまだ起動中です。しばらくしてからもう一度お試しください。"
+
+#: ui/app.slint
+msgid "Enter file sizes as whole bytes between 0 and 4294967295."
+msgstr ""
+
+#: ui/app.slint
+msgid "This file is too large to preview. Download it to view locally."
+msgstr ""
+
+#: ui/app.slint
+msgid "This image is too large to preview. Download it to view locally."
+msgstr ""
+
+#: ui/app.slint
+msgid ""
+"Preview is available for PDF, images and text files. Download this file to "
+"view it in a local application."
+msgstr ""
+
+#: ui/app.slint
+#, fuzzy
+#| msgid "New mail notifications"
+msgid "No sharing notifications."
+msgstr "新着メールの通知"
+
+#: ui/app.slint
+#, fuzzy
+#| msgid "Accessed"
+msgctxt "a change to who may use a shared file"
+msgid "Access removed"
+msgstr "アクセス日時"
+
+#: ui/app.slint
+#, fuzzy
+#| msgid "Server mail settings updated."
+msgctxt "a change to who may use a shared file"
+msgid "Permissions updated"
+msgstr "サーバーのメール設定を更新しました。"
+
+#: ui/app.slint
+#, fuzzy
+#| msgid "Available labels"
+msgctxt "an email attachment in Files"
+msgid "Available offline"
+msgstr "利用可能なラベル"
+
+#: ui/app.slint
+#, fuzzy
+#| msgid "Download location"
+msgctxt "an email attachment in Files"
+msgid "Downloads on demand"
+msgstr "ダウンロード先"
+
+#: ui/app.slint
+#, fuzzy
+#| msgid "Created"
+msgctxt "a stored file's details, then a date"
+msgid "Created: {}"
+msgstr "作成日時"
+
+#: ui/app.slint
+#, fuzzy
+#| msgid "Modified"
+msgctxt "a stored file's details, then a date"
+msgid "Modified: {}"
+msgstr "更新日時"
+
+#: ui/app.slint
+#, fuzzy
+#| msgid "Accessed"
+msgctxt "a stored file's details, then a date"
+msgid "Accessed: {}"
+msgstr "アクセス日時"
+
+#: ui/app.slint
+#, fuzzy
+#| msgid "Profile: {}"
+msgctxt ""
+"a stored file's details, then the folder's role on the server, such as trash"
+msgid "Role: {}"
+msgstr "プロファイル：{}"
+
+#: ui/app.slint
+#, fuzzy
+#| msgid "Executable"
+msgctxt "a stored file's details"
+msgid "Executable: Yes"
+msgstr "実行可能"
+
+#: ui/app.slint
+#, fuzzy
+#| msgid "Executable"
+msgctxt "a stored file's details"
+msgid "Executable: No"
+msgstr "実行可能"
+
+#: ui/app.slint
+#, fuzzy
+#| msgid "Subscribe"
+msgctxt "a stored file's details"
+msgid "Subscribed: Yes"
+msgstr "登録する"
+
+#: ui/app.slint
+#, fuzzy
+#| msgid "Subscribe"
+msgctxt "a stored file's details"
+msgid "Subscribed: No"
+msgstr "登録する"
+
+#: ui/app.slint
+#, fuzzy
+#| msgid "Sharing…"
+msgctxt "a stored file's details, before who it is shared with"
+msgid "Sharing:"
+msgstr "共有…"
+
+#: ui/app.slint
+msgctxt "a stored file's details"
+msgid "No sharing details returned"
+msgstr ""
+
+#: ui/app.slint
+#, fuzzy
+#| msgid "File properties"
+msgctxt "a stored file's details, before the properties its server keeps"
+msgid "WebDAV properties:"
+msgstr "ファイルのプロパティ"
+
 #: ui/app.slint ui/components/workspace-navigation.slint
 #: ui/dialogs/settings-dialog.slint ui/tray.slint
 #: ui/views/onboarding-view.slint
@@ -3806,6 +4450,30 @@ msgstr "Flectar Mail"
 #: ui/app.slint
 msgid "Global Labels (local only)"
 msgstr "グローバルラベル（ローカルのみ）"
+
+#. order is the one `src/shortcuts.rs` lists them in.
+#: ui/app.slint ui/components/tab-overview.slint
+#: ui/components/workspace-navigation.slint ui/dialogs/settings-dialog.slint
+msgid "Mail"
+msgstr "メール"
+
+#: ui/app.slint ui/components/tab-overview.slint
+#: ui/components/workspace-navigation.slint ui/dialogs/settings-dialog.slint
+#: ui/views/files-view.slint
+msgid "Files"
+msgstr "ファイル"
+
+#: ui/app.slint ui/components/tab-overview.slint
+#: ui/components/workspace-navigation.slint ui/dialogs/settings-dialog.slint
+#: ui/views/contacts-view.slint
+msgid "Contacts"
+msgstr "アドレス帳"
+
+#: ui/app.slint ui/auto-replies.slint ui/components/sidebar-controls.slint
+#: ui/components/tab-overview.slint ui/components/workspace-navigation.slint
+#: ui/dialogs/settings-dialog.slint ui/translation.slint
+msgid "Settings"
+msgstr "設定"
 
 #: ui/app.slint
 msgid "Drop to start a new message"
@@ -3861,8 +4529,8 @@ msgstr "ゴミ箱に移動しますか？"
 #: ui/app.slint
 msgid "This message is scheduled to send. Moving it to Trash cancels the send."
 msgstr ""
-"このメールは送信予約されています。ゴミ箱に移動すると送信がキャンセルされます"
-"。"
+"このメールは送信予約されています。ゴミ箱に移動すると送信がキャンセルされま"
+"す。"
 
 #: ui/app.slint
 msgid ""
@@ -3872,8 +4540,8 @@ msgid_plural ""
 "This conversation has {n} scheduled messages. Moving it to Trash cancels "
 "their sends."
 msgstr[0] ""
-"このスレッドには {n}件の予約メールがあります。ゴミ箱に移動すると送信が"
-"キャンセルされます。"
+"このスレッドには {n}件の予約メールがあります。ゴミ箱に移動すると送信がキャン"
+"セルされます。"
 
 #: ui/app.slint
 msgid ""
@@ -4002,8 +4670,77 @@ msgid "Mailbox startup failed"
 msgstr "メールボックスの起動に失敗しました"
 
 #: ui/app.slint
+#, fuzzy
+#| msgid "Start syncing"
+msgid "Starting over"
+msgstr "同期を開始"
+
+#: ui/app.slint ui/dialogs/store-damage-dialog.slint
+msgid "Repairing the mail database"
+msgstr ""
+
+#: ui/app.slint
 msgid "Flectar Mail could not open local storage"
 msgstr "Flectar Mail はローカルストレージを開けませんでした"
+
+#: ui/app.slint
+msgid ""
+"Flectar Mail is making a new mail database from what it can read of the "
+"damaged one. Keep the app open until it is done."
+msgstr ""
+
+#: ui/app.slint
+msgid ""
+"Flectar Mail is rebuilding the mail database from everything it holds. Keep "
+"the app open until it is done."
+msgstr ""
+
+#: ui/app.slint
+msgid ""
+"Something else on this device has the mail database open, so Flectar Mail "
+"did not start over. Close other apps that use Flectar Mail's data, then "
+"start over again."
+msgstr ""
+
+#: ui/app.slint
+msgid ""
+"Starting over writes a new mail database before it replaces the damaged one, "
+"and this device has no room for it. Free up space on this device, then start "
+"over again."
+msgstr ""
+
+#: ui/app.slint
+msgid ""
+"Something stopped Flectar Mail from starting over. The mail database is as "
+"it was. Copy the diagnostics for support."
+msgstr ""
+
+#: ui/app.slint
+msgid ""
+"Part of the mail database cannot be read, and a repair would lose what is in "
+"it. Flectar Mail left the database as it is. Mail on your mail servers is "
+"not affected. Starting over makes a new database from what can still be read."
+msgstr ""
+
+#: ui/app.slint
+msgid ""
+"Something else on this device has the mail database open, so Flectar Mail "
+"did not repair it. Close other apps that use Flectar Mail's data, then "
+"repair again."
+msgstr ""
+
+#: ui/app.slint
+msgid ""
+"A repair writes a new copy of the mail database before it replaces the "
+"damaged one, and this device has no room for it. Free up space on this "
+"device, then repair again."
+msgstr ""
+
+#: ui/app.slint
+msgid ""
+"Something stopped the repair. Flectar Mail left the mail database as it is. "
+"Copy the diagnostics for support."
+msgstr ""
 
 #: ui/app.slint
 msgid "Diagnostic ID: {}"
@@ -4013,11 +4750,26 @@ msgstr "診断 ID：{}"
 msgid "Diagnostic ID {}"
 msgstr "診断 ID {}"
 
+#: ui/app.slint ui/dialogs/store-damage-dialog.slint
+msgid "Repair"
+msgstr ""
+
+#: ui/app.slint ui/dialogs/store-damage-dialog.slint
+#, fuzzy
+#| msgid "Smart category"
+msgid "Start over"
+msgstr "スマートカテゴリ"
+
 #: ui/app.slint
 msgid "Retry"
 msgstr "再試行"
 
+#: ui/app.slint ui/device-sync.slint ui/dialogs/store-damage-dialog.slint
+msgid "Copied"
+msgstr "コピーしました"
+
 #: ui/app.slint ui/components/copyable-diagnostic.slint
+#: ui/dialogs/store-damage-dialog.slint
 msgid "Copy diagnostics"
 msgstr "診断情報をコピー"
 
@@ -4026,14 +4778,218 @@ msgid "Automatic replies are on"
 msgstr "自動返信は有効です"
 
 #: ui/auto-replies.slint ui/device-sync.slint
+#: ui/dialogs/company-directory-dialog.slint
 msgid "Turn off"
 msgstr "オフにする"
 
-#: ui/auto-replies.slint ui/components/sidebar-controls.slint
-#: ui/components/tab-overview.slint ui/components/workspace-navigation.slint
-#: ui/translation.slint
-msgid "Settings"
-msgstr "設定"
+#: ui/calendars.slint ui/components/account-calendars.slint
+#: ui/components/calendar.slint
+msgid "Calendars"
+msgstr "カレンダー"
+
+#: ui/calendars.slint
+msgid ""
+"The calendars on this account's server. New events go to the default one, "
+"and events only in calendars that don't sync stay on the server."
+msgstr ""
+
+#: ui/calendars.slint
+#, fuzzy
+#| msgid "Reading the folders…"
+msgid "Reading the calendars…"
+msgstr "フォルダーを読み込んでいます…"
+
+#: ui/calendars.slint
+#, fuzzy
+#| msgid "Default"
+msgctxt "calendar"
+msgid "Default"
+msgstr "デフォルト"
+
+#: ui/calendars.slint
+#, fuzzy
+#| msgid "Show calendars"
+msgid "No calendars"
+msgstr "カレンダーを表示"
+
+#: ui/calendars.slint ui/dialogs/folder-dialog.slint
+#, fuzzy
+#| msgid "One calendar"
+#| msgid_plural "{n} calendars"
+msgid "New calendar"
+msgstr "{n}件のカレンダー"
+
+#: ui/calendars.slint
+#, fuzzy
+#| msgid "Color"
+msgid "Color…"
+msgstr "色"
+
+#: ui/calendars.slint
+#, fuzzy
+#| msgid "Make default"
+msgctxt "calendar"
+msgid "Make default"
+msgstr "デフォルトにする"
+
+#: ui/calendars.slint
+#, fuzzy
+#| msgid "Calendar"
+msgid "Calendar color"
+msgstr "カレンダー"
+
+#: ui/calendars.slint
+msgid "Choose the color “{}” shows in."
+msgstr ""
+
+#: ui/calendars.slint ui/components/account-mail-preferences.slint
+#: ui/components/composer-actions.slint ui/components/confirmation-dialog.slint
+#: ui/components/email-composer.slint ui/components/email-templates.slint
+#: ui/components/notice-toast.slint ui/components/rule-editor.slint
+#: ui/device-sync.slint ui/dialogs/block-sender-dialog.slint
+#: ui/dialogs/calendar-details-dialog.slint
+#: ui/dialogs/calendar-event-dialog.slint
+#: ui/dialogs/company-directory-dialog.slint
+#: ui/dialogs/contact-import-dialog.slint ui/dialogs/folder-dialog.slint
+#: ui/dialogs/import-dialog.slint ui/dialogs/oauth-setup-dialog.slint
+#: ui/dialogs/saved-search-dialog.slint ui/dialogs/settings-dialog.slint
+#: ui/dialogs/shortcut-editor.slint ui/dialogs/store-damage-dialog.slint
+#: ui/dialogs/unsubscribe-dialog.slint ui/link-services.slint ui/network.slint
+#: ui/shared-mailboxes.slint ui/views/contacts-view.slint
+#: ui/views/files-view.slint ui/views/mail-reading-pane.slint
+msgid "Cancel"
+msgstr "キャンセル"
+
+#: ui/certificate-trust.slint
+msgid "{0}, trusted {1}, new {2}, changed"
+msgstr ""
+
+#: ui/certificate-trust.slint
+msgid "{0}, trusted {1}, new {2}"
+msgstr ""
+
+#: ui/certificate-trust.slint
+#, fuzzy
+#| msgid "Suggested"
+msgid "Trusted"
+msgstr "候補"
+
+#: ui/certificate-trust.slint
+#, fuzzy
+#| msgctxt "category"
+#| msgid "News"
+msgid "New"
+msgstr "ニュース"
+
+#: ui/certificate-trust.slint
+msgid "The certificate of {}:{} changed"
+msgstr ""
+
+#: ui/certificate-trust.slint
+msgid "The certificate of {} is issued for other names"
+msgstr ""
+
+#: ui/certificate-trust.slint
+msgid ""
+"The server presents a different certificate from the one you trusted, and it "
+"isn't issued for {}. Your provider may have renewed it, or someone may be "
+"impersonating the server to read your mail and password. Trust it only if "
+"your provider confirms that its servers use it."
+msgstr ""
+
+#: ui/certificate-trust.slint
+msgid ""
+"The certificate is otherwise valid, but it's issued for other names. It may "
+"belong to the company that hosts your mail, or someone may be impersonating "
+"the server to read your mail and password. Trust it only if your provider "
+"confirms that its servers use this certificate."
+msgstr ""
+
+#: ui/certificate-trust.slint
+msgid "Issued for"
+msgstr ""
+
+#: ui/certificate-trust.slint
+#, fuzzy
+#| msgid "Translation"
+msgid "Organization"
+msgstr "翻訳"
+
+#: ui/certificate-trust.slint
+msgid "Issued by"
+msgstr ""
+
+#: ui/certificate-trust.slint
+msgid "Valid"
+msgstr ""
+
+#: ui/certificate-trust.slint
+#, fuzzy
+#| msgid "to {}"
+msgid "{} to {}"
+msgstr "{} 宛"
+
+#: ui/certificate-trust.slint
+msgid "SHA-256"
+msgstr ""
+
+#: ui/certificate-trust.slint
+#, fuzzy
+#| msgid "Notifications"
+msgid "Certification path"
+msgstr "通知"
+
+#: ui/certificate-trust.slint
+#, fuzzy
+#| msgid "{} · On this device"
+msgid "{}, a root this device trusts"
+msgstr "{}・このデバイス上"
+
+#: ui/certificate-trust.slint
+#, fuzzy
+#| msgid "{0}, dark {1}"
+msgid "{0}, issued by {1}"
+msgstr "暗い{0} {1}"
+
+#: ui/certificate-trust.slint
+msgid ""
+"The system completed the rest of the path, up to a root this device trusts."
+msgstr ""
+
+#: ui/certificate-trust.slint
+#, fuzzy
+#| msgid "Custom server certificate…"
+msgid "Trust this certificate"
+msgstr "カスタムサーバー証明書…"
+
+#: ui/certificate-trust.slint
+#, fuzzy
+#| msgid "Don't remind me"
+msgid "Don't trust"
+msgstr "通知しない"
+
+#: ui/certificate-trust.slint
+#, fuzzy
+#| msgid "Custom certificate added for this account."
+msgid "Trusted certificates for other names"
+msgstr "このアカウントにカスタム証明書を追加しました。"
+
+#: ui/certificate-trust.slint
+msgid ""
+"These servers' connections are encrypted, but their certificates are issued "
+"for other names, so their identity rests on your decision. A new certificate "
+"has to be trusted again here."
+msgstr ""
+
+#: ui/certificate-trust.slint
+#, fuzzy
+#| msgid "Unsubscribed from {}"
+msgid "Issued for {}"
+msgstr "{} を配信停止しました"
+
+#: ui/certificate-trust.slint
+msgid "Issued for {0}, valid until {1}"
+msgstr ""
 
 #: ui/components/account-calendars.slint
 msgid "Reconnect calendar"
@@ -4060,6 +5016,12 @@ msgid "One calendar"
 msgid_plural "{n} calendars"
 msgstr[0] "{n}件のカレンダー"
 
+#: ui/components/account-calendars.slint
+#: ui/dialogs/calendar-details-dialog.slint ui/dialogs/settings-dialog.slint
+#: ui/views/onboarding-view.slint
+msgid "JMAP"
+msgstr "JMAP"
+
 #: ui/components/account-calendars.slint ui/components/calendar.slint
 #: ui/dialogs/settings-dialog.slint
 msgid "Paused"
@@ -4082,9 +5044,9 @@ msgstr "オフライン・自動的に再試行中"
 msgid "Calendar sync error: {}"
 msgstr "カレンダーの同期エラー：{}"
 
-#: ui/components/account-calendars.slint ui/folder-visibility.slint
-msgid "Sync {}"
-msgstr "{} を同期"
+#: ui/components/account-calendars.slint ui/dialogs/settings-dialog.slint
+msgid "Switch to JMAP"
+msgstr ""
 
 #: ui/components/account-calendars.slint
 msgid "Retry calendar"
@@ -4097,10 +5059,6 @@ msgstr "Google カレンダーを接続"
 #: ui/components/account-calendars.slint
 msgid "Connect Outlook calendar"
 msgstr "Outlook カレンダーを接続"
-
-#: ui/components/account-calendars.slint
-msgid "Calendars"
-msgstr "カレンダー"
 
 #: ui/components/account-calendars.slint ui/dialogs/settings-dialog.slint
 msgid "Invitations for events you create here are sent from {}."
@@ -4200,8 +5158,8 @@ msgstr "デフォルトの差出人情報"
 #: ui/components/account-mail-preferences.slint
 msgid "Preselected for new messages. Your sign-in address is unchanged."
 msgstr ""
-"新しいメールを作成するときに自動的に選択されます。サインイン用の"
-"メールアドレスは変わりません。"
+"新しいメールを作成するときに自動的に選択されます。サインイン用のメールアドレ"
+"スは変わりません。"
 
 #: ui/components/account-mail-preferences.slint
 msgid "Save sender default"
@@ -4236,9 +5194,9 @@ msgid ""
 "Gmail decides which addresses you can send from. Add an address in Gmail "
 "settings under Accounts › Send mail as, then refresh sender identities."
 msgstr ""
-"送信元として使えるアドレスは Gmail 側で管理されます。Gmail の設定の「"
-"アカウント」›「メールの送信元」でアドレスを追加してから、差出人情報を更新して"
-"ください。"
+"送信元として使えるアドレスは Gmail 側で管理されます。Gmail の設定の「アカウン"
+"ト」›「メールの送信元」でアドレスを追加してから、差出人情報を更新してくださ"
+"い。"
 
 #: ui/components/account-mail-preferences.slint
 msgid "Copies of mail from {}"
@@ -4315,22 +5273,6 @@ msgstr "差出人情報を保存"
 #: ui/components/account-mail-preferences.slint
 msgid "Add sender address"
 msgstr "差出人情報を追加"
-
-#: ui/components/account-mail-preferences.slint
-#: ui/components/composer-actions.slint ui/components/confirmation-dialog.slint
-#: ui/components/email-composer.slint ui/components/email-templates.slint
-#: ui/components/rule-editor.slint ui/device-sync.slint
-#: ui/dialogs/block-sender-dialog.slint
-#: ui/dialogs/calendar-details-dialog.slint
-#: ui/dialogs/calendar-event-dialog.slint
-#: ui/dialogs/contact-import-dialog.slint ui/dialogs/folder-dialog.slint
-#: ui/dialogs/import-dialog.slint ui/dialogs/oauth-setup-dialog.slint
-#: ui/dialogs/saved-search-dialog.slint ui/dialogs/settings-dialog.slint
-#: ui/dialogs/unsubscribe-dialog.slint ui/link-services.slint ui/network.slint
-#: ui/shared-mailboxes.slint ui/views/contacts-view.slint
-#: ui/views/files-view.slint ui/views/mail-reading-pane.slint
-msgid "Cancel"
-msgstr "キャンセル"
 
 #: ui/components/account-mail-preferences.slint
 msgid "Automatic Cc and Bcc"
@@ -4429,7 +5371,8 @@ msgstr "プレーンテキストへの返信はプレーンテキスト"
 
 #: ui/components/account-mail-preferences.slint
 msgid "Replies and forwards to plain-text messages start as plain text."
-msgstr "プレーンテキストのメールへの返信と転送は、プレーンテキストで始まります。"
+msgstr ""
+"プレーンテキストのメールへの返信と転送は、プレーンテキストで始まります。"
 
 #: ui/components/account-mail-preferences.slint
 msgid "Start replies below the quote"
@@ -4452,8 +5395,8 @@ msgid ""
 "New messages ask to be told when they're read. Each message can change it "
 "under More options."
 msgstr ""
-"新しいメールは、開封時に通知するよう求めます。メールごとに「その他の"
-"オプション」で変更できます。"
+"新しいメールは、開封時に通知するよう求めます。メールごとに「その他のオプショ"
+"ン」で変更できます。"
 
 #: ui/components/account-mail-preferences.slint
 msgid "Send automatic replies"
@@ -4589,9 +5532,9 @@ msgid ""
 "then enter one email=fingerprint per line. Importing a key alone does not "
 "verify it."
 msgstr ""
-"フィンガープリントを別の信頼できる手段で受信者と照合し、1行に 1件「"
-"email=フィンガープリント」の形式で入力してください。鍵をインポートしただけで"
-"は検証は完了しません。"
+"フィンガープリントを別の信頼できる手段で受信者と照合し、1行に 1件「email=フィ"
+"ンガープリント」の形式で入力してください。鍵をインポートしただけでは検証は完"
+"了しません。"
 
 #: ui/components/account-mail-preferences.slint
 msgid "person@example.org=FULL_FINGERPRINT"
@@ -4650,20 +5593,6 @@ msgstr ""
 #: ui/components/account-mail-preferences.slint
 msgid "Export decrypted message"
 msgstr "復号したメールをエクスポート"
-
-#: ui/components/account-mail-preferences.slint ui/components/calendar.slint
-#: ui/components/composer-fields.slint ui/components/email-templates.slint
-#: ui/components/notice-toast.slint ui/components/profile-controls.slint
-#: ui/components/rule-editor.slint ui/components/search-picker.slint
-#: ui/device-sync.slint ui/dialogs/attachment-preview-dialog.slint
-#: ui/dialogs/calendar-details-dialog.slint ui/dialogs/compose-dialog.slint
-#: ui/dialogs/import-dialog.slint ui/dialogs/move-dialog.slint
-#: ui/dialogs/rendering-info-dialog.slint ui/dialogs/settings-dialog.slint
-#: ui/dialogs/unsubscribe-dialog.slint ui/dialogs/when-dialog.slint
-#: ui/folder-roles.slint ui/folder-visibility.slint ui/shared-mailboxes.slint
-#: ui/views/files-view.slint ui/window-chrome.slint
-msgid "Close"
-msgstr "閉じる"
 
 #: ui/components/account-status.slint
 msgid "Couldn't check mail"
@@ -4750,14 +5679,15 @@ msgstr "エージェントが読み取れる範囲"
 
 #: ui/components/agent-access-page.slint
 msgid "Add an email account, and agents can read it here."
-msgstr "メールアカウントを追加すると、エージェントがここで読み取れるようになります。"
+msgstr ""
+"メールアカウントを追加すると、エージェントがここで読み取れるようになります。"
 
 #: ui/components/agent-access-page.slint
 msgid "Agents can't read this account."
 msgstr "エージェントはこのアカウントを読み取れません。"
 
 #: ui/components/agent-access-page.slint ui/components/profile-controls.slint
-#: ui/device-sync.slint
+#: ui/device-sync.slint ui/dialogs/shortcut-editor.slint
 msgid "Done"
 msgstr "完了"
 
@@ -4778,8 +5708,31 @@ msgid ""
 "Agents can save drafts in Drafts for you to check and send. They can't send "
 "anything themselves."
 msgstr ""
-"エージェントは、確認して送信できるよう下書きフォルダーに下書きを保存できます"
-"。自分で送信することはできません。"
+"エージェントは、確認して送信できるよう下書きフォルダーに下書きを保存できま"
+"す。自分で送信することはできません。"
+
+#: ui/components/agent-access-page.slint ui/components/composer-actions.slint
+msgid "Attach files"
+msgstr "ファイルを添付"
+
+#: ui/components/agent-access-page.slint
+msgid ""
+"Agents can attach files from your computer to their drafts. Links, hidden "
+"files and folders, and the files of Flectar Mail stay closed to them."
+msgstr ""
+
+#: ui/components/agent-access-page.slint
+#, fuzzy
+#| msgid "Has attachments"
+msgid "Save attachments"
+msgstr "添付ファイルあり"
+
+#: ui/components/agent-access-page.slint
+msgid ""
+"Agents can save the files attached to messages as new files on your "
+"computer. They never replace a file, and never save in hidden folders or in "
+"folders that start programs."
+msgstr ""
 
 #: ui/components/agent-access-page.slint
 msgid "Mark messages"
@@ -4798,8 +5751,8 @@ msgid ""
 "Agents can move messages to the archive, to Trash or to other folders. They "
 "can't delete anything for good."
 msgstr ""
-"エージェントは、メールをアーカイブ、ゴミ箱、その他のフォルダーへ移動できます"
-"。完全に削除することはできません。"
+"エージェントは、メールをアーカイブ、ゴミ箱、その他のフォルダーへ移動できま"
+"す。完全に削除することはできません。"
 
 #: ui/components/agent-access-page.slint
 msgid "Label messages"
@@ -5615,7 +6568,8 @@ msgstr "この予定を削除しますか？"
 
 #: ui/components/calendar.slint
 msgid "Delete only this event, or every event in the series?"
-msgstr "この予定のみを削除しますか、それともシリーズのすべての予定を削除しますか？"
+msgstr ""
+"この予定のみを削除しますか、それともシリーズのすべての予定を削除しますか？"
 
 #: ui/components/calendar.slint
 msgid "This event will be removed from your calendar."
@@ -5806,6 +6760,42 @@ msgid "Align right"
 msgstr "右揃え"
 
 #: ui/components/composer-actions.slint
+msgid "Paragraph style"
+msgstr ""
+
+#: ui/components/composer-actions.slint
+#, fuzzy
+#| msgid "Formatted text"
+msgid "Normal text"
+msgstr "書式付きテキスト"
+
+#: ui/components/composer-actions.slint
+#, fuzzy
+#| msgid "Heading: {}"
+msgid "Heading 1"
+msgstr "見出し：{}"
+
+#: ui/components/composer-actions.slint
+#, fuzzy
+#| msgid "Heading: {}"
+msgid "Heading 2"
+msgstr "見出し：{}"
+
+#: ui/components/composer-actions.slint
+#, fuzzy
+#| msgid "Heading: {}"
+msgid "Heading 3"
+msgstr "見出し：{}"
+
+#: ui/components/composer-actions.slint
+msgid "Decrease indent"
+msgstr ""
+
+#: ui/components/composer-actions.slint
+msgid "Increase indent"
+msgstr ""
+
+#: ui/components/composer-actions.slint
 msgid "Bulleted list"
 msgstr "箇条書きリスト"
 
@@ -5829,21 +6819,59 @@ msgstr "リンクを追加または編集"
 msgid "Select text to add a link"
 msgstr "リンクを追加するにはテキストを選択してください"
 
+#: ui/components/composer-actions.slint ui/components/email-templates.slint
+msgid "Insert"
+msgstr "挿入"
+
 #: ui/components/composer-actions.slint
-msgid "Insert image"
-msgstr "画像を挿入"
+#, fuzzy
+#| msgid "Images"
+msgid "Image…"
+msgstr "画像"
+
+#: ui/components/composer-actions.slint
+msgid "Horizontal line"
+msgstr ""
+
+#: ui/components/composer-actions.slint
+#, fuzzy
+#| msgid "Email templates"
+msgid "Email template…"
+msgstr "メールテンプレート"
 
 #: ui/components/composer-actions.slint ui/components/email-templates.slint
 msgid "Email templates"
 msgstr "メールテンプレート"
 
-#: ui/components/composer-actions.slint ui/dialogs/when-dialog.slint
-msgid "Remind me if no reply"
-msgstr "返信がない場合は通知"
-
 #: ui/components/composer-actions.slint ui/translation.slint
 msgid "Translate"
 msgstr "翻訳"
+
+#: ui/components/composer-actions.slint
+#, fuzzy
+#| msgid "More options"
+msgid "More tools"
+msgstr "その他のオプション"
+
+#: ui/components/composer-actions.slint
+msgid "Bold"
+msgstr ""
+
+#: ui/components/composer-actions.slint
+msgid "Italic"
+msgstr ""
+
+#: ui/components/composer-actions.slint
+#, fuzzy
+#| msgid "Underline · Ctrl+U"
+msgid "Underline"
+msgstr "下線・Ctrl+U"
+
+#: ui/components/composer-actions.slint
+#, fuzzy
+#| msgid "Remove formatting · Ctrl+\\"
+msgid "Remove formatting"
+msgstr "書式を削除・Ctrl+\\"
 
 #: ui/components/composer-actions.slint
 msgid "Formatted text"
@@ -5868,6 +6896,19 @@ msgstr "元に戻す・Ctrl+Z"
 #: ui/components/composer-actions.slint
 msgid "Redo · Ctrl+Shift+Z"
 msgstr "やり直す・Ctrl+Shift+Z"
+
+#: ui/components/composer-actions.slint
+#, fuzzy
+#| msgctxt "two parts of a status line"
+#| msgid "{0} · {1}"
+msgctxt "an attached file's format, such as PDF, then its size"
+msgid "{0} · {1}"
+msgstr "{0}・{1}"
+
+#: ui/components/composer-actions.slint
+msgctxt "an attached file without an extension, in capitals like PDF"
+msgid "FILE"
+msgstr ""
 
 #: ui/components/composer-actions.slint
 msgid "Remove attachment"
@@ -5911,9 +6952,17 @@ msgstr "送信"
 msgid "Schedule send"
 msgstr "送信を予約"
 
+#: ui/components/composer-actions.slint ui/dialogs/when-dialog.slint
+msgid "Remind me if no reply"
+msgstr "返信がない場合は通知"
+
+#. How many files are attached, then their size in all.
 #: ui/components/composer-actions.slint
-msgid "Attach files"
-msgstr "ファイルを添付"
+#, fuzzy
+#| msgid "{} · {}:1"
+msgid "{n} file · {0}"
+msgid_plural "{n} files · {0}"
+msgstr[0] "{}・{}:1"
 
 #: ui/components/composer-actions.slint
 msgid "Save draft"
@@ -5922,6 +6971,14 @@ msgstr "下書きに保存"
 #: ui/components/composer-actions.slint
 msgid "More options"
 msgstr "その他のオプション"
+
+#: ui/components/composer-actions.slint ui/views/mail-reading-pane.slint
+msgid "Change reminder…"
+msgstr "リマインダーを変更…"
+
+#: ui/components/composer-actions.slint ui/views/mail-reading-pane.slint
+msgid "Remind me if no reply…"
+msgstr "返信がない場合に通知…"
 
 #: ui/components/composer-actions.slint
 msgid "Request a read receipt"
@@ -6044,7 +7101,8 @@ msgstr "翻訳結果が選択テキストと入れ替わります。「元に戻
 msgid ""
 "The translation takes the place of what you wrote. Undo brings the original "
 "back."
-msgstr "翻訳結果が入力したテキストと入れ替わります。「元に戻す」で原文に戻せます。"
+msgstr ""
+"翻訳結果が入力したテキストと入れ替わります。「元に戻す」で原文に戻せます。"
 
 #: ui/components/composer-actions.slint ui/translation.slint
 msgid "Translate into"
@@ -6074,17 +7132,33 @@ msgstr "メールと添付ファイルが作成画面から削除されます。
 msgid "Keep"
 msgstr "破棄しない"
 
-#: ui/components/composer-fields.slint ui/dialogs/settings-dialog.slint
+#: ui/components/composer-contact-menu.slint
+msgid "Directory"
+msgstr ""
+
+#: ui/components/composer-contact-menu.slint
+#, fuzzy
+#| msgid "Senders from other domains get no reply."
+msgid "Select {} from the company directory"
+msgstr "他のドメインの差出人には返信しません。"
+
+#: ui/components/composer-controls.slint
+#, fuzzy
+#| msgid "Email address"
+msgid "Edit address"
+msgstr "メールアドレス"
+
+#: ui/components/composer-fields.slint ui/shortcuts.slint
 #: ui/views/mail-reading-pane.slint
 msgid "Reply"
 msgstr "返信"
 
-#: ui/components/composer-fields.slint ui/dialogs/settings-dialog.slint
+#: ui/components/composer-fields.slint ui/shortcuts.slint
 #: ui/views/mail-reading-pane.slint
 msgid "Reply all"
 msgstr "全員に返信"
 
-#: ui/components/composer-fields.slint ui/dialogs/settings-dialog.slint
+#: ui/components/composer-fields.slint ui/shortcuts.slint
 #: ui/views/mail-reading-pane.slint
 msgid "Forward"
 msgstr "転送"
@@ -6109,7 +7183,7 @@ msgstr "サイズを元に戻す"
 msgid "Maximize"
 msgstr "最大化"
 
-#: ui/components/composer-fields.slint
+#: ui/components/composer-fields.slint ui/dialogs/settings-dialog.slint
 msgid "Open in a new window"
 msgstr "新しいウィンドウで開く"
 
@@ -6143,9 +7217,10 @@ msgstr "別のアドレスを選択…"
 msgid "To"
 msgstr "宛先"
 
-#: ui/components/composer-fields.slint
-msgid "name@example.com · separate with commas"
-msgstr "name@example.com・コンマ区切り"
+#: ui/components/composer-fields.slint ui/dialogs/settings-dialog.slint
+#: ui/shared-mailboxes.slint
+msgid "name@example.com"
+msgstr "name@example.com"
 
 #: ui/components/composer-fields.slint
 msgid "Carbon copy"
@@ -6173,10 +7248,12 @@ msgid "Confirm"
 msgstr "確認"
 
 #: ui/components/controls.slint ui/dialogs/settings-dialog.slint
+#: ui/looks/windows/settings-switch.slint
 msgid "On"
 msgstr "オン"
 
 #: ui/components/controls.slint ui/dialogs/settings-dialog.slint
+#: ui/looks/windows/settings-switch.slint
 msgid "Off"
 msgstr "オフ"
 
@@ -6393,7 +7470,8 @@ msgstr "ドロップしてメールに追加"
 msgid "Open link"
 msgstr "リンクを開く"
 
-#: ui/components/email-link-context-area.slint ui/views/mail-reading-pane.slint
+#: ui/components/email-link-context-area.slint
+#: ui/dialogs/company-directory-dialog.slint ui/views/mail-reading-pane.slint
 msgid "Copy link"
 msgstr "リンクをコピー"
 
@@ -6420,10 +7498,6 @@ msgstr "件名なし"
 #: ui/components/email-templates.slint
 msgid "Insert template {}"
 msgstr "テンプレート {} を挿入"
-
-#: ui/components/email-templates.slint
-msgid "Insert"
-msgstr "挿入"
 
 #: ui/components/email-templates.slint
 msgid "Edit template"
@@ -6522,9 +7596,8 @@ msgid ""
 "For events you make here and invitations you answer from mail. Events from a "
 "calendar server keep the reminders set there."
 msgstr ""
-"ここで作成した予定と、メールから回答した招待に適用されます。"
-"カレンダーサーバーの予定は、そこで設定されたリマインダーをそのまま使用します"
-"。"
+"ここで作成した予定と、メールから回答した招待に適用されます。カレンダーサー"
+"バーの予定は、そこで設定されたリマインダーをそのまま使用します。"
 
 #: ui/components/event-reminder-settings.slint
 msgid "Snooze for"
@@ -6742,7 +7815,8 @@ msgstr "この予定はその後キャンセルされました。"
 #: ui/components/invitation-card.slint
 msgid ""
 "You aren't on the guest list, so the organizer may not count your answer."
-msgstr "ゲストリストに含まれていないため、回答が主催者に反映されない場合があります。"
+msgstr ""
+"ゲストリストに含まれていないため、回答が主催者に反映されない場合があります。"
 
 #: ui/components/invitation-card.slint
 msgid "Not in your calendar yet. Answering adds it."
@@ -6847,6 +7921,52 @@ msgctxt "Keyboard key"
 msgid "Space"
 msgstr "Space"
 
+#: ui/components/kbd.slint
+msgctxt "Keyboard key"
+msgid "Esc"
+msgstr ""
+
+#: ui/components/kbd.slint
+msgctxt "Keyboard key"
+msgid "Home"
+msgstr ""
+
+#: ui/components/kbd.slint
+#, fuzzy
+#| msgid "Enabled"
+msgctxt "Keyboard key"
+msgid "End"
+msgstr "有効"
+
+#: ui/components/kbd.slint
+msgctxt "Keyboard key"
+msgid "Page Up"
+msgstr ""
+
+#: ui/components/kbd.slint
+msgctxt "Keyboard key"
+msgid "Page Down"
+msgstr ""
+
+#: ui/components/kbd.slint
+#, fuzzy
+#| msgid "Paused"
+msgctxt "Keyboard key"
+msgid "Pause"
+msgstr "一時停止中"
+
+#: ui/components/kbd.slint
+msgctxt "Keyboard key"
+msgid "Scroll Lock"
+msgstr ""
+
+#: ui/components/kbd.slint
+#, fuzzy
+#| msgid "Print message"
+msgctxt "Keyboard key"
+msgid "Print Screen"
+msgstr "メールを印刷"
+
 #: ui/components/mail-security-fields.slint
 msgid "Manage trusted certificate"
 msgstr "信頼する証明書を管理"
@@ -6905,9 +8025,9 @@ msgid ""
 "here. Only trust certificates from your server administrator. Server names "
 "and expiry dates are still checked."
 msgstr ""
-"Proton Bridge の場合は、Bridge 設定から証明書をエクスポートしてここで"
-"インポートしてください。サーバー管理者が提供した証明書のみ信頼してください。"
-"サーバー名と有効期限は引き続き確認されます。"
+"Proton Bridge の場合は、Bridge 設定から証明書をエクスポートしてここでインポー"
+"トしてください。サーバー管理者が提供した証明書のみ信頼してください。サーバー"
+"名と有効期限は引き続き確認されます。"
 
 #: ui/components/mail-security-fields.slint
 msgid "Advanced settings"
@@ -6921,7 +8041,8 @@ msgstr "メール送信"
 msgid ""
 "Turn off for an account that only receives mail. It then needs no SMTP "
 "server."
-msgstr "受信のみのアカウントではオフにします。その場合、SMTP サーバーは不要です。"
+msgstr ""
+"受信のみのアカウントではオフにします。その場合、SMTP サーバーは不要です。"
 
 #: ui/components/mail-security-fields.slint
 msgid "POP3 sign-in"
@@ -6967,6 +8088,10 @@ msgstr "空欄にするとアカウントのものを使用します"
 msgid "Open draft"
 msgstr "下書きを開く"
 
+#: ui/components/notice-toast.slint ui/dialogs/settings-dialog.slint
+msgid "Allow"
+msgstr "許可"
+
 #: ui/components/oauth-browser-help.slint
 msgid "Browser did not open — show sign-in help"
 msgstr "ブラウザーが開きません：サインインのヘルプを表示"
@@ -7003,8 +8128,8 @@ msgid ""
 "If the final browser page says localhost can’t be reached, copy its full "
 "address and paste it below."
 msgstr ""
-"最後のブラウザーページで localhost に接続できないと表示された場合は、完全な"
-"アドレスをコピーして以下に貼り付けてください。"
+"最後のブラウザーページで localhost に接続できないと表示された場合は、完全なア"
+"ドレスをコピーして以下に貼り付けてください。"
 
 #: ui/components/oauth-browser-help.slint
 msgid "Final browser address"
@@ -7056,8 +8181,7 @@ msgstr ""
 "プロファイルを使うと、アカウントをグループ化してメール一覧で色分けしたり、特"
 "定のプロファイルだけに表示を絞り込んだりできます。"
 
-#: ui/components/profile-controls.slint ui/components/profile-switcher.slint
-#: ui/dialogs/settings-dialog.slint
+#: ui/components/profile-controls.slint ui/dialogs/settings-dialog.slint
 msgid "Profiles"
 msgstr "プロファイル"
 
@@ -7100,6 +8224,28 @@ msgstr "プロファイル"
 #: ui/components/profile-switcher.slint
 msgid "Edit profiles…"
 msgstr "プロファイルを編集…"
+
+#: ui/components/provider-button.slint
+msgid "Fastmail, Stalwart, Zoho, Yandex, iCloud and Proton via Bridge"
+msgstr ""
+
+#: ui/components/provider-button.slint
+msgid "Fastmail, Stalwart, Zoho, Yandex, iCloud and more"
+msgstr ""
+
+#: ui/components/provider-button.slint
+msgid "Add Gmail"
+msgstr "Gmail を追加"
+
+#: ui/components/provider-button.slint
+msgid "Add Outlook or Microsoft 365"
+msgstr ""
+
+#: ui/components/provider-button.slint
+#, fuzzy
+#| msgid "Includes tax. Cancel any time."
+msgid "Includes Exchange Online"
+msgstr "税込み。いつでもキャンセルできます。"
 
 #: ui/components/rule-editor.slint
 msgctxt "rule field"
@@ -7234,13 +8380,13 @@ msgstr "ラベルを付ける"
 msgid "Star message"
 msgstr "スターを付ける"
 
-#: ui/components/rule-editor.slint ui/dialogs/settings-dialog.slint
-#: ui/dialogs/unsubscribe-dialog.slint ui/views/mail-list-pane.slint
+#: ui/components/rule-editor.slint ui/dialogs/unsubscribe-dialog.slint
+#: ui/shortcuts.slint ui/views/mail-list-pane.slint
 #: ui/views/mail-reading-pane.slint
 msgid "Move to trash"
 msgstr "ゴミ箱に移動"
 
-#: ui/components/rule-editor.slint ui/dialogs/settings-dialog.slint
+#: ui/components/rule-editor.slint ui/shortcuts.slint
 #: ui/views/mail-list-pane.slint ui/views/mail-reading-pane.slint
 msgid "Move to spam"
 msgstr "迷惑メールに分類"
@@ -7411,8 +8557,8 @@ msgid ""
 "compare addresses there, include the @, as in @example.com."
 msgstr ""
 "サーバーは名前を比較できないため、Flectar Mail が開いている間に実行されます。"
-"サーバー側でアドレスを比較するには、@example.com のように @ を含めてください"
-"。"
+"サーバー側でアドレスを比較するには、@example.com のように @ を含めてくださ"
+"い。"
 
 #: ui/components/rule-editor.slint
 msgid ""
@@ -7456,8 +8602,8 @@ msgid ""
 "Runs while Flectar Mail is open, as the server only compares whole addresses "
 "in From, or in To or Cc."
 msgstr ""
-"サーバーは「差出人」または「宛先または CC」の完全なアドレスしか比較しないため"
-"、Flectar Mail が開いている間に実行されます。"
+"サーバーは「差出人」または「宛先または CC」の完全なアドレスしか比較しないた"
+"め、Flectar Mail が開いている間に実行されます。"
 
 #: ui/components/rule-editor.slint
 msgid ""
@@ -7559,7 +8705,8 @@ msgstr "検索のヒント"
 msgid ""
 "Search on server, at the end of the results, finds mail that isn't on this "
 "device."
-msgstr "結果の最後の「サーバーで検索」で、このデバイスにないメールを検索します。"
+msgstr ""
+"結果の最後の「サーバーで検索」で、このデバイスにないメールを検索します。"
 
 #: ui/components/settings-components.slint ui/components/sidebar-controls.slint
 #: ui/dialogs/settings-dialog.slint
@@ -7574,13 +8721,39 @@ msgstr ""
 msgid "Under More"
 msgstr ""
 
-#: ui/components/settings-components.slint
+#: ui/components/settings-components.slint ui/views/onboarding-view.slint
 msgid "or"
 msgstr "または"
+
+#: ui/components/settings-components.slint
+msgid "{0}, no shortcut"
+msgstr ""
 
 #: ui/components/settings-components.slint ui/views/mail-list-pane.slint
 msgid "{}, {}"
 msgstr "{}、{}"
+
+#: ui/components/settings-components.slint
+#, fuzzy
+#| msgid "Keyboard shortcuts"
+msgid "Change shortcut"
+msgstr "キーボードショートカット"
+
+#: ui/components/settings-components.slint ui/dialogs/shortcut-editor.slint
+#, fuzzy
+#| msgid "Shortcuts"
+msgid "No shortcut"
+msgstr "ショートカット"
+
+#: ui/components/settings-components.slint ui/dialogs/shortcut-editor.slint
+#, fuzzy
+#| msgid "Reset this palette"
+msgid "Reset to default"
+msgstr "このパレットをリセット"
+
+#: ui/components/settings-components.slint
+msgid "Reset {} to default"
+msgstr ""
 
 #: ui/components/sidebar-controls.slint
 msgid "Mark all as read…"
@@ -7657,6 +8830,12 @@ msgstr "保存済み検索を削除…"
 msgid "Show in sidebar"
 msgstr "カレンダーで表示"
 
+#: ui/components/sidebar-controls.slint ui/folder-refusals.slint
+#, fuzzy
+#| msgid "Couldn't check mail"
+msgid "Couldn't check this folder"
+msgstr "メールを確認できませんでした"
+
 #: ui/components/sidebar-controls.slint
 msgid "Collapse label"
 msgstr "ラベルを折りたたむ"
@@ -7679,7 +8858,7 @@ msgid "Checking for new mail…"
 msgstr "新着メールを確認しています…"
 
 #: ui/components/sidebar-controls.slint ui/dialogs/settings-dialog.slint
-#: ui/views/mail-list-pane.slint
+#: ui/shortcuts.slint ui/views/mail-list-pane.slint
 msgid "Check for new mail"
 msgstr "新着メールを確認"
 
@@ -7751,10 +8930,27 @@ msgstr "保存済み検索 {}"
 msgid "ACCOUNTS"
 msgstr "アカウント"
 
+#: ui/components/sidebar.slint ui/dialogs/settings-dialog.slint
+#: ui/network.slint ui/views/contacts-view.slint ui/views/files-view.slint
+msgid "Accounts"
+msgstr "アカウント"
+
 #: ui/components/sidebar.slint ui/views/contacts-view.slint
 #: ui/views/files-view.slint
 msgid "Add account"
 msgstr "アカウントを追加"
+
+#: ui/components/sidebar.slint
+#, fuzzy
+#| msgid "Same as all accounts"
+msgid "Collapse all accounts"
+msgstr "すべてのアカウントと同じ"
+
+#: ui/components/sidebar.slint
+#, fuzzy
+#| msgid "Edit mail account"
+msgid "Expand all accounts"
+msgstr "メールアカウントを編集"
 
 #: ui/components/sidebar.slint
 msgid "{} label, {} account"
@@ -7801,22 +8997,7 @@ msgid_plural "{n} tabs open"
 msgstr[0] "開いているタブ：{n}個"
 
 #: ui/components/tab-overview.slint ui/components/workspace-navigation.slint
-#: ui/dialogs/settings-dialog.slint ui/views/files-view.slint
-msgid "Files"
-msgstr "ファイル"
-
-#: ui/components/tab-overview.slint ui/components/workspace-navigation.slint
-#: ui/dialogs/settings-dialog.slint ui/views/contacts-view.slint
-msgid "Contacts"
-msgstr "アドレス帳"
-
-#: ui/components/tab-overview.slint ui/components/workspace-navigation.slint
-#: ui/dialogs/settings-dialog.slint
-msgid "Mail"
-msgstr "メール"
-
-#: ui/components/tab-overview.slint ui/components/workspace-navigation.slint
-#: ui/dialogs/settings-dialog.slint
+#: ui/shortcuts.slint
 msgid "Close tab"
 msgstr "タブを閉じる"
 
@@ -7831,12 +9012,12 @@ msgid_plural "{n} tabs"
 msgstr[0] "{n}個のタブ"
 
 #: ui/components/tab-overview.slint ui/components/workspace-navigation.slint
-#: ui/dialogs/settings-dialog.slint
+#: ui/shortcuts.slint
 msgid "Reopen closed tab"
 msgstr "閉じたタブを開く"
 
 #: ui/components/tab-overview.slint ui/components/workspace-navigation.slint
-#: ui/dialogs/settings-dialog.slint
+#: ui/shortcuts.slint
 msgid "New tab"
 msgstr "新しいタブ"
 
@@ -8018,7 +9199,7 @@ msgstr "他のタブを閉じる"
 msgid "Close tabs to the right"
 msgstr "右側のタブを閉じる"
 
-#: ui/components/zoom-controls.slint ui/dialogs/settings-dialog.slint
+#: ui/components/zoom-controls.slint ui/shortcuts.slint
 msgid "Zoom out"
 msgstr "縮小"
 
@@ -8030,7 +9211,7 @@ msgstr "ズームをリセット（{}%）"
 msgid "Zoom percentage"
 msgstr "ズーム率"
 
-#: ui/components/zoom-controls.slint ui/dialogs/settings-dialog.slint
+#: ui/components/zoom-controls.slint ui/shortcuts.slint
 msgid "Zoom in"
 msgstr "拡大"
 
@@ -8137,11 +9318,6 @@ msgstr "月額 {}"
 msgid "{} a year"
 msgstr "年額 {}"
 
-#: ui/device-sync.slint ui/dialogs/settings-dialog.slint
-#: ui/folder-visibility.slint
-msgid "Sync"
-msgstr "同期"
-
 #: ui/device-sync.slint
 msgid ""
 "Keep your accounts, preferences, templates, snoozes and reply reminders the "
@@ -8150,9 +9326,9 @@ msgid ""
 "Your mail, contacts and calendars keep syncing with your mail provider."
 msgstr ""
 "アカウント、設定、テンプレート、スヌーズ、返信リマインダーをすべてのデバイス"
-"で同期し、どのデバイスからでも予約メールを送信できます。すべて"
-"エンドツーエンドで暗号化されるため、Flectar Mail にも読めません。メール、連絡"
-"先、カレンダーは引き続きメールプロバイダーと同期されます。"
+"で同期し、どのデバイスからでも予約メールを送信できます。すべてエンドツーエン"
+"ドで暗号化されるため、Flectar Mail にも読めません。メール、連絡先、カレンダー"
+"は引き続きメールプロバイダーと同期されます。"
 
 #: ui/device-sync.slint
 msgid ""
@@ -8167,16 +9343,12 @@ msgid ""
 "Sync was deleted on another device. This device keeps its accounts and "
 "settings. Turn sync on again to start over."
 msgstr ""
-"同期は別のデバイスで削除されました。このデバイスのアカウントと設定は残ります"
-"。やり直すには、同期をもう一度有効にしてください。"
+"同期は別のデバイスで削除されました。このデバイスのアカウントと設定は残りま"
+"す。やり直すには、同期をもう一度有効にしてください。"
 
 #: ui/device-sync.slint
 msgid "Could not turn on sync: {}"
 msgstr "同期を有効にできませんでした：{}"
-
-#: ui/device-sync.slint
-msgid "Enter the sync server's address, such as https://sync.example.com."
-msgstr "同期サーバーのアドレスを入力してください（例：https://sync.example.com）。"
 
 #: ui/device-sync.slint
 msgid "Could not remove the device: {}"
@@ -8247,7 +9419,7 @@ msgstr "同期を有効にする"
 msgid "Connect this device"
 msgstr "このデバイスを接続"
 
-#: ui/device-sync.slint ui/views/onboarding-view.slint
+#: ui/device-sync.slint
 msgid "Already syncing on another device? Add this one to it."
 msgstr "別のデバイスで既に同期していますか？このデバイスを追加してください。"
 
@@ -8273,31 +9445,21 @@ msgstr ""
 "もう一方のデバイスに表示されるコードを入力するか、リカバリーコードを使用して"
 "ください。"
 
-#: ui/device-sync.slint ui/views/onboarding-view.slint
+#: ui/device-sync.slint
 msgid "Enter code"
 msgstr "コードを入力"
 
-#: ui/device-sync.slint ui/views/onboarding-view.slint
+#: ui/device-sync.slint
 msgid "Scan QR code"
 msgstr "QR コードをスキャン"
 
-#: ui/device-sync.slint ui/views/onboarding-view.slint
+#: ui/device-sync.slint
 msgid "Show QR code"
 msgstr "QR コードを表示"
 
-#: ui/device-sync.slint ui/views/onboarding-view.slint
+#: ui/device-sync.slint
 msgid "Recovery code"
 msgstr "リカバリーコード"
-
-#: ui/device-sync.slint
-msgid "Sync server"
-msgstr "同期サーバー"
-
-#: ui/device-sync.slint
-msgid "Leave empty to use Flectar Mail Sync, or enter your own server."
-msgstr ""
-"空欄にすると Flectar Mail Sync を使用します。独自のサーバーを入力することもで"
-"きます。"
 
 #: ui/device-sync.slint ui/dialogs/settings-dialog.slint
 msgid "Sync is paused"
@@ -8313,7 +9475,8 @@ msgstr "同期が完了せず、再試行されます。"
 
 #: ui/device-sync.slint ui/dialogs/settings-dialog.slint
 msgid "Changes made here wait to upload; nothing is lost."
-msgstr "ここで行った変更はアップロードを待っています。失われるものはありません。"
+msgstr ""
+"ここで行った変更はアップロードを待っています。失われるものはありません。"
 
 #: ui/device-sync.slint
 msgid "Syncing with {}"
@@ -8388,8 +9551,8 @@ msgid ""
 "A code makes sync free until {}. Turn off renewal in Manage so you aren't "
 "charged before then."
 msgstr ""
-"コードにより、{} まで同期は無料になります。それまでに請求されないよう、「管理"
-"」で更新をオフにしてください。"
+"コードにより、{} まで同期は無料になります。それまでに請求されないよう、「管"
+"理」で更新をオフにしてください。"
 
 #: ui/device-sync.slint
 msgid "Then free until {}, with your code."
@@ -8478,8 +9641,8 @@ msgid ""
 "can sign in to your accounts."
 msgstr ""
 "パスワードはすべてのデバイスに同期されます。Google と Microsoft のサインイン"
-"情報やアプリキーは同じ種類のデバイスに同期されます。リカバリーコードがあれば"
-"、誰でもアカウントにサインインできます。"
+"情報やアプリキーは同じ種類のデバイスに同期されます。リカバリーコードがあれ"
+"ば、誰でもアカウントにサインインできます。"
 
 #: ui/device-sync.slint
 msgid "Sync passwords and sign-ins"
@@ -8502,22 +9665,17 @@ msgid ""
 "Turning off keeps this device's accounts and settings. Deleting also removes "
 "the encrypted copy from the server; each device keeps its own."
 msgstr ""
-"無効にすると、このデバイスのアカウントと設定は保持されます。削除すると、"
-"サーバーからも暗号化されたコピーが削除されます。各デバイスのコピーはそれぞれ"
-"保持されます。"
-
-#: ui/device-sync.slint ui/dialogs/settings-dialog.slint
-#: ui/views/files-view.slint
-msgid "Delete…"
-msgstr "削除…"
+"無効にすると、このデバイスのアカウントと設定は保持されます。削除すると、サー"
+"バーからも暗号化されたコピーが削除されます。各デバイスのコピーはそれぞれ保持"
+"されます。"
 
 #: ui/device-sync.slint
 msgid ""
 "Turn on camera access for Flectar Mail in your phone's settings to scan a QR "
 "code."
 msgstr ""
-"QR コードを読み取るには、スマートフォンの設定で Flectar Mail のカメラへの"
-"アクセスを許可してください。"
+"QR コードを読み取るには、スマートフォンの設定で Flectar Mail のカメラへのアク"
+"セスを許可してください。"
 
 #: ui/device-sync.slint
 msgid "The QR code scanner didn't start. Try again, or use a code instead."
@@ -8580,8 +9738,8 @@ msgid ""
 "On a new device, open Settings in Flectar Mail, then Sync, choose Recovery "
 "code and enter these 24 words in order."
 msgstr ""
-"新しいデバイスでは、Flectar Mail で「設定」→「同期」を開き、「"
-"リカバリーコード」を選択して、この 24語を順番に入力してください。"
+"新しいデバイスでは、Flectar Mail で「設定」→「同期」を開き、「リカバリーコー"
+"ド」を選択して、この 24語を順番に入力してください。"
 
 #: ui/device-sync.slint
 msgid ""
@@ -8622,10 +9780,6 @@ msgstr ""
 "することはできません。"
 
 #: ui/device-sync.slint
-msgid "Copied"
-msgstr "コピーしました"
-
-#: ui/device-sync.slint
 msgid "Save as file"
 msgstr "ファイルとして保存"
 
@@ -8661,17 +9815,21 @@ msgid ""
 "On your phone or other device, open Flectar Mail, go to Settings → Sync → "
 "Connect this device, and scan this code."
 msgstr ""
-"スマートフォンまたは他のデバイスで Flectar Mail を開き、「設定」→「同期」→「"
-"このデバイスを接続」に進んで、このコードをスキャンしてください。"
+"スマートフォンまたは他のデバイスで Flectar Mail を開き、「設定」→「同期」→"
+"「このデバイスを接続」に進んで、このコードをスキャンしてください。"
 
 #: ui/device-sync.slint
 msgid "QR code for adding a device"
 msgstr "デバイス追加用の QR コード"
 
 #: ui/device-sync.slint
+#, fuzzy
+#| msgid ""
+#| "On your other device, open Flectar Mail and choose Enter code, on the "
+#| "welcome screen or in Settings → Sync → Connect this device. Then type:"
 msgid ""
-"On your other device, open Flectar Mail and choose Enter code, on the "
-"welcome screen or in Settings → Sync → Connect this device. Then type:"
+"On your other device, choose Sync with another device on the welcome screen "
+"or go to Settings → Sync. Choose Enter code and type the code below."
 msgstr ""
 "もう一方のデバイスで Flectar Mail を開き、ようこそ画面または「設定」→「同期」"
 "→「このデバイスを接続」で「コードを入力」を選択します。次に入力してください："
@@ -8685,11 +9843,13 @@ msgstr ""
 
 #: ui/device-sync.slint
 msgid "A new device asks to join. Add it if it's yours."
-msgstr "新しいデバイスが参加を求めています。自分のデバイスであれば追加してください。"
+msgstr ""
+"新しいデバイスが参加を求めています。自分のデバイスであれば追加してください。"
 
 #: ui/device-sync.slint
 msgid "The device is joining. Your accounts will be ready there in a moment."
-msgstr "デバイスが参加しています。まもなくそこでアカウントが使えるようになります。"
+msgstr ""
+"デバイスが参加しています。まもなくそこでアカウントが使えるようになります。"
 
 #: ui/device-sync.slint
 msgid ""
@@ -8708,7 +9868,8 @@ msgstr ""
 
 #: ui/device-sync.slint
 msgid "That QR code isn't for Flectar Mail Sync, or it expired."
-msgstr "その QR コードは Flectar Mail Sync のものではないか、有効期限が切れています。"
+msgstr ""
+"その QR コードは Flectar Mail Sync のものではないか、有効期限が切れています。"
 
 #: ui/device-sync.slint
 msgid "Use a code"
@@ -8727,12 +9888,24 @@ msgid "Use your recovery code"
 msgstr "リカバリーコードを使用"
 
 #: ui/device-sync.slint
+#, fuzzy
+#| msgid ""
+#| "On your phone or other device, open Flectar Mail, go to Settings → Sync → "
+#| "Connect this device, and scan this code."
+msgid ""
+"On your other device, open Flectar Mail and go to Settings → Sync → Add a "
+"device."
+msgstr ""
+"スマートフォンまたは他のデバイスで Flectar Mail を開き、「設定」→「同期」→"
+"「このデバイスを接続」に進んで、このコードをスキャンしてください。"
+
+#: ui/device-sync.slint
 msgid ""
 "On your other device, go to Settings → Sync → Add a device → Use a code. "
 "Enter the code it shows:"
 msgstr ""
-"別のデバイスで「設定」→「同期」→「デバイスを追加」→「コードを使用」に進みます"
-"。表示されたコードを入力してください："
+"別のデバイスで「設定」→「同期」→「デバイスを追加」→「コードを使用」に進みま"
+"す。表示されたコードを入力してください："
 
 #: ui/device-sync.slint
 msgid ""
@@ -8760,12 +9933,15 @@ msgstr "別のデバイスはこのデバイスを追加しませんでした。
 
 #: ui/device-sync.slint
 msgid "The code expired. Get a new one on your other device."
-msgstr "コードの有効期限が切れました。別のデバイスで新しいコードを取得してください。"
+msgstr ""
+"コードの有効期限が切れました。別のデバイスで新しいコードを取得してください。"
 
 #: ui/device-sync.slint
-msgid ""
-"No sync on this server uses these words. Check each word, and the server "
-"address."
+#, fuzzy
+#| msgid ""
+#| "No sync on this server uses these words. Check each word, and the server "
+#| "address."
+msgid "No sync uses these words. Check each word."
 msgstr ""
 "このサーバーでこの語句に一致する同期はありません。各語句とサーバーアドレスを"
 "確認してください。"
@@ -8859,7 +10035,8 @@ msgstr "設定のデフォルトのリマインダーです。"
 
 #: ui/dialogs/calendar-details-dialog.slint
 msgid "It also has reminders set in another app, which stay as they are."
-msgstr "別のアプリで設定されたリマインダーもあり、それらはそのまま維持されます。"
+msgstr ""
+"別のアプリで設定されたリマインダーもあり、それらはそのまま維持されます。"
 
 #: ui/dialogs/calendar-details-dialog.slint
 msgid "Reminders are for every event in the series."
@@ -8871,7 +10048,8 @@ msgstr "自分の回答"
 
 #: ui/dialogs/calendar-details-dialog.slint
 msgid "Answer for only this event, or for every event in the series?"
-msgstr "この予定のみに回答しますか、それともシリーズのすべての予定に回答しますか？"
+msgstr ""
+"この予定のみに回答しますか、それともシリーズのすべての予定に回答しますか？"
 
 #: ui/dialogs/calendar-details-dialog.slint
 #: ui/dialogs/calendar-event-dialog.slint
@@ -9108,7 +10286,8 @@ msgstr "リマインダーはこのシリーズのすべての予定に適用さ
 
 #: ui/dialogs/calendar-event-dialog.slint
 msgid "Change only this event, or every event in the series?"
-msgstr "この予定のみを変更しますか、それともシリーズのすべての予定を変更しますか？"
+msgstr ""
+"この予定のみを変更しますか、それともシリーズのすべての予定を変更しますか？"
 
 #: ui/dialogs/calendar-event-dialog.slint
 msgid "Events changed on their own keep those changes."
@@ -9137,6 +10316,129 @@ msgstr "未保存の変更"
 #| msgid "Keep syncing"
 msgid "Keep editing"
 msgstr "同期を続ける"
+
+#: ui/dialogs/company-directory-dialog.slint
+#, fuzzy
+#| msgid "Finish signing in in your browser."
+msgid "Copy the sign-in link and open it in your browser."
+msgstr "ブラウザーでサインインを完了してください。"
+
+#: ui/dialogs/company-directory-dialog.slint
+#, fuzzy
+#| msgid "Finish signing in in your browser."
+msgid "Finish signing in with Microsoft in your browser."
+msgstr "ブラウザーでサインインを完了してください。"
+
+#: ui/dialogs/company-directory-dialog.slint
+#, fuzzy
+#| msgid "Updating Sent copy settings…"
+msgid "Updating directory access…"
+msgstr "送信済みコピーの設定を更新しています…"
+
+#: ui/dialogs/company-directory-dialog.slint
+msgid ""
+"Microsoft denied directory access. Your organization may require "
+"administrator approval."
+msgstr ""
+
+#: ui/dialogs/company-directory-dialog.slint
+#, fuzzy
+#| msgid "Sign in again on this device to keep getting mail."
+msgid "Sign in again to search this directory."
+msgstr "メールの受信を続けるには、このデバイスで再度サインインしてください。"
+
+#: ui/dialogs/company-directory-dialog.slint
+msgid "Connect to the internet to search the directory."
+msgstr ""
+
+#: ui/dialogs/company-directory-dialog.slint
+msgid "Microsoft is limiting requests. Try again later."
+msgstr ""
+
+#: ui/dialogs/company-directory-dialog.slint
+#, fuzzy
+#| msgid "Could not replace the recovery code: {}"
+msgid "Could not reach the company directory. Try again."
+msgstr "リカバリーコードを置き換えできませんでした：{}"
+
+#: ui/dialogs/company-directory-dialog.slint
+msgid "Save your current contact before adding another one."
+msgstr ""
+
+#: ui/dialogs/company-directory-dialog.slint
+msgid "Finish your current message before starting another one."
+msgstr ""
+
+#: ui/dialogs/company-directory-dialog.slint ui/dialogs/settings-dialog.slint
+#, fuzzy
+#| msgid "Company website"
+msgid "Company directory"
+msgstr "企業ウェブサイト"
+
+#: ui/dialogs/company-directory-dialog.slint
+msgid ""
+"Search your organization in Contacts and when addressing mail. Flectar Mail "
+"sends the name or address you type to Microsoft after two characters. "
+"Results stay separate from saved contacts."
+msgstr ""
+
+#: ui/dialogs/company-directory-dialog.slint
+#, fuzzy
+#| msgid "Search by name or address"
+msgid "Search by name or email"
+msgstr "名前またはアドレスで検索"
+
+#: ui/dialogs/company-directory-dialog.slint
+#, fuzzy
+#| msgid "Search on server"
+msgid "Search company directory"
+msgstr "サーバーで検索"
+
+#: ui/dialogs/company-directory-dialog.slint
+#, fuzzy
+#| msgid "Searching the server…"
+msgid "Searching the directory…"
+msgstr "サーバーを検索しています…"
+
+#: ui/dialogs/company-directory-dialog.slint
+#, fuzzy
+#| msgid "Select all messages on this page"
+msgid "No email addresses on this page."
+msgstr "このページのすべてのメールを選択"
+
+#: ui/dialogs/company-directory-dialog.slint
+#, fuzzy
+#| msgid "No conversation history"
+msgid "No matches in this directory."
+msgstr "メールの履歴はありません"
+
+#: ui/dialogs/company-directory-dialog.slint
+msgid "Enter at least two characters to find a colleague."
+msgstr ""
+
+#: ui/dialogs/company-directory-dialog.slint
+msgid "More matches are available. Refine your search."
+msgstr ""
+
+#: ui/dialogs/company-directory-dialog.slint ui/dialogs/settings-dialog.slint
+msgid "Reconnect"
+msgstr "再接続"
+
+#: ui/dialogs/company-directory-dialog.slint
+msgid "Enable directory search"
+msgstr ""
+
+#: ui/dialogs/company-directory-dialog.slint
+#, fuzzy
+#| msgid "Saved to contacts."
+msgid "Add to contacts"
+msgstr "連絡先に保存しました。"
+
+#: ui/dialogs/company-directory-dialog.slint
+#, fuzzy
+#| msgid "New email"
+msgid "Write email"
+msgstr "新しいメール"
 
 #: ui/dialogs/compose-dialog.slint
 msgid "Show the message"
@@ -9195,8 +10497,32 @@ msgid "Rename label"
 msgstr "ラベル名を変更"
 
 #: ui/dialogs/folder-dialog.slint
+#, fuzzy
+#| msgid "Rename and move"
+msgid "Rename address book"
+msgstr "名前変更と移動"
+
+#: ui/dialogs/folder-dialog.slint
+#, fuzzy
+#| msgid "Remove calendar"
+msgid "Rename calendar"
+msgstr "カレンダーを削除"
+
+#: ui/dialogs/folder-dialog.slint
 msgid "Delete label?"
 msgstr "ラベルを削除しますか？"
+
+#: ui/dialogs/folder-dialog.slint
+#, fuzzy
+#| msgid "New address-book entry"
+msgid "Delete address book?"
+msgstr "新しいアドレス帳エントリ"
+
+#: ui/dialogs/folder-dialog.slint
+#, fuzzy
+#| msgid "Default calendar"
+msgid "Delete calendar?"
+msgstr "デフォルトのカレンダー"
 
 #: ui/dialogs/folder-dialog.slint
 msgid "Delete folder?"
@@ -9214,8 +10540,40 @@ msgid "Delete “{}” from “{}”? Messages will not be deleted."
 msgstr "「{}」を「{}」から削除しますか？メールは削除されません。"
 
 #: ui/dialogs/folder-dialog.slint
+msgid ""
+"Delete “{}” and its contacts from the server, for everyone it's shared with "
+"too? Contacts also in another address book stay there. This can't be undone."
+msgstr ""
+
+#: ui/dialogs/folder-dialog.slint
+#, fuzzy
+#| msgid "Delete “{}” and its contents from this device? This can't be undone."
+msgid ""
+"Delete “{}” and its contacts from the server? Contacts also in another "
+"address book stay there. This can't be undone."
+msgstr ""
+"このデバイスから「{}」とその内容を削除しますか？この操作は元に戻せません。"
+
+#: ui/dialogs/folder-dialog.slint
+#, fuzzy
+#| msgid "Delete “{}” and its contents from this device? This can't be undone."
+msgid ""
+"Delete “{}” and its events from the server, for everyone it's shared with "
+"too? This can't be undone."
+msgstr ""
+"このデバイスから「{}」とその内容を削除しますか？この操作は元に戻せません。"
+
+#: ui/dialogs/folder-dialog.slint
+#, fuzzy
+#| msgid "Delete “{}” and its contents from this device? This can't be undone."
+msgid "Delete “{}” and its events from the server? This can't be undone."
+msgstr ""
+"このデバイスから「{}」とその内容を削除しますか？この操作は元に戻せません。"
+
+#: ui/dialogs/folder-dialog.slint
 msgid "Delete “{}” and its contents from this device? This can't be undone."
-msgstr "このデバイスから「{}」とその内容を削除しますか？この操作は元に戻せません。"
+msgstr ""
+"このデバイスから「{}」とその内容を削除しますか？この操作は元に戻せません。"
 
 #: ui/dialogs/folder-dialog.slint
 msgid "Delete “{}” and its contents from the mail server?"
@@ -9226,11 +10584,35 @@ msgid "Rename this label in “{}”."
 msgstr "「{}」内のこのラベルの名前を変更します。"
 
 #: ui/dialogs/folder-dialog.slint
+#, fuzzy
+#| msgid "Enter a new name for this folder."
+msgid "Enter a new name for this address book."
+msgstr "このフォルダーの新しい名前を入力してください。"
+
+#: ui/dialogs/folder-dialog.slint
+#, fuzzy
+#| msgid "Enter a new name for this folder."
+msgid "Enter a new name for this calendar."
+msgstr "このフォルダーの新しい名前を入力してください。"
+
+#: ui/dialogs/folder-dialog.slint
 msgid "Enter a new name for this folder."
 msgstr "このフォルダーの新しい名前を入力してください。"
 
 #: ui/dialogs/folder-dialog.slint
 msgid "Create a label in “{}”."
+msgstr "「{}」内にラベルを作成します。"
+
+#: ui/dialogs/folder-dialog.slint
+#, fuzzy
+#| msgid "Create a label in “{}”."
+msgid "Create an address book in “{}”."
+msgstr "「{}」内にラベルを作成します。"
+
+#: ui/dialogs/folder-dialog.slint
+#, fuzzy
+#| msgid "Create a label in “{}”."
+msgid "Create a calendar in “{}”."
 msgstr "「{}」内にラベルを作成します。"
 
 #: ui/dialogs/folder-dialog.slint
@@ -9250,6 +10632,18 @@ msgid "Create label"
 msgstr "ラベルを作成"
 
 #: ui/dialogs/folder-dialog.slint
+#, fuzzy
+#| msgid "New address-book entry"
+msgid "Create address book"
+msgstr "新しいアドレス帳エントリ"
+
+#: ui/dialogs/folder-dialog.slint
+#, fuzzy
+#| msgid "Green calendar"
+msgid "Create calendar"
+msgstr "緑のカレンダー"
+
+#: ui/dialogs/folder-dialog.slint
 msgid "Create folder"
 msgstr "フォルダーを作成"
 
@@ -9263,16 +10657,19 @@ msgstr "受信メールサーバーが設定されていません。"
 
 #: ui/dialogs/import-dialog.slint
 msgid "The incoming server {} uses a protocol Flectar Mail does not support."
-msgstr "受信サーバー {} は、Flectar Mail が対応していないプロトコルを使用しています。"
+msgstr ""
+"受信サーバー {} は、Flectar Mail が対応していないプロトコルを使用しています。"
 
 #: ui/dialogs/import-dialog.slint
 msgid ""
 "No outgoing mail server is configured, so the account only receives mail."
-msgstr "送信メールサーバーが設定されていないため、このアカウントは受信のみです。"
+msgstr ""
+"送信メールサーバーが設定されていないため、このアカウントは受信のみです。"
 
 #: ui/dialogs/import-dialog.slint
 msgid "The outgoing server {} uses a protocol Flectar Mail does not support."
-msgstr "送信サーバー {} は、Flectar Mail が対応していないプロトコルを使用しています。"
+msgstr ""
+"送信サーバー {} は、Flectar Mail が対応していないプロトコルを使用しています。"
 
 #: ui/dialogs/import-dialog.slint
 msgid ""
@@ -9304,7 +10701,8 @@ msgstr ""
 msgid ""
 "The incoming server connects without signing in, which Flectar Mail does not "
 "support."
-msgstr "受信サーバーはサインインなしで接続します。Flectar Mail は対応していません。"
+msgstr ""
+"受信サーバーはサインインなしで接続します。Flectar Mail は対応していません。"
 
 #: ui/dialogs/import-dialog.slint
 msgid ""
@@ -9317,7 +10715,8 @@ msgstr ""
 #: ui/dialogs/import-dialog.slint
 msgid ""
 "The incoming server signs in with {}, which Flectar Mail does not support."
-msgstr "受信サーバーは {} でサインインします。Flectar Mail は対応していません。"
+msgstr ""
+"受信サーバーは {} でサインインします。Flectar Mail は対応していません。"
 
 #: ui/dialogs/import-dialog.slint
 msgid ""
@@ -9330,7 +10729,8 @@ msgstr ""
 #: ui/dialogs/import-dialog.slint
 msgid ""
 "The outgoing server signs in with {}, which Flectar Mail does not support."
-msgstr "送信サーバーは {} でサインインします。Flectar Mail は対応していません。"
+msgstr ""
+"送信サーバーは {} でサインインします。Flectar Mail は対応していません。"
 
 #: ui/dialogs/import-dialog.slint
 msgid ""
@@ -9387,7 +10787,8 @@ msgstr "プロバイダーの標準の送信サーバーが {} を置き換え�
 
 #: ui/dialogs/import-dialog.slint
 msgid "This account syncs with {} instead of downloading mail with POP3."
-msgstr "このアカウントは POP3 でメールをダウンロードする代わりに、{} と同期します。"
+msgstr ""
+"このアカウントは POP3 でメールをダウンロードする代わりに、{} と同期します。"
 
 #: ui/dialogs/import-dialog.slint ui/dialogs/settings-dialog.slint
 msgid "Mail is removed from the server once it's on this device."
@@ -9417,7 +10818,8 @@ msgstr ""
 msgid "One other address is managed by Gmail and appears after you sign in."
 msgid_plural ""
 "{n} other addresses are managed by Gmail and appear after you sign in."
-msgstr[0] "他の {n}件のアドレスは Gmail で管理されており、サインイン後に表示されます。"
+msgstr[0] ""
+"他の {n}件のアドレスは Gmail で管理されており、サインイン後に表示されます。"
 
 #: ui/dialogs/import-dialog.slint
 msgid ""
@@ -9427,12 +10829,13 @@ msgid_plural ""
 "{n} sending addresses were not imported because they are invalid or use "
 "another outgoing server."
 msgstr[0] ""
-"送信アドレス {n}件は、無効であるか別の送信サーバーを使用しているため、"
-"インポートされませんでした。"
+"送信アドレス {n}件は、無効であるか別の送信サーバーを使用しているため、イン"
+"ポートされませんでした。"
 
 #: ui/dialogs/import-dialog.slint
 msgid "A signature stored in a file outside the profile was not imported."
-msgstr "プロファイル外のファイルに保存されていた署名はインポートされませんでした。"
+msgstr ""
+"プロファイル外のファイルに保存されていた署名はインポートされませんでした。"
 
 #: ui/dialogs/import-dialog.slint
 msgid "A signature larger than 32 KB was not imported."
@@ -9447,15 +10850,20 @@ msgid "The settings file is too large."
 msgstr "設定ファイルが大きすぎます。"
 
 #: ui/dialogs/import-dialog.slint
+#, fuzzy
+#| msgid ""
+#| "This is not a supported settings export or mail file. Choose a .k9s file, "
+#| "a Thunderbird profile export or prefs.js, a Flectar Mail backup, or mail "
+#| "saved as .mbox or .eml files."
 msgid ""
 "This is not a supported settings export or mail file. Choose a .k9s file, a "
 "Thunderbird profile export or prefs.js, a Flectar Mail backup, or mail saved "
-"as .mbox or .eml files."
+"as .mbox, .eml or .msg files."
 msgstr ""
-"対応している設定のエクスポートまたはメールファイルではありません。.k9s "
-"ファイル、Thunderbird プロファイルのエクスポートまたは prefs.js、Flectar "
-"Mail のバックアップ、.mbox または .eml ファイルとして保存されたメールを選択し"
-"てください。"
+"対応している設定のエクスポートまたはメールファイルではありません。.k9s ファイ"
+"ル、Thunderbird プロファイルのエクスポートまたは prefs.js、Flectar Mail の"
+"バックアップ、.mbox または .eml ファイルとして保存されたメールを選択してくだ"
+"さい。"
 
 #: ui/dialogs/import-dialog.slint
 msgid "The file is damaged: {}"
@@ -9506,8 +10914,8 @@ msgid ""
 "The import stopped: {}. The mail imported until then was kept, and importing "
 "the same mail again adds the rest."
 msgstr ""
-"インポートが停止しました：{}。それまでにインポートしたメールは保持されており"
-"、同じメールを再度インポートすると残りが追加されます。"
+"インポートが停止しました：{}。それまでにインポートしたメールは保持されてお"
+"り、同じメールを再度インポートすると残りが追加されます。"
 
 #: ui/dialogs/import-dialog.slint
 msgid "Import failed: {}"
@@ -9550,8 +10958,8 @@ msgid ""
 "Local Folders kept outside the profile were not found. Choose their folder "
 "to import them."
 msgstr ""
-"プロファイル外に保存されたローカルフォルダーが見つかりませんでした。"
-"インポートするには、そのフォルダーを選択してください。"
+"プロファイル外に保存されたローカルフォルダーが見つかりませんでした。インポー"
+"トするには、そのフォルダーを選択してください。"
 
 #: ui/dialogs/import-dialog.slint
 msgid "Local Folders kept outside the profile were not found."
@@ -9630,8 +11038,8 @@ msgid ""
 msgstr ""
 "Thunderbird（デスクトップ版と Android 版）、K-9 Mail、または Flectar Mail の"
 "バックアップからアカウントを、Thunderbird または保存されたメールファイルから"
-"メールを取り込みます。パスワードはインポートされません。後で各アカウントに"
-"サインインしてください。"
+"メールを取り込みます。パスワードはインポートされません。後で各アカウントにサ"
+"インインしてください。"
 
 #: ui/dialogs/import-dialog.slint
 msgid "Thunderbird on this device"
@@ -9646,25 +11054,36 @@ msgid "{} (default profile)"
 msgstr "{}（デフォルトのプロファイル）"
 
 #: ui/dialogs/import-dialog.slint
+#, fuzzy
+#| msgid ""
+#| "Supported: Thunderbird for Android and K-9 Mail settings (.k9s), "
+#| "Thunderbird profile exports (.zip), profile folders and prefs.js, Flectar "
+#| "Mail backups (.json), and mail saved as .mbox or .eml files, in maildir "
+#| "folders, or in ZIP archives of them."
 msgid ""
 "Supported: Thunderbird for Android and K-9 Mail settings (.k9s), Thunderbird "
 "profile exports (.zip), profile folders and prefs.js, Flectar Mail backups "
-"(.json), and mail saved as .mbox or .eml files, in maildir folders, or in "
-"ZIP archives of them."
+"(.json), and mail saved as .mbox, .eml or .msg files, in maildir folders, or "
+"in ZIP archives of them."
 msgstr ""
-"Thunderbird for Android と K-9 Mail の設定（.k9s）、Thunderbird の"
-"プロファイルのエクスポートファイル（.zip）、プロファイルフォルダー、prefs.js"
-"、Flectar Mail のバックアップ（.json）に対応しています。メールは .mbox、.eml"
-"、maildir フォルダー、およびそれらをまとめた ZIP アーカイブに対応しています。"
+"Thunderbird for Android と K-9 Mail の設定（.k9s）、Thunderbird のプロファイ"
+"ルのエクスポートファイル（.zip）、プロファイルフォルダー、prefs.js、Flectar "
+"Mail のバックアップ（.json）に対応しています。メールは .mbox、.eml、maildir "
+"フォルダー、およびそれらをまとめた ZIP アーカイブに対応しています。"
 
 #: ui/dialogs/import-dialog.slint
+#, fuzzy
+#| msgid ""
+#| "Supported: Thunderbird for Android and K-9 Mail settings (.k9s), "
+#| "Thunderbird profile exports (.zip) and prefs.js, Flectar Mail backups "
+#| "(.json), and mail saved as .mbox or .eml files or in ZIP archives of them."
 msgid ""
 "Supported: Thunderbird for Android and K-9 Mail settings (.k9s), Thunderbird "
 "profile exports (.zip) and prefs.js, Flectar Mail backups (.json), and mail "
-"saved as .mbox or .eml files or in ZIP archives of them."
+"saved as .mbox, .eml or .msg files or in ZIP archives of them."
 msgstr ""
-"対応形式：Thunderbird for Android と K-9 Mail の設定（.k9s）、Thunderbird "
-"プロファイルのエクスポート（.zip）と prefs.js、Flectar Mail のバックアップ"
+"対応形式：Thunderbird for Android と K-9 Mail の設定（.k9s）、Thunderbird プ"
+"ロファイルのエクスポート（.zip）と prefs.js、Flectar Mail のバックアップ"
 "（.json）、.mbox または .eml ファイルとして保存されたメール、およびそれらを含"
 "む ZIP アーカイブ。"
 
@@ -9726,16 +11145,16 @@ msgid ""
 "Mail stays on this device unless you choose an account for it. Messages "
 "already there are skipped, so an import can be repeated."
 msgstr ""
-"アカウントを選択しない限り、メールはこのデバイスに残ります。既に存在する"
-"メールはスキップされるため、インポートを繰り返せます。"
+"アカウントを選択しない限り、メールはこのデバイスに残ります。既に存在するメー"
+"ルはスキップされるため、インポートを繰り返せます。"
 
 #: ui/dialogs/import-dialog.slint
 msgid ""
 "Imported mail is kept only on this device. Messages already here are "
 "skipped, so an import can be repeated."
 msgstr ""
-"インポートしたメールはこのデバイスにのみ保持されます。既に存在するメールは"
-"スキップされるため、インポートを繰り返せます。"
+"インポートしたメールはこのデバイスにのみ保持されます。既に存在するメールはス"
+"キップされるため、インポートを繰り返せます。"
 
 #: ui/dialogs/import-dialog.slint
 msgid "No folders chosen"
@@ -9761,7 +11180,8 @@ msgstr "インポートされたアカウントはありません。"
 msgid "One account was already in Flectar Mail and was left unchanged."
 msgid_plural ""
 "{n} accounts were already in Flectar Mail and were left unchanged."
-msgstr[0] "{n}件のアカウントは既に Flectar Mail にあるため、変更されませんでした。"
+msgstr[0] ""
+"{n}件のアカウントは既に Flectar Mail にあるため、変更されませんでした。"
 
 #: ui/dialogs/import-dialog.slint
 msgid ""
@@ -9910,11 +11330,14 @@ msgstr "サインイン設定"
 #: ui/dialogs/oauth-setup-dialog.slint
 #, fuzzy
 #| msgid "Use your own OAuth app registration for Gmail or Outlook."
-msgid "Use your own OAuth app registration for Outlook."
+msgid "Use your own OAuth app registration for Outlook or Microsoft 365."
 msgstr "Gmail や Outlook には、自分で登録した OAuth アプリを使用します。"
 
 #: ui/dialogs/oauth-setup-dialog.slint
-msgid "Use your own OAuth app registration for Gmail or Outlook."
+#, fuzzy
+#| msgid "Use your own OAuth app registration for Gmail or Outlook."
+msgid ""
+"Use your own OAuth app registration for Gmail, Outlook or Microsoft 365."
 msgstr "Gmail や Outlook には、自分で登録した OAuth アプリを使用します。"
 
 #: ui/dialogs/oauth-setup-dialog.slint
@@ -10051,16 +11474,14 @@ msgid ""
 "In Microsoft Entra, add an iOS platform for the bundle ID {}. No client "
 "secret is needed."
 msgstr ""
-"Microsoft Entra で、バンドル ID {} の iOS プラットフォームを追加してください"
-"。クライアントシークレットは不要です。"
+"Microsoft Entra で、バンドル ID {} の iOS プラットフォームを追加してくださ"
+"い。クライアントシークレットは不要です。"
 
 #: ui/dialogs/oauth-setup-dialog.slint
 msgid ""
-"Use a public desktop app registration in Microsoft Entra. No client secret "
-"is needed."
+"In Microsoft Entra, register a desktop app for Flectar Mail with http://"
+"localhost as its redirect URI. Leave the client secret blank."
 msgstr ""
-"Microsoft Entra では、パブリック クライアントのデスクトップアプリ登録を使用し"
-"てください。クライアントシークレットは不要です。"
 
 #: ui/dialogs/oauth-setup-dialog.slint
 #, fuzzy
@@ -10082,11 +11503,9 @@ msgstr "署名"
 
 #: ui/dialogs/oauth-setup-dialog.slint
 msgid ""
-"Gmail also works without app keys. Close this, choose Connect another "
-"provider, and sign in with a Google app password."
+"If your Google Account supports app passwords, you can also connect Gmail "
+"over IMAP with an app password."
 msgstr ""
-"Gmail はアプリキーなしでも利用できます。これを閉じて「別のプロバイダーを接続"
-"」を選択し、Google のアプリパスワードでサインインしてください。"
 
 #: ui/dialogs/oauth-setup-dialog.slint
 msgid "To use your own Google Cloud project, sign the app with your own key."
@@ -10256,9 +11675,9 @@ msgid ""
 "templates, snoozes and reply reminders stay the same on all of them, and any "
 "of them sends your scheduled emails."
 msgstr ""
-"スマートフォンとパソコンを一度接続すれば、アカウント、設定、テンプレート、"
-"スヌーズ、返信リマインダーがすべてのデバイスで同じに保たれ、どのデバイスから"
-"でも予約メールを送信できます。"
+"スマートフォンとパソコンを一度接続すれば、アカウント、設定、テンプレート、ス"
+"ヌーズ、返信リマインダーがすべてのデバイスで同じに保たれ、どのデバイスからで"
+"も予約メールを送信できます。"
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Snoozes, reply reminders and templates everywhere"
@@ -10317,6 +11736,16 @@ msgstr "作成"
 msgctxt "settings tab"
 msgid "System"
 msgstr "システム"
+
+#: ui/dialogs/settings-dialog.slint
+#, fuzzy
+#| msgid "Show tray icon"
+msgid "Show menu bar icon"
+msgstr "トレイアイコンを表示"
+
+#: ui/dialogs/settings-dialog.slint
+msgid "Show tray icon"
+msgstr "トレイアイコンを表示"
 
 #: ui/dialogs/settings-dialog.slint
 msgctxt "list density"
@@ -10543,14 +11972,15 @@ msgid ""
 "macOS doesn't allow notifications from Flectar Mail where it is now. Move it "
 "to the Applications folder, then open it again."
 msgstr ""
-"macOS は現在の場所にある Flectar Mail からの通知を許可しません。"
-"アプリケーションフォルダーに移動してから、再度開いてください。"
+"macOS は現在の場所にある Flectar Mail からの通知を許可しません。アプリケー"
+"ションフォルダーに移動してから、再度開いてください。"
 
 #: ui/dialogs/settings-dialog.slint
 msgid ""
 "This system has no notification service running, so notifications can't be "
 "shown."
-msgstr "このシステムでは通知サービスが動作していないため、通知を表示できません。"
+msgstr ""
+"このシステムでは通知サービスが動作していないため、通知を表示できません。"
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Desktop notifications"
@@ -10632,6 +12062,11 @@ msgstr ""
 msgid "Message appearance"
 msgstr "メールの表示"
 
+#. A setting's name: the design the app is drawn in.
+#: ui/dialogs/settings-dialog.slint
+msgid "Look"
+msgstr ""
+
 #: ui/dialogs/settings-dialog.slint
 msgid "Interface"
 msgstr "インターフェース"
@@ -10686,6 +12121,14 @@ msgstr ""
 msgid ""
 "sidebar mailboxes show hide more if not empty starred snoozed sent scheduled "
 "archive spam junk trash drafts"
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
+msgid "Include Spam and Trash in account unread counts"
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
+msgid "spam trash unread count collapsed account badge exclude"
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
@@ -10834,24 +12277,16 @@ msgid "System integration"
 msgstr "システム連携"
 
 #: ui/dialogs/settings-dialog.slint
-msgid "Show tray icon"
-msgstr "トレイアイコンを表示"
-
-#: ui/dialogs/settings-dialog.slint
-msgid "Minimize to tray on close"
-msgstr "閉じたときにトレイに最小化"
-
-#: ui/dialogs/settings-dialog.slint
 msgid "Keep running in the background"
 msgstr "バックグラウンドで実行を続ける"
+
+#: ui/dialogs/settings-dialog.slint ui/shortcuts.slint
+msgid "Quit Flectar Mail"
+msgstr "Flectar Mail を終了"
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Start automatically"
 msgstr "自動的に起動"
-
-#: ui/dialogs/settings-dialog.slint
-msgid "Start minimized to tray"
-msgstr "トレイに最小化して起動"
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Start in the background"
@@ -10910,26 +12345,34 @@ msgid ""
 "jmap caldav carddav mail history server oauth security signatures"
 msgstr ""
 "アカウント プロファイル 個人用 仕事用 色 プロバイダー Gmail Outlook IMAP "
-"POP3 JMAP CalDAV CardDAV メール履歴 メールの履歴 サーバー OAuth 認証 "
-"セキュリティ 署名 差出人 自動返信 コピー CC BCC OpenPGP accounts profiles "
-"personal work colors providers mail history server security signatures auto "
-"reply"
+"POP3 JMAP CalDAV CardDAV メール履歴 メールの履歴 サーバー OAuth 認証 セキュリ"
+"ティ 署名 差出人 自動返信 コピー CC BCC OpenPGP accounts profiles personal "
+"work colors providers mail history server security signatures auto reply"
 
 #: ui/dialogs/settings-dialog.slint
 msgid "signature separator line dashes --"
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
+msgid "Connect Google Contacts"
+msgstr "Google の連絡先に接続"
+
+#: ui/dialogs/settings-dialog.slint
+#, fuzzy
+#| msgid "Connect Google Contacts"
+msgid "Connect Outlook Contacts"
+msgstr "Google の連絡先に接続"
+
+#: ui/dialogs/settings-dialog.slint
 msgid ""
 "sync devices phone computer pair qr code recovery code encrypted backup "
 "setup server subscription billing trial plan price redeem passwords sign-ins"
 msgstr ""
-"同期 デバイス スマートフォン コンピューター ペアリング QR コード "
-"リカバリーコード 暗号化 バックアップ セットアップ サーバー "
-"サブスクリプション 請求 トライアル プラン 価格 コード利用 パスワード "
-"サインイン sync devices phone computer pair qr code recovery code encrypted "
-"backup setup server subscription billing trial plan price redeem passwords "
-"sign-ins"
+"同期 デバイス スマートフォン コンピューター ペアリング QR コード リカバリー"
+"コード 暗号化 バックアップ セットアップ サーバー サブスクリプション 請求 トラ"
+"イアル プラン 価格 コード利用 パスワード サインイン sync devices phone "
+"computer pair qr code recovery code encrypted backup setup server "
+"subscription billing trial plan price redeem passwords sign-ins"
 
 #: ui/dialogs/settings-dialog.slint
 msgid ""
@@ -10946,9 +12389,9 @@ msgid ""
 "read star archive trash spam junk conditions actions"
 msgstr ""
 "ルール フィルター 振り分け 新着メール 自動 自動削除 移動 フォルダー ラベル 既"
-"読 スター アーカイブ ゴミ箱 迷惑メール スパム メーリングリスト 条件 "
-"アクション rules filters sort mailing list move folder label mark read star "
-"archive trash spam junk cleanup conditions actions"
+"読 スター アーカイブ ゴミ箱 迷惑メール スパム メーリングリスト 条件 アクショ"
+"ン rules filters sort mailing list move folder label mark read star archive "
+"trash spam junk cleanup conditions actions"
 
 #: ui/dialogs/settings-dialog.slint
 msgid ""
@@ -10968,34 +12411,42 @@ msgstr ""
 "proofread prompts"
 
 #: ui/dialogs/settings-dialog.slint
+#, fuzzy
+#| msgid ""
+#| "notifications alerts sounds desktop new mail unread count badge app icon "
+#| "dock taskbar background app refresh low power mode battery saver"
 msgid ""
 "notifications alerts sounds desktop new mail unread count badge app icon "
-"dock taskbar background app refresh low power mode battery saver"
+"dock taskbar background app refresh low power mode battery saver window new "
+"window conversation"
 msgstr ""
-"通知 お知らせ 音 サウンド デスクトップ 新着メール 未読 未読数 バッジ "
-"アプリアイコン Dock ドック タスクバー バックグラウンド 更新 低電力モード "
-"バッテリーセーバー 省電力 notifications alerts sounds desktop new mail "
-"unread badge icon dock taskbar background refresh low power mode battery "
-"saver"
+"通知 お知らせ 音 サウンド デスクトップ 新着メール 未読 未読数 バッジ アプリア"
+"イコン Dock ドック タスクバー バックグラウンド 更新 低電力モード バッテリー"
+"セーバー 省電力 notifications alerts sounds desktop new mail unread badge "
+"icon dock taskbar background refresh low power mode battery saver"
 
 #: ui/dialogs/settings-dialog.slint
+#, fuzzy
+#| msgid ""
+#| "shortcuts keyboard keys compose search archive spam junk trash delete "
+#| "navigation messages reading find zoom caret tabs"
 msgid ""
-"shortcuts keyboard keys compose search archive spam junk trash delete "
-"navigation messages reading find zoom caret tabs"
+"shortcuts keyboard keys change customize rebind reset compose search archive "
+"spam junk trash delete navigation messages reading find zoom caret tabs"
 msgstr ""
-"ショートカット ショートカットキー キーボード キー 作成 メール作成 検索 "
-"アーカイブ 迷惑メール スパム ゴミ箱 削除 移動 メール 閲覧 拡大 縮小 ズーム "
-"キャレット ブラウズ タブ shortcuts keyboard keys compose search archive spam "
-"junk trash delete navigation reading find zoom caret tabs"
+"ショートカット ショートカットキー キーボード キー 作成 メール作成 検索 アーカ"
+"イブ 迷惑メール スパム ゴミ箱 削除 移動 メール 閲覧 拡大 縮小 ズーム キャレッ"
+"ト ブラウズ タブ shortcuts keyboard keys compose search archive spam junk "
+"trash delete navigation reading find zoom caret tabs"
 
 #: ui/dialogs/settings-dialog.slint
 msgid ""
 "storage data usage mail attachments files databases backup snapshot import "
 "export delete"
 msgstr ""
-"ストレージ データ 使用量 メール 添付ファイル ファイル データベース "
-"バックアップ スナップショット インポート エクスポート 削除 storage data "
-"usage mail attachments files databases backup snapshot import export delete"
+"ストレージ データ 使用量 メール 添付ファイル ファイル データベース バックアッ"
+"プ スナップショット インポート エクスポート 削除 storage data usage mail "
+"attachments files databases backup snapshot import export delete"
 
 #: ui/dialogs/settings-dialog.slint
 msgid ""
@@ -11020,8 +12471,8 @@ msgid ""
 "services flectar base account sign in subscription paid sync devices "
 "business email custom domain mailbox"
 msgstr ""
-"サービス Flectar ベース アカウント サインイン サブスクリプション 有料 同期 "
-"デバイス ビジネス メール 独自ドメイン メールボックス services base account "
+"サービス Flectar ベース アカウント サインイン サブスクリプション 有料 同期 デ"
+"バイス ビジネス メール 独自ドメイン メールボックス services base account "
 "sign in subscription paid sync devices business email custom domain mailbox"
 
 #: ui/dialogs/settings-dialog.slint
@@ -11063,10 +12514,6 @@ msgstr "該当する設定が見つかりません"
 #: ui/dialogs/settings-dialog.slint
 msgid "General"
 msgstr "一般"
-
-#: ui/dialogs/settings-dialog.slint ui/network.slint
-msgid "Accounts"
-msgstr "アカウント"
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Rules"
@@ -11113,6 +12560,38 @@ msgid "Manage appearance, privacy, and synchronization."
 msgstr "外観、プライバシー、同期を管理します。"
 
 #: ui/dialogs/settings-dialog.slint
+msgid ""
+"Omarchy shows the colors of the system's theme, with square corners and "
+"sidebar icons of one color."
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
+msgid "This look couldn't start. Install Flectar Mail again to repair it."
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
+msgid ""
+"Flectar Mail didn't finish starting in the {} look last time. Choose it "
+"again to retry."
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
+msgid "Changes take effect after restarting Flectar Mail."
+msgstr "変更は Flectar Mail の再起動後に有効になります。"
+
+#: ui/dialogs/settings-dialog.slint
+msgid "Windows shows the app in the style of Windows 11."
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
+msgid "Material shows the app in the style of Android."
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
+msgid "Apple shows the app in the style of macOS and iOS."
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
 msgid "Choose the background and text colors used to read messages."
 msgstr "メールを読むときの背景色と文字色を選びます。"
 
@@ -11142,11 +12621,18 @@ msgstr "複数のメールボックスやスレッドなどをタブで開いた
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Replace the system title bar with window controls in the toolbar."
-msgstr "システムのタイトルバーを、ツールバー内のウィンドウ操作ボタンに置き換えます。"
+msgstr ""
+"システムのタイトルバーを、ツールバー内のウィンドウ操作ボタンに置き換えます。"
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Show changes at once instead of sliding or growing."
 msgstr "スライドや拡大の代わりに、変更を即座に表示します。"
+
+#: ui/dialogs/settings-dialog.slint
+#, fuzzy
+#| msgid "Navigation"
+msgid "No animations"
+msgstr "ナビゲーション"
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Text in menus, lists and settings. Message zoom stays separate."
@@ -11188,6 +12674,12 @@ msgstr "ミニマル"
 msgid ""
 "Choose when the sidebar shows each mailbox, in every account. The Inbox "
 "always shows, and so does the mailbox you have open."
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
+msgid ""
+"This changes the total beside a collapsed account. Each folder keeps its own "
+"count."
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
@@ -11278,8 +12770,8 @@ msgstr "この最小ビルドでは利用できません。"
 #: ui/dialogs/settings-dialog.slint
 msgid "Off by default to block tracking pixels and minimize memory use."
 msgstr ""
-"トラッキングピクセルをブロックし、メモリ使用量を最小限に抑えるため、"
-"デフォルトではオフです。"
+"トラッキングピクセルをブロックし、メモリ使用量を最小限に抑えるため、デフォル"
+"トではオフです。"
 
 #. "utm_source" is part of web addresses; it stays as it is.
 #: ui/dialogs/settings-dialog.slint
@@ -11327,11 +12819,13 @@ msgstr ""
 #: ui/dialogs/settings-dialog.slint
 msgid ""
 "Add a language in Windows Settings, under Time & language, to check spelling."
-msgstr "スペルチェックには、Windows 設定の「時刻と言語」で言語を追加してください。"
+msgstr ""
+"スペルチェックには、Windows 設定の「時刻と言語」で言語を追加してください。"
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Turn on the spell checker in Android's settings to check spelling."
-msgstr "スペルチェックには、Android の設定でスペルチェッカーを有効にしてください。"
+msgstr ""
+"スペルチェックには、Android の設定でスペルチェッカーを有効にしてください。"
 
 #: ui/dialogs/settings-dialog.slint
 msgid ""
@@ -11362,8 +12856,8 @@ msgid ""
 "Underline misspelled words in messages you write, in your preferred "
 "languages from Settings. Tap a word for corrections."
 msgstr ""
-"作成中のメールで、設定で選択した言語のスペルミスに下線を付けます。単語を"
-"タップすると修正候補を表示できます。"
+"作成中のメールで、設定で選択した言語のスペルミスに下線を付けます。単語をタッ"
+"プすると修正候補を表示できます。"
 
 #: ui/dialogs/settings-dialog.slint
 msgid ""
@@ -11376,7 +12870,8 @@ msgstr ""
 #: ui/dialogs/settings-dialog.slint
 msgid ""
 "How long a sent message waits before it leaves, so that you can take it back."
-msgstr "送信したメールが実際に送られるまで待つ時間です。この間なら取り消せます。"
+msgstr ""
+"送信したメールが実際に送られるまで待つ時間です。この間なら取り消せます。"
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Follow your device language when a translation is available."
@@ -11405,24 +12900,23 @@ msgid "Weeks start on this day in the calendar, date pickers and message list."
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
-msgid "Keeps a Flectar Mail icon in the system tray with the unread count."
-msgstr "未読数付きで Flectar Mail のアイコンをシステムトレイに表示したままにします。"
+#, fuzzy
+#| msgid "Closing the window will now quit Flectar Mail."
+msgid "Show the window or quit Flectar Mail from the menu bar."
+msgstr "ウィンドウを閉じると、Flectar Mail が終了するようになりました。"
 
 #: ui/dialogs/settings-dialog.slint
-msgid ""
-"Closing the window hides Flectar Mail while mail continues syncing. Quit "
-"from the tray menu stops the app."
+msgid "Keeps a Flectar Mail icon in the system tray with the unread count."
 msgstr ""
-"ウィンドウを閉じると Flectar Mail は非表示になり、メールの同期は継続されます"
-"。トレイメニューの「終了」でアプリが停止します。"
+"未読数付きで Flectar Mail のアイコンをシステムトレイに表示したままにします。"
 
 #: ui/dialogs/settings-dialog.slint
 msgid ""
 "Closing the window hides Flectar Mail while mail continues syncing. Open "
 "Flectar Mail again to bring its window back."
 msgstr ""
-"ウィンドウを閉じると Flectar Mail は非表示になり、メールの同期は継続されます"
-"。Flectar Mail をもう一度開くと、ウィンドウが戻ります。"
+"ウィンドウを閉じると Flectar Mail は非表示になり、メールの同期は継続されま"
+"す。Flectar Mail をもう一度開くと、ウィンドウが戻ります。"
 
 #: ui/dialogs/settings-dialog.slint
 msgid ""
@@ -11457,8 +12951,8 @@ msgid ""
 "Add Flectar Mail to your applications menu to open email links from browsers "
 "and other apps here."
 msgstr ""
-"ブラウザーや他のアプリのメールリンクをここで開くには、"
-"アプリケーションメニューに Flectar Mail を追加してください。"
+"ブラウザーや他のアプリのメールリンクをここで開くには、アプリケーションメ"
+"ニューに Flectar Mail を追加してください。"
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Open email links from browsers and other apps in Flectar Mail."
@@ -11499,7 +12993,8 @@ msgstr "Windows への登録を解除"
 
 #: ui/dialogs/settings-dialog.slint
 msgid "How often to refresh when an instant provider update is unavailable."
-msgstr "メールサービスから更新情報をすぐに受け取れない場合の同期間隔を設定します。"
+msgstr ""
+"メールサービスから更新情報をすぐに受け取れない場合の同期間隔を設定します。"
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Choose which incoming messages can alert you."
@@ -11508,10 +13003,6 @@ msgstr "どの新着メールを通知の対象にするかを選びます。"
 #: ui/dialogs/settings-dialog.slint
 msgid "Provider synchronization is ready."
 msgstr "プロバイダーとの同期の準備ができました。"
-
-#: ui/dialogs/settings-dialog.slint
-msgid "Changes take effect after restarting Flectar Mail."
-msgstr "変更は Flectar Mail の再起動後に有効になります。"
 
 #: ui/dialogs/settings-dialog.slint
 msgid "GPU mode is unavailable in this build."
@@ -11527,7 +13018,8 @@ msgstr "GPU — WGPU"
 
 #: ui/dialogs/settings-dialog.slint
 msgid "GPU — WGPU could not start, so CPU — Low Memory is active."
-msgstr "GPU — WGPU を起動できなかったため、CPU — 低メモリが有効になっています。"
+msgstr ""
+"GPU — WGPU を起動できなかったため、CPU — 低メモリが有効になっています。"
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Restart required. Your current renderer is still active."
@@ -11554,8 +13046,8 @@ msgid ""
 "Keep your address book clean while still making frequent recipients easy to "
 "find."
 msgstr ""
-"アドレス帳をすっきりさせながら、よく送る宛先はすぐに見つけられるようにします"
-"。"
+"アドレス帳をすっきりさせながら、よく送る宛先はすぐに見つけられるようにしま"
+"す。"
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Remember people I email"
@@ -11566,8 +13058,8 @@ msgid ""
 "While enabled, remember To, Cc, and Bcc recipients from new sends and synced "
 "Sent mail."
 msgstr ""
-"有効にすると、新しく送信したメールおよび同期された送信済みメールの「宛先」「"
-"CC」「BCC」の受信者を記憶します。"
+"有効にすると、新しく送信したメールおよび同期された送信済みメールの「宛先」"
+"「CC」「BCC」の受信者を記憶します。"
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Remember incoming senders"
@@ -11614,8 +13106,8 @@ msgid ""
 "People you email remain available as local suggestions and never sync to "
 "CardDAV. Clear them any time to restart learning."
 msgstr ""
-"メールを送った相手はローカルの候補として表示され、CardDAV には同期されません"
-"。いつでも消去して学習をやり直せます。"
+"メールを送った相手はローカルの候補として表示され、CardDAV には同期されませ"
+"ん。いつでも消去して学習をやり直せます。"
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Clear now"
@@ -11655,9 +13147,9 @@ msgid ""
 "Where the server can run a rule, it does, so the rule works while Flectar "
 "Mail is closed. Other rules run while Flectar Mail is open."
 msgstr ""
-"ルールは受信トレイに届いた新しいメールを、上から順に試して振り分けます。"
-"サーバーで実行できるルールはサーバーが実行するため、Flectar Mail を閉じている"
-"間も機能します。その他のルールは Flectar Mail が開いている間に実行されます。"
+"ルールは受信トレイに届いた新しいメールを、上から順に試して振り分けます。サー"
+"バーで実行できるルールはサーバーが実行するため、Flectar Mail を閉じている間も"
+"機能します。その他のルールは Flectar Mail が開いている間に実行されます。"
 
 #: ui/dialogs/settings-dialog.slint
 msgid ""
@@ -11782,10 +13274,6 @@ msgid "Replace the changes"
 msgstr "変更を置き換える"
 
 #: ui/dialogs/settings-dialog.slint
-msgid "Allow"
-msgstr "許可"
-
-#: ui/dialogs/settings-dialog.slint
 msgid "No rules yet. New mail stays where it arrives."
 msgstr "ルールはまだありません。新しいメールは届いた場所に残ります。"
 
@@ -11864,14 +13352,15 @@ msgid ""
 "Manage connected mailboxes and add providers. Drag an account to change its "
 "order everywhere."
 msgstr ""
-"接続済みメールボックスの管理やプロバイダーの追加ができます。アカウントを"
-"ドラッグして並べ替えると、アプリ全体の表示順に反映されます。"
+"接続済みメールボックスの管理やプロバイダーの追加ができます。アカウントをド"
+"ラッグして並べ替えると、アプリ全体の表示順に反映されます。"
 
 #: ui/dialogs/settings-dialog.slint
 msgid ""
 "Group accounts as Personal or Work and identify them by color in the mail "
 "list."
-msgstr "アカウントを個人用や仕事用などにまとめ、メール一覧で色で見分けられます。"
+msgstr ""
+"アカウントを個人用や仕事用などにまとめ、メール一覧で色で見分けられます。"
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Add profile"
@@ -11898,20 +13387,12 @@ msgid "Delete profile"
 msgstr "プロファイルを削除"
 
 #: ui/dialogs/settings-dialog.slint
-msgid "Add Gmail"
-msgstr "Gmail を追加"
-
-#: ui/dialogs/settings-dialog.slint
 #, fuzzy
 #| msgid "For Gmail with an app password, use Connect another provider."
 msgid "For Gmail with an app password, use Add mail account."
 msgstr ""
 "アプリパスワードで Gmail を使う場合は、「別のプロバイダーを接続」を使用してく"
 "ださい。"
-
-#: ui/dialogs/settings-dialog.slint
-msgid "Add Outlook"
-msgstr "Outlook を追加"
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Add mail account"
@@ -11938,6 +13419,12 @@ msgstr "接続済み・Gmail"
 #: ui/dialogs/settings-dialog.slint
 msgid "Connected · JMAP"
 msgstr "接続済み・JMAP"
+
+#: ui/dialogs/settings-dialog.slint
+#, fuzzy
+#| msgid "Connected · Gmail"
+msgid "Connected · Microsoft Graph"
+msgstr "接続済み・Gmail"
 
 #: ui/dialogs/settings-dialog.slint
 #, fuzzy
@@ -11989,10 +13476,6 @@ msgid "Opened with {}"
 msgstr "{} を開きました"
 
 #: ui/dialogs/settings-dialog.slint
-msgid "Reconnect"
-msgstr "再接続"
-
-#: ui/dialogs/settings-dialog.slint
 msgid "Hide account settings"
 msgstr "アカウント設定を隠す"
 
@@ -12033,6 +13516,13 @@ msgid "Mail history"
 msgstr "メール履歴"
 
 #: ui/dialogs/settings-dialog.slint
+#, fuzzy
+#| msgid "This server removes mail as soon as it's downloaded."
+msgid ""
+"This server doesn't allow leaving mail there, so all of it is downloaded."
+msgstr "このサーバーは、メールのダウンロード後すぐに削除します。"
+
+#: ui/dialogs/settings-dialog.slint
 msgid ""
 "Download the full mailbox. Large accounts can take considerable time and "
 "storage."
@@ -12043,8 +13533,8 @@ msgstr ""
 #: ui/dialogs/settings-dialog.slint
 msgid "How far back to download. Mail already stored on this device is kept."
 msgstr ""
-"過去のメールをどこまでさかのぼってダウンロードするかを設定します。この"
-"デバイスに保存済みのメールは保持されます。"
+"過去のメールをどこまでさかのぼってダウンロードするかを設定します。このデバイ"
+"スに保存済みのメールは保持されます。"
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Messages download when you open them."
@@ -12056,6 +13546,16 @@ msgid ""
 "them offline."
 msgstr ""
 "メールと 25 MB までの添付ファイルは事前にダウンロードされ、オフラインで開けま"
+"す。"
+
+#: ui/dialogs/settings-dialog.slint
+#, fuzzy
+#| msgid "Messages download ahead of time, and attachments when you open them."
+msgid ""
+"Messages without attachments download ahead of time. Others download when "
+"you open them."
+msgstr ""
+"メールは事前にダウンロードされ、添付ファイルは開いたときにダウンロードされま"
 "す。"
 
 #: ui/dialogs/settings-dialog.slint
@@ -12129,8 +13629,8 @@ msgid ""
 "Show and sync only the folders you subscribed to on the server, plus Inbox "
 "and the folders mail is filed into."
 msgstr ""
-"サーバーで購読したフォルダーと、受信トレイ、およびメールが振り分けられる"
-"フォルダーのみ表示して同期します。"
+"サーバーで購読したフォルダーと、受信トレイ、およびメールが振り分けられるフォ"
+"ルダーのみ表示して同期します。"
 
 #: ui/dialogs/settings-dialog.slint ui/folder-roles.slint
 msgid "Special folders"
@@ -12170,8 +13670,8 @@ msgid ""
 "Mail removed from the server is kept only on this device. Database snapshots "
 "in Storage include it."
 msgstr ""
-"サーバーから削除されたメールは、このデバイスにのみ残ります。ストレージの"
-"データベーススナップショットにも含まれます。"
+"サーバーから削除されたメールは、このデバイスにのみ残ります。ストレージのデー"
+"タベーススナップショットにも含まれます。"
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Which folders show in the sidebar and sync"
@@ -12202,20 +13702,34 @@ msgid "Add a shared mailbox"
 msgstr "メールアドレスを追加"
 
 #: ui/dialogs/settings-dialog.slint
+#, fuzzy
+#| msgid "Sync contacts with your Google account."
+msgid "Sync personal contacts with Outlook and Microsoft 365."
+msgstr "Google アカウントの連絡先と同期します。"
+
+#: ui/dialogs/settings-dialog.slint
 msgid "Sync contacts with your Google account."
 msgstr "Google アカウントの連絡先と同期します。"
+
+#: ui/dialogs/settings-dialog.slint
+#, fuzzy
+#| msgid "Couldn't check this account's server: {}"
+msgid "From this account's JMAP server"
+msgstr "このアカウントのサーバーを確認できませんでした：{}"
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Sync contacts with a standards-compliant CardDAV server."
 msgstr "標準準拠の CardDAV サーバーと連絡先を同期します。"
 
 #: ui/dialogs/settings-dialog.slint
-msgid "Google Contacts"
+#, fuzzy
+#| msgid "Google Contacts"
+msgid "Outlook Contacts"
 msgstr "Google の連絡先"
 
 #: ui/dialogs/settings-dialog.slint
-msgid "Connect Google Contacts"
-msgstr "Google の連絡先に接続"
+msgid "Google Contacts"
+msgstr "Google の連絡先"
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Disconnect"
@@ -12232,6 +13746,36 @@ msgstr "CardDAV を修復"
 #: ui/dialogs/settings-dialog.slint
 msgid "Contacts sync error: {}"
 msgstr "連絡先の同期エラー：{}"
+
+#: ui/dialogs/settings-dialog.slint
+msgid "Search Microsoft 365 in Contacts and when addressing mail."
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
+#, fuzzy
+#| msgid "Advanced: use your own Gmail or Microsoft desktop app registration."
+msgid "Find people in your Microsoft 365 organization."
+msgstr ""
+"上級者向け：自分で登録した Gmail または Microsoft のデスクトップアプリを使用"
+"します。"
+
+#: ui/dialogs/settings-dialog.slint
+#, fuzzy
+#| msgid "Manage"
+msgid "Manage…"
+msgstr "管理"
+
+#: ui/dialogs/settings-dialog.slint
+#, fuzzy
+#| msgid "Set up"
+msgid "Set up…"
+msgstr "設定する"
+
+#: ui/dialogs/settings-dialog.slint
+#, fuzzy
+#| msgid "Change mail history"
+msgid "Manage company directory"
+msgstr "メールの履歴を変更"
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Uses the {} color in the mail list"
@@ -12310,8 +13854,8 @@ msgstr "Outlook を保存"
 msgid ""
 "Outlook public desktop clients use PKCE and do not need a client secret."
 msgstr ""
-"Outlook の公開デスクトップクライアントは PKCE を使用するため、"
-"クライアントシークレットは不要です。"
+"Outlook の公開デスクトップクライアントは PKCE を使用するため、クライアント"
+"シークレットは不要です。"
 
 #: ui/dialogs/settings-dialog.slint
 msgid ""
@@ -12373,9 +13917,9 @@ msgid_plural ""
 "Import accounts and mail from Thunderbird, K-9 Mail, mail files, or a "
 "backup, or export {n} connected accounts and your preferences."
 msgstr[0] ""
-"Thunderbird、K-9 Mail、メールファイル、バックアップからアカウントやメールを"
-"インポートできます。また、接続済みアカウント{n}件と設定をエクスポートすること"
-"もできます。"
+"Thunderbird、K-9 Mail、メールファイル、バックアップからアカウントやメールをイ"
+"ンポートできます。また、接続済みアカウント{n}件と設定をエクスポートすることも"
+"できます。"
 
 #: ui/dialogs/settings-dialog.slint
 msgid ""
@@ -12406,8 +13950,8 @@ msgid ""
 "Mail on this device and the mail of any POP3 account are stored only here. "
 "Nothing is deleted from Gmail, Outlook, or IMAP servers."
 msgstr ""
-"このデバイスのメールと POP3 アカウントのメールはここにのみ保存されます。Gmail"
-"、Outlook、IMAP サーバーからは何も削除されません。"
+"このデバイスのメールと POP3 アカウントのメールはここにのみ保存されます。"
+"Gmail、Outlook、IMAP サーバーからは何も削除されません。"
 
 #: ui/dialogs/settings-dialog.slint
 msgid ""
@@ -12465,12 +14009,24 @@ msgid "Show how many unread Important messages are in your Inbox."
 msgstr "受信トレイの未読の重要メール数を表示します。"
 
 #: ui/dialogs/settings-dialog.slint
+msgid ""
+"Clicking a new-mail notification opens its conversation in a window of its "
+"own, leaving the main window as it is."
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
 msgid "Keyboard shortcuts"
 msgstr "キーボードショートカット"
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Move through mail without leaving the keyboard."
 msgstr "キーボードだけでメールを操作できます。"
+
+#: ui/dialogs/settings-dialog.slint
+#, fuzzy
+#| msgid "Choose one account to use its folders."
+msgid "Choose an action to change its keys."
+msgstr "フォルダーを使用するアカウントを 1つ選択してください。"
 
 #: ui/dialogs/settings-dialog.slint
 #, fuzzy
@@ -12484,98 +14040,10 @@ msgid "Act on mail with one key, such as A to archive or S to star."
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
-msgid "Compose a new message"
-msgstr "新しいメールを作成"
-
-#: ui/dialogs/settings-dialog.slint
-msgid "Edit a message as new"
-msgstr "メールを新規として編集"
-
-#: ui/dialogs/settings-dialog.slint
-msgid "Show a message's source"
-msgstr "メールのソースを表示"
-
-#: ui/dialogs/settings-dialog.slint
-msgid "Take back a message just sent"
-msgstr "送信直後のメールを取り戻す"
-
-#: ui/dialogs/settings-dialog.slint
-msgid "Check every account for new mail"
-msgstr "すべてのアカウントの新着メールを確認"
-
-#: ui/dialogs/settings-dialog.slint ui/views/mail-list-pane.slint
-msgid "Search mail"
-msgstr "メールを検索"
-
-#: ui/dialogs/settings-dialog.slint
-#, fuzzy
-#| msgid "Mark as unread"
-msgid "Mark as read or unread"
-msgstr "未読にする"
-
-#: ui/dialogs/settings-dialog.slint ui/views/mail-list-pane.slint
-#: ui/views/mail-reading-pane.slint
-msgid "Mark as unread"
-msgstr "未読にする"
-
-#: ui/dialogs/settings-dialog.slint
-#, fuzzy
-#| msgid "Remove star"
-msgid "Star or remove star"
-msgstr "スターを外す"
-
-#: ui/dialogs/settings-dialog.slint
-msgid "Move to a folder"
-msgstr "フォルダーに移動"
-
-#: ui/dialogs/settings-dialog.slint
-msgid "Copy to a folder"
-msgstr "フォルダーにコピー"
-
-#: ui/dialogs/settings-dialog.slint
 msgid "Navigation"
 msgstr "ナビゲーション"
 
-#: ui/dialogs/settings-dialog.slint
-msgid "Move between messages"
-msgstr "前後のメールに移動"
-
-#: ui/dialogs/settings-dialog.slint
-msgid "Open message"
-msgstr "メールを開く"
-
-#: ui/dialogs/settings-dialog.slint
-msgid "Open message in a new window"
-msgstr "メールを新しいウィンドウで開く"
-
-#: ui/dialogs/settings-dialog.slint
-msgid "Select message"
-msgstr "メールを選択"
-
-#: ui/dialogs/settings-dialog.slint
-msgid "Switch between list and message"
-msgstr "メール一覧と本文の操作先を切り替え"
-
-#: ui/dialogs/settings-dialog.slint ui/views/mail-reading-pane.slint
-msgid "Find in message"
-msgstr "メール内を検索"
-
-#: ui/dialogs/settings-dialog.slint
-msgid "Reset zoom"
-msgstr "拡大率をリセット"
-
-#: ui/dialogs/settings-dialog.slint ui/views/mail-reading-pane.slint
-msgid "Caret browsing"
-msgstr "カーソルを使って本文を操作"
-
-#: ui/dialogs/settings-dialog.slint
-msgid "Next tab"
-msgstr "次のタブ"
-
-#: ui/dialogs/settings-dialog.slint
-msgid "Previous tab"
-msgstr "前のタブ"
-
+#. Tabs by their place keep their keys.
 #: ui/dialogs/settings-dialog.slint
 msgid "Go to tab 1–8"
 msgstr "タブ1～8に移動"
@@ -12585,8 +14053,10 @@ msgid "Go to last tab"
 msgstr "最後のタブに移動"
 
 #: ui/dialogs/settings-dialog.slint
-msgid "Quit Flectar Mail"
-msgstr "Flectar Mail を終了"
+#, fuzzy
+#| msgid "Keyboard shortcuts"
+msgid "Reset all shortcuts…"
+msgstr "キーボードショートカット"
 
 #: ui/dialogs/settings-dialog.slint
 msgid ""
@@ -12669,8 +14139,8 @@ msgid ""
 "You agreed to this policy when you started Flectar Mail. Withdrawing consent "
 "closes the app until you agree again."
 msgstr ""
-"このポリシーは、Flectar Mail の起動時に同意したものです。同意を取り消すと"
-"アプリが終了し、再度同意するまで利用できなくなります。"
+"このポリシーは、Flectar Mail の起動時に同意したものです。同意を取り消すとアプ"
+"リが終了し、再度同意するまで利用できなくなります。"
 
 #: ui/dialogs/settings-dialog.slint
 msgid "License"
@@ -12690,7 +14160,8 @@ msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Third-party components retain their own licenses and notices."
-msgstr "サードパーティのコンポーネントは、それぞれのライセンスと表記に従います。"
+msgstr ""
+"サードパーティのコンポーネントは、それぞれのライセンスと表記に従います。"
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Settings sections"
@@ -12716,7 +14187,8 @@ msgstr "新しいカレンダーを検出します。"
 msgid ""
 "Works with iCloud, Fastmail, Nextcloud, and standards-compliant CalDAV "
 "servers."
-msgstr "iCloud、Fastmail、Nextcloud、標準準拠の CalDAV サーバーに対応しています。"
+msgstr ""
+"iCloud、Fastmail、Nextcloud、標準準拠の CalDAV サーバーに対応しています。"
 
 #: ui/dialogs/settings-dialog.slint
 msgid "https://calendar.example.com/"
@@ -12727,8 +14199,8 @@ msgid ""
 "To sync one calendar, such as a shared mailbox's, enter that calendar's own "
 "address."
 msgstr ""
-"共有メールボックスのカレンダーのような 1つのカレンダーを同期するには、その"
-"カレンダー自体のアドレスを入力してください。"
+"共有メールボックスのカレンダーのような 1つのカレンダーを同期するには、そのカ"
+"レンダー自体のアドレスを入力してください。"
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Username"
@@ -12781,15 +14253,12 @@ msgstr ""
 #: ui/dialogs/settings-dialog.slint
 msgid ""
 "Downloads mail from a POP3 server to this device and sends through SMTP."
-msgstr "POP3 サーバーからこのデバイスにメールをダウンロードし、SMTP で送信します。"
+msgstr ""
+"POP3 サーバーからこのデバイスにメールをダウンロードし、SMTP で送信します。"
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Uses separate IMAP and SMTP servers for mail sync and sending."
 msgstr "メールの同期には IMAP サーバー、送信には SMTP サーバーを使用します。"
-
-#: ui/dialogs/settings-dialog.slint ui/shared-mailboxes.slint
-msgid "name@example.com"
-msgstr "name@example.com"
 
 #: ui/dialogs/settings-dialog.slint ui/views/onboarding-view.slint
 #, fuzzy
@@ -12818,10 +14287,6 @@ msgstr "IMAP"
 msgid "POP3"
 msgstr "POP3"
 
-#: ui/dialogs/settings-dialog.slint ui/views/onboarding-view.slint
-msgid "JMAP"
-msgstr "JMAP"
-
 #. The longest label, kept whole in one row.
 #: ui/dialogs/settings-dialog.slint ui/views/onboarding-view.slint
 msgid "Exchange"
@@ -12846,9 +14311,9 @@ msgid ""
 "certificate here. Only trust certificates from your server administrator. "
 "Server names and expiry dates are still checked."
 msgstr ""
-"Proton Bridge の場合は、Bridge 設定から証明書をエクスポートしてここで"
-"インポートしてください。サーバー管理者が提供した証明書のみ信頼してください。"
-"サーバー名と有効期限は引き続き確認されます。"
+"Proton Bridge の場合は、Bridge 設定から証明書をエクスポートしてここでインポー"
+"トしてください。サーバー管理者が提供した証明書のみ信頼してください。サーバー"
+"名と有効期限は引き続き確認されます。"
 
 #: ui/dialogs/settings-dialog.slint ui/views/onboarding-view.slint
 msgid "POP3 server"
@@ -12886,6 +14351,10 @@ msgid ""
 msgstr ""
 "Proton Bridge：表示されるローカルサーバー、ポート、パスワードを使用し、暗号化"
 "設定も Bridge に合わせてください。"
+
+#: ui/dialogs/settings-dialog.slint ui/views/onboarding-view.slint
+msgid "Sign in through your organization"
+msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Save account"
@@ -12928,7 +14397,8 @@ msgstr "プロファイルを保存"
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Could not save this profile. Check the name and try again."
-msgstr "プロファイルを保存できませんでした。名前を確認して、もう一度お試しください。"
+msgstr ""
+"プロファイルを保存できませんでした。名前を確認して、もう一度お試しください。"
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Choose a profile for {}"
@@ -12939,8 +14409,24 @@ msgid "Folders of {}"
 msgstr "{} のフォルダー"
 
 #: ui/dialogs/settings-dialog.slint
+#, fuzzy
+#| msgid "Shortcuts"
+msgid "Shortcut for {}"
+msgstr "ショートカット"
+
+#: ui/dialogs/settings-dialog.slint
 msgid "Special folders of {}"
 msgstr "{} の特別なフォルダー"
+
+#: ui/dialogs/settings-dialog.slint
+msgid "Address books of {}"
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
+#, fuzzy
+#| msgid "Calendars"
+msgid "Calendars of {}"
+msgstr "カレンダー"
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Delete all local data?"
@@ -12968,8 +14454,8 @@ msgid ""
 "POP3 mail is stored only on this device and will be deleted. Mail and events "
 "on Gmail, Outlook, and IMAP servers will not be deleted."
 msgstr ""
-"POP3 メールは、このデバイスにのみ保存されており、削除されます。Gmail、Outlook"
-"、IMAP サーバー上のメールと予定は削除されません。"
+"POP3 メールは、このデバイスにのみ保存されており、削除されます。Gmail、"
+"Outlook、IMAP サーバー上のメールと予定は削除されません。"
 
 #: ui/dialogs/settings-dialog.slint
 msgid ""
@@ -12992,7 +14478,8 @@ msgstr "プライバシーへの同意を取り消しますか？"
 msgid ""
 "Flectar Mail will stop and show the privacy consent screen the next time you "
 "open it."
-msgstr "Flectar Mail は停止し、次回起動時にプライバシーの同意画面を表示します。"
+msgstr ""
+"Flectar Mail は停止し、次回起動時にプライバシーの同意画面を表示します。"
 
 #: ui/dialogs/settings-dialog.slint
 msgid ""
@@ -13016,7 +14503,8 @@ msgstr "このメールとそのフォルダーをこのデバイスから削除
 
 #: ui/dialogs/settings-dialog.slint
 msgid "It exists only here. Export it first to keep a copy."
-msgstr "ここにしか存在しません。コピーを残すには、先にエクスポートしてください。"
+msgstr ""
+"ここにしか存在しません。コピーを残すには、先にエクスポートしてください。"
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Delete mail"
@@ -13039,7 +14527,8 @@ msgid ""
 msgid_plural ""
 "Remove this account and its downloaded mail from this device, with the {n} "
 "shared mailboxes it opens."
-msgstr[0] "このアカウントとダウンロードしたメールを、このデバイスから削除します。"
+msgstr[0] ""
+"このアカウントとダウンロードしたメールを、このデバイスから削除します。"
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Remove this account and its downloaded mail from this device."
@@ -13050,8 +14539,8 @@ msgid ""
 "This account's mail is stored only on this device. Export it first to keep a "
 "copy."
 msgstr ""
-"このアカウントのメールはこのデバイスにのみ保存されています。コピーを残すには"
-"、先にエクスポートしてください。"
+"このアカウントのメールはこのデバイスにのみ保存されています。コピーを残すに"
+"は、先にエクスポートしてください。"
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Messages on the mail server will not be deleted."
@@ -13144,6 +14633,24 @@ msgstr ""
 "から Flectar Mail のアクセス権を削除してください。"
 
 #: ui/dialogs/settings-dialog.slint
+#, fuzzy
+#| msgid "Keyboard shortcuts"
+msgid "Reset all shortcuts?"
+msgstr "キーボードショートカット"
+
+#: ui/dialogs/settings-dialog.slint
+#, fuzzy
+#| msgid "Every connection goes straight to its server."
+msgid "Every action goes back to its default keys."
+msgstr "すべての接続はサーバーに直接接続されます。"
+
+#: ui/dialogs/settings-dialog.slint
+#, fuzzy
+#| msgid "Select all"
+msgid "Reset all"
+msgstr "すべて選択"
+
+#: ui/dialogs/settings-dialog.slint
 msgid ""
 "Outlook needs your app key to sign in on this device. Save it to sign in."
 msgstr ""
@@ -13166,8 +14673,491 @@ msgid ""
 "Gmail can’t sign in with Google in this copy of the app. To use this account "
 "here, remove it and add it again with a Google app password."
 msgstr ""
-"Gmail はアプリキーなしでも利用できます。これを閉じて「別のプロバイダーを接続"
-"」を選択し、Google のアプリパスワードでサインインしてください。"
+"Gmail はアプリキーなしでも利用できます。これを閉じて「別のプロバイダーを接"
+"続」を選択し、Google のアプリパスワードでサインインしてください。"
+
+#: ui/dialogs/shortcut-editor.slint
+#, fuzzy
+#| msgid "Remove {}"
+msgid "Remove {0}"
+msgstr "{} を削除"
+
+#: ui/dialogs/shortcut-editor.slint
+msgid "Tab moves between controls, so it can't be a shortcut."
+msgstr ""
+
+#: ui/dialogs/shortcut-editor.slint
+msgid "Esc cancels and closes, so it can't be a shortcut."
+msgstr ""
+
+#: ui/dialogs/shortcut-editor.slint
+msgid "This key moves through lists and text. Try it with Command or Option."
+msgstr ""
+
+#: ui/dialogs/shortcut-editor.slint
+msgid "This key moves through lists and text. Try it with Ctrl or Alt."
+msgstr ""
+
+#: ui/dialogs/shortcut-editor.slint
+msgid "Text fields copy, cut, paste and select all with this key."
+msgstr ""
+
+#: ui/dialogs/shortcut-editor.slint
+msgid ""
+"Many keyboards type characters with Ctrl+Alt, so shortcuts can't use it."
+msgstr ""
+
+#: ui/dialogs/shortcut-editor.slint
+msgid "Shortcuts with the Windows key belong to the system."
+msgstr ""
+
+#: ui/dialogs/shortcut-editor.slint
+msgid "Shortcuts with the Super key belong to the system."
+msgstr ""
+
+#: ui/dialogs/shortcut-editor.slint
+msgid "This key opens menus."
+msgstr ""
+
+#: ui/dialogs/shortcut-editor.slint
+msgid "Each action can have up to four shortcuts."
+msgstr ""
+
+#: ui/dialogs/shortcut-editor.slint
+msgid "Command-1 to Command-9 go to a tab by its place."
+msgstr ""
+
+#: ui/dialogs/shortcut-editor.slint
+msgid "Ctrl+1 to Ctrl+9 go to a tab by its place."
+msgstr ""
+
+#: ui/dialogs/shortcut-editor.slint
+msgid ""
+"This works while you type, so it needs Command, Option or Control, or a "
+"function key such as F2."
+msgstr ""
+
+#: ui/dialogs/shortcut-editor.slint
+msgid ""
+"This works while you type, so it needs Ctrl or Alt, or a function key such "
+"as F2."
+msgstr ""
+
+#: ui/dialogs/shortcut-editor.slint
+#, fuzzy
+#| msgid "Open system settings"
+msgid "The system uses this key."
+msgstr "システム設定を開く"
+
+#: ui/dialogs/shortcut-editor.slint
+#, fuzzy
+#| msgid "Keyboard shortcuts"
+msgid "Keyboard shortcut"
+msgstr "キーボードショートカット"
+
+#: ui/dialogs/shortcut-editor.slint
+msgid "Press the keys for {0}"
+msgstr ""
+
+#: ui/dialogs/shortcut-editor.slint
+#, fuzzy
+#| msgid "Add a subject"
+msgid "Add a shortcut"
+msgstr "件名を入力"
+
+#: ui/dialogs/shortcut-editor.slint
+msgid "Press Escape to cancel."
+msgstr ""
+
+#: ui/dialogs/shortcut-editor.slint
+msgid "Press Esc to cancel."
+msgstr ""
+
+#: ui/dialogs/shortcut-editor.slint
+msgid "{0} is already a shortcut for {1}."
+msgstr ""
+
+#: ui/dialogs/shortcut-editor.slint
+msgid "{0} is already used for {1}. Use it for {2} instead?"
+msgstr ""
+
+#: ui/dialogs/shortcut-editor.slint
+msgid "Use instead"
+msgstr ""
+
+#: ui/dialogs/shortcut-editor.slint
+msgid "Keys of one character work only while Single-key shortcuts is on."
+msgstr ""
+
+#: ui/dialogs/shortcut-editor.slint ui/link-services.slint
+msgid "Turn on"
+msgstr "有効にする"
+
+#: ui/dialogs/store-damage-dialog.slint
+#, fuzzy
+#| msgid "Mail on this device deleted."
+msgid "The damaged file stays on this device for up to one day."
+msgid_plural "The damaged file stays on this device for up to {n} days."
+msgstr[0] "このデバイスのメールを削除しました。"
+
+#: ui/dialogs/store-damage-dialog.slint
+msgid "Start over with a new mail database?"
+msgstr ""
+
+#: ui/dialogs/store-damage-dialog.slint
+msgid ""
+"Flectar Mail keeps what it can still read of the damaged database: accounts, "
+"settings, contacts, rules and mail that is only on this device. It downloads "
+"the mail on your mail servers again."
+msgstr ""
+
+#: ui/dialogs/store-damage-dialog.slint
+msgid ""
+"Snoozes, reminders, drafts that are not on a server and changes that did not "
+"reach a server yet are lost, and this device no longer sends the messages "
+"that were scheduled or waiting to be sent. Flectar Mail Sync turns off on "
+"this device."
+msgstr ""
+
+#: ui/dialogs/store-damage-dialog.slint
+#, fuzzy
+#| msgid "Flectar Mail will no longer start when you sign in."
+msgid "Flectar Mail quits now and starts over when you open it again."
+msgstr "サインイン時に Flectar Mail が起動しなくなりました。"
+
+#: ui/dialogs/store-damage-dialog.slint
+#, fuzzy
+#| msgid "Flectar Mail will start when you sign in."
+msgid "Flectar Mail starts over when you close it and open it again."
+msgstr "サインイン時に Flectar Mail が起動するようになりました。"
+
+#: ui/dialogs/store-damage-dialog.slint
+#, fuzzy
+#| msgid "Filter and sort files"
+msgid "Quit and start over"
+msgstr "ファイルの絞り込みと並べ替え"
+
+#: ui/dialogs/store-damage-dialog.slint
+msgid ""
+"Accounts that could not be read have to be added again, and their calendars "
+"and storage connected again."
+msgstr ""
+
+#: ui/dialogs/store-damage-dialog.slint
+#, fuzzy
+#| msgid "{n} older unread message is only on the server."
+#| msgid_plural "{n} older unread messages are only on the server."
+msgid "{n} message that is only on this device was kept."
+msgid_plural "{n} messages that are only on this device were kept."
+msgstr[0] "古い未読メール {n}件はサーバー上にのみあります。"
+
+#: ui/dialogs/store-damage-dialog.slint
+#, fuzzy
+#| msgid "Kept on this device, in the folder “{}”"
+msgid "{n} of them is in the folder {}."
+msgid_plural "{n} of them are in the folder {}."
+msgstr[0] "このデバイスのフォルダー「{}」に保持"
+
+#: ui/dialogs/store-damage-dialog.slint
+msgid ""
+"{n} message was a draft or was waiting to be sent. It is in the folder {} "
+"and this device will not send it."
+msgid_plural ""
+"{n} messages were drafts or were waiting to be sent. They are in the folder "
+"{} and this device will not send them."
+msgstr[0] ""
+
+#: ui/dialogs/store-damage-dialog.slint
+msgid ""
+"This device will not send {n} message that was scheduled or waiting to be "
+"sent. It may still be in your drafts."
+msgid_plural ""
+"This device will not send {n} messages that were scheduled or waiting to be "
+"sent. They may still be in your drafts."
+msgstr[0] ""
+
+#: ui/dialogs/store-damage-dialog.slint
+msgid ""
+"Another device with Flectar Mail Sync may still send the messages you "
+"scheduled."
+msgstr ""
+
+#: ui/dialogs/store-damage-dialog.slint
+msgid ""
+"{n} message that was only on this device could not be read. Its file is "
+"still on this device."
+msgid_plural ""
+"{n} messages that were only on this device could not be read. Their files "
+"are still on this device."
+msgstr[0] ""
+
+#: ui/dialogs/store-damage-dialog.slint
+msgid ""
+"The settings could not be read, so they are the ones Flectar Mail starts "
+"with."
+msgstr ""
+
+#: ui/dialogs/store-damage-dialog.slint
+msgid "{n} rule is turned off because a folder or a label it uses is gone."
+msgid_plural ""
+"{n} rules are turned off because a folder or a label they use is gone."
+msgstr[0] ""
+
+#: ui/dialogs/store-damage-dialog.slint
+#, fuzzy
+#| msgid ""
+#| "Your local mail and settings stay on this device. You can delete them on "
+#| "the Storage page in Settings."
+msgid ""
+"Flectar Mail Sync is off on this device. You can turn it on in Settings."
+msgstr ""
+"ローカルのメールと設定はこのデバイスに残ります。設定のストレージページで削除"
+"できます。"
+
+#: ui/dialogs/store-damage-dialog.slint
+msgid ""
+"AI agents no longer have access, because an account or a folder you had "
+"hidden from them is gone. You can allow them again in Settings."
+msgstr ""
+
+#: ui/dialogs/store-damage-dialog.slint
+msgid "The database is in use"
+msgstr ""
+
+#: ui/dialogs/store-damage-dialog.slint
+msgid "Not enough free space to start over"
+msgstr ""
+
+#: ui/dialogs/store-damage-dialog.slint
+#, fuzzy
+#| msgid "Flectar Mail could not open local storage"
+msgid "Flectar Mail could not start over"
+msgstr "Flectar Mail はローカルストレージを開けませんでした"
+
+#: ui/dialogs/store-damage-dialog.slint
+msgid "Not enough free space for the repair"
+msgstr ""
+
+#: ui/dialogs/store-damage-dialog.slint
+msgid "The repair did not finish"
+msgstr ""
+
+#: ui/dialogs/store-damage-dialog.slint
+#, fuzzy
+#| msgid "The file could not be read: {}"
+msgid "The calendar database could not be repaired"
+msgstr "ファイルを読み取れませんでした：{}"
+
+#: ui/dialogs/store-damage-dialog.slint
+#, fuzzy
+#| msgid "The file could not be read: {}"
+msgid "The files database could not be repaired"
+msgstr "ファイルを読み取れませんでした：{}"
+
+#: ui/dialogs/store-damage-dialog.slint
+#, fuzzy
+#| msgid "The file could not be read: {}"
+msgid "The mail database could not be repaired"
+msgstr "ファイルを読み取れませんでした：{}"
+
+#: ui/dialogs/store-damage-dialog.slint
+#, fuzzy
+#| msgid "The file is damaged: {}"
+msgid "The calendar database is damaged"
+msgstr "ファイルが壊れています：{}"
+
+#: ui/dialogs/store-damage-dialog.slint
+#, fuzzy
+#| msgid "The file is damaged: {}"
+msgid "The files database is damaged"
+msgstr "ファイルが壊れています：{}"
+
+#: ui/dialogs/store-damage-dialog.slint
+#, fuzzy
+#| msgid "The file is damaged: {}"
+msgid "The mail database is damaged"
+msgstr "ファイルが壊れています：{}"
+
+#: ui/dialogs/store-damage-dialog.slint
+msgid ""
+"Something else on this device has the mail database open, so Flectar Mail "
+"did not start over."
+msgstr ""
+
+#: ui/dialogs/store-damage-dialog.slint
+msgid ""
+"Starting over writes a new mail database before it replaces the damaged one, "
+"and this device has no room for it."
+msgstr ""
+
+#: ui/dialogs/store-damage-dialog.slint
+msgid ""
+"Something stopped Flectar Mail from starting over. The mail database is as "
+"it was."
+msgstr ""
+
+#: ui/dialogs/store-damage-dialog.slint
+msgid ""
+"Something else on this device has the database open, so Flectar Mail did not "
+"repair it."
+msgstr ""
+
+#: ui/dialogs/store-damage-dialog.slint
+msgid ""
+"A repair writes a new copy of the database before it replaces the damaged "
+"one, and this device has no room for it."
+msgstr ""
+
+#: ui/dialogs/store-damage-dialog.slint
+msgid "Something stopped the repair. Flectar Mail left the database as it is."
+msgstr ""
+
+#: ui/dialogs/store-damage-dialog.slint
+msgid ""
+"Part of the database cannot be read, and a repair would lose what is in it. "
+"Flectar Mail left the database as it is."
+msgstr ""
+
+#: ui/dialogs/store-damage-dialog.slint
+msgid ""
+"Flectar Mail found damage in its calendar database on this device. Some "
+"events may not show or save until it is repaired."
+msgstr ""
+
+#: ui/dialogs/store-damage-dialog.slint
+msgid ""
+"Flectar Mail found damage in its files database on this device. Offline "
+"files and transfers may not show or save until it is repaired."
+msgstr ""
+
+#: ui/dialogs/store-damage-dialog.slint
+msgid ""
+"Flectar Mail found damage in its mail database on this device. Some mail may "
+"not show or save until it is repaired."
+msgstr ""
+
+#: ui/dialogs/store-damage-dialog.slint
+msgid "Close other apps that use Flectar Mail's data, then start over again."
+msgstr ""
+
+#: ui/dialogs/store-damage-dialog.slint
+msgid "Free up space on this device, then start over again."
+msgstr ""
+
+#: ui/dialogs/store-damage-dialog.slint
+msgid ""
+"Mail on your mail servers is not affected. Copy the diagnostics for support."
+msgstr ""
+
+#: ui/dialogs/store-damage-dialog.slint
+msgid ""
+"Mail on your mail servers is not affected. Starting over makes a new "
+"database from what can still be read."
+msgstr ""
+
+#: ui/dialogs/store-damage-dialog.slint
+msgid "Close other apps that use Flectar Mail's data, then repair again."
+msgstr ""
+
+#: ui/dialogs/store-damage-dialog.slint
+msgid "Free up space on this device, then repair again."
+msgstr ""
+
+#: ui/dialogs/store-damage-dialog.slint
+msgid ""
+"Calendars on your servers are not affected. A repair keeps everything the "
+"database holds."
+msgstr ""
+
+#: ui/dialogs/store-damage-dialog.slint
+msgid ""
+"Files on your servers are not affected. A repair keeps everything the "
+"database holds."
+msgstr ""
+
+#: ui/dialogs/store-damage-dialog.slint
+msgid ""
+"Mail on your mail servers is not affected. A repair keeps everything the "
+"database holds."
+msgstr ""
+
+#: ui/dialogs/store-damage-dialog.slint
+msgid ""
+"Calendars on your servers are not affected. Copy the diagnostics for support."
+msgstr ""
+
+#: ui/dialogs/store-damage-dialog.slint
+msgid ""
+"Files on your servers are not affected. Copy the diagnostics for support."
+msgstr ""
+
+#: ui/dialogs/store-damage-dialog.slint
+#, fuzzy
+#| msgid "Flectar Mail saves a copy"
+msgid "Flectar Mail started over"
+msgstr "Flectar Mail がコピーを保存"
+
+#: ui/dialogs/store-damage-dialog.slint
+#, fuzzy
+#| msgid "Flectar Mail will start when you sign in."
+msgid "Flectar Mail starts over when it opens next"
+msgstr "サインイン時に Flectar Mail が起動するようになりました。"
+
+#: ui/dialogs/store-damage-dialog.slint
+msgid ""
+"Close Flectar Mail and open it again. It makes the new mail database before "
+"it shows your mail."
+msgstr ""
+
+#: ui/dialogs/store-damage-dialog.slint
+msgid ""
+"The mail database is new. Flectar Mail is downloading the mail on your mail "
+"servers again."
+msgstr ""
+
+#: ui/dialogs/store-damage-dialog.slint
+msgid "The mail database is new."
+msgstr ""
+
+#: ui/dialogs/store-damage-dialog.slint
+msgid "The calendar database is repaired"
+msgstr ""
+
+#: ui/dialogs/store-damage-dialog.slint
+#, fuzzy
+#| msgid "The file could not be read: {}"
+msgid "The files database is repaired"
+msgstr "ファイルを読み取れませんでした：{}"
+
+#: ui/dialogs/store-damage-dialog.slint
+msgid "The mail database is repaired"
+msgstr ""
+
+#: ui/dialogs/store-damage-dialog.slint
+msgid "Repairing the calendar database"
+msgstr ""
+
+#: ui/dialogs/store-damage-dialog.slint
+#, fuzzy
+#| msgid "Reading the folders…"
+msgid "Repairing the files database"
+msgstr "フォルダーを読み込んでいます…"
+
+#: ui/dialogs/store-damage-dialog.slint
+msgid ""
+"Flectar Mail is rebuilding the database from everything it holds. Keep the "
+"app open until it is done."
+msgstr ""
+
+#: ui/dialogs/store-damage-dialog.slint
+msgid "No mail was lost. Search is reading the text inside attachments again."
+msgstr ""
+
+#: ui/dialogs/store-damage-dialog.slint
+#, fuzzy
+#| msgid "No matching labels"
+msgid "Nothing was lost."
+msgstr "一致するラベルはありません"
 
 #: ui/dialogs/unsubscribe-dialog.slint
 msgid "Could not unsubscribe"
@@ -13188,11 +15178,13 @@ msgstr "{} を配信停止しますか？"
 #: ui/dialogs/unsubscribe-dialog.slint
 msgid ""
 "{} did not take the request. You can unsubscribe on its website instead."
-msgstr "{} はリクエストを受け付けませんでした。ウェブサイトで配信停止できます。"
+msgstr ""
+"{} はリクエストを受け付けませんでした。ウェブサイトで配信停止できます。"
 
 #: ui/dialogs/unsubscribe-dialog.slint
 msgid "Your request went to {}. It can take a few days for the mail to stop."
-msgstr "リクエストを {} に送信しました。メールが止まるまで数日かかることがあります。"
+msgstr ""
+"リクエストを {} に送信しました。メールが止まるまで数日かかることがあります。"
 
 #: ui/dialogs/unsubscribe-dialog.slint
 msgid "It can take a few days for the mail to stop."
@@ -13204,7 +15196,8 @@ msgstr "Flectar Mail は、このメールの送信を止めるよう {} に依�
 
 #: ui/dialogs/unsubscribe-dialog.slint
 msgid "Flectar Mail will send an email asking the list to unsubscribe you."
-msgstr "Flectar Mail は、配信停止を求めるメールをメーリングリストに送信します。"
+msgstr ""
+"Flectar Mail は、配信停止を求めるメールをメーリングリストに送信します。"
 
 #: ui/dialogs/unsubscribe-dialog.slint
 msgid "{} takes unsubscribe requests on its website."
@@ -13357,13 +15350,329 @@ msgid "{n} hour"
 msgid_plural "{n} hours"
 msgstr[0] "{n}時間"
 
+#: ui/file-words.slint
+#, fuzzy
+#| msgid "Folders"
+msgctxt "kind of file"
+msgid "Folder"
+msgstr "フォルダー"
+
+#: ui/file-words.slint
+#, fuzzy
+#| msgid "Next month"
+msgctxt "kind of file"
+msgid "Text document"
+msgstr "次の月"
+
+#: ui/file-words.slint
+msgctxt "kind of file"
+msgid "PDF document"
+msgstr ""
+
+#: ui/file-words.slint
+#, fuzzy
+#| msgid "Label messages"
+msgctxt "kind of file"
+msgid "Email message"
+msgstr "メールのラベルを変更"
+
+#: ui/file-words.slint
+#, fuzzy
+#| msgid "Calendar"
+msgctxt "kind of file"
+msgid "Calendar file"
+msgstr "カレンダー"
+
+#: ui/file-words.slint
+msgctxt "kind of file"
+msgid "Document"
+msgstr ""
+
+#: ui/file-words.slint
+msgctxt "kind of file"
+msgid "Spreadsheet"
+msgstr ""
+
+#: ui/file-words.slint
+#, fuzzy
+#| msgid "Invitation"
+msgctxt "kind of file"
+msgid "Presentation"
+msgstr "招待"
+
+#: ui/file-words.slint
+#, fuzzy
+#| msgid "Images"
+msgctxt "kind of file"
+msgid "Image"
+msgstr "画像"
+
+#: ui/file-words.slint
+msgctxt "kind of file"
+msgid "Video"
+msgstr ""
+
+#: ui/file-words.slint
+msgctxt "kind of file"
+msgid "Audio"
+msgstr ""
+
+#: ui/file-words.slint
+#, fuzzy
+#| msgid "Archive"
+msgctxt "kind of file"
+msgid "Archive"
+msgstr "アーカイブ"
+
+#: ui/file-words.slint
+#, fuzzy
+#| msgid "Files"
+msgctxt "kind of file"
+msgid "File"
+msgstr "ファイル"
+
+#: ui/file-words.slint
+msgctxt "kind of file, after its format's name, such as Word"
+msgid "{} document"
+msgstr ""
+
+#: ui/file-words.slint
+msgctxt "kind of file, after its format's name, such as Excel"
+msgid "{} spreadsheet"
+msgstr ""
+
+#: ui/file-words.slint
+#, fuzzy
+#| msgid "{n} interaction"
+#| msgid_plural "{n} interactions"
+msgctxt "kind of file, after its format's name, such as PowerPoint"
+msgid "{} presentation"
+msgstr "{n}件のやり取り"
+
+#: ui/file-words.slint
+#, fuzzy
+#| msgid "Open message"
+msgctxt "kind of file, after its format's name, such as PNG"
+msgid "{} image"
+msgstr "メールを開く"
+
+#: ui/file-words.slint
+msgctxt "kind of file, after its format's name, such as MP4"
+msgid "{} video"
+msgstr ""
+
+#: ui/file-words.slint
+msgctxt "kind of file, after its format's name, such as MP3"
+msgid "{} audio"
+msgstr ""
+
+#: ui/file-words.slint
+#, fuzzy
+#| msgid "Archive"
+msgctxt "kind of file, after its format's name, such as ZIP"
+msgid "{} archive"
+msgstr "アーカイブ"
+
+#: ui/file-words.slint
+#, fuzzy
+#| msgid "{n} more file"
+#| msgid_plural "{n} more files"
+msgctxt "kind of file, after its format's name, such as JSON"
+msgid "{} file"
+msgstr "他 {n}件のファイル"
+
+#: ui/file-words.slint
+#, fuzzy
+#| msgid "Modified"
+msgctxt "when a file or folder last changed"
+msgid "Modified today"
+msgstr "更新日時"
+
+#: ui/file-words.slint
+#, fuzzy
+#| msgid "Modified"
+msgctxt "when a file or folder last changed"
+msgid "Modified yesterday"
+msgstr "更新日時"
+
+#: ui/file-words.slint
+#, fuzzy
+#| msgid "Modified"
+msgctxt "when a file or folder last changed, on a date such as Sep 7"
+msgid "Modified {}"
+msgstr "更新日時"
+
+#: ui/file-words.slint
+#, fuzzy
+#| msgctxt "two parts of a status line"
+#| msgid "{0} · {1}"
+msgctxt "what a file or folder is, then when it last changed"
+msgid "{0} · {1}"
+msgstr "{0}・{1}"
+
+#: ui/file-words.slint
+#, fuzzy
+#| msgid "Upload"
+msgctxt "a change to stored files, in the list of transfers"
+msgid "Upload"
+msgstr "アップロード"
+
+#: ui/file-words.slint
+#, fuzzy
+#| msgid "Replace code"
+msgctxt "a change to stored files, in the list of transfers"
+msgid "Replace"
+msgstr "コードを置き換える"
+
+#: ui/file-words.slint
+#, fuzzy
+#| msgid "New folder"
+msgctxt "a change to stored files, in the list of transfers"
+msgid "New folder"
+msgstr "新しいフォルダー"
+
+#: ui/file-words.slint
+#, fuzzy
+#| msgid "Rename"
+msgctxt "a change to stored files, in the list of transfers"
+msgid "Rename"
+msgstr "名前を変更"
+
+#: ui/file-words.slint
+#, fuzzy
+#| msgid "Move up"
+msgctxt "a change to stored files, in the list of transfers"
+msgid "Move"
+msgstr "上へ移動"
+
+#: ui/file-words.slint
+#, fuzzy
+#| msgid "Copy"
+msgctxt "a change to stored files, in the list of transfers"
+msgid "Copy"
+msgstr "コピー"
+
+#: ui/file-words.slint
+msgctxt "a change to stored files, in the list of transfers"
+msgid "Copy to another storage space"
+msgstr ""
+
+#: ui/file-words.slint
+#, fuzzy
+#| msgid "Delete"
+msgctxt "a change to stored files, in the list of transfers"
+msgid "Delete"
+msgstr "削除"
+
+#: ui/file-words.slint
+#, fuzzy
+#| msgid "Share"
+msgctxt "a change to stored files, in the list of transfers"
+msgid "Share"
+msgstr "共有"
+
+#: ui/file-words.slint
+#, fuzzy
+#| msgid "Stop here"
+msgctxt "a change to stored files, in the list of transfers"
+msgid "Stop sharing"
+msgstr "ここで停止"
+
+#: ui/file-words.slint
+#, fuzzy
+#| msgid "File properties"
+msgctxt "a change to stored files, in the list of transfers"
+msgid "Change properties"
+msgstr "ファイルのプロパティ"
+
+#: ui/file-words.slint
+#, fuzzy
+#| msgid "Remove property"
+msgctxt "a change to stored files, in the list of transfers"
+msgid "Remove a property"
+msgstr "プロパティを削除"
+
+#: ui/file-words.slint
+#, fuzzy
+#| msgid "Lock…"
+msgctxt "a change to stored files, in the list of transfers"
+msgid "Lock"
+msgstr "ロック…"
+
+#: ui/file-words.slint
+#, fuzzy
+#| msgid "Unblock"
+msgctxt "a change to stored files, in the list of transfers"
+msgid "Unlock"
+msgstr "ブロックを解除"
+
+#: ui/file-words.slint
+msgctxt "where a change to stored files stands"
+msgid "Queued"
+msgstr ""
+
+#: ui/file-words.slint
+msgctxt "where a change to stored files stands"
+msgid "Preparing"
+msgstr ""
+
+#: ui/file-words.slint
+msgctxt "where a change to stored files stands"
+msgid "In progress"
+msgstr ""
+
+#: ui/file-words.slint
+#, fuzzy
+#| msgctxt "list density"
+#| msgid "Compact"
+msgctxt "where a change to stored files stands"
+msgid "Completed"
+msgstr "コンパクト"
+
+#: ui/file-words.slint
+#, fuzzy
+#| msgid "Message preview"
+msgctxt "where a change to stored files stands"
+msgid "Needs review"
+msgstr "メールのプレビュー"
+
+#: ui/file-words.slint
+#, fuzzy
+#| msgid "Failed"
+msgctxt "where a change to stored files stands"
+msgid "Failed"
+msgstr "失敗"
+
+#: ui/file-words.slint
+#, fuzzy
+#| msgid "Cancelled"
+msgctxt "where a change to stored files stands"
+msgid "Cancelled"
+msgstr "中止"
+
+#: ui/file-words.slint
+msgctxt ""
+"a change to stored files in the list of transfers: its number, what it is, "
+"the file, and where it stands"
+msgid "#{0} · {1} · {2} · {3}"
+msgstr ""
+
+#: ui/file-words.slint
+#, fuzzy
+#| msgctxt "two parts of a status line"
+#| msgid "{0} · {1}"
+msgctxt ""
+"a change's line in the list of transfers, then how much of it was sent"
+msgid "{0} · {1}"
+msgstr "{0}・{1}"
+
 #: ui/folder-roles.slint
 msgid ""
 "Flectar Mail files mail in the folders your server marks for each purpose. "
 "Choose others if those aren't right."
 msgstr ""
-"Flectar Mail は、サーバーが目的ごとに指定したフォルダーにメールを振り分けます"
-"。適切でない場合は他のフォルダーを選択してください。"
+"Flectar Mail は、サーバーが目的ごとに指定したフォルダーにメールを振り分けま"
+"す。適切でない場合は他のフォルダーを選択してください。"
 
 #: ui/folder-roles.slint ui/folder-visibility.slint
 msgid "Reading the folders…"
@@ -13376,23 +15685,24 @@ msgid ""
 "folders in it are hidden too. A folder that doesn't sync is checked when you "
 "open it."
 msgstr ""
-"サイドバーや「移動先」一覧に表示するフォルダーと、このデバイスで同期する"
-"フォルダーを選択します。非表示にしたフォルダー内のメールも引き続き"
-"ダウンロードされ、配下のフォルダーも非表示になります。同期しないフォルダーは"
-"、開いたときに確認されます。"
+"サイドバーや「移動先」一覧に表示するフォルダーと、このデバイスで同期するフォ"
+"ルダーを選択します。非表示にしたフォルダー内のメールも引き続きダウンロードさ"
+"れ、配下のフォルダーも非表示になります。同期しないフォルダーは、開いたときに"
+"確認されます。"
 
 #: ui/folder-visibility.slint
 msgid ""
 "Choose which folders show in the sidebar and the Move to list. A hidden "
 "folder's mail still downloads, and the folders in it are hidden too."
 msgstr ""
-"サイドバーや「移動先」一覧に表示するフォルダーを選択します。非表示にした"
-"フォルダー内のメールも引き続きダウンロードされ、配下のフォルダーも非表示にな"
-"ります。"
+"サイドバーや「移動先」一覧に表示するフォルダーを選択します。非表示にしたフォ"
+"ルダー内のメールも引き続きダウンロードされ、配下のフォルダーも非表示になりま"
+"す。"
 
 #: ui/folder-visibility.slint
 msgid "Showing {} of {} folders. Type more to narrow them down."
-msgstr "{}件（全{}件）のフォルダーを表示しています。入力を増やすと絞り込めます。"
+msgstr ""
+"{}件（全{}件）のフォルダーを表示しています。入力を増やすと絞り込めます。"
 
 #: ui/link-services.slint
 msgid ""
@@ -13409,10 +15719,6 @@ msgstr ""
 #: ui/link-services.slint
 msgid "Remove {} ({})"
 msgstr "{}（{}）を削除"
-
-#: ui/link-services.slint
-msgid "Turn on"
-msgstr "有効にする"
 
 #: ui/link-services.slint
 msgid "Turn on {} ({})"
@@ -13480,8 +15786,8 @@ msgid ""
 "Each Nextcloud or ownCloud link gets a password of its own, which the "
 "message leaves out for you to pass on another way."
 msgstr ""
-"Nextcloud または ownCloud の各リンクには固有のパスワードが設定されます。"
-"メールには含まれないため、別の方法で伝えてください。"
+"Nextcloud または ownCloud の各リンクには固有のパスワードが設定されます。メー"
+"ルには含まれないため、別の方法で伝えてください。"
 
 #: ui/mailbox-words.slint
 msgid "Inbox"
@@ -13632,12 +15938,14 @@ msgstr "プロキシがユーザー名とパスワードを受け付けません
 
 #: ui/network.slint
 msgid "The proxy asks for {} sign-in, which Flectar Mail doesn't support."
-msgstr "プロキシが {} のサインインを求めています。Flectar Mail は対応していません。"
+msgstr ""
+"プロキシが {} のサインインを求めています。Flectar Mail は対応していません。"
 
 #: ui/network.slint
 msgid ""
 "The proxy asks for a way of signing in that Flectar Mail doesn't support."
-msgstr "プロキシが要求しているサインイン方式に、Flectar Mail は対応していません。"
+msgstr ""
+"プロキシが要求しているサインイン方式に、Flectar Mail は対応していません。"
 
 #: ui/network.slint
 msgid ""
@@ -13667,7 +15975,8 @@ msgstr "プロキシ経由でメールサーバーに接続できません。"
 msgid ""
 "The password can't be saved, as the system's password storage isn't "
 "available."
-msgstr "システムのパスワード保存機能が利用できないため、パスワードを保存できません。"
+msgstr ""
+"システムのパスワード保存機能が利用できないため、パスワードを保存できません。"
 
 #: ui/network.slint
 msgid "The proxy settings can't be saved."
@@ -13740,8 +16049,8 @@ msgid ""
 "An account can connect without a proxy, or through one of its own, along "
 "with its calendars, contacts and files."
 msgstr ""
-"アカウントは、プロキシなしで接続するか、独自のプロキシ経由で接続できます。"
-"カレンダー、連絡先、ファイルも同様です。"
+"アカウントは、プロキシなしで接続するか、独自のプロキシ経由で接続できます。カ"
+"レンダー、連絡先、ファイルも同様です。"
 
 #: ui/network.slint
 msgid "The proxy above."
@@ -13837,6 +16146,12 @@ msgid ""
 msgstr ""
 
 #: ui/shared-mailboxes.slint
+msgid ""
+"Type the address your server shares the mailbox under, such as a team's. The "
+"server must let this account change it and send from it."
+msgstr ""
+
+#: ui/shared-mailboxes.slint
 #, fuzzy
 #| msgid "Sending…"
 msgid "Adding…"
@@ -13845,6 +16160,103 @@ msgstr "送信中…"
 #: ui/shared-mailboxes.slint
 msgid "Add"
 msgstr ""
+
+#: ui/shortcuts.slint
+msgid "Compose a new message"
+msgstr "新しいメールを作成"
+
+#: ui/shortcuts.slint ui/views/mail-list-pane.slint
+msgid "Search mail"
+msgstr "メールを検索"
+
+#: ui/shortcuts.slint
+#, fuzzy
+#| msgid "Mark as unread"
+msgid "Mark as read or unread"
+msgstr "未読にする"
+
+#: ui/shortcuts.slint
+#, fuzzy
+#| msgid "Remove star"
+msgid "Star or remove star"
+msgstr "スターを外す"
+
+#: ui/shortcuts.slint ui/views/mail-list-pane.slint
+#: ui/views/mail-reading-pane.slint
+msgid "Mark as unread"
+msgstr "未読にする"
+
+#: ui/shortcuts.slint
+msgid "Move to a folder"
+msgstr "フォルダーに移動"
+
+#: ui/shortcuts.slint
+msgid "Copy to a folder"
+msgstr "フォルダーにコピー"
+
+#: ui/shortcuts.slint
+msgid "Edit a message as new"
+msgstr "メールを新規として編集"
+
+#: ui/shortcuts.slint
+msgid "Show a message's source"
+msgstr "メールのソースを表示"
+
+#: ui/shortcuts.slint
+msgid "Take back a message just sent"
+msgstr "送信直後のメールを取り戻す"
+
+#: ui/shortcuts.slint
+msgid "Check every account for new mail"
+msgstr "すべてのアカウントの新着メールを確認"
+
+#: ui/shortcuts.slint
+#, fuzzy
+#| msgid "Previous page"
+msgid "Previous message"
+msgstr "前のページ"
+
+#: ui/shortcuts.slint
+#, fuzzy
+#| msgid "New message"
+msgid "Next message"
+msgstr "新しいメール"
+
+#: ui/shortcuts.slint
+msgid "Open message"
+msgstr "メールを開く"
+
+#: ui/shortcuts.slint
+msgid "Open message in a new window"
+msgstr "メールを新しいウィンドウで開く"
+
+#: ui/shortcuts.slint
+msgid "Select message"
+msgstr "メールを選択"
+
+#: ui/shortcuts.slint
+msgid "Switch between list and message"
+msgstr "メール一覧と本文の操作先を切り替え"
+
+#: ui/shortcuts.slint ui/views/mail-reading-pane.slint
+msgid "Find in message"
+msgstr "メール内を検索"
+
+#: ui/shortcuts.slint
+msgid "Reset zoom"
+msgstr "拡大率をリセット"
+
+#: ui/shortcuts.slint ui/views/mail-reading-pane.slint
+msgid "Caret browsing"
+msgstr "カーソルを使って本文を操作"
+
+#: ui/shortcuts.slint
+msgid "Next tab"
+msgstr "次のタブ"
+
+#: ui/shortcuts.slint
+msgid "Previous tab"
+msgstr "前のタブ"
 
 #: ui/translation.slint
 msgid "Choose a translation service in Settings to translate messages."
@@ -13864,7 +16276,8 @@ msgstr "翻訳サービスの現在の上限を使い切りました。"
 
 #: ui/translation.slint
 msgid "The translation service is busy. Try again in a moment."
-msgstr "翻訳サービスが混み合っています。しばらくしてからもう一度お試しください。"
+msgstr ""
+"翻訳サービスが混み合っています。しばらくしてからもう一度お試しください。"
 
 #: ui/translation.slint
 msgid ""
@@ -13955,10 +16368,10 @@ msgid ""
 "a paid key, DeepL keeps the text only as long as it needs to translate it "
 "and doesn't use it to improve its services."
 msgstr ""
-"DeepL は API キーを使って翻訳します。無料キーでは、DeepL の利用規約により"
-"テキストが保持され、メールに通常含まれる個人データの送信は認められません。有"
-"料キーでは、DeepL は翻訳に必要な期間だけテキストを保持し、サービス改善には使"
-"用しません。"
+"DeepL は API キーを使って翻訳します。無料キーでは、DeepL の利用規約によりテキ"
+"ストが保持され、メールに通常含まれる個人データの送信は認められません。有料"
+"キーでは、DeepL は翻訳に必要な期間だけテキストを保持し、サービス改善には使用"
+"しません。"
 
 #: ui/translation.slint
 msgid ""
@@ -14082,6 +16495,10 @@ msgid "More contact actions"
 msgstr "その他の連絡先操作"
 
 #: ui/views/contacts-view.slint
+msgid "Company directory…"
+msgstr ""
+
+#: ui/views/contacts-view.slint
 msgid "Import contacts…"
 msgstr "連絡先をインポート…"
 
@@ -14165,10 +16582,6 @@ msgstr "連絡先を削除"
 #: ui/views/contacts-view.slint
 msgid "Learned from mail. Save this person to add them to your address book."
 msgstr "メールから取得した候補です。保存するとアドレス帳に追加されます。"
-
-#: ui/views/contacts-view.slint
-msgid "Read-only"
-msgstr "読み取り専用"
 
 #: ui/views/contacts-view.slint
 msgid "Synced"
@@ -14427,11 +16840,13 @@ msgstr "プレビューするファイルを選択"
 
 #: ui/views/files-view.slint
 msgid "PDFs, images and text appear here. Other formats can be downloaded."
-msgstr "PDF、画像、テキストはここに表示されます。その他の形式はダウンロードできます。"
+msgstr ""
+"PDF、画像、テキストはここに表示されます。その他の形式はダウンロードできます。"
 
 #: ui/views/files-view.slint
 msgid "Images and text appear here. Other formats can be downloaded."
-msgstr "画像とテキストはここに表示されます。その他の形式はダウンロードできます。"
+msgstr ""
+"画像とテキストはここに表示されます。その他の形式はダウンロードできます。"
 
 #: ui/views/files-view.slint
 msgid "Clear displayed activity"
@@ -14784,6 +17199,14 @@ msgid "Earlier"
 msgstr "それ以前"
 
 #: ui/views/mail-list-pane.slint
+msgid "Unread"
+msgstr "未読"
+
+#: ui/views/mail-list-pane.slint
+msgid "Has attachments"
+msgstr "添付ファイルあり"
+
+#: ui/views/mail-list-pane.slint
 msgid "Show folders"
 msgstr "フォルダーを表示"
 
@@ -14794,14 +17217,6 @@ msgstr "フォルダーを非表示"
 #: ui/views/mail-list-pane.slint
 msgid "An account can't check mail"
 msgstr "メールを確認できないアカウントがあります"
-
-#: ui/views/mail-list-pane.slint
-msgid "Unread"
-msgstr "未読"
-
-#: ui/views/mail-list-pane.slint
-msgid "Has attachments"
-msgstr "添付ファイルあり"
 
 #: ui/views/mail-list-pane.slint
 msgid "Filter and sort mail"
@@ -14929,6 +17344,13 @@ msgstr "新しいウィンドウで開く"
 msgid "Rendering message…"
 msgstr "メールを描画しています…"
 
+#. A label: the addresses Reply sends an answer to.
+#: ui/views/mail-reading-pane.slint
+#, fuzzy
+#| msgid "Reply"
+msgid "Reply to"
+msgstr "返信"
+
 #: ui/views/mail-reading-pane.slint
 msgid "Message from {}"
 msgstr "{}からのメール"
@@ -14959,6 +17381,29 @@ msgstr "差出人のドメインは DMARC と DKIM で認証済み"
 
 #: ui/views/mail-reading-pane.slint
 msgid "to {}"
+msgstr "{} 宛"
+
+#. {} is one or more email addresses, separated by commas.
+#: ui/views/mail-reading-pane.slint
+msgid ""
+"Replies go to another domain, and the sender isn't verified. Reply to {}"
+msgstr ""
+
+#. {} is one or more email addresses, separated by commas.
+#: ui/views/mail-reading-pane.slint
+msgid "Replies go to {}"
+msgstr ""
+
+#. {} is one or more email addresses, separated by commas.
+#: ui/views/mail-reading-pane.slint
+msgid "Replies go to another domain: {}"
+msgstr ""
+
+#. {} is one or more email addresses, separated by commas.
+#: ui/views/mail-reading-pane.slint
+#, fuzzy
+#| msgid "to {}"
+msgid "Reply to {}"
 msgstr "{} 宛"
 
 #: ui/views/mail-reading-pane.slint
@@ -15055,14 +17500,6 @@ msgstr "メールを翻訳"
 #: ui/views/mail-reading-pane.slint
 msgid "Summarize conversation"
 msgstr "スレッドを要約"
-
-#: ui/views/mail-reading-pane.slint
-msgid "Change reminder…"
-msgstr "リマインダーを変更…"
-
-#: ui/views/mail-reading-pane.slint
-msgid "Remind me if no reply…"
-msgstr "返信がない場合に通知…"
 
 #: ui/views/mail-reading-pane.slint
 #, fuzzy
@@ -15180,7 +17617,8 @@ msgstr "レンダリングされたメールを表示"
 
 #: ui/views/mail-reading-pane.slint
 msgid "Copy this HTML into your GitHub rendering issue."
-msgstr "この HTML をコピーして、GitHub のレンダリング issue に貼り付けてください。"
+msgstr ""
+"この HTML をコピーして、GitHub のレンダリング issue に貼り付けてください。"
 
 #: ui/views/mail-reading-pane.slint
 msgid "Show email"
@@ -15244,6 +17682,20 @@ msgstr "説明"
 msgid "Link: {}"
 msgstr "リンク：{}"
 
+#. Under an Outlook message file, which opens as the message it holds.
+#: ui/views/mail-reading-pane.slint
+#, fuzzy
+#| msgid "Opened the message in your browser."
+msgid "Open to see the message inside."
+msgstr "メールをブラウザーで開きました。"
+
+#. Under a winmail.dat attachment, which opens as the files inside it.
+#: ui/views/mail-reading-pane.slint
+#, fuzzy
+#| msgid "As long as the file is kept"
+msgid "Open to see the files inside."
+msgstr "ファイルが保持されている間"
+
 #: ui/views/mail-reading-pane.slint
 msgid "Heading: {}"
 msgstr "見出し：{}"
@@ -15305,42 +17757,58 @@ msgid "Close folders"
 msgstr "フォルダーを閉じる"
 
 #: ui/views/onboarding-view.slint
-msgid "Connect an account to get started."
-msgstr "まずはアカウントを接続してください。"
+#, fuzzy
+#| msgid "Finish signing in in your browser."
+msgid "Continue in your browser"
+msgstr "ブラウザーでサインインを完了してください。"
+
+#: ui/views/onboarding-view.slint
+#, fuzzy
+#| msgid "Choose mail to import"
+msgid "Choose your email provider"
+msgstr "インポートするメールを選択"
 
 #: ui/views/onboarding-view.slint
 msgid "Continue with Gmail"
 msgstr "Gmail で続ける"
 
 #: ui/views/onboarding-view.slint
-msgid "For Gmail with an app password, use Connect another provider."
-msgstr ""
-"アプリパスワードで Gmail を使う場合は、「別のプロバイダーを接続」を使用してく"
-"ださい。"
+#, fuzzy
+#| msgid "Use an app password"
+msgid "Use a Gmail app password"
+msgstr "アプリパスワードを使用"
 
 #: ui/views/onboarding-view.slint
-msgid "Continue with Outlook"
+#, fuzzy
+#| msgid "Continue with Outlook"
+msgid "Continue with Outlook or Microsoft 365"
 msgstr "Outlook で続ける"
+
+#: ui/views/onboarding-view.slint
+msgid "Set up Outlook or Microsoft 365"
+msgstr ""
 
 #: ui/views/onboarding-view.slint
 msgid "Connect another provider"
 msgstr "別のプロバイダーを接続"
 
 #: ui/views/onboarding-view.slint
-msgid "Add your own app keys to enable Gmail and Outlook."
-msgstr "アプリキーを追加すると、Gmail と Outlook を利用できます。"
+#, fuzzy
+#| msgid "Connect another provider"
+msgid "Sync with another device"
+msgstr "別のプロバイダーを接続"
 
 #: ui/views/onboarding-view.slint
-msgid "Add your own app keys to enable Gmail."
-msgstr "アプリキーを追加すると、Gmail を利用できます。"
+#, fuzzy
+#| msgid "Connected · Gmail"
+msgid "Connect Gmail"
+msgstr "接続済み・Gmail"
 
 #: ui/views/onboarding-view.slint
-msgid "Add your own app key to enable Outlook."
-msgstr "アプリキーを追加すると、Outlook を利用できます。"
-
-#: ui/views/onboarding-view.slint
-msgid "Moving from Thunderbird, K-9 Mail, or another device?"
-msgstr "Thunderbird、K-9 Mail、他のデバイスからの移行ですか？"
+msgid ""
+"Use an app password created in your Google Account. Keep your regular Google "
+"password private."
+msgstr ""
 
 #: ui/views/onboarding-view.slint
 msgid "Connect using JMAP for mail sync and sending."
@@ -15359,12 +17827,24 @@ msgstr ""
 "こに保持されます。"
 
 #: ui/views/onboarding-view.slint
-msgid "Connect using IMAP and SMTP."
-msgstr "IMAP と SMTP を使用して接続します。"
+msgid "Enter your email address to look up IMAP and SMTP settings."
+msgstr ""
+
+#: ui/views/onboarding-view.slint
+#, fuzzy
+#| msgid "Use an app password"
+msgid "How to get an app password"
+msgstr "アプリパスワードを使用"
 
 #: ui/views/onboarding-view.slint
 msgid "Username (defaults to email)"
 msgstr "ユーザー名（未入力の場合はメールアドレス）"
+
+#: ui/views/onboarding-view.slint
+#, fuzzy
+#| msgid "Use an app password"
+msgid "Google app password"
+msgstr "アプリパスワードを使用"
 
 #: ui/views/onboarding-view.slint
 msgid "Server address (optional)"
@@ -15372,17 +17852,127 @@ msgstr "サーバーアドレス（省略可）"
 
 #: ui/views/onboarding-view.slint
 msgid "Leave blank to discover /.well-known/jmap from your email domain."
-msgstr "空欄にすると、メールアドレスのドメインから /.well-known/jmap を検出します。"
+msgstr ""
+"空欄にすると、メールアドレスのドメインから /.well-known/jmap を検出します。"
 
 #: ui/views/onboarding-view.slint
 #, fuzzy
 #| msgid "Leave blank to discover /.well-known/jmap from your email domain."
 msgid "Leave blank to find it with Autodiscover from your email domain."
-msgstr "空欄にすると、メールアドレスのドメインから /.well-known/jmap を検出します。"
+msgstr ""
+"空欄にすると、メールアドレスのドメインから /.well-known/jmap を検出します。"
 
 #: ui/window-chrome.slint
 msgid "Restore"
 msgstr "元に戻す"
+
+#~ msgid "System tray behavior is unavailable in this package."
+#~ msgstr "このパッケージではシステムトレイの動作を利用できません。"
+
+#~ msgid "Close-to-tray is active for this session."
+#~ msgstr "閉じてトレイに格納する設定はこのセッション中のみ適用されます。"
+
+#~ msgid "Tray icon updated for this session."
+#~ msgstr "トレイアイコンをこのセッション用に更新しました。"
+
+#~ msgid "Flectar Mail will show its icon in the system tray."
+#~ msgstr "Flectar Mail のアイコンをシステムトレイに表示するようになりました。"
+
+#~ msgid "Flectar Mail will no longer show its icon in the system tray."
+#~ msgstr "システムトレイに Flectar Mail のアイコンを表示しなくなりました。"
+
+#~ msgid "Flectar Mail will start in the system tray when you sign in."
+#~ msgstr ""
+#~ "サインイン時に Flectar Mail がシステムトレイで起動するようになりました。"
+
+#~ msgid "Closing the window will now keep Flectar Mail in the tray."
+#~ msgstr "ウィンドウを閉じても、Flectar Mail はトレイに残るようになりました。"
+
+#~ msgid "CardDAV sync enabled."
+#~ msgstr "CardDAV の同期を有効にしました。"
+
+#~ msgid "CardDAV sync paused."
+#~ msgstr "CardDAV の同期を一時停止しました。"
+
+#~ msgid "Could not update CardDAV sync: {}"
+#~ msgstr "CardDAV の同期を更新できませんでした：{}"
+
+#~ msgid "Could not disconnect CardDAV: {}"
+#~ msgstr "CardDAV の接続を解除できませんでした：{}"
+
+#~ msgid "Insert image"
+#~ msgstr "画像を挿入"
+
+#~ msgid "name@example.com · separate with commas"
+#~ msgstr "name@example.com・コンマ区切り"
+
+#~ msgid "Enter the sync server's address, such as https://sync.example.com."
+#~ msgstr ""
+#~ "同期サーバーのアドレスを入力してください（例：https://sync.example.com）。"
+
+#~ msgid "Sync server"
+#~ msgstr "同期サーバー"
+
+#~ msgid "Leave empty to use Flectar Mail Sync, or enter your own server."
+#~ msgstr ""
+#~ "空欄にすると Flectar Mail Sync を使用します。独自のサーバーを入力すること"
+#~ "もできます。"
+
+#~ msgid ""
+#~ "Use a public desktop app registration in Microsoft Entra. No client "
+#~ "secret is needed."
+#~ msgstr ""
+#~ "Microsoft Entra では、パブリック クライアントのデスクトップアプリ登録を使"
+#~ "用してください。クライアントシークレットは不要です。"
+
+#~ msgid ""
+#~ "Gmail also works without app keys. Close this, choose Connect another "
+#~ "provider, and sign in with a Google app password."
+#~ msgstr ""
+#~ "Gmail はアプリキーなしでも利用できます。これを閉じて「別のプロバイダーを接"
+#~ "続」を選択し、Google のアプリパスワードでサインインしてください。"
+
+#~ msgid "Minimize to tray on close"
+#~ msgstr "閉じたときにトレイに最小化"
+
+#~ msgid "Start minimized to tray"
+#~ msgstr "トレイに最小化して起動"
+
+#~ msgid ""
+#~ "Closing the window hides Flectar Mail while mail continues syncing. Quit "
+#~ "from the tray menu stops the app."
+#~ msgstr ""
+#~ "ウィンドウを閉じると Flectar Mail は非表示になり、メールの同期は継続されま"
+#~ "す。トレイメニューの「終了」でアプリが停止します。"
+
+#~ msgid "Add Outlook"
+#~ msgstr "Outlook を追加"
+
+#~ msgid "Move between messages"
+#~ msgstr "前後のメールに移動"
+
+#~ msgid "Connect an account to get started."
+#~ msgstr "まずはアカウントを接続してください。"
+
+#~ msgid "For Gmail with an app password, use Connect another provider."
+#~ msgstr ""
+#~ "アプリパスワードで Gmail を使う場合は、「別のプロバイダーを接続」を使用し"
+#~ "てください。"
+
+#~ msgid "Add your own app keys to enable Gmail and Outlook."
+#~ msgstr "アプリキーを追加すると、Gmail と Outlook を利用できます。"
+
+#~ msgid "Add your own app keys to enable Gmail."
+#~ msgstr "アプリキーを追加すると、Gmail を利用できます。"
+
+#~ msgid "Add your own app key to enable Outlook."
+#~ msgstr "アプリキーを追加すると、Outlook を利用できます。"
+
+#~ msgid "Moving from Thunderbird, K-9 Mail, or another device?"
+#~ msgstr "Thunderbird、K-9 Mail、他のデバイスからの移行ですか？"
+
+#~ msgid "Connect using IMAP and SMTP."
+#~ msgstr "IMAP と SMTP を使用して接続します。"
 
 #~ msgid "Coming soon"
 #~ msgstr "近日公開"
@@ -15490,9 +18080,6 @@ msgstr "元に戻す"
 
 #~ msgid "Orange calendar"
 #~ msgstr "オレンジのカレンダー"
-
-#~ msgid "Green calendar"
-#~ msgstr "緑のカレンダー"
 
 #~ msgid "Google Android client ID"
 #~ msgstr "Google Android クライアント ID"
