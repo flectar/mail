@@ -7,6 +7,10 @@
 //! thrown away. Starred mail stays, and so does the mail of shared mailboxes,
 //! which others use too. The app empties the folders while it runs, as no
 //! rule on a server can look at how long mail has sat anywhere.
+//!
+//! The same loop forgets finished actions past their undo history, for every
+//! kind of account. The calendar store forgets its own after each sync
+//! (`caldav::task`).
 
 use crate::Core;
 use crate::db::repo;
@@ -18,10 +22,10 @@ use rusqlite::{Connection, params};
 use std::collections::BTreeSet;
 use std::time::Duration;
 
-/// How long after the app starts it first empties the folders, so the first
-/// sync comes first.
+/// How long after the app starts it first cleans up, so the first sync comes
+/// first.
 const FIRST_AFTER: Duration = Duration::from_secs(2 * 60);
-/// How often it empties them after that.
+/// How often it cleans up after that.
 const EVERY: Duration = Duration::from_secs(6 * 60 * 60);
 /// The most messages one pass deletes, so a first pass over years of Trash
 /// goes in parts.
@@ -62,16 +66,36 @@ pub(crate) fn old_mail(
 }
 
 impl Core {
-    /// Empties Trash and Junk, soon after the app starts, then every few
-    /// hours.
+    /// Cleans up soon after the app starts, then every few hours.
     pub(crate) async fn cleanup_loop(&self) {
         tokio::time::sleep(FIRST_AFTER).await;
         loop {
-            if let Err(error) = self.empty_old_mail().await {
-                tracing::warn!(%error, "emptying Trash and Junk failed");
-            }
+            self.clean_up().await;
             tokio::time::sleep(EVERY).await;
         }
+    }
+
+    /// Empties Trash and Junk of old mail, then forgets finished actions.
+    async fn clean_up(&self) {
+        if let Err(error) = self.empty_old_mail().await {
+            tracing::warn!(%error, "emptying Trash and Junk failed");
+        }
+        if let Err(error) = self.forget_finished_actions().await {
+            tracing::warn!(%error, "forgetting finished actions failed");
+        }
+    }
+
+    /// Forgets the actions of every account that finished too long ago to
+    /// undo.
+    async fn forget_finished_actions(&self) -> Result<()> {
+        let before = now_ms() - repo::actions::KEEP_FINISHED_MS;
+        // Each part is a write of its own, so others get their turn between.
+        while self
+            .db
+            .write(move |conn| repo::actions::gc(conn, before))
+            .await?
+        {}
+        Ok(())
     }
 
     /// Deletes for good the mail that has sat in Trash or Junk for longer

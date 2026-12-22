@@ -51,7 +51,10 @@ impl SystemCredentialStore {
         {
             return Err(dismissed);
         }
-        let result = self.service.get().and_then(|service| call(&service));
+        let result = self.service.get().and_then(|service| {
+            secret_service::reveal(&service, &entry_user(account_id, slot))?;
+            call(&service)
+        });
         if let Err(error) = &result
             && secret_service::left_closed(error)
             && turn.answered()

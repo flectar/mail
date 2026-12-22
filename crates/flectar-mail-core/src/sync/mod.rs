@@ -20,15 +20,13 @@ use engine::SyncCtx;
 use rusqlite::{OptionalExtension, params};
 
 /// Complete every due action of an account whose mail exists only on this
-/// device, then forget finished actions past their undo history.
+/// device.
 pub(crate) async fn complete_device_actions(ctx: &SyncCtx, account_id: i64) -> Result<()> {
     while crate::queue::execute_due_on_device(ctx, account_id)
         .await?
         .due_remaining
     {}
-    ctx.db
-        .write(|conn| repo::actions::gc(conn, now_ms() - repo::actions::KEEP_FINISHED_MS))
-        .await
+    Ok(())
 }
 
 /// Only a draft made here (`drafts_meta`), by the composer or kept from

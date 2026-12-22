@@ -1580,7 +1580,9 @@ fn gc_finished_actions(conn: &rusqlite::Connection, older_than_ms: i64) -> Resul
                      = json_extract(pending_actions.payload, '$.occurrence'))",
         rusqlite::params![OCCURRENCE_KIND, older_than_ms],
     )?;
-    repo::actions::gc(conn, older_than_ms)
+    // What is left goes after the next sync.
+    repo::actions::gc(conn, older_than_ms)?;
+    Ok(())
 }
 
 #[cfg(test)]

@@ -251,6 +251,7 @@ mod shared {
 
     /// Whether `profile`, one from before, keeps the shared service.
     pub(super) fn claim(profile: &str) -> Result<bool> {
+        secret_service::reveal(SHARED_SERVICE, OWNER)?;
         let entry = entry()?;
         match entry.get_password() {
             // An earlier claim of this profile that couldn't be recorded.
@@ -272,9 +273,10 @@ mod shared {
     }
 
     /// Whether `profile`, which claimed the shared service, still keeps it.
-    /// Only reading, as on every start: a keyring that was emptied, or that
-    /// hides its items while locked, has nobody else's claim.
+    /// Only reading, as on every start: a keyring that was emptied has nobody
+    /// else's claim.
     pub(super) fn kept(profile: &str) -> Result<bool> {
+        secret_service::reveal(SHARED_SERVICE, OWNER)?;
         let entry = entry()?;
         match entry.get_password() {
             Ok(owner) if owner == profile => Ok(true),

@@ -1997,7 +1997,8 @@ impl Core {
             tokio::spawn(async move { c.device_sync_loop().await });
         }
 
-        // Trash and Junk emptied of what sat there too long, as the user set.
+        // Trash and Junk emptied of what sat there too long, as the user set,
+        // and finished actions forgotten after a week.
         {
             let c = core.clone();
             tokio::spawn(async move { c.cleanup_loop().await });
@@ -14240,7 +14241,9 @@ impl Core {
 
     pub async fn ai_status(&self) -> Result<AiStatus> {
         let settings = self.db.read(|conn| repo::settings::get(conn)).await?;
-        let key_saved = !self.ai_key().await?.trim().is_empty();
+        // A key is saved along with its server. Without one, the keyring isn't
+        // asked, which could have the user unlock it for nothing.
+        let key_saved = !settings.ai.url.is_empty() && !self.ai_key().await?.trim().is_empty();
         Ok(AiStatus {
             configured: settings.ai.ready(),
             url: settings.ai.url,
@@ -19305,9 +19308,8 @@ mod body_failure_tests {
             })
             .await
             .unwrap();
-        let background = core.clone();
-        let code_bodies = tokio::spawn(async move { background.code_body_loop().await });
-        // Let the loop subscribe before the change it reads.
+        // The core runs the loop that reads codes. Let it subscribe before the
+        // change it reads.
         tokio::task::yield_now().await;
         core.bus.emit(CoreEvent::MailUpdated {
             thread_ids: vec![thread_id],
@@ -19332,7 +19334,6 @@ mod body_failure_tests {
         ));
         assert!(requests.try_recv().is_err());
         assert_eq!(body_state(&core, message_id).await, "fetching");
-        code_bodies.abort();
     }
 
     /// The reader's download fails after the open reloaded the message,
@@ -28973,5 +28974,28 @@ mod settings_update_tests {
             .await;
         assert!(invalid.is_err());
         assert_eq!(core.get_settings().await.unwrap().google_client_id, "");
+    }
+
+    /// Without an AI server there's no key to look for, so the keyring isn't
+    /// asked, and shows no prompt to somebody who doesn't use AI.
+    #[tokio::test]
+    async fn no_ai_key_is_looked_for_without_a_server() {
+        let tmp = tempfile::tempdir().unwrap();
+        let core = Core::start_mail_ui_with_credentials(
+            Paths::for_tests(tmp.path()),
+            Arc::new(credentials::UnavailableCredentialStore),
+        )
+        .await
+        .unwrap();
+        assert!(!core.ai_status().await.unwrap().key_saved);
+
+        core.set_ai_settings(AiSettings {
+            url: "http://localhost:11434".into(),
+            model: "small".into(),
+            ..AiSettings::default()
+        })
+        .await
+        .unwrap();
+        assert!(core.ai_status().await.is_err());
     }
 }
