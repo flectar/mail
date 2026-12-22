@@ -10,6 +10,7 @@ import { SidebarStyle } from "../components/sidebar-row.slint";
 import { TypeScale } from "../typography.slint";
 import { AppTheme, LayoutMetrics, MailIconPalette, RailMetrics, SettingsIconPalette, SidebarMetrics, TabStripMetrics } from "../design-system.slint";
 import { ContactImport } from "../contact-import.slint";
+import { CompanyDirectory } from "../company-directory.slint";
 import { ScrollFade } from "../components/scroll-fade.slint";
 import { CollapsibleWorkspaceSidebar, WorkspacePaneResizeHandle, WorkspaceSearchToolbar } from "../components/workspace-layout.slint";
 import { WorkspaceListLoadingRow, WorkspaceListTransition } from "../components/workspace-list.slint";
@@ -420,12 +421,18 @@ export component ContactsView inherits Rectangle {
 
                             contacts-more-menu := PopupMenu {
                                 label: @tr("More contact actions");
-                                entries: [
+                                entries: CompanyDirectory.accounts.length > 0 ? [
+                                    { id: "directory", title: @tr("Company directory…"), icon: Icons.building-filled },
+                                    { id: "import", title: @tr("Import contacts…") },
+                                    { id: "export", title: @tr("Export contacts…") },
+                                ] : [
                                     { id: "import", title: @tr("Import contacts…") },
                                     { id: "export", title: @tr("Export contacts…") },
                                 ];
                                 activated(id, index) => {
-                                    if id == "import" {
+                                    if id == "directory" {
+                                        CompanyDirectory.open-for(0);
+                                    } else if id == "import" {
                                         ContactImport.choose-file();
                                     } else {
                                         ContactImport.export();

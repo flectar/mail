@@ -105,6 +105,14 @@ pub fn pending(
             {
                 continue;
             }
+            // A series Outlook can't hold as it is stays on this device.
+            if calendar.kind == CalendarConnectionKind::Microsoft
+                && row.caldav_href.is_none()
+                && row.event.calendar_id.is_none()
+                && !crate::graphcal::takes(&row)
+            {
+                continue;
+            }
             let scheduling = repo::caldav::scheduling(conn, calendar.connection_id)?
                 .map(|(scheduling, _)| scheduling);
             routes

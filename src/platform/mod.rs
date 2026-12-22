@@ -38,6 +38,11 @@ mod ohos;
 #[cfg(target_env = "ohos")]
 pub use ohos::*;
 
+/// The spelling dictionaries OpenHarmony builds bundle, whose rules every
+/// platform tests.
+#[cfg(any(test, target_env = "ohos"))]
+mod bundled_spelling;
+
 /// The most clipboard HTML a formatted paste uses, so a host that reads the
 /// clipboard's HTML can leave longer HTML out.
 pub use crate::compose_paste::MAX_HTML_BYTES as MAX_CLIPBOARD_HTML_BYTES;
@@ -66,6 +71,9 @@ pub(crate) mod system_symbols;
 #[cfg(system_material)]
 pub(crate) mod system_material;
 
+#[cfg(any(test, target_os = "android"))]
+mod android_fonts;
+
 /// The operating system's proxy settings.
 mod system_proxy;
 // Whether the connection is metered (#253).
@@ -88,6 +96,38 @@ pub struct EmailFonts {
 #[cfg(desktop)]
 pub(crate) fn email_fonts() -> Option<&'static EmailFonts> {
     None
+}
+
+/// Only the iOS app brings a Chinese font.
+#[cfg(desktop)]
+pub(crate) fn bundled_chinese_font() -> Option<std::path::PathBuf> {
+    None
+}
+
+/// Fonts for the composer on a phone, where cosmic-text knows neither the font
+/// folder nor which font draws which script.
+pub(crate) struct ComposerFonts {
+    /// The font files to load, or folders of them.
+    pub files: fn() -> Vec<std::path::PathBuf>,
+    /// The families that draw a script, best first. `Common` stands for the
+    /// signs scripts share, after the app's own fonts.
+    pub families: fn(unicode_script::Script) -> &'static [&'static str],
+    /// The families that draw Han ideographs as a language writes them, best
+    /// first, after the interface's own.
+    pub han_families: fn(crate::han_fallback::HanLanguage) -> &'static [&'static str],
+}
+
+/// The composer finds a desktop's fonts itself.
+#[cfg(desktop)]
+pub(crate) fn composer_fonts() -> Option<&'static ComposerFonts> {
+    None
+}
+
+/// Whether Settings and the composer offer the device's installed fonts by name.
+/// Desktops do; mobile platforms say whether their form factor can read system font files.
+#[cfg(desktop)]
+pub(crate) fn lists_installed_fonts() -> bool {
+    true
 }
 
 /// The certificate that signed an Android copy of the app. Google picks the

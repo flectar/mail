@@ -277,9 +277,8 @@ async fn a_pop3_account_downloads_files_and_sends_mail_on_this_device() {
             kind: ActionKind::Move,
             target: ActionTarget::Threads(vec![thread.id]),
             params: Some(ActionParams {
-                wake_at: None,
                 target_folder_id: Some(projects),
-                label_id: None,
+                ..Default::default()
             }),
         })
         .await

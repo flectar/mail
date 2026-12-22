@@ -165,6 +165,11 @@ outside the checkout.
 Keep the .p12, its password and the .p8 in your secure backup. GitHub secrets
 can't be read back.
 
+Storing the certificate as a GitHub secret follows Flectar's reading of Apple's
+developer agreement, which
+[iOS App Store and TestFlight](ios-app-store.md#apples-agreement-and-github)
+explains.
+
 ### The environment
 
 `macos-release` admits only the default branch and `v*` tags, each run waits

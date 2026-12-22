@@ -217,8 +217,7 @@ pub(super) fn reconcile(app: &AppWindow, state: &mut InboxState, active: i32) {
         if !open.is_kept_open(message.id) {
             continue;
         }
-        let allow_remote =
-            state.remote_images_enabled || state.remote_images_override_id == Some(message.id);
+        let allow_remote = state.allow_remote_images(message, open.images_loaded(message.id));
         let html = shown_html(message);
         let mut hash = std::collections::hash_map::DefaultHasher::new();
         html.hash(&mut hash);
@@ -340,6 +339,7 @@ pub(super) fn keep_bodies(
             .find(|before| before.id == message.id && before.html.is_some())
         {
             message.html = before.html.clone();
+            message.html_part = before.html_part;
             message.text = before.text.clone();
             message.body_pending = false;
         }

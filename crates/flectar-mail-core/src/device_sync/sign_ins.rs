@@ -18,7 +18,8 @@
 //! Other OAuth sign-ins never travel: servers such as Fastmail and Stalwart
 //! end the whole grant once one refresh token is used from two places. Nor
 //! does a Google sign-in made through Play services, which leaves the app
-//! only a marker that works on its own device.
+//! only a marker that works on its own device, nor an Exchange account's
+//! sign-in with the computer's Kerberos ticket, which holds no secret.
 //!
 //! A password goes up whenever it changes here. A sign-in goes up when none
 //! is shared yet, when the shared one stopped working, or when the user
@@ -146,7 +147,7 @@ fn kind_for(auth: AuthKind, provider: Provider) -> Option<Kind> {
     match (auth, provider) {
         (AuthKind::Password, _) => Some(Kind::Password),
         (AuthKind::Oauth2, Provider::Gmail | Provider::Microsoft) => Some(Kind::Oauth),
-        (AuthKind::Oauth2, Provider::Generic) => None,
+        (AuthKind::Oauth2, Provider::Generic) | (AuthKind::Device, _) => None,
     }
 }
 
@@ -541,8 +542,13 @@ impl Core {
         if !works_on(kind, &arrival.family, account.provider, this_family()) {
             return Ok(());
         }
-        // Only the kind of sign-in the account uses here, as sharing does.
-        if kind_for(account.auth_kind, account.provider) != Some(kind) {
+        // Only the kind of sign-in the account uses here, as sharing does,
+        // and the password of an Exchange account that signs in with the
+        // computer's Kerberos sign-in here: another device switched it to
+        // that password, and its settings follow (#809).
+        if kind_for(account.auth_kind, account.provider) != Some(kind)
+            && !(kind == Kind::Password && account.auth_kind == AuthKind::Device)
+        {
             return Ok(());
         }
         let secret = String::from_utf8(open(secrets, &arrival.sealed)?)
@@ -801,6 +807,7 @@ mod tests {
         ));
         // Other providers' sign-ins stay on their device.
         assert_eq!(kind_for(AuthKind::Oauth2, Provider::Generic), None);
+        assert_eq!(kind_for(AuthKind::Device, Provider::Generic), None);
         assert_eq!(
             kind_for(AuthKind::Oauth2, Provider::Gmail),
             Some(Kind::Oauth)
@@ -913,7 +920,8 @@ mod tests {
             json!({"version": 1, "refresh_token": refresh_token, "client_id": "client"}).to_string()
         };
         let marker =
-            crate::oauth::tokens::platform_google_marker(&["https://mail.google.com/"]).unwrap();
+            crate::oauth::tokens::platform_google_marker(&["https://mail.google.com/"], None)
+                .unwrap();
         assert!(!travels(Kind::Oauth, &bundle(&marker)));
         assert!(travels(Kind::Oauth, &bundle("1//refresh-token")));
         // A password is never a bundle.

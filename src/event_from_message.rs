@@ -271,6 +271,7 @@ impl Controller {
                 email: contact.email.clone().into(),
                 initials: crate::compose_controller::contact_initials(contact).into(),
                 avatar_tone: crate::avatar_tone::avatar_tone(&contact.email),
+                directory: false,
             })
             .collect::<Vec<_>>();
         *self.suggestions.borrow_mut() = contacts;

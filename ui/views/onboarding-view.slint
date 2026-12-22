@@ -14,7 +14,9 @@ import { TypeScale } from "../typography.slint";
 import { SyncUi } from "../device-sync.slint";
 import { Icons } from "../look.slint";
 import { ExchangeSetup } from "../exchange-setup.slint";
+import { WindowChrome } from "../window-chrome.slint";
 import { CertificateExceptionList, CertificateTrust, CertificateTrustPanel } from "../certificate-trust.slint";
+import { OlderEncryption, OlderEncryptionList, OlderEncryptionPanel } from "../older-encryption.slint";
 
 // Secondary setup actions share the provider rows' label alignment. Their
 // single glyph is drawn in the current look's normal icon color.
@@ -94,6 +96,8 @@ export component OnboardingView inherits Rectangle {
     // Adds the Exchange account at the form's address, which signs in
     // through its organization's sign-in page (#809).
     callback add-exchange-oauth-account();
+    // Or as the account this computer holds a Kerberos sign-in for.
+    callback add-exchange-device-account();
     callback suggest-account-settings(string);
     callback start-oauth(string);
     callback cancel-oauth();
@@ -106,9 +110,9 @@ export component OnboardingView inherits Rectangle {
     // have one address, which they can find from the email address.
     private property <bool> has-servers: root.account-protocol == "imap" || root.account-protocol == "pop3";
     private property <bool> offers-exchange: ExchangeSetup.available || root.account-protocol == "exchange";
-    // Signing in through the organization's sign-in page takes the address
-    // alone.
-    private property <bool> organization-sign-in-ready: root.account-email != "" && AccountDiscovery.ready;
+    // Signing in through the organization's sign-in page, or as the account
+    // this computer holds a Kerberos sign-in for, takes the address alone.
+    private property <bool> ready-without-password: root.account-email != "" && AccountDiscovery.ready;
     private property <bool> account-form-valid: root.account-email != ""
         && root.account-password != ""
         && AccountDiscovery.ready
@@ -139,6 +143,8 @@ export component OnboardingView inherits Rectangle {
         root.trusted-certificate-pem = "";
         CertificateTrust.exceptions = [];
         CertificateTrust.pending = false;
+        OlderEncryption.servers = [];
+        OlderEncryption.pending = false;
         root.incoming-host = "";
         root.incoming-port = "993";
         root.smtp-host = "";
@@ -163,13 +169,21 @@ export component OnboardingView inherits Rectangle {
         root.account-protocol = protocol;
         // Settings found for the address may list this protocol's server.
         root.suggest-account-settings(root.account-email);
+        if protocol == "exchange" {
+            ExchangeSetup.look-for-device-account();
+        }
     }
 
     background: root.page-bg;
 
+    // The page scrolls below integrated window controls, so nothing on it
+    // ever shares their place, whichever corner they are in.
+    private property <length> controls-inset: WindowChrome.controls-visible ? WindowChrome.band-height : 0px;
+
     setup-scroll := ScrollView {
+        y: root.controls-inset;
         width: parent.width;
-        height: parent.height;
+        height: parent.height - root.controls-inset;
         content-width: self.visible-width;
         content-height: max(self.visible-height, setup-content.y + setup-content.height + 24px);
 
@@ -514,6 +528,9 @@ export component OnboardingView inherits Rectangle {
                 if !root.gmail-app-password && root.has-servers && CertificateTrust.exceptions.length > 0 : CertificateExceptionList {
                     enabled: !root.account-setup-in-progress;
                 }
+                if !root.gmail-app-password && root.has-servers && OlderEncryption.servers.length > 0 : OlderEncryptionList {
+                    enabled: !root.account-setup-in-progress;
+                }
                 if !root.gmail-app-password && root.has-servers : MailAdvancedFields {
                     incoming-protocol: root.account-protocol;
                     expanded <=> root.advanced-open;
@@ -531,6 +548,23 @@ export component OnboardingView inherits Rectangle {
                     compact: root.width < 520px;
                     enabled: !root.account-setup-in-progress;
                     trusted => {
+                        root.add-password-account(
+                            root.account-protocol,
+                            root.account-email,
+                            root.account-username,
+                            root.account-password,
+                            root.jmap-url,
+                            root.incoming-host,
+                            root.incoming-port,
+                            root.smtp-host,
+                            root.smtp-port
+                        );
+                    }
+                }
+                if !root.gmail-app-password && root.show-account-status && OlderEncryption.pending : OlderEncryptionPanel {
+                    compact: root.width < 520px;
+                    enabled: !root.account-setup-in-progress;
+                    allowed => {
                         root.add-password-account(
                             root.account-protocol,
                             root.account-email,
@@ -586,12 +620,26 @@ export component OnboardingView inherits Rectangle {
                         );
                     }
                 }
-                // Instead of the password, the organization's sign-in page in
-                // the browser, which Cancel leaves once it's open.
+                // Instead of the password, the account this computer holds a
+                // Kerberos sign-in for, when it holds one. A long one wraps,
+                // so the whole account shows.
+                if root.account-protocol == "exchange" && ExchangeSetup.device-account != "" : Button {
+                    height: root.compact ? max(root.button-height, self.label-height + 8px) : max(root.button-height, self.label-height);
+                    wrap-label: true;
+                    label-overflow: elide;
+                    text: @tr("Sign in as {}", ExchangeSetup.device-account);
+                    enabled: root.ready-without-password && !root.account-setup-in-progress;
+                    clicked => {
+                        root.show-account-status = true;
+                        root.add-exchange-device-account();
+                    }
+                }
+                // Or the organization's sign-in page in the browser, which
+                // Cancel leaves once it's open.
                 if root.account-protocol == "exchange" : Button {
                     height: root.button-height;
                     text: root.oauth-in-progress ? @tr("Cancel sign-in") : @tr("Sign in through your organization");
-                    enabled: root.oauth-in-progress || (root.organization-sign-in-ready && !root.account-setup-in-progress);
+                    enabled: root.oauth-in-progress || (root.ready-without-password && !root.account-setup-in-progress);
                     clicked => {
                         if root.oauth-in-progress {
                             root.cancel-oauth();

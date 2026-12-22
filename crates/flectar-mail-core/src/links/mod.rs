@@ -375,11 +375,15 @@ impl Core {
         credentials::check_available_async(self.credentials.clone()).await?;
         let mut scopes = self.google_scopes_in_use(account.id).await?;
         scopes.push(oauth::providers::GOOGLE_DRIVE_FILE_SCOPE);
+        let login_hint = self
+            .tokens
+            .google_login_hint(account.id, &account.email)
+            .await;
         let outcome = tokio::select! {
             outcome = oauth::flow::authorize_with_broker(
                 Provider::Gmail,
                 &scopes,
-                Some(&account.email),
+                Some(&login_hint),
                 self.oauth_redirects.clone(),
                 open_url,
             ) => outcome?,
@@ -450,6 +454,7 @@ impl Core {
 
     /// Forgets the service, and a server's app password. Links already sent keep working.
     pub async fn remove_link_service(&self, id: i64) -> Result<()> {
+        self.credentials.ask_again();
         let kind = self
             .db
             .write(move |conn| {
@@ -493,6 +498,7 @@ impl Core {
         path: &Path,
         name: &str,
     ) -> Result<SharedLink> {
+        self.credentials.ask_again();
         let name = name.trim();
         crate::files::validate_name(name)?;
         let size = tokio::fs::metadata(path).await?.len();
@@ -631,6 +637,7 @@ impl Core {
 
     /// Takes back a link and the file it shares, as a message drops it before it's sent.
     pub async fn unshare_link(&self, link: &SharedLink) -> Result<()> {
+        self.credentials.ask_again();
         let service = self.link_service(link.service_id).await?;
         match service.kind {
             LinkServiceKind::Nextcloud => {

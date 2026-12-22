@@ -16,6 +16,8 @@ use slint::{LogicalPosition, PhysicalSize, Window, WindowSize};
 // `Renderer` is sealed; the association method used below lives on the sealed
 // supertrait (same reason the backend links `i-slint-core` directly for the
 // internal `WindowAdapterInternal` hook).
+use i_slint_core::input::BackendMouseEvent;
+use i_slint_core::lengths::LogicalPoint;
 use i_slint_core::renderer::RendererSealed;
 
 use crate::event::{BackendEvent, MouseAction, MouseButton, TouchPhase};
@@ -229,22 +231,35 @@ impl OhosWindow {
     /// XComponent coordinates are physical pixels relative to the element;
     /// Slint works in logical pixels, so they are divided by the window's scale
     /// factor (the display density dispatched on surface creation).
-    pub fn dispatch_touch(&self, x: f32, y: f32, phase: TouchPhase) {
+    ///
+    /// The finger id is passed through Slint's internal pointer events because
+    /// the public `WindowEvent::Pointer*` variants carry no touch id and Slint
+    /// treats those as mouse input. A touch id is one-based; Slint uses 1 for
+    /// the platform's first finger (id 0).
+    pub fn dispatch_touch(&self, id: i32, x: f32, y: f32, phase: TouchPhase) {
         let scale = {
             let factor = self.window.scale_factor();
             if factor > 0.0 { factor } else { 1.0 }
         };
-        let position = LogicalPosition::new(x / scale, y / scale);
+        let position = LogicalPoint::new(x / scale, y / scale);
+        let touch_finger_id = id + 1;
         let event = match phase {
-            TouchPhase::Down => WindowEvent::PointerPressed {
+            TouchPhase::Down => WindowEvent::internal(BackendMouseEvent::Pressed {
                 position,
                 button: PointerEventButton::Left,
-            },
-            TouchPhase::Move => WindowEvent::PointerMoved { position },
-            TouchPhase::Up => WindowEvent::PointerReleased {
+                click_count: 0,
+                touch_finger_id,
+            }),
+            TouchPhase::Move => WindowEvent::internal(BackendMouseEvent::Moved {
+                position,
+                touch_finger_id,
+            }),
+            TouchPhase::Up => WindowEvent::internal(BackendMouseEvent::Released {
                 position,
                 button: PointerEventButton::Left,
-            },
+                click_count: 0,
+                touch_finger_id,
+            }),
             // The system took the gesture over: end it without activating
             // whatever it started on.
             TouchPhase::Cancel => WindowEvent::PointerExited,

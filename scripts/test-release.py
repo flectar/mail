@@ -652,6 +652,20 @@ class ReleaseTests(unittest.TestCase):
             rf'ValueName: ""; ValueData: """{{app}}\flectar-mail.exe"" {argument}"',
             installer,
         )
+        # The app registers its app id at every start and writes the picture
+        # its notifications show, so uninstalling removes both.
+        key = re.search(r'format!\(r"([^"{]+)\{aumid\}"\)', source).group(1)
+        self.assertIn(
+            f'Root: HKCU; Subkey: "{key}{constant("INSTALLED_AUMID")}"; Flags: dontcreatekey uninsdeletekey\n',
+            installer,
+        )
+        folder, picture = re.search(
+            r'var_os\("LOCALAPPDATA"\)\?\)\.join\("([^"]+)"\);\s*Some\(directory\.join\(format!\("([^"]+)"\)\)\)', source,
+        ).groups()
+        picture = picture.replace("{aumid}", constant("INSTALLED_AUMID"))
+        self.assertIn(
+            f'[UninstallDelete]\nType: files; Name: "{{localappdata}}\\{folder}\\{picture}"\n', installer,
+        )
         manifest = ET.parse(root / "platform/windows/msix/AppxManifest.xml.in").getroot()
         com = "{http://schemas.microsoft.com/appx/manifest/com/windows10}"
         desktop = "{http://schemas.microsoft.com/appx/manifest/desktop/windows10}"
@@ -1351,6 +1365,36 @@ else:
             self.assertTrue((SCRIPTS.parent / source).is_file(), source)
         self.assertEqual(checked, bundled)
 
+    def test_only_the_ios_app_brings_the_chinese_font(self):
+        # Other systems have a Chinese font the app can read, so their
+        # packages go without these 8 MB.
+        root = SCRIPTS.parent
+        project = (root / "platform/ios/project.yml").read_text()
+        fonts = re.findall(r"- path: \.\./\.\./(resources/fonts/noto-sans-sc/\S+)", project)
+        self.assertEqual(len(fonts), 1)
+        self.assertTrue((root / fonts[0]).is_file(), fonts[0])
+        # The name src/platform/ios/fonts.rs looks for beside the program.
+        self.assertIn(f'"{Path(fonts[0]).name}"', (root / "src/platform/ios/fonts.rs").read_text())
+        readme = (root / "resources/fonts/noto-sans-sc/README.md").read_text()
+        self.assertIn(hashlib.sha256((root / fonts[0]).read_bytes()).hexdigest(), readme)
+        packaging = [
+            *(path for path in SCRIPTS.iterdir()
+              if path.suffix in (".sh", ".ps1", ".py") and path.name != Path(__file__).name),
+            # The other hosts, whose folders a build also fills with its output.
+            *(root / name for name in subprocess.run(
+                ["git", "ls-files", "platform/android", "platform/macos", "platform/ohos", "platform/windows"],
+                cwd=root, capture_output=True, text=True, check=True).stdout.splitlines()),
+            *(root / "packaging").rglob("*.yml"),
+            *(root / "resources/rpm").iterdir(),
+            *(root / ".github/workflows").iterdir(),
+            *(root / "ui").rglob("*.slint"),
+        ]
+        for path in packaging:
+            with self.subTest(path=str(path.relative_to(root))):
+                contents = path.read_bytes().lower()
+                self.assertNotIn(b"noto-sans-sc", contents)
+                self.assertNotIn(b"notosanssc", contents)
+
     def test_ios_packaging_stamps_the_release_version(self):
         # Run the real script with stand-ins for the Xcode tools, which only
         # exist on macOS.
@@ -1393,6 +1437,9 @@ for name in {ios_release.LICENSE_FILES!r}:
 """)
             # `codesign --display` fails for unsigned code.
             (tools / "codesign").write_text('#!/bin/sh\n[ "${FAKE_SIGNED:-}" = 1 ]\n')
+            # macOS's ditto, which zips the archive for the App Store job.
+            (tools / "ditto").write_text(
+                f'#!/bin/sh\necho "ditto $*" >> "{calls}"\nfor last; do :; done\n: > "$last"\n')
             # The stand-in binaries import nothing.
             (tools / "nm").write_text("#!/bin/sh\n")
             for tool in tools.iterdir():
@@ -1417,6 +1464,10 @@ for name in {ios_release.LICENSE_FILES!r}:
             self.assertIn(f"xcodegen generate --spec {root}/platform/ios/project.yml", log)
             self.assertIn("CODE_SIGNING_ALLOWED=NO", log)
             self.assertIn(f"-archivePath {root}/out/FlectarMail.xcarchive", log)
+            # The App Store job signs this same archive rather than building again.
+            self.assertIn(f"ditto -c -k --sequesterRsrc --keepParent {root}/out/FlectarMail.xcarchive "
+                          f"{root}/out/flectar-mail-ios-archive.zip", log)
+            self.assertTrue((root / "out/flectar-mail-ios-archive.zip").exists())
 
             # A release builds the app and its Apple-style look in two jobs
             # at once. One stops at the archive, and a third job packages it,

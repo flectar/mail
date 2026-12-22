@@ -4,11 +4,17 @@
 //! (`messages.folder_since`, `message_folders.since`): the time a message
 //! arrived stays the same through moves (RFC 9051 section 2.3.3, RFC 8621
 //! `receivedAt`), and by it an old message would go as soon as it was
-//! thrown away. Starred mail stays. The app empties the folders while it
-//! runs, as no rule on a server can look at how long mail has sat anywhere.
+//! thrown away. Starred mail stays, and so does the mail of shared mailboxes,
+//! which others use too. The app empties the folders while it runs, as no
+//! rule on a server can look at how long mail has sat anywhere.
+//!
+//! The same loop forgets finished actions past their undo history, for every
+//! kind of account. The calendar store forgets its own after each sync
+//! (`caldav::task`).
 
 use crate::Core;
 use crate::db::repo;
+use crate::db::repo::accounts::IS_SHARED;
 use crate::error::Result;
 use crate::models::{ActionKind, now_ms, roles};
 use crate::sync::engine::SyncCmd;
@@ -16,10 +22,10 @@ use rusqlite::{Connection, params};
 use std::collections::BTreeSet;
 use std::time::Duration;
 
-/// How long after the app starts it first empties the folders, so the first
-/// sync comes first.
+/// How long after the app starts it first cleans up, so the first sync comes
+/// first.
 const FIRST_AFTER: Duration = Duration::from_secs(2 * 60);
-/// How often it empties them after that.
+/// How often it cleans up after that.
 const EVERY: Duration = Duration::from_secs(6 * 60 * 60);
 /// The most messages one pass deletes, so a first pass over years of Trash
 /// goes in parts.
@@ -28,16 +34,17 @@ const DAY_MS: i64 = 24 * 60 * 60 * 1000;
 
 /// Up to `limit` messages that have sat in a folder with role `role` since
 /// before `before` (milliseconds since the epoch), unstarred and not on
-/// their way out already, with their thread.
+/// their way out already, for good or to another account, with their thread.
 pub(crate) fn old_mail(
     conn: &Connection,
     role: &str,
     before: i64,
     limit: usize,
 ) -> Result<Vec<(i64, i64)>> {
-    let mut stmt = conn.prepare(
+    let mut stmt = conn.prepare(&format!(
         "SELECT m.id, m.thread_id FROM messages m
          WHERE m.thread_id IS NOT NULL AND m.is_starred = 0
+           AND m.account_id NOT IN (SELECT a.id FROM accounts a WHERE {IS_SHARED})
            AND ((EXISTS (SELECT 1 FROM folders f WHERE f.id = m.folder_id AND f.role = ?1)
                  AND m.folder_since < ?2)
                 OR EXISTS (SELECT 1 FROM message_folders mf
@@ -46,9 +53,11 @@ pub(crate) fn old_mail(
            AND NOT EXISTS (SELECT 1 FROM pending_actions a
                            WHERE a.message_id = m.id AND a.kind = 'delete_permanently'
                              AND a.state IN ('pending', 'inflight'))
+           AND NOT EXISTS (SELECT 1 FROM mail_transfers t
+                           WHERE t.source_message_id = m.id AND t.stage IN ('fetch', 'upload'))
          ORDER BY m.id
-         LIMIT ?3",
-    )?;
+         LIMIT ?3"
+    ))?;
     let rows = stmt.query_map(
         params![role, before, i64::try_from(limit).unwrap_or(i64::MAX)],
         |row| Ok((row.get(0)?, row.get(1)?)),
@@ -57,16 +66,36 @@ pub(crate) fn old_mail(
 }
 
 impl Core {
-    /// Empties Trash and Junk, soon after the app starts, then every few
-    /// hours.
+    /// Cleans up soon after the app starts, then every few hours.
     pub(crate) async fn cleanup_loop(&self) {
         tokio::time::sleep(FIRST_AFTER).await;
         loop {
-            if let Err(error) = self.empty_old_mail().await {
-                tracing::warn!(%error, "emptying Trash and Junk failed");
-            }
+            self.clean_up().await;
             tokio::time::sleep(EVERY).await;
         }
+    }
+
+    /// Empties Trash and Junk of old mail, then forgets finished actions.
+    async fn clean_up(&self) {
+        if let Err(error) = self.empty_old_mail().await {
+            tracing::warn!(%error, "emptying Trash and Junk failed");
+        }
+        if let Err(error) = self.forget_finished_actions().await {
+            tracing::warn!(%error, "forgetting finished actions failed");
+        }
+    }
+
+    /// Forgets the actions of every account that finished too long ago to
+    /// undo.
+    async fn forget_finished_actions(&self) -> Result<()> {
+        let before = now_ms() - repo::actions::KEEP_FINISHED_MS;
+        // Each part is a write of its own, so others get their turn between.
+        while self
+            .db
+            .write(move |conn| repo::actions::gc(conn, before))
+            .await?
+        {}
+        Ok(())
     }
 
     /// Deletes for good the mail that has sat in Trash or Junk for longer

@@ -72,8 +72,10 @@ face lit from above. `primary` fills it with the brand color for the main action
 of a view or a form, such as New email, New event or Save. Each view or form has
 one primary button at most. `destructive` is for removing something, and
 `selected` marks a toggle that is on, such as Bold, or the chosen one of a few
-options, which looks pushed in. A button is 36 px tall, 32 px in a dense row and
-44 px on a phone. Give it room for its whole label with
+options, which looks pushed in. In a dialog that takes the keys itself, `chosen`
+marks the button Return presses, and `shows-focus` puts the focus ring on it
+once Tab has moved. A button is 36 px tall, 32 px in a dense row and 44 px on a
+phone. Give it room for its whole label with
 `min-width: max(64px, self.content-width)`.
 
 **Icon button** (`controls.slint`) is ghost by default, with no fill until the
@@ -268,6 +270,16 @@ measures in `SidebarStyle`. Every sidebar has the same background.
 
 - Controls are 44 px tall, and a row of buttons stacks into full-width buttons
   whose labels wrap rather than get cut.
+- Stacked buttons put the main action on top and Cancel at the bottom, as
+  [Apple's alerts](https://developer.apple.com/design/human-interface-guidelines/alerts)
+  do. Other actions go between them. A destructive action, such as Delete, goes
+  last of these, just above Cancel, as far from the main action as it can be
+  while Cancel stays at the bottom. When the main action is itself the
+  destructive one that the person asked for, as in a dialog that asks before
+  deleting, it goes on top. A warning whose risky choice overrides it, such as
+  opening a link anyway, keeps the safe choice on top and the risky one just
+  above Cancel. A narrow window or a long translation stacks the buttons in the
+  same order, and Tab and screen readers reach them from top to bottom.
 - Tabs stack when their labels don't fit.
 - Each workspace's create action, such as New email, is the floating button in
   the bottom corner.
@@ -377,8 +389,8 @@ has and the look draws the rest.
 
 A face takes its control's content, such as `text` and `icon`, and its state:
 `enabled`, `hovered`, `pressed`, `focus-visible`, and `checked`, `selected`,
-`current` or `open` where the control has them. It takes every state its
-control has, even one it draws nothing for, since Slint drops an input that
+`chosen`, `current` or `open` where the control has them. It takes every state
+its control has, even one it draws nothing for, since Slint drops an input that
 nothing reads. It tells the control how much room its content needs, as
 `content-width` and `content-height`, and the control sizes itself from that.
 A size or an inset that is the look's to choose, such as a switch's

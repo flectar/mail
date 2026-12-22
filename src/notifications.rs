@@ -80,9 +80,10 @@ pub(crate) use platform::launched_for_click;
 /// click on a notification. Only Windows passes arguments of its own.
 #[cfg(target_os = "windows")]
 pub(crate) use platform::click_argument;
-/// The app id this copy's taskbar button and shortcuts carry.
+/// The app id this copy's taskbar button and shortcuts carry, and the picture
+/// its notifications show.
 #[cfg(target_os = "windows")]
-pub(crate) use platform::{Unpackaged, unpackaged};
+pub(crate) use platform::{Unpackaged, unpackaged, write_picture};
 #[cfg(all(desktop, not(target_os = "windows")))]
 pub(crate) fn click_argument(_argument: &std::ffi::OsStr) -> bool {
     false
@@ -144,6 +145,11 @@ pub trait NotificationHost: Send + Sync + 'static {
     /// ([`Self::schedule_reminders`]).
     fn schedules_reminders(&self) -> bool {
         false
+    }
+    /// Whether the system shows the app's event reminders at all. Where it
+    /// doesn't, Settings leaves reminders out and nothing raises them.
+    fn shows_reminders(&self) -> bool {
+        true
     }
     /// Have the system show these reminders, each at its time in
     /// milliseconds, in place of the ones handed to it before. Answers with
@@ -464,6 +470,9 @@ pub(crate) enum Request {
     /// Join button joins, as the window opens links.
     #[cfg_attr(not(any(desktop, background_checks)), allow(dead_code))]
     OpenLink(String),
+    /// Open mailto links the system handed the app, as the desktop's link
+    /// handler opens them.
+    OpenMailLinks(Vec<String>),
 }
 
 type RequestHandler = Arc<dyn Fn(Request) + Send + Sync>;
@@ -851,6 +860,12 @@ pub(crate) fn quit() {
     request(Request::Quit);
 }
 
+/// Open mailto links in the composer, from any thread. They wait for the
+/// window, like the click that launched the app.
+pub(crate) fn open_mail_links(links: Vec<String>) {
+    request(Request::OpenMailLinks(links));
+}
+
 /// Take the requests from now on, starting with the ones that waited.
 pub(crate) fn serve_requests(handler: impl Fn(Request) + Send + Sync + 'static) {
     let handler: RequestHandler = Arc::new(handler);
@@ -971,7 +986,9 @@ pub(crate) fn spawn_dispatcher(
     // Android's alarm starts the app for the reminders due while it isn't
     // running, and iOS shows the ones handed to it ahead by itself.
     #[cfg(any(desktop, background_checks))]
-    if let Some(host) = &host {
+    if let Some(host) = &host
+        && host.shows_reminders()
+    {
         reminders::spawn(runtime, Arc::clone(&core), Arc::clone(host), ui::Live);
     }
     dispatch_through(runtime, core, host, ui::Live);
@@ -1031,10 +1048,10 @@ fn dispatch_through(
                     }
                 }
             }
+            let remind_while_closed = cfg!(background_checks)
+                && host.as_deref().is_some_and(|host| host.shows_reminders());
             let wanted = host.is_some()
-                && (enabled
-                    || counting
-                    || reminders_want_checks(&core, cfg!(background_checks)).await);
+                && (enabled || counting || reminders_want_checks(&core, remind_while_closed).await);
             BACKGROUND_CHECKS_WANTED.store(wanted, Ordering::Relaxed);
             if let Some(host) = host.as_deref()
                 && told_wanted != Some(wanted)

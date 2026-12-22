@@ -90,6 +90,8 @@ const LEFT: &[&str] = &[
     "drafts_meta",
     "ews_folders",
     "ews_sync_state",
+    // What is left of a history page that `gmail_sync_state` has read past.
+    "gmail_history_threads",
     "gmail_sync_state",
     "html_bodies_to_read_again",
     "jmap_full_sync_stored",

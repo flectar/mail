@@ -335,6 +335,7 @@ async fn courier_cycle_applies_move_and_downloads_sparse_new_uid_without_uidnext
         server_timeout_secs: None,
         oauth_login_email: None,
         certificate_exceptions: Vec::new(),
+        dhe_servers: Vec::new(),
     };
     credentials::store_async(
         ctx.credentials.clone(),
@@ -593,6 +594,7 @@ async fn deleted_mail_context(port: u16) -> (tempfile::TempDir, SyncCtx, Account
         server_timeout_secs: None,
         oauth_login_email: None,
         certificate_exceptions: Vec::new(),
+        dhe_servers: Vec::new(),
     };
     credentials::store_async(
         ctx.credentials.clone(),

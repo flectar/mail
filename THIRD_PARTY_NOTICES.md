@@ -152,23 +152,44 @@ notices and license texts; the Apache-2.0 license is also included in
 | base64 | 0.22.1 | [marshallpierce/rust-base64](https://github.com/marshallpierce/rust-base64) | Export CSP hash encoding |
 | jpeg-decoder | 0.3.2 | [image-rs/jpeg-decoder](https://github.com/image-rs/jpeg-decoder) | Bounded native JPEG downsampling for email images |
 
+## OpenHarmony local agent dependencies
+
+On OpenHarmony, Flectar Mail serves the local AI agent endpoint over MCP's
+Streamable HTTP transport with the published `rmcp` 3.10.0 crate
+(Apache-2.0) and its dependencies (MIT, Apache-2.0 or dual MIT/Apache-2.0),
+including `async-trait`, `bytes`, `http`, `http-body-util`, `hyper`,
+`hyper-util`, `httpdate`, `rand`, `sse-stream`, `tokio-stream`, `tokio-util`
+and `tower`. The resolved versions are pinned in `Cargo.lock`,
+`platform/ohos/Cargo.lock`, `platform/android/Cargo.lock` and
+`packaging/flatpak/cargo-sources.json`. Their source distributions retain the
+authors' copyright notices and license texts.
+
 ## Spell checking
 
-On Linux, Flectar Mail checks spelling with the locally patched `spellbook`
-0.4.2 crate, used under the MPL-2.0 license, whose text it retains in
+On Linux and OpenHarmony, Flectar Mail checks spelling with the locally patched
+`spellbook` 0.4.2 crate, used under the MPL-2.0 license, whose text it retains in
 [`crates/spellbook/LICENSE`](crates/spellbook/LICENSE) and packages include as
 [`LICENSES/Spellbook-MPL-2.0.txt`](LICENSES/Spellbook-MPL-2.0.txt). The
 upstream source is <https://github.com/helix-editor/spellbook>. Its word index
 patch, source checksum, and verification are documented in
 [`patches/spellbook/README.md`](patches/spellbook/README.md).
 
+OpenHarmony has no system spell checker for apps, so packages for it bundle an
+American English Hunspell dictionary, kept unmodified in
+[`resources/spelling/en_US`](resources/spelling/en_US/README.md) with the
+checksums that pin it. Every package includes its terms:
+
+| Files | Source | License |
+| --- | --- | --- |
+| `resources/spelling/en_US` | en_US Hunspell dictionary 2020.12.07 from SCOWL, copyright © 2000-2018 Kevin Atkinson, with parts by Geoff Kuenning (the Ispell affix file) and Princeton University (WordNet 1.6), from [LibreOffice dictionaries `208a9fd80b2a182fe20f224cd615119c6323ae2e`](https://github.com/LibreOffice/dictionaries/tree/208a9fd80b2a182fe20f224cd615119c6323ae2e/en) | The terms in its upstream `README_en_US.txt`, packaged as [`LICENSES/en_US-dictionary-SCOWL.txt`](LICENSES/en_US-dictionary-SCOWL.txt) |
+
 Tests and benchmarks read the Hunspell dictionaries in
-`crates/spellbook/vendor`, which no package includes. Their licenses and
-provenance notes are kept with them:
+`crates/spellbook/vendor`, which no package includes. Their provenance notes
+are kept with them:
 
 | Files | Source | Licenses |
 | --- | --- | --- |
-| `crates/spellbook/vendor/en_US` | [JetBrains/hunspell-dictionaries](https://github.com/JetBrains/hunspell-dictionaries) | GPL 2.0 ([`license.txt`](crates/spellbook/vendor/en_US/license.txt)) and WordNet 2.1 ([`WordNet_license.txt`](crates/spellbook/vendor/en_US/WordNet_license.txt)) |
+| `crates/spellbook/vendor/en_US` | en_US Hunspell dictionary 2017.08.24, from [LibreOffice dictionaries `6feecdc45bb14d46b4273f2cf6c0e3491cbee276`](https://github.com/LibreOffice/dictionaries/tree/6feecdc45bb14d46b4273f2cf6c0e3491cbee276/en) | The terms in that release's [`README_en_US.txt`](https://github.com/LibreOffice/dictionaries/blob/6feecdc45bb14d46b4273f2cf6c0e3491cbee276/en/README_en_US.txt), the same as above. The `license.txt` (GPL 2.0) and `WordNet_license.txt` beside the files cover other parts of LibreOffice's English extension. |
 | `crates/spellbook/vendor/fr_FR` | Dictionnaires orthographiques français 7.0, Olivier R., [Grammalecte](https://grammalecte.net/) | MPL-2.0 ([`license.txt`](crates/spellbook/vendor/fr_FR/license.txt)) |
 
 ## PDF preview
@@ -271,6 +292,12 @@ The bundled Noto Emoji font is distributed under the SIL Open Font License
 Renderer regression tests also use a subset of Noto Color Emoji under SIL OFL
 1.1. Its license and reproduction instructions are retained in
 [`resources/test-fonts`](resources/test-fonts).
+
+## Noto Sans SC
+
+The iPhone and iPad app includes the Noto Sans SC font, which is distributed
+under the SIL Open Font License 1.1. Its license, provenance, and checksum are
+retained in [`resources/fonts/noto-sans-sc`](resources/fonts/noto-sans-sc).
 
 ## Android instrumentation tests
 

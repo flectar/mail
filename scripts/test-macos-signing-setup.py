@@ -5,6 +5,7 @@ import base64
 import importlib.util
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -28,6 +29,32 @@ def run(*arguments, **environment):
 
 
 @unittest.skipUnless(shutil.which("openssl"), "OpenSSL is required")
+class AuthorityTests(unittest.TestCase):
+    def test_both_scripts_accept_apples_own_authorities(self):
+        # Apple's published intermediates, whose subjects are the issuers of
+        # the certificates they sign.
+        keychain = (SCRIPTS / "macos-signing-keychain.sh").read_text()
+        patterns = re.findall(r"issuer_pattern='([^']+)'", keychain)
+        self.assertEqual(len(patterns), 2)
+        for kind, file, count, pattern in (
+            ("distribution", "ios/apple-wwdr-intermediates.pem", 4, patterns[0]),
+            ("developer-id", "macos/developer-id-g2-ca.pem", 1, patterns[1]),
+        ):
+            certificates = re.findall(
+                rb"-----BEGIN CERTIFICATE-----.+?-----END CERTIFICATE-----",
+                (SCRIPTS.parent / "platform" / file).read_bytes(), re.S,
+            )
+            self.assertEqual(len(certificates), count)
+            for certificate in certificates:
+                name = configure.setup.openssl(
+                    ["x509", "-noout", "-subject", "-nameopt", "RFC2253"], data=certificate,
+                ).decode().split("=", 1)[1].strip()
+                with self.subTest(name):
+                    self.assertRegex(name, configure.setup.KINDS[kind][1])
+                    self.assertRegex(name, f"^{pattern}$")
+
+
+@unittest.skipUnless(shutil.which("openssl"), "OpenSSL is required")
 class CertificateTests(unittest.TestCase):
     def setUp(self):
         self.directory = tempfile.TemporaryDirectory()
@@ -38,7 +65,7 @@ class CertificateTests(unittest.TestCase):
         self.ca = self.root / "ca.pem"
         run("openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "2",
             "-keyout", str(self.ca_key), "-out", str(self.ca),
-            "-subj", "/C=US/O=Apple Inc./OU=G2/CN=Developer ID Certification Authority")
+            "-subj", "/CN=Developer ID Certification Authority/OU=G2/O=Apple Inc./C=US")
 
     def identity(self, subject, days=400, ca=True, encryption=()):
         key = self.root / "leaf.key"
@@ -99,7 +126,6 @@ class CertificateTests(unittest.TestCase):
             configure.check_notary_key(rsa, "RSA0000000", ISSUER)
 
 
-ENDPOINT = "repos/owner/repo/environments/macos-release"
 
 
 class FakeGitHub:
@@ -109,7 +135,9 @@ class FakeGitHub:
     bypass on, as its settings page does.
     """
 
-    def __init__(self, environment=None, policies=()):
+    def __init__(self, environment=None, policies=(), name="macos-release"):
+        self.name = name
+        self.endpoint = f"repos/owner/repo/environments/{name}"
         self.environment = environment
         self.policies = [{"name": name, "type": kind} for name, kind in policies]
         self.calls = []
@@ -119,13 +147,13 @@ class FakeGitHub:
         if arguments == ["repos/owner/repo/environments", "--paginate"]:
             environments = [{"name": "android-release"}]
             if self.environment is not None:
-                environments.append({"name": "macos-release", **self.environment})
+                environments.append({"name": self.name, **self.environment})
             return [{"environments": environments}]
         if arguments == ["repos/owner/repo"]:
             return {"default_branch": "main"}
         if arguments == ["user"]:
             return {"id": 42}
-        if arguments == ["--method", "PUT", ENDPOINT]:
+        if arguments == ["--method", "PUT", self.endpoint]:
             environment = self.environment or {"can_admins_bypass": True}
             policy = body["deployment_branch_policy"]
             if not policy["custom_branch_policies"]:
@@ -138,15 +166,15 @@ class FakeGitHub:
                 ]}],
             }
             return None
-        if arguments == [ENDPOINT]:
-            return {"name": "macos-release", **self.environment}
-        if arguments == [f"{ENDPOINT}/deployment-branch-policies", "--paginate"]:
+        if arguments == [self.endpoint]:
+            return {"name": self.name, **self.environment}
+        if arguments == [f"{self.endpoint}/deployment-branch-policies", "--paginate"]:
             # GitHub answers 404 here unless custom branch policies are on.
             policy = (self.environment or {}).get("deployment_branch_policy") or {}
             if not policy.get("custom_branch_policies"):
                 raise subprocess.CalledProcessError(1, ["gh", "api", *arguments])
             return [{"total_count": len(self.policies), "branch_policies": list(self.policies)}]
-        if arguments == ["--method", "POST", f"{ENDPOINT}/deployment-branch-policies"]:
+        if arguments == ["--method", "POST", f"{self.endpoint}/deployment-branch-policies"]:
             self.policies.append(dict(body))
             return None
         raise AssertionError(f"Unexpected gh api call: {arguments}")
@@ -171,7 +199,7 @@ class UploadTests(unittest.TestCase):
         self.key.write_bytes(b"key bytes")
 
     def upload(self, github):
-        with patch.object(configure, "github_json", side_effect=github), \
+        with patch.object(configure.setup, "github_json", side_effect=github), \
                 patch.object(configure.subprocess, "run") as run_command:
             try:
                 configure.upload("owner/repo", "macos-release", self.certificate, PASSWORD, TEAM,

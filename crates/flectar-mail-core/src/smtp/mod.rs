@@ -146,6 +146,7 @@ pub(crate) async fn account_auth(
             SmtpAuth::None
         }
         AuthKind::Password => SmtpAuth::Password(password(ctx.credentials.clone(), config).await?),
+        AuthKind::Device => return Err(crate::sync::engine::device_sign_in_is_exchange_only()),
     })
 }
 
@@ -490,6 +491,7 @@ async fn tls_handshake(cfg: &AccountConfig, tcp: TcpStream) -> Result<MailStream
     let connector = net::tls::connector(
         &connection.trusted_certificate_pem,
         &connection.certificate_exceptions,
+        &connection.dhe_servers,
         &cfg.smtp_host,
         cfg.smtp_port,
     )?;

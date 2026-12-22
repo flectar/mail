@@ -829,6 +829,7 @@ pub fn mark_missing_on_server(
         .collect::<Vec<_>>();
     drop(stmt);
     for folder_id in missing {
+        super::actions::end_empty_trash_for_lost_folder(conn, folder_id)?;
         conn.execute(
             "UPDATE pending_actions SET state = 'cancelled', finished_at = ?2,
                last_error = 'the folder is no longer on the server'

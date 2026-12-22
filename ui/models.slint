@@ -397,6 +397,12 @@ export struct CalendarConnectionRow {
     switches_to_jmap: bool,
 }
 
+// A server an account allows older encryption, DHE key exchange (#721).
+export struct OlderEncryptionRow {
+    host: string,
+    port: int,
+}
+
 // A server certificate an account accepts although it is issued for other
 // names (#891), as the account's form shows and saves it.
 export struct CertificateExceptionRow {
@@ -457,10 +463,18 @@ export struct AccountRow {
     // An Exchange account that signs in through its organization's sign-in
     // page (#809), which Reconnect opens again, rather than with a password.
     organization_sign_in: bool,
+    // An Exchange account that signs in with the Kerberos sign-in its
+    // computer holds (#809), as the account `username` names.
+    device_account: bool,
+    // One that does on this computer, which holds that sign-in, so Reconnect
+    // signs in with it again. Elsewhere, Edit takes the account's password.
+    device_sign_in: bool,
     incoming_security: string,
     smtp_security: string,
     trusted_certificate_pem: string,
     certificate_exceptions: [CertificateExceptionRow],
+    // The servers the account allows older encryption (#721).
+    dhe_servers: [OlderEncryptionRow],
     incoming_host: string,
     incoming_port: string,
     smtp_host: string,
@@ -506,6 +520,8 @@ export struct AccountRow {
     carddav_google: bool,
     // This account can connect, or has already connected, Outlook contacts.
     outlook_contacts: bool,
+    directory_available: bool,
+    directory_enabled: bool,
     carddav_enabled: bool,
     carddav_status: string,
     carddav_url: string,
@@ -727,6 +743,7 @@ export struct ComposeLink {
 // A deliberately small contact shape for compose autocomplete. The core
 // keeps affinity/account scoping private and only exposes what the menu needs.
 export struct ComposeContact {
+    directory: bool,
     name: string,
     email: string,
     initials: string,
@@ -823,6 +840,10 @@ export struct ReaderRect { x: float, y: float, width: float, height: float }
 export global EmailReader {
     in-out property <bool> available: false;
     in-out property <bool> body-pending: false;
+    // Why the open message's body couldn't be downloaded while it's
+    // pending: "unreachable" when the server couldn't be reached, "failed"
+    // otherwise, or empty while it loads (#1116).
+    in-out property <string> body-failure;
     in-out property <ReaderCaret> selection-start;
     in-out property <ReaderCaret> selection-end;
     in-out property <[ReaderRect]> selection-rects;
@@ -830,6 +851,8 @@ export global EmailReader {
     in-out property <int> revision: -1;
     in-out property <int> message-id: -1;
     callback ensure-body(int);
+    // Ask again for the body of the message with this id.
+    callback retry-body(int);
     callback retry-images();
     in-out property <int> failed-images;
     pure callback link-at(float, float) -> string;

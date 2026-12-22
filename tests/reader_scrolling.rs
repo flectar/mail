@@ -1,0 +1,340 @@
+//! Exercise the real scrolling card and both layouts' shared body offset.
+use i_slint_core::accessibility::AccessibleStringProperty;
+use i_slint_core::item_tree::ItemRc;
+use i_slint_core::window::WindowInner;
+use slint::platform::{
+    Platform, WindowAdapter, WindowEvent,
+    software_renderer::{MinimalSoftwareWindow, RepaintBufferType},
+};
+use slint::{ComponentHandle, LogicalPosition, ModelRc, Rgb8Pixel, VecModel};
+use std::{cell::Cell, ops::ControlFlow, rc::Rc, time::Duration};
+
+slint::slint! {
+    #[edition = "1.19"]
+    #[library_path(look) = "ui/looks/flectar"]
+    import { MailView } from "../ui/views/mail-view.slint";
+    export { EmailReader, ThreadMessageRow } from "../ui/models.slint";
+    export { ReaderUi } from "../ui/reader-ui.slint";
+
+    export component ReaderScrollHarness inherits Window {
+        preferred-width: 1200px;
+        preferred-height: 600px;
+
+        MailView {
+            width: parent.width;
+            height: parent.height;
+            available-width: parent.width;
+            mail-sidebar-collapsed: true;
+            has-selected: true;
+        }
+    }
+}
+
+struct Headless {
+    window: Rc<MinimalSoftwareWindow>,
+    clock: Rc<Cell<Duration>>,
+}
+
+impl Platform for Headless {
+    fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, slint::PlatformError> {
+        Ok(self.window.clone())
+    }
+
+    fn duration_since_start(&self) -> Duration {
+        self.clock.get()
+    }
+}
+
+// Measure the on-screen position independently of what the pane tells Rust.
+fn visible_origin(window: &slint::Window, label: &str) -> Option<LogicalPosition> {
+    let inner = WindowInner::from_pub(window);
+    ItemRc::new_root(inner.component()).visit_descendants(|item| {
+        if item
+            .accessible_string_property(AccessibleStringProperty::Label)
+            .as_deref()
+            == Some(label)
+            && item.is_visible()
+        {
+            let point = item.map_to_window(item.geometry().origin);
+            ControlFlow::Break(LogicalPosition::new(point.x, point.y))
+        } else {
+            ControlFlow::Continue(())
+        }
+    })
+}
+
+struct Harness {
+    ui: ReaderScrollHarness,
+    window: Rc<MinimalSoftwareWindow>,
+    clock: Rc<Cell<Duration>>,
+    painted: Rc<Cell<f32>>,
+}
+
+impl Harness {
+    fn new() -> Self {
+        let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+        let clock = Rc::new(Cell::new(Duration::ZERO));
+        slint::platform::set_platform(Box::new(Headless {
+            window: window.clone(),
+            clock: clock.clone(),
+        }))
+        .unwrap();
+        let ui = ReaderScrollHarness::new().unwrap();
+        ui.window().set_size(slint::PhysicalSize::new(1200, 600));
+        let reader = ui.global::<ReaderUi>();
+        reader.set_selected_subject("Scroll test".into());
+        reader.set_selected_sender("Sender".into());
+        reader.set_selected_plain_text("Message body".into());
+        let painted = Rc::new(Cell::new(f32::NAN));
+        let offset = painted.clone();
+        reader.on_email_scroll(move |y, _| offset.set(y));
+        ui.show().unwrap();
+
+        let harness = Self {
+            ui,
+            window,
+            clock,
+            painted,
+        };
+        harness.open(1, 3.0);
+        harness.settle();
+        harness
+    }
+
+    fn advance(&self, ms: u64) {
+        self.clock.set(self.clock.get() + Duration::from_millis(ms));
+        slint::platform::update_timers_and_animations();
+    }
+
+    fn settle(&self) {
+        let mut pixels = vec![Rgb8Pixel::default(); 1200 * 600];
+        for ms in [40, 40, 40, 40, 80, 500, 500] {
+            self.advance(ms);
+            self.window.draw_if_needed(|renderer| {
+                renderer.render(&mut pixels, 1200);
+            });
+        }
+    }
+
+    fn open(&self, id: i32, aspect: f32) {
+        self.ui.global::<EmailReader>().set_message_id(id);
+        let reader = self.ui.global::<ReaderUi>();
+        reader.set_email_scroll_y(0.0);
+        reader.set_email_content_aspect(aspect);
+        self.advance(0);
+    }
+
+    fn wheel(&self, x: f32, y: f32, delta_y: f32) {
+        self.ui
+            .window()
+            .dispatch_event(WindowEvent::PointerScrolled {
+                position: LogicalPosition::new(x, y),
+                delta_x: 0.0,
+                delta_y,
+            });
+    }
+
+    fn position(&self) -> LogicalPosition {
+        visible_origin(self.ui.window(), "Message body").expect("visible message body")
+    }
+
+    fn heading_visible(&self) -> bool {
+        visible_origin(self.ui.window(), "Scroll test").is_some()
+    }
+}
+
+#[track_caller]
+fn assert_near(actual: f32, expected: f32) {
+    assert!(
+        (actual - expected).abs() < 1.0,
+        "expected {expected}px, got {actual}px"
+    );
+}
+
+#[test]
+fn opening_a_message_resets_the_card_and_cancels_the_previous_glide() {
+    let h = Harness::new();
+    let reader = h.ui.global::<ReaderUi>();
+    let start = h.position().y;
+
+    // Scroll only the sender, then open a different message at the same
+    // thread index. Neither the body offset nor the range changes.
+    h.wheel(950.0, 380.0, -40.0);
+    h.settle();
+    assert_near(h.position().y, start - 40.0);
+    assert_eq!(reader.get_email_scroll_y(), 0.0);
+    h.open(2, 3.0);
+    h.settle();
+    assert_eq!(h.position().y, start, "the previous card's offset leaked");
+
+    // Another tick just after a switch must cover only its own distance.
+    h.wheel(950.0, 380.0, -120.0);
+    h.advance(60);
+    h.open(3, 3.0);
+    assert_eq!(h.position().y, start);
+    h.wheel(950.0, 380.0, -120.0);
+    h.settle();
+    assert_near(h.position().y, start - 120.0);
+
+    // A short message opened mid-scroll cannot scroll itself back up.
+    h.wheel(950.0, 380.0, -120.0);
+    h.advance(60);
+    h.open(4, 0.15);
+    h.settle();
+    assert_eq!(h.position().y, start);
+    assert_eq!(reader.get_email_scroll_y(), 0.0);
+}
+
+#[test]
+fn the_wheel_and_scrollbar_keep_the_renderer_in_step_as_the_heading_slides() {
+    let h = Harness::new();
+    let reader = h.ui.global::<ReaderUi>();
+    let start = h.position().y;
+    let origin = h.painted.get();
+    assert!(h.heading_visible());
+
+    // A wheel tick glides after dispatch. The renderer must hear where it
+    // ended, even when the heading slid away in the meantime.
+    h.wheel(950.0, 380.0, -480.0);
+    h.settle();
+    assert_near(h.position().y, start - 480.0);
+    assert!(!h.heading_visible(), "scrolling down hides the heading");
+    assert_near(h.painted.get(), origin + 480.0);
+    let body = reader.get_email_scroll_y();
+    assert!(body < -300.0);
+
+    // The scrollbar can take the wheel itself, without a flick callback.
+    h.wheel(1194.0, 380.0, 120.0);
+    h.settle();
+    assert!(h.heading_visible(), "scrolling up brings the heading back");
+    assert_near(reader.get_email_scroll_y(), body + 120.0);
+    assert_near(h.painted.get(), origin + 360.0);
+
+    // Keep scrolling up with the pointer where the subject comes back.
+    for distance in [300.0, 240.0] {
+        h.wheel(950.0, 100.0, 60.0);
+        h.settle();
+        assert_near(h.position().y, start - distance);
+    }
+
+    // A shorter layout has no scroll range. Growing it again must not
+    // bring the old position back.
+    reader.set_email_content_aspect(0.15);
+    h.settle();
+    assert_eq!(h.position().y, start);
+    assert_eq!(reader.get_email_scroll_y(), 0.0);
+    reader.set_email_content_aspect(3.0);
+    h.settle();
+    assert_eq!(h.position().y, start);
+}
+
+#[test]
+fn fitting_a_wide_message_restores_the_left_edge() {
+    let h = Harness::new();
+    let email = h.ui.global::<EmailReader>();
+    let left = h.position().x;
+    email.set_width_ratio(1.5);
+    h.settle();
+    h.ui.window().dispatch_event(WindowEvent::PointerScrolled {
+        position: LogicalPosition::new(950.0, 380.0),
+        delta_x: -240.0,
+        delta_y: 0.0,
+    });
+    h.settle();
+    assert_near(h.position().x, left - 240.0);
+    email.set_width_ratio(1.0);
+    h.settle();
+    assert_eq!(h.position().x, left);
+}
+
+#[test]
+fn a_restore_waits_for_the_body_height_until_the_user_scrolls() {
+    let h = Harness::new();
+    let reader = h.ui.global::<ReaderUi>();
+    let start = h.position().y;
+    h.wheel(950.0, 380.0, -480.0);
+    h.settle();
+    let body_origin = h.position().y - reader.get_email_scroll_y();
+
+    h.open(2, 0.15);
+    h.settle();
+    reader.set_email_scroll_y(-800.0);
+    h.settle();
+    assert_eq!(h.position().y, start);
+    reader.set_email_content_aspect(3.0);
+    h.settle();
+    assert_near(h.position().y, body_origin - 800.0);
+    h.wheel(950.0, 380.0, 120.0);
+    h.settle();
+    reader.set_email_content_aspect(4.0);
+    h.settle();
+    assert_near(reader.get_email_scroll_y(), -680.0);
+}
+
+#[test]
+fn resizing_an_earlier_reply_keeps_the_message_being_read_in_place() {
+    let h = Harness::new();
+    let reader = h.ui.global::<ReaderUi>();
+    let start = h.position().y;
+    let origin = h.painted.get();
+    // In a long conversation the old sender can be several screens away.
+    // The paint request must match the new card as soon as it opens.
+    let thread = |height| {
+        let rows = (0..20)
+            .map(|index| ThreadMessageRow {
+                index,
+                selected: index == 19,
+                open: index == 18,
+                body_extra: if index == 18 { height } else { 0.0 },
+                extra_above: if index == 19 { height } else { 0.0 },
+                ..Default::default()
+            })
+            .collect::<Vec<_>>();
+        reader.set_thread_messages(ModelRc::new(VecModel::from(rows)));
+    };
+    thread(120.0);
+    reader.set_selected_thread_index(19);
+    h.open(2, 3.0);
+    h.settle();
+    assert_eq!(reader.get_email_scroll_y(), 0.0);
+    assert!(h.position().y >= start, "the sender starts below the fade");
+    assert_near(h.painted.get(), origin + start - h.position().y);
+
+    // A reply kept open above the selected one finishes loading, then
+    // shrinks while we're partway through the selected body.
+    let before = h.position().y;
+    thread(900.0);
+    h.settle();
+    assert_near(h.position().y, before);
+    h.wheel(950.0, 380.0, -480.0);
+    h.settle();
+    let reading = h.position().y;
+    assert_near(reading, before - 480.0);
+    thread(120.0);
+    h.settle();
+    assert_near(h.position().y, reading);
+
+    // Partway through the sender, the body offset is still zero. Resizing
+    // a reply above it must not skip the start of the selected message.
+    thread(900.0);
+    h.open(3, 3.0);
+    h.settle();
+    h.wheel(950.0, 380.0, -80.0);
+    h.settle();
+    assert_eq!(reader.get_email_scroll_y(), 0.0);
+    let partial = h.position().y;
+    thread(120.0);
+    h.settle();
+    assert_near(h.position().y, partial);
+    assert_near(h.painted.get(), origin + start - h.position().y);
+
+    // Scrolling back into the earlier reply leaves that reply in place.
+    // Only the selected message below it should move with the new height.
+    h.wheel(950.0, 380.0, 160.0);
+    h.settle();
+    let earlier = h.position().y;
+    thread(200.0);
+    h.settle();
+    assert_near(h.position().y, earlier + 80.0);
+    assert_near(h.painted.get(), origin + start - h.position().y);
+}

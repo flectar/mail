@@ -39,6 +39,10 @@ impl Provider {
 pub enum AuthKind {
     Password,
     Oauth2,
+    /// The Kerberos sign-in the computer holds, which an Exchange account
+    /// signs in with as the principal in its user name (#809). Nothing
+    /// secret is kept.
+    Device,
 }
 
 /// The wire protocol an account uses for mail. Every synchronization,
@@ -155,6 +159,7 @@ impl AuthKind {
         match self {
             Self::Password => "password",
             Self::Oauth2 => "oauth2",
+            Self::Device => "device",
         }
     }
 
@@ -162,6 +167,7 @@ impl AuthKind {
         match value {
             "password" => Some(Self::Password),
             "oauth2" => Some(Self::Oauth2),
+            "device" => Some(Self::Device),
             _ => None,
         }
     }
@@ -325,6 +331,10 @@ pub struct MailConnectionSettings {
     /// host and port, and waives only the name check.
     #[serde(default)]
     pub certificate_exceptions: Vec<CertificateException>,
+    /// The account's servers the user allowed older encryption, DHE key
+    /// exchange, because they offer nothing newer (#721).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub dhe_servers: Vec<DheServer>,
     /// The proxy the account's connections go through: the app's, none, or
     /// its own (#250).
     #[serde(default)]
@@ -360,6 +370,7 @@ impl MailConnectionSettings {
             smtp_security,
             trusted_certificate_pem: String::new(),
             certificate_exceptions: Vec::new(),
+            dhe_servers: Vec::new(),
             proxy: crate::net::proxy::AccountProxy::App,
             incoming_login: LoginMethod::Automatic,
             smtp_login: LoginMethod::Automatic,
@@ -408,6 +419,25 @@ pub struct CertificateException {
 impl CertificateException {
     /// Whether this exception is for the server at `host` and `port`. Host
     /// names compare without regard to case, as DNS names do.
+    pub fn is_for(&self, host: &str, port: u16) -> bool {
+        self.port == port && self.host.eq_ignore_ascii_case(host)
+    }
+}
+
+/// One of an account's servers that the user allowed DHE key exchange,
+/// which the app otherwise doesn't offer, because the server offers no
+/// ECDHE (#721). DHE stays limited to the groups the app checked in advance.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DheServer {
+    /// The server's host name as the account names it.
+    pub host: String,
+    pub port: u16,
+}
+
+impl DheServer {
+    /// Whether this is the server at `host` and `port`, host names compared
+    /// without regard to case.
     pub fn is_for(&self, host: &str, port: u16) -> bool {
         self.port == port && self.host.eq_ignore_ascii_case(host)
     }
@@ -690,6 +720,10 @@ pub struct AccountSettings {
     /// in before it was kept have none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub microsoft_tenant: Option<String>,
+    /// Only this device may send recipient prefixes to this account's
+    /// Microsoft 365 directory, and only after an explicit opt-in.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub company_directory: bool,
     /// For a JMAP account, the shared accounts of its Session, by id, whose
     /// shared mailbox the user removed. They aren't added again by
     /// themselves, only from Add shared mailbox. Kept even when empty, as
@@ -766,6 +800,7 @@ impl AccountSettings {
             copies: AutomaticCopies::default(),
             identity_copies: std::collections::BTreeMap::new(),
             microsoft_tenant: None,
+            company_directory: false,
             declined_shared_accounts: std::collections::BTreeSet::new(),
         }
     }
@@ -1278,6 +1313,12 @@ impl AccountConfig {
             && !self.is_shared_mailbox()
     }
 
+    /// The signed-in user's Entra organization. A shared mailbox does
+    /// not have a directory or a delegated consent of its own.
+    pub fn can_search_company_directory(&self) -> bool {
+        self.can_sync_outlook_contacts() && !self.personal_microsoft_account()
+    }
+
     /// Whether this is a personal Microsoft account, such as an Outlook.com
     /// one, rather than a work or school one: by the tenant it last signed in
     /// from, or else by its address.
@@ -1441,6 +1482,7 @@ impl From<&AccountConfig> for PortableAccountConfig {
             smtp_port: config.smtp_port,
             settings: {
                 let mut settings = config.settings.clone();
+                settings.company_directory = false;
                 // A proxy belongs to the network a device is on, so an
                 // account moving to another device leaves its own behind.
                 settings.connection.proxy = crate::net::proxy::AccountProxy::App;
@@ -2043,6 +2085,9 @@ pub struct ThreadSummary {
     pub subject: String,
     pub snippet: String,
     pub participants: Vec<Address>,
+    /// Whom the newest message went to, or a draft is for. Empty once someone
+    /// else has written in the conversation, whom `participants` names.
+    pub sent_to: Vec<Address>,
     pub last_message_at: i64,
     pub message_count: i64,
     pub unread_count: i64,
@@ -2185,8 +2230,9 @@ pub struct AttachmentMeta {
     pub mime_type: Option<String>,
     pub size: Option<i64>,
     pub is_inline: bool,
-    /// The message's body shows it, through a `cid:` link, so it isn't
-    /// listed with the files. A body loaded with its images drawn in says
+    /// The message's body shows it, through a `cid:` link or in the local
+    /// copy of a sent message as a `data:` address, so it isn't listed with
+    /// the files. A body loaded with its images drawn in says
     /// exactly; until the body is here, the part's headers do
     /// ([`crate::mime::is_file_part`]).
     pub in_body: bool,
@@ -2222,6 +2268,9 @@ pub struct MessageDetail {
     pub is_outgoing: bool,
     pub snippet: String,
     pub body_state: String,
+    /// Why the body the reader asked for couldn't be downloaded, while it
+    /// isn't stored (#1116).
+    pub body_failure: Option<crate::sync::body_failures::BodyFailure>,
     pub text_body: Option<String>,
     pub html_body: Option<String>,
     /// Local-only note appended by an AI automation. It is displayed after the
@@ -2250,6 +2299,9 @@ pub struct MessageDetail {
     pub send_error: Option<String>,
     /// It is in its account's spam folder, as a folder or a label.
     pub in_spam: bool,
+    /// Its account is a shared mailbox, whose mail blocking a sender leaves
+    /// alone, as others use it too.
+    pub in_shared_mailbox: bool,
     /// Its sender is blocked: their mail goes to Spam.
     pub sender_blocked: bool,
     /// The read receipt it asks for, when one may be sent and nothing has
@@ -2258,6 +2310,10 @@ pub struct MessageDetail {
     /// For a message one sent, the read receipts that came back for it,
     /// earliest first.
     pub returned_receipts: Vec<ReturnedReceipt>,
+    /// Its body shows messages it carries below its own text, such as a
+    /// forward sent as an attachment or the messages of a digest (#455,
+    /// #257). Their senders wrote those, not its own.
+    pub shows_messages_inside: bool,
 }
 
 /// A read receipt a received message asks for (RFC 8098), which this client
@@ -2880,6 +2936,21 @@ pub struct AddExchangeOAuthArgs {
     pub connection: MailConnectionSettings,
 }
 
+/// An Exchange account that signs in with the Kerberos sign-in the
+/// computer holds (#809).
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AddExchangeDeviceArgs {
+    pub email: String,
+    pub display_name: Option<String>,
+    /// The address of its web services.
+    pub ews_url: String,
+    pub connection: MailConnectionSettings,
+    /// The principal it signs in as, such as `ana@CORP.EXAMPLE.COM`: the
+    /// one the computer offered.
+    pub principal: String,
+}
+
 /// What an account's mail export wrote.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -2997,11 +3068,14 @@ impl ActionKind {
     }
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ActionParams {
     pub wake_at: Option<i64>,
     pub target_folder_id: Option<i64>,
+    /// The folder whose list a move was made from, which a JMAP message in
+    /// several leaves. Without one, it leaves the folder it is at home in.
+    pub source_folder_id: Option<i64>,
     pub label_id: Option<i64>,
 }
 
@@ -3033,7 +3107,7 @@ pub struct PerformActionArgs {
     pub params: Option<ActionParams>,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ActionResult {
     pub action_ids: Vec<i64>,
@@ -4353,6 +4427,9 @@ pub struct Settings {
     pub link_password: bool,
     #[serde(default)]
     pub load_remote_images: bool,
+    /// Exceptions to blocking remote images, shared by all accounts.
+    #[serde(default)]
+    pub remote_image_senders: crate::remote_images::RemoteImageRules,
     /// When an unread message the user opens counts as read.
     #[serde(default)]
     pub mark_read: MarkRead,
@@ -4856,6 +4933,7 @@ impl Default for Settings {
             link_expiry_days: default_link_expiry_days(),
             link_password: false,
             load_remote_images: false,
+            remote_image_senders: Default::default(),
             mark_read: MarkRead::Immediately,
             message_view: MessageView::Original,
             plain_text_fixed_width: default_plain_text_fixed_width(),
@@ -5419,7 +5497,7 @@ mod tests {
 
     #[test]
     fn auth_kind_roundtrip_rejects_unknown_values() {
-        for kind in [AuthKind::Password, AuthKind::Oauth2] {
+        for kind in [AuthKind::Password, AuthKind::Oauth2, AuthKind::Device] {
             assert_eq!(AuthKind::parse(kind.as_str()), Some(kind));
         }
         assert_eq!(AuthKind::parse("token"), None);
@@ -5459,6 +5537,7 @@ mod tests {
         assert!(s.auto_advance);
         assert!(s.auto_labels_enabled);
         assert!(s.signature_list.is_empty());
+        assert!(s.remote_image_senders.is_empty());
         // Nothing is preset for AI: no server, no model.
         assert_eq!(s.ai, AiSettings::default());
         assert!(!s.ai.ready());

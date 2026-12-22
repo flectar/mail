@@ -9,6 +9,13 @@ export component ScrollFade inherits Rectangle {
     in property <length> content-height: 0px;
     in property <length> visible-height: root.height;
     in property <length> fade-height: 48px;
+    // Near the end of a message just a few pixels can be out of view.
+    // A full fade there would cover the sender or the reply buttons.
+    in property <bool> limit-to-overflow: false;
+    pure function edge-height(overflow: length) -> length {
+        let height = min(root.fade-height, root.height / 2);
+        return root.limit-to-overflow ? max(0px, min(height, overflow)) : height;
+    }
     private property <bool> show-top: root.content-y < -1px;
     private property <bool> show-bottom: root.content-height + root.content-y
         > root.visible-height + 1px;
@@ -19,7 +26,7 @@ export component ScrollFade inherits Rectangle {
         x: 0px;
         y: 0px;
         width: parent.width;
-        height: min(root.fade-height, parent.height / 2);
+        height: root.edge-height(-root.content-y);
         background: @linear-gradient(
             180deg,
             root.surface-color 0%,
@@ -34,7 +41,7 @@ export component ScrollFade inherits Rectangle {
         x: 0px;
         y: parent.height - self.height;
         width: parent.width;
-        height: min(root.fade-height, parent.height / 2);
+        height: root.edge-height(root.content-height + root.content-y - root.visible-height);
         background: @linear-gradient(
             180deg,
             root.surface-color.with-alpha(0) 0%,

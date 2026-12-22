@@ -16,14 +16,17 @@ fn main() {
         user_notifications: { any(target_os = "macos", target_os = "ios") },
         // The system suspends the app in the background and wakes it to
         // check for new mail.
-        background_checks: { any(target_os = "ios", target_os = "android") },
+        background_checks: { any(target_os = "ios", target_os = "android", target_env = "ohos") },
         // The system may start the app without its window, for a check for
         // new mail or a button on a notification.
-        background_engine: { target_os = "android" },
+        background_engine: { any(target_os = "android", target_env = "ohos") },
         // The system starts the app by running the flectar-mail binary,
         // src/desktop.rs. Android and OpenHarmony load the library into a
         // host of their own instead.
         app_executable: { any(desktop, target_os = "ios") },
+        // There is no desktop command to launch `flectar-mail mcp`, so the
+        // app serves local MCP clients its Streamable HTTP endpoint itself.
+        http_agents: { target_env = "ohos" },
         // The build's look shows the system's own symbols as its icons:
         // the Apple-style look, on Apple's systems.
         system_symbols: { all(feature = "look-apple", any(target_os = "macos", target_os = "ios")) },

@@ -209,7 +209,7 @@ export component EmailComposer inherits Rectangle {
     callback editor-pointer-event(float, float, string, bool, bool, bool, bool);
     callback editor-key-event(string, bool, bool, bool, bool) -> bool;
     callback editor-layout-changed;
-    callback search-contacts(string, int);
+    callback search-contacts(string, int, bool);
     callback select-contact(int, string) -> string;
     callback refresh-templates;
     callback use-template(int) -> bool;
@@ -311,7 +311,17 @@ export component EmailComposer inherits Rectangle {
     }
 
     private property <bool> contact-menu-open: false;
-    // Whether the suggestions under To are on screen.
+    private property <int> recipient-field: 0;
+    function complete-recipient(index: int) {
+        if root.recipient-field == 1 {
+            root.cc = root.select-contact(index, root.cc);
+        } else if root.recipient-field == 2 {
+            root.bcc = root.select-contact(index, root.bcc);
+        } else {
+            root.to = root.select-contact(index, root.to);
+        }
+    }
+    // Whether the active field's suggestions are on screen.
     private property <bool> contact-menu-shown: !root.signature-mode && root.contact-menu-open
         && root.contact-suggestions.length > 0;
     private property <int> contact-highlighted: 0;
@@ -604,7 +614,9 @@ export component EmailComposer inherits Rectangle {
             title-color: root.title-color;
             changed(account-id) => {
                 AccountMailPreferences.composer-sender-email = "";
-                root.search-contacts(root.to, account-id);
+                // Changing From must never send an existing draft to another tenant.
+                let value = root.recipient-field == 1 ? root.cc : root.recipient-field == 2 ? root.bcc : root.to;
+                root.search-contacts(value, account-id, false);
                 AccountMailPreferences.composer-account-changed(account-id);
             }
             sender-chosen(index) => {
@@ -637,6 +649,7 @@ export component EmailComposer inherits Rectangle {
             cc <=> root.cc;
             bcc <=> root.bcc;
             contacts: root.contact-suggestions;
+            active-recipient <=> root.recipient-field;
             highlighted-contact <=> root.contact-highlighted;
             suggestions-dismissed <=> root.contact-suggestions-dismissed;
             accept-revision: root.contact-accept-revision;
@@ -662,13 +675,13 @@ export component EmailComposer inherits Rectangle {
             changed menu-y => { root.contact-menu-y = self.menu-y; }
             changed suggestion-pitch => { root.contact-suggestion-pitch = self.suggestion-pitch; }
             search-contacts(value) => {
-                root.search-contacts(value, root.selected-account-id);
+                root.search-contacts(value, root.selected-account-id, true);
                 root.contact-menu-open = self.contact-menu-open;
                 root.contact-menu-y = self.menu-y;
                 root.contact-suggestion-pitch = self.suggestion-pitch;
             }
             contact-selected(index) => {
-                root.to = root.select-contact(index, root.to);
+                root.complete-recipient(index);
             }
         }
 
@@ -767,7 +780,10 @@ export component EmailComposer inherits Rectangle {
                 horizontal-scrollbar-policy: always-off;
                 mouse-drag-pan-enabled: root.compact;
 
-                Text {
+                // Also the name of the text for screen readers, which would
+                // read it twice.
+                body-hint := Text {
+                    accessible-role: none;
                     x: 18px;
                     y: 16px;
                     width: body-scroll.visible-width - 36px;
@@ -799,6 +815,7 @@ export component EmailComposer inherits Rectangle {
                     width: root.editor-width;
                     height: root.editor-area-height;
                     text <=> root.body;
+                    accessible-label: body-hint.text;
                     color: transparent;
                     selection-background-color: transparent;
                     selection-foreground-color: transparent;
@@ -1584,7 +1601,8 @@ export component EmailComposer inherits Rectangle {
         x: 44px;
         y: root.contact-menu-y;
         width: min(430px, parent.width - 56px);
-        height: min(6, root.contact-suggestions.length) * root.contact-suggestion-pitch + 8px;
+        height: min(max(0px, parent.height - self.y - 4px),
+            min(6, root.contact-suggestions.length) * root.contact-suggestion-pitch + 8px);
         row-pitch: root.contact-suggestion-pitch;
         contacts: root.contact-suggestions;
         highlighted-contact: root.contact-highlighted;
@@ -1596,7 +1614,7 @@ export component EmailComposer inherits Rectangle {
         muted-color: root.muted-color;
         title-color: root.title-color;
         selected(index) => {
-            root.to = root.select-contact(index, root.to);
+            root.complete-recipient(index);
             root.contact-suggestions-dismissed = true;
             root.contact-menu-open = false;
             root.contact-accept-revision += 1;

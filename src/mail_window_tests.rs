@@ -738,3 +738,161 @@ fn new_mail_leaves_a_list_at_its_top_as_long_as_it_was_scrolled() {
     arrive(316..=325);
     assert_eq!(row_ids(&state), rows(291..=325));
 }
+
+/// Select all takes in the rows the list hasn't loaded, but neither those
+/// unchecked nor mail that arrives before the action (#710).
+#[test]
+fn select_all_takes_in_the_rows_the_list_has_not_loaded() {
+    use std::sync::mpsc;
+    type Event = Box<dyn FnOnce() + Send>;
+    /// Hands what comes back to the window's thread to the test.
+    struct Events(mpsc::Sender<Event>);
+    impl slint::platform::EventLoopProxy for Events {
+        fn quit_event_loop(&self) -> Result<(), slint::EventLoopError> {
+            Ok(())
+        }
+        fn invoke_from_event_loop(&self, event: Event) -> Result<(), slint::EventLoopError> {
+            let sent = self.0.send(event);
+            sent.map_err(|_| slint::EventLoopError::EventLoopTerminated)
+        }
+    }
+    struct WithEvents(Headless, mpsc::Sender<Event>);
+    impl Platform for WithEvents {
+        fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, slint::PlatformError> {
+            self.0.create_window_adapter()
+        }
+        fn new_event_loop_proxy(&self) -> Option<Box<dyn slint::platform::EventLoopProxy>> {
+            Some(Box::new(Events(self.1.clone())))
+        }
+    }
+    let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    let (events, waiting) = mpsc::channel();
+    slint::platform::set_platform(Box::new(WithEvents(Headless(window), events))).unwrap();
+    let app = AppWindow::new().unwrap();
+    app.set_startup_ready(true);
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let core = runtime
+        .block_on(CoreMailSource::start(
+            flectar_mail_core::config::Paths::for_tests(dir.path()),
+            Arc::new(DevelopmentFileCredentialStore::new(
+                dir.path().join("credentials.json"),
+            )),
+            Arc::new(flectar_mail_core::oauth::redirect::LoopbackRedirectBroker::default()),
+        ))
+        .unwrap();
+    let all = PAGE_SIZE as i64 * 3;
+    seed_inbox(&runtime, &core, all);
+    let (favicons, _) = bounded_ui_channel();
+    let (avatars, _) = bounded_ui_channel();
+    let mut state = InboxState::empty(
+        None,
+        UiSender::new(favicons, UiWake::new(app.as_weak(), |_| {})),
+        None,
+        UiSender::new(avatars, UiWake::new(app.as_weak(), |_| {})),
+        false,
+        false,
+        WarmStartCacheWriter::spawn(runtime.handle(), dir.path().join("warm.json")),
+    );
+    state.core = Some(core.clone());
+    state.using_core = true;
+    state.scope = Scope::UNIFIED_INBOX;
+    let state = Rc::new(RefCell::new(state));
+    mail_work::register(&app, &state, runtime.handle());
+    crate::undo::install(&app, &state, runtime.handle(), ExternalUrlOpener::default());
+    whole_list::install(&app, &state, runtime.handle());
+    mail_work::refresh(&app, &state, runtime.handle(), false, &[]).unwrap();
+    settle(&app, &runtime, &state);
+    let loaded = row_ids(&state);
+    assert_eq!(loaded.len(), PAGE_SIZE);
+    let ui = app.global::<WholeListUi>();
+    // Lets the runtime work and runs what it hands back, until `done`.
+    let until = |done: &dyn Fn() -> bool| {
+        for _ in 0..1_000 {
+            runtime.block_on(async { tokio::time::sleep(Duration::from_millis(5)).await });
+            while let Ok(event) = waiting.try_recv() {
+                event();
+            }
+            if done() {
+                return;
+            }
+        }
+        panic!("it never got there");
+    };
+    let archive = || {
+        let intent = whole_list::Intent::Action("archive".into());
+        whole_list::ask(&app, &state, intent);
+    };
+    let selected = || i64::from(app.get_mail_selection_count());
+
+    // The loaded rows alone are part of a list that goes on.
+    state.borrow_mut().checked_ids.extend(&loaded);
+    refresh_rows_only(&app, &state, runtime.handle());
+    assert_eq!(selected(), PAGE_SIZE as i64);
+    assert!(!ui.get_all() && !ui.get_past_loaded());
+
+    // An action asked for at once waits for the rest of the list.
+    whole_list::select(&app, &state, runtime.handle(), loaded.clone());
+    refresh_rows_only(&app, &state, runtime.handle());
+    assert!(ui.get_all() && ui.get_past_loaded());
+    archive();
+    assert!(!ui.get_asking());
+    until(&|| ui.get_asking());
+    assert_eq!(selected(), all);
+    assert_eq!(i64::from(ui.get_asked_count()), all);
+    assert_eq!(ui.get_action(), "archive");
+    assert!(ui.get_undoable());
+    ui.set_asking(false);
+    ui.invoke_cancel();
+
+    // One is unchecked, and another arrives while the question shows.
+    let kept = loaded[3];
+    state.borrow_mut().uncheck(kept);
+    refresh_rows_only(&app, &state, runtime.handle());
+    assert_eq!(selected(), all - 1);
+    assert!(!ui.get_all() && ui.get_past_loaded());
+    archive();
+    assert!(ui.get_asking());
+    assert_eq!(i64::from(ui.get_asked_count()), all - 1);
+    add_conversations(&runtime, &core, all + 1..=all + 1);
+    ui.set_asking(false);
+    ui.invoke_confirm();
+    assert_eq!(selected(), 0);
+    let notice = app.global::<Notice>();
+    until(&|| notice.get_shown());
+    let message = notice.get_message();
+    assert_eq!(message.key, "{} conversations archived.");
+    assert_eq!(message.argument, (all - 1).to_string());
+    let left = || {
+        runtime
+            .block_on(core.file_core().db.read(|conn| {
+                let mut inbox =
+                    conn.prepare("SELECT id FROM messages WHERE folder_id = 1 ORDER BY id")?;
+                Ok(inbox
+                    .query_map([], |row| row.get::<_, i64>(0))?
+                    .collect::<Result<Vec<_>, _>>()?)
+            }))
+            .unwrap()
+    };
+    assert_eq!(left(), [i64::from(kept), all + 1]);
+
+    // Undo puts them all back.
+    assert_eq!(notice.get_action(), "undo");
+    notice.invoke_act();
+    until(&|| !notice.get_shown());
+    assert_eq!(left().len() as i64, all + 1);
+
+    // An action that takes a while says so until it ends.
+    crate::undo::working();
+    assert!(!notice.get_shown());
+    until(&|| {
+        slint::platform::update_timers_and_animations();
+        notice.get_shown()
+    });
+    assert_eq!(notice.get_message().key, "Working…");
+    crate::undo::worked();
+    assert!(!notice.get_shown());
+}

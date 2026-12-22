@@ -10,12 +10,14 @@ import { FocusVisibleScope } from "../components/focus-visible-scope.slint";
 import { LabelChip } from "../components/label-chip.slint";
 import { MailboxWords } from "../mailbox-words.slint";
 import { TypeScale } from "../typography.slint";
+import { Numbers } from "../numbers.slint";
 import { AppTheme, LayoutMetrics, MailIconPalette, MailListMetrics, MotionSettings, RailMetrics, TabStripMetrics } from "../design-system.slint";
 import { ScrollFade } from "../components/scroll-fade.slint";
 import { WorkspaceSearchToolbar } from "../components/workspace-layout.slint";
 import { WorkspaceListLoadingRow, WorkspaceListTransition } from "../components/workspace-list.slint";
 import { TabsUi } from "../components/workspace-navigation.slint";
 import { Shortcut, Shortcuts } from "../shortcuts.slint";
+import { KeyboardKeys } from "../components/kbd.slint";
 import { ReaderUi, ReaderWindows } from "../reader-ui.slint";
 import { MessageSource } from "../message-source.slint";
 import { LocalMailUi } from "../local-mail.slint";
@@ -28,6 +30,7 @@ import { SearchTips } from "../components/search-tips.slint";
 import { ImportActivity } from "../dialogs/import-dialog.slint";
 import { AutoReplyActivity } from "../auto-replies.slint";
 import { FolderRefusalActivity, FolderRefusals } from "../folder-refusals.slint";
+import { WholeListUi } from "../whole-list.slint";
 import { MovePickerUi } from "../dialogs/move-dialog.slint";
 import { SnoozeUi } from "../dialogs/when-dialog.slint";
 import { PopupMenu } from "../components/popup-menu.slint";
@@ -545,6 +548,10 @@ export component MailListPane inherits FocusScope {
     callback open-mail-history();
     callback set_email_checked(int, bool);
     callback set_all_emails_checked(bool);
+    // Shift checks the messages from the anchor to the target in list order.
+    // Those the last range from the same anchor reached, up to `previous`
+    // or -1, and the new one leaves out lose their check (#710).
+    callback check_email_range(/* anchor */ int, /* target */ int, /* previous */ int);
 
     out property <int> keyboard-email-id: -1;
     out property <bool> keyboard-focused: list-keyboard.has-focus;
@@ -794,6 +801,67 @@ export component MailListPane inherits FocusScope {
         root.keyboard-entry-index = target.entry_index;
         list-keyboard.focus();
         list-keyboard.pointer-activated();
+    }
+
+    // Where Shift checks a range from (#710): the message last clicked,
+    // checked or moved to without Shift. A range remembers how far it
+    // reached, so the next one from the same anchor takes back what it no
+    // longer covers.
+    private property <int> range-anchor: -1;
+    private property <int> range-end: -1;
+
+    function anchor-at(id: int) {
+        root.range-anchor = id;
+        root.range-end = -1;
+    }
+
+    pure function listed(id: int) -> bool {
+        id >= 0 && MailListNavigation.target(root.list_entries, id, "current", 1).id == id
+    }
+
+    // The open message, or -1 when the list doesn't show it.
+    pure function open-message-id() -> int {
+        let row = MailListNavigation.target(root.list_entries, -1, "current", 1);
+        row.id >= 0 && root.list_entries[row.entry_index].email.selected ? row.id : -1
+    }
+
+    // Shift+click checks from the anchor to `id`. Without one, the range
+    // starts at the open message, else at `id` itself.
+    function check-range-to(id: int) {
+        if !root.listed(root.range-anchor) {
+            let open = root.open-message-id();
+            root.anchor-at(open >= 0 ? open : id);
+        }
+        root.check_email_range(root.range-anchor, id, root.range-end);
+        root.range-end = id;
+    }
+
+    // Shift with a key that moves the cursor checks from the anchor to where
+    // the cursor lands, starting at the cursor. The open message stays.
+    function check-range-moving(movement: string, step: int) {
+        let from = MailListNavigation.target(root.list_entries, root.keyboard-email-id, "current", 1);
+        if from.id < 0 { return; }
+        if !root.listed(root.range-anchor) { root.anchor-at(from.id); }
+        root.move-cursor(movement, step, false);
+        root.check-range-to(root.keyboard-email-id);
+    }
+
+    // Moving without Shift takes the anchor along.
+    function move-anchored(movement: string, step: int) {
+        root.move-cursor(movement, step, true);
+        root.anchor-at(root.keyboard-email-id);
+    }
+
+    // Ctrl+click, Command-click on a Mac, checks or unchecks one message.
+    // The first keeps the open message with it, as a click that adds to a
+    // list's selection keeps what was selected.
+    function toggle-check(id: int) {
+        let row = MailListNavigation.target(root.list_entries, id, "current", 1);
+        if row.id != id { return; }
+        let open = root.open-message-id();
+        if !root.selection-mode && open >= 0 && open != id { root.set_email_checked(open, true); }
+        root.set_email_checked(id, !row.checked);
+        root.anchor-at(id);
     }
 
     animate bulk-toolbar-height { duration: 180ms; easing: spring(0); enabled: MotionSettings.movement; }
@@ -1154,11 +1222,25 @@ export component MailListPane inherits FocusScope {
                             height: LayoutMetrics.desktop-icon-button-size;
                             opacity: root.selection-mode ? 1 : 0;
                             enabled: root.selection-mode && root.emails.length > 0;
-                            checked: root.emails.length > 0 && root.selection-count == root.emails.length;
-                            indeterminate: root.selection-count > 0 && root.selection-count < root.emails.length;
-                            accessible-label: self.checked ? @tr("Clear selection") : @tr("Select all messages on this page");
+                            checked: WholeListUi.all;
+                            indeterminate: root.selection-mode && !WholeListUi.all;
+                            accessible-label: self.checked ? @tr("Clear selection") : @tr("Select all");
                             animate opacity { duration: 120ms; enabled: MotionSettings.enabled; }
                             toggled(checked) => { root.set_all_emails_checked(checked); }
+                        }
+
+                        if root.selection-mode : Text {
+                            x: (root.compact ? LayoutMetrics.compact-inset : LayoutMetrics.content-inset)
+                                + LayoutMetrics.desktop-icon-button-size + 4px;
+                            y: 4px;
+                            width: bulk-actions.x - self.x - 8px;
+                            height: LayoutMetrics.desktop-icon-button-size;
+                            text: @tr("{} selected" | "{} selected" % root.selection-count, Numbers.count(root.selection-count));
+                            color: root.title-color;
+                            font-size: TypeScale.secondary;
+                            font-weight: 500;
+                            vertical-alignment: center;
+                            overflow: elide;
                         }
 
                         bulk-actions := Rectangle {
@@ -1217,11 +1299,13 @@ export component MailListPane inherits FocusScope {
                                 bulk-more-menu := PopupMenu {
                                     label: @tr("More message actions");
                                     entries: [
-                                        { id: "open-tabs", title: root.selection-count > 1 ? @tr("Open in new tabs") : @tr("Open in new tab"), hidden: !TabsUi.enabled },
+                                        // Tabs, a forward and a snooze take loaded mail
+                                        // only.
+                                        { id: "open-tabs", title: root.selection-count > 1 ? @tr("Open in new tabs") : @tr("Open in new tab"), hidden: !TabsUi.enabled || WholeListUi.past-loaded },
                                         { id: "move", title: @tr("Move to…"), shortcut: Shortcuts.menu-text(Shortcuts.move-to), group: 1 },
                                         { id: "copy", title: @tr("Copy to…"), shortcut: Shortcuts.menu-text(Shortcuts.copy-to), group: 1 },
-                                        { id: "forward_attachment", title: @tr("Forward as attachment"), group: 1 },
-                                        { id: SnoozeUi.view ? "unsnooze" : "snooze", title: SnoozeUi.view ? @tr("Unsnooze") : @tr("Snooze…"), group: 1 },
+                                        { id: "forward_attachment", title: @tr("Forward as attachment"), group: 1, hidden: WholeListUi.past-loaded },
+                                        { id: SnoozeUi.view ? "unsnooze" : "snooze", title: SnoozeUi.view ? @tr("Unsnooze") : @tr("Snooze…"), group: 1, hidden: WholeListUi.past-loaded },
                                         { id: "mark_read", title: @tr("Mark as read"), shortcut: Shortcuts.menu-text(Shortcuts.mark-read), group: 1 },
                                         { id: "mark_unread", title: @tr("Mark as unread"), shortcut: Shortcuts.menu-text(Shortcuts.mark-unread), group: 1 },
                                         { id: "star", title: @tr("Star message"), group: 1 },
@@ -1301,12 +1385,12 @@ export component MailListPane inherits FocusScope {
                             for shortcut in Shortcuts.next-message : KeyBinding {
                                 keys: shortcut.keys;
                                 enabled: list-keyboard.has-focus && Shortcuts.on(shortcut);
-                                activated => { root.move-cursor("next", 1, true); }
+                                activated => { root.move-anchored("next", 1); }
                             }
                             for shortcut in Shortcuts.previous-message : KeyBinding {
                                 keys: shortcut.keys;
                                 enabled: list-keyboard.has-focus && Shortcuts.on(shortcut);
-                                activated => { root.move-cursor("previous", 1, true); }
+                                activated => { root.move-anchored("previous", 1); }
                             }
                             for shortcut in Shortcuts.open-message : KeyBinding {
                                 keys: shortcut.keys;
@@ -1330,16 +1414,36 @@ export component MailListPane inherits FocusScope {
                                 activated => {
                                     root.move-cursor("current", 1, false);
                                     let target = MailListNavigation.target(root.list_entries, root.keyboard-email-id, "current", 1);
-                                    if target.id >= 0 { root.set_email_checked(target.id, !target.checked); }
+                                    if target.id >= 0 {
+                                        root.set_email_checked(target.id, !target.checked);
+                                        root.anchor-at(target.id);
+                                    }
                                 }
                             }
                             key-pressed(event) => {
-                                if !self.has-focus || event.modifiers.control || event.modifiers.meta || event.modifiers.alt || event.modifiers.shift { return reject; }
+                                if !self.has-focus || event.modifiers.meta || event.modifiers.alt { return reject; }
                                 let page = max(1, floor(root.list-view-height / root.message-row-height));
-                                if event.text == Key.Home { root.move-cursor("first", 1, true); return accept; }
-                                if event.text == Key.End { root.move-cursor("last", 1, true); return accept; }
-                                if event.text == Key.PageDown { root.move-cursor("next", page, true); return accept; }
-                                if event.text == Key.PageUp { root.move-cursor("previous", page, true); return accept; }
+                                // Ctrl+A, Command-A on a Mac, selects all of the list, as
+                                // Select All does in other lists (#710).
+                                if event.modifiers.control {
+                                    if event.modifiers.shift || (event.text != "a" && event.text != "A") { return reject; }
+                                    root.set_all_emails_checked(true);
+                                    return accept;
+                                }
+                                // Shift with a key that moves the cursor checks a range.
+                                if event.modifiers.shift {
+                                    if event.text == Key.UpArrow { root.check-range-moving("previous", 1); return accept; }
+                                    if event.text == Key.DownArrow { root.check-range-moving("next", 1); return accept; }
+                                    if event.text == Key.Home { root.check-range-moving("first", 1); return accept; }
+                                    if event.text == Key.End { root.check-range-moving("last", 1); return accept; }
+                                    if event.text == Key.PageDown { root.check-range-moving("next", page); return accept; }
+                                    if event.text == Key.PageUp { root.check-range-moving("previous", page); return accept; }
+                                    return reject;
+                                }
+                                if event.text == Key.Home { root.move-anchored("first", 1); return accept; }
+                                if event.text == Key.End { root.move-anchored("last", 1); return accept; }
+                                if event.text == Key.PageDown { root.move-anchored("next", page); return accept; }
+                                if event.text == Key.PageUp { root.move-anchored("previous", page); return accept; }
                                 reject
                             }
 
@@ -1419,6 +1523,9 @@ export component MailListPane inherits FocusScope {
                                     : TabStripMetrics.layered ? transparent : root.surface;
                                 private property <bool> touch-pending: false;
                                 private property <bool> long-press-triggered: false;
+                                // The latest press checked messages or opened the menu, so
+                                // the double-click it may complete opens no window.
+                                private property <bool> modified-press: false;
                                 private property <float> touch-start-x: 0;
                                 private property <float> touch-start-y: 0;
                                 width: max(0px, mail-list-scroll.visible-width - LayoutMetrics.list-scrollbar-gutter);
@@ -1464,6 +1571,7 @@ export component MailListPane inherits FocusScope {
                                         root.pointer-focus(mail-data.id);
                                         if (root.compact && root.selection-mode) {
                                             root.set_email_checked(mail-data.id, !mail-data.checked);
+                                            root.anchor-at(mail-data.id);
                                         } else {
                                             root.select_email(mail-data.id);
                                         }
@@ -1477,6 +1585,7 @@ export component MailListPane inherits FocusScope {
                                         mail-row.touch-pending = false;
                                         mail-row.long-press-triggered = true;
                                         root.set_email_checked(mail-data.id, true);
+                                        root.anchor-at(mail-data.id);
                                     }
                                 }
 
@@ -1544,21 +1653,35 @@ export component MailListPane inherits FocusScope {
                                             height: parent.height;
                                             mouse-cursor: pointer;
                                             pointer-event(event) => {
-                                                // Middle-click and Ctrl/Command-click open the
-                                                // conversation in a background tab, as in a browser.
+                                                // Middle-click opens the conversation in a background
+                                                // tab, as in a browser.
                                                 if (TabsUi.enabled && event.kind == PointerEventKind.down
-                                                    && (event.button == PointerEventButton.middle
-                                                        || (event.button == PointerEventButton.left
-                                                            && (event.modifiers.control || event.modifiers.meta)))) {
+                                                    && event.button == PointerEventButton.middle) {
                                                     TabsUi.open-conversation(mail-data.id, event.modifiers.shift);
                                                 } else if (event.kind == PointerEventKind.down && event.button == PointerEventButton.left) {
-                                                    if root.compact {
+                                                    mail-row.modified-press = event.modifiers.shift || event.modifiers.control
+                                                        || (KeyboardKeys.apple && event.modifiers.meta);
+                                                    // Only a mouse with a keyboard holds these, so they act
+                                                    // the same in a window narrow enough for the compact
+                                                    // layout. Shift+click checks a range, with Ctrl or
+                                                    // Command too (#710).
+                                                    if event.modifiers.shift {
+                                                        root.pointer-focus(mail-data.id);
+                                                        root.check-range-to(mail-data.id);
+                                                    } else if event.modifiers.control {
+                                                        root.pointer-focus(mail-data.id);
+                                                        root.toggle-check(mail-data.id);
+                                                    } else if KeyboardKeys.apple && event.modifiers.meta {
+                                                        // Control-click is a Mac's secondary click.
+                                                        root.open-row-menu(mail-data.id, mail-data.starred, mail-data.unread, mail-row.local-mail, row-hit.absolute-position.x + row-hit.mouse-x, row-hit.absolute-position.y + row-hit.mouse-y);
+                                                    } else if root.compact {
                                                         mail-row.touch-start-x = row-hit.mouse-x / 1px;
                                                         mail-row.touch-start-y = row-hit.mouse-y / 1px;
                                                         mail-row.long-press-triggered = false;
                                                         mail-row.touch-pending = true;
                                                     } else {
                                                         root.pointer-focus(mail-data.id);
+                                                        root.anchor-at(mail-data.id);
                                                         root.select_email(mail-data.id);
                                                     }
                                                 }
@@ -1579,6 +1702,7 @@ export component MailListPane inherits FocusScope {
                                                         root.pointer-focus(mail-data.id);
                                                         if root.selection-mode {
                                                             root.set_email_checked(mail-data.id, !mail-data.checked);
+                                                            root.anchor-at(mail-data.id);
                                                         } else {
                                                             root.select_email(mail-data.id);
                                                         }
@@ -1592,7 +1716,7 @@ export component MailListPane inherits FocusScope {
                                             // A double-click opens the conversation in a window
                                             // of its own, as mail apps on the desktop do.
                                             double-clicked => {
-                                                if !root.compact && ReaderWindows.available {
+                                                if !root.compact && ReaderWindows.available && !mail-row.modified-press {
                                                     ReaderWindows.open(mail-data.id);
                                                 }
                                             }
@@ -2108,7 +2232,14 @@ export component MailListPane inherits FocusScope {
                                                     ? @tr("Deselect {}", mail-data.sender)
                                                     : @tr("Select {}", mail-data.sender);
                                                 animate opacity { duration: 120ms; enabled: MotionSettings.enabled; }
-                                                toggled(checked) => { root.set_email_checked(mail-data.id, checked); }
+                                                toggled(checked) => {
+                                                    if self.shift-pressed {
+                                                        root.check-range-to(mail-data.id);
+                                                    } else {
+                                                        root.set_email_checked(mail-data.id, checked);
+                                                        root.anchor-at(mail-data.id);
+                                                    }
+                                                }
                                             }
                                         }
 
@@ -2291,7 +2422,8 @@ export component MailListPane inherits FocusScope {
                 group: 1,
             },
             { id: "archive", title: @tr("Archive"), shortcut: Shortcuts.menu-text(Shortcuts.archive), group: 1, hidden: root.row-menu-local },
-            { id: SnoozeUi.view ? "unsnooze" : "snooze", title: SnoozeUi.view ? @tr("Unsnooze") : @tr("Snooze…"), group: 1 },
+            // A row's snooze also takes the loaded rows checked with it.
+            { id: SnoozeUi.view ? "unsnooze" : "snooze", title: SnoozeUi.view ? @tr("Unsnooze") : @tr("Snooze…"), group: 1, hidden: WholeListUi.past-loaded },
             { id: "move", title: @tr("Move to…"), shortcut: Shortcuts.menu-text(Shortcuts.move-to), group: 1 },
             { id: "copy", title: @tr("Copy to…"), shortcut: Shortcuts.menu-text(Shortcuts.copy-to), group: 1 },
             { id: "spam", title: @tr("Move to spam"), shortcut: Shortcuts.menu-text(Shortcuts.spam), group: 1, hidden: root.row-menu-local },

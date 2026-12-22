@@ -144,7 +144,7 @@ export component SharedMailboxDialog inherits Rectangle {
                     wrap: word-wrap;
                 }
 
-                // Phones stack the buttons at full width.
+                // Phones stack the buttons at full width, Add on top.
                 if !root.compact : HorizontalLayout {
                     alignment: end;
                     spacing: 8px;
@@ -165,15 +165,15 @@ export component SharedMailboxDialog inherits Rectangle {
                     spacing: 8px;
                     Button {
                         height: LayoutMetrics.touch-target;
-                        text: @tr("Cancel");
-                        clicked => { root.close(); }
-                    }
-                    Button {
-                        height: LayoutMetrics.touch-target;
                         text: SharedMailboxes.adding ? @tr("Adding…") : @tr("Add");
                         primary: true;
                         enabled: root.can-add;
                         clicked => { root.add(); }
+                    }
+                    Button {
+                        height: LayoutMetrics.touch-target;
+                        text: @tr("Cancel");
+                        clicked => { root.close(); }
                     }
                 }
             }

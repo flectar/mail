@@ -143,6 +143,8 @@ jobs:
           python3 scripts/test-android-signing.py
           python3 scripts/test-macos-signing-setup.py
           python3 scripts/test-check-macos-app-zip.py
+          python3 scripts/test-app-store-signing-setup.py
+          python3 scripts/test-ios-app-store.py
           python3 scripts/test-check-required-checks.py
           python3 scripts/test-store-listing.py
           python3 scripts/test-google-play.py
@@ -198,6 +200,10 @@ jobs:
       # file and line where it failed.
       CARGO_PROFILE_DEV_DEBUG: "0"
       CARGO_PROFILE_TEST_DEBUG: "0"
+      # The DHE key exchange's test against another implementation runs
+      # OpenSSL's s_server, which the runner image has. Named here, the test
+      # fails rather than skips when it's missing.
+      FLECTAR_TEST_OPENSSL: openssl
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
       - name: Check that the merge group is still queued

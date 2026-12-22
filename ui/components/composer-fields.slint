@@ -686,11 +686,16 @@ export component ComposerRecipients inherits Rectangle {
     in property <color> raised-color;
     in property <color> subtle-border-color;
     in property <color> title-color;
-    out property <bool> contact-menu-open: root.open && to-row.has-focus && !root.suggestions-dismissed && root.contacts.length > 0;
+    // Which field owns the current query, for keyboard and pointer selection.
+    in-out property <int> active-recipient: 0;
+    private property <bool> field-focused: root.active-recipient == 1 ? cc-row.has-focus && root.show-cc
+        : root.active-recipient == 2 ? bcc-row.has-focus && root.show-bcc : to-row.has-focus;
+    out property <bool> contact-menu-open: root.open && root.field-focused && !root.suggestions-dismissed && root.contacts.length > 0;
     in-out property <int> highlighted-contact: 0;
     in-out property <bool> suggestions-dismissed: false;
     in property <int> accept-revision: 0;
-    out property <length> menu-y: self.y + to-row.height - 3px;
+    out property <length> menu-y: self.y + (root.active-recipient == 1 ? cc-row.y + cc-row.height
+        : root.active-recipient == 2 ? bcc-row.y + bcc-row.height : to-row.height) - 3px;
     // Suggestion rows hold a name and an address that grow with the platform font.
     out property <length> suggestion-pitch: 13px + max(18px, suggestion-name-probe.preferred-height)
         + max(15px, suggestion-email-probe.preferred-height);
@@ -702,9 +707,25 @@ export component ComposerRecipients inherits Rectangle {
     // show, even in a row that was toggled off.
     changed cc => { if (root.cc != "") { root.show-cc = true; } }
     changed bcc => { if (root.bcc != "") { root.show-bcc = true; } }
-    changed accept-revision => {
-        to-row.focus();
-        to-row.move-caret-to-end();
+    changed accept-revision => { root.resume-typing(); }
+    function resume-typing() {
+        if root.active-recipient == 1 {
+            cc-row.focus();
+            cc-row.move-caret-to-end();
+        } else if root.active-recipient == 2 {
+            bcc-row.focus();
+            bcc-row.move-caret-to-end();
+        } else {
+            to-row.focus();
+            to-row.move-caret-to-end();
+        }
+    }
+
+    function search-field(field: int, value: string) {
+        root.active-recipient = field;
+        root.suggestions-dismissed = false;
+        root.highlighted-contact = 0;
+        root.search-contacts(value);
     }
 
     function move-contact-highlight(delta: int) {
@@ -719,8 +740,7 @@ export component ComposerRecipients inherits Rectangle {
     function accept-contact(index: int) {
         root.contact-selected(index);
         root.suggestions-dismissed = true;
-        to-row.focus();
-        to-row.move-caret-to-end();
+        root.resume-typing();
     }
 
     function choose-highlighted-contact() {
@@ -732,6 +752,7 @@ export component ComposerRecipients inherits Rectangle {
     // A message that already has recipients, such as a reply, a draft or
     // one moved into its own window, goes on in its body.
     function take-opening-focus() {
+        root.active-recipient = 0;
         if root.to == "" {
             to-row.focus();
         }
@@ -774,17 +795,19 @@ export component ComposerRecipients inherits Rectangle {
                     chip-bg: root.raised-color;
                     chip-border: root.subtle-border-color;
                     suggestions-open: root.contact-menu-open;
-                    edited(value) => {
-                        root.suggestions-dismissed = false;
-                        root.highlighted-contact = 0;
-                        root.search-contacts(value);
-                    }
+                    edited(value) => { root.search-field(0, value); }
                     move-suggestion(delta) => { root.move-contact-highlight(delta); }
                     accept-suggestion => { root.choose-highlighted-contact(); }
                     dismiss-suggestions => { root.suggestions-dismissed = true; }
                 }
 
-                if root.show-cc : RecipientRow {
+                cc-row := RecipientRow {
+                    visible: root.show-cc;
+                    suggestions-open: root.contact-menu-open;
+                    edited(value) => { root.search-field(1, value); }
+                    move-suggestion(delta) => { root.move-contact-highlight(delta); }
+                    accept-suggestion => { root.choose-highlighted-contact(); }
+                    dismiss-suggestions => { root.suggestions-dismissed = true; }
                     label: @tr("Cc");
                     placeholder-text: @tr("Carbon copy");
                     text <=> root.cc;
@@ -797,7 +820,13 @@ export component ComposerRecipients inherits Rectangle {
                     chip-border: root.subtle-border-color;
                 }
 
-                if root.show-bcc : RecipientRow {
+                bcc-row := RecipientRow {
+                    visible: root.show-bcc;
+                    suggestions-open: root.contact-menu-open;
+                    edited(value) => { root.search-field(2, value); }
+                    move-suggestion(delta) => { root.move-contact-highlight(delta); }
+                    accept-suggestion => { root.choose-highlighted-contact(); }
+                    dismiss-suggestions => { root.suggestions-dismissed = true; }
                     label: @tr("Bcc");
                     placeholder-text: @tr("Blind carbon copy");
                     text <=> root.bcc;
@@ -889,6 +918,7 @@ export component ComposerSubject inherits Rectangle {
                 width: parent.width - self.x - 12px;
                 height: parent.height;
                 text <=> root.subject;
+                accessible-label: subject-label.text;
                 color: root.title-color;
                 selection-background-color: root.accent-color;
                 selection-foreground-color: white;

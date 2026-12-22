@@ -25,7 +25,8 @@ export { Ai, AiPromptRow } from "ai.slint";
 export { AiSummary } from "ai-summary.slint";
 export { Network, AccountProxyRow } from "network.slint";
 export { LinkServices, LinkServiceRow } from "link-services.slint";
-export { CertificateTrust, CertificatePathRow, UntrustedCertificate } from "certificate-trust.slint";
+export { CertificateTrust, CertificatePathEnd, CertificatePathRow, UntrustedCertificate } from "certificate-trust.slint";
+export { OlderEncryption } from "older-encryption.slint";
 export { RendererSettings } from "renderer-settings.slint";
 export { WindowChrome } from "window-chrome.slint";
 export { AppIcon, AppIconVariant } from "app-icon.slint";
@@ -40,7 +41,11 @@ export { Notice } from "notice.slint";
 export { Unsubscribe } from "unsubscribe.slint";
 export { AccountDiscovery, DavLookup } from "account-discovery.slint";
 export { BlockSender } from "block-sender.slint";
+export { RemoteImages, RemoteImageEntry } from "remote-images.slint";
 export { ContactImport } from "contact-import.slint";
+export { CompanyDirectory, DirectoryStatus, DirectoryRow } from "company-directory.slint";
+import { CompanyDirectory } from "company-directory.slint";
+import { CompanyDirectoryDialog } from "dialogs/company-directory-dialog.slint";
 export { MailRules, RuleActionRow, RuleConditionRow, RuleRow } from "rules.slint";
 import { MailRules } from "rules.slint";
 export { Invitation } from "invitation.slint";
@@ -102,6 +107,7 @@ import { BlockSenderDialog } from "dialogs/block-sender-dialog.slint";
 import { ContactImportDialog } from "dialogs/contact-import-dialog.slint";
 import { ContactImport } from "contact-import.slint";
 import { BlockSender } from "block-sender.slint";
+import { RemoteImages, RemoteImageDialog } from "remote-images.slint";
 import { BoundComposer, ComposerUi } from "components/composer-ui.slint";
 import { ComposerText } from "components/composer-fields.slint";
 export { ComposerUi } from "components/composer-ui.slint";
@@ -131,7 +137,10 @@ import { JoinDeviceDialog, SyncUi } from "device-sync.slint";
 export { AccountImport, ImportAccountRow, ImportFailureRow, ImportFindingRow, ImportMailRow, ImportProfileRow } from "dialogs/import-dialog.slint";
 export { AutoReplies } from "auto-replies.slint";
 export { FolderRefusals } from "folder-refusals.slint";
+export { WholeListUi } from "whole-list.slint";
 import { AutoReplies } from "auto-replies.slint";
+import { WholeListUi } from "whole-list.slint";
+import { Numbers } from "numbers.slint";
 export { ExchangeSetup } from "exchange-setup.slint";
 import { ExchangeSetup } from "exchange-setup.slint";
 export { ThemeDraft } from "components/theme-editor.slint";
@@ -228,6 +237,7 @@ export global I18n {
     pure callback ui-message-actions(string, string, string, string) -> string;
     pure callback ui-message-compose(string, string, string, string) -> string;
     pure callback ui-message-oauth(string, string, string, string) -> string;
+    pure callback ui-message-files(string, string, string, string) -> string;
 
     date-month(month, form) => {
         if (form == "abbreviated") {
@@ -399,6 +409,8 @@ export global I18n {
         if (compose != "") { return compose; }
         let oauth = root.ui-message-oauth(key, argument, second-argument, third-argument);
         if (oauth != "") { return oauth; }
+        let files = root.ui-message-files(key, argument, second-argument, third-argument);
+        if (files != "") { return files; }
         return @tr("An unexpected interface message occurred.");
     }
 
@@ -670,6 +682,8 @@ export global I18n {
         if (key == "CardDAV connected and initial sync started.") { return @tr("CardDAV connected and initial sync started."); }
         if (key == "Could not connect CardDAV: {}") { return @tr("Could not connect CardDAV: {}", argument); }
         if (key == "Authorize contacts access in your browser.") { return @tr("Authorize contacts access in your browser."); }
+        if (key == "Company directory search enabled.") { return @tr("Company directory search enabled."); }
+        if (key == "Company directory search turned off.") { return @tr("Company directory search turned off."); }
         if (key == "Outlook Contacts connected and initial sync started.") { return @tr("Outlook Contacts connected and initial sync started."); }
         if (key == "Could not connect Outlook Contacts: {}") { return @tr("Could not connect Outlook Contacts: {}", argument); }
         if (key == "Google Contacts connected and initial sync started.") { return @tr("Google Contacts connected and initial sync started."); }
@@ -893,6 +907,7 @@ export global I18n {
         if (key == "Remote sender icons unavailable: {}") { return @tr("Remote sender icons unavailable: {}", argument); }
         if (key == "Remote images unavailable: {}") { return @tr("Remote images unavailable: {}", argument); }
         if (key == "Remote body images and sender favicons enabled.") { return @tr("Remote body images and sender favicons enabled."); }
+        if (key == "Remote images blocked except for allowed senders.") { return @tr("Remote images blocked except for allowed senders."); }
         if (key == "Remote images blocked.") { return @tr("Remote images blocked."); }
         if (key == "Could not refresh message images: {}") { return @tr("Could not refresh message images: {}", argument); }
         if (key == "Remote-image loading is disabled.") { return @tr("Remote-image loading is disabled."); }
@@ -944,22 +959,22 @@ export global I18n {
         if (key == "Could not copy mail: {}") { return @tr("Could not copy mail: {}", argument); }
         if (key == "Moving mail to the other account…") { return @tr("Moving mail to the other account…"); }
         if (key == "Copying mail to the other account…") { return @tr("Copying mail to the other account…"); }
-        if (key == "{} conversations archived.") { return @tr("Conversation archived." | "{0} conversations archived." % round(argument.to-float()), argument); }
-        if (key == "{} messages archived.") { return @tr("Message archived." | "{0} messages archived." % round(argument.to-float()), argument); }
-        if (key == "{} conversations moved to Trash.") { return @tr("Conversation moved to Trash." | "{0} conversations moved to Trash." % round(argument.to-float()), argument); }
-        if (key == "{} messages moved to Trash.") { return @tr("Message moved to Trash." | "{0} messages moved to Trash." % round(argument.to-float()), argument); }
-        if (key == "{} conversations marked as spam.") { return @tr("Conversation marked as spam." | "{0} conversations marked as spam." % round(argument.to-float()), argument); }
-        if (key == "{} messages marked as spam.") { return @tr("Message marked as spam." | "{0} messages marked as spam." % round(argument.to-float()), argument); }
-        if (key == "{} conversations moved.") { return @tr("Conversation moved." | "{0} conversations moved." % round(argument.to-float()), argument); }
-        if (key == "{} messages moved.") { return @tr("Message moved." | "{0} messages moved." % round(argument.to-float()), argument); }
-        if (key == "{} conversations marked as read.") { return @tr("Conversation marked as read." | "{0} conversations marked as read." % round(argument.to-float()), argument); }
-        if (key == "{} messages marked as read.") { return @tr("Message marked as read." | "{0} messages marked as read." % round(argument.to-float()), argument); }
-        if (key == "{} conversations marked as unread.") { return @tr("Conversation marked as unread." | "{0} conversations marked as unread." % round(argument.to-float()), argument); }
-        if (key == "{} messages marked as unread.") { return @tr("Message marked as unread." | "{0} messages marked as unread." % round(argument.to-float()), argument); }
-        if (key == "{} conversations starred.") { return @tr("Conversation starred." | "{0} conversations starred." % round(argument.to-float()), argument); }
-        if (key == "{} messages starred.") { return @tr("Message starred." | "{0} messages starred." % round(argument.to-float()), argument); }
-        if (key == "{} conversations unstarred.") { return @tr("Conversation unstarred." | "{0} conversations unstarred." % round(argument.to-float()), argument); }
-        if (key == "{} messages unstarred.") { return @tr("Message unstarred." | "{0} messages unstarred." % round(argument.to-float()), argument); }
+        if (key == "{} conversations archived.") { return @tr("Conversation archived." | "{0} conversations archived." % round(argument.to-float()), Numbers.count(round(argument.to-float()))); }
+        if (key == "{} messages archived.") { return @tr("Message archived." | "{0} messages archived." % round(argument.to-float()), Numbers.count(round(argument.to-float()))); }
+        if (key == "{} conversations moved to Trash.") { return @tr("Conversation moved to Trash." | "{0} conversations moved to Trash." % round(argument.to-float()), Numbers.count(round(argument.to-float()))); }
+        if (key == "{} messages moved to Trash.") { return @tr("Message moved to Trash." | "{0} messages moved to Trash." % round(argument.to-float()), Numbers.count(round(argument.to-float()))); }
+        if (key == "{} conversations marked as spam.") { return @tr("Conversation marked as spam." | "{0} conversations marked as spam." % round(argument.to-float()), Numbers.count(round(argument.to-float()))); }
+        if (key == "{} messages marked as spam.") { return @tr("Message marked as spam." | "{0} messages marked as spam." % round(argument.to-float()), Numbers.count(round(argument.to-float()))); }
+        if (key == "{} conversations moved.") { return @tr("Conversation moved." | "{0} conversations moved." % round(argument.to-float()), Numbers.count(round(argument.to-float()))); }
+        if (key == "{} messages moved.") { return @tr("Message moved." | "{0} messages moved." % round(argument.to-float()), Numbers.count(round(argument.to-float()))); }
+        if (key == "{} conversations marked as read.") { return @tr("Conversation marked as read." | "{0} conversations marked as read." % round(argument.to-float()), Numbers.count(round(argument.to-float()))); }
+        if (key == "{} messages marked as read.") { return @tr("Message marked as read." | "{0} messages marked as read." % round(argument.to-float()), Numbers.count(round(argument.to-float()))); }
+        if (key == "{} conversations marked as unread.") { return @tr("Conversation marked as unread." | "{0} conversations marked as unread." % round(argument.to-float()), Numbers.count(round(argument.to-float()))); }
+        if (key == "{} messages marked as unread.") { return @tr("Message marked as unread." | "{0} messages marked as unread." % round(argument.to-float()), Numbers.count(round(argument.to-float()))); }
+        if (key == "{} conversations starred.") { return @tr("Conversation starred." | "{0} conversations starred." % round(argument.to-float()), Numbers.count(round(argument.to-float()))); }
+        if (key == "{} messages starred.") { return @tr("Message starred." | "{0} messages starred." % round(argument.to-float()), Numbers.count(round(argument.to-float()))); }
+        if (key == "{} conversations unstarred.") { return @tr("Conversation unstarred." | "{0} conversations unstarred." % round(argument.to-float()), Numbers.count(round(argument.to-float()))); }
+        if (key == "{} messages unstarred.") { return @tr("Message unstarred." | "{0} messages unstarred." % round(argument.to-float()), Numbers.count(round(argument.to-float()))); }
         if (key == "This can no longer be undone.") { return @tr("This can no longer be undone."); }
         if (key == "Could not undo: {}") { return @tr("Could not undo: {}", argument); }
         if (key == "This message names no way to unsubscribe.") { return @tr("This message names no way to unsubscribe."); }
@@ -970,6 +985,17 @@ export global I18n {
         if (key == "Unblocked {}.") { return @tr("Unblocked {}.", argument); }
         if (key == "Could not block: {}") { return @tr("Could not block: {}", argument); }
         if (key == "Could not unblock: {}") { return @tr("Could not unblock: {}", argument); }
+        if (key == "You can allow up to {} senders and domains.") { return @tr("You can allow up to {} senders and domains.", argument); }
+        if (key == "Import allowed senders") { return @tr("Import allowed senders"); }
+        if (key == "Export allowed senders") { return @tr("Export allowed senders"); }
+        if (key == "Allowed senders and domains") { return @tr("Allowed senders and domains"); }
+        if (key == "Could not import allowed senders: {}") { return @tr("Could not import allowed senders: {}", argument); }
+        if (key == "This file is too large for a list of allowed senders.") { return @tr("This file is too large for a list of allowed senders."); }
+        if (key == "Choose a valid JSON list of allowed senders exported from Flectar Mail.") { return @tr("Choose a valid JSON list of allowed senders exported from Flectar Mail."); }
+        if (key == "No new senders or domains to add.") { return @tr("No new senders or domains to add."); }
+        if (key == "Allowed senders exported.") { return @tr("Allowed senders exported."); }
+        if (key == "Could not export allowed senders: {}") { return @tr("Could not export allowed senders: {}", argument); }
+        if (key == "Could not save allowed senders: {}") { return @tr("Could not save allowed senders: {}", argument); }
         if (key == "Moved {} messages to the other account.") { return @tr("Moved one message to the other account." | "Moved {0} messages to the other account." % round(argument.to-float()), argument); }
         if (key == "Copied {} messages to the other account.") { return @tr("Copied one message to the other account." | "Copied {0} messages to the other account." % round(argument.to-float()), argument); }
         if (key == "Moved or copied {} messages to the other account.") { return @tr("Moved or copied one message to the other account." | "Moved or copied {0} messages to the other account." % round(argument.to-float()), argument); }
@@ -1050,6 +1076,7 @@ export global I18n {
         if (key == "Connect an account before saving or sending mail.") { return @tr("Connect an account before saving or sending mail."); }
         if (key == "Message queued for delivery (action {}).") { return @tr("Message queued for delivery (action {}).", argument); }
         if (key == "Sending message…") { return @tr("Sending message…"); }
+        if (key == "Working…") { return @tr("Working…"); }
         if (key == "This message has already been sent.") { return @tr("This message has already been sent."); }
         if (key == "Could not take the message back: {}") { return @tr("Could not take the message back: {}", argument); }
         if (key == "Message sent.") { return @tr("Message sent."); }
@@ -1100,6 +1127,7 @@ export global I18n {
         if (key == "No Exchange server was found for {}. Enter its server address.") { return @tr("No Exchange server was found for {}. Enter its server address.", argument); }
         if (key == "Autodiscover signs in with your password. Enter it to find the Exchange server.") { return @tr("Autodiscover signs in with your password. Enter it to find the Exchange server."); }
         if (key == "Finding your organization's sign-in page…") { return @tr("Finding your organization's sign-in page…"); }
+        if (key == "Signing in as {}…") { return @tr("Signing in as {}…", argument); }
         if (key == "Complete sign-in in your browser, or choose Cancel here. If the sign-in page shows an error, your organization's administrator may need to set up Flectar Mail first.") { return @tr("Complete sign-in in your browser, or choose Cancel here. If the sign-in page shows an error, your organization's administrator may need to set up Flectar Mail first."); }
         if (key == "Certificate imported. Connect to verify the server.") { return @tr("Certificate imported. Connect to verify the server."); }
         if (key == "Could not load account preferences: {}") { return @tr("Could not load account preferences: {}", argument); }
@@ -1155,6 +1183,56 @@ export global I18n {
         if (key == "Mail pagination failed: {}") { return @tr("Mail pagination failed: {}", argument); }
         if (key == "Could not mark message as read: {}") { return @tr("Could not mark message as read: {}", argument); }
         if (key == "Loading message…") { return @tr("Loading message…"); }
+        return "";
+    }
+
+    // Files (src/files_controller.rs), and the previews it shares with Mail
+    // (src/document_preview.rs). Its "All accounts", "Folder created.",
+    // "From: {}" and "Subject: {}" are the ones above.
+    ui-message-files(key, argument, second-argument, third-argument) => {
+        if (key == "Uploading · {} of {}") { return @tr("a file's transfer, then how much of it is done" => "Uploading · {} of {}", argument, second-argument); }
+        if (key == "Uploading · {}") { return @tr("a file's transfer, then how much of it is done" => "Uploading · {}", argument); }
+        if (key == "Downloading · {} of {}") { return @tr("a file's transfer, then how much of it is done" => "Downloading · {} of {}", argument, second-argument); }
+        if (key == "Downloading · {}") { return @tr("a file's transfer, then how much of it is done" => "Downloading · {}", argument); }
+        if (key == "Copying · {} of {}") { return @tr("a file's transfer, then how much of it is done" => "Copying · {} of {}", argument, second-argument); }
+        if (key == "Copying · {}") { return @tr("a file's transfer, then how much of it is done" => "Copying · {}", argument); }
+        if (key == "Working · {} of {}") { return @tr("a file's transfer, then how much of it is done" => "Working · {} of {}", argument, second-argument); }
+        if (key == "Working · {}") { return @tr("a file's transfer, then how much of it is done" => "Working · {}", argument); }
+        if (key == "{} attachments · synchronized mail") { return @tr("{n} attachment · synchronized mail" | "{n} attachments · synchronized mail" % round(argument.to-float())); }
+        if (key == "{} items · search covers this folder") { return @tr("{n} item · search covers this folder" | "{n} items · search covers this folder" % round(argument.to-float())); }
+        if (key == "{} items") { return @tr("{n} item" | "{n} items" % round(argument.to-float())); }
+        if (key == "Queued operation #{}. Reconnect and review it in Transfers.") { return @tr("Queued operation #{}. Reconnect and review it in Transfers.", argument); }
+        if (key == "Indexed {} cached text attachments. Text, JSON and XML up to 1 MiB are supported; other formats remain searchable by metadata.") { return @tr("Indexed {n} cached text attachment. Text, JSON and XML up to 1 MiB are supported; other formats remain searchable by metadata." | "Indexed {n} cached text attachments. Text, JSON and XML up to 1 MiB are supported; other formats remain searchable by metadata." % round(argument.to-float())); }
+        if (key == "Offline copy may now be removed when cache space is needed.") { return @tr("Offline copy may now be removed when cache space is needed."); }
+        if (key == "File is available offline.") { return @tr("File is available offline."); }
+        if (key == "File downloaded.") { return @tr("File downloaded."); }
+        if (key == "Export cancelled; the cached file is still available.") { return @tr("Export cancelled; the cached file is still available."); }
+        if (key == "File uploaded.") { return @tr("File uploaded."); }
+        if (key == "File selection cancelled.") { return @tr("File selection cancelled."); }
+        if (key == "File copied to the selected storage space.") { return @tr("File copied to the selected storage space."); }
+        if (key == "File updated.") { return @tr("File updated."); }
+        if (key == "Cancelled. Refresh storage before retrying; a server change may have completed.") { return @tr("Cancelled. Refresh storage before retrying; a server change may have completed."); }
+        if (key == "Mail is still starting. Try again shortly.") { return @tr("Mail is still starting. Try again shortly."); }
+        if (key == "Enter file sizes as whole bytes between 0 and 4294967295.") { return @tr("Enter file sizes as whole bytes between 0 and 4294967295."); }
+        if (key == "This file is too large to preview. Download it to view locally.") { return @tr("This file is too large to preview. Download it to view locally."); }
+        if (key == "This image is too large to preview. Download it to view locally.") { return @tr("This image is too large to preview. Download it to view locally."); }
+        if (key == "Preview is available for PDF, images and text files. Download this file to view it in a local application.") { return @tr("Preview is available for PDF, images and text files. Download this file to view it in a local application."); }
+        if (key == "No sharing notifications.") { return @tr("No sharing notifications."); }
+        if (key == "Access removed") { return @tr("a change to who may use a shared file" => "Access removed"); }
+        if (key == "Permissions updated") { return @tr("a change to who may use a shared file" => "Permissions updated"); }
+        if (key == "Available offline") { return @tr("an email attachment in Files" => "Available offline"); }
+        if (key == "Downloads on demand") { return @tr("an email attachment in Files" => "Downloads on demand"); }
+        if (key == "Created: {}") { return @tr("a stored file's details, then a date" => "Created: {}", argument); }
+        if (key == "Modified: {}") { return @tr("a stored file's details, then a date" => "Modified: {}", argument); }
+        if (key == "Accessed: {}") { return @tr("a stored file's details, then a date" => "Accessed: {}", argument); }
+        if (key == "Role: {}") { return @tr("a stored file's details, then the folder's role on the server, such as trash" => "Role: {}", argument); }
+        if (key == "Executable: Yes") { return @tr("a stored file's details" => "Executable: Yes"); }
+        if (key == "Executable: No") { return @tr("a stored file's details" => "Executable: No"); }
+        if (key == "Subscribed: Yes") { return @tr("a stored file's details" => "Subscribed: Yes"); }
+        if (key == "Subscribed: No") { return @tr("a stored file's details" => "Subscribed: No"); }
+        if (key == "Sharing:") { return @tr("a stored file's details, before who it is shared with" => "Sharing:"); }
+        if (key == "No sharing details returned") { return @tr("a stored file's details" => "No sharing details returned"); }
+        if (key == "WebDAV properties:") { return @tr("a stored file's details, before the properties its server keeps" => "WebDAV properties:"); }
         return "";
     }
 }
@@ -1324,6 +1402,7 @@ export component AppWindow inherits Window {
     callback send_trash_cancelled();
     callback set_email_checked(int, bool);
     callback set_all_emails_checked(bool);
+    callback check_email_range(int, int, int);
     callback toggle_mail_label(int, bool);
     callback save_mail_label(int, int, string, color, bool, int);
     callback delete_mail_label(int);
@@ -1393,6 +1472,9 @@ export component AppWindow inherits Window {
     // The account forms' Exchange account that signs in through its
     // organization's sign-in page (src/exchange_setup.rs).
     callback add_exchange_oauth_account();
+    // The same, signing in as the account this computer holds a Kerberos
+    // sign-in for.
+    callback add_exchange_device_account();
     callback suggest_account_settings(string);
     callback start_oauth(string);
     callback reauth_account(int);
@@ -1751,6 +1833,7 @@ export component AppWindow inherits Window {
     private property <string> mail-compact-page: "list";
     private property <bool> mail-folders-open: false;
     private property <bool> contacts-detail-visible: false;
+    public function show-contact-editor() { root.contacts-detail-visible = true; }
     // A tab shown in a single-pane layout opens on its list or its reader.
     private property <int> tab-shown: TabsUi.shown;
     changed tab-shown => {
@@ -1759,6 +1842,7 @@ export component AppWindow inherits Window {
         root.contacts-detail-visible = false;
     }
     changed active_view => {
+        if CompanyDirectory.account-id > 0 { CompanyDirectory.close(); }
         if root.active_view != "mail" { MailAttachments.command("close", ""); }
         root.product-changed(root.active_view);
         TabsUi.navigated();
@@ -2019,11 +2103,14 @@ export component AppWindow inherits Window {
     // The questions, pickers and forms placed over the content area.
     private property <bool> question-open: Unsubscribe.stage != ""
         || BlockSender.stage != ""
+        || RemoteImages.choosing
+        || CompanyDirectory.account-id > 0
         || ContactImport.stage != ""
         || root.trash-delete-open
         || root.send-trash-open
         || root.mark-all-read-open
         || MailRules.run-open
+        || WholeListUi.asking
         || AutoReplies.question-open
         || ExchangeSetup.question-open
         || AccountImport.open
@@ -2673,7 +2760,8 @@ export component AppWindow inherits Window {
                 else { root.message_action_for_email(id, action); }
             }
             bulk_message_action(action) => {
-                if action == "delete_permanently" { root.confirm-trash-deletion("bulk", -1); }
+                // A selection past the loaded rows asks with its count instead.
+                if action == "delete_permanently" && !WholeListUi.past-loaded { root.confirm-trash-deletion("bulk", -1); }
                 else { root.bulk_message_action(action); }
             }
             toggle_mail_group(key) => { root.toggle_mail_group(key); }
@@ -2685,6 +2773,7 @@ export component AppWindow inherits Window {
             }
             set_email_checked(id, checked) => { root.set_email_checked(id, checked); }
             set_all_emails_checked(checked) => { root.set_all_emails_checked(checked); }
+            check_email_range(anchor, target, previous) => { root.check_email_range(anchor, target, previous); }
             toggle_mail_label(id, applied) => { root.toggle_mail_label(id, applied); }
             save_mail_label(id, account-id, name, color, global, parent-id) => {
                 root.save_mail_label(id, account-id, name, color, global, parent-id);
@@ -2776,6 +2865,7 @@ export component AppWindow inherits Window {
             answer-event(event-id, response, occurrence) => { root.calendar-answer-event(event-id, response, occurrence); }
             reveal-event: root.calendar-reveal-event;
             reveal-request: root.calendar-reveal-request;
+            editor-open: root.calendar-editor-shown;
             open-link(url) => { root.open_email_link(url); }
         }
         }
@@ -3206,6 +3296,7 @@ export component AppWindow inherits Window {
                 root.add_password_account(protocol, email, username, password, jmap-url, incoming-host, incoming-port, smtp-host, smtp-port);
             }
             add_exchange_oauth_account => { root.add_exchange_oauth_account(); }
+            add_exchange_device_account => { root.add_exchange_device_account(); }
             suggest_account_settings(email) => { root.suggest_account_settings(email); }
             start_oauth(provider) => { root.start_oauth(provider); }
             reauth_account(account-id) => { root.reauth_account(account-id); }
@@ -3453,6 +3544,28 @@ export component AppWindow inherits Window {
         z: 16000;
     }
 
+    if RemoteImages.choosing : RemoteImageDialog {
+        x: root.content-x;
+        y: root.content-y;
+        width: root.content-width;
+        height: root.content-height;
+        z: 16000;
+    }
+
+    if CompanyDirectory.account-id > 0 : CompanyDirectoryDialog {
+        x: root.content-x;
+        y: root.content-y;
+        width: root.content-width;
+        height: root.content-height;
+        z: 16000;
+        settings: root.active_view == "settings";
+        compact: root.compact-layout;
+        oauth-busy: root.oauth_in_progress;
+        browser-error: root.oauth_browser_error;
+        cancel-sign-in => { root.cancel_oauth(); }
+        copy-link => { root.copy_oauth_authorization_url(); }
+    }
+
     if ContactImport.stage != "" : ContactImportDialog {
         x: root.content-x;
         y: root.content-y;
@@ -3563,6 +3676,65 @@ export component AppWindow inherits Window {
         body-color: root.body-text;
         muted-color: root.muted-text;
         confirmed => { MailRules.confirm-run(); }
+    }
+
+    // An action on a selection past the loaded rows of the mail list says
+    // what it does and to how much mail before it starts (#710).
+    if WholeListUi.asking : ConfirmationDialog {
+        x: root.content-x;
+        y: root.content-y;
+        width: root.content-width;
+        height: root.content-height;
+        z: 16000;
+        open <=> WholeListUi.asking;
+        title: WholeListUi.action == "archive" ? @tr("Archive selected mail?")
+            : WholeListUi.action == "trash" ? @tr("Move selected mail to Trash?")
+            : WholeListUi.action == "spam" ? @tr("Move selected mail to Spam?")
+            : WholeListUi.action == "delete_permanently" ? @tr("Permanently delete selected mail?")
+            : WholeListUi.action == "mark_read" ? @tr("Mark selected mail as read?")
+            : WholeListUi.action == "mark_unread" ? @tr("Mark selected mail as unread?")
+            : WholeListUi.action == "star" ? @tr("Star selected mail?")
+            : WholeListUi.action == "unstar" ? @tr("Remove stars from selected mail?")
+            : WholeListUi.action == "copy" ? @tr("Copy selected mail to {}?", WholeListUi.destination)
+            : WholeListUi.action == "label" ? @tr("Add the label {} to selected mail?", WholeListUi.destination)
+            : @tr("Move selected mail to {}?", WholeListUi.destination);
+        subject: "";
+        description: WholeListUi.narrowed
+            ? WholeListUi.conversations
+                ? @tr("This affects one conversation in this list." | "This affects {} conversations in this list." % WholeListUi.asked-count, Numbers.count(WholeListUi.asked-count))
+                : @tr("This affects one message in this list." | "This affects {} messages in this list." % WholeListUi.asked-count, Numbers.count(WholeListUi.asked-count))
+            : WholeListUi.conversations
+                ? @tr("This affects one conversation in {1}." | "This affects {0} conversations in {1}." % WholeListUi.asked-count, Numbers.count(WholeListUi.asked-count), root.display_scope_title)
+                : @tr("This affects one message in {1}." | "This affects {0} messages in {1}." % WholeListUi.asked-count, Numbers.count(WholeListUi.asked-count), root.display_scope_title);
+        detail: WholeListUi.undoable ? @tr("Undo takes it back.") : @tr("This action cannot be undone.");
+        confirm-label: WholeListUi.action == "archive" ? @tr("Archive")
+            : WholeListUi.action == "trash" ? @tr("Move to trash")
+            : WholeListUi.action == "spam" ? @tr("Move to spam")
+            : WholeListUi.action == "delete_permanently" ? @tr("Delete permanently")
+            : WholeListUi.action == "mark_read" ? @tr("Mark as read")
+            : WholeListUi.action == "mark_unread" ? @tr("Mark as unread")
+            : WholeListUi.action == "star" ? @tr("Star")
+            : WholeListUi.action == "unstar" ? @tr("Remove stars")
+            : WholeListUi.action == "copy" ? @tr("Copy")
+            : WholeListUi.action == "label" ? @tr("Add label")
+            : @tr("Move");
+        destructive: WholeListUi.action == "delete_permanently";
+        icon: WholeListUi.action == "archive" ? Icons.archive
+            : WholeListUi.action == "trash" || WholeListUi.action == "delete_permanently" ? Icons.trash
+            : WholeListUi.action == "spam" ? Icons.alert
+            : WholeListUi.action == "mark_read" ? Icons.mail-open
+            : WholeListUi.action == "mark_unread" ? Icons.mail
+            : WholeListUi.action == "star" || WholeListUi.action == "unstar" ? Icons.star
+            : WholeListUi.action == "copy" ? Icons.copy
+            : WholeListUi.action == "label" ? Icons.tag-filled
+            : Icons.folder-move;
+        surface: root.surface;
+        dialog-border-color: root.border;
+        title-color: root.title-color;
+        body-color: root.body-text;
+        muted-color: root.muted-text;
+        confirmed => { WholeListUi.confirm(); }
+        cancelled => { WholeListUi.cancel(); }
     }
 
     if AutoReplies.question-open : ConfirmationDialog {
@@ -3779,6 +3951,7 @@ export component AppWindow inherits Window {
             root.add_password_account(protocol, email, username, password, jmap-url, incoming-host, incoming-port, smtp-host, smtp-port);
         }
         add-exchange-oauth-account => { root.add_exchange_oauth_account(); }
+        add-exchange-device-account => { root.add_exchange_device_account(); }
         suggest-account-settings(email) => { root.suggest_account_settings(email); }
         start-oauth(provider) => {
             root.connect_calendar_on_add = false;

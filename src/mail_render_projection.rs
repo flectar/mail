@@ -144,6 +144,7 @@ pub(super) fn clear_reader_projection(host: &ReaderRef) {
     let reader = host.email();
     reader.set_available(false);
     reader.set_body_pending(false);
+    reader.set_body_failure("".into());
     reader.set_reader_mode(false);
     reader.set_find_open(false);
     reader.set_find_status("".into());
@@ -160,6 +161,21 @@ pub(super) fn clear_reader_projection(host: &ReaderRef) {
     ui.set_email_links(ModelRc::default());
     ui.set_selected_text("".into());
     ui.set_has_selection(false);
+}
+
+/// Ask again for a body that couldn't be downloaded. The reader shows it
+/// loading until the core's update loads the message again (#1116).
+pub(super) fn retry_body(
+    host: &ReaderRef,
+    core: Option<CoreMailSource>,
+    runtime: &tokio::runtime::Handle,
+    message_id: i32,
+) {
+    let Some(core) = core else {
+        return;
+    };
+    host.email().set_body_failure("".into());
+    runtime.spawn(async move { core.retry_body(i64::from(message_id)).await });
 }
 
 /// A name and address as one mailbox for the clipboard, as a header writes it
@@ -276,6 +292,7 @@ pub(super) fn apply_email(
     host.unsubscribe().set_available(email.can_unsubscribe);
     let block = host.block_sender();
     block.set_available(email.can_block);
+    block.set_offered(email.sender_blocked || !email.in_shared_mailbox);
     block.set_blocked(email.sender_blocked);
     crate::invitation::project(host, &email);
     crate::read_receipts::project(host, &email);
@@ -283,8 +300,10 @@ pub(super) fn apply_email(
     crate::ai_features::project(host, &email);
     let reader = host.email();
     reader.set_body_pending(email.body_pending);
+    reader.set_body_failure(email.body_failure.as_str().into());
     reader.set_authored_text(email.text.clone().unwrap_or_default().into());
     let same_message = reader.get_message_id() == email.id;
+    crate::remote_images::project(host, &email, same_message && !allow_remote_images);
     let mut scroll = if same_message {
         ui.get_email_scroll_y()
     } else {
@@ -337,10 +356,13 @@ pub(super) fn apply_email(
     if same_message && email_renderer.borrow().loaded_key == Some(key) {
         return Ok(());
     }
-    let blocked = renderer::has_remote_images(html) && !allow_remote_images;
-    if same_message && ui.get_remote_images_blocked() != blocked {
+    let blocked = cfg!(feature = "remote-content")
+        && !allow_remote_images
+        && renderer::has_remote_images(html);
+    if same_message && scroll < 0.0 && ui.get_remote_images_blocked() != blocked {
         // The pane measures the banner even while it's hidden, so this is
-        // the room it takes or gives back.
+        // the room it takes or gives back above the text being read. At the
+        // top the sender stays in view, and the text makes the room.
         let banner = ui.get_email_banner_height();
         scroll = (scroll + if blocked { -banner } else { banner }).min(0.0);
     }
@@ -587,11 +609,11 @@ pub(super) fn sync_reader_metadata(host: &ReaderRef, renderer: &Rc<RefCell<GpuEm
 
 #[cfg(test)]
 mod tests {
-    use super::{mailbox_text, release_email_tiles};
+    use super::{GpuEmailRenderer, MailMessage, apply_email, mailbox_text, release_email_tiles};
     use crate::{AppWindow, EmailTile, ReaderRef, ReaderUi};
     use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
     use slint::{ComponentHandle, Model, ModelRc, VecModel};
-    use std::rc::Rc;
+    use std::{cell::RefCell, rc::Rc};
 
     struct Headless(Rc<MinimalSoftwareWindow>);
     impl slint::platform::Platform for Headless {
@@ -621,6 +643,41 @@ mod tests {
 
         assert_eq!(shown.row_count(), 0);
         assert_eq!(ui.get_email_tiles().row_count(), 0);
+    }
+
+    #[test]
+    fn a_body_that_arrives_leaves_the_sender_in_view() {
+        let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+        slint::platform::set_platform(Box::new(Headless(window))).unwrap();
+        let app = AppWindow::new().unwrap();
+        let ui = app.global::<ReaderUi>();
+        ui.set_email_banner_height(64.0);
+        let renderer = Rc::new(RefCell::new(GpuEmailRenderer::default()));
+        let show = |email: &MailMessage, images: bool| {
+            apply_email(
+                &ReaderRef::main(&app),
+                email.clone(),
+                &renderer,
+                false,
+                images,
+            )
+            .unwrap();
+            (ui.get_remote_images_blocked(), ui.get_email_scroll_y())
+        };
+        let mut email = MailMessage {
+            id: 1,
+            preview: "Hello".into(),
+            body_pending: true,
+            ..Default::default()
+        };
+        assert_eq!(show(&email, false), (false, 0.0));
+        email.body_pending = false;
+        email.html = Some("<p>Hello</p><img src='https://images.invalid/a.png'>".into());
+        assert_eq!(show(&email, false), (true, 0.0));
+        // Further down, the text being read keeps its place.
+        ui.set_email_scroll_y(-200.0);
+        assert_eq!(show(&email, true), (false, -136.0));
+        assert_eq!(show(&email, false), (true, -200.0));
     }
 
     #[test]

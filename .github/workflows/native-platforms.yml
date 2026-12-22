@@ -24,9 +24,13 @@ on:
         type: boolean
         default: true
       include_ios:
-        description: Build the unsigned iOS app
+        description: Build the unsigned iOS app (on main, also upload it to TestFlight for internal testers)
         type: boolean
         default: true
+      app_store_archive_run_id:
+        description: "App Store archive run ID: on main, skip the iOS build and sign this earlier run's App Store archive instead"
+        type: string
+        default: ""
   # A pull request builds packages only when it changes how they are built:
   # these are the files the Linux packaging jobs below read. App and
   # dependency changes get packaged by the nightly run on main instead, and
@@ -65,8 +69,9 @@ on:
       - "scripts/stage-pdfium.py"
       - "scripts/test-pdf-preview.py"
       - "scripts/test-rpm.sh"
-  # Packages main every night with the jobs a pull request runs. Off the
-  # hour, when GitHub is least likely to delay or drop a scheduled run.
+  # Packages main every night with the jobs a pull request runs, and runs the
+  # Android emulator tests. Off the hour, when GitHub is least likely to delay
+  # or drop a scheduled run.
   schedule:
     - cron: "43 2 * * *"
   push:
@@ -94,6 +99,16 @@ jobs:
     permissions:
       contents: read
       packages: read
+
+  # A pull request runs these by itself, and only when it changes what they
+  # test (android-tests.yml). Main runs them every night, so a break that gets
+  # past a pull request shows within a day.
+  android-tests:
+    if: github.event_name == 'schedule'
+    name: Nightly Android emulator tests
+    uses: ./.github/workflows/android-tests.yml
+    permissions:
+      contents: read
 
   metadata:
     name: Release preflight
@@ -1329,7 +1344,7 @@ jobs:
   # ios-look, and ios packages what they made.
   ios-app:
     needs: metadata
-    if: github.event_name == 'push' || inputs.include_ios
+    if: github.event_name == 'push' || (inputs.include_ios && inputs.app_store_archive_run_id == '')
     name: iOS app build (arm64)
     runs-on: macos-26
     env:
@@ -1388,7 +1403,7 @@ jobs:
   # (src/system_look.rs).
   ios-look:
     needs: metadata
-    if: github.event_name == 'push' || inputs.include_ios
+    if: github.event_name == 'push' || (inputs.include_ios && inputs.app_store_archive_run_id == '')
     name: iOS Apple-style look (arm64)
     runs-on: macos-26
     env:
@@ -1432,7 +1447,7 @@ jobs:
 
   ios:
     needs: [metadata, ios-app, ios-look]
-    if: github.event_name == 'push' || inputs.include_ios
+    if: github.event_name == 'push' || (inputs.include_ios && inputs.app_store_archive_run_id == '')
     name: iOS app (arm64, unsigned)
     runs-on: macos-26
     env:
@@ -1459,6 +1474,153 @@ jobs:
           name: flectar-mail-ios-arm64
           path: target/ios/flectar-mail-ios-arm64.ipa
           if-no-files-found: error
+      # The same app, unsigned, for ios-app-store to sign. Its name keeps it
+      # out of the release's flectar-mail-* downloads.
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: ios-app-store-archive
+          path: target/ios/flectar-mail-ios-archive.zip
+          if-no-files-found: error
+          # As long as GitHub allows re-runs, and as long as a later dispatch
+          # may sign it again (app_store_archive_run_id).
+          retention-days: 30
+
+  ios-app-store:
+    needs: [metadata, ios]
+    # Release tags, and runs dispatched on the default branch with iOS
+    # included, whose uploads reach internal testers only. The environment
+    # admits no other ref. The release doesn't wait for this job: a failed
+    # upload is retried with "Re-run failed jobs", which keeps the archive.
+    # A dispatch with app_store_archive_run_id skips the iOS build and signs
+    # that earlier run's archive with this commit's scripts, so a fix to the
+    # signing path doesn't cost another build.
+    if: >-
+      !cancelled() && (
+      (github.event_name == 'push' && github.ref_type == 'tag' && needs.ios.result == 'success') ||
+      (github.event_name == 'workflow_dispatch' &&
+      github.ref == format('refs/heads/{0}', github.event.repository.default_branch) &&
+      (needs.ios.result == 'success' || (needs.ios.result == 'skipped' && inputs.app_store_archive_run_id != ''))))
+    name: iOS App Store upload
+    # GitHub-hosted only: a self-hosted machine would keep what a signing job
+    # leaves behind. Xcode 26.6, which the iOS build must use too:
+    # prepare-archive refuses an archive from an Xcode older than 26.
+    runs-on: macos-26
+    permissions:
+      contents: read
+      # Only to read and download an earlier run's archive.
+      actions: read
+    # The certificate, profile and upload key are secrets of this environment
+    # alone. The job compiles nothing and never runs the app: it signs the
+    # archive the ios job packaged and uploads it (docs/ios-app-store.md).
+    environment: app-store-release
+    timeout-minutes: 60
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        if: inputs.app_store_archive_run_id == ''
+        with:
+          name: ios-app-store-archive
+          path: target/ios-archive
+      # Only an archive that this workflow, in this repository, built from a
+      # dispatch on the default branch or a push of a v* tag, and only from a
+      # commit the default branch contains. The commit is what counts: a
+      # dispatch on a tag named like the default branch reports that name.
+      - name: Check the earlier run
+        if: inputs.app_store_archive_run_id != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ inputs.app_store_archive_run_id }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          if [[ ! "$RUN_ID" =~ ^[0-9]+$ ]]; then
+            echo "::error::The archive run ID must be a number."
+            exit 1
+          fi
+          IFS=$'\t' read -r path event branch repository sha < <(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID" \
+            --jq '[.path, .event, .head_branch, .head_repository.full_name, .head_sha] | @tsv')
+          if [[ "$path" != .github/workflows/native-platforms.yml || "$repository" != "$GITHUB_REPOSITORY" ]] ||
+            ! { [[ "$event" == workflow_dispatch && "$branch" == "$DEFAULT_BRANCH" ]] ||
+                [[ "$event" == push && "$branch" == v* ]]; }; then
+            echo "::error::Run $RUN_ID is $event of $path on $branch in $repository, not this workflow on $DEFAULT_BRANCH or a release tag."
+            exit 1
+          fi
+          # sha...default is "identical" or "ahead" when the default branch
+          # contains the commit, "diverged" or "behind" otherwise, and an
+          # unknown commit gives an error.
+          if [[ ! "$sha" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::Run $RUN_ID has no commit SHA."
+            exit 1
+          fi
+          status="$(gh api "repos/$GITHUB_REPOSITORY/compare/$sha...$DEFAULT_BRANCH" --jq .status)" || status=""
+          if [[ "$status" != identical && "$status" != ahead ]]; then
+            echo "::error::Run $RUN_ID built $sha, which $DEFAULT_BRANCH does not contain (${status:-no comparison})."
+            exit 1
+          fi
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        if: inputs.app_store_archive_run_id != ''
+        with:
+          name: ios-app-store-archive
+          path: target/ios-archive
+          run-id: ${{ inputs.app_store_archive_run_id }}
+          github-token: ${{ github.token }}
+
+      - name: Sign for the App Store and upload
+        id: upload
+        env:
+          FLECTAR_APP_STORE_CERTIFICATE_BASE64: ${{ secrets.FLECTAR_APP_STORE_CERTIFICATE_BASE64 }}
+          FLECTAR_APP_STORE_CERTIFICATE_PASSWORD: ${{ secrets.FLECTAR_APP_STORE_CERTIFICATE_PASSWORD }}
+          FLECTAR_APP_STORE_PROFILE_BASE64: ${{ secrets.FLECTAR_APP_STORE_PROFILE_BASE64 }}
+          FLECTAR_APP_STORE_API_KEY_ID: ${{ secrets.FLECTAR_APP_STORE_API_KEY_ID }}
+          FLECTAR_APP_STORE_API_ISSUER_ID: ${{ secrets.FLECTAR_APP_STORE_API_ISSUER_ID }}
+          FLECTAR_APP_STORE_API_KEY_BASE64: ${{ secrets.FLECTAR_APP_STORE_API_KEY_BASE64 }}
+          # Not secret, and a repository variable: the certificate and profile
+          # must belong to this team, and once it is set a run whose
+          # environment lost its secrets fails instead of skipping the upload.
+          FLECTAR_APP_STORE_TEAM_ID: ${{ vars.FLECTAR_APP_STORE_TEAM_ID }}
+          # Test uploads from main stay with internal testers.
+          FLECTAR_APP_STORE_INTERNAL_ONLY: ${{ github.event_name != 'push' }}
+          RELEASE_VERSION: ${{ needs.metadata.outputs.version }}
+        run: |
+          names=(FLECTAR_APP_STORE_CERTIFICATE_BASE64 FLECTAR_APP_STORE_CERTIFICATE_PASSWORD
+            FLECTAR_APP_STORE_PROFILE_BASE64 FLECTAR_APP_STORE_API_KEY_ID
+            FLECTAR_APP_STORE_API_ISSUER_ID FLECTAR_APP_STORE_API_KEY_BASE64 FLECTAR_APP_STORE_TEAM_ID)
+          missing=()
+          for name in "${names[@]}"; do
+            if [[ -z "${!name}" ]]; then missing+=("$name"); fi
+          done
+          if [[ ${#missing[@]} -eq ${#names[@]} ]]; then
+            echo "::notice title=No App Store upload::The app-store-release environment has no App Store credentials; docs/ios-app-store.md sets them up."
+            echo "uploaded=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if [[ ${#missing[@]} -gt 0 ]]; then
+            echo "::error title=Incomplete App Store setup::Missing in the app-store-release environment: ${missing[*]}"
+            exit 1
+          fi
+          build="$(python3 -I scripts/ios-app-store.py build-number "$RELEASE_VERSION" \
+            "$GITHUB_RUN_NUMBER" "$GITHUB_RUN_ATTEMPT")"
+          bash scripts/upload-ios-app-store.sh target/ios-archive/flectar-mail-ios-archive.zip \
+            target/ios-app-store "$build"
+          echo "uploaded=true" >> "$GITHUB_OUTPUT"
+          {
+            echo "### App Store Connect"
+            cat target/ios-app-store/app-store-upload.txt
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      # The IPA from the checked export, for checking; the upload is a second
+      # export of the same archive with the same options. Not a release
+      # download.
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: steps.upload.outputs.uploaded == 'true'
+        with:
+          name: ios-app-store-upload
+          path: target/ios-app-store
+          if-no-files-found: error
+          retention-days: 14
 
   release:
     name: Publish GitHub Release

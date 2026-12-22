@@ -78,6 +78,9 @@ static LOOKS_SERVED: LazyLock<watch::Sender<u64>> = LazyLock::new(|| watch::Send
 /// The system's alarm may be gone or wrong: the next pass sets it again,
 /// even for the time it was set for.
 static ALARM_LOST: AtomicBool = AtomicBool::new(false);
+/// Whether a dispatcher raises reminders in this process, which the
+/// calendars' sync in a check in the background is for.
+static RAISING: AtomicBool = AtomicBool::new(false);
 
 /// Look at the reminders again now, as after accounts were removed, which
 /// tells no event of its own.
@@ -111,6 +114,10 @@ pub(super) async fn look_now() {
 /// after. The answers to reminders go to the calendars' servers in the sync.
 #[cfg_attr(not(background_checks), allow(dead_code))]
 pub(super) async fn sync_calendars(core: &Core) {
+    // A host that shows no reminders runs no dispatcher to look.
+    if !RAISING.load(Ordering::Acquire) {
+        return;
+    }
     if tokio::time::timeout(SYNC_LIMIT, core.sync_calendars_now())
         .await
         .is_err()
@@ -129,6 +136,7 @@ pub(super) fn spawn(
     host: std::sync::Arc<dyn NotificationHost>,
     window: impl Window + Send + Sync + 'static,
 ) {
+    RAISING.store(true, Ordering::Release);
     let mut events = core.bus.subscribe();
     runtime.spawn(async move {
         let mut told = None;

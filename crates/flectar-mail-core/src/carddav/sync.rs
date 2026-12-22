@@ -527,7 +527,9 @@ async fn sync_addressbook(
                         "sync-collection {href}: HTTP {}",
                         item.status
                     )));
-                } else {
+                } else if href.trim_end_matches('/') != collection_href.trim_end_matches('/') {
+                    // iCloud lists the collection too, without its slash,
+                    // and refuses a multiget that asks for it.
                     let etag = required_etag(&href, item.etag.as_deref())?;
                     remote.push((href, Some(etag)));
                 }
@@ -902,6 +904,51 @@ END:VCARD</c:address-data></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:props
             .await
             .unwrap();
         assert_eq!(token.as_deref(), Some("urn:sync:after"));
+    }
+
+    /// iCloud's answer to the first sync-collection starts with the address
+    /// book itself, its address without the slash.
+    #[tokio::test]
+    async fn a_listed_address_book_is_not_asked_for_as_a_contact() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Db::open(&dir.path().join("mail.db")).unwrap();
+        let book = "https://p52-contacts.icloud.com/123/carddavhome/card/";
+        db.write(move |conn| {
+            crate::db::testutil::seed_account(conn);
+            repo::carddav::upsert_addressbook(conn, 1, book, None, false)?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+        let state = r#"<multistatus xmlns="DAV:"><response><href>/123/carddavhome/card/</href><propstat><prop><sync-token>before</sync-token></prop><status>HTTP/1.1 200 OK</status></propstat></response></multistatus>"#;
+        let changes = r#"<multistatus xmlns="DAV:"><response><href>/123/carddavhome/card</href><propstat><prop><getetag>"book"</getetag></prop><status>HTTP/1.1 200 OK</status></propstat></response><response><href>/123/carddavhome/card/ada.vcf</href><propstat><prop><getetag>"1"</getetag></prop><status>HTTP/1.1 200 OK</status></propstat></response><sync-token>after</sync-token></multistatus>"#;
+        let card = r#"<multistatus xmlns="DAV:"><response><href>/123/carddavhome/card/ada.vcf</href><propstat><prop><getetag>"1"</getetag><address-data xmlns="urn:ietf:params:xml:ns:carddav">BEGIN:VCARD
+VERSION:3.0
+UID:ada
+N:;;;;
+FN:Ada
+END:VCARD</address-data></prop><status>HTTP/1.1 200 OK</status></propstat></response></multistatus>"#;
+        let transport = MockTransport::new(vec![dav(state), dav(changes), dav(card)]);
+        sync_account(&db, &EventBus::new(), &transport, 1)
+            .await
+            .unwrap();
+        {
+            let seen = transport.seen.lock().unwrap();
+            let multiget = seen[2].4.as_deref().unwrap();
+            assert!(multiget.contains("<d:href>/123/carddavhome/card/ada.vcf</d:href>"));
+            assert_eq!(multiget.matches("<d:href>").count(), 1);
+        }
+        let (stored, (_, token)) = db
+            .read(|conn| {
+                Ok((
+                    repo::carddav::object_etags(conn, 1)?,
+                    repo::carddav::sync_state(conn, 1)?,
+                ))
+            })
+            .await
+            .unwrap();
+        assert_eq!(stored.len(), 1);
+        assert_eq!(token.as_deref(), Some("after"));
     }
 
     #[tokio::test]

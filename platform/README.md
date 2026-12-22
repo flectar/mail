@@ -26,9 +26,10 @@ these aliases with [`cfg_aliases`](https://crates.io/crates/cfg_aliases):
 | `linux_desktop` | A Linux desktop session (portals, X11/Wayland, Secret Service). Excludes OpenHarmony, which also reports `target_os = "linux"`. |
 | `glibc` | Linux with the GNU C library. |
 | `user_notifications` | New-mail notifications through Apple's User Notifications framework (macOS, iOS). |
-| `background_checks` | The system suspends the app in the background and wakes it to check for new mail (iOS, Android). |
-| `background_engine` | The system may start the app without its window, for a check for new mail or a button on a notification (Android). |
+| `background_checks` | The system suspends the app in the background and wakes it to check for new mail (iOS, Android, OpenHarmony). |
+| `background_engine` | The system may start the app without its window, for a check for new mail or a button on a notification (Android, OpenHarmony). |
 | `app_executable` | The system starts the app by running the `flectar-mail` binary, `src/desktop.rs` (desktop, iOS). Android and OpenHarmony load the library into a host of their own. |
+| `http_agents` | OpenHarmony: the app serves MCP's Streamable HTTP transport itself, since there is no desktop launcher command for `flectar-mail mcp`. Its module provides `serves_agents()`, which the host sets with `configure_agents`, and the app offers agents only where it's true: on 2-in-1 devices, where an agent's app can work beside Flectar Mail. |
 | `system_symbols` | The build's look shows the system's own symbols as its icons: the Apple-style look, `look-apple`, on macOS and iOS. |
 | `system_material` | The build's look stands on a material the system draws behind the window: the Windows-style look, `look-windows`, on Windows. |
 | `look_flectar` | The build's look is Flectar Mail's own, `ui/looks/flectar`: no `look-*` feature names another. |
@@ -100,9 +101,13 @@ provides these crate-internal items, which shared code calls without a `cfg`:
 | `lower_current_thread_priority()` | Run the PDF worker thread at background priority. |
 | `install_preview_lifecycle()` | Register for background/memory-pressure notifications, which must call `flectar_mail::suspend_file_preview()`. |
 | `NAME` | The platform's name, which Settings uses to describe where the app icon appears. |
-| `SWITCHES_APP_ICON` | Whether apps may switch their home screen icon. Settings offers the choice only where they may. |
-| `show_app_icon(icon)` | Show the app icon chosen in Settings on the home screen. Android forwards it to the bridge its host registers with `configure_launcher_icon`; iOS switches to the alternate icon sets declared in `platform/ios/project.yml`. |
+| `switches_app_icon()` | Whether apps may switch their home screen icon. Settings offers the choice only where they may. OpenHarmony says so once its host supplies `configure_app_icon`, which it does from API 26. |
+| `show_app_icon(icon)` | Show the app icon chosen in Settings on the home screen. Android forwards it to the bridge its host registers with `configure_launcher_icon`; iOS switches to the alternate icon sets declared in `platform/ios/project.yml`; OpenHarmony forwards it to `configure_app_icon` and `bundleManager.setAlternateIcon`. |
 | `email_fonts()` | Platform font directory and fallback policy for the email (Blitz/Parley) renderer and the composer on hosts without Fontconfig; `None` when the fontique system backend provides the fonts. The OpenHarmony host supplies its backend's policy with `configure_email_fonts`. |
+| `bundled_chinese_font()` | File of the Chinese font the package brings, which the UI, mail and the composer fall back to where the system has none the app can read. Only iOS has one. |
+| `composer_fonts()` | The font files the composer loads on a phone and the families that draw each script there; `None` where the composer finds the fonts itself or reads the directory `email_fonts()` names. Android names its font folder, iOS its bundled Chinese font and a few of the system's. |
+| `lists_installed_fonts()` | Whether Settings and the composer offer the device's installed font families by name: true on desktop and the OpenHarmony 2in1 form factor, false on phones and tablets. OpenHarmony sets it with `configure_installed_fonts`. |
+| `CHECKS_SPELLING` / `spell_checker()` | Whether the app checks spelling itself on this host and the checker it uses. OpenHarmony checks with the Hunspell dictionary it bundles, and its host says with `configure_spelling` where to unpack it and keep added words; Android uses its system spelling host; iOS uses UITextChecker. |
 | `clipboard_html()` | The HTML on the clipboard, which a formatted paste in the composer uses. It is called only when the user pastes, and returns `None` where the host has no reader, so the paste is plain text. The OpenHarmony host supplies its reader with `configure_clipboard_html`, which leaves out HTML longer than `platform::MAX_CLIPBOARD_HTML_BYTES`, since a paste doesn't use it. |
 
 Hosts that launch through `src/desktop.rs` (`app_executable`: desktop and
@@ -117,6 +122,10 @@ engine apart from the window's (`background_checks` without
 `background_engine`: iOS), provides `platform::in_background()`: whether the
 app runs with nobody to see its window. The guard of a start in the system's
 look asks it as the event loop starts (`src/system_look.rs`).
+
+Hosts that receive mail links on another thread can pass them to
+`flectar_mail::open_external_links`; links wait until the app and its
+composers are ready.
 
 `DocumentProvider::export()` receives files from two app-private places:
 generated files below the cache directory, and database snapshots, which are
@@ -168,6 +177,14 @@ list in `.github/workflows/apple-lints.yml` says exactly which. Main lints them
 after every merge and release tags before they build, so a break that gets
 past a pull request shows on main and is fixed there. To lint them on a branch,
 run the Apple lints workflow on it by hand.
+
+Android's instrumented tests run its Rust library's Java callbacks on an
+emulator. A pull request runs them when it changes the Android host or the
+Android-specific Rust code those tests reach, as the paths list in
+`.github/workflows/android-tests.yml` says, with debug builds of the app's
+libraries for the emulator's x86_64, made by the release builds' own script,
+on the app's target API level. Main runs them every
+night, and release builds run them on the signed arm64 library.
 
 New platforms start at tier 3. A maintainer may promote a platform once it has
 been kept green for several releases and has an owner for its release builds.

@@ -30,7 +30,21 @@ archive packaged as `target/ios/flectar-mail-ios-arm64.ipa`, stamped with the
 `Cargo.toml` version. `CFBundleShortVersionString` takes only numbers, so
 prereleases share it, and `CFBundleVersion` follows the Android version
 sequence (`0.1.0-beta.1` is build `1001001`), which AltStore and SideStore
-compare to offer updates.
+compare to offer updates. It also packages the archive itself,
+`flectar-mail-ios-archive.zip`, which a separate job signs for the App Store
+and uploads to TestFlight without building again
+([iOS App Store and TestFlight](../../docs/ios-app-store.md)). That archive
+is unsigned and declares no entitlements, and the signed app gets them from
+the App Store profile, so adding a capability (push notifications, App Groups,
+associated domains and the like) needs the signing path checked again.
+
+Each build writes a dSYM with the names of the app's functions and then
+strips the binary (`scripts/split-ios-symbols.sh`), so a crash report shows
+which functions ran but no files or lines. `rustfilt` makes the names
+readable. On a Mac with memory to spare,
+`CARGO_PROFILE_RELEASE_DEBUG=line-tables-only` adds files, lines and inlined
+functions. GitHub's Macs would take hours longer for them, and a job there is
+stopped at 6 hours.
 
 ## The Apple-style look
 

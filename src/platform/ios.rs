@@ -1,11 +1,13 @@
 //! iOS integration. The Objective-C bridges in platform/ios are compiled by
 //! build.rs; this module owns their Rust side.
 mod documents;
+mod fonts;
 mod oauth;
 mod qr_scanner;
 mod security;
 mod spelling;
 
+pub(crate) use fonts::bundled_chinese_font;
 pub(crate) use spelling::spell_checker;
 
 use flectar_mail_core::models::AppIcon;
@@ -277,7 +279,9 @@ pub(crate) fn install_preview_lifecycle() {
 }
 
 /// iOS apps may switch to alternate icons, so Settings offers the choice.
-pub(crate) const SWITCHES_APP_ICON: bool = true;
+pub(crate) fn switches_app_icon() -> bool {
+    true
+}
 
 /// Show the alternate icon set declared in project.yml, or the primary icon.
 pub(crate) fn show_app_icon(icon: AppIcon) {
@@ -297,6 +301,15 @@ pub(crate) fn show_app_icon(icon: AppIcon) {
 /// iOS reaches system fonts through the fontique system backend.
 pub(crate) fn email_fonts() -> Option<&'static super::EmailFonts> {
     None
+}
+
+pub(crate) fn composer_fonts() -> Option<&'static super::ComposerFonts> {
+    Some(&fonts::COMPOSER_FONTS)
+}
+
+/// The composer reads a few of iOS's fonts, only to fall back to them.
+pub(crate) fn lists_installed_fonts() -> bool {
+    false
 }
 
 /// Google sign-in here names its OAuth client by client ID, whatever key

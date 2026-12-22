@@ -23,6 +23,9 @@ import { FileDay, FileWords } from "../file-words.slint";
 
 export struct FileRow {
     identity: string, name: string, size: string, directory: bool,
+    // The bytes `size` writes out, kept to write them again in another
+    // language. Empty for a folder, or a file whose storage doesn't say.
+    bytes: string,
     // Who sent a file from mail, and under which subject.
     detail: string,
     // A stored file says what it is and when it last changed instead, in
@@ -36,7 +39,10 @@ export struct FileRow {
     deletable: bool, shareable: bool, locked: bool, owns-lock: bool,
     created: string, modified: string, accessed: string, executable: bool, subscribed: bool,
 }
-export struct OperationRow {id:string,action:string,state:string,error:string,bytes:string}
+// A change to stored files, as Transfers lists it. `action` and `state` are
+// codes that FileWords puts into words, and `description` names the folder
+// and the file.
+export struct OperationRow {id:string,action:string,description:string,state:string,error:string,bytes:string}
 export global FilesUi {
     in-out property <bool> setup-open: false;
     in-out property <bool> navigation-open: false;
@@ -992,7 +998,7 @@ export component FilesView inherits Rectangle {
             ListView {
                 for operation in FilesUi.operations : VerticalBox {
                     padding: 8px; spacing: 8px;
-                    Text {text:operation.action + " · " + operation.state + (operation.bytes!="" ? " · " + operation.bytes : "");color:AppTheme.heading;wrap:word-wrap;}
+                    Text {text:FileWords.operation-line(operation.id, operation.action, operation.description, operation.state, operation.bytes);color:AppTheme.heading;wrap:word-wrap;}
                     Text {text:operation.error;wrap:word-wrap;color:AppTheme.secondary;}
                     HorizontalBox {
                         if operation.state=="queued" : Button {text:@tr("Resume");enabled:!FilesUi.busy;clicked=>{FilesUi.command("retry-operation",operation.id,"");}}

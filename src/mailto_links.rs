@@ -99,6 +99,13 @@ thread_local! {
     static LINKS: RefCell<Links> = RefCell::default();
 }
 
+/// Open mailto links that a host receives on another thread, such as from an
+/// OpenHarmony Want. They wait for the window, then open as `open` opens
+/// them, with its notices for links that are too many or too long.
+pub fn open_external_links(uris: impl IntoIterator<Item = String>) {
+    crate::notifications::open_mail_links(uris.into_iter().collect());
+}
+
 /// Connect the composers. Links received before this wait for them.
 pub(super) fn install(app: &AppWindow, composers: Rc<composer::Composers>) {
     LINKS.with(|links| links.borrow_mut().composers = Some(composers));
@@ -124,8 +131,8 @@ pub(super) fn receive_from_macos(app: &AppWindow) {
 }
 
 /// Open mailto links in the composer as soon as it can take them. `source`
-/// says how they arrived ("message", "launch", "forwarded" or
-/// "apple-event") for the diagnostic line.
+/// says how they arrived ("message", "launch", "forwarded", "apple-event" or
+/// "host") for the diagnostic line.
 pub(super) fn open<S: AsRef<str>>(
     app: &AppWindow,
     source: &'static str,

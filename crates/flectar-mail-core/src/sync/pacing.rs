@@ -362,6 +362,13 @@ impl AccountPace {
         state.pause = None;
     }
 
+    /// The server answered a request of the account: when it next asks to
+    /// wait, the wait starts over from the first. A wait it asked for
+    /// meanwhile, of the account's other tasks, goes on.
+    pub(crate) fn answered(&self) {
+        lock(&self.state).limits.reset();
+    }
+
     /// The wait the server asked for, while it lasts.
     pub(crate) fn paused(&self) -> Option<Pause> {
         let mut state = lock(&self.state);

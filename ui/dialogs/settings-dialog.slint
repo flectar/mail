@@ -1,5 +1,6 @@
 import { AccountMailPreferences, AccountMailSection } from "../components/account-mail-preferences.slint";
 import { Tabs } from "../components/tabs.slint";
+import { CompanyDirectory } from "../company-directory.slint";
 import { LargeFilesCard } from "../link-services.slint";
 import { TranslationPage } from "../translation.slint";
 import { AiPage } from "../ai.slint";
@@ -29,6 +30,7 @@ import { AccountStatusText } from "../components/account-status.slint";
 import { ReadReceipts } from "../read-receipts.slint";
 import { Avatar } from "../components/avatar.slint";
 import { CertificateExceptionList, CertificateTrust, CertificateTrustPanel } from "../certificate-trust.slint";
+import { OlderEncryption, OlderEncryptionList, OlderEncryptionPanel } from "../older-encryption.slint";
 import { Button } from "../components/button.slint";
 import { ConfirmationDialog } from "../components/confirmation-dialog.slint";
 import { IconButton, LineEdit, RadioButton, Switch } from "../components/controls.slint";
@@ -62,6 +64,7 @@ import { TabSwitcherButton } from "../components/tab-overview.slint";
 import { LocalMailUi } from "../local-mail.slint";
 import { Numbers } from "../numbers.slint";
 import { BlockSender } from "../block-sender.slint";
+import { RemoteImages, RemoteImageSettings } from "../remote-images.slint";
 import { MailRules } from "../rules.slint";
 import { RuleEditor } from "../components/rule-editor.slint";
 import { Badge } from "../components/badge.slint";
@@ -123,6 +126,7 @@ component SettingsPageTitle inherits Text {
     font-weight: SettingsMetrics.page-title-weight;
     letter-spacing: SettingsMetrics.page-title-tracking;
     vertical-alignment: center;
+    wrap: word-wrap;
 }
 
 component WorkspaceLayoutChoice inherits FocusVisibleScope {
@@ -819,6 +823,8 @@ export component SettingsDialog inherits Rectangle {
     // Adds the Exchange account at the form's address, which signs in
     // through its organization's sign-in page (#809).
     callback add_exchange_oauth_account();
+    // Or as the account this computer holds a Kerberos sign-in for.
+    callback add_exchange_device_account();
     callback suggest_account_settings(string);
     callback start_oauth(string);
     callback reauth_account(int);
@@ -949,6 +955,7 @@ export component SettingsDialog inherits Rectangle {
         || root.sync-remove-confirmation
         || root.shortcut-action != ""
         || root.reset-shortcuts-confirmation
+        || RemoteImages.clearing
         || root.oauth-setup-open;
     out property <DialogArea> dialog-area: {
         open: root.dialog-open,
@@ -1041,9 +1048,10 @@ export component SettingsDialog inherits Rectangle {
         && root.compose_font != "monospace";
     private property <bool> choosing-installed-font: false;
     private property <bool> font-picker-open: false;
-    private property <int> compose-font-index: root.compose_font == "serif" ? 1
+    private property <int> compose-font-index: root.choosing-installed-font ? 3
+        : root.compose_font == "serif" ? 1
         : root.compose_font == "monospace" ? 2
-        : root.compose-font-named || root.choosing-installed-font ? 3 : 0;
+        : root.compose-font-named ? 3 : 0;
     private property <[string]> compose-size-options: [
         @tr("text size" => "Small"),
         @tr("text size" => "Normal"),
@@ -1143,6 +1151,8 @@ export component SettingsDialog inherits Rectangle {
             : SystemNotifications.background-checks == "low-power"
             ? @tr("Battery Saver pauses checking for new mail while Flectar Mail is in the background.")
             : @tr("Flectar Mail checks for new mail about every 15 minutes in the background, and less often while your phone is idle."))
+        : AppIcon.platform == "ohos"
+        ? @tr("The system decides how often Flectar Mail checks for new mail in the background, depending on how much you use it.")
         : SystemNotifications.background-checks == "off"
         ? @tr("Background App Refresh is off for Flectar Mail, so new mail shows up only while the app is open.")
         : SystemNotifications.background-checks == "low-power"
@@ -1205,7 +1215,8 @@ export component SettingsDialog inherits Rectangle {
                 + " " + @tr("Show messages as") + " " + @tr("Plain text in a fixed-width font") + " " + @tr("Read receipts")
                 + " " + @tr("mark read opened delay receipts")
             : card == 6 ? @tr("Calendar") + " " + @tr("Add invitations to my calendar")
-            : card == 7 ? @tr("Remote images")
+            : card == 7 ? @tr("Remote images") + " " + @tr("Load images from all senders")
+                + " " + @tr("allowed senders domains exceptions tracking pixels")
             : card == 8 ? @tr("Links") + " " + @tr("Remove tracking from links") + " " + @tr("links tracking utm clicks")
             : card == 9 ? @tr("Send new messages from") + " " + @tr("Font") + " " + @tr("Text size")
                 + (InstalledFonts.offered ? " " + @tr("Installed font") : "")
@@ -1279,7 +1290,7 @@ export component SettingsDialog inherits Rectangle {
         if section == "Agents" && !AgentAccess.available { return false; }
         if root.settings-search-query == "" { return true; }
         let terms = section == "General"
-            ? @tr("general theme appearance palette app icon dock taskbar launcher language time clock 12-hour 24-hour workspace layout window frameless title bar renderer privacy remote images sync group messages date inbox tray background startup sign in login download location folder attachments save tabs conversations threads reduce motion animation accessibility text size font")
+            ? @tr("general theme appearance palette app icon dock taskbar launcher language time clock 12-hour 24-hour workspace layout window frameless title bar renderer privacy remote images allowed senders domains exceptions sync group messages date inbox tray background startup sign in login download location folder attachments save tabs conversations threads reduce motion animation accessibility text size font")
                 + " " + root.general-tab-labels[0] + " " + root.general-tab-labels[1]
                 + " " + root.general-tab-labels[2] + " " + root.general-tab-labels[3]
                 + " " + root.general-card-terms(0) + " " + root.general-card-terms(1) + " " + root.general-card-terms(2)
@@ -1499,7 +1510,10 @@ export component SettingsDialog inherits Rectangle {
     // A new Exchange account can sign in through its organization's sign-in
     // page instead of with a password, which takes the address alone.
     private property <bool> account_offers_organization_sign_in: !root.account_editing && root.account_protocol == "exchange";
-    private property <bool> organization_sign_in_ready: root.account_email != "" && AccountDiscovery.ready;
+    // Or as the account this computer holds a Kerberos sign-in for, when it
+    // holds one. Both take the address alone.
+    private property <bool> account_offers_device_sign_in: root.account_offers_organization_sign_in && ExchangeSetup.device-account != "";
+    private property <bool> ready_without_password: root.account_email != "" && AccountDiscovery.ready;
     private property <bool> account_form_valid: root.account_email != ""
         && (root.account_password != "" || root.keeps_account_password)
         && AccountDiscovery.ready
@@ -1509,9 +1523,10 @@ export component SettingsDialog inherits Rectangle {
             && (!root.account_sends_mail || (root.smtp_host != "" && root.smtp_port != ""))));
 
     // Accounts that sign in with a password edit it with their servers. The
-    // others sign in again in the browser.
+    // others sign in again in the browser, or with the Kerberos sign-in this
+    // computer holds.
     pure function edits-password(account: AccountRow) -> bool {
-        return account.provider == "generic" && !account.organization_sign_in;
+        return account.provider == "generic" && !account.organization_sign_in && !account.device_sign_in;
     }
 
     function edit-account(account: AccountRow) {
@@ -1532,6 +1547,8 @@ export component SettingsDialog inherits Rectangle {
             root.trusted_certificate_pem = account.trusted_certificate_pem;
             CertificateTrust.exceptions = account.certificate_exceptions;
             CertificateTrust.pending = false;
+            OlderEncryption.servers = account.dhe_servers;
+            OlderEncryption.pending = false;
             root.incoming_host = account.incoming_host;
             root.incoming_port = account.incoming_port;
             root.smtp_host = account.smtp_host;
@@ -1550,7 +1567,9 @@ export component SettingsDialog inherits Rectangle {
                 || account.smtp_login != "automatic"
                 || account.smtp_username != "";
             root.account_password = "";
-            root.keeps_account_password = account.status != "needs_reauth";
+            // One that signed in as this computer's account has no password
+            // to keep: the one entered becomes its sign-in.
+            root.keeps_account_password = account.status != "needs_reauth" && !account.device_account;
             root.account_editing = true;
             root.show_account_status = false;
             root.account_form_open = true;
@@ -1590,6 +1609,9 @@ export component SettingsDialog inherits Rectangle {
         root.account_protocol = protocol;
         // Settings found for the address may list this protocol's server.
         root.suggest-servers(root.account_email);
+        if protocol == "exchange" {
+            ExchangeSetup.look-for-device-account();
+        }
     }
 
     function open_new_mail_account() {
@@ -1608,6 +1630,8 @@ export component SettingsDialog inherits Rectangle {
         root.trusted_certificate_pem = "";
         CertificateTrust.exceptions = [];
         CertificateTrust.pending = false;
+        OlderEncryption.servers = [];
+        OlderEncryption.pending = false;
         root.incoming_host = "";
         root.incoming_port = "993";
         root.smtp_host = "";
@@ -1801,7 +1825,8 @@ export component SettingsDialog inherits Rectangle {
         || root.sync-delete-confirmation
         || root.sync-remove-confirmation
         || root.shortcut-action != ""
-        || root.reset-shortcuts-confirmation;
+        || root.reset-shortcuts-confirmation
+        || RemoteImages.clearing;
     // A form, picker or confirmation open over the settings page. Escape
     // closes that first, and never closes Settings behind it. Back closes
     // each one too, in `changed back-presses` below, so a new one needs its
@@ -1849,7 +1874,7 @@ export component SettingsDialog inherits Rectangle {
     // Back closes what Escape would, one at a time, before it leaves
     // Settings. The app takes that step while the page reports something
     // open over it, and counts each press here.
-    out property <bool> overlay-shown: root.overlay-open;
+    out property <bool> overlay-shown: root.overlay-open || RemoteImages.preview.length > 0;
     in property <int> back-presses;
     changed back-presses => {
         // The questions close first, and the forms and pickers from the one
@@ -1896,8 +1921,12 @@ export component SettingsDialog inherits Rectangle {
         } else if root.oauth-setup-open {
             // Keys being saved keep it open, as they do for Escape.
             if !root.oauth_settings_saving { root.oauth-setup-open = false; }
-        } else {
+        } else if root.compact-nav-open {
             root.compact-nav-open = false;
+        } else {
+            // Allowed senders read from a file wait for their review, in the
+            // page itself and so under everything above.
+            RemoteImages.finish-import(false);
         }
     }
 
@@ -1919,6 +1948,10 @@ export component SettingsDialog inherits Rectangle {
                 && !event.modifiers.meta && !event.modifiers.shift {
                 if root.compact-nav-open {
                     root.compact-nav-open = false;
+                    return accept;
+                }
+                if !root.overlay-open && RemoteImages.preview.length > 0 {
+                    RemoteImages.finish-import(false);
                     return accept;
                 }
                 if !root.overlay-open {
@@ -2437,7 +2470,7 @@ export component SettingsDialog inherits Rectangle {
                                         SettingsSelectRow {
                                             compact: root.compact;
                                             title: @tr("Read receipts");
-                                            description: @tr("When a sender asks to be notified that you read their message. Always send still asks when a request looks unusual.");
+                                            description: @tr("When a sender asks to be notified that you read their message. Always send still asks when a request looks unusual or the sender can't be confirmed.");
                                             choices: root.read-receipt-options;
                                             selected-index: root.read-receipt-index;
                                             title-color: root.body-text;
@@ -2463,7 +2496,7 @@ export component SettingsDialog inherits Rectangle {
                                         SettingsSelectRow {
                                             compact: root.compact;
                                             title: @tr("Add invitations to my calendar");
-                                            description: @tr("People you know are those you've emailed or saved as contacts.");
+                                            description: @tr("People you know are those you've emailed or saved as contacts, if Flectar Mail can confirm the sender. That isn't possible in every account.");
                                             choices: [@tr("From everyone"), @tr("Only from people I know"), @tr("Only when I answer")];
                                             selected-index: InvitationSettings.add == "everyone" ? 0
                                                 : InvitationSettings.add == "answered" ? 2 : 1;
@@ -2477,26 +2510,36 @@ export component SettingsDialog inherits Rectangle {
                                 }
 
                                 if root.general-card-shown(7) : CardSurface {
-                                    height: (root.compact ? 54px : 58px) + remote-title.height + remote-description.height + remote-note.height;
+                                    height: self.preferred-height;
                                     fill: root.surface;
                                     edge: root.border-subtle;
-                                    HorizontalBox {
+                                    VerticalBox {
                                         padding-top: 18px;
                                         padding-right: 20px;
                                         padding-bottom: 18px;
                                         padding-left: 20px;
-                                        spacing: 16px;
-                                        VerticalBox {
-                                            spacing: 5px;
-                                            remote-title := Text { height: max(20px, self.preferred-height); text: @tr("Remote images"); color: SettingsMetrics.accent-headings ? AppTheme.accent : root.heading; font-size: TypeScale.subtitle; font-weight: SettingsMetrics.heading-weight; }
-                                            remote-description := Text { height: max(root.compact ? 38px : 17px, self.preferred-height); text: root.remote-images-available ? @tr("Load sender favicons and images embedded in message bodies.") : @tr("Unavailable in this minimal build."); color: root.faint-text; font-size: TypeScale.secondary; wrap: word-wrap; }
-                                            remote-note := Text { height: max(root.compact ? 34px : 17px, self.preferred-height); text: @tr("Off by default to block tracking pixels and minimize memory use."); color: root.faint-text; font-size: TypeScale.caption; wrap: word-wrap; }
+                                        spacing: 7px;
+                                        Text {
+                                            text: @tr("Remote images");
+                                            color: SettingsMetrics.accent-headings ? AppTheme.accent : root.heading;
+                                            font-size: TypeScale.subtitle;
+                                            font-weight: SettingsMetrics.heading-weight;
+                                            wrap: word-wrap;
                                         }
-                                        Rectangle { horizontal-stretch: 1; }
-                                        SettingsSwitch {
+                                        SettingsSwitchRow {
+                                            compact: root.compact;
+                                            title: @tr("Load images from all senders");
+                                            description: !root.remote-images-available ? @tr("Unavailable in this minimal build.")
+                                                : @tr("Includes sender icons and tracking pixels. When off, images load automatically only in mail from your allowed senders.");
                                             enabled: root.remote-images-available;
                                             checked: root.remote-images-enabled;
-                                            toggled => { root.set-remote-images(self.checked); }
+                                            title-color: root.body-text;
+                                            description-color: root.faint-text;
+                                            toggled(checked) => { root.set-remote-images(checked); }
+                                        }
+                                        if root.remote-images-available : RemoteImageSettings {
+                                            compact: root.compact;
+                                            allow-all: root.remote-images-enabled;
                                         }
                                     }
                                 }
@@ -3880,6 +3923,7 @@ export component SettingsDialog inherits Rectangle {
                                 private property <length> shown-end: self.has-shown-folders ? shown-row.y + shown-row.height - self.plain-end : self.kind-end;
                                 private property <length> shared-end: self.has-shared-mailboxes ? shared-row.y + shared-row.height - self.plain-end : self.shown-end;
                                 private property <length> contacts-end: contacts-row.y + contacts-row.height - self.plain-end;
+                                private property <length> directory-end: account.directory_available ? directory-row.y + directory-row.height - self.plain-end : self.contacts-end;
                                 // Where the tabs end, and the settings of the chosen one.
                                 private property <length> tabs-end: account-tabs.y + account-tabs.height;
                                 private property <length> expanded-height: (root.account-tab == 0 ? calendars.y + calendars.height : mail-settings.y + mail-settings.height)
@@ -4114,7 +4158,11 @@ export component SettingsDialog inherits Rectangle {
                                                 compact: root.compact;
                                                 title: @tr("Mail history");
                                                 compact-description-height: 51px;
-                                                description: account.mail_history == "all"
+                                                // A server that announces EXPIRE 0 doesn't let mail stay,
+                                                // so the history can't apply (#1282).
+                                                description: drop-target.has-server-copies && account.server_keeps_mail_days == 0
+                                                    ? @tr("This server doesn't allow leaving mail there, so all of it is downloaded.")
+                                                    : account.mail_history == "all"
                                                     ? @tr("Download the full mailbox. Large accounts can take considerable time and storage.")
                                                     : @tr("How far back to download. Mail already stored on this device is kept.");
                                                 choices: root.mail-history-options;
@@ -4531,9 +4579,44 @@ export component SettingsDialog inherits Rectangle {
                                                     }
                                                 }
                                             }
+                                            directory-row := Rectangle {
+                                                visible: account.directory_available;
+                                                x: drop-target.content-x;
+                                                y: drop-target.contacts-end + drop-target.gap - drop-target.plain-lead;
+                                                width: parent.width - self.x - 16px;
+                                                height: 12px + directory-label.height + directory-description.height;
+                                                directory-label := Text {
+                                                    x: 0px; y: drop-target.plain-top;
+                                                    width: parent.width - directory-button.width - 16px; height: max(20px, self.preferred-height);
+                                                    text: @tr("Company directory");
+                                                    wrap: word-wrap;
+                                                    color: root.body-text;
+                                                    font-size: TypeScale.body;
+                                                    font-weight: 600;
+                                                    vertical-alignment: center;
+                                                }
+                                                directory-description := Text {
+                                                    x: 0px; y: directory-label.y + directory-label.height + 1px;
+                                                    width: directory-label.width; height: max(18px, self.preferred-height);
+                                                    text: account.directory_enabled ? @tr("Search Microsoft 365 in Contacts and when addressing mail.") : @tr("Find people in your Microsoft 365 organization.");
+                                                    color: root.faint-text;
+                                                    font-size: TypeScale.caption;
+                                                    wrap: word-wrap;
+                                                    vertical-alignment: center;
+                                                }
+                                                directory-button := Button {
+                                                    x: parent.width - self.width;
+                                                    y: drop-target.plain-control-y;
+                                                    width: 136px;
+                                                    height: LayoutMetrics.medium-control-height;
+                                                    text: account.directory_enabled ? @tr("Manage…") : @tr("Set up…");
+                                                    accessible-label: @tr("Manage company directory");
+                                                    clicked => { CompanyDirectory.open-for(account.id); }
+                                                }
+                                            }
                                             profile-row := Rectangle {
                                                 x: drop-target.content-x;
-                                                y: drop-target.contacts-end + drop-target.gap - (root.compact ? drop-target.plain-lead : 5px);
+                                                y: drop-target.directory-end + drop-target.gap - (root.compact ? drop-target.plain-lead : 5px);
                                                 width: parent.width - self.x - 16px;
                                                 height: 12px + profile-label.height + profile-description.height;
                                                 background: transparent;
@@ -5800,6 +5883,10 @@ export component SettingsDialog inherits Rectangle {
                 drop-shadow-blur: 24px;
                 drop-shadow-offset-y: 8px;
                 drop-shadow-color: #00000055;
+                // Phone-width dialogs stack the buttons when a label does not
+                // fit in half the row.
+                property <bool> buttons-stacked: root.compact && max(cancel-measure.content-width, save-measure.content-width) * 2 + 8px
+                    > self.width - account-content.padding-left - account-content.padding-right;
 
                 account-focus := FocusScope {
                     key-pressed(event) => {
@@ -5840,9 +5927,14 @@ export component SettingsDialog inherits Rectangle {
                         }
 
                         account-scroll := ScrollView {
-                            // A certificate to decide on shows at the top.
+                            // A certificate or older encryption to decide on
+                            // shows at the top.
                             property <bool> certificate-pending: CertificateTrust.pending;
                             changed certificate-pending => {
+                                self.content-y = 0px;
+                            }
+                            property <bool> older-encryption-pending: OlderEncryption.pending;
+                            changed older-encryption-pending => {
                                 self.content-y = 0px;
                             }
                             vertical-stretch: 1;
@@ -5858,6 +5950,13 @@ export component SettingsDialog inherits Rectangle {
                                     compact: root.compact;
                                     enabled: !root.account_setup_in_progress;
                                     trusted => {
+                                        root.add_password_account(root.account_protocol, root.account_email, root.account_username, root.account_password, root.jmap_url, root.incoming_host, root.incoming_port, root.smtp_host, root.smtp_port);
+                                    }
+                                }
+                                if root.show_account_status && OlderEncryption.pending : OlderEncryptionPanel {
+                                    compact: root.compact;
+                                    enabled: !root.account_setup_in_progress;
+                                    allowed => {
                                         root.add_password_account(root.account_protocol, root.account_email, root.account_username, root.account_password, root.jmap_url, root.incoming_host, root.incoming_port, root.smtp_host, root.smtp_port);
                                     }
                                 }
@@ -5946,6 +6045,9 @@ export component SettingsDialog inherits Rectangle {
                                 if root.account_has_servers && CertificateTrust.exceptions.length > 0 : CertificateExceptionList {
                                     enabled: !root.account_setup_in_progress;
                                 }
+                                if root.account_has_servers && OlderEncryption.servers.length > 0 : OlderEncryptionList {
+                                    enabled: !root.account_setup_in_progress;
+                                }
                                 if root.account_has_servers : MailAdvancedFields {
                                     incoming-protocol: root.account_protocol;
                                     expanded <=> root.account_advanced_open;
@@ -5985,21 +6087,40 @@ export component SettingsDialog inherits Rectangle {
                         }
 
                         // Phone-width dialogs give the whole row to the buttons
-                        // and stack them when a label does not fit in half of it.
-                        // Signing in through the organization's sign-in page
-                        // takes a row of its own above them there. On a desktop
-                        // it starts the row and wraps its label before Cancel
-                        // and Connect account would lose theirs.
-                        account-buttons := GridLayout {
-                            property <bool> stacked: root.compact && max(cancel-account.content-width, save-account.content-width) * 2 + self.spacing
-                                > account-panel.width - account-content.padding-left - account-content.padding-right;
+                        // and stack them when a label does not fit in half of
+                        // it, the main one on top and Cancel at the bottom.
+                        // Signing in as this computer's account and through
+                        // the organization's sign-in page are the other ways
+                        // in, in that order. Stacked, they go between the main
+                        // one and Cancel. Side by side, the computer's takes
+                        // the first row whole, and a long account name wraps
+                        // there rather than lose its end. The organization's
+                        // takes a row of its own on a phone; on a desktop it
+                        // starts the row of the other two and wraps its label
+                        // before Cancel and Connect account would lose theirs.
+                        if !account-panel.buttons-stacked : account-buttons := GridLayout {
                             property <bool> leading: !root.compact && root.account_offers_organization_sign_in;
-                            property <int> first-row: root.compact && root.account_offers_organization_sign_in ? 1 : 0;
+                            property <int> organization-row: root.account_offers_device_sign_in ? 1 : 0;
+                            property <int> first-row: self.organization-row + (root.compact && root.account_offers_organization_sign_in ? 1 : 0);
                             property <int> first-col: self.leading ? 1 : 0;
                             spacing: 8px;
+                            if root.account_offers_device_sign_in : Button {
+                                row: 0;
+                                col: 0;
+                                colspan: root.compact ? 2 : 4;
+                                height: root.compact ? max(LayoutMetrics.touch-target, self.label-height + 8px) : max(LayoutMetrics.medium-control-height, self.label-height);
+                                wrap-label: true;
+                                label-overflow: elide;
+                                text: @tr("Sign in as {}", ExchangeSetup.device-account);
+                                enabled: root.ready_without_password && !root.account_setup_in_progress;
+                                clicked => {
+                                    root.show_account_status = true;
+                                    root.add_exchange_device_account();
+                                }
+                            }
                             // It cancels the sign-in once the browser has the page.
                             if root.account_offers_organization_sign_in : Button {
-                                row: 0;
+                                row: account-buttons.organization-row;
                                 col: 0;
                                 colspan: root.compact ? 2 : 1;
                                 horizontal-stretch: root.compact ? 1 : 0;
@@ -6007,7 +6128,7 @@ export component SettingsDialog inherits Rectangle {
                                 height: root.compact ? max(LayoutMetrics.touch-target, self.label-height + 8px) : max(LayoutMetrics.medium-control-height, self.label-height);
                                 wrap-label: true;
                                 text: root.oauth_in_progress ? @tr("Cancel sign-in") : @tr("Sign in through your organization");
-                                enabled: root.oauth_in_progress || (root.organization_sign_in_ready && !root.account_setup_in_progress);
+                                enabled: root.oauth_in_progress || (root.ready_without_password && !root.account_setup_in_progress);
                                 clicked => {
                                     if root.oauth_in_progress {
                                         root.cancel_oauth();
@@ -6017,8 +6138,8 @@ export component SettingsDialog inherits Rectangle {
                                     root.add_exchange_oauth_account();
                                 }
                             }
-                            if !root.compact : Rectangle { row: 0; col: account-buttons.first-col; horizontal-stretch: 1; }
-                            cancel-account := Button {
+                            if !root.compact : Rectangle { row: account-buttons.first-row; col: account-buttons.first-col; horizontal-stretch: 1; }
+                            Button {
                                 row: account-buttons.first-row;
                                 col: root.compact ? 0 : account-buttons.first-col + 1;
                                 horizontal-stretch: account-buttons.leading ? 0 : 1;
@@ -6028,9 +6149,9 @@ export component SettingsDialog inherits Rectangle {
                                 text: @tr("Cancel");
                                 clicked => { root.account_form_open = false; }
                             }
-                            save-account := Button {
-                                row: account-buttons.first-row + (parent.stacked ? 1 : 0);
-                                col: parent.stacked ? 0 : root.compact ? 1 : account-buttons.first-col + 2;
+                            Button {
+                                row: account-buttons.first-row;
+                                col: root.compact ? 1 : account-buttons.first-col + 2;
                                 horizontal-stretch: account-buttons.leading ? 0 : 1;
                                 min-width: account-buttons.leading ? max(64px, self.content-width) : 64px;
                                 height: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.medium-control-height;
@@ -6044,7 +6165,55 @@ export component SettingsDialog inherits Rectangle {
                                 }
                             }
                         }
+                        if account-panel.buttons-stacked : VerticalLayout {
+                            spacing: 8px;
+                            Button {
+                                height: max(LayoutMetrics.touch-target, self.label-height);
+                                wrap-label: true;
+                                text: root.account_setup_in_progress ? @tr("Connecting…") : root.account_editing ? @tr("Save account") : @tr("Connect account");
+                                primary: true;
+                                enabled: root.account_form_valid && !root.account_setup_in_progress;
+                                clicked => {
+                                    root.show_account_status = true;
+                                    root.add_password_account(root.account_protocol, root.account_email, root.account_username, root.account_password, root.jmap_url, root.incoming_host, root.incoming_port, root.smtp_host, root.smtp_port);
+                                }
+                            }
+                            if root.account_offers_device_sign_in : Button {
+                                height: max(LayoutMetrics.touch-target, self.label-height + 8px);
+                                wrap-label: true;
+                                label-overflow: elide;
+                                text: @tr("Sign in as {}", ExchangeSetup.device-account);
+                                enabled: root.ready_without_password && !root.account_setup_in_progress;
+                                clicked => {
+                                    root.show_account_status = true;
+                                    root.add_exchange_device_account();
+                                }
+                            }
+                            // It cancels the sign-in once the browser has the page.
+                            if root.account_offers_organization_sign_in : Button {
+                                height: max(LayoutMetrics.touch-target, self.label-height + 8px);
+                                wrap-label: true;
+                                text: root.oauth_in_progress ? @tr("Cancel sign-in") : @tr("Sign in through your organization");
+                                enabled: root.oauth_in_progress || (root.ready_without_password && !root.account_setup_in_progress);
+                                clicked => {
+                                    if root.oauth_in_progress {
+                                        root.cancel_oauth();
+                                        return;
+                                    }
+                                    root.show_account_status = true;
+                                    root.add_exchange_oauth_account();
+                                }
+                            }
+                            Button { height: max(LayoutMetrics.touch-target, self.label-height); wrap-label: true; text: @tr("Cancel"); clicked => { root.account_form_open = false; } }
+                        }
                     }
+                }
+                // The two labels whole, as the face measures them. Hidden, so
+                // they are in no focus chain and no screen reader reads them.
+                HorizontalLayout {
+                    visible: false;
+                    cancel-measure := Button { width: self.content-width; text: @tr("Cancel"); }
+                    save-measure := Button { width: self.content-width; primary: true; text: root.account_setup_in_progress ? @tr("Connecting…") : root.account_editing ? @tr("Save account") : @tr("Connect account"); }
                 }
             }
         }
@@ -6692,6 +6861,24 @@ export component SettingsDialog inherits Rectangle {
             body-color: root.body-text;
             muted-color: root.secondary-text;
             confirmed => { SyncUi.remove-device(root.sync-remove-id); }
+        }
+
+        // Built only while it asks, like the Sync dialogs above.
+        if RemoteImages.clearing : ConfirmationDialog {
+            z: 1000;
+            width: parent.width;
+            height: parent.height;
+            open <=> RemoteImages.clearing;
+            title: @tr("Remove all allowed senders?");
+            description: @tr("Images in their mail are blocked again on every device you sync.");
+            confirm-label: @tr("Remove all");
+            icon: Icons.trash;
+            surface: root.surface;
+            dialog-border-color: root.border-subtle;
+            title-color: root.title-color;
+            body-color: root.body-text;
+            muted-color: root.secondary-text;
+            confirmed => { RemoteImages.clear(); }
         }
 
         // Built only while it asks, like the Sync dialogs above.

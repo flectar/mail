@@ -8,7 +8,7 @@ use std::collections::HashMap;
 use crate::calendar::edit::{
     Acknowledgement, EditAttendee, EventEdit, MEETING_LINKS, acknowledged, edited, with_reminders,
 };
-use crate::calendar::{escape, fmt_utc, fold, parse_ics, push_prop};
+use crate::calendar::{escape, fmt_utc, fold, own_meeting_link, parse_ics, push_prop};
 use crate::db::Db;
 use crate::db::repo;
 use crate::db::repo::calendar::SyncRow;
@@ -655,8 +655,9 @@ pub async fn reread_copy(
     };
     let (account_id, calendar_id, event_id) = (row.event.account_id, calendar.id, row.event.id);
     let raw = resp.body;
+    let google = super::google_calendar_id(&calendar.url).is_some();
     db.write(move |conn| {
-        let events = parse_ics(&raw);
+        let events = crate::calendar::parse_ics_on(&raw, google);
         if let Some(master) = events
             .iter()
             .find(|event| event.recurrence_id_ms.is_none())
@@ -695,7 +696,7 @@ async fn push_delete(db: &Db, t: &dyn Transport, row: &SyncRow, calendar: &Calen
     // Deleting marks every row cancelled, so the server's copy says whether
     // the organizer did.
     let cancelled_by_organizer = row.ical_raw.as_deref().is_some_and(|raw| {
-        crate::calendar::parse_ics(raw)
+        parse_ics(raw)
             .iter()
             .any(|ev| ev.recurrence_id_ms.is_none() && ev.status.as_deref() == Some("CANCELLED"))
     });
@@ -787,7 +788,7 @@ async fn resolve_conflict(
         db.write(move |conn| {
             // Until the server's copy can replace the original row, keep
             // the edit pending without making a new copy on every retry.
-            let master = parse_ics(&ics)
+            let master = crate::calendar::parse_ics_on(&ics, row2.on_google)
                 .into_iter()
                 .find(|e| e.recurrence_id_ms.is_none())
                 .ok_or_else(|| super::err("could not read the conflicting event"))?;
@@ -898,10 +899,12 @@ fn row_edit<'a>(row: &'a SyncRow, self_email: Option<&str>, over_copy: bool) -> 
         description: ev.description.as_deref(),
         // The event's web page. One made here has its meeting link there,
         // as its invitations do.
-        url: ev
-            .url
-            .as_deref()
-            .or(ev.join_url.as_deref().filter(|_| ev.is_local)),
+        url: ev.url.as_deref().or(own_meeting_link(
+            ev.join_url.as_deref(),
+            ev.location.as_deref(),
+            ev.description.as_deref(),
+        )
+        .filter(|_| ev.is_local)),
         join_url: ev.join_url.as_deref(),
         status: ev.status.as_deref(),
         rrule: ev.rrule.as_deref(),
@@ -911,6 +914,7 @@ fn row_edit<'a>(row: &'a SyncRow, self_email: Option<&str>, over_copy: bool) -> 
         // scheduling parameters, even when it was created in another client.
         client_schedules: !ev.is_local && ev.message_id.is_some(),
         attendees,
+        google: row.on_google,
     }
 }
 
@@ -964,15 +968,16 @@ fn generated_body(edit: &EventEdit<'_>, raw: Option<&str>) -> String {
     }
     // The server's copy keeps its meeting links, carried over below, while
     // the event's link is the one they give. A link changed here replaces
-    // them, as a video conference (RFC 7986 §5.11) unless it is the web page.
+    // them, as a video conference (RFC 7986 §5.11) unless it is the web page
+    // or only written in the text.
     let links = raw.is_some_and(|raw| {
-        parse_ics(raw)
+        crate::calendar::parse_ics_on(raw, edit.google)
             .into_iter()
             .find(|event| event.recurrence_id_ms.is_none())
             .is_some_and(|master| master.join_url.as_deref() == edit.join_url)
     });
     if !links
-        && let Some(join_url) = edit.join_url
+        && let Some(join_url) = own_meeting_link(edit.join_url, edit.location, edit.description)
         && edit.url != Some(join_url)
     {
         push_prop(&mut out, "CONFERENCE;VALUE=URI;FEATURE=VIDEO", join_url);
@@ -1848,13 +1853,38 @@ mod tests {
 
     #[tokio::test]
     async fn an_answer_heard_by_mail_goes_up_over_a_copy_changed_meanwhile() {
+        // Its description reads as its calendar has it: as written, or as
+        // Google writes it on a calendar on Google, whatever its PRODID.
+        for (calendar_url, description) in [
+            (None, "Bring <b>slides</b> &amp; notes"),
+            (
+                Some("https://apidata.googleusercontent.com/caldav/v2/me%40gmail.com/events/"),
+                "Bring slides & notes",
+            ),
+        ] {
+            changed_meanwhile(calendar_url, description).await;
+        }
+    }
+
+    async fn changed_meanwhile(calendar_url: Option<&'static str>, description: &str) {
         let (db, _dir) = seed_db().await;
+        if let Some(url) = calendar_url {
+            db.write(move |c| {
+                c.execute("UPDATE calendars SET url = ?1 WHERE id = 10", [url])?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+        }
         let bus = EventBus::new();
         let id = answered_by_mail(&db, "ACCEPTED").await;
         // The event was renamed in another calendar meanwhile. Nothing was
         // edited here, so no copy of it is kept apart.
         let renamed = team()
-            .replace("SUMMARY:Review", "SUMMARY:Review in room 4")
+            .replace(
+                "SUMMARY:Review",
+                "SUMMARY:Review in room 4\r\nDESCRIPTION:Bring <b>slides</b> &amp\\; notes",
+            )
             .replace("DTSTAMP:20261101T080000Z", "DTSTAMP:20261103T090000Z");
         let t = MockTransport::new(vec![
             put_answer(412),
@@ -1884,6 +1914,7 @@ mod tests {
         }
         let row = row_of(&db, id).await;
         assert_eq!(row.event.summary.as_deref(), Some("Review in room 4"));
+        assert_eq!(row.event.description.as_deref(), Some(description));
         assert_eq!(row.etag.as_deref(), Some("\"k2\""));
         assert!(
             answers_here(&db, id)

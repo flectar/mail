@@ -20,6 +20,8 @@ const SHARED_SERVICE: &str = "flectar-mail";
 #[derive(Debug)]
 pub struct SystemCredentialStore {
     service: profile::ProfileService,
+    #[cfg(secret_service)]
+    prompts: super::prompts::Prompts,
 }
 
 impl SystemCredentialStore {
@@ -27,7 +29,67 @@ impl SystemCredentialStore {
     pub fn for_profile(paths: &crate::config::Paths) -> Self {
         Self {
             service: profile::ProfileService::of(paths),
+            #[cfg(secret_service)]
+            prompts: Default::default(),
         }
+    }
+
+    /// Runs `call` with the profile's keyring service for the entry of `slot`.
+    /// A prompt the user dismissed comes back only once they need the keyring
+    /// again.
+    #[cfg(secret_service)]
+    fn call<T>(
+        &self,
+        account_id: i64,
+        slot: &Slot,
+        storing: bool,
+        call: impl FnOnce(&str) -> Result<T>,
+    ) -> Result<T> {
+        let turn = self.prompts.turn();
+        if let Some(dismissed) = turn.dismissed()
+            && self.would_prompt(account_id, slot, storing)?
+        {
+            return Err(dismissed);
+        }
+        let result = self.service.get().and_then(|service| {
+            secret_service::reveal(&service, &entry_user(account_id, slot))?;
+            call(&service)
+        });
+        if let Err(error) = &result
+            && secret_service::left_closed(error)
+            && turn.answered()
+        {
+            turn.dismiss(error);
+        }
+        result
+    }
+
+    /// Whether a call would show a prompt, without showing one.
+    #[cfg(secret_service)]
+    fn would_prompt(&self, account_id: i64, slot: &Slot, storing: bool) -> Result<bool> {
+        if self.service.would_prompt()? {
+            return Ok(true);
+        }
+        let user = entry_user(account_id, slot);
+        secret_service::would_prompt(&self.service.get()?, &user, storing).map_err(Into::into)
+    }
+
+    #[cfg(not(secret_service))]
+    fn call<T>(
+        &self,
+        _account_id: i64,
+        _slot: &Slot,
+        _storing: bool,
+        call: impl FnOnce(&str) -> Result<T>,
+    ) -> Result<T> {
+        call(&self.service.get()?)
+    }
+
+    /// Whether the default keyring exists and is locked, without prompting the
+    /// user to create or unlock it.
+    #[cfg(secret_service)]
+    pub fn default_keyring_locked() -> Result<bool> {
+        secret_service::default_collection_locked().map_err(Into::into)
     }
 }
 
@@ -53,9 +115,12 @@ impl From<keyring::Error> for CoreError {
     }
 }
 
+fn entry_user(account_id: i64, slot: &Slot) -> String {
+    format!("{account_id}:{}", slot.key())
+}
+
 fn entry(service: &str, account_id: i64, slot: &Slot) -> Result<keyring::Entry> {
-    let user = format!("{account_id}:{}", slot.key());
-    keyring::Entry::new(service, &user).map_err(Into::into)
+    keyring::Entry::new(service, &entry_user(account_id, slot)).map_err(Into::into)
 }
 
 /// Store `secret` in `entry`. A Secret Service session without a default
@@ -352,29 +417,6 @@ fn load_current_secret(service: &str, account_id: i64, slot: &Slot) -> Result<Op
     Ok(Some(out))
 }
 
-fn system_delete_all(service: &str, account_id: i64) -> Result<()> {
-    // The keyring cannot list entries: connection passwords are deleted with
-    // their connections.
-    for slot in [
-        Slot::Password,
-        Slot::RefreshToken,
-        Slot::AccessToken,
-        Slot::OAuthClientId,
-        Slot::OAuthClientSecret,
-        Slot::OAuthBundle,
-        Slot::AiApiKey,
-        Slot::AccountCaldavPassword,
-        Slot::CarddavPassword,
-        Slot::DeviceSync,
-        Slot::SyncTrial,
-        Slot::ProxyPassword,
-        Slot::SmtpPassword,
-    ] {
-        system_delete(service, account_id, slot)?;
-    }
-    Ok(())
-}
-
 fn system_delete(service: &str, account_id: i64, slot: Slot) -> Result<()> {
     match entry(service, account_id, &slot)?.delete_credential() {
         Ok(()) => {}
@@ -402,7 +444,9 @@ impl CredentialStore for SystemCredentialStore {
         if let Some(file) = development_file() {
             return file.store(account_id, slot, secret);
         }
-        system_store(&self.service.get()?, account_id, slot, secret)
+        self.call(account_id, &slot, true, |service| {
+            system_store(service, account_id, slot, secret)
+        })
     }
 
     fn load(&self, account_id: i64, slot: Slot) -> Result<String> {
@@ -410,7 +454,9 @@ impl CredentialStore for SystemCredentialStore {
         if let Some(file) = development_file() {
             return file.load(account_id, slot);
         }
-        system_load(&self.service.get()?, account_id, slot)
+        self.call(account_id, &slot, false, |service| {
+            system_load(service, account_id, slot)
+        })
     }
 
     fn delete(&self, account_id: i64, slot: Slot) -> Result<()> {
@@ -418,7 +464,9 @@ impl CredentialStore for SystemCredentialStore {
         if let Some(file) = development_file() {
             return file.delete(account_id, slot);
         }
-        system_delete(&self.service.get()?, account_id, slot)
+        self.call(account_id, &slot, false, |service| {
+            system_delete(service, account_id, slot)
+        })
     }
 
     fn delete_all(&self, account_id: i64) -> Result<()> {
@@ -426,7 +474,31 @@ impl CredentialStore for SystemCredentialStore {
         if let Some(file) = development_file() {
             return file.delete_all(account_id);
         }
-        system_delete_all(&self.service.get()?, account_id)
+        // The keyring cannot list entries: connection passwords are deleted with
+        // their connections.
+        for slot in [
+            Slot::Password,
+            Slot::RefreshToken,
+            Slot::AccessToken,
+            Slot::OAuthClientId,
+            Slot::OAuthClientSecret,
+            Slot::OAuthBundle,
+            Slot::AiApiKey,
+            Slot::AccountCaldavPassword,
+            Slot::CarddavPassword,
+            Slot::DeviceSync,
+            Slot::SyncTrial,
+            Slot::ProxyPassword,
+            Slot::SmtpPassword,
+        ] {
+            self.delete(account_id, slot)?;
+        }
+        Ok(())
+    }
+
+    #[cfg(secret_service)]
+    fn ask_again(&self) {
+        self.prompts.ask_again();
     }
 }
 
@@ -525,6 +597,26 @@ mod tests {
             reason(access(Error::Locked)),
             "the keyring is locked; unlock it and try again"
         );
+    }
+
+    #[cfg(secret_service)]
+    #[test]
+    fn a_missing_keyring_service_is_no_dismissed_prompt() {
+        use dbus_secret_service::Error;
+        let left_closed = |error| secret_service::left_closed(&CoreError::from(error));
+        let access = |error: Error| left_closed(keyring::Error::NoStorageAccess(Box::new(error)));
+        let bus = |name: &str| {
+            left_closed(keyring::Error::PlatformFailure(Box::new(Error::Dbus(
+                dbus::Error::new_custom(name, "failed"),
+            ))))
+        };
+        assert!(access(Error::Prompt));
+        assert!(access(Error::Locked));
+        assert!(bus("org.freedesktop.Secret.Error.IsLocked"));
+        assert!(!access(Error::NoResult));
+        assert!(!bus("org.freedesktop.DBus.Error.ServiceUnknown"));
+        assert!(!bus("org.freedesktop.DBus.Error.Spawn.ChildExited"));
+        assert!(!left_closed(keyring::Error::NoEntry));
     }
 
     #[cfg(secret_service)]

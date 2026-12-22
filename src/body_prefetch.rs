@@ -78,6 +78,21 @@ pub(crate) fn invalidate(changed_threads: &HashSet<i64>, all: bool) {
     });
 }
 
+/// Every message read ahead, to change what was read of it when the core
+/// reports no change of its thread, as whether its sender is blocked: a block
+/// moves only Inbox mail. A read under way may have seen the old state, so
+/// its result isn't kept.
+pub(crate) fn each_message(f: &mut impl FnMut(&mut MailMessage)) {
+    CACHE.with_borrow_mut(|cache| {
+        cache
+            .entries
+            .iter_mut()
+            .flat_map(|entry| entry.conversation.messages.iter_mut())
+            .for_each(&mut *f);
+        cache.in_flight.clear();
+    });
+}
+
 /// The conversation read ahead for `row`, if it was read for the same
 /// thread or message. It leaves the cache.
 pub(crate) fn take(row: &MailMessage) -> Option<MailConversation> {
@@ -296,6 +311,36 @@ mod tests {
             messages: vec![message.clone(), message],
         };
         assert_eq!(size(&conversation), 30);
+    }
+
+    /// A sender's block changes no thread outside the Inbox, so it reaches
+    /// what was read ahead this way, and a read under way isn't kept.
+    #[test]
+    fn a_change_to_each_message_reaches_what_was_read_ahead() {
+        clear();
+        let token = start_read(&row(1)).unwrap();
+        let mut message = row(2);
+        message.sender_blocked = false;
+        CACHE.with_borrow_mut(|cache| {
+            cache.entries.push(Entry {
+                row_id: 2,
+                thread_id: Some(20),
+                message_id: None,
+                conversation: MailConversation {
+                    messages: vec![message],
+                },
+            })
+        });
+        each_message(&mut |message: &mut MailMessage| message.sender_blocked = true);
+        let read = take_row(2, Some(20), None).unwrap();
+        assert!(read.messages[0].sender_blocked);
+        let messages = vec![row(1)];
+        finish_read(&row(1), token, Ok(Some(MailConversation { messages })));
+        assert!(
+            CACHE.with_borrow(|cache| cache.entries.is_empty()),
+            "read before the change"
+        );
+        clear();
     }
 
     #[test]

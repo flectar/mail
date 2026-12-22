@@ -139,7 +139,6 @@ async fn sign_in(
     credentials: CredentialStoreHandle,
     tokens: &TokenProvider,
 ) -> Result<Box<dyn Transport>> {
-    let owner = Owner::Account(config.account_id);
     let auth = match config.kind {
         CardDavKind::Microsoft => return Err(super::err("Outlook contacts use Microsoft Graph")),
         CardDavKind::Generic => DavAuth::Basic(
@@ -152,11 +151,23 @@ async fn sign_in(
                 .await?,
         ),
     };
+    let transport = saved_transport(config, auth)?;
     // Google's refusals read the same whichever way the connection signs in.
     Ok(if super::google::is_google(&config.base_url) {
-        Box::new(super::google::transport(owner, auth, &config.base_url)?)
+        Box::new(super::google::transport(transport))
     } else {
-        Box::new(HttpTransport::new(owner, auth, &config.base_url)?)
+        Box::new(transport)
+    })
+}
+
+/// Requests of a saved connection. A CardDAV server's password also goes to
+/// the home set discovery found there, a Google token only to its server.
+fn saved_transport(config: &repo::carddav::CardDavConfig, auth: DavAuth) -> Result<HttpTransport> {
+    let owner = Owner::Account(config.account_id);
+    let transport = HttpTransport::new(owner, auth, &config.base_url)?;
+    Ok(match config.kind {
+        CardDavKind::Generic => transport.with_home_set(&config.home_set_url),
+        CardDavKind::Google | CardDavKind::Microsoft => transport,
     })
 }
 
@@ -206,6 +217,33 @@ async fn run_cycle(
 mod tests {
     use super::*;
     use crate::accounts::credentials::UnavailableCredentialStore;
+
+    #[test]
+    fn a_saved_connection_reaches_its_server_and_home_set() {
+        let principal = "https://contacts.icloud.com/123/principal/";
+        let transport = |kind: CardDavKind, home_set: &str| {
+            let config = repo::carddav::CardDavConfig {
+                account_id: 1,
+                kind,
+                base_url: "https://contacts.icloud.com/".into(),
+                username: "me".into(),
+                principal_url: Some(principal.into()),
+                home_set_url: home_set.into(),
+                enabled: true,
+                last_error: None,
+            };
+            saved_transport(&config, DavAuth::Basic("me".into(), "secret".into())).unwrap()
+        };
+        let home_set = "https://p52-contacts.icloud.com/123/carddavhome/";
+        let book = "https://p52-contacts.icloud.com/123/carddavhome/card/";
+        let saved = transport(CardDavKind::Generic, home_set);
+        assert!(saved.reaches(book));
+        assert!(saved.reaches(principal));
+
+        let elsewhere = "https://contacts.example.com/123/carddavhome/";
+        assert!(!transport(CardDavKind::Generic, elsewhere).reaches(elsewhere));
+        assert!(!transport(CardDavKind::Google, home_set).reaches(book));
+    }
 
     fn handle() -> (CardDavTaskHandle, mpsc::Receiver<()>, watch::Sender<Cycles>) {
         let (tx, rx) = mpsc::channel(1);

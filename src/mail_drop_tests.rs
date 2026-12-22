@@ -98,7 +98,10 @@ fn drops_resolve_by_scope_not_by_mailbox_name() {
 
     assert_eq!(
         drop(Scope::Folder(12), 1, 12),
-        Ok(MailDropDestination::Folder(12))
+        Ok(MailDropDestination::Folder {
+            id: 12,
+            from: Some(10),
+        })
     );
     assert_eq!(
         drop(account(StandardMailbox::Trash), 1, 11),
@@ -127,6 +130,24 @@ fn drops_resolve_by_scope_not_by_mailbox_name() {
         )
         .is_err()
     );
+
+    // Any list of a folder's mail names that folder as the one mail leaves,
+    // and other lists name none.
+    for (listed, from) in [
+        (Scope::Unified(StandardMailbox::Inbox), Some(10)),
+        (Scope::Important, Some(10)),
+        (Scope::Folder(14), Some(14)),
+        (Scope::Unified(StandardMailbox::Starred), None),
+        (Scope::Snoozed, None),
+    ] {
+        state.set_scope(listed);
+        assert_eq!(
+            resolve_single_mail_drop(&state, &item, Scope::Folder(12), 1, 12)
+                .map(|(_, destination)| destination),
+            Ok(MailDropDestination::Folder { id: 12, from }),
+            "{listed:?}"
+        );
+    }
 
     // Shown in the custom folder, the mail can still go to the Trash
     // mailbox of the same name.

@@ -195,6 +195,7 @@ fn contact(name: &str, email: &str) -> ComposeContact {
         email: email.into(),
         initials: name[..1].into(),
         avatar_tone: 0,
+        directory: false,
     }
 }
 

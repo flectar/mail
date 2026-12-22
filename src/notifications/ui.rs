@@ -70,7 +70,10 @@ pub(crate) fn attach(
     // doesn't (see super::reminders): Android starts the app for them, and
     // iOS, macOS and Windows are handed them ahead.
     let reminders = app.global::<EventReminders>();
-    reminders.set_supported(cfg!(any(desktop, background_checks)) && host.is_some());
+    reminders.set_supported(
+        cfg!(any(desktop, background_checks))
+            && host.as_ref().is_some_and(|host| host.shows_reminders()),
+    );
     reminders.set_while_closed(
         cfg!(background_engine) || host.as_ref().is_some_and(|host| host.schedules_reminders()),
     );
@@ -94,6 +97,7 @@ pub(crate) fn attach(
             }
             Request::Quit => crate::window_controller::quit(&app),
             Request::OpenLink(url) => app.invoke_open_email_link(url.into()),
+            Request::OpenMailLinks(links) => crate::mailto_links::open(&app, "host", links),
         });
     });
 }
