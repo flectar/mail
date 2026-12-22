@@ -1573,11 +1573,9 @@ impl Composers {
             })
             .collect();
         apply_compose_files(&ui, &session.files.borrow());
-        // A draft saved as plain text has text and no HTML.
-        let plain = draft
-            .body_html
-            .as_deref()
-            .is_none_or(|html| html.trim().is_empty())
+        // A draft saved as plain text has text and no HTML of its own.
+        let plain = crate::mail::own_html(draft.body_html.as_deref(), Some(&draft.body_text))
+            .is_none()
             && !draft.body_text.trim().is_empty();
         let quote = {
             let mut document = session.document.borrow_mut();
@@ -5652,6 +5650,269 @@ mod tests {
         appearance_changed(&app);
         assert_eq!(window.get_interface_text_size(), 24.0);
         assert!(!window.global::<MotionSettings>().get_reduced());
+    }
+
+    fn plain_draft(id: i64, body_text: &str, body_html: Option<&str>) -> SaveDraftArgs {
+        SaveDraftArgs {
+            draft_id: Some(id),
+            account_id: 1,
+            from: None,
+            to: vec![Address {
+                name: None,
+                email: "ben@example.test".into(),
+            }],
+            cc: Vec::new(),
+            bcc: Vec::new(),
+            subject: "Notes".into(),
+            body_text: body_text.into(),
+            body_html: body_html.map(str::to_owned),
+            mode: "new".into(),
+            in_reply_to_message_id: None,
+            in_reply_to_header: None,
+            attachments: Vec::new(),
+            request_read_receipt: false,
+            importance: Default::default(),
+        }
+    }
+
+    /// What `session` saves or sends, by way of the arguments the core gets.
+    fn saved(session: &ComposeSession, send: bool) -> SaveDraftArgs {
+        let body = session.host().unwrap().ui().get_body();
+        let (body, body_html) = session.saved_parts(&body, send);
+        let message = ComposeMessage {
+            draft_id: None,
+            account_id: 1,
+            sender_email: None,
+            to: "ben@example.test",
+            cc: "",
+            bcc: "",
+            subject: "Notes",
+            body: &body,
+            body_html: body_html.as_deref(),
+            attachments: &[],
+            mode: "new",
+            in_reply_to_message_id: None,
+            in_reply_to_header: None,
+            request_read_receipt: false,
+            importance: Default::default(),
+        };
+        crate::mail::compose_args(message, true).unwrap()
+    }
+
+    const PLAIN_LINES: &str =
+        "Dear Ben,\nline two\n# not a heading\nVec<String> x\n*stars*\nRegards,\nAnna";
+
+    #[test]
+    fn plain_text_goes_out_as_one_plain_text_part() {
+        use flectar_mail_core::mime::{
+            OutgoingAttachment, OutgoingMessage, build_message, parse_message,
+        };
+        let Setup {
+            app,
+            composers,
+            _runtime,
+            _dir,
+        } = setup();
+        app.invoke_open_compose("".into());
+        let session = composers.in_app().unwrap();
+        let host = session.host().unwrap();
+        let ui = host.ui();
+        ui.invoke_plain_text_chosen(true);
+        let end = PLAIN_LINES.len() as i32;
+        ui.invoke_edit_body(PLAIN_LINES.into(), end, end, "".into());
+
+        let sent = saved(&session, true);
+        let built = |files: Vec<OutgoingAttachment>| {
+            let (_, raw) = build_message(&OutgoingMessage {
+                from: Address {
+                    name: None,
+                    email: "me@example.test".into(),
+                },
+                reply_to: None,
+                to: &sent.to,
+                cc: &[],
+                bcc: &[],
+                subject: &sent.subject,
+                body_text: &sent.body_text,
+                body_html: sent.body_html.as_deref(),
+                in_reply_to: None,
+                references: &[],
+                message_id: None,
+                message_id_domain: "example.test",
+                attachments: files,
+                receipt_to: &[],
+                importance: Default::default(),
+            })
+            .unwrap();
+            let read = parse_message(&raw).unwrap().text.unwrap();
+            assert_eq!(read.replace("\r\n", "\n").trim_end(), PLAIN_LINES);
+            String::from_utf8(raw).unwrap()
+        };
+        let raw = built(Vec::new());
+        assert_eq!(raw.matches("Content-Type:").count(), 1, "{raw}");
+        assert!(raw.contains("Content-Type: text/plain"), "{raw}");
+        let raw = built(vec![OutgoingAttachment {
+            filename: "a.bin".into(),
+            mime_type: "application/octet-stream".into(),
+            bytes: vec![1, 2, 3],
+        }]);
+        assert_eq!(raw.matches("text/plain").count(), 1, "{raw}");
+        assert!(!raw.contains("text/html"), "{raw}");
+        assert!(!raw.contains("multipart/alternative"), "{raw}");
+
+        // Formatted again, it has HTML with the same lines.
+        ui.invoke_plain_text_chosen(false);
+        let html = saved(&session, true).body_html.unwrap();
+        assert!(html.contains("<div>Vec&lt;String&gt; x</div>"), "{html}");
+    }
+
+    #[test]
+    fn a_plain_text_draft_opens_as_plain_text_again() {
+        let Setup {
+            app,
+            composers,
+            _runtime,
+            _dir,
+        } = setup();
+        app.set_compose_in_window(true);
+        // Gmail's sync keeps text-only mail with its text in a <pre> beside it.
+        let in_pre = format!(
+            "<pre>{}</pre>",
+            PLAIN_LINES.replace('<', "&lt;").replace('>', "&gt;")
+        );
+        for (id, html) in [(7, None), (8, Some(in_pre.as_str()))] {
+            composers.show_draft(&app, plain_draft(id, PLAIN_LINES, html));
+            let session = composers.holding_draft(id).unwrap();
+            assert!(session.plain_text.get(), "{html:?}");
+            let draft = saved(&session, false);
+            assert_eq!(draft.body_text, PLAIN_LINES, "{html:?}");
+            assert_eq!(draft.body_html, None, "{html:?}");
+        }
+        // Up to 0.1.0-beta.1 it was saved with HTML made from the text as Markdown. That HTML
+        // reads differently, so the text opens, and what goes out is made from it.
+        let made_up = "<html><body style=\"margin:0\"><p>Dear Ben,\nline two</p>\n\
+                       <h1>not a heading</h1>\n<p>Vec x\n<em>stars</em>\nRegards,\nAnna</p>\
+                       </body></html>";
+        composers.show_draft(&app, plain_draft(9, PLAIN_LINES, Some(made_up)));
+        let session = composers.holding_draft(9).unwrap();
+        assert_eq!(session.document.borrow().text(), PLAIN_LINES);
+        let html = saved(&session, true).body_html.unwrap();
+        assert!(html.contains("<div># not a heading</div>"), "{html}");
+        assert!(html.contains("<div>Vec&lt;String&gt; x</div>"), "{html}");
+    }
+
+    /// The item of `window` that `wanted` picks.
+    fn find_item(
+        window: &slint::Window,
+        wanted: impl Fn(&i_slint_core::item_tree::ItemRc) -> bool,
+    ) -> Option<i_slint_core::item_tree::ItemRc> {
+        use i_slint_core::{item_tree::ItemRc, window::WindowInner};
+        use std::ops::ControlFlow;
+        ItemRc::new_root(WindowInner::from_pub(window).component()).visit_descendants(|item| {
+            if wanted(item) {
+                ControlFlow::Break(item.clone())
+            } else {
+                ControlFlow::Continue(())
+            }
+        })
+    }
+
+    fn press_key(window: &slint::Window, key: impl Into<slint::SharedString>) {
+        let text = key.into();
+        window.dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
+        window.dispatch_event(WindowEvent::KeyReleased { text });
+        slint::platform::update_timers_and_animations();
+    }
+
+    /// Clicks the toolbar button called `label`.
+    fn click_button(window: &slint::Window, label: &str) {
+        use i_slint_core::accessibility::AccessibleStringProperty;
+        let button = find_item(window, |item| {
+            item.is_visible()
+                && item
+                    .accessible_string_property(AccessibleStringProperty::Label)
+                    .as_deref()
+                    == Some(label)
+        })
+        .unwrap_or_else(|| panic!("no {label} button"));
+        let rect = button.geometry();
+        let middle = button.map_to_native_window(rect.origin) + rect.size.to_vector() / 2.0;
+        let position = slint::LogicalPosition::new(middle.x, middle.y);
+        let button = slint::platform::PointerEventButton::Left;
+        window.dispatch_event(WindowEvent::PointerMoved { position });
+        window.dispatch_event(WindowEvent::PointerPressed { position, button });
+        window.dispatch_event(WindowEvent::PointerReleased { position, button });
+        slint::platform::update_timers_and_animations();
+    }
+
+    #[test]
+    fn typing_goes_on_in_the_line_a_list_or_quote_button_changed() {
+        use i_slint_core::{input::FocusReason, items::TextInput, window::WindowInner};
+        use slint::platform::Key;
+        let Setup {
+            app,
+            composers,
+            _runtime,
+            _dir,
+        } = setup();
+        app.set_compose_in_window(true);
+        app.invoke_open_compose("first@example.com".into());
+        let session = composers.sessions.borrow()[0].clone();
+        let host = session.host().unwrap();
+        let (window, ui) = (host.window(), host.ui());
+        // Wide enough for every button to be in the toolbar itself.
+        window.set_size(slint::PhysicalSize::new(1400, 900));
+        window.take_snapshot().unwrap();
+        ui.invoke_edit_body("Buy milk".into(), 8, 8, "".into());
+        let message = find_item(window, |item| {
+            item.downcast::<TextInput>()
+                .is_some_and(|input| input.as_pin_ref().text() == "Buy milk")
+        })
+        .expect("the message's text input");
+        WindowInner::from_pub(window).set_focus_item(&message, true, FocusReason::PointerClick);
+
+        press_key(window, Key::End);
+        click_button(window, "Bulleted list");
+        for key in " and eggs".chars() {
+            press_key(window, key);
+        }
+        assert_eq!(ui.get_body(), "• Buy milk and eggs");
+        // From one kind to another with the caret within the text.
+        for _ in " eggs".chars() {
+            press_key(window, Key::LeftArrow);
+        }
+        click_button(window, "Numbered list");
+        press_key(window, '!');
+        assert_eq!(ui.get_body(), "1. Buy milk and! eggs");
+        // Off again, at the start of the line.
+        press_key(window, Key::Home);
+        click_button(window, "Numbered list");
+        press_key(window, '>');
+        assert_eq!(ui.get_body(), ">Buy milk and! eggs");
+        // An empty line becomes an item.
+        press_key(window, Key::End);
+        press_key(window, Key::Return);
+        click_button(window, "Quote");
+        press_key(window, 'x');
+        assert_eq!(ui.get_body(), ">Buy milk and! eggs\n│ x");
+        assert_eq!(session.document.borrow().text(), ui.get_body().as_str());
+
+        // A selection stays on its text, in the direction it was made in.
+        window.dispatch_event(WindowEvent::KeyPressed {
+            text: Key::Shift.into(),
+        });
+        press_key(window, Key::LeftArrow);
+        window.dispatch_event(WindowEvent::KeyReleased {
+            text: Key::Shift.into(),
+        });
+        click_button(window, "Bulleted list");
+        let end = ui.get_body().len() as i32;
+        assert_eq!(
+            (ui.get_selection_start(), ui.get_selection_end()),
+            (end, end - 1)
+        );
+        press_key(window, 'y');
+        assert_eq!(ui.get_body(), ">Buy milk and! eggs\n• y");
     }
 
     #[test]
