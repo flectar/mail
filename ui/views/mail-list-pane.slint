@@ -1680,6 +1680,13 @@ export component MailListPane inherits FocusScope {
                                                         mail-row.long-press-triggered = false;
                                                         mail-row.touch-pending = true;
                                                     } else {
+                                                        // A plain click on a message outside the
+                                                        // selection replaces it, as in other lists
+                                                        // (#1399). One on a checked message keeps it,
+                                                        // so the checked messages can still be dragged.
+                                                        if root.selection-mode && !mail-data.checked {
+                                                            root.set_all_emails_checked(false);
+                                                        }
                                                         root.pointer-focus(mail-data.id);
                                                         root.anchor-at(mail-data.id);
                                                         root.select_email(mail-data.id);

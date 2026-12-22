@@ -1194,13 +1194,18 @@ fn ctrl_and_shift_clicks_check_messages_and_middle_click_opens_a_tab() {
     });
     assert_eq!(*checks.ranges.borrow(), [(3, 5, -1), (3, 4, 5)]);
 
-    // A click opens a message and anchors there.
+    // A click opens a message and anchors there. On a message outside the
+    // selection it clears the selection, as a plain click does in other
+    // lists (#1399).
     press(window, row_text(window, 2), PointerEventButton::Left);
     assert_eq!(opened.get(), 2);
+    assert_eq!(*checks.all.borrow(), [false]);
+    ui.set_checked_count(0);
     holding(window, Key::Shift, || {
         press(window, row_text(window, 6), PointerEventButton::Left)
     });
     assert_eq!(checks.ranges.borrow().last(), Some(&(2, 6, -1)));
+    ui.set_checked_count(5);
 
     // With messages checked, Ctrl+click changes only the one clicked.
     checks.one.borrow_mut().clear();
@@ -1247,6 +1252,19 @@ fn ctrl_and_shift_clicks_check_messages_and_middle_click_opens_a_tab() {
     assert_eq!(opened.get(), 2);
     press(window, row_text(window, 4), PointerEventButton::Left);
     assert_eq!(opened.get(), 4);
+
+    // A plain click on a checked message opens it and keeps the selection,
+    // so the checked messages can still be dragged together (#1399).
+    ui.set_compact(false);
+    ui.set_checked_count(2);
+    let entries = ui.get_entries();
+    let mut checked = entries.row_data(5).unwrap();
+    checked.email.checked = true;
+    entries.set_row_data(5, checked);
+    checks.all.borrow_mut().clear();
+    press(window, row_text(window, 5), PointerEventButton::Left);
+    assert_eq!(opened.get(), 5);
+    assert!(checks.all.borrow().is_empty());
 }
 
 /// The toolbar counts the selection, messages the list hasn't loaded yet
