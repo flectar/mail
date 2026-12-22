@@ -56,8 +56,8 @@ the UI thread while the pointer moved over the mail list.
 ## Sources and adaptation
 
 `crates/i-slint-core` is the published 1.19.1 archive, revision
-`5d235f5fbf237c74d18c1c6af4dd1821fe46acd0`, plus twelve patches. The ninth and
-the last two are Slint's own changes, the others are ours.
+`5d235f5fbf237c74d18c1c6af4dd1821fe46acd0`, plus thirteen patches. The ninth,
+the eleventh and the twelfth are Slint's own changes, the others are ours.
 
 `0001-keep-flings-with-reduced-motion.patch` lets a release fling as
 usual while motion is reduced. What stays reduced is the decoration around it.
@@ -140,6 +140,13 @@ first and allocates only those that are missing. It is
 [Slint #15230](https://github.com/slint-ui/slint/pull/15230), merged after
 1.19.1, without its integration test.
 
+`0013-fewer-function-tables.patch` creates the element of an `if`, and lets go
+of a component's items, without passing closures and iterators as trait objects.
+Their type is a new one for each component, and as a trait object each has a
+table of function addresses. They were over four thousand in the app, and as
+with the tables that `patches/slint-compiler/README.md` describes, the dynamic
+loader writes them to private memory at each start.
+
 `Cargo.toml.orig` is kept unchanged for provenance. The standalone lockfile is
 omitted, and the application lockfiles resolve the patched crate.
 
@@ -154,9 +161,10 @@ applies the patches, and compares every file with the vendored crate. It also
 checks that the root, Android and OpenHarmony workspaces patch the crate and
 that their lockfiles resolve it locally for Slint 1.19.1.
 
-Slint 1.20 has the changes of the last two patches. When a Slint release keeps
-flings with reduced motion, scrolls a `Flickable` for a drag near its edge,
-reports a reliable layer texture limit, places the Android text menu of
+Slint 1.20 has the changes of the eleventh and the twelfth patch. The last one
+only saves memory and doesn't have to outlive the others. When a Slint release
+keeps flings with reduced motion, scrolls a `Flickable` for a drag near its
+edge, reports a reliable layer texture limit, places the Android text menu of
 read-only text, shows an image the application draws at the size it takes, lets
 the application choose its own motion preference, stops blinking the text cursor
 after a while and doesn't repaint an input of which nothing shows, remove the
