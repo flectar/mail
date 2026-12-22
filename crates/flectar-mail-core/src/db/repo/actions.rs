@@ -935,6 +935,27 @@ pub fn recover_inflight(conn: &Connection) -> Result<usize> {
     Ok(uncertain + n)
 }
 
+/// Let the changes that the account's worker was making when it stopped wait
+/// again, as [`recover_inflight`] does when the app starts. A send may have
+/// gone out, so that one is left to it.
+pub fn release_account_changes(conn: &Connection, account_id: i64) -> Result<()> {
+    // An IMAP server may have moved the mail: see `note_server_moved`.
+    conn.execute(
+        &format!(
+            "UPDATE pending_actions
+             SET state = 'pending',
+                 payload = CASE
+                   WHEN {FILES_MAIL}
+                    AND (SELECT mail_protocol FROM accounts WHERE id = ?1) = 'imap'
+                   THEN json_set(payload, '$.serverMoved', json('true'))
+                   ELSE payload END
+             WHERE account_id = ?1 AND state = 'inflight' AND kind != 'send'"
+        ),
+        params![account_id],
+    )?;
+    Ok(())
+}
+
 /// Note that the end of a send's message is about to go out: from there
 /// the mail server may take it, whatever happens to this device.
 pub fn note_end_of_data(conn: &Connection, id: i64) -> Result<()> {
@@ -2280,6 +2301,32 @@ mod tests {
         )
         .unwrap();
         assert!(has_pending_remote_creation(&conn, message_id).unwrap());
+    }
+
+    #[test]
+    fn changes_that_a_stopped_worker_was_making_wait_again() {
+        let conn = testutil::conn();
+        testutil::seed_account(&conn);
+        let kinds = ["archive", "star", "send", "mark_read"];
+        let [archive, star, send, done] = kinds.map(|kind| {
+            let id = enqueue(&conn, 1, kind, None, None, &serde_json::json!({}), None).unwrap();
+            assert!(try_claim(&conn, id).unwrap());
+            id
+        });
+        set_state(&conn, done, "done", None).unwrap();
+        let state = |id| {
+            let action = get(&conn, id).unwrap().unwrap();
+            (action.state, action.payload["serverMoved"] == true)
+        };
+        // Another account's worker stopped.
+        release_account_changes(&conn, 2).unwrap();
+        assert_eq!(state(archive).0, "inflight");
+        release_account_changes(&conn, 1).unwrap();
+        // The server may have the mail in the Archive by now.
+        assert_eq!(state(archive), ("pending".to_owned(), true));
+        assert_eq!(state(star), ("pending".to_owned(), false));
+        assert_eq!(state(send).0, "inflight");
+        assert_eq!(state(done).0, "done");
     }
 
     #[test]

@@ -2140,9 +2140,10 @@ impl Core {
         }
     }
 
-    /// Stop the account's mail worker, if one runs, and release the bodies
-    /// it was to fetch, which its requests, dropped with it, would never
-    /// store. Returns the threads of the released messages.
+    /// Stop the account's mail worker, if one runs, and release the changes
+    /// it was making and the bodies it was to fetch, which its requests,
+    /// dropped with it, would never store. Returns the threads of the
+    /// messages whose bodies it released.
     async fn stop_actor(&self, account_id: i64) -> Vec<i64> {
         let _swap = self.worker_swap_lock.lock().await;
         self.stop_actor_locked(account_id).await
@@ -2161,17 +2162,17 @@ impl Core {
         handle.stop().await;
         // The new worker may well download what the old one couldn't.
         self.body_failures.forget_account(account_id);
-        match self
-            .db
-            .write(move |conn| repo::messages::release_account_body_fetches(conn, account_id))
-            .await
-        {
-            Ok(thread_ids) => thread_ids,
-            Err(error) => {
-                tracing::warn!(account_id, %error, "could not release a stopped worker's body fetches");
-                Vec::new()
-            }
-        }
+        let released = self.db.write(move |conn| {
+            let tx = conn.transaction()?;
+            repo::actions::release_account_changes(&tx, account_id)?;
+            let thread_ids = repo::messages::release_account_body_fetches(&tx, account_id)?;
+            tx.commit()?;
+            Ok(thread_ids)
+        });
+        released.await.unwrap_or_else(|error| {
+            tracing::warn!(account_id, %error, "could not release what a stopped worker was doing");
+            Vec::new()
+        })
     }
 
     /// Starts local mail's worker unless it runs already.
@@ -19121,6 +19122,25 @@ mod replaced_worker_tests {
             Ok(PriorityFetchCmd::Body(id)) if id == message_id
         ));
         assert_eq!(body_state(&core, message_id).await, "fetching");
+    }
+
+    #[tokio::test]
+    async fn replacing_the_worker_releases_its_changes() {
+        let (_tmp, core, _, message_id) = core_with_message().await;
+        worker(&core, |_| async {}).await;
+        let archive = core
+            .db
+            .write(move |conn| {
+                let (of, to) = (Some(message_id), serde_json::json!({}));
+                let id = repo::actions::enqueue(conn, 1, "archive", of, None, &to, None)?;
+                assert!(repo::actions::try_claim(conn, id)?);
+                Ok(id)
+            })
+            .await
+            .unwrap();
+        core.stop_actor(1).await;
+        let archive = core.db.read(move |conn| repo::actions::get(conn, archive));
+        assert_eq!(archive.await.unwrap().unwrap().state, "pending");
     }
 
     #[tokio::test]
