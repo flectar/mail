@@ -4,15 +4,16 @@
 
 use super::*;
 
-const INBOX: &str = "inbox-remote";
-const ARCHIVE: &str = "archive-remote";
+pub(super) const INBOX: &str = "inbox-remote";
+pub(super) const ARCHIVE: &str = "archive-remote";
 const SPAM: &str = "spam-remote";
-const TRASH: &str = "trash-remote";
-const PROJECT: &str = "project-remote";
+pub(super) const TRASH: &str = "trash-remote";
+pub(super) const PROJECT: &str = "project-remote";
 const RECEIPTS: &str = "receipts-remote";
 
-/// A synced account whose `server` has each Email in the mailboxes given.
-async fn filed(
+/// A synced account whose `server` has each Email in the mailboxes given,
+/// which are its own or the ones below.
+pub(super) async fn filed(
     server: MockJmap,
     mail: &[(&str, &[&str])],
 ) -> (tempfile::TempDir, SyncCtx, AccountConfig, Mock) {
@@ -26,15 +27,17 @@ async fn filed(
         .iter()
         .map(|email| (email["id"].as_str().unwrap().to_owned(), place(email)))
         .collect();
+    let mut mailboxes = vec![
+        mailbox(INBOX, "Inbox", Some("inbox")),
+        mailbox(ARCHIVE, "Archive", Some("archive")),
+        mailbox(SPAM, "Spam", Some("junk")),
+        mailbox(TRASH, "Trash", Some("trash")),
+        mailbox(PROJECT, "Project", None),
+        mailbox(RECEIPTS, "Receipts", None),
+    ];
+    mailboxes.extend(server.mailboxes.iter().cloned());
     let mock = MockJmap {
-        mailboxes: vec![
-            mailbox(INBOX, "Inbox", Some("inbox")),
-            mailbox(ARCHIVE, "Archive", Some("archive")),
-            mailbox(SPAM, "Spam", Some("junk")),
-            mailbox(TRASH, "Trash", Some("trash")),
-            mailbox(PROJECT, "Project", None),
-            mailbox(RECEIPTS, "Receipts", None),
-        ],
+        mailboxes,
         emails,
         places: Arc::new(std::sync::Mutex::new(places)),
         mail_log: Some(Arc::default()),

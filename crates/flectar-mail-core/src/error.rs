@@ -36,6 +36,11 @@ pub enum CoreError {
     ImapParse(String),
     #[error("jmap error: {0}")]
     Jmap(String),
+    /// The server doesn't let this account make the change (RFC 8620
+    /// section 5.3, `forbidden`). Asking again mostly gets the same answer,
+    /// though Stalwart also gives it to a change that meets another one.
+    #[error("jmap error: {0}")]
+    JmapRefused(String),
     #[error("pop3 error: {0}")]
     Pop3(String),
     /// Exchange Web Services turned a request down or answered in a way
@@ -121,7 +126,7 @@ impl CoreError {
             CoreError::Io(_) => "io",
             CoreError::Network(_) | CoreError::ResponseTooLarge { .. } => "network",
             CoreError::Imap(_) | CoreError::ImapRefused(_) | CoreError::ImapParse(_) => "imap",
-            CoreError::Jmap(_) => "jmap",
+            CoreError::Jmap(_) | CoreError::JmapRefused(_) => "jmap",
             CoreError::Pop3(_) => "pop3",
             CoreError::Exchange(_) | CoreError::ExchangeRefused(_) => "exchange",
             CoreError::NeedsSendPermission(_) => "needs_send_permission",

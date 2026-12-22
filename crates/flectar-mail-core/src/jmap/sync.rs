@@ -42,6 +42,9 @@ const MAX_CHANGE_PAGES: usize = 10_000;
 /// How often a purge reads a batch of mail again that changed before the
 /// server deleted it.
 const MAX_PURGE_TRIES: usize = 5;
+/// How often the server turns a change down before it counts as not allowed
+/// (see [`CoreError::JmapRefused`]).
+const MAX_REFUSALS: i64 = 3;
 const MAX_JMAP_MESSAGE_BYTES: usize = 128 * 1024 * 1024;
 /// Stalwart reads a message in full to list its attachments, so one listing
 /// request covers at most this many message bytes, or a single larger
@@ -3318,27 +3321,7 @@ async fn execute_actions(
                     error: Some(message),
                 });
             }
-            Err(error) => {
-                let message = error.to_string();
-                let attempts = action.attempts + 1;
-                // Given up only once the server says where the mail is, as it
-                // stays there, but for others of its moves that wait.
-                if attempts >= 8
-                    && let Ok(there) = filed_there(ctx, c, &action).await
-                {
-                    crate::queue::fail_action(ctx, &action, message).await?;
-                    refile(ctx, account_id, there, None).await?;
-                } else {
-                    let retry_at = now_ms() + (1_i64 << attempts.min(8)) * 1000 + action_id % 997;
-                    let saved = message.clone();
-                    ctx.db
-                        .write(move |conn| {
-                            repo::actions::bump_attempt(conn, action_id, retry_at, &saved)
-                        })
-                        .await?;
-                    tracing::warn!(account_id, action_id, kind=%action.kind, error=%message, "JMAP action retry scheduled");
-                }
-            }
+            Err(error) => record_failure(ctx, account_id, c, &action, error).await?,
         }
     }
     Ok(went_on
@@ -3348,20 +3331,159 @@ async fn execute_actions(
             .await?)
 }
 
-/// Where the server has the message that `action` moves or copies, if it is
-/// one that does.
-async fn filed_there(
+/// An action failed: it is tried again later, a few times when the server
+/// doesn't let this account make the change and more often otherwise. Then it
+/// ends, and its message shows as the server has it again.
+async fn record_failure(
+    ctx: &SyncCtx,
+    account_id: i64,
+    c: &ConnectedClient,
+    action: &repo::actions::PendingAction,
+    mut error: CoreError,
+) -> Result<()> {
+    let action_id = action.id;
+    let attempts = action.attempts + 1;
+    // Emptying a mailbox gets further with each try, though some of its mail
+    // is refused.
+    let refused = matches!(error, CoreError::JmapRefused(_))
+        && action.message_id.is_some()
+        && action.kind != "send";
+    let most = if refused {
+        MAX_REFUSALS
+    } else {
+        crate::queue::MAX_ATTEMPTS
+    };
+    if attempts >= most {
+        // Read before the action ends, as it is tried again when the server
+        // can't say.
+        match on_server(ctx, c, action).await {
+            Ok(emails) => {
+                crate::queue::fail_action(ctx, action, error.to_string()).await?;
+                return show_as_on_server(ctx, account_id, emails).await;
+            }
+            Err(unread) => error = unread,
+        }
+    }
+    let message = error.to_string();
+    let retry_at = now_ms() + (1_i64 << attempts.min(8)) * 1000 + action_id % 997;
+    let saved = message.clone();
+    ctx.db
+        .write(move |conn| repo::actions::bump_attempt(conn, action_id, retry_at, &saved))
+        .await?;
+    tracing::warn!(account_id, action_id, kind=%action.kind, error=%message, "JMAP action retry scheduled");
+    Ok(())
+}
+
+/// The Email of the message `action` changes, as [`show_as_on_server`] takes
+/// it. None for a send, whose draft stays as it is here.
+async fn on_server(
     ctx: &SyncCtx,
     c: &ConnectedClient,
     action: &repo::actions::PendingAction,
-) -> Result<Vec<Filed>> {
-    if repo::actions::files_mail(&action.kind)
-        && let RemoteMessage::Linked(remote_id) = remote_message(ctx, action.message_id).await?
-    {
-        let found = read_filed(c, &[remote_id]).await;
-        return Ok(found.map_err(client::map_error)?.1);
+) -> Result<Vec<Email>> {
+    match remote_message(ctx, action.message_id).await? {
+        RemoteMessage::Linked(id) if action.kind != "send" => fetch_filing(c, &[id]).await,
+        _ => Ok(Vec::new()),
     }
-    Ok(Vec::new())
+}
+
+/// Emails with nothing but their keywords and mailboxes.
+async fn fetch_filing(c: &ConnectedClient, ids: &[String]) -> Result<Vec<Email>> {
+    let mut emails = Vec::with_capacity(ids.len());
+    for ids in ids.chunks(max_objects_in_get(c)) {
+        let mut request = c.request();
+        request
+            .get_email()
+            .account_id(&c.account_id)
+            .ids(ids.iter().cloned())
+            .properties([
+                EmailProperty::Id,
+                EmailProperty::MailboxIds,
+                EmailProperty::Keywords,
+            ]);
+        let mut found: EmailGetResponse =
+            c.send_single(request).await.map_err(client::map_error)?;
+        emails.extend(found.take_list());
+    }
+    Ok(emails)
+}
+
+/// Show messages read, starred, labeled and filed as the server has them,
+/// after a change made here didn't go through. What another action still
+/// changes stays.
+async fn show_as_on_server(ctx: &SyncCtx, account_id: i64, emails: Vec<Email>) -> Result<()> {
+    if emails.is_empty() {
+        return Ok(());
+    }
+    let thread_ids = ctx
+        .db
+        .write(move |conn| {
+            let tx = conn.transaction()?;
+            let mut thread_ids = HashSet::new();
+            for mut email in emails {
+                let Some(row) = repo::messages::by_jmap_id(&tx, account_id, &email.take_id())?
+                else {
+                    continue;
+                };
+                let (marking, _) = repo::actions::jmap_reconciliation_guards(&tx, row.id)?;
+                if !marking {
+                    let keywords = email
+                        .keywords()
+                        .into_iter()
+                        .map(str::to_owned)
+                        .collect::<Vec<_>>();
+                    let has = |keyword: &str| keywords.iter().any(|set| set == keyword);
+                    repo::messages::set_flags(&tx, row.id, has("$seen"), has("$flagged"))?;
+                    repo::labels::reconcile_keywords(&tx, row.id, &keywords)?;
+                }
+                let mailboxes = email
+                    .mailbox_ids()
+                    .into_iter()
+                    .map(str::to_owned)
+                    .collect::<Vec<_>>();
+                file_as_on_server(&tx, account_id, &row, &mailboxes)?;
+                thread_ids.extend(row.thread_id);
+            }
+            for &thread_id in &thread_ids {
+                repo::threads::recompute(&tx, thread_id)?;
+            }
+            tx.commit()?;
+            Ok(thread_ids.into_iter().collect::<Vec<_>>())
+        })
+        .await?;
+    if !thread_ids.is_empty() {
+        ctx.bus.emit(CoreEvent::MailUpdated { thread_ids });
+    }
+    Ok(())
+}
+
+/// File a message in the server's `mailboxes`, as far as its queued moves
+/// leave that (see [`with_queued_moves`]). Returns whether it was anywhere
+/// else, or None when that puts it nowhere, as none of them is listed here
+/// yet.
+fn file_as_on_server(
+    conn: &Connection,
+    account_id: i64,
+    row: &repo::messages::MessageRow,
+    mailboxes: &[String],
+) -> Result<Option<bool>> {
+    let mut folders = Vec::new();
+    for mailbox in mailboxes {
+        folders.extend(repo::folders::by_jmap_id(conn, account_id, mailbox)?);
+    }
+    let filed = with_queued_moves(conn, row.id, &folders)?;
+    let Some(&home) = filed.first() else {
+        return Ok(None);
+    };
+    let here = repo::messages::filed_in(conn, row.id)?;
+    let here: HashSet<_> = here.into_iter().map(|(id, _)| id).collect();
+    let there: HashSet<_> = filed.iter().copied().collect();
+    if row.folder_id == Some(home) && here == there {
+        return Ok(Some(false));
+    }
+    repo::messages::set_uid_and_folder(conn, row.id, home, None)?;
+    repo::gmail::set_message_folders(conn, row.id, &filed)?;
+    Ok(Some(true))
 }
 
 enum RemoteMessage {
@@ -3475,7 +3597,13 @@ async fn execute_action(
             else {
                 return Ok(());
             };
-            mark_mailbox_read(c, &mailbox_id, before).await
+            let refused = mark_mailbox_read(c, &mailbox_id, before).await?;
+            if !refused.is_empty() && action.attempts + 1 < MAX_REFUSALS {
+                return Err(CoreError::JmapRefused(
+                    "some of the mailbox's messages can't be marked read".into(),
+                ));
+            }
+            show_as_on_server(ctx, config.id, fetch_filing(c, &refused).await?).await
         }
         "mark_read" | "mark_unread" | "star" | "unstar" => {
             let Some(remote_id) = linked_or_retry(&remote_id)? else {
@@ -3565,14 +3693,20 @@ async fn execute_action(
 /// Mark a mailbox's unread messages that arrived before `before` (in
 /// milliseconds) seen (#234). JMAP has no call for a whole mailbox, so each
 /// round asks for as many unread ones as one Email/set takes and marks
-/// them, until none are left.
-async fn mark_mailbox_read(c: &ConnectedClient, mailbox_id: &str, before: i64) -> Result<()> {
+/// them, until none are left. Returns those the server doesn't let this
+/// account mark, as when one is in another mailbox too that doesn't allow it.
+async fn mark_mailbox_read(
+    c: &ConnectedClient,
+    mailbox_id: &str,
+    before: i64,
+) -> Result<Vec<String>> {
     let batch = c
         .client
         .session()
         .core_capabilities()
         .map_or(1, |caps| caps.max_objects_in_set().clamp(1, 500));
     let mut previous = Vec::new();
+    let mut refused = Vec::new();
     loop {
         let filter = jmap_client::core::query::Filter::and([
             jmap_client::email::query::Filter::in_mailbox(mailbox_id),
@@ -3580,15 +3714,18 @@ async fn mark_mailbox_read(c: &ConnectedClient, mailbox_id: &str, before: i64) -
             jmap_client::email::query::Filter::before(before / 1000),
         ]);
         let mut request = c.request();
+        // The refused ones stay unread, ahead of what is left, newest first.
         request
             .query_email()
             .account_id(&c.account_id)
+            .sort([jmap_client::email::query::Comparator::received_at().descending()])
+            .position(i32::try_from(refused.len()).unwrap_or(i32::MAX))
             .limit(batch)
             .filter(filter);
         let response: QueryResponse = c.send_single(request).await.map_err(client::map_error)?;
         let ids = response.ids().to_vec();
         if ids.is_empty() {
-            return Ok(());
+            return Ok(refused);
         }
         // A server that answers with what it was just asked to mark isn't
         // marking: stop rather than ask forever.
@@ -3604,14 +3741,20 @@ async fn mark_mailbox_read(c: &ConnectedClient, mailbox_id: &str, before: i64) -
                 set.update(id).keyword("$seen", true);
             }
         }
-        let mut response: EmailSetResponse =
-            c.send_single(request).await.map_err(client::map_error)?;
-        for id in &ids {
-            match response.updated(id) {
-                Ok(_) => {}
-                Err(jmap_client::Error::Set(error)) if error.type_ == SetErrorType::NotFound => {}
-                Err(error) => return Err(client::map_error(error)),
+        match c.send_single::<EmailSetResponse>(request).await {
+            Ok(mut response) => {
+                for id in &ids {
+                    match response.updated(id) {
+                        Ok(_) => {}
+                        Err(jmap_client::Error::Set(error))
+                            if error.type_ == SetErrorType::NotFound => {}
+                        Err(error) if client::is_refusal(&error) => refused.push(id.clone()),
+                        Err(error) => return Err(client::map_error(error)),
+                    }
+                }
             }
+            Err(error) if client::is_refusal(&error) => refused.extend_from_slice(&ids),
+            Err(error) => return Err(client::map_error(error)),
         }
         previous = ids;
     }
@@ -3864,24 +4007,13 @@ async fn refile(
                 let Some(row) = repo::messages::by_jmap_id(&tx, account_id, &remote_id)? else {
                     continue;
                 };
-                let mut folders = Vec::new();
-                for mailbox in &mailboxes {
-                    folders.extend(repo::folders::by_jmap_id(&tx, account_id, mailbox)?);
-                }
-                let filed = with_queued_moves(&tx, row.id, &folders)?;
-                let Some(&home) = filed.first() else {
+                let Some(elsewhere) = file_as_on_server(&tx, account_id, &row, &mailboxes)? else {
                     continue;
                 };
                 messages.insert(row.id);
-                let here = repo::messages::filed_in(&tx, row.id)?;
-                let here: HashSet<_> = here.into_iter().map(|(id, _)| id).collect();
-                let there: HashSet<_> = filed.iter().copied().collect();
-                if row.folder_id == Some(home) && here == there {
-                    continue;
+                if elsewhere {
+                    thread_ids.extend(row.thread_id);
                 }
-                repo::messages::set_uid_and_folder(&tx, row.id, home, None)?;
-                repo::gmail::set_message_folders(&tx, row.id, &filed)?;
-                thread_ids.extend(row.thread_id);
             }
             for &thread_id in &thread_ids {
                 repo::threads::recompute(&tx, thread_id)?;
