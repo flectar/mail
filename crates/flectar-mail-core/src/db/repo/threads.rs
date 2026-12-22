@@ -31,6 +31,7 @@ fn summary_from_row(row: &Row) -> rusqlite::Result<ThreadSummary> {
         verification_code: row.get("verification_code")?,
         first_attachment: first_attachment(row)?,
         attachment_total: row.get("attachment_total")?,
+        rights: RowRights::ALL,
     })
 }
 
@@ -376,9 +377,11 @@ pub fn recompute(conn: &Connection, thread_id: i64) -> Result<()> {
 pub fn get_summary(conn: &Connection, thread_id: i64) -> Result<Option<ThreadSummary>> {
     let sql = format!("{SUMMARY_SELECT} WHERE t.id = ?1");
     let mut stmt = conn.prepare_cached(&sql)?;
-    Ok(stmt
+    let mut thread = stmt
         .query_row(params![thread_id], summary_from_row)
-        .optional()?)
+        .optional()?;
+    super::rights::limit_threads(conn, thread.as_mut_slice())?;
+    Ok(thread)
 }
 
 /// Summaries for many threads in one query, returned in `thread_ids` order.
@@ -392,12 +395,13 @@ pub fn get_summaries(conn: &Connection, thread_ids: &[i64]) -> Result<Vec<Thread
     let placeholders = thread_ids.iter().map(|_| "?").collect::<Vec<_>>().join(",");
     let sql = format!("{SUMMARY_SELECT} WHERE t.id IN ({placeholders})");
     let mut stmt = conn.prepare(&sql)?;
-    let rows = stmt
+    let mut rows = stmt
         .query_map(
             rusqlite::params_from_iter(thread_ids.iter()),
             summary_from_row,
         )?
         .collect::<rusqlite::Result<Vec<_>>>()?;
+    super::rights::limit_threads(conn, &mut rows)?;
     let mut by_id: std::collections::HashMap<i64, ThreadSummary> =
         rows.into_iter().map(|t| (t.id, t)).collect();
     Ok(thread_ids
@@ -772,6 +776,7 @@ pub fn list(conn: &Connection, args: &ListArgs) -> Result<ThreadPage> {
     } else {
         None
     };
+    super::rights::limit_threads(conn, &mut threads)?;
     Ok(ThreadPage {
         threads,
         next_cursor,
@@ -938,6 +943,7 @@ fn message_summary_from_row(row: &Row) -> rusqlite::Result<MessageSummary> {
         verification_code: row.get("verification_code")?,
         first_attachment: first_attachment(row)?,
         attachment_total: row.get("attachment_total")?,
+        rights: RowRights::ALL,
     })
 }
 
@@ -1029,6 +1035,7 @@ pub fn list_messages(
     } else {
         None
     };
+    super::rights::limit_messages(conn, &mut messages)?;
     Ok(MessagePage {
         messages,
         next_cursor,
@@ -1144,12 +1151,13 @@ pub fn get_message_summaries(
         .join(",");
     let sql = format!("{MESSAGE_SUMMARY_SELECT} WHERE m.id IN ({placeholders})");
     let mut stmt = conn.prepare(&sql)?;
-    let rows = stmt
+    let mut rows = stmt
         .query_map(
             rusqlite::params_from_iter(message_ids.iter()),
             message_summary_from_row,
         )?
         .collect::<rusqlite::Result<Vec<_>>>()?;
+    super::rights::limit_messages(conn, &mut rows)?;
     let mut by_id: std::collections::HashMap<i64, MessageSummary> =
         rows.into_iter().map(|m| (m.id, m)).collect();
     Ok(message_ids

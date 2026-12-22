@@ -14,6 +14,15 @@ pub const CREDENTIAL_SETUP_STATE: &str = "credential_setup";
 pub(crate) const IS_SHARED: &str =
     "(COALESCE(TRIM(json_extract(a.settings_json, '$.connection.oauthLoginEmail')), '') <> '')";
 
+/// Whether the account is a shared mailbox.
+pub fn is_shared(conn: &Connection, id: i64) -> Result<bool> {
+    Ok(conn
+        .prepare_cached(&format!(
+            "SELECT {IS_SHARED} FROM accounts a WHERE a.id = ?1"
+        ))?
+        .query_row(params![id], |row| row.get(0))?)
+}
+
 fn account_from_row(row: &Row) -> rusqlite::Result<Account> {
     Ok(Account {
         id: row.get("id")?,
@@ -35,7 +44,25 @@ fn account_from_row(row: &Row) -> rusqlite::Result<Account> {
             }
         }),
         caught_up_at: row.get("caught_up_at")?,
+        shared: row.get("shared")?,
+        read_only: row.get("read_only")?,
     })
+}
+
+/// Reads accounts for [`account_from_row`], those that `rest` picks.
+fn select_accounts(rest: &str) -> String {
+    format!(
+        "SELECT a.id, a.email, a.display_name, a.name, a.avatar_url, a.provider, a.auth_kind,
+                a.mail_protocol, a.sync_state, a.sync_error, a.sync_retry_at,
+                a.can_create_top_level_mailbox,
+                a.caught_up_at, s.expire, {IS_SHARED} AS shared,
+                COALESCE((SELECT MAX(f.can_add_mail OR f.can_remove_mail OR f.can_set_keywords) = 0
+                          FROM folders f
+                          WHERE f.account_id = a.id AND f.jmap_id IS NOT NULL
+                            AND f.selectable = 1), 0) AS read_only
+         FROM accounts a LEFT JOIN pop3_sync_state s ON s.account_id = a.id
+         {rest}"
+    )
 }
 
 fn config_from_row(row: &Row) -> rusqlite::Result<AccountConfig> {
@@ -63,15 +90,9 @@ fn config_from_row(row: &Row) -> rusqlite::Result<AccountConfig> {
 }
 
 pub fn list(conn: &Connection) -> Result<Vec<Account>> {
-    let mut stmt = conn.prepare(
-        "SELECT a.id, a.email, a.display_name, a.name, a.avatar_url, a.provider, a.auth_kind,
-                a.mail_protocol, a.sync_state, a.sync_error, a.sync_retry_at,
-                a.can_create_top_level_mailbox,
-                a.caught_up_at, s.expire
-         FROM accounts a LEFT JOIN pop3_sync_state s ON s.account_id = a.id
-         WHERE a.sync_state <> ?1 AND a.mail_protocol <> 'local'
-         ORDER BY a.sort_order, a.id",
-    )?;
+    let mut stmt = conn.prepare(&select_accounts(
+        "WHERE a.sync_state <> ?1 AND a.mail_protocol <> 'local' ORDER BY a.sort_order, a.id",
+    ))?;
     let rows = stmt
         .query_map(params![CREDENTIAL_SETUP_STATE], account_from_row)?
         .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -113,14 +134,9 @@ pub fn get_config(conn: &Connection, id: i64) -> Result<Option<AccountConfig>> {
 }
 
 pub fn get(conn: &Connection, id: i64) -> Result<Option<Account>> {
-    let mut stmt = conn.prepare(
-        "SELECT a.id, a.email, a.display_name, a.name, a.avatar_url, a.provider, a.auth_kind,
-                a.mail_protocol, a.sync_state, a.sync_error, a.sync_retry_at,
-                a.can_create_top_level_mailbox,
-                a.caught_up_at, s.expire
-         FROM accounts a LEFT JOIN pop3_sync_state s ON s.account_id = a.id
-         WHERE a.id = ?1 AND a.mail_protocol <> 'local'",
-    )?;
+    let mut stmt = conn.prepare(&select_accounts(
+        "WHERE a.id = ?1 AND a.mail_protocol <> 'local'",
+    ))?;
     Ok(stmt.query_row(params![id], account_from_row).optional()?)
 }
 
@@ -812,6 +828,46 @@ mod tests {
             )
             .unwrap();
         assert_eq!(entries, 0);
+    }
+
+    #[test]
+    fn a_shared_mailbox_is_read_only_while_no_folder_lets_mail_change() {
+        let conn = crate::db::testutil::conn();
+        crate::db::testutil::seed_account(&conn);
+        let kind = || {
+            let account = get(&conn, 1).unwrap().unwrap();
+            let listed = &list(&conn).unwrap()[0];
+            assert_eq!(
+                (listed.shared, listed.read_only),
+                (account.shared, account.read_only)
+            );
+            (account.shared, account.read_only)
+        };
+        assert_eq!(kind(), (false, false));
+
+        conn.execute_batch(
+            "UPDATE accounts SET mail_protocol = 'jmap',
+                 settings_json = json_set(settings_json, '$.connection.oauthLoginEmail', 'me@test.dev');
+             INSERT INTO folders (id, account_id, path) VALUES (2, 1, 'Projects');
+             UPDATE folders SET can_add_mail = 0, can_remove_mail = 0, can_set_keywords = 0;",
+        )
+        .unwrap();
+        assert_eq!(kind(), (true, false), "its folders aren't known yet");
+        conn.execute("UPDATE folders SET jmap_id = 'folder-' || id", [])
+            .unwrap();
+        assert_eq!(kind(), (true, true), "marking read is still allowed");
+        for right in ["can_add_mail", "can_remove_mail", "can_set_keywords"] {
+            let allow = |allowed: bool| {
+                conn.execute(
+                    &format!("UPDATE folders SET {right} = ?1 WHERE id = 2"),
+                    params![allowed],
+                )
+                .unwrap();
+            };
+            allow(true);
+            assert_eq!(kind(), (true, false), "{right}");
+            allow(false);
+        }
     }
 
     #[test]

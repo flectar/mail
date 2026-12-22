@@ -18605,6 +18605,17 @@ pub(crate) fn apply_thread_action_in(
         Ok(repo::folders::destination(tx, account_id, role)?.map(|f| f.id))
     }
 
+    // An account of the user's own that has no folder for the mail says so.
+    // A JMAP shared mailbox has those its owner shares, so mail that would go
+    // to another stays, like mail that may not leave its folder.
+    let without_folder = |mut applied: Applied, role: &str| {
+        if mail_protocol != MailProtocol::Jmap || !repo::accounts::is_shared(tx, account_id)? {
+            return Err(CoreError::NotFound(format!("no {role} folder")));
+        }
+        applied.refused = msgs.iter().map(|message| message.0).collect();
+        Ok(applied)
+    };
+
     // The folder of a message that a move takes it out of. A JMAP message can
     // be in several, and any of them counts.
     let filed_in = |id: i64, folder: Option<i64>, role: &str| {
@@ -18763,13 +18774,15 @@ pub(crate) fn apply_thread_action_in(
                 _ => (roles::SPAM, "spam"),
             };
             // Gmail-style fallback: archiving with no Archive folder moves to All Mail.
-            let target = folder_of(tx, account_id, target_role)?
-                .or(if kind == ActionKind::Archive {
+            let target =
+                folder_of(tx, account_id, target_role)?.or(if kind == ActionKind::Archive {
                     folder_of(tx, account_id, roles::ALL)?
                 } else {
                     None
-                })
-                .ok_or_else(|| CoreError::NotFound(format!("no {target_role} folder")))?;
+                });
+            let Some(target) = target else {
+                return without_folder(applied, target_role);
+            };
             for (id, f, u, _r, _s, role) in &msgs {
                 let filed = filed_in(*id, *f, role)?;
                 let source = filed.iter().find(|(_, role)| match kind {
@@ -18815,8 +18828,9 @@ pub(crate) fn apply_thread_action_in(
             }
         }
         ActionKind::Unarchive | ActionKind::NotSpam => {
-            let target = folder_of(tx, account_id, roles::INBOX)?
-                .ok_or_else(|| CoreError::NotFound("no inbox folder".into()))?;
+            let Some(target) = folder_of(tx, account_id, roles::INBOX)? else {
+                return without_folder(applied, roles::INBOX);
+            };
             let from_role = if kind == ActionKind::Unarchive {
                 roles::ARCHIVE
             } else {

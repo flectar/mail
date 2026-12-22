@@ -1719,6 +1719,8 @@ mod tests {
             account: None,
             sound: false,
             can_archive: true,
+            can_delete: true,
+            can_mark_read: true,
         };
         let batch = [mail("Ann", 1), mail("Bo", 3), mail(" Ann ", 2), mail("", 4)];
         assert_eq!(senders(batch.iter()), vec!["Bo", "Ann"]);
@@ -2168,6 +2170,8 @@ mod tests {
             account: None,
             sound,
             can_archive: true,
+            can_delete: true,
+            can_mark_read: true,
         }
     }
 
@@ -2336,6 +2340,8 @@ mod tests {
             account: Some("me@example.com".into()),
             sound: true,
             can_archive: false,
+            can_delete: true,
+            can_mark_read: true,
         };
         let alert = message_alert(&mail, &words);
         assert_eq!(alert.title, "New message");

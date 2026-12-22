@@ -470,7 +470,7 @@ fn is_in_one_of(folders: &[std::path::PathBuf], path: &Path) -> bool {
 mod tests {
     use super::*;
     use crate::db::testutil;
-    use crate::models::AttachmentMeta;
+    use crate::models::{AttachmentMeta, MailRights};
 
     fn attachment(filename: &str, mime_type: &str) -> AttachmentMeta {
         AttachmentMeta {
@@ -499,6 +499,7 @@ mod tests {
             can_create_children: true,
             can_rename: true,
             can_delete: true,
+            mail_rights: MailRights::ALL,
         }
     }
 

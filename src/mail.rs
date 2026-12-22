@@ -5691,6 +5691,8 @@ mod tests {
             can_create_top_level_mailbox: true,
             server_keeps_mail_days: None,
             caught_up_at: None,
+            shared: false,
+            read_only: false,
         }
     }
 
@@ -5785,6 +5787,7 @@ mod tests {
             can_create_children: true,
             can_rename: true,
             can_delete: true,
+            mail_rights: Default::default(),
         };
         let folders = [
             folder(1, 1, Some("inbox")),
@@ -5839,6 +5842,7 @@ mod tests {
             can_create_children: true,
             can_rename: true,
             can_delete: true,
+            mail_rights: Default::default(),
         };
         let folders = [
             folder(1, "INBOX", Some("inbox")),
@@ -5955,6 +5959,7 @@ mod tests {
             can_create_children: true,
             can_rename: true,
             can_delete: true,
+            mail_rights: Default::default(),
         };
         let folders = [
             folder(1, "Inbox", Some("inbox")),
@@ -6034,6 +6039,7 @@ mod tests {
             can_create_children: true,
             can_rename: true,
             can_delete: true,
+            mail_rights: Default::default(),
         }];
         let kept = [
             Scope::Unified(StandardMailbox::Drafts),
@@ -6163,6 +6169,7 @@ mod tests {
             verification_code: None,
             first_attachment: None,
             attachment_total: 0,
+            rights: Default::default(),
         }
     }
 
@@ -6311,6 +6318,7 @@ mod tests {
                 inside_message: false,
             }),
             attachment_total: 2,
+            rights: Default::default(),
         };
         let row = summary_to_message(thread.clone(), &[test_account()], "Inbox").unwrap();
 
@@ -6503,6 +6511,7 @@ mod tests {
                 can_create_children: true,
                 can_rename: true,
                 can_delete: true,
+                mail_rights: Default::default(),
             },
             FolderInfo {
                 id: 11,
@@ -6517,6 +6526,7 @@ mod tests {
                 can_create_children: true,
                 can_rename: true,
                 can_delete: true,
+                mail_rights: Default::default(),
             },
             FolderInfo {
                 id: 12,
@@ -6531,6 +6541,7 @@ mod tests {
                 can_create_children: true,
                 can_rename: true,
                 can_delete: true,
+                mail_rights: Default::default(),
             },
             FolderInfo {
                 id: 13,
@@ -6545,6 +6556,7 @@ mod tests {
                 can_create_children: true,
                 can_rename: true,
                 can_delete: true,
+                mail_rights: Default::default(),
             },
         ];
 
@@ -6655,6 +6667,7 @@ mod tests {
             can_create_children: true,
             can_rename: true,
             can_delete: true,
+            mail_rights: Default::default(),
         };
         let folders = vec![
             folder(30, None, "Zeta", "Zeta"),
@@ -6692,6 +6705,7 @@ mod tests {
             can_create_children: true,
             can_rename: true,
             can_delete: true,
+            mail_rights: Default::default(),
         }];
 
         let entries = mailbox_entries(&[account], &folders, None);
@@ -6718,6 +6732,7 @@ mod tests {
             can_create_children: true,
             can_rename: role.is_none(),
             can_delete: role.is_none(),
+            mail_rights: Default::default(),
         };
         let folders = vec![
             folder(20, 9, "Trash", Some("trash")),
@@ -6792,6 +6807,7 @@ mod tests {
             can_create_children: true,
             can_rename: role.is_none(),
             can_delete: role.is_none(),
+            mail_rights: Default::default(),
         };
         let folders = vec![
             folder(10, None, "Archive", Some("archive".into()), true),

@@ -923,9 +923,17 @@ pub(crate) async fn sync_mailboxes(
             }
         }
     }
-    ctx.db
+    let changed = ctx
+        .db
         .write(move |conn| {
             let tx = conn.transaction()?;
+            let allowed = || -> Result<Vec<_>> {
+                Ok(repo::folders::list(&tx, Some(local_account))?
+                    .into_iter()
+                    .map(|folder| (folder.id, folder.selectable, folder.mail_rights))
+                    .collect())
+            };
+            let before = allowed()?;
             let mut local_ids = HashMap::with_capacity(mailboxes.len());
             for mailbox in mailboxes {
                 let id = mailbox.id().ok_or_else(|| {
@@ -976,10 +984,22 @@ pub(crate) async fn sync_mailboxes(
                  ON CONFLICT(account_id) DO UPDATE SET mailbox_state=excluded.mailbox_state",
                 params![local_account, state],
             )?;
+            let changed = allowed()? != before;
             tx.commit()?;
-            Ok(())
+            Ok(changed)
         })
-        .await
+        .await?;
+    // The mail the app shows may allow something else now.
+    if changed {
+        ctx.bus.emit(if c.shared {
+            CoreEvent::SharedMailboxesChanged
+        } else {
+            CoreEvent::MailUpdated {
+                thread_ids: Vec::new(),
+            }
+        });
+    }
+    Ok(())
 }
 
 /// Mailboxes whose changes a count update takes at once; more start over
