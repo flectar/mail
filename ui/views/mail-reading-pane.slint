@@ -2639,9 +2639,10 @@ export component MailReadingPane inherits FocusScope {
                                                         pointer-event(event) => {
                                                             // `moved` only fires while pressed; plain hover
                                                             // must also update the link cursor and destination.
-                                                            // Not while a finger drags a selection: no pointer
-                                                            // hovers then, and each move would hit-test again.
-                                                            if event.kind == PointerEventKind.move && !root.selecting {
+                                                            // Not while a selection is dragged, as each move
+                                                            // would hit-test again, and not for a finger, which
+                                                            // points at nothing: a long press shows the address.
+                                                            if event.kind == PointerEventKind.move && !root.selecting && event.touch-finger-id == 0 {
                                                                 EmailReader.destination = EmailReader.link-at(self.mouse-x / 1px, self.mouse-y / 1px);
                                                             }
                                                             root.drag-x = email-input.mouse-x / 1px; root.drag-y = email-input.mouse-y / 1px;

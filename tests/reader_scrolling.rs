@@ -1,8 +1,10 @@
 //! Exercise the real scrolling card, both layouts' shared body offset and the
 //! address of a link over the message.
 use i_slint_core::accessibility::AccessibleStringProperty;
+use i_slint_core::input::TouchPhase;
 use i_slint_core::item_tree::ItemRc;
 use i_slint_core::lengths::{LogicalPoint, LogicalRect};
+use i_slint_core::platform::InternalEvent;
 use i_slint_core::window::WindowInner;
 use slint::platform::{
     Key, Platform, PointerEventButton, WindowAdapter, WindowEvent,
@@ -154,6 +156,19 @@ impl Harness {
         let window = self.ui.window();
         window.dispatch_event(WindowEvent::PointerPressed { position, button });
         window.dispatch_event(WindowEvent::PointerReleased { position, button });
+    }
+
+    fn touch(&self, x: f32, y: f32, phase: TouchPhase) {
+        self.ui
+            .window()
+            .dispatch_event(WindowEvent::internal(InternalEvent::Touch {
+                id: 0,
+                position: LogicalPoint::new(x, y),
+                phase,
+                event_time: None,
+                history: Default::default(),
+            }));
+        self.advance(16);
     }
 
     fn press(&self, key: Key) {
@@ -412,6 +427,21 @@ fn the_address_of_a_link_fits_larger_text() {
     h.point_at(LogicalPoint::new(950.0, 380.0));
     let address = h.rect(ADDRESS).expect("the link's address");
     assert!(address.height() > 24.0, "24px text in {address:?}");
+}
+
+#[test]
+fn a_finger_on_a_link_shows_no_address() {
+    let h = Harness::new();
+    let email = h.ui.global::<EmailReader>();
+    email.on_link_at(|_, _| "https://example.com/".into());
+    for (x, phase) in [
+        (950.0, TouchPhase::Started),
+        (952.0, TouchPhase::Moved),
+        (952.0, TouchPhase::Ended),
+    ] {
+        h.touch(x, 380.0, phase);
+        assert_eq!(email.get_destination(), "");
+    }
 }
 
 #[test]
