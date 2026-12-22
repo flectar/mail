@@ -446,6 +446,7 @@ pub(super) fn files_hovered(hovering: bool) {
 
 /// A file dropped on the main window goes into its open message, or starts a
 /// new one.
+#[cfg(desktop)]
 pub(super) fn file_dropped(path: PathBuf) {
     dropped(documents::ImportedDocument::source(path));
 }
