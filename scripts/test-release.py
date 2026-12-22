@@ -1726,6 +1726,129 @@ for name in {ios_release.LICENSE_FILES!r}:
                     self.assertEqual((result.returncode, log), (7, [*before, command, *again, command]))
                     self.assertIn(error, result.stderr)
 
+    def test_macos_notarization_waits_for_apple(self):
+        # Run the real script with stand-ins for the Mac's tools and for the
+        # scripts it calls. FAKE_ANSWERS plans what a tool prints and how it
+        # exits, call by call; after that, and without a plan, all goes well.
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            scripts = root / "scripts"
+            tools = root / "bin"
+            scripts.mkdir()
+            tools.mkdir()
+            calls = root / "calls"
+            answers = root / "answers.json"
+            shutil.copyfile(SCRIPTS / "sign-macos-release.sh", scripts / "sign-macos-release.sh")
+            (scripts / "macos-signing-keychain.sh").write_text('if [[ "$1" == import ]]; then echo "ABC TEAM123456"; fi\n')
+            (scripts / "sign-macos-app.sh").write_text("")
+            (scripts / "check-macos-app-zip.py").write_text("")
+            (scripts / "macos-disk-image.sh").write_text('echo image > "$2"\n')
+            (tools / "ditto").write_text(
+                '#!/usr/bin/env bash\n'
+                'if [[ "$1" == -c ]]; then echo zip > "${@: -1}"; else mkdir -p "${@: -1}/Flectar Mail.app"; fi\n'
+            )
+            (tools / "codesign").write_text("#!/usr/bin/env bash\n")
+            (tools / "sleep").write_text(f'#!/usr/bin/env bash\necho "sleep $*" >> {str(calls)!r}\n')
+            (tools / "xcrun").write_text(
+                "#!/usr/bin/env python3\n"
+                "import json, pathlib, sys\n"
+                f"calls, answers = pathlib.Path({str(calls)!r}), pathlib.Path({str(answers)!r})\n"
+                "action, subject = sys.argv[2:4]\n"
+                "if action == 'log':\n"
+                "    pathlib.Path(sys.argv[-1]).write_text('{}')\n"
+                "if action in ('submit', 'wait', 'staple'):\n"
+                "    with calls.open('a') as log:\n"
+                "        log.write(f'{action} {pathlib.Path(subject).name}\\n')\n"
+                "    if action == 'wait':\n"
+                "        assert sys.argv[sys.argv.index('--timeout') + 1].endswith('s')\n"
+                "    plan = json.loads(answers.read_text())\n"
+                "    done = {'submit': {'id': 'id-' + pathlib.Path(subject).suffix[1:]}, 'wait': {'status': 'Accepted'}}\n"
+                "    output, code = plan[action].pop(0) if plan.get(action) else (json.dumps(done.get(action, '')), 0)\n"
+                "    answers.write_text(json.dumps(plan))\n"
+                "    print(output)\n"
+                "    sys.exit(code)\n"
+            )
+            (tools / "spctl").write_text(
+                "#!/usr/bin/env bash\n"
+                'if [[ -n "${FAKE_REFUSAL:-}" ]]; then echo "$FAKE_REFUSAL" >&2; exit 3; fi\n'
+                'echo "accepted source=Notarized Developer ID" >&2\n'
+            )
+            for tool in tools.iterdir():
+                tool.chmod(0o755)
+
+            def run(refusal="", **plan):
+                calls.write_text("")
+                answers.write_text(json.dumps(plan))
+                result = subprocess.run(
+                    ["bash", str(scripts / "sign-macos-release.sh"), "app.zip", str(root / "out"), "arm64"],
+                    env={
+                        **os.environ, "PATH": f"{tools}:{os.environ['PATH']}", "FAKE_REFUSAL": refusal,
+                        "FLECTAR_MACOS_THROWAWAY_IDENTITY": "", "FLECTAR_MACOS_TEAM_ID": "TEAM123456",
+                        "FLECTAR_MACOS_NOTARY_KEY_ID": "key", "FLECTAR_MACOS_NOTARY_ISSUER_ID": "issuer",
+                        "FLECTAR_MACOS_NOTARY_KEY_BASE64": "a2V5",
+                    },
+                    capture_output=True, text=True,
+                )
+                return result, calls.read_text().splitlines()
+
+            first = ["submit notarize.zip", "wait id-zip"]
+            second = ["submit flectar-mail-macos-arm64.dmg", "wait id-dmg"]
+            image = "staple flectar-mail-macos-arm64.dmg"
+            app = "staple Flectar Mail.app"
+            with self.subTest("accepted at once"):
+                result, log = run()
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(log, [*first, app, *second, image])
+            with self.subTest("a late ticket"):
+                result, log = run(staple=[["", 65], ["", 68], ["", 73], ["", 0], ["", 65]])
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(log, [
+                    *first, app, "sleep 15", app, "sleep 30", app, "sleep 60", app,
+                    *second, image, "sleep 15", image,
+                ])
+                self.assertEqual(result.stderr.count("Could not staple"), 4)
+            with self.subTest("a ticket that never comes"):
+                result, log = run(staple=[["", 65]] * 20)
+                self.assertEqual(result.returncode, 65)
+                self.assertEqual(log, [
+                    *first, app, *(line for wait in (15, 30, 60, 120, 240) for line in (f"sleep {wait}", app)),
+                ])
+                self.assertIn("its ticket could not be stapled", result.stderr)
+            with self.subTest("a dropped connection"):
+                result, log = run(wait=[["", 1], ["", 1]])
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(log, [
+                    *first, "sleep 30", "wait id-zip", "sleep 30", "wait id-zip", app, *second, image,
+                ])
+            with self.subTest("a connection that stays down"):
+                result, log = run(wait=[["", 1]] * 50)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(log, [*first, *["sleep 30", "wait id-zip"] * 9])
+                self.assertIn("Apple goes on with submission id-zip", result.stderr)
+            for answer in (["", 124], ['{"status": "In Progress"}', 0]):
+                with self.subTest("a submission Apple holds", answer=answer):
+                    result, log = run(wait=[answer])
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertEqual(log, first)
+                    self.assertIn("Apple has not finished with submission id-zip", result.stderr)
+                    self.assertNotIn("failed:", result.stderr)
+            with self.subTest("invalid"):
+                result, log = run(wait=[['{"status": "Invalid"}', 0]])
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(log, first)
+                self.assertIn("Submission id-zip: Invalid", result.stdout)
+                self.assertIn("Notarization of notarize.zip failed", result.stderr)
+            with self.subTest("a refused upload"):
+                result, log = run(submit=[["", 69]])
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(log, first[:1])
+                self.assertIn("Could not submit notarize.zip", result.stderr)
+            with self.subTest("refused by Gatekeeper"):
+                result, log = run(refusal="rejected source=Unnotarized Developer ID")
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("rejected source=Unnotarized Developer ID", result.stdout)
+                self.assertIn("Gatekeeper does not accept", result.stderr)
+
     def test_macos_app_quarantines_the_files_it_creates(self):
         # Gatekeeper only checks files that carry the quarantine attribute, so
         # macOS has to quarantine what the app saves: attachments, files from
