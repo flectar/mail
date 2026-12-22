@@ -5711,7 +5711,8 @@ pub fn fixtures() -> Vec<EmailFixture> {
 #[cfg(test)]
 mod tests {
     use super::{
-        ComposeMessage, MailTarget, SidebarBadges, compose_args, display_thread_subject,
+        ComposeMessage, MailTarget, SidebarBadges, compose_args, detail_to_message,
+        display_thread_subject,
         files_to_carry, mailbox_entries, mailbox_entries_with_counts, markdown_to_html,
         markdown_to_plain_text, message_summary_to_message, readable_message_html, recipients_line,
         resolve_scope, server_only_folders, shown_times, sidebar_badges, summary_to_message,
@@ -5720,7 +5721,8 @@ mod tests {
     use crate::mail_scope::{LabelKind, Scope, StandardMailbox};
     use flectar_mail_core::models::{
         Account, ActionTarget, Address, AuthKind, FolderInfo, Importance, Label, MailProtocol,
-        MailboxBadgeCounts, MessageSummary, Provider, ScheduledSend, ThreadSummary, View,
+        MailboxBadgeCounts, MessageDetail, MessageSummary, Provider, ScheduledSend,
+        SenderVerification, ThreadSummary, View,
     };
     use std::collections::HashMap;
     use std::sync::Arc;
@@ -5741,6 +5743,81 @@ mod tests {
             can_create_top_level_mailbox: true,
             server_keeps_mail_days: None,
             caught_up_at: None,
+        }
+    }
+
+    /// Only received mail outside Spam, whose From domain passed DMARC and an
+    /// aligned DKIM signature and whose body is all its sender's own, names a
+    /// sender whose remote images may load without asking (#988).
+    #[test]
+    fn only_a_senders_own_confirmed_mail_may_always_load_images() {
+        type Change = fn(&mut MessageDetail);
+        let row = super::fixtures()
+            .into_iter()
+            .map(super::MailMessage::from_fixture)
+            .next()
+            .unwrap();
+        let sender = |change: Change| {
+            let mut message = MessageDetail {
+                id: 5,
+                thread_id: 9,
+                account_id: 1,
+                from: Address {
+                    name: Some("Shop".into()),
+                    email: "News@shop.example".into(),
+                },
+                to: Vec::new(),
+                cc: Vec::new(),
+                reply_to: Vec::new(),
+                subject: "Offers".into(),
+                date: 1_700_000_000_000,
+                is_read: true,
+                is_starred: false,
+                is_draft: false,
+                is_outgoing: false,
+                snippet: String::new(),
+                body_state: "cached".into(),
+                body_failure: None,
+                text_body: None,
+                html_body: Some("<p>Offers</p>".into()),
+                automation_note: None,
+                attachments: Vec::new(),
+                list_unsubscribe: None,
+                list_unsubscribe_post: None,
+                via: None,
+                sender_verification: SenderVerification::Domain,
+                send_state: None,
+                send_error: None,
+                in_spam: false,
+                sender_blocked: false,
+                receipt_request: None,
+                returned_receipts: Vec::new(),
+                shows_messages_inside: false,
+            };
+            change(&mut message);
+            detail_to_message(&row, &message, true)
+                .remote_image_sender
+                .map(|sender| sender.as_str().to_owned())
+        };
+        assert_eq!(sender(|_| {}).as_deref(), Some("news@shop.example"));
+
+        // Each differs from the allowed message in one thing.
+        let refused: [(&str, Change); 6] = [
+            ("a draft", |message| message.is_draft = true),
+            ("sent mail", |message| message.is_outgoing = true),
+            ("mail in Spam", |message| message.in_spam = true),
+            ("mail that carries other messages", |message| {
+                message.shows_messages_inside = true
+            }),
+            ("mail that passed only Microsoft's own check", |message| {
+                message.sender_verification = SenderVerification::Microsoft
+            }),
+            ("mail from an unconfirmed sender", |message| {
+                message.sender_verification = SenderVerification::None
+            }),
+        ];
+        for (mail, change) in refused {
+            assert_eq!(sender(change), None, "{mail} names no sender to allow");
         }
     }
 
