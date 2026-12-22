@@ -415,6 +415,8 @@ pub(super) fn apply_connected_accounts(
             } else {
                 (-1, String::new())
             };
+            let device_account = account.mail_protocol == MailProtocol::Exchange
+                && account.auth_kind == flectar_mail_core::models::AuthKind::Device;
             Some(AccountRow {
                 id: i32::try_from(account.id).ok()?,
                 drag_key: account.id.to_string().into(),
@@ -460,6 +462,9 @@ pub(super) fn apply_connected_accounts(
                 ews_url: config.ews_url.clone().into(),
                 organization_sign_in: account.mail_protocol == MailProtocol::Exchange
                     && account.auth_kind == flectar_mail_core::models::AuthKind::Oauth2,
+                device_account,
+                device_sign_in: device_account
+                    && exchange_setup::holds_device_sign_in(app, &config.username),
                 incoming_security: config.settings.connection.incoming_security.as_str().into(),
                 smtp_security: config.settings.connection.smtp_security.as_str().into(),
                 trusted_certificate_pem: config

@@ -8376,6 +8376,19 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         if app.get_oauth_settings_saving() {
             return;
         }
+        // One that signs in with the computer's Kerberos sign-in asks for it
+        // again, without the browser.
+        if let Some(principal) = exchange_setup::device_principal(&app, account_id) {
+            exchange_setup::reconnect_device(
+                &app,
+                &state_for_reauth,
+                &runtime_for_reauth,
+                &ui_task_tx_for_reauth,
+                account_id,
+                &principal,
+            );
+            return;
+        }
         if app.get_oauth_in_progress() {
             app.set_sync_status(UiMessage::plain(
                 "Another browser authorization is already in progress; finish it or choose Cancel.",
