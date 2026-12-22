@@ -11677,6 +11677,9 @@ impl Core {
                         None => repo::caldav::default_calendar(&tx, account_id)?
                             .map(|calendar| calendar.id),
                     };
+                    let join_url = ev.join_url.clone().or_else(|| {
+                        calendar::meeting_link_in(ev.location.as_deref(), ev.description.as_deref())
+                    });
                     let event_id = repo::calendar::insert_local(
                         &tx,
                         account_id,
@@ -11685,7 +11688,7 @@ impl Core {
                         ev.summary.trim(),
                         ev.location.as_deref(),
                         ev.description.as_deref(),
-                        ev.join_url.as_deref(),
+                        join_url.as_deref(),
                         ev.url.as_deref(),
                         &organizer_email,
                         &attendees,
@@ -12154,8 +12157,8 @@ impl Core {
         // Alarms are the user's private preferences, not a rescheduling of
         // the meeting. In particular, do not bump SEQUENCE, dirty the public
         // fields or notify guests for a save that only changes reminders.
-        let (changes, shown) = {
-            let args = args.clone();
+        let (changes, shown, link) = {
+            let mut args = args.clone();
             let details = details.clone();
             let stored = stored.clone();
             self.calendar_db
@@ -12165,10 +12168,13 @@ impl Core {
                         shown.ical_raw =
                             Some(event_editor::occurrence_copy(conn, &shown, original)?);
                     }
-                    editor_changes(&shown, &args, &details)
+                    args.join_url = link_after_edit(&shown, &args);
+                    let (changes, copy) = editor_changes(&shown, &args, &details)?;
+                    Ok((changes, copy, args.join_url))
                 })
                 .await?
         };
+        args.join_url = link;
         if details.reminders.is_some() && changes.is_empty() {
             event_editor::validate_provider(
                 &details,
@@ -12392,7 +12398,12 @@ impl Core {
             summary: saved.summary.clone(),
             description: saved.description.clone(),
             location: saved.location.clone(),
-            join_url: saved.join_url.clone(),
+            join_url: calendar::own_meeting_link(
+                saved.join_url.as_deref(),
+                saved.location.as_deref(),
+                saved.description.as_deref(),
+            )
+            .map(str::to_owned),
             starts_at: saved.starts_at,
             ends_at: saved.ends_at.unwrap_or(saved.starts_at),
             all_day: saved.all_day,
@@ -17511,6 +17522,37 @@ fn occurrence_change(
             .filter(|length| shown.ends_at_ms.map(|end| end - shown.starts_at_ms) != Some(*length)),
         editor: None,
     }
+}
+
+/// The meeting link of the event `row`, or of the occurrence edited, after
+/// the edit `args`: its own link, or else the first in the texts as they
+/// read now.
+fn link_after_edit(row: &repo::calendar::SyncRow, args: &UpdateEventArgs) -> Option<String> {
+    let event = &row.event;
+    let raw = row.ical_raw.as_deref();
+    let original = args.occurrence.filter(|_| event.rrule.is_some());
+    // The server's lines of the link stay, whatever the text says.
+    if args.join_url.is_some()
+        && ((original.is_none() && args.join_url == event.url)
+            || args.join_url
+                == raw.and_then(|raw| {
+                    calendar::edit::link_beside_text(raw, &row.ical_uid, original, row.on_google)
+                }))
+    {
+        return args.join_url.clone();
+    }
+    let occurrence = original.and_then(|original| {
+        calendar::edit::occurrence_read_on(raw?, &row.ical_uid, original, row.on_google)
+    });
+    let (location, description) = match &occurrence {
+        Some(shown) => (shown.location.as_deref(), shown.description.as_deref()),
+        None => (event.location.as_deref(), event.description.as_deref()),
+    };
+    calendar::own_meeting_link(args.join_url.as_deref(), location, description)
+        .map(str::to_owned)
+        .or_else(|| {
+            calendar::meeting_link_in(args.location.as_deref(), args.description.as_deref())
+        })
 }
 
 /// The effective public changes made by this editor save.

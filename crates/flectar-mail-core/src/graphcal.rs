@@ -19,7 +19,7 @@ use crate::caldav::route::PendingPush;
 use crate::caldav::sync::Synced;
 use crate::caldav::task::QueuedAcknowledgement;
 use crate::calendar::editor::event_copy as graph_event_copy;
-use crate::calendar::{IcsAttendee, IcsEvent, meeting_link_in};
+use crate::calendar::{IcsAttendee, IcsEvent, meeting_link_in, own_meeting_link};
 use crate::db::Db;
 use crate::db::repo;
 use crate::db::repo::calendar::{EditedFields, SyncRow};
@@ -178,6 +178,17 @@ async fn push_row(db: &Db, owner: Owner, token: &str, push: &PendingPush) -> Res
     Ok(())
 }
 
+/// The meeting link the body of `ev` has to have in Outlook. An event made
+/// here that has it in its texts alone needs no other copy of it.
+fn body_link(ev: &crate::models::CalendarEvent) -> Option<&str> {
+    let link = ev.join_url.as_deref();
+    if ev.is_local {
+        own_meeting_link(link, ev.location.as_deref(), ev.description.as_deref())
+    } else {
+        link
+    }
+}
+
 /// The `fields` of `ev` as Outlook takes them. A field emptied here empties
 /// Outlook's.
 pub(crate) fn graph_event(
@@ -190,7 +201,7 @@ pub(crate) fn graph_event(
             .then(|| ev.summary.as_deref().unwrap_or_default()),
         body: fields
             .any(EditedFields::DESCRIPTION | EditedFields::JOIN_URL)
-            .then(|| event_body(ev.description.as_deref(), ev.join_url.as_deref())),
+            .then(|| event_body(ev.description.as_deref(), body_link(ev))),
         location: fields.any(EditedFields::LOCATION).then(|| {
             ev.location
                 .as_deref()
@@ -238,7 +249,7 @@ fn editor_fields_at(
     if fields.any(EditedFields::DESCRIPTION | EditedFields::JOIN_URL)
         && let Some(mut html) = details.html
     {
-        if let Some(link) = row.event.join_url.as_deref().filter(|link| {
+        if let Some(link) = body_link(&row.event).filter(|link| {
             !html.contains(link)
                 && graph::html_meeting_link(&html).as_deref() != Some(*link)
                 && !crate::mime::html_to_text(&html).contains(*link)

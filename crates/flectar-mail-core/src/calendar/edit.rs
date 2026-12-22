@@ -13,8 +13,9 @@ use chrono::{Duration, Local, TimeZone};
 use super::alarms::{AlarmKind, kind_of};
 use super::{
     CalendarParts, Component, IcsEvent, SeriesClock, TzObservance, cal_address, escape, fmt_utc,
-    fmt_utc_date, line_tzid, occurrence_component, param, param_value, parse_dt, parse_duration,
-    parse_ics, property_is, raw_parts, resolve_dt, split_prop, split_value, without_params,
+    fmt_utc_date, line_tzid, occurrence_component, own_meeting_link, param, param_value, parse_dt,
+    parse_duration, parse_ics, property_is, raw_parts, resolve_dt, split_prop, split_value,
+    without_params,
 };
 use crate::mime::rand_token;
 use crate::models::now_ms;
@@ -488,6 +489,28 @@ pub(crate) fn occurrence_read_on(
     let zones = parts.zones();
     let index = occurrence_at(&mut parts, &zones, raw, uid, original, 0)?;
     read_alone(&parts, index, google)
+}
+
+/// The meeting link the event `uid` in `raw`, or with `original` that
+/// occurrence of it, has in a line of its own, whatever its texts say.
+pub(crate) fn link_beside_text(
+    raw: &str,
+    uid: &str,
+    original: Option<i64>,
+    google: bool,
+) -> Option<String> {
+    let mut parts = CalendarParts::parse(raw);
+    let index = match original {
+        Some(original) => {
+            let zones = parts.zones();
+            occurrence_at(&mut parts, &zones, raw, uid, original, 0)?
+        }
+        None => series_index(&parts, uid)?,
+    };
+    parts.components[index]
+        .lines
+        .retain(|line| !property_is(line, &["LOCATION", "DESCRIPTION"]));
+    read_alone(&parts, index, google)?.join_url
 }
 
 /// The index of the VEVENT of its own of the occurrence `original` names of
@@ -2013,9 +2036,9 @@ fn edited_lines(
         added.extend(organizer_line(edit.organizer));
     }
     // A meeting link changed here, as a video conference (RFC 7986 §5.11)
-    // unless it is the web page.
+    // unless it is the web page or only written in the text.
     if changed.links
-        && let Some(join_url) = edit.join_url.filter(|url| !url.is_empty())
+        && let Some(join_url) = own_meeting_link(edit.join_url, edit.location, edit.description)
         && edit.url != Some(join_url)
     {
         added.push(format!("CONFERENCE;VALUE=URI;FEATURE=VIDEO:{join_url}"));

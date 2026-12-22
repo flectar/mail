@@ -760,6 +760,20 @@ pub fn meeting_link_in(location: Option<&str>, description: Option<&str>) -> Opt
         .or_else(|| description.and_then(find_join_url))
 }
 
+/// The meeting link `link` of an event when it is the event's own, rather
+/// than only written in its `location` or `description`. One in the text
+/// is found again wherever the event is read, so it isn't written anywhere
+/// else, where it would stay once the text changes.
+pub(crate) fn own_meeting_link<'a>(
+    link: Option<&'a str>,
+    location: Option<&str>,
+    description: Option<&str>,
+) -> Option<&'a str> {
+    link.filter(|link| {
+        !link.is_empty() && meeting_link_in(location, description).as_deref() != Some(*link)
+    })
+}
+
 /// Keep `url` as the event's meeting link unless a better one, of a lower
 /// `rank`, came first.
 fn offer_join_link(best: &mut Option<(u8, String)>, rank: u8, url: &str) {
