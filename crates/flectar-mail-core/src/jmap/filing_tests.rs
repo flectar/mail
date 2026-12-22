@@ -37,6 +37,7 @@ async fn filed(
         ],
         emails,
         places: Arc::new(std::sync::Mutex::new(places)),
+        mail_log: Some(Arc::default()),
         max_objects_in_get: 10,
         ..server
     }
@@ -88,20 +89,30 @@ fn there(mock: &Mock, id: &str) -> Vec<String> {
     mailboxes
 }
 
-/// Queue `kind` for Email `id`, as a list of single messages does: a move
-/// goes to the first of the mailboxes, made from the list of the second.
-async fn act(
+/// The mailbox a move goes to, and the one whose list it is made from.
+type Folders<'a> = (Option<&'a str>, Option<&'a str>);
+
+/// Queue `kind` for Email `id`, as a list of single messages does.
+pub(super) async fn act(ctx: &SyncCtx, id: &str, kind: ActionKind, folders: Folders<'_>) -> i64 {
+    let queued = try_act(ctx, id, kind, folders).await;
+    queued.unwrap_or_else(|| panic!("{kind:?} of {id} changes nothing"))
+}
+
+/// [`act`], or None where there is nothing to do.
+async fn try_act(
     ctx: &SyncCtx,
     id: &str,
     kind: ActionKind,
-    (target, source): (Option<&str>, Option<&str>),
-) -> i64 {
+    (target, source): Folders<'_>,
+) -> Option<i64> {
     let id = id.to_owned();
     let mailboxes = [target, source].map(|id| id.map(str::to_owned));
     ctx.db
         .write(move |conn| {
             let tx = conn.transaction()?;
-            let message = repo::messages::by_jmap_id(&tx, 1, &id)?.unwrap();
+            let Some(message) = repo::messages::by_jmap_id(&tx, 1, &id)? else {
+                return Ok(None);
+            };
             let [target_folder_id, source_folder_id] = mailboxes
                 .map(|id| id.map(|id| repo::folders::by_jmap_id(&tx, 1, &id).unwrap().unwrap().id));
             let params = ActionParams {
@@ -114,8 +125,7 @@ async fn act(
             let queued =
                 crate::apply_thread_action_in(&tx, thread, Some(&only), kind, Some(&params))?;
             tx.commit()?;
-            assert_eq!(queued.len(), 1, "{kind:?} of {id}");
-            Ok(queued[0].0)
+            Ok(queued.first().map(|(action, _)| *action))
         })
         .await
         .unwrap()
@@ -124,14 +134,42 @@ async fn act(
 /// Take back action `id`, and return the last action queued: the one that
 /// takes it back on the server, if it went there.
 async fn undo(ctx: &SyncCtx, id: i64) -> i64 {
+    let last = try_undo(ctx, id).await;
+    last.expect("the action can be taken back")
+}
+
+/// [`undo`], or None for an action the server refused for good.
+async fn try_undo(ctx: &SyncCtx, id: i64) -> Option<i64> {
     ctx.db
         .write(move |conn| {
-            let action = repo::actions::get(conn, id)?.unwrap();
-            crate::revert_action(conn, &action)?;
+            if !crate::revert_actions(conn, &[id])?.any {
+                return Ok(None);
+            }
             Ok(conn.query_row("SELECT MAX(id) FROM pending_actions", [], |row| row.get(0))?)
         })
         .await
         .unwrap()
+}
+
+/// Do all that is due, in as many passes as it takes.
+async fn run_due(ctx: &SyncCtx, config: &AccountConfig, mock: &Mock) {
+    while execute_actions(ctx, config, &mock.connected).await.unwrap() {}
+}
+
+/// Have action `id` wait for its next try until `at`.
+async fn retry_at(ctx: &SyncCtx, id: i64, at: i64) {
+    ctx.db
+        .write(move |conn| repo::actions::bump_attempt(conn, id, at, "offline"))
+        .await
+        .unwrap();
+}
+
+/// Another device files Email `id` in these mailboxes, and no other.
+fn refile(mock: &Mock, id: &str, mailboxes: &[&str]) {
+    let filed = in_mailboxes(json!({}), mailboxes);
+    mock.places.lock().unwrap().get_mut(id).unwrap()["mailboxIds"] = filed["mailboxIds"].clone();
+    let log = mock.mail_log.as_ref().unwrap();
+    log.lock().unwrap().push((id.to_owned(), Change::Updated));
 }
 
 #[tokio::test]
@@ -275,6 +313,142 @@ async fn taking_a_move_back_keeps_what_was_done_since() {
         .unwrap();
     for (id, _) in mail {
         assert_eq!(there(&mock, id), here(&ctx, id).await, "{id}");
+    }
+    mock.task.abort();
+}
+
+/// While a move or copy waits here, another device files the mail elsewhere.
+/// Both count, whether this one hears of it before that goes out or after.
+#[tokio::test]
+async fn a_move_that_waits_leaves_what_another_device_did() {
+    let archived = (ActionKind::Archive, (None, None));
+    let copied = (ActionKind::Copy, (Some(RECEIPTS), None));
+    let trashed = (ActionKind::Trash, (None, None));
+    // Where mail is, what is done to it here, where another device files it
+    // meanwhile, and where it is then.
+    let cases: [(&[&str], _, &[&str], &[&str]); 7] = [
+        (&[INBOX], archived, &[INBOX, PROJECT], &[ARCHIVE, PROJECT]),
+        (&[INBOX], archived, &[PROJECT], &[ARCHIVE, PROJECT]),
+        (&[INBOX, RECEIPTS], archived, &[INBOX], &[ARCHIVE]),
+        (
+            &[INBOX],
+            copied,
+            &[INBOX, PROJECT],
+            &[INBOX, PROJECT, RECEIPTS],
+        ),
+        // Thrown away here, it is nowhere else. Thrown away there, it is
+        // filed again.
+        (&[INBOX], trashed, &[INBOX, PROJECT], &[TRASH]),
+        (&[INBOX], archived, &[TRASH], &[ARCHIVE]),
+        (&[INBOX], copied, &[SPAM], &[RECEIPTS]),
+    ];
+    let ids: Vec<_> = (0..cases.len()).map(|index| format!("E{index}")).collect();
+    let mail: Vec<_> = ids
+        .iter()
+        .zip(&cases)
+        .map(|(id, (before, ..))| (id.as_str(), *before))
+        .collect();
+    for hears_first in [true, false] {
+        let (_dir, ctx, config, mock) = filed(MockJmap::default(), &mail).await;
+        for (id, (_, (kind, folders), meanwhile, _)) in ids.iter().zip(&cases) {
+            act(&ctx, id, *kind, *folders).await;
+            refile(&mock, id, meanwhile);
+        }
+        if hears_first {
+            run_sync(&ctx, &config, &mock.connected).await.unwrap();
+            for (id, (_, what, meanwhile, after)) in ids.iter().zip(&cases) {
+                assert_eq!(here(&ctx, id).await, *after, "{what:?}, {meanwhile:?}");
+            }
+        }
+        // The move's own answer tells where the mail is then.
+        run_due(&ctx, &config, &mock).await;
+        for (id, (_, what, meanwhile, after)) in ids.iter().zip(&cases) {
+            assert_eq!(there(&mock, id), *after, "{what:?}, {meanwhile:?}");
+            assert_eq!(here(&ctx, id).await, *after, "{what:?}, {meanwhile:?}");
+        }
+        mock.task.abort();
+    }
+}
+
+/// The server can know of a move that still waits, as the one before it told
+/// where the mail is by then. Or another device filed the mail elsewhere.
+/// Taking the move back then tells the server.
+#[tokio::test]
+async fn taking_back_a_move_that_waits_reaches_the_server_too() {
+    let mail: [(&str, &[&str]); 3] = [
+        ("archived", &[INBOX, RECEIPTS]),
+        ("trashed", &[INBOX]),
+        ("moved", &[INBOX]),
+    ];
+    let (_dir, ctx, config, mock) = filed(MockJmap::default(), &mail).await;
+    let archived = act(&ctx, "archived", ActionKind::Archive, (None, None)).await;
+    let trashed = act(&ctx, "trashed", ActionKind::Trash, (None, None)).await;
+    refile(&mock, "archived", &[INBOX, PROJECT]);
+    refile(&mock, "trashed", &[PROJECT]);
+    run_sync(&ctx, &config, &mock.connected).await.unwrap();
+    undo(&ctx, archived).await;
+    undo(&ctx, trashed).await;
+    assert_eq!(here(&ctx, "archived").await, [INBOX, PROJECT]);
+    assert_eq!(here(&ctx, "trashed").await, [INBOX]);
+
+    let moved = act(&ctx, "moved", ActionKind::Move, (Some(PROJECT), None)).await;
+    let thrown_away = act(&ctx, "moved", ActionKind::Trash, (None, None)).await;
+    retry_at(&ctx, thrown_away, now_ms() + 60_000).await;
+    execute_actions(&ctx, &config, &mock.connected)
+        .await
+        .unwrap();
+    assert_eq!(action(&ctx, thrown_away).await.0, "pending");
+    assert_eq!(there(&mock, "moved"), [TRASH]);
+    undo(&ctx, thrown_away).await;
+    assert_eq!(here(&ctx, "moved").await, [PROJECT]);
+    undo(&ctx, moved).await;
+    run_due(&ctx, &config, &mock).await;
+    let after: [(&str, &[&str]); 3] = [
+        ("archived", &[INBOX, PROJECT]),
+        ("trashed", &[INBOX, PROJECT]),
+        ("moved", &[INBOX]),
+    ];
+    for (id, mailboxes) in after {
+        assert_eq!(there(&mock, id), mailboxes, "{id}, on the server");
+        assert_eq!(here(&ctx, id).await, mailboxes, "{id}");
+    }
+    mock.task.abort();
+}
+
+/// A later move can overtake one that waits for its next try. The mail stays
+/// where the later one put it, or another device since.
+#[tokio::test]
+async fn a_move_that_was_overtaken_changes_nothing() {
+    let mail: [(&str, &[&str]); 2] = [("E1", &[INBOX, PROJECT]), ("E2", &[INBOX])];
+    let (_dir, ctx, config, mock) = filed(MockJmap::default(), &mail).await;
+    let mut overtaken = Vec::new();
+    for (id, _) in mail {
+        let first = act(&ctx, id, ActionKind::Move, (Some(RECEIPTS), Some(INBOX))).await;
+        retry_at(&ctx, first, now_ms() + 60_000).await;
+        let on = (Some(ARCHIVE), Some(RECEIPTS));
+        let second = act(&ctx, id, ActionKind::Move, on).await;
+        run_due(&ctx, &config, &mock).await;
+        assert_eq!(action(&ctx, first).await.0, "pending");
+        assert_eq!(action(&ctx, second).await.0, "done");
+        overtaken.push(first);
+    }
+    assert_eq!(there(&mock, "E1"), [ARCHIVE, PROJECT]);
+    assert_eq!(there(&mock, "E2"), [ARCHIVE]);
+    refile(&mock, "E2", &[INBOX]);
+    run_sync(&ctx, &config, &mock.connected).await.unwrap();
+    assert_eq!(here(&ctx, "E2").await, [INBOX]);
+
+    for &first in &overtaken {
+        retry_at(&ctx, first, 0).await;
+    }
+    run_due(&ctx, &config, &mock).await;
+    for first in overtaken {
+        assert_eq!(action(&ctx, first).await.0, "done");
+    }
+    let after: [(&str, &[&str]); 2] = [("E1", &[ARCHIVE, PROJECT]), ("E2", &[INBOX])];
+    for (id, mailboxes) in after {
+        assert_eq!(there(&mock, id), mailboxes, "{id}, on the server");
+        assert_eq!(here(&ctx, id).await, mailboxes, "{id}");
     }
     mock.task.abort();
 }

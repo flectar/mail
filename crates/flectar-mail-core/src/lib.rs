@@ -20449,7 +20449,10 @@ fn revert_action_in(
                     let before = repo::messages::filed_before(tx, mid, &action.payload)?;
                     // Its home then, unless it was taken out of there since.
                     let src = before.first().copied().unwrap_or(src);
-                    if was_pending {
+                    // One that waits can be there all the same: see
+                    // `repo::actions::note_server_moved`.
+                    let server_moved = action.payload["serverMoved"].as_bool() == Some(true);
+                    if was_pending && !server_moved {
                         // Remote never changed; restore the original mapping.
                         repo::messages::set_uid_and_folder(tx, mid, src, src_uid)?;
                     } else {

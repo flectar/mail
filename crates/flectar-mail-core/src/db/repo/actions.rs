@@ -1106,6 +1106,58 @@ pub fn move_sides(payload: &serde_json::Value) -> [HashSet<i64>; 2] {
     ]
 }
 
+/// SQL over `pending_actions`: one that files a message in another folder.
+const FILES_MAIL: &str = "kind IN ('archive','unarchive','trash','spam','not_spam','move','copy')";
+
+/// The folders of a JMAP message that its queued moves and copies decide on:
+/// those they take it out of or put it in, and Trash and Spam where it isn't
+/// in them, as mail filed elsewhere is no longer thrown away. Of the others
+/// the server knows best.
+pub fn jmap_moved_between(conn: &Connection, message_id: i64) -> Result<HashSet<i64>> {
+    let mut stmt = conn.prepare_cached(&format!(
+        "SELECT payload FROM pending_actions
+         WHERE message_id = ?1 AND state IN ('pending','inflight') AND {FILES_MAIL}"
+    ))?;
+    let payloads = stmt.query_map(params![message_id], |row| {
+        parse_json_column::<serde_json::Value>(&row.get::<_, String>(0)?, 0)
+    })?;
+    let mut folders = HashSet::new();
+    for payload in payloads {
+        let payload = payload?;
+        let [before, after] = move_sides(&payload);
+        folders.extend(&before ^ &after);
+        // Where it goes counts even when it was there already.
+        folders.extend(payload["targetFolderId"].as_i64());
+    }
+    if folders.is_empty() {
+        return Ok(folders);
+    }
+    let mut stmt = conn.prepare_cached(
+        "SELECT f.id FROM messages m JOIN folders f ON f.account_id = m.account_id
+         WHERE m.id = ?1 AND f.role IN ('trash','spam') AND f.id IS NOT m.folder_id
+           AND f.id NOT IN (SELECT folder_id FROM message_folders WHERE message_id = m.id)",
+    )?;
+    for folder in stmt.query_map(params![message_id], |row| row.get(0))? {
+        folders.insert(folder?);
+    }
+    Ok(folders)
+}
+
+/// Note that the server may have the message elsewhere by now than it had
+/// when these moves were queued: taking one back then tells it, even one
+/// that still waits.
+pub fn note_server_moved(conn: &Connection, message_id: i64) -> Result<()> {
+    conn.execute(
+        &format!(
+            "UPDATE pending_actions
+             SET payload = json_set(payload, '$.serverMoved', json('true'))
+             WHERE message_id = ?1 AND state IN ('pending','inflight') AND {FILES_MAIL}"
+        ),
+        params![message_id],
+    )?;
+    Ok(())
+}
+
 /// Fields whose optimistic JMAP values must win while the corresponding
 /// remote mutation is active. Keeping these guards separate prevents a star
 /// action from accidentally suppressing an unrelated remote mailbox move.
@@ -1117,7 +1169,7 @@ pub fn jmap_reconciliation_guards(conn: &Connection, message_id: i64) -> Result<
                     AND kind IN ('mark_read','mark_unread','star','unstar','add_label','remove_label')),
            EXISTS(SELECT 1 FROM pending_actions
                   WHERE message_id=?1 AND state IN ('pending','inflight')
-                    AND kind IN ('archive','unarchive','trash','spam','not_spam','move'))",
+                    AND kind IN ('archive','unarchive','trash','spam','not_spam','move','copy'))",
         params![message_id],
         |row| Ok((row.get(0)?, row.get(1)?)),
     )?)

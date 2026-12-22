@@ -143,8 +143,12 @@ struct MockJmap {
     /// them since Email/get read them.
     gone: Vec<&'static str>,
     /// Where the server keeps these Emails: the `mailboxIds` and `keywords`
-    /// of each, as Email/get reports them and Email/set changes them.
+    /// of each, as Email/get reports them and Email/set changes them. Null
+    /// once destroyed.
     places: Arc<std::sync::Mutex<HashMap<String, Value>>>,
+    /// Each change to these, for a server that keeps track of them: what
+    /// Email/changes tells then, in place of `changes`.
+    mail_log: Option<MailLog>,
     /// Like Cyrus, only a submission's `onSuccessUpdateEmail` moves an Email
     /// into or out of the Scheduled mailbox: Email/set refuses to.
     guard_scheduled: bool,
@@ -159,6 +163,8 @@ struct MockJmap {
     /// While set, the Session isn't served.
     session_down: Arc<AtomicBool>,
 }
+
+type MailLog = Arc<std::sync::Mutex<Vec<(String, Change)>>>;
 
 impl Default for MockJmap {
     fn default() -> Self {
@@ -183,6 +189,7 @@ impl Default for MockJmap {
             ignore_holds: false,
             gone: Vec::new(),
             places: Arc::default(),
+            mail_log: None,
             guard_scheduled: false,
             contacts: None,
             calendars: None,
@@ -202,8 +209,9 @@ struct Mock {
     submissions: Arc<std::sync::Mutex<Vec<Value>>>,
     /// The blobs downloaded, in order.
     downloads: Arc<std::sync::Mutex<Vec<String>>>,
-    /// Where the server keeps the Emails it tracks.
+    /// Where the server keeps the Emails it tracks, and what changed there.
     places: Arc<std::sync::Mutex<HashMap<String, Value>>>,
+    mail_log: Option<MailLog>,
 }
 
 impl Mock {
@@ -290,6 +298,7 @@ impl MockJmap {
         let downloads = Arc::new(std::sync::Mutex::new(Vec::new()));
         let submissions = self.submissions.clone();
         let places = self.places.clone();
+        let mail_log = self.mail_log.clone();
         let server = Arc::new((self, session));
         let task = tokio::spawn({
             let calls = calls.clone();
@@ -326,6 +335,7 @@ impl MockJmap {
             submissions,
             downloads,
             places,
+            mail_log,
         }
     }
 
@@ -499,6 +509,9 @@ impl MockJmap {
         }
         Ok(match method {
             "Email/changes" => {
+                if let Some(log) = &self.mail_log {
+                    return logged_changes(&log.lock().unwrap(), 0, args);
+                }
                 let changes = self.changes.as_ref().unwrap();
                 json!({
                     "accountId": "mail-account", "oldState": "state-0",
@@ -549,9 +562,12 @@ impl MockJmap {
                     .as_u64()
                     .map_or(usize::MAX, |limit| limit as usize);
                 let position = args["position"].as_u64().unwrap_or(0) as usize;
-                let matching = self
+                let places = self.places.lock().unwrap();
+                let emails = self
                     .emails
                     .iter()
+                    .filter_map(|email| current(email, &places));
+                let matching = emails
                     .filter(|email| {
                         after.is_none_or(|after| received(&email["receivedAt"]) > after)
                             && before.is_none_or(|before| received(&email["receivedAt"]) < before)
@@ -567,7 +583,7 @@ impl MockJmap {
                                         && seen.iter().any(|id| email["id"] == id.as_str()))
                             })
                     })
-                    .map(|email| &email["id"])
+                    .map(|email| email["id"].clone())
                     .collect::<Vec<_>>();
                 let ids = matching
                     .iter()
@@ -611,27 +627,20 @@ impl MockJmap {
                 let mut not_found = Vec::new();
                 for id in ids {
                     let known = self.emails.iter().find(|email| &email["id"] == id);
-                    let place = id.as_str().and_then(|id| places.get(id));
-                    // As Email/set last left it.
-                    let email = match (known, place) {
-                        _ if self.missing.iter().any(|missing| id == missing) => None,
-                        (known, Some(place)) => {
-                            let mut email = known.cloned().unwrap_or_else(|| json!({"id": id}));
-                            email["mailboxIds"] = place["mailboxIds"].clone();
-                            email["keywords"] = place["keywords"].clone();
-                            Some(email)
-                        }
-                        (known, None) => known.cloned(),
-                    };
+                    let tracked = id.as_str().is_some_and(|id| places.contains_key(id));
+                    let known = known.cloned().or(tracked.then(|| json!({"id": id})));
+                    let email = known
+                        .filter(|_| !self.missing.iter().any(|missing| id == missing))
+                        .and_then(|email| current(&email, &places));
                     match email {
                         Some(email) => list.push(email),
                         None => not_found.push(id),
                     }
                 }
-                let state = if self.changes.is_some() {
-                    "state-1"
-                } else {
-                    "state-0"
+                let state = match &self.mail_log {
+                    Some(log) => logged_state(log.lock().unwrap().len()),
+                    None if self.changes.is_some() => "state-1".to_owned(),
+                    None => "state-0".to_owned(),
                 };
                 json!({"accountId": "mail-account", "state": state, "list": list, "notFound": not_found})
             }
@@ -771,6 +780,13 @@ impl MockJmap {
         })
     }
 
+    /// Add to what Email/changes tells, if the server keeps track.
+    fn log_mail(&self, id: &str, change: Change) {
+        if let Some(log) = &self.mail_log {
+            log.lock().unwrap().push((id.to_owned(), change));
+        }
+    }
+
     /// Email/set, as a client asks it, or as a submission's
     /// `onSuccessUpdateEmail` and `onSuccessDestroyEmail` make it (RFC 8621
     /// section 7.5).
@@ -827,6 +843,7 @@ impl MockJmap {
                     continue;
                 }
                 apply_patch(place, patch);
+                self.log_mail(id, Change::Updated);
             }
             if patch["keywords/$seen"] == true && !self.forget_seen {
                 self.seen.lock().unwrap().push(id.clone());
@@ -848,6 +865,10 @@ impl MockJmap {
             } else if self.guard_scheduled && held {
                 not_destroyed.insert(id.to_owned(), json!({"type": "forbidden"}));
             } else {
+                if let Some(place) = places.get_mut(id) {
+                    *place = Value::Null;
+                    self.log_mail(id, Change::Destroyed);
+                }
                 destroyed.push(id.to_owned());
             }
         }
@@ -857,6 +878,20 @@ impl MockJmap {
             "notCreated": {}, "notUpdated": not_updated, "notDestroyed": not_destroyed
         })
     }
+}
+
+/// `email` as Email/set last left it, for one of `places`. None once it's
+/// destroyed.
+fn current(email: &Value, places: &HashMap<String, Value>) -> Option<Value> {
+    let mut email = email.clone();
+    if let Some(place) = email["id"].as_str().and_then(|id| places.get(id)) {
+        if place.is_null() {
+            return None;
+        }
+        email["mailboxIds"] = place["mailboxIds"].clone();
+        email["keywords"] = place["keywords"].clone();
+    }
+    Some(email)
 }
 
 /// Apply an Email/set patch (RFC 8620 section 5.3) to where an Email is: a
@@ -4698,8 +4733,10 @@ async fn a_draft_moved_before_its_first_upload_stays_moved() {
         .await
         .unwrap();
     assert_eq!(mock.calls("Email/import").len(), 1);
-    let moved = json!(mock.calls("Email/set")).to_string();
-    assert!(moved.contains("inbox-remote") && !moved.contains("drafts-remote"));
+    assert_eq!(
+        mock.calls("Email/set")[0]["update"]["E-uploaded-1"],
+        json!({"mailboxIds/inbox-remote": true, "mailboxIds/drafts-remote": null})
+    );
     assert_eq!(
         folder_role_of(&ctx, draft).await.as_deref(),
         Some(roles::INBOX)

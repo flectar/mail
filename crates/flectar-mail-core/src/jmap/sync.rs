@@ -6,6 +6,7 @@ use crate::error::{CoreError, Result};
 use crate::events::CoreEvent;
 use crate::jmap::client::{self, ConnectedClient};
 use crate::jmap::held::Standing;
+use crate::jmap::methods;
 use crate::models::{
     AccountConfig, Address, DownloadPolicy, MailProtocol, SenderDeliveryStatus, ServerRulesState,
     ServerSearchCursor, now_ms, roles,
@@ -27,7 +28,8 @@ use jmap_client::core::set::{SetErrorType, SetObject};
 use jmap_client::email::import::EmailImportResponse;
 use jmap_client::email::{BodyProperty, Email, Header, HeaderValue, Property as EmailProperty};
 use jmap_client::mailbox::{Mailbox, Property as MailboxProperty, Role};
-use rusqlite::{OptionalExtension, params};
+use rusqlite::{Connection, OptionalExtension, params};
+use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::pin::Pin;
@@ -1856,8 +1858,9 @@ fn addresses(values: Option<&[jmap_client::email::EmailAddress]>) -> Vec<Address
         .collect()
 }
 
-fn primary(folders: &[repo::folders::Folder]) -> Option<&repo::folders::Folder> {
-    folders.iter().min_by_key(|f| match f.role.as_deref() {
+/// How a message's folders rank as its home: the lowest is.
+fn home_rank(role: Option<&str>) -> u8 {
+    match role {
         Some(roles::INBOX) => 0,
         Some(roles::DRAFTS) => 1,
         // Mail that waits to go out is at home there, labels or not.
@@ -1867,7 +1870,50 @@ fn primary(folders: &[repo::folders::Folder]) -> Option<&repo::folders::Folder> 
         Some(roles::TRASH) => 6,
         Some(roles::SPAM) => 7,
         _ => 5,
-    })
+    }
+}
+
+fn primary(folders: &[repo::folders::Folder]) -> Option<&repo::folders::Folder> {
+    folders
+        .iter()
+        .min_by_key(|folder| home_rank(folder.role.as_deref()))
+}
+
+/// Whether mail in these folders, each with its role, was thrown away: it is
+/// nowhere else then (RFC 8621 section 4.6).
+fn is_thrown_away(filed: &[(i64, Option<String>)]) -> bool {
+    filed
+        .iter()
+        .all(|(_, role)| matches!(role.as_deref(), Some(roles::TRASH | roles::SPAM)))
+}
+
+/// The folders a message is in here once the server has it in `there`, its
+/// home first. Its queued moves and copies still count, and so does what
+/// another device did to the rest of its mailboxes.
+fn with_queued_moves(
+    conn: &Connection,
+    message_id: i64,
+    there: &[repo::folders::Folder],
+) -> Result<Vec<i64>> {
+    let there = there.iter().map(|folder| (folder.id, folder.role.clone()));
+    let mut filed: Vec<_> = there.clone().collect();
+    let mut home = None;
+    let moved = repo::actions::jmap_moved_between(conn, message_id)?;
+    if !moved.is_empty() {
+        repo::actions::note_server_moved(conn, message_id)?;
+        let here = repo::messages::filed_in(conn, message_id)?;
+        home = here.first().map(|(id, _)| *id);
+        let thrown_away = is_thrown_away(&here);
+        let ours = |(id, _): &(i64, Option<String>)| thrown_away || moved.contains(id);
+        filed.retain(|folder| !ours(folder));
+        filed.extend(here.into_iter().filter(ours));
+        // A later move went first, and another device moved it on since.
+        if filed.is_empty() {
+            filed.extend(there);
+        }
+    }
+    filed.sort_by_key(|(id, role)| (Some(*id) != home, home_rank(role.as_deref())));
+    Ok(filed.into_iter().map(|(id, _)| id).collect())
 }
 
 fn first(values: Option<&[String]>) -> Option<String> {
@@ -1943,7 +1989,7 @@ async fn persist_emails(
                         "Email {remote_id} does not belong to a synchronized mailbox"
                     ))
                 })?;
-                let folder_ids = folders.iter().map(|folder| folder.id).collect::<Vec<_>>();
+                let mut folder_ids = folders.iter().map(|folder| folder.id).collect::<Vec<_>>();
                 let message_id = first(email.message_id());
                 let subject = email.subject().unwrap_or_default().to_owned();
                 let date = email
@@ -2099,15 +2145,15 @@ async fn persist_emails(
                     None
                 };
                 let mut pending_keywords = false;
-                let mut pending_mailboxes = false;
                 let local_id;
                 // For mail new here that arrived live in the Inbox, whether
                 // its notification may play a sound.
                 let mut announce = None;
 
                 if let Some(existing) = existing {
-                    (pending_keywords, pending_mailboxes) =
+                    (pending_keywords, _) =
                         repo::actions::jmap_reconciliation_guards(&tx, existing.id)?;
+                    folder_ids = with_queued_moves(&tx, existing.id, &folders)?;
                     let old_thread_id = existing.thread_id;
                     if existing.jmap_blob_id != blob_id {
                         // These rows describe the previous content; the
@@ -2127,25 +2173,25 @@ async fn persist_emails(
                     // JMAP messages carry no IMAP UID; an adopted one drops
                     // the UID its earlier copy had in another folder.
                     tx.execute(
-                        "UPDATE messages SET uid=NULL, thread_id=?2, folder_id=CASE WHEN ?21 THEN folder_id ELSE ?3 END,
+                        "UPDATE messages SET uid=NULL, thread_id=?2, folder_id=?3,
                            message_id=?4, subject=?5, from_name=?6, from_addr=?7, to_json=?8,
                            cc_json=?9, bcc_json=?10, date=?11, internal_date=?11,
-                           is_read=CASE WHEN ?22 THEN is_read ELSE ?12 END,
-                           is_starred=CASE WHEN ?22 THEN is_starred ELSE ?13 END,
+                           is_read=CASE WHEN ?21 THEN is_read ELSE ?12 END,
+                           is_starred=CASE WHEN ?21 THEN is_starred ELSE ?13 END,
                            is_draft=?14, is_outgoing=?15, is_automated=?16,
                            has_attachments=CASE WHEN jmap_blob_id IS ?20
                                AND (jmap_attachments_blob_id IS ?20 OR body_state='cached')
                                THEN has_attachments ELSE ?17 END,
                            size=?18, snippet=?19, jmap_blob_id=?20,
-                           verification_code=CASE WHEN jmap_blob_id IS NOT ?20 THEN ?23 ELSE verification_code END,
+                           verification_code=CASE WHEN jmap_blob_id IS NOT ?20 THEN ?22 ELSE verification_code END,
                            body_state=CASE WHEN jmap_blob_id IS NOT ?20 THEN 'none' ELSE body_state END,
                            raw_path=CASE WHEN jmap_blob_id IS NOT ?20 THEN NULL ELSE raw_path END,
-                           reply_to=?24
+                           reply_to=?23
                          WHERE id=?1",
                         params![
                             existing.id,
                             thread_id,
-                            primary_folder.id,
+                            folder_ids.first(),
                             message_id,
                             subject,
                             from.as_ref().and_then(|value| value.name.clone()),
@@ -2163,7 +2209,6 @@ async fn persist_emails(
                             size,
                             snippet,
                             blob_id,
-                            pending_mailboxes as i64,
                             pending_keywords as i64,
                             verification_code,
                             repo::messages::addresses_or_null(&reply_to)?,
@@ -2262,9 +2307,7 @@ async fn persist_emails(
                         announce = Some(crate::sync::ingest::chime_worthy(is_automated, &from_email));
                     }
                 }
-                if !pending_mailboxes {
-                    repo::gmail::set_message_folders(&tx, local_id, &folder_ids)?;
-                }
+                repo::gmail::set_message_folders(&tx, local_id, &folder_ids)?;
                 if !pending_keywords {
                     repo::labels::reconcile_keywords(&tx, local_id, &keywords)?;
                 }
@@ -3428,8 +3471,6 @@ async fn execute_action(
             )
             .await
         }
-        // A move and a copy both leave the Email in the mailboxes it is in
-        // here.
         "archive" | "unarchive" | "trash" | "spam" | "not_spam" | "move" | "copy" => {
             // The server has no copy of the draft: the local move is all.
             if let Some(message_id) = action.message_id
@@ -3443,28 +3484,9 @@ async fn execute_action(
             let Some(message_id) = action.message_id else {
                 return Ok(());
             };
-            let mailbox_ids = ctx
-                .db
-                .read(move |conn| {
-                    let mut stmt = conn.prepare(
-                        "SELECT f.jmap_id FROM message_folders mf
-                         JOIN folders f ON f.id=mf.folder_id
-                         WHERE mf.message_id=?1 AND f.jmap_id IS NOT NULL",
-                    )?;
-                    Ok(stmt
-                        .query_map(params![message_id], |row| row.get::<_, String>(0))?
-                        .collect::<rusqlite::Result<Vec<_>>>()?)
-                })
-                .await?;
-            if mailbox_ids.is_empty() {
-                return Err(CoreError::Jmap("move has no JMAP target mailbox".into()));
-            }
-            apply_message_mutation(
-                ctx,
-                action.message_id,
-                c.email_set_mailboxes(remote_id, mailbox_ids).await,
-            )
-            .await
+            let there = send_mailboxes(ctx, c, message_id, remote_id).await?;
+            refile(ctx, config.id, there, Some(action.id)).await?;
+            Ok(())
         }
         "save_draft" => save_draft_action(ctx, config, c, action).await,
         "delete_draft" => {
@@ -3558,6 +3580,141 @@ async fn query_mailbox_ids(c: &ConnectedClient, mailbox_id: &str) -> Result<Vec<
         c.send_single::<QueryResponse>(request).await
     })
     .await
+}
+
+/// An Email's id, and the mailboxes it is in.
+type Filed = (String, Vec<String>);
+
+/// Tell the server which mailboxes a message is in, for all its queued moves
+/// and copies at once. Only those that they are about change, so what
+/// another device did to the others stays. Mail thrown away leaves every
+/// other one. Returns where the server has it then, which may be more than
+/// this device knew.
+async fn send_mailboxes(
+    ctx: &SyncCtx,
+    c: &ConnectedClient,
+    message_id: i64,
+    remote_id: &str,
+) -> Result<Vec<Filed>> {
+    let (mailboxes, thrown_away) = ctx
+        .db
+        .write(move |conn| {
+            repo::actions::note_server_moved(conn, message_id)?;
+            let filed = repo::messages::filed_in(conn, message_id)?;
+            let thrown_away = is_thrown_away(&filed);
+            let here: Vec<_> = filed.into_iter().map(|(id, _)| id).collect();
+            let mut concerned = if thrown_away {
+                here.iter().copied().collect()
+            } else {
+                repo::actions::jmap_moved_between(conn, message_id)?
+            };
+            // A later move went first. Naming its home too never takes the
+            // message out of its last mailbox.
+            if !here.iter().any(|id| concerned.contains(id)) {
+                concerned.extend(here.first());
+            }
+            let mut mailboxes = Vec::with_capacity(concerned.len());
+            for id in concerned {
+                let folder = repo::folders::get(conn, id)?;
+                if let Some(mailbox) = folder.and_then(|folder| folder.jmap_id) {
+                    mailboxes.push((mailbox, here.contains(&id)));
+                }
+            }
+            Ok((mailboxes, thrown_away))
+        })
+        .await?;
+    if !mailboxes.iter().any(|(_, is_in)| *is_in) {
+        return Err(CoreError::Jmap("move has no JMAP target mailbox".into()));
+    }
+    let update: Value = if thrown_away {
+        let mailboxes: Value = mailboxes.into_iter().collect();
+        json!({ "mailboxIds": mailboxes })
+    } else {
+        // Null takes it out of one (RFC 8620 section 5.3).
+        mailboxes
+            .into_iter()
+            .map(|(mailbox, is_in)| (format!("mailboxIds/{mailbox}"), is_in.then_some(true)))
+            .collect()
+    };
+    let set = json!({"accountId": c.account_id, "update": {remote_id: update}});
+    let get = json!({
+        "accountId": c.account_id, "ids": [remote_id], "properties": ["mailboxIds"]
+    });
+    let mut answers = c
+        .calls(
+            &[client::CORE_CAPABILITY, client::MAIL_CAPABILITY],
+            vec![("Email/set", set), ("Email/get", get)],
+        )
+        .await
+        .map_err(client::map_error)?
+        .into_iter();
+    let mut answer = || answers.next().expect("calls answers every call");
+    let mut set: EmailSetResponse = serde_json::from_value(methods::done(answer(), "Email/set")?)?;
+    apply_message_mutation(ctx, Some(message_id), set.updated(remote_id)).await?;
+    // The move went through, whether or not the server says more.
+    let found = methods::objects(answer(), "Email/get").unwrap_or_default();
+    Ok(found
+        .iter()
+        .filter_map(|email| email["mailboxIds"].as_object())
+        .map(|mailboxes| (remote_id.to_owned(), mailboxes.keys().cloned().collect()))
+        .collect())
+}
+
+/// File mail as the server has it, but for its queued moves and copies, and
+/// return those messages. `moved` is the move that put it there, which is
+/// done then. One only in mailboxes not listed here yet isn't among them:
+/// the next sync brings it back with its mailbox.
+async fn refile(
+    ctx: &SyncCtx,
+    account_id: i64,
+    mail: Vec<Filed>,
+    moved: Option<i64>,
+) -> Result<HashSet<i64>> {
+    if mail.is_empty() {
+        return Ok(HashSet::new());
+    }
+    let (messages, thread_ids) = ctx
+        .db
+        .write(move |conn| {
+            let tx = conn.transaction()?;
+            if let Some(action_id) = moved {
+                repo::actions::set_state(&tx, action_id, "done", None)?;
+            }
+            let (mut messages, mut thread_ids) = (HashSet::new(), HashSet::new());
+            for (remote_id, mailboxes) in mail {
+                let Some(row) = repo::messages::by_jmap_id(&tx, account_id, &remote_id)? else {
+                    continue;
+                };
+                let mut folders = Vec::new();
+                for mailbox in &mailboxes {
+                    folders.extend(repo::folders::by_jmap_id(&tx, account_id, mailbox)?);
+                }
+                let filed = with_queued_moves(&tx, row.id, &folders)?;
+                let Some(&home) = filed.first() else {
+                    continue;
+                };
+                messages.insert(row.id);
+                let here = repo::messages::filed_in(&tx, row.id)?;
+                let here: HashSet<_> = here.into_iter().map(|(id, _)| id).collect();
+                let there: HashSet<_> = filed.iter().copied().collect();
+                if row.folder_id == Some(home) && here == there {
+                    continue;
+                }
+                repo::messages::set_uid_and_folder(&tx, row.id, home, None)?;
+                repo::gmail::set_message_folders(&tx, row.id, &filed)?;
+                thread_ids.extend(row.thread_id);
+            }
+            for &thread_id in &thread_ids {
+                repo::threads::recompute(&tx, thread_id)?;
+            }
+            tx.commit()?;
+            Ok((messages, thread_ids.into_iter().collect::<Vec<_>>()))
+        })
+        .await?;
+    if !thread_ids.is_empty() {
+        ctx.bus.emit(CoreEvent::MailUpdated { thread_ids });
+    }
+    Ok(messages)
 }
 
 async fn apply_message_mutation<T>(
