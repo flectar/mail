@@ -69,6 +69,8 @@ fn turned_off(what: &str) -> String {
 }
 const ON_DEVICE_CANT_SEND: &str = "Mail on this device is answered from an email account. \
 Pass the account_id of one agents can read.";
+const ACCOUNT_CANT_SEND: &str = "This account can't send mail. Pass the account_id of one that \
+can, which list_accounts tells.";
 const NOT_AGENTS_DRAFT: &str = "Agents can change only their own drafts, and only until the \
 user changes them or moves them to Trash or Spam. Write a new draft instead.";
 const NOT_SHARED: &str = "That isn't available to agents. The user chooses what agents can read in Flectar Mail's \
@@ -380,6 +382,11 @@ struct ScopeAccount {
     name: Option<String>,
     provider: &'static str,
     protocol: MailProtocol,
+    /// Whether mail goes out from it, unlike an account that only receives
+    /// or a shared mailbox the user can't send from.
+    sends: bool,
+    /// The account whose sign-in opens it, for a shared mailbox.
+    opener: Option<i64>,
 }
 
 impl Scope {
@@ -393,18 +400,30 @@ impl Scope {
             .map(|account| account.id)
             .chain(local)
             .all(|account_id| access.shows_account(account_id));
+        let configs = core.list_account_configs().await?;
         let mut accounts = all_accounts
             .iter()
             .filter(|account| access.shows_account(account.id))
-            .map(|account| ScopeAccount {
-                id: account.id,
-                address: Some(account.email.clone()),
-                name: account
-                    .name
-                    .clone()
-                    .or_else(|| account.display_name.clone()),
-                provider: account.provider.as_str(),
-                protocol: account.mail_protocol,
+            .map(|account| {
+                let config = configs.iter().find(|config| config.id == account.id);
+                ScopeAccount {
+                    id: account.id,
+                    address: Some(account.email.clone()),
+                    name: account
+                        .name
+                        .clone()
+                        .or_else(|| account.display_name.clone()),
+                    provider: account.provider.as_str(),
+                    protocol: account.mail_protocol,
+                    sends: config.is_some_and(|config| config.sends_mail()),
+                    opener: config
+                        .and_then(|shared| {
+                            configs
+                                .iter()
+                                .find(|owner| owner.opens_shared_mailbox(shared))
+                        })
+                        .map(|owner| owner.id),
+                }
             })
             .collect::<Vec<_>>();
         if let Some(account_id) = local.filter(|account_id| access.shows_account(*account_id)) {
@@ -414,6 +433,8 @@ impl Scope {
                 name: Some("Mail on this device".into()),
                 provider: "local",
                 protocol: MailProtocol::Local,
+                sends: false,
+                opener: None,
             });
         }
         let all_folders = core.list_folders(None).await?;
@@ -633,6 +654,7 @@ fn list_accounts(scope: &Scope) -> Result<Answer, Failure> {
                 "address": account.address,
                 "name": account.name,
                 "provider": account.provider,
+                "can_send": account.sends,
             })
         })
         .collect::<Vec<_>>();
@@ -642,13 +664,20 @@ fn list_accounts(scope: &Scope) -> Result<Answer, Failure> {
         scope
             .accounts
             .iter()
-            .map(|account| match (&account.name, &account.address) {
-                (Some(name), Some(address)) => {
-                    format!("Account {}: {name} <{address}>", account.id)
+            .map(|account| {
+                let named = match (&account.name, &account.address) {
+                    (Some(name), Some(address)) => {
+                        format!("Account {}: {name} <{address}>", account.id)
+                    }
+                    (Some(name), None) => format!("Account {}: {name}", account.id),
+                    (None, Some(address)) => format!("Account {}: {address}", account.id),
+                    (None, None) => format!("Account {}", account.id),
+                };
+                if account.sends || account.address.is_none() {
+                    named
+                } else {
+                    format!("{named}, which can't send mail")
                 }
-                (Some(name), None) => format!("Account {}: {name}", account.id),
-                (None, Some(address)) => format!("Account {}: {address}", account.id),
-                (None, None) => format!("Account {}", account.id),
             })
             .collect::<Vec<_>>()
             .join("\n")
@@ -1197,17 +1226,18 @@ async fn create_draft(
     }
     let started = Instant::now();
     // A reply goes in its message's conversation, from its account. Mail on
-    // this device is answered from an email account, as in the composer.
+    // this device, and mail of an account that can't send, is answered from
+    // one that can, as in the composer.
     let (account_id, reply_to) = match arguments.integer("reply_to_message_id")? {
         Some(message_id) => {
             let (message, _) = readable_message(core, scope, message_id).await?;
-            let on_device = scope
+            let answers = scope
                 .account(message.account_id)
-                .is_some_and(|account| account.address.is_none());
+                .is_some_and(|account| account.sends);
             let account_id = match arguments.integer("account_id")? {
-                Some(account_id) if on_device => account_id,
-                None if on_device => reply_account(core, scope, &message).await?,
-                _ => message.account_id,
+                _ if answers => message.account_id,
+                Some(account_id) => account_id,
+                None => reply_account(core, scope, &message).await?,
             };
             (account_id, Some(message_id))
         }
@@ -1220,11 +1250,16 @@ async fn create_draft(
     };
     let from = match scope.account(account_id) {
         None => return Err(Failure::Refused(NOT_SHARED.to_owned())),
+        Some(ScopeAccount { address: None, .. }) => {
+            return Err(Failure::Failed(ON_DEVICE_CANT_SEND.to_owned()));
+        }
+        Some(ScopeAccount { sends: false, .. }) => {
+            return Err(Failure::Failed(ACCOUNT_CANT_SEND.to_owned()));
+        }
         Some(ScopeAccount {
             address: Some(address),
             ..
         }) => address.clone(),
-        Some(_) => return Err(Failure::Failed(ON_DEVICE_CANT_SEND.to_owned())),
     };
     let to = arguments.addresses("to")?.unwrap_or_default();
     let cc = arguments.addresses("cc")?.unwrap_or_default();
@@ -1277,21 +1312,17 @@ async fn create_draft(
     })
 }
 
-/// The account a reply to mail on this device goes from: the first one agents
-/// can read that the message reached, as in the composer, or else the first
-/// one agents can read.
+/// The account a reply goes from when the message's own can't send, as with
+/// mail on this device. Of those that send and agents can read, it's the
+/// first the message reached, as in the composer, or else the one that opens
+/// the shared mailbox the message is in, or else the first.
 async fn reply_account(
     core: &Core,
     scope: &Scope,
     message: &MessageDetail,
 ) -> Result<i64, Failure> {
-    let mut first = None;
-    for account in scope
-        .accounts
-        .iter()
-        .filter(|account| account.address.is_some())
-    {
-        first.get_or_insert(account.id);
+    let sending = || scope.accounts.iter().filter(|account| account.sends);
+    for account in sending() {
         let identities = core.list_sender_identities(account.id).await?;
         let reached = message
             .to
@@ -1307,7 +1338,23 @@ async fn reply_account(
             return Ok(account.id);
         }
     }
-    first.ok_or_else(|| Failure::Failed(ON_DEVICE_CANT_SEND.to_owned()))
+    let own = scope.account(message.account_id);
+    let opener = own.and_then(|own| own.opener);
+    sending()
+        .find(|account| Some(account.id) == opener)
+        .or_else(|| sending().next())
+        .map(|account| account.id)
+        .ok_or_else(|| {
+            let on_device = own.is_none_or(|own| own.address.is_none());
+            Failure::Failed(
+                if on_device {
+                    ON_DEVICE_CANT_SEND
+                } else {
+                    ACCOUNT_CANT_SEND
+                }
+                .to_owned(),
+            )
+        })
 }
 
 async fn update_draft(
@@ -2407,6 +2454,8 @@ mod tests {
                 name: None,
                 provider: "gmail",
                 protocol: MailProtocol::Gmail,
+                sends: true,
+                opener: None,
             }],
             folders: vec![
                 folder(1, Some("inbox")),

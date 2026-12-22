@@ -232,6 +232,14 @@ impl MailMessage {
             detached: false,
         }
     }
+
+    /// Whether it opens in a composer, to be edited or sent. A draft in a
+    /// shared mailbox that the user can't send from opens like other mail,
+    /// but for one still waiting to be sent, which can be stopped there.
+    pub fn opens_as_draft(&self) -> bool {
+        self.send_at.is_some()
+            || (self.rights.edit_drafts && (self.folder == "Drafts" || self.label == "DRAFT"))
+    }
 }
 
 /// What became of an action on mail.
@@ -2134,8 +2142,8 @@ impl CoreMailSource {
     }
 
     /// The account a reply or forward of `message` goes from, with its sender identities and
-    /// the address it sends from by default: the message's own account, and for local mail,
-    /// the one [`Self::reply_account`] finds.
+    /// the address it sends from by default: the message's own account, or for mail of one
+    /// that doesn't send, the one [`Self::reply_account`] finds.
     async fn answering_account(
         &self,
         message: &MessageDetail,
@@ -2164,8 +2172,9 @@ impl CoreMailSource {
             .find(|account| account.id == message.account_id)
         {
             Some(account) => account.clone(),
-            // Local mail, and mail of an account that only receives (#252),
-            // is answered from an account that sends.
+            // Local mail, and mail of an account that only receives (#252)
+            // or of a shared mailbox the user can't send from, is answered
+            // from an account that sends.
             None => {
                 if !accounts
                     .iter()
@@ -2174,7 +2183,17 @@ impl CoreMailSource {
                 {
                     return Err("message account is no longer connected".to_owned());
                 }
-                self.reply_account(&sending, message).await?
+                // The account whose sign-in opens the shared mailbox.
+                let opener = configs
+                    .iter()
+                    .find(|config| config.id == message.account_id)
+                    .and_then(|shared| {
+                        configs
+                            .iter()
+                            .find(|config| config.opens_shared_mailbox(shared))
+                    })
+                    .map(|config| config.id);
+                self.reply_account(&sending, message, opener).await?
             }
         };
         let sender_identities = self
@@ -2221,11 +2240,13 @@ impl CoreMailSource {
 
     /// The account of `accounts` that answers mail whose own account doesn't
     /// send, such as local mail. It's the one with an address the message
-    /// was sent to or from, or else the first.
+    /// was sent to or from, or else `opener`, the account a shared mailbox
+    /// opens with, or else the first.
     async fn reply_account(
         &self,
         accounts: &[Account],
         message: &flectar_mail_core::models::MessageDetail,
+        opener: Option<i64>,
     ) -> Result<Account, String> {
         for account in accounts {
             let identities = self
@@ -2248,7 +2269,9 @@ impl CoreMailSource {
             }
         }
         accounts
-            .first()
+            .iter()
+            .find(|account| Some(account.id) == opener)
+            .or(accounts.first())
             .cloned()
             .ok_or_else(|| "no account can send mail".to_owned())
     }
