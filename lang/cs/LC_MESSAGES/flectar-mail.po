@@ -1278,7 +1278,7 @@ msgstr "Zamítnuto, mimo rozsah toho, co mohou agenti číst"
 
 #: ui/app.slint
 msgid "Refused, outside what agents can do"
-msgstr "Zamítnuto, nad rámec toho, co mohou zástupci udělat"
+msgstr "Zamítnuto, mimo rozsah toho, co mohou agenti dělat"
 
 #: ui/app.slint
 msgid "Failed"
@@ -6481,11 +6481,11 @@ msgstr "Odebrat připomínku"
 
 #: ui/components/calendar-editor-extras.slint
 msgid "Reminder amount"
-msgstr "Množství opakování"
+msgstr "Čas připomínky"
 
 #: ui/components/calendar-editor-extras.slint
 msgid "Custom reminder amount"
-msgstr "Vlastní množství připomenutí"
+msgstr "Vlastní čas připomínky"
 
 #: ui/components/calendar-editor-extras.slint
 msgid "Before the event"
@@ -8007,7 +8007,7 @@ msgstr "Backspace"
 #: ui/components/kbd.slint
 msgctxt "Keyboard key"
 msgid "Insert"
-msgstr "Vložit"
+msgstr "Insert"
 
 #: ui/components/kbd.slint
 msgctxt "Keyboard key"
@@ -9106,43 +9106,43 @@ msgstr "{} stupňů"
 
 #: ui/components/theme-editor.slint
 msgid "Light · Text on canvas"
-msgstr "Světlý · Text na plátně"
+msgstr "Světlá · Text na plátně"
 
 #: ui/components/theme-editor.slint
 msgid "Light · Text on surface"
-msgstr "Světlý · Text na povrchu"
+msgstr "Světlá · Text na povrchu"
 
 #: ui/components/theme-editor.slint
 msgid "Light · Secondary text on canvas"
-msgstr "Světlý · Sekundární text na plátně"
+msgstr "Světlá · Sekundární text na plátně"
 
 #: ui/components/theme-editor.slint
 msgid "Light · Secondary text on surface"
-msgstr "Světlý · Sekundární text na povrchu"
+msgstr "Světlá · Sekundární text na povrchu"
 
 #: ui/components/theme-editor.slint
 msgid "Light · Primary button text"
-msgstr "Světlý · Text primárního tlačítka"
+msgstr "Světlá · Text primárního tlačítka"
 
 #: ui/components/theme-editor.slint
 msgid "Dark · Text on canvas"
-msgstr "Tmavý · Text na plátně"
+msgstr "Tmavá · Text na plátně"
 
 #: ui/components/theme-editor.slint
 msgid "Dark · Text on surface"
-msgstr "Tmavý · Text na povrchu"
+msgstr "Tmavá · Text na povrchu"
 
 #: ui/components/theme-editor.slint
 msgid "Dark · Secondary text on canvas"
-msgstr "Tmavý · Sekundární text na plátně"
+msgstr "Tmavá · Sekundární text na plátně"
 
 #: ui/components/theme-editor.slint
 msgid "Dark · Secondary text on surface"
-msgstr "Tmavý · Sekundární text na povrchu"
+msgstr "Tmavá · Sekundární text na povrchu"
 
 #: ui/components/theme-editor.slint
 msgid "Dark · Primary button text"
-msgstr "Tmavý · Text primárního tlačítka"
+msgstr "Tmavá · Text primárního tlačítka"
 
 #: ui/components/theme-editor.slint ui/dialogs/settings-dialog.slint
 msgid "Theme"
@@ -9158,7 +9158,7 @@ msgstr "Systém"
 
 #: ui/components/theme-editor.slint ui/dialogs/settings-dialog.slint
 msgid "Dark"
-msgstr "Tmavý"
+msgstr "Tmavá"
 
 #: ui/components/theme-editor.slint ui/dialogs/settings-dialog.slint
 msgid "Palette"
@@ -10254,7 +10254,7 @@ msgstr "Tento místní čas v aktuálním časovém pásmu neexistuje."
 
 #: ui/dialogs/calendar-event-dialog.slint
 msgid "TO"
-msgstr "KOMU"
+msgstr "DO"
 
 #: ui/dialogs/calendar-event-dialog.slint
 msgid "End date"
@@ -11645,7 +11645,7 @@ msgstr "Vaše nastavení na každém zařízení"
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Paid"
-msgstr "Placeno"
+msgstr "Placené"
 
 #: ui/dialogs/settings-dialog.slint
 msgid ""
@@ -11685,8 +11685,8 @@ msgid ""
 "Your mail stays with your mail provider. Flectar Mail Sync carries your "
 "setup and sign-ins, and a scheduled message until it goes out."
 msgstr ""
-"Vaše pošta zůstává u Vašeho poskytovatele pošty. Flectar Mail Sync přenáší "
-"Vaše nastavení a přihlášení a naplánovanou zprávu až do jejího odeslání."
+"Pošta zůstává u poskytovatele. Flectar Mail Sync přenáší nastavení, "
+"přihlášení a naplánovanou zprávu do jejího odeslání."
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Set up"

@@ -5190,7 +5190,7 @@ msgstr "Agenda Outlook"
 #: ui/components/account-calendars.slint
 msgid "One calendar"
 msgid_plural "{n} calendars"
-msgstr[0] "Un agenda"
+msgstr[0] "{n} agenda"
 msgstr[1] "{n} agendas"
 
 #: ui/components/account-calendars.slint
@@ -8042,7 +8042,7 @@ msgstr "Backspace"
 #: ui/components/kbd.slint
 msgctxt "Keyboard key"
 msgid "Insert"
-msgstr "Insérer"
+msgstr "Inser"
 
 #: ui/components/kbd.slint
 msgctxt "Keyboard key"
@@ -11050,7 +11050,7 @@ msgstr "Suivant"
 #: ui/dialogs/import-dialog.slint
 msgid "Import one account"
 msgid_plural "Import {n} accounts"
-msgstr[0] "Importer un compte"
+msgstr[0] "Importer {n} compte"
 msgstr[1] "Importer {n} comptes"
 
 #: ui/dialogs/import-dialog.slint
@@ -11139,7 +11139,7 @@ msgstr "Importation des messages…"
 #: ui/dialogs/import-dialog.slint
 msgid "One message · {1} of {2}"
 msgid_plural "{0} messages · {1} of {2}"
-msgstr[0] "Un message · {1} sur {2}"
+msgstr[0] "{0} message · {1} sur {2}"
 msgstr[1] "{0} messages · {1} sur {2}"
 
 #: ui/dialogs/import-dialog.slint
@@ -11770,9 +11770,8 @@ msgid ""
 "Your mail stays with your mail provider. Flectar Mail Sync carries your "
 "setup and sign-ins, and a scheduled message until it goes out."
 msgstr ""
-"Vos messages restent chez votre fournisseur de messagerie. Flectar Mail Sync "
-"transporte votre configuration et vos connexions, et un message programmé "
-"jusqu’à son envoi."
+"Le courrier reste chez le fournisseur. Flectar Mail Sync transmet réglages, "
+"connexions et messages programmés jusqu’à l’envoi."
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Set up"
@@ -13943,7 +13942,7 @@ msgstr ""
 #: ui/dialogs/settings-dialog.slint
 msgid "One message"
 msgid_plural "{} messages"
-msgstr[0] "Un message"
+msgstr[0] "{} message"
 msgstr[1] "{} messages"
 
 #: ui/dialogs/settings-dialog.slint
@@ -13986,13 +13985,11 @@ msgid_plural ""
 "Import accounts and mail from Thunderbird, K-9 Mail, mail files, or a "
 "backup, or export {n} connected accounts and your preferences."
 msgstr[0] ""
-"Importer des comptes et des messages depuis Thunderbird, K-9 Mail, des "
-"fichiers de messages ou une sauvegarde, ou exporter un compte connecté et "
-"vos préférences."
+"Importer comptes et messages de Thunderbird, K-9 Mail, fichiers de messages "
+"ou sauvegarde, ou exporter {n} compte connecté et vos préférences."
 msgstr[1] ""
-"Importer des comptes et des messages depuis Thunderbird, K-9 Mail, des "
-"fichiers de messages ou une sauvegarde, ou exporter {n} comptes connectés et "
-"vos préférences."
+"Importer comptes et messages de Thunderbird, K-9 Mail, fichiers de messages "
+"ou sauvegarde, ou exporter {n} comptes connectés et vos préférences."
 
 #: ui/dialogs/settings-dialog.slint
 msgid ""

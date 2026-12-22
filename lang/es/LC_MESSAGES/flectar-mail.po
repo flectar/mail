@@ -11665,8 +11665,8 @@ msgid ""
 "Your mail stays with your mail provider. Flectar Mail Sync carries your "
 "setup and sign-ins, and a scheduled message until it goes out."
 msgstr ""
-"Tu correo se queda con tu proveedor de correo. Flectar Mail Sync lleva tu "
-"configuración e inicios de sesión, y un mensaje programado hasta que sale."
+"Tu correo sigue en tu proveedor. Flectar Mail Sync lleva configuración, "
+"inicios de sesión y mensajes programados sin enviar."
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Set up"
