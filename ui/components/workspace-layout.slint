@@ -23,8 +23,8 @@ export component WorkspaceFrame inherits PageSurface {
     y: 0px;
     width: max(0px, root.available-width - root.x);
     height: max(0px, root.available-height);
-    // A look's own layer under the strip shows through the frame.
-    background: TabStripMetrics.layered ? transparent : AppTheme.page-bg;
+    // What a look has behind the workspaces shows through the frame.
+    background: SidebarMetrics.see-through ? transparent : AppTheme.page-bg;
     clip: true;
     flat: root.compact;
 

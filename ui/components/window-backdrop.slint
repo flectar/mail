@@ -13,7 +13,7 @@ export struct DialogArea {
 
 // A piece of the backdrop. It takes the pointer, the wheel included, so
 // nothing under it reacts while the dialog is open.
-component BackdropPiece inherits Rectangle {
+export component BackdropPiece inherits Rectangle {
     background: AppTheme.scrim;
 
     TouchArea {

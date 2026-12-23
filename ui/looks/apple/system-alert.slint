@@ -1,0 +1,63 @@
+import { AlertRequest } from "../../components/alert-request.slint";
+
+// What someone answered in an alert that the system showed: 0 cancels, 1 is
+// the alternative and 2 confirms. -1 is nobody's answer, the system took the
+// alert away.
+export struct AlertAnswer {
+    alert: int,
+    answer: int,
+}
+
+// The questions of a window, which AppKit asks on a Mac and UIKit on an iPhone
+// (src/look/apple/alerts.rs). Anywhere else `live` stays false and the app
+// draws them.
+export global SystemAlerts {
+    in property <bool> live;
+    // A part of the window holds an alert.
+    in property <bool> open;
+    in property <AlertAnswer> answer;
+    // Opens an alert on the window once the event that asks for it is over.
+    // What it gives back has the number its answer will have, and is empty when
+    // this window can't show one now. The alert closes as soon as nothing holds
+    // that any more, so also when the part of the window that asks goes.
+    callback show(AlertRequest) -> [int];
+}
+
+// What a question is built on, for the systems that ask it themselves
+// (docs/design-system.md, Looks). In the Apple-style look a Mac and an iPhone
+// ask with an alert of their own, and the app draws it anywhere else.
+export component SystemAlert inherits Rectangle {
+    // The system asks this window's questions.
+    out property <bool> system-alerts: SystemAlerts.live;
+    out property <bool> system-alert-open: root.alert.length > 0;
+    // 0 cancels, 1 is the alternative and 2 confirms. With -1 the alert went
+    // without an answer.
+    callback system-alert-answered(answer: int);
+
+    // The alert that is open for this one.
+    private property <[int]> alert;
+    private property <AlertAnswer> answer: SystemAlerts.answer;
+    changed answer => {
+        if root.system-alert-open && root.answer.alert == root.alert[0] {
+            root.alert = [];
+            root.system-alert-answered(root.answer.answer);
+        }
+    }
+
+    public function show-system-alert(question: AlertRequest) {
+        root.alert = SystemAlerts.show(question);
+    }
+
+    // Take the question back. Nobody answered it.
+    public function close-system-alert() {
+        root.alert = [];
+    }
+
+    @children
+}
+
+// Whether the system asks a question of this window's itself now. It dims the
+// window then.
+export global SystemQuestion {
+    out property <bool> open: SystemAlerts.open;
+}

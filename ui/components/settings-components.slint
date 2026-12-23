@@ -41,7 +41,7 @@ export component SettingsNavItem inherits SidebarRowSurface {
         height: SidebarStyle.icon-size;
         source: root.icon;
         colorize: SettingsMetrics.accent-selection && root.selected ? SettingsMetrics.selected-ink
-            : SidebarMetrics.icons-in-accent ? root.accent : root.icon-color;
+            : SidebarMetrics.icons-tinted ? SidebarMetrics.icon-tint : root.icon-color;
         image-fit: contain;
         accessible-role: none;
     }

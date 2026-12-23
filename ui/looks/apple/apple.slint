@@ -403,14 +403,6 @@ export global Apple {
     public pure function grown(radius: length, height: length) -> length {
         return height >= 28px ? min(height, 48px) / 2 : radius;
     }
-    out property <brush> panel-glass: dark
-        ? @linear-gradient(180deg, #2a2a2c 0%, #262628 100%)
-        : @linear-gradient(180deg, #f0f0f1 0%, #ebebed 100%);
-    out property <color> panel-shadow: dark ? #00000040 : #00000014;
-    // Whether the open workspace's sidebar shows its panel, said by the panel
-    // (sidebar-surface.slint) for the destinations' slot (switcher.slint),
-    // which is told so for every workspace but one.
-    in-out property <bool> panel-shows: true;
 }
 
 // The check of a checked box, heavier than an icon's line, as AppKit draws

@@ -282,7 +282,9 @@ export component MailSidebar inherits CollapsibleWorkspaceSidebar {
                         : entry.kind == SidebarRowKind.account && entry.mailbox.detail != "" ? root.account-row-height
                         : root.touch-row + SidebarStyle.row-gap;
                     background: transparent;
-                    clip: true;
+                    // A mark that slides passes over the rows, which hold
+                    // back only what is in them while they open and close.
+                    clip: !SidebarMetrics.mark-slides || self.height != self.open-height;
                     animate height { duration: 230ms; easing: spring(0); enabled: MotionSettings.movement; }
 
                     Timer {

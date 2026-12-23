@@ -102,7 +102,6 @@ look-windows = [
     "dep:i-slint-backend-winit",
     "i-slint-backend-winit/renderer-software-transparency",
     "windows-sys/Wdk_System_SystemServices",
-    "windows-sys/Win32_Graphics_Dwm",
     "windows-sys/Win32_UI_Accessibility",
 ]
 # On macOS and iOS the Apple-style look's icons are the system's own symbols
@@ -116,10 +115,19 @@ look-windows = [
 # System Settings (src/look/apple/settings.rs). No other build has any of it.
 look-apple = [
     "i-slint-core/drawn-images",
+    "dep:i-slint-backend-winit",
+    "i-slint-backend-winit/renderer-software-transparency",
     "dep:objc2-core-graphics",
     "objc2-core-foundation/CFCGTypes",
     "objc2-app-kit/objc2-core-graphics",
-    "objc2-app-kit/NSAppearance",
+    "objc2-app-kit/NSAccessibilityProtocols",
+    "objc2-app-kit/NSActionCell",
+    "objc2-app-kit/NSAlert",
+    "objc2-app-kit/NSBezierPath",
+    "objc2-app-kit/NSButtonCell",
+    "objc2-app-kit/NSColor",
+    "objc2-app-kit/NSColorSpace",
+    "objc2-app-kit/NSFont",
     "objc2-app-kit/NSFontDescriptor",
     "objc2-app-kit/NSGraphics",
     "objc2-app-kit/NSGraphicsContext",
@@ -251,6 +259,7 @@ webbrowser = "1.2"
 [target.'cfg(target_os = "windows")'.dependencies]
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
+    "Win32_Graphics_Dwm",
     "Win32_Graphics_Gdi",
     "Win32_Networking_WinHttp",
     "Win32_Security",
@@ -303,11 +312,6 @@ windows-core = { version = "0.62", default-features = false, features = ["std"] 
 # A portable copy registers its toast identity; already in the build through
 # the `windows` crate's dependents.
 windows-registry = "0.6"
-# Slint's winit backend, named here for the feature of it that the
-# Windows-style look turns on, in a build with `look-windows` alone. This is
-# `system_material`; keep it in step with the alias in build.rs. It must stay
-# on the version `slint` uses.
-i-slint-backend-winit = { version = "=1.19.1", default-features = false, optional = true }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
@@ -348,13 +352,18 @@ wayland-protocols = { version = "0.32", default-features = false, features = ["c
 # to screen readers through UI Automation and NSAccessibility.
 [target.'cfg(any(target_os = "windows", target_os = "macos"))'.dependencies]
 slint = { version = "1.19.1", default-features = false, features = ["accessibility", "backend-winit", "unstable-winit-030"] }
+# Slint's winit backend, named here for the feature of it that the system's
+# look turns on, in a build with `look-windows` on Windows or `look-apple` on
+# macOS alone. These are `system_material` and `appkit_look`; keep them in step
+# with the aliases in build.rs. It must stay on the version `slint` uses.
+i-slint-backend-winit = { version = "=1.19.1", default-features = false, optional = true }
 
 # The integrated title bar adjusts the native window, which winit cannot
 # change after creation, and the chosen app icon replaces the Dock icon.
 # These AppKit bindings are already in the build.
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = { version = "0.6", default-features = false, features = ["std"] }
-objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "block2", "objc2-core-foundation", "NSAccessibility", "NSApplication", "NSButton", "NSControl", "NSDockTile", "NSImage", "NSResponder", "NSRunningApplication", "NSScreen", "NSSpellChecker", "NSView", "NSWindow", "NSWorkspace"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "block2", "objc2-core-foundation", "NSAccessibility", "NSAppearance", "NSApplication", "NSButton", "NSCell", "NSControl", "NSDockTile", "NSEvent", "NSImage", "NSMenu", "NSMenuItem", "NSResponder", "NSRunningApplication", "NSScreen", "NSSpellChecker", "NSView", "NSWindow", "NSWorkspace"] }
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "block2", "objc2-core-foundation", "NSAppleEventManager", "NSArray", "NSBundle", "NSData", "NSDictionary", "NSError", "NSGeometry", "NSNotification", "NSOperation", "NSOrthography", "NSRange", "NSSet", "NSString", "NSTextCheckingResult", "NSURL", "NSUserDefaults"] }
 # Launch Services reports a default email app change through a block.
 block2 = { version = "0.6", default-features = false, features = ["std"] }
@@ -437,8 +446,8 @@ auto_link_exclude_list = [
 # `slint-build`, iOS-only `cc`, and Windows-only `winresource` are consumed by build.rs.
 # Windows-only `windows-core` is named only by what `windows::core::implement`
 # expands to.
-# Windows-only `i-slint-backend-winit` is named for a feature, and its items
-# are reached through `slint::winit_030`.
+# `i-slint-backend-winit`, for Windows and macOS, is named for a feature, and
+# its items are reached through `slint::winit_030`.
 # These do not appear as normal Rust paths on every host, so dependency
 # scanners need the explicit exceptions.
 [package.metadata.cargo-machete]

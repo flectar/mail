@@ -554,7 +554,7 @@ export component SidebarSectionHeader inherits SidebarRowSurface {
         y: (parent.height - self.height) / 2;
         height: 22px;
         icon: root.icon;
-        color: SidebarMetrics.icons-in-accent ? AppTheme.accent
+        color: SidebarMetrics.icons-tinted ? SidebarMetrics.icon-tint
             : SidebarMetrics.plain-icons ? root.body-color : root.icon-color;
     }
 

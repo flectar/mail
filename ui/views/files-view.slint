@@ -425,10 +425,11 @@ export component FilesView inherits Rectangle {
     private property <bool> executable;
     private property <bool> subscribed;
     private property <FileRow> selected-row: FilesUi.selected >= 0 && FilesUi.selected < FilesUi.rows.length ? FilesUi.rows[FilesUi.selected] : {name: ""};
-    // A look's own layer shows under the strip (TabStripMetrics.layered): in
-    // the sidebar, in the list's bars and around what the detail shows. The
-    // list has its own ground below its bars.
-    background: TabStripMetrics.layered ? transparent : AppTheme.surface;
+    // What a look has behind the workspaces shows in the sidebar
+    // (SidebarMetrics.see-through), and a layer of its own under the strip
+    // (TabStripMetrics.layered) in the list's bars and around what the detail
+    // shows too. The list has its own ground below its bars.
+    background: SidebarMetrics.see-through ? transparent : AppTheme.surface;
     forward-focus: files-focus;
     files-focus := FocusScope {
         width: parent.width; height: parent.height;

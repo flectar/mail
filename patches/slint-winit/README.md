@@ -136,6 +136,17 @@ presents their frames with their alpha, through a swap chain made for
 composition. In CPU mode a frame's clear pixels came out black: the window's
 own swap chain has no alpha, and neither have GDI's blits.
 
+## AppKit's sidebar under a window on macOS
+
+macOS draws the material of a sidebar itself, in a view of AppKit's. The
+Apple-style look puts that view under what Slint draws in the window
+(`src/platform/system_sidebar.rs`) and leaves the window's background clear
+there. In CPU mode those clear pixels came out black, since a frame's alpha is
+dropped, as softbuffer drops it. Slint also makes a window with such a
+background see-through, so the desktop showed through the sidebar. AppKit's own
+windows stay opaque under a sidebar: the material samples what is behind the
+window itself, and the window keeps its ground, its shadow and its resizing.
+
 ## Dictation on macOS
 
 On macOS, Dictation's shortcut did nothing in Flectar Mail (Mail #899). AppKit
@@ -166,10 +177,10 @@ switching between mail and Settings in CPU mode.
 ## Sources and adaptation
 
 `crates/i-slint-backend-winit` is the published 1.19.1 archive, revision
-`5d235f5fbf237c74d18c1c6af4dd1821fe46acd0`, plus eighteen patches.
+`5d235f5fbf237c74d18c1c6af4dd1821fe46acd0`, plus twenty-two patches.
 `0001-dependency-scanner.patch` lists five dependencies that the release
 declares but does not import, so `cargo machete` can scan the crate. The other
-seventeen are ours.
+twenty-one are ours.
 
 `0002-wayland-file-drops.patch` gives the clipboard a drop handler that sends
 each drag to the event loop, which finds the window by its Wayland surface and
@@ -302,15 +313,13 @@ isn't available and when `SLINT_SOFTWARE_GDI` is set. Every line the patch
 adds is behind the feature, so a build without it compiles the crate it
 compiled before.
 
-`0014-macos-edit-menu.patch` appends an Edit menu to the default menu bar
-before it becomes the main menu. Its `cut:`, `copy:`, `paste:` and `selectAll:`
-items are hidden and have no key equivalents, which leaves the editing
-shortcuts to the window. Its title is English, like the rest of the default
-menu bar. The backend shares one default menu bar and only installs it if
-it isn't already the main menu. Otherwise AppKit can add hidden shortcuts
-every time the user switches windows
-([Mozilla bug 1808223](https://bugzilla.mozilla.org/show_bug.cgi?id=1808223#c28)).
-A window with a `MenuBar` of its own still gets its own menu.
+`0014-macos-the-app-s-own-menu-bar.patch` has the backend install its default
+menu bar only where there is no main menu yet. The app makes its own in AppKit
+(`src/menu_bar/`) before its first window, and the default one would take its
+place as soon as a window became the active one. AppKit can also add hidden
+Dictation and Emoji shortcuts each time a menu becomes the main menu
+([Mozilla bug 1808223](https://bugzilla.mozilla.org/show_bug.cgi?id=1808223#c28)),
+so the app sets its own only once.
 
 `0015-macos-password-input.patch` keeps passwords out of Dictation. On macOS
 winit ignores `ImePurpose::Password`, so the backend disables the input method
@@ -386,8 +395,10 @@ a Slint release announces the size of a window that keeps its size in pixels
 through a scale change.
 Patch 0012 goes together with the patched winit, as
 `patches/winit/README.md` lists. Patch 0013 stays until a Slint release
-presents a transparent window's software frames with their alpha on Windows.
-Patch 0014 stays until Slint's default menu bar has an Edit menu.
+presents a transparent window's software frames with their alpha on Windows,
+and patch 0019 until one does on macOS and keeps a framed window opaque.
+Patch 0014 stays until a Slint release leaves a main menu alone that the
+application made, or lets `BackendSelector` turn the default menu bar off.
 Patch 0015 stays until the backend protects both masked and revealed passwords
 on macOS. Its input method tests in `tests/password_field.rs` use the patched
 module directly. Patch 0016 stays until a Slint release converts line ends on

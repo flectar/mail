@@ -1,3 +1,7 @@
+import { AppTheme } from "../../design-system.slint";
+import { Apple } from "apple.slint";
+import { SidebarMaterial } from "tokens.slint";
+
 // What the tab strip stands on in the Apple look (docs/design-system.md,
 // Looks): the content's own ground, and the sidebar's where one shows, which
 // runs up behind the window's buttons to the window's top. The strip draws no
@@ -6,6 +10,27 @@ export component TabStripSurface inherits Rectangle {
     // The strip shows its tabs, for a look that draws the line under it and
     // leaves the active tab open.
     in property <bool> tabbed;
+
+    // While AppKit draws the sidebar the strip's own ground is clear, and the
+    // content's color stands on either side of the sidebar.
+    if SidebarMaterial.live : Rectangle {
+        x: 0px;
+        width: SidebarMaterial.start;
+        background: AppTheme.page-bg;
+        accessible-role: none;
+    }
+    if SidebarMaterial.live : Rectangle {
+        x: SidebarMaterial.start + SidebarMaterial.width;
+        width: max(0px, parent.width - self.x);
+        background: AppTheme.page-bg;
+        accessible-role: none;
+    }
+    if !SidebarMaterial.live : Rectangle {
+        x: SidebarMaterial.start;
+        width: SidebarMaterial.width;
+        background: Apple.sidebar;
+        accessible-role: none;
+    }
 
     @children
 }
