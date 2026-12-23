@@ -21,8 +21,8 @@ use tokio_rustls::TlsConnector;
 
 mod bulk;
 pub use bulk::{
-    CommandLimits, Moved, store_flag_of_many, uid_copy_many, uid_expunge_many, uid_fetch_kept,
-    uid_fetch_message_ids, uid_move_many, uid_search_among,
+    CommandLimits, Moved, Named, store_flag_of_many, uid_copy_many, uid_expunge_many,
+    uid_fetch_kept, uid_fetch_message_ids, uid_fetch_sizes, uid_move_many, uid_search_among,
 };
 
 // async-imap with runtime-tokio speaks tokio's AsyncRead/AsyncWrite natively.

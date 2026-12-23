@@ -1,6 +1,6 @@
 //! Many changes at once on an IMAP server.
 
-use super::super::stand_in::{Mailboxes, Server, Ways, stored};
+use super::super::stand_in::{Mailboxes, Server, Stored, Ways, stored};
 use super::*;
 use crate::accounts::credentials::DevelopmentFileCredentialStore;
 use crate::models::{ActionKind, ActionParams, ActionTarget, PerformActionArgs};
@@ -803,6 +803,106 @@ async fn mail_without_a_message_id_is_not_taken_for_a_copy() {
         [other, stored(102, "", &["\\Flagged"])]
     );
     assert_eq!(world.outcomes().await, [outcome("archive", "done", 1)]);
+}
+
+/// The next try goes out in parts. What one part copied is no copy of a message
+/// in another, even with the same Message-ID.
+#[tokio::test]
+async fn a_copy_of_another_part_of_the_move_is_not_taken() {
+    for tells_uids in [true, false] {
+        let ways = Ways {
+            capabilities: "IMAP4rev1 UIDPLUS",
+            tells_uids,
+            gone_after: Some("UID COPY"),
+            ..Default::default()
+        };
+        let mut world = World::new(1..=30, ways).await;
+        world.server.change(|mailboxes| {
+            let last = &mut mailboxes.get_mut("INBOX").unwrap().1[29];
+            (last.message_id, last.size) = (name(1), 130);
+        });
+        let names = world.core.db.write(|conn| {
+            let same = "UPDATE messages SET message_id = ?1 WHERE uid = 30";
+            conn.execute(same, [name(1)])?;
+            Ok(())
+        });
+        names.await.unwrap();
+        world.perform(ActionKind::Archive, 1..=30).await;
+        assert!(world.turn().await.is_err());
+        // The server didn't get to the copies.
+        world.server.change(|mailboxes| {
+            *mailboxes.get_mut("Archive").unwrap() = (100, Vec::new());
+        });
+        world.session = world.server.connect().await;
+        world.try_again().await;
+        world.run().await;
+        assert!(world.server.mailbox("INBOX").is_empty());
+        let archive = world.server.mailbox("Archive");
+        assert_eq!(archive.len(), 30);
+        assert_eq!(archive.iter().filter(|mail| mail.size == 130).count(), 1);
+        assert_eq!(world.outcomes().await, [outcome("archive", "done", 30)]);
+    }
+}
+
+/// A mailing list can send a message on under the same Message-ID, and a filter
+/// can file that in the folder before the next try. It is no copy, whether the
+/// server got to its own or not.
+#[tokio::test]
+async fn mail_from_a_list_is_not_taken_for_a_copy() {
+    for got_there in [true, false] {
+        mail_from_a_list(got_there).await;
+    }
+}
+
+async fn mail_from_a_list(got_there: bool) {
+    let ways = Ways {
+        capabilities: "IMAP4rev1 UIDPLUS",
+        gone_after: Some("UID COPY"),
+        ..Default::default()
+    };
+    let mut world = World::new(1..=1, ways).await;
+    world.perform(ActionKind::Archive, 1..=1).await;
+    assert!(world.turn().await.is_err());
+    let listed = Stored {
+        size: 150,
+        ..stored(100, &name(1), &[])
+    };
+    let copy = stored(101, &name(1), &[]);
+    world.server.change(|mailboxes| {
+        *mailboxes.get_mut("Archive").unwrap() = match got_there {
+            true => (102, vec![listed.clone(), copy.clone()]),
+            false => (101, vec![listed.clone()]),
+        };
+    });
+    world.session = world.server.connect().await;
+    world.try_again().await;
+    world.run().await;
+    assert!(world.server.mailbox("INBOX").is_empty());
+    assert_eq!(world.server.mailbox("Archive"), [listed, copy]);
+    assert_eq!(world.here().await[&1], (ARCHIVE, Some(101)));
+    assert_eq!(world.outcomes().await, [outcome("archive", "done", 1)]);
+}
+
+/// A refused copy leaves none behind, so the next try has none to look for.
+#[tokio::test]
+async fn no_copies_are_looked_for_after_a_refusal() {
+    let ways = Ways {
+        capabilities: "IMAP4rev1 UIDPLUS",
+        answers: vec![("UID COPY", "NO [UNAVAILABLE] Storage is down")],
+        ..Default::default()
+    };
+    let mut world = World::new(1..=2, ways).await;
+    world.perform(ActionKind::Archive, 1..=2).await;
+    world.run().await;
+    assert_eq!(world.outcomes().await, [outcome("archive", "pending", 2)]);
+    let noted = world.core.db.read(|conn| {
+        Ok(conn.query_row(
+            "SELECT count(json_extract(payload, '$.copiesStart')) FROM pending_actions",
+            [],
+            |row| row.get::<_, i64>(0),
+        )?)
+    });
+    assert_eq!(noted.await.unwrap(), 0);
 }
 
 /// Some servers say OK to copying a message and don't. It stays where it is,

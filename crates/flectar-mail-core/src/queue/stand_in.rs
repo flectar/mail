@@ -15,6 +15,7 @@ pub(super) struct Stored {
     pub(super) uid: u32,
     pub(super) message_id: String,
     pub(super) flags: Vec<String>,
+    pub(super) size: u32,
 }
 
 pub(super) fn stored(uid: u32, message_id: &str, flags: &[&str]) -> Stored {
@@ -22,6 +23,7 @@ pub(super) fn stored(uid: u32, message_id: &str, flags: &[&str]) -> Stored {
         uid,
         message_id: message_id.into(),
         flags: flags.iter().map(|flag| flag.to_string()).collect(),
+        size: 100,
     }
 }
 
@@ -308,10 +310,11 @@ fn respond(
                 };
                 let header = format!("{name}Subject: Plans\r\n\r\n");
                 out += &format!(
-                    "* {} FETCH (UID {} FLAGS ({}) BODY[HEADER.FIELDS (MESSAGE-ID SUBJECT)] {{{}}}\r\n{header})\r\n",
+                    "* {} FETCH (UID {} FLAGS ({}) RFC822.SIZE {} BODY[HEADER.FIELDS (MESSAGE-ID SUBJECT)] {{{}}}\r\n{header})\r\n",
                     index + 1,
                     message.uid,
                     message.flags.join(" "),
+                    message.size,
                     header.len()
                 );
             }

@@ -556,7 +556,7 @@ impl OnImap<'_> {
             ids.push(action.id);
         }
         note_each(self.turn.ctx, &ids, move |conn, id| {
-            repo::actions::note_copies_start(conn, id, start)
+            repo::actions::note_copies_start(conn, id, Some(start))
         })
         .await?;
         let answer = imap::uid_copy_many(self.session, &uids, path).await?;
@@ -566,6 +566,10 @@ impl OnImap<'_> {
             for action in actions.filter(|action| ids.contains(&action.id)) {
                 action.payload[COPIES_START] = serde_json::Value::Null;
             }
+            note_each(self.turn.ctx, &ids, |conn, id| {
+                repo::actions::note_copies_start(conn, id, None)
+            })
+            .await?;
             copied.refused = answer.refused;
             return Ok(copied);
         }
@@ -606,6 +610,12 @@ impl OnImap<'_> {
     /// Mail without a Message-ID looks like any other such mail that came
     /// there. So it counts only if the server said that it `made` the copies,
     /// or the one original could be deleted for the wrong one.
+    ///
+    /// Other mail can have the same Message-ID too, such as what a mailing
+    /// list sends on. So if it isn't known that the copies were made, one must
+    /// also have the size of its original, unless that is gone already. In
+    /// doubt the message is copied again, and there are two at worst. Two that
+    /// share the Message-ID and the size can't be told apart here.
     async fn find_copies(
         &mut self,
         folder: &Folder,
@@ -616,6 +626,25 @@ impl OnImap<'_> {
         copied: &mut imap::Moved,
     ) -> Result<()> {
         let (uid_validity, next) = start;
+        let rest = mail
+            .iter()
+            .filter(|mail| !copied.uids.contains_key(&mail.id))
+            // Mail that came before the copies of a message is none of them.
+            .filter_map(|mail| Some((mail, copies_start(mail)?)))
+            .filter(|(_, (validity, _))| *validity == uid_validity)
+            .filter_map(|(mail, (_, next))| {
+                Some((mail.id, next, mail.actions.first()?.message_id?))
+            })
+            .collect::<Vec<_>>();
+        if rest.is_empty() {
+            return Ok(());
+        }
+        let originals = if made {
+            HashMap::new()
+        } else {
+            let uids = rest.iter().map(|(uid, ..)| *uid).collect::<Vec<_>>();
+            imap::uid_fetch_sizes(self.session, &uids).await?
+        };
         self.away = true;
         let found = match imap::select(self.session, path).await {
             Ok(there) if there.uid_validity == Some(uid_validity) && there.exists > 0 => {
@@ -626,39 +655,42 @@ impl OnImap<'_> {
         };
         self.go_back(folder).await?;
         // Two messages can have one Message-ID, or none, and each has a copy.
-        let mut copies = HashMap::<_, VecDeque<u32>>::new();
+        let mut copies = HashMap::<_, VecDeque<(u32, Option<u32>)>>::new();
         let known = copied.uids.values().copied().collect::<HashSet<_>>();
-        for (uid, message_id) in found? {
-            if !known.contains(&uid) {
-                copies.entry(message_id).or_default().push_back(uid);
+        for copy in found? {
+            if !known.contains(&copy.uid) {
+                let copies = copies.entry(copy.message_id).or_default();
+                copies.push_back((copy.uid, copy.size));
             }
         }
-        let rest = mail
-            .iter()
-            .filter(|mail| !copied.uids.contains_key(&mail.id) && copies_start(mail).is_some());
-        let rest = rest
-            .filter_map(|mail| Some((mail.id, mail.actions.first()?.message_id?)))
-            .collect::<Vec<_>>();
         let rest = self
             .turn
             .ctx
             .db
             .read(move |conn| {
                 let mut named = Vec::with_capacity(rest.len());
-                for (uid, id) in rest {
+                for (uid, next, id) in rest {
                     let row = repo::messages::get_row(conn, id)?;
                     let message_id = row.and_then(|row| row.message_id);
                     let bare = message_id.map(|id| id.trim_matches(['<', '>']).to_owned());
-                    named.push((uid, bare.filter(|id| !id.is_empty())));
+                    named.push((uid, next, bare.filter(|id| !id.is_empty())));
                 }
                 Ok(named)
             })
             .await?;
-        for (uid, message_id) in rest {
-            if made || message_id.is_some() {
-                let copy = copies.get_mut(&message_id).and_then(VecDeque::pop_front);
-                copied.uids.extend(copy.map(|copy| (uid, copy)));
+        for (uid, next, message_id) in rest {
+            if !made && message_id.is_none() {
+                continue;
             }
+            let Some(copies) = copies.get_mut(&message_id) else {
+                continue;
+            };
+            let original = originals.get(&uid);
+            let copy = copies.iter().position(|(copy, size)| {
+                *copy >= next && original.is_none_or(|original| size.is_some() && original == size)
+            });
+            let copy = copy.and_then(|copy| copies.remove(copy));
+            copied.uids.extend(copy.map(|(copy, _)| (uid, copy)));
         }
         copied.uid_validity = Some(uid_validity);
         Ok(())

@@ -144,30 +144,72 @@ where
     Ok(kept)
 }
 
-/// The messages that the selected mailbox has from the UID `first` on, in the
-/// order of their UIDs, each with its Message-ID if it has one.
-pub async fn uid_fetch_message_ids(
+fn fetched_size(attributes: &[AttributeValue<'_>]) -> Option<u32> {
+    attributes.iter().find_map(|attribute| match attribute {
+        AttributeValue::Rfc822Size(size) => Some(*size),
+        _ => None,
+    })
+}
+
+/// The size of each of `uids`, in ascending order, that the selected mailbox
+/// still has, as far as the server says.
+pub async fn uid_fetch_sizes(
     session: &mut Session,
-    first: u32,
-) -> Result<Vec<(u32, Option<String>)>> {
+    uids: &[u32],
+) -> Result<HashMap<u32, Option<u32>>> {
+    with_deadline("UID FETCH sizes", time_for(uids.len()), async {
+        let mut sizes = HashMap::<u32, Option<u32>>::new();
+        let set = uid_set(uids);
+        uid_fetch_checked(
+            session,
+            &set,
+            "(UID RFC822.SIZE)",
+            command_error,
+            |uid, attributes| {
+                // A server can tell of other changes meanwhile.
+                let size = sizes.entry(uid).or_default();
+                *size = fetched_size(attributes).or(*size);
+            },
+        )
+        .await?;
+        Ok(sizes)
+    })
+    .await
+}
+
+/// A message of the selected mailbox, by what tells it from others.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Named {
+    pub uid: u32,
+    pub message_id: Option<String>,
+    pub size: Option<u32>,
+}
+
+/// The messages that the selected mailbox has from the UID `first` on, in the
+/// order of their UIDs.
+pub async fn uid_fetch_message_ids(session: &mut Session, first: u32) -> Result<Vec<Named>> {
     with_deadline("UID FETCH Message-IDs", METADATA_TIMEOUT, async {
         let mut found = Vec::new();
         uid_fetch_checked(
             session,
             &format!("{first}:*"),
-            "(UID FLAGS BODY.PEEK[HEADER.FIELDS (MESSAGE-ID)])",
+            "(UID FLAGS RFC822.SIZE BODY.PEEK[HEADER.FIELDS (MESSAGE-ID)])",
             command_error,
             |uid, attributes| {
                 // The star is the last message, even if that is before `first`.
                 if uid >= first && !fetched_flags(attributes).deleted {
                     let header = fetched_header(attributes).unwrap_or_default();
                     let parsed = crate::mime::parse_header_block(header);
-                    found.push((uid, parsed.ok().and_then(|parsed| parsed.message_id)));
+                    found.push(Named {
+                        uid,
+                        message_id: parsed.ok().and_then(|parsed| parsed.message_id),
+                        size: fetched_size(attributes),
+                    });
                 }
             },
         )
         .await?;
-        found.sort_unstable();
+        found.sort_unstable_by_key(|message| message.uid);
         Ok(found)
     })
     .await
