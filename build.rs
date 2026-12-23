@@ -188,6 +188,8 @@ fn name_build_commit() {
     let release = std::env::var("PROFILE").as_deref() == Ok("release");
     let commit = std::env::var("FLECTAR_MAIL_COMMIT")
         .ok()
+        // A workflow without one gives an empty value.
+        .filter(|commit| !commit.trim().is_empty())
         .or_else(|| release.then(checked_out_commit).flatten())
         .unwrap_or_default();
     // Cut here, as the length git shortens to depends on what else a clone holds.
