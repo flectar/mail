@@ -2481,6 +2481,12 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     if let Some(settings) = startup_presentation.settings.take() {
         startup::apply_presentation(&app, &settings, SettingsChange::Startup);
     }
+    // Nobody hears of the saved light or dark yet. The main window isn't made
+    // either, and gets its frame right as it is.
+    #[cfg(any(mobile, target_os = "macos", target_os = "windows"))]
+    window_chrome::appearance_changed(&app);
+    #[cfg(mobile)]
+    platform::watch_edge_swipes(&app);
     app_icon::apply(&app, startup_presentation.app_icon);
     app.set_app_version(env!("CARGO_PKG_VERSION").into());
     let privacy_consent = platform.privacy_consent.clone();
@@ -8146,14 +8152,18 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     );
     mailto_links::install(&app, composers);
     // Composer and conversation windows have their own globals, and follow
-    // the main window's look through here.
-    #[cfg(desktop)]
+    // the main window's look through here, as the system's own parts do.
     {
         let app_weak = app.as_weak();
         app.on_appearance_changed(move || {
             if let Some(app) = app_weak.upgrade() {
-                composer::appearance_changed(&app);
-                reader_window::appearance_changed(&app);
+                #[cfg(any(mobile, target_os = "macos", target_os = "windows"))]
+                window_chrome::appearance_changed(&app);
+                #[cfg(desktop)]
+                {
+                    composer::appearance_changed(&app);
+                    reader_window::appearance_changed(&app);
+                }
             }
         });
     }

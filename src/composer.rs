@@ -246,28 +246,28 @@ impl Host {
 }
 
 impl HostRef {
-    pub(super) fn ui(&self) -> ComposerUi<'_> {
+    /// One of the globals of the composer's window.
+    pub(super) fn global<'a, T>(&'a self) -> T
+    where
+        T: slint::Global<'a, AppWindow> + slint::Global<'a, ComposerWindow>,
+    {
         match self {
-            HostRef::Main(app) => app.global::<ComposerUi>(),
+            HostRef::Main(app) => app.global::<T>(),
             #[cfg(desktop)]
-            HostRef::Window(window) => window.global::<ComposerUi>(),
+            HostRef::Window(window) => window.global::<T>(),
         }
+    }
+
+    pub(super) fn ui(&self) -> ComposerUi<'_> {
+        self.global()
     }
 
     pub(super) fn preferences(&self) -> AccountMailPreferences<'_> {
-        match self {
-            HostRef::Main(app) => app.global::<AccountMailPreferences>(),
-            #[cfg(desktop)]
-            HostRef::Window(window) => window.global::<AccountMailPreferences>(),
-        }
+        self.global()
     }
 
     pub(super) fn recipient_chips(&self) -> RecipientChips<'_> {
-        match self {
-            HostRef::Main(app) => app.global::<RecipientChips>(),
-            #[cfg(desktop)]
-            HostRef::Window(window) => window.global::<RecipientChips>(),
-        }
+        self.global()
     }
 
     fn window(&self) -> &slint::Window {
@@ -499,6 +499,32 @@ pub fn files_drop_failed(error: String) {
 
 pub(super) fn with_composers<R>(f: impl FnOnce(&Rc<Composers>) -> R) -> Option<R> {
     COMPOSERS.with(|slot| slot.borrow().as_ref().map(f))
+}
+
+/// Start a new message in a window of its own, as from the menu bar while
+/// another window than the main one is in front.
+#[cfg(any(target_os = "macos", all(test, desktop)))]
+pub(super) fn open_new_window(app: &AppWindow) {
+    with_composers(|composers| {
+        if let Some(session) = composers.open_new_window(app) {
+            session.show_window();
+        }
+    });
+}
+
+/// The windows messages are written in on their own.
+#[cfg(target_os = "macos")]
+pub(super) fn message_windows() -> Vec<ComposerWindow> {
+    with_composers(|composers| {
+        let sessions = composers.sessions.borrow();
+        let open = sessions.iter().filter(|session| !session.disposed.get());
+        open.filter_map(|session| match session.host()? {
+            HostRef::Window(window) => Some(window),
+            HostRef::Main(_) => None,
+        })
+        .collect()
+    })
+    .unwrap_or_default()
 }
 
 /// Composer windows still open on the desktop.
@@ -770,7 +796,10 @@ fn new_window(app: &AppWindow) -> Option<Host> {
         .global::<crate::KeyboardKeys>()
         .on_chord(crate::keyboard_keys::chord);
     #[cfg(system_symbols)]
-    crate::look::apple::show(&window);
+    {
+        crate::look::apple::show(&window);
+        crate::look::apple::serve(&window);
+    }
     crate::date_fields_ui::install(&window, crate::date_format::current);
     crate::date_fields_ui::set_today(&window, chrono::Local::now().date_naive());
     crate::installed_fonts::connect(&window);
@@ -911,6 +940,12 @@ fn copy_preferences(from: &AccountMailPreferences<'_>, to: &AccountMailPreferenc
 #[cfg(desktop)]
 fn copy_appearance(app: &AppWindow, window: &ComposerWindow) {
     crate::theme::copy_look(app, window);
+    #[cfg(system_material)]
+    crate::look::windows::settings::copy(app, window);
+    #[cfg(appkit_look)]
+    crate::look::apple::settings::copy(window);
+    #[cfg(target_os = "windows")]
+    crate::window_chrome::follow_theme(window.window());
     window.set_theme(app.get_theme_mode());
     window.set_interface_text_size(app.get_interface_text_size());
 }
@@ -2237,6 +2272,18 @@ impl ComposeSession {
                     }
                 }
                 _ => {}
+            }
+            #[cfg(appkit_look)]
+            if let WindowEvent::Focused(focused) = event
+                && let Some(window) = help.upgrade()
+            {
+                crate::look::apple::settings::set_in_front(&window, *focused);
+            }
+            #[cfg(system_material)]
+            if let WindowEvent::CursorMoved { .. } = event
+                && let Some(window) = help.upgrade()
+            {
+                crate::look::windows::settings::pointer_moved(&window);
             }
             if matches!(event, WindowEvent::Resized(_))
                 && let Some(window) = help.upgrade()

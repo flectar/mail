@@ -396,7 +396,8 @@ objc2-user-notifications = { version = "0.3", default-features = false, features
 
 # Account secrets live in the iOS Keychain (src/platform/ios/security.rs), and
 # sign-in uses the core's async OAuth broker trait (src/platform/web_authentication.rs).
-# Spelling is checked with UITextChecker (src/platform/ios/spelling.rs).
+# Spelling is checked with UITextChecker (src/platform/ios/spelling.rs), and the
+# window tells UIKit whether the app is light or dark (src/platform/ios/window.rs).
 [target.'cfg(target_os = "ios")'.dependencies]
 # Integrated window frames as on Windows and macOS. Not `accessibility` yet:
 # its UIKit adapter needs testing with VoiceOver on an iPhone.

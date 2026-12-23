@@ -6,9 +6,13 @@ mod oauth;
 mod qr_scanner;
 mod security;
 mod spelling;
+mod window;
 
 pub(crate) use fonts::bundled_chinese_font;
 pub(crate) use spelling::spell_checker;
+pub(crate) use window::appearance_changed;
+#[cfg(uikit_look)]
+pub(crate) use window::ui_view;
 
 use flectar_mail_core::models::AppIcon;
 use std::{
