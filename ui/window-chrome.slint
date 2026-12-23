@@ -34,8 +34,10 @@ export global WindowChrome {
     out property <bool> available: root.platform != "";
     out property <bool> controls-visible: root.available && root.integrated && !root.full-screen;
     // The controls share the top bar, or the toolbars' row: the look's on
-    // desktop, 60px compact.
-    out property <length> band-height: root.top-bar ? 44px : root.compact ? 60px : TabStripMetrics.controls-row;
+    // desktop, 60px compact. On a Mac either is as high as the title bar with
+    // which AppKit centres its traffic lights (src/window_chrome/macos.rs).
+    out property <length> band-height: root.platform == "macos" && root.integrated ? 52px
+        : root.top-bar ? 44px : root.compact ? 60px : TabStripMetrics.controls-row;
     out property <length> caption-button-width: 46px;
     // Space toolbars leave free at the window's top corners. Windows uses
     // full-height Fluent caption buttons; Linux uses 34px Adwaita targets with
@@ -52,10 +54,9 @@ export global WindowChrome {
         : root.platform == "macos" ? 2 * root.traffic-light-x + 2 * root.traffic-light-spacing + root.traffic-light-size
         : root.platform == "linux" ? root.linux-cluster-width(root.leading-controls.length)
         : 0px;
-    // Rust moves the macOS traffic lights here, keeping AppKit's own button
-    // pitch and size, and reports both: 14pt buttons 20pt apart before
-    // macOS 26, 14pt buttons 23pt apart from macOS 26 Tahoe.
-    out property <length> traffic-light-x: 20px;
+    // AppKit places the macOS traffic lights, and Rust reports where: 14pt
+    // buttons 20pt apart before macOS 26, 23pt apart from macOS 26 Tahoe.
+    in property <length> traffic-light-x: 19px;
     in property <length> traffic-light-spacing: 23px;
     in property <length> traffic-light-size: 14px;
 

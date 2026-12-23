@@ -14,9 +14,10 @@ use objc2_app_kit::{
     NSAppKitVersionNumber, NSAppKitVersionNumber10_12, NSAppearance, NSAppearanceCustomization,
     NSAppearanceNameAqua, NSApplication, NSApplicationPresentationOptions, NSBackingStoreType,
     NSColor, NSDraggingDestination, NSFilenamesPboardType, NSPasteboard,
-    NSRequestUserAttentionType, NSScreen, NSView, NSWindowButton, NSWindowDelegate,
-    NSWindowFullScreenButton, NSWindowLevel, NSWindowOcclusionState, NSWindowOrderingMode,
-    NSWindowSharingType, NSWindowStyleMask, NSWindowTabbingMode, NSWindowTitleVisibility,
+    NSRequestUserAttentionType, NSScreen, NSToolbar, NSToolbarDisplayMode, NSView, NSWindowButton,
+    NSWindowDelegate, NSWindowFullScreenButton, NSWindowLevel, NSWindowOcclusionState,
+    NSWindowOrderingMode, NSWindowSharingType, NSWindowStyleMask, NSWindowTabbingMode,
+    NSWindowTitleVisibility, NSWindowToolbarStyle,
 };
 use objc2_foundation::{
     ns_string, CGFloat, MainThreadMarker, NSArray, NSCopying, NSDictionary, NSKeyValueChangeKey,
@@ -56,6 +57,7 @@ pub struct PlatformSpecificWindowAttributes {
     pub tabbing_identifier: Option<String>,
     pub option_as_alt: OptionAsAlt,
     pub borderless_game: bool,
+    pub unified_titlebar: bool,
 }
 
 impl Default for PlatformSpecificWindowAttributes {
@@ -74,6 +76,7 @@ impl Default for PlatformSpecificWindowAttributes {
             tabbing_identifier: None,
             option_as_alt: Default::default(),
             borderless_game: false,
+            unified_titlebar: false,
         }
     }
 }
@@ -284,6 +287,13 @@ declare_class!(
                 options = NSApplicationPresentationOptions::NSApplicationPresentationFullScreen
                     | NSApplicationPresentationOptions::NSApplicationPresentationHideDock
                     | NSApplicationPresentationOptions::NSApplicationPresentationHideMenuBar;
+            } else if options.contains(
+                NSApplicationPresentationOptions::NSApplicationPresentationAutoHideMenuBar,
+            ) {
+                // The empty toolbar of a unified titlebar would cover the top of the content. This
+                // hides it with the menu bar, which has to hide itself for that.
+                options |=
+                    NSApplicationPresentationOptions::NSApplicationPresentationAutoHideToolbar;
             }
 
             options
@@ -618,6 +628,9 @@ fn new_window(
         if attrs.platform_specific.movable_by_window_background {
             window.setMovableByWindowBackground(true);
         }
+        if attrs.platform_specific.unified_titlebar {
+            add_unified_titlebar(&window, mtm);
+        }
 
         if !attrs.enabled_buttons.contains(WindowButtons::MAXIMIZE) {
             if let Some(button) = window.standardWindowButton(NSWindowButton::NSWindowZoomButton) {
@@ -672,6 +685,18 @@ fn new_window(
 
         Some(window)
     })
+}
+
+fn add_unified_titlebar(window: &WinitWindow, mtm: MainThreadMarker) {
+    unsafe {
+        // The toolbar style is ignored if there is no toolbar, so it is
+        // necessary to add one.
+        let toolbar = NSToolbar::new(mtm);
+        // Without this the titlebar has room for a label below every item.
+        toolbar.setDisplayMode(NSToolbarDisplayMode::IconOnly);
+        window.setToolbar(Some(&toolbar));
+        window.setToolbarStyle(NSWindowToolbarStyle::Unified);
+    }
 }
 
 impl WindowDelegate {
@@ -1868,6 +1893,27 @@ impl WindowExtMacOS for WindowDelegate {
 
     fn is_borderless_game(&self) -> bool {
         self.ivars().is_borderless_game.get()
+    }
+
+    fn set_unified_titlebar(&self, unified_titlebar: bool) {
+        let window = self.window();
+
+        if unified_titlebar {
+            add_unified_titlebar(window, MainThreadMarker::from(self));
+        } else {
+            unsafe {
+                window.setToolbar(None);
+                window.setToolbarStyle(NSWindowToolbarStyle::Automatic);
+            }
+        }
+    }
+
+    fn unified_titlebar(&self) -> bool {
+        let window = self.window();
+
+        unsafe {
+            window.toolbar().is_some() && window.toolbarStyle() == NSWindowToolbarStyle::Unified
+        }
     }
 
     fn set_ime_surrounding_text(&self, text: String, cursor: usize, anchor: usize) {
