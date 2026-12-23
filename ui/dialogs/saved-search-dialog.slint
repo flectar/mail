@@ -4,6 +4,8 @@ import { SettingsSelect } from "../components/settings-components.slint";
 import { AppTheme, LayoutMetrics } from "../design-system.slint";
 import { TypeScale } from "../typography.slint";
 import { SavedSearchUi } from "../saved-searches.slint";
+import { DialogBack } from "../dialog-back.slint";
+import { Icons } from "../look.slint";
 
 // Saving a search to the sidebar, changing one, or taking one out. Taking one
 // out leaves its mail where it is, which the dialog says.
@@ -16,6 +18,9 @@ export component SavedSearchDialog inherits Rectangle {
     background: AppTheme.scrim;
     accessible-role: groupbox;
     accessible-label: root.heading;
+    // Android's back and a mouse's back button close it as Escape does.
+    private property <int> back-presses: DialogBack.presses;
+    changed back-presses => { SavedSearchUi.close(); }
 
     TouchArea { }
 
@@ -84,7 +89,7 @@ export component SavedSearchDialog inherits Rectangle {
                         text <=> SavedSearchUi.query;
                         input-label: @tr("Search for");
                         show-leading-icon: true;
-                        leading-icon: @image-url("../icons/lucide/outline/search.svg");
+                        leading-icon: Icons.search;
                         accepted => { SavedSearchUi.submit(); }
                     }
                 }

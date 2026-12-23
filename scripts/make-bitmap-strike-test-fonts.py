@@ -8,7 +8,10 @@ renamed, with one 16 ppem strike. F is byte-aligned (EBDT image format 1, as
 in Calibri) and E bit-aligned (format 2). The CBDT variant stores the same
 masks in CBLC/CBDT, as a color bitmap font could.
 
-Needs FontTools. Run from the repository root:
+The composer collection pairs a fixed-width face with two possible Han
+fallbacks, one with outlines and one with only Apple bitmap strikes.
+
+Generated with FontTools 4.69.1. Run from the repository root:
 
     python3 scripts/make-bitmap-strike-test-fonts.py
 """
@@ -17,12 +20,12 @@ from pathlib import Path
 import struct
 
 from fontTools.subset import Options, Subsetter
-from fontTools.ttLib import TTFont
+from fontTools.ttLib import TTCollection, TTFont
 from fontTools.ttLib.tables.DefaultTable import DefaultTable
 from fontTools.varLib.instancer import instantiateVariableFont
 
 ROOT = Path(__file__).resolve().parent.parent
-SOURCE = ROOT / "resources/fonts/google-sans-flex/GoogleSansFlex-VariableFont_GRAD,ROND,opsz,slnt,wdth,wght.ttf"
+SOURCE = ROOT / "resources/fonts/google-sans-flex/GoogleSansFlex-VariableFont_slnt,wdth,wght.ttf"
 OUT = ROOT / "resources/test-fonts"
 PPEM = 16
 
@@ -135,7 +138,7 @@ def base_font(family):
     return font
 
 
-def build(name, family, major, location_tag, data_tag):
+def strike_font(family, major, location_tag, data_tag):
     font = base_font(family)
     cmap = font.getBestCmap()
     glyph_id = font.getGlyphID
@@ -145,12 +148,39 @@ def build(name, family, major, location_tag, data_tag):
     ])
     font[location_tag] = raw_table(location_tag, location)
     font[data_tag] = raw_table(data_tag, data)
-    path = OUT / name
     # Keep the source's timestamp, so the output is reproducible.
     font.recalcTimestamp = False
+    return font
+
+
+def save(font, name):
+    path = OUT / name
     font.save(path)
     print(path.relative_to(ROOT), path.stat().st_size, "bytes")
 
 
-build("BitmapStrikes-EBDT.ttf", "Flectar EBDT Strikes Test", 2, "EBLC", "EBDT")
-build("BitmapStrikes-CBDT.ttf", "Flectar CBDT Strikes Test", 3, "CBLC", "CBDT")
+def composer_fonts():
+    fixed = strike_font("Flectar Mono Test", 2, "EBLC", "EBDT")
+    fixed["post"].isFixedPitch = 1
+    # Give both fallbacks the same two Han code points, so layout can fall back
+    # to the outlines without any CJK fonts installed on the test machine.
+    outline = strike_font("Flectar Outline Test", 2, "EBLC", "EBDT")
+    bitmap = strike_font("Flectar Bitmap Test", 2, "bloc", "bdat")
+    for font in (outline, bitmap):
+        for table in font["cmap"].tables:
+            if table.isUnicode():
+                table.cmap[ord("漢")] = table.cmap[ord("E")]
+                table.cmap[ord("〇")] = table.cmap[ord("F")]
+    # Apple's bitmap-only fonts use bhed in place of head and have no outlines.
+    bitmap["post"].isFixedPitch = 1
+    bitmap["bhed"] = raw_table("bhed", bitmap.getTableData("head"))
+    for tag in ("head", "glyf", "loca"):
+        del bitmap[tag]
+    collection = TTCollection()
+    collection.fonts = [fixed, outline, bitmap]
+    return collection
+
+
+save(strike_font("Flectar EBDT Strikes Test", 2, "EBLC", "EBDT"), "BitmapStrikes-EBDT.ttf")
+save(strike_font("Flectar CBDT Strikes Test", 3, "CBLC", "CBDT"), "BitmapStrikes-CBDT.ttf")
+save(composer_fonts(), "ComposerFallback.ttc")

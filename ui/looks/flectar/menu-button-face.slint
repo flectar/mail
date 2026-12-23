@@ -1,0 +1,83 @@
+import { AppTheme, LayoutMetrics, MotionSettings } from "../../design-system.slint";
+import { TypeScale } from "../../typography.slint";
+import { Icons } from "icons.slint";
+
+// What a MenuButton looks like in the default look (docs/design-system.md,
+// Looks). In a pane it is a Button with its name at the start and a chevron
+// at the end: outlined, with a face lit from above, and pushed in while it is
+// pressed or its menu is open. On a bar it has no edge: a soft fill that
+// grows stronger under the pointer and a press, the three neutral fills as
+// washes of the text color, so it suits whatever the bar stands on.
+export component MenuButtonFace inherits Rectangle {
+    // The content: the choice's name and its dot.
+    in property <string> text;
+    in property <color> dot;
+    // The variant.
+    in property <bool> on-bar;
+    // The state. This look marks no choice: its dot says it.
+    in property <bool> selected;
+    in property <bool> enabled;
+    in property <bool> hovered;
+    in property <bool> pressed;
+    in property <bool> focus-visible;
+    in property <bool> open;
+    // The width that shows the whole name. The row moves when pressed, so it
+    // does not size the face itself.
+    public pure function content-width() -> length { row.preferred-width }
+
+    private property <bool> held: root.pressed || root.open;
+
+    background: root.on-bar
+        ? (root.held ? AppTheme.title.with-alpha(AppTheme.dark ? 0.11 : 0.105)
+            : root.hovered ? AppTheme.title.with-alpha(AppTheme.dark ? 0.08 : 0.075)
+            : AppTheme.title.with-alpha(AppTheme.dark ? 0.05 : 0.045))
+        : root.held ? @linear-gradient(180deg, AppTheme.control-on 0%, AppTheme.control-on 100%)
+        : root.hovered ? @linear-gradient(180deg, AppTheme.control-hover-top 0%, AppTheme.control-hover-bottom 100%)
+        : @linear-gradient(180deg, AppTheme.control-face-top 0%, AppTheme.control-face-bottom 100%);
+    border-width: 1px;
+    border-color: root.focus-visible ? AppTheme.focus-ring
+        : root.on-bar ? transparent : AppTheme.control-edge;
+    drop-shadow-blur: 2px;
+    drop-shadow-offset-y: 1px;
+    drop-shadow-color: root.on-bar || !root.enabled || root.held ? transparent : AppTheme.control-shadow;
+    opacity: root.enabled ? 1 : 0.5;
+    animate background, border-color, drop-shadow-color { duration: 120ms; easing: ease-out; enabled: MotionSettings.enabled; }
+
+    row := HorizontalLayout {
+        y: root.pressed ? 1px : 0px;
+        animate y { duration: 140ms; easing: spring(0); enabled: MotionSettings.movement; }
+        padding-left: LayoutMetrics.button-padding;
+        padding-right: root.on-bar ? 8px : 10px;
+        spacing: root.on-bar ? 6px : 8px;
+
+        if root.dot.alpha > 0 : Rectangle {
+            y: (parent.height - self.height) / 2;
+            width: 10px;
+            height: 10px;
+            border-radius: self.height / 2;
+            background: root.dot;
+        }
+
+        Text {
+            horizontal-stretch: 1;
+            text: root.text;
+            color: AppTheme.heading;
+            // On a bar the name is as large as a tab's.
+            font-size: root.on-bar ? TypeScale.secondary : TypeScale.body;
+            font-weight: 500;
+            vertical-alignment: center;
+            overflow: elide;
+            accessible-role: none;
+        }
+
+        Image {
+            y: (parent.height - self.height) / 2;
+            width: 16px;
+            height: 16px;
+            source: Icons.chevron-down;
+            colorize: AppTheme.secondary;
+            image-fit: contain;
+            accessible-role: none;
+        }
+    }
+}

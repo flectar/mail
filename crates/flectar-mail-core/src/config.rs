@@ -105,11 +105,23 @@ impl Paths {
         self.data_dir.join("transfers")
     }
 
+    /// Directory for extracted attachment files of all accounts.
+    pub fn attachments_root(&self) -> PathBuf {
+        self.cache_dir.join("attachments")
+    }
+
     /// Directory for extracted attachment files.
     pub fn attachments_dir(&self, account_id: i64) -> PathBuf {
-        self.cache_dir
-            .join("attachments")
-            .join(account_id.to_string())
+        self.attachments_root().join(account_id.to_string())
+    }
+
+    /// Directory for the files extracted of one draft. A save replaces the
+    /// attachment rows of a draft while the composer still uses their files,
+    /// thus the directory has the owner, see `draft_file_dirs`.
+    pub fn draft_cache_dir(&self, account_id: i64, draft_id: i64) -> PathBuf {
+        self.attachments_dir(account_id)
+            .join("drafts")
+            .join(draft_id.to_string())
     }
 
     /// Root for app-managed copies of outgoing (draft) attachments. Files
@@ -176,6 +188,10 @@ mod tests {
             root.join("data/draft_attachments")
         );
         assert_eq!(paths.attachments_dir(7), root.join("cache/attachments/7"));
+        assert_eq!(
+            paths.draft_cache_dir(7, 3),
+            root.join("cache/attachments/7/drafts/3")
+        );
         assert_eq!(paths.temp_dir(), root.join("cache/tmp"));
     }
 }

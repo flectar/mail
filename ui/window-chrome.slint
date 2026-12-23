@@ -1,4 +1,4 @@
-import { AppTheme, MotionSettings, LayoutMetrics } from "design-system.slint";
+import { AppTheme, MotionSettings, LayoutMetrics, TabStripMetrics } from "design-system.slint";
 import { TypeScale } from "typography.slint";
 
 // Window frame state shared by the window controls, the toolbars that make
@@ -33,9 +33,9 @@ export global WindowChrome {
 
     out property <bool> available: root.platform != "";
     out property <bool> controls-visible: root.available && root.integrated && !root.full-screen;
-    // The controls share the top bar, or the toolbars' row: 64px on
+    // The controls share the top bar, or the toolbars' row: the look's on
     // desktop, 60px compact.
-    out property <length> band-height: root.top-bar ? 44px : root.compact ? 60px : 64px;
+    out property <length> band-height: root.top-bar ? 44px : root.compact ? 60px : TabStripMetrics.controls-row;
     out property <length> caption-button-width: 46px;
     // Space toolbars leave free at the window's top corners. Windows uses
     // full-height Fluent caption buttons; Linux uses 34px Adwaita targets with

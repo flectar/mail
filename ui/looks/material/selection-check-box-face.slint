@@ -1,0 +1,73 @@
+import { AppTheme } from "../../design-system.slint";
+import { FocusRing } from "focus-ring.slint";
+import { Icons } from "icons.slint";
+import { M3 } from "m3.slint";
+
+// What a SelectionCheckBox looks like in the Material look
+// (docs/design-system.md, Looks): Material 3's checkbox for the items of a
+// list (CheckboxTokens), checked, clear or partly checked, in a state layer
+// as large as the control, or on a soft disc when it covers an avatar.
+export component SelectionCheckBoxFace inherits Rectangle {
+    // The variant: over an avatar, which it replaces while items are chosen.
+    in property <bool> avatar-overlay;
+    // The state.
+    in property <bool> checked;
+    in property <bool> indeterminate;
+    in property <bool> enabled;
+    in property <bool> hovered;
+    in property <bool> pressed;
+    in property <bool> focus-visible;
+
+    private property <bool> marked: root.checked || root.indeterminate;
+    private property <bool> held: root.pressed || root.focus-visible;
+
+    // Filling the control by percentage is what makes Slint build the face
+    // into its control.
+    width: 100%;
+    height: 100%;
+
+    Rectangle {
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        width: root.avatar-overlay ? 28px : min(parent.width, parent.height);
+        height: self.width;
+        border-radius: self.height / 2;
+        background: root.avatar-overlay ? AppTheme.surface.with-alpha(0.72)
+            : !root.enabled ? transparent
+            : M3.layer(root.marked ? M3.primary : M3.on-surface, root.hovered, root.held);
+        drop-shadow-blur: root.avatar-overlay ? 7px : 0px;
+        drop-shadow-offset-y: root.avatar-overlay ? 1px : 0px;
+        drop-shadow-color: root.avatar-overlay ? #00000038 : transparent;
+    }
+
+    box := Rectangle {
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        // ContainerSize, ContainerShape and UnselectedOutlineWidth.
+        width: 18px;
+        height: 18px;
+        border-radius: M3.corner-check-box;
+        border-width: root.marked ? 0px : 2px;
+        border-color: !root.enabled ? M3.disabled-content
+            : root.hovered || root.held ? M3.on-surface : M3.on-surface-variant;
+        background: !root.marked ? transparent : root.enabled ? M3.primary : M3.disabled-content;
+
+        Image {
+            visible: root.marked;
+            width: parent.width;
+            height: parent.height;
+            source: root.indeterminate
+                ? Icons.dash
+                : Icons.check;
+            colorize: root.enabled ? M3.on-primary : M3.surface;
+            image-fit: contain;
+            accessible-role: none;
+        }
+
+        if root.focus-visible : FocusRing {
+            radius: box.border-radius;
+            around-width: box.width;
+            around-height: box.height;
+        }
+    }
+}

@@ -1,0 +1,614 @@
+// The Windows look's values: the sizes of things and the colors, from WinUI's
+// own (docs/design-system.md, Looks). Controls and views read them from
+// ui/design-system.slint.
+import { Palette } from "std-widgets.slint";
+
+// One geometry contract for every workspace, in WinUI's measures: controls
+// 32 px tall with 4 px corners, a 48 px rail and a 48 px toolbar.
+export global LayoutMetrics {
+    out property <length> product-rail-width: 48px;
+    out property <length> sidebar-width: 240px;
+    out property <length> list-pane-width: 390px;
+    out property <length> divider-width: 1px;
+    out property <length> detail-pane-min-width: 300px;
+    out property <length> pane-resize-hit-width: 9px;
+    out property <length> pane-resize-keyboard-step: 16px;
+    out property <length> compact-navigation-height: 80px;
+    out property <length> compact-header-height: 60px;
+    out property <length> touch-target: 44px;
+    out property <length> desktop-icon-button-size: medium-control-height;
+    // Segoe Fluent Icons are drawn for 16 px.
+    out property <length> icon-size: 16px;
+    out property <length> small-icon-size: 16px;
+    out property <length> desktop-toolbar-icon-size: icon-size;
+    out property <length> compact-toolbar-icon-size: icon-size;
+    // A NavigationView's rows stop 4 px short of the pane's edges.
+    out property <length> sidebar-inset: 4px;
+    out property <length> sidebar-scrollbar-gutter: 4px;
+    out property <length> sidebar-action-top: 8px;
+    out property <length> sidebar-action-height: medium-control-height;
+    out property <length> workspace-action-center-y: 32px;
+    out property <length> desktop-mail-toolbar-height: 48px;
+    out property <length> content-inset: 12px;
+    out property <length> list-row-inset: 8px;
+    out property <length> list-scrollbar-gutter: 12px;
+    out property <length> compact-inset: 10px;
+    // A button, field or select is 32 px tall, and a dense row's control 28.
+    out property <length> small-control-height: 28px;
+    out property <length> medium-control-height: 32px;
+    out property <length> control-height: 40px;
+    // Settings' Corners belongs to the default look. WinUI's corners are
+    // fixed: 4 px for a control and for what holds controls
+    // (ControlCornerRadius), 8 px for what floats over the window
+    // (OverlayCornerRadius). The base is the one that gives a dialog, at 1.2
+    // times it, those 8 px.
+    in-out property <string> corners: "default";
+    callback choose-corners(string);
+    in-out property <length> corner-base: 6.6667px;
+    out property <length> corner-radius: 4px;
+    out property <length> container-radius: 4px;
+    out property <length> small-radius: 4px;
+    out property <length> check-radius: root.corner-radius;
+    // ButtonPadding and TextControlThemePadding.
+    out property <length> button-padding: 11px;
+    out property <length> field-padding: 10px;
+    // The focus rectangle's outer line (FocusVisualPrimaryThickness).
+    out property <length> focus-ring-width: 2px;
+}
+
+// WinUI's colors for the light and the dark theme. Palette.color-scheme is
+// set by each window's theme setting, so all consumers update together when
+// the user changes appearance.
+export global AppTheme {
+    // Settings' palettes and custom colors belong to the default look. This
+    // look keeps them for the code that sets them and reads none of them.
+    in-out property <string> preset: "default";
+    in-out property <color> custom-light-primary: #0969da;
+    in-out property <color> custom-light-page-bg: #f2f2f0;
+    in-out property <color> custom-light-surface: #ffffff;
+    in-out property <color> custom-light-text: #202120;
+    in-out property <color> custom-light-border: #d9d9d6;
+    in-out property <color> custom-dark-primary: #0969da;
+    in-out property <color> custom-dark-page-bg: #111213;
+    in-out property <color> custom-dark-surface: #18191a;
+    in-out property <color> custom-dark-text: #f3f3f2;
+    in-out property <color> custom-dark-border: #3a3b3c;
+    // Set with WindowChrome.top-bar, while the tab strip spans the window.
+    in property <bool> top-bar: false;
+
+    // "System" sets Palette.color-scheme to unknown, and Slint's style then
+    // follows the OS. Slint gives app code no other view of the scheme it
+    // picks than the palette it paints with, so read it from the background.
+    out property <bool> dark: Palette.color-scheme == ColorScheme.unknown
+        ? Palette.background.to-oklch().lightness < 0.5
+        : Palette.color-scheme == ColorScheme.dark;
+
+    // The accent is the system's. Slint's Fluent style gives WinUI's blue,
+    // the one below, turned to the color the user chose in Windows at the
+    // same lightness, so text on it keeps its contrast.
+    private property <color> winui-accent: dark ? #60cdff : #005fb8;
+    private property <color> system-accent: Palette.accent-background;
+    // Under an accent that shows through a little, as a hovered accent
+    // button's does.
+    private property <color> accent-layer: dark ? #282828 : #ffffff;
+    // A tint that goes with WinUI's blue, turned as far around the color
+    // wheel as the system's accent is from that blue, and as gray as it.
+    pure function tint(of-blue: color) -> color {
+        let base = of-blue.to-oklch();
+        let from = root.winui-accent.to-oklch();
+        let to = root.system-accent.to-oklch();
+        return oklch(base.lightness, base.chroma * min(1, to.chroma / from.chroma), base.hue + to.hue - from.hue);
+    }
+
+    // Both schemes are exposed for message appearance independent of the UI:
+    // a message's paper, its text and its links. The paper is
+    // SolidBackgroundFillColorQuarternary, the lightest of the solid grounds.
+    out property <color> light-primary: #005fb8;
+    out property <color> dark-primary: #005fb8;
+    out property <color> light-surface: #ffffff;
+    out property <color> dark-surface: #2c2c2c;
+    out property <color> light-text: #1a1a1a;
+    out property <color> dark-text: #ffffff;
+
+    // The window, and the layer its content is on. The window is
+    // SolidBackgroundFillColorBase, the color Windows shows in Mica's place.
+    // The layer is SolidBackgroundFillColorTertiary, which is at once the
+    // fill of TabView's selected tab, so a tab opens into it, and
+    // LayerFillColorDefault, half white, over the base: (243 + 255) / 2 = 249
+    // and 0.298 x 58 + 0.702 x 32 = 40.
+    out property <color> page-bg: dark ? #202020 : #f3f3f3;
+    out property <color> surface: dark ? #282828 : #f9f9f9;
+    // What shows where the layer is cut away, under a message's card, under
+    // the cards of Settings and in a well: the base again.
+    out property <color> surface-raised: root.page-bg;
+    out property <color> sidebar-tint: root.page-bg;
+    // A sidebar is on the layer. Under the bar at the window's top that is
+    // the commanding layer, which lies under the workspaces and lets the
+    // window show (TabStripMetrics.layer), so the sidebar itself is clear.
+    // Over Mica Alt's own color that layer comes out at the window's color
+    // above and the content on it at the layer's: in the dark theme
+    // 0.451 x 58 + 0.549 x 10 = 32, and 40 as before.
+    out property <color> sidebar-bg: root.top-bar ? transparent : root.surface;
+    // SubtleFillColorTertiary, Secondary and a step stronger: what rows and
+    // quiet buttons show at rest, under the pointer and pressed in.
+    out property <color> fill-subtle: dark ? #ffffff0a : #00000006;
+    out property <color> fill-hover: dark ? #ffffff0f : #00000009;
+    out property <color> fill-pressed: dark ? #ffffff14 : #0000000d;
+    out property <color> control-bg: root.fill-subtle;
+    out property <color> muted-control-bg: root.fill-hover;
+    // AccentFillColorDefault, and Secondary and Tertiary under the pointer
+    // and pressed.
+    out property <color> primary: root.system-accent;
+    out property <color> primary-hover: root.primary.mix(root.accent-layer, 0.9);
+    out property <color> primary-pressed: root.primary.mix(root.accent-layer, 0.8);
+    out property <color> accent: root.primary;
+    out property <color> accent-hover: root.primary-hover;
+    out property <color> accent-pressed: root.primary-pressed;
+    out property <color> accent-soft: dark ? root.tint(#1d3c53) : root.tint(#cfe4fa);
+    out property <color> accent-pale: dark ? root.tint(#1f2f3d) : root.tint(#ebf3fc);
+    out property <color> selected-row: root.accent-soft;
+    out property <color> avatar-bg: dark ? #3a3a3a : #e6e6e6;
+    out property <color> avatar-selected-bg: dark ? root.tint(#2f5673) : root.tint(#b4d6f7);
+    // DividerStrokeColorDefault, and ControlStrokeColorSecondary around a
+    // plain box that acts as a control: a chip, a section's header. A check
+    // box has its own strong stroke in its face.
+    out property <color> border: dark ? #ffffff15 : #0000000f;
+    out property <color> border-subtle: dark ? #ffffff0f : #0000000a;
+    out property <color> control-border: dark ? #ffffff18 : #00000029;
+    out property <color> input-border: dark ? #ffffff12 : #0000000f;
+    // TextFillColorPrimary, Secondary and Tertiary.
+    out property <color> title: dark ? #ffffff : #1a1a1a;
+    out property <color> heading: dark ? #ffffff : #1a1a1a;
+    out property <color> body: dark ? #ffffff : #1a1a1a;
+    out property <color> secondary: dark ? #cecece : #5f5f5f;
+    out property <color> muted: dark ? #cecece : #5f5f5f;
+    out property <color> faint: dark ? #9a9a9a : #8a8a8a;
+    out property <color> disabled-bg: dark ? #ffffff0b : #f9f9f94d;
+    out property <color> input-bg: dark ? #ffffff0f : #ffffffb3;
+    out property <color> placeholder: dark ? #cecece : #5f5f5f;
+    // ControlStrokeColorDefault, and ControlFillColorDefault, Secondary and
+    // Tertiary: a button at rest, under the pointer and pressed. WinUI's
+    // faces are flat, so both ends of each are one color.
+    out property <color> control-edge: dark ? #ffffff12 : #0000000f;
+    out property <color> control-face-top: dark ? #ffffff0f : #ffffffb3;
+    out property <color> control-face-bottom: dark ? #ffffff0f : #ffffffb3;
+    out property <color> control-hover-top: dark ? #ffffff15 : #f9f9f980;
+    out property <color> control-hover-bottom: dark ? #ffffff15 : #f9f9f980;
+    out property <color> control-on: dark ? #ffffff08 : #f9f9f94d;
+    // WinUI's controls cast no shadow. The darker last line of their outline
+    // is the look's own to draw.
+    out property <color> control-shadow: transparent;
+    out property <color> raised-shadow: transparent;
+    // A flyout: its fill, the shadow under it and a row under the pointer.
+    out property <color> popover-bg: dark ? #2c2c2c : #f9f9f9;
+    out property <color> popover-shadow: dark ? #00000066 : #00000024;
+    out property <color> popover-hover: dark ? #383838 : #f0f0f0;
+    out property <color> primary-shadow: transparent;
+    out property <color> destructive-shadow: transparent;
+    // The focus rectangle (FocusStrokeColorOuter), one solid line.
+    out property <color> focus-ring: dark ? #ffffff : #1a1a1a;
+    out property <color> focus-halo: root.focus-ring;
+    // SystemFillColorCritical, as a fill and as text.
+    out property <color> destructive: dark ? #ff99a4 : #c42b1c;
+    out property <color> destructive-text: dark ? #ff99a4 : #c42b1c;
+    out property <color> destructive-hover: dark ? #e98b95 : #ca4033;
+    out property <color> destructive-pressed: dark ? #d37e87 : #d05549;
+    // SmokeFillColorDefault, behind a dialog.
+    out property <color> scrim: #0000004d;
+}
+
+// The sizes of WinUI's type ramp over the font size reported by the OS:
+// Caption 12 px, Body 14, Body Large 18, Subtitle 20 and Title 28 at the 12 px
+// base, each of the app's sizes on the nearest of them. Keeping these values
+// relative means platform accessibility text settings scale the application
+// instead of being bypassed by fixed pixel sizes.
+export global TypeScale {
+    out property <relative-font-size> micro: 0.8334rem;
+    out property <relative-font-size> overline: 1rem;
+    out property <relative-font-size> caption: 1rem;
+    out property <relative-font-size> secondary: 1rem;
+    out property <relative-font-size> body: 1.1667rem;
+    out property <relative-font-size> body-large: 1.1667rem;
+    out property <relative-font-size> subtitle: 1.1667rem;
+    out property <relative-font-size> heading-small: 1.3334rem;
+    out property <relative-font-size> heading: 1.5rem;
+    out property <relative-font-size> heading-large: 1.5rem;
+    out property <relative-font-size> title-small: 1.6667rem;
+    out property <relative-font-size> title: 1.6667rem;
+    out property <relative-font-size> title-large: 1.6667rem;
+    out property <relative-font-size> display: 2.3334rem;
+    out property <relative-font-size> display-large: 2.3334rem;
+}
+
+// A sidebar's rows, labels and counts in Mail, Calendar, Contacts, Files and
+// Settings, after WinUI's NavigationView: 36 px rows 4 px apart, regular
+// icons in the text color and the chevron at the row's end.
+// ui/components/sidebar-row.slint hands the rows' measures on as
+// `SidebarStyle`.
+export global SidebarMetrics {
+    // A sidebar's main button and what stands under it keep this far from
+    // the pane's edges. The rows keep `LayoutMetrics.sidebar-inset`.
+    out property <length> action-inset: 16px;
+    // The pane is flat, from the window's top to its bottom. A look whose
+    // sidebar is a panel that floats on the window's ground says how far
+    // the panel keeps from the pane's edges.
+    out property <bool> floating: false;
+    out property <length> panel-margin: 0px;
+    // A look whose panel has a head over the sidebar says how tall the head
+    // is: the sidebar starts under it.
+    out property <length> head-room: 0px;
+    out property <length> search-height: LayoutMetrics.medium-control-height;
+    // Where a row's icon starts, and its label after the icon.
+    out property <length> icon-left: 12px;
+    out property <length> label-offset: 32px;
+    out property <length> row-height: 36px;
+    out property <length> row-gap: 4px;
+    // The weight of a row's label while the row isn't the selected one.
+    out property <int> label-weight: 400;
+    // The chosen row's label is semibold.
+    out property <int> selected-label-weight: 600;
+    // Icons are regular drawings in the text color, and in the accent on the
+    // selected row. The sidebar icons setting doesn't apply.
+    out property <bool> plain-icons: true;
+    // A sidebar's icons aren't all in the accent.
+    out property <bool> icons-in-accent: false;
+    // A folder's chevron stands at the row's end, in `chevron-room`.
+    out property <bool> chevron-at-end: true;
+    out property <length> chevron-room: 24px;
+    // An unread count stands `count-end` from the row's end. A label ends
+    // `label-end` from there, or leaves its count's width and `count-room`.
+    out property <length> count-end: 12px;
+    out property <length> label-end: 8px;
+    out property <length> count-room: 20px;
+    // A group's label is a plain line in sentence case, such as Accounts.
+    out property <bool> group-labels-in-capitals: false;
+    out property <relative-font-size> group-label-size: TypeScale.body;
+    out property <length> group-label-tracking: 0px;
+    out property <length> group-label-inset: 12px;
+    out property <length> group-label-height: 40px;
+    // The room above a group that follows another one.
+    out property <length> group-gap: 0px;
+    // A group's action, such as adding an account, ends this far from the
+    // row's end: over the rows' chevrons.
+    out property <length> group-action-end: 8px;
+}
+
+// The material Windows draws behind a window, which is this look's ground on
+// Windows 11: Mica, the base Microsoft gives a window that stays open, and
+// Mica Alt under a tab strip, the base it gives an app with tabs in its title
+// bar. The app's Rust code asks Windows for the one `tabbed` names, light or
+// dark as `dark` says. It sets `live` before a window is made where Windows
+// will draw the material, and keeps it while the window shows it
+// (src/look/windows.rs). The ground is clear then and Windows shows the
+// material through it, the desktop's picture in it while the window is the
+// active one, and a plain color in its place in the other windows, on a
+// device that saves energy and where the user turned transparency off.
+// Anywhere else, and in a contrast theme, the ground is a color of this
+// look's own (RailMetrics.ground).
+export global WindowMaterial {
+    in property <bool> live: false;
+    out property <bool> tabbed: AppTheme.top-bar;
+    out property <bool> dark: AppTheme.dark;
+    callback material-changed();
+    changed tabbed => { root.material-changed(); }
+    changed dark => { root.material-changed(); }
+}
+
+// The desktop rail that switches workspaces
+// (ui/components/workspace-navigation.slint), after the compact pane of
+// WinUI's NavigationView: 40 px rows, and the selection as a 3 px accent
+// pill on a quiet fill (rail-button.slint draws the pill).
+export global RailMetrics {
+    // A destination's row and the button in its middle.
+    out property <length> item-height: 40px;
+    out property <length> button-width: 40px;
+    out property <length> button-height: 36px;
+    // Every destination's icon has one size.
+    out property <length> icon-size: 18px;
+    out property <length> current-icon-growth: 0px;
+    // The current destination stands on the fill a row has under the pointer,
+    // and the others' icons are in the text color.
+    out property <bool> quiet-selection: true;
+    // The rail stands on the window, beside the layer the content is on.
+    out property <bool> on-page: true;
+    // The window's own ground: the material Windows draws behind it, which
+    // shows through (WindowMaterial), or that material's own color. Under a
+    // tab strip that is Mica Alt's (SolidBackgroundFillColorBaseAlt), and
+    // without a strip Mica's, the page's color.
+    out property <color> ground: WindowMaterial.live ? transparent
+        : WindowMaterial.tabbed ? (AppTheme.dark ? #0a0a0a : #dadada) : AppTheme.page-bg;
+    // No line parts the rail from the content: the layer beside it has its
+    // own line there (PageSurface).
+    out property <bool> divider: false;
+    out property <length> padding-top: 4px;
+    out property <length> padding-bottom: 4px;
+    out property <length> spacing: 0px;
+    // The destinations are icons, and the strip draws a destination's name
+    // beside it as its help.
+    out property <bool> names-shown: false;
+    // A destination's help starts this far below the top of its row.
+    out property <length> tooltip-offset: 4px;
+    // The bar at the bottom of a phone runs across the window, and a view's
+    // list and its floating button end above it.
+    out property <bool> compact-bar-floats: false;
+    // The destinations stand in the rail, a column beside every workspace.
+    // A look that shows them in a place of its own in a pointer layout
+    // (switcher.slint) draws them there; the rail and its column are gone
+    // from such a layout then.
+    out property <bool> in-switcher: false;
+}
+
+// The tabs in the title bar (ui/components/workspace-navigation.slint), after
+// WinUI's TabView: 8 px top corners, a close button on every tab and the
+// selected tab's title in semibold.
+export global TabStripMetrics {
+    // The room above the tabs, and how far above its middle a tab's content
+    // is centred.
+    out property <length> top: 8px;
+    out property <length> middle-lift: 1px;
+    // The active tab's top corners over the control corners, and how far its
+    // foot curves out on each side.
+    out property <float> corner-scale: 2;
+    out property <length> foot: 4px;
+    // The fill under the pointer on another tab.
+    out property <length> hover-height: 28px;
+    out property <length> hover-corner-inset: 4px;
+    // A tab's icon and label, from the tab's start. Every tab's icon is a
+    // regular drawing, in the title color on the active tab.
+    out property <length> icon-size: 16px;
+    out property <bool> plain-icons: true;
+    out property <length> icon-x: 12px;
+    out property <length> label-x: 38px;
+    out property <length> label-end: 44px;
+    out property <bool> centered: false;
+    // The active tab's label is semibold and the others' regular.
+    out property <bool> bold-active-label: true;
+    // The close button shows on every tab, 32 by 24 as TabView's, 8 px from
+    // the tab's end, and the label ends 4 px before it
+    // (TabViewItemHeaderCloseMargin).
+    out property <bool> close-always-shown: true;
+    out property <bool> close-at-start: false;
+    out property <length> close-inset: 8px;
+    out property <length> close-width: 32px;
+    out property <length> close-height: 24px;
+    out property <float> close-corner-scale: 0.6;
+    // The close and new-tab buttons' icons.
+    out property <length> button-icon-size: 12px;
+    out property <length> new-tab-width: 32px;
+    out property <length> new-tab-height: 24px;
+    out property <length> new-tab-corner-inset: 0px;
+    out property <length> new-tab-gap: 3px;
+    // The profile switcher before the tabs is a dense row's control, which
+    // is as tall as a button with a title bar's caption in it.
+    out property <length> profile-height: LayoutMetrics.small-control-height;
+    // The strip is the window itself, as the rail is.
+    out property <bool> on-page: true;
+    out property <color> ground: RailMetrics.ground;
+    // The tabs stand on the strip itself, so the fill under the pointer and
+    // the rule between two tabs have the strip's own colors.
+    out property <bool> in-track: false;
+    out property <color> track-hover: transparent;
+    out property <color> track-rule: transparent;
+    // Under the bar at the window's top the window's ground is Mica Alt, and
+    // Microsoft lays an app on it in two steps: a commanding layer for its
+    // bars and its navigation, which the selected tab opens into, and on
+    // that the content (App layering with Mica Alt). The commanding layer is
+    // LayerOnMicaBaseAltFillColorDefault, #3A3A3A at 45 % in the dark theme
+    // and white at 70 % in the light one, so the ground shows through it.
+    // The slot around the workspaces draws it once, under them
+    // (switcher.slint). While the bar shows, a pane's bars, a sidebar and
+    // the canvas a document stands on are clear, the layer shows in them,
+    // and the active tab has its fill. What a pane lists, a list, a grid or
+    // a card, stands on the content layer, LayerFillColorDefault, #3A3A3A at
+    // 30 % and white at 50 %, so the ground shows through that as well and
+    // the window is one material from the tabs down. A pane's ground has it
+    // once, and what stands on that ground has no fill of its own at rest.
+    // A document, a message's paper or a file's preview, a dialog and a menu
+    // keep their solid colors. Over Mica Alt's own color the two layers come
+    // out at the look's solid colors.
+    out property <bool> layered: AppTheme.top-bar;
+    out property <color> layer: AppTheme.dark ? #3a3a3a73 : #ffffffb3;
+    out property <color> content: AppTheme.dark ? #3a3a3a4c : #ffffff80;
+    // The line under the strip is the top edge of the layer below it. The
+    // look draws it: the active tab on each side of it, and the strip's
+    // surface while it has no tabs (ActiveTab, TabStripSurface).
+    out property <length> border-width: 0px;
+    // With the tabs switched off, a window that draws its own frame keeps
+    // the bar for its window buttons. Where the window has no bar, they
+    // share the toolbars' row, which is this tall.
+    out property <bool> bar-for-controls: true;
+    out property <length> controls-row: 64px;
+}
+
+// A row of the message list (ui/views/mail-list-pane.slint), as Windows' own
+// apps list messages: an accent bar on unread mail, whose subject is in the
+// accent, and the time at the end of the subject's line.
+export global MailListMetrics {
+    // The least height of the sender's and the subject's lines, the room
+    // above, between and below a row's lines, and between them in compact rows.
+    out property <length> line-height: 20px;
+    out property <length> row-top: 10px;
+    out property <length> line-gap: 2px;
+    out property <length> compact-line-gap: 1px;
+    out property <length> row-bottom: 10px;
+    // The avatar: where it starts, its size in roomy rows and how far below
+    // the row's first line it starts.
+    out property <length> avatar-x: 12px;
+    out property <length> avatar-size: 32px;
+    out property <length> avatar-drop: 2px;
+    // Where a row's text starts without avatars.
+    out property <length> text-x: 14px;
+    // Unread mail: a 3 px bar down the row's start, the sender in semibold and
+    // the subject in semibold and the accent. The weight is a float because
+    // the view chooses between it and a number of its own, which is one.
+    out property <bool> unread-bar: true;
+    out property <length> unread-mark-size: 3px;
+    out property <float> unread-weight: 600;
+    out property <bool> unread-subject-in-accent: true;
+    // The time ends the subject's line, and the row's marks the sender's.
+    out property <bool> time-under-sender: true;
+    // A conversation's count is centred on the sender's line.
+    out property <length> thread-count-drop: 0px;
+    // The preview has the color of the row's other small text.
+    out property <bool> preview-in-secondary: true;
+    // A label's chip has an edge in its color, and the small corners in a row,
+    // as a row's attachment and code chips have.
+    out property <length> chip-edge-width: 1px;
+    out property <bool> round-chips: false;
+    // A row's star on a starred message has the starred mailbox's color.
+    out property <bool> accent-star: false;
+    // The chosen row stands on a fill of its own, under the row's colors. A
+    // look that fills it with the accent gives what stands on it these
+    // inks: its text and marks, the quieter of them, and a chip's fill.
+    out property <bool> accent-selection: false;
+    out property <color> selected-ink: #ffffff;
+    out property <color> selected-soft-ink: #ffffffcc;
+    out property <color> selected-chip-fill: #ffffff38;
+    // A chip has the look's corners. A file's or a code's chip has an edge,
+    // and no fill until the pointer is on it. A look that fills it gives
+    // the fill, and the one under the pointer.
+    out property <bool> capsule-chips: false;
+    out property <bool> filled-chips: false;
+    out property <color> chip-fill: transparent;
+    out property <color> chip-hover-fill: transparent;
+    // A label's name and a file's are plain caption text, as on the pills
+    // of Windows' own apps.
+    out property <int> chip-weight: 400;
+    // An unread message's subject is as heavy as its sender.
+    out property <float> unread-subject-weight: 600;
+    // A row has the small corners.
+    out property <bool> round-rows: false;
+    // A list's toolbar is its whole head: the button that shows the folders,
+    // the search and the check for new mail in one row, with the main
+    // action in the sidebar. A look that titles a pointer layout's list
+    // draws a head around the toolbar (list-head.slint) with the list's
+    // name, the folders' button and the main action, and says how tall
+    // the head and the toolbar are together.
+    out property <bool> titled-head: false;
+    out property <length> titled-head-height: 0px;
+}
+
+// The six colors of people and accounts without a photo, by the tone their
+// address gives them (ui/components/avatar.slint): Fluent's persona colors
+// cornflower, lavender, pumpkin, pink, marigold and teal, tint 40 under
+// shade 30 in the light scheme and the reverse in the dark one.
+export global AvatarTones {
+    out property <brush> fill-0: AppTheme.dark ? #2c3c85 : #c8d1fa;
+    out property <brush> fill-1: AppTheme.dark ? #3f3682 : #d2ccf8;
+    out property <brush> fill-2: AppTheme.dark ? #712d09 : #efc4ad;
+    out property <brush> fill-3: AppTheme.dark ? #80215d : #f7c0e3;
+    out property <brush> fill-4: AppTheme.dark ? #835b00 : #f9e2ae;
+    out property <brush> fill-5: AppTheme.dark ? #02494c : #9bd9db;
+    // Each tone has its own ink.
+    out property <bool> ink-per-tone: true;
+    out property <color> ink-0: AppTheme.dark ? #c8d1fa : #2c3c85;
+    out property <color> ink-1: AppTheme.dark ? #d2ccf8 : #3f3682;
+    out property <color> ink-2: AppTheme.dark ? #efc4ad : #712d09;
+    out property <color> ink-3: AppTheme.dark ? #f7c0e3 : #80215d;
+    out property <color> ink-4: AppTheme.dark ? #f9e2ae : #835b00;
+    out property <color> ink-5: AppTheme.dark ? #9bd9db : #02494c;
+    out property <int> initials-weight: 600;
+}
+
+// A message's header and the toolbar over it in the reader
+// (ui/views/mail-reading-pane.slint).
+export global ReaderMetrics {
+    // The sender's avatar, and where the lines beside it start.
+    out property <length> avatar-size: 40px;
+    out property <length> content-x: 68px;
+    // The room the time has at the end of the sender's line: more than a
+    // date with its year takes in this look's font.
+    out property <length> time-width: 110px;
+    // The sender's weight in a message that is open or unread, and in the
+    // others. Floats, as numbers written in a view are.
+    out property <float> open-sender-weight: 600;
+    out property <float> sender-weight: 400;
+    // The toolbar's unread and labelled marks are in the accent.
+    out property <bool> accent-marks: true;
+    // The subject over an open message.
+    out property <int> subject-weight: 600;
+    out property <length> subject-tracking: -0.3px;
+    // The line around a message's card.
+    out property <length> card-edge-width: 1px;
+    // The card is the message's own paper, on the reader's darker ground.
+    out property <bool> paper-card: true;
+    // CardStrokeColorDefaultSolid: a card's stroke as one solid color. WinUI
+    // draws the stroke beside a card's fill and a border here lies over it,
+    // where the translucent stroke would be lighter than the ground.
+    out property <color> paper-card-edge: AppTheme.dark ? #1c1c1c : #ebebeb;
+    // The toolbar's star on a starred message has the starred mailbox's
+    // color.
+    out property <bool> accent-star: false;
+    // The line under the toolbar.
+    out property <length> toolbar-line-width: 1px;
+    // The toolbar's buttons stand 6 px apart in every layout. A look that
+    // draws a pointer layout's groups of buttons as shapes says how far
+    // apart the buttons stand there, for the room the shapes take.
+    out property <bool> spaced-toolbar: false;
+    out property <length> toolbar-spacing: 6px;
+    // The reader's canvas is the raised surface, which frames a message's
+    // card. A look that frames the card with its edge alone stands it,
+    // and the toolbar over it, on the list's surface.
+    out property <bool> plain-canvas: false;
+}
+
+// Settings: its headings, its cards and their rows
+// (ui/dialogs/settings-dialog.slint, ui/components/settings-components.slint).
+export global SettingsMetrics {
+    // The accent is the system's, and the corners and the one-color icons are
+    // this look's own, so Settings leaves their choosers out.
+    out property <bool> offers-palette: false;
+    // Titles keep the font's own tracking.
+    out property <length> page-title-tracking: 0px;
+    out property <length> card-title-tracking: 0px;
+    // Semibold is this look's heaviest weight, and a row's title is plain
+    // text.
+    out property <int> heading-weight: 600;
+    out property <int> row-title-weight: 400;
+    // A row's texts line up with its card's heading.
+    out property <bool> flush-rows: true;
+    // A row's switch comes down onto the title's line, the middle of a row
+    // of two lines.
+    out property <length> switch-drop: 6px;
+    // A card of one row is as tall as a row of Windows' Settings.
+    out property <length> single-row-height: 68px;
+    out property <length> single-row-padding: 5px;
+    // A page's title and a card's are semibold, in the heading color.
+    out property <int> page-title-weight: 600;
+    out property <int> card-title-weight: 600;
+    out property <bool> accent-headings: false;
+    // A row's title is body text.
+    out property <bool> large-row-titles: false;
+    // The Theme card has an edge, as the cards beside it have.
+    out property <length> card-edge-width: 1px;
+    // The line between two rows of a card.
+    out property <length> row-line-width: 1px;
+    // The chosen page's row in the sidebar is a wash of the accent, under
+    // the row's colors. A look that fills it with the accent gives the ink
+    // of what stands on it.
+    out property <bool> accent-selection: false;
+    out property <color> selected-ink: #ffffff;
+    // A card is the plain surface on a raised page.
+    out property <bool> boxed-cards: false;
+    // The list of pages stands on the page's own ground with no line beside
+    // it, as in Windows' Settings, so the tab over Settings opens into one
+    // color.
+    out property <bool> sidebar-on-page: true;
+}
+
+// What a control is in every view, where its face alone can't say it
+// (ui/components/controls.slint).
+export global ControlMetrics {
+    // A floating button is its icon, and its help names it.
+    out property <bool> floating-button-named: false;
+    // A floating button is a little larger than the touch target.
+    out property <length> floating-button-size: LayoutMetrics.touch-target + 8px;
+    // A button, an icon button and a select show keyboard focus with the
+    // look's ring around them, which the control places.
+    out property <bool> faces-draw-focus: false;
+    // The row a menu points at stands on the popover's hover fill, under its
+    // own colors. A look that fills it with the accent gives the ink of what
+    // stands on it.
+    out property <bool> accent-menu-highlight: false;
+    out property <color> menu-highlight-ink: #ffffff;
+}

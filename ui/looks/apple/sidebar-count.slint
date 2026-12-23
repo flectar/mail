@@ -1,0 +1,17 @@
+import { AppTheme } from "../../design-system.slint";
+import { TypeScale } from "../../typography.slint";
+
+// A sidebar row's unread count in the Apple-style look
+// (docs/design-system.md, Looks): a plain number in secondaryLabelColor at
+// the row's end, as a source list shows one. It takes what a Badge takes.
+export component SidebarCount inherits Text {
+    // `neutral`, or `accent` on the selected row. This look draws both alike.
+    in property <string> tone;
+
+    color: AppTheme.secondary;
+    font-size: TypeScale.body;
+    font-weight: 400;
+    horizontal-alignment: right;
+    vertical-alignment: center;
+    overflow: elide;
+}

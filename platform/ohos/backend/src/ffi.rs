@@ -28,6 +28,11 @@ pub type napi_status = c_int;
 
 pub const NAPI_OK: napi_status = 0;
 
+/// What `napi_typeof` reports a value to be.
+pub type napi_valuetype = c_int;
+pub const NAPI_OBJECT: napi_valuetype = 6;
+pub const NAPI_FUNCTION: napi_valuetype = 7;
+
 /// Opaque argument bag of a native JS callback.
 pub type napi_callback_info = *mut c_void;
 /// Signature of a native function exposed to JS through `napi_create_function`.
@@ -35,6 +40,11 @@ pub type napi_callback =
     unsafe extern "C" fn(env: napi_env, info: napi_callback_info) -> napi_value;
 /// Handle to a thread-safe function used to call JS from other threads.
 pub type napi_threadsafe_function = *mut c_void;
+pub type napi_deferred = *mut c_void;
+pub type napi_async_work = *mut c_void;
+pub type napi_async_execute_callback = unsafe extern "C" fn(env: napi_env, data: *mut c_void);
+pub type napi_async_complete_callback =
+    unsafe extern "C" fn(env: napi_env, status: napi_status, data: *mut c_void);
 pub type napi_finalize =
     unsafe extern "C" fn(env: napi_env, finalize_data: *mut c_void, finalize_hint: *mut c_void);
 /// Callback invoked on the JS thread by `napi_call_threadsafe_function`.
@@ -112,6 +122,11 @@ unsafe extern "C" {
     pub fn napi_create_int64(env: napi_env, value: i64, result: *mut napi_value) -> napi_status;
     pub fn napi_get_boolean(env: napi_env, value: bool, result: *mut napi_value) -> napi_status;
     pub fn napi_get_value_bool(env: napi_env, value: napi_value, result: *mut bool) -> napi_status;
+    pub fn napi_typeof(
+        env: napi_env,
+        value: napi_value,
+        result: *mut napi_valuetype,
+    ) -> napi_status;
     pub fn napi_create_double(env: napi_env, value: f64, result: *mut napi_value) -> napi_status;
     pub fn napi_get_value_int64(env: napi_env, value: napi_value, result: *mut i64) -> napi_status;
     /// With `buf == NULL` and `bufsize == 0` the required length (excluding the
@@ -155,6 +170,34 @@ unsafe extern "C" {
         argv: *const napi_value,
         result: *mut napi_value,
     ) -> napi_status;
+    /// Promise for an async native call (`checkForMail` in the headless
+    /// WorkScheduler extension).
+    pub fn napi_create_promise(
+        env: napi_env,
+        deferred: *mut napi_deferred,
+        promise: *mut napi_value,
+    ) -> napi_status;
+    pub fn napi_resolve_deferred(
+        env: napi_env,
+        deferred: napi_deferred,
+        resolution: napi_value,
+    ) -> napi_status;
+    pub fn napi_reject_deferred(
+        env: napi_env,
+        deferred: napi_deferred,
+        rejection: napi_value,
+    ) -> napi_status;
+    pub fn napi_create_async_work(
+        env: napi_env,
+        async_resource: napi_value,
+        async_resource_name: napi_value,
+        execute: napi_async_execute_callback,
+        complete: napi_async_complete_callback,
+        data: *mut c_void,
+        result: *mut napi_async_work,
+    ) -> napi_status;
+    pub fn napi_delete_async_work(env: napi_env, work: napi_async_work) -> napi_status;
+    pub fn napi_queue_async_work(env: napi_env, work: napi_async_work) -> napi_status;
 }
 
 /// Property name under which the XComponent hands the native instance to the

@@ -1,0 +1,464 @@
+import { HorizontalBox, ScrollView, VerticalBox } from "std-widgets.slint";
+import { ActivitySpinner } from "../components/activity-spinner.slint";
+import { Button } from "../components/button.slint";
+import { ConfirmationDialog } from "../components/confirmation-dialog.slint";
+import { AppTheme, LayoutMetrics } from "../design-system.slint";
+import { StartOverKept, StoreDamage } from "../store-damage.slint";
+import { TypeScale } from "../typography.slint";
+import { WindowChrome } from "../window-chrome.slint";
+import { Icons } from "../look.slint";
+
+// The dialog while a repair runs and once it is done. Neither asks
+// anything, so there is no row of buttons to choose from: a running repair
+// has none, and a finished one has Close. What it is given to show comes
+// under the description.
+component RepairProgress inherits Rectangle {
+    in property <bool> done;
+    in property <string> title;
+    in property <string> description;
+    // Under the description of a repair that is done, as a question's
+    // detail is under its description.
+    in property <string> detail;
+    in property <float> progress;
+    callback close();
+
+    background: AppTheme.scrim;
+    z: 1000;
+    accessible-role: groupbox;
+    accessible-label: root.title;
+
+    // Created as the repair starts, it takes the focus from the dialog that
+    // asked, so no key goes to what is behind the scrim.
+    init => { panel-focus.focus(); }
+
+    // Consume pointer input over the entire scrim.
+    TouchArea { }
+
+    panel := Rectangle {
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        width: min(460px, parent.width - 32px);
+        // No taller than the window has room for: what it was given to show
+        // scrolls then, and Close stays in reach.
+        height: min(parent.height - 32px, max(root.done ? 204px : 172px, panel-content.preferred-height));
+        border-radius: LayoutMetrics.corner-base * 1.2;
+        border-width: 1px;
+        border-color: AppTheme.border;
+        background: AppTheme.surface;
+        drop-shadow-blur: 24px;
+        drop-shadow-offset-y: 8px;
+        drop-shadow-color: #00000055;
+
+        panel-focus := FocusScope {
+            key-pressed(event) => {
+                if root.done && (event.text == Key.Escape || event.text == Key.Return || event.text == Key.Space) {
+                    root.close();
+                }
+                // A running repair takes no key, and passes none on.
+                accept
+            }
+
+            panel-content := VerticalBox {
+                padding-top: 22px;
+                padding-right: 22px;
+                padding-bottom: 20px;
+                padding-left: 22px;
+                spacing: 12px;
+
+                HorizontalBox {
+                    height: max(panel.width < 360px ? 56px : 42px, panel-title.preferred-height + 16px);
+                    spacing: 12px;
+                    Rectangle {
+                        width: 42px;
+                        height: 42px;
+                        border-radius: self.height / 2;
+                        background: AppTheme.accent.with-alpha(0.14);
+                        if root.done : Image { x: 11px; y: 11px; width: 20px; height: 20px; source: Icons.check; colorize: AppTheme.accent; image-fit: contain; accessible-role: none; }
+                        if !root.done : ActivitySpinner { x: 12px; y: 12px; width: 18px; height: 18px; color: AppTheme.accent; }
+                    }
+                    panel-title := Text { text: root.title; color: AppTheme.title; font-size: TypeScale.heading; font-weight: 700; vertical-alignment: center; wrap: word-wrap; }
+                }
+
+                Text { min-height: 42px; text: root.description; color: AppTheme.body; font-size: TypeScale.secondary; wrap: word-wrap; vertical-alignment: center; }
+                @children
+                if root.detail != "" : Text { min-height: 26px; text: root.detail; color: AppTheme.muted; font-size: TypeScale.caption; wrap: word-wrap; vertical-alignment: center; }
+                if !root.done : Rectangle {
+                    height: 6px;
+                    border-radius: self.height / 2;
+                    background: AppTheme.border-subtle;
+                    accessible-role: progress-indicator;
+                    accessible-label: root.title;
+                    accessible-value: Math.round(root.progress * 100) + "%";
+                    accessible-value-minimum: 0;
+                    accessible-value-maximum: 100;
+                    Rectangle {
+                        x: 0;
+                        width: parent.width * clamp(root.progress, 0, 1);
+                        border-radius: parent.border-radius;
+                        background: AppTheme.accent;
+                    }
+                }
+                Rectangle { vertical-stretch: 1; }
+                if root.done : Button { height: LayoutMetrics.medium-control-height; text: @tr("Close"); chosen: true; clicked => { root.close(); } }
+            }
+        }
+    }
+}
+
+// Asks before the mail database starts over (#948): what is kept, what is
+// not, and when it happens. The launch failure screen asks with it as well.
+export component StartOverQuestion inherits ConfirmationDialog {
+    // When it starts over: "now" before a launch, "quit" where the app ends
+    // itself and starts over as it opens next, and "later" where the user
+    // closes it.
+    in property <string> how: "now";
+    in property <int> kept-days: 14;
+    private property <string> damaged-file: @tr("The damaged file stays on this device for up to one day." | "The damaged file stays on this device for up to {n} days." % root.kept-days);
+    title: @tr("Start over with a new mail database?");
+    description: @tr("Flectar Mail keeps what it can still read of the damaged database: accounts, settings, contacts, rules and mail that is only on this device. It downloads the mail on your mail servers again.")
+        + "\n\n" + @tr("Snoozes, reminders, drafts that are not on a server and changes that did not reach a server yet are lost, and this device no longer sends the messages that were scheduled or waiting to be sent. Flectar Mail Sync turns off on this device.");
+    detail: root.how == "quit" ? @tr("Flectar Mail quits now and starts over when you open it again.") + " " + root.damaged-file
+        : root.how == "later" ? @tr("Flectar Mail starts over when you close it and open it again.") + " " + root.damaged-file
+        : root.damaged-file;
+    cancel-label: @tr("Cancel");
+    confirm-label: root.how == "quit" ? @tr("Quit and start over") : @tr("Start over");
+    destructive: true;
+    icon: Icons.alert;
+    surface: AppTheme.surface;
+    dialog-border-color: AppTheme.border;
+    title-color: AppTheme.title;
+    body-color: AppTheme.body;
+    muted-color: AppTheme.muted;
+}
+
+component KeptLine inherits Text {
+    color: AppTheme.body;
+    font-size: TypeScale.secondary;
+    wrap: word-wrap;
+}
+
+// What a start over kept of the mail that is only on this device and what
+// it could not keep, a line for each that there is something to say of. It
+// is as tall as its lines, and they scroll where a small window has no room
+// for all of them.
+component StartOverSummary {
+    in property <StartOverKept> kept;
+    vertical-stretch: 0;
+    min-height: 0px;
+    preferred-height: lines.preferred-height;
+    max-height: lines.preferred-height;
+
+    // The view reaches into the panel's margin, where its bar stands clear
+    // of the lines.
+    ScrollView {
+        x: 0px;
+        width: parent.width + 12px;
+        height: parent.height;
+        horizontal-scrollbar-policy: always-off;
+
+        lines := VerticalLayout {
+            padding-right: 12px;
+            spacing: 8px;
+            if root.kept.accounts-lost : KeptLine {
+                text: @tr("Accounts that could not be read have to be added again, and their calendars and storage connected again.");
+            }
+            if root.kept.messages > 0 : KeptLine {
+                text: @tr("{n} message that is only on this device was kept." | "{n} messages that are only on this device were kept." % root.kept.messages);
+            }
+            if root.kept.recovered > 0 : KeptLine {
+                text: @tr("{n} of them is in the folder {}." | "{n} of them are in the folder {}." % root.kept.recovered, root.kept.folder);
+            }
+            if root.kept.unsent > 0 : KeptLine {
+                text: @tr("{n} message was a draft or was waiting to be sent. It is in the folder {} and this device will not send it." | "{n} messages were drafts or were waiting to be sent. They are in the folder {} and this device will not send them." % root.kept.unsent, root.kept.folder);
+            }
+            if root.kept.unsent-gone > 0 : KeptLine {
+                text: @tr("This device will not send {n} message that was scheduled or waiting to be sent. It may still be in your drafts." | "This device will not send {n} messages that were scheduled or waiting to be sent. They may still be in your drafts." % root.kept.unsent-gone);
+            }
+            if root.kept.scheduled-elsewhere : KeptLine {
+                text: @tr("Another device with Flectar Mail Sync may still send the messages you scheduled.");
+            }
+            if root.kept.unreadable > 0 : KeptLine {
+                text: @tr("{n} message that was only on this device could not be read. Its file is still on this device." | "{n} messages that were only on this device could not be read. Their files are still on this device." % root.kept.unreadable);
+            }
+            if root.kept.settings-reset : KeptLine {
+                text: @tr("The settings could not be read, so they are the ones Flectar Mail starts with.");
+            }
+            if root.kept.rules-off > 0 : KeptLine {
+                text: @tr("{n} rule is turned off because a folder or a label it uses is gone." | "{n} rules are turned off because a folder or a label they use is gone." % root.kept.rules-off);
+            }
+            if root.kept.sync-off : KeptLine {
+                text: @tr("Flectar Mail Sync is off on this device. You can turn it on in Settings.");
+            }
+            if root.kept.agents-off : KeptLine {
+                text: @tr("AI agents no longer have access, because an account or a folder you had hidden from them is gone. You can allow them again in Settings.");
+            }
+        }
+    }
+}
+
+// Tells once that one of the app's databases is damaged (#869) and offers
+// to repair it (#948). A repair rebuilds the database from everything it
+// holds, whole or not at all, so the dialog says how it went and never asks
+// what to give up. A mail database it cannot read all of can start over
+// from what still reads, and the dialog asks before that
+// ([`StartOverQuestion`]). Close is the default, as for every question here.
+export component StoreDamageDialog inherits Rectangle {
+    // The app opens this dialog by itself, so it can come up under a key or
+    // a click meant for what was on screen: a space typed into a search would
+    // close it unread. It takes neither until half a second has gone by
+    // without one, as browsers guard the dialogs they open by themselves.
+    // The wait counts turns of a timer, and a turn comes once however long
+    // the app was busy, so what was typed during a stall arrives after that
+    // turn and starts the wait again. Slint tells a timer nothing of input
+    // that still waits, so keys typed blind through several stalls in a row
+    // can outlast the count.
+    private property <int> quiet-turns;
+    private property <bool> settled: root.quiet-turns >= 10;
+    // The wait runs while the window is the active one, and starts again
+    // when the window was left: the click or the key that comes back to it
+    // was aimed at what the window showed before. Input that reaches a
+    // window the system does not call active runs the wait as well, so the
+    // dialog closes there too.
+    private property <bool> window-active: WindowChrome.active;
+    private property <bool> roused;
+    changed window-active => {
+        root.quiet-turns = 0;
+        root.roused = false;
+    }
+    // How a repair ended comes up by itself as well, and waits as the
+    // dialog did.
+    private property <string> repair: StoreDamage.repair;
+    changed repair => {
+        root.quiet-turns = 0;
+        root.copied = false;
+    }
+    // How a start over ended comes up by itself too, at the launch that ran
+    // it.
+    private property <string> start-over: StoreDamage.start-over;
+    changed start-over => {
+        root.quiet-turns = 0;
+        root.copied = false;
+    }
+    // Whether a start over has more to say than that it is done. The other
+    // counts are of messages that were kept, or were found.
+    private property <bool> kept-says: StoreDamage.kept.accounts-lost || StoreDamage.kept.messages > 0
+        || StoreDamage.kept.unsent-gone > 0 || StoreDamage.kept.scheduled-elsewhere
+        || StoreDamage.kept.unreadable > 0 || StoreDamage.kept.settings-reset
+        || StoreDamage.kept.rules-off > 0 || StoreDamage.kept.sync-off || StoreDamage.kept.agents-off;
+    // The question of starting over, and what follows it, take the place of
+    // what the dialog said before.
+    private property <bool> starts-over: root.start-over == "asking" || root.start-over == "asked" || root.start-over == "done";
+    // A repair that runs or went well has nothing to ask.
+    private property <bool> asks: !root.starts-over && root.repair != "repairing" && root.repair != "repaired";
+    // How a start over ended when it did not start over.
+    private property <bool> stopped: root.start-over == "in-use" || root.start-over == "no-room" || root.start-over == "failed";
+    // Repair is offered before a repair, and again after one that something
+    // outside the database stopped.
+    private property <bool> offers-repair: !root.stopped && (root.repair == "" || root.repair == "in-use" || root.repair == "no-room");
+    // Starting over is offered for the mail database that a repair could
+    // not read all of, and again after something outside the database
+    // stopped it.
+    private property <bool> offers-start-over: StoreDamage.store == "mail"
+        && (root.stopped ? root.start-over != "failed" : root.repair == "unreadable");
+    // Android's back and a mouse's back button close the dialog as Escape
+    // does, and wait as a key does. A running repair is not closed.
+    private property <int> back-presses: StoreDamage.back-presses;
+    changed back-presses => {
+        if root.repair == "repairing" {
+            return;
+        }
+        if !root.settled {
+            root.came-early();
+        } else if root.start-over == "asking" {
+            // Back to what the dialog said before it asked.
+            StoreDamage.start-over = "";
+        } else {
+            StoreDamage.open = false;
+            StoreDamage.closed();
+        }
+    }
+    // The diagnostics went to the clipboard, and the button says so: a
+    // notice has no place to show without an account or over a phone's
+    // composer.
+    private property <bool> copied;
+    private property <string> copy-label: root.copied ? @tr("Copied") : @tr("Copy diagnostics");
+
+    // A key, a press or a back the dialog did not take: the wait starts
+    // again from it.
+    function came-early() {
+        root.quiet-turns = 0;
+        root.roused = true;
+    }
+
+    function copy() {
+        diagnostic-copy.text = StoreDamage.diagnostics;
+        diagnostic-copy.select-all();
+        diagnostic-copy.copy();
+        root.copied = true;
+    }
+
+    Timer {
+        interval: 50ms;
+        running: !root.settled && (root.window-active || root.roused);
+        triggered => { root.quiet-turns += 1; }
+    }
+
+    FocusScope {
+        focus-on-click: false;
+        focus-on-tab-navigation: false;
+        capture-key-pressed(event) => {
+            if root.settled {
+                return reject;
+            }
+            root.came-early();
+            accept
+        }
+
+        if root.asks : ConfirmationDialog {
+            open <=> StoreDamage.open;
+            title: root.start-over == "in-use" ? @tr("The database is in use")
+                : root.start-over == "no-room" ? @tr("Not enough free space to start over")
+                : root.start-over == "failed" ? @tr("Flectar Mail could not start over")
+                : root.repair == "in-use" ? @tr("The database is in use")
+                : root.repair == "no-room" ? @tr("Not enough free space for the repair")
+                : root.repair == "failed" ? @tr("The repair did not finish")
+                : root.repair == "unreadable" ? (StoreDamage.store == "calendar" ? @tr("The calendar database could not be repaired")
+                    : StoreDamage.store == "files" ? @tr("The files database could not be repaired")
+                    : @tr("The mail database could not be repaired"))
+                : StoreDamage.store == "calendar" ? @tr("The calendar database is damaged")
+                : StoreDamage.store == "files" ? @tr("The files database is damaged")
+                : @tr("The mail database is damaged");
+            description: root.start-over == "in-use" ? @tr("Something else on this device has the mail database open, so Flectar Mail did not start over.")
+                : root.start-over == "no-room" ? @tr("Starting over writes a new mail database before it replaces the damaged one, and this device has no room for it.")
+                : root.start-over == "failed" ? @tr("Something stopped Flectar Mail from starting over. The mail database is as it was.")
+                : root.repair == "in-use" ? @tr("Something else on this device has the database open, so Flectar Mail did not repair it.")
+                : root.repair == "no-room" ? @tr("A repair writes a new copy of the database before it replaces the damaged one, and this device has no room for it.")
+                : root.repair == "failed" ? @tr("Something stopped the repair. Flectar Mail left the database as it is.")
+                : root.repair == "unreadable" ? @tr("Part of the database cannot be read, and a repair would lose what is in it. Flectar Mail left the database as it is.")
+                : StoreDamage.store == "calendar"
+                ? @tr("Flectar Mail found damage in its calendar database on this device. Some events may not show or save until it is repaired.")
+                : StoreDamage.store == "files"
+                ? @tr("Flectar Mail found damage in its files database on this device. Offline files and transfers may not show or save until it is repaired.")
+                : @tr("Flectar Mail found damage in its mail database on this device. Some mail may not show or save until it is repaired.");
+            detail: root.start-over == "in-use" ? @tr("Close other apps that use Flectar Mail's data, then start over again.")
+                : root.start-over == "no-room" ? @tr("Free up space on this device, then start over again.")
+                : root.start-over == "failed" ? @tr("Mail on your mail servers is not affected. Copy the diagnostics for support.")
+                : root.offers-start-over ? @tr("Mail on your mail servers is not affected. Starting over makes a new database from what can still be read.")
+                : root.repair == "in-use" ? @tr("Close other apps that use Flectar Mail's data, then repair again.")
+                : root.repair == "no-room" ? @tr("Free up space on this device, then repair again.")
+                : root.repair == "" ? (StoreDamage.store == "calendar"
+                    ? @tr("Calendars on your servers are not affected. A repair keeps everything the database holds.")
+                    : StoreDamage.store == "files"
+                    ? @tr("Files on your servers are not affected. A repair keeps everything the database holds.")
+                    : @tr("Mail on your mail servers is not affected. A repair keeps everything the database holds."))
+                : StoreDamage.store == "calendar"
+                ? @tr("Calendars on your servers are not affected. Copy the diagnostics for support.")
+                : StoreDamage.store == "files"
+                ? @tr("Files on your servers are not affected. Copy the diagnostics for support.")
+                : @tr("Mail on your mail servers is not affected. Copy the diagnostics for support.");
+            cancel-label: @tr("Close");
+            // Beside Repair and Start over, copying is the step before
+            // deciding.
+            action-label: root.offers-repair || root.offers-start-over ? root.copy-label : "";
+            confirm-label: root.offers-repair ? @tr("Repair") : root.offers-start-over ? @tr("Start over") : root.copy-label;
+            destructive: false;
+            icon: Icons.alert;
+            surface: AppTheme.surface;
+            dialog-border-color: AppTheme.border;
+            title-color: AppTheme.title;
+            body-color: AppTheme.body;
+            muted-color: AppTheme.muted;
+            confirmed => {
+                // None of them closes the dialog. Close does.
+                StoreDamage.open = true;
+                if root.offers-repair {
+                    StoreDamage.repair-chosen();
+                } else if root.offers-start-over {
+                    StoreDamage.start-over = "asking";
+                } else {
+                    root.copy();
+                }
+            }
+            action => { root.copy(); }
+            cancelled => { StoreDamage.closed(); }
+        }
+
+        if root.start-over == "asking" : StartOverQuestion {
+            open <=> StoreDamage.open;
+            how: StoreDamage.quits ? "quit" : "later";
+            kept-days: StoreDamage.kept-days;
+            confirmed => {
+                // The app ends, or the dialog says what comes next.
+                StoreDamage.open = true;
+                StoreDamage.start-over-chosen();
+            }
+            cancelled => {
+                // Back to what the dialog said before it asked.
+                StoreDamage.open = true;
+                StoreDamage.start-over = "";
+            }
+        }
+
+        if root.start-over == "asked" || root.start-over == "done" : RepairProgress {
+            done: true;
+            title: root.start-over == "done" ? @tr("Flectar Mail started over") : @tr("Flectar Mail starts over when it opens next");
+            // Without an account that came through, nothing is downloading.
+            description: root.start-over != "done"
+                ? @tr("Close Flectar Mail and open it again. It makes the new mail database before it shows your mail.")
+                : StoreDamage.kept.accounts-kept
+                ? @tr("The mail database is new. Flectar Mail is downloading the mail on your mail servers again.")
+                : @tr("The mail database is new.");
+            detail: root.start-over == "done" && StoreDamage.kept.damaged-file-days > 0
+                ? @tr("The damaged file stays on this device for up to one day." | "The damaged file stays on this device for up to {n} days." % StoreDamage.kept.damaged-file-days)
+                : "";
+            close => {
+                StoreDamage.open = false;
+                StoreDamage.closed();
+            }
+            // A layout with no line in it would still take its place.
+            if root.start-over == "done" && root.kept-says : StartOverSummary {
+                kept: StoreDamage.kept;
+            }
+        }
+
+        if !root.asks && !root.starts-over : RepairProgress {
+            done: root.repair == "repaired";
+            title: root.repair == "repaired"
+                ? (StoreDamage.store == "calendar" ? @tr("The calendar database is repaired")
+                    : StoreDamage.store == "files" ? @tr("The files database is repaired")
+                    : @tr("The mail database is repaired"))
+                : StoreDamage.store == "calendar" ? @tr("Repairing the calendar database")
+                : StoreDamage.store == "files" ? @tr("Repairing the files database")
+                : @tr("Repairing the mail database");
+            description: root.repair != "repaired"
+                ? @tr("Flectar Mail is rebuilding the database from everything it holds. Keep the app open until it is done.")
+                : StoreDamage.attachment-text-again
+                ? @tr("No mail was lost. Search is reading the text inside attachments again.")
+                : @tr("Nothing was lost.");
+            detail: root.repair == "repaired"
+                ? @tr("The damaged file stays on this device for up to one day." | "The damaged file stays on this device for up to {n} days." % StoreDamage.kept-days)
+                : "";
+            progress: StoreDamage.repair-progress;
+            close => {
+                StoreDamage.open = false;
+                StoreDamage.closed();
+            }
+        }
+    }
+
+    TouchArea {
+        enabled: !root.settled;
+        pointer-event(event) => {
+            if event.kind == PointerEventKind.down {
+                root.came-early();
+            }
+        }
+    }
+
+    // Slint's native text input is the cross-platform clipboard bridge.
+    diagnostic-copy := TextInput {
+        x: -10000px; y: -10000px; width: 1px; height: 1px;
+        visible: false; enabled: false; read-only: true;
+        accessible-role: none;
+    }
+}

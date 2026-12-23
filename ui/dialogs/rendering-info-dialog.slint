@@ -2,6 +2,7 @@ import { HorizontalBox, VerticalBox } from "std-widgets.slint";
 import { Button } from "../components/button.slint";
 import { AppTheme, LayoutMetrics } from "../design-system.slint";
 import { TypeScale } from "../typography.slint";
+import { Icons } from "../look.slint";
 
 // Explains the browser fallback without hiding the privacy implications of
 // attaching real-world email HTML to a public issue.
@@ -22,6 +23,8 @@ export component RenderingInfoDialog inherits Rectangle {
     callback copy-source;
     callback report-issue;
     private property <int> selected-action: 2;
+    // Tab moved, so the chosen button shows the focus.
+    private property <bool> tabbed;
 
     visible: root.open;
     background: AppTheme.scrim;
@@ -54,6 +57,7 @@ export component RenderingInfoDialog inherits Rectangle {
     changed open => {
         if root.open {
             root.selected-action = 2;
+            root.tabbed = false;
             root.take-focus();
         }
     }
@@ -84,6 +88,7 @@ export component RenderingInfoDialog inherits Rectangle {
                     return accept;
                 }
                 if event.text == Key.Tab {
+                    root.tabbed = true;
                     root.selected-action = event.modifiers.shift
                         ? (root.selected-action == 0 ? 2 : root.selected-action - 1)
                         : (root.selected-action == 2 ? 0 : root.selected-action + 1);
@@ -116,7 +121,7 @@ export component RenderingInfoDialog inherits Rectangle {
                             y: 12px;
                             width: 20px;
                             height: 20px;
-                            source: @image-url("../icons/lucide/outline/info.svg");
+                            source: Icons.info;
                             colorize: root.accent;
                             image-fit: contain;
                             accessible-role: none;
@@ -169,7 +174,8 @@ export component RenderingInfoDialog inherits Rectangle {
                         width: max(root.compact ? 64px : 76px, self.content-width);
                         height: LayoutMetrics.medium-control-height;
                         text: @tr("Close");
-                        selected: root.selected-action == 0;
+                        chosen: root.selected-action == 0;
+                        shows-focus: self.chosen && root.tabbed;
                         clicked => { root.close(); }
                     }
                     Rectangle { horizontal-stretch: 1; }
@@ -177,7 +183,8 @@ export component RenderingInfoDialog inherits Rectangle {
                         width: max(root.compact ? 104px : 112px, self.content-width);
                         height: LayoutMetrics.medium-control-height;
                         text: @tr("Copy source");
-                        selected: root.selected-action == 1;
+                        chosen: root.selected-action == 1;
+                        shows-focus: self.chosen && root.tabbed;
                         clicked => {
                             root.selected-action = 1;
                             root.copy-source();
@@ -188,7 +195,8 @@ export component RenderingInfoDialog inherits Rectangle {
                         height: LayoutMetrics.medium-control-height;
                         text: @tr("Report issue");
                         primary: true;
-                        selected: root.selected-action == 2;
+                        chosen: root.selected-action == 2;
+                        shows-focus: self.chosen && root.tabbed;
                         clicked => {
                             root.selected-action = 2;
                             root.report-issue();

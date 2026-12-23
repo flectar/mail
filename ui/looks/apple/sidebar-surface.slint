@@ -1,0 +1,77 @@
+import { LayoutMetrics, SidebarMetrics } from "../../design-system.slint";
+import { Apple } from "apple.slint";
+import { Glass } from "glass.slint";
+
+// What a sidebar's pane looks like in the Apple-style look
+// (docs/design-system.md, Looks): a panel of glass with round corners, which
+// floats on the window's ground as a Mac's sidebar does. The sidebar is laid
+// out in the panel, under its head: whoever sizes it from the pane takes
+// SidebarMetrics.panel-margin off each side and SidebarMetrics.head-room off
+// the height. The pane's own `background` shows only where the pane is flat.
+export component SidebarSurface inherits Rectangle {
+    // A phone's drawer is flat in every look.
+    in property <bool> flat;
+    // The pane is a workspace's own sidebar, which folds away.
+    in property <bool> foldable;
+
+    private property <length> margin: root.flat ? 0px : SidebarMetrics.panel-margin;
+    // The panel's head, which the destinations stand in (switcher.slint).
+    private property <length> head: root.flat ? 0px : SidebarMetrics.head-room;
+    private property <length> radius: 14px;
+    // A workspace's panel says whether it shows, for the destinations' slot
+    // (switcher.slint): it shows once it is half open.
+    private property <bool> shows: !root.flat && root.width > LayoutMetrics.sidebar-width / 2;
+    init => {
+        if root.foldable {
+            Apple.panel-shows = self.shows;
+        }
+    }
+    changed shows => {
+        if root.foldable {
+            Apple.panel-shows = self.shows;
+        }
+    }
+
+    // The window's ground, which the panel floats on.
+    if !root.flat : Rectangle {
+        background: Apple.content;
+    }
+
+    // A sidebar that folds away narrows to nothing.
+    if !root.flat : Glass {
+        x: root.margin;
+        y: root.margin;
+        width: max(0px, parent.width - 2 * root.margin);
+        height: max(0px, parent.height - 2 * root.margin);
+        radius: root.radius;
+        material: Apple.panel-glass;
+        shadow: Apple.panel-shadow;
+        edge-width: 0px;
+    }
+
+    // The sidebar, inside the panel's round corners and under its head.
+    Rectangle {
+        x: root.margin;
+        y: root.margin;
+        width: max(0px, parent.width - 2 * root.margin);
+        height: max(0px, parent.height - 2 * root.margin);
+        border-radius: root.flat ? 0px : root.radius;
+        clip: !root.flat;
+        Rectangle {
+            y: root.head;
+            height: max(0px, parent.height - root.head);
+            @children
+        }
+    }
+
+    // The panel's hairline, over whatever the sidebar draws at its edge.
+    if !root.flat : Rectangle {
+        x: root.margin;
+        y: root.margin;
+        width: max(0px, parent.width - 2 * root.margin);
+        height: max(0px, parent.height - 2 * root.margin);
+        border-radius: root.radius;
+        border-width: 1px;
+        border-color: Apple.glass-edge;
+    }
+}

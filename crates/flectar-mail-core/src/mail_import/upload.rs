@@ -1,7 +1,8 @@
-//! Importing mail into the server of an IMAP, JMAP or Gmail account. Each
-//! message is uploaded to a folder there, by IMAP APPEND, JMAP Email/import
-//! or a Gmail import, with its date and its read and starred states, and the
-//! account's sync then brings it into the app like any other mail.
+//! Importing mail into the server of an IMAP, JMAP, Gmail or Exchange
+//! account. Each message is uploaded to a folder there, by IMAP APPEND, JMAP
+//! Email/import, a Gmail import or an EWS CreateItem, with its date and its
+//! read and starred states, and the account's sync then brings it into the
+//! app like any other mail.
 //!
 //! The mail always goes into a folder of its own, created where needed, so
 //! it never mixes with the account's Inbox or Sent. A message the account
@@ -43,6 +44,8 @@ struct Target {
     folder_id: i64,
     path: String,
     jmap_id: Option<String>,
+    /// Its id on an Exchange server.
+    ews_id: Option<String>,
     /// The Gmail labels that put a message in it; none for Archive.
     gmail_labels: Option<Vec<String>>,
 }
@@ -74,8 +77,8 @@ pub(crate) enum Uploaded {
 }
 
 /// The upload's connection to the server, made when first needed. The
-/// JMAP and Gmail connections are boxed, as they are much larger than an
-/// IMAP one.
+/// JMAP, Gmail and Exchange connections are boxed, as they are much larger
+/// than an IMAP one.
 enum Remote {
     Imap {
         session: Option<imap::Session>,
@@ -91,6 +94,9 @@ enum Remote {
         /// Insert the mail as it is, as IMAP APPEND does, rather than
         /// import it like mail that arrives.
         insert: bool,
+    },
+    Exchange {
+        client: Option<Box<crate::exchange::Client>>,
     },
 }
 
@@ -120,6 +126,13 @@ impl crate::Core {
                 uploader: Box::new(sync::gmail::Uploader::new(self.sync_ctx(), config.clone())?),
                 insert: false,
             },
+            MailProtocol::Graph => {
+                return Err(CoreError::Other(
+                    "Importing existing messages into a Microsoft Graph mailbox isn't supported."
+                        .into(),
+                ));
+            }
+            MailProtocol::Exchange => Remote::Exchange { client: None },
             MailProtocol::Pop3 | MailProtocol::Local => {
                 return Err(CoreError::Other(
                     "mail kept on this device is not uploaded".into(),
@@ -152,6 +165,14 @@ impl crate::Core {
                 jmap::sync::sync_mailboxes(&self.sync_ctx(), account_id, client).await?;
             }
             Remote::Gmail { uploader, .. } => uploader.refresh_labels().await?,
+            Remote::Exchange { client } => {
+                let client = self.exchange_client(&config, client).await?;
+                crate::net::timeouts::scope(
+                    config.settings.connection.server_timeout(),
+                    sync::exchange::refresh_folders(&self.sync_ctx(), &config, client),
+                )
+                .await?;
+            }
         }
         let targets = self
             .upload_targets(account_id, &source.folders, &chosen, &parent_folder)
@@ -247,10 +268,10 @@ impl crate::Core {
         Ok(report)
     }
 
-    /// Uploads one message to a folder of an IMAP, JMAP or Gmail account,
-    /// with its date and its read and starred states, unless the account
-    /// has it already. Gmail gets it inserted as it is, as IMAP APPEND
-    /// keeps it, not delivered like arriving mail.
+    /// Uploads one message to a folder of an IMAP, JMAP, Gmail or Exchange
+    /// account, with its date and its read and starred states, unless the
+    /// account has it already. Gmail gets it inserted as it is, as IMAP
+    /// APPEND keeps it, not delivered like arriving mail.
     pub(crate) async fn upload_to_folder(
         &self,
         uploads: &mut Uploads,
@@ -260,16 +281,17 @@ impl crate::Core {
         flagged: bool,
         date_ms: Option<i64>,
     ) -> Result<Uploaded> {
-        let (folder, gmail_label, protocol) = self
+        let (folder, gmail_label, ews_id, protocol) = self
             .db
             .read(move |conn| {
                 let folder = repo::folders::get(conn, folder_id)?
                     .ok_or_else(|| CoreError::NotFound(format!("folder {folder_id}")))?;
                 let label =
                     repo::gmail::provider_label_for_folder(conn, folder.account_id, folder_id)?;
+                let ews_id = repo::ews::folder_ews_id(conn, folder.account_id, folder_id)?;
                 let protocol = repo::accounts::protocol(conn, folder.account_id)?
                     .ok_or_else(|| CoreError::NotFound(format!("account {}", folder.account_id)))?;
-                Ok((folder, label, protocol))
+                Ok((folder, label, ews_id, protocol))
             })
             .await?;
         let (config, remote) = match uploads.remotes.entry(folder.account_id) {
@@ -290,6 +312,12 @@ impl crate::Core {
                         )?),
                         insert: true,
                     },
+                    MailProtocol::Graph => {
+                        return Err(CoreError::Other(
+                            "Importing existing messages into a Microsoft Graph mailbox isn't supported.".into(),
+                        ));
+                    }
+                    MailProtocol::Exchange => Remote::Exchange { client: None },
                     MailProtocol::Pop3 | MailProtocol::Local => {
                         return Err(CoreError::Other(
                             "mail kept on this device is not uploaded".into(),
@@ -311,6 +339,7 @@ impl crate::Core {
             folder_id,
             path: folder.path,
             jmap_id: folder.jmap_id,
+            ews_id,
             gmail_labels,
         };
         let message = Incoming {
@@ -409,16 +438,18 @@ impl crate::Core {
                     let folder = repo::folders::get(conn, target)?
                         .ok_or_else(|| CoreError::NotFound(format!("folder {target}")))?;
                     let label = repo::gmail::provider_label_for_folder(conn, account_id, target)?;
-                    Ok((folder, label))
+                    let ews_id = repo::ews::folder_ews_id(conn, account_id, target)?;
+                    Ok((folder, label, ews_id))
                 })
                 .await?;
-            let (folder, gmail_label) = row;
+            let (folder, gmail_label, ews_id) = row;
             targets.insert(
                 index,
                 Target {
                     folder_id: folder.id,
                     path: folder.path,
                     jmap_id: folder.jmap_id,
+                    ews_id,
                     gmail_labels: gmail_label.map(|label| vec![label]),
                 },
             );
@@ -533,6 +564,21 @@ impl crate::Core {
                     )
                     .await
                 }
+                Remote::Exchange { client } => {
+                    self.exchange_upload(
+                        config,
+                        client,
+                        message,
+                        target,
+                        message_id.as_deref(),
+                        crate::exchange::changes::Saved {
+                            read: seen,
+                            flagged,
+                            received_ms: date_ms,
+                        },
+                    )
+                    .await
+                }
             };
             match result {
                 Err(error) if attempt < RETRIES && retryable(&error) => {
@@ -556,6 +602,7 @@ impl crate::Core {
                         }
                         Remote::Jmap { client } => *client = None,
                         Remote::Gmail { .. } => {}
+                        Remote::Exchange { client } => *client = None,
                     }
                     tokio::time::sleep(
                         Duration::from_secs(2u64.pow(attempt).min(60))
@@ -623,10 +670,17 @@ impl crate::Core {
                 entry.insert(next);
             }
         }
-        if queue::uid_by_message_id(session, message_id)
-            .await?
-            .is_some()
-        {
+        // A server that won't search can't show the message is there
+        // already: it goes up, and importing it again may make a second copy.
+        let present = match queue::uid_by_message_id(session, message_id).await {
+            Ok(uid) => uid.is_some(),
+            Err(CoreError::ImapRefused(reply)) => {
+                tracing::warn!(folder = %target.path, "import duplicate check refused: {reply}");
+                false
+            }
+            Err(error) => return Err(error),
+        };
+        if present {
             return Ok(Outcome::Present);
         }
         match imap::append_message(session, &target.path, &message.raw, options).await {
@@ -737,6 +791,48 @@ impl crate::Core {
         }
     }
 
+    async fn exchange_upload(
+        &self,
+        config: &AccountConfig,
+        client: &mut Option<Box<crate::exchange::Client>>,
+        message: &Incoming,
+        target: &Target,
+        message_id: Option<&str>,
+        saved: crate::exchange::changes::Saved,
+    ) -> Result<Outcome> {
+        let folder = target.ews_id.clone().ok_or_else(|| {
+            CoreError::Exchange(format!("folder {} is not on the server", target.path))
+        })?;
+        let client = self.exchange_client(config, client).await?;
+        // As long as the account's server timeout says (#252).
+        let uploaded = crate::net::timeouts::scope(
+            config.settings.connection.server_timeout(),
+            sync::exchange_actions::upload(client, &folder, &message.raw, message_id, saved),
+        )
+        .await?;
+        Ok(match uploaded {
+            sync::exchange_actions::Upload::Saved => Outcome::Uploaded,
+            sync::exchange_actions::Upload::Present => Outcome::Present,
+            sync::exchange_actions::Upload::Refused(reason) => Outcome::Refused(reason),
+        })
+    }
+
+    /// The upload's Exchange client, made if it isn't.
+    async fn exchange_client<'a>(
+        &self,
+        config: &AccountConfig,
+        client: &'a mut Option<Box<crate::exchange::Client>>,
+    ) -> Result<&'a crate::exchange::Client> {
+        if client.is_none() {
+            *client = Some(Box::new(
+                sync::exchange::connect(&self.sync_ctx(), config).await?,
+            ));
+        }
+        client
+            .as_deref()
+            .ok_or_else(|| CoreError::Exchange("no Exchange client".into()))
+    }
+
     /// The upload's IMAP session, connected if it isn't.
     async fn imap_session<'a>(
         &self,
@@ -758,13 +854,9 @@ impl crate::Core {
         client: &'a mut Option<Box<jmap::client::ConnectedClient>>,
     ) -> Result<&'a mut jmap::client::ConnectedClient> {
         if client.is_none() {
-            let secret = crate::accounts::credentials::load_async(
-                self.credentials.clone(),
-                config.id,
-                crate::accounts::credentials::Slot::Password,
-            )
-            .await?;
-            *client = Some(Box::new(jmap::client::connect(config, &secret).await?));
+            *client = Some(Box::new(
+                jmap::client::connect_signed_in(&self.db, &self.credentials, config).await?,
+            ));
         }
         client
             .as_deref_mut()

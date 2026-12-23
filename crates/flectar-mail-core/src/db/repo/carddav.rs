@@ -176,14 +176,17 @@ pub fn disconnect(conn: &Connection, account_id: i64) -> Result<()> {
 }
 
 /// Note on the contacts in an account's address books, which stay on this
-/// device when the books go, the account they were kept from, by its address:
-/// a book of that account, even one added back under a new id, may link them
-/// again (see [`apply_remote`]). Not a trigger on the address books, since
-/// one that reads `accounts` stops a later step from rebuilding `accounts`
-/// the way SQLite documents, as migrations 15 and 23 did.
+/// device when the books go, the account they were kept from, by its address,
+/// and their revisions then: a book of that account, even one added back
+/// under a new id, may link them again (see [`apply_remote`]), and so may its
+/// JMAP cards, which take over those that didn't change here since. Not a
+/// trigger on the address books, since one that reads `accounts` stops a
+/// later step from rebuilding `accounts` the way SQLite documents, as
+/// migrations 15 and 23 did.
 pub(super) fn note_kept_contacts(conn: &Connection, account_id: i64) -> Result<()> {
     conn.execute(
-        "UPDATE contact_entries SET detached_from=(SELECT email FROM accounts WHERE id=?1)
+        "UPDATE contact_entries SET detached_from=(SELECT email FROM accounts WHERE id=?1),
+           detached_revision=revision
          WHERE id IN (SELECT o.entry_id FROM carddav_objects o
                       JOIN carddav_addressbooks b ON b.id=o.addressbook_id
                       WHERE b.account_id=?1)",
@@ -263,6 +266,13 @@ pub fn save_discovery(
     config: &CardDavConfig,
     books: &[DiscoveredAddressBook],
 ) -> Result<()> {
+    // Check inside the same transaction. A different provider may have
+    // connected while discovery or a browser consent prompt was in flight.
+    if get_config(conn, config.account_id)?.is_some_and(|old| old.kind != config.kind) {
+        return Err(CoreError::Other(
+            "Disconnect the current contacts provider first".into(),
+        ));
+    }
     upsert_config(conn, config)?;
     let mut first = None;
     for book in books {
@@ -360,7 +370,7 @@ pub fn pending_uploads(conn: &Connection, account_id: i64) -> Result<Vec<Pending
          LEFT JOIN contact_entries e ON e.id=o.entry_id
          WHERE b.account_id=?1 AND b.enabled=1 AND b.available=1 AND b.read_only=0
            AND o.dirty=1 AND o.last_error IS NULL AND o.conflict_vcard IS NULL
-           AND o.conflict_deleted=0
+           AND o.conflict_deleted=0 AND o.graph_refused IS NULL AND o.graph_create_id IS NULL
          ORDER BY o.id",
     )?;
     Ok(stmt
@@ -394,6 +404,26 @@ fn bump_entry_revision(conn: &Connection, entry: Option<i64>) -> Result<()> {
         )?;
     }
     Ok(())
+}
+
+/// A contact saved on this device when this account previously disconnected.
+pub(super) fn kept_contact(
+    conn: &Connection,
+    book_id: i64,
+    uid: &str,
+) -> Result<Option<(i64, String)>> {
+    Ok(conn
+        .query_row(
+            "SELECT id,document FROM contact_entries e WHERE uid=?1
+                   AND detached_from=(SELECT a.email FROM carddav_addressbooks b
+                                      JOIN accounts a ON a.id=b.account_id WHERE b.id=?2)
+                                     COLLATE NOCASE
+                   AND NOT EXISTS(SELECT 1 FROM carddav_objects o WHERE o.entry_id=e.id)
+                 ORDER BY id LIMIT 1",
+            params![uid, book_id],
+            |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)),
+        )
+        .optional()?)
 }
 
 /// Apply the server's version of a resource. A pending local change is never
@@ -479,18 +509,7 @@ pub fn apply_remote(
         return bump_entry_revision(conn, object.entry);
     }
     let kept = match (&existing, vcard::uid(card.document())) {
-        (None, Some(uid)) => conn
-            .query_row(
-                "SELECT id,document FROM contact_entries e WHERE uid=?1
-                   AND detached_from=(SELECT a.email FROM carddav_addressbooks b
-                                      JOIN accounts a ON a.id=b.account_id WHERE b.id=?2)
-                                     COLLATE NOCASE
-                   AND NOT EXISTS(SELECT 1 FROM carddav_objects o WHERE o.entry_id=e.id)
-                 ORDER BY id LIMIT 1",
-                params![uid, book_id],
-                |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)),
-            )
-            .optional()?,
+        (None, Some(uid)) => kept_contact(conn, book_id, &uid)?,
         _ => None,
     };
     if let Some((entry, document)) = &kept
@@ -505,7 +524,7 @@ pub fn apply_remote(
         )?;
         conn.execute(
             "UPDATE contact_entries SET detached_unsynced=0,detached_from=NULL,
-               revision=revision+1
+               detached_revision=NULL,revision=revision+1
              WHERE id=?1",
             [*entry],
         )?;
@@ -519,7 +538,8 @@ pub fn apply_remote(
         card,
     )?;
     conn.execute(
-        "UPDATE contact_entries SET detached_unsynced=0,detached_from=NULL WHERE id=?1",
+        "UPDATE contact_entries SET detached_unsynced=0,detached_from=NULL,detached_revision=NULL
+         WHERE id=?1",
         [entry],
     )?;
     conn.execute(
@@ -645,6 +665,23 @@ pub fn forget_object(conn: &Connection, object_id: i64) -> Result<()> {
     Ok(())
 }
 
+/// The address book a contact made on this device goes to, with its URL and
+/// its name: the account's default among those it syncs and may change.
+pub fn new_contact_book(
+    conn: &Connection,
+    account_id: i64,
+) -> Result<Option<(i64, String, Option<String>)>> {
+    Ok(conn
+        .query_row(
+            "SELECT id,url,display_name FROM carddav_addressbooks
+             WHERE account_id=?1 AND enabled=1 AND available=1 AND read_only=0
+             ORDER BY is_default DESC,id LIMIT 1",
+            [account_id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .optional()?)
+}
+
 /// Queue a local contact for upload to the account's default writable address
 /// book. Returns false when the account has none.
 pub fn attach_new_contact(conn: &Connection, account_id: i64, entry_id: i64) -> Result<bool> {
@@ -655,16 +692,7 @@ pub fn attach_new_contact(conn: &Connection, account_id: i64, entry_id: i64) -> 
     )? {
         return Ok(true);
     }
-    let book = conn
-        .query_row(
-            "SELECT id,url FROM carddav_addressbooks
-             WHERE account_id=?1 AND enabled=1 AND available=1 AND read_only=0
-             ORDER BY is_default DESC,id LIMIT 1",
-            [account_id],
-            |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)),
-        )
-        .optional()?;
-    let Some((book, url)) = book else {
+    let Some((book, url, _)) = new_contact_book(conn, account_id)? else {
         return Ok(false);
     };
     let document: String = conn.query_row(
@@ -755,7 +783,7 @@ pub fn resolve_conflict(
         conn.execute(
             "UPDATE carddav_objects SET etag=conflict_etag,remote_exists=1-conflict_deleted,
                conflict_vcard=NULL,conflict_etag=NULL,conflict_deleted=0,dirty=1,
-               revision=revision+1,last_error=NULL
+               revision=revision+1,last_error=NULL,graph_refused=NULL
              WHERE id=?1",
             [id],
         )?;
@@ -766,7 +794,7 @@ pub fn resolve_conflict(
     };
     conn.execute(
         "UPDATE carddav_objects SET dirty=0,deleted=0,conflict_vcard=NULL,conflict_etag=NULL,
-           conflict_deleted=0,last_error=NULL
+           conflict_deleted=0,last_error=NULL,graph_refused=NULL
          WHERE id=?1",
         [id],
     )?;

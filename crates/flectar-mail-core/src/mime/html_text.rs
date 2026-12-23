@@ -16,7 +16,7 @@ use html5ever::tokenizer::{
     BufferQueue, Tag, TagKind, Token, TokenSink, TokenSinkResult, Tokenizer,
 };
 use html5ever::{LocalName, local_name};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 
 /// The text of `html`, a line for each block.
 pub(crate) fn html_to_text(html: &str) -> String {
@@ -26,6 +26,103 @@ pub(crate) fn html_to_text(html: &str) -> String {
 /// Calendar DESCRIPTION keeps the information in lists and named links too.
 pub(crate) fn html_description(html: &str) -> String {
     render(html, true)
+}
+
+/// Whether a calendar DESCRIPTION, plain text in iCalendar (RFC 5545
+/// section 3.8.1.5), holds HTML instead, as Google Calendar writes it with
+/// no alternative plain text: the end of a formatting or structure element,
+/// a line break or a character reference. Text with a `<` in it, as in
+/// "a < b" or an address in angle brackets, stays plain, and so does an
+/// element that is only opened, as in "use <b> for bold".
+pub(crate) fn description_is_html(text: &str) -> bool {
+    (text.contains('&') && has_reference(text)) || (text.contains('<') && has_markup(text))
+}
+
+/// Whether `text` has a character reference that only HTML would write:
+/// one of the escapes of markup characters, or a numeric one.
+fn has_reference(text: &str) -> bool {
+    text.match_indices('&').any(|(at, _)| {
+        let rest = &text[at + 1..];
+        // The longest reference this looks for has 8 bytes before its `;`,
+        // so the search stops there, whatever follows.
+        let Some(end) = rest.bytes().take(9).position(|b| b == b';') else {
+            return false;
+        };
+        let name = &rest[..end];
+        matches!(name, "amp" | "lt" | "gt" | "quot" | "apos" | "nbsp")
+            || name
+                .strip_prefix("#x")
+                .or_else(|| name.strip_prefix("#X"))
+                .is_some_and(|hex| !hex.is_empty() && hex.chars().all(|c| c.is_ascii_hexdigit()))
+            || name.strip_prefix('#').is_some_and(|digits| {
+                !digits.is_empty() && digits.chars().all(|c| c.is_ascii_digit())
+            })
+    })
+}
+
+/// Whether the HTML tokenizer, which reads `<` as a browser does, finds a
+/// line break or the end of an element that formats or structures text.
+fn has_markup(text: &str) -> bool {
+    struct Markup(Cell<bool>);
+    impl TokenSink for Markup {
+        type Handle = ();
+
+        fn process_token(&self, token: Token, _: u64) -> TokenSinkResult<()> {
+            if let Token::TagToken(tag) = token {
+                let found = match tag.kind {
+                    TagKind::StartTag => tag.name == local_name!("br"),
+                    TagKind::EndTag => matches!(
+                        tag.name,
+                        local_name!("a")
+                            | local_name!("b")
+                            | local_name!("big")
+                            | local_name!("blockquote")
+                            | local_name!("body")
+                            | local_name!("center")
+                            | local_name!("code")
+                            | local_name!("del")
+                            | local_name!("div")
+                            | local_name!("em")
+                            | local_name!("font")
+                            | local_name!("h1")
+                            | local_name!("h2")
+                            | local_name!("h3")
+                            | local_name!("h4")
+                            | local_name!("h5")
+                            | local_name!("h6")
+                            | local_name!("html")
+                            | local_name!("i")
+                            | local_name!("li")
+                            | local_name!("ol")
+                            | local_name!("p")
+                            | local_name!("pre")
+                            | local_name!("s")
+                            | local_name!("small")
+                            | local_name!("span")
+                            | local_name!("strike")
+                            | local_name!("strong")
+                            | local_name!("sub")
+                            | local_name!("sup")
+                            | local_name!("table")
+                            | local_name!("td")
+                            | local_name!("tr")
+                            | local_name!("u")
+                            | local_name!("ul")
+                    ),
+                };
+                if found {
+                    self.0.set(true);
+                }
+            }
+            TokenSinkResult::Continue
+        }
+    }
+    let tokenizer = Tokenizer::new(Markup(Cell::new(false)), Default::default());
+    let input = BufferQueue::default();
+    input.push_back(text.into());
+    let _ = tokenizer.feed(&input);
+    tokenizer.end();
+    tokenizer.sink.0.get()
 }
 
 fn render(html: &str, description: bool) -> String {
@@ -439,7 +536,41 @@ impl TokenSink for Sink {
 
 #[cfg(test)]
 mod tests {
-    use super::html_to_text;
+    use super::{description_is_html, has_reference, html_to_text};
+
+    #[test]
+    fn a_reference_is_looked_for_only_just_after_its_ampersand() {
+        // A long run with no `;` is read once, not once for each `&`.
+        assert!(!has_reference(&"&".repeat(1 << 20)));
+        assert!(has_reference(&format!("{}&amp;", "&".repeat(1 << 20))));
+        assert!(!has_reference("&amp is not one; nor &verylongname;"));
+    }
+
+    #[test]
+    fn a_description_is_html_only_when_it_clearly_is() {
+        for html in [
+            "<ul><li>One</li></ul>",
+            "Line<br>next",
+            "Read the <a href=\"https://example.com/doc\">doc</a>",
+            "<b>Agenda</b>",
+            "Deploy &amp; verify",
+            "11:30&#8211;12:00",
+            "a&nbsp;b",
+        ] {
+            assert!(description_is_html(html), "{html}");
+        }
+        for text in [
+            "a < b and c > d",
+            "Ask Ana <ana@example.com>",
+            "Use <b> for bold",
+            "R&D; AT&T",
+            "Fish & chips",
+            "x <3 y",
+            "",
+        ] {
+            assert!(!description_is_html(text), "{text}");
+        }
+    }
 
     #[test]
     fn what_a_reader_never_sees_is_left_out() {

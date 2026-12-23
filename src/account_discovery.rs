@@ -36,6 +36,13 @@ thread_local! {
     static FORM: RefCell<Form> = RefCell::default();
 }
 
+/// A pending lookup from the manual form must never redirect an app password.
+/// The Gmail shortcut uses Google's servers even on a custom Workspace domain.
+pub(super) fn use_gmail_servers(app: &AppWindow) {
+    GENERATION.fetch_add(1, Ordering::SeqCst);
+    fill(app, &gmail_imap_config(""), None);
+}
+
 /// Fills in the form's servers for `email`, or starts looking them up.
 pub(super) fn suggest(
     app: &AppWindow,
@@ -246,6 +253,7 @@ fn transport(
         username: String::new(),
         jmap_url: String::new(),
         jmap_account_id: None,
+        ews_url: String::new(),
         incoming_host: incoming.host.clone(),
         incoming_port: incoming.port,
         smtp_host: smtp.map(|server| server.host.clone()).unwrap_or_default(),

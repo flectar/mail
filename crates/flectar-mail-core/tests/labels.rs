@@ -44,10 +44,11 @@ fn list_ids(conn: &Connection, label_id: Option<i64>) -> Vec<i64> {
 
 #[test]
 fn keyword_sanitizes_invalid_atom_chars() {
-    assert_eq!(repo::labels::keyword_for("Follow up"), "Follow_up");
-    assert_eq!(repo::labels::keyword_for("Work"), "Work");
-    assert_eq!(repo::labels::keyword_for("(weird)"), "weird");
-    assert_eq!(repo::labels::keyword_for("  "), "Label");
+    assert_eq!(repo::labels::keyword_for("Follow up"), "follow=20up");
+    assert_eq!(repo::labels::keyword_for("Work"), "work");
+    assert_eq!(repo::labels::keyword_for("(weird)"), "=28weird=29");
+    assert_eq!(repo::labels::keyword_for("  "), "=20=20");
+    assert_eq!(repo::labels::keyword_for("仕事"), "=e4=bb=95=e4=ba=8b");
 }
 
 #[test]

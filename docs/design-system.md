@@ -6,12 +6,13 @@ like they belong together wherever they meet. The values follow
 [shadcn/ui](https://ui.shadcn.com) (its `new-york-v4` components), drawn with
 the app's own theme colors, so every preset and custom theme keeps working.
 
-The values live in `ui/design-system.slint`, the controls in `ui/components/`.
-Views pick a control and a variant, never their own colors, corners or heights.
+The values live in `ui/design-system.slint`, the controls in `ui/components/`,
+and how each control is drawn in `ui/looks/` (see Looks). Views pick a control
+and a variant, never their own colors, corners or heights.
 [`design-system/gallery.slint`](design-system/gallery.slint) shows every control
 from the real components. Open it with
-`slint-viewer docs/design-system/gallery.slint`, and set its `dark` property to
-see the dark theme.
+`slint-viewer --project-root . docs/design-system/gallery.slint`, and set its
+`dark` property to see the dark theme.
 
 ## Values
 
@@ -25,6 +26,7 @@ see the dark theme.
 | Control corners | 8 px, four fifths of the base | `LayoutMetrics.corner-radius` |
 | Card and tab track corners | 10 px, the base | `LayoutMetrics.container-radius` |
 | Small corners, such as a menu row | 6 px, three fifths of the base | `LayoutMetrics.small-radius` |
+| Checkbox corners | 4 px, two fifths of the base, from 2 to 4.5 px | `LayoutMetrics.check-radius` |
 | Button label room | 12 px each side | `LayoutMetrics.button-padding` |
 | Field and select text room | 12 px each side | `LayoutMetrics.field-padding` |
 | Edge of a button | 1 px of the text color at 13%, white at 12% in dark mode | `AppTheme.control-edge` |
@@ -58,8 +60,10 @@ Corners picks it: Square, Small, Default, Large or Larger set the base to 0, 5,
 corner that isn't one of the named values is the base times its share, such as
 `LayoutMetrics.corner-base * 1.2` for a 12 px corner at the default. Things
 round by nature stay round, such as avatars, a switch's track, a radio button,
-dots and progress bars, with `self.height / 2`. `scripts/check-design-corners.py`
-fails the build when any file has a corner written in fixed pixels.
+dots and progress bars, with `self.height / 2`. A checkbox never turns round.
+Its corner stays between 2 and 4.5 px (`LayoutMetrics.check-radius`), so it
+can't pass for a radio button. `scripts/check-design-corners.py` fails the
+build when any file has a corner written in fixed pixels.
 
 ## Controls
 
@@ -68,8 +72,10 @@ face lit from above. `primary` fills it with the brand color for the main action
 of a view or a form, such as New email, New event or Save. Each view or form has
 one primary button at most. `destructive` is for removing something, and
 `selected` marks a toggle that is on, such as Bold, or the chosen one of a few
-options, which looks pushed in. A button is 36 px tall, 32 px in a dense row and
-44 px on a phone. Give it room for its whole label with
+options, which looks pushed in. In a dialog that takes the keys itself, `chosen`
+marks the button Return presses, and `shows-focus` puts the focus ring on it
+once Tab has moved. A button is 36 px tall, 32 px in a dense row and 44 px on a
+phone. Give it room for its whole label with
 `min-width: max(64px, self.content-width)`.
 
 **Icon button** (`controls.slint`) is ghost by default, with no fill until the
@@ -100,14 +106,37 @@ moves on, and Escape closes the list and keeps the value. The value changes only
 when one is chosen, so moving through the list or scrolling over it never saves
 anything. Finding a value by typing its first letters isn't there yet.
 
+**Menu button** (`menu-button.slint`) shows what its menu chose and opens that
+menu: the choice's name, its dot where it has one, and a chevron. The menu is
+the app's own and takes its entries as that one does. `on-bar` is for a button
+on a bar, such as the one at the window's top, where a look draws it as that
+bar's own buttons, and `selected` is for a choice that narrows what the view
+shows, which a look may mark. The keys follow the
+[WAI-ARIA menu button](https://www.w3.org/WAI/ARIA/apg/patterns/menu-button/).
+Return, Space and Down open the menu on its first entry, and a press on the
+button of an open menu closes it. The profile switcher is one
+(`profile-switcher.slint`). Its profiles come from the Rust code as entries
+(`ProfileMenu`), because Slint can't make one list out of another.
+
 **Text field** (`LineEdit` in `controls.slint`) and **text area** (`TextEdit`
 in `controls.slint`) take typed text. A text area is at least 80 px tall.
 
 **Address field** (`AddressField` in `controls.slint`) takes email addresses
 separated by commas, such as an event's attendees. It looks like a text field
 and wraps the addresses onto more lines as they grow, up to five, then scrolls
-to the caret, as the composer's recipient rows do. Return doesn't start a new
-line.
+to the caret. Return doesn't start a new line.
+
+**Recipient row** (`RecipientRow` in `composer-controls.slint`) is the
+composer's To, Cc and Bcc. Each address is a chip that shows the person's name
+when it has one, and a chip that isn't an email address takes the destructive
+color. What's typed after the chips becomes one at a comma, a semicolon, a line
+break or Return, or when the row loses the focus, so a list pasted one address
+per line makes a chip of each. Clicking a chip opens a menu with its whole
+address, Edit address and Remove, and its × removes it in one click. With
+nothing typed, Left and Right move through the chips, Backspace chooses the
+last one and removes a chosen one, as Delete does, Return edits it and Escape
+lets it go. The lines grow with the text size, and the row shows five of them
+before it scrolls. A long address scrolls sideways to keep the caret in view.
 
 **Date field** (`DateField` in `date-field.slint`) takes a date. It shows the
 date with its weekday in the UI language's words, and reads it back typed the
@@ -163,6 +192,10 @@ a line between groups, and destructive entries in red.
   sometimes is `hidden`, so one list covers every case. A line separates two
   shown entries whose `group` differs. `model` and `model-titles` add entries
   from a model after the fixed ones, and `trailing` comes after them.
+- An entry can have a `dot` of its own color where an icon would be, such as
+  a profile's, and a `detail`, a few words at its end. With `check-column` the
+  checks keep the first column and the icons and dots have the next one, so an
+  entry shows its check beside its dot, as WinUI's and AppKit's menus do.
 - A submenu is a page. An entry with a `submenu` opens the entries whose
   `parent` names it, in place of the menu and under a Back row, as phone menus
   show them.
@@ -237,9 +270,671 @@ measures in `SidebarStyle`. Every sidebar has the same background.
 
 - Controls are 44 px tall, and a row of buttons stacks into full-width buttons
   whose labels wrap rather than get cut.
+- Stacked buttons put the main action on top and Cancel at the bottom, as
+  [Apple's alerts](https://developer.apple.com/design/human-interface-guidelines/alerts)
+  do. Other actions go between them. A destructive action, such as Delete, goes
+  last of these, just above Cancel, as far from the main action as it can be
+  while Cancel stays at the bottom. When the main action is itself the
+  destructive one that the person asked for, as in a dialog that asks before
+  deleting, it goes on top. A warning whose risky choice overrides it, such as
+  opening a link anyway, keeps the safe choice on top and the risky one just
+  above Cancel. A narrow window or a long translation stacks the buttons in the
+  same order, and Tab and screen readers reach them from top to bottom.
 - Tabs stack when their labels don't fit.
 - Each workspace's create action, such as New email, is the floating button in
   the bottom corner.
+
+## Looks
+
+A control is in two parts. The control, in `ui/components/`, is what views use:
+its properties, its size, its keys and pointer, its focus and its place in the
+accessibility tree. Its face, in the look's folder, is how it looks in each
+state: the fill, the edge, the shadow, the text and the icon. The control hands
+the face its content and its state and leaves the drawing to it, so how a
+control behaves is written once, whatever it looks like.
+
+A look is a folder in `ui/looks`, and `ui/looks/flectar` is Flectar Mail's
+own. It holds what differs from one look to the next:
+
+| In the look's folder | What it gives | The app takes it from |
+| --- | --- | --- |
+| `tokens.slint` | `LayoutMetrics`, `AppTheme` and `TypeScale`: the sizes, the colors and the sizes of text. Then the measures of each area of the app, such as `SidebarMetrics` and `MailListMetrics`, and `ControlMetrics` for what holds for every control | `ui/design-system.slint` and `ui/typography.slint` |
+| `font.slint` | `Typeface`, the font every window is set in | `ui/typeface.slint`, which only a window imports |
+| A file for each face | The faces below | `ui/look.slint` |
+| A file for each part | The parts below | `ui/look-parts.slint` |
+| `icons.slint` | `Icons`, the icons by role | `ui/look.slint` |
+| `host.slint` | What the Rust code sets in this look while the app runs. The Apple-style look gives it its icons, and the Windows-style look the material of its window's ground | `ui/look-host.slint`, which `ui/app.slint` exports |
+
+Those six files of `ui/` hand the look on. Controls and views import from
+them, never from a look's folder.
+
+### One look in a build
+
+The app reaches its look as the Slint library `look`, and a build has exactly
+one. `slint-project.json`, beside `Cargo.toml`, names Flectar Mail's own, and
+`build.rs` compiles that project. Building with the Cargo feature of another
+look, such as `look-windows`, names that look's folder instead, and asking for
+two looks fails the build.
+
+A build with two looks to switch between was measured and turned down. A
+second face that waits behind a condition costs every button about 650 bytes
+and 14 allocations in the default look, and more once sizes depend on the look
+too. With one look in a build, the code Slint generates for the default look
+is the same, byte for byte, as if no other look existed.
+`scripts/compare-generated-ui.py` shows that for a change.
+
+The tools need to be told the look as well:
+
+- `slint-viewer .` and `slint-compiler .` read the project file. Given a
+  single file, they read it with `--project-root .`. An editor's Slint
+  extension finds it by itself, for any file of the repository.
+- `-L look=ui/looks/windows` shows another look, and wins over the project
+  file.
+- A `slint!` test reads no project file, so one that draws the app's UI names
+  the look under its edition: `#[library_path(look) = "ui/looks/flectar"]`.
+
+What differs between looks in a view is said in one of five ways, each free
+for the default look:
+
+- A value in the look's `tokens.slint`. The measures of one area of the app
+  are a global of their own there, `SidebarMetrics` or `MailListMetrics`, and
+  a view reads `SidebarMetrics.row-height` where it had a number. Slint folds
+  such a global away, so the build holds the number as before.
+- A choice between two values by such a value,
+  `SidebarMetrics.group-labels-in-capitals ? @tr("ACCOUNTS") : @tr("Accounts")`,
+  or such a value joined to the condition an element already has. Slint keeps
+  the side this look takes, and the other look's text never reaches the build
+  or its translations. Both sides have one type: a color beside
+  `color.with-alpha()`, which is a brush, leaves a conversion in the default
+  look's code. Slint also settles which bindings are constant before it folds
+  a choice. So where the other look's side reads a property of the view, the
+  choice stands in each binding that uses it and not in a property of its
+  own, and a binding that others read stays as it was.
+- A face or a surface that stands where an element stood.
+- A part, which stands where a control stood (see below).
+- A slot, which stands around what a view already has (see below).
+
+A value for a view goes in its area's global, never in `LayoutMetrics` or
+`AppTheme`. The Rust code reads those two, so Slint keeps each of their
+members in every build.
+
+A view never gains an element behind a look's condition, since Slint keeps
+part of it in every build. Nor does it place a component of the look that has
+nothing in it and only draws: Slint keeps that one too, as a component of its
+own. Where one look leaves out an element that has no condition of its own, it
+gives it no height and no text. Where one look adds something of its own, a
+title over a list or a button beside it, the view puts a slot around what it
+has and the look draws the rest.
+
+| | From `ui/look.slint` |
+| --- | --- |
+| `Button` | `ButtonFace` |
+| `IconButton` and the buttons built on it | `IconButtonFace` |
+| `LineEdit`, `TextEdit`, `AddressField`, and through them the date and time fields | `FieldFace` |
+| `Select` | `SelectFace`, and `SelectOptionFace` for a value in its list |
+| `MenuButton` | `MenuButtonFace` |
+| `Tabs` | `TabTrackFace` for the track and `TabFace` for each tab |
+| `Switch`, `CheckBox`, `SelectionCheckBox`, `RadioButton` | `SwitchFace`, `CheckBoxFace`, `SelectionCheckBoxFace`, `RadioButtonFace` |
+| `TextLink`, `Badge` | `TextLinkFace`, `BadgeFace` |
+| A sidebar row | `SidebarRowFace` |
+| Keyboard focus | `FocusRing` |
+| A menu, a select's list, the date and time pickers | `PopoverSurface` |
+| A card of settings | `CardSurface` |
+| A row of the message list | `ListRowSurface` |
+| A workspace's sidebar | `SidebarSurface` |
+| What a workspace stands on | `PageSurface` |
+| The bar at the window's top, with the tabs or without | `TabStripSurface` |
+| The navigation at the bottom of a phone | `CompactNavSurface` for the bar and `CompactNavItemFace` for each destination |
+| Icons | `Icons` |
+
+A face takes its control's content, such as `text` and `icon`, and its state:
+`enabled`, `hovered`, `pressed`, `focus-visible`, and `checked`, `selected`,
+`chosen`, `current` or `open` where the control has them. It takes every state
+its control has, even one it draws nothing for, since Slint drops an input that
+nothing reads. It tells the control how much room its content needs, as
+`content-width` and `content-height`, and the control sizes itself from that.
+A size or an inset that is the look's to choose, such as a switch's
+`natural-width` or a field's `text-inset`, is an `out` property of the face
+with a plain value, which Slint folds into the control.
+A face only draws: it has no touch area, no focus and nothing for the
+accessibility tree.
+
+A control places `FocusRing` around itself for keyboard focus. A look whose
+faces draw the focus in their own shape, a pill or a circle, says so with
+`ControlMetrics.faces-draw-focus`, and `Button`, `IconButton` and `Select`
+then leave the ring out.
+
+Where each use of a control can bring its own colors, such as an icon button's
+hover fill or a sidebar's selected row, the control works out the color for the
+state it's in and hands the face that one `fill`.
+
+A part is what a look puts together in its own way out of the app's controls.
+A view names the part where it would name the control, and the look says what
+stands there. In the default look each part is the control itself under the
+part's name, `export { IconButton as RailButton }`, which Slint builds exactly
+as it builds the control. Another look may wrap the control or draw something
+else that takes the same properties.
+
+| | From `ui/look-parts.slint` | In the default look |
+| --- | --- | --- |
+| A destination in the desktop rail | `RailButton` | `IconButton` |
+| A sidebar row's unread count | `SidebarCount` | `Badge` |
+| The switch at the end of a Settings row | `SettingsSwitch` | `Switch` |
+| The mail sidebar's main action | `SidebarAction` | `Button` |
+| The active tab of the tab strip | `ActiveTab` | `ActiveTabShape`, the strip's own shape in `ui/components/tab-shape.slint` |
+
+A surface is a face that takes contents. Use `CardSurface` for a card and
+`PopoverSurface` for what floats over the window, in place of a `Rectangle`
+with an edge and corners of its own. A row of the message list stands on
+`ListRowSurface`, where a look that rules its lists draws the line between two
+rows.
+
+Three surfaces carry the window's panes: a workspace's sidebar stands on
+`SidebarSurface`, the workspace on `PageSurface` and the bar at the window's
+top on `TabStripSurface`. Each is the base of a shared component's root, as in
+`WorkspaceFrame inherits PageSurface`, which Slint builds as it built the
+`Rectangle` that was there. A look draws on them how its panes meet: the
+Windows-style look the edge and the corner of the layer its content is on, the
+Apple-style look the panel its sidebar floats in.
+
+The navigation at the bottom of a phone is built the same way.
+`CompactNavSurface` is the base of the bar's root and places the destinations,
+which are its children. `CompactNavItemFace` is the base of each destination's
+root, which adds the touch area and what the accessibility tree hears. A bar
+may run across the window or float over the open view, and
+`RailMetrics.compact-bar-floats` says which a look has. Where it is false, a
+view's list, the fade at its end and its floating button end above the bar and
+follow it as it slides away. Where it is true, the list runs on under the bar
+to the window's edge and the button stays in the corner, at the bar's end. The
+window tells the surface what such a bar has to know of the open view: whether
+its floating button stands there (`action-beside`), and whether it keeps
+something of its own above the bar, so that nothing scrolls under it
+(`grounded`). `ControlMetrics.floating-button-size` is that button's size.
+
+A slot is where a look may add to a view. The view puts the slot around what
+it already shows there, and hands it what the look might show and do: a
+title, a count, a callback for a button. In the default look a slot is an
+empty `Rectangle` with `@children`, which Slint removes from the build with
+everything handed to it, so the view is built as if the slot weren't there.
+Another look's slot is a real element: it gives the view's content a box of
+its own and draws around it, above it or over it. These keep a slot free:
+
+- It inherits `Rectangle` and sets none of its properties in the default
+  look.
+- It is never placed straight into a layout, and the view gives it no `x`,
+  `y` or `z`. It goes around the layout as a whole, or around a child of a
+  plain element. Slint keeps a `Rectangle` it would otherwise remove when a
+  layout places it.
+- A `PopupWindow` stays beside it, not inside.
+- A text it shows comes from the view, so every look shares the translations.
+
+Adding a slot changes the default look's generated code in one way only: the
+running numbers in the names of that view's elements move up by one, and
+`scripts/compare-generated-ui.py` finds nothing that a component keeps to
+differ.
+
+| | From `ui/look-parts.slint` | Goes around | The Apple-style look draws |
+| --- | --- | --- | --- |
+| The head of a list | `ListHeadSlot` | The message list's toolbar | The list's name and what its filter leaves out, with the sidebar's button and the new email's as round buttons beside them |
+| The destinations | `SwitcherSlot` | The workspaces, in `ui/app.slint` | The rail's destinations as one capsule in the head of the sidebar's panel, and as a column of round buttons at the window's edge while no sidebar shows |
+| The tabs' track | `TabsSlot` | The tabs of the tab strip | The gray capsule a Mac's tabs stand in, behind them. The active tab is a pill inside it, which `ActiveTab` draws |
+| The new-tab button's ground | `NewTabSlot` | The icon of the tab strip's new-tab button | The round button of glass the icon stands on, with the wash that follows the pointer |
+
+The Windows-style look draws something in the second one too: the layer the
+workspaces are on, under them, and the layer's edge, which lies in the rail's
+last pixels.
+
+A button in a slot is one of the app's own. A look's file sets nothing for the
+accessibility tree, so the view hands the slot each button's name and state,
+and the slot gives them to `SlotToolbarButton` or `SlotDestinationButton`
+(`ui/components/controls.slint`), which say them as every button does.
+
+Views name an icon by its role, `Icons.archive` or `Icons.archive-filled`, and
+the look says which drawing that is. The default look's list,
+`ui/looks/flectar/icons.slint`, comes from the files in `ui/icons/lucide`.
+
+Another look's list comes from its own set of drawings under the same file
+names, `ui/icons/fluent` for the Windows-style look and `ui/icons/material`
+for the Material-style look. Where that set has no filled drawing for a role,
+the role shows its outline. The Apple-style look draws the default set in one
+weight: a filled role shows its outline where the set has one. `ONE_WEIGHT` in
+`scripts/check-looks.py` names such a look and the roles that stay filled in
+it, the star, the bell and the full screen, where being filled is how the icon
+says that something is on.
+
+Four roles are the destinations as the navigation at the bottom of a phone
+shows them, `Icons.nav-mail` and its like. Each is the filled drawing of its
+destination in every look, also in one that keeps one weight: iOS fills the
+glyphs of a tab bar, the open tab's and the others' alike, and the Apple-style
+look shows them so. The other looks show a destination's outline until it is
+the open one. `NAV_GLYPHS` in `scripts/check-looks.py` names these roles.
+
+On macOS and iOS the Apple-style look's icons are the system's own SF Symbols.
+Apple licenses those to an app for the system it runs on, so the build holds
+none of them, and the system draws each one while the app runs.
+`ui/looks/apple/symbols.tsv` names the symbol of each role and the SF Symbols
+release that added it. A symbol newer than the oldest systems the app runs on
+names an older one after it, which those systems show. The look's `Icons` are
+inputs, which its `host.slint` hands the Rust code, and `src/look/apple.rs`
+sets each one, in every window that opens, to an image the system draws at
+exactly the pixels the icon takes (`src/platform/system_symbols`). Slint asks
+such an image for its pixels as it asks an SVG, at the size it shows, so a
+symbol is as sharp as the system's own at every scale, and takes the color of
+its text as a drawing does. What shows is always the system's drawing at its
+own size, from a whole pixel: a symbol drawn into a rectangle of another size
+has softer lines, and on iOS it does not land where it was sent. A symbol's
+point size is four fifths of its icon's box, so the icons of a row share one
+weight of line. A symbol's own box holds room around its ink and may be wider
+than the icon's: only where its ink would leave the icon's box is it the
+system's symbol at a smaller point size. UIKit makes an image for a screen of
+some number of pixels to the point, so the app names one, which is what its
+bitmap has, and gets pixel for pixel what UIKit shows on a screen. Nothing is
+asked of the system as a window opens: an image finds its symbol the first time
+it is drawn, and keeps what it drew. The system has a second drawing of a few
+symbols for its dark appearance, the printer and the half-filled circle among
+them. A Mac chooses between the two as it draws and iOS as it makes the image.
+Since an image keeps what it drew, the app has every symbol drawn as under the
+light appearance, whichever is current, and those few show their light drawing
+in the dark theme too. The look's own drawings are its icons on other systems.
+`scripts/check-looks.py` checks the table against the roles and the releases,
+and its `--fix` writes `src/look/apple/roles.rs` from it. Whether a name is a
+symbol only an Apple system can say, and an icon whose name the system doesn't
+know shows nothing, so CI's macOS job asks the system for every name in the
+table with `scripts/check-system-symbols.swift`.
+
+`scripts/check-looks.py` fails the build when a file names an icon's file or
+imports from a look instead of from the six files that hand it on, when a
+face handles input, when another look lacks a file, a face, a value, an input
+or an icon that the default one has, and when a `slint!` test draws the app's
+UI without naming the look. Its `--fix` writes each look's list of icons and
+turns each icon named by file into its role.
+
+### Choosing a look
+
+A look with faces of its own is built in, one to a build (see One look in a
+build). A look that keeps the build's faces and changes only values they
+already read while the app runs, the theme, the corners and the sidebar icons,
+costs nothing to switch to, so it can be chosen in the app.
+
+**Look** in Settings picks such a look where the system offers one, and each
+device keeps its choice. `LookSettings.name` in `ui/design-system.slint` is the
+one that shows.
+
+Omarchy's is the first. `src/look.rs` reads the colors of the theme Omarchy
+shows and sets them as the custom palette of the theme's mode, with square
+corners and sidebar icons of one color, and sets them again when Omarchy
+changes its theme. The saved theme, corners and icon style stay as they are,
+so they show again with the default look and on the user's other devices.
+While such a look shows, `LookSettings.follows-system-theme` is true and
+Settings leaves those three out.
+
+The Windows-style look, `ui/looks/windows`, is built in with the Cargo feature
+`look-windows`. Its measures, colors and states are WinUI's, each named in a
+comment by the WinUI resource it is. Its accent is the one chosen in the
+system, which Slint gives as `Palette.accent-background`, its corners are
+WinUI's and its sidebar icons are of one color, so its
+`SettingsMetrics.offers-palette` is false and Settings leaves the palette, the
+corners and the icon style out here too, and keeps the choice of light or
+dark. Its font is Windows' own, which the app can't carry with it: `font.slint`
+names Segoe UI Variable, and a system without it shows its own interface font.
+
+The window's own ground, under the rail and the tab strip, is the material
+Windows draws behind a window that stays open: Mica, and Mica Alt under a tab
+strip, the base Microsoft gives an app with tabs in its title bar. The look's
+`WindowMaterial`, which its `host.slint` hands the Rust code, names the one.
+`src/look/windows.rs` asks Windows for it as the main window is created
+(`src/platform/system_material.rs`) and says while the window shows it, and
+the ground is clear then (`RailMetrics.ground`). Windows draws the material
+where a window's pixels are clear, with the desktop's picture in it while the
+window is the active one. It shows a plain color in its place in the other
+windows, on a device that saves energy and where the user turned transparency
+off, so the app has no setting for any of that. Windows draws the material
+light or dark by the window's dark mode, which is the system's, so a window
+with the material gets the app's own, which `WindowMaterial` names too.
+
+The material takes Windows 11 from its 2022 update on, outside a contrast
+theme, in which Windows draws one dark color in its place whatever the app's
+theme is. It also takes a window that presents its frames with their alpha,
+which a patch gives the software renderer for a window whose ground is clear
+as the window is made (`patches/slint-winit`). So the ground is clear before
+the main window is made wherever Windows will draw the material, and the
+window says afterwards whether it shows it. Where it doesn't, on another
+system too, the ground is the material's own color, Windows is asked for
+nothing behind the window, and the window is presented as in any other build.
+The composer's and a conversation's windows keep that color.
+
+The content stands on a layer over the ground, as in a WinUI navigation view.
+The layer is the window's: `SwitcherSlot` draws it under the workspaces, so
+the page is there before a workspace is and while one arrives. Its edge lies
+around it, on the window: the line along its top in the tab strip's last
+pixels (`TabStripSurface`), and the line down its side with the corner between
+them in the rail's (`SwitcherSlot`). `PageSurface` keeps a workspace to the
+layer's own corner inside that edge, so the ground shows around it. The rail
+and the strip then have no line of their own (`RailMetrics.divider`,
+`TabStripMetrics.border-width`). A message is read on a card of the paper's
+color (`ReaderMetrics.paper-card`), the list of Settings' pages stands on the
+page (`SettingsMetrics.sidebar-on-page`) and a chip's name is of regular
+weight (`MailListMetrics.chip-weight`).
+
+Under the bar at the window's top the layer is the commanding layer Microsoft
+lays on Mica Alt (`LayerOnMicaBaseAltFillColorDefault`), which lets the ground
+show, and what a pane lists is on the content layer on that
+(`LayerFillColorDefault`), which lets it show as well, so the window is one
+material from the tabs down. `TabStripMetrics.layered` says so,
+`TabStripMetrics.layer` is the commanding layer's fill, which `SwitcherSlot`
+draws once, and `TabStripMetrics.content` is the content layer's. A view
+leaves the commanding layer to be seen by a choice in a ground it has,
+`TabStripMetrics.layered ? transparent : root.surface`: in a sidebar, in a
+pane's bars and in the canvas around a message, a contact or a page of
+Settings. The ground of a list or a grid takes the content layer once,
+`TabStripMetrics.layered ? TabStripMetrics.content : root.surface`, and what
+stands on that ground in the same color, a row at rest, a header or a cell,
+is clear there, since a second coat of a color that lets the ground show
+would darken it. A card of Settings is on the content layer too, which
+`CardSurface` sees to for the cards it draws. What stands in a card on the
+raised color takes a control's fill there. A document, a message's paper or a
+file's preview, and whatever opens over the window, a dialog or a menu, keep
+their colors, as does any ground that makes no such choice. An edge fade is to
+a color, so the fade of a pane that lets the ground show has no height there.
+The active tab has the commanding layer's fill and opens into it, so the line
+along the layer's top stops at the tab. The tab draws the line on each side of
+it (`ActiveTab`), and the strip's surface draws it while the strip has no
+tabs, which the bar tells it (`tabbed`). What covers a workspace with a color
+of its own, as the files' transfers do, has the tab in that color while it
+shows. The other looks have no such layers: `layered` is false in them, and
+each choice folds to what the view had.
+
+The Material-style look, `ui/looks/material`, is built in with the Cargo
+feature `look-material`. Its measures, colors and states are Material 3's,
+each named in a comment by the token it is. Its colors are Material 3's
+baseline scheme, light and dark, and don't follow the system's accent: on
+Android, Slint gives the accent of the app's own theme, not the colors Android
+takes from the wallpaper. Its shapes and its icons of one color are Material's
+too, so Settings leaves the palette, the corners and the icon style out here
+as well. Its font is the app's own. A destination in its rail shows its name
+under the icon and the floating button its name beside it, each from the
+`label` an `IconButton` hands its face. An icon that only decorates is the
+plain symbol, and the filled one marks what is chosen or switched on
+(`ui/icons/material/README.md`).
+
+The Apple-style look, `ui/looks/apple`, is built in with the Cargo feature
+`look-apple`. Its measures are a Mac's and its colors the system colors Apple
+publishes, light and dark. Its accent is the one chosen in the system: the
+look turns its blue by as much as that accent is from the system's blue, so
+the tint keeps the lightness the controls were drawn for. Its corners and its
+icons of one color are its own, so Settings leaves the palette, the corners
+and the icon style out here as well. `font.slint` names no font, and the app
+is set in the system's own. On a phone its text follows the system's size as
+in every look. The chosen row of Settings, and of the message list where a
+pointer is used, is filled with the accent under white text
+(`accent-selection` in `SettingsMetrics` and `MailListMetrics`, and
+`on-accent` on `SidebarRowFace`), and so is the row under the pointer in a
+menu (`ControlMetrics.accent-menu-highlight`). The mail sidebar's chosen row
+stays gray, as a Mac's source list is. A hairline parts the rows of the
+message list, chips are capsules without an edge, the cards of Settings are
+boxes on a white page (`SettingsMetrics.boxed-cards`), and the active tab is
+a box that stands in the bar.
+
+Where a pointer is used, a workspace's sidebar is a panel that floats on the
+window (`SidebarMetrics.floating`, which `SidebarSurface` draws), and the
+destinations are a capsule in the panel's head in place of the rail
+(`RailMetrics.in-switcher`, `SwitcherSlot`). With tabs off the window has no
+bar across its top (`TabStripMetrics.bar-for-controls`): the window's buttons
+stand in the panel's head, in a row of the look's height
+(`TabStripMetrics.controls-row`, which `WindowChrome.band-height` hands the
+Rust code that places a Mac's buttons), and the capsule comes after them. Under
+them the profile switcher is a pop-up button with a quiet fill, and in the bar
+with the tabs a capsule of glass as tall as the tabs' track (`MenuButtonFace`,
+`TabStripMetrics.profile-height`). While no sidebar shows, the column of
+destinations starts under that row.
+With tabs on, the bar that holds them is the window's. The message list has its
+name over it, with the sidebar's button and the new email's beside it
+(`MailListMetrics.titled-head`, `ListHeadSlot`), so the sidebar's own button
+for a new email folds away (`SidebarAction`). The buttons over a message stand
+in capsules of glass on the message's own ground
+(`ReaderMetrics.plain-canvas`). The glass is drawn by the look, in
+`glass.slint`: a fill, a hairline, a rim and a shadow. It isn't the system's
+material, and nothing behind it is blurred or bent.
+
+On a phone the destinations are a capsule of that glass, which floats over the
+open view at the bottom of the window (`CompactNavSurface`). Each shows its
+filled glyph, as a tab bar's are. The open one has the accent and lies on a
+capsule of its own inside it, and the others are the color of the text. The
+view's floating button is a round one of the same glass at the capsule's end,
+as tall as the capsule (`IconButtonFace`). The capsule stops short of it, and
+takes the window's width where a view has no such button. A list runs on under
+both. The files view keeps the line about its list above the capsule and its
+button over that line, so the capsule stands on the content's color there. A
+phone's layout keeps its toolbars and the raised ground under a message.
+
+### The system's look in the downloads
+
+A download carries the look of its system beside Flectar Mail's own, and
+**Look** in Settings chooses between the two. A build has one look, so the
+second is the same app built again with that look's Cargo feature, as a
+library beside the program:
+
+| System | Look | The library |
+| --- | --- | --- |
+| Windows | Windows-style, `look-windows` | `flectar-mail-look.dll`, beside `flectar-mail.exe` |
+| macOS | Apple-style, `look-apple` | `libflectar-mail-look.dylib`, in the app's `Contents/Frameworks` |
+| iOS | Apple-style, `look-apple` | `FlectarMailLook.framework`, in the app's `Frameworks` |
+| Android | Material-style, `look-material` | `libflectar_mail_android_look.so`, with the package's other libraries |
+
+`src/system_look.rs` keeps the choice in `look.json` in the data folder. It is
+this device's and must be known before the window and the databases exist, as
+the renderer's is. The program reads it once its own start is set up. When it
+names the system's look, the program loads the library and calls its entry,
+`flectar_mail_look_main`, which starts the app in the program's place.
+Otherwise the library is never opened. The program hands the entry its
+version, and a library of another version answers that it won't start. The
+program then starts in its own look, and **Look** says that the other
+couldn't start. A choice takes effect at the next start. For one start,
+`FLECTAR_LOOK` stands in for the saved choice, as `flectar` or the system's
+look, which the tests use.
+
+The program keeps what the system reads from a program, such as the icons and
+the manifest on Windows. The processes the app starts itself as, the PDF
+worker and the agents' bridge, run from the program and never load the
+library. On a Mac the library is signed with the rest of the app, and the
+hardened runtime loads it as it loads PDFium (`scripts/package-macos.sh`).
+`scripts/test-macos-look.py` starts the signed app in each look and checks
+which code ran.
+
+An iOS app carries code beside its program only as a framework, so there the
+library is `FlectarMailLook.framework`. `scripts/build-ios-look.sh` builds it
+with its dSYM, and `scripts/package-ios.sh` puts it into the app and checks
+it against the app (`scripts/ios-look-framework.py`). Sideloading tools and
+the App Store sign it with the app, as they sign PDFium. One process holds
+the program and the library, and the Objective-C runtime keeps one class
+under a name. The classes the app registers as it runs are registered by the
+one copy that runs. Those compiled from `platform/ios` exist as soon as
+their code is loaded, so `build.rs` gives each of them a name of its own in
+the look's build, and the check fails when either binary defines a class
+from anywhere else. iOS gives an app no way to end itself, so a choice takes
+effect once the app was closed from the app switcher and opened again.
+
+Android has no program. It starts an app from a library of its package, so
+the package holds the app as two libraries, `libflectar_mail_android.so` and
+`libflectar_mail_android_look.so`, and its Java host stands in for the
+program. `FlectarApplication` reads `look.json` as a process starts and loads
+the one to start in, before any activity, job or receiver exists. A process
+so holds the app once, and a check for new mail in the background runs from
+the same library as the window. `NativeActivity` takes the name of the
+library it starts from the manifest, where every launcher entry names
+`libflectar_mail_entry.so`. That one passes the start on to whichever of the
+two is loaded (`platform/android/entry.c`). When the last window has closed
+and the saved look is not the one the process runs, the process ends, since
+only a new one loads the other library. The two come from one package, so no
+version is handed over. When the Material library doesn't load, the app
+starts in its own look and **Look** says that the other couldn't start.
+Android runs no `FlectarApplication` in a process it starts for a backup or
+a transfer to another device
+([restricted backup mode](https://developer.android.com/identity/data/autobackup)).
+So every class that Android starts asks for the app as the class loads
+(`loadIfNone`), and such a process gets Flectar Mail's own look.
+
+A look that ended the app as it starts would do so at every launch, and
+**Look**, where another is chosen, could not be reached. So a start in the
+system's look is guarded (`src/system_look/guard.rs`). From before its window
+exists until the window has been in front of the user for 10 seconds, the app
+keeps a file, `look.guard`, beside the choice. It holds a lock on the file,
+which the system releases when the process ends, however it ends. A launch
+that finds the file with nothing holding it knows that the last such start
+didn't get that far. It saves Flectar Mail's own look as the choice, with the
+look that stopped, and starts in its own look. The program does that on
+Windows, macOS and iOS, and `FlectarApplication` on Android. **Look** then
+says that Flectar Mail didn't finish starting in that look, and choosing the
+look again tries it again. One such start is enough, where browsers count
+several before their safe mode, since going back takes nothing from the user.
+
+The guard stays behind whenever the app ends within that time other than in
+order: its process is ended or dies, it panics, or it gives up with an error
+(`Start` in `src/system_look.rs`). One such error is no fault of the look. A
+GPU that doesn't start ends the app, which starts again without it, and that
+start takes the old guard along and keeps one of its own (`starting_again`).
+The same goes for a graphics driver that never returns, where the app ends
+its own process after 30 seconds and starts again (`src/gpu_start.rs`). A
+driver that ends the process outright leaves both its own guard and the
+look's, and the next launch goes back to CPU and to Flectar Mail's own look.
+An app that is ended from outside within those 10 seconds, as by signing out
+of Windows, can't be told from one that failed, and the next launch goes back
+as well. So does a second launch within them where the data folder's file
+system has no locks, since the file alone tells of the start there.
+
+An app that ends in order takes its guard along, and so does one that the
+user leaves for another app on a phone, which the system may end at any time
+from then on. Android says so on a thread of its own, and the guard goes from
+the window's thread, so a window that is stuck keeps it. A start without the
+window, in the background at sign-in or for a check for mail on iOS, guards
+the first time the window shows instead. iOS may also start the app ahead of
+its use and keep the process waiting where it hands its start to the event
+loop, or end it there, which Apple calls prewarming. No guard is kept across
+that wait (`entering_event_loop`), and the guard is back on the loop's first
+turn. A look that `FLECTAR_LOOK` names for one start isn't guarded, and
+starts whatever became of the last one.
+
+On Android an error or a panic closes the window and keeps the process,
+which would start the same library the next time. `FlectarApplication`
+therefore ends a process in the Material look once its last window has
+closed with the guard still there, as it ends one whose saved look is no
+longer the one it runs, and the next start finds the guard as on the other
+systems.
+
+The guard can't tell of a look that runs and shows a window nobody can use,
+which only the person in front of it knows. On a desktop, starting the app
+with `FLECTAR_LOOK=flectar` opens it in its own look, where **Look** is
+within reach. A phone has no such way short of clearing the app's data.
+
+`scripts/test-look-start-guard.py` takes the packaged app through the guard
+on Windows and macOS: ended as it starts, the next launch in its own look,
+the look chosen again with a second launch beside it, and closed in order.
+
+Only the release jobs build the library, with `cargo rustc --lib
+--crate-type cdylib` and the look's feature. A crate of its own for it would
+have the workspace's checks and tests build the app in that look. On Android
+it is the Android crate built again with its `look-material` feature
+(`scripts/build-android-libraries.sh`). The iOS app takes hours to build
+once, so its two builds are two jobs that run at once, and a third packages
+what they made. The Mac app is built the same way on Intel, where one job
+for both builds would come close to the six hours a job gets. On Apple
+silicon one job builds both, which leaves macOS runners for the iOS builds.
+
+It was measured on Windows on x64 on 2026-12-20, with 12 starts of each side
+by turns, each on a fresh profile. Flectar Mail's own look with the check
+showed its window 0.0 ms apart from the same commit without it (8.8 ms sooner
+to 7.4 ms later) and took 6 KiB more private memory (188 KiB less to 236 KiB
+more). It never loaded the library, and its first screen was the same pixel
+for pixel. The Windows-style look from the library showed its window 2.7 ms
+later than the same look built as a program (4.2 ms sooner to 66.4 ms later)
+and took 712 KiB more private memory (580 to 1,032 KiB).
+
+What the second build costs is size. Most of the code of the two files is the
+same byte for byte, 70% of it in the Linux builds that were compared, and
+only an archive that packs its files as one stream stores that once:
+
+| Windows, x64 | One look | Both |
+| --- | --- | --- |
+| Installer | 54,982,355 bytes | 70,748,589 bytes |
+| Portable ZIP | 82,076,585 bytes | 150,042,164 bytes |
+| Store package | 81,447,395 bytes | 148,665,140 bytes |
+| Installed | 218.7 MB | 406.7 MB |
+
+The installer stores the shared code once because its dictionary is larger
+than either file (`LZMADictionarySize` in `platform/windows/installer.iss`,
+which the Windows job checks). With the default dictionary it is 98,763,702
+bytes. Setup then takes 9.0 s and 289 MiB of memory to install, where it took
+5.8 s and 41 MiB.
+
+A ZIP, a disk image, an Android package and an iOS package pack each file by
+itself, so there the second build is stored in full:
+
+| Package | One look | Both |
+| --- | --- | --- |
+| macOS ZIP, Apple silicon | 57,785,066 bytes | 112,190,133 bytes |
+| macOS disk image, Apple silicon | 64,068,826 bytes | 122,341,413 bytes |
+| macOS app, Apple silicon | 138,883,305 bytes | 270,778,513 bytes |
+| macOS ZIP, Intel | 63,123,333 bytes | 122,845,007 bytes |
+| macOS disk image, Intel | 70,199,625 bytes | 135,346,335 bytes |
+| macOS app, Intel | 151,231,143 bytes | 295,588,287 bytes |
+| Android package, arm64 | 60,388,311 bytes | 115,217,502 bytes |
+| Android libraries as installed, arm64 | 141,551,680 bytes | 277,587,760 bytes |
+| iOS package | 54,303,718 bytes | 107,163,660 bytes |
+| iOS app | 132,493,624 bytes | 263,335,816 bytes |
+
+The packages with both looks are the first such builds, of 2026-12-20. Those
+with one look are the builds of `main` before them, of 2026-12-18 for iOS, of
+2026-12-19 for macOS and of 2026-12-20 for Android.
+
+Google Play allows an app's base module 500 MB as it is downloaded
+([Play Console Help](https://support.google.com/googleplay/android-developer/answer/9859372)).
+The App Store allows an iOS app 4 GB uncompressed, and each of its binaries
+500 MB of `__TEXT` sections
+([App Store Connect Help](https://developer.apple.com/help/app-store-connect/reference/maximum-build-file-sizes/)).
+The program has 121,896,960 bytes of them and the look's library 121,782,272.
+
+### A look's pictures
+
+The README shows each look on the system it is made for, since a look's font,
+its icons and the ground of its window may be that system's own.
+`scripts/generate-look-screenshots.sh` takes the pictures of the look a build
+has, from the app's real window and the fixture of the other screenshots
+(`src/screenshot_looks.rs`): Omarchy's and the Material-style look's on Linux,
+the Windows-style look's on Windows 11 and the Apple-style look's on macOS.
+The Look screenshots workflow runs it on a machine of each when asked to, and
+the pictures in its artifacts go in `resources/screenshots/looks`.
+
+The window is drawn offscreen, where nothing is behind it. Windows draws its
+material behind a window on the screen only, so
+`scripts/photograph-window-material.py` photographs the material by itself, in
+an empty window over a desktop picture of its own, and the Windows-style
+look's frame is laid over the photograph the way Windows lays a window's
+frame over the material.
+
+### Keeping a face free
+
+Slint builds a face into its control, so the code it generates for a control
+and its face is the same as for a control that draws itself. These rules keep
+it so. Each came from comparing the generated code, which
+`scripts/compare-generated-ui.py` does for a change.
+
+- A face's root carries the shadow, the opacity and the animated colors that a
+  control's root can't (see Don't). One of those on its root is also what makes
+  Slint build a face into its control. A face without any fills its control by
+  percentage, `width: 100%` and `height: 100%`, which does the same, as
+  `BadgeFace` and `RadioButtonFace` do.
+- The control binds each input plainly, `enabled: root.enabled`. A two-way
+  binding keeps a property in every control that would otherwise fold away.
+  The exception is a text that the accessibility tree also reads,
+  `text <=> root.text` in `Button`.
+- A face writes a color as conditions on one input at a time,
+  `root.flat ? … : root.outlined ? … : …`, which fold away in a control whose
+  variant is fixed.
+- A control that is only its drawn surface and a touch area inherits the face
+  instead of holding it, as a tab does. A surface replaces the `Rectangle` it
+  stands for and takes that one's children.
+- Whether a size is best told as a property or as a function differs by
+  control. Compare the generated code after adding one.
 
 ## Don't
 
@@ -256,5 +951,8 @@ measures in `SidebarStyle`. Every sidebar has the same background.
 - Don't put a shadow, an opacity, `visible` or an animated color on the root
   of a control. Slint then copies the whole control into each place it's used,
   which grew the generated UI by a quarter and ran the release build out of
-  memory. Draw the control on an inner face instead, as `Button`, `LineEdit` and
-  the others do, so Slint builds it once.
+  memory. The control's face carries them instead (see Looks), as for `Button`,
+  `LineEdit` and the others, so Slint builds the control once.
+- Don't draw a control in its own file, name an icon by its file, or draw a
+  card or a menu's box by hand. The look has a face, a role or a surface for
+  each (see Looks).

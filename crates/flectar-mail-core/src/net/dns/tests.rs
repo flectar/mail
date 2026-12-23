@@ -1,6 +1,6 @@
 use super::{
-    Record, Service, TYPE_MX, TYPE_SRV, TYPE_TXT, chosen, preferred, read_name, record_in_data,
-    records_in_message,
+    Record, Service, TYPE_MX, TYPE_SRV, TYPE_TXT, chosen, chosen_on_port, in_order, preferred,
+    read_name, record_in_data, records_in_message,
 };
 
 fn name(host: &str) -> Vec<u8> {
@@ -228,4 +228,63 @@ fn a_root_target_means_the_service_isnt_offered() {
             .target,
         "dav.example.com"
     );
+}
+
+#[test]
+fn a_port_leaves_out_the_servers_on_others() {
+    let on = |priority, port, target: &str| Service {
+        port,
+        ..service(priority, 0, target)
+    };
+    let services = vec![
+        on(0, 80, "plain.example.com"),
+        on(5, 443, "secure.example.com"),
+    ];
+    assert_eq!(
+        chosen_on_port(services.clone(), 443, 0),
+        Some(on(5, 443, "secure.example.com"))
+    );
+    assert_eq!(chosen_on_port(services, 8443, 0), None);
+    // A root target, as a domain without the service names, has no port.
+    assert_eq!(chosen_on_port(vec![on(0, 0, "")], 443, 0), None);
+}
+
+#[test]
+fn every_server_comes_in_the_order_to_try_them() {
+    let services = vec![
+        service(10, 0, "backup.example.com"),
+        service(0, 1, "light.example.com"),
+        service(0, 3, "heavy.example.com"),
+        service(0, 0, ""),
+    ];
+    // The random numbers for the picks, then zeros.
+    let targets = |random: &[u32]| {
+        let mut random = random.iter().copied();
+        in_order(services.clone(), || random.next().unwrap_or(0))
+            .unwrap()
+            .into_iter()
+            .map(|service| service.target)
+            .collect::<Vec<_>>()
+    };
+    // The lowest priority first, its servers picked by weight, then the
+    // next priority. A root target among others is skipped.
+    assert_eq!(
+        targets(&[0, 0, 0]),
+        [
+            "light.example.com",
+            "heavy.example.com",
+            "backup.example.com"
+        ]
+    );
+    assert_eq!(
+        targets(&[2, 0, 0]),
+        [
+            "heavy.example.com",
+            "light.example.com",
+            "backup.example.com"
+        ]
+    );
+    // A domain that doesn't offer the service, or has no servers at all.
+    assert_eq!(in_order(vec![service(0, 0, "")], || 0), None);
+    assert_eq!(in_order(Vec::new(), || 0), None);
 }

@@ -148,8 +148,9 @@ pub(crate) fn load_tab(app: &AppWindow, runtime: &Handle, core: Arc<Core>, confi
     ui.set_auto_reply_status("".into());
     ui.set_auto_reply_saving(false);
     // The app sets Outlook's through Microsoft Graph as the user who signed
-    // in, which for a shared mailbox is the Outlook account it opens with.
-    if config.is_shared_mailbox() {
+    // in, which for a shared mailbox is the Outlook account it opens with. A
+    // JMAP one's go to its own account on the server.
+    if config.is_shared_mailbox() && config.provider == Provider::Microsoft {
         ui.set_auto_reply_supported(false);
         ui.set_auto_reply_unsupported_text(translated(
             app,
@@ -555,6 +556,7 @@ mod tests {
             username: email.into(),
             jmap_url: String::new(),
             jmap_account_id: None,
+            ews_url: String::new(),
             incoming_host: String::new(),
             incoming_port: 993,
             smtp_host: String::new(),

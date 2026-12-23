@@ -1,188 +1,10 @@
+use super::stand_in::{Mailboxes, Server, stored};
 use super::*;
 use crate::accounts::credentials::DevelopmentFileCredentialStore;
-use crate::models::{
-    ActionKind, ActionTarget, ConnectionSecurity, MailConnectionSettings, PerformActionArgs,
-};
+use crate::models::{ActionKind, ActionTarget, PerformActionArgs};
 use crate::{Core, config::Paths, db::testutil};
 use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex};
-use tokio::{
-    io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
-    net::TcpListener,
-};
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct Stored {
-    uid: u32,
-    message_id: String,
-    flags: Vec<String>,
-}
-
-fn stored(uid: u32, message_id: &str, flags: &[&str]) -> Stored {
-    Stored {
-        uid,
-        message_id: message_id.into(),
-        flags: flags.iter().map(|flag| flag.to_string()).collect(),
-    }
-}
-
-/// Mailboxes by name: the next UID and the messages. A next UID of 0 makes
-/// the server refuse the mailbox for now.
-type Mailboxes = BTreeMap<String, (u32, Vec<Stored>)>;
-
-/// A server that moves and flags messages. Its SEARCH matches loosely, as
-/// word-based server searches do, and returns every message.
-struct Server {
-    port: u16,
-    mailboxes: Arc<Mutex<Mailboxes>>,
-    task: tokio::task::JoinHandle<()>,
-}
-
-impl Server {
-    async fn start(mailboxes: Mailboxes) -> Self {
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let port = listener.local_addr().unwrap().port();
-        let mailboxes = Arc::new(Mutex::new(mailboxes));
-        let state = mailboxes.clone();
-        let task = tokio::spawn(async move {
-            loop {
-                let (tcp, _) = listener.accept().await.unwrap();
-                let mut stream = BufReader::new(tcp);
-                stream.write_all(b"* OK ready\r\n").await.unwrap();
-                let mut selected = String::new();
-                loop {
-                    let mut line = String::new();
-                    if stream.read_line(&mut line).await.unwrap() == 0 {
-                        break;
-                    }
-                    let (tag, command) = line.trim_end().split_once(' ').unwrap();
-                    if let Some(name) = command.strip_prefix("SELECT ") {
-                        let refusal = match state.lock().unwrap().get(name.trim_matches('"')) {
-                            None => Some("[NONEXISTENT] Unknown Mailbox"),
-                            Some((0, _)) => Some("[UNAVAILABLE] Try again later"),
-                            Some(_) => None,
-                        };
-                        if let Some(refusal) = refusal {
-                            let reply = format!("{tag} NO {refusal}\r\n");
-                            stream.write_all(reply.as_bytes()).await.unwrap();
-                            continue;
-                        }
-                    }
-                    let response = respond(&mut state.lock().unwrap(), &mut selected, command);
-                    stream
-                        .write_all(format!("{response}{tag} OK done\r\n").as_bytes())
-                        .await
-                        .unwrap();
-                }
-            }
-        });
-        Self {
-            port,
-            mailboxes,
-            task,
-        }
-    }
-
-    async fn connect(&self) -> Session {
-        imap::connect_with_settings(
-            "127.0.0.1",
-            self.port,
-            imap::ImapCredentials::Password {
-                user: "me".into(),
-                password: "password".into(),
-            },
-            &MailConnectionSettings::new(ConnectionSecurity::None, ConnectionSecurity::None),
-        )
-        .await
-        .unwrap()
-    }
-
-    fn mailbox(&self, name: &str) -> Vec<Stored> {
-        self.mailboxes.lock().unwrap()[name].1.clone()
-    }
-}
-
-impl Drop for Server {
-    fn drop(&mut self) {
-        self.task.abort();
-    }
-}
-
-/// The untagged part of the reply to one command.
-fn respond(mailboxes: &mut Mailboxes, selected: &mut String, command: &str) -> String {
-    if command.starts_with("LOGIN ") {
-        String::new()
-    } else if command == "CAPABILITY" {
-        "* CAPABILITY IMAP4rev1 MOVE UIDPLUS\r\n".into()
-    } else if command.starts_with("LIST ") {
-        mailboxes
-            .keys()
-            .map(|name| format!("* LIST () \"/\" \"{name}\"\r\n"))
-            .collect()
-    } else if let Some(name) = command.strip_prefix("SELECT ") {
-        *selected = name.trim_matches('"').into();
-        let (next, messages) = &mailboxes[selected.as_str()];
-        format!(
-            "* {} EXISTS\r\n* OK [UIDVALIDITY 7] valid\r\n* OK [UIDNEXT {next}] next\r\n",
-            messages.len()
-        )
-    } else if command.starts_with("UID SEARCH HEADER Message-ID ") {
-        let uids = mailboxes[selected.as_str()]
-            .1
-            .iter()
-            .map(|message| format!(" {}", message.uid))
-            .collect::<String>();
-        format!("* SEARCH{uids}\r\n")
-    } else if let Some(rest) = command.strip_prefix("UID FETCH ") {
-        let (set, _) = rest.split_once(' ').unwrap();
-        let messages = &mailboxes[selected.as_str()].1;
-        let mut out = String::new();
-        for (index, message) in messages.iter().enumerate() {
-            if set.split(',').any(|uid| uid == message.uid.to_string()) {
-                let header = format!(
-                    "Message-ID: <{}>\r\nSubject: Plans\r\n\r\n",
-                    message.message_id
-                );
-                out += &format!(
-                    "* {} FETCH (UID {} FLAGS ({}) BODY[HEADER.FIELDS (MESSAGE-ID SUBJECT)] {{{}}}\r\n{header})\r\n",
-                    index + 1,
-                    message.uid,
-                    message.flags.join(" "),
-                    header.len()
-                );
-            }
-        }
-        out
-    } else if let Some(rest) = command.strip_prefix("UID MOVE ") {
-        let (uid, target) = rest.split_once(' ').unwrap();
-        let source = &mut mailboxes.get_mut(selected.as_str()).unwrap().1;
-        let position = source
-            .iter()
-            .position(|message| message.uid.to_string() == uid)
-            .unwrap();
-        let mut message = source.remove(position);
-        let (next, messages) = mailboxes.get_mut(target.trim_matches('"')).unwrap();
-        message.uid = *next;
-        *next += 1;
-        messages.push(message);
-        String::new()
-    } else if let Some(rest) = command.strip_prefix("UID STORE ") {
-        let (uid, change) = rest.split_once(' ').unwrap();
-        let flag = change
-            .strip_prefix("+FLAGS.SILENT (")
-            .and_then(|flag| flag.strip_suffix(')'))
-            .unwrap();
-        let messages = &mut mailboxes.get_mut(selected.as_str()).unwrap().1;
-        let message = messages
-            .iter_mut()
-            .find(|message| message.uid.to_string() == uid)
-            .unwrap();
-        message.flags.push(flag.into());
-        String::new()
-    } else {
-        panic!("unexpected command: {command}");
-    }
-}
+use std::sync::Arc;
 
 #[tokio::test]
 async fn undo_and_star_find_a_moved_message_before_its_mailbox_syncs() {
@@ -735,9 +557,8 @@ async fn a_new_draft_from_the_composer_moves_to_trash_and_to_a_folder() {
             kind,
             target,
             params: target_folder_id.map(|id| ActionParams {
-                wake_at: None,
                 target_folder_id: Some(id),
-                label_id: None,
+                ..Default::default()
             }),
         })
     };
@@ -955,8 +776,9 @@ async fn a_draft_with_a_message_id_moves_its_server_copy_if_there_is_one() {
 }
 
 /// The server's word on a draft's mailbox decides: one it doesn't have holds
-/// no copy, so the draft moves on this device only. One it refuses for now
-/// may hold one, so the move fails and the draft stays where it was.
+/// no copy, so the draft moves on this device only. One it refuses may hold
+/// one, so the move waits for the next try if that is only for now. Otherwise
+/// it fails, and the draft is back where it was.
 #[tokio::test]
 async fn a_draft_moves_on_this_device_only_if_the_server_has_no_mailbox_for_it() {
     let (_temp, core, config, server) = draft_account(BTreeMap::from([
@@ -964,7 +786,7 @@ async fn a_draft_moves_on_this_device_only_if_the_server_has_no_mailbox_for_it()
         ("Trash".into(), (1, vec![])),
     ]))
     .await;
-    let before = server.mailboxes.lock().unwrap().clone();
+    let before = server.mailboxes();
     // Projects is a folder here that the server doesn't list.
     let unlisted = draft_with_message_id(&core, "projects@mail.example", 5).await;
     let refused = draft_with_message_id(&core, "plans@mail.example", 2).await;
@@ -976,7 +798,364 @@ async fn a_draft_moves_on_this_device_only_if_the_server_has_no_mailbox_for_it()
     );
     assert_eq!(
         trash_and_run(&core, &config, &mut session, refused).await,
-        ("failed".into(), Some(2))
+        ("pending".into(), Some(3))
     );
-    assert_eq!(*server.mailboxes.lock().unwrap(), before);
+
+    let denied = ("SELECT \"Drafts\"", "NO [NOPERM] Access denied");
+    server.now(|ways| ways.answers.push(denied));
+    let (_, draft_id) = refused;
+    let moved = core.db.write(move |conn| {
+        let moved = repo::actions::waiting_on(conn, draft_id)?[0].id;
+        repo::actions::expedite(conn, moved)?;
+        Ok(moved)
+    });
+    let moved = moved.await.unwrap();
+    run_queue(&core, &config, &mut session).await;
+    assert_eq!(outcome(&core, moved).await.0, "failed");
+    assert_eq!(folder_of(&core, draft_id).await, Some(2));
+    assert_eq!(server.mailboxes(), before);
+}
+
+/// An account with Plans and Notes in its Trash, and Plans moved from there
+/// to Projects, whose next UID is `projects`. Returns Plans and its move.
+async fn taken_out_of_trash(
+    projects: u32,
+) -> (tempfile::TempDir, Core, AccountConfig, Server, (i64, i64)) {
+    let (temp, core, config, server) = draft_account(BTreeMap::from([
+        (
+            "Trash".into(),
+            (
+                7,
+                vec![
+                    stored(5, "plans@test.dev", &[]),
+                    stored(6, "notes@test.dev", &[]),
+                ],
+            ),
+        ),
+        ("Projects".into(), (projects, vec![])),
+    ]))
+    .await;
+    let plans = core
+        .db
+        .write(|conn| {
+            let mut ids = Vec::new();
+            for (uid, name) in [(5, "plans"), (6, "notes")] {
+                let (_, id) = testutil::seed_message(conn, "alice@test.dev", name, false);
+                conn.execute(
+                    "UPDATE messages SET folder_id = 3, uid = ?2, message_id = ?3 WHERE id = ?1",
+                    rusqlite::params![id, uid, format!("{name}@test.dev")],
+                )?;
+                ids.push(id);
+            }
+            Ok(ids[0])
+        })
+        .await
+        .unwrap();
+    let moved = core
+        .perform_action(PerformActionArgs {
+            kind: ActionKind::Move,
+            target: ActionTarget::Messages(vec![plans]),
+            params: Some(crate::models::ActionParams {
+                target_folder_id: Some(5),
+                ..Default::default()
+            }),
+        })
+        .await
+        .unwrap()
+        .action_ids;
+    (temp, core, config, server, (plans, moved[0]))
+}
+
+/// Run the queue until nothing in it is due.
+async fn run_queue(core: &Core, config: &AccountConfig, session: &mut Session) {
+    while execute_due(&core.sync_ctx(), config, session)
+        .await
+        .unwrap()
+        .due_remaining
+    {}
+}
+
+/// The state and last error of an action.
+async fn outcome(core: &Core, action: i64) -> (String, Option<String>) {
+    core.db
+        .read(move |conn| {
+            Ok(conn.query_row(
+                "SELECT state, last_error FROM pending_actions WHERE id = ?1",
+                [action],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )?)
+        })
+        .await
+        .unwrap()
+}
+
+/// A message taken out of Trash is still there on the server while its move
+/// waits for the next try, so Empty Trash waits too, and goes right after it
+/// (#1336).
+#[tokio::test]
+async fn empty_trash_waits_for_a_move_out_of_trash() {
+    let (_temp, core, config, server, (plans, moved)) = taken_out_of_trash(10).await;
+    let mut session = server.connect().await;
+    core.db
+        .write(move |conn| {
+            repo::actions::bump_attempt(conn, moved, now_ms() + 60_000, "server busy")
+        })
+        .await
+        .unwrap();
+    let emptied = core.empty_trash(Some(1)).await.unwrap().action_ids;
+    run_queue(&core, &config, &mut session).await;
+    assert_eq!(server.mailbox("Trash").len(), 2);
+    // Asked for again, the new one waits in its place.
+    let first = emptied[0];
+    let emptied = core.empty_trash(Some(1)).await.unwrap().action_ids;
+    assert_eq!(outcome(&core, first).await.0, "cancelled");
+    run_queue(&core, &config, &mut session).await;
+    assert_eq!(server.mailbox("Trash").len(), 2);
+
+    core.db
+        .write(move |conn| repo::actions::expedite(conn, moved))
+        .await
+        .unwrap();
+    run_queue(&core, &config, &mut session).await;
+    assert_eq!(
+        server.mailbox("Projects"),
+        [stored(10, "plans@test.dev", &[])]
+    );
+    assert!(server.mailbox("Trash").is_empty());
+    assert_eq!(outcome(&core, moved).await.0, "done");
+    assert_eq!(outcome(&core, emptied[0]).await.0, "done");
+    let left: Vec<i64> = core
+        .db
+        .read(|conn| {
+            Ok(conn
+                .prepare("SELECT id FROM messages")?
+                .query_map([], |row| row.get(0))?
+                .collect::<rusqlite::Result<_>>()?)
+        })
+        .await
+        .unwrap();
+    assert_eq!(left, [plans]);
+}
+
+/// A move out of Trash that the server refuses puts the message back in
+/// Trash. The Empty Trash due with it fails too, for the same reason, and
+/// deletes nothing until the user asks again.
+#[tokio::test]
+async fn empty_trash_fails_with_a_move_out_of_trash() {
+    let (_temp, core, config, server, (plans, moved)) = taken_out_of_trash(0).await;
+    let mut session = server.connect().await;
+    let emptied = core.empty_trash(Some(1)).await.unwrap().action_ids;
+    run_queue(&core, &config, &mut session).await;
+
+    assert_eq!(server.mailbox("Trash").len(), 2);
+    let refused = outcome(&core, moved).await;
+    assert_eq!(refused.0, "failed");
+    assert!(refused.1.as_ref().unwrap().contains("Read-only"));
+    assert_eq!(outcome(&core, emptied[0]).await, refused);
+    let row = core
+        .db
+        .read(move |conn| repo::messages::get_row(conn, plans))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(row.folder_id, Some(3));
+
+    let again = core.empty_trash(Some(1)).await.unwrap().action_ids;
+    run_queue(&core, &config, &mut session).await;
+    assert!(server.mailbox("Trash").is_empty());
+    assert_eq!(outcome(&core, again[0]).await.0, "done");
+}
+
+/// Trips in the Inbox, moved to Trash.
+async fn delete_trips(core: &Core, server: &Server) -> (i64, i64) {
+    let inbox = (5, vec![stored(4, "trips@test.dev", &[])]);
+    server.change(|mailboxes| {
+        mailboxes.insert("INBOX".into(), inbox);
+    });
+    let trips = core
+        .db
+        .write(|conn| {
+            let (_, id) = testutil::seed_message(conn, "alice@test.dev", "trips", false);
+            conn.execute(
+                "UPDATE messages SET folder_id = 1, uid = 4, message_id = 'trips@test.dev'
+                 WHERE id = ?1",
+                [id],
+            )?;
+            Ok(id)
+        })
+        .await
+        .unwrap();
+    let deleted = core
+        .perform_action(PerformActionArgs {
+            kind: ActionKind::Trash,
+            target: ActionTarget::Messages(vec![trips]),
+            params: None,
+        })
+        .await
+        .unwrap()
+        .action_ids;
+    (trips, deleted[0])
+}
+
+fn message_ids(server: &Server, mailbox: &str) -> Vec<String> {
+    let mail = server.mailbox(mailbox).into_iter();
+    mail.map(|message| message.message_id).collect()
+}
+
+async fn folder_of(core: &Core, message: i64) -> Option<i64> {
+    core.db
+        .read(move |conn| Ok(repo::messages::get_row(conn, message)?.and_then(|row| row.folder_id)))
+        .await
+        .unwrap()
+}
+
+/// Offline, the user takes a message out of Trash, empties Trash and deletes
+/// another message. Back online, these run in that order, so the message
+/// deleted last stays in Trash, on the server and here.
+#[tokio::test]
+async fn empty_trash_spares_mail_deleted_after_it_offline() {
+    let (_temp, core, config, server, (_, moved)) = taken_out_of_trash(10).await;
+    let emptied = core.empty_trash(Some(1)).await.unwrap().action_ids[0];
+    let (trips, deleted) = delete_trips(&core, &server).await;
+    let mut session = server.connect().await;
+    run_queue(&core, &config, &mut session).await;
+
+    assert_eq!(message_ids(&server, "Trash"), ["trips@test.dev"]);
+    assert_eq!(message_ids(&server, "Projects"), ["plans@test.dev"]);
+    assert_eq!(folder_of(&core, trips).await, Some(3));
+    for action in [moved, emptied, deleted] {
+        assert_eq!(outcome(&core, action).await.0, "done");
+    }
+}
+
+/// While Empty Trash waits for a move that is tried again later, the user
+/// deletes another message. Empty Trash would delete that too, so it ends and
+/// says why, and the user can ask again. Undo of the delete is safe from it.
+#[tokio::test]
+async fn empty_trash_ends_when_mail_is_deleted_while_it_waits() {
+    let (_temp, core, config, server, (_, moved)) = taken_out_of_trash(10).await;
+    let mut session = server.connect().await;
+    core.db
+        .write(move |conn| {
+            repo::actions::bump_attempt(conn, moved, now_ms() + 60_000, "server busy")
+        })
+        .await
+        .unwrap();
+    let emptied = core.empty_trash(Some(1)).await.unwrap().action_ids[0];
+    run_queue(&core, &config, &mut session).await;
+    let mut events = core.bus.subscribe();
+    let (trips, deleted) = delete_trips(&core, &server).await;
+    run_queue(&core, &config, &mut session).await;
+
+    let (state, why) = outcome(&core, emptied).await;
+    assert_eq!(state, "failed");
+    assert!(why.as_ref().unwrap().contains("Empty Trash again"));
+    let mut told = false;
+    while let Ok(event) = events.try_recv() {
+        if let CoreEvent::ActionState {
+            action_id, error, ..
+        } = event
+            && action_id == emptied
+        {
+            assert_eq!(error, why);
+            told = true;
+        }
+    }
+    assert!(told, "the UI hears of it");
+    core.db
+        .write(move |conn| repo::actions::expedite(conn, moved))
+        .await
+        .unwrap();
+    run_queue(&core, &config, &mut session).await;
+    let trash = ["notes@test.dev", "trips@test.dev"];
+    assert_eq!(message_ids(&server, "Trash"), trash);
+
+    // Undo of the delete, and then Empty Trash again.
+    assert!(core.undo_actions(vec![deleted]).await.unwrap());
+    let again = core.empty_trash(Some(1)).await.unwrap().action_ids[0];
+    run_queue(&core, &config, &mut session).await;
+    assert_eq!(outcome(&core, again).await.0, "done");
+    assert!(server.mailbox("Trash").is_empty());
+    assert_eq!(message_ids(&server, "INBOX"), ["trips@test.dev"]);
+    assert_eq!(folder_of(&core, trips).await, Some(1));
+}
+
+/// Undo takes back a move out of Trash that hasn't run yet, so the message is
+/// in Trash again. The Empty Trash that waited for the move would delete it, so
+/// it ends, and the user can ask again.
+#[tokio::test]
+async fn empty_trash_ends_when_undo_puts_a_message_back() {
+    let (_temp, core, config, server, (plans, moved)) = taken_out_of_trash(10).await;
+    let emptied = core.empty_trash(Some(1)).await.unwrap().action_ids[0];
+    assert!(core.undo_actions(vec![moved]).await.unwrap());
+    let mut session = server.connect().await;
+    run_queue(&core, &config, &mut session).await;
+
+    assert_eq!(
+        message_ids(&server, "Trash"),
+        ["plans@test.dev", "notes@test.dev"]
+    );
+    assert_eq!(folder_of(&core, plans).await, Some(3));
+    assert_eq!(outcome(&core, moved).await.0, "cancelled");
+    assert_eq!(outcome(&core, emptied).await.0, "failed");
+
+    let again = core.empty_trash(Some(1)).await.unwrap().action_ids[0];
+    run_queue(&core, &config, &mut session).await;
+    assert_eq!(outcome(&core, again).await.0, "done");
+    assert!(server.mailbox("Trash").is_empty());
+}
+
+/// The server renumbers the Inbox after the user starred and deleted a
+/// message, so its UID names another message there now. Both changes reach the
+/// right one, also once a sync has taken note of the new numbers.
+#[tokio::test]
+async fn changes_find_their_message_in_a_renumbered_folder() {
+    for noticed in [false, true] {
+        let inbox = vec![
+            stored(5, "notes@test.dev", &[]),
+            stored(6, "plans@test.dev", &[]),
+        ];
+        let (_temp, core, config, server) = draft_account(BTreeMap::from([
+            ("INBOX".into(), (7, inbox)),
+            ("Trash".into(), (1, vec![])),
+        ]))
+        .await;
+        server.now(|ways| ways.uid_validity = 8);
+        let (thread_id, plans) = core
+            .db
+            .write(|conn| {
+                let (thread_id, id) =
+                    testutil::seed_message(conn, "alice@test.dev", "Plans", false);
+                conn.execute(
+                    "UPDATE messages SET uid = 5, message_id = 'plans@test.dev' WHERE id = ?1",
+                    [id],
+                )?;
+                Ok((thread_id, id))
+            })
+            .await
+            .unwrap();
+        for kind in [ActionKind::Star, ActionKind::Trash] {
+            core.perform_action(PerformActionArgs {
+                kind,
+                target: ActionTarget::Threads(vec![thread_id]),
+                params: None,
+            })
+            .await
+            .unwrap();
+        }
+        if noticed {
+            let source = core.db.write(move |conn| {
+                repo::folders::reset_uid_mappings(conn, 1)?;
+                repo::folders::set_uid_state(conn, 1, Some(8), Some(7), None)?;
+                repo::actions::next_move_source(conn, plans, 0)
+            });
+            assert_eq!(source.await.unwrap(), Some((1, None)));
+        }
+        let mut session = server.connect().await;
+        run_queue(&core, &config, &mut session).await;
+
+        let trash = [stored(1, "plans@test.dev", &["\\Flagged"])];
+        assert_eq!(server.mailbox("Trash"), trash, "noticed: {noticed}");
+        assert_eq!(server.mailbox("INBOX"), [stored(5, "notes@test.dev", &[])]);
+    }
 }

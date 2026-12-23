@@ -1,0 +1,67 @@
+import { TypeScale } from "../../typography.slint";
+import { M3 } from "m3.slint";
+
+// What a RadioButton looks like in the Material look (docs/design-system.md,
+// Looks): Material 3's radio button (RadioButtonTokens). A 20 px ring, 2 px
+// thick, with a 10 px dot in it for the chosen option, in a 40 px state
+// layer, and its label.
+export component RadioButtonFace {
+    // The content.
+    in property <string> text;
+    // The state.
+    in property <bool> checked;
+    in property <bool> hovered;
+    in property <bool> pressed;
+
+    // Filling the control by percentage is what makes Slint build the face
+    // into its control.
+    width: 100%;
+    height: 100%;
+
+    // The width that shows the ring and the whole label.
+    out property <length> content-width: label.preferred-width + 32px;
+    // The height of a radio button's row in this look: StateLayerSize.
+    out property <length> natural-height: 40px;
+
+    Rectangle {
+        x: -10px;
+        y: (parent.height - self.height) / 2;
+        width: 40px;
+        height: 40px;
+        border-radius: self.height / 2;
+        background: M3.layer(root.checked ? M3.primary : M3.on-surface, root.hovered, root.pressed);
+    }
+
+    Rectangle {
+        x: 0px;
+        y: (parent.height - self.height) / 2;
+        // IconSize.
+        width: 20px;
+        height: 20px;
+        border-radius: self.height / 2;
+        border-width: 2px;
+        // SelectedIconColor, and UnselectedIconColor, which turns OnSurface
+        // under the pointer.
+        border-color: root.checked ? M3.primary
+            : root.hovered || root.pressed ? M3.on-surface : M3.on-surface-variant;
+
+        Rectangle {
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            width: 10px;
+            height: 10px;
+            border-radius: self.height / 2;
+            background: root.checked ? M3.primary : transparent;
+        }
+    }
+
+    label := Text {
+        x: 32px;
+        width: parent.width - 32px;
+        height: parent.height;
+        text: root.text;
+        color: M3.on-surface;
+        font-size: TypeScale.body;
+        vertical-alignment: center;
+    }
+}

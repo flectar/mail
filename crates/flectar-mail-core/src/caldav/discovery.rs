@@ -3,6 +3,7 @@
 //! with two shortcuts: a pasted URL that already is a calendar collection is
 //! used directly, and a bare host tries /.well-known/caldav (RFC 6764).
 
+use super::origins::may_hold_home_set;
 use super::xml;
 use super::{Transport, err};
 use crate::error::Result;
@@ -23,19 +24,37 @@ pub struct Discovery {
     pub calendars: Vec<DiscoveredCalendar>,
 }
 
-/// Resolve a (possibly relative) href against the URL it came from.
+/// Resolve a (possibly relative) href against the URL it came from, whose
+/// origin it must not leave.
 pub fn resolve(base: &str, href: &str) -> Result<String> {
-    let base = super::http::validated_dav_url(base)?;
-    let joined = base
-        .join(href)
-        .map_err(|e| err(format!("bad href {href}: {e}")))?;
-    super::http::validated_dav_url(joined.as_str())?;
+    let (base, joined) = join(base, href)?;
     if joined.origin() != base.origin() {
         return Err(err(
             "calendar href changed origin; refusing to forward credentials",
         ));
     }
     Ok(joined.to_string())
+}
+
+/// Resolve the home set the principal at `principal` names, which may be on
+/// another host (see [`may_hold_home_set`]).
+fn resolve_home_set(principal: &str, href: &str) -> Result<String> {
+    let (principal, home_set) = join(principal, href)?;
+    if !may_hold_home_set(&principal, &home_set) {
+        return Err(err(
+            "calendar href changed origin; refusing to forward credentials",
+        ));
+    }
+    Ok(home_set.to_string())
+}
+
+fn join(base: &str, href: &str) -> Result<(url::Url, url::Url)> {
+    let base = super::http::validated_dav_url(base)?;
+    let joined = base
+        .join(href)
+        .map_err(|e| err(format!("bad calendar href: {e}")))?;
+    super::http::validated_dav_url(joined.as_str())?;
+    Ok((base, joined))
 }
 
 async fn propfind(
@@ -215,16 +234,17 @@ impl Rights {
 }
 
 /// Whether `a` and `b`, hrefs from `base`, name the same resource: the same
-/// origin and path, however its characters are escaped, with or without a
-/// slash at the end.
+/// path, however its characters are escaped, with or without a slash at the
+/// end. A principal found on the server the user entered counts as the one
+/// the home set's host names by the same path (see [`may_hold_home_set`]).
 fn same_resource(base: &str, a: &str, b: &str) -> bool {
     let key = |href: &str| {
-        let url = url::Url::parse(&resolve(base, href).ok()?).ok()?;
+        let (base, url) = join(base, href).ok()?;
         let path = percent_encoding::percent_decode_str(url.path())
             .decode_utf8_lossy()
             .trim_end_matches('/')
             .to_owned();
-        Some((url.origin(), path))
+        may_hold_home_set(&url, &base).then_some(path)
     };
     key(a).is_some_and(|a| key(b).is_some_and(|b| a == b))
 }
@@ -289,7 +309,8 @@ pub async fn discover(t: &dyn Transport, base_url: &str) -> Result<Discovery> {
         .iter()
         .find_map(|i| i.calendar_home_set.clone())
         .ok_or_else(|| err("no calendar-home-set on principal"))?;
-    let home = resolve(&principal, &home)?;
+    let home = resolve_home_set(&principal, &home)?;
+    t.follow_home_set(&home)?;
 
     // Home set -> collections.
     let ms = propfind(t, &home, "1", xml::propfind_collections()).await?;
@@ -634,5 +655,113 @@ mod tests {
         assert!(resolve(base, "https://attacker.example/event.ics").is_err());
         assert!(resolve(base, "//attacker.example/event.ics").is_err());
         assert!(resolve(base, "https://dav.example.com:444/event.ics").is_err());
+    }
+
+    /// iCloud's principal on caldav.icloud.com, and the account's home set at
+    /// `home_set`.
+    fn icloud(home_set: &str) -> Vec<DavResponse> {
+        let answer = |href: &str, prop: &str| {
+            ms(&format!(
+                r#"<multistatus xmlns="DAV:"><response><href>{href}</href><propstat><prop>{prop}</prop><status>HTTP/1.1 200 OK</status></propstat></response></multistatus>"#
+            ))
+        };
+        vec![
+            answer("/", "<resourcetype><collection/></resourcetype>"),
+            answer(
+                "/",
+                "<current-user-principal><href>/123/principal/</href></current-user-principal>",
+            ),
+            answer(
+                "/123/principal/",
+                &format!(
+                    r#"<calendar-home-set xmlns="urn:ietf:params:xml:ns:caldav"><href xmlns="DAV:">{home_set}</href></calendar-home-set>"#
+                ),
+            ),
+            answer(
+                "/123/calendars/work/",
+                r#"<resourcetype><collection/><calendar xmlns="urn:ietf:params:xml:ns:caldav"/></resourcetype><displayname>Work</displayname><owner><href>/123/principal/</href></owner>"#,
+            ),
+        ]
+    }
+
+    #[tokio::test]
+    async fn icloud_keeps_the_calendars_on_another_host() {
+        let t = MockTransport::new(icloud("https://p52-caldav.icloud.com:443/123/calendars/"));
+        let found = discover(&t, "https://caldav.icloud.com/").await.unwrap();
+        let principal = "https://caldav.icloud.com/123/principal/";
+        assert_eq!(found.principal_url.as_deref(), Some(principal));
+        assert_eq!(
+            found.home_set_url,
+            "https://p52-caldav.icloud.com/123/calendars/"
+        );
+        let calendar = &found.calendars[0];
+        assert_eq!(
+            calendar.url,
+            "https://p52-caldav.icloud.com/123/calendars/work/"
+        );
+        assert_eq!(
+            calendar.rights.shared_in,
+            Some(false),
+            "the user's own, though the principal was found on the other host"
+        );
+        assert!(!same_resource(&calendar.url, "/456/principal/", principal));
+        assert!(!same_resource(
+            &calendar.url,
+            "/123/principal/",
+            "https://caldav.example.com/123/principal/"
+        ));
+    }
+
+    #[tokio::test]
+    async fn a_home_set_elsewhere_is_never_asked() {
+        for home_set in [
+            "https://caldav.example.com/123/calendars/",
+            "https://icloud.com.example.com/123/calendars/",
+            "http://p52-caldav.icloud.com/123/calendars/",
+            "https://p52-caldav.icloud.com:8443/123/calendars/",
+            "https://192.0.2.1/123/calendars/",
+        ] {
+            let t = MockTransport::new(icloud(home_set));
+            assert!(
+                discover(&t, "https://caldav.icloud.com/").await.is_err(),
+                "{home_set}"
+            );
+            let seen = t.seen.lock().unwrap();
+            assert_eq!(seen.len(), 3, "{home_set}");
+            assert!(
+                seen.iter()
+                    .all(|(_, url, _)| url.starts_with("https://caldav.icloud.com/")),
+                "{home_set}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn only_the_home_set_may_be_on_another_host() {
+        let elsewhere = |mut answers: Vec<DavResponse>, at: usize, path: &str| {
+            let moved = format!("<href>https://p53-caldav.icloud.com{path}</href>");
+            answers[at].body = answers[at]
+                .body
+                .replace(&format!("<href>{path}</href>"), &moved);
+            assert!(answers[at].body.contains(&moved));
+            answers
+        };
+        let home_set = "https://p52-caldav.icloud.com:443/123/calendars/";
+        for answers in [
+            elsewhere(icloud(home_set), 1, "/123/principal/"),
+            elsewhere(icloud(home_set), 3, "/123/calendars/work/"),
+        ] {
+            let t = MockTransport::new(answers);
+            assert!(discover(&t, "https://caldav.icloud.com/").await.is_err());
+            assert!(
+                t.seen
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .all(|(_, url, _)| !url.contains("p53-"))
+            );
+        }
+        let calendar = "https://p52-caldav.icloud.com/123/calendars/work/";
+        assert!(resolve(calendar, "https://caldav.icloud.com/123/a.ics").is_err());
     }
 }

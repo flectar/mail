@@ -123,6 +123,8 @@ fn imap_account(email: &str) -> PortableAccountConfig {
         mail_protocol: MailProtocol::Imap,
         username: email.into(),
         jmap_url: String::new(),
+        jmap_account_id: None,
+        ews_url: String::new(),
         incoming_host: "imap.example.com".into(),
         incoming_port: 993,
         smtp_host: "smtp.example.com".into(),

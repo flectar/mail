@@ -1,8 +1,7 @@
 import { ScrollView } from "std-widgets.slint";
-import { AppTheme, LayoutMetrics } from "../design-system.slint";
-import { TypeScale } from "../typography.slint";
+import { ControlMetrics, LayoutMetrics } from "../design-system.slint";
 import { FocusVisibleScope } from "focus-visible-scope.slint";
-import { FocusRing } from "focus-ring.slint";
+import { FocusRing, PopoverSurface, SelectFace, SelectOptionFace } from "../look.slint";
 
 // Chooses one value from a list: a field showing the chosen value with a
 // chevron, whose list opens below it in the style of the app's menus. Keys
@@ -135,52 +134,28 @@ export component Select inherits Rectangle {
         }
     }
 
-    if trigger.focus-visible : FocusRing {
+    // A look whose faces draw the focus in their own shape has no ring here.
+    if trigger.focus-visible && !ControlMetrics.faces-draw-focus : FocusRing {
         radius: root.border-radius;
         around-width: root.width;
         around-height: root.height;
     }
 
-    // The face draws the select and the root stays a plain box. A root with a
-    // shadow, an opacity or an animated color makes Slint copy the whole select,
-    // list and all, into each of its uses; this way it builds it once.
-    face := Rectangle {
+    // The look's face draws the select and the root stays a plain box. A root
+    // with a shadow, an opacity or an animated color makes Slint copy the
+    // whole select, list and all, into each of its uses; this way it builds it
+    // once.
+    face := SelectFace {
         width: parent.width;
         height: parent.height;
         border-radius: root.border-radius;
-        border-width: 1px;
-        border-color: trigger.focus-visible ? AppTheme.focus-ring : AppTheme.input-border;
-        background: !root.enabled ? AppTheme.disabled-bg
-            : touch.has-hover || root.open ? AppTheme.control-bg : AppTheme.input-bg;
-        drop-shadow-blur: 2px;
-        drop-shadow-offset-y: 1px;
-        drop-shadow-color: root.enabled ? AppTheme.control-shadow : transparent;
-        opacity: root.enabled ? 1 : 0.5;
-        animate background { duration: 120ms; easing: ease-out; }
-
-        HorizontalLayout {
-            padding-left: LayoutMetrics.field-padding;
-            padding-right: 10px;
-            spacing: 8px;
-            Text {
-                horizontal-stretch: 1;
-                text: root.current-value != "" ? root.current-value : root.placeholder;
-                color: root.current-value != "" ? AppTheme.heading : AppTheme.placeholder;
-                font-size: TypeScale.body;
-                vertical-alignment: center;
-                overflow: elide;
-                accessible-role: none;
-            }
-            Image {
-                width: 16px;
-                height: 16px;
-                y: (parent.height - self.height) / 2;
-                source: @image-url("../icons/lucide/outline/chevron-down.svg");
-                colorize: AppTheme.secondary;
-                image-fit: contain;
-                accessible-role: none;
-            }
-        }
+        text: root.current-value != "" ? root.current-value : root.placeholder;
+        has-value: root.current-value != "";
+        enabled: root.enabled;
+        hovered: touch.has-hover;
+        pressed: touch.pressed;
+        focus-visible: trigger.focus-visible;
+        open: root.open;
     }
 
     list-popup := PopupWindow {
@@ -191,14 +166,7 @@ export component Select inherits Rectangle {
         close-policy: close-on-click-outside;
         forward-focus: list-focus;
 
-        Rectangle {
-            border-radius: LayoutMetrics.corner-radius;
-            border-width: 1px;
-            border-color: AppTheme.control-edge;
-            background: AppTheme.popover-bg;
-            drop-shadow-blur: 16px;
-            drop-shadow-offset-y: 6px;
-            drop-shadow-color: AppTheme.popover-shadow;
+        PopoverSurface {
             clip: true;
 
             list-focus := FocusScope {
@@ -259,32 +227,13 @@ export component Select inherits Rectangle {
                     VerticalLayout {
                         padding: 4px;
                         spacing: 0px;
-                        for value[index] in root.model : Rectangle {
+                        for value[index] in root.model : SelectOptionFace {
                             height: root.item-height;
-                            border-radius: LayoutMetrics.small-radius;
-                            background: index == root.highlighted-index ? AppTheme.popover-hover : transparent;
+                            text: value;
+                            current: index == root.current-index;
+                            highlighted: index == root.highlighted-index;
+                            pressed: option-touch.pressed;
 
-                            Text {
-                                x: 8px;
-                                width: parent.width - 40px;
-                                height: parent.height;
-                                text: value;
-                                color: AppTheme.heading;
-                                font-size: TypeScale.body;
-                                vertical-alignment: center;
-                                overflow: elide;
-                                accessible-role: none;
-                            }
-                            if index == root.current-index : Image {
-                                x: parent.width - self.width - 10px;
-                                y: (parent.height - self.height) / 2;
-                                width: 16px;
-                                height: 16px;
-                                source: @image-url("../icons/lucide/outline/check.svg");
-                                colorize: AppTheme.accent;
-                                image-fit: contain;
-                                accessible-role: none;
-                            }
                             option-touch := TouchArea {
                                 accessible-role: list-item;
                                 accessible-label: value;

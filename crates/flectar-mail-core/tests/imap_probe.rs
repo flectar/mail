@@ -107,6 +107,7 @@ async fn probe_smtp_starttls_auth() {
         username: "probeuser".into(),
         jmap_url: String::new(),
         jmap_account_id: None,
+        ews_url: String::new(),
         incoming_host: "127.0.0.1".into(),
         incoming_port: 10993,
         smtp_host: "127.0.0.1".into(),

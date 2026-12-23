@@ -7,6 +7,7 @@ import { CalendarDescriptionEditor } from "calendar-description.slint";
 import { AppTheme, LayoutMetrics } from "../design-system.slint";
 import { TypeScale } from "../typography.slint";
 import { ComposeContact } from "../models.slint";
+import { Icons } from "../look.slint";
 
 export global CalendarEditorForm {
     // Whom a new event invites: addresses separated by commas. Saving sends
@@ -284,6 +285,9 @@ export component CalendarEditorExtras inherits VerticalLayout {
     in property <bool> compact;
     in property <string> start-date;
     in property <bool> all-day;
+    // The button that removes a reminder is about to go away with it, and
+    // the keyboard needs another place.
+    callback reminder-removed;
     changed all-day => { CalendarEditorForm.refresh-reminder-defaults(); }
     private property <length> field-height: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.medium-control-height;
     spacing: 16px;
@@ -347,10 +351,10 @@ export component CalendarEditorExtras inherits VerticalLayout {
             }
             IconButton {
                 width: LayoutMetrics.touch-target; height: LayoutMetrics.touch-target;
-                icon: @image-url("../icons/lucide/outline/x.svg");
+                icon: Icons.x;
                 icon-color: AppTheme.secondary;
                 tooltip-text: @tr("Remove reminder");
-                clicked => { CalendarEditorForm.remove-reminder(index); }
+                clicked => { root.reminder-removed(); CalendarEditorForm.remove-reminder(index); }
             }
         }
         Text { text: @tr("Reminder amount"); color: AppTheme.secondary; font-size: TypeScale.caption; }

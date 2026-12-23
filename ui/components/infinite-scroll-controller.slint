@@ -12,15 +12,26 @@ export component InfiniteScrollController inherits Rectangle {
     in property <length> content-y;
     in property <length> visible-height;
     in property <length> prefetch-distance: 246px;
+    // The rows end within the distance at which the list asks for more. So
+    // it reads before the list is laid out.
+    out property <bool> near-end: root.content-height + root.content-y - root.visible-height <= root.prefetch-distance;
     callback load-more;
     private property <bool> armed: true;
     private property <int> request-rows: -1;
     private property <int> request-revision: -1;
     private property <length> request-height: -1px;
-    function check() {
+    // A list lays out its rows with the next frame. Until then its height is
+    // that of the rows it had before, or its own when it's new, and both can
+    // read as its end. No row is lower than 40px.
+    private property <bool> laid-out: root.content-height != root.visible-height
+        && root.content-height >= root.row-count * 40px;
+    function check(waited: bool) {
         if root.active && root.visible-height > 0px && root.can-load-more
-            && !root.loading && root.armed
-            && root.content-height + root.content-y - root.visible-height <= root.prefetch-distance {
+            && !root.loading && root.armed && root.near-end {
+            if !root.laid-out && !waited {
+                layout-timer.start();
+                return;
+            }
             root.armed = false;
             root.request-rows = root.row-count;
             root.request-revision = root.revision;
@@ -36,15 +47,14 @@ export component InfiniteScrollController inherits Rectangle {
         check-timer.start();
     }
     public function reset() {
+        layout-timer.stop();
         root.armed = true;
         root.request-rows = -1;
         root.request-revision = -1;
         root.request-height = -1px;
         root.schedule-check();
     }
-    // Checked once the list has laid out its rows. A view that focuses its
-    // list as it's created gets here first, while the list still reports its
-    // own height as its content's, which reads as the end of the list.
+    // Checked once the list has laid out its rows.
     public function user-scrolled() {
         if !root.loading && !root.armed && root.revision == root.request-revision {
             root.armed = true;
@@ -69,6 +79,12 @@ export component InfiniteScrollController inherits Rectangle {
     changed prefetch-distance => { root.schedule-check(); }
     check-timer := Timer {
         interval: 1ms; running: true;
-        triggered => { self.stop(); root.check(); }
+        triggered => { self.stop(); root.check(false); }
+    }
+    // The new height asks again as soon as the rows are laid out. This is for
+    // rows that fill the list exactly, which don't change it.
+    layout-timer := Timer {
+        interval: 250ms; running: false;
+        triggered => { self.stop(); root.check(true); }
     }
 }

@@ -4,8 +4,20 @@ Issue [#64](https://github.com/flectar/mail/issues/64) reported an
 `UnsatisfiedLinkError` when Java delivered a Google authorization result.
 `NativeActivity` opens the native library and calls `ANativeActivity_onCreate`,
 but this does not register the library with ART's Java native-method lookup.
-`FlectarActivity` must also call `System.loadLibrary("flectar_mail_android")`
-in its static initializer, before any native callback can run.
+Java must also load it with `System.loadLibrary` before any native callback
+can run.
+
+`FlectarApplication` does that as the process starts, for every class. The
+package holds the app as two libraries, one for each look
+(`docs/design-system.md`, The system's look in the downloads), and a process
+must load only the one Settings chose, so no other class picks a library.
+Each class that Android starts asks `FlectarApplication` for the app as it
+loads (`loadIfNone`), which loads Flectar Mail's own look only in a process
+that has none: one that Android started for a backup or a transfer to
+another device, where it runs no `FlectarApplication`
+([restricted backup mode](https://developer.android.com/identity/data/autobackup)).
+`NativeActivity` loads `libflectar_mail_entry.so`, which passes the start on
+to the library `FlectarApplication` loaded (`platform/android/entry.c`).
 
 References:
 
@@ -25,7 +37,10 @@ python3 scripts/verify-android-native.py path/to/flectar-mail.apk
 The offline tests require a C compiler (`cc`) and GNU `readelf` or
 `llvm-readelf`. Set `READELF` to an NDK `llvm-readelf` path if needed.
 APK verification checks the dynamic symbol table for the native entry point
-and every Java callback, in every packaged ABI, after release stripping.
+and every Java callback, in every packaged ABI, after release stripping. It
+checks them in the library of each look, and that those two and
+`libflectar_mail_entry.so` carry the names of their files as SONAME, which is
+how the entry finds the loaded one.
 Both Android release workflows already invoke this verifier through
 `verify-android-apk.sh`. Symbol checks alone cannot verify Java library loading.
 
@@ -45,15 +60,32 @@ or Android user profile without an existing Flectar installation signed by a
 different key. The Rust library is still the stripped release library staged
 by the build script. An emulator needs a matching native ABI staged under
 `target/android/gradle-jni`, or a Google APIs image with ARM64 translation.
-Both Android build workflows run these tests on the API 30 Google APIs x86_64
+Both Android release workflows run these tests on the API 30 Google APIs x86_64
 image, which supports ARM64 translation, and retain the instrumentation reports.
+Pull requests that change the Android host or the Android-specific Rust code
+those tests reach, and main every night, run them on the API 36 default x86_64
+image with debug builds of the app's libraries for x86_64, made by the release
+builds' own script (`.github/workflows/android-tests.yml`). API 36 is the app's target, so its
+code for the newest systems runs there.
 
 `NativeCallbacksTest` invokes all five native callbacks through the real
 `FlectarActivity` class and packaged Rust library. It intentionally does not
 load the library itself or launch the Activity. No Google account, network
-access, OAuth registration, or mailbox data is needed. Removing the static
-initializer must make the invocation tests fail with `UnsatisfiedLinkError`.
-These tests verify linkage, not OAuth authorization semantics.
+access, OAuth registration, or mailbox data is needed. Removing the loads
+from `FlectarApplication` and from `FlectarActivity` must make the invocation
+tests fail with `UnsatisfiedLinkError`. These tests verify linkage, not OAuth
+authorization semantics.
+
+`LookLibrariesTest` checks which saved choices pick the Material look's
+library, that the package holds both looks' libraries and the one that
+starts them, and that the test's process has loaded only the library of the
+saved look, as it started. It also checks that a start in the Material look
+that left its guard behind takes the choice back to Flectar Mail's own look.
+No test opens the app's window, so check the look itself on a device: choose
+**Material** under Settings → General → Appearance → **Look**, close the app
+with Back and open it again. To check the guard there, end the app within ten
+seconds of opening it, with `adb shell am force-stop com.flectar.mail`. The
+next start is in Flectar Mail's own look, and **Look** says why.
 
 `LauncherIconsTest` switches the launcher entry through every app icon offered
 in Settings and checks that exactly one entry stays visible, then restores the
@@ -67,7 +99,35 @@ end, corrections, and a session started again. It needs a spell checker that
 knows English, as Android's own keyboard does on the emulator's default images
 (`target: default`). Gboard on the Google APIs images answers late and passes
 every word, so the tests are skipped there, as on the release workflows'
-emulator.
+emulator. They run on the pull request and nightly emulator, which uses the
+default image.
+
+## Keyboard input
+
+`InputConnectionTest` runs with `connectedDebugAndroidTest`. It drives
+Slint's Java input view on the main thread and records the events it
+would send to Rust. It covers both orders of a key and the end of
+composition, nested batches, direct text commits and deletions, a
+connection restart in the same field and switching to read-only text.
+The host tests in `search_fields` and `composer_opening_focus` apply the
+Android edits to Slint fields and the message editor.
+
+For a device check, record the app version, phone, Android version,
+keyboard and language. On Android 12 try Gboard, SwiftKey and Samsung
+Keyboard where available, with suggestions enabled.
+
+1. In Search and Subject, type `hello` and press the period before accepting
+   a suggestion. Check for `hello.` after the suggestions change. Type
+   `hello` again, press Backspace twice and check for `hel`.
+2. In To, type `ann@example`, press the period, then Backspace. Check that
+   the period appears at the end and only the period is deleted.
+3. In a reply, type a word before the signature. Correct it in the middle
+   of the line, then try a period, Backspace and Enter. Check the caret,
+   undo and the saved draft. Repeat with accented text and an emoji.
+4. Switch fields while a suggestion is open. Check that nothing from the
+   first field appears in the second. Back should dismiss the keyboard once.
+5. Long-press read-only text and check the handles, Copy and Select all.
+   The keyboard should stay hidden and Cut and Paste should be absent.
 
 ## Sign-in acceptance check
 

@@ -39,6 +39,7 @@ impl Core {
     /// for an IMAP account, whose server may keep them in a Sieve script.
     /// Other accounts' replies come with each sync.
     pub async fn check_auto_reply(&self, account_id: i64) -> Result<Option<AutoReply>> {
+        self.credentials.ask_again();
         let config = self
             .db
             .read(move |conn| repo::accounts::get_config(conn, account_id))
@@ -63,6 +64,7 @@ impl Core {
         allowed: Option<AutoReplyQuestion>,
         open_url: impl FnOnce(String) -> std::result::Result<(), String> + Send,
     ) -> Result<AutoReplySaved> {
+        self.credentials.ask_again();
         let (account, config, granted) = self
             .db
             .read(move |conn| {
@@ -125,13 +127,9 @@ impl Core {
                 }
             }
             Provider::Generic if account.mail_protocol == MailProtocol::Jmap => {
-                let secret = credentials::load_async(
-                    self.credentials.clone(),
-                    account_id,
-                    credentials::Slot::Password,
-                )
-                .await?;
-                let connected = crate::jmap::client::connect(&config, &secret).await?;
+                let connected =
+                    crate::jmap::client::connect_signed_in(&self.db, &self.credentials, &config)
+                        .await?;
                 // A server that runs Sieve scripts keeps them in the app's
                 // script, as over ManageSieve.
                 if let Some(mut scripts) = crate::jmap::sieve::replies(&connected) {
@@ -212,11 +210,15 @@ impl Core {
         if !scopes.contains(&oauth::providers::GMAIL_SETTINGS_SCOPE) {
             scopes.push(oauth::providers::GMAIL_SETTINGS_SCOPE);
         }
+        let login_hint = self
+            .tokens
+            .google_login_hint(account.id, &account.email)
+            .await;
         let outcome = tokio::select! {
             r = oauth::flow::authorize_with_broker(
                 Provider::Gmail,
                 &scopes,
-                Some(&account.email),
+                Some(&login_hint),
                 self.oauth_redirects.clone(),
                 open_url,
             ) => r?,

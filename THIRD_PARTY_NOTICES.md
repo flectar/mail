@@ -9,7 +9,13 @@ authors.
 Slint 1.19 is copyright © SixtyFPS GmbH and Slint contributors. Flectar Mail
 uses Slint under the `GPL-3.0-only` option offered by the Slint crates. The
 license text is in [`LICENSES/GPL-3.0-only.txt`](LICENSES/GPL-3.0-only.txt), and
-the upstream source is <https://github.com/slint-ui/slint>. The locally patched
+the upstream source is <https://github.com/slint-ui/slint>. The iPhone and iPad
+app uses Slint under the `LicenseRef-Slint-Royalty-free-2.0` option instead,
+the Slint Royalty-free Desktop, Mobile, and Web Applications License, because
+the GPL doesn't allow the terms of Apple's App Store. Its text is in
+[`LICENSES/LicenseRef-Slint-Royalty-free-2.0.md`](LICENSES/LicenseRef-Slint-Royalty-free-2.0.md),
+and [`LICENSING.md`](LICENSING.md#additional-permissions) gives the permission
+that combines it with Flectar Mail's code. The locally patched
 `i-slint-backend-winit` 1.19.1 crate retains its upstream license texts in
 [`crates/i-slint-backend-winit/LICENSES`](crates/i-slint-backend-winit/LICENSES).
 Its Wayland file drop patch, source checksum, and removal condition are
@@ -17,17 +23,26 @@ documented in [`patches/slint-winit/README.md`](patches/slint-winit/README.md).
 The locally patched `i-slint-backend-android-activity` 1.19.1 crate likewise
 retains its upstream license texts in
 [`crates/i-slint-backend-android-activity/LICENSES`](crates/i-slint-backend-android-activity/LICENSES),
-and its patch, Back as a close request, is documented in
+and its patches for Back, read-only text menus, touches outside popups,
+text composition and keyboard event ordering are documented in
 [`patches/slint-android-activity/README.md`](patches/slint-android-activity/README.md).
 The locally patched `i-slint-renderer-software` 1.19.1 crate retains its
 upstream license texts in
 [`crates/i-slint-renderer-software/LICENSES`](crates/i-slint-renderer-software/LICENSES),
-and its local patch is documented in
+and its local patches are documented in
 [`patches/slint-renderer-software/README.md`](patches/slint-renderer-software/README.md).
 The locally patched `i-slint-core` 1.19.1 crate retains its upstream license
 texts in [`crates/i-slint-core/LICENSES`](crates/i-slint-core/LICENSES), and its
 local patches are documented in
 [`patches/slint-core/README.md`](patches/slint-core/README.md).
+The locally patched `i-slint-compiler` and `slint` 1.19.1 crates retain their
+upstream license texts in
+[`crates/i-slint-compiler/LICENSES`](crates/i-slint-compiler/LICENSES) and
+[`crates/slint/LICENSES`](crates/slint/LICENSES). The locally patched `vtable`
+0.5.1 crate, used under its `MIT` option, retains its license texts in
+[`crates/vtable/LICENSES`](crates/vtable/LICENSES). The patches of all three
+are documented in
+[`patches/slint-compiler/README.md`](patches/slint-compiler/README.md).
 
 ## Vello
 
@@ -39,6 +54,16 @@ crate retains its license texts in
 source is <https://github.com/linebender/vello>. Its bitmap strike fix, source
 checksum, and removal condition are documented in
 [`patches/vello/README.md`](patches/vello/README.md).
+
+## winit
+
+Slint's winit backend opens and drives windows through the locally patched
+`winit` 0.30.13 crate, copyright © the winit contributors and used under the
+Apache-2.0 license, whose text it retains in
+[`crates/winit/LICENSE`](crates/winit/LICENSE). The upstream source is
+<https://github.com/rust-windowing/winit>. The source checksum, the patches, and
+their removal conditions are documented in
+[`patches/winit/README.md`](patches/winit/README.md).
 
 ## smithay-clipboard
 
@@ -59,8 +84,8 @@ retains its license texts in
 [`crates/jmap-client/LICENSE-MIT`](crates/jmap-client/LICENSE-MIT) and
 [`crates/jmap-client/LICENSE-APACHE`](crates/jmap-client/LICENSE-APACHE). The
 upstream source is <https://github.com/stalwartlabs/jmap-client>. Its proxy,
-TLS, compression, null removal and crypto library patches, source checksum,
-and removal condition are documented in
+TLS, compression, null removal, crypto library and capability patches, source
+checksum, and removal condition are documented in
 [`patches/jmap-client/README.md`](patches/jmap-client/README.md).
 
 ## web_atoms
@@ -101,7 +126,7 @@ crate, which finds and matches fonts. It is copyright © the Parley Authors and,
 like Parley, used under the Apache-2.0 option, whose text it retains in
 [`crates/fontique/LICENSE-APACHE`](crates/fontique/LICENSE-APACHE). The upstream
 source is <https://github.com/linebender/parley>. The source checksum, the
-patch, and its removal condition are documented in
+patches, and their removal conditions are documented in
 [`patches/fontique/README.md`](patches/fontique/README.md).
 
 ## Candle
@@ -134,6 +159,46 @@ notices and license texts; the Apache-2.0 license is also included in
 | percent-encoding | 2.3.2 | [servo/rust-url](https://github.com/servo/rust-url/) | Fragment and mailto decoding |
 | base64 | 0.22.1 | [marshallpierce/rust-base64](https://github.com/marshallpierce/rust-base64) | Export CSP hash encoding |
 | jpeg-decoder | 0.3.2 | [image-rs/jpeg-decoder](https://github.com/image-rs/jpeg-decoder) | Bounded native JPEG downsampling for email images |
+
+## OpenHarmony local agent dependencies
+
+On OpenHarmony, Flectar Mail serves the local AI agent endpoint over MCP's
+Streamable HTTP transport with the published `rmcp` 3.10.0 crate
+(Apache-2.0) and its dependencies (MIT, Apache-2.0 or dual MIT/Apache-2.0),
+including `async-trait`, `bytes`, `http`, `http-body-util`, `hyper`,
+`hyper-util`, `httpdate`, `rand`, `sse-stream`, `tokio-stream`, `tokio-util`
+and `tower`. The resolved versions are pinned in `Cargo.lock`,
+`platform/ohos/Cargo.lock`, `platform/android/Cargo.lock` and
+`packaging/flatpak/cargo-sources.json`. Their source distributions retain the
+authors' copyright notices and license texts.
+
+## Spell checking
+
+On Linux and OpenHarmony, Flectar Mail checks spelling with the locally patched
+`spellbook` 0.4.2 crate, used under the MPL-2.0 license, whose text it retains in
+[`crates/spellbook/LICENSE`](crates/spellbook/LICENSE) and packages include as
+[`LICENSES/Spellbook-MPL-2.0.txt`](LICENSES/Spellbook-MPL-2.0.txt). The
+upstream source is <https://github.com/helix-editor/spellbook>. Its word index
+patch, source checksum, and verification are documented in
+[`patches/spellbook/README.md`](patches/spellbook/README.md).
+
+OpenHarmony has no system spell checker for apps, so packages for it bundle an
+American English Hunspell dictionary, kept unmodified in
+[`resources/spelling/en_US`](resources/spelling/en_US/README.md) with the
+checksums that pin it. Every package includes its terms:
+
+| Files | Source | License |
+| --- | --- | --- |
+| `resources/spelling/en_US` | en_US Hunspell dictionary 2020.12.07 from SCOWL, copyright © 2000-2018 Kevin Atkinson, with parts by Geoff Kuenning (the Ispell affix file) and Princeton University (WordNet 1.6), from [LibreOffice dictionaries `208a9fd80b2a182fe20f224cd615119c6323ae2e`](https://github.com/LibreOffice/dictionaries/tree/208a9fd80b2a182fe20f224cd615119c6323ae2e/en) | The terms in its upstream `README_en_US.txt`, packaged as [`LICENSES/en_US-dictionary-SCOWL.txt`](LICENSES/en_US-dictionary-SCOWL.txt) |
+
+Tests and benchmarks read the Hunspell dictionaries in
+`crates/spellbook/vendor`, which no package includes. Their provenance notes
+are kept with them:
+
+| Files | Source | Licenses |
+| --- | --- | --- |
+| `crates/spellbook/vendor/en_US` | en_US Hunspell dictionary 2017.08.24, from [LibreOffice dictionaries `6feecdc45bb14d46b4273f2cf6c0e3491cbee276`](https://github.com/LibreOffice/dictionaries/tree/6feecdc45bb14d46b4273f2cf6c0e3491cbee276/en) | The terms in that release's [`README_en_US.txt`](https://github.com/LibreOffice/dictionaries/blob/6feecdc45bb14d46b4273f2cf6c0e3491cbee276/en/README_en_US.txt), the same as above. The `license.txt` (GPL 2.0) and `WordNet_license.txt` beside the files cover other parts of LibreOffice's English extension. |
+| `crates/spellbook/vendor/fr_FR` | Dictionnaires orthographiques français 7.0, Olivier R., [Grammalecte](https://grammalecte.net/) | MPL-2.0 ([`license.txt`](crates/spellbook/vendor/fr_FR/license.txt)) |
 
 ## PDF preview
 
@@ -199,6 +264,23 @@ under the ISC License, with Feather-derived icons covered by the MIT License.
 Both notices are retained in `ui/icons/lucide/LICENSE`. Source mappings are
 recorded in `ui/icons/lucide/sources.json` and `ui/icons/lucide/solid_recipes.py`.
 
+## Fluent UI System Icons
+
+The icons of the Windows-style look in `ui/icons/fluent` are Microsoft's
+[Fluent UI System Icons](https://github.com/microsoft/fluentui-system-icons),
+unchanged from `@fluentui/svg-icons` 1.1.348 and licensed under the MIT
+License. The notice is retained in `ui/icons/fluent/LICENSE`, and
+`ui/icons/fluent/sources.json` records which Fluent file each one is.
+
+## Material Symbols
+
+The icons of the Material-style look in `ui/icons/material` are Google's
+[Material Symbols](https://github.com/google/material-design-icons),
+unchanged from that repository at commit
+`10ecc14790612ca8fd164e3f4ffe9c16fc50d5b7` and licensed under the Apache
+License 2.0. The license is retained in `ui/icons/material/LICENSE`, and
+`ui/icons/material/sources.json` records which Material file each one is.
+
 ## Google Sans Flex
 
 The bundled Google Sans Flex font is distributed under the SIL Open Font
@@ -219,6 +301,12 @@ Renderer regression tests also use a subset of Noto Color Emoji under SIL OFL
 1.1. Its license and reproduction instructions are retained in
 [`resources/test-fonts`](resources/test-fonts).
 
+## Noto Sans SC
+
+The iPhone and iPad app includes the Noto Sans SC font, which is distributed
+under the SIL Open Font License 1.1. Its license, provenance, and checksum are
+retained in [`resources/fonts/noto-sans-sc`](resources/fonts/noto-sans-sc).
+
 ## Android instrumentation tests
 
 Device tests use AndroidX Test Runner 1.7.0 and AndroidX Test JUnit 1.3.0
@@ -226,6 +314,14 @@ from [android/android-test](https://github.com/android/android-test), under
 Apache-2.0. The license text is included in
 [`LICENSES/Apache-2.0.txt`](LICENSES/Apache-2.0.txt). These dependencies are
 included only in the test APK, not the application APK.
+
+## Mail providers
+
+The [provider icons](ui/icons/brand/README.md) identify services that
+Flectar Mail can connect to. Third-party names and marks belong to their
+respective owners. Their appearance does not imply affiliation or endorsement.
+Zoho and Zoho Mail are trademarks of Zoho Corporation Private Limited and/or
+its affiliates.
 
 ## Screenshot examples
 

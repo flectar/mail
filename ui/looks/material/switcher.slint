@@ -1,0 +1,24 @@
+// The slot around the workspaces in the Material-style look
+// (docs/design-system.md, Looks): nothing of its own. A look that shows the
+// destinations in a place of its own draws them here, over the workspaces,
+// from what the window says: the open destination, the destinations' names,
+// and whether the open workspace's sidebar shows. This look has them in the
+// rail, so the slot is gone from what it builds.
+export component SwitcherSlot inherits Rectangle {
+    in property <bool> compact;
+    // The width the workspaces and the rail have together.
+    in property <length> full-width;
+    in property <string> active-view;
+    // The window knows whether the open workspace's sidebar shows, and it does.
+    in property <bool> sidebar-known;
+    in property <bool> sidebar-shown;
+    in property <string> mail-name;
+    in property <string> calendar-name;
+    in property <string> files-name;
+    in property <string> contacts-name;
+    in property <string> settings-name;
+    callback select-view(string);
+    callback open-settings();
+
+    @children
+}

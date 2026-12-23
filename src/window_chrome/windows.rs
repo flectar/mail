@@ -158,6 +158,8 @@ pub(super) fn rearm() {
         if !state.hwnd.get().is_null() || !state.hook.get().is_null() {
             return;
         }
+        #[cfg(system_material)]
+        crate::look::windows::window_expected();
         state.recreating.set(true);
         // SAFETY: a thread-local CBT hook on the UI thread, removed once the
         // recreated window has been subclassed.
@@ -309,7 +311,17 @@ unsafe extern "system" fn subclass_proc(
         }
     }
     // SAFETY: forwarding to winit's window procedure.
-    unsafe { DefSubclassProc(hwnd, message, wparam, lparam) }
+    let result = unsafe { DefSubclassProc(hwnd, message, wparam, lparam) };
+    // winit sets the window's material as it handles the first of these and
+    // its dark mode as it handles the second, so the look's come after. The
+    // second also tells of a contrast theme.
+    #[cfg(system_material)]
+    if message == WM_CREATE {
+        crate::look::windows::window_created(hwnd);
+    } else if message == WM_SETTINGCHANGE {
+        crate::look::windows::settings_changed(hwnd);
+    }
+    result
 }
 
 /// Show the unread count on the main window's taskbar button, and keep it

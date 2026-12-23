@@ -62,6 +62,9 @@ pub(crate) struct Server<'a> {
     pub(crate) security: ConnectionSecurity,
     /// Additional trusted certificates of the account, as PEM.
     pub(crate) trusted_certificate_pem: &'a str,
+    /// The account trusts a certificate issued for other names for one of
+    /// its mail servers on this host, which doesn't cover this server.
+    pub(crate) host_has_exception: bool,
     /// The account's server timeout, which stretches every wait (#252).
     pub(crate) timeout: Duration,
 }
@@ -169,11 +172,20 @@ impl Session {
     }
 
     async fn start(server: &Server<'_>) -> Result<Self> {
-        let connector = net::tls::connector(server.trusted_certificate_pem)
-            .map_err(|error| Error::Tls(error.to_string()))?;
+        // The account's certificate exceptions and the servers it allows
+        // older encryption are for its mail servers, and the ManageSieve
+        // server is none of them.
+        let connector = net::tls::connector(
+            server.trusted_certificate_pem,
+            &[],
+            &[],
+            server.host,
+            server.port,
+        )
+        .map_err(|error| Error::Tls(error.to_string()))?;
         let tcp = net::proxy::connect_for(server.owner, "sieve", server.host, server.port).await?;
         let stream = match server.security {
-            ConnectionSecurity::Tls => tls_handshake(&connector, tcp, server.host).await?,
+            ConnectionSecurity::Tls => tls_handshake(&connector, tcp, server).await?,
             ConnectionSecurity::Starttls | ConnectionSecurity::None => MailStream::Plain(tcp),
         };
         let mut session = Self {
@@ -186,14 +198,14 @@ impl Session {
             if !session.capabilities.starttls {
                 return Err(Error::NoSignIn);
             }
-            session = session.start_tls(&connector, server.host).await?;
+            session = session.start_tls(&connector, server).await?;
         }
         Ok(session)
     }
 
     /// Upgrades the connection before anything else is sent, and reads the
     /// capabilities again, as the server sends them anew (section 2.2).
-    async fn start_tls(mut self, connector: &TlsConnector, host: &str) -> Result<Self> {
+    async fn start_tls(mut self, connector: &TlsConnector, server: &Server<'_>) -> Result<Self> {
         self.send("STARTTLS").await?;
         self.finish("STARTTLS").await?;
         // Bytes before the handshake could have been injected by an attacker.
@@ -208,7 +220,7 @@ impl Session {
             ));
         };
         let mut session = Self {
-            stream: BufReader::new(tls_handshake(connector, tcp, host).await?),
+            stream: BufReader::new(tls_handshake(connector, tcp, server).await?),
             capabilities: Capabilities::default(),
             timeout: self.timeout,
         };
@@ -548,11 +560,26 @@ fn warnings(done: Done) -> Option<String> {
         .filter(|text| !text.is_empty())
 }
 
-async fn tls_handshake(connector: &TlsConnector, tcp: TcpStream, host: &str) -> Result<MailStream> {
-    let tls = net::tls::handshake(connector, tcp, host)
+async fn tls_handshake(
+    connector: &TlsConnector,
+    tcp: TcpStream,
+    server: &Server<'_>,
+) -> Result<MailStream> {
+    let tls = net::tls::handshake(connector, tcp, server.host)
         .await
-        .map_err(|error| Error::Tls(format!("{error}. {}", net::tls::handshake_advice(&error))))?;
+        .map_err(|error| Error::Tls(format!("{error}. {}", advice(&error, server))))?;
     Ok(MailStream::Tls(Box::new(tls)))
+}
+
+/// What the user can do about a failed handshake with `server`. Changing
+/// the server name would break the account's mail servers when the account
+/// trusts their certificate despite its names.
+fn advice(error: &std::io::Error, server: &Server<'_>) -> &'static str {
+    if server.host_has_exception && net::tls::name_mismatch(error).is_some() {
+        "The certificate this account trusts for its mail servers doesn't cover its ManageSieve server yet."
+    } else {
+        net::tls::handshake_advice(error)
+    }
 }
 
 #[cfg(test)]

@@ -3,6 +3,8 @@ import { AppTheme, LayoutMetrics } from "../design-system.slint";
 import { Button } from "../components/button.slint";
 import { TypeScale } from "../typography.slint";
 import { Unsubscribe } from "../unsubscribe.slint";
+import { DialogBack } from "../dialog-back.slint";
+import { Icons } from "../look.slint";
 
 // Asks before leaving a mailing list, as RFC 2369 and RFC 8058 want, says
 // how it went, and then offers to clear the list's mail out of the inbox
@@ -44,6 +46,9 @@ export component UnsubscribeDialog inherits Rectangle {
             Unsubscribe.close();
         }
     }
+    // Android's back and a mouse's back button close it as Escape does.
+    private property <int> back-presses: DialogBack.presses;
+    changed back-presses => { root.cancel(); }
 
     changed visible => {
         if self.visible {
@@ -97,7 +102,7 @@ export component UnsubscribeDialog inherits Rectangle {
                             y: 11px;
                             width: 20px;
                             height: 20px;
-                            source: @image-url("../icons/lucide/outline/mail-x.svg");
+                            source: Icons.mail-x;
                             colorize: AppTheme.accent;
                             image-fit: contain;
                             accessible-role: none;
@@ -152,11 +157,12 @@ export component UnsubscribeDialog inherits Rectangle {
                 Rectangle { vertical-stretch: 1; }
 
                 // Wide panels put the buttons in a row, the main one last;
-                // narrow ones stack them, the main one first.
-                if root.asking || Unsubscribe.stage == "website" : GridLayout {
+                // narrow ones stack them, the main one first. Each keeps its
+                // order for Tab and screen readers too.
+                if (root.asking || Unsubscribe.stage == "website") && !root.narrow : GridLayout {
                     spacing: 8px;
                     Button {
-                        row: root.narrow ? (root.emailed && root.asking ? 2 : 1) : 0;
+                        row: 0;
                         col: 0;
                         height: LayoutMetrics.medium-control-height;
                         enabled: !root.working;
@@ -164,8 +170,8 @@ export component UnsubscribeDialog inherits Rectangle {
                         clicked => { Unsubscribe.close(); }
                     }
                     if root.emailed && root.asking : Button {
-                        row: root.narrow ? 1 : 0;
-                        col: root.narrow ? 0 : 1;
+                        row: 0;
+                        col: 1;
                         height: LayoutMetrics.medium-control-height;
                         enabled: !root.working;
                         text: @tr("Review email");
@@ -173,7 +179,7 @@ export component UnsubscribeDialog inherits Rectangle {
                     }
                     Button {
                         row: 0;
-                        col: root.narrow ? 0 : (root.emailed && root.asking ? 2 : 1);
+                        col: root.emailed && root.asking ? 2 : 1;
                         height: LayoutMetrics.medium-control-height;
                         primary: true;
                         enabled: !root.working;
@@ -183,29 +189,72 @@ export component UnsubscribeDialog inherits Rectangle {
                         clicked => { Unsubscribe.confirm(); }
                     }
                 }
-                if root.cleaning : GridLayout {
+                if (root.asking || Unsubscribe.stage == "website") && root.narrow : VerticalLayout {
                     spacing: 8px;
                     Button {
-                        row: root.narrow ? 2 : 0;
+                        height: LayoutMetrics.medium-control-height;
+                        primary: true;
+                        enabled: !root.working;
+                        text: root.working ? @tr("Unsubscribing…")
+                            : Unsubscribe.kind == "website" || Unsubscribe.stage == "website" ? @tr("Open website")
+                            : @tr("Unsubscribe");
+                        clicked => { Unsubscribe.confirm(); }
+                    }
+                    if root.emailed && root.asking : Button {
+                        height: LayoutMetrics.medium-control-height;
+                        enabled: !root.working;
+                        text: @tr("Review email");
+                        clicked => { Unsubscribe.review(); }
+                    }
+                    Button {
+                        height: LayoutMetrics.medium-control-height;
+                        enabled: !root.working;
+                        text: @tr("Cancel");
+                        clicked => { Unsubscribe.close(); }
+                    }
+                }
+                if root.cleaning && !root.narrow : GridLayout {
+                    spacing: 8px;
+                    Button {
+                        row: 0;
                         col: 0;
                         height: LayoutMetrics.medium-control-height;
                         text: @tr("Keep them");
                         clicked => { Unsubscribe.close(); }
                     }
                     Button {
-                        row: root.narrow ? 1 : 0;
-                        col: root.narrow ? 0 : 1;
+                        row: 0;
+                        col: 1;
                         height: LayoutMetrics.medium-control-height;
                         text: @tr("Move to trash");
                         clicked => { Unsubscribe.clean-up("trash"); }
                     }
                     Button {
                         row: 0;
-                        col: root.narrow ? 0 : 2;
+                        col: 2;
                         height: LayoutMetrics.medium-control-height;
                         primary: true;
                         text: @tr("Archive");
                         clicked => { Unsubscribe.clean-up("archive"); }
+                    }
+                }
+                if root.cleaning && root.narrow : VerticalLayout {
+                    spacing: 8px;
+                    Button {
+                        height: LayoutMetrics.medium-control-height;
+                        primary: true;
+                        text: @tr("Archive");
+                        clicked => { Unsubscribe.clean-up("archive"); }
+                    }
+                    Button {
+                        height: LayoutMetrics.medium-control-height;
+                        text: @tr("Move to trash");
+                        clicked => { Unsubscribe.clean-up("trash"); }
+                    }
+                    Button {
+                        height: LayoutMetrics.medium-control-height;
+                        text: @tr("Keep them");
+                        clicked => { Unsubscribe.close(); }
                     }
                 }
                 if Unsubscribe.stage == "error" : HorizontalBox {

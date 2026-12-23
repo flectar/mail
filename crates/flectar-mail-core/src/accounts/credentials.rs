@@ -8,10 +8,12 @@ use crate::error::{CoreError, Result};
 use std::borrow::Cow;
 use std::sync::Arc;
 
+#[cfg(any(test, debug_assertions))]
+mod development_file;
+#[cfg(any(test, debug_assertions))]
+pub use development_file::DevelopmentFileCredentialStore;
 #[cfg(desktop)]
 mod system;
-#[cfg(all(desktop, any(test, debug_assertions)))]
-pub use system::DevelopmentFileCredentialStore;
 #[cfg(desktop)]
 pub use system::SystemCredentialStore;
 #[cfg(desktop)]
@@ -20,6 +22,12 @@ mod migrating;
 mod sealed_file;
 #[cfg(desktop)]
 pub use migrating::MigratingCredentialStore;
+#[cfg(desktop)]
+mod portal;
+#[cfg(desktop)]
+mod prompts;
+#[cfg(desktop)]
+pub use portal::{PortalCredentialStore, PortalSecret};
 #[cfg(desktop)]
 pub use sealed_file::SealedFileCredentialStore;
 
@@ -112,9 +120,15 @@ pub trait CredentialStore: Send + Sync {
     /// [`Slot::CaldavPassword`] with its connection first.
     fn delete_all(&self, account_id: i64) -> Result<()>;
 
+    /// The user did something that needs a credential, so a prompt they
+    /// dismissed may come up again. Until then a keyring they left closed fails
+    /// each call without asking. Never waits for a prompt that is open.
+    fn ask_again(&self) {}
+
     /// Verify that this backend can complete a write/read/delete cycle before
     /// an external OAuth grant or a remote account check begins.
     fn check_available(&self) -> Result<()> {
+        self.ask_again();
         static PROBE_LOCK: std::sync::OnceLock<std::sync::Mutex<()>> = std::sync::OnceLock::new();
         let _guard = PROBE_LOCK
             .get_or_init(|| std::sync::Mutex::new(()))
@@ -227,9 +241,14 @@ pub async fn check_available_async(store: CredentialStoreHandle) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
+    /// The credentials, and how often it was told that the user needs one.
     #[derive(Default)]
-    struct MemoryStore(std::sync::Mutex<std::collections::HashMap<(i64, Slot), String>>);
+    struct MemoryStore(
+        std::sync::Mutex<std::collections::HashMap<(i64, Slot), String>>,
+        AtomicUsize,
+    );
 
     impl CredentialStore for MemoryStore {
         fn store(&self, account_id: i64, slot: Slot, secret: &str) -> Result<()> {
@@ -261,6 +280,44 @@ mod tests {
                 .retain(|(id, _), _| *id != account_id);
             Ok(())
         }
+
+        fn ask_again(&self) {
+            self.1.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    /// What the app also does by itself must not bring back a keyring prompt
+    /// that the user dismissed (#1349).
+    #[tokio::test]
+    async fn only_what_the_user_asks_for_asks_again() {
+        let directory = tempfile::tempdir().unwrap();
+        let memory = Arc::new(MemoryStore::default());
+        let core = crate::Core::start_mail_ui_with_credentials(
+            crate::config::Paths::for_tests(directory.path()),
+            memory.clone(),
+        )
+        .await
+        .unwrap();
+        let asked = || memory.1.swap(0, Ordering::Relaxed);
+        assert_eq!(asked(), 0, "a start");
+        // The reader fetches the pictures of a message, and an opened folder
+        // is checked for new mail.
+        let _ = core.get_attachment(1).await;
+        let _ = core.check_folder(1).await;
+        assert_eq!(asked(), 0);
+
+        let _ = core.sync_accounts(None).await;
+        assert_eq!(asked(), 1, "a check for mail");
+        core.sync_calendars_now().await;
+        assert_eq!(asked(), 1, "a check of the calendars");
+        core.sync_contacts_now().await;
+        assert_eq!(asked(), 1, "a check of the contacts");
+        let _ = core.send_now(1).await;
+        assert_eq!(asked(), 1, "a send");
+        let _ = check_available_async(memory.clone()).await;
+        assert_eq!(asked(), 1, "a sign-in");
+        core.ask_for_credentials_again();
+        assert_eq!(asked(), 1, "an attachment the user opened");
     }
 
     #[tokio::test]

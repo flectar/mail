@@ -10,6 +10,7 @@ use std::rc::Rc;
 
 slint::slint! {
     #[edition = "1.19"]
+    #[library_path(look) = "ui/looks/flectar"]
     import { LayoutMetrics } from "../ui/design-system.slint";
     export { LayoutMetrics }
     export component CornersHarness inherits Window {

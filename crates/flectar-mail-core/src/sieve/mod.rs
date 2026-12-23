@@ -20,6 +20,7 @@ use crate::models::{
     ServerRulesState, now_ms,
 };
 use crate::sync::engine::SyncCtx;
+use crate::waiting::large_step;
 use managesieve::{Error, Script, Server, Session};
 use rules::Section;
 use std::collections::HashSet;
@@ -51,6 +52,10 @@ pub(crate) fn server(config: &AccountConfig) -> Server<'_> {
             ConnectionSecurity::Tls | ConnectionSecurity::Starttls => ConnectionSecurity::Starttls,
         },
         trusted_certificate_pem: &connection.trusted_certificate_pem,
+        host_has_exception: connection
+            .certificate_exceptions
+            .iter()
+            .any(|exception| exception.host.eq_ignore_ascii_case(&config.incoming_host)),
         timeout: connection.server_timeout(),
     }
 }
@@ -536,7 +541,7 @@ impl Runs {
 pub(crate) async fn watch(ctx: SyncCtx, config: AccountConfig) {
     tokio::time::sleep(FIRST_READ_AFTER).await;
     loop {
-        let wait = match read_back(&ctx, &config).await {
+        let wait = match large_step(read_back(&ctx, &config)).await {
             Ok(true) => READ_EVERY,
             Ok(false) => ASK_AGAIN_AFTER,
             Err(error @ CoreError::Auth(_)) => {

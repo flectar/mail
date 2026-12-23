@@ -61,6 +61,20 @@ pub(super) fn clock(id: &str) -> Result<jiff::tz::TimeZone> {
     jiff::tz::db().get(name).map_err(|_| unsupported(id))
 }
 
+/// The IANA name that CLDR gives a Windows time zone identifier: the
+/// representative of territory 001, the first name on its row.
+pub(crate) fn iana_name(windows: &str) -> Option<&'static str> {
+    rows()
+        .find(|(name, _)| name.eq_ignore_ascii_case(windows))
+        .and_then(|(_, names)| names.split_whitespace().next())
+}
+
+/// The representative IANA name of every Windows time zone, in CLDR's
+/// order: one name for each set of clocks that Windows tells apart.
+pub(crate) fn representatives() -> impl Iterator<Item = &'static str> {
+    rows().filter_map(|(_, names)| names.split_whitespace().next())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

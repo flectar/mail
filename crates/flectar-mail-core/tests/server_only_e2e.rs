@@ -2,6 +2,8 @@
 //! keeps, counted against a local Dovecot (see dovecot_e2e.rs).
 //!
 //! Gated: runs only when FLECTAR_MAIL_TEST_IMAP=1.
+#[path = "support/core.rs"]
+mod test_core;
 
 use chrono::{Duration as Days, Utc};
 use flectar_mail_core::Core;
@@ -89,11 +91,6 @@ async fn older_unread_mail_is_counted_as_only_on_the_server() {
     }
     // SAFETY: single-threaded test setup, before any threads read the env.
     unsafe { std::env::set_var("FLECTAR_MAIL_TLS_INSECURE", "1") };
-    let credentials = std::env::temp_dir().join(format!(
-        "flectar-mail-server-only-creds-{}.json",
-        std::process::id()
-    ));
-    unsafe { std::env::set_var("FLECTAR_MAIL_CREDENTIALS_INSECURE_FILE", &credentials) };
 
     // The default mail history keeps six months: one unread message is
     // older, and one more is older but read.
@@ -110,7 +107,7 @@ async fn older_unread_mail_is_counted_as_only_on_the_server() {
     deliver(&mut server, "Old receipt", Days::days(420), true).await;
 
     let directory = tempfile::tempdir().unwrap();
-    let core = Core::start(Paths::for_tests(directory.path()))
+    let core = test_core::start(Paths::for_tests(directory.path()))
         .await
         .unwrap();
     let account_id = core
@@ -126,6 +123,7 @@ async fn older_unread_mail_is_counted_as_only_on_the_server() {
             password: "pass".into(),
             mail_protocol: MailProtocol::Imap,
             jmap_url: String::new(),
+            ews_url: String::new(),
             incoming_host: "127.0.0.1".into(),
             incoming_port: 10993,
             smtp_host: "127.0.0.1".into(),

@@ -152,8 +152,14 @@ fn android_main(app: slint::android::AndroidApp) {
     if let Err(error) = motion::install(&app) {
         tracing::warn!(%error, "the system's reduce motion setting is unavailable");
     }
+    if let Err(error) = magnifier::install(&app) {
+        tracing::warn!(%error, "the native selection magnifier is unavailable");
+    }
     if let Err(error) = metered::install(&app) {
         tracing::warn!(%error, "whether the network is metered is unavailable");
+    }
+    if let Err(error) = look::install(&app) {
+        tracing::warn!(%error, "the choice of look is unavailable");
     }
     let documents =
         documents::AndroidDocuments::new(&app).expect("failed to initialize document access");
@@ -196,6 +202,10 @@ mod documents;
 
 #[cfg(target_os = "android")]
 mod launcher_icon;
+#[cfg(target_os = "android")]
+mod look;
+#[cfg(target_os = "android")]
+mod magnifier;
 #[cfg(target_os = "android")]
 mod memory;
 #[cfg(target_os = "android")]

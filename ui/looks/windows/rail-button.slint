@@ -1,0 +1,18 @@
+import { AppTheme, MotionSettings } from "../../design-system.slint";
+import { IconButton } from "../../components/controls.slint";
+
+// The button of a destination in the desktop rail in the Windows look
+// (docs/design-system.md, Looks): an IconButton with the selection indicator
+// of WinUI's NavigationView, a 3 px accent pill at its leading edge that
+// grows to 16 px on the current destination.
+export component RailButton inherits IconButton {
+    Rectangle {
+        x: 0px;
+        y: (parent.height - self.height) / 2;
+        width: 3px;
+        height: root.active ? 16px : 0px;
+        border-radius: self.width / 2;
+        background: AppTheme.accent;
+        animate height { duration: MotionSettings.movement ? 167ms : 0ms; easing: ease-out; }
+    }
+}

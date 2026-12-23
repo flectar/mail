@@ -17,6 +17,7 @@ use std::{cell::RefCell, ops::ControlFlow, rc::Rc};
 
 slint::slint! {
     #[edition = "1.19"]
+    #[library_path(look) = "ui/looks/flectar"]
     import { SettingsDialog } from "../ui/dialogs/settings-dialog.slint";
     import { AccountRow } from "../ui/models.slint";
 

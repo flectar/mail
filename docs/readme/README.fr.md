@@ -26,7 +26,7 @@
     <a href="https://discord.gg/Jk5TUhwdUx"><img src="https://img.shields.io/badge/chat-Discord-5865f2?style=flat&logo=discord&labelColor=white" alt="Discussion sur Discord"></a>
   </p>
   <p>
-    <a href="https://www.rust-lang.org/"><img src="https://img.shields.io/badge/language-Rust%201.95%2B-dea584?style=flat" alt="Langage : Rust 1.95+"></a>
+    <a href="https://www.rust-lang.org/"><img src="https://img.shields.io/badge/language-Rust%201.97%2B-dea584?style=flat" alt="Langage : Rust 1.97+"></a>
     <img src="https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux%20%7C%20Android%20%7C%20iOS-475569?style=flat" alt="Plateformes : Windows, macOS, Linux, Android, iOS">
   </p>
 </div>
@@ -38,6 +38,99 @@
 </picture>
 
 Flectar Mail est une application native et légère pour vos e-mails, calendriers et contacts. Elle est conçue pour s’ouvrir instantanément, rester réactive et n’utiliser qu’une fraction de la mémoire d’un client de messagerie classique basé sur des technologies web.
+
+## 🎨 Styles
+
+Flectar Mail a son propre style, celui de l’image ci-dessus et des autres images de cette page. Sous Omarchy, il peut suivre le thème du système, depuis **Style** dans ses [paramètres d’apparence](../features.md#appearance). À partir de la version 0.1.0-beta.2, les téléchargements pour Windows, macOS, iOS et Android contiennent aussi le style de leur propre système, dans le design de Windows 11, des systèmes d’Apple ou d’Android, chacun avec la police, les icônes et la fenêtre de ce système. **Style** permet de le choisir là aussi, et le style propre à Flectar Mail reste celui par défaut. Une compilation depuis les sources n’a qu’un style, que fixe une [option de compilation](../design-system.md#looks).
+
+<table>
+  <thead>
+    <tr>
+      <th width="50%">Style Windows</th>
+      <th width="50%">Style Material</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td width="50%">
+        <picture>
+          <source media="(prefers-color-scheme: dark)" srcset="../../resources/screenshots/looks/windows-dark.png">
+          <source media="(prefers-color-scheme: light)" srcset="../../resources/screenshots/looks/windows-light.png">
+          <img src="../../resources/screenshots/looks/windows-light.png" alt="Flectar Mail dans le style Windows, sur le Mica de Windows 11" width="100%">
+        </picture>
+      </td>
+      <td width="50%">
+        <picture>
+          <source media="(prefers-color-scheme: dark)" srcset="../../resources/screenshots/looks/material-dark.png">
+          <source media="(prefers-color-scheme: light)" srcset="../../resources/screenshots/looks/material-light.png">
+          <img src="../../resources/screenshots/looks/material-light.png" alt="Flectar Mail dans le style Material" width="100%">
+        </picture>
+      </td>
+    </tr>
+  </tbody>
+</table>
+
+<table>
+  <thead>
+    <tr>
+      <th width="50%">Style Apple</th>
+      <th width="50%">Omarchy</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td width="50%">
+        <picture>
+          <source media="(prefers-color-scheme: dark)" srcset="../../resources/screenshots/looks/apple-dark.png">
+          <source media="(prefers-color-scheme: light)" srcset="../../resources/screenshots/looks/apple-light.png">
+          <img src="../../resources/screenshots/looks/apple-light.png" alt="Flectar Mail dans le style Apple sous macOS" width="100%">
+        </picture>
+      </td>
+      <td width="50%">
+        <picture>
+          <source media="(prefers-color-scheme: dark)" srcset="../../resources/screenshots/looks/omarchy-dark.png">
+          <source media="(prefers-color-scheme: light)" srcset="../../resources/screenshots/looks/omarchy-light.png">
+          <img src="../../resources/screenshots/looks/omarchy-light.png" alt="Flectar Mail aux couleurs d’un thème Omarchy" width="100%">
+        </picture>
+      </td>
+    </tr>
+  </tbody>
+</table>
+
+<table>
+  <thead>
+    <tr>
+      <th width="33.33%">Le style propre à Flectar Mail, sur mobile</th>
+      <th width="33.33%">Style Material, sur mobile</th>
+      <th width="33.33%">Style Apple, sur mobile</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td width="33.33%">
+        <picture>
+          <source media="(prefers-color-scheme: dark)" srcset="../../resources/screenshots/mobile-dark.png">
+          <source media="(prefers-color-scheme: light)" srcset="../../resources/screenshots/mobile-light.png">
+          <img src="../../resources/screenshots/mobile-light.png" alt="Flectar Mail sur mobile dans son propre style" width="100%">
+        </picture>
+      </td>
+      <td width="33.33%">
+        <picture>
+          <source media="(prefers-color-scheme: dark)" srcset="../../resources/screenshots/looks/material-mobile-dark.png">
+          <source media="(prefers-color-scheme: light)" srcset="../../resources/screenshots/looks/material-mobile-light.png">
+          <img src="../../resources/screenshots/looks/material-mobile-light.png" alt="Flectar Mail sur mobile dans le style Material" width="100%">
+        </picture>
+      </td>
+      <td width="33.33%">
+        <picture>
+          <source media="(prefers-color-scheme: dark)" srcset="../../resources/screenshots/looks/apple-mobile-dark.png">
+          <source media="(prefers-color-scheme: light)" srcset="../../resources/screenshots/looks/apple-mobile-light.png">
+          <img src="../../resources/screenshots/looks/apple-mobile-light.png" alt="Flectar Mail sur mobile dans le style Apple" width="100%">
+        </picture>
+      </td>
+    </tr>
+  </tbody>
+</table>
 
 ## ❓ Pourquoi Flectar Mail ?
 
@@ -91,7 +184,7 @@ Mesures effectuées sur Linux avec un compte IMAP (860 messages), la boîte de r
 | [Calendrier, contacts et fichiers](../features.md#calendar-contacts-and-files) | Synchronisation CalDAV et CardDAV, fichiers JMAP et WebDAV, recherche dans les pièces jointes, fichiers hors ligne et aperçus. |
 | [Signatures et OpenPGP](../features.md#signatures-and-openpgp) | Signatures nommées, ainsi que signature et chiffrement OpenPGP/MIME sur ordinateur avec GnuPG. |
 | [Stockage et sauvegardes](../features.md#storage-and-backups) | Espace utilisé par type de données, instantanés des bases de données, sauvegardes des comptes et règles de suppression sur le serveur POP3. |
-| [Importation des comptes et des e-mails](../features.md#importing-accounts-and-mail) | Thunderbird, K-9 Mail, mbox, `.eml`, maildir, Apple Mail et archives ZIP. |
+| [Importation des comptes et des e-mails](../features.md#importing-accounts-and-mail) | Thunderbird, K-9 Mail, mbox, `.eml`, `.msg` d’Outlook, maildir, Apple Mail et archives ZIP. |
 | [Rendu HTML](../features.md#html-rendering) | Affiche le HTML des e-mails en Rust avec Blitz, sur le CPU ou le GPU. |
 
 ### Espaces de travail complet et minimaliste
@@ -335,7 +428,7 @@ Le [guide d’installation](../install.md) couvre les commandes d’installation
 | 🌍 **Traduire** | Traduisez l’application, améliorez une traduction ou relisez des textes traduits sur [Weblate](https://translate.flectar.com/) : aucune connaissance en programmation ou expérience de GitHub n’est nécessaire. Les traductions arrivent dans ce dépôt sous forme de pull requests, et les personnes qui contribuent sont créditées sur GitHub. Les traductions du README sont maintenues ici ; consultez [Contribuer aux traductions](../../CONTRIBUTING.md#translations). |
 | ♿ **Accessibilité** | Navigation au clavier, thèmes clairs et sombres et dispositions flexibles ; le travail sur l’accessibilité se poursuit. Consultez [ACCESSIBILITY.md](../../ACCESSIBILITY.md) pour les fonctions actuelles, les limites des tests et la manière de signaler un obstacle. |
 | 🔒 **Sécurité** | Signalez les vulnérabilités en privé en suivant [SECURITY.md](../../SECURITY.md), et n’en publiez pas les détails dans les signalements publics. |
-| 🌐 **Logiciel libre** | Une seule application libre, sans édition communautaire séparée, distribuée sous [GNU Affero General Public License v3](../../LICENSE). La [présentation des licences](../../LICENSING.md) en donne les détails pratiques. |
+| 🌐 **Logiciel libre** | Une seule application libre, sans édition communautaire séparée, distribuée sous [GNU Affero General Public License v3](../../LICENSE), avec des [autorisations supplémentaires](../../LICENSING.md#additional-permissions) pour l’App Store d’Apple et Slint. La [présentation des licences](../../LICENSING.md) en donne les détails pratiques. |
 | 🛠️ **Contribuer** | [CONTRIBUTING.md](../../CONTRIBUTING.md) explique comment participer au projet. |
 | 💬 **Discuter** | Posez vos questions, partagez vos idées et échangez avec l’équipe de développement et la communauté sur [Discord](https://discord.gg/Jk5TUhwdUx). |
 

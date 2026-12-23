@@ -1,6 +1,7 @@
-//! The languages the UI is in: English and each catalog in lang/. Settings'
-//! picker, the system language and everything that follows the UI language
-//! read this one list, so a catalog Weblate adds needs only its code here.
+//! The languages the UI is in: English and each catalog in lang/ that Weblate
+//! has translated. Settings' picker, the system language and everything that
+//! follows the UI language read this one list. A catalog Weblate is still
+//! translating waits in `CATALOGS_IN_PROGRESS` until it's nearly complete.
 
 use slint::{ModelRc, SharedString, VecModel};
 
@@ -9,9 +10,16 @@ use crate::translation::names;
 use crate::ui_message::{UiMessage, translated};
 
 /// The UI's languages, by their catalogs' names.
-pub(crate) const UI_LANGUAGES: [&str; 12] = [
-    "en", "da", "de", "es", "fr", "it", "ja", "nl", "pt_BR", "ru", "tr", "zh_Hans",
+pub(crate) const UI_LANGUAGES: [&str; 14] = [
+    "en", "cs", "da", "de", "es", "fr", "it", "ja", "ko", "nl", "pt_BR", "ru", "tr", "zh_Hans",
 ];
+
+/// Catalogs Weblate is still translating, which the UI doesn't offer yet, so
+/// no language is listed under its own name while it's mostly English. One
+/// moves to [`UI_LANGUAGES`] once Weblate has it nearly complete. A code can
+/// be listed before Weblate's pull request brings its catalog.
+#[cfg(test)]
+const CATALOGS_IN_PROGRESS: [&str; 3] = ["ar", "pt", "zh_Hant"];
 
 /// A stored or synced preference as one of [`UI_LANGUAGES`], or "system".
 pub(crate) fn normalized_language_preference(language: &str) -> &'static str {
@@ -39,8 +47,9 @@ pub(crate) fn bundled_language_for_locale(locale: &str) -> Option<&'static str> 
             });
             (!is_traditional).then_some("zh_Hans")
         }
-        // The one Portuguese catalog serves every region, as Firefox's
-        // language negotiation matches a requested region to another one.
+        // Brazilian Portuguese serves every region while lang/pt is in
+        // progress, as Firefox's language negotiation matches a requested
+        // region to another one.
         "pt" => Some("pt_BR"),
         language => UI_LANGUAGES.into_iter().find(|code| *code == language),
     }
@@ -119,6 +128,8 @@ mod tests {
         for (locale, expected) in [
             ("en_US", Some("en")),
             ("en-GB", Some("en")),
+            ("cs-CZ", Some("cs")),
+            ("cs_CZ.UTF-8", Some("cs")),
             ("es_MX.UTF-8", Some("es")),
             ("tr-TR", Some("tr")),
             ("ru", Some("ru")),
@@ -145,7 +156,8 @@ mod tests {
             ("zh_HK", None),
             ("zh_MO", None),
             ("zh-Hant-CN", None),
-            ("ko-KR", None),
+            ("ko-KR", Some("ko")),
+            ("pl-PL", None),
             ("C", None),
             ("POSIX", None),
             // Catalog names are not language subtags.
@@ -163,26 +175,64 @@ mod tests {
         assert_eq!(first_bundled(locales(&["uk-UA", "ru-RU", "en-US"])), "ru");
         assert_eq!(first_bundled(locales(&["en-US", "it-IT"])), "en");
         assert_eq!(first_bundled(locales(&["zh-TW", "ja-JP"])), "ja");
-        assert_eq!(first_bundled(locales(&["ko-KR"])), "en");
+        assert_eq!(first_bundled(locales(&["ko-KR"])), "ko");
+        assert_eq!(first_bundled(locales(&["pl-PL"])), "en");
         assert_eq!(first_bundled(locales(&[])), "en");
     }
 
     #[test]
-    fn every_catalog_is_a_ui_language() {
+    fn every_catalog_is_offered_or_in_progress() {
         let lang = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("lang");
-        let mut catalogs: Vec<String> = std::fs::read_dir(&lang)
+        let catalogs: Vec<String> = std::fs::read_dir(&lang)
             .unwrap()
             .map(|entry| entry.unwrap())
             .filter(|entry| entry.path().is_dir())
             .map(|entry| entry.file_name().into_string().unwrap())
             .collect();
-        catalogs.push("en".to_owned());
-        catalogs.sort();
-        let mut languages = UI_LANGUAGES.map(str::to_owned).to_vec();
-        languages.sort();
+        for catalog in &catalogs {
+            assert!(
+                UI_LANGUAGES.contains(&catalog.as_str())
+                    || CATALOGS_IN_PROGRESS.contains(&catalog.as_str()),
+                "lang/{catalog} needs its code in UI_LANGUAGES or CATALOGS_IN_PROGRESS"
+            );
+        }
+        for code in UI_LANGUAGES {
+            assert!(
+                code == "en" || catalogs.iter().any(|catalog| catalog == code),
+                "UI language {code} has no catalog in lang/"
+            );
+            assert!(
+                !CATALOGS_IN_PROGRESS.contains(&code),
+                "{code} is both offered and in progress"
+            );
+        }
+    }
+
+    /// The App Store lists the languages the iOS app declares, and iOS shows
+    /// its own parts of the app in them.
+    #[test]
+    fn ios_declares_every_ui_language() {
+        let project = std::fs::read_to_string(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("platform/ios/project.yml"),
+        )
+        .unwrap();
+        let declared: Vec<&str> = project
+            .lines()
+            .find_map(|line| line.trim().strip_prefix("CFBundleLocalizations:"))
+            .expect("platform/ios/project.yml declares CFBundleLocalizations")
+            .trim()
+            .trim_start_matches('[')
+            .trim_end_matches(']')
+            .split(',')
+            .map(str::trim)
+            .collect();
+        let languages: Vec<String> = UI_LANGUAGES
+            .iter()
+            .map(|code| code.replace('_', "-"))
+            .collect();
         assert_eq!(
-            catalogs, languages,
-            "each catalog in lang/ needs its code in UI_LANGUAGES"
+            declared, languages,
+            "CFBundleLocalizations in platform/ios/project.yml and platform/ios/Info.plist should list UI_LANGUAGES"
         );
     }
 
@@ -232,9 +282,11 @@ mod tests {
                 "Nederlands",
                 "Português",
                 "Türkçe",
+                "Čeština",
                 "Русский",
                 "日本語",
                 "简体中文",
+                "한국어",
             ]
         );
         let codes = list(app.get_language_codes());

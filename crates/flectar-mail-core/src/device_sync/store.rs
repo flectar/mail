@@ -5,6 +5,7 @@
 //! pull, merge and push, then saves the result and hands the app the
 //! changes it must take on, in one transaction.
 
+use super::collections::readable;
 use super::merge;
 use crate::error::{CoreError, Result};
 use flectar_mail_sync_client::{
@@ -386,18 +387,43 @@ pub(crate) fn has_pending(conn: &Connection, id: &RecordId) -> Result<bool> {
     )?)
 }
 
-/// Record local changes: compare the app's items with the hashes of the last
-/// check, and queue an upload for each one that changed or vanished.
-/// Whether [`track`] has anything to look at: an item that changed since
-/// the last check, or one that went.
-pub(crate) fn untracked(conn: &Connection, local: &BTreeMap<RecordId, Entry>) -> Result<bool> {
-    let hashes = load_local_hashes(conn)?;
-    Ok(local
-        .iter()
-        .any(|(id, entry)| hashes.get(id) != Some(&body_hash(entry)))
-        || hashes.keys().any(|id| !local.contains_key(id)))
+/// Whether the item is one this device never took on although the server
+/// has it, such as a preference another device set before this device's
+/// version knew it. Like a device that joins, it takes on the group's copy
+/// at the next pull, rather than putting its own over every device's.
+fn awaits_group_copy(
+    id: &RecordId,
+    entry: &Entry,
+    hashes: &BTreeMap<RecordId, [u8; 32]>,
+    mirror: &BTreeMap<RecordId, Mirrored>,
+) -> bool {
+    !hashes.contains_key(id)
+        && mirror
+            .get(id)
+            .and_then(|mirrored| mirrored.content.entry())
+            .is_some_and(|mirrored| mirrored.collection == entry.collection)
 }
 
+/// Whether [`track`] has anything to look at: an item that changed since
+/// the last check, or one that went. `mirror` is what the server has.
+pub(crate) fn untracked(
+    conn: &Connection,
+    local: &BTreeMap<RecordId, Entry>,
+    mirror: &BTreeMap<RecordId, Mirrored>,
+) -> Result<bool> {
+    let hashes = load_local_hashes(conn)?;
+    for (id, entry) in local {
+        if hashes.get(id) != Some(&body_hash(entry))
+            && (!awaits_group_copy(id, entry, &hashes, mirror) || has_pending(conn, id)?)
+        {
+            return Ok(true);
+        }
+    }
+    Ok(hashes.keys().any(|id| !local.contains_key(id)))
+}
+
+/// Record local changes: compare the app's items with the hashes of the last
+/// check, and queue an upload for each one that changed or vanished.
 pub(crate) fn track(
     conn: &Connection,
     local: &BTreeMap<RecordId, Entry>,
@@ -413,14 +439,17 @@ pub(crate) fn track(
         if hashes.get(id) == Some(&hash) {
             continue;
         }
+        if !outbox.contains_key(id) && awaits_group_copy(id, entry, &hashes, &mirror) {
+            continue;
+        }
         // A newer version wrote this record with fields this one would drop:
-        // leave it alone until this device updates.
+        // leave it alone until this device updates. A higher schema this
+        // version reads may go down again, as an account's does when it
+        // sends from now on.
         if mirror
             .get(id)
             .and_then(|mirrored| mirrored.content.entry())
-            .is_some_and(|mirrored| {
-                mirrored.collection == entry.collection && mirrored.schema > entry.schema
-            })
+            .is_some_and(|mirrored| mirrored.collection == entry.collection && !readable(mirrored))
         {
             continue;
         }
@@ -679,10 +708,7 @@ impl Store for RunStore {
                         .as_ref()
                         .filter(|base| base.collection == remote.collection)
                         .map(|base| &base.body);
-                    let mut body = merge::merge(base_body, &local.body, &remote.body, remote_newer);
-                    if remote.collection == super::collections::SCHEDULED {
-                        super::scheduled::settle(base_body, &local.body, &remote.body, &mut body);
-                    }
+                    let body = merge::body(base_body, &local, remote, remote_newer);
                     if body == remote.body {
                         self.outbox.remove(&id);
                         self.take(id, base_entry, Some(remote.clone()));
@@ -888,14 +914,18 @@ mod tests {
         let clock = Clock::new([7; 16], None);
         let id = [4u8; 16];
         let mut local = BTreeMap::from([(id, pref("carbon"))]);
-        assert!(untracked(&conn, &local).unwrap());
+        let mirror = BTreeMap::new();
+        assert!(untracked(&conn, &local, &mirror).unwrap());
         track(&conn, &local, &clock).unwrap();
-        assert!(!untracked(&conn, &local).unwrap());
+        assert!(!untracked(&conn, &local, &mirror).unwrap());
         local.insert(id, pref("snow"));
-        assert!(untracked(&conn, &local).unwrap());
+        assert!(untracked(&conn, &local, &mirror).unwrap());
         track(&conn, &local, &clock).unwrap();
         local.clear();
-        assert!(untracked(&conn, &local).unwrap(), "a deletion counts too");
+        assert!(
+            untracked(&conn, &local, &mirror).unwrap(),
+            "a deletion counts too"
+        );
     }
 
     fn stamp(ms: u64, device: u8) -> Stamp {

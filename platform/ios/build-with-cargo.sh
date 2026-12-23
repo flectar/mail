@@ -11,8 +11,18 @@ if [[ "${CONFIGURATION:-Debug}" != "Debug" ]]; then
 fi
 
 export PATH="/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:$PATH:$HOME/.cargo/bin"
-export CARGO_PROFILE_RELEASE_DEBUG="${CARGO_PROFILE_RELEASE_DEBUG:-1}"
+# Without debug info, crash reports get the names of functions but no line
+# numbers. Even line tables make the release compile swap for hours on CI's
+# 7 GB Macs, where a job is stopped at 6 hours. A Mac with more memory can ask
+# for them with CARGO_PROFILE_RELEASE_DEBUG=line-tables-only.
+export CARGO_PROFILE_RELEASE_DEBUG="${CARGO_PROFILE_RELEASE_DEBUG:-none}"
+# scripts/split-ios-symbols.sh strips the program, once the dSYM has its names.
+export CARGO_PROFILE_RELEASE_STRIP=none
 export CARGO_TARGET_DIR="${DERIVED_FILE_DIR:?}/cargo"
+
+if [[ "$profile" == release ]]; then
+  "$project_dir/scripts/split-ios-symbols.sh" check
+fi
 
 is_simulator=0
 if [[ "${PLATFORM_NAME:-}" == "iphonesimulator" || "${LLVM_TARGET_TRIPLE_SUFFIX:-}" == "-simulator" ]]; then
@@ -82,6 +92,9 @@ lipo -create -output "$framework/PDFium" "${pdfium_libraries[@]}"
 chmod 755 "$framework/PDFium"
 install_name_tool -id '@rpath/PDFium.framework/PDFium' "$framework/PDFium"
 python3 "$project_dir/scripts/write-pdfium-framework-plist.py" "$framework/Info.plist" "$is_simulator"
+# PDFium reads file metadata, an API the App Store asks a framework to give
+# its reasons for (scripts/check-ios-privacy-manifest.py).
+cp "$project_dir/platform/ios/PDFium.xcprivacy" "$framework/PrivacyInfo.xcprivacy"
 if [[ "${CODE_SIGNING_ALLOWED:-YES}" != "NO" ]]; then
   # Simulator frameworks also need an ad-hoc signature after install_name_tool.
   if [[ "$is_simulator" -eq 1 ]]; then
@@ -111,7 +124,10 @@ cp "$project_dir/resources/fonts/google-sans-flex/README.md" "$google_font_licen
 cp "$project_dir/resources/fonts/noto-emoji/OFL.txt" "$emoji_font_license_dir/OFL.txt"
 cp "$project_dir/resources/fonts/noto-emoji/README.md" "$emoji_font_license_dir/README.md"
 
-if [[ -n "${DWARF_DSYM_FOLDER_PATH:-}" && -n "${DWARF_DSYM_FILE_NAME:-}" ]]; then
+if [[ "$profile" == release ]]; then
+  "$project_dir/scripts/split-ios-symbols.sh" program "$TARGET_BUILD_DIR/$EXECUTABLE_PATH" \
+    "${DWARF_DSYM_FOLDER_PATH:?}/${DWARF_DSYM_FILE_NAME:?}"
+elif [[ -n "${DWARF_DSYM_FOLDER_PATH:-}" && -n "${DWARF_DSYM_FILE_NAME:-}" ]]; then
   mkdir -p "$DWARF_DSYM_FOLDER_PATH"
   dsymutil "$TARGET_BUILD_DIR/$EXECUTABLE_PATH" \
     -o "$DWARF_DSYM_FOLDER_PATH/$DWARF_DSYM_FILE_NAME"

@@ -154,8 +154,12 @@ pub fn open_chosen(chosen: &ChosenFile) -> Result<Source, SourceError> {
             inventory => accounts(inventory?),
         };
     }
-    // Settings never start like mail: with `From ` or a header field.
-    if crate::mail_import::scan::is_mbox(head) || crate::mail_import::scan::is_message(head) {
+    // Settings never start like mail: with `From ` or a header field, or as
+    // an Outlook message.
+    if crate::mail_import::scan::is_mbox(head)
+        || crate::mail_import::scan::is_message(head)
+        || crate::mail_import::scan::is_outlook_message(path, head)
+    {
         drop(file);
         return crate::mail_import::scan_files(std::slice::from_ref(chosen)).map(Source::Mail);
     }

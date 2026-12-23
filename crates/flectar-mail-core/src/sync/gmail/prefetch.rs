@@ -23,6 +23,7 @@ use crate::sync::engine::{
     note_limit, record_content_failure_details, reserve_background_body_bytes,
 };
 use crate::sync::pacing::Backoff;
+use crate::waiting::large_step;
 use std::time::Duration;
 use tokio::sync::{mpsc, watch};
 use tokio::time::Instant;
@@ -118,7 +119,7 @@ async fn run_at(
             }
             let _memory = reserve_background_body_bytes(message.size.max(0) as u64).await;
             last_sent = Some(Instant::now());
-            match fetch(&ctx, &config, &api, base, &message.gm_msgid).await {
+            match large_step(fetch(&ctx, &config, &api, base, &message.gm_msgid)).await {
                 Ok(thread_ids) => {
                     walk.stored += 1;
                     for thread_id in thread_ids {

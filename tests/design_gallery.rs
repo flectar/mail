@@ -11,6 +11,7 @@ use std::rc::Rc;
 
 slint::slint! {
     #[edition = "1.19"]
+    #[library_path(look) = "ui/looks/flectar"]
     export { Gallery } from "../docs/design-system/gallery.slint";
 }
 

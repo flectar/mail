@@ -4,12 +4,14 @@ use slint::platform::{
     Platform, WindowAdapter, WindowEvent,
     software_renderer::{MinimalSoftwareWindow, RepaintBufferType},
 };
-use slint::{ComponentHandle, Model, ModelRc, VecModel};
+use slint::{ComponentHandle, Model, ModelRc, Rgb8Pixel, VecModel};
 use std::{cell::Cell, rc::Rc, time::Duration};
 
 slint::slint! {
     #[edition = "1.19"]
+    #[library_path(look) = "ui/looks/flectar"]
     import { EmailRow, MailListEntry } from "../ui/models.slint";
+    export { MailListNavigation, MailNavigationTarget } from "../ui/models.slint";
     import { MailListPane } from "../ui/views/mail-list-pane.slint";
     import { MotionSettings } from "../ui/design-system.slint";
     export { TabsUi } from "../ui/components/workspace-navigation.slint";
@@ -19,10 +21,12 @@ slint::slint! {
         preferred-height: 480px;
         in-out property <[MailListEntry]> entries: [];
         in-out property <string> scope: "Unified Inbox";
+        in property <bool> behind-message;
         out property <length> offset: -pane.scroll-y;
         init => { MotionSettings.enabled = false; }
 
         pane := MailListPane {
+            visible: !root.behind-message;
             width: parent.width;
             height: parent.height;
             list_entries: root.entries;
@@ -37,6 +41,11 @@ slint::slint! {
         }
     }
 }
+
+// Compile the production resolver against this harness's generated UI types.
+#[allow(dead_code)]
+#[path = "../src/mail_navigation.rs"]
+mod mail_navigation;
 
 struct Clock {
     window: Rc<MinimalSoftwareWindow>,
@@ -77,42 +86,68 @@ fn resize(entries: &VecModel<MailListEntry>, count: i32) {
     }
 }
 
-#[test]
-fn shown_tabs_scroll_the_mail_list_back() {
-    let window = MinimalSoftwareWindow::new(RepaintBufferType::ReusedBuffer);
-    let now = Rc::new(Cell::new(Duration::ZERO));
-    slint::platform::set_platform(Box::new(Clock {
-        window: window.clone(),
-        now: now.clone(),
-    }))
-    .unwrap();
-    let ui = TabScrollHarness::new().unwrap();
-    ui.window().set_size(slint::PhysicalSize::new(400, 480));
-    ui.show().unwrap();
-    let tabs = ui.global::<TabsUi>();
-    let advance = |by: Duration| {
-        let mut pixels = vec![slint::Rgb8Pixel::default(); 400 * 480];
+struct Harness {
+    ui: TabScrollHarness,
+    window: Rc<MinimalSoftwareWindow>,
+    now: Rc<Cell<Duration>>,
+    entries: Rc<VecModel<MailListEntry>>,
+}
+
+impl Harness {
+    fn new() -> Self {
+        let window = MinimalSoftwareWindow::new(RepaintBufferType::ReusedBuffer);
+        let now = Rc::new(Cell::new(Duration::ZERO));
+        slint::platform::set_platform(Box::new(Clock {
+            window: window.clone(),
+            now: now.clone(),
+        }))
+        .unwrap();
+        let ui = TabScrollHarness::new().unwrap();
+        ui.global::<MailListNavigation>()
+            .on_target(mail_navigation::target);
+        ui.window().set_size(slint::PhysicalSize::new(400, 480));
+        ui.show().unwrap();
+        let entries = Rc::new(VecModel::<MailListEntry>::default());
+        ui.set_entries(ModelRc::from(entries.clone()));
+        Self {
+            ui,
+            window,
+            now,
+            entries,
+        }
+    }
+
+    fn advance(&self, by: Duration) {
+        let mut pixels = vec![Rgb8Pixel::default(); 400 * 480];
         for _ in 0..4 {
-            now.set(now.get() + by / 4);
+            self.now.set(self.now.get() + by / 4);
             slint::platform::update_timers_and_animations();
-            window.draw_if_needed(|renderer| {
+            self.window.draw_if_needed(|renderer| {
                 renderer.render(&mut pixels, 400);
             });
         }
-    };
-    let entries = Rc::new(VecModel::<MailListEntry>::default());
-    ui.set_entries(ModelRc::from(entries.clone()));
-    // A restore belongs to the mailbox it was saved for; the list has no
-    // search and shows all mail.
-    let restore_for = |scope: &str, offset: f32| {
+    }
+
+    /// A restore belongs to the mailbox it was saved for; the list has no
+    /// search and shows all mail.
+    fn restore(&self, offset: f32) {
+        let tabs = self.ui.global::<TabsUi>();
         tabs.set_list_restore(offset);
-        tabs.set_list_restore_view(format!("{scope}\n\nAll mail").into());
+        tabs.set_list_restore_view(format!("{}\n\nAll mail", self.ui.get_scope()).into());
         tabs.set_list_restore_request(tabs.get_list_restore_request() + 1);
-    };
-    let restore = |offset: f32| restore_for(ui.get_scope().as_str(), offset);
+    }
+}
+
+#[test]
+fn shown_tabs_scroll_the_mail_list_back() {
+    let h = Harness::new();
+    let (ui, entries) = (&h.ui, &h.entries);
+    let tabs = ui.global::<TabsUi>();
+    let advance = |by| h.advance(by);
+    let restore = |offset| h.restore(offset);
 
     // Message rows are 96px, so 50 of them reach 4800px.
-    resize(&entries, 50);
+    resize(entries, 50);
     advance(Duration::from_millis(8));
     restore(1500.0);
     advance(Duration::from_millis(8));
@@ -143,19 +178,19 @@ fn shown_tabs_scroll_the_mail_list_back() {
     assert_eq!(ui.get_offset(), 0.0);
 
     // A position past the loaded rows is reached as more rows arrive.
-    resize(&entries, 20);
+    resize(entries, 20);
     advance(Duration::from_millis(8));
     restore(3000.0);
     advance(Duration::from_millis(8));
     assert!(ui.get_offset() < 3000.0);
-    resize(&entries, 50);
+    resize(entries, 50);
     advance(Duration::from_millis(8));
     assert_eq!(ui.get_offset(), 3000.0);
 
     // Scrolling by hand ends the restore: rows that arrive later leave the
     // list where the user put it.
     advance(Duration::from_secs(1));
-    resize(&entries, 20);
+    resize(entries, 20);
     advance(Duration::from_millis(8));
     restore(3000.0);
     advance(Duration::from_millis(8));
@@ -167,7 +202,34 @@ fn shown_tabs_scroll_the_mail_list_back() {
     advance(Duration::from_millis(8));
     let scrolled = ui.get_offset();
     assert!(tabs.get_list_restore() < 0.0);
-    resize(&entries, 50);
+    resize(entries, 50);
     advance(Duration::from_millis(8));
     assert_eq!(ui.get_offset(), scrolled);
+}
+
+/// Reading on leaves the place the list had. Back at the list, keys act on the
+/// message that was read last, so it shows that one.
+#[test]
+fn a_list_restored_behind_a_message_goes_to_the_open_one() {
+    let h = Harness::new();
+    resize(&h.entries, 50);
+    let mut open = entry(40);
+    open.email.selected = true;
+    h.entries.set_row_data(39, open);
+    // Rows are 96px, so that one starts at 3744px.
+    for (behind, saved, place) in [
+        (true, 700.0, 3360.0..=3744.0),
+        (true, 3600.0, 3600.0..=3600.0),
+        (false, 700.0, 700.0..=700.0),
+    ] {
+        h.ui.set_behind_message(behind);
+        h.restore(saved);
+        h.advance(Duration::from_millis(8));
+        assert_eq!(h.ui.get_offset(), saved);
+        h.advance(Duration::from_secs(1));
+        h.ui.set_behind_message(false);
+        h.advance(Duration::from_millis(8));
+        let offset = h.ui.get_offset();
+        assert!(place.contains(&offset), "{offset} after {saved}");
+    }
 }

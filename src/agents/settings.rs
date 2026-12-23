@@ -2,6 +2,8 @@
 //! mail, which accounts and folders, how to connect an agent's app, and
 //! what agents did.
 
+#[cfg(desktop)]
+use super::shell_word;
 use crate::date_format::{self, DateStyle};
 use crate::ui_message::{AppWindowMessages, UiMessage, translated};
 use crate::{
@@ -12,6 +14,7 @@ use flectar_mail_core::{
     Core,
     models::{AgentAccess, AgentActivity, AgentOutcome, FolderInfo, roles},
 };
+#[cfg(desktop)]
 use serde_json::{Value, json};
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 use std::{cell::RefCell, collections::HashSet, rc::Rc, sync::Arc};
@@ -20,6 +23,7 @@ use tokio::runtime::Handle;
 /// The newest activity entries the page lists.
 const ACTIVITY_SHOWN: i64 = 50;
 /// The name agents' apps know the server by.
+#[cfg(desktop)]
 const SERVER_NAME: &str = "flectar-mail";
 
 thread_local! {
@@ -32,6 +36,7 @@ struct Page {
     runtime: Handle,
     /// Accounts whose folders are open for choosing.
     open_folders: RefCell<HashSet<i64>>,
+    #[cfg(desktop)]
     launch: Launch,
     open: std::cell::Cell<bool>,
 }
@@ -39,22 +44,37 @@ struct Page {
 /// Wires the page. It fills itself when shown, and its activity list follows
 /// what agents do while it's open.
 pub(crate) fn register(app: &AppWindow, state: &Rc<RefCell<InboxState>>, runtime: &Handle) {
+    // Settings leaves the page out unless it's available.
+    if !super::offered() {
+        return;
+    }
     let page = Rc::new(Page {
         app: app.as_weak(),
         state: Rc::clone(state),
         runtime: runtime.clone(),
         open_folders: RefCell::default(),
+        #[cfg(desktop)]
         launch: Launch::current(),
         open: std::cell::Cell::new(false),
     });
     let ui = app.global::<AccessUi>();
     ui.set_available(true);
-    let clients = Client::ALL
-        .iter()
-        .map(|client| SharedString::from(client.label(app)))
-        .collect::<Vec<_>>();
-    ui.set_clients(ModelRc::new(VecModel::from(clients)));
-    page.choose_client(0);
+    #[cfg(http_agents)]
+    {
+        ui.set_local_http(true);
+        ui.set_ask_to_send(false);
+        ui.set_shares_files(false);
+        page.show_http_setup();
+    }
+    #[cfg(desktop)]
+    {
+        let clients = Client::ALL
+            .iter()
+            .map(|client| SharedString::from(client.label(app)))
+            .collect::<Vec<_>>();
+        ui.set_clients(ModelRc::new(VecModel::from(clients)));
+        page.choose_client(0);
+    }
 
     let callbacks = Rc::clone(&page);
     ui.on_page_shown(move |shown| {
@@ -70,6 +90,14 @@ pub(crate) fn register(app: &AppWindow, state: &Rc<RefCell<InboxState>>, runtime
     let callbacks = Rc::clone(&page);
     ui.on_set_can_write_drafts(move |allowed| {
         callbacks.change(move |access| access.can_write_drafts = allowed);
+    });
+    let callbacks = Rc::clone(&page);
+    ui.on_set_can_attach_files(move |allowed| {
+        callbacks.change(move |access| access.can_attach_files = allowed);
+    });
+    let callbacks = Rc::clone(&page);
+    ui.on_set_can_save_attachments(move |allowed| {
+        callbacks.change(move |access| access.can_save_attachments = allowed);
     });
     let callbacks = Rc::clone(&page);
     ui.on_set_can_mark(move |allowed| {
@@ -131,10 +159,13 @@ pub(crate) fn register(app: &AppWindow, state: &Rc<RefCell<InboxState>>, runtime
             }
         });
     });
-    let callbacks = Rc::clone(&page);
-    ui.on_choose_client(move |index| callbacks.choose_client(index));
-    let callbacks = Rc::clone(&page);
-    ui.on_install(move || callbacks.install());
+    #[cfg(desktop)]
+    {
+        let callbacks = Rc::clone(&page);
+        ui.on_choose_client(move |index| callbacks.choose_client(index));
+        let callbacks = Rc::clone(&page);
+        ui.on_install(move || callbacks.install());
+    }
     let callbacks = Rc::clone(&page);
     ui.on_undo_activity(move |activity_id| {
         let (Some(app), Some(core)) = (callbacks.app.upgrade(), callbacks.core()) else {
@@ -168,6 +199,19 @@ pub(crate) fn register(app: &AppWindow, state: &Rc<RefCell<InboxState>>, runtime
                     page.refresh();
                 }
             });
+        });
+    });
+}
+
+/// Refreshes the page if it is open, after the endpoint starts or stops.
+pub(super) fn refresh_soon() {
+    let _ = slint::invoke_from_event_loop(|| {
+        PAGE.with(|slot| {
+            if let Some(page) = slot.borrow().as_ref()
+                && page.open.get()
+            {
+                page.refresh();
+            }
         });
     });
 }
@@ -251,6 +295,8 @@ impl Page {
             .collect::<Vec<_>>();
         ui.set_enabled(access.enabled);
         ui.set_can_write_drafts(access.can_write_drafts);
+        ui.set_can_attach_files(access.can_attach_files);
+        ui.set_can_save_attachments(access.can_save_attachments);
         ui.set_can_mark(access.can_mark);
         ui.set_can_move(access.can_move);
         ui.set_can_label(access.can_label);
@@ -269,8 +315,11 @@ impl Page {
             .map(|entry| activity_row(&app, entry, &accounts, &folders))
             .collect::<Vec<_>>();
         ui.set_activity(ModelRc::new(VecModel::from(entries)));
+        #[cfg(http_agents)]
+        self.show_http_setup();
     }
 
+    #[cfg(desktop)]
     fn choose_client(&self, index: i32) {
         let Some(app) = self.app.upgrade() else {
             return;
@@ -290,6 +339,33 @@ impl Page {
         });
     }
 
+    /// On OpenHarmony the app serves MCP's Streamable HTTP transport itself,
+    /// so the setup text is the loopback address while access is on. The page
+    /// draws its own localized hint. Until the server starts, at the app's
+    /// start, the page shows neither the address nor a failure.
+    #[cfg(http_agents)]
+    fn show_http_setup(&self) {
+        use super::http::{self, Endpoint};
+        let Some(app) = self.app.upgrade() else {
+            return;
+        };
+        let ui = app.global::<AccessUi>();
+        let endpoint = if ui.get_enabled() {
+            http::endpoint()
+        } else {
+            Endpoint::Closed
+        };
+        let (address, failed) = match endpoint {
+            Endpoint::Open(address) => (address, false),
+            Endpoint::Failed => (String::new(), true),
+            Endpoint::Closed => (String::new(), false),
+        };
+        ui.set_setup_failed(failed);
+        ui.set_setup_text(address.into());
+        ui.set_install_label(SharedString::new());
+    }
+
+    #[cfg(desktop)]
     fn install(&self) {
         let Some(app) = self.app.upgrade() else {
             return;
@@ -410,6 +486,7 @@ fn activity_row(
         "list_messages" => UiMessage::plain("Listed messages"),
         "search_messages" => UiMessage::plain("Searched messages"),
         "read_message" => UiMessage::plain("Read a message"),
+        "save_attachment" => UiMessage::plain("Saved an attachment"),
         "read_conversation" => UiMessage::plain("Read a conversation"),
         "search_contacts" => UiMessage::plain("Searched contacts"),
         "list_events" => UiMessage::plain("Listed calendar events"),
@@ -436,7 +513,7 @@ fn activity_row(
     }
     match entry.outcome {
         AgentOutcome::Refused => {
-            let refused = if changes_mail(&entry.tool) {
+            let refused = if changes_mail(&entry.tool) || entry.tool == "save_attachment" {
                 UiMessage::plain("Refused, outside what agents can do")
             } else {
                 UiMessage::plain("Refused, outside what agents can read")
@@ -455,6 +532,8 @@ fn activity_row(
             let messages = UiMessage::detail("{} messages", entry.items);
             detail.push(translated(app, &messages).into());
         }
+        // Like a read, it is about one message.
+        AgentOutcome::Done if entry.tool == "save_attachment" => {}
         AgentOutcome::Done if !entry.tool.starts_with("read_") => {
             let results = UiMessage::detail("{} results", entry.items);
             detail.push(translated(app, &results).into());
@@ -507,6 +586,7 @@ fn activity_time(occurred_at: i64) -> String {
 }
 
 /// How an agent's app starts the bridge, for the setup the page shows.
+#[cfg(desktop)]
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Launch {
     command: String,
@@ -514,6 +594,7 @@ struct Launch {
     env: Vec<(String, String)>,
 }
 
+#[cfg(desktop)]
 impl Launch {
     fn current() -> Self {
         if cfg!(feature = "flatpak") {
@@ -568,6 +649,7 @@ impl Launch {
 }
 
 /// The apps the page has setup for, in the order it lists them.
+#[cfg(desktop)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Client {
     ClaudeDesktop,
@@ -580,6 +662,7 @@ enum Client {
     Other,
 }
 
+#[cfg(desktop)]
 impl Client {
     const ALL: [Self; 8] = [
         Self::ClaudeDesktop,
@@ -735,6 +818,7 @@ impl Client {
 
 /// `text` as JavaScript's encodeURIComponent writes it, as the apps' link
 /// formats expect.
+#[cfg(desktop)]
 fn uri_component(text: &str) -> String {
     let mut encoded = String::new();
     for byte in text.bytes() {
@@ -747,22 +831,7 @@ fn uri_component(text: &str) -> String {
     encoded
 }
 
-/// A word for the user's shell: quoted when it needs to be.
-fn shell_word(word: &str) -> String {
-    let plain = !word.is_empty()
-        && word
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || "/._-=:@+,".contains(c));
-    if plain {
-        word.to_owned()
-    } else if cfg!(windows) {
-        // Windows paths can't hold quotes, so double quotes always do.
-        format!("\"{word}\"")
-    } else {
-        format!("'{}'", word.replace('\'', r"'\''"))
-    }
-}
-
+#[cfg(desktop)]
 fn toml_string(text: &str) -> String {
     format!("\"{}\"", text.replace('\\', "\\\\").replace('"', "\\\""))
 }
@@ -771,6 +840,7 @@ fn toml_string(text: &str) -> String {
 mod tests {
     use super::*;
 
+    #[cfg(desktop)]
     fn launch(command: &str) -> Launch {
         Launch {
             command: command.into(),
@@ -779,6 +849,7 @@ mod tests {
         }
     }
 
+    #[cfg(desktop)]
     fn flatpak() -> Launch {
         Launch {
             command: "flatpak".into(),
@@ -787,6 +858,7 @@ mod tests {
         }
     }
 
+    #[cfg(desktop)]
     #[test]
     fn links_open_each_apps_own_review() {
         let launch = launch("/opt/Flectar Mail/flectar-mail");
@@ -815,6 +887,7 @@ mod tests {
         assert_eq!(Client::Zed.install_url(&launch), None);
     }
 
+    #[cfg(desktop)]
     #[test]
     fn the_flatpak_keeps_its_runtime_directory() {
         let entry = flatpak().entry(true);
@@ -829,6 +902,7 @@ mod tests {
         );
     }
 
+    #[cfg(desktop)]
     #[test]
     fn shell_words_and_toml_strings_survive_odd_paths() {
         assert_eq!(shell_word("/usr/bin/flectar-mail"), "/usr/bin/flectar-mail");
@@ -859,6 +933,7 @@ mod tests {
             can_create_children: true,
             can_rename: true,
             can_delete: true,
+            mail_rights: Default::default(),
         }
     }
 

@@ -13,8 +13,9 @@ use chrono::{Duration, Local, TimeZone};
 use super::alarms::{AlarmKind, kind_of};
 use super::{
     CalendarParts, Component, IcsEvent, SeriesClock, TzObservance, cal_address, escape, fmt_utc,
-    fmt_utc_date, line_tzid, occurrence_component, param, param_value, parse_dt, parse_duration,
-    parse_ics, property_is, raw_parts, resolve_dt, split_prop, split_value, without_params,
+    fmt_utc_date, line_tzid, occurrence_component, own_meeting_link, param, param_value, parse_dt,
+    parse_duration, parse_ics, property_is, raw_parts, resolve_dt, split_prop, split_value,
+    without_params,
 };
 use crate::mime::rand_token;
 use crate::models::now_ms;
@@ -55,6 +56,9 @@ pub(crate) struct EventEdit<'a> {
     /// server must not send its own (RFC 6638 §7.1).
     pub client_schedules: bool,
     pub attendees: Vec<EditAttendee<'a>>,
+    /// The copy is from a calendar on Google, whose DESCRIPTION may hold
+    /// HTML whatever its PRODID says (see [`super::parse_ics_on`]).
+    pub google: bool,
 }
 
 /// One of the event's attendees.
@@ -74,7 +78,7 @@ pub(crate) fn edited(raw: &str, edit: &EventEdit<'_>) -> Option<String> {
     let mut parts = CalendarParts::parse(raw);
     let index = series_index(&parts, edit.uid)?;
     // How the event reads before the edit, to tell what it changed.
-    let before = read_alone(&parts, index)?;
+    let before = read_alone(&parts, index, edit.google)?;
     let onto = (before.all_day && !edit.all_day)
         .then(|| timed_series_zone(&parts.components[index]))
         .flatten()
@@ -115,10 +119,10 @@ pub(crate) fn edited(raw: &str, edit: &EventEdit<'_>) -> Option<String> {
 
 /// The time zone a series that was all day goes on as it gets a time of
 /// day: this device's, as for a series given its rule here (see
-/// [`super::editor::apply`]), so that its occurrences keep their time of
-/// day when clocks change, which in UTC they wouldn't. None for an event
-/// that doesn't repeat, which goes in UTC, and on a device without a known
-/// time zone.
+/// [`super::editor::apply_edited`]), so that its occurrences keep their
+/// time of day when clocks change, which in UTC they wouldn't. None for an
+/// event that doesn't repeat, which goes in UTC, and on a device without a
+/// known time zone.
 fn timed_series_zone(series: &Component) -> Option<String> {
     if !repeats(series) {
         return None;
@@ -131,7 +135,7 @@ fn timed_series_zone(series: &Component) -> Option<String> {
 /// is written into.
 pub(crate) fn has_series(raw: &str, uid: &str) -> bool {
     let parts = CalendarParts::parse(raw);
-    series_index(&parts, uid).is_some_and(|index| read_alone(&parts, index).is_some())
+    series_index(&parts, uid).is_some_and(|index| read_alone(&parts, index, false).is_some())
 }
 
 /// Whether changing the series' value type can retain its exceptions without
@@ -142,7 +146,7 @@ pub(crate) fn mode_change_preserves_exceptions(raw: &str, uid: &str, all_day: bo
     let Some(master) = series_index(&parts, uid) else {
         return false;
     };
-    let Some(before) = read_alone(&parts, master) else {
+    let Some(before) = read_alone(&parts, master, false) else {
         return false;
     };
     if before.all_day == all_day {
@@ -173,7 +177,7 @@ pub(crate) fn mode_change_preserves_exceptions(raw: &str, uid: &str, all_day: bo
         }
     }
     for (index, component) in parts.components.iter().enumerate() {
-        let Some(own) = read_alone(&parts, index)
+        let Some(own) = read_alone(&parts, index, false)
             .filter(|event| event.uid == uid && event.recurrence_id_ms.is_some())
         else {
             continue;
@@ -377,6 +381,17 @@ pub(crate) struct OccurrenceEdit<'a> {
     pub stamp_ms: i64,
 }
 
+/// [`occurrence_edited_on`] for a calendar not on Google.
+#[cfg(test)]
+pub(crate) fn occurrence_edited(
+    raw: &str,
+    uid: &str,
+    original: i64,
+    edit: &OccurrenceEdit<'_>,
+) -> Option<String> {
+    occurrence_edited_on(raw, uid, original, edit, false)
+}
+
 /// `raw`, the server's copy of the repeating event `uid`, with the occurrence
 /// `original` names (its start in the series) changed as `edit` says, in a
 /// VEVENT of its own (RFC 5545 §3.8.4.4): the one it has, or one made from
@@ -384,11 +399,14 @@ pub(crate) struct OccurrenceEdit<'a> {
 /// other occurrences stay as they were. `raw` itself when the occurrence
 /// already reads so, as after the change went up. None when the copy has no
 /// such occurrence, as when the series moved since.
-pub(crate) fn occurrence_edited(
+/// `google`: the copy is from a calendar on Google, which says how its
+/// description reads (see [`super::parse_ics_on`]).
+pub(crate) fn occurrence_edited_on(
     raw: &str,
     uid: &str,
     original: i64,
     edit: &OccurrenceEdit<'_>,
+    google: bool,
 ) -> Option<String> {
     fn text<'a>(change: Option<&'a str>, now: Option<&'a str>) -> Option<&'a str> {
         match change {
@@ -399,7 +417,7 @@ pub(crate) fn occurrence_edited(
     let mut parts = CalendarParts::parse(raw);
     let zones = parts.zones();
     let index = occurrence_at(&mut parts, &zones, raw, uid, original, edit.stamp_ms)?;
-    let before = read_alone(&parts, index)?;
+    let before = read_alone(&parts, index, google)?;
     let join_url = text(edit.join_url, before.join_url.as_deref());
     // A web page that was the meeting link stays it, as an event made here
     // keeps its meeting link there.
@@ -432,6 +450,7 @@ pub(crate) fn occurrence_edited(
         organizer: before.organizer.as_deref(),
         client_schedules: false,
         attendees: kept_attendees(&before),
+        google,
     };
     if !Changes::between(&before, &change).any() && before.ends_at_ms == ends_at {
         return Some(raw.to_string());
@@ -455,10 +474,43 @@ pub(crate) fn occurrence_edited(
 /// has it, or else as the series does. None when the copy has no such
 /// occurrence.
 pub(crate) fn occurrence_read(raw: &str, uid: &str, original: i64) -> Option<IcsEvent> {
+    occurrence_read_on(raw, uid, original, false)
+}
+
+/// [`occurrence_read`] for a copy from a calendar on Google (`google`) or
+/// another, which says how its description reads.
+pub(crate) fn occurrence_read_on(
+    raw: &str,
+    uid: &str,
+    original: i64,
+    google: bool,
+) -> Option<IcsEvent> {
     let mut parts = CalendarParts::parse(raw);
     let zones = parts.zones();
     let index = occurrence_at(&mut parts, &zones, raw, uid, original, 0)?;
-    read_alone(&parts, index)
+    read_alone(&parts, index, google)
+}
+
+/// The meeting link the event `uid` in `raw`, or with `original` that
+/// occurrence of it, has in a line of its own, whatever its texts say.
+pub(crate) fn link_beside_text(
+    raw: &str,
+    uid: &str,
+    original: Option<i64>,
+    google: bool,
+) -> Option<String> {
+    let mut parts = CalendarParts::parse(raw);
+    let index = match original {
+        Some(original) => {
+            let zones = parts.zones();
+            occurrence_at(&mut parts, &zones, raw, uid, original, 0)?
+        }
+        None => series_index(&parts, uid)?,
+    };
+    parts.components[index]
+        .lines
+        .retain(|line| !property_is(line, &["LOCATION", "DESCRIPTION"]));
+    read_alone(&parts, index, google)?.join_url
 }
 
 /// The index of the VEVENT of its own of the occurrence `original` names of
@@ -477,7 +529,7 @@ fn occurrence_at(
         return Some(index);
     }
     let master = series_index(parts, uid)?;
-    let series = read_alone(parts, master)?;
+    let series = read_alone(parts, master, false)?;
     if !repeats_at(raw, &series, original) {
         return None;
     }
@@ -502,7 +554,7 @@ pub(crate) fn without_occurrence(
     let mut parts = CalendarParts::parse(raw);
     let zones = parts.zones();
     let master = series_index(&parts, uid)?;
-    let series = read_alone(&parts, master)?;
+    let series = read_alone(&parts, master, false)?;
     let own = occurrence_index(&parts, &zones, uid, original);
     if own.is_none() && !repeats_at(raw, &series, original) {
         return Some(raw.to_string());
@@ -553,7 +605,7 @@ pub(crate) fn moved_with_series(
     let zones = parts.zones();
     let shift = series_index(&parts, uid).and_then(|index| {
         let changed_mode =
-            read_alone(&parts, index).is_some_and(|before| all_day != before.all_day);
+            read_alone(&parts, index, false).is_some_and(|before| all_day != before.all_day);
         if changed_mode {
             let onto = (!all_day)
                 .then(|| timed_series_zone(&parts.components[index]))
@@ -670,7 +722,7 @@ fn follow_series(
         if index == master {
             continue;
         }
-        let Some(own) = read_alone(parts, index) else {
+        let Some(own) = read_alone(parts, index, edit.google) else {
             continue;
         };
         let Some(original) = own.recurrence_id_ms.filter(|_| own.uid == edit.uid) else {
@@ -727,6 +779,7 @@ fn follow_series(
             organizer: own.organizer.as_deref(),
             client_schedules: edit.client_schedules,
             attendees: kept_attendees(&own),
+            google: edit.google,
         };
         if follows(
             own.summary.as_deref(),
@@ -1015,14 +1068,22 @@ fn occurrence_index(
 }
 
 /// The event `parts.components[index]` describes, read with the time zones
-/// the calendar defines.
-fn read_alone(parts: &CalendarParts, index: usize) -> Option<IcsEvent> {
+/// the calendar defines, in a copy from a calendar on Google (`google`) or
+/// another (see [`super::parse_ics_on`]).
+fn read_alone(parts: &CalendarParts, index: usize, google: bool) -> Option<IcsEvent> {
     let component = parts.components.get(index)?;
     if component.kind != "VEVENT" {
         return None;
     }
+    // The PRODID says how its description reads (see
+    // `super::description_text`).
     let alone = CalendarParts {
-        properties: Vec::new(),
+        properties: parts
+            .properties
+            .iter()
+            .filter(|line| property_is(line, &["PRODID"]))
+            .cloned()
+            .collect(),
         components: parts
             .components
             .iter()
@@ -1031,7 +1092,9 @@ fn read_alone(parts: &CalendarParts, index: usize) -> Option<IcsEvent> {
             .cloned()
             .collect(),
     };
-    parse_ics(&alone.render()).into_iter().next()
+    super::parse_ics_on(&alone.render(), google)
+        .into_iter()
+        .next()
 }
 
 /// An edit of `event` that changes nothing, which [`edited_lines`] leaves
@@ -1054,6 +1117,7 @@ fn unchanged(event: &IcsEvent) -> EventEdit<'_> {
         organizer: event.organizer.as_deref(),
         client_schedules: false,
         attendees: kept_attendees(event),
+        google: false,
     }
 }
 
@@ -1121,14 +1185,21 @@ fn as_stored(parts: &mut CalendarParts) {
 /// each of its VEVENTs the alarms that remind by the start, at it or before
 /// (see [`Alarm::lead_minutes`]), give way to one for each of `minutes`.
 /// Those still chosen stay as they were, with their UID and when they were
-/// dismissed (RFC 9074 §4, §6.1). The other alarms stay too, such as one
-/// that sends mail or goes off at a set time, except one that does nothing
-/// (ACTION:NONE, Apple's "None") once the event has a reminder. None when
-/// the copy holds no VEVENT of `uid` or already reminds so.
+/// dismissed (RFC 9074 §4, §6.1). A new one has the same UID in each, as
+/// an occurrence's copy of an alarm of the series keeps its UID, and so its
+/// id in JSCalendar, where the occurrence then changes nothing of the
+/// series' alerts. The other alarms stay too, such as one that sends mail
+/// or goes off at a set time, except one that does nothing (ACTION:NONE,
+/// Apple's "None") once the event has a reminder. None when the copy holds
+/// no VEVENT of `uid` or already reminds so.
 ///
 /// [`Alarm::lead_minutes`]: super::alarms::Alarm::lead_minutes
 pub(crate) fn with_reminders(raw: &str, uid: &str, minutes: &[i64]) -> Option<String> {
     let mut parts = CalendarParts::parse(raw);
+    let new: Vec<(i64, String)> = minutes
+        .iter()
+        .map(|&lead| (lead, new_alarm_uid()))
+        .collect();
     let mut found = false;
     let mut changed = false;
     for component in parts.components.iter_mut().filter(|component| {
@@ -1140,7 +1211,7 @@ pub(crate) fn with_reminders(raw: &str, uid: &str, minutes: &[i64]) -> Option<St
             })
     }) {
         found = true;
-        changed |= remind_by(component, minutes);
+        changed |= remind_by(component, &new);
     }
     (found && changed).then(|| parts.render())
 }
@@ -1178,11 +1249,12 @@ pub(crate) fn with_first_alarms(local: &str, uploaded: &str, uid: &str) -> Strin
     parts.render()
 }
 
-/// One VEVENT's alarms made to remind `minutes` before it starts (see
+/// One VEVENT's alarms made to remind as many minutes before it starts as
+/// `reminders` give, each with the UID it gives for a new alarm (see
 /// [`with_reminders`]). Whether that changed them.
-fn remind_by(component: &mut Component, minutes: &[i64]) -> bool {
+fn remind_by(component: &mut Component, reminders: &[(i64, String)]) -> bool {
     let lines = std::mem::take(&mut component.lines);
-    let mut out = Vec::with_capacity(lines.len() + 6 * minutes.len());
+    let mut out = Vec::with_capacity(lines.len() + 6 * reminders.len());
     let mut kept: Vec<i64> = Vec::new();
     let mut changed = false;
     let mut depth = 0usize;
@@ -1203,14 +1275,14 @@ fn remind_by(component: &mut Component, minutes: &[i64]) -> bool {
                 let block = alarm.take().unwrap_or_default();
                 let keep = match kind_of(&block) {
                     AlarmKind::Reminds(found) => match found.lead_minutes() {
-                        Some(lead) if minutes.contains(&lead) => {
+                        Some(lead) if reminders.iter().any(|(minutes, _)| *minutes == lead) => {
                             kept.push(lead);
                             true
                         }
                         Some(_) => false,
                         None => true,
                     },
-                    AlarmKind::Nothing => minutes.is_empty(),
+                    AlarmKind::Nothing => reminders.is_empty(),
                     AlarmKind::Other => true,
                 };
                 if keep {
@@ -1230,8 +1302,8 @@ fn remind_by(component: &mut Component, minutes: &[i64]) -> bool {
         } else if ends {
             depth = depth.saturating_sub(1);
             if depth == 0 {
-                for &lead in minutes.iter().filter(|lead| !kept.contains(lead)) {
-                    out.extend(reminder_lines(lead));
+                for (lead, uid) in reminders.iter().filter(|(lead, _)| !kept.contains(lead)) {
+                    out.extend(reminder_lines(*lead, uid));
                     changed = true;
                 }
             }
@@ -1242,12 +1314,12 @@ fn remind_by(component: &mut Component, minutes: &[i64]) -> bool {
     changed
 }
 
-/// A new alarm that shows a reminder `minutes` before the start, with a UID
-/// of its own (RFC 9074 §4).
-fn reminder_lines(minutes: i64) -> [String; 6] {
+/// A new alarm that shows a reminder `minutes` before the start, with the
+/// UID `uid` (RFC 9074 §4).
+fn reminder_lines(minutes: i64, uid: &str) -> [String; 6] {
     [
         "BEGIN:VALARM".into(),
-        format!("UID:{}", new_alarm_uid()),
+        format!("UID:{uid}"),
         "ACTION:DISPLAY".into(),
         "DESCRIPTION:Reminder".into(),
         format!("TRIGGER:{}", lead_trigger(minutes)),
@@ -1964,9 +2036,9 @@ fn edited_lines(
         added.extend(organizer_line(edit.organizer));
     }
     // A meeting link changed here, as a video conference (RFC 7986 §5.11)
-    // unless it is the web page.
+    // unless it is the web page or only written in the text.
     if changed.links
-        && let Some(join_url) = edit.join_url.filter(|url| !url.is_empty())
+        && let Some(join_url) = own_meeting_link(edit.join_url, edit.location, edit.description)
         && edit.url != Some(join_url)
     {
         added.push(format!("CONFERENCE;VALUE=URI;FEATURE=VIDEO:{join_url}"));

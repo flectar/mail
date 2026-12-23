@@ -18,7 +18,8 @@ work is ongoing while the app is in development.
 - Light and dark themes, built-in and custom color palettes, and independent
   message appearance settings. Reader mode provides another way to read mail.
 - Accessibility labels, roles, and actions on controls such as navigation,
-  tabs, and calendar buttons.
+  tabs, and calendar buttons. On Linux, Windows, and macOS, screen readers
+  read them through AT-SPI, UI Automation, and the macOS accessibility API.
 
 See the [README](README.md) for navigation instructions and appearance options.
 
@@ -26,8 +27,12 @@ See the [README](README.md) for navigation instructions and appearance options.
 
 These features do not establish complete accessibility. Screen-reader support
 and keyboard access still need end-to-end testing across desktop and mobile
-platforms. This document does not claim conformance with an accessibility
-standard or verified compatibility with any particular screen reader.
+platforms. Screen readers can reach the links in a message but not its text yet
+([#1129](https://github.com/flectar/mail/issues/1129)), and the Android and iOS
+apps don't expose their controls to TalkBack or VoiceOver yet
+([#1130](https://github.com/flectar/mail/issues/1130) for Android). This
+document does not claim conformance with an accessibility standard or verified
+compatibility with any particular screen reader.
 
 HTML email rendering is experimental. Complex messages may display
 incorrectly, and sender-provided content can introduce additional barriers.

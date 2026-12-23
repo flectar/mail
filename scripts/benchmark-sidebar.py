@@ -102,7 +102,7 @@ export component Harness inherits Window {{
             output = args.output_dir / f"{'flat' if flat else 'baseline'}-{account_count}x{folder_count}.png"
             for _ in range(args.rounds):
                 started = time.perf_counter()
-                result = subprocess.run(["slint-viewer", "--edition", "1.19", "-I", str(REPO / "ui/components"), "--style", "fluent", "--load-data", str(directory / "data.json"),
+                result = subprocess.run(["slint-viewer", "--edition", "1.19", "--project-root", str(REPO), "-I", str(REPO / "ui/components"), "--style", "fluent", "--load-data", str(directory / "data.json"),
                                          "--screenshot", str(output), str(directory / "main.slint")], capture_output=True, text=True)
                 if result.returncode:
                     raise RuntimeError(result.stdout + result.stderr)

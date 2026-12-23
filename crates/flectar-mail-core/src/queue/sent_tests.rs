@@ -50,6 +50,15 @@ enum Reply {
     Disconnect,
     Reject,
 }
+/// How the server answers a search by header.
+#[derive(Clone, Copy)]
+enum Searches {
+    Answered,
+    /// Every one is turned down.
+    Refused,
+    /// The one by Message-ID is turned down.
+    RefusedByMessageId,
+}
 struct Server {
     port: u16,
     appends: Arc<AtomicUsize>,
@@ -68,6 +77,24 @@ impl Server {
         existing: bool,
         marker_preserved: bool,
         keywords: bool,
+    ) -> Self {
+        Self::start_searching(
+            reply,
+            existing,
+            marker_preserved,
+            keywords,
+            Searches::Answered,
+        )
+        .await
+    }
+
+    /// A server that answers searches by header as `searches` says.
+    async fn start_searching(
+        reply: Reply,
+        existing: bool,
+        marker_preserved: bool,
+        keywords: bool,
+        searches: Searches,
     ) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
@@ -114,13 +141,22 @@ impl Server {
                             "* FLAGS (\\Seen)\r\n* 1 EXISTS\r\n{kept}* OK [UIDVALIDITY 7] valid\r\n* OK [UIDNEXT 40] next\r\n{tag} OK selected\r\n"
                         )
                     } else if command.starts_with("UID SEARCH HEADER ") {
+                        let refused = match searches {
+                            Searches::Answered => false,
+                            Searches::Refused => true,
+                            Searches::RefusedByMessageId => command.contains(" Message-ID "),
+                        };
                         let found = stored
                             && marker_preserved
                             && command.contains("X-Flectar-Submission-ID");
-                        format!(
-                            "* SEARCH{}\r\n{tag} OK searched\r\n",
-                            if found { " 99" } else { "" }
-                        )
+                        if refused {
+                            format!("{tag} NO [SERVERBUG] Internal error occurred\r\n")
+                        } else {
+                            format!(
+                                "* SEARCH{}\r\n{tag} OK searched\r\n",
+                                if found { " 99" } else { "" }
+                            )
+                        }
                     } else if command.starts_with("UID FETCH ") {
                         assert!(command.contains("X-FLECTAR-SUBMISSION-ID"));
                         let header = "Message-ID: <rewritten@server>\r\nX-Flectar-Submission-ID: submission@test.dev\r\nSubject: Status\r\n\r\n";
@@ -163,6 +199,14 @@ impl Server {
                             Reply::NoUidPlus => format!("{tag} OK appended\r\n"),
                             Reply::Reject => unreachable!(),
                         }
+                    } else if command == "LOGOUT" {
+                        stream
+                            .write_all(
+                                format!("* BYE closing\r\n{tag} OK logged out\r\n").as_bytes(),
+                            )
+                            .await
+                            .unwrap();
+                        break;
                     } else {
                         panic!("unexpected command: {command}");
                     };
@@ -292,6 +336,113 @@ async fn sent_append_reuses_rewritten_existing_copy() {
     .await
     .unwrap();
     assert_eq!(server.appends.load(Ordering::SeqCst), 0);
+}
+
+/// A server that won't search its Sent folder can't show a copy is there,
+/// so the first copy goes up all the same (#939).
+#[tokio::test]
+async fn a_sent_copy_goes_up_where_the_server_refuses_to_search() {
+    let (_temp, core, config, action) = local_outgoing().await;
+    let server =
+        Server::start_searching(Reply::Receipt, false, false, false, Searches::Refused).await;
+    append_sent_action(
+        &core.sync_ctx(),
+        &config,
+        &mut server.connect().await,
+        &action,
+    )
+    .await
+    .unwrap();
+    assert_eq!(server.appends.load(Ordering::SeqCst), 1);
+}
+
+/// After an APPEND that may have gone through, a refused search leaves the
+/// copy unconfirmed, and no second one goes up.
+#[tokio::test]
+async fn an_interrupted_sent_copy_stays_held_back_where_the_server_refuses_to_search() {
+    let (_temp, core, config, mut action) = local_outgoing().await;
+    action.payload["sentAppendStarted"] = true.into();
+    let server =
+        Server::start_searching(Reply::Receipt, true, true, false, Searches::Refused).await;
+    let error = append_sent_action(
+        &core.sync_ctx(),
+        &config,
+        &mut server.connect().await,
+        &action,
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        matches!(&error, CoreError::Other(message) if message.contains("could not be confirmed")),
+        "{error:?}"
+    );
+    assert_eq!(server.appends.load(Ordering::SeqCst), 0);
+}
+
+/// A copy one search finds is the copy, though the server turned the other
+/// search down.
+#[tokio::test]
+async fn a_sent_copy_one_search_finds_counts_though_the_other_is_refused() {
+    let (_temp, core, config, action) = local_outgoing().await;
+    let server = Server::start_searching(
+        Reply::Receipt,
+        true,
+        true,
+        false,
+        Searches::RefusedByMessageId,
+    )
+    .await;
+    append_sent_action(
+        &core.sync_ctx(),
+        &config,
+        &mut server.connect().await,
+        &action,
+    )
+    .await
+    .unwrap();
+    assert_eq!(server.appends.load(Ordering::SeqCst), 0);
+    let id = action.message_id.unwrap();
+    let row = core
+        .db
+        .read(move |c| repo::messages::get_row(c, id))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(row.uid, Some(99));
+}
+
+/// A send that checks first can't tell whether another device sent it when
+/// the server won't search its Sent folder. Taking the refusal for a Sent
+/// folder without the copy said it never went out, so it went again (#939).
+#[tokio::test]
+async fn a_send_cant_tell_it_went_out_where_the_server_refuses_to_search() {
+    let (_temp, core, mut config, _) = local_outgoing().await;
+    let server =
+        Server::start_searching(Reply::Receipt, true, true, false, Searches::Refused).await;
+    // The server files what goes out through it, so a Sent folder without
+    // the copy would say it didn't go out.
+    config.settings.sent_copy_policy = SentCopyPolicy::Server;
+    config.incoming_host = "127.0.0.1".into();
+    config.incoming_port = server.port;
+    config.settings.connection = MailConnectionSettings {
+        trusted_certificate_pem: CERT.into(),
+        ..MailConnectionSettings::new(ConnectionSecurity::Tls, ConnectionSecurity::Tls)
+    };
+    let ctx = core.sync_ctx();
+    crate::accounts::credentials::store_async(
+        ctx.credentials.clone(),
+        config.id,
+        crate::accounts::credentials::Slot::Password,
+        "password".into(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        went_out(&ctx, &config, "submission@test.dev")
+            .await
+            .unwrap(),
+        None
+    );
 }
 
 #[tokio::test]

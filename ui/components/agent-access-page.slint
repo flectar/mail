@@ -1,10 +1,11 @@
-import { HorizontalBox, VerticalBox } from "std-widgets.slint";
+import { HorizontalBox, StyleMetrics, VerticalBox } from "std-widgets.slint";
 import { AgentAccess } from "../agent-access.slint";
 import { Button } from "button.slint";
 import { Switch } from "controls.slint";
 import { SettingsSelectRow, SettingsSwitchRow } from "settings-components.slint";
-import { AppTheme, LayoutMetrics } from "../design-system.slint";
+import { AppTheme, LayoutMetrics, SettingsMetrics } from "../design-system.slint";
 import { TypeScale } from "../typography.slint";
+import { Icons } from "../look.slint";
 
 // A card on the page, titled like the General page's.
 component Card inherits Rectangle {
@@ -48,6 +49,43 @@ component Inset inherits HorizontalBox {
     }
 }
 
+// A settings row's title and description with no control beside them, set
+// as SettingsSelectRow sets its texts, which overhang the boxes' padding.
+component RowTexts inherits Rectangle {
+    in property <string> title;
+    in property <string> description;
+    in property <color> title-color;
+    in property <color> description-color;
+
+    height: 23px + title-text.height + description-text.height;
+    vertical-stretch: 0;
+
+    HorizontalBox {
+        padding-left: SettingsMetrics.flush-rows ? 0px : StyleMetrics.layout-padding;
+        padding-right: SettingsMetrics.flush-rows ? 0px : StyleMetrics.layout-padding;
+        VerticalBox {
+            min-width: 0px;
+            padding-left: SettingsMetrics.flush-rows ? 0px : StyleMetrics.layout-padding;
+            spacing: 2px;
+            title-text := Text {
+                height: max(18px, self.preferred-height);
+                text: root.title;
+                color: root.title-color;
+                font-size: SettingsMetrics.large-row-titles ? TypeScale.body-large : TypeScale.body;
+                font-weight: SettingsMetrics.row-title-weight;
+                wrap: word-wrap;
+            }
+            description-text := Text {
+                height: max(17px, self.preferred-height);
+                text: root.description;
+                color: root.description-color;
+                font-size: TypeScale.caption;
+                wrap: word-wrap;
+            }
+        }
+    }
+}
+
 // Settings → AI agents, below the page's title.
 export component AgentAccessPage inherits VerticalLayout {
     in property <bool> compact;
@@ -64,7 +102,9 @@ export component AgentAccessPage inherits VerticalLayout {
 
     Text {
         height: max(root.compact ? 51px : 34px, self.preferred-height);
-        text: @tr("Let AI apps on this computer, such as a desktop assistant or a local model, read your mail through the Model Context Protocol (MCP). Flectar Mail runs no AI itself.");
+        text: AgentAccess.local-http
+            ? @tr("Let AI apps on this device, such as an assistant or a local model, read your mail through the Model Context Protocol (MCP). Flectar Mail runs no AI itself.")
+            : @tr("Let AI apps on this computer, such as a desktop assistant or a local model, read your mail through the Model Context Protocol (MCP). Flectar Mail runs no AI itself.");
         color: root.secondary-text;
         font-size: TypeScale.secondary;
         vertical-alignment: center;
@@ -184,6 +224,28 @@ export component AgentAccessPage inherits VerticalLayout {
                 description-color: root.faint-text;
                 toggled(checked) => { AgentAccess.set-can-write-drafts(checked); }
             }
+            if AgentAccess.shares-files : Rectangle { height: 1px; background: root.card-border-color; }
+            // Only drafts take files, thus the switch works with Write drafts.
+            if AgentAccess.shares-files : SettingsSwitchRow {
+                compact: root.compact;
+                title: @tr("Attach files");
+                description: @tr("Agents can attach files from your computer to their drafts. Links, hidden files and folders, and the files of Flectar Mail stay closed to them.");
+                enabled: AgentAccess.can-write-drafts;
+                checked <=> AgentAccess.can-attach-files;
+                title-color: root.body-text;
+                description-color: root.faint-text;
+                toggled(checked) => { AgentAccess.set-can-attach-files(checked); }
+            }
+            if AgentAccess.shares-files : Rectangle { height: 1px; background: root.card-border-color; }
+            if AgentAccess.shares-files : SettingsSwitchRow {
+                compact: root.compact;
+                title: @tr("Save attachments");
+                description: @tr("Agents can save the files attached to messages as new files on your computer. They never replace a file, and never save in hidden folders or in folders that start programs.");
+                checked <=> AgentAccess.can-save-attachments;
+                title-color: root.body-text;
+                description-color: root.faint-text;
+                toggled(checked) => { AgentAccess.set-can-save-attachments(checked); }
+            }
             Rectangle { height: 1px; background: root.card-border-color; }
             SettingsSwitchRow {
                 compact: root.compact;
@@ -214,8 +276,8 @@ export component AgentAccessPage inherits VerticalLayout {
                 description-color: root.faint-text;
                 toggled(checked) => { AgentAccess.set-can-label(checked); }
             }
-            Rectangle { height: 1px; background: root.card-border-color; }
-            SettingsSwitchRow {
+            if AgentAccess.ask-to-send : Rectangle { height: 1px; background: root.card-border-color; }
+            if AgentAccess.ask-to-send : SettingsSwitchRow {
                 compact: root.compact;
                 title: @tr("Ask to send");
                 description: @tr("Agents can ask to send a draft. It opens for you to check, and only you can send it.");
@@ -231,7 +293,7 @@ export component AgentAccessPage inherits VerticalLayout {
             surface: root.surface;
             card-border-color: root.card-border-color;
             heading: root.heading;
-            SettingsSelectRow {
+            if !AgentAccess.local-http : SettingsSelectRow {
                 compact: root.compact;
                 title: @tr("App");
                 description: @tr("The app that runs your agent.");
@@ -241,55 +303,82 @@ export component AgentAccessPage inherits VerticalLayout {
                 description-color: root.faint-text;
                 selected(index, value) => { AgentAccess.choose-client(index); }
             }
+            if AgentAccess.local-http : RowTexts {
+                title: @tr("MCP app (Streamable HTTP)");
+                description: @tr("The app that runs your agent.");
+                title-color: root.body-text;
+                description-color: root.faint-text;
+            }
             Inset {
-            Text {
+            if AgentAccess.local-http && !AgentAccess.setup-failed : Text {
+                height: max(17px, self.preferred-height);
+                text: @tr("Use this address in an MCP app on this device that supports Streamable HTTP. Keep Flectar Mail open while an agent works. The address changes each time Flectar Mail starts or AI agents are turned on, and only apps on this device can use it.");
+                color: root.secondary-text;
+                font-size: TypeScale.caption;
+                wrap: word-wrap;
+            }
+            if AgentAccess.local-http && AgentAccess.setup-failed : Text {
+                height: max(17px, self.preferred-height);
+                text: @tr("The local MCP server couldn't start. Turn AI agents off and on to try again.");
+                color: root.warning-text;
+                font-size: TypeScale.caption;
+                wrap: word-wrap;
+            }
+            if !AgentAccess.local-http : Text {
                 height: max(17px, self.preferred-height);
                 text: AgentAccess.setup-hint;
                 color: root.secondary-text;
                 font-size: TypeScale.caption;
                 wrap: word-wrap;
             }
-            Rectangle {
-                background: root.code-background;
-                border-radius: LayoutMetrics.small-radius;
-                height: setup-text.preferred-height + 20px;
-                setup-text := TextInput {
-                    x: 12px;
-                    y: 10px;
-                    width: parent.width - 24px;
-                    text: AgentAccess.setup-text;
-                    color: root.body-text;
-                    font-size: TypeScale.caption;
-                    read-only: true;
-                    single-line: false;
-                    wrap: word-wrap;
-                    selection-background-color: AppTheme.accent;
-                    selection-foreground-color: white;
-                    accessible-label: @tr("Setup for the chosen app");
-                }
-            }
-            HorizontalLayout {
-                spacing: 10px;
-                alignment: start;
-                Button {
-                    width: max(110px, self.content-width);
-                    height: LayoutMetrics.small-control-height;
-                    text: @tr("Copy");
-                    icon: @image-url("../icons/lucide/outline/copy.svg");
-                    has-icon: true;
-                    clicked => {
-                        setup-text.select-all();
-                        setup-text.copy();
-                        setup-text.clear-selection();
+            // Without an address there's nothing to copy, and no gap is left.
+            if !AgentAccess.setup-failed : VerticalBox {
+                padding: 0px;
+                Rectangle {
+                    background: root.code-background;
+                    border-radius: LayoutMetrics.small-radius;
+                    height: setup-text.preferred-height + 20px;
+                    setup-text := TextInput {
+                        x: 12px;
+                        y: 10px;
+                        width: parent.width - 24px;
+                        text: AgentAccess.setup-text;
+                        color: root.body-text;
+                        font-size: TypeScale.caption;
+                        read-only: true;
+                        single-line: false;
+                        wrap: word-wrap;
+                        selection-background-color: AppTheme.accent;
+                        selection-foreground-color: white;
+                        accessible-label: AgentAccess.local-http
+                            ? @tr("Address for MCP apps")
+                            : @tr("Setup for the chosen app");
                     }
                 }
-                if AgentAccess.install-label != "" : Button {
-                    width: max(150px, self.content-width);
-                    height: LayoutMetrics.small-control-height;
-                    text: AgentAccess.install-label;
-                    icon: @image-url("../icons/lucide/outline/external-link.svg");
-                    has-icon: true;
-                    clicked => { AgentAccess.install(); }
+                // Buttons that don't fit side by side wrap onto the next line.
+                FlexboxLayout {
+                    spacing: 10px;
+                    alignment: start;
+                    Button {
+                        min-width: max(110px, self.content-width);
+                        height: LayoutMetrics.small-control-height;
+                        text: @tr("Copy");
+                        icon: Icons.copy;
+                        has-icon: true;
+                        clicked => {
+                            setup-text.select-all();
+                            setup-text.copy();
+                            setup-text.clear-selection();
+                        }
+                    }
+                    if AgentAccess.install-label != "" : Button {
+                        min-width: max(150px, self.content-width);
+                        height: LayoutMetrics.small-control-height;
+                        text: AgentAccess.install-label;
+                        icon: Icons.external-link;
+                        has-icon: true;
+                        clicked => { AgentAccess.install(); }
+                    }
                 }
             }
             }

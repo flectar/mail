@@ -1,4 +1,7 @@
 //! Local protocol fixtures exercise actual TLS handshakes without external accounts.
+#[path = "support/core.rs"]
+mod test_core;
+
 use flectar_mail_core::accounts::credentials::DevelopmentFileCredentialStore;
 use flectar_mail_core::config::Paths;
 use flectar_mail_core::models::*;
@@ -1429,6 +1432,7 @@ fn smtp_config(port: u16, mode: ConnectionSecurity, certificate: &str) -> Accoun
         username: "bridge-user".into(),
         jmap_url: String::new(),
         jmap_account_id: None,
+        ews_url: String::new(),
         incoming_host: "127.0.0.1".into(),
         incoming_port: 993,
         smtp_host: "127.0.0.1".into(),
@@ -1540,6 +1544,7 @@ async fn smtp_sent_policy(provider: Provider, policy: SentCopyPolicy, expected_a
             password: "test-password".into(),
             mail_protocol: MailProtocol::Imap,
             jmap_url: String::new(),
+            ews_url: String::new(),
             incoming_host: "127.0.0.1".into(),
             incoming_port,
             smtp_host: "127.0.0.1".into(),
@@ -1784,7 +1789,60 @@ async fn imported_certificate_still_checks_hostname() {
         .await
         .err()
         .unwrap();
-    assert!(error.to_string().contains("not valid for name"), "{error}");
+    // The name is checked even for an imported certificate: the error offers
+    // to trust it for this server instead.
+    let flectar_mail_core::error::CoreError::CertificateNameMismatch(mismatch) = &error else {
+        panic!("{error}");
+    };
+    assert_eq!(mismatch.certificate.names, ["wrong.example"]);
+    assert!(!mismatch.changed);
+    task.await.unwrap();
+}
+
+#[tokio::test]
+async fn imap_starttls_uses_the_accounts_certificate_exceptions() {
+    const WRONG: &str = include_str!("fixtures/tls/wrong-host.pem");
+    let mut config = settings_with_certificate(ConnectionSecurity::Starttls, WRONG);
+    let (port, task) = imap_server_with_certificate(true, false, WRONG).await;
+    let error = imap::connect_with_settings("127.0.0.1", port, credentials(), &config)
+        .await
+        .err()
+        .unwrap();
+    let flectar_mail_core::error::CoreError::CertificateNameMismatch(mismatch) = &error else {
+        panic!("{error}");
+    };
+    assert_eq!((mismatch.protocol, mismatch.port), ("IMAP", port));
+    task.await.unwrap();
+    let (port, task) = imap_server_with_certificate(true, false, WRONG).await;
+    config.certificate_exceptions = vec![CertificateException {
+        port,
+        ..mismatch.exception()
+    }];
+    let session = imap::connect_with_settings("127.0.0.1", port, credentials(), &config)
+        .await
+        .unwrap();
+    imap::logout(session).await;
+    task.await.unwrap();
+}
+
+#[tokio::test]
+async fn smtp_reports_a_certificate_for_other_names_as_such() {
+    const WRONG: &str = include_str!("fixtures/tls/wrong-host.pem");
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let task = tokio::spawn(async move {
+        let (tcp, _) = listener.accept().await.unwrap();
+        assert!(acceptor_for(WRONG).accept(tcp).await.is_err());
+    });
+    let config = smtp_config(port, ConnectionSecurity::Tls, WRONG);
+    let error = smtp::test_connection(&config, &smtp::SmtpAuth::Password("pw".into()))
+        .await
+        .unwrap_err();
+    let flectar_mail_core::error::CoreError::CertificateNameMismatch(mismatch) = &error else {
+        panic!("{error}");
+    };
+    assert_eq!((mismatch.protocol, mismatch.port), ("SMTP", port));
+    assert_eq!(mismatch.certificate.names, ["wrong.example"]);
     task.await.unwrap();
 }
 
@@ -1822,6 +1880,7 @@ async fn smtp_failure_prevents_saving_account() {
             password: "\r\nbridge-password\r\n".into(),
             mail_protocol: MailProtocol::Imap,
             jmap_url: String::new(),
+            ews_url: String::new(),
             incoming_host: "127.0.0.1".into(),
             incoming_port,
             smtp_host: "127.0.0.1".into(),
@@ -1935,6 +1994,7 @@ async fn account_setup_tries_the_part_before_the_at_as_username() {
         password: "secret".into(),
         mail_protocol: MailProtocol::Imap,
         jmap_url: String::new(),
+        ews_url: String::new(),
         incoming_host: "127.0.0.1".into(),
         incoming_port,
         smtp_host: "127.0.0.1".into(),
@@ -2015,6 +2075,7 @@ async fn imap_mailbox_failure_prevents_saving_account() {
             password: "bridge-password".into(),
             mail_protocol: MailProtocol::Imap,
             jmap_url: String::new(),
+            ews_url: String::new(),
             incoming_host: "127.0.0.1".into(),
             incoming_port,
             smtp_host: "127.0.0.1".into(),
@@ -2031,9 +2092,9 @@ async fn imap_mailbox_failure_prevents_saving_account() {
 
 #[tokio::test]
 async fn backup_import_preserves_transport_settings_and_rejects_private_keys() {
-    use flectar_mail_core::{Core, config::Paths};
+    use flectar_mail_core::config::Paths;
     let temp = tempfile::tempdir().unwrap();
-    let core = Core::start_mail_ui(Paths::for_tests(temp.path()))
+    let core = test_core::start(Paths::for_tests(temp.path()))
         .await
         .unwrap();
     let mut config = PortableAccountConfig {
@@ -2045,6 +2106,8 @@ async fn backup_import_preserves_transport_settings_and_rejects_private_keys() {
         mail_protocol: MailProtocol::Imap,
         username: "bridge-user".into(),
         jmap_url: String::new(),
+        jmap_account_id: None,
+        ews_url: String::new(),
         incoming_host: "127.0.0.1".into(),
         incoming_port: 1143,
         smtp_host: "127.0.0.1".into(),
@@ -2086,6 +2149,8 @@ async fn another_gmail_spelling_does_not_edit_a_password_account() {
         mail_protocol: MailProtocol::Imap,
         username: "johndoe@gmail.com".into(),
         jmap_url: String::new(),
+        jmap_account_id: None,
+        ews_url: String::new(),
         incoming_host: "imap.gmail.com".into(),
         incoming_port: 993,
         smtp_host: "smtp.gmail.com".into(),
@@ -2105,6 +2170,7 @@ async fn another_gmail_spelling_does_not_edit_a_password_account() {
             password: "app-password".into(),
             mail_protocol: MailProtocol::Imap,
             jmap_url: String::new(),
+            ews_url: String::new(),
             incoming_host: "imap.gmail.com".into(),
             incoming_port: 993,
             smtp_host: "smtp.gmail.com".into(),

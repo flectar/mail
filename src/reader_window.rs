@@ -28,8 +28,11 @@ struct WindowReader {
     selected: Cell<usize>,
     renderer: Rc<RefCell<GpuEmailRenderer>>,
     thread_rows: Rc<VecModel<ThreadMessageRow>>,
-    /// The user loaded remote images in this conversation here.
-    remote_images: Cell<bool>,
+    /// What the label picker searches for, which a change of the list leaves
+    /// it.
+    label_search: RefCell<String>,
+    /// Only the open message may use a one-time grant.
+    images_for: Cell<Option<i32>>,
     /// Counts loads, so that only the latest one shows.
     loads: Cell<u64>,
     /// The message whose body a load is reading, so asking again waits.
@@ -62,7 +65,8 @@ impl WindowReader {
     /// Whether `row` is the conversation this window shows.
     fn shows(&self, row: &MailMessage) -> bool {
         let own = self.row.borrow();
-        (own.thread_id, own.message_id) == (row.thread_id, row.message_id)
+        (own.account_id, own.thread_id, own.message_id)
+            == (row.account_id, row.thread_id, row.message_id)
     }
 }
 
@@ -205,6 +209,15 @@ pub(crate) fn conversation_left(id: u64) {
     close(id);
 }
 
+/// Close every conversation's window, as the mail database starts over
+/// (#948): a window names its conversation by the numbers of rows that are
+/// other rows' in the new database.
+pub(super) fn close_all() {
+    for reader in all() {
+        close(reader.id);
+    }
+}
+
 // ---- Opening and closing ----------------------------------------------------
 
 /// Open the list's conversation with row id `row_id` in a window of its own,
@@ -213,9 +226,13 @@ fn open(row_id: i32) {
     let Some(windows) = registry() else {
         return;
     };
-    let Some(app) = windows.app.upgrade() else {
+    // Before the launch has the mail open, the list shows the rows the last
+    // run left, and nothing can load their conversations. By the time
+    // something can, their numbers may name other conversations: the
+    // database may have started over (#948).
+    if windows.state.borrow().core.is_none() {
         return;
-    };
+    }
     let (row, scope) = {
         let state = windows.state.borrow();
         let Some(row) = state.messages.iter().find(|row| row.id == row_id).cloned() else {
@@ -223,8 +240,40 @@ fn open(row_id: i32) {
         };
         (row, state.scope)
     };
+    open_row(&windows, row, scope, None, None);
+}
+
+/// A notification can name mail outside the list. Use its account's Inbox
+/// for the window's actions, leaving the main window's scope alone.
+pub(crate) fn open_notified(
+    row: MailMessage,
+    message_id: i64,
+    activation_token: Option<String>,
+) -> bool {
+    let Some(windows) = registry() else {
+        return false;
+    };
+    let scope = Scope::Account {
+        account_id: row.account_id,
+        mailbox: StandardMailbox::Inbox,
+    };
+    open_row(&windows, row, scope, Some(message_id), activation_token)
+}
+
+/// A second click in the list preserves the reader's selection. A notification
+/// selects its message, including a reply the reader hasn't loaded yet.
+fn open_row(
+    windows: &Rc<Windows>,
+    row: MailMessage,
+    scope: Scope,
+    message_id: Option<i64>,
+    activation_token: Option<String>,
+) -> bool {
+    let Some(app) = windows.app.upgrade() else {
+        return false;
+    };
     if MailTarget::of(&row).is_none() {
-        return;
+        return false;
     }
     let open = windows
         .open
@@ -233,8 +282,31 @@ fn open(row_id: i32) {
         .find(|reader| reader.shows(&row))
         .cloned();
     if let Some(open) = open {
-        bring_forward(&open.window);
-        return;
+        let native = open.window.window();
+        if native.is_minimized() {
+            native.set_minimized(false);
+        }
+        if open.window.show().is_err() {
+            return false;
+        }
+        crate::window_chrome::focus(&open.window, activation_token);
+        if let Some(message_id) = message_id {
+            *open.row.borrow_mut() = row;
+            open.read_wait.stop();
+            let index = open
+                .messages
+                .borrow()
+                .iter()
+                .position(|message| i64::from(message.id) == message_id);
+            if let Some(index) = index {
+                select_message(windows, &open, index);
+            } else {
+                reset_message_view(&open.reader(&app));
+                load(windows, &open, Some(message_id));
+            }
+            mark_read(windows, &open);
+        }
+        return true;
     }
     let window = match crate::window_chrome::secondary_window(ReaderWindow::new) {
         Ok(window) => window,
@@ -243,18 +315,21 @@ fn open(row_id: i32) {
                 "Could not open the conversation's window: {}",
                 error,
             ));
-            return;
+            return false;
         }
     };
     let id = windows.next_id.get() + 1;
     windows.next_id.set(id);
     copy_appearance(&app, &window);
+    #[cfg(system_symbols)]
+    crate::look::apple::show(&window);
     window
         .global::<Shortcuts>()
         .set_single_keys(app.global::<Shortcuts>().get_single_keys());
+    crate::shortcuts::show_in(&window.global::<Shortcuts>());
     crate::date_fields_ui::install(&window, crate::date_format::current);
     crate::date_fields_ui::set_today(&window, chrono::Local::now().date_naive());
-    let renderer = new_renderer(&windows, &window, id);
+    let renderer = new_renderer(windows, &window, id);
     let reader = Rc::new(WindowReader {
         id,
         window,
@@ -264,16 +339,17 @@ fn open(row_id: i32) {
         selected: Cell::new(0),
         renderer,
         thread_rows: Rc::new(VecModel::default()),
-        remote_images: Cell::new(false),
+        label_search: RefCell::default(),
+        images_for: Cell::new(None),
         loads: Cell::new(0),
         loading: Cell::new(None),
         resources_pending: Cell::new(false),
         read_wait: Timer::default(),
     });
     windows.open.borrow_mut().push(Rc::clone(&reader));
-    connect(&windows, &app, &reader);
+    connect(windows, &app, &reader);
     // The row shows while the conversation loads, as in the main window.
-    render(&windows, &reader);
+    render(windows, &reader);
     crate::window_places::restore(crate::window_places::Kind::Reader, &reader.window);
     if let Err(error) = reader.window.show() {
         close(id);
@@ -281,11 +357,15 @@ fn open(row_id: i32) {
             "Could not open the conversation's window: {}",
             error,
         ));
-        return;
+        return false;
     }
     crate::window_places::shown(crate::window_places::Kind::Reader, &reader.window);
-    load(&windows, &reader, None);
-    mark_read(&windows, &reader);
+    if activation_token.is_some() {
+        crate::window_chrome::focus(&reader.window, activation_token);
+    }
+    load(windows, &reader, message_id);
+    mark_read(windows, &reader);
+    true
 }
 
 /// The reader's own renderer, which paints on the CPU like the composer's
@@ -339,34 +419,14 @@ fn resources_ready(id: u64) {
         return;
     }
     let host = reader.reader(&app);
-    if !reader.window.get_render_suspended() {
-        let (width, height) = email_viewport_size(&host);
-        let frame = reader.renderer.borrow_mut().render_cpu_if_needed(
-            width,
-            height,
-            host.window().scale_factor(),
-        );
-        match frame {
-            Ok(Some(frame)) => apply_cpu_frame(&host, frame),
-            Ok(None) => {}
-            Err(error) => {
-                host.email().set_notice(error.into());
-                host.ui().set_text_mode(true);
-            }
-        }
+    if !reader.window.get_render_suspended()
+        && let Err(error) = paint_reader(&host, &reader.renderer)
+    {
+        host.email().set_notice(error.into());
+        host.ui().set_text_mode(true);
     }
     sync_reader_metadata(&host, &reader.renderer);
     host.window().request_redraw();
-}
-
-/// Show `window` to the user again: restore it and give it focus.
-fn bring_forward(window: &ReaderWindow) {
-    let native = window.window();
-    if native.is_minimized() {
-        native.set_minimized(false);
-    }
-    let _ = window.show();
-    let _ = native.with_winit_window(|window| window.focus_window());
 }
 
 /// Whether window `id` waits to mark its conversation read.
@@ -419,7 +479,10 @@ fn load(windows: &Rc<Windows>, reader: &Rc<WindowReader>, selected: Option<i64>)
         return;
     };
     let row = reader.row.borrow().clone();
-    let shown = selected.or_else(|| shown_conversation_message(reader.id));
+    // A mail update can restart the load before the requested message arrives.
+    let shown = selected
+        .or_else(|| reader.loading.get().map(i64::from))
+        .or_else(|| shown_conversation_message(reader.id));
     let load = reader.loads.get() + 1;
     reader.loads.set(load);
     reader
@@ -518,12 +581,21 @@ fn render(windows: &Windows, reader: &WindowReader) {
         copy_local_mail(&app, &host);
         host.global::<LocalMailUi>()
             .set_selected(state.local_mail.map(|local| local.account_id) == Some(row.account_id));
-        crate::mail_view_model::apply_label_rows(&host, &state.labels, Some(&row));
+        crate::mail_view_model::apply_label_rows(
+            &host,
+            &state.labels,
+            Some(&row),
+            &reader.label_search.borrow(),
+        );
+        crate::mail_limits::show_selected(&host, Some(&row));
         crate::mail_view_model::apply_selected_favicon(
             &host,
             state.favicon_icons.get(&shown.domain),
         );
-        let allow_remote = state.remote_images_enabled || reader.remote_images.get();
+        if reader.images_for.get() != Some(shown.id) {
+            reader.images_for.set(None);
+        }
+        let allow_remote = state.allow_remote_images(&shown, reader.images_for.get().is_some());
         (shown, sent_here, allow_remote)
     };
     reader
@@ -556,7 +628,8 @@ fn refresh_row(windows: &Windows, reader: &WindowReader) {
     }
 }
 
-/// The list changed: a window whose row's labels changed there shows them.
+/// The list changed: a window whose row's labels changed there, or what the
+/// user may do with its mail, shows them.
 pub(super) fn list_changed() {
     let Some(windows) = registry() else {
         return;
@@ -565,15 +638,23 @@ pub(super) fn list_changed() {
         return;
     };
     for reader in all() {
-        let labels = reader.row.borrow().labels.clone();
+        let (labels, rights) = {
+            let row = reader.row.borrow();
+            (row.labels.clone(), row.rights)
+        };
         refresh_row(&windows, &reader);
         let row = reader.row.borrow().clone();
-        if row.labels != labels {
+        if row.rights != rights {
+            crate::mail_limits::show_selected(&reader.reader(&app), Some(&row));
+        }
+        // The rights say which labels the picker lists.
+        if row.labels != labels || row.rights != rights {
             let state = windows.state.borrow();
             crate::mail_view_model::apply_label_rows(
                 &reader.reader(&app),
                 &state.labels,
                 Some(&row),
+                &reader.label_search.borrow(),
             );
         }
     }
@@ -607,7 +688,7 @@ fn mark_read(windows: &Windows, reader: &WindowReader) {
     let (Some(delay), Some(core), Some(target)) = (delay, core, MailTarget::of(&row)) else {
         return;
     };
-    if !row.unread {
+    if !row.unread || !row.rights.mark_read {
         return;
     }
     let runtime = windows.runtime.clone();
@@ -670,6 +751,14 @@ pub(super) fn single_keys_changed(enabled: bool) {
     }
 }
 
+/// Actions got other keys in Settings, or from another device: the windows
+/// follow.
+pub(super) fn shortcuts_changed() {
+    for reader in all() {
+        crate::shortcuts::show_in(&reader.window.global::<Shortcuts>());
+    }
+}
+
 /// The day or the date formats changed: the date and time fields of the
 /// windows follow, as the main window's do.
 pub(super) fn date_fields_changed(today: chrono::NaiveDate, formats: bool) {
@@ -690,12 +779,24 @@ fn copy_local_mail(app: &AppWindow, host: &ReaderRef) {
     to.set_size(from.get_size());
 }
 
+/// The allowed remote-image senders changed in Settings, by sync or in a
+/// conversation window. Every window shows the new choice at once.
+pub(super) fn remote_image_senders_changed() {
+    let Some(windows) = registry() else {
+        return;
+    };
+    for reader in all() {
+        render(&windows, &reader);
+    }
+}
+
 /// Remote images were allowed or blocked in Settings.
 pub(super) fn remote_images_changed(enabled: bool) {
     let Some(windows) = registry() else {
         return;
     };
     for reader in all() {
+        reader.images_for.set(None);
         let configured = reader
             .renderer
             .borrow_mut()
@@ -723,12 +824,22 @@ fn connect(windows: &Rc<Windows>, app: &AppWindow, reader: &Rc<WindowReader>) {
     crate::theme::register_theme_utilities(&host.global::<ThemeUtilities>());
     host.global::<ZoomApi>()
         .on_resolve(|action, current, minimum, maximum| {
-            crate::preview_controls::zoom(&action, current, minimum, maximum)
+            crate::preview_controls::zoom_or_invalid(&action, current, minimum, maximum)
         });
     let email = host.email();
     email.on_mailbox_text(|name, address| mailbox_text(&name, &address).into());
     email.on_ensure_body(move |message_id| ensure_body(id, message_id));
     email.on_retry_images(move || show_again(id));
+    email.on_retry_body(move |message_id| {
+        let (Some(windows), Some(reader)) = (registry(), find(id)) else {
+            return;
+        };
+        let Some(app) = windows.app.upgrade() else {
+            return;
+        };
+        let core = windows.state.borrow().core.clone();
+        retry_body(&reader.reader(&app), core, &windows.runtime, message_id);
+    });
 
     register_renderer_input_callbacks(&host, &reader.renderer, false, windows.opener.clone());
     crate::invitation::attach(&host);
@@ -737,6 +848,7 @@ fn connect(windows: &Rc<Windows>, app: &AppWindow, reader: &Rc<WindowReader>) {
     crate::ai_features::attach(&host);
     crate::unsubscribe::attach(&host);
     crate::block_sender::attach(&host);
+    crate::remote_images::attach(&host, &windows.state, &windows.runtime);
     crate::message_source::attach(&host);
     crate::mail_rules::attach(&host);
     crate::event_from_message::attach(&host);
@@ -845,17 +957,9 @@ fn minimized_changed(id: u64, minimized: bool) {
     };
     let host = reader.reader(&app);
     if minimized {
-        host.ui().set_email_tiles(ModelRc::default());
+        release_email_tiles(&host);
     } else {
-        let (width, height) = email_viewport_size(&host);
-        let frame = reader.renderer.borrow_mut().render_cpu_if_needed(
-            width,
-            height,
-            host.window().scale_factor(),
-        );
-        if let Ok(Some(frame)) = frame {
-            apply_cpu_frame(&host, frame);
-        }
+        let _ = paint_reader(&host, &reader.renderer);
     }
 }
 
@@ -884,26 +988,37 @@ fn select_thread_message(id: u64, index: i32) {
     let Ok(index) = usize::try_from(index) else {
         return;
     };
+    select_message(&windows, &reader, index);
+}
+
+fn select_message(windows: &Rc<Windows>, reader: &Rc<WindowReader>, index: usize) {
     let message = reader.messages.borrow().get(index).cloned();
     let Some(message) = message else {
         return;
     };
-    if index == reader.selected.get() {
+    if index == reader.selected.get() && reader.loading.get().is_none_or(|id| id == message.id) {
         return;
+    }
+    // A pending load mustn't move the selection back after a manual choice.
+    if reader.loading.take().is_some() {
+        reader.loads.set(reader.loads.get() + 1);
     }
     reader.selected.set(index);
     if let Some(app) = windows.app.upgrade() {
-        let host = reader.reader(&app);
-        let ui = host.ui();
-        ui.set_text_mode(false);
-        ui.set_source_mode(false);
-        crate::message_source::hide(&host);
-        ui.set_rendering_info_open(false);
+        reset_message_view(&reader.reader(&app));
     }
-    render(&windows, &reader);
+    render(windows, reader);
     if message.body_pending || message.html.is_none() {
-        load(&windows, &reader, Some(i64::from(message.id)));
+        load(windows, reader, Some(i64::from(message.id)));
     }
+}
+
+fn reset_message_view(host: &ReaderRef) {
+    let ui = host.ui();
+    ui.set_text_mode(false);
+    ui.set_source_mode(false);
+    crate::message_source::hide(host);
+    ui.set_rendering_info_open(false);
 }
 
 /// Archive, delete, star, mark or report the window's conversation. What
@@ -916,6 +1031,11 @@ fn act(id: u64, action: &str) {
         return;
     };
     let row = reader.row.borrow().clone();
+    // The buttons for it are hidden, but its keys work still.
+    if !crate::mail_limits::allows(row.rights, action) {
+        crate::undo::not_allowed(&app);
+        return;
+    }
     let operation = mail_work::Operation::Action(action.to_owned());
     // Marking by hand settles the read state, as in the main window: the
     // window's wait mustn't change it afterwards.
@@ -977,6 +1097,7 @@ fn toggle_label(id: u64, label_id: i32, applied: bool) {
                     &reader.reader(&app),
                     &state.labels,
                     Some(&reader.row.borrow()),
+                    &reader.label_search.borrow(),
                 );
             }
         }
@@ -1020,6 +1141,7 @@ fn search_labels(id: u64, query: &str) {
     let Some(app) = windows.app.upgrade() else {
         return;
     };
+    reader.label_search.replace(query.to_owned());
     let state = windows.state.borrow();
     let rows =
         crate::mail_view_model::make_label_rows(&state.labels, Some(&reader.row.borrow()), query);
@@ -1063,8 +1185,7 @@ fn open_in_browser(id: u64) {
     }
 }
 
-/// "Load images" on the window's message: remote images show in this
-/// conversation here, as they do in the main window for its selection.
+/// Load once in the window showing this message.
 fn load_remote_images(id: u64) {
     let (Some(windows), Some(reader)) = (registry(), find(id)) else {
         return;
@@ -1075,7 +1196,10 @@ fn load_remote_images(id: u64) {
         }
         return;
     }
-    reader.remote_images.set(true);
-    reader.renderer.borrow_mut().loaded_key = None;
+    let message = reader.window.global::<EmailReader>().get_message_id();
+    if shown_conversation_message(id) != Some(i64::from(message)) {
+        return;
+    }
+    reader.images_for.set(Some(message));
     render(&windows, &reader);
 }

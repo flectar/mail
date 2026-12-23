@@ -1,4 +1,4 @@
-# Android backend patch
+# Android backend patches
 
 Since Slint 1.18 the Android backend sends Back as a `Key.Back` key and
 finishes the activity when no element takes it. Flectar Mail steps back through
@@ -6,14 +6,48 @@ its screens from the window's close request, which is how Back reached it
 before, and a key needs an element with focus, which a phone often lacks after
 a tap.
 
+Slint 1.19 places the selection handles and the text menu only from input
+method updates, which read-only text never sends. A long press on a focused
+read-only `TextInput` selected a word without handles, and its menu opened in
+the top left corner of the screen without Copy.
+
+Android's back gesture begins as a touch at the edge of the screen, which
+Android cancels once it takes the swipe for Back. Slint passed the touch on at
+once, and its press outside an open menu or list closed it, as a tap outside
+does, so the Back that followed found nothing open and stepped back past it.
+
+An Android keyboard can keep a word open for corrections. Slint 1.19.1
+removes that word from the editable text and displays it at the cursor.
+A period can then land before the word, and Backspace can delete the
+preceding space or do nothing. A late keyboard update can undo a key.
+
 ## Sources and adaptation
 
 `crates/i-slint-backend-android-activity` is the published 1.19.1 archive,
-revision `5d235f5fbf237c74d18c1c6af4dd1821fe46acd0`, plus one patch, which is
-ours. `0001-back-as-close-request.patch` sends a Back that no element takes to
-the app as a close request, on Android 14 and later through
-`OnBackInvokedCallback` and before that as `KEYCODE_BACK`, and the activity
-finishes only when the app lets the window close.
+revision `5d235f5fbf237c74d18c1c6af4dd1821fe46acd0`, plus three local patches
+and two adapted backports. `0001-back-as-close-request.patch` sends a Back that no
+element takes to the app as a close request, whether it comes as
+`KEYCODE_BACK` or through `OnBackInvokedCallback`, and the activity finishes
+only when the app lets the window close.
+
+Android 16 turns `OnBackInvokedCallback` on for apps that target it. It then
+gives a Back key to the callback when it's released, and hands both halves of
+the key on to the backend as well, the release marked as cancelled.
+android-activity doesn't expose key flags, so the backend can't tell that
+release from a real one, and one press went back twice. With the keyboard up,
+the keyboard's callback hid it and the cancelled release then closed the app.
+The activity in `AndroidManifest.xml` turns the callback off with
+`android:enableOnBackInvokedCallback="false"`, as
+[Slint #15380](https://github.com/slint-ui/slint/issues/15380) suggests, so
+Back comes once, as a key, on every version, and the keyboard takes it first
+while it's up.
+
+`0002-read-only-text-menu.patch` handles the updates that the core's
+`0006-read-only-selection-updates.patch` sends for read-only text. It gives
+them the input type `TYPE_NULL`, so the menu offers Copy and Select all but no
+Cut or Paste. It shows handles only for a selection and takes their color from
+the focused text. While nothing is selected it passes on only the first update,
+because a scrolled text sends one on every move.
 
 Slint 1.19.0 stopped with `todo!()` when Android reported a pointer scroll,
 which a mouse wheel or a touchpad sends
@@ -26,18 +60,61 @@ directory carried for 1.19.0 is gone.
 omitted, and the Android lockfile resolves the patched crate. Only the Android
 app links this backend, so only `platform/android/Cargo.toml` patches it.
 
+`0003-held-touch-outside-popup.patch` holds back a touch that goes down
+outside the open popup, where its press would close the popup, until it ends.
+Lifted, it comes as the tap it was and closes the popup then, if the popup is
+still open. Cancelled, as the back gesture's touch is, it never comes, and the
+Back that follows closes the popup. A second finger lets it through at once.
+
+`0004-android-composition.patch` backports
+[Slint #14216](https://github.com/slint-ui/slint/pull/14216)
+([14feba7](https://github.com/slint-ui/slint/commit/14feba71abe3c5bea8c143a9e84f95ca12876c1c)).
+Android's [InputConnection](https://developer.android.com/reference/android/view/inputmethod/InputConnection)
+tracks composition and selection independently. The whole word stays in
+the field, and each change to it fires `edited`. The Java editable keeps
+the composing range. Read-only selections still reach the text menu
+immediately, without opening an input connection. The Rust code that applies
+an edit lives in `ime.rs` so the field tests can run it on the host.
+
+`0005-input-method-key-order.patch` backports
+[Slint #15426](https://github.com/slint-ui/slint/pull/15426)
+([e9ac8c6](https://github.com/slint-ui/slint/commit/e9ac8c65a61629e162a7cad661bf783933ec830b)).
+The connection sends pending text before a key, even inside a batch.
+Both go through Slint's event loop. Selection updates to the keyboard
+wait until the outermost batch ends. System keys such as Back keep
+Android's usual dispatch. A replaced connection cannot edit the field,
+even if the keyboard restarted in the same field.
+
+The keyboard may also finish composition *after* sending the key. For
+that order, the composition backport tells Rust whether Android actually
+changed the text. If only a range changed and the field already has newer
+text, the old copy cannot overwrite the key.
+
 ## Verification and removal
 
 ```sh
 python3 scripts/verify-slint-android-activity.py
+cargo test --locked --workspace --test search_fields --test composer_opening_focus
 ```
 
 The verifier downloads the checksum-pinned archive, checks its revision,
-applies the patch, and compares every file with the vendored crate. It also
+applies the patches, and compares every file with the vendored crate. It also
 checks the Android manifest patch and that the Android lockfile resolves the
 local crate for Slint 1.19.1.
 
-When Flectar Mail takes Back as a key itself, remove the vendored crate, this
-directory, the manifest patch, the root workspace exclusion, the `.gitignore`
-and `.gitattributes` entries, the verifier, its CI step, and its paragraph in
-`THIRD_PARTY_NOTICES.md`. Then update the Android lockfile.
+The [Android tests](../../platform/android/TESTING.md#keyboard-input) exercise
+the Java connection. Drop `0004` and `0005` when a Slint release includes
+both upstream fixes and handles both orders of the key and the end of
+composition. Recheck read-only selection with `0002` and update the host
+tests and the test APK's Java source path when replacing the backend.
+
+Drop `0002-read-only-text-menu.patch` together with the core's
+`0006-read-only-selection-updates.patch` when a Slint release places the text
+menu of read-only text. Drop `0003-held-touch-outside-popup.patch` when a Slint
+release leaves a popup open for a touch that Android cancels. When no patch is left, because Flectar Mail also takes
+Back as a key itself, remove the vendored crate, this directory, the manifest
+patch, the root workspace exclusion, the `.gitignore` and `.gitattributes`
+entries, the verifier, its CI step, and its paragraph in
+`THIRD_PARTY_NOTICES.md`. Then update the Android lockfile. The
+`android:enableOnBackInvokedCallback` attribute in `AndroidManifest.xml` stays
+until a Slint release takes one Back press once on Android 16.

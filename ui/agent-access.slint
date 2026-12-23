@@ -40,8 +40,19 @@ export struct AgentActivityEntry {
 }
 
 export global AgentAccess {
-    // Agents can connect on this platform: the desktop apps.
+    // Agents can connect on this device: on desktops, and on OpenHarmony's
+    // 2-in-1 devices.
     in property <bool> available;
+    // The app serves the local Streamable HTTP endpoint itself, rather than
+    // connecting through a desktop bridge command.
+    in property <bool> local-http;
+    // The local endpoint could not start while access is on.
+    in property <bool> setup-failed: false;
+    // Whether the platform can show an agent's draft in its own review window.
+    in property <bool> ask-to-send: true;
+    // Whether agents' apps can open the files Flectar Mail does, so agents
+    // can attach and save files. Apps on OpenHarmony see only their own.
+    in property <bool> shares-files: true;
     // Settings shows the page, or stopped showing it.
     callback page-shown(bool);
     in-out property <bool> enabled;
@@ -51,9 +62,15 @@ export global AgentAccess {
     callback toggle-folders(int);
     callback set-folder-shown(int, int, bool);
     // What agents may do besides reading: save drafts for the user to review
-    // and send, mark messages read or flagged, move them and label them.
+    // and send, save attachments as new files, mark messages read or flagged,
+    // move them and label them.
     in-out property <bool> can-write-drafts;
     callback set-can-write-drafts(bool);
+    // Agents may attach files from the user's computer to their drafts.
+    in-out property <bool> can-attach-files;
+    callback set-can-attach-files(bool);
+    in-out property <bool> can-save-attachments;
+    callback set-can-save-attachments(bool);
     in-out property <bool> can-mark;
     callback set-can-mark(bool);
     in-out property <bool> can-move;

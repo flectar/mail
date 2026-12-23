@@ -1,0 +1,552 @@
+import { ScrollView } from "std-widgets.slint";
+import { AppTheme, LayoutMetrics } from "../design-system.slint";
+import { TypeScale } from "../typography.slint";
+import { Button } from "../components/button.slint";
+import { IconButton } from "../components/controls.slint";
+import { FocusVisibleScope } from "../components/focus-visible-scope.slint";
+import { Kbd, KbdGroup, KbdShortcut, KeyboardKeys } from "../components/kbd.slint";
+import { Shortcut, ShortcutCheck, Shortcuts } from "../shortcuts.slint";
+import { DialogBack } from "../dialog-back.slint";
+import { FocusRing, Icons } from "../look.slint";
+
+// One of the action's keys, with a button that takes it away.
+component KeyRow inherits HorizontalLayout {
+    in property <Shortcut> shortcut;
+    in property <bool> compact;
+    // `pointer` when a pointer chose it rather than the keyboard.
+    callback remove(pointer: bool);
+
+    padding-left: 12px;
+    padding-right: 4px;
+    spacing: 8px;
+    min-height: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.medium-control-height;
+
+    KbdShortcut {
+        keys: root.shortcut.keys;
+        dimmed: !Shortcuts.on(root.shortcut);
+    }
+    IconButton {
+        width: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.small-control-height;
+        height: self.width;
+        icon: Icons.x;
+        icon-size: LayoutMetrics.small-icon-size;
+        icon-color: AppTheme.secondary;
+        ghost: true;
+        hover-background: AppTheme.fill-hover;
+        tooltip-text: @tr("Remove");
+        accessible-label: @tr("Remove {0}", KeyboardKeys.text(root.shortcut.keys));
+        clicked => { root.remove(!self.focus-visible); }
+    }
+}
+
+// Changes one action's keys: takes keys away, records new ones and puts the
+// defaults back. A key another action has moves only once the person says
+// so, and keys the app can't use are refused with the reason.
+export component ShortcutEditor inherits Rectangle {
+    in property <bool> compact;
+    in property <string> action;
+    // A pointer opened it, so the control that takes the keyboard shows no
+    // focus ring until a key moves it.
+    in property <bool> pointer-opened;
+    // `pointer` when a pointer closed it rather than the keyboard.
+    callback close(pointer: bool);
+
+    // Up to the content's height; taller content scrolls.
+    out property <length> content-height: content.preferred-height;
+
+    private property <[Shortcut]> shortcuts: Shortcuts.keys-of(root.action);
+    private property <string> title: Shortcuts.title(root.action);
+    private property <bool> changed: Shortcuts.changed(root.action, Shortcuts.revision);
+    // The action has as many keys as it can.
+    private property <bool> full: root.shortcuts.length >= Shortcuts.most-keys;
+    // "" shows the keys, "recording" waits for a key and "taken" asks
+    // before taking one from another action.
+    private property <string> mode;
+    // What the last key pressed while recording would do.
+    private property <ShortcutCheck> result;
+    // The modifiers held while recording, before a key comes.
+    private property <bool> held-control;
+    private property <bool> held-alt;
+    private property <bool> held-shift;
+    private property <bool> held-meta;
+    private property <bool> held: root.held-control || root.held-alt || root.held-shift || root.held-meta;
+    // Whether one of its keys types a character; an action has
+    // `Shortcuts.most-keys` (four) keys at most.
+    private property <bool> has-character-key: (root.shortcuts.length > 0 && root.shortcuts[0].character)
+        || (root.shortcuts.length > 1 && root.shortcuts[1].character)
+        || (root.shortcuts.length > 2 && root.shortcuts[2].character)
+        || (root.shortcuts.length > 3 && root.shortcuts[3].character);
+    private property <string> key-text: KeyboardKeys.text(root.result.shortcut.keys);
+
+    function start() {
+        root.mode = "recording";
+        root.result = { outcome: "" };
+        root.release-all();
+        Shortcuts.recording(true);
+        recorder.focus();
+    }
+
+    // Ends recording; the question about a taken key stays.
+    function stop() {
+        if root.mode != "recording" { return; }
+        Shortcuts.recording(false);
+        root.mode = "";
+        root.release-all();
+    }
+
+    // Back to the keys, before they change some other way.
+    function settle() {
+        root.stop();
+        root.mode = "";
+        root.result = { outcome: "" };
+    }
+
+    function release-all() {
+        root.held-control = false;
+        root.held-alt = false;
+        root.held-shift = false;
+        root.held-meta = false;
+    }
+
+    // The keyboard goes back to the recorder when the control that had it
+    // goes away; with no ring when a pointer chose that control.
+    function refocus(pointer: bool) {
+        recorder.focus();
+        if pointer { recorder.pointer-activated(); }
+    }
+
+    // The key the person gave, taken from the action that had it.
+    function take(pointer: bool) {
+        Shortcuts.add(root.action, root.result.shortcut);
+        root.result = { outcome: "added", shortcut: root.result.shortcut };
+        root.mode = "";
+        root.refocus(pointer);
+    }
+
+    // Back to the keys without taking the one asked about.
+    function keep(pointer: bool) {
+        root.settle();
+        root.refocus(pointer);
+    }
+
+    // Back to the keys the action came with.
+    function reset(pointer: bool) {
+        root.settle();
+        Shortcuts.reset(root.action);
+        root.refocus(pointer);
+    }
+
+    // Android's back and a mouse's back button take the steps Escape takes,
+    // one at a time, without the focus ring a key shows.
+    private property <int> back-presses: DialogBack.presses;
+    changed back-presses => {
+        if root.mode == "recording" {
+            root.stop();
+            root.refocus(true);
+        } else if root.mode == "taken" {
+            root.keep(true);
+        } else {
+            root.close(true);
+        }
+    }
+
+    function record(text: string, control: bool, alt: bool, shift: bool, meta: bool) {
+        let check = Shortcuts.check(root.action, text, control, alt, shift, meta);
+        if check.outcome == "waiting" {
+            // The modifier pressed may not be in the event's modifiers yet.
+            root.held-control = control || text == Key.Control || text == Key.ControlR;
+            root.held-alt = alt || text == Key.Alt || text == Key.AltGr;
+            root.held-shift = shift || text == Key.Shift || text == Key.ShiftR;
+            root.held-meta = meta || text == Key.Meta || text == Key.MetaR;
+            return;
+        }
+        root.release-all();
+        if check.outcome == "add" {
+            Shortcuts.add(root.action, check.shortcut);
+            root.result = { outcome: "added", shortcut: check.shortcut };
+            root.stop();
+        } else if check.outcome == "taken" {
+            root.result = check;
+            Shortcuts.recording(false);
+            root.mode = "taken";
+        } else {
+            root.result = check;
+        }
+    }
+
+    // Why the app can't use a key, from the reason `check` gives.
+    pure function refusal(reason: string) -> string {
+        if reason == "tab" { return @tr("Tab moves between controls, so it can't be a shortcut."); }
+        if reason == "escape" { return @tr("Esc cancels and closes, so it can't be a shortcut."); }
+        if reason == "navigation" {
+            return KeyboardKeys.apple
+                ? @tr("This key moves through lists and text. Try it with Command or Option.")
+                : @tr("This key moves through lists and text. Try it with Ctrl or Alt.");
+        }
+        if reason == "editing" { return @tr("Text fields copy, cut, paste and select all with this key."); }
+        if reason == "altgr" { return @tr("Many keyboards type characters with Ctrl+Alt, so shortcuts can't use it."); }
+        if reason == "super" {
+            return KeyboardKeys.windows
+                ? @tr("Shortcuts with the Windows key belong to the system.")
+                : @tr("Shortcuts with the Super key belong to the system.");
+        }
+        if reason == "menu" { return @tr("This key opens menus."); }
+        if reason == "full" { return @tr("Each action can have up to four shortcuts."); }
+        if reason == "tab-number" {
+            return KeyboardKeys.apple
+                ? @tr("Command-1 to Command-9 go to a tab by its place.")
+                : @tr("Ctrl+1 to Ctrl+9 go to a tab by its place.");
+        }
+        if reason == "typing" {
+            return KeyboardKeys.apple
+                ? @tr("This works while you type, so it needs Command, Option or Control, or a function key such as F2.")
+                : @tr("This works while you type, so it needs Ctrl or Alt, or a function key such as F2.");
+        }
+        return @tr("The system uses this key.");
+    }
+
+    // The face draws the dialog, and the root stays a plain box.
+    Rectangle {
+        background: AppTheme.surface;
+        border-radius: LayoutMetrics.corner-base * 1.2;
+        border-width: 1px;
+        border-color: AppTheme.border-subtle;
+        drop-shadow-blur: 24px;
+        drop-shadow-offset-y: 8px;
+        drop-shadow-color: #00000055;
+        clip: true;
+
+        // Escape closes the dialog, or answers No to the question.
+        FocusScope {
+            key-pressed(event) => {
+                if event.text == Key.Escape {
+                    if root.mode == "taken" {
+                        root.keep(false);
+                    } else {
+                        root.close(false);
+                    }
+                    return accept;
+                }
+                reject
+            }
+
+            ScrollView {
+                width: parent.width;
+                height: parent.height;
+                content-width: self.visible-width;
+                mouse-drag-pan-enabled: root.compact;
+
+                content := VerticalLayout {
+                    width: root.width;
+                    padding-top: 20px;
+                    padding-right: 18px;
+                    padding-bottom: 20px;
+                    padding-left: 18px;
+                    spacing: 14px;
+
+                    HorizontalLayout {
+                        spacing: 12px;
+                        VerticalLayout {
+                            alignment: center;
+                            spacing: 1px;
+                            Text {
+                                text: root.title;
+                                color: AppTheme.title;
+                                font-size: TypeScale.heading;
+                                font-weight: 700;
+                                wrap: word-wrap;
+                            }
+                            Text {
+                                text: @tr("Keyboard shortcut");
+                                color: AppTheme.secondary;
+                                font-size: TypeScale.secondary;
+                                overflow: elide;
+                            }
+                        }
+                        IconButton {
+                            width: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.desktop-icon-button-size;
+                            height: self.width;
+                            icon: Icons.x;
+                            icon-color: AppTheme.secondary;
+                            ghost: true;
+                            hover-background: AppTheme.accent-soft;
+                            tooltip-text: @tr("Close");
+                            clicked => { root.close(!self.focus-visible); }
+                        }
+                    }
+
+                    // The keys the action has, each with its button to remove it.
+                    if root.shortcuts.length > 0 : Rectangle {
+                        border-radius: LayoutMetrics.corner-radius;
+                        border-width: 1px;
+                        border-color: AppTheme.border-subtle;
+                        VerticalLayout {
+                            padding-top: 4px;
+                            padding-bottom: 4px;
+                            for shortcut[index] in root.shortcuts : KeyRow {
+                                shortcut: shortcut;
+                                compact: root.compact;
+                                remove(pointer) => {
+                                    root.settle();
+                                    Shortcuts.remove(root.action, index);
+                                    root.refocus(pointer);
+                                }
+                            }
+                        }
+                    }
+                    if root.shortcuts.length == 0 : Text {
+                        text: @tr("No shortcut");
+                        color: AppTheme.muted;
+                        font-size: TypeScale.body;
+                    }
+
+                    // Adds a key: chosen, it waits for one and shows the
+                    // modifiers held so far. An action with all the keys it
+                    // can have says so here, and the keyboard stays.
+                    recorder := FocusVisibleScope {
+                        height: max(root.compact ? LayoutMetrics.touch-target : LayoutMetrics.medium-control-height,
+                            recorder-content.preferred-height);
+                        accessible-role: button;
+                        accessible-label: root.mode == "recording" ? @tr("Press the keys for {0}", root.title)
+                            : root.full ? @tr("Each action can have up to four shortcuts.") : @tr("Add a shortcut");
+                        accessible-enabled: root.mode == "recording" || !root.full;
+                        accessible-action-default => { if !root.full { root.start(); } }
+                        // Takes the keyboard when the dialog opens.
+                        init => {
+                            self.focus();
+                            if root.pointer-opened { self.pointer-activated(); }
+                        }
+                        focus-lost(reason) => { root.stop(); }
+                        key-pressed(event) => {
+                            if root.mode != "recording" {
+                                if !root.full && (event.text == Key.Return || event.text == Key.Space) {
+                                    root.start();
+                                    return accept;
+                                }
+                                return reject;
+                            }
+                            if event.text == Key.Escape && !event.modifiers.control && !event.modifiers.alt
+                                && !event.modifiers.shift && !event.modifiers.meta {
+                                root.stop();
+                                return accept;
+                            }
+                            root.record(event.text, event.modifiers.control, event.modifiers.alt, event.modifiers.shift,
+                                event.modifiers.meta);
+                            accept
+                        }
+                        key-released(event) => {
+                            if root.mode != "recording" { return reject; }
+                            if event.text == Key.Control || event.text == Key.ControlR { root.held-control = false; }
+                            if event.text == Key.Alt || event.text == Key.AltGr { root.held-alt = false; }
+                            if event.text == Key.Shift || event.text == Key.ShiftR { root.held-shift = false; }
+                            if event.text == Key.Meta || event.text == Key.MetaR { root.held-meta = false; }
+                            accept
+                        }
+
+                        Rectangle {
+                            border-radius: LayoutMetrics.corner-radius;
+                            border-width: root.mode == "recording" ? 2px : 1px;
+                            border-color: root.mode == "recording" ? AppTheme.accent
+                                : recorder.focus-visible ? AppTheme.focus-ring
+                                : root.full ? AppTheme.border-subtle : AppTheme.input-border;
+                            background: root.mode == "recording" ? AppTheme.accent-soft
+                                : add-hit.has-hover && !root.full ? AppTheme.fill-hover : transparent;
+                        }
+                        if recorder.focus-visible && root.mode != "recording" : FocusRing {
+                            radius: LayoutMetrics.corner-radius;
+                            around-width: recorder.width;
+                            around-height: recorder.height;
+                        }
+                        add-hit := TouchArea {
+                            mouse-cursor: root.mode == "recording" || root.full ? default : pointer;
+                            clicked => {
+                                recorder.pointer-activated();
+                                if root.mode != "recording" && !root.full { root.start(); }
+                            }
+                        }
+                        recorder-content := VerticalLayout {
+                            padding-top: 8px;
+                            padding-bottom: 8px;
+                            padding-left: 12px;
+                            padding-right: 12px;
+                            spacing: 6px;
+                            alignment: center;
+                            if root.mode != "recording" && !root.full : HorizontalLayout {
+                                alignment: center;
+                                spacing: 8px;
+                                Image {
+                                    width: LayoutMetrics.small-icon-size;
+                                    height: LayoutMetrics.small-icon-size;
+                                    source: Icons.plus;
+                                    colorize: AppTheme.heading;
+                                    accessible-role: none;
+                                }
+                                Text {
+                                    text: @tr("Add a shortcut");
+                                    color: AppTheme.heading;
+                                    font-size: TypeScale.body;
+                                    font-weight: 500;
+                                    vertical-alignment: center;
+                                    accessible-role: none;
+                                }
+                            }
+                            if root.mode != "recording" && root.full : Text {
+                                text: @tr("Each action can have up to four shortcuts.");
+                                color: AppTheme.secondary;
+                                font-size: TypeScale.secondary;
+                                horizontal-alignment: center;
+                                wrap: word-wrap;
+                                accessible-role: none;
+                            }
+                            if root.mode == "recording" && !root.held : Text {
+                                text: @tr("Press the keys for {0}", root.title);
+                                color: AppTheme.heading;
+                                font-size: TypeScale.body;
+                                font-weight: 500;
+                                horizontal-alignment: center;
+                                wrap: word-wrap;
+                                accessible-role: none;
+                            }
+                            if root.mode == "recording" && root.held : KbdGroup {
+                                alignment: center;
+                                if root.held-meta : Kbd { text: KeyboardKeys.label("Meta"); }
+                                if !KeyboardKeys.apple && root.held-control : Kbd { text: KeyboardKeys.label("Control"); }
+                                if root.held-alt : Kbd { text: KeyboardKeys.label("Alt"); }
+                                if root.held-shift : Kbd { text: KeyboardKeys.label("Shift"); }
+                                if KeyboardKeys.apple && root.held-control : Kbd { text: KeyboardKeys.label("Control"); }
+                            }
+                            if root.mode == "recording" : Text {
+                                text: KeyboardKeys.apple ? @tr("Press Escape to cancel.") : @tr("Press Esc to cancel.");
+                                color: AppTheme.secondary;
+                                font-size: TypeScale.caption;
+                                horizontal-alignment: center;
+                                wrap: word-wrap;
+                                accessible-role: none;
+                            }
+                        }
+                    }
+
+                    // What the last key did or would do.
+                    if root.mode == "recording" && root.result.outcome == "refused" : Text {
+                        text: root.refusal(root.result.reason);
+                        color: AppTheme.destructive-text;
+                        font-size: TypeScale.caption;
+                        wrap: word-wrap;
+                    }
+                    if root.mode == "recording" && root.result.outcome == "same" : Text {
+                        text: @tr("{0} is already a shortcut for {1}.", root.key-text, root.title);
+                        color: AppTheme.secondary;
+                        font-size: TypeScale.caption;
+                        wrap: word-wrap;
+                    }
+                    // The question stands in for the buttons below until it has
+                    // an answer. Phones stack its buttons at full width, the
+                    // main one on top.
+                    if root.mode == "taken" : Rectangle {
+                        background: AppTheme.fill-subtle;
+                        border-radius: LayoutMetrics.corner-radius;
+                        VerticalLayout {
+                            padding: 12px;
+                            spacing: 12px;
+                            Text {
+                                text: @tr("{0} is already used for {1}. Use it for {2} instead?", root.key-text,
+                                    Shortcuts.title(root.result.other), root.title);
+                                color: AppTheme.body;
+                                font-size: TypeScale.body;
+                                wrap: word-wrap;
+                            }
+                            if !root.compact : HorizontalLayout {
+                                alignment: end;
+                                spacing: 8px;
+                                Button {
+                                    min-width: max(64px, self.content-width);
+                                    text: @tr("Cancel");
+                                    clicked => { root.keep(!self.focus-visible); }
+                                }
+                                Button {
+                                    min-width: max(64px, self.content-width);
+                                    primary: true;
+                                    text: @tr("Use instead");
+                                    init => { self.focus(); }
+                                    clicked => { root.take(!self.focus-visible); }
+                                }
+                            }
+                            if root.compact : VerticalLayout {
+                                spacing: 8px;
+                                Button {
+                                    height: LayoutMetrics.touch-target;
+                                    primary: true;
+                                    text: @tr("Use instead");
+                                    init => { self.focus(); }
+                                    clicked => { root.take(!self.focus-visible); }
+                                }
+                                Button {
+                                    height: LayoutMetrics.touch-target;
+                                    text: @tr("Cancel");
+                                    clicked => { root.keep(!self.focus-visible); }
+                                }
+                            }
+                        }
+                    }
+                    // Keys that type a character do nothing while those are off.
+                    if root.mode != "taken" && !Shortcuts.single-keys && root.has-character-key : HorizontalLayout {
+                        spacing: 12px;
+                        Text {
+                            horizontal-stretch: 1;
+                            text: @tr("Keys of one character work only while Single-key shortcuts is on.");
+                            color: AppTheme.secondary;
+                            font-size: TypeScale.caption;
+                            vertical-alignment: center;
+                            wrap: word-wrap;
+                        }
+                        Button {
+                            horizontal-stretch: 0;
+                            min-width: max(64px, self.content-width);
+                            height: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.small-control-height;
+                            text: @tr("Turn on");
+                            clicked => {
+                                let pointer = !self.focus-visible;
+                                Shortcuts.single-keys = true;
+                                Shortcuts.set-single-keys(true);
+                                root.refocus(pointer);
+                            }
+                        }
+                    }
+
+                    // Phones stack the buttons at full width, Done on top.
+                    if root.mode != "taken" && !root.compact : HorizontalLayout {
+                        spacing: 8px;
+                        if root.changed : Button {
+                            horizontal-stretch: 0;
+                            min-width: max(64px, self.content-width);
+                            text: @tr("Reset to default");
+                            clicked => { root.reset(!self.focus-visible); }
+                        }
+                        Rectangle { horizontal-stretch: 1; }
+                        Button {
+                            horizontal-stretch: 0;
+                            min-width: max(64px, self.content-width);
+                            primary: true;
+                            text: @tr("Done");
+                            clicked => { root.close(!self.focus-visible); }
+                        }
+                    }
+                    if root.mode != "taken" && root.compact : VerticalLayout {
+                        spacing: 8px;
+                        Button {
+                            height: LayoutMetrics.touch-target;
+                            primary: true;
+                            text: @tr("Done");
+                            clicked => { root.close(!self.focus-visible); }
+                        }
+                        if root.changed : Button {
+                            height: LayoutMetrics.touch-target;
+                            text: @tr("Reset to default");
+                            clicked => { root.reset(!self.focus-visible); }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

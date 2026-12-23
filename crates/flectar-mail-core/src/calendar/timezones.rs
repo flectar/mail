@@ -12,7 +12,8 @@ use crate::error::{CoreError, Result};
 const WALL: &str = "%Y%m%dT%H%M%S";
 const MAX_TRANSITIONS: usize = 32_000;
 
-pub(super) fn local_zone() -> Result<(String, jiff::tz::TimeZone)> {
+/// This device's time zone, with its IANA name.
+pub(crate) fn local_zone() -> Result<(String, jiff::tz::TimeZone)> {
     let bad = || CoreError::Other(super::editor::LOCAL_TIME_ZONE_ERROR.into());
     #[cfg(test)]
     if let Some(id) = test_zone::current() {
@@ -237,6 +238,16 @@ pub(super) fn ensure(parts: &mut CalendarParts, id: &str, start: i64) -> Result<
         .unwrap_or(parts.components.len());
     parts.components.insert(at, definition);
     Ok(())
+}
+
+/// The VTIMEZONE that [`ensure`] adds for the bundled zone `id`, for events
+/// from `start` (ms since the epoch) on, as unfolded content lines from
+/// BEGIN to END. `None` for a zone the bundled database doesn't have.
+pub(crate) fn vtimezone(id: &str, start: i64) -> Option<Vec<String>> {
+    let zone = jiff::tz::db().get(id).ok()?;
+    definition(id, &zone, start)
+        .ok()
+        .map(|component| component.lines)
 }
 
 // Offset pair, daylight flag, month and time.

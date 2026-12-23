@@ -4,6 +4,7 @@ use super::test_server::{CERT, FakeExchange, Reply, SERVER_BUSY, Setup, channel_
 use super::*;
 use crate::net::proxy::test_proxy::{Kind, TestProxy};
 use crate::net::proxy::{AccountOverride, Manual, ManualProxy, ProxyKind, set_account};
+use std::sync::Arc;
 
 fn credentials() -> Credentials {
     Credentials {
@@ -66,6 +67,7 @@ async fn signs_in_with_ntlm_once_per_connection() {
     assert_eq!(ntlm.channel_bindings, Some(channel_bindings()));
     let host = format!("localhost:{}", server.port);
     for request in &seen {
+        assert_eq!(request.path, "/EWS/Exchange.asmx");
         // Every POST states its length, even an empty one (RFC 9110 8.6).
         assert_eq!(request.content_length, Some(request.body.len()));
         assert_eq!(request.host.as_deref(), Some(host.as_str()));
@@ -221,6 +223,29 @@ async fn names_ways_of_signing_in_it_lacks_and_sends_no_password() {
 }
 
 #[tokio::test]
+async fn a_server_that_signs_in_only_at_ad_fs_points_to_the_organizations_sign_in_page() {
+    let server = FakeExchange::start(Setup {
+        offers: vec![
+            r#"Bearer authorization_uri="https://adfs.example.com/adfs/oauth2/authorize/""#,
+        ],
+        ..Setup::ntlm()
+    })
+    .await;
+    let error = client(&server, "ana@example.com", "s3cret")
+        .check_sign_in()
+        .await
+        .unwrap_err();
+    let CoreError::Exchange(message) = error else {
+        panic!("{error:?}");
+    };
+    assert!(
+        message.ends_with("sign in through your organization instead of with a password"),
+        "{message}"
+    );
+    assert_eq!(server.steps(), steps(&[(1, "")]));
+}
+
+#[tokio::test]
 async fn trusts_a_certificate_imported_for_the_account() {
     let server = FakeExchange::start(Setup::ntlm()).await;
     let untrusting = Client::new(
@@ -285,7 +310,7 @@ async fn connects_through_the_accounts_http_proxy() {
 #[tokio::test]
 async fn a_busy_server_asks_to_wait_and_keeps_the_connection() {
     let server = FakeExchange::start(Setup {
-        answer: |_| Reply::new(500, SERVER_BUSY),
+        answer: Arc::new(|_| Reply::new(500, SERVER_BUSY)),
         ..Setup::ntlm()
     })
     .await;
@@ -311,7 +336,7 @@ async fn a_busy_server_asks_to_wait_and_keeps_the_connection() {
 async fn explains_http_failures() {
     async fn failure(answer: fn(&str) -> Reply) -> CoreError {
         let server = FakeExchange::start(Setup {
-            answer,
+            answer: Arc::new(answer),
             ..Setup::ntlm()
         })
         .await;
@@ -356,7 +381,7 @@ async fn an_address_that_doesnt_ask_to_sign_in_is_no_exchange_server() {
     // A web server without sign-in, as at a mistyped address.
     let server = FakeExchange::start(Setup {
         offers: Vec::new(),
-        answer: |_| Reply::new(404, "Not found"),
+        answer: Arc::new(|_| Reply::new(404, "Not found")),
         ..Setup::ntlm()
     })
     .await;
@@ -375,7 +400,7 @@ async fn an_address_that_doesnt_ask_to_sign_in_is_no_exchange_server() {
 #[tokio::test]
 async fn a_request_that_went_out_is_not_sent_again() {
     let server = FakeExchange::start(Setup {
-        answer: |_| Reply::hang_up(),
+        answer: Arc::new(|_| Reply::hang_up()),
         ..Setup::ntlm()
     })
     .await;
@@ -409,6 +434,8 @@ fn needs_an_https_address() {
         "http://mail.example.com/EWS/Exchange.asmx",
         "mail.example.com",
         "https://",
+        "https://ana:s3cret@mail.example.com/EWS/Exchange.asmx",
+        "https://ana@mail.example.com/EWS/Exchange.asmx",
     ] {
         assert!(
             matches!(
@@ -437,6 +464,46 @@ fn needs_an_https_address() {
     assert_eq!(longest.len(), 253);
     assert_eq!(Server::new(&address(&longest)).unwrap().host, longest);
     assert!(Server::new(&address(&format!("a{longest}"))).is_err());
+}
+
+#[test]
+fn typed_addresses_are_completed() {
+    for (typed, url) in [
+        (
+            " mail.example.com ",
+            "https://mail.example.com/EWS/Exchange.asmx",
+        ),
+        (
+            "https://mail.example.com/",
+            "https://mail.example.com/EWS/Exchange.asmx",
+        ),
+        (
+            "mail.example.com:8443",
+            "https://mail.example.com:8443/EWS/Exchange.asmx",
+        ),
+        (
+            "mail.example.com/ews/exchange.asmx",
+            "https://mail.example.com/ews/exchange.asmx",
+        ),
+        (
+            "https://mail.example.com/EWS/Exchange.asmx",
+            "https://mail.example.com/EWS/Exchange.asmx",
+        ),
+    ] {
+        assert_eq!(web_services_url(typed).unwrap(), url, "{typed}");
+    }
+    assert!(matches!(web_services_url("  "), Err(CoreError::Auth(_))));
+    for typed in [
+        "http://mail.example.com",
+        "https://",
+        "mail example com",
+        "ana@mail.example.com",
+    ] {
+        assert!(
+            matches!(web_services_url(typed), Err(CoreError::Exchange(_))),
+            "{typed}"
+        );
+    }
 }
 
 #[test]

@@ -11,6 +11,8 @@ pub fn set_html(html: &str, text: &str) -> bool {
         if slot.is_none() {
             *slot = arboard::Clipboard::new().ok();
         }
+        #[cfg(target_os = "windows")]
+        let text: &str = &with_crlf_line_ends(text);
         slot.as_mut()
             .is_some_and(|clipboard| clipboard.set_html(html, Some(text)).is_ok())
     });
@@ -19,6 +21,15 @@ pub fn set_html(html: &str, text: &str) -> bool {
         let _ = (html, text);
         false
     }
+}
+
+/// `text` with CRLF line ends, as Windows apps read the text on the clipboard, and as the
+/// Slint clipboard writes it there (`patches/slint-winit`).
+#[cfg(any(target_os = "windows", test))]
+fn with_crlf_line_ends(text: &str) -> String {
+    text.replace("\r\n", "\n")
+        .replace('\r', "\n")
+        .replace('\n', "\r\n")
 }
 
 /// How long a copied secret stays on the clipboard, as password managers
@@ -142,4 +153,15 @@ pub fn set_primary(text: &str) {
     }
     #[cfg(not(linux_desktop))]
     let _ = text;
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn text_for_windows_ends_its_lines_with_crlf() {
+        assert_eq!(
+            super::with_crlf_line_ends("one\ntwo\r\n\r\nthree\rfour"),
+            "one\r\ntwo\r\n\r\nthree\r\nfour"
+        );
+    }
 }

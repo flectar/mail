@@ -18,3 +18,4 @@ shell/.cache/
 # own in build/shell.
 /shell/entry/src/main/ets/pages/Index.ets
 /shell/entry/src/main/ets/pages/ScanQr.ets
+/shell/entry/src/main/ets/pages/FileStaging.ets

@@ -5,7 +5,7 @@
 //! calendars for outbound mail.
 
 use crate::models::{Address, EventAttendee};
-use chrono::{Datelike, Duration, NaiveDate, NaiveDateTime, TimeZone, Utc, Weekday};
+use chrono::{Datelike, Duration, NaiveDate, NaiveDateTime, NaiveTime, TimeZone, Utc, Weekday};
 use std::{borrow::Cow, collections::HashMap};
 
 pub mod alarms;
@@ -13,7 +13,8 @@ pub(crate) mod edit;
 pub mod editor;
 mod timezones;
 pub use timezones::{WrittenZone, written_zone};
-mod windows_zones;
+pub(crate) use timezones::{local_zone, vtimezone};
+pub(crate) mod windows_zones;
 
 #[cfg(test)]
 pub(crate) use timezones::test_zone;
@@ -283,7 +284,7 @@ fn parse_byday(v: &str) -> Option<(i32, Weekday)> {
 }
 
 /// Date of the nth `weekday` in `year`/`month` (nth = -1 means the last one).
-fn nth_weekday(year: i32, month: u32, weekday: Weekday, nth: i32) -> Option<NaiveDate> {
+pub(crate) fn nth_weekday(year: i32, month: u32, weekday: Weekday, nth: i32) -> Option<NaiveDate> {
     if nth < 0 {
         // Walk back from the last day of the month.
         let first_next = if month == 12 {
@@ -505,6 +506,35 @@ fn offset_at(obs: &[TzObservance], utc: NaiveDateTime) -> Option<i32> {
         .or(earliest)
         .map(|(_, offset)| offset)
         .or_else(|| obs.first().map(|o| o.offset_to))
+}
+
+/// The clock that a VTIMEZONE of an iCalendar object defines, for a TZID
+/// that no time zone database names.
+#[derive(Debug)]
+pub(crate) struct DefinedZone(Vec<TzObservance>);
+
+impl DefinedZone {
+    /// The VTIMEZONE of `calendar` whose TZID is `tzid`, if it has
+    /// observances.
+    pub(crate) fn of(calendar: &str, tzid: &str) -> Option<Self> {
+        let lines = unfold(calendar);
+        parse_vtimezones(&lines)
+            .remove(tzid)
+            .filter(|observances| !observances.is_empty())
+            .map(Self)
+    }
+
+    /// The offset from UTC, in seconds, at the instant whose UTC wall
+    /// clock is `utc`.
+    pub(crate) fn offset_at(&self, utc: NaiveDateTime) -> Option<i32> {
+        offset_at(&self.0, utc)
+    }
+
+    /// The offset from UTC, in seconds, of the wall clock `local`, with
+    /// RFC 5545's rules for times that occur twice or not at all.
+    pub(crate) fn offset_for(&self, local: NaiveDateTime) -> Option<i32> {
+        offset_for(&self.0, local)
+    }
 }
 
 /// Resolve a wall clock against actual UTC transitions, with RFC 5545's
@@ -730,6 +760,20 @@ pub fn meeting_link_in(location: Option<&str>, description: Option<&str>) -> Opt
         .or_else(|| description.and_then(find_join_url))
 }
 
+/// The meeting link `link` of an event when it is the event's own, rather
+/// than only written in its `location` or `description`. One in the text
+/// is found again wherever the event is read, so it isn't written anywhere
+/// else, where it would stay once the text changes.
+pub(crate) fn own_meeting_link<'a>(
+    link: Option<&'a str>,
+    location: Option<&str>,
+    description: Option<&str>,
+) -> Option<&'a str> {
+    link.filter(|link| {
+        !link.is_empty() && meeting_link_in(location, description).as_deref() != Some(*link)
+    })
+}
+
 /// Keep `url` as the event's meeting link unless a better one, of a lower
 /// `rank`, came first.
 fn offer_join_link(best: &mut Option<(u8, String)>, rank: u8, url: &str) {
@@ -738,8 +782,137 @@ fn offer_join_link(best: &mut Option<(u8, String)>, rank: u8, url: &str) {
     }
 }
 
+/// Whether an iCalendar object's PRODID (RFC 5545 section 3.7.3) names
+/// Google Calendar, which writes a formatted description as HTML in
+/// DESCRIPTION, with no alternative representation: its Calendar API has
+/// the description as one field that "can contain HTML". Its CalDAV
+/// copies and the invitations it sends carry this PRODID. Reading an object
+/// by its PRODID is a deliberate exception to RFC 5545 section 3.7.3, which
+/// says it should not change how the object is read, kept to the one
+/// producer known to put HTML in DESCRIPTION. A copy from a calendar on
+/// Google reads so whatever its PRODID (see [`parse_ics_on`]).
+pub(crate) fn from_google(prod_id: &str) -> bool {
+    prod_id
+        .trim()
+        .get(..30)
+        .is_some_and(|start| start.eq_ignore_ascii_case("-//Google Inc//Google Calendar"))
+}
+
+/// Whether the calendar property `line`, unfolded, is a PRODID naming
+/// Google Calendar.
+fn google_prod_id(line: &str) -> bool {
+    split_prop(line).is_some_and(|(key, _, value)| key == "PRODID" && from_google(&unescape(value)))
+}
+
+/// `raw` with a PRODID of its own that names Google Calendar (see
+/// [`from_google`]) naming `prod_id` instead, or None when it has none.
+pub(crate) fn without_google_prod_id(raw: &str, prod_id: &str) -> Option<String> {
+    let lines: Vec<&str> = raw.split_inclusive('\n').collect();
+    let mut out = String::with_capacity(raw.len());
+    let (mut depth, mut replaced, mut i) = (0usize, false, 0);
+    while i < lines.len() {
+        let line = lines[i];
+        // The property with the lines folded into it (RFC 5545 section 3.1).
+        let mut end = i + 1;
+        while lines
+            .get(end)
+            .is_some_and(|next| next.starts_with([' ', '\t']))
+        {
+            end += 1;
+        }
+        let unfolded: String = lines[i..end]
+            .iter()
+            .enumerate()
+            .map(|(n, part)| {
+                let part = part.trim_end_matches(['\r', '\n']);
+                if n == 0 { part } else { &part[1..] }
+            })
+            .collect();
+        let starts = |prefix: &str| {
+            unfolded
+                .get(..prefix.len())
+                .is_some_and(|start| start.eq_ignore_ascii_case(prefix))
+        };
+        if starts("BEGIN:") {
+            depth += 1;
+        } else if starts("END:") {
+            depth = depth.saturating_sub(1);
+        }
+        if depth == 1 && google_prod_id(&unfolded) {
+            let ending = if line.ends_with("\r\n") { "\r\n" } else { "\n" };
+            out.push_str(&format!("PRODID:{prod_id}{ending}"));
+            replaced = true;
+        } else {
+            lines[i..end].iter().for_each(|part| out.push_str(part));
+        }
+        i = end;
+    }
+    replaced.then_some(out)
+}
+
+/// Whether the calendar whose unfolded lines are `lines` says Google
+/// Calendar wrote it, in a PRODID of its own rather than of a component.
+fn google_wrote(lines: &[Cow<'_, str>]) -> bool {
+    let mut depth = 0usize;
+    lines.iter().any(|line| {
+        let starts = |prefix: &str| {
+            line.get(..prefix.len())
+                .is_some_and(|start| start.eq_ignore_ascii_case(prefix))
+        };
+        if starts("BEGIN:") {
+            depth += 1;
+            false
+        } else if starts("END:") {
+            depth = depth.saturating_sub(1);
+            false
+        } else {
+            depth == 1 && google_prod_id(line)
+        }
+    })
+}
+
+/// A DESCRIPTION value with no formatted alternative as the text it reads
+/// as. DESCRIPTION is plain text (RFC 5545 section 3.8.1.5), and stays as
+/// written, but Google Calendar writes the HTML of its formatted
+/// descriptions there (see [`from_google`]). From Google, a description
+/// that clearly is HTML reads as its text: a line for each line and list
+/// item, entities decoded and each link's address after it. This is what
+/// the HTML of an alternative description reads as too (see
+/// [`editor::html_plain_text`]).
+pub(crate) fn description_text(value: String, google: bool) -> String {
+    if google && crate::mime::description_is_html(&value) {
+        editor::html_plain_text(&raw_breaks_as_html(&value))
+            .trim()
+            .to_owned()
+    } else {
+        value
+    }
+}
+
+/// HTML that Google wrote into DESCRIPTION, with each line break written as
+/// is made a `<br>`. Google shows such a break as a line break, where HTML
+/// would read it as a space.
+pub(crate) fn raw_breaks_as_html(html: &str) -> String {
+    html.replace("\r\n", "\n")
+        .replace('\r', "\n")
+        .replace('\n', "<br>")
+}
+
 pub fn parse_ics(text: &str) -> Vec<IcsEvent> {
+    parse_ics_as(text, None)
+}
+
+/// [`parse_ics`] of a copy from a calendar on Google (`on_google`), whose
+/// DESCRIPTION may hold HTML whatever its PRODID says, or another.
+pub(crate) fn parse_ics_on(text: &str, on_google: bool) -> Vec<IcsEvent> {
+    parse_ics_as(text, on_google.then_some(true))
+}
+
+/// [`parse_ics`], reading descriptions as Google's HTML when `google`
+/// says so, or by the calendar's PRODID when it is `None`.
+pub(crate) fn parse_ics_as(text: &str, google: Option<bool>) -> Vec<IcsEvent> {
     let lines = unfold(text);
+    let google = google.unwrap_or_else(|| google_wrote(&lines));
     let tztable = parse_vtimezones(&lines);
     let mut method: Option<String> = None;
     let mut events = Vec::new();
@@ -751,6 +924,11 @@ pub fn parse_ics(text: &str) -> Vec<IcsEvent> {
     // The best meeting link the event's properties give so far, and its
     // rank: lower is better.
     let mut join_link: Option<(u8, String)> = None;
+    // Whether the event also gives its description in another, formatted
+    // form, which makes DESCRIPTION the plain text RFC 5545 has it as
+    // (section 3.2.1, and RFC 9073 section 6.5). Such a property may come
+    // after DESCRIPTION.
+    let mut alternative = false;
 
     for line in &lines {
         let Some((key, params, value)) = split_prop(line) else {
@@ -762,12 +940,19 @@ pub fn parse_ics(text: &str) -> Vec<IcsEvent> {
                 nested = 0;
                 duration_ms = None;
                 join_link = None;
+                alternative = false;
             }
             "BEGIN" if current.is_some() => nested += 1,
             "END" if current.is_some() && nested > 0 => nested -= 1,
             "END" if value.eq_ignore_ascii_case("VEVENT") => {
                 if let Some(mut ev) = current.take() {
                     ev.method = method.clone();
+                    if !alternative {
+                        ev.description = ev
+                            .description
+                            .take()
+                            .map(|text| description_text(text, google));
+                    }
                     if ev.ends_at_ms.is_none()
                         && let Some(duration) = duration_ms
                     {
@@ -797,7 +982,11 @@ pub fn parse_ics(text: &str) -> Vec<IcsEvent> {
                     "DURATION" => duration_ms = parse_duration(value),
                     "SUMMARY" => ev.summary = Some(unescape(value.trim())),
                     "LOCATION" => ev.location = Some(unescape(value.trim())),
-                    "DESCRIPTION" => ev.description = Some(unescape(value.trim())),
+                    "DESCRIPTION" => {
+                        alternative |= param(&params, "ALTREP").is_some();
+                        ev.description = Some(unescape(value.trim()));
+                    }
+                    "X-ALT-DESC" | "STYLED-DESCRIPTION" => alternative = true,
                     "STATUS" => ev.status = Some(value.trim().to_ascii_uppercase()),
                     "SEQUENCE" => ev.sequence = value.trim().parse().unwrap_or(0),
                     "RRULE" => ev.rrule = Some(value.trim().to_string()),
@@ -1201,6 +1390,68 @@ pub(crate) fn repetition(raw: &str) -> (SeriesClock, Vec<i64>) {
     (clock, left_out)
 }
 
+/// The occurrences the repeating event in the calendar `raw` adds to its
+/// rule (RDATE), each with its own end when it is a period. A date-time with
+/// a time zone is read in it, and one without, on the clock of the series
+/// (see [`SeriesClock`]). A date, on a series with a time of day `time`,
+/// is read at that time on that clock.
+pub(crate) fn added_dates(raw: &str, time: Option<NaiveTime>) -> Vec<(i64, Option<i64>)> {
+    let parts = CalendarParts::parse(raw);
+    let zones = parts.zones();
+    let Some(series) = parts.components.iter().find(|component| {
+        component.kind == "VEVENT"
+            && !component
+                .own_lines()
+                .any(|line| property_is(line, &["RECURRENCE-ID"]))
+    }) else {
+        return Vec::new();
+    };
+    let clock = SeriesClock::of(series, &zones);
+    let at = |value: &str, tzid: Option<&str>| -> Option<i64> {
+        let value = value.trim();
+        if !value.contains('T') {
+            let date = NaiveDate::parse_from_str(value, "%Y%m%d").ok()?;
+            return match time {
+                Some(time) => clock.instant(date.and_time(time)),
+                None => parse_dt(value).map(|(ms, _)| ms),
+            };
+        }
+        if !value.ends_with('Z') && tzid.is_none() {
+            return clock.instant(NaiveDateTime::parse_from_str(value, "%Y%m%dT%H%M%S").ok()?);
+        }
+        resolve_dt(value, tzid, &zones).map(|(ms, _)| ms)
+    };
+    let mut added = Vec::new();
+    for line in series
+        .own_lines()
+        .filter(|line| property_is(line, &["RDATE"]))
+    {
+        let tzid = line_tzid(line);
+        let value = split_value(line).map_or("", |(_, value)| value);
+        for item in value.split(',') {
+            let (start, end) = match item.split_once('/') {
+                Some((start, end)) => (start, Some(end.trim())),
+                None => (item, None),
+            };
+            let Some(start) = at(start, tzid.as_deref()) else {
+                continue;
+            };
+            // A period ends at a time or after a duration.
+            let end = end
+                .and_then(|end| {
+                    if end.starts_with(['P', '+', '-']) {
+                        parse_duration(end).map(|length| start + length)
+                    } else {
+                        at(end, tzid.as_deref())
+                    }
+                })
+                .filter(|end| *end > start);
+            added.push((start, end));
+        }
+    }
+    added
+}
+
 /// The clock a repeating event repeats on (RFC 5545 §3.3.10): the time zone
 /// of its start, so that a meeting at 10:00 stays at 10:00 there when clocks
 /// change, UTC for a start in UTC or on a date, and this device's for a
@@ -1363,6 +1614,18 @@ struct CalendarParts {
 }
 
 impl CalendarParts {
+    /// Whether Google Calendar wrote this calendar (see [`from_google`]).
+    fn written_by_google(&self) -> bool {
+        self.properties.iter().any(|line| google_prod_id(line))
+    }
+
+    /// Whether this copy, from a calendar on Google (`on_google`) or
+    /// another, has Google's HTML in DESCRIPTION: a calendar on Google says
+    /// so whatever PRODID its copies carry.
+    fn holds_google_html(&self, on_google: bool) -> bool {
+        on_google || self.written_by_google()
+    }
+
     fn parse(text: &str) -> Self {
         let mut parts = Self::default();
         let mut current: Option<Component> = None;
@@ -1481,6 +1744,85 @@ pub(crate) fn stored_form(calendar: &str) -> String {
     parts.render()
 }
 
+/// The whole events of a calendar file by UID, each as an appointment of the
+/// user's own: that event alone, as a calendar server takes one event at a
+/// time (RFC 4791 §4.1), and without its organizer and guests. A server that
+/// schedules then has no one to invite or answer, whoever the file names
+/// (RFC 6638 §3.1).
+pub(crate) fn own_copies(calendar: &str) -> HashMap<String, String> {
+    let mut parts = CalendarParts::parse(&stored_form(calendar));
+    without_people(&mut parts.properties);
+    for component in &mut parts.components {
+        without_people(&mut component.lines);
+    }
+    let zones = parts.zones();
+    let mut copies: HashMap<String, CalendarParts> = HashMap::new();
+    let (events, others): (Vec<_>, Vec<_>) = parts
+        .components
+        .into_iter()
+        .partition(|component| component.kind == "VEVENT");
+    let shared = CalendarParts {
+        properties: parts.properties,
+        components: others
+            .into_iter()
+            .filter(|component| component.kind == "VTIMEZONE")
+            .collect(),
+    };
+    for event in events {
+        if let Some(key) = CalendarParts::event_key(&event, &zones) {
+            copies
+                .entry(key.uid)
+                .or_insert_with(|| shared.clone())
+                .components
+                .push(event);
+        }
+    }
+    copies
+        .into_iter()
+        .map(|(uid, parts)| (uid, parts.render()))
+        .collect()
+}
+
+/// Take everyone out of `lines`, at every depth. A stranger wrote them, so a
+/// line that doesn't parse here, as with a quote left open, goes by its name
+/// too, and no control character is left that another reader might end a
+/// line at.
+fn without_people(lines: &mut Vec<String>) {
+    // How many components deep in a PARTICIPANT (RFC 9073 §7.1).
+    let mut participant = 0usize;
+    lines.retain_mut(|line| {
+        line.retain(|character| character == '\t' || !character.is_control());
+        let upper = line.trim().to_ascii_uppercase();
+        if let Some(kind) = upper.strip_prefix("BEGIN:") {
+            if participant > 0 || kind.trim() == "PARTICIPANT" {
+                participant += 1;
+            }
+            return participant == 0;
+        }
+        if upper.starts_with("END:") {
+            let kept = participant == 0;
+            participant = participant.saturating_sub(1);
+            return kept;
+        }
+        let name = upper.split([';', ':']).next().unwrap_or_default();
+        // A name may have a group before it, as in vCard.
+        let name = name.rsplit('.').next().unwrap_or_default().trim();
+        participant == 0 && !matches!(name, "ORGANIZER" | "ATTENDEE" | "REQUEST-STATUS")
+    });
+}
+
+/// Whether the event in `calendar` has occurrences of its own: changed,
+/// added or taken out one by one.
+pub(crate) fn changes_occurrences(calendar: &str) -> bool {
+    let parts = CalendarParts::parse(calendar);
+    parts
+        .components
+        .iter()
+        .filter(|component| component.kind == "VEVENT")
+        .flat_map(Component::own_lines)
+        .any(|line| property_is(line, &["RECURRENCE-ID", "EXDATE", "RDATE"]))
+}
+
 /// `stored` with the occurrences of `uid` that `update` describes (VEVENTs
 /// with a RECURRENCE-ID): each replaces the stored version of that
 /// occurrence when it is newer, or joins the calendar. With `cancel` they
@@ -1570,6 +1912,37 @@ pub(crate) fn merge_occurrences(
             .any(|c| c.kind == "VTIMEZONE" && CalendarParts::zone_id(c) == id);
         if !known {
             merged.components.insert(0, zone.clone());
+        }
+    }
+    Some(merged.render())
+}
+
+/// One calendar of the events of `calendars`, as a CalDAV server keeps the
+/// events of one UID in one resource: the properties of the first, every
+/// event of each in turn, and every time zone once, ahead of the events.
+/// None when `calendars` is empty.
+pub(crate) fn combined<'a>(calendars: impl IntoIterator<Item = &'a str>) -> Option<String> {
+    let mut calendars = calendars.into_iter();
+    let mut merged = CalendarParts::parse(calendars.next()?);
+    for calendar in calendars {
+        for component in CalendarParts::parse(calendar).components {
+            if component.kind != "VTIMEZONE" {
+                merged.components.push(component);
+                continue;
+            }
+            let id = CalendarParts::zone_id(&component);
+            let known = merged
+                .components
+                .iter()
+                .any(|c| c.kind == "VTIMEZONE" && CalendarParts::zone_id(c) == id);
+            if !known {
+                let at = merged
+                    .components
+                    .iter()
+                    .position(|c| c.kind != "VTIMEZONE")
+                    .unwrap_or(merged.components.len());
+                merged.components.insert(at, component);
+            }
         }
     }
     Some(merged.render())
@@ -2213,6 +2586,36 @@ mod tests {
     const SAMPLE: &str = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nMETHOD:REQUEST\r\nBEGIN:VEVENT\r\nUID:evt-1@cal.example.com\r\nSUMMARY:Design review\\, part 2\r\nLOCATION:Room 4\r\nORGANIZER;CN=Alice:mailto:alice@example.com\r\nDTSTART:20260715T140000Z\r\nDTEND:20260715T150000Z\r\nSTATUS:CONFIRMED\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
 
     #[test]
+    fn an_added_event_names_nobody_however_its_file_is_written() {
+        let file = "BEGIN:VCALENDAR\r\nMETHOD:PUBLISH\r\nATTENDEE:mailto:guest@example.com\r\n\
+            BEGIN:VEVENT\r\nUID:one\r\nDTSTART:20261201T190000Z\r\nSUMMARY:One\r\n\
+            ORGANIZER;CN=\"Desk:mailto:guest@example.com\r\n\
+            ATTENDEE;CN=\"Guest;PARTSTAT=NEEDS-ACTION:mailto:guest@example.com\r\n\
+            attendee :mailto:guest@example.com\r\nG.ATTENDEE:mailto:guest@example.com\r\n\
+            LOCATION:Room\rATTENDEE:mailto:other@example.com\r\n\
+            BEGIN:PARTICIPANT\r\nUID:p\r\nBEGIN:VLOCATION\r\nUID:l\r\nEND:VLOCATION\r\n\
+            CALENDAR-ADDRESS:mailto:guest@example.com\r\nEND:PARTICIPANT\r\n\
+            BEGIN:X-PART\r\nATTENDEE:mailto:guest@example.com\r\nEND:X-PART\r\n\
+            END:VEVENT\r\n\
+            BEGIN:VEVENT\r\nUID:two\r\nDTSTART:20261202T190000Z\r\nSUMMARY:Two\r\nEND:VEVENT\r\n\
+            END:VCALENDAR\r\n";
+        let copies = own_copies(file);
+        assert_eq!(copies.len(), 2);
+        let one = &copies["one"];
+        assert!(!one.contains("guest@example.com"), "{one}");
+        assert!(!one.contains("PARTICIPANT") && !one.contains("VLOCATION"));
+        assert!(one.contains("SUMMARY:One") && !one.contains("SUMMARY:Two"));
+        assert!(one.contains("BEGIN:X-PART") && one.contains("END:X-PART"));
+        assert!(
+            one.split(['\r', '\n'])
+                .all(|line| !line.starts_with("ATTENDEE") && !line.starts_with("ORGANIZER")),
+            "{one}"
+        );
+        assert_eq!(parse_ics(one).len(), 1);
+        assert_eq!(parse_ics(&copies["two"])[0].uid, "two");
+    }
+
+    #[test]
     fn parses_invite() {
         let events = parse_ics(SAMPLE);
         assert_eq!(events.len(), 1);
@@ -2223,6 +2626,162 @@ mod tests {
         assert_eq!(ev.organizer.as_deref(), Some("alice@example.com"));
         assert!(!ev.all_day);
         assert_eq!(ev.ends_at_ms.unwrap() - ev.starts_at_ms, 3_600_000);
+    }
+
+    #[test]
+    fn a_description_google_wrote_as_html_reads_as_its_text() {
+        // Google Calendar's own form: HTML in DESCRIPTION, with no
+        // alternative representation (#1015).
+        let raw = "BEGIN:VCALENDAR\r\nPRODID:-//Google Inc//Google Calendar 70.9054//EN\r\n\
+            VERSION:2.0\r\nBEGIN:VEVENT\r\nUID:release@example.com\r\n\
+            DTSTART;VALUE=DATE:20261214\r\nDTEND;VALUE=DATE:20261215\r\nSUMMARY:Release Day\r\n\
+            DESCRIPTION:<ul><li>One week prior: post planned scope in <a href=\"https://example.com/channels/release\">Release Channel</a> \
+            with <b>expected items</b></li><li>Bi-weekly Monday: deploy &amp\\; verify<br><ul><li>11:30–12:00 Deployment</li>\
+            <li>12:00–12:15 Smoke test</li></ul></li></ul><br>Schedule &amp\\; Sync:<br><ul><li>Slides in \
+            <a href=\"https://example.com/docs/backlog\">Backlog Sync</a></li></ul>\r\n\
+            END:VEVENT\r\nEND:VCALENDAR\r\n";
+        assert_eq!(
+            parse_ics(raw)[0].description.as_deref(),
+            Some(
+                "• One week prior: post planned scope in Release Channel \
+                 <https://example.com/channels/release> with expected items\n\
+                 • Bi-weekly Monday: deploy & verify\n\
+                 • 11:30–12:00 Deployment\n\
+                 • 12:00–12:15 Smoke test\n\
+                 \n\
+                 Schedule & Sync:\n\
+                 • Slides in Backlog Sync <https://example.com/docs/backlog>"
+            )
+        );
+        // Plain text stays as it is, angle brackets and all.
+        for text in [
+            "a < b\\, c > d",
+            "Ask Ana <ana@example.com>\\nThen <b> for bold",
+        ] {
+            let raw = format!(
+                "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:plain@example.com\r\n\
+                 DTSTART:20261214T090000Z\r\nDESCRIPTION:{text}\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+            );
+            assert_eq!(
+                parse_ics(&raw)[0].description.as_deref(),
+                Some(unescape(text).as_str())
+            );
+        }
+    }
+
+    #[test]
+    fn line_breaks_written_as_is_stay_line_breaks() {
+        let read = |lines: &str| {
+            let raw = format!(
+                "BEGIN:VCALENDAR\r\nPRODID:-//Google Inc//Google Calendar 70.9054//EN\r\n\
+                 BEGIN:VEVENT\r\nUID:a@example.com\r\n\
+                 DTSTART:20261214T090000Z\r\n{lines}END:VEVENT\r\nEND:VCALENDAR\r\n"
+            );
+            parse_ics(&raw).remove(0).description
+        };
+        // Google shows a line break written as is in its HTML as a break.
+        assert_eq!(
+            read("DESCRIPTION:<b>Agenda</b>\\nDeploy &amp\\; verify\r\n").as_deref(),
+            Some("Agenda\nDeploy & verify")
+        );
+        // Text with an escaped character in it keeps its lines too.
+        assert_eq!(
+            read("DESCRIPTION:Room 4 &amp\\; 5\\nSecond line\\n\\nIt&#39\\;s fine\r\n").as_deref(),
+            Some("Room 4 & 5\nSecond line\n\nIt's fine")
+        );
+    }
+
+    #[test]
+    fn a_google_prod_id_of_the_calendar_gives_way_to_another() {
+        let raw = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Google Inc//Google \r\n Calendar 70.9054//EN\r\n\
+                   BEGIN:VEVENT\r\nUID:a\r\nPRODID:-//Google Inc//Google Calendar//EN\r\n\
+                   END:VEVENT\r\nEND:VCALENDAR\r\n";
+        let ours = without_google_prod_id(raw, "-//Us//EN").unwrap();
+        // Only the calendar's own, folded or not; a component's stays.
+        assert_eq!(
+            ours,
+            "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Us//EN\r\n\
+             BEGIN:VEVENT\r\nUID:a\r\nPRODID:-//Google Inc//Google Calendar//EN\r\n\
+             END:VEVENT\r\nEND:VCALENDAR\r\n"
+        );
+        assert_eq!(without_google_prod_id(&ours, "-//Us//EN"), None);
+    }
+
+    #[test]
+    fn only_a_calendar_google_wrote_has_html_in_description() {
+        let description = "Discuss the <b>literal</b> syntax\\nUse &amp\\; here\\n\
+            https://example.com/r?id=1&notify=yes";
+        let text = "Discuss the <b>literal</b> syntax\nUse &amp; here\n\
+            https://example.com/r?id=1&notify=yes";
+        let read = |head: &str, event: &str| {
+            let raw = format!(
+                "BEGIN:VCALENDAR\r\n{head}BEGIN:VEVENT\r\nUID:a@example.com\r\n\
+                 DTSTART:20261214T090000Z\r\n{event}DESCRIPTION:{description}\r\n\
+                 END:VEVENT\r\nEND:VCALENDAR\r\n"
+            );
+            parse_ics(&raw).remove(0).description.unwrap()
+        };
+        // Plain text, as RFC 5545 has it, from any other producer, and with
+        // no PRODID.
+        for head in [
+            "",
+            "PRODID:-//Example Corp//Calendar//EN\r\n",
+            "PRODID:-//Apple Inc.//macOS 26.2//EN\r\n",
+            "PRODID:-//FlectarMail//FlectarMail Calendar//EN\r\n",
+            "X-PRODID:-//Google Inc//Google Calendar 70.9054//EN\r\n",
+        ] {
+            assert_eq!(read(head, ""), text, "{head}");
+        }
+        // Only the calendar's own PRODID counts, not one in an event.
+        assert_eq!(
+            read("", "PRODID:-//Google Inc//Google Calendar 70.9054//EN\r\n"),
+            text
+        );
+        // Google's, in any case.
+        for head in [
+            "PRODID:-//Google Inc//Google Calendar 70.9054//EN\r\n",
+            "VERSION:2.0\r\nprodid:-//GOOGLE INC//GOOGLE CALENDAR 70.9054//EN\r\n",
+        ] {
+            let read = read(head, "");
+            assert!(
+                read.starts_with("Discuss the literal syntax\nUse & here\nhttps://"),
+                "{head}: {read}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_description_with_a_formatted_copy_beside_it_is_plain_text() {
+        // Even from Google, which otherwise writes HTML there.
+        let read = |lines: &str| {
+            let raw = format!(
+                "BEGIN:VCALENDAR\r\nPRODID:-//Google Inc//Google Calendar 70.9054//EN\r\n\
+                 BEGIN:VEVENT\r\nUID:a@example.com\r\n\
+                 DTSTART:20261214T090000Z\r\n{lines}END:VEVENT\r\nEND:VCALENDAR\r\n"
+            );
+            parse_ics(&raw).remove(0).description
+        };
+        let plain = Some("Close it with </b> &amp\\; done");
+        let text = plain.map(unescape);
+        // The formatted copy may come before or after DESCRIPTION.
+        for lines in [
+            "DESCRIPTION:Close it with </b> &amp\\; done\r\n\
+             X-ALT-DESC;FMTTYPE=text/html:<p>Close it</p>\r\n",
+            "STYLED-DESCRIPTION;VALUE=TEXT;FMTTYPE=text/html:<p>Close it</p>\r\n\
+             DESCRIPTION;DERIVED=TRUE:Close it with </b> &amp\\; done\r\n",
+            "DESCRIPTION;ALTREP=\"cid:part1@example.com\":Close it with </b> &amp\\; done\r\n",
+        ] {
+            assert_eq!(read(lines), text, "{lines}");
+        }
+        // An alarm's own properties are not the event's.
+        assert_eq!(
+            read(
+                "DESCRIPTION:<b>Agenda</b>\r\nBEGIN:VALARM\r\nACTION:DISPLAY\r\n\
+                 TRIGGER:-PT15M\r\nX-ALT-DESC;FMTTYPE=text/html:<b>Soon</b>\r\nEND:VALARM\r\n"
+            )
+            .as_deref(),
+            Some("Agenda")
+        );
     }
 
     #[test]
@@ -3014,5 +3573,29 @@ mod tests {
         );
         assert!(!carol.contains("RRULE"), "{carol}");
         assert_eq!(invitation_for(calendar, "REQUEST", "dan@example.com"), None);
+    }
+
+    #[test]
+    fn combined_calendars_hold_every_event_and_each_zone_once() {
+        let zone = "BEGIN:VTIMEZONE\r\nTZID:Europe/Berlin\r\nBEGIN:STANDARD\r\nDTSTART:19701025T030000\r\nTZOFFSETFROM:+0200\r\nTZOFFSETTO:+0100\r\nEND:STANDARD\r\nEND:VTIMEZONE\r\n";
+        let occurrence = |day: u32| {
+            format!(
+                "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Test//{day}//EN\r\n{zone}BEGIN:VEVENT\r\nUID:series@test\r\nRECURRENCE-ID;TZID=Europe/Berlin:202601{day:02}T100000\r\nDTSTART;TZID=Europe/Berlin:202601{day:02}T110000\r\nSUMMARY:Day {day}\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+            )
+        };
+        let (first, second) = (occurrence(5), occurrence(12));
+        let merged = combined([first.as_str(), second.as_str()]).unwrap();
+
+        assert_eq!(merged.matches("BEGIN:VTIMEZONE").count(), 1);
+        assert!(merged.find("END:VTIMEZONE") < merged.find("BEGIN:VEVENT"));
+        assert!(merged.contains("PRODID:-//Test//5//EN"));
+        assert!(!merged.contains("PRODID:-//Test//12//EN"));
+        let summaries: Vec<_> = parse_ics(&merged)
+            .into_iter()
+            .map(|event| event.summary.unwrap_or_default())
+            .collect();
+        assert_eq!(summaries, ["Day 5", "Day 12"]);
+        assert_eq!(combined([first.as_str()]).as_deref(), Some(first.as_str()));
+        assert_eq!(combined(std::iter::empty()), None);
     }
 }

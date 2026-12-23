@@ -31,6 +31,9 @@
 //! - `use_traditional_heiti` goes when fontique picks Heiti TC for Traditional
 //!   Chinese itself, or when skrifa reads `hvgl` outlines and fontique stops
 //!   dropping PingFang (googlefonts/fontations#1369, linebender/parley#929).
+//! - `use_bundled_chinese` and resources/fonts/noto-sans-sc go when skrifa reads
+//!   `hvgl` outlines and fontique stops dropping PingFang, on every iOS version
+//!   the app still supports.
 //! - `warm_up` goes with `HanFonts::discover`: it only makes the same CoreText
 //!   lookups earlier.
 //! - fontique files Simplified Chinese and text without a language under one
@@ -39,8 +42,11 @@
 //! - `ComposeFallback` is about cosmic-text, not fontique: it stays while the
 //!   composer uses cosmic-text.
 
+use crate::platform::ComposerFonts;
 use parley::fontique::{Collection, FallbackKey, FamilyId, Language, Script};
 use std::cell::RefCell;
+use std::io::Read;
+use std::path::Path;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -59,7 +65,7 @@ pub(crate) enum HanLanguage {
 impl HanLanguage {
     /// Firefox's default `font.cjk_pref_fallback_order`, tried after the
     /// languages the user prefers.
-    const FALLBACK_ORDER: [Self; 5] = [
+    pub(crate) const FALLBACK_ORDER: [Self; 5] = [
         Self::Simplified,
         Self::HongKong,
         Self::Traditional,
@@ -157,6 +163,9 @@ impl HanFonts {
                 .next();
         }
         fonts.use_traditional_heiti(collection);
+        if let Some(font) = crate::platform::bundled_chinese_font() {
+            fonts.use_bundled_chinese(collection, &font);
+        }
         fonts
     }
 
@@ -182,6 +191,27 @@ impl HanFonts {
 
     #[cfg(not(target_vendor = "apple"))]
     fn use_traditional_heiti(&mut self, _collection: &mut Collection) {}
+
+    /// iOS has only PingFang for Chinese, without Heiti as a substitute, so
+    /// there the app brings a font. It stands in for each Chinese language the
+    /// system gave no family for. A `font` that can't be read changes nothing.
+    fn use_bundled_chinese(&mut self, collection: &mut Collection, font: &Path) {
+        use HanLanguage::{HongKong, Simplified, Traditional};
+        let chinese = [Simplified, HongKong, Traditional];
+        if chinese
+            .iter()
+            .all(|&language| self.family(language).is_some())
+            || !is_whole(font)
+        {
+            return;
+        }
+        collection.load_fonts_from_paths([font]);
+        let bundled = collection.family_id("Noto Sans SC");
+        for language in chinese {
+            let family = &mut self.families[language.index()];
+            *family = family.or(bundled);
+        }
+    }
 
     fn family(&self, language: HanLanguage) -> Option<FamilyId> {
         self.families[language.index()]
@@ -231,6 +261,35 @@ impl HanFonts {
         }
         default_chain
     }
+}
+
+/// Whether the file of a font holds everything its table directory lists. A
+/// font cut short can still say which characters it has, and draw them blank.
+/// A collection, which only a system brings, isn't looked into.
+pub(crate) fn is_whole(font: &Path) -> bool {
+    let read = || -> std::io::Result<bool> {
+        let mut file = std::fs::File::open(font)?;
+        let length = file.metadata()?.len();
+        let mut header = [0; 12];
+        file.read_exact(&mut header)?;
+        if header.starts_with(b"ttcf") {
+            return Ok(true);
+        }
+        let count = u16::from_be_bytes([header[4], header[5]]);
+        for _ in 0..count {
+            // A table's tag, checksum, offset and length, four bytes each.
+            let mut table = [0; 16];
+            file.read_exact(&mut table)?;
+            let [.., a, b, c, d, e, f, g, h] = table;
+            let offset = u32::from_be_bytes([a, b, c, d]);
+            let size = u32::from_be_bytes([e, f, g, h]);
+            if u64::from(offset) + u64::from(size) > length {
+                return Ok(false);
+            }
+        }
+        Ok(count > 0)
+    };
+    read().unwrap_or(false)
 }
 
 fn push_new<T: PartialEq>(mut families: Vec<T>, family: T) -> Vec<T> {
@@ -414,35 +473,69 @@ fn intern(name: &str) -> &'static str {
 /// cosmic-text's fallback lists for the composer, with the UI's Han
 /// families first, so typed CJK text uses the fonts the UI and mail bodies
 /// draw it with. cosmic-text picks one family by the system language.
+///
+/// On a phone, `ComposerFonts` names the families, as cosmic-text knows none
+/// there. The app's own fonts come first for the signs scripts share.
 pub(crate) struct ComposeFallback {
     platform: cosmic_text::PlatformFallback,
+    phone: Option<&'static ComposerFonts>,
+    common: Vec<&'static str>,
     han: Vec<&'static str>,
 }
 
 impl ComposeFallback {
     pub(crate) fn new(locale: &str) -> Self {
+        Self::with(locale, crate::platform::composer_fonts(), &current_order())
+    }
+
+    pub(crate) fn with(
+        locale: &str,
+        phone: Option<&'static ComposerFonts>,
+        order: &[HanLanguage],
+    ) -> Self {
         use cosmic_text::Fallback;
+        use unicode_script::Script;
         let platform = cosmic_text::PlatformFallback;
         let ui = UI_NAMES
             .lock()
             .unwrap_or_else(|error| error.into_inner())
             .clone();
+        let named = phone.into_iter().flat_map(|phone| {
+            order
+                .iter()
+                .flat_map(|language| (phone.han_families)(*language))
+                .copied()
+        });
         let han = ui
             .into_iter()
+            .chain(named)
             .chain(
                 platform
-                    .script_fallback(unicode_script::Script::Han, locale)
+                    .script_fallback(Script::Han, locale)
                     .iter()
                     .copied(),
             )
             .fold(Vec::new(), push_new);
-        Self { platform, han }
+        let common = match phone {
+            Some(phone) => [crate::compose_editor::UI_FONT_FAMILY, "Noto Emoji"]
+                .iter()
+                .chain((phone.families)(Script::Common))
+                .copied()
+                .collect(),
+            None => platform.common_fallback().to_vec(),
+        };
+        Self {
+            platform,
+            phone,
+            common,
+            han,
+        }
     }
 }
 
 impl cosmic_text::Fallback for ComposeFallback {
     fn common_fallback(&self) -> &[&'static str] {
-        self.platform.common_fallback()
+        &self.common
     }
 
     fn forbidden_fallback(&self) -> &[&'static str] {
@@ -452,6 +545,8 @@ impl cosmic_text::Fallback for ComposeFallback {
     fn script_fallback(&self, script: unicode_script::Script, locale: &str) -> &[&'static str] {
         if script == unicode_script::Script::Han {
             &self.han
+        } else if let Some(phone) = self.phone {
+            (phone.families)(script)
         } else {
             self.platform.script_fallback(script, locale)
         }
@@ -593,6 +688,111 @@ mod tests {
         assert_eq!(fallbacks(&mut collection, None), [pan, platform]);
         assert_eq!(fallbacks(&mut collection, Some("ja")), [pan, platform]);
         assert_eq!(fallbacks(&mut collection, Some("zh-TW")), [pan, platform]);
+    }
+
+    fn bundled_chinese_font() -> std::path::PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("resources/fonts/noto-sans-sc/NotoSansSC-Regular.otf")
+    }
+
+    #[test]
+    fn the_bundled_font_stands_in_for_chinese_the_system_has_no_font_for() {
+        let (mut collection, ids) = collection_with_families(&["Han JP", "Han KR"]);
+        let [jp, kr] = [ids[0], ids[1]];
+        let mut fonts = HanFonts {
+            families: [None, None, None, Some(jp), Some(kr)],
+        };
+        fonts.use_bundled_chinese(&mut collection, &bundled_chinese_font());
+        let noto = collection
+            .family_id("Noto Sans SC")
+            .expect("the bundled font registers");
+        assert_eq!(
+            fonts.families,
+            [Some(noto), Some(noto), Some(noto), Some(jp), Some(kr)]
+        );
+
+        fonts.install(&mut collection, &han_order(["zh_Hans", "ja-JP"]));
+        assert_eq!(fallbacks(&mut collection, None), [noto, jp, kr]);
+        for tag in ["zh-CN", "zh-TW", "zh-HK"] {
+            assert_eq!(fallbacks(&mut collection, Some(tag)), [noto, jp, kr]);
+        }
+        assert_eq!(fallbacks(&mut collection, Some("ja")), [jp, noto, kr]);
+        assert_eq!(fallbacks(&mut collection, Some("ko")), [kr, noto, jp]);
+
+        // Japanese and Korean keep their own characters' shapes in their UI.
+        fonts.install(&mut collection, &han_order(["ja"]));
+        assert_eq!(fallbacks(&mut collection, None), [jp, noto, kr]);
+        fonts.install(&mut collection, &han_order(["ko"]));
+        assert_eq!(fallbacks(&mut collection, None), [kr, noto, jp]);
+    }
+
+    #[test]
+    fn the_systems_chinese_fonts_come_before_the_bundled_one() {
+        let (mut collection, ids) = collection_with_families(&["Han SC", "Han HK", "Han TC"]);
+        let [sc, hk, tc] = [ids[0], ids[1], ids[2]];
+        let mut fonts = HanFonts {
+            families: [Some(sc), None, Some(tc), None, None],
+        };
+        fonts.use_bundled_chinese(&mut collection, &bundled_chinese_font());
+        let noto = collection.family_id("Noto Sans SC");
+        assert!(noto.is_some());
+        assert_eq!(fonts.families, [Some(sc), noto, Some(tc), None, None]);
+
+        // With a font for each, the file isn't even opened.
+        let (mut collection, _) = collection_with_families(&[]);
+        let all = [Some(sc), Some(hk), Some(tc), None, None];
+        let mut fonts = HanFonts { families: all };
+        fonts.use_bundled_chinese(&mut collection, &bundled_chinese_font());
+        assert_eq!(fonts.families, all);
+        assert_eq!(collection.family_id("Noto Sans SC"), None);
+    }
+
+    #[test]
+    fn an_unreadable_bundled_font_changes_nothing() {
+        let directory = tempfile::tempdir().unwrap();
+        let broken = directory.path().join("broken.otf");
+        std::fs::write(&broken, b"OTTO, but not a font").unwrap();
+        let font = std::fs::read(bundled_chinese_font()).unwrap();
+        // The second still has its list of characters, the third lacks only
+        // its last byte.
+        let cut = [1000, 100_000, font.len() - 1].map(|length| {
+            let path = directory.path().join(format!("{length}.otf"));
+            std::fs::write(&path, &font[..length]).unwrap();
+            path
+        });
+        let missing = directory.path().join("missing.otf");
+        for path in [missing, broken].into_iter().chain(cut) {
+            let (mut collection, ids) = collection_with_families(&["Han JP"]);
+            let families = [None, None, None, Some(ids[0]), None];
+            let mut fonts = HanFonts { families };
+            fonts.use_bundled_chinese(&mut collection, &path);
+            assert_eq!(fonts.families, families, "{}", path.display());
+        }
+    }
+
+    #[test]
+    fn the_bundled_font_has_every_character_of_the_chinese_catalogs() {
+        use cosmic_text::skrifa::{FontRef, MetadataProvider};
+        use unicode_script::{Script, UnicodeScript};
+        let data = std::fs::read(bundled_chinese_font()).unwrap();
+        let characters = FontRef::new(&data).unwrap().charmap();
+        let lang = Path::new(env!("CARGO_MANIFEST_DIR")).join("lang");
+        for language in ["zh_Hans", "zh_Hant"] {
+            let catalog = lang.join(language).join("LC_MESSAGES/flectar-mail.po");
+            let catalog = std::fs::read_to_string(catalog).unwrap();
+            let missing: String = catalog
+                .lines()
+                .filter(|line| !line.starts_with('#'))
+                .flat_map(str::chars)
+                // Ideographs, and the punctuation written with them.
+                .filter(|c| {
+                    c.script() == Script::Han
+                        || matches!(c, '\u{3000}'..='\u{303f}' | '\u{ff00}'..='\u{ffef}')
+                })
+                .filter(|c| characters.map(*c).is_none())
+                .collect();
+            assert_eq!(missing, "", "{language}");
+        }
     }
 
     #[test]

@@ -1,0 +1,18 @@
+import { AppTheme } from "../../design-system.slint";
+import { Win } from "win.slint";
+
+// What floats over the window looks like in the Windows look
+// (docs/design-system.md, Looks): WinUI's flyout, the card that a menu, a
+// select's list and the date and time pickers open in, with the 8 px corners
+// of what floats (OverlayCornerRadius). Whoever opens it puts the contents
+// in.
+export component PopoverSurface inherits Rectangle {
+    border-radius: Win.overlay-radius;
+    border-width: 1px;
+    border-color: AppTheme.control-edge;
+    background: AppTheme.popover-bg;
+    drop-shadow-blur: 16px;
+    drop-shadow-offset-y: 8px;
+    drop-shadow-color: AppTheme.popover-shadow;
+    @children
+}

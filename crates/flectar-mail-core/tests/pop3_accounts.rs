@@ -158,6 +158,7 @@ fn pop3_args(pop3_port: u16, smtp_port: u16) -> AddPasswordAccountArgs {
         password: "secret".into(),
         mail_protocol: MailProtocol::Pop3,
         jmap_url: String::new(),
+        ews_url: String::new(),
         incoming_host: "127.0.0.1".into(),
         incoming_port: pop3_port,
         smtp_host: "127.0.0.1".into(),
@@ -276,9 +277,8 @@ async fn a_pop3_account_downloads_files_and_sends_mail_on_this_device() {
             kind: ActionKind::Move,
             target: ActionTarget::Threads(vec![thread.id]),
             params: Some(ActionParams {
-                wake_at: None,
                 target_folder_id: Some(projects),
-                label_id: None,
+                ..Default::default()
             }),
         })
         .await
@@ -874,6 +874,9 @@ async fn interrupted_mail_writes_are_removed_at_startup() {
     // The original goes once the store has been read for what refers to it.
     wait_for(|| async { (!orphan.exists()).then_some(()) }).await;
     assert!(cache.exists());
+    // The folder is then marked, and later launches leave its mail unread.
+    let swept = mail_dir.join("tmp").join("swept");
+    wait_for(|| async { swept.exists().then_some(()) }).await;
 }
 
 /// Another device scheduled a message from the account, and Flectar Mail

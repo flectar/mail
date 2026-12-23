@@ -1,0 +1,131 @@
+import { LayoutMetrics, MotionSettings } from "../../design-system.slint";
+import { TypeScale } from "../../typography.slint";
+import { FocusRing } from "focus-ring.slint";
+import { M3 } from "m3.slint";
+
+// What a MenuButton looks like in the Material look (docs/design-system.md,
+// Looks): Material 3's filter chip with the arrow that drops a menu
+// (FilterChipTokens). It is outlined while its menu's resting choice shows
+// and filled with the secondary container while another one does, as a
+// filter that is on. The chip is 32 px tall wherever it stands, in the
+// middle of a taller control.
+export component MenuButtonFace inherits Rectangle {
+    // The content: the choice's name and its dot, which stands where a
+    // chip's leading icon does.
+    in property <string> text;
+    in property <color> dot;
+    // The variant. The chip is the same on a bar and in a pane.
+    in property <bool> on-bar;
+    // The state.
+    in property <bool> selected;
+    in property <bool> enabled;
+    in property <bool> hovered;
+    in property <bool> pressed;
+    in property <bool> focus-visible;
+    in property <bool> open;
+    // The width that shows the whole name.
+    public pure function content-width() -> length { row.preferred-width }
+
+    // UnselectedLabelTextColor and SelectedLabelTextColor, which the icons
+    // and the state layer take too.
+    private property <color> content: root.selected ? M3.on-secondary-container : M3.on-surface-variant;
+    private property <bool> held: root.pressed || root.focus-visible || root.open;
+    private property <bool> has-dot: root.dot.alpha > 0;
+
+    // The control hands its own corners to this box, which draws nothing:
+    // the shape is the chip in it. Filling the control by percentage is what
+    // makes Slint build the face into its control.
+    width: 100%;
+    height: 100%;
+
+    Rectangle {
+        y: (parent.height - self.height) / 2;
+        // ContainerHeight.
+        height: min(parent.height, LayoutMetrics.small-control-height);
+        // ContainerShape: CornerSmall.
+        border-radius: M3.corner-small;
+        // FlatSelectedContainerColor under its state layer, or the layer
+        // alone.
+        background: root.selected ? M3.with-layer(M3.secondary-container, root.content, root.hovered, root.held)
+            : M3.layer(root.content, root.hovered, root.held);
+        // FlatUnselectedOutlineWidth and FlatUnselectedOutlineColor, and
+        // FlatUnselectedFocusOutlineColor under the keyboard's focus. A
+        // selected chip has no outline (FlatSelectedOutlineWidth).
+        border-width: root.selected ? 0px : 1px;
+        border-color: root.focus-visible ? M3.on-surface-variant : M3.outline-variant;
+        // DisabledLabelTextOpacity, for all that is on the chip.
+        opacity: root.enabled ? 1 : 0.38;
+        animate background { duration: 100ms; enabled: MotionSettings.enabled; }
+
+        // The focus indicator follows the chip.
+        if root.focus-visible : FocusRing {
+            radius: parent.border-radius;
+            around-width: parent.width;
+            around-height: parent.height;
+        }
+
+        row := HorizontalLayout {
+            // A chip's content stands 8 px inside it. With an icon at both
+            // ends each is 4 px from the label. With the trailing one alone
+            // it is 8 px from the label, which starts 4 px further in
+            // (FilterChipDefaults.horizontalArrangement in
+            // androidx.compose.material3).
+            padding-left: root.has-dot ? 8px : 12px;
+            padding-right: 8px;
+
+            if root.has-dot : Rectangle {
+                // IconSize: the dot stands in a leading icon's box.
+                width: 22px;
+                Rectangle {
+                    x: 4px;
+                    y: (parent.height - self.height) / 2;
+                    width: 10px;
+                    height: 10px;
+                    border-radius: self.height / 2;
+                    background: root.dot;
+                }
+            }
+
+            Text {
+                horizontal-stretch: 1;
+                text: root.text;
+                color: root.content;
+                // LabelTextFont: label large, 14 px medium.
+                font-size: TypeScale.body;
+                font-weight: 500;
+                letter-spacing: 0.1px;
+                vertical-alignment: center;
+                overflow: elide;
+                accessible-role: none;
+            }
+
+            // The trailing icon: Material's arrow_drop_down, and
+            // arrow_drop_up while the menu is open, 18 px.
+            Rectangle {
+                width: root.has-dot ? 22px : 26px;
+                Path {
+                    x: parent.width - self.width;
+                    y: (parent.height - self.height) / 2;
+                    width: 18px;
+                    height: 18px;
+                    viewbox-width: 24;
+                    viewbox-height: 24;
+                    commands: "M7 10l5 5 5-5z";
+                    fill: root.content;
+                    visible: !root.open;
+                }
+                Path {
+                    x: parent.width - self.width;
+                    y: (parent.height - self.height) / 2;
+                    width: 18px;
+                    height: 18px;
+                    viewbox-width: 24;
+                    viewbox-height: 24;
+                    commands: "M7 14l5-5 5 5z";
+                    fill: root.content;
+                    visible: root.open;
+                }
+            }
+        }
+    }
+}

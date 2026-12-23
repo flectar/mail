@@ -1,0 +1,171 @@
+[
+  {
+    "@type": "Event",
+    "alerts": {
+      "k1": {
+        "@type": "Alert",
+        "action": "display",
+        "trigger": {
+          "@type": "OffsetTrigger",
+          "offset": "-PT15M"
+        }
+      },
+      "k2": {
+        "@type": "Alert",
+        "acknowledged": "2026-12-07T11:05:00Z",
+        "action": "display",
+        "trigger": {
+          "@type": "OffsetTrigger",
+          "offset": "PT0S",
+          "relativeTo": "end"
+        }
+      }
+    },
+    "calendarIds": {
+      "b": true
+    },
+    "color": "teal",
+    "created": "2026-12-10T08:00:00Z",
+    "description": "Plain text body\nsecond line",
+    "duration": "PT1H",
+    "freeBusyStatus": "free",
+    "hideAttendees": false,
+    "id": "b",
+    "isDraft": false,
+    "isOrigin": true,
+    "keywords": {
+      "Probe": true,
+      "Work": true
+    },
+    "links": {
+      "1c8b8975-2b91-5144-8c89-480667e54e51": {
+        "@type": "Link",
+        "href": "https://example.test/meeting",
+        "rel": "describedby"
+      },
+      "b8f8ae24-5279-5ab2-8534-a34306dd6bb7": {
+        "@type": "Link",
+        "contentType": "application/pdf",
+        "href": "https://example.test/agenda.pdf",
+        "rel": "enclosure"
+      }
+    },
+    "locations": {
+      "e56905e5-04ec-59b4-84cc-c5bfd5503a33": {
+        "@type": "Location",
+        "name": "Room 4"
+      }
+    },
+    "mayInviteOthers": false,
+    "mayInviteSelf": false,
+    "organizerCalendarAddress": "mailto:alice@contacts.test",
+    "participants": {
+      "4fd097f0-14be-5277-8b9c-b8367a3919b5": {
+        "@type": "Participant",
+        "calendarAddress": "mailto:bob@contacts.test",
+        "expectReply": true,
+        "name": "Bob Example",
+        "participationStatus": "needs-action",
+        "roles": {
+          "required": true
+        }
+      },
+      "afe55f91-ac9a-5869-ba06-e10d3f522a0a": {
+        "@type": "Participant",
+        "calendarAddress": "mailto:alice@contacts.test",
+        "name": "Alice Example",
+        "participationStatus": "accepted",
+        "roles": {
+          "chair": true,
+          "owner": true
+        }
+      }
+    },
+    "priority": 5,
+    "privacy": "private",
+    "recurrenceOverrides": {
+      "2026-12-14T10:00:00": {
+        "alerts": null,
+        "color": null,
+        "created": null,
+        "description": null,
+        "freeBusyStatus": null,
+        "keywords": null,
+        "links": null,
+        "locations": null,
+        "participants/4fd097f0-14be-5277-8b9c-b8367a3919b5/expectReply": null,
+        "participants/4fd097f0-14be-5277-8b9c-b8367a3919b5/participationStatus": "declined",
+        "priority": null,
+        "start": "2026-12-14T12:00:00",
+        "status": null,
+        "title": "Rich probe (moved)",
+        "virtualLocations": null
+      },
+      "2026-12-21T10:00:00": {
+        "excluded": true
+      }
+    },
+    "recurrenceRule": {
+      "count": 5,
+      "frequency": "weekly"
+    },
+    "sequence": 2,
+    "start": "2026-12-07T10:00:00",
+    "status": "confirmed",
+    "timeZone": "Europe/Berlin",
+    "title": "Rich probe",
+    "uid": "rich-probe@flectar.test",
+    "updated": "2026-12-16T03:00:00Z",
+    "useDefaultAlerts": false,
+    "version": "2.0",
+    "virtualLocations": {
+      "cc5bff46-71b8-5cf7-b23d-98e61bf9e55c": {
+        "@type": "VirtualLocation",
+        "features": {
+          "video": true
+        },
+        "name": "Join",
+        "uri": "https://meet.example.test/abc"
+      }
+    }
+  },
+  {
+    "@type": "Event",
+    "calendarIds": {
+      "b": true
+    },
+    "duration": "P2D",
+    "hideAttendees": false,
+    "id": "c",
+    "isDraft": false,
+    "isOrigin": true,
+    "mayInviteOthers": false,
+    "mayInviteSelf": false,
+    "showWithoutTime": true,
+    "start": "2026-12-24T00:00:00",
+    "title": "All-day probe",
+    "uid": "allday-probe@flectar.test",
+    "updated": "2026-12-16T03:00:00Z",
+    "useDefaultAlerts": false,
+    "version": "2.0"
+  },
+  {
+    "@type": "Event",
+    "calendarIds": {
+      "b": true
+    },
+    "duration": "PT45M",
+    "hideAttendees": false,
+    "id": "d",
+    "isDraft": false,
+    "isOrigin": true,
+    "mayInviteOthers": false,
+    "mayInviteSelf": false,
+    "start": "2026-12-28T09:00:00",
+    "title": "Floating probe",
+    "uid": "floating-probe@flectar.test",
+    "updated": "2026-12-16T03:00:00Z",
+    "useDefaultAlerts": false,
+    "version": "2.0"
+  }
+]

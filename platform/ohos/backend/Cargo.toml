@@ -2,7 +2,7 @@
 name = "slint-ohos-backend"
 version = "0.1.0"
 edition = "2024"
-rust-version = "1.95"
+rust-version = "1.97"
 license = "AGPL-3.0-only"
 description = "Minimal Slint platform backend for OpenHarmony (XComponent + software renderer)"
 publish = false

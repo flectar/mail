@@ -585,22 +585,6 @@ impl MudaAdapter {
     }
 
     #[cfg(target_os = "macos")]
-    pub fn setup_default_menu_bar() -> Result<Self, i_slint_core::api::PlatformError> {
-        let menu_bar = muda::Menu::new();
-        create_app_menu(&menu_bar, &[], |_, _| unreachable!())?;
-        menu_bar.init_for_nsapp();
-        Ok(Self {
-            map: Default::default(),
-            map_next_id: 0,
-            menu: Some(menu_bar),
-            tracker: None,
-            menu_tree: Vec::new(),
-            app_menu_entries: Vec::new(),
-            generation: 0,
-        })
-    }
-
-    #[cfg(target_os = "macos")]
     pub fn window_activation_changed(&self, is_active: bool) {
         if is_active && let Some(menu) = self.menu.as_ref() {
             menu.init_for_nsapp();
@@ -801,6 +785,76 @@ fn install_event_handler_if_necessary(proxy: EventLoopProxy<SlintEvent>) {
 
         MUDA_SET_EVENT_HANDLER_INSTALLED.store(true, Ordering::Relaxed);
     }
+}
+
+/// AppKit can add hidden Dictation and Emoji shortcuts each time a menu bar
+/// becomes the main menu. Share one default bar across windows and only
+/// reinstall it if a window with its own menu bar replaced it.
+#[cfg(target_os = "macos")]
+#[derive(Default)]
+pub(crate) struct DefaultMenuBar(std::cell::OnceCell<muda::Menu>);
+
+#[cfg(target_os = "macos")]
+impl DefaultMenuBar {
+    pub(crate) fn activate(&self) -> Result<(), i_slint_core::api::PlatformError> {
+        use objc2::MainThreadMarker;
+        use objc2_app_kit::NSApplication;
+
+        let menu_bar = if let Some(menu_bar) = self.0.get() {
+            let bar = native_menu(menu_bar);
+            let app = NSApplication::sharedApplication(MainThreadMarker::from(bar));
+            if app.mainMenu().is_some_and(|current| std::ptr::eq(&*current, bar)) {
+                return Ok(());
+            }
+            menu_bar
+        } else {
+            let menu_bar = muda::Menu::new();
+            create_app_menu(&menu_bar, &[], |_, _| unreachable!())?;
+            append_edit_menu(native_menu(&menu_bar));
+            self.0.get_or_init(|| menu_bar)
+        };
+        menu_bar.init_for_nsapp();
+        Ok(())
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn native_menu(menu: &muda::Menu) -> &objc2_app_kit::NSMenu {
+    // SAFETY: muda keeps its NSMenu alive for the lifetime of the Menu.
+    unsafe { &*menu.ns_menu().cast() }
+}
+
+/// Appends an Edit menu to `bar`. AppKit puts Start Dictation and Emoji &
+/// Symbols into the menu that holds the standard editing actions, and starts
+/// Dictation from its shortcut only through that item. The actions are hidden
+/// items without key equivalents, which leaves the editing shortcuts to the
+/// window. Only AppKit changes this submenu after setup, so muda doesn't
+/// need to track its items.
+#[cfg(target_os = "macos")]
+fn append_edit_menu(bar: &objc2_app_kit::NSMenu) {
+    use objc2::{MainThreadMarker, sel};
+    use objc2_app_kit::{NSMenu, NSMenuItem};
+    use objc2_foundation::{NSString, ns_string};
+
+    let main_thread = MainThreadMarker::from(bar);
+    let menu = NSMenu::initWithTitle(main_thread.alloc(), ns_string!("Edit"));
+    let empty = NSString::new();
+    for action in [sel!(cut:), sel!(copy:), sel!(paste:), sel!(selectAll:)] {
+        // SAFETY: The action is an `NSResponder` method sent to the first responder.
+        let item = unsafe {
+            NSMenuItem::initWithTitle_action_keyEquivalent(
+                main_thread.alloc(),
+                &empty,
+                Some(action),
+                &empty,
+            )
+        };
+        item.setHidden(true);
+        menu.addItem(&item);
+    }
+    let menu_item = NSMenuItem::new(main_thread);
+    menu_item.setSubmenu(Some(&menu));
+    bar.addItem(&menu_item);
 }
 
 /// Inserts the macOS application menu as the first item of `menu_bar`.

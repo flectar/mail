@@ -1,0 +1,50 @@
+import { AppTheme, LayoutMetrics, MotionSettings } from "../../design-system.slint";
+import { TypeScale } from "../../typography.slint";
+import { Icons } from "icons.slint";
+import { Win } from "win.slint";
+
+// What a TextLink looks like in the Windows look (docs/design-system.md,
+// Looks): WinUI's HyperlinkButton, accent text ending in the external link
+// icon, on a quiet fill that shows under the pointer.
+export component TextLinkFace inherits Rectangle {
+    // The content.
+    in property <string> text;
+    // The state.
+    in property <bool> hovered;
+    in property <bool> pressed;
+    in property <bool> focus-visible;
+
+    // The size that shows the whole link.
+    public pure function content-width() -> length { content.preferred-width }
+    public pure function content-height() -> length { content.preferred-height }
+
+    border-radius: LayoutMetrics.corner-radius;
+    border-width: root.focus-visible ? 2px : 0px;
+    border-color: AppTheme.focus-ring;
+    background: root.pressed ? Win.subtle-pressed : root.hovered ? Win.subtle-hover : transparent;
+    animate background { duration: 83ms; enabled: MotionSettings.enabled; }
+
+    content := HorizontalLayout {
+        padding-left: 8px;
+        padding-right: 8px;
+        padding-top: 4px;
+        padding-bottom: 4px;
+        spacing: 4px;
+        Text {
+            text: root.text;
+            color: AppTheme.accent;
+            font-size: TypeScale.caption;
+            font-weight: 400;
+            vertical-alignment: center;
+            accessible-role: none;
+        }
+        Image {
+            width: 12px;
+            height: 12px;
+            source: Icons.external-link;
+            colorize: AppTheme.accent;
+            image-fit: contain;
+            accessible-role: none;
+        }
+    }
+}

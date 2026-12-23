@@ -38,6 +38,7 @@ use date_fields::FieldText;
 
 slint::slint! {
     #[edition = "1.19"]
+    #[library_path(look) = "ui/looks/flectar"]
     import { Palette } from "std-widgets.slint";
     import { CalendarEventDialog } from "../ui/dialogs/calendar-event-dialog.slint";
     export { CalendarEditorForm } from "../ui/components/calendar-editor-extras.slint";
@@ -989,11 +990,12 @@ fn the_editor_takes_typed_and_picked_times() {
     click(&ui, "Bold · Ctrl+B");
     assert_eq!(formats.borrow().last().map(String::as_str), Some("bold"));
     assert!(
-        labelled(&ui, "Insert image").is_none(),
+        labelled(&ui, "Insert").is_none(),
         "calendar opts out without changing the mail toolbar default"
     );
-    // The font, the text size and inline code stay out too, so the tools fit.
-    for tool in ["Font", "Text size", "Inline code"] {
+    // The font, the text size, paragraph styles and inline code stay out too,
+    // so the tools fit.
+    for tool in ["Font", "Text size", "Paragraph style", "Inline code"] {
         assert!(find_label(&ui, tool, false).is_none(), "{tool}");
     }
     reveal(&ui, "Text color");

@@ -13,7 +13,7 @@ impl Platform for Headless {
     }
 }
 
-fn account(id: i64) -> Account {
+pub(super) fn account(id: i64) -> Account {
     Account {
         id,
         email: format!("account-{id}@example.test"),
@@ -29,6 +29,8 @@ fn account(id: i64) -> Account {
         can_create_top_level_mailbox: true,
         server_keeps_mail_days: None,
         caught_up_at: None,
+        shared: false,
+        read_only: false,
     }
 }
 fn config(account: &Account) -> AccountConfig {
@@ -44,6 +46,7 @@ fn config(account: &Account) -> AccountConfig {
         username: account.email.clone(),
         jmap_url: String::new(),
         jmap_account_id: None,
+        ews_url: String::new(),
         incoming_host: "imap.example.test".into(),
         incoming_port: 993,
         smtp_host: "smtp.example.test".into(),

@@ -1,0 +1,10 @@
+// What a swipe across a message in a phone's list does (src/settings_controller.rs).
+export global SwipeSettings {
+    // "none", "archive", "trash", "toggle_read", "toggle_star", "move",
+    // "snooze" or "spam".
+    in-out property <string> left: "archive";
+    in-out property <string> right: "toggle_read";
+    // Whether the list shows one of the user's own folders.
+    in-out property <bool> own-folder: false;
+    callback choose(/* left */ string, /* right */ string);
+}

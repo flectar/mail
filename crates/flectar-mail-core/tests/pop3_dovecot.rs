@@ -66,6 +66,8 @@ fn server(port: u16, security: ConnectionSecurity) -> pop3::Server<'static> {
         port,
         security,
         trusted_certificate_pem: "",
+        certificate_exceptions: &[],
+        dhe_servers: &[],
         login: flectar_mail_core::models::LoginMethod::Automatic,
         timeout: flectar_mail_core::net::timeouts::STANDARD,
     }
@@ -165,6 +167,7 @@ async fn account_against_dovecot() {
             password: "pass".into(),
             mail_protocol: MailProtocol::Pop3,
             jmap_url: String::new(),
+            ews_url: String::new(),
             incoming_host: "127.0.0.1".into(),
             incoming_port: 10995,
             smtp_host: "127.0.0.1".into(),

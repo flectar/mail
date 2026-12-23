@@ -1,19 +1,27 @@
 //! What the bridge asks the running app, and what the app answers: one line
 //! of JSON each way on a fresh connection.
 
-use serde::{Deserialize, Serialize, de::DeserializeOwned};
+#[cfg(desktop)]
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
+#[cfg(desktop)]
 use std::io;
+use std::time::Duration;
+#[cfg(desktop)]
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
 
 /// Raised whenever a request or response changes incompatibly.
 pub(crate) const PROTOCOL: u32 = 1;
 /// Larger than any request the tools take. A draft at every limit
 /// `super::tools` sets, written in the characters JSON takes most bytes
-/// for, comes to about 1.2 MB.
+/// for, comes to about 1.6 MB.
 pub(crate) const MAX_REQUEST: u64 = 2 * 1024 * 1024;
 /// Larger than any answer the tools give.
+#[cfg(desktop)]
 pub(crate) const MAX_RESPONSE: u64 = 4 * 1024 * 1024;
+/// How long a tool call may take in the app.
+pub(crate) const ANSWER_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// One tool call.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -62,6 +70,7 @@ impl Response {
 }
 
 /// Reads one line of JSON of at most `limit` bytes.
+#[cfg(desktop)]
 pub(crate) async fn read_line<T: DeserializeOwned>(
     stream: impl AsyncRead + Unpin,
     limit: u64,
@@ -80,6 +89,7 @@ pub(crate) async fn read_line<T: DeserializeOwned>(
 }
 
 /// Writes `value` as one line of JSON.
+#[cfg(desktop)]
 pub(crate) async fn write_line(
     mut stream: impl AsyncWrite + Unpin,
     value: &impl Serialize,
@@ -90,7 +100,7 @@ pub(crate) async fn write_line(
     stream.flush().await
 }
 
-#[cfg(test)]
+#[cfg(all(test, desktop))]
 mod tests {
     use super::*;
 

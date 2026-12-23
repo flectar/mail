@@ -8,6 +8,7 @@ import { MailRules } from "../rules.slint";
 import { Button } from "button.slint";
 import { IconButton, LineEdit, Switch } from "controls.slint";
 import { FormField } from "settings-components.slint";
+import { Icons } from "../look.slint";
 
 // The parts of a message a condition tests, in MailRules' order.
 export global RuleChoices {
@@ -115,7 +116,7 @@ component RuleValue inherits HorizontalLayout {
 component RemoveButton inherits IconButton {
     width: LayoutMetrics.desktop-icon-button-size;
     height: LayoutMetrics.desktop-icon-button-size;
-    icon: @image-url("../icons/lucide/outline/x.svg");
+    icon: Icons.x;
     icon-color: AppTheme.secondary;
     ghost: true;
 }
@@ -296,6 +297,10 @@ export component RuleEditor inherits Rectangle {
     callback close;
     // A phone, or a window too narrow for a condition on one line.
     private property <bool> narrow: root.compact || root.width < 520px;
+    // The buttons stack where the conditions do, and wherever their labels,
+    // in the language shown, don't fit whole side by side.
+    private property <bool> stack-buttons: root.narrow || button-measure.min-width > root.width - 40px;
+    private property <length> button-height: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.medium-control-height;
     private property <string> meets: @tr("When new mail meets");
     private property <[string]> match-choices: [@tr("all of these conditions"), @tr("any of these conditions")];
 
@@ -342,7 +347,7 @@ export component RuleEditor inherits Rectangle {
                     IconButton {
                         width: LayoutMetrics.desktop-icon-button-size;
                         height: LayoutMetrics.desktop-icon-button-size;
-                        icon: @image-url("../icons/lucide/outline/x.svg");
+                        icon: Icons.x;
                         icon-color: AppTheme.secondary;
                         ghost: true;
                         tooltip-text: @tr("Close");
@@ -411,7 +416,7 @@ export component RuleEditor inherits Rectangle {
                         Button {
                             width: self.content-width;
                             text: @tr("Add condition");
-                            icon: @image-url("../icons/lucide/outline/plus.svg");
+                            icon: Icons.plus;
                             has-icon: true;
                             clicked => { MailRules.add-condition(); }
                         }
@@ -437,7 +442,7 @@ export component RuleEditor inherits Rectangle {
                         Button {
                             width: self.content-width;
                             text: @tr("Add action");
-                            icon: @image-url("../icons/lucide/outline/plus.svg");
+                            icon: Icons.plus;
                             has-icon: true;
                             clicked => { MailRules.add-action(); }
                         }
@@ -495,18 +500,23 @@ export component RuleEditor inherits Rectangle {
                     font-size: TypeScale.caption;
                     wrap: word-wrap;
                 }
-                HorizontalLayout {
+                // Where the buttons don't fit side by side, on a phone, in a
+                // narrow editor or with a long translation, they stack as
+                // full-width buttons whose labels wrap. Save rule goes first
+                // and Cancel last, with Delete rule just above Cancel, away
+                // from Save rule.
+                if !root.stack-buttons : HorizontalLayout {
                     spacing: 8px;
                     padding-top: 2px;
                     Button {
-                        height: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.medium-control-height;
+                        height: LayoutMetrics.medium-control-height;
                         width: self.content-width;
                         text: @tr("Run on Inbox…");
                         enabled: !MailRules.busy;
                         clicked => { MailRules.run(); }
                     }
                     if MailRules.editing-id != 0 : Button {
-                        height: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.medium-control-height;
+                        height: LayoutMetrics.medium-control-height;
                         width: self.content-width;
                         text: @tr("Delete rule");
                         destructive: true;
@@ -515,13 +525,13 @@ export component RuleEditor inherits Rectangle {
                     }
                     Rectangle { horizontal-stretch: 1; }
                     Button {
-                        height: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.medium-control-height;
+                        height: LayoutMetrics.medium-control-height;
                         width: self.content-width;
                         text: @tr("Cancel");
                         clicked => { root.close(); }
                     }
                     Button {
-                        height: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.medium-control-height;
+                        height: LayoutMetrics.medium-control-height;
                         width: self.content-width;
                         text: @tr("Save rule");
                         primary: true;
@@ -529,7 +539,51 @@ export component RuleEditor inherits Rectangle {
                         clicked => { MailRules.save(); }
                     }
                 }
+                if root.stack-buttons : VerticalLayout {
+                    spacing: 8px;
+                    padding-top: 2px;
+                    Button {
+                        height: max(root.button-height, self.label-height);
+                        wrap-label: true;
+                        text: @tr("Save rule");
+                        primary: true;
+                        enabled: !MailRules.busy && MailRules.name != "";
+                        clicked => { MailRules.save(); }
+                    }
+                    Button {
+                        height: max(root.button-height, self.label-height);
+                        wrap-label: true;
+                        text: @tr("Run on Inbox…");
+                        enabled: !MailRules.busy;
+                        clicked => { MailRules.run(); }
+                    }
+                    if MailRules.editing-id != 0 : Button {
+                        height: max(root.button-height, self.label-height);
+                        wrap-label: true;
+                        text: @tr("Delete rule");
+                        destructive: true;
+                        enabled: !MailRules.busy;
+                        clicked => { MailRules.delete(); }
+                    }
+                    Button {
+                        height: max(root.button-height, self.label-height);
+                        wrap-label: true;
+                        text: @tr("Cancel");
+                        clicked => { root.close(); }
+                    }
+                }
             }
         }
+    }
+    // The row's width with each label whole, as the face measures it. Hidden,
+    // so it is in no focus chain and no screen reader reads it.
+    button-measure := HorizontalLayout {
+        visible: false;
+        spacing: 8px;
+        Button { width: self.content-width; text: @tr("Run on Inbox…"); }
+        if MailRules.editing-id != 0 : Button { width: self.content-width; text: @tr("Delete rule"); destructive: true; }
+        Rectangle { }
+        Button { width: self.content-width; text: @tr("Cancel"); }
+        Button { width: self.content-width; text: @tr("Save rule"); primary: true; }
     }
 }

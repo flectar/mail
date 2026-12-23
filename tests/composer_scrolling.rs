@@ -9,6 +9,7 @@ use std::{cell::Cell, rc::Rc, time::Duration};
 
 slint::slint! {
     #[edition = "1.19"]
+    #[library_path(look) = "ui/looks/flectar"]
     import { EmailComposer } from "../ui/components/email-composer.slint";
     export { MotionSettings } from "../ui/design-system.slint";
 
@@ -21,6 +22,8 @@ slint::slint! {
         // The pointer events the composer handed to the editor.
         in-out property <string> pointer-events;
         out property <length> scroll-y: composer.editor-scroll-y;
+        // Where the message was scrolled to when the editor last drew its text.
+        in-out property <length> drawn-at;
 
         composer := EmailComposer {
             width: parent.width;
@@ -32,6 +35,7 @@ slint::slint! {
             editor-content-height: 2000;
             editor-caret-y: root.caret-y;
             editor-caret-height: 20;
+            editor-layout-changed => { root.drawn-at = composer.editor-scroll-y; }
             editor-pointer-event(x, y, kind, control, shift, alt, meta) => {
                 root.pointer-events += kind + " ";
             }
@@ -181,4 +185,22 @@ fn only_a_held_button_drags_in_the_message() {
     harness.move_to(x + 40.0, y);
     harness.release(x + 40.0, y);
     assert_eq!(harness.ui.get_pointer_events(), "down move up ");
+}
+
+/// A jump to the end of a long message, as Ctrl+End makes, goes past all the text
+/// that is drawn. The frame that shows the end has to come with its text.
+#[test]
+fn the_frame_after_a_jump_has_the_text_scrolled_to() {
+    let harness = Harness::new();
+    harness.ui.set_body("A long message".into());
+    harness.settle();
+    harness.ui.set_caret_y(1960.0);
+    let mut pixels = vec![slint::Rgb8Pixel::default(); 900 * 640];
+    harness.ui.window().request_redraw();
+    harness.window.draw_if_needed(|renderer| {
+        renderer.render(&mut pixels, 900);
+    });
+    let end = harness.ui.get_scroll_y();
+    assert!(end > 1000.0, "the message didn't scroll to the caret");
+    assert_eq!(harness.ui.get_drawn_at(), end);
 }

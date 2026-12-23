@@ -1,4 +1,4 @@
-# Contacts and CardDAV
+# Contacts, CardDAV, Microsoft Graph and JMAP
 
 ## Storage
 
@@ -110,6 +110,136 @@ can disappear when Google's version comes back. An account syncs one contacts
 server, so a Gmail account syncs either Google Contacts or another CardDAV
 server.
 
+## Outlook Contacts
+
+**Connect Outlook Contacts** uses Microsoft Graph v1.0 with the signed-in
+user's delegated [`Contacts.ReadWrite` permission](https://learn.microsoft.com/en-us/graph/permissions-reference#contactsreadwrite).
+It works with Microsoft sign-in for both Graph and IMAP mail. The contacts
+worker caches a separate access token and uses the account's existing refresh
+lock. Mail setup and background sync never open a contacts consent prompt.
+Organization policies can require administrator approval.
+
+Only the user's own Outlook.com or Microsoft 365 contact folders sync. Shared
+mailboxes, the company directory and on-premises Exchange Server are outside
+this connection. Disconnect an existing CardDAV server before switching to
+Outlook Contacts.
+
+- The worker follows [folder changes](https://learn.microsoft.com/en-us/graph/api/contactfolder-delta?view=graph-rest-1.0)
+  and a separate [contact delta](https://learn.microsoft.com/en-us/graph/api/contact-delta?view=graph-rest-1.0)
+  for each book. The default folder receives new entries. Each cursor is
+  checked against its collection before use and storage. All pages must
+  succeed before a single transaction applies the changes and advances the
+  cursors. An expired token starts a fresh listing of that collection.
+- [Immutable IDs](https://learn.microsoft.com/en-us/graph/outlook-immutable-id)
+  keep a contact's local identity when Outlook moves it between folders.
+  A missing folder keeps its entries read-only. A contact deleted on the
+  server while a local edit is pending waits for conflict resolution.
+- Updates compare the current server version with the stored one and use
+  `If-Match` on PATCH and DELETE. A [PATCH](https://learn.microsoft.com/en-us/graph/api/contact-update?view=graph-rest-1.0)
+  sends changed fields and the display name, which Outlook can otherwise
+  recalculate. An edit made during upload remains pending.
+- Before a create, the worker durably records a random request ID. It sends
+  that ID in one [named extended property](https://learn.microsoft.com/en-us/graph/api/singlevaluelegacyextendedproperty-post-singlevalueextendedproperties?view=graph-rest-1.0).
+  If the response is lost, the worker looks up the ID before importing
+  new entries. It never blindly repeats a POST. An unconfirmed entry stays
+  on this device with a warning while other changes continue to sync.
+
+The fields that sync are the display name, email addresses, mobile, home and
+work numbers, company, job title, website, birthday, notes, tags (Outlook
+categories) and one postal address. The editor shows the first populated
+address in home, business, other order. Changing it replaces that address
+with free-form text. Other addresses and Outlook-only fields stay on the
+server. Favorites, embedded vCard photos and custom vCard properties stay
+local. The connection does not transfer Outlook contact photos.
+
+## Microsoft 365 company directory
+
+Flectar Mail searches the signed-in work or school account's Microsoft Entra
+[users](https://learn.microsoft.com/en-us/graph/api/user-list?view=graph-rest-1.0).
+This covers Microsoft sign-in for Graph and IMAP mail. Personal accounts and
+shared mailboxes have no directory option. Guest users can be denied access.
+The results can differ from Exchange's global address list and its address
+book policies. The search covers user records with an email address and
+excludes distribution lists and organizational contacts.
+
+Enabling search requests delegated
+[`User.ReadBasic.All`](https://learn.microsoft.com/en-us/graph/permissions-reference#userreadbasicall)
+and checks access before saving the setting. The basic grant covers names,
+email addresses and [photos](https://learn.microsoft.com/en-us/graph/api/profilephoto-get?view=graph-rest-1.0).
+Contacts shows job title and department only if the service returns them.
+Turning search off stops lookups on this device and clears the cached
+directory token. It leaves the consent recorded by Microsoft in place.
+
+Searches match the beginning of a display name, given name, surname or
+email address. Contacts requests up to 20 results at a time. Type more
+to narrow the list. With avatars enabled, Contacts requests small photos
+for the results. The composer searches only the unfinished entry in the
+active field and makes room for up to six suggestions including local
+matches. Flectar Mail keeps directory results in memory and discards them
+when the search closes. Saving a contact or using an address in a message
+follows the usual contact and mail storage rules.
+
+## JMAP
+
+A JMAP account whose server offers contacts (RFC 9610) syncs them over its
+JMAP connection, with nothing to set up. They may live in another account of
+the session than the mail, the one `primaryAccounts` names for
+`urn:ietf:params:jmap:contacts`. `jmap_contact_accounts` keeps that account
+and how far the sync got, `jmap_address_books` the address books, and
+`jmap_cards` each card with the JSContact object the server last sent and the
+entry that shows it. A card can be in several address books
+(`jmap_card_books`).
+
+The entry's document is the card converted to vCard (RFC 9555, `jscontact`),
+so the contacts view, the editor, import and export treat it like a CardDAV
+card. A JSContact map has no order but `pref`, so emails, numbers and the
+other entries go into the vCard most preferred first, then by key. An edit is
+converted back and compared with the card, and only the members that changed
+go up, as a patch.
+
+- Contacts sync in the account's JMAP connection when the mail leaves it
+  idle. With push on, one event stream carries the changes of mail, address
+  books and cards, and a push of contacts alone checks only contacts.
+  Checking for mail now, or at the account's interval, checks contacts too.
+- The first sync lists the address books, then the cards of those the user
+  subscribes to (`isSubscribed`), with ContactCard/query and /get in pages of
+  at most 500. Later syncs ask for both kinds of changes in one request. A
+  server that can't tell its changes any more (`cannotCalculateChanges`) lists
+  its cards again, and the ones it no longer has go.
+- Photos the server keeps as blobs download once, up to 1 MiB, and stay while
+  their blob does. Edits never change a card's photos, and those of new
+  contacts go up inline as `data:` URIs.
+- Uploads start after a pull. ContactCard/set carries `ifInState`, and a
+  `stateMismatch` pulls and sends again, three times at most. A change the
+  server made meanwhile merges when it touches other members, or waits beside
+  the local one for the user's choice, as CardDAV conflicts do. A refused
+  change shows the server's reason and goes again at every sync.
+- New contacts go to the default address book with their UID and
+  `addressBookIds`. Cyrus 3.12, from before RFC 9610, takes version 1.0 and
+  one `addressBookId` instead. Its cards tell, or while it has none its
+  capability, which lacks `maxAddressBooksPerCard`. Later Cyrus refuses
+  version 2.0, and Stalwart the vCard members at the top, so a new card
+  refused for those goes once more as version 1.0, or without them. One
+  refused for a UID the server has already, as when the answer to an earlier
+  upload got lost, links to that card.
+- **Address books** in the account's settings reads and changes the address
+  books on the server, then asks for a contacts sync, which brings the cards
+  along. Make default shows only where the server lists `isDefault`, and
+  Delete only where `myRights` has `mayDelete`, which Cyrus never gives its
+  default address book. Cyrus also keeps the user's own address books synced,
+  so turning one off there says the server always keeps it synced.
+
+An account syncs its contacts over CardDAV or JMAP. While CardDAV is
+connected, its JMAP contacts stay off, and **Switch to JMAP** runs a last
+CardDAV sync, disconnects it keeping the entries, and turns JMAP on. The
+first JMAP sync links each kept entry to the card with its UID. An entry that
+didn't change here since takes the card as the server writes it over JMAP,
+which may label addresses and numbers otherwise than over CardDAV. One that
+did waits for the user's choice when it differs from its card. Turned off, an
+account's JMAP contacts stay as they are and changes made here wait. Removing
+the account or moving it to another server keeps its entries as contacts on
+this device.
+
 ## Upgrading from earlier versions
 
 Migration 13 converts the old email-keyed directory in one transaction:
@@ -154,3 +284,10 @@ Before release, test against a disposable Nextcloud address book:
    in Google Contacts appears, that one added here shows up in Google once and
    stays one contact here after two syncs, that edits go both ways, and that a
    deletion here removes it from Google.
+8. Run the ignored core tests
+   `real_server_takes_contacts_and_address_books_both_ways` and
+   `real_server_contacts_switch_from_carddav_without_copies` against two
+   disposable accounts on one Stalwart server, then on one Cyrus server, named
+   by `FLECTAR_CONTACTS_TEST_URL`, `FLECTAR_CONTACTS_TEST_USER`,
+   `FLECTAR_CONTACTS_TEST_PASSWORD`, `FLECTAR_CONTACTS_TEST_OTHER_USER` and
+   `FLECTAR_CONTACTS_TEST_OTHER_PASSWORD`.

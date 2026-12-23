@@ -76,6 +76,23 @@ pub(crate) async fn mail_host(domain: &str) -> Option<String> {
 /// `domain`, chosen by priority and weight as RFC 2782 says. `None` when
 /// there is none, or the domain says it doesn't offer the service.
 pub(crate) async fn service(service: &str, domain: &str) -> Option<Service> {
+    chosen(services(service, domain).await?, rand::random())
+}
+
+/// As [`service`], of the servers on `port` only.
+pub(crate) async fn service_on_port(service: &str, domain: &str, port: u16) -> Option<Service> {
+    chosen_on_port(services(service, domain).await?, port, rand::random())
+}
+
+/// Every server for `service` under `domain`, in the order RFC 2782 has a
+/// client try them until one answers: by priority, and by weight within
+/// each. `None` when there is none, or the domain says it doesn't offer the
+/// service.
+pub(crate) async fn services_in_order(service: &str, domain: &str) -> Option<Vec<Service>> {
+    in_order(services(service, domain).await?, rand::random)
+}
+
+async fn services(service: &str, domain: &str) -> Option<Vec<Service>> {
     let services = query(&format!("{service}.{domain}"), TYPE_SRV)
         .await?
         .into_iter()
@@ -84,7 +101,7 @@ pub(crate) async fn service(service: &str, domain: &str) -> Option<Service> {
             _ => None,
         })
         .collect();
-    chosen(services, rand::random())
+    Some(services)
 }
 
 /// The value of `key` in the TXT records of `name`, in DNS-SD's key=value
@@ -168,6 +185,23 @@ fn chosen(mut services: Vec<Service>, random: u32) -> Option<Service> {
         running += u32::from(service.weight);
         running >= pick
     })
+}
+
+/// The servers in the order to try them: [`chosen`] again and again, each
+/// time from those left, with a new `random` each time.
+fn in_order(mut services: Vec<Service>, mut random: impl FnMut() -> u32) -> Option<Vec<Service>> {
+    let mut order = Vec::new();
+    while let Some(next) = chosen(services.clone(), random()) {
+        services.retain(|service| *service != next);
+        order.push(next);
+    }
+    (!order.is_empty()).then_some(order)
+}
+
+/// [`chosen`] of the servers on `port`.
+fn chosen_on_port(mut services: Vec<Service>, port: u16, random: u32) -> Option<Service> {
+    services.retain(|service| service.port == port);
+    chosen(services, random)
 }
 
 /// The answer records of `kind` in a DNS response message (RFC 1035

@@ -5,6 +5,7 @@ import { Button } from "../components/button.slint";
 import { IconButton, LineEdit } from "../components/controls.slint";
 import { AppTheme, LayoutMetrics } from "../design-system.slint";
 import { TypeScale } from "../typography.slint";
+import { Icons } from "../look.slint";
 
 // A value to paste into a provider's console, under the label the console
 // gives it.
@@ -33,7 +34,7 @@ component CopyableValue {
             IconButton {
                 width: LayoutMetrics.small-control-height;
                 height: LayoutMetrics.small-control-height;
-                icon: @image-url("../icons/lucide/outline/copy.svg");
+                icon: Icons.copy;
                 icon-color: AppTheme.secondary;
                 hover-background: AppTheme.accent-soft;
                 tooltip-text: @tr("Copy");
@@ -123,8 +124,8 @@ export component OAuthSetupDialog inherits Rectangle {
                 Text { text: @tr("Sign-in settings"); color: AppTheme.heading; font-size: TypeScale.title-large; font-weight: 600; }
                 Text {
                     text: root.reason != "" ? root.reason
-                        : root.flectar-key ? @tr("Use your own OAuth app registration for Outlook.")
-                        : @tr("Use your own OAuth app registration for Gmail or Outlook.");
+                        : root.flectar-key ? @tr("Use your own OAuth app registration for Outlook or Microsoft 365.")
+                        : @tr("Use your own OAuth app registration for Gmail, Outlook or Microsoft 365.");
                     color: AppTheme.secondary; font-size: TypeScale.body; wrap: word-wrap;
                 }
                 HorizontalBox {
@@ -181,7 +182,7 @@ export component OAuthSetupDialog inherits Rectangle {
                                     : @tr("Create a Desktop app client in Google Cloud and enable the Gmail API. To send large files from Google Drive, enable the Google Drive API too."))
                                 : (root.platform == "android" ? @tr("In Microsoft Entra, add an Android platform for the package {} with this app’s signature hash. No client secret is needed.", "com.flectar.mail")
                                     : root.platform == "ios" ? @tr("In Microsoft Entra, add an iOS platform for the bundle ID {}. No client secret is needed.", "com.flectar.mail")
-                                    : @tr("Use a public desktop app registration in Microsoft Entra. No client secret is needed."));
+                                    : @tr("In Microsoft Entra, register a desktop app for Flectar Mail with http://localhost as its redirect URI. Leave the client secret blank."));
                             color: AppTheme.secondary; font-size: TypeScale.caption; wrap: word-wrap;
                         }
                         // What the provider's console asks for, read from the
@@ -201,7 +202,7 @@ export component OAuthSetupDialog inherits Rectangle {
                         }
                         // A way to add Gmail, not to sign an account in again.
                         if root.google && root.reason == "" : Text {
-                            text: @tr("Gmail also works without app keys. Close this, choose Connect another provider, and sign in with a Google app password.");
+                            text: @tr("If your Google Account supports app passwords, you can also connect Gmail over IMAP with an app password.");
                             color: AppTheme.secondary; font-size: TypeScale.caption; wrap: word-wrap;
                         }
                         if root.google && root.flectar-key : Text {

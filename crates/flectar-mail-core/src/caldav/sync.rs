@@ -3,7 +3,7 @@
 //! sync-collection REPORT (RFC 6578) when we hold a token, a calendar-query
 //! fallback otherwise, and calendar-multiget for changed resources.
 
-use crate::calendar::parse_ics;
+use crate::calendar::parse_ics_on;
 use crate::db::Db;
 use crate::db::repo;
 use crate::error::{CoreError, Result};
@@ -31,8 +31,8 @@ fn href_path(href: &str) -> String {
 pub struct Synced {
     pub changed: bool,
     pub new_events: Vec<NewEventInfo>,
-    /// The first calendar that could not sync, named; the connection's other
-    /// calendars still did.
+    /// The first failed push or pull on this connection, even if other
+    /// changes synced successfully.
     pub calendar_error: Option<String>,
 }
 
@@ -55,7 +55,7 @@ pub async fn sync_connection(
     self_email: &str,
     pushes: &[PendingPush],
 ) -> Result<Synced> {
-    let pushed = push::push_routed(db, bus, t, account_id, self_email, pushes).await?;
+    let mut synced = push::push_routed(db, bus, t, account_id, self_email, pushes).await?;
 
     let (calendars, principal) = db
         .read(move |conn| {
@@ -66,10 +66,6 @@ pub async fn sync_connection(
             ))
         })
         .await?;
-    let mut synced = Synced {
-        changed: pushed,
-        ..Synced::default()
-    };
     for cal in calendars.into_iter().filter(|c| c.enabled) {
         match sync_calendar(db, t, account_id, &cal, principal.as_deref()).await {
             Ok((changed, fresh)) => {
@@ -258,6 +254,9 @@ async fn sync_calendar(
             continue;
         }
         changed_any = true;
+        // Google's copies keep a formatted description as HTML in
+        // DESCRIPTION, whatever their PRODID (see `calendar::parse_ics_on`).
+        let google = super::google_calendar_id(calendar_url).is_some();
         let batch_new = db
             .write(move |conn| {
                 let tx = conn.transaction()?;
@@ -265,7 +264,7 @@ async fn sync_calendar(
                 for (href, etag, ics) in &items {
                     // The master is the VEVENT without RECURRENCE-ID; overrides
                     // ride along inside ical_raw for the expander.
-                    let events = parse_ics(ics);
+                    let events = parse_ics_on(ics, google);
                     let Some(master) = events
                         .iter()
                         .find(|e| e.recurrence_id_ms.is_none())

@@ -2,7 +2,7 @@
 name = "flectar-mail-ohos"
 version = "0.1.0"
 edition = "2024"
-rust-version = "1.95"
+rust-version = "1.97"
 license = "AGPL-3.0-only"
 description = "Flectar Mail shell for OpenHarmony"
 publish = false
@@ -19,6 +19,7 @@ default = ["scan-kit"]
 scan-kit = []
 
 [dependencies]
+async-trait = "0.1"
 libc = "0.2"
 flectar-mail = { path = "../../..", default-features = false, features = ["remote-content", "gpu-renderer"] }
 slint-ohos-backend = { path = "../backend" }
@@ -27,3 +28,11 @@ tokio = { version = "1", features = ["sync", "time"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt"] }
 url = "2"
+# The system certificate checks use NetStack's chain verifier from API 26.
+# Older releases keep the same WebPKI checks the desktop builds use.
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+rustls-platform-verifier = "0.7"
+webpki-roots = "1"
+
+[dev-dependencies]
+tokio = { version = "1", features = ["macros", "rt", "sync", "time"] }
