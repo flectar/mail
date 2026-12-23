@@ -134,6 +134,8 @@ pub(crate) const SYNCED_PREFERENCES: &[&str] = &[
     "readReceipts",
     "listDensity",
     "previewLines",
+    "swipeLeftAction",
+    "swipeRightAction",
     "composeFont",
     "composeTextSize",
     "composeInWindow",

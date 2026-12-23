@@ -1475,7 +1475,7 @@ impl CoreMailSource {
             }
         };
         // A search lists a row for as long as it matches.
-        let query = list.query.trim().to_owned();
+        let query = scoped_search_query(list.query, list.resolved.view);
         let (account_id, account_ids) = match list.profile_accounts {
             Some(accounts) => (None, Some(accounts.to_vec())),
             None => (list.resolved.account_id, None),
@@ -1556,7 +1556,7 @@ impl CoreMailSource {
                 Some(MailCursor::Search(cursor)) => Some(cursor),
                 Some(_) => return Err("this cursor belongs to another list".into()),
             };
-            let query = query.trim().to_owned();
+            let query = scoped_search_query(query, resolved.view);
             let page = match profile_accounts {
                 Some(accounts) => {
                     self.core
@@ -1635,7 +1635,7 @@ impl CoreMailSource {
             Some(MailCursor::MessageSearch(cursor)) => Some(cursor),
             Some(_) => return Err("this cursor belongs to another list".into()),
         };
-        let query = query.trim().to_owned();
+        let query = scoped_search_query(query, resolved.view);
         let page = match profile_accounts {
             Some(accounts) => {
                 self.core
@@ -2886,6 +2886,19 @@ impl CoreMailSource {
             settings.list_density = density;
             settings.preview_lines =
                 preview_lines.min(flectar_mail_core::models::MAX_PREVIEW_LINES);
+        })
+        .await
+    }
+
+    /// What swipes across a message to the left and to the right do.
+    pub async fn set_swipe_actions(
+        &self,
+        left: flectar_mail_core::models::SwipeAction,
+        right: flectar_mail_core::models::SwipeAction,
+    ) -> Result<(), String> {
+        self.update_settings(move |settings| {
+            settings.swipe_left_action = left;
+            settings.swipe_right_action = right;
         })
         .await
     }
@@ -4407,6 +4420,48 @@ const fn standard_mailbox_view(mailbox: StandardMailbox) -> View {
         StandardMailbox::Spam => View::Spam,
         StandardMailbox::Trash => View::Trash,
         StandardMailbox::Drafts => View::Drafts,
+    }
+}
+
+/// Scope a search inside Trash or Spam to that folder unless the user already
+/// named a positive folder operator (such as `in:anywhere` or `in:inbox`).
+pub(super) fn scoped_search_query(query: &str, view: View) -> String {
+    let trimmed = query.trim();
+    let role = match view {
+        View::Trash => "trash",
+        View::Spam => "spam",
+        _ => return trimmed.to_owned(),
+    };
+    if trimmed.is_empty() {
+        return trimmed.to_owned();
+    }
+    let parsed = flectar_mail_core::search::parse(trimmed);
+    if names_folder_positively(&parsed) {
+        return trimmed.to_owned();
+    }
+    format!("in:{role} ({trimmed})")
+}
+
+pub(super) fn scoped_search_query_for_scope(query: &str, scope: Scope) -> String {
+    let view = resolve_scope(scope, &[], &[]).view;
+    scoped_search_query(query, view)
+}
+
+fn names_folder_positively(parsed: &flectar_mail_core::search::ParsedQuery) -> bool {
+    use flectar_mail_core::search::Filter;
+    parsed
+        .filters
+        .iter()
+        .any(|filter| matches!(filter, Filter::In(_) | Filter::Anywhere))
+        || parsed.expression.as_ref().is_some_and(expr_names_folder_positively)
+}
+
+fn expr_names_folder_positively(expr: &flectar_mail_core::search::Expr) -> bool {
+    use flectar_mail_core::search::{Expr, Filter};
+    match expr {
+        Expr::Filter(Filter::In(_) | Filter::Anywhere) => true,
+        Expr::And(parts) | Expr::Or(parts) => parts.iter().any(expr_names_folder_positively),
+        Expr::Not(_) | Expr::Text(_) | Expr::Filter(_) => false,
     }
 }
 
@@ -7613,5 +7668,63 @@ mod account_removal_snapshot_tests {
             Some(&after)
         ));
         assert!(after.accounts.is_empty());
+    }
+
+    #[test]
+    fn search_query_is_scoped_to_trash_or_spam_view() {
+        assert_eq!(
+            scoped_search_query("invoice", View::Trash),
+            "in:trash (invoice)"
+        );
+        assert_eq!(
+            scoped_search_query("  invoice ", View::Spam),
+            "in:spam (invoice)"
+        );
+        assert_eq!(scoped_search_query("invoice", View::Inbox), "invoice");
+        assert_eq!(scoped_search_query("  ", View::Trash), "");
+        assert_eq!(
+            scoped_search_query("invoice OR receipt", View::Trash),
+            "in:trash (invoice OR receipt)"
+        );
+        assert_eq!(
+            scoped_search_query("OR invoice", View::Trash),
+            "in:trash (OR invoice)"
+        );
+        assert_eq!(
+            scoped_search_query("in:anywhere invoice", View::Trash),
+            "in:anywhere invoice"
+        );
+        assert_eq!(
+            scoped_search_query("in:inbox invoice", View::Spam),
+            "in:inbox invoice"
+        );
+        assert_eq!(
+            scoped_search_query("-in:inbox invoice", View::Trash),
+            "in:trash (-in:inbox invoice)"
+        );
+        assert_eq!(
+            scoped_search_query_for_scope("invoice", Scope::Unified(StandardMailbox::Trash)),
+            "in:trash (invoice)"
+        );
+        assert_eq!(
+            scoped_search_query_for_scope(
+                "invoice",
+                Scope::Account {
+                    account_id: 1,
+                    mailbox: StandardMailbox::Trash,
+                },
+            ),
+            "in:trash (invoice)"
+        );
+        assert_eq!(
+            scoped_search_query_for_scope(
+                "invoice",
+                Scope::Account {
+                    account_id: 1,
+                    mailbox: StandardMailbox::Spam,
+                },
+            ),
+            "in:spam (invoice)"
+        );
     }
 }

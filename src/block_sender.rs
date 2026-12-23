@@ -74,6 +74,12 @@ impl Controller {
         self.state.borrow().core.clone()
     }
 
+    fn raw_address(&self, reader: &ReaderRef) -> String {
+        crate::reader_host::shown_message(&self.state, reader.key())
+            .map(|message| message.address)
+            .unwrap_or_else(|| reader.ui().get_selected_address().to_string())
+    }
+
     /// The menu: ask before blocking the sender of the open message, or
     /// unblock them.
     fn start(&self, host: &ReaderHost) {
@@ -84,7 +90,7 @@ impl Controller {
         if !ui.get_stage().is_empty() || !ui.get_available() {
             return;
         }
-        let address = reader.ui().get_selected_address().to_string();
+        let address = self.raw_address(&reader);
         if ui.get_blocked() {
             self.unblock(address, true);
             return;
@@ -188,11 +194,7 @@ impl Controller {
     fn changed(&self, address: &str, blocked: bool) {
         if let Some(app) = self.app.upgrade() {
             crate::reader_host::for_each_reader(&app, |reader| {
-                if reader
-                    .ui()
-                    .get_selected_address()
-                    .eq_ignore_ascii_case(address)
-                {
+                if self.raw_address(reader).eq_ignore_ascii_case(address) {
                     reader.global::<BlockSender>().set_blocked(blocked);
                 }
             });
@@ -244,15 +246,15 @@ impl Controller {
                 };
                 // Kept lowercase, as the list compares them.
                 let blocked = |address: &str| addresses.contains(&address.to_ascii_lowercase());
-                crate::reader_host::for_each_reader(&app, |reader| {
-                    let selected = reader.ui().get_selected_address();
-                    if !selected.is_empty() {
-                        reader
-                            .global::<BlockSender>()
-                            .set_blocked(blocked(selected.as_str()));
-                    }
-                });
                 with_controller(|controller| {
+                    crate::reader_host::for_each_reader(&app, |reader| {
+                        let selected = controller.raw_address(reader);
+                        if !selected.is_empty() {
+                            reader
+                                .global::<BlockSender>()
+                                .set_blocked(blocked(selected.as_str()));
+                        }
+                    });
                     controller.mark_blocked(|message| Some(blocked(&message.address)));
                 });
                 app.global::<BlockSender>()

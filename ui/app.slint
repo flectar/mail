@@ -51,6 +51,7 @@ import { MailRules } from "rules.slint";
 export { Invitation } from "invitation.slint";
 export { MessageEvent } from "message-event.slint";
 export { InvitationSettings } from "invitation-settings.slint";
+export { SwipeSettings } from "swipe-settings.slint";
 export { LinkTracking } from "link-tracking.slint";
 export { LinkWarning } from "link-warning.slint";
 import { LinkWarning } from "link-warning.slint";
@@ -2681,6 +2682,7 @@ export component AppWindow inherits Window {
             active_view: root.active_view;
             selected_scope: root.selected_scope;
             selected_scope_title: root.display_scope_title;
+            selected_scope_role: root.selected_scope_mailbox.role;
             trash_view: root.trash_view;
             unified_count: root.unified_count;
             search_query <=> root.search_query;
@@ -3047,7 +3049,6 @@ export component AppWindow inherits Window {
 
         if root.settings-pages-shown : WorkspaceFrame {
             compact: root.compact-layout;
-            reserve-compact-navigation: root.compact-primary-nav-visible;
             available-width: parent.width;
             available-height: parent.height;
 

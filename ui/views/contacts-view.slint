@@ -13,7 +13,7 @@ import { ContactImport } from "../contact-import.slint";
 import { CompanyDirectory } from "../company-directory.slint";
 import { ScrollFade } from "../components/scroll-fade.slint";
 import { CollapsibleWorkspaceSidebar, WorkspacePaneResizeHandle, WorkspaceSearchToolbar } from "../components/workspace-layout.slint";
-import { WorkspaceListLoadingRow, WorkspaceListTransition } from "../components/workspace-list.slint";
+import { WorkspaceListLoadingRow } from "../components/workspace-list.slint";
 import { WindowChrome, WindowControlsClearance } from "../window-chrome.slint";
 import { PopupMenu } from "../components/popup-menu.slint";
 import { HideOnScroll, ListScrollbar, SlidingBars } from "../components/hide-on-scroll.slint";
@@ -485,14 +485,6 @@ export component ContactsView inherits Rectangle {
                     refreshing: root.refreshing;
                     refresh => { root.refresh(); }
 
-                    WorkspaceListTransition {
-                        x: 0px;
-                        y: 0px;
-                        width: parent.width;
-                        height: parent.height;
-                        scope-key: root.selected-scope + "|" + root.filter;
-                        loading: root.list-loading;
-
                     contact-list := ListView {
                         x: 0px;
                         y: 0px;
@@ -598,7 +590,6 @@ export component ContactsView inherits Rectangle {
                             }
                             }
                         }
-                    }
 
                     // The list's scrollbar, from below the bars while they
                     // show.

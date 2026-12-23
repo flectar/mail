@@ -6,7 +6,7 @@
 //! from accumulating one closure per setting.
 
 use super::*;
-use flectar_mail_core::models::CustomTheme;
+use flectar_mail_core::models::{CustomTheme, SwipeAction};
 
 /// Account colors, short names, profiles and mail-list markers.
 pub(super) fn apply_account_presentation_settings(
@@ -1044,6 +1044,41 @@ pub(super) fn register_settings_preference_callbacks(
                 "Could not save message list preference: {}",
                 error,
             )),
+        }
+    });
+
+    let app_weak = app.as_weak();
+    let state_for_swipes = Rc::clone(state);
+    let runtime_for_swipes = runtime.clone();
+    app.global::<SwipeSettings>().on_choose(move |left, right| {
+        let Some(app) = app_weak.upgrade() else {
+            return;
+        };
+        let (Some(left_action), Some(right_action)) =
+            (SwipeAction::parse(&left), SwipeAction::parse(&right))
+        else {
+            return;
+        };
+        let swipes = app.global::<SwipeSettings>();
+        let previous = (swipes.get_left(), swipes.get_right());
+        swipes.set_left(left);
+        swipes.set_right(right);
+        let Some(core) = state_for_swipes.borrow().core.clone() else {
+            app.set_sync_status(UiMessage::plain(
+                "Message list preference updated for this session.",
+            ));
+            return;
+        };
+        match runtime_for_swipes.block_on(core.set_swipe_actions(left_action, right_action)) {
+            Ok(()) => app.set_sync_status(UiMessage::plain("Message list preference saved.")),
+            Err(error) => {
+                swipes.set_left(previous.0);
+                swipes.set_right(previous.1);
+                app.set_sync_status(UiMessage::detail(
+                    "Could not save message list preference: {}",
+                    error,
+                ));
+            }
         }
     });
 

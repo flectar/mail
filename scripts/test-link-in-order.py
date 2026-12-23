@@ -145,16 +145,20 @@ class LinkTests(unittest.TestCase):
             options = ("-C", f"linker={self.script}", "-C", "linker-features=-lld")
             self.assertEqual(self.build(*options)[0], wanted)
 
-    def test_a_list_for_another_program_fails_in_ci_only(self):
-        self.used.write_text("gone\n")
-        command = ["rustc", "-C", f"linker={self.script}", "-o", self.output / "program", self.source]
+    def test_ci_asks_for_a_new_list_and_fails_once_half_of_it_is_gone(self):
+        words, names = self.build()
+        used = [link_in_order.stable_name(name) for word in words for name in names if name.endswith(word)]
+        command = ["rustc", "-O", "-C", f"linker={self.script}", "-o", self.output / "program", self.source]
         summary = self.root / "summary.md"
-        for ci, status in ({}, 0), ({"GITHUB_ACTIONS": "true", "GITHUB_STEP_SUMMARY": str(summary)}, 1):
-            environment = {name: value for name, value in os.environ.items() if not name.startswith("GITHUB_")} | ci
+        ci = {"GITHUB_ACTIONS": "true", "GITHUB_STEP_SUMMARY": str(summary)}
+        for gone, where, status, asks in (0, ci, 0, False), (1, ci, 0, True), (4, ci, 1, True), (4, {}, 0, False):
+            self.used.write_text("\n".join([*used, *(f"gone{number}" for number in range(gone))]))
+            summary.write_text("")
+            environment = {name: value for name, value in os.environ.items() if not name.startswith("GITHUB_")} | where
             built = subprocess.run(command, env=environment, capture_output=True, text=True)
             self.assertEqual(built.returncode, status, built.stderr)
-            self.assertIn("0 of the 1 listed", built.stderr)
-        self.assertIn("0 of the 1 listed", summary.read_text())
+            self.assertIn(f"3 of the {3 + gone} listed", built.stderr)
+            self.assertEqual("needs a new list" in summary.read_text(), asks)
 
     def test_without_an_lld_the_program_is_linked_as_usual(self):
         source, program = self.root / "program.c", self.output / "program"
