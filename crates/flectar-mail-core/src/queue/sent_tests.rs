@@ -579,3 +579,123 @@ async fn sent_message_keeps_its_attachments_and_paperclip_flag() {
     assert_eq!(name.as_deref(), Some("report.pdf"));
     assert_eq!(extracted, attachment_bytes);
 }
+
+/// Offline for a moment, as just after a device wakes: a message that can't
+/// reach its server goes again after a second, then ever later up to half a
+/// minute. It keeps its attempts, and can be taken back between tries.
+#[tokio::test]
+async fn a_send_that_reaches_no_server_is_tried_again_soon_and_then_ever_later() {
+    let temp = tempfile::tempdir().unwrap();
+    let credentials = Arc::new(DevelopmentFileCredentialStore::new(
+        temp.path().join("credentials.json"),
+    ));
+    let core = Core::start_mail_ui_with_credentials(Paths::for_tests(temp.path()), credentials)
+        .await
+        .unwrap();
+    let (mut config, first, second) = core
+        .db
+        .write(|conn| {
+            testutil::seed_account(conn);
+            conn.execute("UPDATE accounts SET smtp_host = '127.0.0.1'", [])?;
+            let mut settings = repo::accounts::get_config(conn, 1)?.unwrap().settings;
+            settings.connection.smtp_security = ConnectionSecurity::None;
+            settings.connection.smtp_login = LoginMethod::None;
+            repo::accounts::set_settings(conn, 1, &settings)?;
+            let config = repo::accounts::get_config(conn, 1)?.unwrap();
+            repo::sender_identities::ensure_primary(conn, &config)?;
+            let mut queue = |subject: &str| -> Result<i64> {
+                let (thread_id, draft_id) =
+                    testutil::seed_message(conn, &config.email, subject, false);
+                conn.execute(
+                    "UPDATE messages SET is_draft = 1,
+                            to_json = '[{\"email\":\"alice@test.dev\"}]'
+                     WHERE id = ?1",
+                    [draft_id],
+                )?;
+                repo::actions::enqueue(
+                    conn,
+                    1,
+                    "send",
+                    Some(draft_id),
+                    Some(thread_id),
+                    &serde_json::json!({ "draftId": draft_id }),
+                    None,
+                )
+            };
+            let first = queue("Monday plans")?;
+            let second = queue("Tuesday plans")?;
+            conn.execute(
+                "UPDATE pending_actions SET not_before = ?2 WHERE id = ?1",
+                [second, repo::actions::HELD],
+            )?;
+            Ok((config, first, second))
+        })
+        .await
+        .unwrap();
+    let ctx = core.sync_ctx();
+    // Try the message now, and give the wait it got.
+    let try_now = async |config: &AccountConfig, id: i64| -> (String, i64, i64) {
+        core.db
+            .write(move |conn| {
+                conn.execute(
+                    "UPDATE pending_actions SET not_before = NULL WHERE id = ?1",
+                    [id],
+                )?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+        let _ = execute_due_sends(&ctx, config).await;
+        let tried = now_ms();
+        core.db
+            .read(move |conn| {
+                Ok(conn.query_row(
+                    "SELECT state, attempts, COALESCE(not_before, 0) FROM pending_actions
+                     WHERE id = ?1",
+                    [id],
+                    |row| Ok((row.get(0)?, row.get(1)?, row.get::<_, i64>(2)? - tried)),
+                )?)
+            })
+            .await
+            .unwrap()
+    };
+
+    let (closed, _port_in_use) = crate::net::closed_loopback_port().await;
+    config.smtp_port = closed;
+    // Each wait varies by a quarter and never passes half a minute.
+    for most in [1_250, 2_500, 5_000, 10_000, 20_000, 30_000, 30_000] {
+        let (state, attempts, wait) = try_now(&config, first).await;
+        assert_eq!((state.as_str(), attempts), ("pending", 0));
+        assert!(wait <= most, "{wait} ms is over {most} ms");
+    }
+    let (_, _, wait) = try_now(&config, first).await;
+    assert!(wait > 20_000, "{wait} ms");
+    let cancelled = core
+        .db
+        .write(move |conn| repo::actions::try_cancel(conn, first))
+        .await
+        .unwrap();
+    assert!(cancelled);
+
+    // A server that answers, even to refuse, starts the waits over.
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    config.smtp_port = listener.local_addr().unwrap().port();
+    let server = tokio::spawn(async move {
+        let (mut tcp, _) = listener.accept().await.unwrap();
+        tcp.write_all(b"554 5.3.2 no service here\r\n")
+            .await
+            .unwrap();
+        let _ = tcp.read(&mut [0; 64]).await;
+    });
+    let (state, _, _) = try_now(&config, second).await;
+    server.await.unwrap();
+    assert_eq!(state, "failed");
+    core.db
+        .write(move |conn| repo::actions::set_state(conn, second, "pending", None))
+        .await
+        .unwrap();
+    config.smtp_port = closed;
+    let (state, _, wait) = try_now(&config, second).await;
+    assert_eq!(state, "pending");
+    assert!(wait <= 1_250, "{wait} ms");
+}

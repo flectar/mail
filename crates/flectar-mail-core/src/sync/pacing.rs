@@ -25,6 +25,8 @@ use tokio::time::Instant;
 const FAILURE_FIRST: Duration = Duration::from_secs(1);
 /// The longest wait after such failures.
 const FAILURE_MOST: Duration = Duration::from_secs(5 * 60);
+/// The longest wait before mail that couldn't reach its server is sent again.
+const SEND_MOST: Duration = Duration::from_secs(30);
 /// The first wait when a server asked to wait without saying how long.
 const LIMIT_FIRST: Duration = Duration::from_secs(60);
 /// The longest wait for a server that keeps asking to wait.
@@ -288,6 +290,8 @@ struct PaceState {
     /// How waits grow while the server keeps asking to wait.
     limits: Backoff,
     pause: Option<Pause>,
+    /// Sends in a row that couldn't reach their server.
+    unsent: u32,
     /// Connections allowed for background work, and permits to retire when
     /// they come back.
     bulk_allowed: usize,
@@ -309,6 +313,7 @@ impl AccountPace {
             state: Mutex::new(PaceState {
                 limits: Backoff::default(),
                 pause: None,
+                unsent: 0,
                 bulk_allowed: BULK_CONNECTIONS,
                 bulk_owed: 0,
                 start: None,
@@ -373,6 +378,26 @@ impl AccountPace {
             state.pause = None;
         }
         state.pause.clone()
+    }
+
+    /// A message couldn't reach the server it goes out through: how long it
+    /// waits before it's sent again. Short at first, as the network is often
+    /// back a moment after a device wakes, then longer each time.
+    pub(crate) fn send_unreached(&self) -> Duration {
+        self.send_unreached_with(rand::random::<f64>())
+    }
+
+    pub(crate) fn send_unreached_with(&self, random: f64) -> Duration {
+        let mut state = lock(&self.state);
+        let wait = doubled(FAILURE_FIRST, SEND_MOST, state.unsent);
+        state.unsent = state.unsent.saturating_add(1);
+        spread(wait, random).min(SEND_MOST)
+    }
+
+    /// A message reached the server it goes out through, whatever came of
+    /// it: the waits of [`Self::send_unreached`] start over.
+    pub(crate) fn send_reached(&self) {
+        lock(&self.state).unsent = 0;
     }
 
     /// Someone asked for a check: a wait sync chose ends, one the server
@@ -608,6 +633,23 @@ mod tests {
             Duration::from_secs(12)
         );
         assert!(high.after_with(&failure, 0.999_999).duration > Duration::from_millis(19_999));
+    }
+
+    #[test]
+    fn sends_that_reach_no_server_wait_from_a_second_to_half_a_minute() {
+        let pace = Pace::default();
+        let account = pace.account(1);
+        for seconds in [1, 2, 4, 8, 16, 30, 30] {
+            assert_eq!(
+                account.send_unreached_with(0.5),
+                Duration::from_secs(seconds)
+            );
+        }
+        assert_eq!(account.send_unreached_with(1.0), SEND_MOST);
+        // Another account has its own server.
+        assert_eq!(pace.account(2).send_unreached_with(0.5), FAILURE_FIRST);
+        account.send_reached();
+        assert_eq!(account.send_unreached_with(0.5), FAILURE_FIRST);
     }
 
     #[test]

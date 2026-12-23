@@ -16,7 +16,6 @@ use tokio::time::{Duration, Instant};
 const MAX_ATTEMPTS: i64 = 8;
 const MAX_ACTIONS_PER_SLICE: i64 = 20;
 const MAX_SLICE_DURATION: Duration = Duration::from_secs(2);
-const OFFLINE_SEND_RETRY_DELAY: Duration = Duration::from_secs(30);
 /// How long an action waits when the server asked to slow down without
 /// saying for how long. The account's own backoff decides when it asks again.
 const RATE_LIMITED_ACTION_DELAY: Duration = Duration::from_secs(60);
@@ -157,6 +156,9 @@ async fn execute_actions(
         let outcome = execute_one(ctx, &mut target, &action).await;
         match outcome {
             Ok(()) => {
+                if action.kind == "send" {
+                    ctx.pace.account(account_id).send_reached();
+                }
                 ctx.db
                     .write(move |conn| repo::actions::set_state(conn, action_id, "done", None))
                     .await?;
@@ -225,9 +227,9 @@ async fn execute_actions(
                     // connection means the transport is unavailable, not that
                     // the durable send is invalid, so preserve its full retry
                     // budget while the device or relay is offline.
-                    let retry_at = now_ms().saturating_add(
-                        i64::try_from(OFFLINE_SEND_RETRY_DELAY.as_millis()).unwrap_or(i64::MAX),
-                    );
+                    let wait = ctx.pace.account(account_id).send_unreached();
+                    let retry_at = now_ms()
+                        .saturating_add(i64::try_from(wait.as_millis()).unwrap_or(i64::MAX));
                     let saved = msg.clone();
                     ctx.db
                         .write(move |conn| {
@@ -240,6 +242,9 @@ async fn execute_actions(
                         error: Some(msg),
                     });
                     return Err(e);
+                }
+                if action.kind == "send" {
+                    ctx.pace.account(account_id).send_reached();
                 }
                 let attempts = action.attempts + 1;
                 tracing::warn!(
