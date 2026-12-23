@@ -535,6 +535,44 @@ pub(crate) fn quote_directions<'a>(
     directions
 }
 
+/// Which lines of plain text go from right to left. Most follow their own
+/// first strong letter. A program that wraps what it sends ends a line where
+/// the next word doesn't fit, though, and there the paragraph goes on in the
+/// direction it started in, as KMail has it (`looksLikeParaBreak`).
+#[derive(Default)]
+pub(crate) struct LineDirections {
+    /// The quote level and length of the line above, and whether it goes from
+    /// right to left, unless it has no letter to tell.
+    above: Option<(usize, usize, bool)>,
+}
+
+impl LineDirections {
+    /// The columns a line is wrapped at, at most (RFC 3676 section 4.2) and
+    /// in the programs that wrap the earliest.
+    const WRAP: (usize, usize) = (78, 72);
+
+    /// Whether the next line does, which has `content` in a quote of `level`.
+    pub(crate) fn next_is_rtl(&mut self, level: usize, content: &str) -> bool {
+        use unicode_bidi::{Direction, get_base_direction};
+
+        let columns = |text: &str| text.chars().count();
+        let word = content.split_whitespace().next().map_or(0, columns);
+        let paragraph = self.above.filter(|&(above, length, _)| {
+            above == level && word > 0 && length <= Self::WRAP.0 && length + 1 + word > Self::WRAP.1
+        });
+        let rtl = match paragraph {
+            Some((.., rtl)) => Some(rtl),
+            None => match get_base_direction(content) {
+                Direction::Ltr => Some(false),
+                Direction::Rtl => Some(true),
+                Direction::Mixed => None,
+            },
+        };
+        self.above = rtl.map(|rtl| (level, columns(content.trim_end()), rtl));
+        rtl == Some(true)
+    }
+}
+
 /// Ends the quote levels deeper than `level`.
 pub(crate) fn close_quotes(html: &mut String, depth: &mut usize, level: usize) {
     while *depth > level {

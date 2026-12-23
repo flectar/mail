@@ -11,9 +11,9 @@ use flectar_mail_core::mime::flowed::quote_marks;
 use flectar_mail_core::models::MessageView;
 use parley::BaseDirection;
 use slint::ComponentHandle;
-use unicode_bidi::Direction;
+use unicode_bidi::{Direction, get_base_direction};
 
-use crate::email_document::{append_escaped, close_quotes, quote_directions};
+use crate::email_document::{LineDirections, append_escaped, close_quotes, quote_directions};
 use crate::mail::MailMessage;
 use crate::reader_host::ReaderRef;
 use crate::{AppWindow, InboxState};
@@ -48,10 +48,12 @@ pub(crate) fn document(text: &str, look: Look) -> String {
     let mut html = String::with_capacity(text.len() + text.len() / 4 + 1024);
     html.push_str("<html><head><style>");
     html.push_str(STYLE);
-    // Let the layout engine resolve each decoded line independently. This
-    // leaves the container's direction (and thus the quote bar) unchanged.
-    if look.direction == BaseDirection::Auto {
-        html.push_str("div:not(.signature){unicode-bidi:plaintext}");
+    // Let the layout engine resolve each decoded line independently, but for
+    // those that go on with a paragraph in another direction. This leaves the
+    // container's direction (and thus the quote bar) unchanged.
+    let automatic = look.direction == BaseDirection::Auto;
+    if automatic {
+        html.push_str("div:not(.signature):not([dir]){unicode-bidi:plaintext}");
     }
     let mut nested = String::from("blockquote");
     for color in LEVEL_COLORS {
@@ -72,7 +74,7 @@ pub(crate) fn document(text: &str, look: Look) -> String {
         BaseDirection::Rtl => html.push_str(" dir=\"rtl\""),
     }
     html.push('>');
-    let mut quotes = (look.direction == BaseDirection::Auto)
+    let mut quotes = automatic
         .then(|| {
             quote_directions(
                 text.lines()
@@ -82,6 +84,7 @@ pub(crate) fn document(text: &str, look: Look) -> String {
         })
         .into_iter()
         .flatten();
+    let mut directions = LineDirections::default();
     let mut depth = 0;
     let mut in_signature = false;
     for line in text.lines() {
@@ -104,13 +107,19 @@ pub(crate) fn document(text: &str, look: Look) -> String {
             });
             depth += 1;
         }
+        let rtl = directions.next_is_rtl(level, content);
+        let own = get_base_direction(content) == Direction::Rtl;
+        html.push_str(match (automatic && rtl != own, rtl) {
+            (false, _) => "<div>",
+            (true, true) => "<div dir=\"rtl\">",
+            (true, false) => "<div dir=\"ltr\">",
+        });
         if content.is_empty() {
-            html.push_str("<div><br></div>");
+            html.push_str("<br>");
         } else {
-            html.push_str("<div>");
             push_linked(&mut html, content);
-            html.push_str("</div>");
         }
+        html.push_str("</div>");
     }
     close_quotes(&mut html, &mut depth, 0);
     if in_signature {
@@ -305,6 +314,33 @@ mod tests {
              <blockquote dir=\"ltr\"><div>42</div></blockquote></blockquote>\
              <div><br></div><blockquote dir=\"ltr\"><div>Ada שלום</div></blockquote>"
         );
+    }
+
+    #[test]
+    fn a_wrapped_paragraph_keeps_the_direction_it_started_in() {
+        // Filled up to 72 columns, as mail programs wrap what they send.
+        let filled = |start: &str| format!("{start}{}", ".".repeat(72 - start.chars().count()));
+        let (hebrew, english) = (filled("שלום"), filled("Hello"));
+        let text = format!(
+            "{hebrew}\nOutlook 2026\n2026.\nAda\n\n{english}\nשלום\n> {hebrew}\n> 12:30\n12:30"
+        );
+        assert_eq!(
+            body(&document(&text, Look::default())),
+            format!(
+                "<div>{hebrew}</div><div dir=\"rtl\">Outlook 2026</div><div>2026.</div><div>Ada</div>\
+                 <div><br></div><div>{english}</div><div dir=\"ltr\">שלום</div>\
+                 <blockquote dir=\"rtl\"><div>{hebrew}</div><div dir=\"rtl\">12:30</div></blockquote>\
+                 <div>12:30</div>"
+            )
+        );
+        // A paragraph sent as one long line ends with it, and a chosen direction is for all.
+        let long = format!("{hebrew}{hebrew}\nAda");
+        assert!(!body(&document(&long, Look::default())).contains("dir="));
+        let rtl = Look {
+            direction: BaseDirection::Rtl,
+            ..Look::default()
+        };
+        assert!(!body(&document(&text, rtl)).contains("dir="));
     }
 
     #[test]

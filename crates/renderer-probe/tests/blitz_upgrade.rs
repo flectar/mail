@@ -13,6 +13,7 @@ use parley::layout::{Affinity, Cursor};
 // Exercise the actual HTML that survives quoting, including the styles
 // inlined from the document head before embedding it in a new message.
 #[path = "../../../src/email_document.rs"]
+#[allow(dead_code)]
 mod email_document;
 
 // Exercise the reader's actual keyboard and pointer mapping against the

@@ -3,11 +3,12 @@
 //! the reader draws it, and sends it as HTML with a plain-text alternative.
 
 use crate::email_document::{
-    MAX_DEPTH, append_escaped, close_quotes, open_quote, quote_directions, quoted_body,
+    LineDirections, MAX_DEPTH, append_escaped, close_quotes, open_quote, quote_directions,
+    quoted_body,
 };
 use crate::rich_compose::QUOTE_MARKER;
 use flectar_mail_core::mime::flowed::quote_marks;
-use unicode_bidi::{Direction, get_base_direction};
+use unicode_bidi::Direction;
 
 /// Marks the quote this composer appended, so a reopened draft finds it.
 const QUOTE_CLASS: &str = "flectar-quote";
@@ -258,6 +259,7 @@ fn append_original(block: &mut String, text: &str, html: Option<&str>, reply: bo
         (level, content)
     });
     let mut directions = quote_directions(lines.clone()).into_iter();
+    let mut line_directions = LineDirections::default();
     let mut depth = 0;
     for (level, content) in lines {
         close_quotes(block, &mut depth, level);
@@ -266,7 +268,7 @@ fn append_original(block: &mut String, text: &str, html: Option<&str>, reply: bo
             depth += 1;
         }
         // A line keeps its own direction even in an opposite-direction quote.
-        block.push_str(if get_base_direction(content) == Direction::Rtl {
+        block.push_str(if line_directions.next_is_rtl(level, content) {
             r#"<div dir="rtl">"#
         } else {
             r#"<div dir="ltr">"#
