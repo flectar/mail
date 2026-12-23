@@ -731,11 +731,9 @@ async fn sent_message_keeps_its_attachments_and_paperclip_flag() {
     assert_eq!(extracted, attachment_bytes);
 }
 
-/// Offline for a moment, as just after a device wakes: a message that can't
-/// reach its server goes again after a second, then ever later up to half a
-/// minute. It keeps its attempts, and can be taken back between tries.
-#[tokio::test]
-async fn a_send_that_reaches_no_server_is_tried_again_soon_and_then_ever_later() {
+/// An account that sends without encryption or signing in, and a message of
+/// it waiting to go out now.
+async fn waiting_send() -> (tempfile::TempDir, Core, AccountConfig, i64) {
     let temp = tempfile::tempdir().unwrap();
     let credentials = Arc::new(DevelopmentFileCredentialStore::new(
         temp.path().join("credentials.json"),
@@ -743,7 +741,7 @@ async fn a_send_that_reaches_no_server_is_tried_again_soon_and_then_ever_later()
     let core = Core::start_mail_ui_with_credentials(Paths::for_tests(temp.path()), credentials)
         .await
         .unwrap();
-    let (mut config, first, second) = core
+    let (config, send) = core
         .db
         .write(|conn| {
             testutil::seed_account(conn);
@@ -754,99 +752,252 @@ async fn a_send_that_reaches_no_server_is_tried_again_soon_and_then_ever_later()
             repo::accounts::set_settings(conn, 1, &settings)?;
             let config = repo::accounts::get_config(conn, 1)?.unwrap();
             repo::sender_identities::ensure_primary(conn, &config)?;
-            let mut queue = |subject: &str| -> Result<i64> {
-                let (thread_id, draft_id) =
-                    testutil::seed_message(conn, &config.email, subject, false);
-                conn.execute(
-                    "UPDATE messages SET is_draft = 1,
-                            to_json = '[{\"email\":\"alice@test.dev\"}]'
-                     WHERE id = ?1",
-                    [draft_id],
-                )?;
-                repo::actions::enqueue(
-                    conn,
-                    1,
-                    "send",
-                    Some(draft_id),
-                    Some(thread_id),
-                    &serde_json::json!({ "draftId": draft_id }),
-                    None,
-                )
-            };
-            let first = queue("Monday plans")?;
-            let second = queue("Tuesday plans")?;
+            let (thread, draft) =
+                testutil::seed_message(conn, &config.email, "Monday plans", false);
             conn.execute(
-                "UPDATE pending_actions SET not_before = ?2 WHERE id = ?1",
-                [second, repo::actions::HELD],
+                "UPDATE messages SET is_draft = 1,
+                        to_json = '[{\"email\":\"alice@test.dev\"}]'
+                 WHERE id = ?1",
+                [draft],
             )?;
-            Ok((config, first, second))
+            let send = repo::actions::enqueue(
+                conn,
+                1,
+                "send",
+                Some(draft),
+                Some(thread),
+                &serde_json::json!({ "draftId": draft }),
+                None,
+            )?;
+            Ok((config, send))
         })
         .await
         .unwrap();
+    (temp, core, config, send)
+}
+
+/// Sends what is due, as the account's own worker does, to the port `ports`
+/// gives at the time.
+fn send_worker(
+    core: &Core,
+    mut config: AccountConfig,
+    ports: tokio::sync::watch::Receiver<u16>,
+) -> tokio::task::JoinHandle<()> {
     let ctx = core.sync_ctx();
-    // Try the message now, and give the wait it got.
-    let try_now = async |config: &AccountConfig, id: i64| -> (String, i64, i64) {
-        core.db
-            .write(move |conn| {
-                conn.execute(
-                    "UPDATE pending_actions SET not_before = NULL WHERE id = ?1",
-                    [id],
-                )?;
-                Ok(())
-            })
-            .await
-            .unwrap();
-        let _ = execute_due_sends(&ctx, config).await;
-        let tried = now_ms();
-        core.db
-            .read(move |conn| {
-                Ok(conn.query_row(
-                    "SELECT state, attempts, COALESCE(not_before, 0) FROM pending_actions
-                     WHERE id = ?1",
-                    [id],
-                    |row| Ok((row.get(0)?, row.get(1)?, row.get::<_, i64>(2)? - tried)),
-                )?)
-            })
-            .await
-            .unwrap()
-    };
+    tokio::spawn(async move {
+        loop {
+            config.smtp_port = *ports.borrow();
+            let _ = execute_due_sends(&ctx, &config).await;
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+}
 
-    let (closed, _port_in_use) = crate::net::closed_loopback_port().await;
-    config.smtp_port = closed;
-    // Each wait varies by a quarter and never passes half a minute.
-    for most in [1_250, 2_500, 5_000, 10_000, 20_000, 30_000, 30_000] {
-        let (state, attempts, wait) = try_now(&config, first).await;
-        assert_eq!((state.as_str(), attempts), ("pending", 0));
-        assert!(wait <= most, "{wait} ms is over {most} ms");
-    }
-    let (_, _, wait) = try_now(&config, first).await;
-    assert!(wait > 20_000, "{wait} ms");
-    let cancelled = core
-        .db
-        .write(move |conn| repo::actions::try_cancel(conn, first))
-        .await
-        .unwrap();
-    assert!(cancelled);
-
-    // A server that answers, even to refuse, starts the waits over.
+/// A server that opens every connection with `greeting`, takes any message,
+/// and counts the ones it took. Without a greeting it hangs up at once.
+async fn smtp_server(greeting: &'static str) -> (u16, Arc<AtomicUsize>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    config.smtp_port = listener.local_addr().unwrap().port();
-    let server = tokio::spawn(async move {
-        let (mut tcp, _) = listener.accept().await.unwrap();
-        tcp.write_all(b"554 5.3.2 no service here\r\n")
-            .await
-            .unwrap();
-        let _ = tcp.read(&mut [0; 64]).await;
+    let port = listener.local_addr().unwrap().port();
+    let taken = Arc::new(AtomicUsize::new(0));
+    let count = Arc::clone(&taken);
+    tokio::spawn(async move {
+        loop {
+            let (tcp, _) = listener.accept().await.unwrap();
+            if greeting.is_empty() {
+                continue;
+            }
+            let mut stream = BufReader::new(tcp);
+            let _ = stream.write_all(greeting.as_bytes()).await;
+            let (mut line, mut in_data) = (String::new(), false);
+            while stream.read_line(&mut line).await.unwrap_or(0) != 0 {
+                let answer = match line.trim_end() {
+                    "." if in_data => {
+                        in_data = false;
+                        count.fetch_add(1, Ordering::SeqCst);
+                        "250 Queued\r\n"
+                    }
+                    _ if in_data => "",
+                    "DATA" => {
+                        in_data = true;
+                        "354 Continue\r\n"
+                    }
+                    "QUIT" => break,
+                    _ => "250 OK\r\n",
+                };
+                if stream.write_all(answer.as_bytes()).await.is_err() {
+                    break;
+                }
+                line.clear();
+            }
+        }
     });
-    let (state, _, _) = try_now(&config, second).await;
-    server.await.unwrap();
-    assert_eq!(state, "failed");
+    (port, taken)
+}
+
+async fn action(core: &Core, id: i64) -> repo::actions::PendingAction {
     core.db
-        .write(move |conn| repo::actions::set_state(conn, second, "pending", None))
+        .read(move |conn| repo::actions::get(conn, id))
+        .await
+        .unwrap()
+        .unwrap()
+}
+
+/// Offline for a moment, as just after a device wakes: the message goes out
+/// by itself once the server can be reached.
+#[tokio::test]
+async fn a_send_waits_out_a_short_time_offline_and_goes_out_once() {
+    let (_temp, core, config, send) = waiting_send().await;
+    let (closed, _port_in_use) = crate::net::closed_loopback_port().await;
+    let (open, taken) = smtp_server("220 localhost ESMTP\r\n").await;
+    let (port, ports) = tokio::sync::watch::channel(closed);
+    let worker = send_worker(&core, config, ports);
+
+    let waiting = core.wait_for_send(send);
+    tokio::pin!(waiting);
+    let early = tokio::time::timeout(Duration::from_secs(2), &mut waiting).await;
+    assert!(early.is_err(), "{early:?}");
+    let pending = action(&core, send).await;
+    assert_eq!((pending.state.as_str(), pending.attempts), ("pending", 0));
+
+    port.send(open).unwrap();
+    waiting.await.unwrap();
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    worker.abort();
+    assert_eq!(taken.load(Ordering::SeqCst), 1);
+    assert_eq!(action(&core, send).await.state, "done");
+}
+
+/// The network stays away: after the fifth try the message is taken back,
+/// and nothing sends it later.
+#[tokio::test]
+async fn a_send_that_reaches_no_server_is_taken_back_and_its_draft_kept() {
+    let (_temp, core, config, send) = waiting_send().await;
+    let (closed, _port_in_use) = crate::net::closed_loopback_port().await;
+    let (open, taken) = smtp_server("220 localhost ESMTP\r\n").await;
+    let (port, ports) = tokio::sync::watch::channel(closed);
+    let worker = send_worker(&core, config, ports);
+
+    let started = Instant::now();
+    let error = core.wait_for_send(send).await.unwrap_err();
+    assert!(error.to_string().contains("could not connect"), "{error}");
+    // Its waits of 1, 2, 4 and 8 seconds, each a quarter shorter at most.
+    let waited = started.elapsed();
+    assert!(waited > Duration::from_secs(11), "{waited:?}");
+
+    let taken_back = action(&core, send).await;
+    assert_eq!(taken_back.state, "cancelled");
+    let draft = taken_back.message_id.unwrap();
+    let is_draft = core
+        .db
+        .read(move |conn| {
+            Ok(conn.query_row(
+                "SELECT is_draft FROM messages WHERE id = ?1",
+                [draft],
+                |row| row.get::<_, bool>(0),
+            )?)
+        })
         .await
         .unwrap();
-    config.smtp_port = closed;
-    let (state, _, wait) = try_now(&config, second).await;
-    assert_eq!(state, "pending");
-    assert!(wait <= 1_250, "{wait} ms");
+    assert!(is_draft);
+    port.send(open).unwrap();
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    worker.abort();
+    assert_eq!(taken.load(Ordering::SeqCst), 0);
+}
+
+/// The person can take the message back between two tries.
+#[tokio::test]
+async fn a_send_that_reached_no_server_yet_can_be_taken_back() {
+    let (_temp, core, config, send) = waiting_send().await;
+    let (closed, _port_in_use) = crate::net::closed_loopback_port().await;
+    let (_port, ports) = tokio::sync::watch::channel(closed);
+    let worker = send_worker(&core, config, ports);
+    let waiter = tokio::spawn({
+        let core = core.clone();
+        async move { core.wait_for_send(send).await }
+    });
+    while !tried(&core, send) {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    while !core.cancel_send(send).await.unwrap() {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let error = waiter.await.unwrap().unwrap_err();
+    worker.abort();
+    assert!(error.to_string().contains("cancelled"), "{error}");
+}
+
+/// Whether the last try of `send` reached no server.
+fn tried(core: &Core, send: i64) -> bool {
+    core.sync_ctx().pace.account(1).is_send_unreached(send)
+}
+
+/// A connection that opened and then failed is no short time offline: it's
+/// reported at once, and wouldn't be tried again within seconds.
+#[tokio::test]
+async fn a_send_whose_connection_opened_is_reported_at_once() {
+    for (greeting, security, state) in [
+        (
+            "554 5.3.2 No service\r\n",
+            ConnectionSecurity::None,
+            "failed",
+        ),
+        (
+            "421 4.3.2 Closing connection\r\n",
+            ConnectionSecurity::None,
+            "cancelled",
+        ),
+        ("", ConnectionSecurity::None, "cancelled"),
+        // Its certificate isn't one the account trusts.
+        ("TLS", ConnectionSecurity::Tls, "cancelled"),
+    ] {
+        let (_temp, core, mut config, send) = waiting_send().await;
+        config.settings.connection.smtp_security = security;
+        let port = if greeting == "TLS" {
+            tls_server().await
+        } else {
+            smtp_server(greeting).await.0
+        };
+        let (_port, ports) = tokio::sync::watch::channel(port);
+        let worker = send_worker(&core, config, ports);
+        let started = now_ms();
+        core.wait_for_send(send).await.unwrap_err();
+        worker.abort();
+        assert!(now_ms() - started < 10_000, "{greeting}");
+        assert!(!tried(&core, send), "{greeting}");
+        assert_eq!(action(&core, send).await.state, state, "{greeting}");
+        if state == "cancelled" {
+            let wait = core
+                .db
+                .read(move |conn| {
+                    Ok(conn.query_row(
+                        "SELECT not_before FROM pending_actions WHERE id = ?1",
+                        [send],
+                        |row| row.get::<_, i64>(0),
+                    )?)
+                })
+                .await
+                .unwrap()
+                - started;
+            let least = if greeting.starts_with("421") {
+                30_000
+            } else {
+                2_000
+            };
+            assert!(wait >= least, "{greeting}: {wait}");
+        }
+    }
+}
+
+/// A server that shows every connection a certificate and hangs up.
+async fn tls_server() -> u16 {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        loop {
+            let (tcp, _) = listener.accept().await.unwrap();
+            let _ = crate::sieve::test_server::acceptor().accept(tcp).await;
+        }
+    });
+    port
 }

@@ -254,6 +254,11 @@ const CALENDAR_ROW_MESSAGES_SQL: &str = "
     UNION ALL SELECT message_id FROM message_calendars";
 const MAX_CACHED_HEADER_BYTES: usize = 256 * 1024;
 const SEND_START_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
+/// How long [`Core::wait_for_send`] goes on after the first try that reached
+/// no server. The tries about 1, 2, 4 and 8 seconds apart end 15 seconds
+/// after it on average and 19 at the latest, and the one after them comes
+/// 23 seconds after it at the earliest.
+const UNREACHED_SEND_LIMIT_MS: i64 = 20_000;
 const SEND_STATUS_POLL_INTERVAL: std::time::Duration = std::time::Duration::from_millis(250);
 
 #[cfg(test)]
@@ -9327,12 +9332,15 @@ impl Core {
     ///
     /// The pending-action queue remains the durable owner of delivery, but an
     /// interactive composer needs a stronger answer than "the action was
-    /// queued". If the first delivery attempt fails, cancel its scheduled
-    /// retry before returning the error so an editable preserved draft cannot
-    /// also be delivered later behind the user's back.
+    /// queued". If a delivery attempt fails, cancel its scheduled retry before
+    /// returning the error so an editable preserved draft cannot also be
+    /// delivered later behind the user's back. Only a message that reached no
+    /// server gets a few more tries first, as the network is often back a
+    /// moment after a device wakes.
     pub async fn wait_for_send(&self, action_id: i64) -> Result<()> {
         let observed_at = now_ms();
         let mut permissions = None;
+        let mut first_unreached = None;
         loop {
             let status = self
                 .db
@@ -9341,7 +9349,7 @@ impl Core {
                         .query_row(
                             &format!(
                                 "SELECT kind, state, last_error, not_before,
-                                        {}, {}
+                                        {}, {}, account_id
                                  FROM pending_actions WHERE id = ?1",
                                 repo::actions::SEND_TAKEN,
                                 repo::graph_sends::WAITS_FOR_PERMISSION
@@ -9355,13 +9363,15 @@ impl Core {
                                     row.get::<_, Option<i64>>(3)?,
                                     row.get::<_, bool>(4)?,
                                     row.get::<_, bool>(5)?,
+                                    row.get::<_, i64>(6)?,
                                 ))
                             },
                         )
                         .optional()?)
                 })
                 .await?;
-            let Some((kind, state, last_error, not_before, taken, needs_permission)) = status
+            let Some((kind, state, last_error, not_before, taken, needs_permission, account_id)) =
+                status
             else {
                 return Err(CoreError::NotFound("send action".into()));
             };
@@ -9401,7 +9411,11 @@ impl Core {
                 // cancellation normally wins immediately; if another worker
                 // did claim it, keep observing that definitive attempt.
                 "pending" if last_error.is_some() => {
-                    if self.cancel_send(action_id).await? {
+                    let now = now_ms();
+                    let next = not_before.map_or(now, |at| at.max(now));
+                    let tries_again = self.pace.account(account_id).is_send_unreached(action_id)
+                        && next - *first_unreached.get_or_insert(now) <= UNREACHED_SEND_LIMIT_MS;
+                    if !tries_again && self.cancel_send(action_id).await? {
                         return Err(CoreError::Other(last_error.unwrap()));
                     }
                 }
