@@ -95,6 +95,7 @@ export component ComposeDialog inherits Rectangle {
         animate y { duration: 360ms; easing: spring(0); enabled: MotionSettings.movement; }
         animate opacity { duration: 200ms; easing: ease-out; enabled: MotionSettings.enabled; }
         compact: root.compact;
+        compact-height: root.height;
         attachment-picker-supported: root.attachment-picker-supported;
         notice: root.notice;
         can-resize: !root.compact;
@@ -145,7 +146,7 @@ export component ComposeDialog inherits Rectangle {
 
             Rectangle {
                 visible: bar-focus.focus-visible;
-                border-radius: LayoutMetrics.container-radius;
+                border-radius: bar-face.border-radius;
                 border-width: 2px;
                 border-color: AppTheme.focus-ring;
             }

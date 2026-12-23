@@ -425,13 +425,11 @@ component MessageDetailsPopup {
                     root.details.cc.length > 0 ? cc-label.preferred-width : 0px,
                     root.details.reply_to.length > 0 ? reply-to-label.preferred-width : 0px));
 
-            background: AppTheme.surface;
-            border-radius: LayoutMetrics.container-radius;
-            border-width: 1px;
-            border-color: root.border;
-            drop-shadow-blur: 18px;
-            drop-shadow-offset-y: 6px;
-            drop-shadow-color: #00000040;
+            ground: AppTheme.surface;
+            edge: root.border;
+            corner: LayoutMetrics.container-radius;
+            shadow-blur: 18px;
+            shadow: #00000040;
             clip: true;
 
             from-label := Text { visible: false; text: @tr("From"); font-size: TypeScale.secondary; }
@@ -3622,13 +3620,14 @@ export component MailReadingPane inherits FocusScope {
                         x: (parent.width - self.width) / 2;
                         y: (parent.height - self.height) / 2;
                         width: min(360px, parent.width - 32px);
-                        height: root.label-editor-id < 0 ? 294px : 250px;
-                        border-radius: LayoutMetrics.container-radius;
-                        border-width: 1px;
-                        border-color: root.border;
-                        background: root.surface-raised;
+                        height: label-form.preferred-height;
+                        foot: label-answers.foot;
+                        edge: root.border;
+                        corner: LayoutMetrics.container-radius;
+                        picker: true;
+                        flat: true;
 
-                        VerticalBox {
+                        label-form := VerticalBox {
                             padding: 20px;
                             spacing: 12px;
                             FormTitle {
