@@ -511,7 +511,7 @@ export component MailListPane inherits FocusScope {
     // of the list, which keeps room for it below its last row.
     in property <length> navigation-height: 0px;
     // How much of the list's bottom the navigation covers now, as it slides.
-    // The compose button and the edge fade stay above it.
+    // The edge fade goes down to it.
     in property <length> navigation-cover: 0px;
     in-out property <bool> mail_sidebar_collapsed: false;
     in property <color> accent;
@@ -880,6 +880,17 @@ export component MailListPane inherits FocusScope {
         MovePickerUi.request(mode, "row", target.id);
     }
 
+    // What a Mac's menu bar asks for, as the list's own keys do it.
+    public function act(action: string) {
+        if action == "move" || action == "copy" {
+            root.pick-folder(action);
+        } else if action == "toggle_read" || action == "toggle_star" {
+            root.mark-messages(action);
+        } else {
+            root.act-on-messages(action);
+        }
+    }
+
     function pointer-focus(id: int) {
         root.keyboard-email-id = id;
         root.cursor-in-view = true;
@@ -953,6 +964,10 @@ export component MailListPane inherits FocusScope {
     // come back as soon as they scroll it up. The list keeps room for them
     // above its first row and shows from below them, so the rows don't move.
     private property <bool> bars-overlay: root.compact;
+    // The rows stand in from the pane's sides. On phones they do so from the
+    // list's, which goes from one edge of the screen to the other, so that a
+    // finger beside the rows scrolls it too.
+    private property <length> row-inset: root.bars-overlay ? LayoutMetrics.list-row-inset : 0px;
     private property <length> bars-height: bars-layout.preferred-height;
     private property <length> bars-room: root.bars-overlay ? root.bars-height : 0px;
     bars-scroll := HideOnScroll {
@@ -1163,6 +1178,8 @@ export component MailListPane inherits FocusScope {
                     height: root.bars-height;
                     bars-cover: bars-scroll.bars-cover;
                     bars-opacity: bars-scroll.bars-opacity;
+                    over-content: bars-scroll.over-content;
+                    background: TabStripMetrics.layered ? transparent : root.surface;
 
                 bars-layout := VerticalLayout {
                     Rectangle {
@@ -1171,7 +1188,6 @@ export component MailListPane inherits FocusScope {
                         height: root.compact ? LayoutMetrics.compact-header-height
                             : MailListMetrics.titled-head ? MailListMetrics.titled-head-height
                             : LayoutMetrics.desktop-mail-toolbar-height;
-                        background: TabStripMetrics.layered ? transparent : root.surface;
                         // The look's head around the toolbar, where it draws one
                         // (ui/look-parts.slint). It has the toolbar's leading button and
                         // the new email's button then, so it is told what they are told.
@@ -1206,6 +1222,7 @@ export component MailListPane inherits FocusScope {
                                 x: root.compact ? LayoutMetrics.compact-inset : LayoutMetrics.content-inset;
                                 y: (parent.height - self.height) / 2;
                                 width: parent.width - 2 * self.x;
+                                over-content: bars-scroll.over-content;
                                 // A titled list's head has this button and the main action; the
                                 // check for new mail is in the filter's menu then.
                                 show-leading: MailListMetrics.titled-head ? root.compact : true;
@@ -1289,7 +1306,6 @@ export component MailListPane inherits FocusScope {
 
                     bulk-toolbar := Rectangle {
                         height: root.bulk-toolbar-height;
-                        background: TabStripMetrics.layered ? transparent : root.surface;
                         // Its actions show as it opens and go as it closes. Their
                         // help is drawn by the window, so nothing has to reach
                         // past the toolbar.
@@ -1551,9 +1567,9 @@ export component MailListPane inherits FocusScope {
                             }
 
                         mail-list-scroll := ListView {
-                            x: LayoutMetrics.list-row-inset;
+                            x: LayoutMetrics.list-row-inset - root.row-inset;
                             y: 0px;
-                            width: max(0px, parent.width - 2 * LayoutMetrics.list-row-inset);
+                            width: max(0px, parent.width - 2 * self.x);
                             height: parent.height;
                             horizontal-scrollbar-policy: always-off;
                             mouse-drag-pan-enabled: root.compact;
@@ -1573,6 +1589,7 @@ export component MailListPane inherits FocusScope {
                             // that parts two messages. The chosen row has none on
                             // either side.
                             for entry[index] in root.list_entries : ListRowSurface {
+                                x: root.row-inset;
                                 width: mail-row.width;
                                 height: (index == 0 ? root.bars-room : 0px) + mail-row.height
                                     + (index == root.list_entries.length - 1 ? root.navigation-height : 0px);
@@ -1631,7 +1648,7 @@ export component MailListPane inherits FocusScope {
                                 // chooses it: a touch layout keeps the quiet fill. What stands on the
                                 // row then takes that look's inks, each where it has its color.
                                 private property <color> fill: mail-data.checked ? root.accent-soft
-                                    : mail-data.selected ? (MailListMetrics.accent-selection && !root.compact ? root.accent : root.selected-row)
+                                    : mail-data.selected ? (MailListMetrics.accent-selection && !root.compact ? MailListMetrics.selected-fill : root.selected-row)
                                     : self.hovered ? root.muted-control-bg
                                     : TabStripMetrics.layered ? transparent : root.surface;
                                 private property <bool> touch-pending: false;
@@ -1641,7 +1658,7 @@ export component MailListPane inherits FocusScope {
                                 private property <bool> modified-press: false;
                                 private property <float> touch-start-x: 0;
                                 private property <float> touch-start-y: 0;
-                                width: max(0px, mail-list-scroll.visible-width - LayoutMetrics.list-scrollbar-gutter);
+                                width: max(0px, mail-list-scroll.visible-width - 2 * root.row-inset - LayoutMetrics.list-scrollbar-gutter);
                                 height: entry.is_header
                                     ? (entry.group_kind == "server-only" ? 100px : entry.group_kind == "earlier" ? 56px
                                         : entry.group_kind == "server-search" ? (ServerSearchUi.stage == "failed" || (ServerSearchUi.stage == "more" && ServerSearchUi.found > 0) ? 100px : 64px)
@@ -2409,7 +2426,7 @@ export component MailListPane inherits FocusScope {
                         // show.
                         ListScrollbar {
                             visible: root.bars-overlay;
-                            x: mail-list-scroll.x + mail-list-scroll.width - self.width;
+                            x: mail-list-scroll.x + mail-list-scroll.width - root.row-inset - self.width;
                             y: mail-list-scroll.y + root.list-top-cover;
                             height: max(0px, mail-list-scroll.visible-height - root.list-top-cover - root.navigation-cover);
                             list-content-height: mail-list-scroll.content-height;

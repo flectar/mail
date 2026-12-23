@@ -5,7 +5,7 @@ import { WorkspacePaneResizeHandle } from "../components/workspace-layout.slint"
 import { MailListPane } from "mail-list-pane.slint";
 import { BoundReadingPane, ReaderUi } from "../reader-ui.slint";
 import { TabsUi } from "../components/workspace-navigation.slint";
-import { Shortcuts } from "../shortcuts.slint";
+import { MenuCommands, Shortcuts } from "../shortcuts.slint";
 import { Notice } from "../notice.slint";
 import { LocalMailUi } from "../local-mail.slint";
 import { MovePickerUi } from "../dialogs/move-dialog.slint";
@@ -98,6 +98,7 @@ export component MailView inherits FocusScope {
     // while one is open.
     out property <DialogArea> dialog-area: {
         open: reading-pane.dialog-open && reading-pane.visible,
+        form: true,
         x: reading-pane.absolute-position.x,
         y: reading-pane.absolute-position.y,
         width: reading-pane.width,
@@ -282,6 +283,18 @@ export component MailView inherits FocusScope {
         enabled: Shortcuts.on(shortcut);
         activated => { root.focus-search(); }
     }
+    private property <int> menu-asked: MenuCommands.asked;
+    changed menu-asked => {
+        if MenuCommands.command == "search" {
+            root.focus-search();
+        } else if MenuCommands.command == "message" {
+            list-pane.act(MenuCommands.argument);
+        }
+    }
+    // The row that the ring is around. Without one the menu bar's commands have
+    // no message, as nothing shows which one they would take.
+    private property <int> cursor-row: list-pane.keyboard-focus-visible ? list-pane.keyboard-email-id : -1;
+    changed cursor-row => { MenuCommands.cursor-row = root.cursor-row; }
     for shortcut in Shortcuts.switch-pane : KeyBinding {
         keys: shortcut.keys;
         enabled: Shortcuts.on(shortcut);
@@ -303,6 +316,7 @@ export component MailView inherits FocusScope {
         TabsUi.list-offset = root.list-scroll-offset;
         TabsUi.list-near-end = root.list-near-end;
         root.follow-layout();
+        MenuCommands.cursor-row = root.cursor-row;
     }
     changed compact-page => {
         // Back at the list, its bars show again.
@@ -456,7 +470,7 @@ export component MailView inherits FocusScope {
                 compact: root.compact;
                 single-pane-navigation: root.compact;
                 preview-on-navigation: !root.single-pane;
-                navigation-height: root.single-pane ? root.navigation-height : 0px;
+                navigation-height: root.navigation-height;
                 navigation-cover: root.single-pane ? root.navigation-cover : 0px;
                 show-avatars: root.show-avatars;
                 dense: root.single-pane && !root.compact;

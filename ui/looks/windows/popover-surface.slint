@@ -1,4 +1,5 @@
-import { AppTheme } from "../../design-system.slint";
+import { AppTheme, LayoutMetrics } from "../../design-system.slint";
+import { WindowsContrast } from "tokens.slint";
 import { Win } from "win.slint";
 
 // What floats over the window looks like in the Windows look
@@ -7,6 +8,24 @@ import { Win } from "win.slint";
 // of what floats (OverlayCornerRadius). Whoever opens it puts the contents
 // in.
 export component PopoverSurface inherits Rectangle {
+    // It stands in the middle of a dimmed window, as a small window's date
+    // picker.
+    in property <bool> modal: false;
+    // All of it is one button, and the pointer is on it.
+    in property <bool> lit: false;
+    // The default look's own.
+    in property <color> ground;
+    in property <color> edge;
+    in property <length> corner;
+    in property <length> shadow-blur;
+    in property <length> shadow-y;
+    in property <color> shadow;
+    in property <color> lit-row;
+    // What a row or a button on it is filled with while it is lit, and the row's
+    // corners.
+    out property <color> row-fill: WindowsContrast.on ? WindowsContrast.highlight : AppTheme.popover-hover;
+    out property <length> row-corner: LayoutMetrics.small-radius;
+
     border-radius: Win.overlay-radius;
     border-width: 1px;
     border-color: AppTheme.control-edge;

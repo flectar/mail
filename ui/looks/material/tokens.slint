@@ -517,13 +517,6 @@ export global ReaderMetrics {
     // card. A look that frames the card with its edge alone stands it,
     // and the toolbar over it, on the list's surface.
     out property <bool> plain-canvas: false;
-    // The toolbar is a top app bar, which has no line under it.
-    out property <length> toolbar-line-width: 0px;
-    // The toolbar's buttons stand 6 px apart in every layout. A look that
-    // draws a pointer layout's groups of buttons as shapes says how far
-    // apart the buttons stand there, for the room the shapes take.
-    out property <bool> spaced-toolbar: false;
-    out property <length> toolbar-spacing: 6px;
 }
 
 // The toolbar over a pane: the reader's, the calendar's, and those over the

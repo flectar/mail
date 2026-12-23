@@ -5,8 +5,8 @@ import { Apple, CheckMark } from "apple.slint";
 
 // What a CheckBox looks like in the Apple-style look (docs/design-system.md,
 // Looks): AppKit's checkbox. A 16 px box, a gray fill while clear and the
-// accent with a white check while checked, and its label beside it. The focus
-// ring goes around the box.
+// accent with a white check while checked, and its label beside it. One that
+// can't be used is gray either way. The focus ring goes around the box.
 export component CheckBoxFace inherits Rectangle {
     // The content.
     in property <string> text;
@@ -22,15 +22,14 @@ export component CheckBoxFace inherits Rectangle {
     out property <length> content-width: 22px + label.preferred-width;
     out property <length> content-height: max(20px, label.preferred-height);
 
-    opacity: root.enabled ? 1 : 0.4;
-
     box := Rectangle {
         x: 0px;
         y: (parent.height - self.height) / 2;
         width: 16px;
         height: 16px;
         border-radius: LayoutMetrics.small-radius;
-        background: root.checked ? (root.pressed ? AppTheme.accent-pressed : AppTheme.accent)
+        background: !root.enabled ? (root.checked ? Apple.control : Apple.track.transparentize(1 - Apple.off-strength))
+            : root.checked ? (root.pressed ? Apple.control-accent-pressed : Apple.control-accent)
             : root.pressed ? Apple.gray3 : Apple.track;
 
         CheckMark {
@@ -45,7 +44,7 @@ export component CheckBoxFace inherits Rectangle {
         x: 22px;
         width: parent.width - 22px;
         text: root.text;
-        color: AppTheme.body;
+        color: root.enabled ? AppTheme.body : Apple.disabled-label;
         font-size: TypeScale.body;
         vertical-alignment: center;
         wrap: word-wrap;

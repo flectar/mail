@@ -1,0 +1,67 @@
+import { AnswerButton } from "../../components/answer-button.slint";
+import { LayoutMetrics } from "../../design-system.slint";
+import { TypeScale } from "../../typography.slint";
+
+// A question's answers in the Material look (docs/design-system.md, Looks):
+// text buttons at the dialog's end, each as wide as its label. The one that
+// confirms is last in a row and first in a stack (AlertDialogFlowRow in
+// Compose's AlertDialog.kt). Each is drawn 40 px tall and takes a finger on 48,
+// which is the room between two in a stack. The question
+// (components/confirmation-dialog.slint) has the keys.
+export component QuestionAnswers inherits VerticalLayout {
+    in property <string> confirm-label;
+    in property <string> alternative-label;
+    in property <string> cancel-label;
+    // The one that confirms destroys something.
+    in property <bool> destructive;
+    // Return doesn't confirm it, although it destroys nothing.
+    in property <bool> safe-default;
+    // They can be pressed, and the one that confirms too.
+    in property <bool> enabled: true;
+    in property <bool> can-confirm: true;
+    // One under another, for a narrow card or long labels.
+    in property <bool> stacked;
+    // In a stack, the alternative goes on top and the one that confirms just
+    // above Cancel.
+    in property <bool> alternative-first;
+    // The answer Return presses: 0 cancels, 1 is the alternative, 2 confirms
+    // and -1 is none. `tabbed` shows it, since Tab moved there.
+    in property <int> chosen;
+    in property <bool> tabbed;
+    callback answered(answer: int);
+    // Tab chose an answer that may be out of view.
+    callback reveal(top: length, height: length);
+    // How wide they are in a row, with 12 px at each side of a label and 8 px
+    // between two buttons.
+    out property <length> row-width: confirm.width + cancel.width + 56px
+        + (root.alternative-label != "" ? alternative.width + 32px : 0px);
+    // Return presses none until Tab moves, as nothing marks one.
+    out property <int> default-answer: -1;
+    // The one that confirms comes before Cancel, as they are seen.
+    out property <bool> confirm-first: root.stacked;
+
+    // A label may be as long as a site's name, so they ask for no width.
+    Rectangle {
+        visible: false;
+        min-width: 0px;
+        height: 0px;
+        confirm := Text { text: root.confirm-label; font-size: TypeScale.body; font-weight: 500; letter-spacing: 0.1px; }
+        alternative := Text { text: root.alternative-label; font-size: TypeScale.body; font-weight: 500; letter-spacing: 0.1px; }
+        cancel := Text { text: root.cancel-label; font-size: TypeScale.body; font-weight: 500; letter-spacing: 0.1px; }
+    }
+
+    if !root.stacked : HorizontalLayout {
+        alignment: end;
+        spacing: 8px;
+        AnswerButton { height: LayoutMetrics.touch-target; text: root.cancel-label; chosen: root.chosen == 0; tabbed: root.tabbed; enabled: root.enabled; reveal(top, height) => { root.reveal(top, height); } clicked => { root.answered(0); } }
+        if root.alternative-label != "" : AnswerButton { height: LayoutMetrics.touch-target; text: root.alternative-label; chosen: root.chosen == 1; tabbed: root.tabbed; enabled: root.enabled; reveal(top, height) => { root.reveal(top, height); } clicked => { root.answered(1); } }
+        AnswerButton { height: LayoutMetrics.touch-target; text: root.confirm-label; destructive: root.destructive; chosen: root.chosen == 2; tabbed: root.tabbed; enabled: root.enabled && root.can-confirm; reveal(top, height) => { root.reveal(top, height); } clicked => { root.answered(2); } }
+    }
+    if root.stacked : VerticalLayout {
+        cross-axis-alignment: end;
+        if root.alternative-label != "" && root.alternative-first : AnswerButton { height: max(LayoutMetrics.touch-target, self.label-height + 16px); wrap-label: true; text: root.alternative-label; chosen: root.chosen == 1; tabbed: root.tabbed; enabled: root.enabled; reveal(top, height) => { root.reveal(top, height); } clicked => { root.answered(1); } }
+        AnswerButton { height: max(LayoutMetrics.touch-target, self.label-height + 16px); wrap-label: true; text: root.confirm-label; destructive: root.destructive; chosen: root.chosen == 2; tabbed: root.tabbed; enabled: root.enabled && root.can-confirm; reveal(top, height) => { root.reveal(top, height); } clicked => { root.answered(2); } }
+        if root.alternative-label != "" && !root.alternative-first : AnswerButton { height: max(LayoutMetrics.touch-target, self.label-height + 16px); wrap-label: true; text: root.alternative-label; chosen: root.chosen == 1; tabbed: root.tabbed; enabled: root.enabled; reveal(top, height) => { root.reveal(top, height); } clicked => { root.answered(1); } }
+        AnswerButton { height: max(LayoutMetrics.touch-target, self.label-height + 16px); wrap-label: true; text: root.cancel-label; chosen: root.chosen == 0; tabbed: root.tabbed; enabled: root.enabled; reveal(top, height) => { root.reveal(top, height); } clicked => { root.answered(0); } }
+    }
+}

@@ -55,6 +55,8 @@ export component Tabs inherits TabTrackFace {
     out property <bool> focus-visible: scope.focus-visible;
     callback chosen(index: int);
 
+    touch: root.row-height >= LayoutMetrics.touch-target;
+
     function choose(index: int) {
         if index != root.current {
             root.chosen(index);
@@ -128,6 +130,7 @@ export component Tabs inherits TabTrackFace {
                     index: index;
                     current: index == root.current;
                     view-switch: root.view-switch;
+                    touch: root.touch;
                     padding-x: root.padding-x;
                     focus-visible: self.current && scope.focus-visible;
                     activate => {
@@ -145,6 +148,7 @@ export component Tabs inherits TabTrackFace {
                     index: index;
                     current: index == root.current;
                     stacked: true;
+                    touch: root.touch;
                     padding-x: root.padding-x;
                     focus-visible: self.current && scope.focus-visible;
                     activate => {

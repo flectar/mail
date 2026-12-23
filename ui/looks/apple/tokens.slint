@@ -555,12 +555,6 @@ export global ReaderMetrics {
     // a message's card has its edge, and the toolbar's glass floats over
     // the ground it shares with the message.
     out property <bool> plain-canvas: true;
-    // No line under the toolbar: its buttons stand on the message's ground.
-    out property <length> toolbar-line-width: 0px;
-    // In a pointer layout the toolbar's buttons stand further apart, for
-    // the capsules around their groups and the room between those.
-    out property <bool> spaced-toolbar: true;
-    out property <length> toolbar-spacing: 12px;
 }
 
 // The toolbar over a pane: the reader's, the calendar's, and those over the

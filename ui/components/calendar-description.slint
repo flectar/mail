@@ -54,7 +54,6 @@ export component CalendarDescriptionLinkEditor inherits LinkEditor {
     open: CalendarDescription.link-editor-open;
     url <=> CalendarDescription.link-url;
     has-existing-link: CalendarDescription.active-link != "";
-    background-color: AppTheme.surface;
     frame-border-color: AppTheme.border;
     muted-color: AppTheme.muted;
     title-color: AppTheme.heading;
@@ -231,6 +230,12 @@ export component CalendarDescriptionEditor inherits VerticalLayout {
                 mouse-cursor: text;
                 pointer-event(event) => {
                     if event.button == PointerEventButton.left || (event.kind == PointerEventKind.move && self.pressed) || event.kind == PointerEventKind.cancel {
+                        // A press puts the word that an input method is still at into the
+                        // text, where it stands, as in the system's own text fields.
+                        if event.kind == PointerEventKind.down && input.preedit-text != "" {
+                            input.clear-focus();
+                            CalendarDescription.preedit = "";
+                        }
                         if event.kind == PointerEventKind.down { input.focus(); }
                         CalendarDescription.pointer(self.mouse-x / 1px,self.mouse-y / 1px,
                             event.kind == PointerEventKind.down ? "down" : event.kind == PointerEventKind.up ? "up" : event.kind == PointerEventKind.move ? "move" : "cancel",

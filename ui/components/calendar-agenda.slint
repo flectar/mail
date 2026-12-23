@@ -88,6 +88,7 @@ export component CalendarAgendaFilter inherits Rectangle {
                             border-width: filter-keyboard.focus-visible ? 2px : 0px;
                             border-color: AppTheme.accent;
                             accessible-role: checkbox;
+                            accessible-checkable: true;
                             accessible-label: filter.name + (filter.account != "" ? " · " + filter.account : "");
                             accessible-checked: filter.checked;
                             accessible-action-default => { root.toggled(filter.id, !filter.checked); }
@@ -298,7 +299,7 @@ export component CalendarAgenda inherits Rectangle {
                     accessible-role: button;
                     accessible-label: @tr("View details for {}", entry.event.title) + " · " + entry.event.date-label + " · " + entry.time-label + " · " + entry.event.calendar;
                     accessible-action-default => { if entry.kind == "event" { root.event-clicked(entry.event); } }
-                    mouse-cursor: entry.kind == "event" ? MouseCursor.pointer : MouseCursor.default;
+                    mouse-cursor: entry.kind == "event" ? ControlMetrics.press-cursor : MouseCursor.default;
                     clicked => { agenda-keyboard.focus(); agenda-keyboard.pointer-activated(); root.keyboard-key = entry.key; root.event-clicked(entry.event); }
                 }
                 if entry.kind == "now": HorizontalBox {
@@ -315,7 +316,7 @@ export component CalendarAgenda inherits Rectangle {
         }
     }
     // The agenda's scrollbar, from below the bars while they show and above
-    // the navigation.
+    // the navigation and the system's own bar.
     ListScrollbar {
         visible: root.overlaid;
         x: parent.width - self.width;

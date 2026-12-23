@@ -109,7 +109,11 @@ look-windows = [
 # (src/look/apple.rs), which the system draws at the size each one takes
 # (src/platform/system_symbols). That needs an image the app draws, which a
 # patch adds to Slint's core (patches/slint-core), and the AppKit, UIKit and
-# CoreGraphics calls that draw a symbol. No other build has any of it.
+# CoreGraphics calls that draw a symbol. Its menus, questions and colors are
+# AppKit's and UIKit's own (src/look/apple). On macOS its sidebar is AppKit's
+# too (src/platform/system_sidebar.rs), under frames presented with their
+# alpha, as the Windows-style look's are, and its scroll bars are as chosen in
+# System Settings (src/look/apple/settings.rs). No other build has any of it.
 look-apple = [
     "i-slint-core/drawn-images",
     "dep:objc2-core-graphics",
@@ -119,9 +123,31 @@ look-apple = [
     "objc2-app-kit/NSFontDescriptor",
     "objc2-app-kit/NSGraphics",
     "objc2-app-kit/NSGraphicsContext",
+    "objc2-app-kit/NSMenuItemBadge",
+    "objc2-app-kit/NSMenuItemCell",
+    "objc2-app-kit/NSPopUpButtonCell",
+    "objc2-app-kit/NSScroller",
+    "objc2-app-kit/NSSplitView",
+    "objc2-app-kit/NSSplitViewController",
+    "objc2-app-kit/NSSplitViewItem",
+    "objc2-app-kit/NSViewController",
+    "objc2-foundation/block2",
+    "objc2-foundation/NSNotification",
+    "objc2-foundation/NSOperation",
+    "objc2-foundation/NSProcessInfo",
+    "objc2-foundation/NSRunLoop",
     "objc2-ui-kit/block2",
     "objc2-ui-kit/objc2-core-foundation",
     "objc2-ui-kit/objc2-core-graphics",
+    "objc2-ui-kit/UIAccessibility",
+    "objc2-ui-kit/UIAction",
+    "objc2-ui-kit/UIAlertController",
+    "objc2-ui-kit/UIBezierPath",
+    "objc2-ui-kit/UIButton",
+    "objc2-ui-kit/UIColor",
+    "objc2-ui-kit/UIContextMenuConfiguration",
+    "objc2-ui-kit/UIContextMenuInteraction",
+    "objc2-ui-kit/UIControl",
     "objc2-ui-kit/UIGraphics",
     "objc2-ui-kit/UIImage",
     "objc2-ui-kit/UIImageConfiguration",
@@ -364,7 +390,7 @@ async-trait = "0.1"
 objc2-core-foundation = { version = "0.3", default-features = false, features = ["std", "CFBase", "CFData", "CFDictionary", "CFNumber", "CFString"] }
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSObjCRuntime", "NSRange"] }
 objc2-security = { version = "0.3", default-features = false, features = ["std", "SecBase", "SecItem"] }
-objc2-ui-kit = { version = "0.3", default-features = false, features = ["std", "UITextChecker"] }
+objc2-ui-kit = { version = "0.3", default-features = false, features = ["std", "objc2-core-foundation", "UIGeometry", "UIGestureRecognizer", "UIInterface", "UIPanGestureRecognizer", "UIResponder", "UIScreenEdgePanGestureRecognizer", "UIScrollView", "UITextChecker", "UITouch", "UIView", "UIWindow"] }
 
 # This is `desktop`; keep it in step with the `mobile` alias in build.rs.
 [target.'cfg(not(any(target_os = "android", target_os = "ios", target_env = "ohos")))'.dependencies]

@@ -19,7 +19,7 @@ export { TabRow, TabsUi }
 
 // A destination in the desktop strip: the shared icon button as the look
 // marks a destination (`RailButton`), chosen with the soft accent and its
-// filled icon in the default look. The strip draws the help beside it.
+// filled icon in the default look.
 component ProductRailItem inherits Rectangle {
     in property <string> label;
     in property <image> outline-icon;
@@ -28,7 +28,6 @@ component ProductRailItem inherits Rectangle {
     in property <color> accent-color;
     in property <color> accent-background;
     in property <color> muted-color;
-    out property <bool> hovered: button.hovered || button.focus-visible;
     callback clicked;
 
     // Desktop navigation is icon-only. The target and selected surface remain
@@ -90,7 +89,7 @@ export component ProductRail inherits Rectangle {
         padding-left: 0px;
         spacing: RailMetrics.spacing;
 
-        mail-item := ProductRailItem {
+        ProductRailItem {
             label: @tr("Mail");
             outline-icon: Icons.mail;
             filled-icon: Icons.mail-filled;
@@ -101,7 +100,7 @@ export component ProductRail inherits Rectangle {
             clicked => { root.select-view("mail"); }
         }
 
-        calendar-item := ProductRailItem {
+        ProductRailItem {
             label: @tr("Calendar");
             outline-icon: Icons.calendar;
             filled-icon: Icons.calendar-filled;
@@ -112,7 +111,7 @@ export component ProductRail inherits Rectangle {
             clicked => { root.select-view("calendar"); }
         }
 
-        files-item := ProductRailItem {
+        ProductRailItem {
             label: @tr("Files");
             outline-icon: Icons.files;
             filled-icon: Icons.files-filled;
@@ -123,7 +122,7 @@ export component ProductRail inherits Rectangle {
             clicked => { root.select-view("files"); }
         }
 
-        contacts-item := ProductRailItem {
+        ProductRailItem {
             label: @tr("Contacts");
             outline-icon: Icons.contacts;
             filled-icon: Icons.contacts-filled;
@@ -137,7 +136,7 @@ export component ProductRail inherits Rectangle {
 
         Rectangle { vertical-stretch: 1; }
 
-        settings-item := ProductRailItem {
+        ProductRailItem {
             label: @tr("Settings");
             outline-icon: Icons.gear;
             filled-icon: Icons.gear-filled;
@@ -150,9 +149,10 @@ export component ProductRail inherits Rectangle {
     }
 }
 
-// Compact navigation stays at the bottom, inside Window.safe-area-insets. This
-// keeps the primary destinations in thumb reach without duplicating any
-// application state or business logic.
+// Compact navigation stays at the bottom, with its destinations above the
+// system's own bar and its ground going on under that. This keeps the primary
+// destinations in thumb reach without duplicating any application state or
+// business logic.
 // The look draws a destination: its face is the base of the item's root
 // (`CompactNavItemFace`), which takes the icons, the name, the bar's colors
 // and whether it is the open one. The item is what is pressed and what the
@@ -379,7 +379,7 @@ component TabItem inherits Rectangle {
             text: root.title;
             color: root.entry.active || root.hovered ? root.title-color : root.text-color;
             font-size: TypeScale.secondary;
-            font-weight: TabStripMetrics.bold-active-label ? (root.entry.active ? 600 : 400) : 500;
+            font-weight: TabStripMetrics.bold-active-label && root.entry.active ? 600 : TabStripMetrics.label-weight;
             vertical-alignment: center;
             overflow: elide;
             accessible-role: none;
@@ -463,7 +463,7 @@ component TabItem inherits Rectangle {
             // Inside the tab's hit area, so pointing at it keeps the tab hovered.
             // It stands at the tab's end, or in a look that says so at its
             // start.
-            if root.labelled && (TabStripMetrics.close-always-shown || root.entry.active || root.hovered) : Rectangle {
+            if root.labelled && (TabStripMetrics.close-always-shown || (TabStripMetrics.close-on-active && root.entry.active) || root.hovered) : Rectangle {
                 x: TabStripMetrics.close-at-start ? root.offset + TabStripMetrics.close-inset
                     : root.offset + parent.width - (TabStripMetrics.close-width + TabStripMetrics.close-inset);
                 y: TabMetrics.middle(parent.height) - self.height / 2;
@@ -593,6 +593,8 @@ component NewTabButton inherits Rectangle {
         height: parent.height;
         shown: hit.has-hover && !ActionTooltip.keyboard;
         text: @tr("New tab");
+        pointer-x: hit.mouse-x;
+        pointer-y: hit.mouse-y;
     }
 }
 
@@ -625,9 +627,12 @@ export component WindowTopBar inherits TabStripSurface {
     // The pill follows the leading window controls, and the tabs the pill.
     private property <length> pill-x: max(8px, WindowChrome.leading-width);
     // The first tab stands 8px from the pill, about the pill's own inset from
-    // the bar's edges; its foot curves out below the pill's end. Tabs start
-    // and end on whole pixels, so their borders stay sharp.
-    private property <length> tabs-x: ((profile-pill.x + profile-pill.width) / 1px).ceil() * 1px + 8px;
+    // the bar's edges; its foot curves out below the pill's end. Beside a
+    // sidebar that reaches the window's top it stands as far from that. Tabs
+    // start and end on whole pixels, so their borders stay sharp.
+    private property <length> tabs-x: ((TabStripMetrics.beside-sidebar
+        ? max(profile-pill.x + profile-pill.width, TabStripMetrics.sidebar-end)
+        : profile-pill.x + profile-pill.width) / 1px).ceil() * 1px + 8px;
     private property <length> trailing: WindowChrome.trailing-width + 8px;
     private property <int> count: TabsUi.rows.length;
     // Tabs share the room up to the new-tab button. In the integrated frame
@@ -681,6 +686,9 @@ export component WindowTopBar inherits TabStripSurface {
         x: root.pill-x;
         y: TabMetrics.middle(parent.height) - self.height / 2;
         height: TabStripMetrics.profile-height;
+        // A sidebar that reaches the window's top has the pill inside it.
+        widest: TabStripMetrics.beside-sidebar && TabStripMetrics.sidebar-end > 0px
+            ? min(168px, LayoutMetrics.sidebar-width - root.pill-x - 10px) : 168px;
         active: root.active-profile;
         account-count: root.account-count;
         choose(id) => { root.choose-profile(id); }

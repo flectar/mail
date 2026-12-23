@@ -22,6 +22,10 @@ export component ButtonFace inherits Rectangle {
     // The variant.
     in property <bool> primary;
     in property <bool> destructive;
+    // It stands in a toolbar. This look draws it as any other.
+    in property <bool> toolbar;
+    // It answers a question. This look draws it as any other.
+    in property <bool> dialog-answer;
     // The state.
     in property <bool> selected;
     in property <bool> chosen;

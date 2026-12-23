@@ -34,7 +34,7 @@ export { AndroidSigning } from "android-signing.slint";
 export { DefaultEmailApp } from "default-email-app.slint";
 export { SystemNotifications } from "system-notifications.slint";
 export { Updates } from "updates.slint";
-export { Shortcut, ShortcutCheck, Shortcuts } from "shortcuts.slint";
+export { MenuCommands, Shortcut, ShortcutCheck, Shortcuts } from "shortcuts.slint";
 import { Shortcuts } from "shortcuts.slint";
 export { AgentAccess, AgentAccount, AgentActivityEntry, AgentFolder } from "agent-access.slint";
 export { Notice } from "notice.slint";
@@ -4205,7 +4205,7 @@ export component AppWindow inherits Window {
         hover-background: TabStripMetrics.in-track ? TabStripMetrics.track-hover
             : TabStripMetrics.on-page ? AppTheme.fill-hover : AppTheme.sidebar-tint.mix(AppTheme.title, 0.90);
         divider-color: TabStripMetrics.in-track ? TabStripMetrics.track-rule : root.border;
-        title-color: root.title-color;
+        title-color: TabStripMetrics.title-ink;
         text-color: root.secondary-text;
         accent-color: root.accent;
         active-profile: root.active_mail_profile;

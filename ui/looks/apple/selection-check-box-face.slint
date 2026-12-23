@@ -4,8 +4,9 @@ import { Apple, CheckMark } from "apple.slint";
 
 // What a SelectionCheckBox looks like in the Apple-style look
 // (docs/design-system.md, Looks): AppKit's checkbox for the items of a list,
-// checked, clear or partly checked. Where it covers an avatar it is the round
-// mark a phone's list selects with, on a soft disc.
+// checked, clear or partly checked, and gray while it can't be used. Where it
+// covers an avatar it is the round mark a phone's list selects with, on a soft
+// disc.
 export component SelectionCheckBoxFace inherits Rectangle {
     // The variant: over an avatar, which it replaces while items are chosen.
     in property <bool> avatar-overlay;
@@ -19,8 +20,7 @@ export component SelectionCheckBoxFace inherits Rectangle {
 
     private property <bool> marked: root.checked || root.indeterminate;
     private property <length> size: root.avatar-overlay ? 22px : 16px;
-
-    opacity: root.enabled ? 1 : 0.4;
+    private property <color> ink: root.enabled ? Apple.on-control-accent : Apple.disabled-label;
 
     // The disc that keeps the mark readable on any picture.
     Rectangle {
@@ -39,9 +39,11 @@ export component SelectionCheckBoxFace inherits Rectangle {
         height: root.size;
         border-radius: root.avatar-overlay ? self.width / 2 : LayoutMetrics.small-radius;
         border-width: root.avatar-overlay && !root.marked ? 1.5px : 0px;
-        border-color: Apple.gray2;
-        background: root.marked ? (root.pressed ? AppTheme.accent-pressed : AppTheme.accent)
+        border-color: Apple.empty-mark;
+        background: root.marked ? (!root.enabled ? Apple.control
+                : root.pressed ? Apple.control-accent-pressed : Apple.control-accent)
             : root.avatar-overlay ? transparent
+            : !root.enabled ? Apple.track.transparentize(1 - Apple.off-strength)
             : root.pressed ? Apple.gray3 : Apple.track;
 
         CheckMark {

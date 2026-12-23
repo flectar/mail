@@ -184,16 +184,22 @@ export component MailSidebar inherits CollapsibleWorkspaceSidebar {
     account-name-probe := Text { visible: false; text: "Ag"; font-size: SidebarStyle.label-size; font-weight: SidebarStyle.selected-weight; }
     account-detail-probe := Text { visible: false; text: "Ag"; font-size: TypeScale.caption; }
 
+    // The main action folds away where a look has it in the list's head
+    // (ui/look-parts.slint), and leaves its spacing over what follows it.
+    private property <bool> action-folded: MailListMetrics.titled-head && !root.touch-mode && LocalMailUi.can-send;
+    private property <length> content-top: MailListMetrics.titled-head && root.action-folded
+        ? LayoutMetrics.sidebar-action-top - 8px : LayoutMetrics.sidebar-action-top;
+
     if !root.collapsed: VerticalBox {
         x: SidebarMetrics.action-inset;
-        y: LayoutMetrics.sidebar-action-top;
+        y: root.content-top;
         // Inside the panel and under its head, where the look's sidebar is
         // one that floats.
         width: (SidebarMetrics.floating && !root.flat ? parent.width - 2 * SidebarMetrics.panel-margin : parent.width)
             - 2 * SidebarMetrics.action-inset;
         height: (SidebarMetrics.floating && !root.flat
                 ? parent.height - 2 * SidebarMetrics.panel-margin - SidebarMetrics.head-room : parent.height)
-            - LayoutMetrics.sidebar-action-top;
+            - root.content-top;
         padding: 0px;
         spacing: 8px;
 
@@ -209,11 +215,9 @@ export component MailSidebar inherits CollapsibleWorkspaceSidebar {
         }
 
         // With only local mail, nothing could send; adding an account comes
-        // first. A look that titles the list has the new email's button in the
-        // list's head (ui/look-parts.slint) and folds this one away beside it.
+        // first.
         SidebarAction {
-            height: MailListMetrics.titled-head && !root.touch-mode && LocalMailUi.can-send ? 0px
-                : LayoutMetrics.sidebar-action-height;
+            height: MailListMetrics.titled-head && root.action-folded ? 0px : LayoutMetrics.sidebar-action-height;
             horizontal-stretch: 1;
             text: LocalMailUi.can-send ? @tr("New email") : @tr("Add an account");
             icon: LocalMailUi.can-send ? Icons.compose-filled : Icons.person-add-filled;
@@ -271,11 +275,9 @@ export component MailSidebar inherits CollapsibleWorkspaceSidebar {
 
                 // The repeater must be a direct ListView child: nesting it in
                 // a layout disables virtualization. Rust supplies only expanded rows.
-                for entry in root.rows: Rectangle {
+                for entry[index] in root.rows: Rectangle {
                     private property <bool> reveal-ready: !entry.reveal_row;
-                    width: max(0px, mailbox-scroll.visible-width - LayoutMetrics.sidebar-scrollbar-gutter);
-                    height: !entry.show_row || (entry.reveal_row && !self.reveal-ready && MotionSettings.movement) ? 0px
-                        : entry.kind == SidebarRowKind.unified-heading ? SidebarStyle.group-label-height
+                    private property <length> open-height: entry.kind == SidebarRowKind.unified-heading ? SidebarStyle.group-label-height
                         : entry.kind == SidebarRowKind.accounts-heading ? root.accounts-heading-height
                         : entry.kind == SidebarRowKind.account && entry.mailbox.detail != "" ? root.account-row-height
                         : root.touch-row + SidebarStyle.row-gap;

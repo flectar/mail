@@ -4,7 +4,7 @@ import { ScrollFade } from "../components/scroll-fade.slint";
 import { HorizontalBox, VerticalBox } from "std-widgets.slint";
 import { ListView, ScrollView } from "../scroll-view.slint";
 import { Select } from "../components/select.slint";
-import { AppTheme, ControlMetrics, LayoutMetrics, MailIconPalette, MotionSettings, ServiceIconPalette, SettingsIconPalette, SidebarMetrics, TabStripMetrics, ToolbarMetrics } from "../design-system.slint";
+import { AppTheme, ControlMetrics, LayoutMetrics, MailIconPalette, MailListMetrics, MotionSettings, ServiceIconPalette, SettingsIconPalette, SidebarMetrics, TabStripMetrics, ToolbarMetrics } from "../design-system.slint";
 import { TypeScale } from "../typography.slint";
 import { Button } from "../components/button.slint";
 import { DetailEmptyState } from "../components/detail-empty-state.slint";
@@ -292,7 +292,6 @@ export component FilesView inherits Rectangle {
     // of the list, which keeps room for it below its last row.
     in property <length> navigation-height: 0px;
     // How much of the list's bottom the navigation covers now, as it slides.
-    // The status line, the new button and the edge fade stay above it.
     in property <length> navigation-cover: 0px;
     // The bars above the list have slid away, and the window's navigation
     // follows them.
@@ -319,7 +318,7 @@ export component FilesView inherits Rectangle {
     // The status line below the list. On phones it goes over the list's
     // bottom, riding above the navigation, and the list keeps room for it
     // below its last row too.
-    private property <length> status-height: status-line.height;
+    private property <length> status-height: status-layout.preferred-height;
     private property <length> list-bottom-room: root.bars-overlay ? root.navigation-height + root.status-height : 0px;
     private property <length> list-bottom-cover: root.bars-overlay ? root.navigation-cover + root.status-height : 0px;
     changed active => { if !root.active { root.search-pending = false; FilesUi.command("release-preview", "", ""); FilesUi.preview-open = false; } }
@@ -396,6 +395,7 @@ export component FilesView inherits Rectangle {
     // window dims around it while one is open.
     out property <DialogArea> dialog-area: {
         open: FilesUi.dialog != "" || root.setup,
+        form: root.setup || FilesUi.dialog != "delete",
         x: root.absolute-position.x,
         y: root.absolute-position.y,
         width: root.width,
@@ -473,6 +473,7 @@ export component FilesView inherits Rectangle {
                 height: root.bars-height;
                 bars-cover: bars-scroll.bars-cover;
                 bars-opacity: bars-scroll.bars-opacity;
+                over-content: bars-scroll.over-content;
                 background: TabStripMetrics.layered ? transparent : AppTheme.surface;
 
             bars-layout := VerticalLayout {
@@ -485,7 +486,10 @@ export component FilesView inherits Rectangle {
                         x: root.compact ? LayoutMetrics.compact-inset : LayoutMetrics.content-inset;
                         y: (parent.height - self.height) / 2;
                         width: parent.width - 2 * self.x;
+                        over-content: bars-scroll.over-content;
                         show-leading: true;
+                        grouped: !root.compact;
+                        refresh-joined: !FilesUi.attachments && !root.compact;
                         leading-icon: root.compact || root.sidebar-collapsed ? Icons.sidebar-expand : Icons.sidebar-collapse;
                         leading-tooltip: @tr("File sources");
                         leading-accessible-id: "files-sidebar-button";
@@ -517,6 +521,7 @@ export component FilesView inherits Rectangle {
                         }
 
                         if FilesUi.can-up : ToolbarIconButton {
+                            grouped: !root.compact;
                             icon-color: AppTheme.secondary;
                             icon: Icons.arrow-left;
                             tooltip-text: @tr("Back");
@@ -531,6 +536,9 @@ export component FilesView inherits Rectangle {
                         // Phones keep both actions behind the floating "+" below,
                         // which leaves the search field room.
                         if !FilesUi.attachments && !root.compact : ToolbarIconButton {
+                            grouped: true;
+                            joined-after: true;
+                            group-spacing: ToolbarMetrics.spacing;
                             icon-color: AppTheme.secondary;
                             icon: Icons.upload;
                             tooltip-text: @tr("Upload");
@@ -538,6 +546,10 @@ export component FilesView inherits Rectangle {
                             clicked => { root.navigate("upload", "", ""); }
                         }
                         if !FilesUi.attachments && !root.compact : ToolbarIconButton {
+                            grouped: true;
+                            joined-before: true;
+                            joined-after: !root.pull-refreshes;
+                            group-spacing: ToolbarMetrics.spacing;
                             icon-color: AppTheme.secondary;
                             icon: Icons.folder-add;
                             tooltip-text: @tr("New folder");
@@ -621,23 +633,23 @@ export component FilesView inherits Rectangle {
                         x: LayoutMetrics.list-row-inset; width: max(0px, file-list.visible-width - 2 * LayoutMetrics.list-row-inset); height: 82px; border-radius: LayoutMetrics.small-radius; background: FilesUi.selected == index ? AppTheme.accent-soft : hit.has-hover ? (TabStripMetrics.layered ? AppTheme.muted-control-bg : AppTheme.sidebar-tint) : transparent;
                         HorizontalBox {
                             padding: 12px; spacing: 12px;
-                            Image { width: 24px; height: 24px; source: row.directory ? Icons.file-directory : row.attachment ? Icons.paperclip : Icons.file; colorize: row.directory ? AppTheme.accent : AppTheme.secondary; }
+                            Image { width: 24px; height: 24px; source: row.directory ? Icons.file-directory : row.attachment ? Icons.paperclip : Icons.file; colorize: MailListMetrics.accent-selection && !root.compact && FilesUi.selected == index ? MailListMetrics.selected-ink : row.directory ? AppTheme.accent : AppTheme.secondary; }
                             VerticalBox {
                                 padding: 0px; spacing: 4px;
                                 // The name's line ends in the file's size and
                                 // its lock. The line below runs under them.
                                 HorizontalBox {
                                     padding: 0px; spacing: 12px;
-                                    Text { text: row.name; color: AppTheme.heading; font-size: TypeScale.body; font-weight: 600; overflow: elide; }
-                                    Text { text: row.size; color: AppTheme.secondary; font-size: TypeScale.caption; width: 70px; horizontal-alignment: right; }
+                                    Text { text: row.name; color: MailListMetrics.accent-selection && !root.compact && FilesUi.selected == index ? MailListMetrics.selected-ink : AppTheme.heading; font-size: TypeScale.body; font-weight: 600; overflow: elide; }
+                                    Text { text: row.size; color: MailListMetrics.accent-selection && !root.compact && FilesUi.selected == index ? MailListMetrics.selected-soft-ink : AppTheme.secondary; font-size: TypeScale.caption; width: 70px; horizontal-alignment: right; }
                                     // As tall as the line, so the lock's own
                                     // height doesn't hold the line to it.
                                     if row.locked : Rectangle {
                                         width: LayoutMetrics.icon-size;
-                                        Image { y: 0px; width: parent.width; height: self.width; source: Icons.lock; colorize: AppTheme.muted; }
+                                        Image { y: 0px; width: parent.width; height: self.width; source: Icons.lock; colorize: MailListMetrics.accent-selection && !root.compact && FilesUi.selected == index ? MailListMetrics.selected-soft-ink : AppTheme.muted; }
                                     }
                                 }
-                                Text { text: root.row-detail(row); color: AppTheme.secondary; font-size: TypeScale.caption; overflow: elide; }
+                                Text { text: root.row-detail(row); color: MailListMetrics.accent-selection && !root.compact && FilesUi.selected == index ? MailListMetrics.selected-soft-ink : AppTheme.secondary; font-size: TypeScale.caption; overflow: elide; }
                             }
                         }
                         row-focus := FocusScope {
@@ -721,6 +733,8 @@ export component FilesView inherits Rectangle {
                 height: status-layout.preferred-height;
                 background: TabStripMetrics.layered ? TabStripMetrics.content : AppTheme.surface;
             status-layout := HorizontalBox {
+                y: 0px;
+                height: self.preferred-height;
                 padding: 12px;
                 Text { text: FilesUi.busy ? (FilesUi.transfer-status!="" ? FilesUi.transfer-status : @tr("Working…")) : FilesUi.status; color: AppTheme.secondary; wrap: word-wrap; font-size: TypeScale.caption; horizontal-stretch: 1; }
                 if FilesUi.busy : Button { text: @tr("Cancel"); clicked => { FilesUi.command("cancel", "", ""); } }
@@ -749,6 +763,7 @@ export component FilesView inherits Rectangle {
                 if FilesUi.preview-open : WorkspaceTitleRow {
                     title: FilesUi.activity-open ? @tr("Sharing activity") : root.selected-row.name;
                     show-leading: root.single-surface;
+                    grouped: !root.compact;
                     leading-icon: Icons.arrow-left;
                     leading-tooltip: @tr("Back to files");
                     leading-clicked => { FilesUi.preview-open = false; if FilesUi.busy { FilesUi.command("cancel", "", ""); } FilesUi.command("release-preview", "", ""); }
@@ -840,8 +855,8 @@ export component FilesView inherits Rectangle {
                 Text { text: FilesUi.dialog == "delete" ? @tr("Delete permanently?") : FilesUi.dialog == "share" ? @tr("Share file or folder") : FilesUi.dialog == "folder" ? @tr("New folder") : FilesUi.dialog == "rename" ? @tr("Rename") : FilesUi.dialog == "move" ? @tr("Move to folder") : FilesUi.dialog == "copy" ? @tr("Copy to folder") : FilesUi.dialog == "metadata" ? @tr("File properties") : FilesUi.dialog == "lock" ? @tr("Lock file or folder") : FilesUi.dialog == "filter" ? @tr("Filter and sort files") : @tr("Manage file"); color: AppTheme.heading; font-size: TypeScale.title; font-weight: 700; }
                 if FilesUi.dialog == "filter" : VerticalBox {
                     padding:0px;spacing:8px;
-                    Select {height:LayoutMetrics.medium-control-height;vertical-stretch:0;model:[@tr("Files and folders"),@tr("Files"),@tr("Folders")];current-index <=> FilesUi.file-kind;}
-                    Select {height:LayoutMetrics.medium-control-height;vertical-stretch:0;model:[@tr("Name"),@tr("Size"),@tr("Kind")];current-index <=> FilesUi.file-sort;}
+                    Select {height:LayoutMetrics.medium-control-height;vertical-stretch:0;accessible-label:@tr("Kind");model:[@tr("Files and folders"),@tr("Files"),@tr("Folders")];current-index <=> FilesUi.file-kind;}
+                    Select {height:LayoutMetrics.medium-control-height;vertical-stretch:0;accessible-label:@tr("Filter and sort files");model:[@tr("Name"),@tr("Size"),@tr("Kind")];current-index <=> FilesUi.file-sort;}
                     CheckBox {text:@tr("Descending order");checked <=> FilesUi.descending;}
                     if FilesUi.file-kind!=2 : LineEdit {input-label:@tr("Minimum bytes");placeholder-text:@tr("Minimum bytes (optional)");text <=> FilesUi.min-size;}
                     if FilesUi.file-kind!=2 : LineEdit {input-label:@tr("Maximum bytes");placeholder-text:@tr("Maximum bytes (optional)");text <=> FilesUi.max-size;}
@@ -861,11 +876,10 @@ export component FilesView inherits Rectangle {
                     if FilesUi.can-lock && root.selected-row.owns-lock : Button { text: @tr("Renew lock for 5 minutes"); enabled: root.selected-row.writable; clicked => { FilesUi.dialog = ""; FilesUi.command("lock", "300", ""); } }
                     Button { text: @tr("Delete…"); destructive: true; enabled: root.selected-row.deletable; clicked => { FilesUi.dialog = "delete"; } }
                 }
-                if FilesUi.dialog == "delete" : Text { text: @tr("This permanently deletes “{}” and all of its contents from storage. This cannot be undone.", root.selected-row.name); wrap: word-wrap; color: AppTheme.body; }
                 if FilesUi.dialog == "folder" || FilesUi.dialog == "rename" || FilesUi.dialog == "move" || FilesUi.dialog == "copy" : LineEdit { text <=> root.value; input-label: @tr("Name"); placeholder-text: @tr("Name"); }
                 if FilesUi.dialog == "move" || FilesUi.dialog == "copy" : VerticalBox {
                     padding: 0px; spacing: 8px;
-                    if FilesUi.dialog == "copy" && !FilesUi.webdav : Select { height: LayoutMetrics.medium-control-height; vertical-stretch: 0; model: FilesUi.storage-accounts; current-index <=> root.copy-space; }
+                    if FilesUi.dialog == "copy" && !FilesUi.webdav : Select { height: LayoutMetrics.medium-control-height; vertical-stretch: 0; accessible-label: @tr("Storage"); model: FilesUi.storage-accounts; current-index <=> root.copy-space; }
                     Text { text: @tr("Destination folder path (for example /Documents). Leave empty for the current folder, or the root of another storage space."); wrap: word-wrap; color: AppTheme.secondary; font-size: TypeScale.caption; }
                     LineEdit { text <=> root.destination; input-label: @tr("Destination folder"); placeholder-text: "/Documents"; }
                 }
@@ -893,7 +907,7 @@ export component FilesView inherits Rectangle {
                 if FilesUi.dialog=="copy" || FilesUi.dialog=="move" || FilesUi.dialog=="rename" || (FilesUi.dialog=="folder" && !FilesUi.webdav) : VerticalBox {
                     padding:0px;spacing:8px;
                     Text {text:@tr("If a name already exists");color:AppTheme.secondary;}
-                    Select {height:LayoutMetrics.medium-control-height;vertical-stretch:0;model:[@tr("Stop and report conflict"),@tr("Keep both with a new name"),@tr("Replace existing"),@tr("Keep newest")];current-index <=> FilesUi.collision;}
+                    Select {height:LayoutMetrics.medium-control-height;vertical-stretch:0;accessible-label:@tr("If a name already exists");model:[@tr("Stop and report conflict"),@tr("Keep both with a new name"),@tr("Replace existing"),@tr("Keep newest")];current-index <=> FilesUi.collision;}
                     if FilesUi.collision>=2 : Text {text:@tr("This can replace existing content at the destination.");color:AppTheme.secondary;wrap:word-wrap;}
                     if !FilesUi.webdav : CheckBox {text:@tr("Compare names without case");checked <=> FilesUi.case-insensitive;}
                 }
@@ -969,9 +983,8 @@ export component FilesView inherits Rectangle {
                 Text { text: @tr("Uses the selected account’s saved credentials."); color: AppTheme.secondary; font-size: TypeScale.caption; }
                 VerticalBox {
                     alignment: start; padding: 0px; spacing: 8px;
-                    Select { height: LayoutMetrics.medium-control-height; vertical-stretch: 0; model: ["JMAP", "WebDAV"]; current-index: FilesUi.webdav ? 1 : 0; enabled: !FilesUi.busy; selected(value) => { FilesUi.webdav = self.current-index == 1; } }
+                    Select { height: LayoutMetrics.medium-control-height; vertical-stretch: 0; accessible-label: @tr("Server storage"); model: ["JMAP", "WebDAV"]; current-index: FilesUi.webdav ? 1 : 0; enabled: !FilesUi.busy; selected(value) => { FilesUi.webdav = self.current-index == 1; } }
                     LineEdit { text <=> FilesUi.endpoint; input-label: @tr("Storage URL"); placeholder-text: FilesUi.webdav ? "https://mail.example.com/dav/file/username/" : "https://mail.example.com"; enabled: !FilesUi.busy; horizontal-stretch: 1; }
-                    Button { text: @tr("Connect"); primary: true; enabled: FilesUi.account > 0 && !FilesUi.busy; clicked => { root.connection-attempted = true; FilesUi.command("connect", FilesUi.endpoint, FilesUi.webdav ? "dav" : "jmap"); } }
                 }
             }
                 }

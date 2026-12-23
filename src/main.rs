@@ -2443,7 +2443,11 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     #[cfg(desktop)]
     gpu_start::returned();
     #[cfg(system_symbols)]
-    look::apple::show(&app);
+    {
+        look::apple::show(&app);
+        look::apple::serve(&app);
+        look::apple::follow(&app);
+    }
     #[cfg(system_material)]
     look::windows::follow(&app);
     app.global::<MailListNavigation>()

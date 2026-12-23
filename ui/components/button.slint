@@ -22,11 +22,17 @@ export component Button inherits Rectangle {
     // button, and `shows-focus` puts the focus ring on it once Tab moved.
     in property <bool> chosen: false;
     in property <bool> shows-focus: false;
+    // An answer to a question (answer-button.slint), which some looks draw in
+    // a form of its own.
+    in property <bool> dialog-answer: false;
     private property <bool> focus-shown: keyboard.focus-visible || root.shows-focus;
     // A button that is on or off, such as one of a set of choices: it
     // reads as checked while selected.
     in property <bool> checkable: false;
     in property <bool> enabled: true;
+    // The button stands in a pointer layout's toolbar, beside its icon
+    // buttons, alone in its group (controls.slint).
+    in property <bool> toolbar: false;
     // A button that fills a fixed-width column may elide a label that does
     // not fit there; other buttons are given room for the whole label.
     in property <TextOverflow> label-overflow: clip;
@@ -76,6 +82,7 @@ export component Button inherits Rectangle {
         wrap-label: root.wrap-label;
         primary: root.primary;
         destructive: root.destructive;
+        toolbar: root.toolbar;
         selected: root.selected;
         chosen: root.chosen;
         enabled: root.enabled;

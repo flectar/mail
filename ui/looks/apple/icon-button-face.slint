@@ -1,15 +1,15 @@
-import { MotionSettings } from "../../design-system.slint";
+import { AppTheme, MotionSettings } from "../../design-system.slint";
 import { Apple } from "apple.slint";
 import { FocusRing } from "focus-ring.slint";
 import { Glass } from "glass.slint";
 
 // What an IconButton looks like in the Apple-style look
 // (docs/design-system.md, Looks): a glyph alone, as a Mac's toolbar and
-// accessory buttons are, on a fill that follows the pointer, and in white on
-// the fill of a main action. The focus ring around it is all that marks the
-// keyboard's focus. The buttons of a toolbar's group stand in one capsule of
-// glass, as a Mac's toolbar groups them, and a floating button is a round
-// one of that glass with its glyph in the color of the text.
+// accessory buttons are, on a round fill that follows the pointer, and in
+// white on the fill of a main action. The focus ring around it is all that
+// marks the keyboard's focus. The buttons of a toolbar's group stand in one
+// capsule of glass, as a Mac's toolbar groups them, and a floating button is a
+// round one of that glass with its glyph in the color of the text.
 export component IconButtonFace inherits Rectangle {
     // The content.
     in property <image> icon;
@@ -44,21 +44,38 @@ export component IconButtonFace inherits Rectangle {
     // The glyph alone is as wide as the button is tall.
     out property <length> natural-width: root.height;
 
-    // How far the capsule stands out around its buttons, and how far its
-    // shadow reaches around it.
-    private property <length> grow: 2px;
+    // How far the capsule stands out around its buttons, which makes it 36 px
+    // tall, and how far its shadow reaches around it.
+    private property <length> grow: 4px;
     private property <length> reach: 20px;
     // A button that asks for a shadow floats over the content. Glass has
     // its own.
     private property <bool> floating: root.shadow-blur > 0px;
+    // The buttons with a name are capsules from 28 px on, and one with a glyph
+    // alone is as round.
+    private property <length> radius: root.grouped ? root.height / 2 : Apple.grown(root.border-radius, root.height);
+    // A glyph on glass is black or white. Only one whose color says
+    // something keeps it, a starred message's star, in the window in front.
+    private property <color> ink: root.floating || (root.grouped && (root.icon-color == AppTheme.secondary || !Apple.in-front))
+        ? Apple.on-glass
+        : root.primary ? Apple.on-control-accent : root.icon-color;
 
-    background: root.grouped || root.floating ? transparent : root.fill;
-    drop-shadow-blur: root.floating ? 0px : root.shadow-blur;
-    drop-shadow-offset-y: root.floating ? 0px : root.shadow-offset-y;
-    drop-shadow-color: root.floating ? transparent : root.shadow-color;
+    // What follows the pointer on a button that brings no fill of its own, and
+    // stays while it's held or on.
+    private property <color> wash: !root.enabled ? transparent
+        : root.pressed || root.active ? Apple.fill
+        : root.hovered ? Apple.tertiary-fill : transparent;
+
     // A capsule stays whole around a button that is off: its glyph fades.
     opacity: root.enabled || root.grouped ? 1 : 0.35;
-    animate background { duration: 100ms; easing: ease-out; enabled: MotionSettings.enabled; }
+
+    Rectangle {
+        border-radius: root.radius;
+        background: root.grouped || root.floating ? transparent
+            : root.primary && !Apple.in-front ? Apple.control
+            : root.fill.alpha == 0 ? root.wash : root.fill;
+        animate background { duration: 100ms; easing: ease-out; enabled: MotionSettings.enabled; }
+    }
 
     // The button's piece of the capsule, with the room its shadow takes:
     // from past the capsule's end, or from the middle of the space to the
@@ -87,10 +104,10 @@ export component IconButtonFace inherits Rectangle {
         // The line between two buttons of a group.
         if root.joined-before : Rectangle {
             x: 0px;
-            y: root.reach + (parent.height - 2 * root.reach) / 4;
+            y: root.reach + 8px;
             width: 1px;
-            height: (parent.height - 2 * root.reach) / 2;
-            background: Apple.separator-wash;
+            height: parent.height - 2 * root.reach - 16px;
+            background: Apple.glass-rule;
         }
 
         // What follows the pointer inside the capsule: a wash on the
@@ -101,9 +118,7 @@ export component IconButtonFace inherits Rectangle {
             width: parent.width - self.x - (root.joined-after ? 0px : root.reach) - 2px;
             height: parent.height - 2 * root.reach - 4px;
             border-radius: self.height / 2;
-            background: !root.enabled ? transparent
-                : root.pressed || root.active ? Apple.fill
-                : root.hovered ? Apple.tertiary-fill : transparent;
+            background: root.wash;
             animate background { duration: 100ms; easing: ease-out; enabled: MotionSettings.enabled; }
         }
     }
@@ -140,10 +155,9 @@ export component IconButtonFace inherits Rectangle {
         accessible-role: none;
     }
 
-    // The focus ring, in the button's own shape: a rail's is round, and so
-    // is a button's in a capsule.
+    // The focus ring, in the button's own shape.
     if root.focus-visible : FocusRing {
-        radius: root.grouped ? root.height / 2 : root.border-radius;
+        radius: root.radius;
         around-width: root.width;
         around-height: root.height;
     }

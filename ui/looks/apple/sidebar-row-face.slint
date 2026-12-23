@@ -2,9 +2,9 @@ import { Apple } from "apple.slint";
 
 // What a sidebar row looks like under its icon and label in the Apple-style
 // look (docs/design-system.md, Looks): a source list's row. The chosen row
-// stands on a gray fill with round corners, and a row under the pointer on a
-// fainter one. The fills are the look's, not the sidebar's: they darken
-// whatever ground the row is on.
+// stands on a gray fill with round corners, an iPhone's and an iPad's on a
+// capsule, and a row under the pointer on a fainter one. The fills are the
+// look's, not the sidebar's: they darken whatever ground the row is on.
 export component SidebarRowFace inherits Rectangle {
     // The color the row asks for in the state it's in.
     in property <color> fill;

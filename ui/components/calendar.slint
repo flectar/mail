@@ -18,6 +18,7 @@ import { ScrollFade } from "scroll-fade.slint";
 import { ActionTooltipLayer } from "tooltip-bubble.slint";
 import { WindowControlsClearance } from "../window-chrome.slint";
 import { DialogArea } from "window-backdrop.slint";
+import { DialogBack } from "../dialog-back.slint";
 import { TabSwitcherButton } from "tab-overview.slint";
 import { TabsUi } from "tabs-ui.slint";
 import { DateTimeFields } from "date-time-fields.slint";
@@ -194,7 +195,7 @@ export component FunctionalCalendarSidebar inherits CollapsibleWorkspaceSidebar 
 
         Text {
             x: SidebarMetrics.action-inset;
-            y: 60px;
+            y: 68px;
             width: parent.width - 84px;
             height: 30px;
             text: root.month-title;
@@ -396,6 +397,7 @@ export component FunctionalCalendarSidebar inherits CollapsibleWorkspaceSidebar 
                         width: SidebarStyle.icon-size + 12px;
                         height: parent.height;
                         accessible-role: checkbox;
+                        accessible-checkable: true;
                         accessible-label: calendar.enabled
                             ? @tr("Hide {}", calendar.name != "" ? calendar.name : @tr("Calendar"))
                             : @tr("Show {}", calendar.name != "" ? calendar.name : @tr("Calendar"));
@@ -537,8 +539,6 @@ export component FunctionalCalendarView inherits Rectangle {
     // of the view, which keeps room for it.
     in property <length> navigation-height: 0px;
     // How much of the view's bottom the navigation covers now, as it slides.
-    // The new event button, the agenda's edge fade and an event's details
-    // stay above it.
     in property <length> navigation-cover: 0px;
     // Checking the calendars, after a pull.
     in property <bool> refreshing: false;
@@ -600,6 +600,14 @@ export component FunctionalCalendarView inherits Rectangle {
         width: root.width,
         height: root.height - root.navigation-cover,
     };
+    private property <int> back-presses: DialogBack.view-presses;
+    changed back-presses => {
+        if root.delete-confirmation-open {
+            root.delete-confirmation-open = false;
+        } else {
+            root.detail-open = false;
+        }
+    }
     // The list a "+N more" opens, over its day.
     private property <string> day-list-title;
     private property <[CalendarEventRow]> day-list-events;
@@ -816,12 +824,13 @@ export component FunctionalCalendarView inherits Rectangle {
             init => { root.toolbar-roomy = self.roomy-now; }
             toolbar-clearance := WindowControlsClearance { width: parent.width; height: parent.height; }
             HorizontalBox {
-                padding-left: max(LayoutMetrics.content-inset, toolbar-clearance.leading);
-                padding-right: max(LayoutMetrics.content-inset, toolbar-clearance.trailing);
-                spacing: 6px;
+                padding-left: max(LayoutMetrics.content-inset + ToolbarMetrics.reach, toolbar-clearance.leading);
+                padding-right: max(LayoutMetrics.content-inset + ToolbarMetrics.reach, toolbar-clearance.trailing);
+                spacing: ToolbarMetrics.spacing;
                 cross-axis-alignment: center;
 
                 ToolbarIconButton {
+                    grouped: true;
                     icon: Icons.sidebar-collapse;
                     icon-color: root.secondary-color;
                     hover-background: root.control-hover-color;
@@ -830,7 +839,7 @@ export component FunctionalCalendarView inherits Rectangle {
                     accessible-id: "calendar-sidebar-button";
                     clicked => { root.sidebar-collapsed = !root.sidebar-collapsed; }
                 }
-                Text { horizontal-stretch: 1; min-width: root.toolbar-roomy ? 120px : 0px; text: root.period-title; color: root.title-color; font-size: TypeScale.heading-small; font-weight: 600; vertical-alignment: center; overflow: elide; }
+                Text { horizontal-stretch: 1; min-width: root.toolbar-roomy ? 120px : 0px; text: root.period-title; color: ToolbarMetrics.title-ink; font-size: TypeScale.heading-small; font-weight: 600; vertical-alignment: center; overflow: elide; }
                 Text { visible: root.view-mode == "week" && root.toolbar-roomy; width: self.visible ? max(42px, self.preferred-width) : 0px; text: root.week-label; color: root.muted-color; font-size: TypeScale.caption; font-weight: 700; vertical-alignment: center; }
                 ToolbarIconButton { grouped: true; joined-after: true; group-spacing: ToolbarMetrics.spacing; icon: Icons.chevron-left; icon-color: root.secondary-color; hover-background: root.control-hover-color; tooltip-text: @tr("Previous period"); clicked => { root.navigate("period", -1); } }
                 ToolbarIconButton { grouped: true; joined-before: true; group-spacing: ToolbarMetrics.spacing; icon: Icons.chevron-right; icon-color: root.secondary-color; hover-background: root.control-hover-color; tooltip-text: @tr("Next period"); clicked => { root.navigate("period", 1); } }
@@ -843,10 +852,10 @@ export component FunctionalCalendarView inherits Rectangle {
                     row-height: LayoutMetrics.sidebar-action-height;
                     chosen(index) => { root.set-view(index == 1 ? "month" : index == 2 ? "agenda" : "week"); }
                 }
-                Button { width: max(72px, self.content-width); height: LayoutMetrics.sidebar-action-height; text: @tr("Today"); clicked => { root.today(); } }
+                Button { toolbar: true; width: max(72px, self.content-width); height: LayoutMetrics.sidebar-action-height; text: @tr("Today"); clicked => { root.today(); } }
             }
         }
-        Rectangle { x: 0px; y: LayoutMetrics.desktop-mail-toolbar-height - LayoutMetrics.divider-width; height: LayoutMetrics.divider-width; width: parent.width; background: root.ui-border-color; z: 21; }
+        Rectangle { x: 0px; y: LayoutMetrics.desktop-mail-toolbar-height - ToolbarMetrics.line-width; height: ToolbarMetrics.line-width; width: parent.width; background: root.ui-border-color; z: 21; }
 
         if root.view-mode == "agenda": HorizontalBox {
             y: LayoutMetrics.desktop-mail-toolbar-height;
@@ -955,13 +964,14 @@ export component FunctionalCalendarView inherits Rectangle {
                 // Open on the morning, with the 08:00 label in full.
                 init => { self.content-y = -8 * root.hour-height + 12px; }
                 for hour[index] in root.hour-labels : Rectangle {
+                    x: root.time-gutter;
                     y: index * root.hour-height;
-                    width: parent.width;
+                    width: parent.width - self.x;
                     height: 1px;
                     background: root.subtle-border-color;
                     // The day starts at the top edge, so midnight has no label.
                     // The others center on their line.
-                    Text { visible: index > 0; x: 10px; y: -self.height / 2; width: root.time-gutter - 20px; height: max(16px, self.preferred-height); text: hour; color: root.muted-color; font-size: TypeScale.caption; horizontal-alignment: right; vertical-alignment: center; }
+                    Text { visible: index > 0; x: 10px - root.time-gutter; y: -self.height / 2; width: root.time-gutter - 20px; height: max(16px, self.preferred-height); text: hour; color: root.muted-color; font-size: TypeScale.caption; horizontal-alignment: right; vertical-alignment: center; }
                 }
                 for marker in [0, 1, 2, 3, 4, 5, 6, 7] : Rectangle { x: root.time-gutter + marker * root.column-width; width: 1px; height: 24 * root.hour-height; background: root.subtle-border-color; }
                 for block in root.timed-blocks : CalendarEvent {
@@ -1094,6 +1104,7 @@ export component FunctionalCalendarView inherits Rectangle {
             height: root.bars-height;
             bars-cover: bars-scroll.bars-cover;
             bars-opacity: bars-scroll.bars-opacity;
+            over-content: bars-scroll.over-content;
             background: root.surface-color;
 
         CompactPageHeader {
@@ -1105,7 +1116,8 @@ export component FunctionalCalendarView inherits Rectangle {
             // also fit the tab switcher by setting the month a size smaller.
             leading-inset: 16px;
             title-font-size: TabsUi.enabled && root.width < 390px ? TypeScale.heading : TypeScale.title-small;
-            background-color: root.surface-color;
+            // The bars have their ground around it.
+            background-color: transparent;
             IconButton { width: LayoutMetrics.touch-target; height: LayoutMetrics.touch-target; icon: Icons.chevron-left; icon-color: root.secondary-color; idle-background: root.control-color; hover-background: root.control-hover-color; tooltip-text: @tr("Previous month"); accessible-id: "calendar-previous-month"; clicked => { root.navigate(root.view-mode == "agenda" ? "period" : "month", -1); } changed focus-visible => { if self.focus-visible { bars-scroll.show(); } } }
             IconButton { width: LayoutMetrics.touch-target; height: LayoutMetrics.touch-target; icon: Icons.chevron-right; icon-color: root.secondary-color; idle-background: root.control-color; hover-background: root.control-hover-color; tooltip-text: @tr("Next month"); accessible-id: "calendar-next-month"; clicked => { root.navigate(root.view-mode == "agenda" ? "period" : "month", 1); } changed focus-visible => { if self.focus-visible { bars-scroll.show(); } } }
             if TabsUi.enabled && TabsUi.compact : TabSwitcherButton { changed focus-visible => { if self.focus-visible { bars-scroll.show(); } } }
@@ -1283,7 +1295,7 @@ export component FunctionalCalendarView inherits Rectangle {
         height: parent.height;
         compact: root.compact;
         top-room: root.bars-room;
-        bottom-room: root.compact ? root.navigation-height : 0px;
+        bottom-room: root.navigation-height;
         top-cover: root.bars-overlay ? bars-scroll.bars-cover : 0px;
         // Its fade and its scrollbar end above the navigation, or at the
         // window's edge under one that floats.
@@ -1429,7 +1441,6 @@ export component FunctionalCalendarView inherits Rectangle {
         border: root.ui-border-color;
         border-subtle: root.subtle-border-color;
         muted-text: root.muted-color;
-        surface: root.surface-color;
         title-color: root.title-color;
         open-link(url) => { root.open-link(url); }
         edit-event => {
@@ -1463,7 +1474,6 @@ export component FunctionalCalendarView inherits Rectangle {
         alternative-label: root.detail-repeats ? @tr("Delete all events") : "";
         cancel-label: @tr("Keep event");
         icon: Icons.trash;
-        surface: root.surface-color;
         dialog-border-color: root.subtle-border-color;
         title-color: root.title-color;
         body-color: root.body-color;

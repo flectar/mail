@@ -7,8 +7,26 @@ import { M3 } from "m3.slint";
 // select's list and the date and time pickers open in. Whoever opens it puts
 // the contents in.
 export component PopoverSurface inherits Rectangle {
-    border-radius: M3.corner-extra-small;
-    background: AppTheme.popover-bg;
+    // It stands in the middle of a dimmed window, as a phone's date picker:
+    // a dialog's corners (DatePickerModalTokens.ContainerShape).
+    in property <bool> modal: false;
+    // All of it is one button, and the pointer is on it.
+    in property <bool> lit: false;
+    // The default look's own.
+    in property <color> ground;
+    in property <color> edge;
+    in property <length> corner;
+    in property <length> shadow-blur;
+    in property <length> shadow-y;
+    in property <color> shadow;
+    in property <color> lit-row;
+    // What a row or a button on it is filled with while it is lit, and the row's
+    // corners.
+    out property <color> row-fill: AppTheme.popover-hover;
+    out property <length> row-corner: M3.corner-extra-small;
+
+    border-radius: root.modal ? M3.corner-extra-large : M3.corner-large;
+    background: root.lit ? AppTheme.popover-hover : AppTheme.popover-bg;
     drop-shadow-blur: 8px;
     drop-shadow-offset-y: 2px;
     drop-shadow-color: AppTheme.popover-shadow;

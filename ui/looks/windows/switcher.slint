@@ -21,6 +21,8 @@ export component SwitcherSlot inherits Rectangle {
     // The window knows whether the open workspace's sidebar shows, and it does.
     in property <bool> sidebar-known;
     in property <bool> sidebar-shown;
+    // A dialog of the open workspace dims all of it.
+    in property <bool> dimmed;
     in property <string> mail-name;
     in property <string> calendar-name;
     in property <string> files-name;

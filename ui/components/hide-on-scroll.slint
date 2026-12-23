@@ -24,6 +24,8 @@ export component HideOnScroll inherits Rectangle {
     // such as a finger settling at the end of a swipe, leave them be.
     in property <length> threshold: 24px;
     out property <bool> hidden: false;
+    // Whether the content has gone up under them.
+    out property <bool> over-content: root.keep-near-top > 0px && root.content-y < -1px;
     // How far they have slid up. Reduce motion fades them out in place
     // instead, and what they cover shows once they're gone.
     out property <length> bars-shift: root.hidden && MotionSettings.movement ? root.bars-height : 0px;
@@ -121,6 +123,7 @@ export component SlidingBars inherits Flickable {
     // From HideOnScroll.
     in property <length> bars-cover;
     in property <float> bars-opacity: 1;
+    in property <bool> over-content: false;
     // Behind the bars, over what they cover.
     in property <brush> background: transparent;
     content-width: self.width;
