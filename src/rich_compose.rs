@@ -7021,7 +7021,7 @@ mod tests {
 
     #[test]
     fn saved_blocks_inherit_logical_alignment_and_restore_the_parent_after_a_list() {
-        use Alignment::{Left, Right};
+        use Alignment::Left;
         use ParagraphDirection::{Auto, Ltr, Rtl};
         let html = concat!(
             "<html dir='rtl'><body style='text-align:start'>",
@@ -7036,10 +7036,10 @@ mod tests {
         let mut document = RichComposeDocument::default();
         document.load_html(html, text).unwrap();
         let styles = [
-            (Rtl, Right),
-            (Ltr, Left),
+            (Rtl, Alignment::Auto),
+            (Ltr, Alignment::Auto),
             (Rtl, Left),
-            (Rtl, Right),
+            (Rtl, Alignment::Auto),
             (Auto, Left),
         ]
         .map(|(direction, align)| ParagraphStyle { direction, align });
@@ -7048,11 +7048,11 @@ mod tests {
         let sent = document
             .body_html_with(HtmlPurpose::Outgoing, false, None, |_| None)
             .unwrap();
-        assert!(sent.contains(r#"<li dir="ltr" style="text-align:left">שלום</li>"#));
+        assert!(sent.contains(r#"<li dir="ltr">שלום</li>"#));
         assert!(
             sent.contains(r#"<li dir="rtl" style="text-align:left;margin-right:2.5em">Sam</li>"#)
         );
-        assert!(sent.contains(r#"<blockquote><div dir="rtl" align="right""#));
+        assert!(sent.contains(r#"<blockquote><div dir="rtl">Pat</div>"#));
         assert!(sent.contains(r#"<div dir="rtl" align="left" style="text-align:left">123 فارسی"#));
     }
 

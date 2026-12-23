@@ -166,20 +166,32 @@ pub(crate) struct HtmlParagraph {
 impl HtmlParagraph {
     pub(crate) fn resolve(self, text: &str) -> ParagraphStyle {
         let align = match self.alignment {
-            None => Alignment::Auto,
+            // Browsers write start on every block they copy. It is the side
+            // the text starts on, which Auto goes on following.
+            None | Some(HtmlAlignment::Start) => Alignment::Auto,
             Some(HtmlAlignment::Physical(align)) => align,
-            Some(logical) => {
-                if self.direction.rtl(text) == (logical == HtmlAlignment::Start) {
-                    Alignment::Right
-                } else {
-                    Alignment::Left
-                }
-            }
+            Some(HtmlAlignment::End) if self.direction.rtl(text) => Alignment::Left,
+            Some(HtmlAlignment::End) => Alignment::Right,
         };
         ParagraphStyle {
             direction: self.direction,
             align,
         }
+    }
+
+    /// As [`Self::resolve`], for text from elsewhere. Pages often name the
+    /// side their text starts on anyway, which Auto goes on following.
+    pub(crate) fn resolve_pasted(self, text: &str) -> ParagraphStyle {
+        let mut style = self.resolve(text);
+        let side = if self.direction.rtl(text) {
+            Alignment::Right
+        } else {
+            Alignment::Left
+        };
+        if style.align == side {
+            style.align = Alignment::Auto;
+        }
+        style
     }
 
     /// Attributes are presentation hints. Inline CSS on the same element wins.
@@ -456,7 +468,7 @@ mod tests {
         parent.attributes(Some("RTL"), Some("start"));
         let first = parent.resolve("Ada");
         assert_eq!(first.direction, ParagraphDirection::Rtl);
-        assert_eq!(first.align, Alignment::Right);
+        assert_eq!(first.align, Alignment::Auto);
         let css = "text-align: end; direction: LTR !important;";
         let child = parent.saved(None, None, Some(css)).unwrap();
         assert_eq!(child.resolve("موعد").align, Alignment::Right);
@@ -465,6 +477,23 @@ mod tests {
         assert_eq!(automatic.resolve("123 موعد").align, Alignment::Left);
         assert_eq!(automatic.resolve("123 Ada").align, Alignment::Right);
         assert_eq!(automatic.resolve("123").align, Alignment::Right);
+        // A page's own left or right is a choice only on the far side.
+        for (side, text, pasted) in [
+            ("left", "Ada", "auto"),
+            ("right", "Ada", "right"),
+            ("center", "Ada", "center"),
+            ("left", "موعد", "left"),
+            ("right", "موعد", "auto"),
+        ] {
+            let css = format!("text-align:{side}");
+            let page = HtmlParagraph::default().pasted(None, None, Some(&css));
+            assert_eq!(page.resolve(text).align.name(), side, "{text}");
+            assert_eq!(
+                page.resolve_pasted(text).align.name(),
+                pasted,
+                "{side} {text}"
+            );
+        }
         assert_eq!(parent.resolve("Ada"), first);
         assert!(
             parent
@@ -487,7 +516,7 @@ mod tests {
             pasted.resolve("موعد"),
             ParagraphStyle {
                 direction: ParagraphDirection::Ltr,
-                align: Alignment::Left
+                align: Alignment::Auto
             }
         );
         let saved = parent

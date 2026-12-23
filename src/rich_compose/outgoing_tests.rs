@@ -58,9 +58,7 @@ fn formatted_paste_through_draft_and_mime_preserves_logical_text() {
     let html = received.html.unwrap();
     assert!(html.contains("<div dir=\"rtl\">می\u{200c}روم</div>"));
     assert!(html.contains("<div dir=\"ltr\">שלום 👩\u{200d}💻</div>"));
-    assert!(
-        html.contains(r#"<div dir="rtl" align="right" style="text-align:right">Ada موعد</div>"#)
-    );
+    assert!(html.contains("<div dir=\"rtl\">Ada موعد</div>"));
     let appointment = r#"<div dir="rtl">موعد <span dir="ltr">12:30 UTC</span></div>"#;
     assert!(html.contains(appointment));
     let quote = ComposeQuote::reply("Ada wrote:", text, Some(&html));

@@ -964,7 +964,7 @@ impl Reader {
                         range.start..range.start + line.len(),
                         isolates[first..].iter().cloned(),
                     );
-                    paragraph = source.resolve(&content);
+                    paragraph = source.resolve_pasted(&content);
                     after = range.start + line.len() + 1;
                 }
                 let style = match piece {
@@ -1434,15 +1434,15 @@ mod tests {
         use Alignment::{Left, Right};
         use ParagraphDirection::{Auto, Ltr, Rtl};
         for (needle, direction, align) in [
-            ("Ada", Rtl, Right),
+            ("Ada", Rtl, Alignment::Auto),
             ("שלום", Ltr, Right),
             ("123", Auto, Left),
             ("فارسی", Auto, Left),
-            ("1. ", Rtl, Right),
-            ("Sam", Rtl, Right),
-            ("שני", Ltr, Left),
-            (QUOTE_MARKER, Ltr, Left),
-            ("Back", Rtl, Right),
+            ("1. ", Rtl, Alignment::Auto),
+            ("Sam", Rtl, Alignment::Auto),
+            ("שני", Ltr, Alignment::Auto),
+            (QUOTE_MARKER, Ltr, Alignment::Auto),
+            ("Back", Rtl, Alignment::Auto),
         ] {
             assert_eq!(
                 style(&pasted, needle).paragraph,
