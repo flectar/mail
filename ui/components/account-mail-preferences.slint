@@ -62,6 +62,11 @@ export global AccountMailPreferences {
     in-out property <string> sender-form-cc;
     in-out property <string> sender-form-bcc;
     in-out property <bool> sender-form-provider: false;
+    // The form edits the sign-in address (#1219): the name mail from it goes
+    // out with, and its copies. An empty name uses `sender-form-default-name`,
+    // the name the provider gives it, if any.
+    in-out property <bool> sender-form-sign-in: false;
+    in-out property <string> sender-form-default-name;
     // The copies every message written from the account starts with.
     in-out property <string> copies-cc;
     in-out property <string> copies-bcc;
@@ -333,8 +338,8 @@ export component AccountMailSection inherits VerticalLayout {
                     min-height: self.preferred-height; vertical-stretch: 0; color: root.description-color; font-size: TypeScale.caption; wrap: word-wrap;
                     text: @tr("No matching addresses");
                 }
-                if AccountMailPreferences.sender-identity-policy == "never" && !AccountMailPreferences.sender-form-provider : Text { min-height: self.preferred-height; vertical-stretch: 0; text: @tr("Gmail decides which addresses you can send from. Add an address in Gmail settings under Accounts › Send mail as, then refresh sender identities."); color: root.description-color; font-size: TypeScale.caption; wrap: word-wrap; }
-                if AccountMailPreferences.sender-identity-policy != "never" || AccountMailPreferences.sender-form-provider : VerticalLayout {
+                if AccountMailPreferences.sender-identity-policy == "never" && !AccountMailPreferences.sender-form-provider && !AccountMailPreferences.sender-form-sign-in : Text { min-height: self.preferred-height; vertical-stretch: 0; text: @tr("Gmail decides which addresses you can send from. Add an address in Gmail settings under Accounts › Send mail as, then refresh sender identities."); color: root.description-color; font-size: TypeScale.caption; wrap: word-wrap; }
+                if AccountMailPreferences.sender-identity-policy != "never" || AccountMailPreferences.sender-form-provider || AccountMailPreferences.sender-form-sign-in : VerticalLayout {
                     spacing: 8px;
                     Text {
                         min-height: self.preferred-height; vertical-stretch: 0; color: root.title-color; font-weight: 600; wrap: word-wrap;
@@ -343,15 +348,26 @@ export component AccountMailSection inherits VerticalLayout {
                     }
                     Text {
                         min-height: self.preferred-height; vertical-stretch: 0; color: root.description-color; font-size: TypeScale.caption; wrap: word-wrap;
-                        text: AccountMailPreferences.sender-form-provider
+                        text: AccountMailPreferences.sender-form-sign-in
+                            ? (AccountMailPreferences.sender-form-default-name != ""
+                                ? @tr("Recipients see this name next to your sign-in address. Leave it empty to use “{}”.", AccountMailPreferences.sender-form-default-name)
+                                : @tr("Recipients see this name next to your sign-in address. Leave it empty to send with the address alone."))
+                            : AccountMailPreferences.sender-form-provider
                             ? @tr("Your provider sets this address's name and reply-to address. Mail you write from it starts with these copies too.")
                             : AccountMailPreferences.sender-identity-policy == "wildcard"
                             ? @tr("Your server lets you send from any address at the domains shown as wildcards. Add the addresses you want to choose from.")
                             : @tr("Add an alias or another address your mail server lets you send from. The server decides when you send; Flectar Mail shows whether it accepted the last message.");
                     }
                     if !AccountMailPreferences.sender-form-provider : LineEdit { text <=> AccountMailPreferences.sender-form-email; input-label: @tr("Email address"); placeholder-text: @tr("alias@example.com"); read-only: AccountMailPreferences.sender-form-editing; enabled: !AccountMailPreferences.busy; }
-                    if !AccountMailPreferences.sender-form-provider : LineEdit { text <=> AccountMailPreferences.sender-form-name; input-label: @tr("Sender name"); placeholder-text: @tr("Name shown to recipients (optional)"); enabled: !AccountMailPreferences.busy; }
-                    if !AccountMailPreferences.sender-form-provider : LineEdit { text <=> AccountMailPreferences.sender-form-reply-to; input-label: @tr("Reply-to address"); placeholder-text: @tr("Where replies should go (optional)"); enabled: !AccountMailPreferences.busy; }
+                    if !AccountMailPreferences.sender-form-provider : LineEdit {
+                        text <=> AccountMailPreferences.sender-form-name;
+                        input-label: @tr("Sender name");
+                        // The sign-in address shows the name it goes out with when this is empty.
+                        placeholder-text: AccountMailPreferences.sender-form-sign-in && AccountMailPreferences.sender-form-default-name != ""
+                            ? AccountMailPreferences.sender-form-default-name : @tr("Name shown to recipients (optional)");
+                        enabled: !AccountMailPreferences.busy;
+                    }
+                    if !AccountMailPreferences.sender-form-provider && !AccountMailPreferences.sender-form-sign-in : LineEdit { text <=> AccountMailPreferences.sender-form-reply-to; input-label: @tr("Reply-to address"); placeholder-text: @tr("Where replies should go (optional)"); enabled: !AccountMailPreferences.busy; }
                     CopiesFields { cc <=> AccountMailPreferences.sender-form-cc; bcc <=> AccountMailPreferences.sender-form-bcc; enabled: !AccountMailPreferences.busy; }
                     HorizontalLayout {
                         spacing: 8px;

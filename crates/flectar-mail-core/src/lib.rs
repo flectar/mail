@@ -13109,13 +13109,18 @@ impl Core {
         account_id: i64,
         meeting: &calendar_mail::Cancelled,
     ) -> Result<()> {
-        let account = self
+        let (account, identities) = self
             .db
-            .read(move |conn| repo::accounts::get(conn, account_id))
-            .await?
-            .ok_or_else(|| CoreError::NotFound("account".into()))?;
+            .read(move |conn| {
+                Ok((
+                    repo::accounts::get(conn, account_id)?,
+                    repo::sender_identities::list(conn, account_id)?,
+                ))
+            })
+            .await?;
+        let account = account.ok_or_else(|| CoreError::NotFound("account".into()))?;
         let organizer = Address {
-            name: account.display_name.clone(),
+            name: sender_identities::sign_in_name(&identities, account.display_name.as_deref()),
             email: account.email.clone(),
         };
         let title = meeting
@@ -18353,7 +18358,7 @@ impl Answering {
             })
             .collect();
         let primary = Address {
-            name: account.display_name.clone(),
+            name: sender_identities::sign_in_name(identities, account.display_name.as_deref()),
             email: account.email.clone(),
         };
         let Some(from_email) = sender_identities::reply_sender(identities, listed.iter()) else {

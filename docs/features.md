@@ -533,6 +533,15 @@ menu's **Choose another address…** and Settings' **Default sender identity**
 open a picker that finds an address by its name or address as you type, and
 Settings lists 50 at a time with a search for the others.
 
+Recipients see a name next to the address your mail comes from. Your sign-in
+address takes the one your provider gives, such as your Google account's name.
+To send with another, choose **Edit** next to the address on the **Signatures**
+tab and type it. Leave the field empty to use your provider's again. Flectar
+Mail Sync takes the name you choose to your other devices. The account's name in
+lists and the names of your other addresses stay as they are. Outlook, Microsoft
+365 and Exchange accounts don't offer this, since Microsoft sends their mail
+with the name on your Microsoft account or the one your organization gives you.
+
 New messages start from the account whose mailbox, folder or label you're
 viewing. In a view across accounts, such as the unified Inbox or a profile, they
 start from the account you last wrote from while the view shows it. To start
