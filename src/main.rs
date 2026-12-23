@@ -2133,6 +2133,30 @@ pub fn run_desktop(platform: PlatformContext) -> Result<(), Box<dyn std::error::
     result
 }
 
+/// The version Settings → About shows: the package's, and the commit the
+/// build came from when build.rs found one, so two builds of one version
+/// can be told apart.
+fn app_version() -> String {
+    version_with_commit(env!("CARGO_PKG_VERSION"), option_env!("FLECTAR_MAIL_COMMIT"))
+}
+
+fn version_with_commit(version: &str, commit: Option<&str>) -> String {
+    match commit {
+        Some(commit) => format!("{version} ({commit})"),
+        None => version.to_owned(),
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn about_names_the_commit_of_the_build() {
+    assert_eq!(
+        version_with_commit("0.1.0-beta.1", Some("aaca1e02")),
+        "0.1.0-beta.1 (aaca1e02)"
+    );
+    assert_eq!(version_with_commit("0.1.0-beta.1", None), "0.1.0-beta.1");
+}
+
 pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> {
     let startup_metrics = StartupMetrics::from_environment();
     let benchmark_tray = startup_metrics.enabled()
@@ -2323,7 +2347,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         startup::apply_presentation(&app, &settings, SettingsChange::Startup);
     }
     app_icon::apply(&app, startup_presentation.app_icon);
-    app.set_app_version(env!("CARGO_PKG_VERSION").into());
+    app.set_app_version(app_version().into());
     let privacy_consent = platform.privacy_consent.clone();
     app.set_privacy_consent_withdrawable(privacy_consent.is_supported());
     app.on_withdraw_privacy_consent(move || {

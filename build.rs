@@ -2,6 +2,7 @@ use cfg_aliases::cfg_aliases;
 
 fn main() {
     generate_notification_words();
+    name_build_commit();
     // Shared code selects behaviour by capability, never by naming a mobile
     // operating system. A new platform joins these groups here (and in the
     // core's build.rs) instead of editing call sites. See platform/README.md.
@@ -176,6 +177,44 @@ fn main() {
     };
     slint_build::compile_with_config("slint-project.json", config)
         .expect("failed to compile Slint UI");
+}
+
+/// The commit this build was made from, for Settings → About
+/// (`FLECTAR_MAIL_COMMIT`), so a tester can tell which build is running.
+/// A packager without the repository can give it in the same variable. A
+/// build from a source archive has none, and About shows the version alone.
+fn name_build_commit() {
+    println!("cargo:rerun-if-env-changed=FLECTAR_MAIL_COMMIT");
+    let commit = match std::env::var("FLECTAR_MAIL_COMMIT") {
+        Ok(commit) => Some(commit),
+        Err(_) => git(&["rev-parse", "--short=8", "HEAD"]),
+    };
+    // Run again when HEAD moves: a checkout changes HEAD, a commit the
+    // branch it names, and a pack of the refs packed-refs.
+    let head_ref = git(&["symbolic-ref", "-q", "HEAD"]);
+    let watched = ["HEAD", "packed-refs"]
+        .into_iter()
+        .map(str::to_owned)
+        .chain(head_ref);
+    for path in watched {
+        if let Some(path) = git(&["rev-parse", "--git-path", &path]) {
+            println!("cargo:rerun-if-changed={path}");
+        }
+    }
+    if let Some(commit) = commit.filter(|commit| !commit.trim().is_empty()) {
+        println!("cargo:rustc-env=FLECTAR_MAIL_COMMIT={}", commit.trim());
+    }
+}
+
+/// What git prints for `args` in this repository, or None without one.
+fn git(args: &[&str]) -> Option<String> {
+    let output = std::process::Command::new("git").args(args).output().ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let text = String::from_utf8(output.stdout).ok()?;
+    let text = text.trim();
+    (!text.is_empty()).then(|| text.to_owned())
 }
 
 /// The look this build is drawn with, when it isn't Flectar Mail's own. A
