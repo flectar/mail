@@ -227,12 +227,15 @@ export component MailView inherits FocusScope {
     }
 
     // An empty reader shows a message once its body is there, and then gets
-    // the focus that opening the message asked for.
+    // the focus that opening the message asked for, unless something else has
+    // taken it from the list by then.
     private property <bool> focus-when-shown;
     changed has_selected => {
         if root.has_selected && root.focus-when-shown {
             root.focus-when-shown = false;
-            root.focus-reader();
+            if list-pane.keyboard-focused || (root.single-pane && root.compact-page == "message") {
+                root.focus-reader();
+            }
         }
     }
 

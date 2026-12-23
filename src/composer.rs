@@ -707,6 +707,7 @@ fn new_window(app: &AppWindow) -> Option<Host> {
         }
     };
     copy_appearance(app, &window);
+    crate::motion::blink_as_the_system_does(&window);
     // Menus show their keys as this platform names them.
     window
         .global::<crate::KeyboardKeys>()
@@ -5292,6 +5293,10 @@ mod tests {
         fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, slint::PlatformError> {
             Ok(MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer))
         }
+
+        fn cursor_flash_cycle(&self) -> Duration {
+            Duration::from_millis(1200)
+        }
     }
 
     pub(super) struct Setup {
@@ -5634,7 +5639,7 @@ mod tests {
     }
 
     #[test]
-    fn message_windows_follow_the_text_size_and_reduced_motion() {
+    fn message_windows_follow_the_text_size_motion_and_blinking() {
         let Setup {
             app,
             composers,
@@ -5650,7 +5655,9 @@ mod tests {
             panic!("the message has no window of its own");
         };
         assert_eq!(window.get_interface_text_size(), 20.0);
-        assert!(window.global::<MotionSettings>().get_reduced());
+        let motion = window.global::<MotionSettings>();
+        assert!(motion.get_reduced());
+        assert_eq!(motion.invoke_cursor_blink_time(), 600);
 
         // What changes in the main window reaches the open window.
         app.set_interface_text_size(24.0);

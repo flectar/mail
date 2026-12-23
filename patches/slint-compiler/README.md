@@ -56,6 +56,11 @@ string is compared with it or gets it appended. Otherwise a `SharedString` is
 made of it each time, which allocates memory. The app makes about 15,000 such
 comparisons at each start.
 
+`0008-scroll-bar-length.patch` shows the length of a scroll bar's thumb at
+once. It eased to it for 150 ms, which redrew the window for that long after
+each message that opened
+([Slint #14841](https://github.com/slint-ui/slint/pull/14841)).
+
 `Cargo.toml.orig` is kept unchanged for provenance. The application lockfiles
 resolve the patched crates, so the standalone lockfiles of `slint` and its
 compiler are omitted. The one of `vtable` stays for its tests, which CI runs.
