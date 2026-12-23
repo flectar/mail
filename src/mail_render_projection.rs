@@ -404,10 +404,10 @@ pub(super) fn apply_email(
     } else {
         (-scroll, ui.get_email_viewport_height())
     };
-    // Drop the old DOM, decoded images and tile model before allocating the
+    // Drop the old DOM, decoded images and tiles before allocating the
     // replacement. Selection offsets above are small and can be restored.
     email_renderer.borrow_mut().clear();
-    ui.set_email_tiles(ModelRc::default());
+    release_email_tiles(host);
     ui.set_email_links(ModelRc::default());
     reader.set_items(ModelRc::default());
     reader.set_images(ModelRc::default());
@@ -430,10 +430,6 @@ pub(super) fn apply_email(
     ui.set_selected_plain_text(prepared.plain_text.as_str().into());
 
     if !use_wgpu {
-        // Release the previous tile model before allocating the first
-        // viewport-sized tile set for the replacement message. Rendering is
-        // synchronous here, so no intermediate frame is exposed.
-        ui.set_email_tiles(ModelRc::new(VecModel::default()));
         let mut renderer = email_renderer.borrow_mut();
         renderer.set_email(prepared);
         renderer.restore_selection(bookmark);
@@ -476,7 +472,6 @@ pub(super) fn apply_email(
     email_renderer.borrow_mut().restore_selection(bookmark);
     email_renderer.borrow_mut().loaded_key = Some(key);
     email_renderer.borrow_mut().set_visible_region(top, height);
-    ui.set_email_tiles(ModelRc::new(VecModel::default()));
     ui.set_email_links(ModelRc::new(VecModel::from(
         links.into_iter().map(slint_email_link).collect::<Vec<_>>(),
     )));
@@ -515,15 +510,7 @@ pub(super) fn apply_cpu_frame(host: &ReaderRef, rendered: RenderedEmail) {
     let ui = host.ui();
     let start = renderer::render_timings_enabled().then(std::time::Instant::now);
     ui.set_email_content_aspect(rendered.height as f32 / rendered.width.max(1) as f32);
-    let tiles: Vec<_> = rendered.tiles.into_iter().map(slint_email_tile).collect();
-    let retained = ui.get_email_tiles();
-    if let Some(model) = retained.as_any().downcast_ref::<VecModel<EmailTile>>() {
-        // Keep Slint image items (and their software-renderer caches) alive
-        // when scrolling only adds or removes tiles at the viewport edges.
-        crate::reconcile_model_rows_by(model, tiles, |tile| tile.y.to_bits(), PartialEq::eq);
-    } else {
-        ui.set_email_tiles(ModelRc::new(VecModel::from(tiles)));
-    }
+    show_email_tiles(host, rendered.tiles);
     let links = rendered
         .links
         .into_iter()
@@ -542,25 +529,36 @@ pub(super) fn apply_cpu_frame(host: &ReaderRef, rendered: RenderedEmail) {
     }
 }
 
-/// Show only the tiles the renderer still holds after it released memory.
-pub(super) fn retain_email_tiles(host: &ReaderRef, tiles: Vec<renderer::RenderedEmailTile>) {
+/// Show the tiles the renderer holds, and no others.
+pub(super) fn show_email_tiles(host: &ReaderRef, tiles: Vec<renderer::RenderedEmailTile>) {
     let ui = host.ui();
     let tiles: Vec<_> = tiles.into_iter().map(slint_email_tile).collect();
-    let retained = ui.get_email_tiles();
-    if let Some(model) = retained.as_any().downcast_ref::<VecModel<EmailTile>>() {
-        crate::reconcile_model_rows_by(model, tiles, |tile| tile.y.to_bits(), PartialEq::eq);
+    if let Some(rows) = ui
+        .get_email_tiles()
+        .as_any()
+        .downcast_ref::<VecModel<EmailTile>>()
+    {
+        crate::tile_rows::show_tiles(rows, tiles, |tile| (tile.y, tile.height));
     } else {
         ui.set_email_tiles(ModelRc::new(VecModel::from(tiles)));
     }
 }
 
-/// Give back the tiles of a reader whose window is out of sight. The model is
+/// Give back the tiles a reader shows, with their rows, as an empty row can
+/// hold on to its last pixels in the renderer that drew them. The model is
 /// emptied in place: a hidden or minimized window lays nothing out, and until
 /// its next layout Slint keeps the rows of a model that was only replaced.
 /// Their images would hold on to the pixels, and in GPU mode to the graphics
 /// device they were painted with.
 pub(super) fn release_email_tiles(host: &ReaderRef) {
-    retain_email_tiles(host, Vec::new());
+    if let Some(rows) = host
+        .ui()
+        .get_email_tiles()
+        .as_any()
+        .downcast_ref::<VecModel<EmailTile>>()
+    {
+        rows.clear();
+    }
 }
 
 pub(super) fn open_email_link(opener: &ExternalUrlOpener, url: &str) -> Result<(), String> {

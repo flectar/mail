@@ -36,12 +36,7 @@ impl KeptMessage {
             match self.renderer.render_cpu_if_needed(width, height, scale) {
                 Ok(Some(frame)) => {
                     let tiles = frame.tiles.into_iter().map(slint_email_tile).collect();
-                    crate::reconcile_model_rows_by(
-                        &*self.tiles,
-                        tiles,
-                        |tile| tile.y.to_bits(),
-                        PartialEq::eq,
-                    );
+                    crate::tile_rows::show_tiles(&self.tiles, tiles, |tile| (tile.y, tile.height));
                     true
                 }
                 Ok(None) => false,
