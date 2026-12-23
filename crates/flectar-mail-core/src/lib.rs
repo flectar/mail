@@ -24,6 +24,7 @@ mod event_editor;
 mod event_reminders;
 pub mod events;
 pub mod exchange;
+mod exchangecal;
 mod file_io;
 pub mod files;
 pub mod foreground;
@@ -79,6 +80,7 @@ mod transfer;
 pub mod translate;
 pub mod unsubscribe;
 pub mod verification_code;
+mod waiting;
 
 use crate::accounts::credentials::{self, CredentialStoreHandle, Slot};
 use crate::config::Paths;
@@ -92,6 +94,7 @@ use crate::models::*;
 use crate::oauth::redirect::{LoopbackRedirectBroker, OAuthRedirectBrokerHandle};
 use crate::oauth::tokens::TokenProvider;
 use crate::sync::engine::{AccountHandle, SyncCmd, SyncCtx, spawn_account};
+use crate::waiting::large_step;
 use rusqlite::OptionalExtension;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -508,6 +511,7 @@ pub use crate::event_reminders::{
 pub use crate::graph_send::{SendPermission, SendPermissionRequest};
 pub use crate::network::{AccountNetwork, NetworkCheck, NetworkSettings, ProxyPassword};
 pub use crate::open_drafts::DraftHold;
+pub use crate::transfer::Transferring;
 
 /// Read the presentation state needed to lay out the first application frame.
 ///
@@ -552,7 +556,17 @@ pub(crate) fn validate_portable_account(config: &PortableAccountConfig) -> Resul
     net::tls::validate_exceptions(&config.settings.connection.certificate_exceptions)?;
     net::tls::validate_dhe_servers(&config.settings.connection.dhe_servers)?;
     let email = config.email.trim();
-    if email.len() > 320 || !email.contains('@') {
+    // A JMAP server names what it shares as it likes (RFC 8620 section 2),
+    // such as by a login without a domain.
+    let named = config.mail_protocol == MailProtocol::Jmap
+        && config
+            .settings
+            .connection
+            .oauth_login_email
+            .as_deref()
+            .is_some_and(|login| !login.trim().is_empty())
+        && !email.is_empty();
+    if email.len() > 320 || !(email.contains('@') || named) {
         return Err(CoreError::Other(format!(
             "invalid account email address: {}",
             config.email
@@ -797,6 +811,12 @@ fn not_imap_folder_roles(config: &AccountConfig) -> CoreError {
 
 /// Why account `config` doesn't send mail (#252).
 pub(crate) fn receive_only_error(config: &AccountConfig) -> CoreError {
+    if config.is_shared_mailbox() {
+        return CoreError::Other(format!(
+            "The server doesn't let you send from {}. Its owner or administrator can allow it.",
+            config.email
+        ));
+    }
     CoreError::Other(format!(
         "{} only receives mail. Add an SMTP server to its settings to send from it.",
         config.email
@@ -1587,6 +1607,63 @@ fn without_a_damaged_side_store(step: Result<()>) -> Result<()> {
     }
 }
 
+/// Let the actions a crash stopped halfway wait again, so that a send goes out
+/// instead of sticking on "Sending…". A full disk can refuse the first try,
+/// which then gives the log's room back for the second.
+async fn recover_inflight(db: &Db) {
+    let recover = || db.write(|conn| repo::actions::recover_inflight(conn));
+    let recovered = match recover().await {
+        Err(_) => recover().await,
+        recovered => recovered,
+    };
+    match recovered {
+        Ok(0) => {}
+        Ok(count) => tracing::info!("recovered {count} orphaned in-flight action(s)"),
+        Err(error) => tracing::warn!(%error, "could not recover the orphaned in-flight actions"),
+    }
+}
+
+#[cfg(test)]
+mod recover_inflight_tests {
+    use super::*;
+    use rusqlite::functions::FunctionFlags;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    #[tokio::test]
+    async fn a_refused_write_is_tried_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Db::open(&dir.path().join("mail.db")).unwrap();
+        let send = db
+            .write(|conn| {
+                db::testutil::seed_account(conn);
+                let payload = serde_json::Value::Null;
+                let send = repo::actions::enqueue(conn, 1, "send", None, None, &payload, None)?;
+                assert!(repo::actions::try_claim(conn, send)?);
+                // The next change of an action fails, as on a full disk.
+                let failed = AtomicBool::new(false);
+                conn.create_scalar_function(
+                    "fail_once",
+                    0,
+                    FunctionFlags::SQLITE_UTF8,
+                    move |_| match failed.swap(true, Ordering::Relaxed) {
+                        false => Err(rusqlite::Error::InvalidQuery),
+                        true => Ok(0),
+                    },
+                )?;
+                conn.execute_batch(
+                    "CREATE TEMP TRIGGER disk_full BEFORE UPDATE ON pending_actions
+                     BEGIN SELECT fail_once(); END",
+                )?;
+                Ok(send)
+            })
+            .await
+            .unwrap();
+        recover_inflight(&db).await;
+        let send = db.read(move |conn| repo::actions::get(conn, send)).await;
+        assert_eq!(send.unwrap().unwrap().state, "pending");
+    }
+}
+
 impl Core {
     #[cfg(any(desktop, test))]
     pub async fn start(paths: Paths) -> Result<Core> {
@@ -1771,26 +1848,9 @@ impl Core {
         // And the proxy settings before any connection opens.
         core.load_proxy_settings().await?;
 
-        // Recover any actions orphaned mid-flight by a previous crash/kill, so a
-        // send that was executing when the app died retries instead of sticking
-        // on "Sending…" forever.
-        match core
-            .db
-            .write(|conn| repo::actions::recover_inflight(conn))
-            .await
-        {
-            Ok(n) if n > 0 => tracing::info!("recovered {n} orphaned in-flight action(s)"),
-            _ => {}
-        }
+        recover_inflight(&core.db).await;
         if core.calendar_db.is_open() {
-            match core
-                .calendar_db
-                .write(|conn| repo::actions::recover_inflight(conn))
-                .await
-            {
-                Ok(n) if n > 0 => tracing::info!("recovered {n} calendar action(s)"),
-                _ => {}
-            }
+            recover_inflight(&core.calendar_db).await;
             core.calendar_db.release_idle_connections().await?;
         }
         match core
@@ -1889,6 +1949,7 @@ impl Core {
             core.bus.clone(),
             core.handles.clone(),
             core.cal_tasks.clone(),
+            foreground::watch(),
             scheduler_has_existing_work,
         );
 
@@ -2022,7 +2083,7 @@ impl Core {
         loop {
             match rx.recv().await {
                 Ok(CoreEvent::MailUpdated { .. }) => loop {
-                    match self.classify_pending(50).await {
+                    match large_step(self.classify_pending(50)).await {
                         Ok(0) => break,
                         Ok(_) => continue,
                         Err(e) => {
@@ -3565,7 +3626,7 @@ impl Core {
                         &args.username,
                         &args.password,
                         &args.jmap_url,
-                        None,
+                        crate::jmap::client::SessionAccount::Own(None),
                     ),
                 )
                 .await?
@@ -7112,7 +7173,7 @@ impl Core {
                 Ok((address, newly_blocked, inbox))
             })
             .await?;
-        let moved = inbox.len();
+        let mut moved = inbox.len();
         let action_ids = if inbox.is_empty() {
             Vec::new()
         } else {
@@ -7124,7 +7185,15 @@ impl Core {
                 })
                 .await;
             match result {
-                Ok(result) => result.action_ids,
+                Ok(result) => {
+                    moved -= result.refused.len();
+                    result.action_ids
+                }
+                // Mail that has to stay where it is doesn't stop the block.
+                Err(CoreError::NotAllowed(_)) => {
+                    moved = 0;
+                    Vec::new()
+                }
                 Err(error) => {
                     // Failing to block leaves the sender unblocked.
                     if newly_blocked {
@@ -7758,31 +7827,20 @@ impl Core {
                     .mailbox_create(&name, parent_remote, jmap_client::mailbox::Role::None)
                     .await
                     .map_err(jmap::client::map_error)?;
-                let rights = mailbox.my_rights();
-                let permissions = repo::folders::FolderPermissions {
-                    can_create_children: rights.is_some_and(|rights| rights.may_create_child()),
-                    can_rename: rights.is_some_and(|rights| rights.may_rename()),
-                    can_delete: rights.is_some_and(|rights| rights.may_delete()),
-                };
-                let remote_id = mailbox
-                    .id()
-                    .ok_or_else(|| CoreError::Jmap("Mailbox/set returned no id".into()))?
-                    .to_owned();
                 let display_path = parent
                     .as_ref()
                     .map(|parent| format!("{} / {name}", parent.path))
                     .unwrap_or(name);
                 self.db
                     .write(move |conn| {
-                        let folder_id = repo::folders::upsert_jmap(
+                        let folder_id = jmap::sync::keep_mailbox(
                             conn,
                             account_id,
-                            &remote_id,
+                            &mailbox,
                             &display_path,
                             None,
                         )?;
                         repo::folders::set_parent(conn, folder_id, parent_local_id)?;
-                        repo::folders::set_permissions(conn, folder_id, permissions)?;
                         Ok(folder_id)
                     })
                     .await?
@@ -8342,6 +8400,7 @@ impl Core {
                 threads,
                 accounts,
                 action_ids,
+                refused,
             } => {
                 if !threads.is_empty() {
                     self.bus.emit(CoreEvent::MailUpdated {
@@ -8351,11 +8410,15 @@ impl Core {
                 for account_id in accounts {
                     self.nudge(Some(account_id), || SyncCmd::RunActions).await;
                 }
-                Ok(ActionResult { action_ids })
+                Ok(ActionResult {
+                    action_ids,
+                    refused,
+                })
             }
             mark_all_read::Outcome::Part(message_ids) if message_ids.is_empty() => {
                 Ok(ActionResult {
                     action_ids: Vec::new(),
+                    refused: Vec::new(),
                 })
             }
             mark_all_read::Outcome::Part(message_ids) => {
@@ -8369,6 +8432,9 @@ impl Core {
         }
     }
 
+    /// Acts on mail here and queues the same for its server. Mail in a folder
+    /// that doesn't allow it stays as it is, and is an error when that is all
+    /// there was.
     pub async fn perform_action(&self, args: PerformActionArgs) -> Result<ActionResult> {
         self.perform_action_on_each(args.kind, vec![args.target], args.params)
             .await?
@@ -8428,16 +8494,23 @@ impl Core {
             let applied = self.change_threads(kind, scopes, params.clone()).await?;
             for ((at, _), applied) in batch.iter().zip(applied) {
                 match (applied, &mut results[*at]) {
-                    (Ok(actions), result) => {
-                        queued.extend(&actions);
+                    (Ok(applied), result) => {
+                        queued.extend(&applied.action_ids);
                         if let Ok(result) = result {
-                            result.action_ids.extend(actions);
+                            result.action_ids.extend(applied.action_ids);
+                            result.refused.extend(applied.refused);
                         }
                     }
                     // The first reason stands for the target.
                     (Err(error), result @ Ok(_)) => *result = Err(error),
                     (Err(_), Err(_)) => {}
                 }
+            }
+        }
+        for result in &mut results {
+            if matches!(result, Ok(done) if done.action_ids.is_empty() && !done.refused.is_empty())
+            {
+                *result = Err(CoreError::NotAllowed(kind));
             }
         }
         // Mail that is gone by now leaves the lists that still show it.
@@ -8490,13 +8563,13 @@ impl Core {
 
     /// Carry out one action on each of `scopes` by itself in one
     /// transaction, then tell the mail lists and the accounts' workers.
-    /// Returns the actions queued for each, or why it refused.
+    /// Returns what it did to each, or why it refused.
     async fn change_threads(
         &self,
         kind: ActionKind,
         scopes: Vec<ThreadScope>,
         params: Option<ActionParams>,
-    ) -> Result<Vec<Result<Vec<i64>>>> {
+    ) -> Result<Vec<Result<ActionResult>>> {
         let thread_ids = scopes.iter().map(|(id, _)| *id).collect();
         let (applied, accounts) = self
             .db
@@ -8506,12 +8579,15 @@ impl Core {
                 let mut applied = Vec::with_capacity(scopes.len());
                 for (thread_id, messages) in &scopes {
                     let messages = messages.as_deref();
-                    let actions = by_itself(&tx, || {
+                    let change = by_itself(&tx, || {
                         apply_thread_action_in(&tx, *thread_id, messages, kind, params.as_ref())
                     })?;
-                    applied.push(actions.map(|actions| {
-                        accounts.extend(actions.iter().map(|(_, account_id)| *account_id));
-                        actions.into_iter().map(|(id, _)| id).collect()
+                    applied.push(change.map(|change| {
+                        accounts.extend(change.actions.iter().map(|(_, account_id)| *account_id));
+                        ActionResult {
+                            action_ids: change.actions.into_iter().map(|(id, _)| id).collect(),
+                            refused: change.refused,
+                        }
                     }));
                 }
                 tx.commit()?;
@@ -8648,19 +8724,24 @@ impl Core {
     /// The provider enumerates the whole mailbox, including mail outside the
     /// local history window and messages not loaded in the UI. So it can't
     /// leave a draft that waits to be sent, whose send needs it, and is
-    /// refused while Trash holds one (see [`Core::waiting_in_trash`]).
+    /// refused while Trash holds one (see [`Core::waiting_in_trash`]). A Trash
+    /// whose mail the user may not delete stays as it is.
     pub async fn empty_trash(&self, account_id: Option<i64>) -> Result<ActionResult> {
         let queued = self
             .db
             .write(move |conn| {
                 let tx = conn.transaction()?;
                 let mut stmt = tx.prepare(
-                    "SELECT account_id, id FROM folders WHERE role = 'trash'
+                    "SELECT account_id, id, can_remove_mail FROM folders WHERE role = 'trash'
                  AND (?1 IS NULL OR account_id = ?1)",
                 )?;
-                let folders = stmt
+                let mut folders = stmt
                     .query_map(rusqlite::params![account_id], |row| {
-                        Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?))
+                        Ok((
+                            row.get::<_, i64>(0)?,
+                            row.get::<_, i64>(1)?,
+                            row.get::<_, bool>(2)?,
+                        ))
                     })?
                     .collect::<rusqlite::Result<Vec<_>>>()?;
                 drop(stmt);
@@ -8668,6 +8749,10 @@ impl Core {
                     return Err(CoreError::NotFound(
                         "Trash folder is not available yet".into(),
                     ));
+                }
+                folders.retain(|(_, _, can_remove)| *can_remove);
+                if folders.is_empty() {
+                    return Err(CoreError::NotAllowed(ActionKind::DeletePermanently));
                 }
                 let waiting = repo::actions::waiting_sends_in_trash(&tx, account_id)?;
                 if !waiting.is_empty() {
@@ -8682,7 +8767,7 @@ impl Core {
                     ));
                 }
                 let mut queued = Vec::new();
-                for (account_id, folder_id) in folders {
+                for (account_id, folder_id, _) in folders {
                     let action_id = repo::actions::enqueue_empty_trash(&tx, account_id, folder_id)?;
                     queued.push((action_id, account_id));
                 }
@@ -8695,6 +8780,7 @@ impl Core {
         }
         Ok(ActionResult {
             action_ids: queued.into_iter().map(|(id, _)| id).collect(),
+            refused: Vec::new(),
         })
     }
 
@@ -8747,7 +8833,8 @@ impl Core {
                 let mut threads = Vec::new();
                 for id in ids {
                     if let Some(action) = repo::actions::get(conn, id)?
-                        && let Some(tid) = revert_action(conn, &action)?
+                        && revert_action(conn, &action)?
+                        && let Some(tid) = action.thread_id
                         && !threads.contains(&tid)
                     {
                         threads.push(tid);
@@ -8769,9 +8856,10 @@ impl Core {
     /// Take back exactly these actions, such as those of the archive a notice
     /// tells of: one still waiting never leaves, one the server already has
     /// is reversed. Unlike [`Core::undo_last`], later actions and sends stay.
-    /// False when none of them could be taken back.
+    /// False when none of them could be taken back, and an error when only
+    /// some could.
     pub async fn undo_actions(&self, action_ids: Vec<i64>) -> Result<bool> {
-        let (mut undone, mut failed) = (false, None);
+        let (mut undone, mut kept, mut failed) = (false, false, None);
         let (mut out_of_spam, mut into_spam) = (Vec::new(), Vec::new());
         for batch in action_ids.chunks(CHANGES_AT_ONCE) {
             let batch = batch.to_vec();
@@ -8780,6 +8868,7 @@ impl Core {
                 .write(move |conn| revert_actions(conn, &batch))
                 .await?;
             undone |= reverted.any;
+            kept |= reverted.kept;
             failed = failed.or(reverted.failed);
             out_of_spam.extend(reverted.out_of_spam);
             into_spam.extend(reverted.into_spam);
@@ -8796,6 +8885,7 @@ impl Core {
         }
         match failed {
             Some(error) => Err(error),
+            None if undone && kept => Err(CoreError::NotAllowed(ActionKind::Move)),
             None => Ok(undone),
         }
     }
@@ -9943,7 +10033,13 @@ impl Core {
         // (RFC 8621 §7): the hold is cancelled first.
         let held = self
             .db
-            .read(move |conn| repo::actions::held_send_of(conn, draft_id))
+            .read(move |conn| {
+                let folders = folder_ids(conn, draft_id)?;
+                if !repo::rights::can_refile(conn, draft_id, &folders, &[])? {
+                    return Err(CoreError::NotAllowed(ActionKind::Trash));
+                }
+                repo::actions::held_send_of(conn, draft_id)
+            })
             .await?;
         if let Some(action) = held {
             self.unhold_send(action).await?;
@@ -10399,12 +10495,11 @@ impl Core {
             });
         }
 
-        // Fire exactly when the send comes due instead of waiting for the
-        // scheduler's next tick (up to TICK_SECS of extra slop, which made even
-        // an immediate send feel sluggish). The scheduler still covers restarts
-        // and any timer this task misses. Only armed for near-term sends; far
-        // future "send later" relies on the scheduler so we don't hold a task
-        // sleeping for hours.
+        // Fire exactly when the send comes due. The scheduler hears of it up to
+        // 5 seconds later, which made even an immediate send feel sluggish. It
+        // still covers restarts and any timer this task misses. Only armed for
+        // near-term sends; far future "send later" relies on the scheduler so
+        // we don't hold a task sleeping for hours.
         if server_hold {
             self.nudge(Some(account_id), || SyncCmd::RunActions).await;
         }
@@ -13015,13 +13110,18 @@ impl Core {
         account_id: i64,
         meeting: &calendar_mail::Cancelled,
     ) -> Result<()> {
-        let account = self
+        let (account, identities) = self
             .db
-            .read(move |conn| repo::accounts::get(conn, account_id))
-            .await?
-            .ok_or_else(|| CoreError::NotFound("account".into()))?;
+            .read(move |conn| {
+                Ok((
+                    repo::accounts::get(conn, account_id)?,
+                    repo::sender_identities::list(conn, account_id)?,
+                ))
+            })
+            .await?;
+        let account = account.ok_or_else(|| CoreError::NotFound("account".into()))?;
         let organizer = Address {
-            name: account.display_name.clone(),
+            name: sender_identities::sign_in_name(&identities, account.display_name.as_deref()),
             email: account.email.clone(),
         };
         let title = meeting
@@ -13751,10 +13851,16 @@ impl Core {
             .await?
             .ok_or_else(|| CoreError::NotFound("calendar connection".into()))?;
         // A JMAP account's calendars come and go with what its server
-        // offers, and pausing them stops their sync.
+        // offers, and an Exchange account's with the account, as its mail
+        // finds them each pass. Pausing them stops their sync.
         if connection.kind == CalendarConnectionKind::Jmap {
             return Err(CoreError::Other(
                 "the calendars of a JMAP account can be paused, not removed".into(),
+            ));
+        }
+        if connection.kind == CalendarConnectionKind::Exchange {
+            return Err(CoreError::Other(
+                "the calendars of an Exchange account can be paused, not removed".into(),
             ));
         }
         let account_id = connection.account_id;
@@ -18117,8 +18223,7 @@ fn kept_in(
             continue;
         }
         let tx = conn.transaction()?;
-        let applied =
-            apply_thread_action_keeping(&tx, *thread_id, messages.as_deref(), kind, params)?;
+        let applied = apply_thread_action_in(&tx, *thread_id, messages.as_deref(), kind, params)?;
         let (scheduled, sending) = repo::actions::split_waiting_sends(&tx, &applied.kept)?;
         tx.rollback()?;
         if applied.kept.is_empty() {
@@ -18200,6 +18305,9 @@ impl AnswerRoute {
             Some(CalendarConnectionKind::Microsoft | CalendarConnectionKind::Google) => {
                 Self::Server
             }
+            // Exchange calendars only read for now, so the organizer hears
+            // by mail, and the copy stays in the calendar that holds it.
+            Some(CalendarConnectionKind::Exchange) => Self::Mail { store: false },
             // A JMAP server tells the organizer when asked to, which it is
             // when it schedules for the invited address
             // (draft-ietf-jmap-calendars section 5.9.2). Its reply carries
@@ -18260,7 +18368,7 @@ impl Answering {
             })
             .collect();
         let primary = Address {
-            name: account.display_name.clone(),
+            name: sender_identities::sign_in_name(identities, account.display_name.as_deref()),
             email: account.email.clone(),
         };
         let Some(from_email) = sender_identities::reply_sender(identities, listed.iter()) else {
@@ -18304,8 +18412,8 @@ impl Answering {
 }
 
 /// The folders of [`repo::messages::filed_in`] without their roles.
-fn folder_ids(tx: &rusqlite::Transaction, message_id: i64) -> Result<Vec<i64>> {
-    let filed = repo::messages::filed_in(tx, message_id)?;
+fn folder_ids(conn: &rusqlite::Connection, message_id: i64) -> Result<Vec<i64>> {
+    let filed = repo::messages::filed_in(conn, message_id)?;
     Ok(filed.into_iter().map(|(id, _)| id).collect())
 }
 
@@ -18337,6 +18445,7 @@ fn mailboxes_after_move(
 }
 
 /// Move a message out of `src_folder` into `target` here, and queue the move.
+/// None when a folder it would leave or go to doesn't allow it.
 #[allow(clippy::too_many_arguments)]
 fn enqueue_move(
     tx: &rusqlite::Transaction,
@@ -18349,7 +18458,19 @@ fn enqueue_move(
     kind_str: &str,
     protocol: MailProtocol,
     message_only: bool,
-) -> Result<i64> {
+) -> Result<Option<i64>> {
+    // Every folder a JMAP message is in, on either side of the move.
+    let (before, after) = if protocol == MailProtocol::Jmap {
+        (
+            folder_ids(tx, msg_id)?,
+            mailboxes_after_move(tx, msg_id, src_folder, target)?,
+        )
+    } else {
+        (src_folder.into_iter().collect(), vec![target])
+    };
+    if !repo::rights::can_refile(tx, msg_id, &before, &after)? {
+        return Ok(None);
+    }
     let mut payload = serde_json::json!({
         "srcFolderId": src_folder,
         "srcUid": src_uid,
@@ -18360,8 +18481,6 @@ fn enqueue_move(
     }
     if protocol == MailProtocol::Jmap {
         // Undo puts it back in those it left, at home in the first.
-        let before = folder_ids(tx, msg_id)?;
-        let after = mailboxes_after_move(tx, msg_id, src_folder, target)?;
         repo::gmail::set_message_folders(tx, msg_id, &after)?;
         payload["srcFolderId"] = before.first().copied().into();
         payload["srcFolderIds"] = before.into();
@@ -18389,13 +18508,13 @@ fn enqueue_move(
         &payload,
         None,
     )?;
-    Ok(aid)
+    Ok(Some(aid))
 }
 
 /// Send a message sync just stored in an inbox to Spam when its sender is
 /// blocked (see [`repo::blocked`]), as Move to spam does for one message, in
 /// the transaction that stored it: it never shows in the inbox and isn't
-/// announced. Returns whether it did.
+/// announced. Returns whether it did, which takes folders that allow it.
 pub(crate) fn turn_away(tx: &rusqlite::Transaction, message_id: i64) -> Result<bool> {
     if !repo::blocked::turned_away(tx, message_id)? {
         return Ok(false);
@@ -18413,15 +18532,18 @@ pub(crate) fn turn_away(tx: &rusqlite::Transaction, message_id: i64) -> Result<b
         rusqlite::params![message_id],
         |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
     )?;
-    let Some(spam) = repo::folders::by_role(tx, account_id, roles::SPAM)? else {
+    let Some(spam) = repo::folders::destination(tx, account_id, roles::SPAM)? else {
         return Ok(false);
     };
     if folder_id.is_none() || folder_id == Some(spam.id) {
         return Ok(false);
     }
-    enqueue_move(
+    let moved = enqueue_move(
         tx, account_id, thread_id, message_id, folder_id, uid, spam.id, "spam", protocol, true,
     )?;
+    if moved.is_none() {
+        return Ok(false);
+    }
     if !thread_in_inbox(tx, thread_id)? {
         repo::snoozes::clear(tx, thread_id)?;
     }
@@ -18456,7 +18578,6 @@ fn by_itself<T>(tx: &rusqlite::Transaction, step: impl FnOnce() -> Result<T>) ->
 }
 
 /// Optimistic local mutation + enqueue, in one transaction.
-/// Returns (action_id, account_id) pairs.
 ///
 /// `only` narrows the action to those messages of the conversation, as a mail
 /// list without conversations acts on the message it shows. Their queued
@@ -18471,11 +18592,39 @@ fn apply_thread_action(
     only: Option<&[i64]>,
     kind: ActionKind,
     params: Option<&ActionParams>,
-) -> Result<Vec<(i64, i64)>> {
+) -> Result<Applied> {
     let tx = conn.transaction()?;
-    let out = apply_thread_action_in(&tx, thread_id, only, kind, params)?;
+    let applied = apply_thread_action_in(&tx, thread_id, only, kind, params)?;
     tx.commit()?;
-    Ok(out)
+    Ok(applied)
+}
+
+/// What an action did to a conversation.
+#[derive(Debug, Default)]
+struct Applied {
+    /// The actions it queued, with their accounts.
+    actions: Vec<(i64, i64)>,
+    /// The drafts it would have moved or deleted, which stay where they are
+    /// because they wait to be sent.
+    kept: Vec<i64>,
+    /// The messages it left as they were, because a folder they are in, or
+    /// were to go to, doesn't allow it.
+    refused: Vec<i64>,
+}
+
+impl Applied {
+    /// Whether the folders allowed none of it, so nothing changed.
+    fn nothing_allowed(&self) -> bool {
+        self.actions.is_empty() && !self.refused.is_empty()
+    }
+
+    /// Note what became of moving a message (see [`enqueue_move`]).
+    fn moved(&mut self, message_id: i64, action_id: Option<i64>, account_id: i64) {
+        match action_id {
+            Some(action_id) => self.actions.push((action_id, account_id)),
+            None => self.refused.push(message_id),
+        }
+    }
 }
 
 /// [`apply_thread_action`] inside a transaction the caller commits, such as
@@ -18486,30 +18635,8 @@ pub(crate) fn apply_thread_action_in(
     only: Option<&[i64]>,
     kind: ActionKind,
     params: Option<&ActionParams>,
-) -> Result<Vec<(i64, i64)>> {
-    Ok(apply_thread_action_keeping(tx, thread_id, only, kind, params)?.actions)
-}
-
-/// What an action did to a conversation.
-#[derive(Default)]
-struct Applied {
-    /// The actions it queued, with their accounts.
-    actions: Vec<(i64, i64)>,
-    /// The drafts it would have moved or deleted, which stay where they are
-    /// because they wait to be sent.
-    kept: Vec<i64>,
-}
-
-/// [`apply_thread_action_in`], which also says what it kept back.
-fn apply_thread_action_keeping(
-    tx: &rusqlite::Transaction,
-    thread_id: i64,
-    only: Option<&[i64]>,
-    kind: ActionKind,
-    params: Option<&ActionParams>,
 ) -> Result<Applied> {
-    let mut out: Vec<(i64, i64)> = Vec::new();
-    let mut kept: Vec<i64> = Vec::new();
+    let mut applied = Applied::default();
 
     let (account_id, mail_protocol): (i64, MailProtocol) = tx.query_row(
         "SELECT t.account_id, a.mail_protocol
@@ -18576,8 +18703,19 @@ fn apply_thread_action_keeping(
     };
 
     fn folder_of(tx: &rusqlite::Transaction, account_id: i64, role: &str) -> Result<Option<i64>> {
-        Ok(repo::folders::by_role(tx, account_id, role)?.map(|f| f.id))
+        Ok(repo::folders::destination(tx, account_id, role)?.map(|f| f.id))
     }
+
+    // An account of the user's own that has no folder for the mail says so.
+    // A JMAP shared mailbox has those its owner shares, so mail that would go
+    // to another stays, like mail that may not leave its folder.
+    let without_folder = |mut applied: Applied, role: &str| {
+        if mail_protocol != MailProtocol::Jmap || !repo::accounts::is_shared(tx, account_id)? {
+            return Err(CoreError::NotFound(format!("no {role} folder")));
+        }
+        applied.refused = msgs.iter().map(|message| message.0).collect();
+        Ok(applied)
+    };
 
     // The folder of a message that a move takes it out of. A JMAP message can
     // be in several, and any of them counts.
@@ -18593,22 +18731,18 @@ fn apply_thread_action_keeping(
 
     match kind {
         ActionKind::DeletePermanently => {
-            for (id, f, u, _r, _s, role) in &msgs {
+            for (id, f, u, _r, _s, _role) in &msgs {
                 // Only mail already thrown away, in Trash or Junk.
-                let thrown_away = role == roles::TRASH
-                    || role == roles::SPAM
-                    || tx.query_row(
-                        "SELECT EXISTS(SELECT 1 FROM message_folders mf
-                     JOIN folders folder ON folder.id = mf.folder_id
-                     WHERE mf.message_id = ?1 AND folder.role IN ('trash', 'spam'))",
-                        rusqlite::params![id],
-                        |row| row.get::<_, bool>(0),
-                    )?;
-                if !thrown_away {
+                let thrown_away = repo::messages::filed_in(tx, *id)?
+                    .into_iter()
+                    .filter(|(_, role)| matches!(role.as_deref(), Some(roles::TRASH | roles::SPAM)))
+                    .map(|(folder, _)| folder)
+                    .collect::<Vec<_>>();
+                if thrown_away.is_empty() {
                     continue;
                 }
                 if waiting.contains(id) {
-                    kept.push(*id);
+                    applied.kept.push(*id);
                     continue;
                 }
                 let already_queued: bool = tx.query_row(
@@ -18621,6 +18755,10 @@ fn apply_thread_action_keeping(
                 if already_queued {
                     continue;
                 }
+                if !repo::rights::can_refile(tx, *id, &thrown_away, &[])? {
+                    applied.refused.push(*id);
+                    continue;
+                }
                 let aid = repo::actions::enqueue(
                     tx,
                     account_id,
@@ -18630,13 +18768,17 @@ fn apply_thread_action_keeping(
                     &scoped(serde_json::json!({"folderId": f, "uid": u})),
                     None,
                 )?;
-                out.push((aid, account_id));
+                applied.actions.push((aid, account_id));
             }
         }
         ActionKind::MarkRead | ActionKind::MarkUnread => {
             let target_read = kind == ActionKind::MarkRead;
             for (id, _f, _u, is_read, _s, _role) in &msgs {
                 if *is_read != target_read {
+                    if !repo::rights::can_mark_read(tx, *id)? {
+                        applied.refused.push(*id);
+                        continue;
+                    }
                     repo::messages::set_read(tx, *id, target_read)?;
                     let payload = scoped(serde_json::json!({}));
                     let aid = repo::actions::enqueue(
@@ -18648,13 +18790,17 @@ fn apply_thread_action_keeping(
                         &payload,
                         None,
                     )?;
-                    out.push((aid, account_id));
+                    applied.actions.push((aid, account_id));
                 }
             }
         }
         ActionKind::Star if message_only => {
             for (id, _f, _u, _r, is_starred, _role) in &msgs {
                 if !*is_starred {
+                    if !repo::rights::can_set_keywords(tx, *id)? {
+                        applied.refused.push(*id);
+                        continue;
+                    }
                     repo::messages::set_starred(tx, *id, true)?;
                     let aid = repo::actions::enqueue(
                         tx,
@@ -18665,16 +18811,28 @@ fn apply_thread_action_keeping(
                         &scoped(serde_json::json!({})),
                         None,
                     )?;
-                    out.push((aid, account_id));
+                    applied.actions.push((aid, account_id));
                 }
             }
         }
         ActionKind::Star => {
-            // Star the latest message only (thread-level star).
-            if let Some((id, _f, _u, _r, is_starred, _role)) = msgs.iter().max_by_key(|m| m.0) {
+            // Star the latest message only (thread-level star), of those that
+            // can be starred.
+            let mut starrable = Vec::with_capacity(msgs.len());
+            for message in &msgs {
+                if repo::rights::can_set_keywords(tx, message.0)? {
+                    starrable.push(message);
+                } else {
+                    applied.refused.push(message.0);
+                }
+            }
+            if let Some((id, _f, _u, _r, is_starred, _role)) =
+                starrable.into_iter().max_by_key(|m| m.0)
+            {
+                applied.refused.clear();
                 if *is_starred {
                     repo::threads::recompute(tx, thread_id)?;
-                    return Ok(Applied { actions: out, kept });
+                    return Ok(applied);
                 }
                 repo::messages::set_starred(tx, *id, true)?;
                 let aid = repo::actions::enqueue(
@@ -18686,12 +18844,16 @@ fn apply_thread_action_keeping(
                     &serde_json::json!({}),
                     None,
                 )?;
-                out.push((aid, account_id));
+                applied.actions.push((aid, account_id));
             }
         }
         ActionKind::Unstar => {
             for (id, _f, _u, _r, is_starred, _role) in &msgs {
                 if *is_starred {
+                    if !repo::rights::can_set_keywords(tx, *id)? {
+                        applied.refused.push(*id);
+                        continue;
+                    }
                     repo::messages::set_starred(tx, *id, false)?;
                     let aid = repo::actions::enqueue(
                         tx,
@@ -18702,7 +18864,7 @@ fn apply_thread_action_keeping(
                         &scoped(serde_json::json!({})),
                         None,
                     )?;
-                    out.push((aid, account_id));
+                    applied.actions.push((aid, account_id));
                 }
             }
         }
@@ -18713,13 +18875,15 @@ fn apply_thread_action_keeping(
                 _ => (roles::SPAM, "spam"),
             };
             // Gmail-style fallback: archiving with no Archive folder moves to All Mail.
-            let target = folder_of(tx, account_id, target_role)?
-                .or(if kind == ActionKind::Archive {
+            let target =
+                folder_of(tx, account_id, target_role)?.or(if kind == ActionKind::Archive {
                     folder_of(tx, account_id, roles::ALL)?
                 } else {
                     None
-                })
-                .ok_or_else(|| CoreError::NotFound(format!("no {target_role} folder")))?;
+                });
+            let Some(target) = target else {
+                return without_folder(applied, target_role);
+            };
             for (id, f, u, _r, _s, role) in &msgs {
                 let filed = filed_in(*id, *f, role)?;
                 let source = filed.iter().find(|(_, role)| match kind {
@@ -18734,7 +18898,7 @@ fn apply_thread_action_keeping(
                     continue;
                 };
                 if waiting.contains(id) {
-                    kept.push(*id);
+                    applied.kept.push(*id);
                     continue;
                 }
                 let aid = enqueue_move(
@@ -18749,11 +18913,15 @@ fn apply_thread_action_keeping(
                     mail_protocol,
                     one_by_one,
                 )?;
-                out.push((aid, account_id));
+                applied.moved(*id, aid, account_id);
+            }
+            if applied.nothing_allowed() {
+                return Ok(applied);
             }
             // Archiving also clears snooze, once the whole conversation has
             // left the inbox.
-            if !message_only || !thread_in_inbox(tx, thread_id)? {
+            let whole = !message_only && applied.refused.is_empty();
+            if whole || !thread_in_inbox(tx, thread_id)? {
                 repo::snoozes::clear(tx, thread_id)?;
                 // A conversation back for want of a reply is done with once
                 // archived; deleted or junk mail waits for no reply at all.
@@ -18761,8 +18929,9 @@ fn apply_thread_action_keeping(
             }
         }
         ActionKind::Unarchive | ActionKind::NotSpam => {
-            let target = folder_of(tx, account_id, roles::INBOX)?
-                .ok_or_else(|| CoreError::NotFound("no inbox folder".into()))?;
+            let Some(target) = folder_of(tx, account_id, roles::INBOX)? else {
+                return without_folder(applied, roles::INBOX);
+            };
             let from_role = if kind == ActionKind::Unarchive {
                 roles::ARCHIVE
             } else {
@@ -18779,7 +18948,7 @@ fn apply_thread_action_keeping(
                     continue;
                 };
                 if waiting.contains(id) {
-                    kept.push(*id);
+                    applied.kept.push(*id);
                     continue;
                 }
                 let aid = enqueue_move(
@@ -18794,7 +18963,7 @@ fn apply_thread_action_keeping(
                     mail_protocol,
                     one_by_one,
                 )?;
-                out.push((aid, account_id));
+                applied.moved(*id, aid, account_id);
             }
         }
         ActionKind::Move => {
@@ -18818,7 +18987,7 @@ fn apply_thread_action_keeping(
                     continue;
                 }
                 if waiting.contains(id) {
-                    kept.push(*id);
+                    applied.kept.push(*id);
                     continue;
                 }
                 let aid = enqueue_move(
@@ -18833,13 +19002,17 @@ fn apply_thread_action_keeping(
                     mail_protocol,
                     one_by_one,
                 )?;
-                out.push((aid, account_id));
+                applied.moved(*id, aid, account_id);
+            }
+            if applied.nothing_allowed() {
+                return Ok(applied);
             }
             // The Move to picker lists these folders first.
-            if !out.is_empty() {
+            if !applied.actions.is_empty() {
                 repo::folders::mark_moved_to(tx, target, now_ms())?;
             }
-            if !message_only || !thread_in_inbox(tx, thread_id)? {
+            let whole = !message_only && applied.refused.is_empty();
+            if whole || !thread_in_inbox(tx, thread_id)? {
                 repo::reply_reminders::clear_thread(tx, thread_id, true)?;
             }
         }
@@ -18865,6 +19038,12 @@ fn apply_thread_action_keeping(
                 if *f == Some(target) {
                     continue;
                 }
+                if !target_folder.mail_rights.add {
+                    if !folder_ids(tx, *id)?.contains(&target) {
+                        applied.refused.push(*id);
+                    }
+                    continue;
+                }
                 let added = tx.execute(
                     "INSERT OR IGNORE INTO message_folders (message_id, folder_id)
                      VALUES (?1, ?2)",
@@ -18880,10 +19059,10 @@ fn apply_thread_action_keeping(
                         &scoped(serde_json::json!({ "targetFolderId": target })),
                         None,
                     )?;
-                    out.push((aid, account_id));
+                    applied.actions.push((aid, account_id));
                 }
             }
-            if !out.is_empty() {
+            if !applied.actions.is_empty() {
                 repo::folders::mark_moved_to(tx, target, now_ms())?;
             }
         }
@@ -18902,7 +19081,7 @@ fn apply_thread_action_keeping(
                 &serde_json::json!({ "wakeAt": wake_at }),
                 None,
             )?;
-            out.push((aid, account_id));
+            applied.actions.push((aid, account_id));
         }
         ActionKind::Unsnooze => {
             repo::snoozes::clear(tx, thread_id)?;
@@ -18915,7 +19094,7 @@ fn apply_thread_action_keeping(
                 &serde_json::json!({}),
                 None,
             )?;
-            out.push((aid, account_id));
+            applied.actions.push((aid, account_id));
         }
         ActionKind::AddLabel | ActionKind::RemoveLabel => {
             let label_id = params
@@ -18934,15 +19113,22 @@ fn apply_thread_action_keeping(
             let add = kind == ActionKind::AddLabel;
             let payload =
                 scoped(serde_json::json!({ "labelId": label_id, "keyword": label.keyword }));
+            // Auto labels are local-only: mutate membership but never push
+            // their keyword to IMAP (server reconcile also skips them).
+            let on_server = !label.is_auto && label.owner_account_id.is_some();
             for (id, ..) in &msgs {
+                if on_server && !repo::rights::can_set_keywords(tx, *id)? {
+                    if repo::labels::is_on_message(tx, *id, label_id)? != add {
+                        applied.refused.push(*id);
+                    }
+                    continue;
+                }
                 if add {
                     repo::labels::add_to_message(tx, *id, label_id)?;
                 } else {
                     repo::labels::remove_from_message(tx, *id, label_id)?;
                 }
-                // Auto labels are local-only: mutate membership but never push
-                // their keyword to IMAP (server reconcile also skips them).
-                if label.is_auto || label.owner_account_id.is_none() {
+                if !on_server {
                     continue;
                 }
                 let aid = repo::actions::enqueue(
@@ -18954,7 +19140,7 @@ fn apply_thread_action_keeping(
                     &payload,
                     None,
                 )?;
-                out.push((aid, account_id));
+                applied.actions.push((aid, account_id));
             }
         }
         ActionKind::Send => {
@@ -18963,12 +19149,16 @@ fn apply_thread_action_keeping(
     }
 
     repo::threads::recompute(tx, thread_id)?;
-    Ok(Applied { actions: out, kept })
+    Ok(applied)
 }
 
 #[cfg(test)]
 #[path = "bulk_action_tests.rs"]
 mod bulk_action_tests;
+
+#[cfg(test)]
+#[path = "mail_rights_tests.rs"]
+mod mail_rights_tests;
 
 #[cfg(test)]
 #[path = "saved_search_tests.rs"]
@@ -20044,7 +20234,8 @@ mod move_action_validation_tests {
             ActionKind::DeletePermanently,
             None,
         )
-        .unwrap();
+        .unwrap()
+        .actions;
         assert_eq!(actions.len(), 1);
         let action = repo::actions::get(&conn, actions[0].0).unwrap().unwrap();
         assert_eq!(action.message_id, Some(trash_id));
@@ -20060,6 +20251,7 @@ mod move_action_validation_tests {
                 None
             )
             .unwrap()
+            .actions
             .is_empty()
         );
     }
@@ -20101,7 +20293,8 @@ mod move_action_validation_tests {
             ActionKind::Archive,
             None,
         )
-        .unwrap();
+        .unwrap()
+        .actions;
         assert_eq!(actions.len(), 1);
         let action = repo::actions::get(&conn, actions[0].0).unwrap().unwrap();
         assert_eq!(action.message_id, Some(first));
@@ -20168,8 +20361,8 @@ mod move_action_validation_tests {
         )
         .unwrap();
         let one_by_one = |conn: &mut rusqlite::Connection, kind| {
-            let actions = apply_thread_action(conn, thread_id, None, kind, None).unwrap();
-            let actions = actions.iter().map(|(id, _)| {
+            let applied = apply_thread_action(conn, thread_id, None, kind, None).unwrap();
+            let actions = applied.actions.iter().map(|(id, _)| {
                 let action = repo::actions::get(conn, *id).unwrap().unwrap();
                 action.payload["messageOnly"] == true
             });
@@ -20219,7 +20412,8 @@ mod move_action_validation_tests {
         // itself.
         let actions =
             apply_thread_action(&mut conn, thread_id, Some(&[first]), ActionKind::Star, None)
-                .unwrap();
+                .unwrap()
+                .actions;
         assert_eq!(actions.len(), 1);
         let starred = |id| {
             conn.query_row(
@@ -20268,7 +20462,9 @@ mod move_action_validation_tests {
             )
             .unwrap();
 
-            let actions = apply_thread_action(&mut conn, thread_id, None, kind, None).unwrap();
+            let actions = apply_thread_action(&mut conn, thread_id, None, kind, None)
+                .unwrap()
+                .actions;
 
             assert_eq!(actions.len(), 1);
             let row = repo::messages::get_row(&conn, message_id).unwrap().unwrap();
@@ -20344,6 +20540,7 @@ mod move_action_validation_tests {
                 }),
             )
             .unwrap()
+            .actions
             .len()
         };
         let moved_to_at = |conn: &rusqlite::Connection, folder_id: i64| {
@@ -20432,7 +20629,8 @@ mod move_action_validation_tests {
                 ..Default::default()
             }),
         )
-        .unwrap();
+        .unwrap()
+        .actions;
 
         assert!(actions.is_empty());
         assert_eq!(
@@ -20455,19 +20653,22 @@ mod move_action_validation_tests {
 }
 
 /// Inverse of an action: cancel if pending, revert the local mutation, and
-/// enqueue a compensating remote action when the original already ran.
-/// Returns the affected thread id.
+/// enqueue a compensating remote action when the original already ran. False,
+/// with nothing changed, when the folders don't let the mail go back.
 fn revert_action(
     conn: &mut rusqlite::Connection,
     action: &repo::actions::PendingAction,
-) -> Result<Option<i64>> {
+) -> Result<bool> {
     let tx = conn.transaction()?;
-    revert_action_in(&tx, action)?;
+    match revert_action_in(&tx, action) {
+        Err(CoreError::NotAllowed(_)) => return Ok(false),
+        reverted => reverted?,
+    }
     if let Some(thread_id) = action.thread_id {
         repo::threads::recompute(&tx, thread_id)?;
     }
     tx.commit()?;
-    Ok(action.thread_id)
+    Ok(true)
 }
 
 /// What taking actions back did.
@@ -20475,6 +20676,8 @@ fn revert_action(
 struct Reverted {
     /// Any of them could be.
     any: bool,
+    /// The folders of some keep the mail where it went.
+    kept: bool,
     /// Their conversations.
     threads: Vec<i64>,
     /// The messages that left Spam, and those that went back there.
@@ -20484,8 +20687,8 @@ struct Reverted {
     failed: Option<CoreError>,
 }
 
-/// Take back each of `ids` by itself in one transaction, but sends and those
-/// already undone or failed.
+/// Take back each of `ids` by itself in one transaction, but sends, those
+/// already undone or failed, and those whose mail its folders keep.
 fn revert_actions(conn: &mut rusqlite::Connection, ids: &[i64]) -> Result<Reverted> {
     let tx = conn.transaction()?;
     let mut reverted = Reverted::default();
@@ -20499,9 +20702,16 @@ fn revert_actions(conn: &mut rusqlite::Connection, ids: &[i64]) -> Result<Revert
         {
             continue;
         }
-        if let Err(error) = by_itself(&tx, || revert_action_in(&tx, &action))? {
-            reverted.failed.get_or_insert(error);
-            continue;
+        match by_itself(&tx, || revert_action_in(&tx, &action))? {
+            Ok(()) => {}
+            Err(CoreError::NotAllowed(_)) => {
+                reverted.kept = true;
+                continue;
+            }
+            Err(error) => {
+                reverted.failed.get_or_insert(error);
+                continue;
+            }
         }
         reverted.any = true;
         threads.extend(action.thread_id);
@@ -20520,7 +20730,8 @@ fn revert_actions(conn: &mut rusqlite::Connection, ids: &[i64]) -> Result<Revert
 }
 
 /// [`revert_action`] in a transaction the caller commits, once it has
-/// recomputed the action's conversation.
+/// recomputed the action's conversation. When it fails, the caller takes back
+/// what it did, so that an action it cancelled still goes out.
 fn revert_action_in(
     tx: &rusqlite::Transaction,
     action: &repo::actions::PendingAction,
@@ -20614,6 +20825,10 @@ fn revert_action_in(
                             )?;
                         }
                     } else {
+                        let filed = folder_ids(tx, mid)?;
+                        if !repo::rights::can_refile(tx, mid, &filed, &before)? {
+                            return Err(CoreError::NotAllowed(ActionKind::Move));
+                        }
                         // Remote moved; move it back. The message's UID there
                         // is known once that mailbox has synced, and the move
                         // looks it up otherwise.
@@ -20626,7 +20841,7 @@ fn revert_action_in(
                             "targetFolderId": src,
                         }));
                         if protocol == MailProtocol::Jmap {
-                            payload["srcFolderIds"] = folder_ids(tx, mid)?.into();
+                            payload["srcFolderIds"] = filed.into();
                             payload["targetFolderIds"] = before.clone().into();
                         }
                         repo::messages::set_uid_and_folder(tx, mid, src, None)?;
@@ -22165,6 +22380,26 @@ mod read_receipt_answer_tests {
                 .unwrap();
             assert!(detail.receipt_request.is_none(), "message {id}");
         }
+    }
+
+    #[tokio::test]
+    async fn mail_that_cannot_be_marked_as_answered_asks_for_nothing() {
+        let (_temp, core) = core_with_identity().await;
+        let asked = core
+            .db
+            .write(|conn| {
+                let id = seed_request(conn, "ana@example.com", false);
+                let mut asked = Vec::new();
+                for may_mark in [true, false] {
+                    conn.execute("UPDATE folders SET can_set_keywords = ?1", [may_mark])?;
+                    let detail = repo::messages::detail(conn, id)?;
+                    asked.push(detail.receipt_request.is_some());
+                }
+                Ok(asked)
+            })
+            .await
+            .unwrap();
+        assert_eq!(asked, [true, false]);
     }
 
     #[tokio::test]
@@ -23977,12 +24212,15 @@ mod move_undo_tests {
             )
         };
 
-        let queued = copy(&mut conn, 2).unwrap();
+        let queued = copy(&mut conn, 2).unwrap().actions;
         assert_eq!(queued.len(), 1);
         assert_eq!(mailboxes(&conn, message_id), [1, 2]);
         let row = repo::messages::get_row(&conn, message_id).unwrap().unwrap();
         assert_eq!(row.folder_id, Some(1), "the message stays where it was");
-        assert_eq!(copy(&mut conn, 2).unwrap().len(), 0, "already there");
+        assert!(
+            copy(&mut conn, 2).unwrap().actions.is_empty(),
+            "already there"
+        );
 
         // The server refusing the copy takes it back.
         let action = repo::actions::get(&conn, queued[0].0).unwrap().unwrap();

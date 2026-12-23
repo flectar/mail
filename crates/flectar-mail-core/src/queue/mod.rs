@@ -17,9 +17,9 @@ pub(crate) mod batch;
 mod exchange_changes;
 mod imap_changes;
 
-const MAX_ATTEMPTS: i64 = 8;
+pub(crate) const MAX_ATTEMPTS: i64 = 8;
 const MAX_ACTIONS_PER_SLICE: i64 = 20;
-const MAX_SLICE_DURATION: Duration = Duration::from_secs(2);
+pub(crate) const MAX_SLICE_DURATION: Duration = Duration::from_secs(2);
 const OFFLINE_SEND_RETRY_DELAY: Duration = Duration::from_secs(30);
 /// How long an action waits when the server asked to slow down without
 /// saying for how long. The account's own backoff decides when it asks again.
@@ -357,7 +357,7 @@ async fn execute_actions(
 
 /// How many milliseconds action `id` waits after `attempts` tries: each time
 /// twice as long, and a little apart from others.
-fn retry_delay(attempts: i64, id: i64) -> i64 {
+pub(crate) fn retry_delay(attempts: i64, id: i64) -> i64 {
     (1 << attempts.min(8)) * 1000 + (id % 997)
 }
 

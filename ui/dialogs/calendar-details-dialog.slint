@@ -506,7 +506,8 @@ export component CalendarDetailsDialog inherits Rectangle {
                 text: root.provider == "gmail" ? @tr("Gmail")
                     : root.provider == "microsoft" ? @tr("Outlook")
                     : root.provider == "local" ? @tr("Local")
-                    : root.provider == "jmap" ? @tr("JMAP") : @tr("CalDAV");
+                    : root.provider == "jmap" ? @tr("JMAP")
+                    : root.provider == "exchange" ? @tr("Exchange") : @tr("CalDAV");
                 tone: "solid";
             }
         }

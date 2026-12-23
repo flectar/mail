@@ -22,6 +22,7 @@ use crate::models::{
     AccountConfig, AccountSettings, Address, AuthKind, AutoReply, LabelListVisibility, MailHistory,
     Provider, ServerSearchCursor, now_ms, roles,
 };
+use crate::waiting::large_step;
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use futures::{StreamExt, stream};
 use reqwest::{Client, Method, StatusCode, header::CONTENT_TYPE};
@@ -2528,12 +2529,12 @@ async fn store_resources(
                 if let Some(existing) = &existing
                     && repo::actions::has_pending_remote_creation(&tx, existing.id)?
                 {
-                    tx.execute(
+                    tx.prepare_cached(
                         "UPDATE messages
                          SET gmail_sync_generation = COALESCE(?2, gmail_sync_generation)
                          WHERE id = ?1",
-                        params![existing.id, generation],
-                    )?;
+                    )?
+                    .execute(params![existing.id, generation])?;
                     continue;
                 }
                 let thread_id =
@@ -2586,7 +2587,7 @@ async fn store_resources(
                     }
                     // The files read with a body say exactly whether it
                     // carries any, and a Gmail message never changes.
-                    tx.execute(
+                    tx.prepare_cached(
                         "UPDATE messages SET
                              thread_id = ?2, folder_id = ?3, uid = NULL,
                              gm_thrid = ?4, subject = ?5, from_name = ?6,
@@ -2602,40 +2603,40 @@ async fn store_resources(
                              gmail_sync_generation = COALESCE(?25, gmail_sync_generation),
                              list_id = ?26, reply_to = ?27
                          WHERE id = ?1",
-                        params![
-                            existing.id,
-                            thread_id,
-                            home,
-                            resource.thread_id,
-                            resource.headers.subject,
-                            resource
-                                .headers
-                                .from
-                                .as_ref()
-                                .and_then(|a| a.name.as_deref()),
-                            resource.headers.from.as_ref().map(|a| a.email.as_str()),
-                            serde_json::to_string(&resource.headers.to)?,
-                            serde_json::to_string(&resource.headers.cc)?,
-                            serde_json::to_string(&resource.headers.bcc)?,
-                            date,
-                            resource.internal_date,
-                            is_read as i64,
-                            is_starred as i64,
-                            is_draft as i64,
-                            is_outgoing as i64,
-                            resource.headers.is_automated as i64,
-                            resource.has_attachments as i64,
-                            resource.size,
-                            resource.snippet,
-                            resource.headers.list_unsubscribe,
-                            resource.headers.list_unsubscribe_post,
-                            resource.headers.via,
-                            sender_verification.as_str(),
-                            generation,
-                            resource.headers.list_id,
-                            repo::messages::addresses_or_null(&resource.headers.reply_to)?,
-                        ],
-                    )?;
+                    )?
+                    .execute(params![
+                        existing.id,
+                        thread_id,
+                        home,
+                        resource.thread_id,
+                        resource.headers.subject,
+                        resource
+                            .headers
+                            .from
+                            .as_ref()
+                            .and_then(|a| a.name.as_deref()),
+                        resource.headers.from.as_ref().map(|a| a.email.as_str()),
+                        serde_json::to_string(&resource.headers.to)?,
+                        serde_json::to_string(&resource.headers.cc)?,
+                        serde_json::to_string(&resource.headers.bcc)?,
+                        date,
+                        resource.internal_date,
+                        is_read as i64,
+                        is_starred as i64,
+                        is_draft as i64,
+                        is_outgoing as i64,
+                        resource.headers.is_automated as i64,
+                        resource.has_attachments as i64,
+                        resource.size,
+                        resource.snippet,
+                        resource.headers.list_unsubscribe,
+                        resource.headers.list_unsubscribe_post,
+                        resource.headers.via,
+                        sender_verification.as_str(),
+                        generation,
+                        resource.headers.list_id,
+                        repo::messages::addresses_or_null(&resource.headers.reply_to)?,
+                    ])?;
                     // A draft changed in another app has a new Gmail message
                     // id, thus this is still the draft as it was uploaded.
                     if is_draft {
@@ -2680,10 +2681,10 @@ async fn store_resources(
                         importance: resource.headers.importance,
                     };
                     let id = repo::messages::insert(&tx, &message, thread_id)?;
-                    tx.execute(
+                    tx.prepare_cached(
                         "UPDATE messages SET gmail_sync_generation = ?2 WHERE id = ?1",
-                        params![id, generation],
-                    )?;
+                    )?
+                    .execute(params![id, generation])?;
                     id
                 };
 
@@ -5661,7 +5662,7 @@ async fn run_actor(
         set_state(&ctx, account_id, "syncing").await;
         let settings = settings_rx.borrow_and_update().clone();
         let mail_history = settings.mail_history;
-        let result = async {
+        let result = large_step(async {
             // Provider definitions must exist before replaying actions. This is
             // important on a new account where the user can compose before the
             // first metadata page creates Sent, Drafts and All Mail locally.
@@ -5703,7 +5704,7 @@ async fn run_actor(
                 tracing::warn!(account_id, %error, "Gmail Inbox count failed");
             }
             Ok::<_, CoreError>((actions_remaining, reached))
-        }
+        })
         .await;
         // Sender identities and automatic replies refresh on the first pass
         // and on each explicit sync. A pass that could not reach Google, or
@@ -5908,7 +5909,7 @@ async fn run_reader(ctx: SyncCtx, config: AccountConfig, mut rx: mpsc::Receiver<
     while let Some(command) = rx.recv().await {
         match command {
             PriorityFetchCmd::Attachment { .. } | PriorityFetchCmd::Search { .. } => {
-                answer_reader_command(&ctx, &config, &api, command).await;
+                large_step(answer_reader_command(&ctx, &config, &api, command)).await;
             }
             PriorityFetchCmd::Body(first_message_id) => {
                 let mut message_ids = vec![first_message_id];
@@ -5923,12 +5924,15 @@ async fn run_reader(ctx: SyncCtx, config: AccountConfig, mut rx: mpsc::Receiver<
                 // Attachment and search responses must never be stranded
                 // behind hydration.
                 for command in deferred {
-                    answer_reader_command(&ctx, &config, &api, command).await;
+                    large_step(answer_reader_command(&ctx, &config, &api, command)).await;
                 }
                 let (ctx, config, api) = (&ctx, &config, &api);
-                read_bodies(ctx, account_id, message_ids, |thread_id| async move {
-                    hydrate_thread(ctx, config, api, &thread_id).await
-                })
+                large_step(read_bodies(
+                    ctx,
+                    account_id,
+                    message_ids,
+                    |thread_id| async move { hydrate_thread(ctx, config, api, &thread_id).await },
+                ))
                 .await;
             }
         }

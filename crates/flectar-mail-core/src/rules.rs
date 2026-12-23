@@ -425,11 +425,8 @@ struct Waiting {
 
 fn waiting(conn: &Connection, message_id: i64) -> Result<Option<Waiting>> {
     let json: Option<String> = conn
-        .query_row(
-            "SELECT rules_waiting FROM messages WHERE id = ?1",
-            [message_id],
-            |row| row.get(0),
-        )
+        .prepare_cached("SELECT rules_waiting FROM messages WHERE id = ?1")?
+        .query_row([message_id], |row| row.get(0))
         .optional()?
         .flatten();
     Ok(json.and_then(|json| serde_json::from_str(&json).ok()))
@@ -721,8 +718,8 @@ fn inbox_facts(
 
 /// Take `action` on the message, as the user would on that one message, so
 /// the server follows and Undo works: the actions it queued. None when it
-/// can't be taken, such as a move to a folder that is gone, which leaves the
-/// message where it is.
+/// can't be taken, such as a move to a folder that is gone or that lets no
+/// mail in, which leaves the message where it is.
 fn apply(
     tx: &Transaction,
     thread_id: i64,
@@ -751,8 +748,20 @@ fn apply(
         RuleAction::ShowIn { .. } => unreachable!("shown in a tab above"),
     };
     match crate::apply_thread_action_in(tx, thread_id, Some(&[message_id]), kind, params.as_ref()) {
-        Ok(queued) => Ok(Some(
-            queued.into_iter().map(|(action_id, _)| action_id).collect(),
+        Ok(applied) if applied.nothing_allowed() => {
+            tracing::info!(
+                message_id,
+                action = kind.as_str(),
+                "a folder doesn't allow a rule's action"
+            );
+            Ok(None)
+        }
+        Ok(applied) => Ok(Some(
+            applied
+                .actions
+                .into_iter()
+                .map(|(action_id, _)| action_id)
+                .collect(),
         )),
         Err(error @ (CoreError::Db(_) | CoreError::Io(_))) => Err(error),
         Err(error) => {

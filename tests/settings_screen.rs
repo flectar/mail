@@ -5,7 +5,7 @@
 use flectar_mail::{
     AccountRow, AppWindow, CalendarDescription, CalendarEditorCalendars, CalendarEditorForm,
     CalendarEditorTarget, ComposerUi, EmailRow, InstalledFonts, MailListEntry, MailListNavigation,
-    MailNavigationTarget, MotionSettings, SearchChoice, TabRow, TabsUi,
+    MailNavigationTarget, MotionSettings, SearchChoice, SwipeSettings, TabRow, TabsUi,
 };
 use i_slint_core::accessibility::{AccessibilityAction, AccessibleStringProperty};
 use i_slint_core::item_tree::{ItemRc, ParentItemTraversalMode};
@@ -784,6 +784,55 @@ fn without_a_font_list_a_font_chosen_elsewhere_is_a_choice() {
     assert!(select_showing(&app, "Comic Sans MS").is_some());
     assert!(!shown(&app, "Installed font"));
     assert!(select_showing(&app, "Choose a font").is_none());
+    app.hide().unwrap();
+}
+
+/// Swipes work in the phone layout's list, so Settings has them there, and
+/// a search finds them there too.
+#[test]
+fn phones_choose_what_each_swipe_does() {
+    let (app, window) = window(390, 844);
+    app.on_settings_search_matches(|haystack, query| {
+        haystack
+            .to_lowercase()
+            .contains(&query.trim().to_lowercase())
+    });
+    let swipes = app.global::<SwipeSettings>();
+    swipes.set_left("snooze".into());
+    let chosen = Rc::new(RefCell::new(Vec::new()));
+    let log = chosen.clone();
+    swipes.on_choose(move |left, right| {
+        log.borrow_mut().push((left.to_string(), right.to_string()));
+    });
+    let draw = show(&window, &app);
+    app.set_settings_tab("General".into());
+    app.invoke_open_settings();
+    app.set_settings_general_tab(1);
+    draw();
+
+    // One further down the list than each side's own.
+    for value in ["Snooze", "Mark as read or unread"] {
+        let select = select_showing(&app, value).unwrap_or_else(|| panic!("no {value:?}"));
+        select.accessible_action(&AccessibilityAction::Default);
+        draw();
+        key(&app, Key::DownArrow);
+        key(&app, Key::Return);
+        draw();
+    }
+    let chosen = chosen.borrow();
+    let expected = [("spam", "toggle_read"), ("snooze", "toggle_star")];
+    assert_eq!(
+        *chosen,
+        expected.map(|(left, right)| (left.to_owned(), right.to_owned()))
+    );
+
+    search_settings(&app, "gesture");
+    draw();
+    assert!(shown(&app, "Swipe left"));
+    app.window().set_size(slint::PhysicalSize::new(1320, 800));
+    let draw = show(&window, &app);
+    draw();
+    assert!(!shown(&app, "Swipe left"));
     app.hide().unwrap();
 }
 

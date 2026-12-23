@@ -1147,6 +1147,9 @@ async fn pushed_mail_comes_in_without_a_check() {
     let (commands, rx) = mpsc::channel(8);
     let (_bodies, body_rx) = mpsc::channel(8);
     let mut events = fixture.ctx.bus.subscribe();
+    // The account's calendars come with its first pass. A stand-in for
+    // their task sees that, and keeps their requests out of these counts.
+    let mut calendars = fixture.ctx.calendars.watch(config.id).await;
     let tasks = spawn(
         fixture.ctx.clone(),
         config,
@@ -1169,6 +1172,9 @@ async fn pushed_mail_comes_in_without_a_check() {
     })
     .await
     .expect("two passes");
+    tokio::time::timeout(patience, calendars.recv())
+        .await
+        .expect("the calendars' first cycle");
     assert_eq!(mailbox.subscriptions().len(), 1);
     assert_eq!(mailbox.requests("SyncFolderHierarchy").len(), 2);
 

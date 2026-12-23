@@ -1,6 +1,6 @@
 //! Non-rendering email policies. Tokenization bounds work before recursive layout.
 use html5ever::tokenizer::{BufferQueue, TagKind, Token, TokenSink, TokenSinkResult, Tokenizer};
-use std::cell::RefCell;
+use std::{borrow::Cow, cell::RefCell};
 
 pub const MAX_HTML_BYTES: usize = 24 * 1024 * 1024;
 const MAX_TAGS: usize = 20_000;
@@ -423,39 +423,55 @@ fn contains_ascii_case_insensitive(value: &str, needle: &[u8]) -> bool {
         .windows(needle.len())
         .any(|window| window.eq_ignore_ascii_case(needle))
 }
-pub fn has_remote_images(html: &str) -> bool {
-    scan(
-        &html[..html.floor_char_boundary(html.len().min(MAX_HTML_BYTES))],
-        false,
-        false,
-    )
-    .remote
+/// A message's HTML, read once for all that has to be known about it before
+/// it is laid out.
+pub struct ScannedHtml<'a> {
+    html: &'a str,
+    scan: Scan,
 }
-pub fn bounded_html(html: &str) -> (String, Option<String>) {
-    if html.len() > MAX_HTML_BYTES {
-        return ("<p>This message is too large to render. Use the original source or plain text view.</p>".into(), Some("Message exceeds the HTML size limit.".into()));
+
+impl<'a> ScannedHtml<'a> {
+    pub fn new(html: &'a str) -> Self {
+        let read = &html[..html.floor_char_boundary(html.len().min(MAX_HTML_BYTES))];
+        Self {
+            html,
+            scan: scan(read, false, true),
+        }
     }
-    let s = scan(html, false, true);
-    if s.excessive {
-        return (
-            format!(
-                "<pre style='margin:16px;font-size:16px;white-space:pre-wrap;overflow-wrap:anywhere;color:#111;background:#fff'>{}</pre>",
-                escape(&readable_fallback(&s.text))
-            ),
-            Some(if s.truncated { "Message text exceeds the display limit. Full content is available in the original source." } else { "Complex message shown as plain text." }.into()),
-        );
+
+    /// Whether it asks for images or styles from the web, for the banner
+    /// that offers to load them. What loads is up to the network provider.
+    pub fn has_remote_images(&self) -> bool {
+        self.scan.remote
     }
-    (html.into(), None)
+
+    /// Its text, for when it can't be laid out.
+    pub fn text(&self) -> String {
+        readable_fallback(&self.scan.text)
+    }
+
+    /// What to lay out, and a notice if that isn't the message as it came.
+    pub fn bounded(&self) -> (Cow<'a, str>, Option<String>) {
+        if self.html.len() > MAX_HTML_BYTES {
+            return ("<p>This message is too large to render. Use the original source or plain text view.</p>".into(), Some("Message exceeds the HTML size limit.".into()));
+        }
+        if self.scan.excessive {
+            return (
+                format!(
+                    "<pre style='margin:16px;font-size:16px;white-space:pre-wrap;overflow-wrap:anywhere;color:#111;background:#fff'>{}</pre>",
+                    escape(&self.text())
+                )
+                .into(),
+                Some(if self.scan.truncated { "Message text exceeds the display limit. Full content is available in the original source." } else { "Complex message shown as plain text." }.into()),
+            );
+        }
+        (self.html.into(), None)
+    }
 }
+
+/// The text of `html`.
 pub fn fallback(html: &str) -> String {
-    readable_fallback(
-        &scan(
-            &html[..html.floor_char_boundary(html.len().min(MAX_HTML_BYTES))],
-            false,
-            true,
-        )
-        .text,
-    )
+    ScannedHtml::new(html).text()
 }
 
 pub fn export_html(html: &str, print: bool) -> String {
@@ -662,6 +678,12 @@ fn body_look(attributes: &[html5ever::Attribute]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn has_remote_images(html: &str) -> bool {
+        ScannedHtml::new(html).has_remote_images()
+    }
+    fn bounded_html(html: &str) -> (Cow<'_, str>, Option<String>) {
+        ScannedHtml::new(html).bounded()
+    }
     #[test]
     fn remote_checks_preserve_ascii_case_and_unicode_edges() {
         for value in [

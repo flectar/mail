@@ -1,0 +1,73 @@
+diff --git a/crates/i-slint-core/properties.rs b/crates/i-slint-core/properties.rs
+index 9f26c02f6..1d3e1f6b0 100644
+--- a/crates/i-slint-core/properties.rs
++++ b/crates/i-slint-core/properties.rs
+@@ -240,6 +240,15 @@ pub(crate) mod dependency_tracker {
+             }
+         }
+ 
++        /// Returns the binding of the first node of the list, which was appended last, if any
++        pub fn first(&self) -> Option<T>
++        where
++            T: Copy,
++        {
++            // Safety: the nodes of the list are valid
++            unsafe { self.0.get().as_ref().map(|node| node.binding) }
++        }
++
+         /// Returns the first node of the list, if any
+         pub fn take_head(&self) -> Option<T>
+         where
+@@ -542,13 +551,18 @@ impl BindingHolder {
+         property_that_will_notify: *mut DependencyListHead,
+         #[cfg(slint_debug_property)] _other_debug_name: &str,
+     ) {
++        // Safety: the property is valid
++        let dependents = unsafe { &*property_that_will_notify };
++        // The binding read the property before, and one node is enough to notify it.
++        if dependents.first() == Some(self_ptr) {
++            return;
++        }
+         let node = DependencyNode::new(self_ptr);
+         // Safety: self_ptr is valid and pinned
+         let dep_nodes = unsafe { &mut *(*self_ptr).dep_nodes.get() };
+         let node = current_binding_storage::with_pool(|pool| dep_nodes.push_front_from(pool, node));
+         debug_assert!(*node.binding() == self_ptr, "the pool has the nodes of another binding");
+-        // Safety: the property is valid, and so is the node, which is pinned in `dep_nodes`
+-        unsafe { DependencyListHead::append(&*property_that_will_notify, node) };
++        dependents.append(node);
+     }
+ 
+     /// Takes the nodes of the previous evaluation, for the next one to reuse.
+@@ -1728,6 +1742,31 @@ fn test_evaluating_again_reuses_nodes_and_drops_the_unread_ones() {
+     assert!(second.iter().all(|node| third.contains(node)));
+ }
+ 
++#[test]
++fn test_reading_a_property_again_adds_no_node() {
++    let tracker = Box::pin(<PropertyTracker>::default());
++    let a = Box::pin(Property::new(1));
++    let b = Box::pin(Property::new(2));
++    let evaluate = || {
++        tracker
++            .as_ref()
++            .evaluate(|| a.as_ref().get() + a.as_ref().get() + b.as_ref().get() + a.as_ref().get())
++    };
++    // Safety: nothing else accesses the list in this test.
++    let nodes = || unsafe { (*tracker.holder.dep_nodes.get()).iter() }.count();
++
++    assert_eq!(evaluate(), 5);
++    assert_eq!(nodes(), 2);
++
++    a.as_ref().set(2);
++    assert!(tracker.as_ref().is_dirty());
++    assert_eq!(evaluate(), 8);
++    assert_eq!(nodes(), 2);
++
++    b.as_ref().set(3);
++    assert!(tracker.as_ref().is_dirty());
++}
++
+ #[test]
+ fn test_properties_no_longer_read_dont_notify_while_evaluating() {
+     let notified = std::rc::Rc::new(Cell::new(0));

@@ -879,7 +879,8 @@ fn send_acknowledgement(
                 !calendar.read_only
             }
             CalendarConnectionKind::Jmap => reminders_changeable(conn, calendar)?,
-            CalendarConnectionKind::Google => false,
+            // Exchange calendars only read for now.
+            CalendarConnectionKind::Google | CalendarConnectionKind::Exchange => false,
         },
         None => false,
     };
@@ -1051,7 +1052,8 @@ fn alarms_of(
 /// its server keeps a number.
 fn most_reminders(kind: Option<CalendarConnectionKind>) -> Option<usize> {
     match kind? {
-        CalendarConnectionKind::Microsoft => Some(1),
+        // Exchange keeps one reminder for an event, whichever way it's read.
+        CalendarConnectionKind::Microsoft | CalendarConnectionKind::Exchange => Some(1),
         CalendarConnectionKind::Google => Some(MAX_DEFAULT_REMINDERS),
         CalendarConnectionKind::Generic | CalendarConnectionKind::Jmap => None,
     }

@@ -12,6 +12,7 @@ use crate::{
     models::{CardDavKind, Provider},
     net::proxy::Owner,
     oauth::tokens::TokenProvider,
+    waiting::large_step,
 };
 use tokio::sync::{mpsc, watch};
 
@@ -77,14 +78,14 @@ pub fn spawn(
             cycles.send_modify(|cycles| cycles.started += 1);
             let refresh_collections = crate::models::now_ms() - last_collection_refresh_ms
                 >= COLLECTION_REFRESH_SECS * 1_000;
-            let result = run_cycle(
+            let result = large_step(run_cycle(
                 &db,
                 &bus,
                 credentials.clone(),
                 &tokens,
                 account_id,
                 refresh_collections,
-            )
+            ))
             .await;
             if result.is_ok() && refresh_collections {
                 last_collection_refresh_ms = crate::models::now_ms();

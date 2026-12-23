@@ -412,8 +412,8 @@ impl Account {
             for id in conversations {
                 let thread = repo::threads::by_gm_thrid(&tx, 1, &id)?.unwrap();
                 let params = params.as_ref();
-                let actions = crate::apply_thread_action_in(&tx, thread, None, kind, params)?;
-                waiting.extend(actions.into_iter().map(|(action, _)| action));
+                let applied = crate::apply_thread_action_in(&tx, thread, None, kind, params)?;
+                waiting.extend(applied.actions.into_iter().map(|(action, _)| action));
             }
             tx.commit()?;
             Ok(waiting)
@@ -433,10 +433,11 @@ impl Account {
             let tx = conn.transaction()?;
             let message = repo::messages::by_gm_msgid(&tx, 1, &id)?.unwrap();
             let (thread, only) = (message.thread_id.unwrap(), [message.id]);
-            let actions =
+            let applied =
                 crate::apply_thread_action_in(&tx, thread, Some(&only), kind, params.as_ref())?;
             tx.commit()?;
-            Ok(actions.into_iter().map(|(action, _)| action).collect())
+            let actions = applied.actions.into_iter().map(|(action, _)| action);
+            Ok(actions.collect())
         })
         .await
     }

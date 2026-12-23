@@ -341,7 +341,6 @@ pub fn has_due_sends(conn: &Connection, account_id: i64, now: i64) -> Result<boo
     )?)
 }
 
-/// Earliest future not_before across pending actions (for the scheduler).
 /// Due CalDAV write actions (the calendar task's slice of the queue).
 pub fn due_calendar(
     conn: &Connection,
@@ -406,18 +405,6 @@ pub fn untried(conn: &Connection, ids: &[i64]) -> Result<usize> {
         }
     }
     Ok(untried)
-}
-
-pub fn next_due_at(conn: &Connection) -> Result<Option<i64>> {
-    Ok(conn
-        .query_row(
-            "SELECT MIN(not_before) FROM pending_actions
-             WHERE state = 'pending' AND not_before IS NOT NULL AND not_before < ?1",
-            params![HELD],
-            |r| r.get::<_, Option<i64>>(0),
-        )
-        .optional()?
-        .flatten())
 }
 
 /// Drafts waiting to be sent at a time the user chose, soonest first.
@@ -549,17 +536,15 @@ pub fn due_between(conn: &Connection, after: i64, until: i64) -> Result<bool> {
     )?)
 }
 
-pub fn next_mail_due_at(conn: &Connection) -> Result<Option<i64>> {
-    Ok(conn
-        .query_row(
-            "SELECT MIN(not_before) FROM pending_actions
-             WHERE state = 'pending' AND not_before IS NOT NULL AND not_before < ?1
-               AND kind NOT LIKE 'cal!_%' ESCAPE '!'",
-            params![HELD],
-            |r| r.get::<_, Option<i64>>(0),
-        )
-        .optional()?
-        .flatten())
+/// When the next timed action after `now` comes due. One that is [`HELD`]
+/// never does.
+pub fn next_due_after(conn: &Connection, now: i64) -> Result<Option<i64>> {
+    Ok(conn.query_row(
+        "SELECT MIN(not_before) FROM pending_actions
+         WHERE state = 'pending' AND not_before > ?1 AND not_before < ?2",
+        params![now, HELD],
+        |row| row.get(0),
+    )?)
 }
 
 pub fn next_send_due_at(conn: &Connection, account_id: i64) -> Result<Option<i64>> {
@@ -1395,7 +1380,8 @@ pub(crate) fn counts_settling_sql(account: &str) -> String {
                  WHERE a.account_id = {account} AND a.state IN ('pending', 'inflight')
                    AND a.kind IN ('mark_read', 'mark_unread', 'archive', 'unarchive', 'trash',
                                   'delete_permanently', 'spam', 'not_spam', 'move', 'copy',
-                                  'empty_trash', 'remove_transferred', 'mark_folder_read'))"
+                                  'empty_trash', 'remove_transferred', 'mark_folder_read',
+                                  'delete_draft'))"
     )
 }
 
@@ -1424,24 +1410,25 @@ pub fn waiting_on(conn: &Connection, message_id: i64) -> Result<Vec<PendingActio
 }
 
 /// Is there any pending action referencing this message (local intent wins over remote flags)?
+/// Sync asks for each message it checks, so the statement stays prepared.
 pub fn has_pending_for_message(conn: &Connection, message_id: i64) -> Result<bool> {
     // Its own actions, or marking its whole folder read, still on the way:
     // through a UID, or, where the server has none, the mail received
     // before a time.
-    Ok(conn.query_row(
-        "SELECT EXISTS (
-             SELECT 1 FROM pending_actions
-             WHERE message_id = ?1 AND state IN ('pending','inflight'))
-         OR EXISTS (
-             SELECT 1 FROM pending_actions a JOIN messages m ON m.id = ?1
-             WHERE a.kind = 'mark_folder_read' AND a.state IN ('pending','inflight')
-               AND a.account_id = m.account_id
-               AND json_extract(a.payload, '$.folderId') = m.folder_id
-               AND (m.uid <= json_extract(a.payload, '$.throughUid')
-                    OR COALESCE(m.internal_date, m.date) < json_extract(a.payload, '$.before')))",
-        params![message_id],
-        |r| r.get(0),
-    )?)
+    Ok(conn
+        .prepare_cached(
+            "SELECT EXISTS (
+                 SELECT 1 FROM pending_actions
+                 WHERE message_id = ?1 AND state IN ('pending','inflight'))
+             OR EXISTS (
+                 SELECT 1 FROM pending_actions a JOIN messages m ON m.id = ?1
+                 WHERE a.kind = 'mark_folder_read' AND a.state IN ('pending','inflight')
+                   AND a.account_id = m.account_id
+                   AND json_extract(a.payload, '$.folderId') = m.folder_id
+                   AND (m.uid <= json_extract(a.payload, '$.throughUid')
+                        OR COALESCE(m.internal_date, m.date) < json_extract(a.payload, '$.before')))",
+        )?
+        .query_row(params![message_id], |r| r.get(0))?)
 }
 
 /// Whether the draft's latest edit still waits to reach the mail server.
@@ -1541,31 +1528,42 @@ pub fn wait_for_moves(conn: &Connection, deletion: &PendingAction) -> Result<boo
     Ok(true)
 }
 
-/// The mail that `deletion` leaves alone, each message with its JMAP id: what
+/// The mail that `deletions` leave alone, each message with its JMAP id: what
 /// was moved or copied since, or put back since by an undo or by the server's
 /// refusal, and what is on its way to another account.
 pub fn filed_since(
     conn: &Connection,
-    deletion: &PendingAction,
+    deletions: &[PendingAction],
 ) -> Result<HashMap<i64, Option<String>>> {
-    // The clean-up can queue thousands, each for one message.
-    let (of, id) = match deletion.message_id {
-        Some(message_id) => ("message_id", message_id),
-        None => ("account_id", deletion.account_id),
+    let mut filed = HashMap::new();
+    let mut note = |sql: &str, params: &[&dyn rusqlite::ToSql]| -> Result<()> {
+        let mut stmt = conn.prepare_cached(&format!(
+            "SELECT id, jmap_id FROM messages WHERE id IN ({sql})"
+        ))?;
+        for row in stmt.query_map(params, |row| Ok((row.get(0)?, row.get(1)?)))? {
+            let (id, jmap_id) = row?;
+            filed.insert(id, jmap_id);
+        }
+        Ok(())
     };
-    let mut stmt = conn.prepare_cached(&format!(
-        "SELECT m.id, m.jmap_id FROM messages m WHERE m.id IN (
-           SELECT message_id FROM pending_actions
-           WHERE {of} = ?1 AND {FILES_MAIL}
-             AND (state IN ('pending','inflight') OR (state = 'done' AND id > ?2)
-                  OR (state IN ('failed','cancelled') AND finished_at >= ?3))
-           UNION ALL SELECT source_message_id FROM mail_transfers)"
-    ))?;
-    Ok(stmt
-        .query_map(params![id, deletion.id, deletion.created_at], |row| {
-            Ok((row.get(0)?, row.get(1)?))
-        })?
-        .collect::<rusqlite::Result<_>>()?)
+    for deletion in deletions {
+        // The clean-up can queue thousands, each for one message.
+        let (of, id) = match deletion.message_id {
+            Some(message_id) => ("message_id", message_id),
+            None => ("account_id", deletion.account_id),
+        };
+        note(
+            &format!(
+                "SELECT message_id FROM pending_actions
+                 WHERE {of} = ?1 AND {FILES_MAIL}
+                   AND (state IN ('pending','inflight') OR (state = 'done' AND id > ?2)
+                        OR (state IN ('failed','cancelled') AND finished_at >= ?3))"
+            ),
+            params![id, deletion.id, deletion.created_at],
+        )?;
+    }
+    note("SELECT source_message_id FROM mail_transfers", &[])?;
+    Ok(filed)
 }
 
 /// The folders of a JMAP message that its queued moves and copies decide on:

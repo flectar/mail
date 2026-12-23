@@ -4,15 +4,16 @@
 
 use super::*;
 
-const INBOX: &str = "inbox-remote";
-const ARCHIVE: &str = "archive-remote";
+pub(super) const INBOX: &str = "inbox-remote";
+pub(super) const ARCHIVE: &str = "archive-remote";
 const SPAM: &str = "spam-remote";
-const TRASH: &str = "trash-remote";
-const PROJECT: &str = "project-remote";
+pub(super) const TRASH: &str = "trash-remote";
+pub(super) const PROJECT: &str = "project-remote";
 const RECEIPTS: &str = "receipts-remote";
 
-/// A synced account whose `server` has each Email in the mailboxes given.
-async fn filed(
+/// A synced account whose `server` has each Email in the mailboxes given,
+/// which are its own or the ones below.
+pub(super) async fn filed(
     server: MockJmap,
     mail: &[(&str, &[&str])],
 ) -> (tempfile::TempDir, SyncCtx, AccountConfig, Mock) {
@@ -26,19 +27,21 @@ async fn filed(
         .iter()
         .map(|email| (email["id"].as_str().unwrap().to_owned(), place(email)))
         .collect();
+    let mut mailboxes = vec![
+        mailbox(INBOX, "Inbox", Some("inbox")),
+        mailbox(ARCHIVE, "Archive", Some("archive")),
+        mailbox(SPAM, "Spam", Some("junk")),
+        mailbox(TRASH, "Trash", Some("trash")),
+        mailbox(PROJECT, "Project", None),
+        mailbox(RECEIPTS, "Receipts", None),
+    ];
+    mailboxes.extend(server.mailboxes.iter().cloned());
     let mock = MockJmap {
-        mailboxes: vec![
-            mailbox(INBOX, "Inbox", Some("inbox")),
-            mailbox(ARCHIVE, "Archive", Some("archive")),
-            mailbox(SPAM, "Spam", Some("junk")),
-            mailbox(TRASH, "Trash", Some("trash")),
-            mailbox(PROJECT, "Project", None),
-            mailbox(RECEIPTS, "Receipts", None),
-        ],
+        mailboxes,
         emails,
         places: Arc::new(std::sync::Mutex::new(places)),
         mail_log: Some(Arc::default()),
-        max_objects_in_get: 10,
+        max_objects_in_get: server.max_objects_in_get.max(10),
         ..server
     }
     .start()
@@ -79,7 +82,7 @@ pub(super) async fn here(ctx: &SyncCtx, id: &str) -> Vec<String> {
 }
 
 /// The mailboxes the server has Email `id` in. None once it's destroyed.
-fn there(mock: &Mock, id: &str) -> Vec<String> {
+pub(super) fn there(mock: &Mock, id: &str) -> Vec<String> {
     let mut mailboxes: Vec<_> = mock.places.lock().unwrap()[id]["mailboxIds"]
         .as_object()
         .into_iter()
@@ -123,7 +126,8 @@ async fn try_act(
             let only = [message.id];
             let thread = message.thread_id.unwrap();
             let queued =
-                crate::apply_thread_action_in(&tx, thread, Some(&only), kind, Some(&params))?;
+                crate::apply_thread_action_in(&tx, thread, Some(&only), kind, Some(&params))?
+                    .actions;
             tx.commit()?;
             Ok(queued.first().map(|(action, _)| *action))
         })
@@ -152,7 +156,7 @@ async fn try_undo(ctx: &SyncCtx, id: i64) -> Option<i64> {
 }
 
 /// Do all that is due, in as many passes as it takes.
-async fn run_due(ctx: &SyncCtx, config: &AccountConfig, mock: &Mock) {
+pub(super) async fn run_due(ctx: &SyncCtx, config: &AccountConfig, mock: &Mock) {
     while execute_actions(ctx, config, &mock.connected).await.unwrap() {}
 }
 
@@ -718,10 +722,10 @@ async fn a_deletion_leaves_mail_that_is_moved_as_it_runs() {
     };
     let (ran, moved) = tokio::join!(execute_actions(&ctx, &config, &mock.connected), rescue);
     ran.unwrap();
-    assert_eq!(action(&ctx, emptied).await.0, "done");
-    assert_eq!(action(&ctx, moved).await.0, "pending");
-    assert_eq!(there(&mock, "rescued"), [TRASH]);
     run_due(&ctx, &config, &mock).await;
+    for id in [emptied, moved] {
+        assert_eq!(action(&ctx, id).await.0, "done");
+    }
     let after: [(&str, &[&str]); 3] = [("gone", &[]), ("rescued", &[INBOX]), ("leaving", &[TRASH])];
     for (id, after) in after {
         assert_eq!(there(&mock, id), after, "{id}, on the server");
