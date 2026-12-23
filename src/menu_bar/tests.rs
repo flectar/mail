@@ -370,6 +370,12 @@ fn the_composers_tools_show_what_the_text_has() {
     assert_eq!(checked("format:size:large"), Some(true));
     assert_eq!(checked("format:size:normal"), Some(false));
     assert_eq!(checked("format:heading:2"), Some(true));
+    // A paragraph follows its text until it is told otherwise.
+    assert_eq!(checked("format:align:auto"), Some(true));
+    assert_eq!(checked("format:direction:auto"), Some(true));
+    ui.set_active_direction("rtl".into());
+    assert_eq!(checked("format:direction:auto"), Some(false));
+    assert_eq!(checked("format:direction:rtl"), Some(true));
     // There is nothing to take an indent from, and no text to link.
     assert_eq!(checked("format:outdent"), None);
     assert_eq!(checked("format:link"), None);

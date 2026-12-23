@@ -206,6 +206,8 @@ css-inline = { version = "0.23", default-features = false }
 style = { package = "stylo", version = "=0.22.0" }
 style_traits = { package = "stylo_traits", version = "=0.22.0" }
 unicode-segmentation = "1.13"
+# Plain-text quote bars follow the first strong character at their own depth.
+unicode-bidi = { version = "0.3.18", default-features = false, features = ["hardcoded-data"] }
 # Web and email addresses in plain-text mail link (#544).
 linkify = "0.12"
 # Parley 0.12 includes the upstream emoji presentation fix.

@@ -2577,6 +2577,7 @@ dependencies = [
  "tokio-util",
  "tower",
  "tracing",
+ "unicode-bidi",
  "unicode-properties",
  "unicode-script",
  "unicode-segmentation",
@@ -2723,11 +2724,23 @@ version = "0.1.0"
 dependencies = [
  "anyrender",
  "anyrender_vello_cpu",
+ "base64 0.22.1",
  "blitz-dom",
  "blitz-html",
  "blitz-paint",
  "blitz-traits",
+ "cosmic-text",
+ "css-inline",
+ "cssparser",
+ "flectar-mail-core",
+ "html5ever",
  "image",
+ "keyboard-types",
+ "parley",
+ "sha2 0.10.9",
+ "unicode-bidi",
+ "unicode-segmentation",
+ "url",
 ]
 
 [[package]]

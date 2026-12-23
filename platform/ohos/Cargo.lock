@@ -2181,6 +2181,7 @@ dependencies = [
  "tokio-util",
  "tower",
  "tracing",
+ "unicode-bidi",
  "unicode-properties",
  "unicode-script",
  "unicode-segmentation",

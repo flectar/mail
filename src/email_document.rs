@@ -4,7 +4,7 @@ use std::{borrow::Cow, cell::RefCell};
 
 pub const MAX_HTML_BYTES: usize = 24 * 1024 * 1024;
 const MAX_TAGS: usize = 20_000;
-const MAX_DEPTH: usize = 96;
+pub(crate) const MAX_DEPTH: usize = 96;
 const MAX_TEXT_BYTES: usize = 1_000_000;
 
 pub fn escape(text: &str) -> String {
@@ -77,6 +77,26 @@ impl Scan {
         }
     }
 }
+fn void_element(name: &str) -> bool {
+    matches!(
+        name,
+        "area"
+            | "base"
+            | "br"
+            | "col"
+            | "embed"
+            | "hr"
+            | "img"
+            | "input"
+            | "link"
+            | "meta"
+            | "param"
+            | "source"
+            | "track"
+            | "wbr"
+    )
+}
+
 struct Sink(RefCell<Scan>);
 impl TokenSink for Sink {
     type Handle = ();
@@ -108,23 +128,7 @@ impl TokenSink for Sink {
                     }
                 } else {
                     s.count += 1;
-                    if !matches!(
-                        name.as_str(),
-                        "area"
-                            | "base"
-                            | "br"
-                            | "col"
-                            | "embed"
-                            | "hr"
-                            | "img"
-                            | "input"
-                            | "link"
-                            | "meta"
-                            | "param"
-                            | "source"
-                            | "track"
-                            | "wbr"
-                    ) {
+                    if !void_element(name.as_str()) {
                         if s.stack.len() <= MAX_DEPTH {
                             s.stack.push(name.clone());
                         } else {
@@ -505,17 +509,208 @@ pub fn export_html(html: &str, print: bool) -> String {
 /// Replies are built as the composer opens, so bigger ones skip that work.
 const MAX_INLINED_HTML_BYTES: usize = 2 * 1024 * 1024;
 
+/// One direction per blockquote, in opening order. A quote can start with
+/// blank lines or a deeper quote. Only its own first strong text sets the
+/// side of its bar. Scan once so deep nesting never re-reads a paragraph.
+pub(crate) fn quote_directions<'a>(
+    lines: impl Iterator<Item = (usize, &'a str)>,
+) -> Vec<unicode_bidi::Direction> {
+    use unicode_bidi::{Direction, get_base_direction};
+
+    let mut directions = Vec::new();
+    let mut open = Vec::new();
+    for (level, content) in lines {
+        open.truncate(level);
+        while open.len() < level {
+            open.push(directions.len());
+            directions.push(Direction::Mixed);
+        }
+        // get_base_direction returns Mixed while there is no strong character.
+        if let Some(&index) = open.last()
+            && directions[index] == Direction::Mixed
+        {
+            directions[index] = get_base_direction(content);
+        }
+    }
+    directions
+}
+
+/// Ends the quote levels deeper than `level`.
+pub(crate) fn close_quotes(html: &mut String, depth: &mut usize, level: usize) {
+    while *depth > level {
+        html.push_str("</blockquote>");
+        *depth -= 1;
+    }
+}
+
+/// Send physical sides as well as a direction for clients that only
+/// understand the older CSS margin, border and padding properties.
+pub(crate) fn open_quote(block: &mut String, rtl: bool) {
+    block.push_str(if rtl {
+        r#"<blockquote type="cite" dir="rtl" style="margin:0 .8ex 0 0;border-right:1px solid #ccc;padding-right:1ex">"#
+    } else {
+        r#"<blockquote type="cite" dir="ltr" style="margin:0 0 0 .8ex;border-left:1px solid #ccc;padding-left:1ex">"#
+    });
+}
+
+/// The quoted fragment and the side for the reply's outer citation rule.
+/// Keep `auto` in the HTML even though the rule needs a physical side.
+pub(crate) struct QuotedBody {
+    pub(crate) html: String,
+    pub(crate) rtl: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Direction {
+    Ltr,
+    Rtl,
+    Auto,
+}
+
+impl Direction {
+    fn attribute(attrs: &[html5ever::Attribute]) -> Option<Self> {
+        let value = &attrs.iter().find(|a| a.name.local.as_str() == "dir")?.value;
+        if value.eq_ignore_ascii_case("rtl") {
+            Some(Self::Rtl)
+        } else if value.eq_ignore_ascii_case("ltr") {
+            Some(Self::Ltr)
+        } else if value.eq_ignore_ascii_case("auto") {
+            Some(Self::Auto)
+        } else {
+            None
+        }
+    }
+
+    /// A declaration on this element wins over its dir attribute. Read
+    /// entire CSS declarations so a semicolon in a URL or string cannot
+    /// start a new one. Only the canonical HTML keywords leave this parser.
+    fn effective(attrs: &[html5ever::Attribute], parent: Option<Self>) -> Option<Self> {
+        let attribute = Self::attribute(attrs);
+        let hint = attribute.or(parent);
+        let Some(style) = attrs.iter().find(|a| a.name.local.as_str() == "style") else {
+            return hint;
+        };
+        // An explicitly directed body is excluded from html[dir=auto]'s
+        // text scan, even if its own CSS then inherits the result.
+        let inherited = match parent {
+            Some(Self::Auto) if attribute.is_some() => Self::Ltr,
+            _ => parent.unwrap_or(Self::Ltr),
+        };
+        let mut css = cssparser::Parser::new(&style.value);
+        let (mut value, mut important) = (hint, false);
+        while !css.is_exhausted() {
+            let declaration =
+                css.parse_until_after::<_, _, ()>(cssparser::Delimiter::Semicolon, |p| {
+                    p.expect_ident_matching("direction")?;
+                    p.expect_colon()?;
+                    let dir = match p.expect_ident()?.to_ascii_lowercase().as_str() {
+                        "ltr" | "initial" => Some(Self::Ltr),
+                        "rtl" => Some(Self::Rtl),
+                        "unset" | "inherit" | "revert" => Some(inherited),
+                        "revert-layer" => hint,
+                        _ => return Err(cssparser::ParseError::custom(())),
+                    };
+                    Ok((dir, p.try_parse(cssparser::parse_important).is_ok()))
+                });
+            if let Ok((dir, priority)) = declaration
+                && (priority || !important)
+            {
+                value = dir;
+                important = priority;
+            }
+        }
+        value
+    }
+}
+
+/// The removed document's direction and the side of the citation rule.
+/// A fragment may set the latter on its first block. Its siblings must
+/// still inherit the original document's default.
+#[derive(Default)]
+struct QuoteDirection {
+    root: Option<Direction>,
+    rule: Option<Direction>,
+    // Count levels inside the element whose dir=auto is being resolved.
+    // Only the outermost excluded subtree matters, even in very deep mail.
+    depth: usize,
+    excluded_at: Option<usize>,
+}
+
+impl QuoteDirection {
+    fn container(&mut self, attrs: &[html5ever::Attribute], parent: Option<Direction>) {
+        let root = Direction::effective(attrs, parent);
+        *self = Self {
+            root,
+            rule: root,
+            ..Self::default()
+        };
+    }
+
+    fn start(&mut self, name: &str, attrs: &[html5ever::Attribute]) {
+        if self.rule == Some(Direction::Auto) && !void_element(name) {
+            if self.excluded_at.is_none()
+                && (matches!(name, "bdi" | "textarea") || Direction::attribute(attrs).is_some())
+            {
+                self.excluded_at = Some(self.depth);
+            }
+            self.depth += 1;
+        } else if self.rule.is_none()
+            && matches!(
+                name,
+                "p" | "div" | "section" | "article" | "blockquote" | "table"
+            )
+        {
+            self.rule = Direction::effective(attrs, None);
+        }
+    }
+
+    fn end(&mut self) {
+        if self.rule != Some(Direction::Auto) {
+            return;
+        }
+        if self.depth == 0 {
+            // An auto fragment with no strong text ends here. A later
+            // sibling cannot determine the direction of the first block.
+            if self.root.is_none() {
+                self.rule = Some(Direction::Ltr);
+            }
+            return;
+        }
+        self.depth -= 1;
+        if self.excluded_at == Some(self.depth) {
+            self.excluded_at = None;
+        }
+    }
+
+    fn text(&mut self, text: &str) {
+        if self.rule == Some(Direction::Auto) && self.excluded_at.is_none() {
+            use unicode_bidi::{BidiClass, bidi_class};
+            if let Some(direction) = text.chars().find_map(|c| match bidi_class(c) {
+                BidiClass::L => Some(Direction::Ltr),
+                BidiClass::R | BidiClass::AL => Some(Direction::Rtl),
+                _ => None,
+            }) {
+                self.rule = Some(direction);
+            }
+        } else if self.rule.is_none() && !text.trim().is_empty() {
+            self.rule = Some(Direction::Ltr);
+        }
+    }
+}
+
 /// A message's body as it goes inside a reply or forward: what lies within
 /// `<body>`, without the head, style sheets, scripts or event handlers, which
 /// would otherwise restyle or act in the message quoting it. The sheets' rules
-/// stay on the elements they style, and the body's colors and fonts on a
+/// stay on the elements they style, and the body's direction, colors and fonts on a
 /// `<div>` around the rest, so the original keeps its look.
-pub fn quoted_body(html: &str) -> String {
+pub(crate) fn quoted_body(html: &str) -> QuotedBody {
+    #[derive(Default)]
     struct Quote {
         output: String,
         in_head: bool,
         skipped: Option<html5ever::LocalName>,
-        wrapped: bool,
+        look: String,
+        direction: QuoteDirection,
     }
     struct QuoteSink(RefCell<Quote>);
     impl TokenSink for QuoteSink {
@@ -533,6 +728,7 @@ pub fn quoted_body(html: &str) -> String {
                         } else if !quote.in_head
                             && !matches!(name, "html" | "body" | "meta" | "base" | "link")
                         {
+                            quote.direction.end();
                             quote.output.push_str("</");
                             quote.output.push_str(name);
                             quote.output.push('>');
@@ -546,20 +742,18 @@ pub fn quoted_body(html: &str) -> String {
                         );
                     }
                     match name {
+                        "html" => quote.direction.container(&tag.attrs, None),
                         "head" => quote.in_head = true,
                         "body" => {
                             quote.in_head = false;
-                            let look = body_look(&tag.attrs);
-                            if !look.is_empty() && !quote.wrapped {
-                                quote.wrapped = true;
-                                quote.output.push_str("<div style=\"");
-                                append_escaped(&mut quote.output, &look);
-                                quote.output.push_str("\">");
-                            }
+                            let parent = quote.direction.root;
+                            quote.direction.container(&tag.attrs, parent);
+                            quote.look = body_look(&tag.attrs);
                         }
-                        "html" | "meta" | "base" | "link" => {}
+                        "meta" | "base" | "link" => {}
                         _ if quote.in_head => {}
                         _ => {
+                            quote.direction.start(name, &tag.attrs);
                             quote.output.push('<');
                             quote.output.push_str(name);
                             for attribute in &tag.attrs {
@@ -578,6 +772,7 @@ pub fn quoted_body(html: &str) -> String {
                     }
                 }
                 Token::CharacterTokens(text) if quote.skipped.is_none() && !quote.in_head => {
+                    quote.direction.text(&text);
                     append_escaped(&mut quote.output, &text);
                 }
                 _ => {}
@@ -590,9 +785,7 @@ pub fn quoted_body(html: &str) -> String {
     let html = inlined.as_deref().unwrap_or(html);
     let sink = QuoteSink(RefCell::new(Quote {
         output: String::with_capacity(html.len()),
-        in_head: false,
-        skipped: None,
-        wrapped: false,
+        ..Default::default()
     }));
     let tokenizer = Tokenizer::new(sink, Default::default());
     let input = BufferQueue::default();
@@ -600,10 +793,29 @@ pub fn quoted_body(html: &str) -> String {
     let _ = tokenizer.feed(&input);
     tokenizer.end();
     let mut quote = tokenizer.sink.0.into_inner();
-    if quote.wrapped {
+    let rtl = quote.direction.rule == Some(Direction::Rtl);
+    let direction = quote.direction.root.or(rtl.then_some(Direction::Ltr));
+    if (direction.is_some() || !quote.look.is_empty()) && !quote.output.trim().is_empty() {
+        let mut wrapper = String::from("<div");
+        wrapper.push_str(match direction {
+            Some(Direction::Ltr) => r#" dir="ltr""#,
+            Some(Direction::Rtl) => r#" dir="rtl""#,
+            Some(Direction::Auto) => r#" dir="auto""#,
+            None => "",
+        });
+        if !quote.look.is_empty() {
+            wrapper.push_str(r#" style=""#);
+            append_escaped(&mut wrapper, &quote.look);
+            wrapper.push('"');
+        }
+        wrapper.push('>');
+        quote.output.insert_str(0, &wrapper);
         quote.output.push_str("</div>");
     }
-    quote.output
+    QuotedBody {
+        html: quote.output,
+        rtl,
+    }
 }
 
 /// `html` with its style sheets' rules copied onto the elements they match,
@@ -760,14 +972,93 @@ mod tests {
             Hello &amp; <b>welcome</b></p><style>.x{}</style><img src=\"data:image/png;base64,AA\" alt=\"a&quot;b\">\
             <script>alert(1)</script><br></body></html>";
         assert_eq!(
-            quoted_body(html),
+            quoted_body(html).html,
             "<p class=\"lead\" style=\"color:red\">Hello &amp; <b>welcome</b></p><img src=\"data:image/png;base64,AA\" alt=\"a&quot;b\"><br>"
         );
         assert_eq!(
-            quoted_body("<div>Fragment</div> text"),
+            quoted_body("<div>Fragment</div> text").html,
             "<div>Fragment</div> text"
         );
     }
+    #[test]
+    fn nested_quotes_keep_their_own_direction_until_the_level_closes() {
+        use unicode_bidi::Direction::{Ltr, Rtl};
+        let lines = [
+            (1, "123"),
+            (2, "Ada"),
+            (1, "موعد"),
+            (0, "Reply"),
+            (1, "Pat"),
+        ];
+        assert_eq!(quote_directions(lines.into_iter()), [Rtl, Ltr, Ltr]);
+        let mut depth = 2;
+        let mut html = String::new();
+        close_quotes(&mut html, &mut depth, 1);
+        assert_eq!(depth, 1);
+        assert_eq!(html, "</blockquote>");
+    }
+
+    #[test]
+    fn quote_direction_follows_the_removed_document_elements() {
+        for root in [
+            "<html dir=RTL><body>",
+            "<html dir=ltr><body dir=Rtl>",
+            "<html style='direction:rtl'><body dir=ltr style='direction:inherit'>",
+            "<html dir=rtl><body dir=ltr style='direction:revert'>",
+            "<body dir=rtl style='direction:revert-layer'>",
+            "<body dir=ltr style='DIRECTION:rtl!important;direction:ltr'>",
+            "<style>body{direction:rtl}</style><body dir=ltr>",
+            "<html dir=rtl>",
+        ] {
+            let body = quoted_body(&format!("{root}<p>123</p>"));
+            assert!(body.rtl, "{root}");
+            assert_eq!(body.html, r#"<div dir="rtl"><p>123</p></div>"#, "{root}");
+        }
+        for root in [
+            "<html dir=rtl><body dir=ltr>",
+            "<body dir=rtl style='direction:ltr'>",
+            "<html dir=rtl><body style='direction:initial'>",
+            "<body dir=rtl style='direction:revert'>",
+            "<html dir=auto><body dir=ltr style='direction:inherit'>",
+            r#"<body dir=ltr style='--foo:"x;direction:rtl;y";direction:rtl extra'>"#,
+        ] {
+            let body = quoted_body(&format!("{root}<p>שלום</p>"));
+            assert!(!body.rtl, "{root}");
+            assert_eq!(body.html, r#"<div dir="ltr"><p>שלום</p></div>"#, "{root}");
+        }
+        assert_eq!(
+            quoted_body("<body dir='rtl&quot; onclick=bad'>Hello").html,
+            "Hello"
+        );
+        assert!(quoted_body("<body dir=rtl>   ").html.trim().is_empty());
+    }
+
+    #[test]
+    fn an_automatic_quote_skips_direction_boundaries_and_retains_auto() {
+        let body = quoted_body(
+            "<html dir=auto><body style='color:red'>123 <bdi>ABC</bdi><textarea>A</textarea>\
+             <div dir=ltr><div>first</div>second</div><img dir=ltr><p>مرحبا</p>",
+        );
+        assert!(body.rtl);
+        assert!(
+            body.html
+                .starts_with(r#"<div dir="auto" style="color:red;">"#)
+        );
+        assert!(
+            body.html
+                .contains(r#"<div dir="ltr"><div>first</div>second</div>"#)
+        );
+        assert!(!quoted_body("<body dir=auto><p dir=rtl>שלום</p>123").rtl);
+        assert!(!quoted_body("<p dir=auto>123</p><p>שלום</p>").rtl);
+        assert!(quoted_body("<div dir=auto><p dir=ltr>abc</p><p>שלום</p></div>").rtl);
+        let fragment = quoted_body("<p dir=rtl>שלום</p><p>Bye</p>");
+        assert!(fragment.rtl);
+        assert_eq!(
+            fragment.html,
+            r#"<div dir="ltr"><p dir="rtl">שלום</p><p>Bye</p></div>"#
+        );
+    }
+
     #[test]
     fn quoted_outlook_paragraphs_keep_their_spacing_and_font() {
         // Outlook spaces paragraphs only through its style sheet.
@@ -777,7 +1068,7 @@ mod tests {
             <p class=\"MsoNormal\">Hi Maya,<o:p></o:p></p><p class=\"MsoNormal\"><o:p>&nbsp;</o:p></p>\
             </div></body></html>";
         assert_eq!(
-            quoted_body(html),
+            quoted_body(html).html,
             "<div class=\"WordSection1\"><p class=\"MsoNormal\" style=\"margin:0cm;font-size:11.0pt;\
             font-family:'Calibri',sans-serif\">Hi Maya,<o:p></o:p></p><p class=\"MsoNormal\" \
             style=\"margin:0cm;font-size:11.0pt;font-family:'Calibri',sans-serif\"><o:p>\u{a0}</o:p></p></div>"
@@ -789,13 +1080,13 @@ mod tests {
             height:100%}</style></head><body bgcolor=\"#000000\" text=\"red;position:fixed\" \
             style=\"margin:0;background-image:url(https://t.example/p.gif)\"><p>Dark</p></body></html>";
         assert_eq!(
-            quoted_body(html),
+            quoted_body(html).html,
             "<div style=\"background-color:#000000;background:#101820;color:#f0f0f0;font-family:Georgia;\">\
             <p>Dark</p></div>"
         );
         // A body with nothing but spacing gets no wrapper.
         assert_eq!(
-            quoted_body("<body style=\"margin:0\"><p>Light</p></body>"),
+            quoted_body("<body style=\"margin:0\"><p>Light</p></body>").html,
             "<p>Light</p>"
         );
     }
@@ -809,7 +1100,7 @@ mod tests {
             "<div>".repeat(depth),
             "</div>".repeat(depth)
         );
-        let quoted = quoted_body(&html);
+        let quoted = quoted_body(&html).html;
         assert!(quoted.contains("<p>Deep</p>"));
         assert!(!quoted.contains("color"));
     }
@@ -817,7 +1108,7 @@ mod tests {
     fn style_sheets_of_very_large_messages_are_left_out_of_quotes() {
         let mut html = "<style>p{color:red}</style><p>x</p>".to_owned();
         html.push_str(&"<br>".repeat(MAX_INLINED_HTML_BYTES / 4));
-        assert!(quoted_body(&html).starts_with("<p>x</p>"));
+        assert!(quoted_body(&html).html.starts_with("<p>x</p>"));
     }
     #[test]
     fn escaping_reserves_only_the_final_unicode_output() {
@@ -960,6 +1251,29 @@ mod tests {
         );
         assert!(bounded.len() < 250);
         assert!(fallback(&html).starts_with("Visible recovery"));
+    }
+
+    #[test]
+    fn browser_and_print_exports_retain_message_and_inline_directions() {
+        let html = "<html dir=rtl><body dir=ltr onload='unexpected()'>\
+                    <p dir=auto>موعد <bdi dir=ltr>Ada!</bdi></p>\
+                    <p dir=rtl>שלום</p><script>unexpected()</script></body></html>";
+        for print in [false, true] {
+            let exported = export_html(html, print);
+            assert!(!exported.contains("unexpected"));
+            assert!(exported.contains("img-src data:"));
+            assert_eq!(exported.contains("window.print()"), print);
+            let doc = blitz_html::HtmlDocument::from_html(&exported, Default::default());
+            for selector in [
+                "html[dir=rtl] > body[dir=ltr] > p[dir=auto] > bdi[dir=ltr]",
+                "body > p[dir=rtl]",
+            ] {
+                assert!(
+                    doc.query_selector(selector).unwrap().is_some(),
+                    "{exported}"
+                );
+            }
+        }
     }
 
     #[test]

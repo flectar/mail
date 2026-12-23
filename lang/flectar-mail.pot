@@ -6652,6 +6652,51 @@ msgstr ""
 msgid "{0}, dark {1}"
 msgstr ""
 
+#. Menu for the current paragraph in the message being written.
+#: ui/components/composer-actions.slint
+#: ui/menu-bar.slint
+msgid "Alignment and direction"
+msgstr ""
+
+#. Align the paragraph to the edge where its writing starts.
+#: ui/components/composer-actions.slint
+#: ui/menu-bar.slint
+msgid "Automatic alignment"
+msgstr ""
+
+#: ui/components/composer-actions.slint
+#: ui/menu-bar.slint
+msgid "Align left"
+msgstr ""
+
+#: ui/components/composer-actions.slint
+#: ui/menu-bar.slint
+msgid "Align center"
+msgstr ""
+
+#: ui/components/composer-actions.slint
+#: ui/menu-bar.slint
+msgid "Align right"
+msgstr ""
+
+#. Detect the writing direction from the paragraph's text.
+#: ui/components/composer-actions.slint
+#: ui/menu-bar.slint
+msgid "Automatic direction"
+msgstr ""
+
+#. Set the paragraph's writing direction, as in English.
+#: ui/components/composer-actions.slint
+#: ui/menu-bar.slint
+msgid "Left to right"
+msgstr ""
+
+#. Set the paragraph's writing direction, as in Arabic.
+#: ui/components/composer-actions.slint
+#: ui/menu-bar.slint
+msgid "Right to left"
+msgstr ""
+
 #: ui/components/composer-actions.slint
 msgid "Improving the text…"
 msgstr ""
@@ -6780,26 +6825,6 @@ msgstr ""
 #: ui/components/composer-actions.slint
 #: ui/menu-bar.slint
 msgid "Remove formatting"
-msgstr ""
-
-#: ui/components/composer-actions.slint
-#: ui/menu-bar.slint
-msgid "Align"
-msgstr ""
-
-#: ui/components/composer-actions.slint
-#: ui/menu-bar.slint
-msgid "Align left"
-msgstr ""
-
-#: ui/components/composer-actions.slint
-#: ui/menu-bar.slint
-msgid "Align center"
-msgstr ""
-
-#: ui/components/composer-actions.slint
-#: ui/menu-bar.slint
-msgid "Align right"
 msgstr ""
 
 #: ui/components/composer-actions.slint

@@ -7218,6 +7218,23 @@ mod tests {
     }
 
     #[test]
+    fn sanitizing_html_keeps_automatic_direction_and_isolation_without_active_content() {
+        let cleaned = sanitize_html(
+            r#"<div dir="auto"><bdi>Ada</bdi> مرحباً (<a href="mailto:ada@example.org" dir="ltr" onclick="bad()">ada@example.org!</a>)<script>bad()</script></div>"#,
+        );
+        assert!(
+            cleaned.contains(r#"<div dir="auto"><bdi>Ada</bdi> مرحباً ("#),
+            "{cleaned}"
+        );
+        assert!(
+            cleaned.contains(r#"href="mailto:ada@example.org""#),
+            "{cleaned}"
+        );
+        assert!(cleaned.contains(r#"dir="ltr""#), "{cleaned}");
+        assert!(!cleaned.contains("bad()"), "{cleaned}");
+    }
+
+    #[test]
     fn sanitizing_html_keeps_presentational_attributes_browsers_render() {
         let cleaned = sanitize_html(
             r##"<html><body text="#333333" background="https://example.com/bg.png" leftmargin="0" topmargin="0" marginwidth="0" marginheight="0" link="#00f" onload="x()">
