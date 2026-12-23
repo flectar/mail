@@ -441,7 +441,7 @@ export component ComposerFromRow inherits Rectangle {
                         background: index == root.highlighted-index || account-row-hit.has-hover
                             ? root.selected-background : transparent;
                         accessible-role: list-item;
-                        accessible-label: UiDirection.mailbox-label(account.name, account.email);
+                        accessible-label: account.name == account.email ? UiDirection.address-label(account.email) : UiDirection.inline-value(account.name) + ", " + UiDirection.inline-address(account.email);
                         accessible-item-selected: account.id == root.selected-account-id;
                         accessible-action-default => { root.choose(index); }
 
