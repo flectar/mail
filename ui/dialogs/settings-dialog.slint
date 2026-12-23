@@ -4063,7 +4063,16 @@ export component SettingsDialog inherits Rectangle {
                                             horizontal-stretch: 1;
                                             min-width: root.compact ? 0px : 120px;
                                             spacing: 2px;
-                                            account-name := Text { height: max(19px, self.preferred-height); text: account.name; color: root.heading; font-size: TypeScale.body-large; font-weight: SettingsMetrics.heading-weight; overflow: elide; }
+                                            HorizontalLayout {
+                                                spacing: 8px;
+                                                alignment: start;
+                                                account-name := Text { min-width: 0px; horizontal-stretch: 1; height: max(19px, self.preferred-height); text: account.name; color: root.heading; font-size: TypeScale.body-large; font-weight: SettingsMetrics.heading-weight; overflow: elide; }
+                                                // A shared mailbox whose folders can only be read.
+                                                if account.read_only : VerticalLayout {
+                                                    alignment: center;
+                                                    Badge { text: @tr("Read-only"); }
+                                                }
+                                            }
                                             account-email := Text { height: max(16px, self.preferred-height); text: account.email; color: root.secondary-text; font-size: TypeScale.caption; overflow: elide; }
                                             account-state := Text { height: max(16px, self.preferred-height); text: account.status == "offline" ? @tr("Couldn't check mail · Retrying automatically") : account.status == "throttled" ? (account.resume_at == "" ? AccountStatusText.problem(AccountProblem.waiting) : @tr("two parts of a status line" => "{0} · {1}", AccountStatusText.problem(AccountProblem.waiting), AccountStatusText.checks-again(account.resume_day, account.resume_at))) : account.status == "needs_reauth" ? @tr("Sign-in required") : account.status == "syncing" ? @tr("Checking for new mail…") : account.status == "idle" ? (account.opened_with != "" ? @tr("Connected · Shared mailbox") : account.mail_protocol == "gmail" ? @tr("Connected · Gmail") : account.mail_protocol == "jmap" ? @tr("Connected · JMAP") : account.mail_protocol == "graph" ? @tr("Connected · Microsoft Graph") : account.mail_protocol == "exchange" ? @tr("Connected · Exchange") : account.mail_protocol == "pop3" ? (account.receive_only ? (drop-target.unencrypted ? @tr("Connected without encryption · POP3") : @tr("Connected · POP3")) : drop-target.unencrypted ? @tr("Connected without encryption · POP3 + SMTP") : @tr("Connected · POP3 + SMTP")) : account.receive_only ? (drop-target.unencrypted ? @tr("Connected without encryption · IMAP") : @tr("Connected · IMAP")) : drop-target.unencrypted ? @tr("Connected without encryption · IMAP + SMTP") : @tr("Connected · IMAP + SMTP")) : @tr("Account status: {}", account.status); color: account.status == "needs_reauth" ? #c0392b : account.status == "idle" && drop-target.unencrypted ? AppTheme.destructive : root.faint-text; font-size: TypeScale.caption; overflow: elide; }
                                             // A shared mailbox names the account whose sign-in opens it.

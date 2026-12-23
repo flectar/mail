@@ -19,6 +19,7 @@ slint::slint! {
     import { EmailRow, MailListEntry } from "../ui/models.slint";
     export { MailListNavigation, MailNavigationTarget, EmailReader, ReaderItem } from "../ui/models.slint";
     export { AppTheme, MotionSettings } from "../ui/design-system.slint";
+    export { MailLimits, MailLimitsUi } from "../ui/mail-limits.slint";
     export { Shortcut, Shortcuts } from "../ui/shortcuts.slint";
     export { TabsUi } from "../ui/components/tabs-ui.slint";
     export { WholeListUi } from "../ui/whole-list.slint";
@@ -1113,6 +1114,63 @@ fn mail_shortcuts_act_on_what_has_focus() {
     ui.set_query("".into());
     key(ui.window(), "d");
     assert_eq!(searched.borrow().as_str(), "d");
+}
+
+/// Mail that a shared mailbox's folder keeps stays under the cursor, and the
+/// app says why nothing happened.
+#[test]
+fn keys_leave_mail_where_its_folder_keeps_it() {
+    use slint::platform::Key;
+    let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    slint::platform::set_platform(Box::new(Headless(window.clone()))).unwrap();
+    let ui = MailViewKeyboardHarness::new().unwrap();
+    ui.global::<MailListNavigation>()
+        .on_target(mail_navigation::target);
+    ui.global::<MotionSettings>().set_enabled(false);
+    ui.window().set_size(slint::PhysicalSize::new(1200, 600));
+    let mut entries = (1..=2).map(message).collect::<Vec<_>>();
+    entries[0].email.limits = MailLimits {
+        no_archive: true,
+        no_trash: true,
+        ..Default::default()
+    };
+    ui.set_emails(ModelRc::new(VecModel::from(
+        entries
+            .iter()
+            .map(|entry| entry.email.clone())
+            .collect::<Vec<_>>(),
+    )));
+    ui.set_entries(ModelRc::new(VecModel::from(entries)));
+    let selected = Rc::new(Cell::new(-1));
+    let opened = selected.clone();
+    ui.on_selected(move |id| opened.set(id));
+    let acted = Rc::new(RefCell::new(Vec::<(i32, String)>::new()));
+    let log = acted.clone();
+    ui.on_acted(move |id, action| log.borrow_mut().push((id, action.into())));
+    let refused = Rc::new(Cell::new(0));
+    let count = refused.clone();
+    ui.global::<MailLimitsUi>()
+        .on_refused(move || count.set(count.get() + 1));
+    let take = || std::mem::take(&mut *acted.borrow_mut());
+    ui.show().unwrap();
+    ui.invoke_focus_list();
+
+    key(ui.window(), "a");
+    key(ui.window(), Key::Delete);
+    assert!(take().is_empty());
+    assert_eq!(refused.get(), 2);
+    assert_eq!(selected.get(), -1, "the cursor stays on its row");
+    // It may go to Spam, and from Trash it's for good, which this one allows.
+    ui.set_trash(true);
+    key(ui.window(), Key::Delete);
+    assert_eq!(take(), [(1, "delete_permanently".to_owned())]);
+    ui.set_trash(false);
+    key(ui.window(), "j");
+    assert_eq!(take(), [(1, "spam".to_owned())]);
+    assert_eq!(selected.get(), 2);
+    key(ui.window(), "a");
+    assert_eq!(take(), [(2, "archive".to_owned())]);
+    assert_eq!(refused.get(), 2);
 }
 
 /// A message opened from the keyboard gets the focus, also when it shows a

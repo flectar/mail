@@ -1607,9 +1607,10 @@ pub fn thread_unsubscribe_candidates(
 }
 
 /// The inbox messages of `message_id`'s account from the same list, itself
-/// included, newest first. A list is its List-Id; without one, its sender's
-/// address among mail with list fields. Mail stored before List-Id was kept
-/// has none, so it goes with each list of its sender.
+/// included, newest first, to archive or throw away: none where either isn't
+/// allowed. A list is its List-Id; without one, its sender's address among
+/// mail with list fields. Mail stored before List-Id was kept has none, so it
+/// goes with each list of its sender.
 pub fn list_inbox_messages(conn: &Connection, message_id: i64) -> Result<Vec<i64>> {
     let Some((account_id, list_id, from_addr)) = conn
         .query_row(
@@ -1628,6 +1629,10 @@ pub fn list_inbox_messages(conn: &Connection, message_id: i64) -> Result<Vec<i64
     else {
         return Ok(Vec::new());
     };
+    let account = super::rights::of_account(conn, account_id)?;
+    if !(account.archive && account.trash) {
+        return Ok(Vec::new());
+    }
     let mut stmt = conn.prepare(
         "SELECT m.id FROM messages m
          WHERE m.account_id = ?1 AND m.is_draft = 0 AND m.is_outgoing = 0
@@ -1635,10 +1640,12 @@ pub fn list_inbox_messages(conn: &Connection, message_id: i64) -> Result<Vec<i64
                 OR (?3 IS NOT NULL AND m.list_id IS NULL AND m.list_unsubscribe IS NOT NULL
                     AND LOWER(m.from_addr) = ?3))
            AND (EXISTS (SELECT 1 FROM folders f
-                        WHERE f.id = m.folder_id AND f.role = 'inbox')
+                        WHERE f.id = m.folder_id AND f.role = 'inbox'
+                          AND f.can_remove_mail = 1)
                 OR EXISTS (SELECT 1 FROM message_folders mf
                            JOIN folders f ON f.id = mf.folder_id
-                           WHERE mf.message_id = m.id AND f.role = 'inbox'))
+                           WHERE mf.message_id = m.id AND f.role = 'inbox'
+                             AND f.can_remove_mail = 1))
          ORDER BY m.date DESC, m.id DESC
          LIMIT 10000",
     )?;
@@ -3770,6 +3777,25 @@ mod tests {
             vec![other_list, legacy]
         );
         assert!(list_inbox_messages(&conn, personal).unwrap().is_empty());
+
+        // Mail that can't leave the inbox, or has nowhere to go, isn't there
+        // to be cleared from it.
+        conn.execute_batch(
+            "UPDATE accounts SET mail_protocol = 'jmap';
+             INSERT INTO folders (id, account_id, path, role) VALUES (4, 1, 'Trash', 'trash');
+             UPDATE folders SET jmap_id = 'folder-' || id;",
+        )
+        .unwrap();
+        for (limit, allowed) in [
+            ("can_remove_mail = 0 WHERE id = 1", false),
+            ("can_remove_mail = 1 WHERE id = 1", true),
+            ("can_add_mail = 0 WHERE id = 4", false),
+        ] {
+            conn.execute_batch(&format!("UPDATE folders SET {limit}"))
+                .unwrap();
+            let found = list_inbox_messages(&conn, legacy).unwrap();
+            assert_eq!(!found.is_empty(), allowed, "{limit}");
+        }
     }
 
     #[test]

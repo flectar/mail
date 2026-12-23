@@ -1,6 +1,7 @@
 // Shared UI-facing data types live outside app.slint so feature components can
 // consume the same models without depending on the application window.
 import "../resources/fonts/noto-emoji/NotoEmoji[wght].ttf";
+import { MailLimits } from "mail-limits.slint";
 
 export struct LocalizedMessage {
     key: string,
@@ -27,6 +28,8 @@ export global MailDragApi {
     pure callback make-transfer(int, int) -> data-transfer;
     // The drag holds mail from the list, which can open closed sidebar rows.
     pure callback carries-mail(data-transfer) -> bool;
+    // The mail stays in its folder, so a copy of it lands where it's dropped.
+    pure callback copies-mail(data-transfer) -> bool;
     // Mail from the list starts being dragged, then the drag finishes,
     // dropped or not.
     callback drag-started();
@@ -94,6 +97,11 @@ export struct MailboxRow {
     // The standard mailbox this row is, or none for a folder.
     role: MailboxRole,
     is_selectable: bool,
+    // What its server doesn't let the user do with the folder's mail: put
+    // some in it, take some out of it, or mark it read.
+    no_adding: bool,
+    no_removing: bool,
+    no_marking: bool,
     can_create_children: bool,
     can_rename: bool,
     can_delete: bool,
@@ -254,6 +262,7 @@ export struct EmailRow {
     // The conversation's first file, and how many files it holds.
     attachment: ListAttachment,
     attachment_total: int,
+    limits: MailLimits,
     selected: bool,
     checked: bool,
 }
@@ -477,8 +486,11 @@ export struct AccountRow {
     incoming_port: string,
     smtp_host: string,
     smtp_port: string,
-    // An IMAP or POP3 account with no SMTP server, which only receives mail.
+    // An account that only receives mail: IMAP or POP3 with no SMTP server,
+    // or a shared mailbox its server doesn't let this account send from.
     receive_only: bool,
+    // A shared mailbox whose folders its server lets this account only read.
+    read_only: bool,
     // How the incoming and SMTP servers are signed in to, as "automatic",
     // "plain" or "login", and for SMTP also "none".
     incoming_login: string,

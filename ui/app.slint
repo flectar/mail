@@ -127,6 +127,7 @@ import { ConfirmationDialog } from "components/confirmation-dialog.slint";
 import { SettingsDialog } from "dialogs/settings-dialog.slint";
 import { AccountImport, ImportDialog } from "dialogs/import-dialog.slint";
 export { LocalMailUi } from "local-mail.slint";
+export { MailLimits, MailLimitsUi } from "mail-limits.slint";
 export { SyncUi, SyncDeviceRow } from "device-sync.slint";
 export { SavedSearchUi } from "saved-searches.slint";
 export { SidebarViewsUi } from "sidebar-views.slint";
@@ -134,6 +135,7 @@ export { ServerSearchUi } from "server-search.slint";
 export { Numbers } from "numbers.slint";
 export { TextLinks } from "text-links.slint";
 import { LocalMailUi } from "local-mail.slint";
+import { MailLimitsUi } from "mail-limits.slint";
 import { JoinDeviceDialog, SyncUi } from "device-sync.slint";
 export { AccountImport, ImportAccountRow, ImportFailureRow, ImportFindingRow, ImportMailRow, ImportProfileRow } from "dialogs/import-dialog.slint";
 export { AutoReplies } from "auto-replies.slint";
@@ -744,7 +746,6 @@ export global I18n {
         if (key == "Could not add the shared mailbox: {}") { return @tr("Could not add the shared mailbox: {}", argument); }
         if (key == "The server doesn't share a mailbox at {} with {}. Check the address, or ask the server's administrator to share it.") { return @tr("The server doesn't share a mailbox at {} with {}. Check the address, or ask the server's administrator to share it.", argument, second-argument); }
         if (key == "The server doesn't share a mailbox at {} with this account. It shares {}.") { return @tr("The server doesn't share a mailbox at {} with this account. It shares {}.", argument, second-argument); }
-        if (key == "The server shares {} with this account but doesn't let it send from that mailbox. Ask the server's administrator to allow sending from it.") { return @tr("The server shares {} with this account but doesn't let it send from that mailbox. Ask the server's administrator to allow sending from it.", argument); }
         return "";
     }
 
@@ -927,6 +928,8 @@ export global I18n {
         if (key == "Message action failed: {}") { return @tr("Message action failed: {}", argument); }
         if (key == "Your message may have gone out, but the mail server didn't confirm it. Check Sent before you send it again.") { return @tr("Your message may have gone out, but the mail server didn't confirm it. Check Sent before you send it again."); }
         if (key == "Message action failed: message is no longer available") { return @tr("Message action failed: message is no longer available"); }
+        if (key == "You don't have permission to change this mail.") { return @tr("You don't have permission to change this mail."); }
+        if (key == "You don't have permission to change some of this mail.") { return @tr("You don't have permission to change some of this mail."); }
         if (key == "Label added.") { return @tr("Label added."); }
         if (key == "Label removed.") { return @tr("Label removed."); }
         if (key == "Label created and added.") { return @tr("Label created and added."); }
@@ -2755,7 +2758,8 @@ export component AppWindow inherits Window {
             sync_account(account-id) => { root.sync_account(account-id); }
             check_mail_in_view => { root.check_mail_in_view(); }
             message_action(action) => {
-                if action == "delete_permanently" { root.confirm-trash-deletion("selected", -1); }
+                // Mail that stays in its folder needs no question.
+                if action == "delete_permanently" && !MailLimitsUi.selected.no_moving { root.confirm-trash-deletion("selected", -1); }
                 else { root.message_action(action); }
             }
             message_action_for_email(id, action) => {
@@ -2763,8 +2767,9 @@ export component AppWindow inherits Window {
                 else { root.message_action_for_email(id, action); }
             }
             bulk_message_action(action) => {
-                // A selection past the loaded rows asks with its count instead.
-                if action == "delete_permanently" && !WholeListUi.past-loaded { root.confirm-trash-deletion("bulk", -1); }
+                // A selection past the loaded rows asks with its count instead,
+                // and mail that stays in its folder needs no question.
+                if action == "delete_permanently" && !WholeListUi.past-loaded && !MailLimitsUi.checked.no_moving { root.confirm-trash-deletion("bulk", -1); }
                 else { root.bulk_message_action(action); }
             }
             toggle_mail_group(key) => { root.toggle_mail_group(key); }
@@ -3418,6 +3423,7 @@ export component AppWindow inherits Window {
             private property <length> room-x: self.over-view-dialog ? root.view-dialog.x - root.content-x : 0px;
             private property <length> room-width: self.over-view-dialog ? root.view-dialog.width : parent.width;
             text: I18n.ui-message(Notice.message.key, Notice.message.argument, Notice.message.second_argument, Notice.message.third_argument);
+            note: Notice.note-message.key == "" ? "" : I18n.ui-message(Notice.note-message.key, Notice.note-message.argument, Notice.note-message.second_argument, Notice.note-message.third_argument);
             width: min(self.room-width - 32px, min(560px, max(320px, self.preferred-width)));
             x: self.room-x + (self.room-width - self.width) / 2;
             // Above the phone's navigation, and above the compose button

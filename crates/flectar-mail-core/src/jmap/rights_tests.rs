@@ -163,6 +163,15 @@ async fn folders_keep_what_the_server_lets_the_user_do() {
             .unwrap();
         mock.task.abort();
     };
+    // Whether the mail the app shows is to be read again.
+    let mut events = ctx.bus.subscribe();
+    let mut told = || {
+        let mut told = false;
+        while let Ok(event) = events.try_recv() {
+            told |= matches!(event, CoreEvent::MailUpdated { thread_ids } if thread_ids.is_empty());
+        }
+        told
+    };
 
     // Only the folder in it is shared, which the server lists so that it has
     // somewhere to be (RFC 8621 section 2, `mayReadItems`).
@@ -198,16 +207,21 @@ async fn folders_keep_what_the_server_lets_the_user_do() {
     );
     // A server that doesn't say decides on each change.
     assert_eq!(folder("unsaid").await.mail_rights, MailRights::ALL);
+    assert!(told());
 
     // Shared in full since, both are folders like any other.
     let mut inside = mailbox("inside", "inside", None);
     inside["parentId"] = json!("hidden");
-    list(vec![mailbox("hidden", "hidden", None), inside]).await;
+    let shared = vec![mailbox("hidden", "hidden", None), inside];
+    list(shared.clone()).await;
     for id in ["hidden", "inside"] {
         let folder = folder(id).await;
         assert!(folder.selectable, "{id}");
         assert_eq!(folder.mail_rights, MailRights::ALL, "{id}");
     }
+    assert!(told());
+    list(shared).await;
+    assert!(!told(), "nothing changed");
 
     // Gone from the server, one no longer says what its mail allows.
     list(vec![without("inside", &everything)]).await;

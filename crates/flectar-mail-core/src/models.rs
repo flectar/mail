@@ -1219,6 +1219,13 @@ pub struct Account {
     /// then. `None` before its first complete check.
     #[serde(default)]
     pub caught_up_at: Option<i64>,
+    /// Whether it's a shared mailbox (see [`AccountConfig::is_shared_mailbox`]).
+    #[serde(default)]
+    pub shared: bool,
+    /// Whether no folder of it lets the user add, remove or star mail, as in
+    /// a mailbox shared only to be read.
+    #[serde(default)]
+    pub read_only: bool,
 }
 
 impl Account {
@@ -2116,6 +2123,45 @@ pub struct ThreadSummary {
     pub first_attachment: Option<AttachmentMeta>,
     /// How many files the thread holds.
     pub attachment_total: i64,
+    pub rights: RowRights,
+}
+
+/// What the user may do with the mail of a list row, as the folders it is in
+/// and those it would go to say (see [`MailRights`]). A conversation allows
+/// what any of its messages does, and the others stay as they are then.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RowRights {
+    pub archive: bool,
+    pub spam: bool,
+    pub trash: bool,
+    /// Take it out of a folder it is in: move it to another, or delete it for
+    /// good.
+    pub remove: bool,
+    pub mark_read: bool,
+    /// Star it, and change the labels its server keeps.
+    pub set_keywords: bool,
+    /// Edit a draft, which a shared mailbox the user can't send from only
+    /// shows.
+    pub edit_drafts: bool,
+}
+
+impl RowRights {
+    pub const ALL: Self = Self {
+        archive: true,
+        spam: true,
+        trash: true,
+        remove: true,
+        mark_read: true,
+        set_keywords: true,
+        edit_drafts: true,
+    };
+}
+
+impl Default for RowRights {
+    fn default() -> Self {
+        Self::ALL
+    }
 }
 
 /// Whether mail lists show conversations or each message on its own, like
@@ -2165,6 +2211,7 @@ pub struct MessageSummary {
     /// The message's first file. Inline images are not files.
     pub first_attachment: Option<AttachmentMeta>,
     pub attachment_total: i64,
+    pub rights: RowRights,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -3355,7 +3402,7 @@ pub struct AccountFolder {
 
 /// What a folder lets the user do with its mail. One that someone shares over
 /// JMAP may allow less than all of it (RFC 8621 section 2, `myRights`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MailRights {
     /// Put mail in the folder.
@@ -3375,6 +3422,12 @@ impl MailRights {
         mark_read: true,
         set_keywords: true,
     };
+}
+
+impl Default for MailRights {
+    fn default() -> Self {
+        Self::ALL
+    }
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -3400,6 +3453,7 @@ pub struct FolderInfo {
     pub can_create_children: bool,
     pub can_rename: bool,
     pub can_delete: bool,
+    pub mail_rights: MailRights,
 }
 
 #[derive(Debug, Clone, Serialize)]

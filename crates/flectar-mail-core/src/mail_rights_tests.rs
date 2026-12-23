@@ -151,6 +151,30 @@ async fn a_selection_changes_where_its_folders_allow_it() {
     assert_eq!(queued(&core).await, ["mark_read", "star", "trash"]);
 }
 
+/// A selection from the unified inbox may hold mail of a mailbox whose owner
+/// shares its Inbox alone.
+#[tokio::test]
+async fn mail_of_a_share_stays_where_its_owner_shares_no_other_folder() {
+    let (_directory, core) = core().await;
+    let (_, mail) = message(&core, "ana@example.org", &[INBOX]).await;
+    let archive = || {
+        let mail = ActionTarget::Messages(vec![mail]);
+        perform(&core, ActionKind::Archive, mail)
+    };
+    // An account of the user's own could have an Archive.
+    let own = archive().await;
+    assert!(matches!(own, Err(CoreError::NotFound(_))), "{own:?}");
+
+    let shared = "UPDATE accounts SET settings_json = json_set(settings_json,
+                      '$.connection.oauthLoginEmail', 'me@example.org')";
+    core.db
+        .write(move |conn| Ok(conn.execute(shared, [])?))
+        .await
+        .unwrap();
+    refused(ActionKind::Archive, archive().await);
+    assert_eq!(state(&core, mail).await.0, INBOX);
+}
+
 #[tokio::test]
 async fn a_conversation_is_starred_on_the_newest_message_that_can_be() {
     let (_directory, core) = core().await;

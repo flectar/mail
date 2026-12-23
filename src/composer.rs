@@ -1418,7 +1418,7 @@ impl Composers {
         row: &MailMessage,
         reader: ReaderKey,
     ) {
-        if row.folder != "Drafts" && row.send_at.is_none() && row.label != "DRAFT" {
+        if !row.opens_as_draft() {
             app.set_render_status(UiMessage::plain("Only drafts can be reopened for editing."));
             return;
         }
@@ -5442,6 +5442,8 @@ mod tests {
             can_create_top_level_mailbox: true,
             server_keeps_mail_days: None,
             caught_up_at: None,
+            shared: false,
+            read_only: false,
         }];
         let state = Rc::new(RefCell::new(state));
         app.set_compose_account_id(1);

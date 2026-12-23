@@ -22,6 +22,7 @@ slint::slint! {
     import { MotionSettings } from "../ui/design-system.slint";
     import { SwipeRow } from "../ui/components/swipe-row.slint";
     export { LocalMailUi } from "../ui/local-mail.slint";
+    export { MailLimits } from "../ui/mail-limits.slint";
     export { MovePickerUi } from "../ui/dialogs/move-dialog.slint";
     export { SnoozeUi } from "../ui/dialogs/when-dialog.slint";
     export { SwipeSettings } from "../ui/swipe-settings.slint";
@@ -725,6 +726,55 @@ fn swipes_do_nothing_where_their_action_has_no_use() {
     // Mail kept on this device.
     ui.global::<LocalMailUi>().set_account_id(1);
     assert_eq!(done(Role::Inbox), "- trash mark_unread unstar move - - -");
+}
+
+/// In a shared mailbox, a folder can keep its mail as it is.
+#[test]
+fn swipes_do_nothing_that_a_messages_folder_does_not_allow() {
+    let (screen, ui, log) = list(|_| {});
+    let done = |limits: MailLimits| {
+        let entries = ui.get_entries();
+        let entries = entries.iter().map(|mut entry| {
+            entry.email.limits = limits.clone();
+            entry
+        });
+        ui.set_entries(ModelRc::new(VecModel::from_iter(entries)));
+        all_choices(&screen, &ui, &log)
+    };
+    let free = MailLimits::default();
+    let read_only = MailLimits {
+        no_archive: true,
+        no_spam: true,
+        no_trash: true,
+        no_moving: true,
+        no_marking: true,
+        no_starring: true,
+    };
+    let stays = MailLimits {
+        no_marking: false,
+        no_starring: false,
+        ..read_only.clone()
+    };
+    let only_leaves = MailLimits {
+        no_marking: true,
+        no_starring: true,
+        ..free.clone()
+    };
+    assert_eq!(done(stays.clone()), "- - mark_unread star - snooze - -");
+    assert_eq!(done(only_leaves), "archive trash - - move snooze spam -");
+    assert_eq!(done(read_only), "- - - - - snooze - -");
+
+    // Out of Trash, a swipe deletes for good.
+    ui.set_role(MailboxRole::Trash);
+    assert_eq!(done(stays), "- - mark_unread star - snooze - -");
+    let no_trash = MailLimits {
+        no_trash: true,
+        ..free
+    };
+    assert_eq!(
+        done(no_trash),
+        "- delete_permanently mark_unread star move snooze spam -"
+    );
 }
 
 #[test]

@@ -587,6 +587,7 @@ fn render(windows: &Windows, reader: &WindowReader) {
             Some(&row),
             &reader.label_search.borrow(),
         );
+        crate::mail_limits::show_selected(&host, Some(&row));
         crate::mail_view_model::apply_selected_favicon(
             &host,
             state.favicon_icons.get(&shown.domain),
@@ -627,7 +628,8 @@ fn refresh_row(windows: &Windows, reader: &WindowReader) {
     }
 }
 
-/// The list changed: a window whose row's labels changed there shows them.
+/// The list changed: a window whose row's labels changed there, or what the
+/// user may do with its mail, shows them.
 pub(super) fn list_changed() {
     let Some(windows) = registry() else {
         return;
@@ -636,10 +638,17 @@ pub(super) fn list_changed() {
         return;
     };
     for reader in all() {
-        let labels = reader.row.borrow().labels.clone();
+        let (labels, rights) = {
+            let row = reader.row.borrow();
+            (row.labels.clone(), row.rights)
+        };
         refresh_row(&windows, &reader);
         let row = reader.row.borrow().clone();
-        if row.labels != labels {
+        if row.rights != rights {
+            crate::mail_limits::show_selected(&reader.reader(&app), Some(&row));
+        }
+        // The rights say which labels the picker lists.
+        if row.labels != labels || row.rights != rights {
             let state = windows.state.borrow();
             crate::mail_view_model::apply_label_rows(
                 &reader.reader(&app),
@@ -679,7 +688,7 @@ fn mark_read(windows: &Windows, reader: &WindowReader) {
     let (Some(delay), Some(core), Some(target)) = (delay, core, MailTarget::of(&row)) else {
         return;
     };
-    if !row.unread {
+    if !row.unread || !row.rights.mark_read {
         return;
     }
     let runtime = windows.runtime.clone();
@@ -1022,6 +1031,11 @@ fn act(id: u64, action: &str) {
         return;
     };
     let row = reader.row.borrow().clone();
+    // The buttons for it are hidden, but its keys work still.
+    if !crate::mail_limits::allows(row.rights, action) {
+        crate::undo::not_allowed(&app);
+        return;
+    }
     let operation = mail_work::Operation::Action(action.to_owned());
     // Marking by hand settles the read state, as in the main window: the
     // window's wait mustn't change it afterwards.

@@ -23,6 +23,7 @@ import { MessageColors } from "../message-colors.slint";
 import { WindowChrome, WindowControlsClearance } from "../window-chrome.slint";
 import { Shortcut, Shortcuts } from "../shortcuts.slint";
 import { LocalMailUi } from "../local-mail.slint";
+import { MailLimitsUi } from "../mail-limits.slint";
 import { Unsubscribe } from "../unsubscribe.slint";
 import { ScrollFade } from "../components/scroll-fade.slint";
 import { HideOnScroll, SlidingBars } from "../components/hide-on-scroll.slint";
@@ -873,8 +874,15 @@ export component MailReadingPane inherits FocusScope {
     in property <string> selected_sender_verification: "";
     in property <bool> remote-images-blocked: false;
     in property <bool> print_supported: true;
+    // What the open conversation's folders allow. Local mail has no archive
+    // or spam.
+    private property <bool> can-archive: !LocalMailUi.selected && !MailLimitsUi.selected.no_archive;
+    private property <bool> can-spam: !LocalMailUi.selected && !MailLimitsUi.selected.no_spam;
+    private property <bool> can-star: !MailLimitsUi.selected.no_starring;
+    private property <bool> can-mark: !MailLimitsUi.selected.no_marking;
+    private property <bool> can-delete: root.trash_view ? !MailLimitsUi.selected.no_moving : !MailLimitsUi.selected.no_trash;
     // The More menu. Drafts get their own few actions, and local mail has
-    // no archive, snooze, reminders or spam.
+    // no snooze or reminders.
     private property <bool> menu-draft: root.selected_is_draft;
     private property <bool> menu-local: LocalMailUi.selected && !root.selected_is_draft;
     private property <bool> menu-send-off: root.menu-local && !LocalMailUi.can-send;
@@ -885,7 +893,7 @@ export component MailReadingPane inherits FocusScope {
         { id: "forward", title: @tr("Forward"), icon: Icons.forward, shortcut: Shortcuts.menu-text(Shortcuts.forward), hidden: root.menu-draft, disabled: root.menu-send-off },
         { id: "forward_attachment", title: @tr("Forward as attachment"), icon: Icons.paperclip, hidden: root.menu-draft, disabled: root.menu-send-off },
         { id: "edit_as_new", title: @tr("Edit as new"), icon: Icons.compose, shortcut: Shortcuts.menu-text(Shortcuts.edit-as-new), hidden: root.menu-draft, disabled: root.menu-send-off },
-        { id: "star", title: root.selected_starred ? @tr("Remove star") : @tr("Star message"), icon: root.selected_starred ? Icons.star-filled : Icons.star, shortcut: Shortcuts.menu-text(Shortcuts.toggle-star), group: 1, hidden: root.menu-draft },
+        { id: "star", title: root.selected_starred ? @tr("Remove star") : @tr("Star message"), icon: root.selected_starred ? Icons.star-filled : Icons.star, shortcut: Shortcuts.menu-text(Shortcuts.toggle-star), group: 1, hidden: root.menu-draft || !root.can-star },
         { id: "labels", title: @tr("Manage labels"), icon: root.selected-account-uses-labels ? Icons.tag-filled : Icons.file-directory-filled, group: 1, hidden: root.menu-draft },
         { id: "openpgp", title: @tr("Decrypt / verify OpenPGP"), icon: Icons.lock, group: 1, hidden: root.menu-draft },
         { id: "print", title: @tr("Print message"), icon: Icons.printer, group: 2, hidden: root.menu-draft || !root.print_supported },
@@ -899,18 +907,18 @@ export component MailReadingPane inherits FocusScope {
         { id: "reader_mode", title: EmailReader.reader-mode ? @tr("Show original layout") : @tr("Reader mode"), icon: Icons.book, group: 2 },
         { id: "translate", title: Translation.state == "shown" ? @tr("Show original") : @tr("Translate message"), icon: Icons.languages, group: 3, hidden: root.menu-draft },
         { id: "summarize", title: @tr("Summarize conversation"), icon: Icons.sparkles, group: 3, hidden: root.menu-draft },
-        { id: "read", title: root.selected_unread ? @tr("Mark as read") : @tr("Mark as unread"), icon: root.selected_unread ? Icons.mail-open : Icons.mail, shortcut: Shortcuts.menu-text(Shortcuts.toggle-read), group: 4, hidden: root.menu-draft },
-        { id: "archive", title: @tr("Archive"), icon: Icons.archive, shortcut: Shortcuts.menu-text(Shortcuts.archive), group: 4, hidden: root.menu-draft || root.menu-local },
+        { id: "read", title: root.selected_unread ? @tr("Mark as read") : @tr("Mark as unread"), icon: root.selected_unread ? Icons.mail-open : Icons.mail, shortcut: Shortcuts.menu-text(Shortcuts.toggle-read), group: 4, hidden: root.menu-draft || !root.can-mark },
+        { id: "archive", title: @tr("Archive"), icon: Icons.archive, shortcut: Shortcuts.menu-text(Shortcuts.archive), group: 4, hidden: root.menu-draft || !root.can-archive },
         { id: SnoozeUi.view ? "unsnooze" : "snooze", title: SnoozeUi.view ? @tr("Unsnooze") : @tr("Snooze…"), icon: Icons.alarm-clock, group: 4, hidden: root.menu-draft || root.menu-local },
         { id: "remind", title: ReminderUi.open-remind-time != "" ? @tr("Change reminder…") : @tr("Remind me if no reply…"), icon: Icons.bell, group: 4, hidden: root.menu-draft || root.menu-local, disabled: !ReminderUi.can-remind },
         { id: "event", title: @tr("Create event…"), icon: Icons.calendar-plus, group: 4, hidden: root.menu-draft },
-        { id: "move", title: @tr("Move to…"), icon: Icons.folder-move, shortcut: Shortcuts.menu-text(Shortcuts.move-to), group: 4, hidden: root.menu-draft },
+        { id: "move", title: @tr("Move to…"), icon: Icons.folder-move, shortcut: Shortcuts.menu-text(Shortcuts.move-to), group: 4, hidden: root.menu-draft || MailLimitsUi.selected.no_moving },
         { id: "copy", title: @tr("Copy to…"), icon: Icons.copy, shortcut: Shortcuts.menu-text(Shortcuts.copy-to), group: 4, hidden: root.menu-draft },
         { id: "unsubscribe", title: @tr("Unsubscribe…"), icon: Icons.mail-x, group: 5, hidden: root.menu-draft || root.menu-local, disabled: !Unsubscribe.available },
-        { id: "spam", title: @tr("Move to spam"), icon: Icons.alert, shortcut: Shortcuts.menu-text(Shortcuts.spam), group: 5, hidden: root.menu-draft || root.menu-local },
+        { id: "spam", title: @tr("Move to spam"), icon: Icons.alert, shortcut: Shortcuts.menu-text(Shortcuts.spam), group: 5, hidden: root.menu-draft || !root.can-spam },
         { id: "block", title: BlockSender.blocked ? @tr("Unblock sender") : @tr("Block sender…"), icon: Icons.ban, group: 5, hidden: root.menu-draft || root.menu-local || !BlockSender.offered, disabled: !BlockSender.available },
         { id: "rule", title: @tr("Create rule…"), icon: Icons.list-filter-plus, group: 5, hidden: root.menu-draft || root.menu-local },
-        { id: root.trash_view ? "delete_permanently" : "trash", title: root.trash_view ? @tr("Delete permanently…") : @tr("Move to trash"), icon: Icons.trash, shortcut: Shortcuts.menu-text(Shortcuts.trash), group: 6, destructive: true },
+        { id: root.trash_view ? "delete_permanently" : "trash", title: root.trash_view ? @tr("Delete permanently…") : @tr("Move to trash"), icon: Icons.trash, shortcut: Shortcuts.menu-text(Shortcuts.trash), group: 6, destructive: true, hidden: !root.can-delete },
     ];
     // The reader toolbar drops actions that the More menu also offers when
     // integrated window controls or a narrow pane leave too little room.
@@ -942,6 +950,13 @@ export component MailReadingPane inherits FocusScope {
     private property <bool> show-secondary-actions: root.toolbar-room
         >= root.secondary-button-count * root.toolbar-slot;
     private property <bool> show-primary-actions: root.toolbar-room >= (6 + root.compose-button-count) * root.toolbar-slot;
+    // The toolbar's buttons that act on the conversation: those with room
+    // that its folders allow. Next to each other, they join.
+    private property <bool> archive-button: root.show-primary-actions && root.can-archive;
+    private property <bool> star-button: !root.selected_is_draft && root.show-star-action && root.can-star;
+    private property <bool> read-button: root.show-secondary-actions && root.can-mark;
+    private property <bool> spam-button: !root.compact && !root.selected_is_draft && root.show-secondary-actions && root.can-spam;
+    private property <bool> delete-button: root.show-primary-actions && root.can-delete;
     in-out property <bool> text_mode: false;
     in-out property <bool> source_mode: false;
     in-out property <bool> rendering_info_open: false;
@@ -1737,13 +1752,13 @@ export component MailReadingPane inherits FocusScope {
                                 accessible-id: "message-toolbar-forward-button";
                                 clicked => { root.compose_message_action("forward"); }
                             }
-                            if root.show-primary-actions && !LocalMailUi.selected : ToolbarIconButton {
+                            if root.archive-button : ToolbarIconButton {
                                 visible: !root.selected_is_draft;
                                 interactive: root.has_selected;
                                 compact: root.compact;
                                 icon: Icons.archive;
                                 grouped: !root.compact;
-                                joined-after: root.show-star-action || root.show-secondary-actions;
+                                joined-after: root.star-button || root.read-button;
                                 group-spacing: root.toolbar-gap;
                                 icon-color: root.secondary-text;
                                 idle-background: root.control-bg;
@@ -1751,13 +1766,13 @@ export component MailReadingPane inherits FocusScope {
                                 tooltip-text: @tr("Archive message");
                                 clicked => { root.message_action("archive"); }
                             }
-                            if !root.selected_is_draft && root.show-star-action : ToolbarIconButton {
+                            if root.star-button : ToolbarIconButton {
                                 interactive: root.has_selected;
                                 compact: root.compact;
                                 icon: root.selected_starred ? Icons.star-filled : Icons.star;
                                 grouped: !root.compact;
-                                joined-before: root.show-primary-actions && !LocalMailUi.selected;
-                                joined-after: root.show-secondary-actions;
+                                joined-before: root.archive-button;
+                                joined-after: root.read-button;
                                 group-spacing: root.toolbar-gap;
                                 icon-color: root.selected_starred ? (ReaderMetrics.accent-star ? AppTheme.accent : MailIconPalette.starred) : root.secondary-text;
                                 idle-background: root.control-bg;
@@ -1765,13 +1780,13 @@ export component MailReadingPane inherits FocusScope {
                                 tooltip-text: root.selected_starred ? @tr("Remove star") : @tr("Star message");
                                 clicked => { root.message_action(root.selected_starred ? "unstar" : "star"); }
                             }
-                            if root.show-secondary-actions : ToolbarIconButton {
+                            if root.read-button : ToolbarIconButton {
                                 visible: !root.selected_is_draft;
                                 interactive: root.has_selected;
                                 compact: root.compact;
                                 icon: root.selected_unread ? Icons.mail-filled : Icons.mail-open;
                                 grouped: !root.compact;
-                                joined-before: root.show-star-action || (root.show-primary-actions && !LocalMailUi.selected);
+                                joined-before: root.star-button || root.archive-button;
                                 group-spacing: root.toolbar-gap;
                                 icon-color: root.selected_unread ? (ReaderMetrics.accent-marks ? AppTheme.accent : MailIconPalette.inbox) : root.secondary-text;
                                 idle-background: root.control-bg;
@@ -1779,11 +1794,11 @@ export component MailReadingPane inherits FocusScope {
                                 tooltip-text: root.selected_unread ? @tr("Mark as read") : @tr("Mark as unread");
                                 clicked => { root.message_action(root.selected_unread ? "mark_read" : "mark_unread"); }
                             }
-                            if !root.compact && !root.selected_is_draft && !LocalMailUi.selected && root.show-secondary-actions : ToolbarIconButton {
+                            if root.spam-button : ToolbarIconButton {
                                 interactive: root.has_selected;
                                 icon: Icons.alert;
                                 grouped: true;
-                                joined-after: root.show-primary-actions || root.show-label-action;
+                                joined-after: root.delete-button || root.show-label-action;
                                 group-spacing: root.toolbar-gap;
                                 icon-color: root.secondary-text;
                                 idle-background: root.control-bg;
@@ -1791,12 +1806,12 @@ export component MailReadingPane inherits FocusScope {
                                 tooltip-text: @tr("Move to spam");
                                 clicked => { root.message_action("spam"); }
                             }
-                            if root.show-primary-actions : ToolbarIconButton {
+                            if root.delete-button : ToolbarIconButton {
                                 interactive: root.has_selected;
                                 compact: root.compact;
                                 icon: Icons.trash;
                                 grouped: !root.compact;
-                                joined-before: !root.compact && !root.selected_is_draft && !LocalMailUi.selected && root.show-secondary-actions;
+                                joined-before: root.spam-button;
                                 joined-after: root.show-label-action && !root.selected_is_draft;
                                 group-spacing: root.toolbar-gap;
                                 icon-color: root.secondary-text;
@@ -1820,7 +1835,7 @@ export component MailReadingPane inherits FocusScope {
                                         ? Icons.tag-filled
                                         : Icons.file-directory-filled;
                                     grouped: !root.compact;
-                                    joined-before: root.show-primary-actions || (!root.compact && !root.selected_is_draft && !LocalMailUi.selected && root.show-secondary-actions);
+                                    joined-before: root.delete-button || root.spam-button;
                                     group-spacing: root.toolbar-gap;
                                     icon-color: root.selected-label-count > 0 ? (ReaderMetrics.accent-marks ? AppTheme.accent : MailIconPalette.folders) : root.secondary-text;
                                     idle-background: root.control-bg;
@@ -2003,7 +2018,9 @@ export component MailReadingPane inherits FocusScope {
                                                     root.label-editor-id = -1;
                                                     root.label-editor-is-auto = false;
                                                     root.label-editor-role = MailboxRole.none;
-                                                    root.label-editor-is-global = false;
+                                                    // Mail whose server keeps its labels as they are
+                                                    // can have labels of this device only.
+                                                    root.label-editor-is-global = MailLimitsUi.selected.no_starring;
                                                     root.new-label-name = root.label-search-query;
                                                     root.new-label-color = #4a86e8;
                                                     root.label-editor-open = true;
@@ -3559,7 +3576,7 @@ export component MailReadingPane inherits FocusScope {
                         icon: root.trash_view ? Icons.trash : Icons.mail-open;
                         title: @tr("No message selected");
                         description: @tr("Choose an email to read it here.");
-                        action-label: root.trash_view ? @tr("Empty Trash…") : "";
+                        action-label: root.trash_view && !MailLimitsUi.trash-kept ? @tr("Empty Trash…") : "";
                         action-icon: Icons.trash;
                         action-destructive: true;
                         action => { root.request_empty_trash(); }
@@ -3638,6 +3655,7 @@ export component MailReadingPane inherits FocusScope {
                             if root.label-editor-id < 0 : CheckBox {
                                 height: 32px;
                                 text: @tr("Use across all accounts (local only)");
+                                enabled: !MailLimitsUi.selected.no_starring;
                                 checked <=> root.label-editor-is-global;
                             }
                             HorizontalBox {

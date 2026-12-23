@@ -190,6 +190,7 @@ pub fn list_info(conn: &Connection, account_id: Option<i64>) -> Result<Vec<Folde
             can_create_children: f.can_create_children,
             can_rename: f.can_rename,
             can_delete: f.can_delete,
+            mail_rights: f.mail_rights,
         })
         .collect())
 }

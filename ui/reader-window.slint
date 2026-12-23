@@ -14,6 +14,7 @@ import { MoveDialog, MovePickerUi } from "dialogs/move-dialog.slint";
 import { UnsubscribeDialog } from "dialogs/unsubscribe-dialog.slint";
 import { LinkWarningDialog } from "dialogs/link-warning-dialog.slint";
 import { LinkWarning } from "link-warning.slint";
+import { MailLimitsUi } from "mail-limits.slint";
 import { WhenDialog, WhenUi } from "dialogs/when-dialog.slint";
 import { BlockSender } from "block-sender.slint";
 import { RemoteImages, RemoteImageDialog } from "remote-images.slint";
@@ -127,7 +128,7 @@ export component ReaderWindow inherits Window {
             changed email-viewport-height => { ReaderUi.email-viewport-height = self.email-viewport-height; }
             changed email-banner-height => { ReaderUi.email-banner-height = self.email-banner-height; }
             message_action(action) => {
-                if action == "delete_permanently" { root.trash-delete-open = true; }
+                if action == "delete_permanently" && !MailLimitsUi.selected.no_moving { root.trash-delete-open = true; }
                 else { root.message-action(action); }
             }
             toggle-mail-label(id, applied) => { root.toggle-mail-label(id, applied); }

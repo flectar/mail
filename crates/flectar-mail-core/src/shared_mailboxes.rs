@@ -53,11 +53,6 @@ pub enum SharedMailboxRefusal {
     /// none whose mail it may read. It holds the addresses of those it lists
     /// that would open, if any.
     NotShared(Vec<String>),
-    /// The JMAP server shares the mailbox but doesn't let the account send
-    /// from it: the share is read-only, or the server offers no mail
-    /// submission or lists no identity there. A mailbox here must be one the
-    /// account can change and send from.
-    CannotSend,
 }
 
 /// How long the other mail of a shared mailbox waits after Microsoft

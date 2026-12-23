@@ -33,6 +33,7 @@ pub(super) fn fixture_mailboxes(messages: &[MailMessage]) -> Vec<MailboxEntry> {
             can_rename: false,
             can_delete: false,
             can_hide: false,
+            mail_rights: Default::default(),
             label: account.to_owned(),
             scope: None,
             context: account.to_owned(),
@@ -61,6 +62,7 @@ pub(super) fn fixture_mailboxes(messages: &[MailMessage]) -> Vec<MailboxEntry> {
                 can_rename: false,
                 can_delete: false,
                 can_hide: false,
+                mail_rights: Default::default(),
                 label: mailbox.label().to_owned(),
                 scope: Some(scope),
                 context: account.to_owned(),
@@ -295,9 +297,7 @@ pub(super) fn apply_email(
     ui.set_selected_to(email.to.clone().into());
     ui.set_selected_details(message_details(&email));
     ui.set_selected_label(email.label.clone().into());
-    ui.set_selected_is_draft(
-        email.folder == "Drafts" || email.send_at.is_some() || email.label == "DRAFT",
-    );
+    ui.set_selected_is_draft(email.opens_as_draft());
     project_send_later(host, &email);
     ui.set_selected_initials(email.initials.clone().into());
     ui.set_selected_avatar_tone(crate::avatar_tone::avatar_tone(&email.address));
