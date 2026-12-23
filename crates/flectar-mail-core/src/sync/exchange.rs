@@ -974,6 +974,9 @@ async fn place_tree(
             thread_ids.push(thread_id);
         }
     }
+    if let Err(error) = ctx.detach_calendar_message_links(removed.message_ids).await {
+        tracing::warn!(%error, "could not detach calendar links for deleted mail");
+    }
     publish(ctx, thread_ids, removed.paths).await;
     Ok(())
 }
@@ -1145,6 +1148,9 @@ async fn sync_items(
                     .write(move |conn| repo::ews::finish_listing(conn, folder_id))
                     .await?;
                 read.changed |= !removed.thread_ids.is_empty();
+                if let Err(error) = ctx.detach_calendar_message_links(removed.message_ids).await {
+                    tracing::warn!(%error, "could not detach calendar links for deleted mail");
+                }
                 publish(ctx, removed.thread_ids, removed.paths).await;
             }
             read.current = true;
@@ -1303,7 +1309,7 @@ async fn apply_page(
     let folder = folder.clone();
     let places = places.clone();
     let live = !folder.listing;
-    let (thread_ids, notified, paths, waiting) = ctx
+    let (thread_ids, notified, paths, deleted_ids, waiting) = ctx
         .db
         .write(move |conn| {
             let tx = conn.transaction()?;
@@ -1518,9 +1524,12 @@ async fn apply_page(
             }
             repo::ews::set_item_state(&tx, folder.id, &state)?;
             tx.commit()?;
-            Ok((thread_ids, notified, removed.paths, waiting))
+            Ok((thread_ids, notified, removed.paths, removed.message_ids, waiting))
         })
         .await?;
+    if let Err(error) = ctx.detach_calendar_message_links(deleted_ids).await {
+        tracing::warn!(%error, "could not detach calendar links for deleted mail");
+    }
     publish(ctx, thread_ids, paths).await;
     if !notified.is_empty() {
         ctx.bus.emit(CoreEvent::MailNew {

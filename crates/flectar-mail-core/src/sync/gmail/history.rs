@@ -219,6 +219,7 @@ impl History {
                 .await?;
             filed.changed.extend(next.changed);
             filed.to_read.extend(next.to_read);
+            ctx.detach_calendar_message_links(next.deleted).await?;
         }
         Ok(filed)
     }
@@ -262,6 +263,8 @@ pub(super) struct Filed {
     /// Those still to read, by their ids on Gmail, with the messages that
     /// came in.
     pub(super) to_read: BTreeMap<String, Vec<String>>,
+    /// Messages deleted here, whose calendar links need detaching.
+    deleted: Vec<i64>,
 }
 
 fn file_some(
@@ -274,7 +277,15 @@ fn file_some(
     let map = LabelMap::load(&tx, account_id)?;
     let mut filed = Filed::default();
     for (id, conversation) in conversations {
-        match file_conversation(&tx, account_id, bounded, &map, &id, &conversation)? {
+        match file_conversation(
+            &tx,
+            account_id,
+            bounded,
+            &map,
+            &id,
+            &conversation,
+            &mut filed.deleted,
+        )? {
             Outcome::Same => {}
             Outcome::Changed(thread_id) => filed.changed.push(thread_id),
             Outcome::ToRead => {
@@ -303,6 +314,7 @@ fn file_conversation(
     map: &LabelMap,
     id: &str,
     conversation: &Conversation,
+    deleted: &mut Vec<i64>,
 ) -> Result<Outcome> {
     if conversation.untold || !conversation.added.is_empty() {
         return Ok(Outcome::ToRead);
@@ -356,6 +368,7 @@ fn file_conversation(
     for (message_id, labels) in to_file {
         let Some(mut labels) = labels else {
             repo::messages::delete(conn, message_id)?;
+            deleted.push(message_id);
             changed = true;
             continue;
         };

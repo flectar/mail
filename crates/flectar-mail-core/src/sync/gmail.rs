@@ -2482,9 +2482,11 @@ async fn store_resources(
     }
     let account_id = config.id;
     let account_email = config.email.to_ascii_lowercase();
-    ctx.db
+    let (outcome, deleted_ids) = ctx
+        .db
         .write(move |conn| {
             let tx = conn.transaction()?;
+            let mut deleted_ids = Vec::new();
             let settings = repo::settings::get(&tx)?;
             let (outgoing_learning_since, incoming_learning_since) =
                 repo::contacts::learning_boundaries(&tx, account_id, now_ms())?;
@@ -2811,6 +2813,7 @@ async fn store_resources(
                     };
                     for id in stale {
                         repo::messages::delete(&tx, id)?;
+                        deleted_ids.push(id);
                     }
                 }
             }
@@ -2820,9 +2823,11 @@ async fn store_resources(
             outcome.touched_threads.dedup();
             refresh_threads(&tx, &settings, &outcome.touched_threads)?;
             tx.commit()?;
-            Ok(outcome)
+            Ok((outcome, deleted_ids))
         })
-        .await
+        .await?;
+    ctx.detach_calendar_message_links(deleted_ids).await?;
+    Ok(outcome)
 }
 
 /// Brings what the lists show of conversations in line with their mail.
@@ -2849,13 +2854,14 @@ async fn remove_provider_thread(
     account_id: i64,
     provider_thread_id: String,
 ) -> Result<Vec<i64>> {
-    ctx.db
+    let (threads, deleted_ids) = ctx
+        .db
         .write(move |conn| {
             let tx = conn.transaction()?;
             let Some(thread_id) = repo::threads::by_gm_thrid(&tx, account_id, &provider_thread_id)?
             else {
                 tx.commit()?;
-                return Ok(Vec::new());
+                return Ok((Vec::new(), Vec::new()));
             };
             let ids = {
                 let mut stmt = tx.prepare(
@@ -2865,14 +2871,16 @@ async fn remove_provider_thread(
                 stmt.query_map(params![account_id, thread_id], |row| row.get(0))?
                     .collect::<rusqlite::Result<Vec<i64>>>()?
             };
-            for id in ids {
+            for &id in &ids {
                 repo::messages::delete(&tx, id)?;
             }
             repo::threads::recompute(&tx, thread_id)?;
             tx.commit()?;
-            Ok(vec![thread_id])
+            Ok((vec![thread_id], ids))
         })
-        .await
+        .await?;
+    ctx.detach_calendar_message_links(deleted_ids).await?;
+    Ok(threads)
 }
 
 async fn cleanup_full_generation(
@@ -2882,7 +2890,8 @@ async fn cleanup_full_generation(
     started_at: i64,
     cutoff: Option<i64>,
 ) -> Result<Vec<i64>> {
-    ctx.db
+    let (threads, deleted_ids) = ctx
+        .db
         .write(move |conn| {
             let tx = conn.transaction()?;
             let stale = {
@@ -2904,8 +2913,10 @@ async fn cleanup_full_generation(
                 .collect::<rusqlite::Result<Vec<_>>>()?
             };
             let mut threads = Vec::new();
+            let mut deleted_ids = Vec::new();
             for (id, thread_id) in stale {
                 repo::messages::delete(&tx, id)?;
+                deleted_ids.push(id);
                 if let Some(thread_id) = thread_id {
                     threads.push(thread_id);
                 }
@@ -2916,9 +2927,11 @@ async fn cleanup_full_generation(
                 repo::threads::recompute(&tx, *thread_id)?;
             }
             tx.commit()?;
-            Ok(threads)
+            Ok((threads, deleted_ids))
         })
-        .await
+        .await?;
+    ctx.detach_calendar_message_links(deleted_ids).await?;
+    Ok(threads)
 }
 
 async fn sync_draft_map(ctx: &SyncCtx, config: &AccountConfig, api: &GmailApi) -> Result<()> {

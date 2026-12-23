@@ -4732,6 +4732,18 @@ impl Core {
     /// rows remain useful after their source message is deleted, so detach the
     /// optional reference rather than deleting the event. The calendar a
     /// deleted message carried goes with it.
+    pub(crate) async fn detach_calendar_message_links(
+        &self,
+        message_ids: Vec<i64>,
+    ) -> Result<()> {
+        if message_ids.is_empty() {
+            return Ok(());
+        }
+        self.calendar_db
+            .write(move |conn| repo::calendar::detach_message_links(conn, &message_ids))
+            .await
+    }
+
     async fn detach_orphaned_calendar_message_links(&self) -> Result<usize> {
         let referenced_message_ids = self
             .calendar_db
@@ -4781,23 +4793,7 @@ impl Core {
             return Ok(0);
         }
         let detached = orphaned.len();
-        self.calendar_db
-            .write(move |conn| {
-                let tx = conn.transaction()?;
-                for message_id in orphaned {
-                    tx.execute(
-                        "UPDATE calendar_events SET message_id = NULL WHERE message_id = ?1",
-                        rusqlite::params![message_id],
-                    )?;
-                    tx.execute(
-                        "DELETE FROM message_calendars WHERE message_id = ?1",
-                        rusqlite::params![message_id],
-                    )?;
-                }
-                tx.commit()?;
-                Ok(())
-            })
-            .await?;
+        self.detach_calendar_message_links(orphaned).await?;
         Ok(detached)
     }
 
@@ -9950,7 +9946,7 @@ impl Core {
         }
         self.forget_reply_reminder(draft_id).await;
         let group = self.group_view().await;
-        let (thread_id, nudge_account, staged_paths, original, stopped, shared) = self
+        let (thread_id, nudge_account, staged_paths, original, stopped, shared, deleted) = self
             .db
             .write(move |conn| {
                 let row = conn
@@ -10031,6 +10027,7 @@ impl Core {
                     repo::messages::get_row(conn, draft_id)?.and_then(|row| row.raw_path);
                 let mut nudge_account = None;
                 let mut staged_paths = Vec::new();
+                let mut deleted = false;
                 match row.8 {
                     MailProtocol::Jmap => {
                         conn.execute(
@@ -10053,6 +10050,7 @@ impl Core {
                         }
                         staged_paths = repo::messages::take_draft_attachment_paths(conn, draft_id)?;
                         repo::messages::delete(conn, draft_id)?;
+                        deleted = true;
                     }
                     MailProtocol::Gmail => {
                         // Cancel any queued autosaves before deleting the local
@@ -10081,6 +10079,7 @@ impl Core {
                         }
                         staged_paths = repo::messages::take_draft_attachment_paths(conn, draft_id)?;
                         repo::messages::delete(conn, draft_id)?;
+                        deleted = true;
                     }
                     MailProtocol::Imap | MailProtocol::Exchange | MailProtocol::Graph
                         if (row.3.is_some() || row.10) && row.5 != roles::TRASH =>
@@ -10118,6 +10117,7 @@ impl Core {
                         // Purely local drafts have no remote copy to preserve.
                         staged_paths = repo::messages::take_draft_attachment_paths(conn, draft_id)?;
                         repo::messages::delete(conn, draft_id)?;
+                        deleted = true;
                     }
                 }
                 if let Some(tid) = row.1 {
@@ -10130,9 +10130,13 @@ impl Core {
                     original,
                     stopped,
                     shared,
+                    deleted,
                 ))
             })
             .await?;
+        if deleted {
+            self.detach_calendar_message_links(vec![draft_id]).await?;
+        }
         for path in staged_paths {
             remove_staged_attachment(&self.paths.draft_attachments_dir(), &path).await;
         }
@@ -23837,6 +23841,83 @@ mod local_data_reset_tests {
             .await
             .unwrap();
         assert_eq!(kept, vec![existing_message_id]);
+    }
+
+    #[tokio::test]
+    async fn deleting_a_message_detaches_its_calendar_before_id_reuse() {
+        let (_tmp, core, _thread_id, message_id) = core_with_message().await;
+        let ics = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\n\
+                   UID:invite-reuse@example.test\r\nDTSTART:20261224T100000Z\r\n\
+                   SUMMARY:Planning\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+        core.calendar_db
+            .write(move |conn| {
+                repo::calendar::keep_message_calendar(conn, 1, message_id, ics)?;
+                conn.execute(
+                    "INSERT INTO calendar_events (account_id, message_id, ical_uid, starts_at)
+                     VALUES (1, ?1, 'invite-reuse@example.test', 1000)",
+                    rusqlite::params![message_id],
+                )?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+
+        let ctx = core.sync_ctx();
+        sync::finish_permanent_deletes(&ctx, vec![message_id])
+            .await
+            .unwrap();
+
+        // Confirm the calendar row was detached and the invitation dropped.
+        let (kept, linked) = core
+            .calendar_db
+            .read(move |conn| {
+                let kept = repo::calendar::message_calendar(conn, message_id)?;
+                let linked: Option<i64> = conn.query_row(
+                    "SELECT message_id FROM calendar_events
+                     WHERE ical_uid = 'invite-reuse@example.test'",
+                    [],
+                    |row| row.get(0),
+                )?;
+                Ok((kept, linked))
+            })
+            .await
+            .unwrap();
+        assert_eq!(kept, None);
+        assert_eq!(linked, None);
+
+        // Even if a stale entry belonging to another account remained under a
+        // reused id, invitation_card refuses to show it across accounts.
+        let reused_id = core
+            .db
+            .write(move |conn| {
+                conn.execute(
+                    "INSERT INTO accounts (
+                       id, email, display_name, provider, auth_kind, mail_protocol,
+                       username, incoming_host, incoming_port, smtp_host, smtp_port,
+                       settings_json, created_at
+                     ) VALUES (
+                       2, 'second@example.test', 'Second', 'generic', 'password', 'imap',
+                       'second@example.test', 'imap.example.test', 993, 'smtp.example.test', 465,
+                       '{}', 1
+                     )",
+                    [],
+                )?;
+                conn.execute(
+                    "INSERT INTO messages (account_id, subject, date) VALUES (2, 'Plain', 2000)",
+                    [],
+                )?;
+                Ok(conn.last_insert_rowid())
+            })
+            .await
+            .unwrap();
+        core.calendar_db
+            .write(move |conn| {
+                repo::calendar::keep_message_calendar(conn, 1, reused_id, ics)?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+        assert!(core.invitation_card(reused_id).await.unwrap().is_none());
     }
 
     #[test]

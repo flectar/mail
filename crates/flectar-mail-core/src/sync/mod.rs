@@ -154,12 +154,13 @@ pub(crate) async fn finish_permanent_delete(ctx: &SyncCtx, message_id: Option<i6
 pub(crate) async fn finish_permanent_deletes(ctx: &SyncCtx, message_ids: Vec<i64>) -> Result<()> {
     for some in message_ids.chunks(crate::CHANGES_AT_ONCE) {
         let some = some.to_vec();
-        let (changed, raw_paths, staged_paths) = ctx
+        let (changed, raw_paths, staged_paths, deleted_ids) = ctx
             .db
             .write(move |conn| {
                 let tx = conn.transaction()?;
                 let mut changed = std::collections::BTreeSet::new();
                 let (mut raw_paths, mut staged_paths) = (Vec::new(), Vec::new());
+                let mut deleted_ids = Vec::new();
                 for message_id in some {
                     let Some(row) = repo::messages::get_row(&tx, message_id)? else {
                         continue;
@@ -169,15 +170,19 @@ pub(crate) async fn finish_permanent_deletes(ctx: &SyncCtx, message_ids: Vec<i64
                         &tx, message_id,
                     )?);
                     repo::messages::delete(&tx, message_id)?;
+                    deleted_ids.push(message_id);
                     changed.extend(row.thread_id);
                 }
                 for thread_id in &changed {
                     repo::threads::recompute(&tx, *thread_id)?;
                 }
                 tx.commit()?;
-                Ok((changed, raw_paths, staged_paths))
+                Ok((changed, raw_paths, staged_paths, deleted_ids))
             })
             .await?;
+        if let Err(error) = ctx.detach_calendar_message_links(deleted_ids).await {
+            tracing::warn!(%error, "could not detach calendar links for deleted mail");
+        }
         for path in raw_paths {
             let _ = tokio::fs::remove_file(path).await;
         }
@@ -228,7 +233,7 @@ pub(crate) async fn finish_empty_trash(
     account_id: i64,
     snapshot_ids: std::collections::HashSet<i64>,
 ) -> Result<()> {
-    let (thread_ids, paths, staged_paths) = ctx
+    let (thread_ids, paths, staged_paths, deleted_ids) = ctx
         .db
         .write(move |conn| {
             let tx = conn.transaction()?;
@@ -253,12 +258,14 @@ pub(crate) async fn finish_empty_trash(
             let mut thread_ids = std::collections::HashSet::new();
             let mut paths = Vec::new();
             let mut staged_paths = Vec::new();
+            let mut deleted_ids = Vec::new();
             for (id, thread_id, path) in rows {
                 if !snapshot_ids.contains(&id) {
                     continue;
                 }
                 staged_paths.extend(repo::messages::take_draft_attachment_paths(&tx, id)?);
                 repo::messages::delete(&tx, id)?;
+                deleted_ids.push(id);
                 if let Some(thread_id) = thread_id {
                     thread_ids.insert(thread_id);
                 }
@@ -274,9 +281,13 @@ pub(crate) async fn finish_empty_trash(
                 thread_ids.into_iter().collect::<Vec<_>>(),
                 paths,
                 staged_paths,
+                deleted_ids,
             ))
         })
         .await?;
+    if let Err(error) = ctx.detach_calendar_message_links(deleted_ids).await {
+        tracing::warn!(%error, "could not detach calendar links for deleted mail");
+    }
     for path in paths {
         let _ = tokio::fs::remove_file(path).await;
     }
@@ -298,13 +309,14 @@ pub(crate) async fn forget_unlisted_folders(
     account_id: i64,
     folders: Vec<(i64, bool)>,
 ) -> Result<()> {
-    let (thread_ids, paths, staged_paths, changed) = ctx
+    let (thread_ids, paths, staged_paths, deleted_ids, changed) = ctx
         .db
         .write(move |conn| {
             let tx = conn.transaction()?;
             let mut thread_ids = std::collections::HashSet::new();
             let mut paths = Vec::new();
             let mut staged_paths = Vec::new();
+            let mut deleted_ids = Vec::new();
             let mut changed = false;
             for (folder_id, remove_folder) in folders {
                 if repo::folders::has_queued_work(&tx, account_id, folder_id)? {
@@ -315,6 +327,7 @@ pub(crate) async fn forget_unlisted_folders(
                         &tx, message.id,
                     )?);
                     repo::messages::delete(&tx, message.id)?;
+                    deleted_ids.push(message.id);
                     thread_ids.extend(message.thread_id);
                     paths.extend(message.raw_path);
                     changed = true;
@@ -332,10 +345,14 @@ pub(crate) async fn forget_unlisted_folders(
                 thread_ids.into_iter().collect::<Vec<_>>(),
                 paths,
                 staged_paths,
+                deleted_ids,
                 changed,
             ))
         })
         .await?;
+    if let Err(error) = ctx.detach_calendar_message_links(deleted_ids).await {
+        tracing::warn!(%error, "could not detach calendar links for deleted mail");
+    }
     for path in paths {
         let _ = tokio::fs::remove_file(path).await;
     }
@@ -357,7 +374,7 @@ pub(crate) async fn delete_folder_tree(
     path: String,
     delimiter: String,
 ) -> Result<()> {
-    let (thread_ids, paths, staged_paths) = ctx
+    let (thread_ids, paths, staged_paths, deleted_ids) = ctx
         .db
         .write(move |conn| {
             let tx = conn.transaction()?;
@@ -365,11 +382,13 @@ pub(crate) async fn delete_folder_tree(
             let mut thread_ids = std::collections::HashSet::new();
             let mut paths = Vec::new();
             let mut staged_paths = Vec::new();
+            let mut deleted_ids = Vec::new();
             for message in rows {
                 staged_paths.extend(repo::messages::take_draft_attachment_paths(
                     &tx, message.id,
                 )?);
                 repo::messages::delete(&tx, message.id)?;
+                deleted_ids.push(message.id);
                 thread_ids.extend(message.thread_id);
                 paths.extend(message.raw_path);
             }
@@ -382,9 +401,13 @@ pub(crate) async fn delete_folder_tree(
                 thread_ids.into_iter().collect::<Vec<_>>(),
                 paths,
                 staged_paths,
+                deleted_ids,
             ))
         })
         .await?;
+    if let Err(error) = ctx.detach_calendar_message_links(deleted_ids).await {
+        tracing::warn!(%error, "could not detach calendar links for deleted mail");
+    }
     for path in paths {
         let _ = tokio::fs::remove_file(path).await;
     }

@@ -1773,26 +1773,33 @@ async fn check_left_out(
             persist_emails(ctx, config, emails, false, cutoff, i64::MAX, None).await?;
         }
         if !gone.is_empty() {
-            let (thread_ids, stale_paths) = ctx
+            let (thread_ids, stale_paths, deleted_ids) = ctx
                 .db
                 .write(move |conn| {
                     let tx = conn.transaction()?;
                     let mut changed_threads = HashSet::new();
                     let mut stale_paths = Vec::new();
+                    let mut deleted_ids = Vec::new();
                     delete_destroyed(
                         &tx,
                         account_id,
                         gone,
                         &mut changed_threads,
                         &mut stale_paths,
+                        &mut deleted_ids,
                     )?;
                     for thread_id in &changed_threads {
                         repo::threads::recompute(&tx, *thread_id)?;
                     }
                     tx.commit()?;
-                    Ok((changed_threads.into_iter().collect::<Vec<_>>(), stale_paths))
+                    Ok((
+                        changed_threads.into_iter().collect::<Vec<_>>(),
+                        stale_paths,
+                        deleted_ids,
+                    ))
                 })
                 .await?;
+            ctx.detach_calendar_message_links(deleted_ids).await?;
             publish_changes(ctx, thread_ids, stale_paths).await;
         }
     }
@@ -2419,18 +2426,20 @@ async fn finish_email_sync(
     let account_id = config.id;
     let cutoff = config.settings.mail_history.cutoff_ms_at(now_ms());
     let unsynced = config.settings.unsynced_folders.clone();
-    let (thread_ids, stale_paths) = ctx
+    let (thread_ids, stale_paths, deleted_ids) = ctx
         .db
         .write(move |conn| {
             let tx = conn.transaction()?;
             let mut changed_threads = HashSet::new();
             let mut stale_paths = Vec::new();
+            let mut deleted_ids = Vec::new();
             delete_destroyed(
                 &tx,
                 account_id,
                 destroyed,
                 &mut changed_threads,
                 &mut stale_paths,
+                &mut deleted_ids,
             )?;
             if full {
                 // Mail only in the folders this device leaves out keeps what
@@ -2469,6 +2478,7 @@ async fn finish_email_sync(
                             stale_paths.push(path);
                         }
                         repo::messages::delete(&tx, id)?;
+                        deleted_ids.push(id);
                     }
                 }
                 // Mail an earlier server or protocol of the account left here
@@ -2484,6 +2494,7 @@ async fn finish_email_sync(
                     changed_threads.extend(leftover.thread_id);
                     stale_paths.extend(leftover.raw_path);
                     repo::messages::delete(&tx, leftover.id)?;
+                    deleted_ids.push(leftover.id);
                 }
                 // Everything an earlier server or protocol left has now been
                 // matched with its copy here or removed.
@@ -2509,9 +2520,14 @@ async fn finish_email_sync(
                 params![account_id],
             )?;
             tx.commit()?;
-            Ok((changed_threads.into_iter().collect::<Vec<_>>(), stale_paths))
+            Ok((
+                changed_threads.into_iter().collect::<Vec<_>>(),
+                stale_paths,
+                deleted_ids,
+            ))
         })
         .await?;
+    ctx.detach_calendar_message_links(deleted_ids).await?;
     publish_changes(ctx, thread_ids, stale_paths).await;
     Ok(())
 }
@@ -2524,6 +2540,7 @@ fn delete_destroyed(
     destroyed: Vec<String>,
     changed_threads: &mut HashSet<i64>,
     stale_paths: &mut Vec<String>,
+    deleted_ids: &mut Vec<i64>,
 ) -> Result<()> {
     for remote_id in destroyed {
         if let Some(row) = repo::messages::by_jmap_id(tx, account_id, &remote_id)?
@@ -2536,6 +2553,7 @@ fn delete_destroyed(
                 stale_paths.push(path);
             }
             repo::messages::delete(tx, row.id)?;
+            deleted_ids.push(row.id);
         }
     }
     Ok(())
@@ -3888,6 +3906,7 @@ async fn apply_message_mutation<T>(
                     Ok((thread_id, raw_path))
                 })
                 .await?;
+            ctx.detach_calendar_message_links(vec![message_id]).await?;
             if let Some(path) = raw_path {
                 let _ = tokio::fs::remove_file(path).await;
             }
