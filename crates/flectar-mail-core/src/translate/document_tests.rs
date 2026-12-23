@@ -237,6 +237,71 @@ fn right_to_left_translations_set_the_direction() {
 }
 
 #[test]
+fn translated_prose_keeps_code_addresses_and_isolates_in_their_own_direction() {
+    let html = r#"<body dir="ltr"><p dir="ltr">Run <code dir="ltr">f(1);</code> for <a dir="ltr" href="mailto:ada@example.org">ada@example.org</a>.</p><div dir="auto">Open <kbd>Ctrl+S</kbd></div><p dir="ltr"><span class="notranslate" dir="ltr">Team</span></p><p dir="ltr">12:30</p></body>"#;
+    let expected = r#"<body dir="rtl"><p dir="rtl">شغّل <code dir="ltr">f(1);</code> لصالح <a dir="ltr" href="mailto:ada@example.org">ada@example.org</a>.</p><div dir="auto">افتح <kbd dir="auto">Ctrl+S</kbd></div><p dir="ltr"><span class="notranslate" dir="ltr">Team</span></p><p dir="ltr">12:30</p></body>"#;
+    for tags in [true, false] {
+        let document = Document::parse(html).unwrap();
+        let pieces = document.pieces(tags);
+        let translations = if tags {
+            assert_eq!(texts(&pieces), ["Run <x1/> for <x2/>.", "Open <x1/>"]);
+            vec!["شغّل <x1/> لصالح <x2/>.", "افتح <x1/>"]
+        } else {
+            assert_eq!(texts(&pieces), ["Run", "for", "Open"]);
+            vec!["شغّل", "لصالح", "افتح"]
+        };
+        let translations = translations
+            .into_iter()
+            .map(str::to_owned)
+            .collect::<Vec<_>>();
+        assert_eq!(document.translated(&pieces, &translations, "rtl"), expected);
+    }
+}
+
+#[test]
+fn an_address_is_kept_but_a_link_label_and_title_are_translated() {
+    let html = r#"<p dir="rtl">שלום <a href="mailto:ada@example.org">כתבו לנו</a> <a title="דואר" href="mailto:ada@example.org">ada@example.org</a> <bdi dir="rtl">אבג@example.org</bdi></p>"#;
+    let document = Document::parse(html).unwrap();
+    let pieces = document.pieces(true);
+    assert_eq!(
+        texts(&pieces),
+        ["דואר", "שלום <g1>כתבו לנו</g1> <x2/> <x3/>"]
+    );
+    let translations = ["Mail", "Hello <g1>Write to us</g1> <x2/> <x3/>"].map(str::to_owned);
+    assert_eq!(
+        document.translated(&pieces, &translations, "ltr"),
+        r#"<p dir="ltr">Hello <a href="mailto:ada@example.org">Write to us</a> <a title="Mail" href="mailto:ada@example.org" dir="auto">ada@example.org</a> <bdi dir="rtl">אבג@example.org</bdi></p>"#
+    );
+}
+
+#[test]
+fn a_skipped_inline_piece_keeps_its_direction_in_a_translated_sentence() {
+    let html = r#"<body><p dir="ltr">Hello <span dir="ltr">Team!</span> <b dir="ltr">Welcome</b></p></body>"#;
+    let document = Document::parse(html).unwrap();
+    let pieces = document.pieces(false);
+    assert_eq!(texts(&pieces), ["Hello", "Team!", "Welcome"]);
+    let translations = ["مرحباً", "", "أهلاً"].map(str::to_owned);
+    assert_eq!(
+        document.translated(&pieces, &translations, "rtl"),
+        r#"<body dir="rtl"><p dir="rtl">مرحباً <span dir="ltr">Team!</span> <b dir="rtl">أهلاً</b></p></body>"#
+    );
+}
+
+#[test]
+fn rejected_or_empty_translations_keep_the_original_direction() {
+    let html = r#"<body dir="ltr"><p dir="ltr">Hello</p><p dir="ltr">Keep <b>this</b></p><p dir="ltr">World</p></body>"#;
+    let document = Document::parse(html).unwrap();
+    let pieces = document.pieces(true);
+    let translations = ["", "Missing tags", "עולם"].map(str::to_owned);
+    assert_eq!(
+        document.translated(&pieces, &translations, "rtl"),
+        r#"<body dir="rtl"><p dir="ltr">Hello</p><p dir="ltr">Keep <b>this</b></p><p dir="rtl">עולם</p></body>"#
+    );
+    let document = Document::parse(html).unwrap();
+    assert_eq!(document.translated(&pieces, &[], "rtl"), html);
+}
+
+#[test]
 fn an_empty_translation_leaves_the_text_as_it_was() {
     let html = "<p>Hello</p><p>World</p>";
     let document = Document::parse(html).unwrap();

@@ -100,8 +100,16 @@ fn primary_tags_are_compared_as_one_language() {
     assert_eq!(primary("pt_BR.UTF-8"), "pt");
     assert_eq!(primary("zh-Hant-TW"), "zh");
     assert_eq!(primary("iw"), "he");
-    assert!(right_to_left("ar-EG"));
-    assert!(!right_to_left("en"));
+}
+
+#[test]
+fn direction_follows_the_catalog_or_translation_language() {
+    for tag in ["ar", "ar-EG", "ar_MA.UTF-8", "he", "iw-IL", "fa", "ur"] {
+        assert!(right_to_left(tag), "{tag}");
+    }
+    for tag in ["en", "en-EG", "fr-MA", "pt_BR", "zh_Hans"] {
+        assert!(!right_to_left(tag), "{tag}");
+    }
 }
 
 #[test]
