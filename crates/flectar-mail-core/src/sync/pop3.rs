@@ -26,6 +26,7 @@ use crate::models::{
     AccountConfig, AccountSettings, ConnectionSecurity, KeepOnServer, LoginMethod, now_ms, roles,
 };
 use crate::pop3::{self, SignInRefusal};
+use crate::waiting::large_step;
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 use tokio::sync::{mpsc, oneshot, watch};
@@ -78,7 +79,7 @@ pub(crate) async fn run(ctx: SyncCtx, mut config: AccountConfig, mut inputs: Inp
         return;
     }
     loop {
-        if let Err(error) = super::complete_device_actions(&ctx, account_id).await {
+        if let Err(error) = large_step(super::complete_device_actions(&ctx, account_id)).await {
             tracing::warn!(account_id, %error, "completing local POP3 actions failed");
         }
         if next_sync.is_some_and(|at| at <= Instant::now()) {
@@ -87,7 +88,7 @@ pub(crate) async fn run(ctx: SyncCtx, mut config: AccountConfig, mut inputs: Inp
             // so accounts don't check together.
             let interval = check_interval(&ctx.db, &config.settings).await;
             let next_check = || interval.map(|interval| Instant::now() + pacing::varied(interval));
-            next_sync = match sync(&ctx, &config, &mut catch_up).await {
+            next_sync = match large_step(sync(&ctx, &config, &mut catch_up)).await {
                 Ok(synced) => {
                     backoff.reset();
                     refused = false;
@@ -337,6 +338,16 @@ fn failure(config: &AccountConfig, error: pop3::Error) -> Failure {
                 changed: mismatch.changed,
             })),
         ),
+        pop3::Error::KeyExchange { failure, detail } => Failure::Other(CoreError::KeyExchange(
+            Box::new(crate::net::tls::KeyExchangeMismatch {
+                protocol: "POP3",
+                host: host.to_owned(),
+                port,
+                failure,
+                detail,
+                asked: false,
+            }),
+        )),
         pop3::Error::Refused {
             command: "STLS", ..
         } => Failure::Other(CoreError::Tls(format!(
@@ -378,6 +389,7 @@ async fn connect(
         security: connection.incoming_security,
         trusted_certificate_pem: &connection.trusted_certificate_pem,
         certificate_exceptions: &connection.certificate_exceptions,
+        dhe_servers: &connection.dhe_servers,
         login: connection.incoming_login,
         timeout: connection.server_timeout(),
     };

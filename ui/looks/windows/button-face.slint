@@ -6,8 +6,9 @@ import { EdgeLine, Win } from "win.slint";
 // What a Button looks like in the Windows look (docs/design-system.md,
 // Looks): WinUI's Button. A flat face inside a faint outline with one
 // stronger line, and the accent for the main action. A toggle that's on takes
-// the accent too, as a checked ToggleButton does. A disabled button turns
-// gray, whatever fills it.
+// the accent too, as a checked ToggleButton does. The chosen button of a dialog
+// stays plain, since a ContentDialog gives the accent to one button at most. A
+// disabled button turns gray, whatever fills it.
 export component ButtonFace inherits Rectangle {
     // The content.
     in property <string> text;
@@ -23,6 +24,7 @@ export component ButtonFace inherits Rectangle {
     in property <bool> destructive;
     // The state.
     in property <bool> selected;
+    in property <bool> chosen;
     in property <bool> enabled;
     in property <bool> hovered;
     in property <bool> pressed;

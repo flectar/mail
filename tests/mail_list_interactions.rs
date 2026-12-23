@@ -19,6 +19,7 @@ slint::slint! {
     #[library_path(look) = "ui/looks/flectar"]
     import { EmailRow, ListAttachment, MailLabelRow, MailListEntry } from "../ui/models.slint";
     export { MailAttachments, MailListNavigation, MailNavigationTarget } from "../ui/models.slint";
+    export { MailLimits } from "../ui/mail-limits.slint";
     import { MailListPane } from "../ui/views/mail-list-pane.slint";
     import { MotionSettings } from "../ui/design-system.slint";
 
@@ -390,6 +391,50 @@ fn a_mail_list_made_again_waits_for_its_rows_before_paging() {
         0,
         "a list made again asks for no page while its rows fill it"
     );
+}
+
+/// Another folder's mail arrives in an empty list, often a while before the
+/// frame that lays it out.
+#[test]
+fn another_folder_lays_out_its_rows_before_paging() {
+    let window = MinimalSoftwareWindow::new(RepaintBufferType::ReusedBuffer);
+    slint::platform::set_platform(Box::new(Desktop(window.clone(), Rc::default()))).unwrap();
+    let ui = MailListHarness::new().unwrap();
+    ui.window().set_size(slint::PhysicalSize::new(397, 480));
+    let pages = Rc::new(Cell::new(0));
+    let count = pages.clone();
+    ui.on_page_requested(move || count.set(count.get() + 1));
+    ui.show().unwrap();
+    settle(&window, Duration::from_millis(2));
+    let emails = (1..=25)
+        .map(|id| EmailRow {
+            id,
+            sender: format!("Sender {id}").into(),
+            ..Default::default()
+        })
+        .collect::<Vec<_>>();
+    let entries = (0..).zip(emails.iter().cloned());
+    ui.set_entries(ModelRc::new(VecModel::from(
+        entries
+            .map(|(email_index, email)| MailListEntry {
+                email_index,
+                email,
+                ..Default::default()
+            })
+            .collect::<Vec<_>>(),
+    )));
+    ui.set_emails(ModelRc::new(VecModel::from(emails)));
+    ui.set_revision(1);
+    ui.set_more(true);
+    for _ in 0..8 {
+        CLOCK.set(CLOCK.get() + Duration::from_millis(2));
+        slint::platform::update_timers_and_animations();
+    }
+    assert_eq!(pages.get(), 0, "no frame has laid out the rows yet");
+    for _ in 0..200 {
+        settle(&window, Duration::from_millis(2));
+    }
+    assert_eq!(pages.get(), 0, "25 rows fill the list");
 }
 
 fn label(id: i32, name: &str) -> MailLabelRow {
@@ -931,6 +976,58 @@ fn hover_actions_take_the_place_of_the_time() {
     settle(&list.window, Duration::ZERO);
     assert!(labelled(window, "Remove star", Some(AccessibleRole::Button)).is_none());
     assert!(labelled(window, "8:16 AM", Some(AccessibleRole::Text)).is_some());
+}
+
+/// Mail of a shared mailbox offers only what its folder allows.
+#[test]
+fn hover_actions_leave_out_what_the_folder_does_not_allow() {
+    let email = |limits| EmailRow {
+        id: 7,
+        sender: "GitHub".into(),
+        subject: "Dependabot resolved 3 alerts".into(),
+        time: "8:16 AM".into(),
+        unread: true,
+        limits,
+        ..Default::default()
+    };
+    let stays = MailLimits {
+        no_archive: true,
+        no_spam: true,
+        no_trash: true,
+        no_moving: true,
+        ..Default::default()
+    };
+    let list = desktop_list(email(stays.clone()));
+    let window = list.ui.window();
+    let button = |label| labelled(window, label, Some(AccessibleRole::Button));
+    let time = || labelled(window, "8:16 AM", Some(AccessibleRole::Text));
+    let point_at_the_row = |x| {
+        let row = with_id(window, "mail-row-7").expect("the row");
+        let (_, y, _, height) = bounds(&row);
+        hover(window, x, y + height / 2.0);
+        settle(&list.window, Duration::ZERO);
+    };
+    let (time_x, _, time_width, _) = bounds(&time().expect("the time"));
+
+    point_at_the_row(200.0);
+    assert!(time().is_none());
+    assert!(button("Star message").is_some());
+    assert!(button("Archive").is_none() && button("Move to trash").is_none());
+    // The last of them still ends where the time did.
+    let (x, _, width, _) = bounds(&button("Mark as read").expect("the read button"));
+    assert!((x + width - 8.0 - (time_x + time_width)).abs() < 0.5);
+
+    // The time stays where there is nothing to offer.
+    let nothing = MailLimits {
+        no_marking: true,
+        no_starring: true,
+        ..stays
+    };
+    show_row(&list.ui, email(nothing));
+    settle(&list.window, Duration::ZERO);
+    point_at_the_row(201.0);
+    assert!(time().is_some());
+    assert!(button("Star message").is_none() && button("Mark as read").is_none());
 }
 
 #[test]

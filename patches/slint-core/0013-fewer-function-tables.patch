@@ -1,0 +1,138 @@
+diff --git a/crates/i-slint-core/item_tree.rs b/crates/i-slint-core/item_tree.rs
+index c91420c98..39cb0b666 100644
+--- a/crates/i-slint-core/item_tree.rs
++++ b/crates/i-slint-core/item_tree.rs
+@@ -233,27 +233,29 @@ pub fn register_item_tree(item_tree_rc: &ItemTreeRc, window_adapter: Option<Wind
+ ///
+ /// * `item_tree` - the item tree to unregister
+ pub fn unregister_item_tree<Base>(
+-    base: core::pin::Pin<&Base>,
++    _base: core::pin::Pin<&Base>,
+     item_tree: ItemTreeRef,
+-    item_array: &[vtable::VOffset<Base, ItemVTable, vtable::AllowPin>],
++    _item_array: &[vtable::VOffset<Base, ItemVTable, vtable::AllowPin>],
+     window_adapter: &WindowAdapterRc,
+ ) {
+-    // Only resolving the items via `apply_pin` needs `Base`; keep the rest in a non-generic
+-    // helper so it isn't duplicated per component. Each consumer walks the items once.
+-    fn unregister_item_tree_impl(
+-        item_tree: ItemTreeRef,
+-        items_to_deinit: &mut dyn Iterator<Item = Pin<ItemRef<'_>>>,
+-        items_to_free: &mut dyn Iterator<Item = Pin<ItemRef<'_>>>,
+-        items_to_unregister: &mut dyn Iterator<Item = Pin<ItemRef<'_>>>,
+-        window_adapter: &WindowAdapterRc,
+-    ) {
+-        items_to_deinit.for_each(|item| item.as_ref().deinit(window_adapter));
+-        window_adapter.renderer().free_graphics_resources(item_tree, items_to_free).expect(
++    // Keep everything in a non-generic helper so it isn't duplicated per component. It walks the
++    // item tree, as an iterator over `_item_array` would have a vtable for each `Base`.
++    fn unregister_item_tree_impl(item_tree: ItemTreeRef, window_adapter: &WindowAdapterRc) {
++        let pinned = Pin::new(item_tree);
++        let nodes = pinned.as_ref().get_item_tree();
++        let items = || {
++            let nodes = nodes.iter().enumerate();
++            nodes
++                .filter(|(_, node)| matches!(node, ItemTreeNode::Item { .. }))
++                .map(|(tree_index, _)| pinned.as_ref().get_item_ref(tree_index as u32))
++        };
++        items().for_each(|item| item.as_ref().deinit(window_adapter));
++        window_adapter.renderer().free_graphics_resources(item_tree, &mut items()).expect(
+             "Fatal error encountered when freeing graphics resources while destroying Slint component",
+         );
+ 
+         if let Some(w) = window_adapter.internal(crate::InternalToken) {
+-            w.unregister_item_tree(item_tree, items_to_unregister);
++            w.unregister_item_tree(item_tree, &mut items());
+         }
+ 
+         // Close popups that were part of a component that just got deleted
+@@ -268,8 +270,7 @@ pub fn unregister_item_tree<Base>(
+         }
+     }
+ 
+-    let items = || item_array.iter().map(|item| item.apply_pin(base));
+-    unregister_item_tree_impl(item_tree, &mut items(), &mut items(), &mut items(), window_adapter)
++    unregister_item_tree_impl(item_tree, window_adapter)
+ }
+ 
+ fn find_sibling_outside_repeater(
+diff --git a/crates/i-slint-core/model/repeater.rs b/crates/i-slint-core/model/repeater.rs
+index 418dcc9ee..ffd144cfd 100644
+--- a/crates/i-slint-core/model/repeater.rs
++++ b/crates/i-slint-core/model/repeater.rs
+@@ -1285,27 +1285,28 @@ impl Default for ConditionalInner {
+     }
+ }
+ 
++/// [`Conditional::ensure_updated`] in steps, so that what isn't generic is there only once. Closures
++/// for the generic part would add two vtables for each conditional element of an application.
+ impl ConditionalInner {
+-    /// Implements [`Conditional::ensure_updated`].
+-    fn ensure_updated(
+-        self: Pin<&Self>,
+-        create: &dyn Fn() -> ItemTreeRc,
+-        init: &dyn Fn(&ItemTreeRc),
+-    ) -> bool {
+-        let model = self.project_ref().model.get();
+-
+-        let changed = if !model {
+-            self.instance.take().is_some()
+-        } else if self.instance.borrow().is_none() {
+-            let i = create();
+-            self.instance.replace(Some(i.clone()));
+-            // #13723
+-            self.instance_generation.mark_dirty();
+-            init(&i);
+-            true
++    /// Removes the instance if the condition no longer holds. Returns whether it did, or `None`
++    /// if an instance has to be created.
++    fn update_existing(self: Pin<&Self>) -> Option<bool> {
++        if !self.project_ref().model.get() {
++            Some(self.instance.take().is_some())
+         } else {
+-            false
+-        };
++            self.instance.borrow().is_some().then_some(false)
++        }
++    }
++
++    /// Keeps an instance that was just created.
++    fn set_instance(&self, instance: ItemTreeRc) {
++        self.instance.replace(Some(instance));
++        // #13723
++        self.instance_generation.mark_dirty();
++    }
++
++    /// Updates what is within the instance. Returns whether that changed, or `changed`.
++    fn finish_update(&self, changed: bool) -> bool {
+         if changed {
+             self.instance_generation.mark_dirty();
+         }
+@@ -1356,9 +1357,24 @@ impl<C: RepeatedItemTree + 'static> Conditional<C> {
+     /// The init function is the function to create a ItemTree.
+     /// Returns `true` if the instance was created or removed, or any child changed.
+     pub fn ensure_updated(self: Pin<&Self>, init: impl Fn() -> ItemTreeRc<C>) -> bool {
+-        self.inner().ensure_updated(&|| vtable::VRc::into_dyn(init()), &|instance| {
+-            as_typed::<C>(instance).init()
+-        })
++        // Not inlined, as the stack this takes would then be part of every caller, and stay in use
++        // while the elements within the instance are created.
++        #[inline(never)]
++        fn create<C: RepeatedItemTree + 'static>(
++            inner: &ConditionalInner,
++            init: impl Fn() -> ItemTreeRc<C>,
++        ) {
++            let instance = init();
++            inner.set_instance(vtable::VRc::into_dyn(instance.clone()));
++            instance.init();
++        }
++
++        let inner = self.inner();
++        let changed = inner.update_existing().unwrap_or_else(|| {
++            create(inner.get_ref(), init);
++            true
++        });
++        inner.finish_update(changed)
+     }
+ 
+     /// Set the model binding

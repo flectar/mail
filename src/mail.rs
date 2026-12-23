@@ -4,25 +4,24 @@ use crate::recipient_field::{parse_address, recipient_entries};
 use flectar_mail_core::{
     Core, DraftHold, ReminderChoice,
     config::Paths,
+    error::CoreError,
     events::CoreEvent,
     models::{
-        Account, AccountConfig, ActionKind, ActionParams, ActionTarget, AddExchangeOAuthArgs,
-        AddPasswordAccountArgs, Address, AddressBookChange, BlockOffer, BlockResult,
-        CalendarChange, CalendarConnection, CalendarEvent, CancelledSend, CardDavConnection,
-        ConnectCaldavArgs, ConnectCardDavArgs, ContactRecordCursor, ContactRecordPage,
-        CreateEventArgs, CustomTheme, DraftAttachmentIn, FolderInfo, ForwardedMessage, Importance,
-        InvitationCard, JmapAddressBooks, JmapCalendars, JmapContacts, KeptForSending, Label,
-        ListOrder, ListOwner, MailGrouping, MailHistory, MailProfile, MailProtocol, MailRule,
-        MailboxBadgeCounts, MessageCursor, MessageDetail, MessageSearchCursor, MessageSummary,
-        PerformActionArgs, PortableAccountConfig, Provider, QueueSendArgs, QueueSendResult,
-        RsvpEventArgs, SaveDraftArgs, ScheduledSend, SearchCursor, SenderIdentity, ServerRules,
-        ServerRulesAnswer, ServerSearchCursor, Settings, Snippet, ThreadCursor, ThreadSummary,
-        UnsubscribeOffer, UnsubscribeOutcome, View, normalized_workspace_list_pane_width, roles,
+        Account, AccountConfig, ActionKind, ActionParams, ActionResult, ActionTarget,
+        AddExchangeOAuthArgs, AddPasswordAccountArgs, Address, AddressBookChange, BlockOffer,
+        BlockResult, CalendarChange, CalendarConnection, CalendarEvent, CancelledSend,
+        CardDavConnection, ConnectCaldavArgs, ConnectCardDavArgs, ContactRecordCursor,
+        ContactRecordPage, CreateEventArgs, CustomTheme, DraftAttachmentIn, FolderInfo,
+        ForwardedMessage, Importance, InvitationCard, JmapAddressBooks, JmapCalendars,
+        JmapContacts, KeptForSending, Label, ListOrder, ListOwner, MailGrouping, MailHistory,
+        MailProfile, MailProtocol, MailRights, MailRule, MailboxBadgeCounts, MessageCursor,
+        MessageDetail, MessageSearchCursor, MessageSummary, PerformActionArgs,
+        PortableAccountConfig, Provider, QueueSendArgs, QueueSendResult, RowRights, RsvpEventArgs,
+        SaveDraftArgs, ScheduledSend, SearchCursor, SenderIdentity, ServerRules, ServerRulesAnswer,
+        ServerSearchCursor, Settings, Snippet, ThreadCursor, ThreadSummary, UnsubscribeOffer,
+        UnsubscribeOutcome, View, normalized_workspace_list_pane_width, roles,
     },
 };
-#[cfg(test)]
-use pulldown_cmark::{Event, Tag, TagEnd};
-use pulldown_cmark::{Options, Parser, html};
 use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
@@ -65,7 +64,7 @@ pub struct ReceiptAsk {
 }
 
 /// Owned view data used by the Slint shell.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct MailMessage {
     pub id: i32,
     pub thread_id: Option<i64>,
@@ -129,14 +128,23 @@ pub struct MailMessage {
     /// The row is showing its snippet while the core fetches the real MIME
     /// body. The shell uses this to retry a missed/late MailUpdated event.
     pub body_pending: bool,
+    /// Why the pending body couldn't be downloaded: "unreachable" or
+    /// "failed". Empty while it loads (#1116).
+    pub body_failure: String,
     /// Empty, or the strongest receiver-reported authentication kind:
     /// domain, microsoft, bimi, or brand.
     pub sender_verification: String,
+    /// Only a received message outside Spam can supply a domain-authenticated
+    /// sender. Block status can change while the message is open.
+    pub remote_image_sender: Option<flectar_mail_core::remote_images::RemoteImageRule>,
     /// The message names a way to leave the mailing list it came from, and
     /// is neither one's own nor in the spam folder.
     pub can_unsubscribe: bool,
     /// Someone else sent the message, from an address that can be blocked.
     pub can_block: bool,
+    /// It is in a mailbox that others use too, where blocking its sender
+    /// does nothing.
+    pub in_shared_mailbox: bool,
     /// Its sender is blocked: their mail goes to Spam.
     pub sender_blocked: bool,
     /// The calendar the message carries, as the card above it shows it
@@ -150,6 +158,8 @@ pub struct MailMessage {
     pub verification_code: Option<String>,
     /// Gmail labels are tags; other accounts file labels like folders.
     pub account_uses_labels: bool,
+    /// What the user may do with the row's mail.
+    pub rights: RowRights,
     /// The conversation's first file and how many files it holds, for the
     /// list; `attachments` holds the open message's files.
     pub first_attachment: Option<flectar_mail_core::models::AttachmentMeta>,
@@ -204,18 +214,68 @@ impl MailMessage {
             text: None,
             html_part: true,
             body_pending: false,
+            body_failure: String::new(),
             sender_verification: String::new(),
+            remote_image_sender: None,
             can_unsubscribe: false,
             can_block: false,
+            in_shared_mailbox: false,
             sender_blocked: false,
             invitation: None,
             receipt: None,
             returned_receipts: Vec::new(),
             verification_code: None,
             account_uses_labels: false,
+            rights: RowRights::ALL,
             first_attachment: None,
             attachment_total: 0,
             detached: false,
+        }
+    }
+
+    /// Whether it opens in a composer, to be edited or sent. A draft in a
+    /// shared mailbox that the user can't send from opens like other mail,
+    /// but for one still waiting to be sent, which can be stopped there.
+    pub fn opens_as_draft(&self) -> bool {
+        self.send_at.is_some()
+            || (self.rights.edit_drafts && (self.folder == "Drafts" || self.label == "DRAFT"))
+    }
+}
+
+/// What became of an action on mail.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Acted {
+    Done {
+        /// The actions queued for it. [`CoreMailSource::undo_actions`] takes
+        /// back a move or a change of marks.
+        action_ids: Vec<i64>,
+        /// Some of the mail stays as it was, as its folders allow no such
+        /// change.
+        partly: bool,
+    },
+    /// All of the mail stays as it was for that reason.
+    NotAllowed,
+}
+
+impl Acted {
+    /// An action that no folder limits.
+    pub fn done() -> Self {
+        Self::Done {
+            action_ids: Vec::new(),
+            partly: false,
+        }
+    }
+
+    fn from_core(result: Result<ActionResult, CoreError>) -> Result<Self, String> {
+        match result {
+            Ok(result) => Ok(Self::Done {
+                action_ids: result.action_ids,
+                partly: !result.refused.is_empty(),
+            }),
+            // It's the folder a copy would go to that takes no mail.
+            Err(error @ CoreError::NotAllowed(ActionKind::Copy)) => Err(error.to_string()),
+            Err(CoreError::NotAllowed(_)) => Ok(Self::NotAllowed),
+            Err(error) => Err(error.to_string()),
         }
     }
 }
@@ -234,6 +294,8 @@ pub struct MailboxEntry {
     pub can_delete: bool,
     /// A folder the user can hide from the sidebar (#253).
     pub can_hide: bool,
+    /// What its folder lets the user do with its mail.
+    pub mail_rights: MailRights,
     pub label: String,
     /// Absent for account headings, which are not navigation targets.
     pub scope: Option<Scope>,
@@ -782,8 +844,8 @@ impl CoreMailSource {
     }
 
     /// Release background synchronization only after Slint has accepted the
-    /// startup snapshot. This keeps migrations and sync from competing with
-    /// the first visible frame.
+    /// startup snapshot. This keeps sync from competing with the first visible
+    /// frame.
     pub fn notify_ui_ready(&self) {
         self.core.notify_ui_ready();
     }
@@ -940,7 +1002,7 @@ impl CoreMailSource {
     /// Mark everything `scope` lists as read (#234): a whole mailbox on its
     /// server too, part of one as ordinary read actions. The list is the one
     /// [`Self::load_page`] shows for the scope.
-    pub async fn mark_all_read(&self, scope: Scope) -> Result<(), String> {
+    pub async fn mark_all_read(&self, scope: Scope) -> Result<Acted, String> {
         let profile = self.profile_accounts();
         let mut accounts = self
             .core
@@ -972,18 +1034,18 @@ impl CoreMailSource {
             .as_deref()
             .filter(|_| resolved.account_id.is_none())
             .map(<[i64]>::to_vec);
-        self.core
-            .mark_all_read(
-                resolved.view,
-                resolved.split_id,
-                resolved.account_id,
-                profile_accounts,
-                resolved.label_id,
-                resolved.folder_id,
-            )
-            .await
-            .map(|_| ())
-            .map_err(|error| error.to_string())
+        Acted::from_core(
+            self.core
+                .mark_all_read(
+                    resolved.view,
+                    resolved.split_id,
+                    resolved.account_id,
+                    profile_accounts,
+                    resolved.label_id,
+                    resolved.folder_id,
+                )
+                .await,
+        )
     }
 
     /// Startup needs the account list and first page together. Loading them in
@@ -1413,7 +1475,7 @@ impl CoreMailSource {
             }
         };
         // A search lists a row for as long as it matches.
-        let query = list.query.trim().to_owned();
+        let query = scoped_search_query(list.query, list.resolved.view);
         let (account_id, account_ids) = match list.profile_accounts {
             Some(accounts) => (None, Some(accounts.to_vec())),
             None => (list.resolved.account_id, None),
@@ -1494,7 +1556,7 @@ impl CoreMailSource {
                 Some(MailCursor::Search(cursor)) => Some(cursor),
                 Some(_) => return Err("this cursor belongs to another list".into()),
             };
-            let query = query.trim().to_owned();
+            let query = scoped_search_query(query, resolved.view);
             let page = match profile_accounts {
                 Some(accounts) => {
                     self.core
@@ -1573,7 +1635,7 @@ impl CoreMailSource {
             Some(MailCursor::MessageSearch(cursor)) => Some(cursor),
             Some(_) => return Err("this cursor belongs to another list".into()),
         };
-        let query = query.trim().to_owned();
+        let query = scoped_search_query(query, resolved.view);
         let page = match profile_accounts {
             Some(accounts) => {
                 self.core
@@ -1671,6 +1733,17 @@ impl CoreMailSource {
                 .ok_or_else(|| "message id is out of range".to_owned())?;
             message.invitation = self.invitation_card(message_id).await;
             message.reply_to_line = reply_to_line;
+            let summary = self
+                .core
+                .get_message_summary(message_id)
+                .await
+                .map_err(|error| error.to_string())?;
+            if let Some(summary) = summary {
+                message.starred = summary.is_starred;
+                message.reply_reminder_at = summary.reply_reminder_at;
+                message.reply_reminder_due = summary.reply_reminder_due;
+                message.rights = summary.rights;
+            }
             return Ok(Some(MailConversation {
                 messages: vec![message],
             }));
@@ -1707,6 +1780,14 @@ impl CoreMailSource {
             .collect::<Vec<_>>();
         if messages.is_empty() {
             return Err("thread has no messages".to_owned());
+        }
+        // The list may not have read the change yet that this load is for, so
+        // what the conversation has as a whole comes from the core, not `row`.
+        for message in &mut messages {
+            message.starred = thread.thread.is_starred;
+            message.reply_reminder_at = thread.thread.reply_reminder_at;
+            message.reply_reminder_due = thread.thread.reply_reminder_due;
+            message.rights = thread.thread.rights;
         }
         // The open message's card comes with its body, so the message
         // doesn't move down when the card arrives.
@@ -2061,8 +2142,8 @@ impl CoreMailSource {
     }
 
     /// The account a reply or forward of `message` goes from, with its sender identities and
-    /// the address it sends from by default: the message's own account, and for local mail,
-    /// the one [`Self::reply_account`] finds.
+    /// the address it sends from by default: the message's own account, or for mail of one
+    /// that doesn't send, the one [`Self::reply_account`] finds.
     async fn answering_account(
         &self,
         message: &MessageDetail,
@@ -2091,8 +2172,9 @@ impl CoreMailSource {
             .find(|account| account.id == message.account_id)
         {
             Some(account) => account.clone(),
-            // Local mail, and mail of an account that only receives (#252),
-            // is answered from an account that sends.
+            // Local mail, and mail of an account that only receives (#252)
+            // or of a shared mailbox the user can't send from, is answered
+            // from an account that sends.
             None => {
                 if !accounts
                     .iter()
@@ -2101,7 +2183,17 @@ impl CoreMailSource {
                 {
                     return Err("message account is no longer connected".to_owned());
                 }
-                self.reply_account(&sending, message).await?
+                // The account whose sign-in opens the shared mailbox.
+                let opener = configs
+                    .iter()
+                    .find(|config| config.id == message.account_id)
+                    .and_then(|shared| {
+                        configs
+                            .iter()
+                            .find(|config| config.opens_shared_mailbox(shared))
+                    })
+                    .map(|config| config.id);
+                self.reply_account(&sending, message, opener).await?
             }
         };
         let sender_identities = self
@@ -2148,11 +2240,13 @@ impl CoreMailSource {
 
     /// The account of `accounts` that answers mail whose own account doesn't
     /// send, such as local mail. It's the one with an address the message
-    /// was sent to or from, or else the first.
+    /// was sent to or from, or else `opener`, the account a shared mailbox
+    /// opens with, or else the first.
     async fn reply_account(
         &self,
         accounts: &[Account],
         message: &flectar_mail_core::models::MessageDetail,
+        opener: Option<i64>,
     ) -> Result<Account, String> {
         for account in accounts {
             let identities = self
@@ -2175,7 +2269,9 @@ impl CoreMailSource {
             }
         }
         accounts
-            .first()
+            .iter()
+            .find(|account| Some(account.id) == opener)
+            .or(accounts.first())
             .cloned()
             .ok_or_else(|| "no account can send mail".to_owned())
     }
@@ -2389,10 +2485,10 @@ impl CoreMailSource {
     /// Change the saved settings in one write, so a save made meanwhile,
     /// such as preferences from another device, isn't undone by an older
     /// copy (#642).
-    pub async fn update_settings(
+    pub async fn update_settings<T: Send + 'static>(
         &self,
-        change: impl FnOnce(&mut Settings) + Send + 'static,
-    ) -> Result<(), String> {
+        change: impl FnOnce(&mut Settings) -> T + Send + 'static,
+    ) -> Result<T, String> {
         self.core
             .update_settings(change)
             .await
@@ -2794,6 +2890,19 @@ impl CoreMailSource {
         .await
     }
 
+    /// What swipes across a message to the left and to the right do.
+    pub async fn set_swipe_actions(
+        &self,
+        left: flectar_mail_core::models::SwipeAction,
+        right: flectar_mail_core::models::SwipeAction,
+    ) -> Result<(), String> {
+        self.update_settings(move |settings| {
+            settings.swipe_left_action = left;
+            settings.swipe_right_action = right;
+        })
+        .await
+    }
+
     pub async fn set_spelling(
         &self,
         enabled: bool,
@@ -3084,14 +3193,8 @@ impl CoreMailSource {
 
     pub async fn contact_destination(&self, account_id: i64) -> Result<Option<String>, String> {
         self.core
-            .list_addressbooks(Some(account_id))
+            .contact_destination(account_id)
             .await
-            .map(|books| {
-                books
-                    .into_iter()
-                    .find(|book| book.enabled && !book.read_only)
-                    .map(|book| book.display_name.unwrap_or(book.url))
-            })
             .map_err(|e| e.to_string())
     }
 
@@ -3302,43 +3405,73 @@ impl CoreMailSource {
         .map_err(|error| error.to_string())
     }
 
-    /// Act on mail, returning the actions queued for it, which
-    /// [`Self::undo_actions`] can take back.
+    /// Act on mail.
     pub async fn perform_message_action(
         &self,
         target: MailTarget,
         action: &str,
-    ) -> Result<Vec<i64>, String> {
+    ) -> Result<Acted, String> {
+        self.perform_named_action(target.action_target(), action)
+            .await
+    }
+
+    async fn perform_named_action(
+        &self,
+        target: ActionTarget,
+        action: &str,
+    ) -> Result<Acted, String> {
         let kind = ActionKind::parse(action)
             .ok_or_else(|| format!("unsupported message action: {action}"))?;
-        self.core
-            .perform_action(PerformActionArgs {
-                kind,
-                target: target.action_target(),
-                params: None,
-            })
+        self.perform(kind, target, None).await
+    }
+
+    async fn perform(
+        &self,
+        kind: ActionKind,
+        target: ActionTarget,
+        params: Option<ActionParams>,
+    ) -> Result<Acted, String> {
+        Acted::from_core(
+            self.core
+                .perform_action(PerformActionArgs {
+                    kind,
+                    target,
+                    params,
+                })
+                .await,
+        )
+    }
+
+    /// Carry out one action on each of `targets` by itself, many to a
+    /// transaction. Returns what came of each, in their order.
+    pub async fn perform_on_each(
+        &self,
+        kind: ActionKind,
+        targets: Vec<MailTarget>,
+        params: Option<ActionParams>,
+    ) -> Vec<Result<Acted, String>> {
+        let count = targets.len();
+        let targets = targets.into_iter().map(MailTarget::action_target).collect();
+        match self
+            .core
+            .perform_action_on_each(kind, targets, params)
             .await
-            .map(|result| result.action_ids)
-            .map_err(|error| error.to_string())
+        {
+            Ok(results) => results.into_iter().map(Acted::from_core).collect(),
+            Err(error) => vec![Err(error.to_string()); count],
+        }
     }
 
     /// What each move or permanent deletion would keep back because it waits
-    /// to be sent: its kind, the mail it acts on and the folder of a move to
+    /// to be sent: its kind, the mail it acts on and the folders of a move to
     /// one (see `Core::kept_for_sending`).
     pub async fn kept_for_sending(
         &self,
-        moves: Vec<(ActionKind, MailTarget, Option<i64>)>,
+        moves: Vec<(ActionKind, MailTarget, Option<ActionParams>)>,
     ) -> Result<Vec<Option<KeptForSending>>, String> {
         let moves = moves
             .into_iter()
-            .map(|(kind, target, folder)| {
-                let params = folder.map(|folder| ActionParams {
-                    wake_at: None,
-                    target_folder_id: Some(folder),
-                    label_id: None,
-                });
-                (kind, target.action_target(), params)
-            })
+            .map(|(kind, target, params)| (kind, target.action_target(), params))
             .collect();
         self.core
             .kept_for_sending(moves)
@@ -3397,6 +3530,13 @@ impl CoreMailSource {
             .map_err(|error| error.to_string())
     }
 
+    /// Ask again for a body that couldn't be downloaded (#1116).
+    pub async fn retry_body(&self, message_id: i64) {
+        if let Err(error) = self.core.retry_body(message_id).await {
+            tracing::warn!(message_id, %error, "could not ask again for a message");
+        }
+    }
+
     /// The inbox messages from the list `message_id` came from.
     pub async fn list_inbox_messages(&self, message_id: i64) -> Result<Vec<i64>, String> {
         self.core
@@ -3405,23 +3545,14 @@ impl CoreMailSource {
             .map_err(|error| error.to_string())
     }
 
-    /// Archive or delete these messages; the ids of the actions, for Undo.
+    /// Archive or delete these messages.
     pub async fn act_on_messages(
         &self,
         message_ids: Vec<i64>,
         action: &str,
-    ) -> Result<Vec<i64>, String> {
-        let kind = ActionKind::parse(action)
-            .ok_or_else(|| format!("unsupported message action: {action}"))?;
-        self.core
-            .perform_action(PerformActionArgs {
-                kind,
-                target: ActionTarget::Messages(message_ids),
-                params: None,
-            })
+    ) -> Result<Acted, String> {
+        self.perform_named_action(ActionTarget::Messages(message_ids), action)
             .await
-            .map(|result| result.action_ids)
-            .map_err(|error| error.to_string())
     }
 
     /// `address` as it would be blocked, for the confirmation first.
@@ -3581,12 +3712,8 @@ impl CoreMailSource {
             .map_err(|error| error.to_string())
     }
 
-    pub async fn empty_trash(&self, account_id: Option<i64>) -> Result<(), String> {
-        self.core
-            .empty_trash(account_id)
-            .await
-            .map(|_| ())
-            .map_err(|error| error.to_string())
+    pub async fn empty_trash(&self, account_id: Option<i64>) -> Result<Acted, String> {
+        Acted::from_core(self.core.empty_trash(account_id).await)
     }
 
     pub async fn perform_label_action(
@@ -3594,24 +3721,18 @@ impl CoreMailSource {
         target: MailTarget,
         label_id: i64,
         add: bool,
-    ) -> Result<(), String> {
-        self.core
-            .perform_action(PerformActionArgs {
-                kind: if add {
-                    ActionKind::AddLabel
-                } else {
-                    ActionKind::RemoveLabel
-                },
-                target: target.action_target(),
-                params: Some(ActionParams {
-                    wake_at: None,
-                    target_folder_id: None,
-                    label_id: Some(label_id),
-                }),
-            })
+    ) -> Result<Acted, String> {
+        let kind = if add {
+            ActionKind::AddLabel
+        } else {
+            ActionKind::RemoveLabel
+        };
+        let params = ActionParams {
+            label_id: Some(label_id),
+            ..Default::default()
+        };
+        self.perform(kind, target.action_target(), Some(params))
             .await
-            .map(|_| ())
-            .map_err(|error| error.to_string())
     }
 
     /// Remind the user at `remind_at` (ms since the epoch) unless someone
@@ -3657,34 +3778,11 @@ impl CoreMailSource {
                 target: target.action_target(),
                 params: wake_at.map(|wake_at| ActionParams {
                     wake_at: Some(wake_at),
-                    target_folder_id: None,
-                    label_id: None,
+                    ..Default::default()
                 }),
             })
             .await
             .map(|_| ())
-            .map_err(|error| error.to_string())
-    }
-
-    /// Move mail to a folder of its own account, returning the actions
-    /// queued for it.
-    pub async fn move_to_folder(
-        &self,
-        target: MailTarget,
-        target_folder_id: i64,
-    ) -> Result<Vec<i64>, String> {
-        self.core
-            .perform_action(PerformActionArgs {
-                kind: ActionKind::Move,
-                target: target.action_target(),
-                params: Some(ActionParams {
-                    wake_at: None,
-                    target_folder_id: Some(target_folder_id),
-                    label_id: None,
-                }),
-            })
-            .await
-            .map(|result| result.action_ids)
             .map_err(|error| error.to_string())
     }
 
@@ -3704,29 +3802,15 @@ impl CoreMailSource {
         target: MailTarget,
         folder_id: i64,
         is_move: bool,
-    ) -> Result<(), String> {
-        self.core
+    ) -> Result<Acted, String> {
+        let started = self
+            .core
             .transfer_mail(target.action_target(), folder_id, is_move)
-            .await
-            .map(|_| ())
-            .map_err(|error| error.to_string())
-    }
-
-    /// Files mail in one more folder of its JMAP account.
-    pub async fn copy_to_folder(&self, target: MailTarget, folder_id: i64) -> Result<(), String> {
-        self.core
-            .perform_action(PerformActionArgs {
-                kind: ActionKind::Copy,
-                target: target.action_target(),
-                params: Some(ActionParams {
-                    wake_at: None,
-                    target_folder_id: Some(folder_id),
-                    label_id: None,
-                }),
-            })
-            .await
-            .map(|_| ())
-            .map_err(|error| error.to_string())
+            .await;
+        Acted::from_core(started.map(|started| ActionResult {
+            action_ids: Vec::new(),
+            refused: started.refused,
+        }))
     }
 
     /// Inbox tabs route conversations, so a message's routes its conversation.
@@ -3836,7 +3920,7 @@ impl CoreMailSource {
         provider: Provider,
         connect_calendar: bool,
         open_url: F,
-    ) -> Result<Account, String>
+    ) -> Result<flectar_mail_core::OAuthAccountAdded, String>
     where
         F: Fn(String) -> Result<(), String> + Clone + Send + 'static,
     {
@@ -4330,7 +4414,7 @@ impl CoreMailSource {
     }
 }
 
-fn compose_args(
+pub(crate) fn compose_args(
     message: ComposeMessage<'_>,
     require_recipient: bool,
 ) -> Result<SaveDraftArgs, String> {
@@ -4338,11 +4422,6 @@ fn compose_args(
     if require_recipient && recipients.is_empty() {
         return Err("enter at least one recipient".to_owned());
     }
-    let body_text = message.body.to_owned();
-    let body_html = message
-        .body_html
-        .map(str::to_owned)
-        .or_else(|| (!message.body.trim().is_empty()).then(|| markdown_to_html(message.body)));
     Ok(SaveDraftArgs {
         draft_id: message.draft_id,
         account_id: message.account_id,
@@ -4354,8 +4433,9 @@ fn compose_args(
         cc: parse_recipients(message.cc)?,
         bcc: parse_recipients(message.bcc)?,
         subject: message.subject.trim().to_owned(),
-        body_text,
-        body_html,
+        body_text: message.body.to_owned(),
+        // Plain text has none, and goes out without.
+        body_html: message.body_html.map(str::to_owned),
         mode: message.mode.to_owned(),
         in_reply_to_message_id: message.in_reply_to_message_id,
         in_reply_to_header: message.in_reply_to_header.map(str::to_owned),
@@ -4378,6 +4458,48 @@ const fn standard_mailbox_view(mailbox: StandardMailbox) -> View {
         StandardMailbox::Spam => View::Spam,
         StandardMailbox::Trash => View::Trash,
         StandardMailbox::Drafts => View::Drafts,
+    }
+}
+
+/// Scope a search inside Trash or Spam to that folder unless the user already
+/// named a positive folder operator (such as `in:anywhere` or `in:inbox`).
+pub(super) fn scoped_search_query(query: &str, view: View) -> String {
+    let trimmed = query.trim();
+    let role = match view {
+        View::Trash => "trash",
+        View::Spam => "spam",
+        _ => return trimmed.to_owned(),
+    };
+    if trimmed.is_empty() {
+        return trimmed.to_owned();
+    }
+    let parsed = flectar_mail_core::search::parse(trimmed);
+    if names_folder_positively(&parsed) {
+        return trimmed.to_owned();
+    }
+    format!("in:{role} ({trimmed})")
+}
+
+pub(super) fn scoped_search_query_for_scope(query: &str, scope: Scope) -> String {
+    let view = resolve_scope(scope, &[], &[]).view;
+    scoped_search_query(query, view)
+}
+
+fn names_folder_positively(parsed: &flectar_mail_core::search::ParsedQuery) -> bool {
+    use flectar_mail_core::search::Filter;
+    parsed
+        .filters
+        .iter()
+        .any(|filter| matches!(filter, Filter::In(_) | Filter::Anywhere))
+        || parsed.expression.as_ref().is_some_and(expr_names_folder_positively)
+}
+
+fn expr_names_folder_positively(expr: &flectar_mail_core::search::Expr) -> bool {
+    use flectar_mail_core::search::{Expr, Filter};
+    match expr {
+        Expr::Filter(Filter::In(_) | Filter::Anywhere) => true,
+        Expr::And(parts) | Expr::Or(parts) => parts.iter().any(expr_names_folder_positively),
+        Expr::Not(_) | Expr::Text(_) | Expr::Filter(_) => false,
     }
 }
 
@@ -4459,6 +4581,7 @@ fn append_folder_tree<'a>(
                 && !is_standard
                 && folder.role.is_none()
                 && !folder.path.eq_ignore_ascii_case("INBOX"),
+            mail_rights: folder.mail_rights,
             label,
             scope: Some(
                 standard_mailbox.map_or(Scope::Folder(folder.id), |mailbox| Scope::Account {
@@ -4509,6 +4632,7 @@ fn mailbox_entries(
             can_rename: false,
             can_delete: false,
             can_hide: false,
+            mail_rights: MailRights::ALL,
             label: account_label.clone(),
             scope: None,
             context: account_label.clone(),
@@ -4523,8 +4647,11 @@ fn mailbox_entries(
             account.id,
             &account_label,
             folders,
-            account.mail_protocol == MailProtocol::Gmail,
-            false,
+            match account.mail_protocol {
+                MailProtocol::Gmail => Listed::Gmail,
+                MailProtocol::Jmap if account.shared => Listed::Shared,
+                _ => Listed::Account,
+            },
         );
     }
     // Local mail follows the accounts, with only the folders it has: those
@@ -4546,6 +4673,7 @@ fn mailbox_entries(
             can_rename: false,
             can_delete: false,
             can_hide: false,
+            mail_rights: MailRights::ALL,
             label: String::new(),
             scope: None,
             context: String::new(),
@@ -4555,23 +4683,36 @@ fn mailbox_entries(
             spam_trash_overlap: 0,
             count: 0,
         });
-        append_mailboxes(&mut entries, account_id, "", folders, false, true);
+        append_mailboxes(&mut entries, account_id, "", folders, Listed::Local);
     }
     entries
 }
 
+/// Whose mailboxes [`append_mailboxes`] lists.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Listed {
+    Account,
+    /// Only folders with a role; its other labels are labels.
+    Gmail,
+    /// A JMAP shared mailbox: of the standard mailboxes without a folder only
+    /// the Inbox, where the account opens, and Starred, as its owner may
+    /// share just some of its folders.
+    Shared,
+    /// Mail kept on this device: the folders it was given first, then only
+    /// the standard mailboxes it has.
+    Local,
+}
+
 /// One account's mailboxes: its standard mailboxes, each listed even
-/// without a folder, then its own folders as a tree. Gmail lists only
-/// folders with a role; its other labels are labels. Local mail lists the
-/// folders it was given first, then only the standard mailboxes it has.
+/// without a folder, then its own folders as a tree.
 fn append_mailboxes(
     entries: &mut Vec<MailboxEntry>,
     account_id: i64,
     account_label: &str,
     folders: &[FolderInfo],
-    gmail: bool,
-    local: bool,
+    listed: Listed,
 ) {
+    let (gmail, local) = (listed == Listed::Gmail, listed == Listed::Local);
     let account_folders = folders
         .iter()
         .filter(|folder| folder.account_id == account_id)
@@ -4671,7 +4812,14 @@ fn append_mailboxes(
                 );
                 continue;
             }
-            if local {
+            let always = match listed {
+                Listed::Account | Listed::Gmail => true,
+                Listed::Shared => {
+                    matches!(mailbox, StandardMailbox::Inbox | StandardMailbox::Starred)
+                }
+                Listed::Local => false,
+            };
+            if !always {
                 continue;
             }
             entries.push(MailboxEntry {
@@ -4686,6 +4834,7 @@ fn append_mailboxes(
                 can_rename: false,
                 can_delete: false,
                 can_hide: false,
+                mail_rights: MailRights::ALL,
                 label: mailbox.label().to_owned(),
                 scope: Some(Scope::Account {
                     account_id,
@@ -4824,6 +4973,7 @@ fn unified_mailbox_entries(badges: &[MailboxBadgeCounts]) -> Vec<MailboxEntry> {
             can_rename: false,
             can_delete: false,
             can_hide: false,
+            mail_rights: MailRights::ALL,
             label: mailbox.label().to_owned(),
             scope: Some(Scope::Unified(mailbox)),
             context: "Unified".to_owned(),
@@ -5116,6 +5266,7 @@ fn summary_to_message(
     // A conversation can be visible in Inbox and Sent at the same time. Keep
     // the row identified by the people on the other side of the exchange so a
     // newly sent reply does not make an Inbox row look like mail from oneself.
+    // Until someone else has written, those are the people it went to.
     let mut display_participants = thread
         .participants
         .iter()
@@ -5126,7 +5277,9 @@ fn summary_to_message(
                 .any(|own| own.eq_ignore_ascii_case(&person.email))
         })
         .collect::<Vec<_>>();
-    if display_participants.is_empty() {
+    if !thread.sent_to.is_empty() {
+        display_participants = thread.sent_to.iter().collect();
+    } else if display_participants.is_empty() {
         display_participants.extend(thread.participants.iter());
     }
     let (sender, address) = display_people(&display_participants);
@@ -5183,9 +5336,12 @@ fn summary_to_message(
         html_part: false,
         text: None,
         body_pending: true,
+        body_failure: String::new(),
         sender_verification: String::new(),
+        remote_image_sender: None,
         can_unsubscribe: false,
         can_block: false,
+        in_shared_mailbox: false,
         sender_blocked: false,
         invitation: None,
         receipt: None,
@@ -5193,6 +5349,7 @@ fn summary_to_message(
         verification_code: thread.verification_code,
         account_uses_labels: thread_account
             .is_some_and(|account| account.mail_protocol == MailProtocol::Gmail),
+        rights: thread.rights,
         first_attachment: thread.first_attachment,
         attachment_total: thread.attachment_total,
         detached: false,
@@ -5317,9 +5474,12 @@ fn message_summary_to_message(
         html_part: false,
         text: None,
         body_pending: true,
+        body_failure: String::new(),
         sender_verification: String::new(),
+        remote_image_sender: None,
         can_unsubscribe: false,
         can_block: false,
+        in_shared_mailbox: false,
         sender_blocked: false,
         invitation: None,
         receipt: None,
@@ -5327,6 +5487,7 @@ fn message_summary_to_message(
         verification_code: message.verification_code,
         account_uses_labels: message_account
             .is_some_and(|account| account.mail_protocol == MailProtocol::Gmail),
+        rights: message.rights,
         first_attachment: message.first_attachment,
         attachment_total: message.attachment_total,
         detached: false,
@@ -5448,7 +5609,26 @@ fn detail_to_message(row: &MailMessage, message: &MessageDetail, body_loaded: bo
             None
         },
         body_pending: message.body_state != "cached",
+        body_failure: message
+            .body_failure
+            .filter(|_| message.body_state != "cached")
+            .map(|failure| failure.as_str().to_owned())
+            .unwrap_or_default(),
         sender_verification: message.sender_verification.as_str().to_owned(),
+        // The messages a body carries come from their own senders, whom an
+        // exception for this one doesn't cover.
+        remote_image_sender: if message.is_draft
+            || message.is_outgoing
+            || message.in_spam
+            || message.shows_messages_inside
+        {
+            None
+        } else {
+            flectar_mail_core::remote_images::RemoteImageRule::for_sender(
+                &message.from.email,
+                message.sender_verification,
+            )
+        },
         can_unsubscribe: !message.is_draft
             && !message.is_outgoing
             && !message.in_spam
@@ -5458,6 +5638,7 @@ fn detail_to_message(row: &MailMessage, message: &MessageDetail, body_loaded: bo
                 flectar_mail_core::unsubscribe::plan(header, false, true).is_some()
             }),
         can_block: !message.is_draft && !message.is_outgoing && message.from.email.contains('@'),
+        in_shared_mailbox: message.in_shared_mailbox,
         sender_blocked: message.sender_blocked,
         invitation: None,
         receipt: message
@@ -5470,6 +5651,7 @@ fn detail_to_message(row: &MailMessage, message: &MessageDetail, body_loaded: bo
         returned_receipts: message.returned_receipts.clone(),
         verification_code: row.verification_code.clone(),
         account_uses_labels: row.account_uses_labels,
+        rights: row.rights,
         first_attachment: row.first_attachment.clone(),
         attachment_total: row.attachment_total,
         detached: false,
@@ -5493,7 +5675,7 @@ fn detail_to_conversation_message(
 /// The HTML a message has of its own: not empty, and not its text in a `<pre>`,
 /// which is how the Gmail sync stores a message that has only text, so that it
 /// shows as plain-text mail from other accounts does.
-fn own_html<'a>(html: Option<&'a str>, text: Option<&str>) -> Option<&'a str> {
+pub(crate) fn own_html<'a>(html: Option<&'a str>, text: Option<&str>) -> Option<&'a str> {
     html.filter(|value| !value.trim().is_empty())
         .filter(|value| !text.is_some_and(|text| is_text_in_pre(value, text)))
 }
@@ -5526,7 +5708,7 @@ fn is_text_in_pre(html: &str, text: &str) -> bool {
         })
 }
 
-fn account_label(account: &Account) -> String {
+pub(crate) fn account_label(account: &Account) -> String {
     account.label().to_owned()
 }
 
@@ -5604,10 +5786,6 @@ pub(crate) fn text_to_html_in(text: &str, right_to_left: bool) -> String {
     )
 }
 
-fn markdown_options() -> Options {
-    Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS | Options::ENABLE_SMART_PUNCTUATION
-}
-
 /// The files of a message that a forward, or a copy edited as new, carries:
 /// those the HTML it carries doesn't show, whatever their disposition says,
 /// and none inside a message among them, which that message carries (#257).
@@ -5619,59 +5797,6 @@ fn files_to_carry(
         .into_iter()
         .filter(|attachment| !(carries_html && attachment.in_body) && !attachment.inside_message)
         .collect()
-}
-
-/// Render the compose document to safe email HTML. CommonMark is the native
-/// editor format; sanitizing the generated fragment keeps manually typed HTML
-/// inert while retaining email-safe links, underline tags, and formatting.
-fn markdown_to_html(markdown: &str) -> String {
-    let mut fragment = String::new();
-    html::push_html(&mut fragment, Parser::new_ext(markdown, markdown_options()));
-    let fragment = flectar_mail_core::mime::sanitize_html(&fragment);
-    format!(
-        "<html><body style=\"margin:0;padding:0;font-family:Arial,sans-serif;font-size:14px;line-height:1.55;color:#202124\">{fragment}</body></html>"
-    )
-}
-
-/// Produce the text/plain MIME alternative without leaking CommonMark tokens
-/// such as `**` or link destinations into clients that prefer plain text.
-#[cfg(test)]
-fn markdown_to_plain_text(markdown: &str) -> String {
-    fn ensure_break(output: &mut String) {
-        if !output.ends_with('\n') {
-            output.push('\n');
-        }
-    }
-
-    let mut output = String::new();
-    for event in Parser::new_ext(markdown, markdown_options()) {
-        match event {
-            Event::Text(text)
-            | Event::Code(text)
-            | Event::InlineMath(text)
-            | Event::DisplayMath(text) => output.push_str(&text),
-            Event::SoftBreak | Event::HardBreak => ensure_break(&mut output),
-            Event::Rule => {
-                ensure_break(&mut output);
-                output.push_str("---\n");
-            }
-            Event::TaskListMarker(done) => output.push_str(if done { "[x] " } else { "[ ] " }),
-            Event::Start(Tag::Item) => output.push_str("• "),
-            Event::End(
-                TagEnd::Paragraph
-                | TagEnd::Heading(_)
-                | TagEnd::BlockQuote(_)
-                | TagEnd::CodeBlock
-                | TagEnd::Item,
-            ) => ensure_break(&mut output),
-            Event::Start(_)
-            | Event::End(_)
-            | Event::Html(_)
-            | Event::InlineHtml(_)
-            | Event::FootnoteReference(_) => {}
-        }
-    }
-    output.trim_end().to_owned()
 }
 
 /// Fixture rows with one stable id per fixture account, in first-seen order.
@@ -5709,12 +5834,13 @@ pub fn fixtures() -> Vec<EmailFixture> {
         email.to.clone_from(&data.selected_to);
         // Renderer tests need an HTML document; screenshots render the shared
         // demo-email.html instead. Build test HTML from the same rows.
-        email.html = markdown_to_html(&format!(
-            "# {}\n\n{}\n\n[Open message](https://{}) · [Flectar Mail](https://flectar.com)",
+        email.html = format!(
+            "<html><body><h1>{}</h1><p>{}</p><p><a href=\"https://{}\">Open message</a> · \
+             <a href=\"https://flectar.com\">Flectar Mail</a></p></body></html>",
             email.subject,
             email.preview,
             domain_from_address(&email.address).unwrap_or_default()
-        ));
+        );
     }
     data.emails
 }
@@ -5722,16 +5848,17 @@ pub fn fixtures() -> Vec<EmailFixture> {
 #[cfg(test)]
 mod tests {
     use super::{
-        ComposeMessage, MailTarget, SidebarBadges, compose_args, display_thread_subject,
-        files_to_carry, mailbox_entries, mailbox_entries_with_counts, markdown_to_html,
-        markdown_to_plain_text, message_summary_to_message, readable_message_html, recipients_line,
-        resolve_scope, server_only_folders, shown_times, sidebar_badges, summary_to_message,
+        ComposeMessage, MailTarget, SidebarBadges, compose_args, detail_to_message,
+        display_thread_subject, files_to_carry, mailbox_entries, mailbox_entries_with_counts,
+        message_summary_to_message, readable_message_html, recipients_line, resolve_scope,
+        server_only_folders, shown_times, sidebar_badges, summary_to_message,
         unified_mailbox_entries, validated_startup_scope, with_local_mail,
     };
     use crate::mail_scope::{LabelKind, Scope, StandardMailbox};
     use flectar_mail_core::models::{
         Account, ActionTarget, Address, AuthKind, FolderInfo, Importance, Label, MailProtocol,
-        MailboxBadgeCounts, MessageSummary, Provider, ScheduledSend, ThreadSummary, View,
+        MailboxBadgeCounts, MessageDetail, MessageSummary, Provider, ScheduledSend,
+        SenderVerification, ThreadSummary, View,
     };
     use std::collections::HashMap;
     use std::sync::Arc;
@@ -5752,6 +5879,84 @@ mod tests {
             can_create_top_level_mailbox: true,
             server_keeps_mail_days: None,
             caught_up_at: None,
+            shared: false,
+            read_only: false,
+        }
+    }
+
+    /// Only received mail outside Spam, whose From domain passed DMARC and an
+    /// aligned DKIM signature and whose body is all its sender's own, names a
+    /// sender whose remote images may load without asking (#988).
+    #[test]
+    fn only_a_senders_own_confirmed_mail_may_always_load_images() {
+        type Change = fn(&mut MessageDetail);
+        let row = super::fixtures()
+            .into_iter()
+            .map(super::MailMessage::from_fixture)
+            .next()
+            .unwrap();
+        let sender = |change: Change| {
+            let mut message = MessageDetail {
+                id: 5,
+                thread_id: 9,
+                account_id: 1,
+                from: Address {
+                    name: Some("Shop".into()),
+                    email: "News@shop.example".into(),
+                },
+                to: Vec::new(),
+                cc: Vec::new(),
+                reply_to: Vec::new(),
+                subject: "Offers".into(),
+                date: 1_700_000_000_000,
+                is_read: true,
+                is_starred: false,
+                is_draft: false,
+                is_outgoing: false,
+                snippet: String::new(),
+                body_state: "cached".into(),
+                body_failure: None,
+                text_body: None,
+                html_body: Some("<p>Offers</p>".into()),
+                automation_note: None,
+                attachments: Vec::new(),
+                list_unsubscribe: None,
+                list_unsubscribe_post: None,
+                via: None,
+                sender_verification: SenderVerification::Domain,
+                send_state: None,
+                send_error: None,
+                in_spam: false,
+                in_shared_mailbox: false,
+                sender_blocked: false,
+                receipt_request: None,
+                returned_receipts: Vec::new(),
+                shows_messages_inside: false,
+            };
+            change(&mut message);
+            detail_to_message(&row, &message, true)
+                .remote_image_sender
+                .map(|sender| sender.as_str().to_owned())
+        };
+        assert_eq!(sender(|_| {}).as_deref(), Some("news@shop.example"));
+
+        // Each differs from the allowed message in one thing.
+        let refused: [(&str, Change); 6] = [
+            ("a draft", |message| message.is_draft = true),
+            ("sent mail", |message| message.is_outgoing = true),
+            ("mail in Spam", |message| message.in_spam = true),
+            ("mail that carries other messages", |message| {
+                message.shows_messages_inside = true
+            }),
+            ("mail that passed only Microsoft's own check", |message| {
+                message.sender_verification = SenderVerification::Microsoft
+            }),
+            ("mail from an unconfirmed sender", |message| {
+                message.sender_verification = SenderVerification::None
+            }),
+        ];
+        for (mail, change) in refused {
+            assert_eq!(sender(change), None, "{mail} names no sender to allow");
         }
     }
 
@@ -5770,6 +5975,7 @@ mod tests {
             can_create_children: true,
             can_rename: true,
             can_delete: true,
+            mail_rights: Default::default(),
         };
         let folders = [
             folder(1, 1, Some("inbox")),
@@ -5824,6 +6030,7 @@ mod tests {
             can_create_children: true,
             can_rename: true,
             can_delete: true,
+            mail_rights: Default::default(),
         };
         let folders = [
             folder(1, "INBOX", Some("inbox")),
@@ -5940,6 +6147,7 @@ mod tests {
             can_create_children: true,
             can_rename: true,
             can_delete: true,
+            mail_rights: Default::default(),
         };
         let folders = [
             folder(1, "Inbox", Some("inbox")),
@@ -6019,6 +6227,7 @@ mod tests {
             can_create_children: true,
             can_rename: true,
             can_delete: true,
+            mail_rights: Default::default(),
         }];
         let kept = [
             Scope::Unified(StandardMailbox::Drafts),
@@ -6148,6 +6357,7 @@ mod tests {
             verification_code: None,
             first_attachment: None,
             attachment_total: 0,
+            rights: Default::default(),
         }
     }
 
@@ -6272,6 +6482,7 @@ mod tests {
                     email: "lee@example.com".into(),
                 },
             ],
+            sent_to: Vec::new(),
             last_message_at: 0,
             message_count: 4,
             unread_count: 1,
@@ -6295,6 +6506,7 @@ mod tests {
                 inside_message: false,
             }),
             attachment_total: 2,
+            rights: Default::default(),
         };
         let row = summary_to_message(thread.clone(), &[test_account()], "Inbox").unwrap();
 
@@ -6325,6 +6537,30 @@ mod tests {
             !row.account_uses_labels,
             "IMAP labels are filed like folders"
         );
+        // Mail nobody has answered names the people it went to (#1385).
+        let person = |name: &str, email: &str| Address {
+            name: Some(name.into()),
+            email: email.into(),
+        };
+        let sent = ThreadSummary {
+            participants: vec![person("Me", "person@example.com")],
+            sent_to: vec![
+                person("Ben Okoro", "ben@example.net"),
+                person("Ada", "ada@example.com"),
+            ],
+            ..thread.clone()
+        };
+        let row = summary_to_message(sent.clone(), &[test_account()], "Sent").unwrap();
+        assert_eq!(row.sender, "Ben Okoro, Ada");
+        assert_eq!(row.address, "ben@example.net");
+        assert_eq!(row.domain, "example.net");
+        assert_eq!(row.initials, super::initials("Ben Okoro, Ada"));
+        let to_oneself = ThreadSummary {
+            sent_to: Vec::new(),
+            ..sent
+        };
+        let row = summary_to_message(to_oneself, &[test_account()], "Sent").unwrap();
+        assert_eq!(row.sender, "Me");
         let gmail = Account {
             provider: Provider::Gmail,
             mail_protocol: MailProtocol::Gmail,
@@ -6348,27 +6584,6 @@ mod tests {
             display_thread_subject("Re: [team] Standup"),
             "[team] Standup"
         );
-    }
-
-    #[test]
-    fn compose_markdown_generates_rich_and_plain_mime_bodies() {
-        let source = "Hello **Maya** — see [the plan](https://example.com).\n\n<u>Important</u>";
-        let html = markdown_to_html(source);
-        let plain = markdown_to_plain_text(source);
-
-        assert!(html.contains("<strong>Maya</strong>"));
-        assert!(html.contains("href=\"https://example.com\""));
-        assert!(html.contains("<u>Important</u>"));
-        assert_eq!(plain, "Hello Maya — see the plan.\nImportant");
-    }
-
-    #[test]
-    fn compose_html_strips_executable_markup() {
-        let html = markdown_to_html("Safe<script>alert('no')</script> text");
-
-        assert!(!html.contains("<script"));
-        assert!(!html.contains("alert('no')"));
-        assert!(html.contains("Safe"));
     }
 
     /// A forward carries a message among the files whole, and not the files
@@ -6427,6 +6642,7 @@ mod tests {
         assert!(draft.to.is_empty());
         assert_eq!(draft.account_id, 7);
         assert_eq!(draft.body_text, "notes");
+        assert_eq!(draft.body_html, None);
         assert!(compose_args(message(), true).is_err());
     }
 
@@ -6483,6 +6699,7 @@ mod tests {
                 can_create_children: true,
                 can_rename: true,
                 can_delete: true,
+                mail_rights: Default::default(),
             },
             FolderInfo {
                 id: 11,
@@ -6497,6 +6714,7 @@ mod tests {
                 can_create_children: true,
                 can_rename: true,
                 can_delete: true,
+                mail_rights: Default::default(),
             },
             FolderInfo {
                 id: 12,
@@ -6511,6 +6729,7 @@ mod tests {
                 can_create_children: true,
                 can_rename: true,
                 can_delete: true,
+                mail_rights: Default::default(),
             },
             FolderInfo {
                 id: 13,
@@ -6525,6 +6744,7 @@ mod tests {
                 can_create_children: true,
                 can_rename: true,
                 can_delete: true,
+                mail_rights: Default::default(),
             },
         ];
 
@@ -6635,6 +6855,7 @@ mod tests {
             can_create_children: true,
             can_rename: true,
             can_delete: true,
+            mail_rights: Default::default(),
         };
         let folders = vec![
             folder(30, None, "Zeta", "Zeta"),
@@ -6672,6 +6893,7 @@ mod tests {
             can_create_children: true,
             can_rename: true,
             can_delete: true,
+            mail_rights: Default::default(),
         }];
 
         let entries = mailbox_entries(&[account], &folders, None);
@@ -6698,6 +6920,7 @@ mod tests {
             can_create_children: true,
             can_rename: role.is_none(),
             can_delete: role.is_none(),
+            mail_rights: Default::default(),
         };
         let folders = vec![
             folder(20, 9, "Trash", Some("trash")),
@@ -6772,6 +6995,7 @@ mod tests {
             can_create_children: true,
             can_rename: role.is_none(),
             can_delete: role.is_none(),
+            mail_rights: Default::default(),
         };
         let folders = vec![
             folder(10, None, "Archive", Some("archive".into()), true),
@@ -6984,6 +7208,48 @@ mod search_pagination_adapter_tests {
                 .collect::<Vec<_>>();
             assert_eq!(ids, (1..=27).rev().collect::<Vec<_>>());
         }
+    }
+
+    /// A message kept open keeps its own HTML when the conversation loads
+    /// again for another message, whose body is the only one that comes.
+    #[tokio::test]
+    async fn a_message_kept_open_keeps_its_formatting() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = source_with_27_threads(dir.path()).await;
+        source
+            .core
+            .db
+            .write(|conn| {
+                conn.execute_batch(
+                    "INSERT INTO messages (id,account_id,thread_id,folder_id,uid,subject,from_addr,date,is_read,body_state)
+                     VALUES (28,1,27,1,28,'Needle paging','sender@example.test',28,1,'cached');
+                     UPDATE threads SET last_message_at = 28, message_count = 2 WHERE id = 27;
+                     INSERT INTO message_bodies (message_id,html_body)
+                     VALUES (27,'<h1>First</h1>'), (28,'<h1>Second</h1>');",
+                )?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+        let page = source
+            .load_page(Scope::UNIFIED_INBOX, "", None, 1, false)
+            .await
+            .unwrap();
+        let row = &page.messages[0];
+        let mut kept = crate::kept_messages::KeptMessages::default();
+        kept.open.open(27, true);
+        let first = source.load_conversation(row, Some(27)).await.unwrap();
+        kept.open.open(28, true);
+        let mut second = source.load_conversation(row, Some(28)).await.unwrap();
+        crate::kept_messages::keep_bodies(&kept, &first.messages, &mut second.messages);
+        assert_eq!(
+            second
+                .messages
+                .iter()
+                .map(|message| (message.id, message.html.is_some(), message.html_part))
+                .collect::<Vec<_>>(),
+            [(27, true, true), (28, true, true)]
+        );
     }
 
     #[tokio::test]
@@ -7440,5 +7706,63 @@ mod account_removal_snapshot_tests {
             Some(&after)
         ));
         assert!(after.accounts.is_empty());
+    }
+
+    #[test]
+    fn search_query_is_scoped_to_trash_or_spam_view() {
+        assert_eq!(
+            scoped_search_query("invoice", View::Trash),
+            "in:trash (invoice)"
+        );
+        assert_eq!(
+            scoped_search_query("  invoice ", View::Spam),
+            "in:spam (invoice)"
+        );
+        assert_eq!(scoped_search_query("invoice", View::Inbox), "invoice");
+        assert_eq!(scoped_search_query("  ", View::Trash), "");
+        assert_eq!(
+            scoped_search_query("invoice OR receipt", View::Trash),
+            "in:trash (invoice OR receipt)"
+        );
+        assert_eq!(
+            scoped_search_query("OR invoice", View::Trash),
+            "in:trash (OR invoice)"
+        );
+        assert_eq!(
+            scoped_search_query("in:anywhere invoice", View::Trash),
+            "in:anywhere invoice"
+        );
+        assert_eq!(
+            scoped_search_query("in:inbox invoice", View::Spam),
+            "in:inbox invoice"
+        );
+        assert_eq!(
+            scoped_search_query("-in:inbox invoice", View::Trash),
+            "in:trash (-in:inbox invoice)"
+        );
+        assert_eq!(
+            scoped_search_query_for_scope("invoice", Scope::Unified(StandardMailbox::Trash)),
+            "in:trash (invoice)"
+        );
+        assert_eq!(
+            scoped_search_query_for_scope(
+                "invoice",
+                Scope::Account {
+                    account_id: 1,
+                    mailbox: StandardMailbox::Trash,
+                },
+            ),
+            "in:trash (invoice)"
+        );
+        assert_eq!(
+            scoped_search_query_for_scope(
+                "invoice",
+                Scope::Account {
+                    account_id: 1,
+                    mailbox: StandardMailbox::Spam,
+                },
+            ),
+            "in:spam (invoice)"
+        );
     }
 }

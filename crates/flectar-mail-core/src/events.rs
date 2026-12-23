@@ -186,7 +186,8 @@ pub enum CoreEvent {
     /// besides its own that the server shares with it.
     SharedAccountsListed(Box<SharedAccountsListed>),
     /// Shared mailboxes were added or removed by themselves, as their server
-    /// started or stopped sharing them.
+    /// started or stopped sharing them, or one lets the user do something else
+    /// than before.
     SharedMailboxesChanged,
     /// Another device blocked a sender, or stopped blocking one, through
     /// Flectar Mail Sync.

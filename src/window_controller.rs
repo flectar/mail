@@ -161,7 +161,7 @@ pub(super) fn create_and_register_window_lifecycle(
             // it, or the Flatpak is still waiting for background permission.
             #[cfg(desktop)]
             if !can_reopen(instance.as_deref()) || app.get_background_busy() {
-                app.window().set_minimized(true);
+                crate::window_chrome::minimize(app.window());
                 return slint::CloseRequestResponse::KeepWindowShown;
             }
             prepare_for_tray(&app);

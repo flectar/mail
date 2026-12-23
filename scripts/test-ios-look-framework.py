@@ -41,16 +41,19 @@ case "$1" in
 esac
 """
 # Print the symbols the test says a binary exports, as `nm -g -U -j` would.
-# The stand-ins import nothing, which is what `nm -u` lists.
+# The stand-ins import nothing, which is what `nm -u` lists. Without a flag,
+# print the names the binary or its dSYM still holds.
 FAKE_NM = """#!/bin/sh
 for last; do :; done
 case "$1" in
   -u) ;;
+  /*|[!-]*) sed -n 's/^name /0000000000004000 t /p' "$last" ;;
   *) cat "$FAKES/$(basename "$last").exports" ;;
 esac
 """
 # Leave what `cargo rustc` leaves for the look: a library named as the
-# arguments ask, with its dSYM. A binary's text stands for its build.
+# arguments ask. A binary's text stands for its build: the build's UUID, then
+# the names and the sources it holds.
 FAKE_CARGO = """#!/usr/bin/env python3
 import json, os, sys
 from pathlib import Path
@@ -62,21 +65,44 @@ Path(os.environ["FAKES"], "cargo.json").write_text(json.dumps({
 }))
 library = Path("target", arguments[arguments.index("--target") + 1], "release/libflectar_mail.dylib")
 library.parent.mkdir(parents=True, exist_ok=True)
-library.write_text("build one")
+library.write_text("build one\\n" + os.environ.get("FAKE_SYMBOLS", "name __RNv12flectar_mail4main\\n"))
 name = next(argument.split("-install_name,", 1)[1] for argument in arguments if "-install_name," in argument)
 said = Path(os.environ["FAKES"], library.name)
 Path(f"{said}.install-name").write_text(f"{library}:\\n{name}\\n")
 Path(f"{said}.libraries").write_text(f"{library}:\\n\\t{name} (compatibility version 0.0.0, current version 0.0.0)\\n")
 Path(f"{said}.exports").write_text("_flectar_mail_look_main\\n")
-symbols = Path(f"{library}.dSYM/Contents/Resources/DWARF")
-symbols.mkdir(parents=True, exist_ok=True)
-(symbols / library.name).write_text(os.environ.get("FAKE_DSYM_BUILD", "build one"))
 """
-# The build of a binary or of a dSYM, as `dwarfdump --uuid` prints it.
+# The build of a binary or of a dSYM, as `dwarfdump --uuid` prints it, or the
+# sources its line tables name.
 FAKE_DWARFDUMP = """#!/bin/sh
 for last; do :; done
-if [ -d "$last" ]; then last="$last/Contents/Resources/DWARF/libflectar_mail.dylib"; fi
-printf 'UUID: %s (arm64) %s\\n' "$(tr ' ' '-' < "$last")" "$last"
+if [ -d "$last" ]; then last="$(echo "$last"/Contents/Resources/DWARF/*)"; fi
+case "$1" in
+  --uuid) printf 'UUID: %s (arm64) %s\\n' "$(head -1 "$last" | tr ' ' '-')" "$last" ;;
+  --show-sources) sed -n 's/^source //p' "$last" ;;
+  *) exit 2 ;;
+esac
+"""
+# Write a dSYM with all a binary holds, called as `dsymutil BINARY -o DSYM`.
+FAKE_DSYMUTIL = """#!/bin/sh
+[ "$2" = -o ] || exit 2
+mkdir -p "$3/Contents/Resources/DWARF"
+sed "1s/.*/${FAKE_DSYM_BUILD:-build one}/" "$1" > "$3/Contents/Resources/DWARF/$(basename "$1")"
+"""
+# A toolchain whose rust-objcopy leaves a binary only its build and says how
+# it was called.
+FAKE_RUSTC = """#!/bin/sh
+case "$2" in
+  sysroot) echo "$FAKES/toolchain" ;;
+  host-tuple) echo aarch64-apple-darwin ;;
+  *) exit 2 ;;
+esac
+"""
+FAKE_OBJCOPY = """#!/bin/sh
+[ "$DYLD_FALLBACK_LIBRARY_PATH" = "$FAKES/toolchain/lib" ] || exit 1
+[ "$1" = --version ] && exit 0
+echo "$1" >> "$FAKES/stripped"
+head -1 "$2" > "$2.new" && cat "$2.new" > "$2" && rm "$2.new"
 """
 # macOS's ditto as package-ios.sh calls it, which zips a folder with its name.
 FAKE_DITTO = """#!/usr/bin/env python3
@@ -267,9 +293,14 @@ class LookInTheApp(unittest.TestCase):
         self.root = Path(directory.name)
         self.fakes, self.environment = stand_ins(
             self.root, otool=FAKE_OTOOL, nm=FAKE_NM, cargo=FAKE_CARGO, dwarfdump=FAKE_DWARFDUMP, ditto=FAKE_DITTO,
+            dsymutil=FAKE_DSYMUTIL, rustc=FAKE_RUSTC,
             # `codesign --display` fails for unsigned code.
             codesign="#!/bin/sh\nexit 1\n")
-        for name in ("build-ios-look.sh", "package-ios.sh", "ios-look-framework.py", "ios-release.py",
+        objcopy = self.fakes / "toolchain/lib/rustlib/aarch64-apple-darwin/bin/rust-objcopy"
+        objcopy.parent.mkdir(parents=True)
+        objcopy.write_text(FAKE_OBJCOPY)
+        objcopy.chmod(0o755)
+        for name in ("build-ios-look.sh", "split-ios-symbols.sh", "package-ios.sh", "ios-look-framework.py", "ios-release.py",
                      "android-version-code.py", "check-ios-privacy-manifest.py"):
             (self.root / "scripts").mkdir(exist_ok=True)
             shutil.copy(SCRIPTS / name, self.root / "scripts" / name)
@@ -335,16 +366,20 @@ class LookInTheApp(unittest.TestCase):
         ])
         self.assertEqual(cargo["environment"], {
             "IPHONEOS_DEPLOYMENT_TARGET": look.deployment_target(),
-            "CARGO_PROFILE_RELEASE_DEBUG": "line-tables-only",
-            "CARGO_PROFILE_RELEASE_SPLIT_DEBUGINFO": "packed",
+            "CARGO_PROFILE_RELEASE_DEBUG": "none",
+            "CARGO_PROFILE_RELEASE_STRIP": "none",
         })
         framework = self.root / "look" / f"{look.NAME}.framework"
-        self.assertEqual((framework / look.NAME).read_text(), "build one")
+        # Stripped as the release profile strips a library, once its dSYM
+        # had the names.
+        self.assertEqual((framework / look.NAME).read_text(), "build one\n")
+        self.assertEqual((self.fakes / "stripped").read_text(), "--discard-all\n")
         made = plistlib.loads((framework / "Info.plist").read_bytes())
         self.assertEqual((made["CFBundleShortVersionString"], made["CFBundleSupportedPlatforms"]),
                          ("0.1.0", ["iPhoneOS"]))
         symbols = self.root / "look" / f"{look.NAME}.framework.dSYM"
-        self.assertEqual((symbols / "Contents/Resources/DWARF/libflectar_mail.dylib").read_text(), "build one")
+        self.assertEqual((symbols / "Contents/Resources/DWARF" / look.NAME).read_text(),
+                         "build one\nname __RNv12flectar_mail4main\n")
 
     def test_the_look_builds_for_the_simulator(self):
         result = self.build_look("--simulator")
@@ -357,7 +392,43 @@ class LookInTheApp(unittest.TestCase):
     def test_a_dsym_of_another_build_fails(self):
         result = self.build_look(FAKE_DSYM_BUILD="build two")
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn("The dSYM describes another build than the library (build-two, not build-one)", result.stderr)
+        self.assertIn("The dSYM describes another build than the binary (build-two, not build-one)", result.stderr)
+
+    def test_a_dsym_without_the_names_of_the_app_fails(self):
+        result = self.build_look(FAKE_SYMBOLS="name _sqlite3_open\n")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("names none of the functions in the app", result.stderr)
+        self.assertFalse((self.fakes / "stripped").exists())
+
+    def test_line_tables_that_were_asked_for_must_be_there(self):
+        name = "name __RNv12flectar_mail4main\n"
+        for sources, kept in ((f"source {self.root.resolve()}/src/lib.rs\n", True),
+                              ("source /rustc/library/std/src/lib.rs\n", False), ("", False)):
+            with self.subTest(sources=sources):
+                result = self.build_look(CARGO_PROFILE_RELEASE_DEBUG="line-tables-only", FAKE_SYMBOLS=name + sources)
+                cargo = json.loads((self.fakes / "cargo.json").read_text())
+                self.assertEqual(cargo["environment"]["CARGO_PROFILE_RELEASE_DEBUG"], "line-tables-only")
+                self.assertEqual(result.returncode == 0, kept, result.stderr)
+                if not kept:
+                    self.assertIn("has no line tables of the app", result.stderr)
+
+    def test_a_missing_strip_tool_fails_before_the_build(self):
+        shutil.rmtree(self.fakes / "toolchain")
+        self.assertNotEqual(self.build_look().returncode, 0)
+        self.assertFalse((self.fakes / "cargo.json").exists())
+
+    def test_the_program_is_stripped_of_all_its_symbols(self):
+        program = self.root / "FlectarMail"
+        program.write_text("build one\nname __RNv12flectar_mail4main\n")
+        result = self.run_script("split-ios-symbols.sh", "program", program, self.root / "out/FlectarMail.app.dSYM")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(program.read_text(), "build one\n")
+        self.assertEqual((self.fakes / "stripped").read_text(), "--strip-all\n")
+        self.assertIn("name ", (self.root / "out/FlectarMail.app.dSYM/Contents/Resources/DWARF/FlectarMail").read_text())
+        # The app's own build links and strips the same way.
+        build = (ROOT / "platform/ios/build-with-cargo.sh").read_text()
+        self.assertIn("export CARGO_PROFILE_RELEASE_STRIP=none\n", build)
+        self.assertIn('split-ios-symbols.sh" program "$TARGET_BUILD_DIR/$EXECUTABLE_PATH"', build)
 
     def test_the_app_is_packaged_with_its_look(self):
         self.assertEqual(self.build_look().returncode, 0)
@@ -370,7 +441,7 @@ class LookInTheApp(unittest.TestCase):
         self.assertTrue((archive / "dSYMs" / f"{look.NAME}.framework.dSYM/Contents/Resources/DWARF").is_dir())
         inside = f"Payload/FlectarMail.app/Frameworks/{look.NAME}.framework"
         with zipfile.ZipFile(self.root / "out/flectar-mail-ios-arm64.ipa") as ipa:
-            self.assertEqual(ipa.read(f"{inside}/{look.NAME}"), b"build one")
+            self.assertEqual(ipa.read(f"{inside}/{look.NAME}"), b"build one\n")
             self.assertTrue(stat.S_IMODE(ipa.getinfo(f"{inside}/{look.NAME}").external_attr >> 16) & stat.S_IXUSR)
             self.assertIn(f"{inside}/Info.plist", ipa.namelist())
             self.assertIn(f"{inside}/{look.PRIVACY_MANIFEST}", ipa.namelist())
@@ -378,7 +449,7 @@ class LookInTheApp(unittest.TestCase):
         # The archive the App Store job signs carries the look and its dSYM too.
         with zipfile.ZipFile(self.root / "out/flectar-mail-ios-archive.zip") as kept:
             self.assertEqual(kept.read(f"FlectarMail.xcarchive/Products/Applications/FlectarMail.app/Frameworks/"
-                                       f"{look.NAME}.framework/{look.NAME}"), b"build one")
+                                       f"{look.NAME}.framework/{look.NAME}"), b"build one\n")
             self.assertTrue([name for name in kept.namelist()
                              if name.startswith(f"FlectarMail.xcarchive/dSYMs/{look.NAME}.framework.dSYM/")])
 

@@ -458,17 +458,9 @@ pub(super) fn apply_rendered_compose_editor(ui: &ComposerUi<'_>, rendered: Rende
         })
         .collect::<Vec<_>>();
     let tile_count = tiles.len();
-    let retained = ui.get_editor_tiles();
-    let replaced_model = if let Some(model) = retained
-        .as_any()
-        .downcast_ref::<VecModel<ComposeEditorTile>>()
-    {
-        crate::reconcile_model_rows_by(model, tiles, |tile| tile.y.to_bits(), PartialEq::eq);
-        false
-    } else {
-        ui.set_editor_tiles(ModelRc::new(VecModel::from(tiles)));
-        true
-    };
+    let replaced_model = show_tiles(ui.get_editor_tiles(), tiles, |model| {
+        ui.set_editor_tiles(model);
+    });
     ui.set_editor_content_height(rendered.content_height);
     ui.set_editor_caret_x(rendered.caret_x);
     ui.set_editor_caret_y(rendered.caret_y);
@@ -485,6 +477,21 @@ pub(super) fn apply_rendered_compose_editor(ui: &ComposerUi<'_>, rendered: Rende
             started.elapsed().as_secs_f64() * 1000.0
         );
     }
+}
+
+/// Shows `tiles` in the model a surface has. One without a model yet takes it from `start`.
+/// Returns whether it did.
+pub(super) fn show_tiles(
+    shown: ModelRc<ComposeEditorTile>,
+    tiles: Vec<ComposeEditorTile>,
+    start: impl FnOnce(ModelRc<ComposeEditorTile>),
+) -> bool {
+    let Some(rows) = shown.as_any().downcast_ref::<VecModel<ComposeEditorTile>>() else {
+        start(ModelRc::new(VecModel::from(tiles)));
+        return true;
+    };
+    crate::tile_rows::show_tiles(rows, tiles, |tile| (tile.y, tile.height));
+    false
 }
 
 pub(super) fn compose_editor_style(ui: &ComposerUi<'_>) -> ComposeEditorStyle {

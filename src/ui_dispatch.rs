@@ -5,6 +5,9 @@ use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
 };
+use std::task::{Context, Poll, Wake, Waker};
+use std::thread::Thread;
+use std::time::{Duration, Instant};
 use tokio::sync::mpsc;
 
 const UI_UPDATE_QUEUE_CAPACITY: usize = 16;
@@ -81,6 +84,31 @@ impl<T> UiSender<T> {
     }
 }
 
+/// Waits up to `longest` for the next update, None if it takes longer. The
+/// window stands still meanwhile, thus this is for what the user just asked
+/// to see and nearly always comes at once.
+pub(crate) fn recv_within<T>(updates: &mut mpsc::Receiver<T>, longest: Duration) -> Option<T> {
+    struct Unpark(Thread);
+    impl Wake for Unpark {
+        fn wake(self: Arc<Self>) {
+            self.0.unpark();
+        }
+    }
+    let until = Instant::now() + longest;
+    let waker = Waker::from(Arc::new(Unpark(std::thread::current())));
+    let mut context = Context::from_waker(&waker);
+    loop {
+        if let Poll::Ready(update) = updates.poll_recv(&mut context) {
+            return update;
+        }
+        let left = until.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return None;
+        }
+        std::thread::park_timeout(left);
+    }
+}
+
 /// Enqueue UI-triggered work without blocking, deduplicating outstanding IDs.
 /// The caller removes IDs when completions arrive; rejection releases them here.
 pub(crate) fn enqueue_once<T, K: std::hash::Hash + Eq + Copy>(
@@ -101,8 +129,36 @@ pub(crate) fn enqueue_once<T, K: std::hash::Hash + Eq + Copy>(
 
 #[cfg(test)]
 mod tests {
-    use super::{UI_UPDATE_QUEUE_CAPACITY, bounded_ui_channel};
+    use super::{UI_UPDATE_QUEUE_CAPACITY, bounded_ui_channel, recv_within};
+    use std::time::{Duration, Instant};
     use tokio::sync::mpsc::error::TrySendError;
+
+    #[test]
+    fn a_wait_ends_with_the_update_or_when_it_takes_too_long() {
+        let (sender, mut receiver) = bounded_ui_channel();
+        let started = Instant::now();
+        assert_eq!(
+            recv_within::<u8>(&mut receiver, Duration::from_millis(20)),
+            None
+        );
+        assert!(started.elapsed() >= Duration::from_millis(20));
+
+        let long = Duration::from_secs(60);
+        let started = Instant::now();
+        let from = sender.clone();
+        let answer = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(20));
+            from.try_send(1).unwrap();
+        });
+        assert_eq!(recv_within(&mut receiver, long), Some(1));
+        answer.join().unwrap();
+        sender.try_send(2).unwrap();
+        assert_eq!(recv_within(&mut receiver, Duration::ZERO), Some(2));
+        // Nothing more can come.
+        drop(sender);
+        assert_eq!(recv_within(&mut receiver, long), None);
+        assert!(started.elapsed() < long);
+    }
 
     #[test]
     fn queued_work_deduplicates_and_full_queues_release_retry_ids() {

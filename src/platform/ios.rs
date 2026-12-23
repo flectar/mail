@@ -1,11 +1,13 @@
 //! iOS integration. The Objective-C bridges in platform/ios are compiled by
 //! build.rs; this module owns their Rust side.
 mod documents;
+mod fonts;
 mod oauth;
 mod qr_scanner;
 mod security;
 mod spelling;
 
+pub(crate) use fonts::bundled_chinese_font;
 pub(crate) use spelling::spell_checker;
 
 use flectar_mail_core::models::AppIcon;
@@ -301,7 +303,11 @@ pub(crate) fn email_fonts() -> Option<&'static super::EmailFonts> {
     None
 }
 
-/// iOS's fonts aren't files the composer reads by family name.
+pub(crate) fn composer_fonts() -> Option<&'static super::ComposerFonts> {
+    Some(&fonts::COMPOSER_FONTS)
+}
+
+/// The composer reads a few of iOS's fonts, only to fall back to them.
 pub(crate) fn lists_installed_fonts() -> bool {
     false
 }

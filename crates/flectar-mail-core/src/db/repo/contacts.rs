@@ -97,7 +97,7 @@ pub fn harvest(
     let email = addr.email.to_lowercase();
     let name = addr.name.as_deref().unwrap_or("");
     let folded = fold(&format!("{} {}", name, addr.email));
-    conn.execute(
+    conn.prepare_cached(
         "INSERT INTO contacts (email, name, folded, send_count, recv_count, last_interacted)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6)
          ON CONFLICT(email) DO UPDATE SET
@@ -108,17 +108,24 @@ pub fn harvest(
             send_count = contacts.send_count + ?4,
             recv_count = contacts.recv_count + ?5,
             last_interacted = MAX(COALESCE(contacts.last_interacted, 0), ?6)",
-        params![email, name, folded, sent as i64, (!sent) as i64, when_ms],
-    )?;
-    conn.execute(
+    )?
+    .execute(params![
+        email,
+        name,
+        folded,
+        sent as i64,
+        (!sent) as i64,
+        when_ms
+    ])?;
+    conn.prepare_cached(
         "INSERT INTO contact_accounts (contact_id, account_id, send_count, recv_count, last_interacted)
          SELECT id, ?2, ?3, ?4, ?5 FROM contacts WHERE email = ?1
          ON CONFLICT(contact_id, account_id) DO UPDATE SET
             send_count = contact_accounts.send_count + ?3,
             recv_count = contact_accounts.recv_count + ?4,
             last_interacted = MAX(COALESCE(contact_accounts.last_interacted, 0), ?5)",
-        params![email, account_id, sent as i64, (!sent) as i64, when_ms],
-    )?;
+    )?
+    .execute(params![email, account_id, sent as i64, (!sent) as i64, when_ms])?;
     Ok(())
 }
 

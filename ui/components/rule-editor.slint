@@ -502,8 +502,9 @@ export component RuleEditor inherits Rectangle {
                 }
                 // Where the buttons don't fit side by side, on a phone, in a
                 // narrow editor or with a long translation, they stack as
-                // full-width buttons whose labels wrap, the one that saves
-                // first.
+                // full-width buttons whose labels wrap. Save rule goes first
+                // and Cancel last, with Delete rule just above Cancel, away
+                // from Save rule.
                 if !root.stack-buttons : HorizontalLayout {
                     spacing: 8px;
                     padding-top: 2px;
@@ -552,12 +553,6 @@ export component RuleEditor inherits Rectangle {
                     Button {
                         height: max(root.button-height, self.label-height);
                         wrap-label: true;
-                        text: @tr("Cancel");
-                        clicked => { root.close(); }
-                    }
-                    Button {
-                        height: max(root.button-height, self.label-height);
-                        wrap-label: true;
                         text: @tr("Run on Inbox…");
                         enabled: !MailRules.busy;
                         clicked => { MailRules.run(); }
@@ -569,6 +564,12 @@ export component RuleEditor inherits Rectangle {
                         destructive: true;
                         enabled: !MailRules.busy;
                         clicked => { MailRules.delete(); }
+                    }
+                    Button {
+                        height: max(root.button-height, self.label-height);
+                        wrap-label: true;
+                        text: @tr("Cancel");
+                        clicked => { root.close(); }
                     }
                 }
             }

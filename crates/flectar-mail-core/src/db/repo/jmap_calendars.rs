@@ -1746,6 +1746,63 @@ mod tests {
     }
 
     #[test]
+    fn a_copy_stored_under_googles_product_stays_plain_once_settled_again() {
+        let conn = testutil::calendar_conn();
+        let connection = connected(&conn);
+        // As stored before a JMAP copy dropped Google's prodId: its
+        // description read as HTML.
+        let mut old = event("e1", "u1", &["a"], "Syntax");
+        old.ical = Some(
+            ical("u1", "Syntax", None)
+                .replace(
+                    "PRODID:-//Test//EN",
+                    "PRODID:-//Google Inc//Google Calendar 70.9054//EN",
+                )
+                .replace(
+                    "SUMMARY:Syntax",
+                    "SUMMARY:Syntax\r\nDESCRIPTION:Use <b>literal</b> &amp\\; here",
+                ),
+        );
+        put_events(&conn, &connection, &[old], &[], false).unwrap();
+        let read = |conn: &Connection| -> (Option<String>, String, String) {
+            conn.query_row(
+                "SELECT e.description, e.ical_raw, j.ical
+                 FROM calendar_events e, jmap_calendar_events j
+                 WHERE e.ical_uid = 'u1' AND j.uid = 'u1'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .unwrap()
+        };
+        assert_eq!(read(&conn).0.as_deref(), Some("Use literal & here"));
+        let object: String = conn
+            .query_row("SELECT object FROM jmap_calendar_events", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+
+        calendar::reread_plain_descriptions(&conn).unwrap();
+        let plain = Some("Use <b>literal</b> &amp; here");
+        // Settled again, as when the server's copy wins, it stays so.
+        let id = rows(&conn, "u1")[0].0;
+        take_server_copy(&conn, &connection, id).unwrap();
+        let (description, ical_raw, server_copy) = read(&conn);
+        assert_eq!(description.as_deref(), plain);
+        for copy in [&ical_raw, &server_copy] {
+            assert!(!copy.contains("Google"), "{copy}");
+        }
+        // The server's own event stays as it sent it.
+        let kept: String = conn
+            .query_row("SELECT object FROM jmap_calendar_events", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert_eq!(kept, object);
+        calendar::reread_plain_descriptions(&conn).unwrap();
+        assert_eq!(read(&conn), (description, ical_raw, server_copy));
+    }
+
+    #[test]
     fn offers_add_keep_and_move_the_connection() {
         let conn = testutil::calendar_conn();
         assert!(!offered(&conn, 1, URL, "u1").unwrap());

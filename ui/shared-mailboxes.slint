@@ -12,7 +12,8 @@ export global SharedMailboxes {
     // while the dialog is closed.
     in-out property <int> account-id: -1;
     in-out property <string> account-email;
-    // The account is an Outlook one, rather than a JMAP one.
+    // The account is an Outlook one, rather than a JMAP one, whose server may
+    // share a mailbox under a name that isn't an address.
     in-out property <bool> microsoft: true;
     // The address typed in the dialog.
     in-out property <string> address;
@@ -34,6 +35,7 @@ export component SharedMailboxDialog inherits Rectangle {
     out property <length> content-height: content.preferred-height;
 
     private property <bool> can-add: SharedMailboxes.address != "" && !SharedMailboxes.adding;
+    private property <string> address-label: SharedMailboxes.microsoft ? @tr("Email address") : @tr("Email address or name");
 
     function add() {
         if root.can-add {
@@ -109,7 +111,7 @@ export component SharedMailboxDialog inherits Rectangle {
                 VerticalLayout {
                     spacing: 5px;
                     Text {
-                        text: @tr("Email address");
+                        text: root.address-label;
                         color: AppTheme.secondary;
                         font-size: TypeScale.caption;
                         font-weight: 600;
@@ -119,7 +121,7 @@ export component SharedMailboxDialog inherits Rectangle {
                         height: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.medium-control-height;
                         text <=> SharedMailboxes.address;
                         placeholder-text: @tr("name@example.com");
-                        input-label: @tr("Email address");
+                        input-label: root.address-label;
                         enabled: !SharedMailboxes.adding;
                         invalid: SharedMailboxes.error != "";
                         init => { self.focus(); }
@@ -138,13 +140,13 @@ export component SharedMailboxDialog inherits Rectangle {
                 Text {
                     text: SharedMailboxes.microsoft
                         ? @tr("This account needs Full Access to the mailbox, and Send As to send from it. New permissions can take up to an hour to apply.")
-                        : @tr("Type the address your server shares the mailbox under, such as a team's. The server must let this account change it and send from it.");
+                        : @tr("Type the address or name your server shares the mailbox under, such as a team's. The server decides what you can change in it and whether you can send from it.");
                     color: AppTheme.faint;
                     font-size: TypeScale.caption;
                     wrap: word-wrap;
                 }
 
-                // Phones stack the buttons at full width.
+                // Phones stack the buttons at full width, Add on top.
                 if !root.compact : HorizontalLayout {
                     alignment: end;
                     spacing: 8px;
@@ -165,15 +167,15 @@ export component SharedMailboxDialog inherits Rectangle {
                     spacing: 8px;
                     Button {
                         height: LayoutMetrics.touch-target;
-                        text: @tr("Cancel");
-                        clicked => { root.close(); }
-                    }
-                    Button {
-                        height: LayoutMetrics.touch-target;
                         text: SharedMailboxes.adding ? @tr("Adding…") : @tr("Add");
                         primary: true;
                         enabled: root.can-add;
                         clicked => { root.add(); }
+                    }
+                    Button {
+                        height: LayoutMetrics.touch-target;
+                        text: @tr("Cancel");
+                        clicked => { root.close(); }
                     }
                 }
             }

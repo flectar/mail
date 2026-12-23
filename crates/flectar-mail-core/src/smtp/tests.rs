@@ -15,9 +15,15 @@ enum End {
     Vanish,
     /// It closes the connection halfway through the message.
     Drop,
-    /// It stops reading the message for a while, then reads on.
+    /// It stops reading the message until a deadline [`DEADLINE_MS`] away
+    /// has passed, then reads on.
     Stall,
 }
+
+/// How far off the deadline is that [`End::Stall`] lets pass. That's longer
+/// than signing in may take, so on a busy machine too the message has started
+/// by then, and shorter than [`IDLE_TIMEOUT`], which would end the send too.
+const DEADLINE_MS: i64 = 45_000;
 
 /// A plain-text SMTP server that signs anyone in. For each message it
 /// reports whether the message reached its end-of-data marker.
@@ -40,9 +46,6 @@ async fn server(end: End) -> (u16, mpsc::UnboundedReceiver<bool>) {
                 "AUTH" => b"235 Authenticated\r\n",
                 "DATA" => {
                     stream.write_all(b"354 Continue\r\n").await.unwrap();
-                    if matches!(end, End::Stall) {
-                        tokio::time::sleep(Duration::from_secs(2)).await;
-                    }
                     let mut lines = 0;
                     loop {
                         let mut next = String::new();
@@ -57,6 +60,14 @@ async fn server(end: End) -> (u16, mpsc::UnboundedReceiver<bool>) {
                         if matches!(end, End::Drop) && lines == 2 {
                             let _ = ended.send(false);
                             return;
+                        }
+                        if matches!(end, End::Stall) && lines == 2 {
+                            // The clock is paused only for this jump. Paused
+                            // for longer, it would advance on its own while
+                            // the connection waits and fire other timeouts.
+                            tokio::time::pause();
+                            tokio::time::advance(Duration::from_millis(DEADLINE_MS as u64)).await;
+                            tokio::time::resume();
                         }
                     }
                     let _ = ended.send(true);
@@ -138,10 +149,12 @@ async fn send_noting(
         before_end,
     )
     .await;
-    // The server reports once the client has gone.
-    tokio::time::sleep(Duration::from_millis(100)).await;
+    // The server is done once the client has hung up.
     let mut ends = Vec::new();
-    while let Ok(ended) = seen.try_recv() {
+    while let Some(ended) = tokio::time::timeout(Duration::from_secs(60), seen.recv())
+        .await
+        .expect("the client never hung up")
+    {
         ends.push(ended);
     }
     (result, ends)
@@ -193,9 +206,14 @@ async fn a_message_not_out_by_its_deadline_is_never_finished() {
     // most of it to write when the server stops reading, and the deadline
     // passes before the server reads on.
     let raw = message(300_000);
-    let deadline = crate::models::now_ms() + 500;
+    let deadline = crate::models::now_ms() + DEADLINE_MS;
     let (result, ends) = send(End::Stall, &raw, Some(deadline)).await;
-    assert!(matches!(result, Err(CoreError::Smtp(_))), "{result:?}");
+    match result {
+        Err(CoreError::Smtp(error)) => {
+            assert!(error.contains("the time to send this message"), "{error}");
+        }
+        other => panic!("expected a stop at the deadline, got {other:?}"),
+    }
     assert_eq!(ends, [false]);
 }
 
@@ -400,7 +418,7 @@ async fn a_message_that_never_went_out_whole_notes_no_end() {
 
     // Stopped at its deadline.
     let ran = Arc::new(AtomicBool::new(false));
-    let deadline = crate::models::now_ms() + 500;
+    let deadline = crate::models::now_ms() + DEADLINE_MS;
     let (result, ends) = send_noting(
         End::Stall,
         &message(300_000),

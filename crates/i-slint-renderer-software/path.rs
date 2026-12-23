@@ -6,7 +6,8 @@
 use super::PhysicalRect;
 use super::draw_functions::{LineClip, PremultipliedRgbaColor, TargetPixel, interpolate_color};
 use super::{
-    AnyGradientCommand, PhysicalLength, PhysicalRegion, RoundedClip, ShapeClip, shape_clips,
+    AnyGradientCommand, PhysicalLength, PhysicalPoint, PhysicalRegion, PhysicalSize, RoundedClip,
+    ShapeClip, region_line_ranges, shape_clips,
 };
 use alloc::vec;
 use alloc::vec::Vec;
@@ -70,7 +71,7 @@ pub enum Paint {
 
 /// Common rendering logic for both filled and stroked paths.
 ///
-/// Rasterizes the path's mask once and draws it into each rectangle of `region`.
+/// Rasterizes the path's mask once and draws it into what `region` covers.
 /// `clips` is scratch space for the rounded clips of one rectangle.
 fn render_path_with_style<T: TargetPixel>(
     commands: &[Command],
@@ -96,17 +97,27 @@ fn render_path_with_style<T: TargetPixel>(
         .style(style)
         .render_into(&mut mask_buffer, None);
 
-    for clip_geometry in region.iter_box().map(|r| r.to_rect()) {
-        clips.clear();
-        clips.extend(shape_clips(rounded_clips, &clip_geometry));
-        draw_mask(
-            &mask_buffer,
-            (path_geometry.origin.x as isize, path_geometry.origin.y as isize, path_width),
-            &clip_geometry,
-            clips,
-            paint,
-            buffer,
-        );
+    // The region's rectangles may overlap, and a pixel mustn't be blended twice.
+    let mut line_ranges = Vec::new();
+    let mut line = path_geometry.min_y();
+    while let Some(next) = region_line_ranges(region, line, &mut line_ranges) {
+        for range in &line_ranges {
+            let clip_geometry = PhysicalRect::new(
+                PhysicalPoint::new(range.start, line),
+                PhysicalSize::new(range.end - range.start, next - line),
+            );
+            clips.clear();
+            clips.extend(shape_clips(rounded_clips, &clip_geometry));
+            draw_mask(
+                &mask_buffer,
+                (path_geometry.origin.x as isize, path_geometry.origin.y as isize, path_width),
+                &clip_geometry,
+                clips,
+                paint,
+                buffer,
+            );
+        }
+        line = next;
     }
 }
 

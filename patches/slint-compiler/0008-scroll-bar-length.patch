@@ -1,0 +1,39 @@
+diff --git a/crates/i-slint-compiler/widgets/cosmic/scrollview.slint b/crates/i-slint-compiler/widgets/cosmic/scrollview.slint
+index ee2cdc8a7..173c0ba71 100644
+--- a/crates/i-slint-compiler/widgets/cosmic/scrollview.slint
++++ b/crates/i-slint-compiler/widgets/cosmic/scrollview.slint
+@@ -44,8 +44,6 @@ export component ScrollBar {
+                 pressed: touch-area.pressed;
+                 has-hover: touch-area.has-hover;
+             }
+-
+-            animate width, height { duration: 100ms; easing: ease-out; }
+         }
+     }
+ 
+diff --git a/crates/i-slint-compiler/widgets/cupertino/scrollview.slint b/crates/i-slint-compiler/widgets/cupertino/scrollview.slint
+index 96e48bf6b..8e3862eb3 100644
+--- a/crates/i-slint-compiler/widgets/cupertino/scrollview.slint
++++ b/crates/i-slint-compiler/widgets/cupertino/scrollview.slint
+@@ -53,8 +53,6 @@ export component ScrollBar inherits Rectangle {
+         opacity: 0.6;
+         border-width: 0.8px;
+         border-color: CupertinoPalette.foreground-neg;
+-
+-        animate width, height { duration: 100ms; easing: ease-out; }
+     }
+ 
+     touch-area := TouchArea {
+diff --git a/crates/i-slint-compiler/widgets/fluent/scrollview.slint b/crates/i-slint-compiler/widgets/fluent/scrollview.slint
+index 3abcdf736..9c158b0db 100644
+--- a/crates/i-slint-compiler/widgets/fluent/scrollview.slint
++++ b/crates/i-slint-compiler/widgets/fluent/scrollview.slint
+@@ -74,8 +74,6 @@ component ScrollBar inherits Rectangle {
+         y: root.horizontal ? parent.height - 4px - self.height : root.offset + (root.track-size - thumb.height) * (-root.value / root.maximum);
+         border-radius: (root.horizontal ? self.height : self.width) / 2;
+         background: FluentPalette.border;
+-
+-        animate width, height { duration: 150ms; easing: ease-out; }
+     }
+ 
+     touch-area := TouchArea {

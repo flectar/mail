@@ -279,6 +279,26 @@ fn stop_ends_the_rules_and_an_action_that_cant_be_taken_is_skipped() {
 }
 
 #[test]
+fn a_rule_leaves_mail_where_a_folder_keeps_it_and_does_the_rest() {
+    let (mut conn, message_id) = mailbox("news@example.com", "Weekly digest");
+    conn.execute("UPDATE folders SET can_add_mail = 0 WHERE id = 5", [])
+        .unwrap();
+    let sorted = sort(
+        &mut conn,
+        &[rule(
+            vec![condition(RuleField::Subject, RuleOp::Contains, "digest")],
+            vec![RuleAction::Star, RuleAction::Move { folder: 5 }],
+        )],
+        message_id,
+    );
+    assert!(!sorted.filed);
+    assert_eq!(
+        state(&conn, message_id),
+        (1, false, true, vec!["star".into()])
+    );
+}
+
+#[test]
 fn rules_leave_mail_outside_the_inbox_and_the_users_own_alone() {
     let star_all = rule(
         vec![condition(RuleField::Subject, RuleOp::Contains, "a")],
@@ -653,6 +673,18 @@ fn a_rule_counts_and_runs_on_the_inbox_mail_it_matches_now() {
         .unwrap();
     let found = inbox_matches(&conn, &on_body).unwrap();
     assert_eq!((found.message_ids, found.unknown), (vec![note], 1));
+
+    // A rule for every account looks there too, but not in a shared
+    // mailbox, where only the rules made for it run.
+    let for_every_account = MailRule {
+        account_id: None,
+        ..from_news.clone()
+    };
+    let matches = |rule: &MailRule| inbox_matches(&conn, rule).unwrap().message_ids;
+    assert_eq!(matches(&for_every_account), [digest]);
+    testutil::share_account(&conn, 1);
+    assert!(matches(&for_every_account).is_empty());
+    assert_eq!(matches(&from_news), [digest]);
 
     let tx = conn.transaction().unwrap();
     let queued = run_on(&tx, &from_news, &[digest, archived]).unwrap();

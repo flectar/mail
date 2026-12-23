@@ -281,7 +281,7 @@ pub(super) fn reconcile_removed_account(state: &mut InboxState, account_id: i64)
     {
         state.selected_id = None;
         state.preview_closed = true;
-        state.remote_images_override_id = None;
+        state.kept.open.reset_images();
     }
     state
         .messages
@@ -341,7 +341,7 @@ pub(super) fn reconcile_removed_account(state: &mut InboxState, account_id: i64)
             .iter()
             .any(|mailbox| mailbox.folder_id == *id)
     });
-    state.checked_ids.clear();
+    state.clear_checks();
     state.next_cursor = None;
     state.page = 1;
     state.inbox_count = 0;
@@ -476,11 +476,13 @@ pub(super) fn apply_connected_accounts(
                 certificate_exceptions: certificate_trust::rows(
                     &config.settings.connection.certificate_exceptions,
                 ),
+                dhe_servers: older_encryption::rows(&config.settings.connection.dhe_servers),
                 incoming_host: config.incoming_host.clone().into(),
                 incoming_port: config.incoming_port.to_string().into(),
                 smtp_host: config.smtp_host.clone().into(),
                 smtp_port: config.smtp_port.to_string().into(),
                 receive_only: !config.sends_mail(),
+                read_only: account.read_only,
                 incoming_login: config.settings.connection.incoming_login.as_str().into(),
                 smtp_login: config.settings.connection.smtp_login.as_str().into(),
                 smtp_username: config
@@ -777,7 +779,7 @@ pub(super) fn update_connected_accounts(
             let mut state = state.borrow_mut();
             state.page = 1;
             state.next_cursor = None;
-            state.checked_ids.clear();
+            state.clear_checks();
         }
         if let Err(error) = refresh_from_source(app, state, runtime, false, &[]) {
             app.set_render_status(UiMessage::detail("Mail refresh failed: {}", error));

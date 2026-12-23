@@ -23,6 +23,7 @@ import { MessageColors } from "../message-colors.slint";
 import { WindowChrome, WindowControlsClearance } from "../window-chrome.slint";
 import { Shortcut, Shortcuts } from "../shortcuts.slint";
 import { LocalMailUi } from "../local-mail.slint";
+import { MailLimitsUi } from "../mail-limits.slint";
 import { Unsubscribe } from "../unsubscribe.slint";
 import { ScrollFade } from "../components/scroll-fade.slint";
 import { HideOnScroll, SlidingBars } from "../components/hide-on-scroll.slint";
@@ -31,6 +32,7 @@ import { Translation, TranslationBar } from "../translation.slint";
 import { AiSummary, SummaryCard } from "../ai-summary.slint";
 import { BlockSender } from "../block-sender.slint";
 import { SenderContact } from "../sender-contact.slint";
+import { RemoteImages } from "../remote-images.slint";
 import { MessageEvent } from "../message-event.slint";
 import { MailRules } from "../rules.slint";
 import { Invitation } from "../invitation.slint";
@@ -406,6 +408,8 @@ component MessageDetailPerson inherits FocusVisibleScope {
 component MessageDetailRow inherits HorizontalLayout {
     in property <string> label;
     in property <[MessagePerson]> people;
+    // The width of the labels' column, which every row shares.
+    in property <length> label-width;
     in property <[string]> values;
     in property <string> text;
     in property <color> label-color;
@@ -421,10 +425,11 @@ component MessageDetailRow inherits HorizontalLayout {
         padding-top: root.compact && root.people.length > 0
             ? max(0px, (LayoutMetrics.touch-target - row-label.preferred-height) / 2) : 0px;
         row-label := Text {
-            width: 52px;
+            width: root.label-width;
             text: root.label;
             color: root.label-color;
             font-size: TypeScale.secondary;
+            wrap: word-wrap;
             vertical-alignment: top;
         }
     }
@@ -458,6 +463,8 @@ struct SourceBarButton {
     // What `activated` reports.
     id: string,
     title: string,
+    // What a screen reader says, where the title alone doesn't tell.
+    label: string,
     disabled: bool,
 }
 
@@ -472,6 +479,10 @@ component SourceBar {
     in property <[SourceBarButton]> buttons;
     // On a phone, where the buttons take a finger's size.
     in property <bool> compact;
+    // Whether the last button pressed had the focus, and whether it showed
+    // it, read while `activated` runs.
+    out property <bool> activated-with-focus;
+    out property <bool> activated-by-keyboard;
     callback activated(id: string);
 
     private property <length> button-height: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.small-control-height;
@@ -527,8 +538,13 @@ component SourceBar {
             // comes near, would need it.
             label-overflow: elide;
             text: button.title;
+            accessible-label: button.label != "" ? button.label : button.title;
             enabled: !button.disabled;
-            clicked => { root.activated(button.id); }
+            clicked => {
+                root.activated-with-focus = self.has-focus;
+                root.activated-by-keyboard = self.focus-visible;
+                root.activated(button.id);
+            }
         }
     }
 }
@@ -594,7 +610,17 @@ component MessageDetailsPopup {
             person-menu.open-at(x, y, false);
         }
 
-        Rectangle {
+        card := Rectangle {
+            // The labels line up in one column, as wide as the widest that
+            // shows. It takes at most half of the room, where a longer label
+            // wraps, so that a narrow window keeps the rest for the addresses.
+            property <length> label-width: min(
+                (self.width - 2px - 2 * rows.padding) / 2,
+                max(52px, from-label.preferred-width, date-label.preferred-width,
+                    root.details.to.length > 0 ? to-label.preferred-width : 0px,
+                    root.details.cc.length > 0 ? cc-label.preferred-width : 0px,
+                    root.details.reply_to.length > 0 ? reply-to-label.preferred-width : 0px));
+
             background: AppTheme.surface;
             border-radius: LayoutMetrics.container-radius;
             border-width: 1px;
@@ -603,6 +629,13 @@ component MessageDetailsPopup {
             drop-shadow-offset-y: 6px;
             drop-shadow-color: #00000040;
             clip: true;
+
+            from-label := Text { visible: false; text: @tr("From"); font-size: TypeScale.secondary; }
+            to-label := Text { visible: false; text: @tr("To"); font-size: TypeScale.secondary; }
+            cc-label := Text { visible: false; text: @tr("Cc"); font-size: TypeScale.secondary; }
+            // A label: the addresses Reply sends an answer to.
+            reply-to-label := Text { visible: false; text: @tr("Reply to"); font-size: TypeScale.secondary; }
+            date-label := Text { visible: false; text: @tr("Date"); font-size: TypeScale.secondary; }
 
             ScrollView {
                 x: 1px;
@@ -618,7 +651,8 @@ component MessageDetailsPopup {
                     spacing: 8px;
 
                     MessageDetailRow {
-                        label: @tr("From");
+                        label: from-label.text;
+                        label-width: card.label-width;
                         people: [root.details.from];
                         label-color: root.secondary-text;
                         value-color: root.heading;
@@ -627,7 +661,8 @@ component MessageDetailsPopup {
                         open-menu-at(index, x, y) => { popup.open-menu-at(0, index, x, y); }
                     }
                     if root.details.to.length > 0 : MessageDetailRow {
-                        label: @tr("To");
+                        label: to-label.text;
+                        label-width: card.label-width;
                         people: root.details.to;
                         label-color: root.secondary-text;
                         value-color: root.heading;
@@ -636,7 +671,8 @@ component MessageDetailsPopup {
                         open-menu-at(index, x, y) => { popup.open-menu-at(1, index, x, y); }
                     }
                     if root.details.cc.length > 0 : MessageDetailRow {
-                        label: @tr("Cc");
+                        label: cc-label.text;
+                        label-width: card.label-width;
                         people: root.details.cc;
                         label-color: root.secondary-text;
                         value-color: root.heading;
@@ -645,15 +681,16 @@ component MessageDetailsPopup {
                         open-menu-at(index, x, y) => { popup.open-menu-at(2, index, x, y); }
                     }
                     if root.details.reply_to.length > 0 : MessageDetailRow {
-                        // A label: the addresses Reply sends an answer to.
-                        label: @tr("Reply to");
+                        label: reply-to-label.text;
+                        label-width: card.label-width;
                         values: root.details.reply_to;
                         label-color: root.secondary-text;
                         value-color: root.heading;
                         compact: root.compact;
                     }
                     MessageDetailRow {
-                        label: @tr("Date");
+                        label: date-label.text;
+                        label-width: card.label-width;
                         text: root.details.date;
                         label-color: root.secondary-text;
                         value-color: root.heading;
@@ -1056,7 +1093,7 @@ export component MailReadingPane inherits FocusScope {
     enabled: false;
     in property <bool> compact: false;
     in property <bool> full-width: false;
-    // Whether this pane is on screen. Mail view keeps one pane per layout.
+    // Whether this pane is on screen, not behind the list of a single pane.
     in property <bool> shown: true;
     private property <bool> attachment-menu-mode: root.height < 500px;
     in property <bool> show-avatars: true;
@@ -1132,8 +1169,15 @@ export component MailReadingPane inherits FocusScope {
     in property <string> selected_sender_verification: "";
     in property <bool> remote-images-blocked: false;
     in property <bool> print_supported: true;
+    // What the open conversation's folders allow. Local mail has no archive
+    // or spam.
+    private property <bool> can-archive: !LocalMailUi.selected && !MailLimitsUi.selected.no_archive;
+    private property <bool> can-spam: !LocalMailUi.selected && !MailLimitsUi.selected.no_spam;
+    private property <bool> can-star: !MailLimitsUi.selected.no_starring;
+    private property <bool> can-mark: !MailLimitsUi.selected.no_marking;
+    private property <bool> can-delete: root.trash_view ? !MailLimitsUi.selected.no_moving : !MailLimitsUi.selected.no_trash;
     // The More menu. Drafts get their own few actions, and local mail has
-    // no archive, snooze, reminders or spam.
+    // no snooze or reminders.
     private property <bool> menu-draft: root.selected_is_draft;
     private property <bool> menu-local: LocalMailUi.selected && !root.selected_is_draft;
     private property <bool> menu-send-off: root.menu-local && !LocalMailUi.can-send;
@@ -1144,7 +1188,7 @@ export component MailReadingPane inherits FocusScope {
         { id: "forward", title: @tr("Forward"), icon: Icons.forward, shortcut: Shortcuts.menu-text(Shortcuts.forward), hidden: root.menu-draft, disabled: root.menu-send-off },
         { id: "forward_attachment", title: @tr("Forward as attachment"), icon: Icons.paperclip, hidden: root.menu-draft, disabled: root.menu-send-off },
         { id: "edit_as_new", title: @tr("Edit as new"), icon: Icons.compose, shortcut: Shortcuts.menu-text(Shortcuts.edit-as-new), hidden: root.menu-draft, disabled: root.menu-send-off },
-        { id: "star", title: root.selected_starred ? @tr("Remove star") : @tr("Star message"), icon: root.selected_starred ? Icons.star-filled : Icons.star, shortcut: Shortcuts.menu-text(Shortcuts.toggle-star), group: 1, hidden: root.menu-draft },
+        { id: "star", title: root.selected_starred ? @tr("Remove star") : @tr("Star message"), icon: root.selected_starred ? Icons.star-filled : Icons.star, shortcut: Shortcuts.menu-text(Shortcuts.toggle-star), group: 1, hidden: root.menu-draft || !root.can-star },
         { id: "labels", title: @tr("Manage labels"), icon: root.selected-account-uses-labels ? Icons.tag-filled : Icons.file-directory-filled, group: 1, hidden: root.menu-draft },
         { id: "openpgp", title: @tr("Decrypt / verify OpenPGP"), icon: Icons.lock, group: 1, hidden: root.menu-draft },
         { id: "print", title: @tr("Print message"), icon: Icons.printer, group: 2, hidden: root.menu-draft || !root.print_supported },
@@ -1153,24 +1197,24 @@ export component MailReadingPane inherits FocusScope {
         { id: "source", title: root.source_mode ? @tr("Show rendered message") : @tr("Show HTML source"), icon: root.source_mode ? Icons.browser : Icons.code, group: 2 },
         { id: "message_source", title: @tr("Show message source"), icon: Icons.mail-open, shortcut: Shortcuts.menu-text(Shortcuts.message-source), group: 2 },
         { id: "plain_text", title: EmailReader.plain-text && EmailReader.html-part ? @tr("Show formatted message") : @tr("View plain text"), icon: EmailReader.plain-text && EmailReader.html-part ? Icons.browser : Icons.file, group: 2, disabled: !EmailReader.html-part },
-        { id: "find", title: @tr("Find in message"), icon: Icons.search, shortcut: Shortcuts.menu-text(Shortcuts.find), group: 2 },
+        { id: "find", title: @tr("Find in message"), icon: Icons.search, shortcut: Shortcuts.menu-text(Shortcuts.find), group: 2, disabled: root.body-missing },
         { id: "original_colors", title: MessageColors.original ? @tr("Use message appearance") : @tr("Show original colors"), icon: Icons.contrast, group: 2 },
         { id: "reader_mode", title: EmailReader.reader-mode ? @tr("Show original layout") : @tr("Reader mode"), icon: Icons.book, group: 2 },
         { id: "translate", title: Translation.state == "shown" ? @tr("Show original") : @tr("Translate message"), icon: Icons.languages, group: 3, hidden: root.menu-draft },
         { id: "summarize", title: @tr("Summarize conversation"), icon: Icons.sparkles, group: 3, hidden: root.menu-draft },
-        { id: "read", title: root.selected_unread ? @tr("Mark as read") : @tr("Mark as unread"), icon: root.selected_unread ? Icons.mail-open : Icons.mail, shortcut: Shortcuts.menu-text(Shortcuts.toggle-read), group: 4, hidden: root.menu-draft },
-        { id: "archive", title: @tr("Archive"), icon: Icons.archive, shortcut: Shortcuts.menu-text(Shortcuts.archive), group: 4, hidden: root.menu-draft || root.menu-local },
+        { id: "read", title: root.selected_unread ? @tr("Mark as read") : @tr("Mark as unread"), icon: root.selected_unread ? Icons.mail-open : Icons.mail, shortcut: Shortcuts.menu-text(Shortcuts.toggle-read), group: 4, hidden: root.menu-draft || !root.can-mark },
+        { id: "archive", title: @tr("Archive"), icon: Icons.archive, shortcut: Shortcuts.menu-text(Shortcuts.archive), group: 4, hidden: root.menu-draft || !root.can-archive },
         { id: SnoozeUi.view ? "unsnooze" : "snooze", title: SnoozeUi.view ? @tr("Unsnooze") : @tr("Snooze…"), icon: Icons.alarm-clock, group: 4, hidden: root.menu-draft || root.menu-local },
         { id: "remind", title: ReminderUi.open-remind-time != "" ? @tr("Change reminder…") : @tr("Remind me if no reply…"), icon: Icons.bell, group: 4, hidden: root.menu-draft || root.menu-local, disabled: !ReminderUi.can-remind },
         { id: "event", title: @tr("Create event…"), icon: Icons.calendar-plus, group: 4, hidden: root.menu-draft },
-        { id: "move", title: @tr("Move to…"), icon: Icons.folder-move, shortcut: Shortcuts.menu-text(Shortcuts.move-to), group: 4, hidden: root.menu-draft },
+        { id: "move", title: @tr("Move to…"), icon: Icons.folder-move, shortcut: Shortcuts.menu-text(Shortcuts.move-to), group: 4, hidden: root.menu-draft || MailLimitsUi.selected.no_moving },
         { id: "copy", title: @tr("Copy to…"), icon: Icons.copy, shortcut: Shortcuts.menu-text(Shortcuts.copy-to), group: 4, hidden: root.menu-draft },
         { id: "unsubscribe", title: @tr("Unsubscribe…"), icon: Icons.mail-x, group: 5, hidden: root.menu-draft || root.menu-local, disabled: !Unsubscribe.available },
-        { id: "spam", title: @tr("Move to spam"), icon: Icons.alert, shortcut: Shortcuts.menu-text(Shortcuts.spam), group: 5, hidden: root.menu-draft || root.menu-local },
+        { id: "spam", title: @tr("Move to spam"), icon: Icons.alert, shortcut: Shortcuts.menu-text(Shortcuts.spam), group: 5, hidden: root.menu-draft || !root.can-spam },
         { id: "sender_contact", title: SenderContact.saved ? @tr("Open sender in contacts") : @tr("Add sender to contacts"), icon: Icons.contacts, group: 5, hidden: root.menu-draft || !SenderContact.available },
-        { id: "block", title: BlockSender.blocked ? @tr("Unblock sender") : @tr("Block sender…"), icon: Icons.ban, group: 5, hidden: root.menu-draft || root.menu-local, disabled: !BlockSender.available },
+        { id: "block", title: BlockSender.blocked ? @tr("Unblock sender") : @tr("Block sender…"), icon: Icons.ban, group: 5, hidden: root.menu-draft || root.menu-local || !BlockSender.offered, disabled: !BlockSender.available },
         { id: "rule", title: @tr("Create rule…"), icon: Icons.list-filter-plus, group: 5, hidden: root.menu-draft || root.menu-local },
-        { id: root.trash_view ? "delete_permanently" : "trash", title: root.trash_view ? @tr("Delete permanently…") : @tr("Move to trash"), icon: Icons.trash, shortcut: Shortcuts.menu-text(Shortcuts.trash), group: 6, destructive: true },
+        { id: root.trash_view ? "delete_permanently" : "trash", title: root.trash_view ? @tr("Delete permanently…") : @tr("Move to trash"), icon: Icons.trash, shortcut: Shortcuts.menu-text(Shortcuts.trash), group: 6, destructive: true, hidden: !root.can-delete },
     ];
     // The reader toolbar drops actions that the More menu also offers when
     // integrated window controls or a narrow pane leave too little room.
@@ -1202,6 +1246,13 @@ export component MailReadingPane inherits FocusScope {
     private property <bool> show-secondary-actions: root.toolbar-room
         >= root.secondary-button-count * root.toolbar-slot;
     private property <bool> show-primary-actions: root.toolbar-room >= (6 + root.compose-button-count) * root.toolbar-slot;
+    // The toolbar's buttons that act on the conversation: those with room
+    // that its folders allow. Next to each other, they join.
+    private property <bool> archive-button: root.show-primary-actions && root.can-archive;
+    private property <bool> star-button: !root.selected_is_draft && root.show-star-action && root.can-star;
+    private property <bool> read-button: root.show-secondary-actions && root.can-mark;
+    private property <bool> spam-button: !root.compact && !root.selected_is_draft && root.show-secondary-actions && root.can-spam;
+    private property <bool> delete-button: root.show-primary-actions && root.can-delete;
     in-out property <bool> text_mode: false;
     in-out property <bool> source_mode: false;
     in-out property <bool> rendering_info_open: false;
@@ -1335,7 +1386,7 @@ export component MailReadingPane inherits FocusScope {
         + root.kept-open-height(root.last-thread-message);
     // The sender, toolbar, body and scroll must move together. Sliding their
     // positions separately can put the toolbar across the sender or ask the
-    // renderer for a different page. The message fades in as a whole below.
+    // renderer for a different page.
     private property <length> selected-header-y: root.accordion-selected-index * root.thread-item-stride
         + root.kept-open-above(root.thread-messages[root.accordion-selected-index]);
     // The open message's Reply-To line adds a line to its header. The
@@ -1406,6 +1457,30 @@ export component MailReadingPane inherits FocusScope {
         else { email-focus.focus(); }
     }
 
+    // Moves the focus to the message for a control that goes away. As a
+    // moved focus shows where the control's did, reader mode's ring shows
+    // only after a press from the keyboard. The message itself shows no
+    // ring, and the text views show their caret.
+    function focus-content-showing(ring: bool) {
+        root.focus-content();
+        if !ring && EmailReader.reader-mode && !root.source_mode && !root.text_mode {
+            reader-focus.pointer-activated();
+        }
+    }
+
+    // The body couldn't be downloaded: zoom, fit and find have only the
+    // preview to act on, so they're hidden while the failure shows, keeping
+    // their place so the toolbar doesn't move (#1116).
+    private property <bool> body-missing: EmailReader.body-pending && EmailReader.body-failure != "";
+    // Find opened while the body loaded closes with its button, and its
+    // field hands focus back to the message.
+    changed body-missing => {
+        if self.body-missing && EmailReader.find-open {
+            EmailReader.find-open = false;
+            if find-input.has-focus { root.focus-content(); }
+        }
+    }
+
     // Slint brings a focused control to the edge of the Flickable. On the
     // way back from the body that puts it under the heading and its fade.
     function reveal-message-controls() {
@@ -1428,6 +1503,7 @@ export component MailReadingPane inherits FocusScope {
 
     function toggle-reader-mode() {
         EmailReader.reader-mode = !EmailReader.reader-mode;
+        EmailReader.command("reader-mode");
         if EmailReader.reader-mode {
             root.text_mode = false;
             root.source_mode = false;
@@ -1546,24 +1622,11 @@ export component MailReadingPane inherits FocusScope {
         activated => { root.message_action(root.selected_starred ? "unstar" : "star"); }
     }
 
-    private property <bool> viewport-pending: false;
+    // `changed` misses the size a new pane starts with, so it's told as well.
+    private property <bool> viewport-pending: true;
     private property <int> transition-message-id: EmailReader.message-id;
-    private property <float> animated-content-reveal: 1;
-    private property <float> content-reveal: MotionSettings.enabled ? root.animated-content-reveal : 1;
-    private property <bool> content-reveal-pending: false;
-
-    function restart-content-reveal() {
-        if MotionSettings.enabled {
-            root.animated-content-reveal = 0;
-            root.content-reveal-pending = true;
-        } else {
-            root.animated-content-reveal = 1;
-            root.content-reveal-pending = false;
-        }
-    }
 
     changed transition-message-id => {
-        root.restart-content-reveal();
         root.show-message-header();
     }
     // Where the scroll stops to show a message from its header. It stops one
@@ -1627,9 +1690,11 @@ export component MailReadingPane inherits FocusScope {
         root.sync-email-scroll();
     }
     changed selected-thread-index => {
-        root.restart-content-reveal();
         root.show-message-header();
     }
+    // The handlers of changes miss what a new pane starts with, such as the
+    // conversation that was open when Mail was left.
+    init => { root.aim-scroll(); }
     // The card can scroll through the sender and toolbar while the body's
     // offset is still zero. Reset the card itself on every new message, even
     // when it has the same index in its conversation as the previous one.
@@ -1693,8 +1758,7 @@ export component MailReadingPane inherits FocusScope {
     }
     // Tells the app which part of the message is in view, for it to paint.
     // That includes the heading's room, which shows once the heading hides.
-    // Only the pane on screen tells it, as the other one, at its own width,
-    // can end elsewhere.
+    // A pane behind the list tells it nothing.
     function report-email-scroll() {
         if root.shown {
             root.email-scroll(-(root.accordion-scroll-y + root.message-body-y + root.heading-height) / 1px,
@@ -1704,22 +1768,17 @@ export component MailReadingPane inherits FocusScope {
     changed shown => {
         if self.shown {
             root.report-email-scroll();
+        } else {
+            // Another message may show here next.
+            root.label-editor-open = false;
         }
     }
     changed email-viewport-width => { root.viewport-pending = true; }
     changed email-viewport-height => { root.viewport-pending = true; }
     Timer { interval: 50ms; running: root.viewport-pending; triggered => {
         root.viewport-pending = false;
-        if EmailReader.available { EmailReader.command("viewport"); }
+        if EmailReader.available { root.report-email-scroll(); EmailReader.command("viewport"); }
     } }
-    Timer {
-        interval: 16ms;
-        running: MotionSettings.enabled && root.content-reveal-pending;
-        triggered => {
-            root.content-reveal-pending = false;
-            root.animated-content-reveal = 1;
-        }
-    }
     private property <bool> selecting: false;
     private property <bool> touch-pending: false;
     private property <float> touch-x: 0;
@@ -1995,13 +2054,13 @@ export component MailReadingPane inherits FocusScope {
                                 accessible-id: "message-toolbar-forward-button";
                                 clicked => { root.compose_message_action("forward"); }
                             }
-                            if root.show-primary-actions && !LocalMailUi.selected : ToolbarIconButton {
+                            if root.archive-button : ToolbarIconButton {
                                 visible: !root.selected_is_draft;
                                 interactive: root.has_selected;
                                 compact: root.compact;
                                 icon: Icons.archive;
                                 grouped: !root.compact;
-                                joined-after: root.show-star-action || root.show-secondary-actions;
+                                joined-after: root.star-button || root.read-button;
                                 group-spacing: root.toolbar-gap;
                                 icon-color: root.secondary-text;
                                 idle-background: root.control-bg;
@@ -2009,13 +2068,13 @@ export component MailReadingPane inherits FocusScope {
                                 tooltip-text: @tr("Archive message");
                                 clicked => { root.message_action("archive"); }
                             }
-                            if !root.selected_is_draft && root.show-star-action : ToolbarIconButton {
+                            if root.star-button : ToolbarIconButton {
                                 interactive: root.has_selected;
                                 compact: root.compact;
                                 icon: root.selected_starred ? Icons.star-filled : Icons.star;
                                 grouped: !root.compact;
-                                joined-before: root.show-primary-actions && !LocalMailUi.selected;
-                                joined-after: root.show-secondary-actions;
+                                joined-before: root.archive-button;
+                                joined-after: root.read-button;
                                 group-spacing: root.toolbar-gap;
                                 icon-color: root.selected_starred ? (ReaderMetrics.accent-star ? AppTheme.accent : MailIconPalette.starred) : root.secondary-text;
                                 idle-background: root.control-bg;
@@ -2023,13 +2082,13 @@ export component MailReadingPane inherits FocusScope {
                                 tooltip-text: root.selected_starred ? @tr("Remove star") : @tr("Star message");
                                 clicked => { root.message_action(root.selected_starred ? "unstar" : "star"); }
                             }
-                            if root.show-secondary-actions : ToolbarIconButton {
+                            if root.read-button : ToolbarIconButton {
                                 visible: !root.selected_is_draft;
                                 interactive: root.has_selected;
                                 compact: root.compact;
                                 icon: root.selected_unread ? Icons.mail-filled : Icons.mail-open;
                                 grouped: !root.compact;
-                                joined-before: root.show-star-action || (root.show-primary-actions && !LocalMailUi.selected);
+                                joined-before: root.star-button || root.archive-button;
                                 group-spacing: root.toolbar-gap;
                                 icon-color: root.selected_unread ? (ReaderMetrics.accent-marks ? AppTheme.accent : MailIconPalette.inbox) : root.secondary-text;
                                 idle-background: root.control-bg;
@@ -2037,11 +2096,11 @@ export component MailReadingPane inherits FocusScope {
                                 tooltip-text: root.selected_unread ? @tr("Mark as read") : @tr("Mark as unread");
                                 clicked => { root.message_action(root.selected_unread ? "mark_read" : "mark_unread"); }
                             }
-                            if !root.compact && !root.selected_is_draft && !LocalMailUi.selected && root.show-secondary-actions : ToolbarIconButton {
+                            if root.spam-button : ToolbarIconButton {
                                 interactive: root.has_selected;
                                 icon: Icons.alert;
                                 grouped: true;
-                                joined-after: root.show-primary-actions || root.show-label-action;
+                                joined-after: root.delete-button || root.show-label-action;
                                 group-spacing: root.toolbar-gap;
                                 icon-color: root.secondary-text;
                                 idle-background: root.control-bg;
@@ -2049,12 +2108,12 @@ export component MailReadingPane inherits FocusScope {
                                 tooltip-text: @tr("Move to spam");
                                 clicked => { root.message_action("spam"); }
                             }
-                            if root.show-primary-actions : ToolbarIconButton {
+                            if root.delete-button : ToolbarIconButton {
                                 interactive: root.has_selected;
                                 compact: root.compact;
                                 icon: Icons.trash;
                                 grouped: !root.compact;
-                                joined-before: !root.compact && !root.selected_is_draft && !LocalMailUi.selected && root.show-secondary-actions;
+                                joined-before: root.spam-button;
                                 joined-after: root.show-label-action && !root.selected_is_draft;
                                 group-spacing: root.toolbar-gap;
                                 icon-color: root.secondary-text;
@@ -2078,7 +2137,7 @@ export component MailReadingPane inherits FocusScope {
                                         ? Icons.tag-filled
                                         : Icons.file-directory-filled;
                                     grouped: !root.compact;
-                                    joined-before: root.show-primary-actions || (!root.compact && !root.selected_is_draft && !LocalMailUi.selected && root.show-secondary-actions);
+                                    joined-before: root.delete-button || root.spam-button;
                                     group-spacing: root.toolbar-gap;
                                     icon-color: root.selected-label-count > 0 ? (ReaderMetrics.accent-marks ? AppTheme.accent : MailIconPalette.folders) : root.secondary-text;
                                     idle-background: root.control-bg;
@@ -2261,7 +2320,9 @@ export component MailReadingPane inherits FocusScope {
                                                     root.label-editor-id = -1;
                                                     root.label-editor-is-auto = false;
                                                     root.label-editor-role = MailboxRole.none;
-                                                    root.label-editor-is-global = false;
+                                                    // Mail whose server keeps its labels as they are
+                                                    // can have labels of this device only.
+                                                    root.label-editor-is-global = MailLimitsUi.selected.no_starring;
                                                     root.new-label-name = root.label-search-query;
                                                     root.new-label-color = #4a86e8;
                                                     root.label-editor-open = true;
@@ -2305,12 +2366,6 @@ export component MailReadingPane inherits FocusScope {
                     // left it.
                     message-content := Rectangle {
                         vertical-stretch: 1;
-                        opacity: 0.28 + root.content-reveal * 0.72;
-                        animate opacity {
-                            duration: 190ms;
-                            easing: ease-out;
-                            enabled: MotionSettings.enabled && root.content-reveal > 0;
-                        }
 
                         VerticalLayout {
                             email-surface := Rectangle {
@@ -2489,8 +2544,20 @@ export component MailReadingPane inherits FocusScope {
                                                     ? min(root.kept-open-height(row), self.view-top + email-scroll.visible-height - self.body-top)
                                                     : 0px;
                                                 property <length> region-height: max(0px, self.region-end - self.region-start);
-                                                changed region-start => { OpenMessages.region(row.index, self.region-start, self.region-height); }
-                                                changed region-height => { OpenMessages.region(row.index, self.region-start, self.region-height); }
+                                                // Only the pane on screen tells the app. The other
+                                                // one has its own width and scroll, and would have
+                                                // another part painted in place of the one in view.
+                                                property <bool> on-screen: root.shown;
+                                                function report-region() {
+                                                    if self.on-screen {
+                                                        OpenMessages.region(row.index, self.region-start, self.region-height);
+                                                    }
+                                                }
+                                                // A change callback isn't called for the first value.
+                                                init => { self.report-region(); }
+                                                changed on-screen => { self.report-region(); }
+                                                changed region-start => { self.report-region(); }
+                                                changed region-height => { self.report-region(); }
 
                                                 // A plain rectangle the size of the body clips it,
                                                 // since a rounded clip is drawn through an offscreen
@@ -2511,6 +2578,9 @@ export component MailReadingPane inherits FocusScope {
                                                         width: root.email-viewport-width * max(1, row.width_ratio);
                                                         height: tile.height * root.email-viewport-width * max(1, row.width_ratio);
                                                         source: tile.image;
+                                                        // Lets go of the last tile's pixels
+                                                        // while out of view, too.
+                                                        changed source => { }
                                                         vertical-alignment: top;
                                                         image-fit: fill;
                                                         accessible-role: none;
@@ -2631,7 +2701,7 @@ export component MailReadingPane inherits FocusScope {
 
                                                 HorizontalBox {
                                                     height: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.desktop-icon-button-size; padding: 0px; spacing: 4px; cross-axis-alignment: center;
-                                                    renderer-zoom := ZoomControls { compact: root.compact; available: EmailReader.available; show-reset: root.show-reset-control; zoom: EmailReader.zoom; revision: EmailReader.zoom-revision; fitting: EmailReader.auto-fit; command(action) => { EmailReader.command(action); } }
+                                                    renderer-zoom := ZoomControls { visible: !root.body-missing; compact: root.compact; available: EmailReader.available && !root.body-missing; show-reset: root.show-reset-control; zoom: EmailReader.zoom; revision: EmailReader.zoom-revision; fitting: EmailReader.auto-fit; command(action) => { EmailReader.command(action); } }
                                                     Rectangle { horizontal-stretch: 1; }
                                                     if root.attachment-menu-mode && MailAttachments.rows.length > 0 : Rectangle {
                                                         width: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.desktop-icon-button-size;
@@ -2651,7 +2721,7 @@ export component MailReadingPane inherits FocusScope {
                                                             }
                                                         }
                                                     }
-                                                    if root.show-find-control : ReaderControl { compact: root.compact; icon: EmailReader.find-open ? Icons.search-filled : Icons.search; tooltip-text: @tr("Find in message"); active: EmailReader.find-open; clicked => { if EmailReader.find-open { EmailReader.find-open = false; } else { root.open-find(); } } }
+                                                    if root.show-find-control : ReaderControl { visible: !root.body-missing; compact: root.compact; interactive: EmailReader.available && !root.body-missing; icon: EmailReader.find-open ? Icons.search-filled : Icons.search; tooltip-text: @tr("Find in message"); active: EmailReader.find-open; clicked => { if EmailReader.find-open { EmailReader.find-open = false; } else { root.open-find(); } } }
                                                     if root.show-colors-control : ReaderControl { compact: root.compact; icon: Icons.contrast; tooltip-text: MessageColors.original ? @tr("Use message appearance") : @tr("Show original colors"); active: MessageColors.original; accessible-checked: MessageColors.original; accessible-id: "message-original-colors"; clicked => { MessageColors.original = !MessageColors.original; } }
                                                     if root.show-reader-control : ReaderControl { compact: root.compact; icon: EmailReader.reader-mode ? Icons.code-filled : Icons.book; tooltip-text: EmailReader.reader-mode ? @tr("Show original layout") : @tr("Reader mode"); active: EmailReader.reader-mode; clicked => { root.toggle-reader-mode(); } }
                                                 }
@@ -2701,10 +2771,39 @@ export component MailReadingPane inherits FocusScope {
                                                     Text { text: @tr("Some images could not be loaded."); overflow: elide; color: root.secondary-text; vertical-alignment: center; horizontal-stretch: 1; }
                                                     ReaderControl { compact: root.compact; icon: Icons.sync; tooltip-text: @tr("Retry images"); clicked => { EmailReader.retry-images(); } }
                                                 }
-                                                if EmailReader.body-pending : HorizontalBox {
+                                                if EmailReader.body-pending && EmailReader.body-failure == "" : HorizontalBox {
                                                     height: root.compact ? 44px : 32px; padding: 0px; padding-left: root.card-notice-padding; spacing: 8px;
                                                     Text { text: @tr("Loading message…"); color: root.secondary-text; vertical-alignment: center; horizontal-stretch: 1; }
                                                     ReaderControl { compact: root.compact; interactive: true; icon: Icons.sync; tooltip-text: @tr("Reload message"); clicked => { EmailReader.ensure-body(EmailReader.message-id); } }
+                                                }
+                                                // The body couldn't be downloaded. Asking again
+                                                // is the user's choice, so an offline reader
+                                                // doesn't retry in a loop (#1116).
+                                                if EmailReader.body-pending && EmailReader.body-failure != "" : HorizontalLayout {
+                                                    padding-left: root.card-notice-padding;
+                                                    padding-right: root.card-notice-padding;
+                                                    SourceBar {
+                                                        // Its one-line probe mustn't widen the card.
+                                                        min-width: 0px;
+                                                        // A screen reader names the button's group
+                                                        // with what went wrong.
+                                                        accessible-role: groupbox;
+                                                        accessible-label: self.text;
+                                                        compact: root.compact;
+                                                        text: EmailReader.body-failure == "unreachable"
+                                                            ? @tr("This message couldn't be downloaded. Check the connection and try again.")
+                                                            : @tr("This message couldn't be downloaded.");
+                                                        text-color: root.secondary-text;
+                                                        buttons: [{ id: "retry", title: @tr("Try again") }];
+                                                        // Asking again takes the bar away at once.
+                                                        // The button's focus goes to the message,
+                                                        // not nowhere, with a ring only if the
+                                                        // button showed one.
+                                                        activated(id) => {
+                                                            if self.activated-with-focus { root.focus-content-showing(self.activated-by-keyboard); }
+                                                            EmailReader.retry-body(EmailReader.message-id);
+                                                        }
+                                                    }
                                                 }
                                                 if EmailReader.notice != "" : HorizontalLayout {
                                                     padding-left: root.card-notice-padding;
@@ -2723,7 +2822,7 @@ export component MailReadingPane inherits FocusScope {
                                                 width: root.email-viewport-width;
                                                 height: root.message-body-content-height;
                                                 z: 50;
-                                                active: EmailReader.body-pending;
+                                                active: EmailReader.body-pending && EmailReader.body-failure == "";
                                                 surface-color: root.card-fill;
                                                 base-color: root.control-bg;
                                                 highlight-color: root.surface-raised;
@@ -2770,8 +2869,19 @@ export component MailReadingPane inherits FocusScope {
                                                         compact: root.compact;
                                                         text: @tr("Remote images were blocked to protect your privacy.");
                                                         text-color: root.secondary-text;
-                                                        buttons: [{ id: "load", title: @tr("Load images") }];
-                                                        activated(id) => { root.load-remote-images-for-message(); }
+                                                        buttons: RemoteImages.sender == "" ? [
+                                                            { id: "load", title: @tr("Load images") }
+                                                        ] : [
+                                                            { id: "load", title: @tr("Load images") },
+                                                            { id: "remember", title: @tr("Always load…"), label: @tr("Always load images…"), disabled: RemoteImages.saving }
+                                                        ];
+                                                        activated(id) => {
+                                                            if id == "remember" {
+                                                                RemoteImages.choosing = true;
+                                                            } else {
+                                                                root.load-remote-images-for-message();
+                                                            }
+                                                        }
                                                     }
                                                 }
 
@@ -2786,6 +2896,11 @@ export component MailReadingPane inherits FocusScope {
 
                                                     for tile in root.email_tiles : Image {
                                                         source: tile.image;
+                                                        // Rows out of view aren't drawn, and would
+                                                        // hold on to the pixels of the tile before.
+                                                        // The GPU keeps its copy until they are, or
+                                                        // until another message opens.
+                                                        changed source => { }
                                                         x: email-scroll.content-x;
                                                         y: tile.y * root.email-viewport-width * EmailReader.width-ratio + root.banner-offset;
                                                         width: root.email-viewport-width * EmailReader.width-ratio;
@@ -2859,9 +2974,10 @@ export component MailReadingPane inherits FocusScope {
                                                         pointer-event(event) => {
                                                             // `moved` only fires while pressed; plain hover
                                                             // must also update the link cursor and destination.
-                                                            // Not while a finger drags a selection: no pointer
-                                                            // hovers then, and each move would hit-test again.
-                                                            if event.kind == PointerEventKind.move && !root.selecting {
+                                                            // Not while a selection is dragged, as each move
+                                                            // would hit-test again, and not for a finger, which
+                                                            // points at nothing: a long press shows the address.
+                                                            if event.kind == PointerEventKind.move && !root.selecting && event.touch-finger-id == 0 {
                                                                 EmailReader.destination = EmailReader.link-at(self.mouse-x / 1px, self.mouse-y / 1px);
                                                             }
                                                             root.drag-x = email-input.mouse-x / 1px; root.drag-y = email-input.mouse-y / 1px;
@@ -2926,12 +3042,12 @@ export component MailReadingPane inherits FocusScope {
 
                                                     for shortcut in Shortcuts.find : KeyBinding {
                                                         keys: shortcut.keys;
-                                                        enabled: Shortcuts.on(shortcut);
+                                                        enabled: Shortcuts.on(shortcut) && !root.body-missing;
                                                         activated => { root.open-find(); }
                                                     }
-                                                    for shortcut in Shortcuts.zoom-in : KeyBinding { keys: shortcut.keys; enabled: Shortcuts.on(shortcut); activated => { EmailReader.command("zoom-in"); } }
-                                                    for shortcut in Shortcuts.zoom-out : KeyBinding { keys: shortcut.keys; enabled: Shortcuts.on(shortcut); activated => { EmailReader.command("zoom-out"); } }
-                                                    for shortcut in Shortcuts.zoom-reset : KeyBinding { keys: shortcut.keys; enabled: Shortcuts.on(shortcut); activated => { EmailReader.command("zoom-reset"); } }
+                                                    for shortcut in Shortcuts.zoom-in : KeyBinding { keys: shortcut.keys; enabled: Shortcuts.on(shortcut) && !root.body-missing; activated => { EmailReader.command("zoom-in"); } }
+                                                    for shortcut in Shortcuts.zoom-out : KeyBinding { keys: shortcut.keys; enabled: Shortcuts.on(shortcut) && !root.body-missing; activated => { EmailReader.command("zoom-out"); } }
+                                                    for shortcut in Shortcuts.zoom-reset : KeyBinding { keys: shortcut.keys; enabled: Shortcuts.on(shortcut) && !root.body-missing; activated => { EmailReader.command("zoom-reset"); } }
                                                     for shortcut in Shortcuts.caret-browsing : KeyBinding { keys: shortcut.keys; enabled: Shortcuts.on(shortcut); activated => { EmailReader.caret-mode = !EmailReader.caret-mode; } }
                                                     key-pressed(event) => {
                                                         if event.text == Key.Escape { EmailReader.command("clear-selection"); return accept; }
@@ -3143,10 +3259,14 @@ export component MailReadingPane inherits FocusScope {
                                                 changed has-focus => {
                                                     if self.has-focus {
                                                         EmailReader.destination = link.url; EmailReader.context-link = link.url; EmailReader.context-link-text = link.text;
+                                                        // Clear of the edge fades, and of the address over the lower one.
+                                                        let fade = message-fade.fade-height;
                                                         let document-y = self.y - root.message-body-y;
                                                         let top = document-y + root.email-scroll-y;
-                                                        if top < 0px { root.email-scroll-y = -document-y; }
-                                                        if top + self.height > root.below-heading-height { root.email-scroll-y = min(0px,root.below-heading-height - document-y - self.height); }
+                                                        if top < fade { root.email-scroll-y = min(0px, fade - document-y); }
+                                                        if top + self.height > root.below-heading-height - fade { root.email-scroll-y = min(0px, root.below-heading-height - fade - document-y - self.height); }
+                                                    } else if EmailReader.destination == link.url {
+                                                        EmailReader.destination = "";
                                                     }
                                                 }
                                                 key-pressed(event) => {
@@ -3695,13 +3815,33 @@ export component MailReadingPane inherits FocusScope {
                                         vertical-scrollbar-policy: always-off;
                                     }
                                 }
-                            }
-                            HorizontalLayout {
-                                padding-left: root.page-padding;
-                                padding-right: root.page-padding;
-                                Text {
-                                    height: EmailReader.destination == "" ? 0px : 20px;
-                                    text: EmailReader.shown-address(EmailReader.destination); overflow: elide; color: root.secondary-text; font-size: TypeScale.caption;
+
+                                // The address of the link under the pointer, over the
+                                // bottom of the message. A line below it would take its
+                                // height from the message and move the link away from
+                                // the pointer, which would hide the line again. With the
+                                // pointer at the bottom too, the address keeps to the
+                                // other half, as in a browser, so it covers no link
+                                // that's pointed at.
+                                if EmailReader.destination != "": Rectangle {
+                                    private property <length> pointer-x: email-input.absolute-position.x + email-input.mouse-x - email-surface.absolute-position.x;
+                                    private property <length> pointer-y: email-input.absolute-position.y + email-input.mouse-y - email-surface.absolute-position.y;
+                                    private property <bool> beside-pointer: email-input.has-hover && self.pointer-y > parent.height - message-fade.fade-height;
+                                    x: self.beside-pointer && self.pointer-x < parent.width / 2 ? parent.width - self.width - root.page-padding : root.page-padding;
+                                    y: parent.height - self.height - 4px;
+                                    width: min(address.preferred-width + 16px, (self.beside-pointer ? parent.width / 2 : parent.width - root.page-padding) - root.page-padding);
+                                    height: max(20px, address.preferred-height + 4px);
+                                    background: root.surface-raised;
+                                    border-color: root.border;
+                                    border-width: 1px;
+                                    border-radius: LayoutMetrics.small-radius;
+                                    address := Text {
+                                        x: 8px;
+                                        width: parent.width - 16px;
+                                        height: parent.height;
+                                        vertical-alignment: center;
+                                        text: EmailReader.shown-address(EmailReader.destination); overflow: elide; color: root.secondary-text; font-size: TypeScale.caption;
+                                    }
                                 }
                             }
                         }
@@ -3739,7 +3879,7 @@ export component MailReadingPane inherits FocusScope {
                         icon: root.trash_view ? Icons.trash : Icons.mail-open;
                         title: @tr("No message selected");
                         description: @tr("Choose an email to read it here.");
-                        action-label: root.trash_view ? @tr("Empty Trash…") : "";
+                        action-label: root.trash_view && !MailLimitsUi.trash-kept ? @tr("Empty Trash…") : "";
                         action-icon: Icons.trash;
                         action-destructive: true;
                         action => { root.request_empty_trash(); }
@@ -3818,6 +3958,7 @@ export component MailReadingPane inherits FocusScope {
                             if root.label-editor-id < 0 : CheckBox {
                                 height: 32px;
                                 text: @tr("Use across all accounts (local only)");
+                                enabled: !MailLimitsUi.selected.no_starring;
                                 checked <=> root.label-editor-is-global;
                             }
                             HorizontalBox {

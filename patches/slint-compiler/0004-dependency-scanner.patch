@@ -1,0 +1,41 @@
+diff --git a/crates/i-slint-compiler/Cargo.toml b/crates/i-slint-compiler/Cargo.toml
+index 749ac07..5260bc5 100644
+--- a/crates/i-slint-compiler/Cargo.toml
++++ b/crates/i-slint-compiler/Cargo.toml
+@@ -40,6 +40,10 @@ features = [
+ ]
+ rustdoc-args = ["--generate-link-to-definition"]
+ 
++# Only the tests and benchmarks, which aren't vendored, import these.
++[package.metadata.cargo-machete]
++ignored = ["divan", "regex"]
++
+ [features]
+ builtin-docs = ["std"]
+ bundle-translations = [
+diff --git a/crates/slint/Cargo.toml b/crates/slint/Cargo.toml
+index 449627c..71fc59f 100644
+--- a/crates/slint/Cargo.toml
++++ b/crates/slint/Cargo.toml
+@@ -60,6 +60,21 @@ features = [
+ ]
+ rustdoc-args = ["--generate-link-to-definition"]
+ 
++# Feature-only dependencies, and those that only the tests, which aren't
++# vendored, import.
++[package.metadata.cargo-machete]
++ignored = [
++    "async-compat",
++    "bytemuck",
++    "i-slint-backend-linuxkms",
++    "i-slint-backend-qt",
++    "raw-window-handle-06",
++    "serde",
++    "serde_json",
++    "tokio",
++    "wgpu-29",
++]
++
+ [features]
+ accessibility = ["i-slint-backend-selector/accessibility"]
+ backend-android-activity-05 = [

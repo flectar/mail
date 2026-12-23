@@ -956,6 +956,22 @@ pub fn refused(conn: &Connection, card_id: i64, reason: &str) -> Result<bool> {
     )? > 0)
 }
 
+/// The address book a contact made on this device goes to, with its name:
+/// the account's default among those the user subscribed to and may add to.
+pub fn new_contact_book(conn: &Connection, account_id: i64) -> Result<Option<(i64, String)>> {
+    Ok(conn
+        .query_row(
+            "SELECT b.id, b.name FROM jmap_address_books b
+             JOIN jmap_contact_accounts a ON a.account_id = b.account_id
+             WHERE b.account_id = ?1 AND a.available = 1 AND b.is_subscribed = 1
+               AND b.may_write = 1
+             ORDER BY b.is_default DESC, b.sort_order, b.id LIMIT 1",
+            [account_id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()?)
+}
+
 /// Queues a contact made on this device for upload to the account's
 /// default address book among those the user subscribed to and may add
 /// to. Returns false when the account has none.
@@ -967,18 +983,7 @@ pub fn attach_new_contact(conn: &Connection, account_id: i64, entry_id: i64) -> 
     )? {
         return Ok(true);
     }
-    let Some(book) = conn
-        .query_row(
-            "SELECT b.id FROM jmap_address_books b
-             JOIN jmap_contact_accounts a ON a.account_id = b.account_id
-             WHERE b.account_id = ?1 AND a.available = 1 AND b.is_subscribed = 1
-               AND b.may_write = 1
-             ORDER BY b.is_default DESC, b.sort_order, b.id LIMIT 1",
-            [account_id],
-            |row| row.get::<_, i64>(0),
-        )
-        .optional()?
-    else {
+    let Some((book, _)) = new_contact_book(conn, account_id)? else {
         return Ok(false);
     };
     let card: i64 = conn.query_row(
@@ -1372,7 +1377,9 @@ mod tests {
         )
         .unwrap();
         let ada = contact_entries::store(&conn, None, &card("ada", "Ada")).unwrap();
+        let destination = || contact_entries::destination(&conn, 1).unwrap();
         assert!(!attach_new_contact(&conn, 1, ada).unwrap());
+        assert_eq!(destination(), None);
         put_books(
             &conn,
             1,
@@ -1388,6 +1395,8 @@ mod tests {
             ],
         )
         .unwrap();
+        // The form for a new contact names the book it goes to.
+        assert_eq!(destination().as_deref(), Some("Personal"));
         assert!(attach_new_contact(&conn, 1, ada).unwrap());
         assert!(attach_new_contact(&conn, 1, ada).unwrap());
         let record = contacts::get_record(&conn, ada).unwrap().unwrap();
@@ -1412,6 +1421,7 @@ mod tests {
             creation_book(&conn, 1, upload.id).unwrap().as_deref(),
             Some("hidden")
         );
+        assert_eq!(destination().as_deref(), Some("Hidden"));
         // Deleted before it went up, it just goes.
         let bob = contact_entries::store(&conn, None, &card("bob", "Bob")).unwrap();
         assert!(attach_new_contact(&conn, 1, bob).unwrap());

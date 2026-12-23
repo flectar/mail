@@ -11,6 +11,7 @@ use crate::{
     AppWindow, EventReminders, I18n, InboxState, SystemNotifications, WindowChrome,
     calendar::LocalCalendarState,
     mail_scope::{Scope, StandardMailbox},
+    mail_view_model,
 };
 use chrono::TimeZone;
 #[cfg(any(desktop, background_checks))]
@@ -603,7 +604,7 @@ pub(crate) fn core_ready(start_for_reader: bool) {
 /// and otherwise the account's Inbox, leaving a mail profile that leaves the
 /// account out. It opens once its page arrives, the way a restored tab
 /// opens its conversation.
-fn reveal(app: &AppWindow, state: &Rc<RefCell<InboxState>>, route: Route) {
+pub(crate) fn reveal(app: &AppWindow, state: &Rc<RefCell<InboxState>>, route: Route) {
     app.set_active_view("mail".into());
     // The active mail profile can leave the account out; every account's
     // mail shows without one.
@@ -631,18 +632,9 @@ fn reveal(app: &AppWindow, state: &Rc<RefCell<InboxState>>, route: Route) {
             && row.is_some_and(|row| state.messages.iter().any(|email| email.id == row));
         (scope, row, !state.query.trim().is_empty(), listed)
     };
-    if searching {
-        app.set_search_query("".into());
-        app.invoke_search_changed("".into());
-    } else if listed && let Some(row) = row {
-        app.invoke_select_email(row);
-        return;
-    }
-    app.invoke_select_scope(scope.to_string().into());
-    if let Some(row) = row {
-        let mut state = state.borrow_mut();
-        state.pending_selection = Some(row);
-        state.pending_selection_opens = true;
+    match row {
+        Some(row) if listed && !searching => app.invoke_select_email(row),
+        _ => mail_view_model::go_to(app, state, scope, "", row),
     }
 }
 

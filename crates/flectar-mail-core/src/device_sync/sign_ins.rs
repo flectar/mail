@@ -920,7 +920,8 @@ mod tests {
             json!({"version": 1, "refresh_token": refresh_token, "client_id": "client"}).to_string()
         };
         let marker =
-            crate::oauth::tokens::platform_google_marker(&["https://mail.google.com/"]).unwrap();
+            crate::oauth::tokens::platform_google_marker(&["https://mail.google.com/"], None)
+                .unwrap();
         assert!(!travels(Kind::Oauth, &bundle(&marker)));
         assert!(travels(Kind::Oauth, &bundle("1//refresh-token")));
         // A password is never a bundle.

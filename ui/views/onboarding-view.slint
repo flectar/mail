@@ -14,7 +14,9 @@ import { TypeScale } from "../typography.slint";
 import { SyncUi } from "../device-sync.slint";
 import { Icons } from "../look.slint";
 import { ExchangeSetup } from "../exchange-setup.slint";
+import { WindowChrome } from "../window-chrome.slint";
 import { CertificateExceptionList, CertificateTrust, CertificateTrustPanel } from "../certificate-trust.slint";
+import { OlderEncryption, OlderEncryptionList, OlderEncryptionPanel } from "../older-encryption.slint";
 
 // Secondary setup actions share the provider rows' label alignment. Their
 // single glyph is drawn in the current look's normal icon color.
@@ -141,6 +143,8 @@ export component OnboardingView inherits Rectangle {
         root.trusted-certificate-pem = "";
         CertificateTrust.exceptions = [];
         CertificateTrust.pending = false;
+        OlderEncryption.servers = [];
+        OlderEncryption.pending = false;
         root.incoming-host = "";
         root.incoming-port = "993";
         root.smtp-host = "";
@@ -172,9 +176,14 @@ export component OnboardingView inherits Rectangle {
 
     background: root.page-bg;
 
+    // The page scrolls below integrated window controls, so nothing on it
+    // ever shares their place, whichever corner they are in.
+    private property <length> controls-inset: WindowChrome.controls-visible ? WindowChrome.band-height : 0px;
+
     setup-scroll := ScrollView {
+        y: root.controls-inset;
         width: parent.width;
-        height: parent.height;
+        height: parent.height - root.controls-inset;
         content-width: self.visible-width;
         content-height: max(self.visible-height, setup-content.y + setup-content.height + 24px);
 
@@ -519,6 +528,9 @@ export component OnboardingView inherits Rectangle {
                 if !root.gmail-app-password && root.has-servers && CertificateTrust.exceptions.length > 0 : CertificateExceptionList {
                     enabled: !root.account-setup-in-progress;
                 }
+                if !root.gmail-app-password && root.has-servers && OlderEncryption.servers.length > 0 : OlderEncryptionList {
+                    enabled: !root.account-setup-in-progress;
+                }
                 if !root.gmail-app-password && root.has-servers : MailAdvancedFields {
                     incoming-protocol: root.account-protocol;
                     expanded <=> root.advanced-open;
@@ -536,6 +548,23 @@ export component OnboardingView inherits Rectangle {
                     compact: root.width < 520px;
                     enabled: !root.account-setup-in-progress;
                     trusted => {
+                        root.add-password-account(
+                            root.account-protocol,
+                            root.account-email,
+                            root.account-username,
+                            root.account-password,
+                            root.jmap-url,
+                            root.incoming-host,
+                            root.incoming-port,
+                            root.smtp-host,
+                            root.smtp-port
+                        );
+                    }
+                }
+                if !root.gmail-app-password && root.show-account-status && OlderEncryption.pending : OlderEncryptionPanel {
+                    compact: root.width < 520px;
+                    enabled: !root.account-setup-in-progress;
+                    allowed => {
                         root.add-password-account(
                             root.account-protocol,
                             root.account-email,
@@ -592,10 +621,11 @@ export component OnboardingView inherits Rectangle {
                     }
                 }
                 // Instead of the password, the account this computer holds a
-                // Kerberos sign-in for, when it holds one. A long one keeps
-                // its start, the user's name.
+                // Kerberos sign-in for, when it holds one. A long one wraps,
+                // so the whole account shows.
                 if root.account-protocol == "exchange" && ExchangeSetup.device-account != "" : Button {
-                    height: root.button-height;
+                    height: root.compact ? max(root.button-height, self.label-height + 8px) : max(root.button-height, self.label-height);
+                    wrap-label: true;
                     label-overflow: elide;
                     text: @tr("Sign in as {}", ExchangeSetup.device-account);
                     enabled: root.ready-without-password && !root.account-setup-in-progress;

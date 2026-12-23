@@ -518,13 +518,29 @@ fn a_conversation_before_a_list_opened_further_down_returns_to_its_place() {
     };
 
     // A notification opens conversation 300, further down than one read from
-    // the list's start goes, so the list starts at its row.
-    {
-        let mut state = state.borrow_mut();
-        state.pending_selection = Some(300);
-        state.pending_selection_opens = true;
+    // the list's start goes, so the list starts at its row. It also does when
+    // the list was about to start at the row of another one.
+    let notify = |id: i32| {
+        {
+            let mut state = state.borrow_mut();
+            state.pending_selection = Some(id);
+            state.pending_selection_opens = true;
+        }
+        mail_work::refresh(&app, &state, runtime.handle(), false, &[]).unwrap();
+        state.borrow().mail_work.as_ref().unwrap().epoch
+    };
+    let first_read = notify(310);
+    let reads = || state.borrow().mail_work.as_ref().unwrap().epoch - first_read;
+    for _ in 0..400 {
+        // As far as one read goes, and then from the row on.
+        if reads() == 2 {
+            break;
+        }
+        runtime.block_on(async { tokio::time::sleep(Duration::from_millis(5)).await });
+        app.invoke_drain_navigation_updates();
     }
-    mail_work::refresh(&app, &state, runtime.handle(), false, &[]).unwrap();
+    assert_eq!(reads(), 2);
+    notify(300);
     settle(&app, &runtime, &state);
     assert_eq!(row_ids(&state), rows(300..=499));
     assert_eq!(state.borrow().selected_id, Some(300));
@@ -737,4 +753,649 @@ fn new_mail_leaves_a_list_at_its_top_as_long_as_it_was_scrolled() {
     mail_view_model::select_message(&app, &state, runtime.handle(), 315).unwrap();
     arrive(316..=325);
     assert_eq!(row_ids(&state), rows(291..=325));
+}
+
+/// The whole window with a mailbox behind it, drawn as its clock goes on.
+/// Conversations 4 to 30 are in the inbox, 1 to 3 in the archive.
+struct Mailbox {
+    app: AppWindow,
+    window: Rc<MinimalSoftwareWindow>,
+    clock: Rc<Cell<Duration>>,
+    state: Rc<RefCell<InboxState>>,
+    core: CoreMailSource,
+    runtime: tokio::runtime::Runtime,
+    /// The messages the reader asked the mail store for.
+    asked: Rc<RefCell<Vec<i32>>>,
+    _dir: tempfile::TempDir,
+}
+
+const ARCHIVE: Scope = Scope::Folder(2);
+
+/// What the window shows: a mailbox, its rows, and the message in the reader
+/// with whether that waits for its body.
+type Shown = (String, Vec<i32>, Option<(i32, bool)>);
+
+fn newest_first(rows: std::ops::RangeInclusive<i32>) -> Vec<i32> {
+    rows.rev().collect()
+}
+
+impl Mailbox {
+    fn new(runtime: tokio::runtime::Runtime, one_step: Duration) -> Self {
+        struct Timed(Headless, Rc<Cell<Duration>>);
+        impl Platform for Timed {
+            fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, slint::PlatformError> {
+                self.0.create_window_adapter()
+            }
+            fn duration_since_start(&self) -> Duration {
+                self.1.get()
+            }
+        }
+        let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+        let clock = Rc::new(Cell::new(Duration::ZERO));
+        let platform = Timed(Headless(window.clone()), Rc::clone(&clock));
+        slint::platform::set_platform(Box::new(platform)).unwrap();
+        // As in the app, a selected message waits for the frame its row is
+        // highlighted in.
+        crate::next_frame::report_redraws();
+        let app = AppWindow::new().unwrap();
+        app.set_startup_ready(true);
+        app.set_startup_hydrated(true);
+        app.set_connected_accounts(ModelRc::new(VecModel::from(vec![AccountRow {
+            id: 1,
+            ..Default::default()
+        }])));
+        app.set_active_view("mail".into());
+        app.global::<MotionSettings>().set_enabled(false);
+        app.window().set_size(slint::PhysicalSize::new(1320, 800));
+        app.show().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let core = runtime
+            .block_on(CoreMailSource::start(
+                flectar_mail_core::config::Paths::for_tests(dir.path()),
+                Arc::new(DevelopmentFileCredentialStore::new(
+                    dir.path().join("credentials.json"),
+                )),
+                Arc::new(flectar_mail_core::oauth::redirect::LoopbackRedirectBroker::default()),
+            ))
+            .unwrap();
+        seed_inbox(&runtime, &core, 30);
+        let (favicons, _) = bounded_ui_channel();
+        let (avatars, _) = bounded_ui_channel();
+        let mut state = InboxState::empty(
+            None,
+            UiSender::new(favicons, UiWake::new(app.as_weak(), |_| {})),
+            None,
+            UiSender::new(avatars, UiWake::new(app.as_weak(), |_| {})),
+            false,
+            false,
+            WarmStartCacheWriter::spawn(runtime.handle(), dir.path().join("warm.json")),
+        );
+        state.core = Some(core.clone());
+        state.using_core = true;
+        app.set_emails(ModelRc::from(state.email_rows.clone()));
+        app.set_mail_list_entries(ModelRc::from(state.mail_list_entries.clone()));
+        let state = Rc::new(RefCell::new(state));
+        mail_work::register(&app, &state, runtime.handle());
+        state.borrow_mut().mail_work.as_mut().unwrap().one_step = one_step;
+        let asked = Rc::new(RefCell::new(Vec::new()));
+        let asks = Rc::clone(&asked);
+        app.global::<EmailReader>()
+            .on_ensure_body(move |id| asks.borrow_mut().push(id));
+        let (weak, held, handle) = (app.as_weak(), Rc::clone(&state), runtime.handle().clone());
+        app.on_select_scope(move |scope| {
+            let scope = scope.parse().unwrap();
+            mail_view_model::choose_mailbox(&weak.unwrap(), &held, &handle, scope).unwrap();
+        });
+        let (weak, held, handle) = (app.as_weak(), Rc::clone(&state), runtime.handle().clone());
+        app.on_select_email(move |id| {
+            mail_view_model::select_message(&weak.unwrap(), &held, &handle, id).unwrap();
+        });
+        let mailbox = Self {
+            app,
+            window,
+            clock,
+            state,
+            core,
+            runtime,
+            asked,
+            _dir: dir,
+        };
+        mailbox.write("UPDATE messages SET folder_id = 2 WHERE id <= 3");
+        mailbox
+    }
+
+    fn write(&self, statement: &'static str) {
+        self.runtime
+            .block_on(self.core.file_core().db.write(move |conn| {
+                conn.execute(statement, [])?;
+                Ok(())
+            }))
+            .unwrap();
+    }
+
+    fn ask(&self, scope: Scope, query: &str) {
+        let mut state = self.state.borrow_mut();
+        state.scope = scope;
+        state.query = query.into();
+        state.selected_id = None;
+        state.preview_closed = false;
+    }
+
+    /// As the sidebar does.
+    fn choose(&self, scope: Scope) {
+        self.app.invoke_select_scope(scope.to_string().into());
+    }
+
+    /// As the search field does after each letter.
+    fn search(&self, query: &str) {
+        self.ask(Scope::UNIFIED_INBOX, query);
+        mail_work::search(&self.app, &self.state, self.runtime.handle()).unwrap();
+    }
+
+    /// Lets the clock go on and draws the window.
+    fn later(&self, by: u64) {
+        self.clock.set(self.clock.get() + Duration::from_millis(by));
+        slint::platform::update_timers_and_animations();
+        self.app.window().request_redraw();
+        self.window.draw_if_needed(|renderer| {
+            renderer.render(&mut vec![slint::Rgb8Pixel::default(); 1320 * 800], 1320);
+        });
+    }
+
+    /// Until the mail store answered, and the message is in the reader.
+    fn settle(&self) {
+        settle(&self.app, &self.runtime, &self.state);
+        crate::next_frame::redraw();
+        self.later(1);
+    }
+
+    fn shown(&self) -> Shown {
+        let reader = self.app.global::<EmailReader>();
+        (
+            self.app.get_selected_scope().to_string(),
+            self.app.get_emails().iter().map(|row| row.id).collect(),
+            self.app
+                .get_has_selected()
+                .then(|| (reader.get_message_id(), reader.get_body_pending())),
+        )
+    }
+}
+
+fn one_thread() -> tokio::runtime::Runtime {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+}
+
+/// On which the mail store answers while the window waits.
+fn two_threads() -> tokio::runtime::Runtime {
+    tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .unwrap()
+}
+
+/// Another mailbox takes the place of the one shown in one step, with its
+/// first message. No event is handled and no frame is drawn before that.
+#[test]
+fn a_chosen_mailbox_shows_in_one_step() {
+    let mail = Mailbox::new(two_threads(), Duration::from_secs(60));
+    let (app, inbox) = (&mail.app, Scope::UNIFIED_INBOX);
+    let tabs = app.global::<TabsUi>();
+    let of = |scope: Scope, rows, message| (scope.to_string(), rows, message);
+    let in_inbox = of(inbox, newest_first(6..=30), Some((30, false)));
+    let in_archive = of(ARCHIVE, newest_first(1..=3), Some((3, false)));
+
+    mail.choose(inbox);
+    assert_eq!(mail.shown(), in_inbox);
+    let replaced = tabs.get_list_replaced();
+    mail.choose(ARCHIVE);
+    assert_eq!(mail.shown(), in_archive);
+    assert_eq!(tabs.get_list_replaced(), replaced + 1);
+    assert!(!app.get_mail_page_loading());
+    // What wakes the window for the page finds nothing left to do.
+    app.invoke_drain_navigation_updates();
+    assert_eq!(mail.shown(), in_archive);
+    assert_eq!(tabs.get_list_replaced(), replaced + 1);
+
+    // The same mailbox from its oldest message on.
+    assert!(mail.core.set_order(inbox, ListOrder::OldestFirst));
+    mail.choose(inbox);
+    let oldest = of(inbox, (4..=28).collect(), Some((4, false)));
+    assert_eq!(mail.shown(), oldest);
+    assert!(mail.core.set_order(inbox, ListOrder::NewestFirst));
+
+    // A search the user empties, and a reader the user closed.
+    mail.search("");
+    assert_eq!(mail.shown(), in_inbox);
+    mail.ask(ARCHIVE, "");
+    mail.state.borrow_mut().preview_closed = true;
+    mail_work::refresh(app, &mail.state, mail.runtime.handle(), false, &[]).unwrap();
+    assert_eq!(mail.shown(), of(ARCHIVE, newest_first(1..=3), None));
+
+    // A tab that comes back opens its message.
+    mail.ask(inbox, "");
+    {
+        let mut state = mail.state.borrow_mut();
+        state.preview_closed = true;
+        state.pending_selection = Some(20);
+    }
+    mail_work::refresh(app, &mail.state, mail.runtime.handle(), false, &[]).unwrap();
+    let opened = of(inbox, newest_first(6..=30), Some((20, false)));
+    assert_eq!(mail.shown(), opened);
+
+    // A message that isn't stored shows its snippet until it comes.
+    mail.write("UPDATE messages SET body_state = 'none' WHERE id = 3");
+    mail.choose(ARCHIVE);
+    let snippet = of(ARCHIVE, newest_first(1..=3), Some((3, true)));
+    assert_eq!(mail.shown(), snippet);
+
+    // A mailbox without mail, and one that can't be read.
+    let trash = Scope::Unified(StandardMailbox::Trash);
+    mail.choose(trash);
+    assert_eq!(mail.shown(), of(trash, Vec::new(), None));
+    assert!(!app.get_mail_page_loading());
+    mail.choose(inbox);
+    assert_eq!(mail.shown(), in_inbox);
+    mail.write("ALTER TABLE threads RENAME TO threads_away");
+    mail.choose(ARCHIVE);
+    assert_eq!(mail.shown(), of(ARCHIVE, Vec::new(), None));
+    assert!(!app.get_mail_page_loading());
+    app.hide().unwrap();
+}
+
+/// A long message takes a while to lay out, which its list doesn't wait for:
+/// that shows with what it says of the message, whose body follows.
+#[test]
+fn a_long_message_shows_after_its_list() {
+    let mail = Mailbox::new(two_threads(), Duration::from_secs(60));
+    // 66,000 bytes.
+    mail.write(
+        "INSERT INTO message_bodies (message_id, html_body)
+         VALUES (3, '<p>' || replace(hex(zeroblob(6600)), '0', 'long ') || '</p>')",
+    );
+    mail.choose(ARCHIVE);
+    let snippet = (ARCHIVE.to_string(), newest_first(1..=3), Some((3, true)));
+    assert_eq!(mail.shown(), snippet);
+    assert_eq!(mail.asked.take(), [3]);
+    mail.app.hide().unwrap();
+}
+
+/// A mailbox that takes too long for that shows placeholders until it comes.
+#[test]
+fn a_mailbox_that_takes_long_shows_placeholders() {
+    let mail = Mailbox::new(one_thread(), Duration::ZERO);
+    let (app, inbox) = (&mail.app, Scope::UNIFIED_INBOX);
+    let in_inbox = (inbox.to_string(), newest_first(6..=30), Some((30, false)));
+    for _ in 0..2 {
+        mail.choose(ARCHIVE);
+        assert_eq!(mail.shown(), (ARCHIVE.to_string(), Vec::new(), None));
+        assert!(app.get_mail_page_loading());
+        // The last choice wins.
+        mail.choose(inbox);
+        assert_eq!(mail.shown(), (inbox.to_string(), Vec::new(), None));
+        assert!(app.get_mail_page_loading());
+        mail.settle();
+        assert_eq!(mail.asked.take().last(), Some(&30));
+        assert!(!app.get_mail_page_loading());
+        let (scope, rows, message) = mail.shown();
+        assert_eq!((scope, rows), (in_inbox.0.clone(), in_inbox.1.clone()));
+        assert_eq!(message.map(|(id, _)| id), Some(30));
+    }
+
+    // So does what an event leads to: only what the user types keeps the
+    // last results.
+    mail_view_model::go_to(app, &mail.state, inbox, "window", Some(7));
+    assert_eq!(mail.shown(), (inbox.to_string(), Vec::new(), None));
+    assert!(app.get_mail_page_loading());
+    mail.settle();
+    let (scope, rows, message) = mail.shown();
+    assert_eq!((scope, rows), (in_inbox.0, in_inbox.1));
+    assert_eq!(message.map(|(id, _)| id), Some(7));
+    app.hide().unwrap();
+}
+
+/// What leads to a message shows its mailbox in one step too, with that
+/// message instead of the first.
+#[test]
+fn a_notification_opens_its_message_with_the_mailbox() {
+    let mail = Mailbox::new(two_threads(), Duration::from_secs(60));
+    let app = &mail.app;
+    let open = |id: i32| {
+        let route = crate::notifications::Route {
+            account_id: 1,
+            thread_id: Some(id.into()),
+            message_id: Some(id.into()),
+            event: None,
+        };
+        crate::notifications::ui::reveal(app, &mail.state, route);
+        mail.shown()
+    };
+    let inbox = Scope::Account {
+        account_id: 1,
+        mailbox: StandardMailbox::Inbox,
+    };
+    let of = |rows, id| (inbox.to_string(), newest_first(rows), Some((id, false)));
+    mail.choose(ARCHIVE);
+    assert_eq!(open(10), of(6..=30, 10));
+    // One further down than the first page.
+    mail.choose(ARCHIVE);
+    assert_eq!(open(4), of(4..=30, 4));
+    // The next mailbox opens its first message again.
+    mail.choose(ARCHIVE);
+    assert_eq!(mail.shown().2, Some((3, false)));
+
+    // From another view, one that the list still has shows with it at once
+    // too, first with what the list says of it. The reader has only the
+    // header left of the message it showed there.
+    assert_eq!(open(10), of(6..=30, 10));
+    app.set_active_view("settings".into());
+    mail_view_model::leave_mail(app, &mut mail.state.borrow_mut());
+    let from_the_list = (inbox.to_string(), newest_first(6..=30), Some((20, true)));
+    assert_eq!(open(20), from_the_list);
+
+    // An event finds the message it came from with a search.
+    let everywhere = Scope::UNIFIED_INBOX;
+    mail_view_model::go_to(app, &mail.state, everywhere, "window", Some(7));
+    let found = (
+        everywhere.to_string(),
+        newest_first(6..=30),
+        Some((7, false)),
+    );
+    assert_eq!(mail.shown(), found);
+    assert_eq!(app.get_search_query(), "window");
+    app.hide().unwrap();
+}
+
+/// What the last letters found stays on the screen until what the next one
+/// finds is there. Only a search that takes long shows placeholders.
+#[test]
+fn the_last_results_stay_while_the_user_types() {
+    let mail = Mailbox::new(one_thread(), Duration::ZERO);
+    let (app, state, inbox) = (&mail.app, &mail.state, Scope::UNIFIED_INBOX);
+    let tabs = app.global::<TabsUi>();
+    let subjects = "UPDATE messages SET subject = 'Winter' WHERE id = 7";
+    mail.write(subjects);
+    mail.runtime
+        .block_on(
+            mail.core
+                .file_core()
+                .db
+                .write(|conn| flectar_mail_core::db::repo::search::index_message(conn, 7)),
+        )
+        .unwrap();
+    let rows = |shown: Shown| (shown.1, shown.2.map(|(id, _)| id));
+    let all = (newest_first(6..=30), Some(30));
+
+    // Nothing shows yet that could stay.
+    mail.search("wi");
+    assert_eq!(rows(mail.shown()), (Vec::new(), None));
+    assert!(app.get_mail_page_loading());
+    mail.settle();
+    let found = rows(mail.shown());
+    assert_eq!(found, all);
+
+    // The next letter leaves them there, but nothing acts on them.
+    let replaced = tabs.get_list_replaced();
+    mail.search("win");
+    assert!(row_ids(state).is_empty());
+    assert_eq!(rows(mail.shown()), found);
+    mail.later(60);
+    // Nor does the letter after it start the wait over.
+    mail.search("wint");
+    mail.later(39);
+    assert_eq!(rows(mail.shown()), found);
+    // A row the user checks meanwhile isn't checked in what comes.
+    state.borrow_mut().check(7);
+    mail.settle();
+    assert_eq!(rows(mail.shown()), (vec![7], Some(7)));
+    assert_eq!(tabs.get_list_replaced(), replaced + 1);
+    assert!(state.borrow().checked_ids.is_empty());
+
+    // A search that takes longer than that shows placeholders meanwhile.
+    mail.search("win");
+    mail.later(100);
+    assert!(app.get_mail_page_loading());
+    assert_eq!(rows(mail.shown()), (Vec::new(), None));
+    mail.settle();
+    assert_eq!(rows(mail.shown()), all);
+
+    // One that finds the open message first leaves it in the reader, and
+    // reads it again.
+    mail.asked.borrow_mut().clear();
+    mail.search("wind");
+    assert_eq!(rows(mail.shown()), all);
+    mail.settle();
+    let without_7 = newest_first(5..=30).into_iter().filter(|id| *id != 7);
+    assert_eq!(rows(mail.shown()), (without_7.collect(), Some(30)));
+    assert!(mail.asked.borrow().contains(&30));
+
+    // The user scrolled down. The rows stay there until the next ones come,
+    // which start at their top.
+    let view = format!("{inbox}\nwind\n{}", state.borrow().search_filter);
+    mail.later(0);
+    tabs.set_list_restore(300.0);
+    tabs.set_list_restore_view(view.as_str().into());
+    tabs.set_list_restore_request(tabs.get_list_restore_request() + 1);
+    for wait in [0, 20, 700, 0] {
+        mail.later(wait);
+    }
+    assert_eq!(
+        (tabs.get_list_offset(), tabs.get_list_restore()),
+        (300.0, -1.0)
+    );
+    mail.search("windo");
+    mail.later(20);
+    assert_eq!(tabs.get_list_offset(), 300.0);
+    mail.settle();
+    mail.later(20);
+    assert_eq!(tabs.get_list_offset(), 0.0);
+
+    // One that fails shows nothing at once, and the next one what it finds.
+    mail.write("ALTER TABLE threads RENAME TO threads_away");
+    mail.search("window");
+    assert!(!rows(mail.shown()).0.is_empty());
+    settle(app, &mail.runtime, state);
+    assert_eq!(rows(mail.shown()), (Vec::new(), None));
+    mail.write("ALTER TABLE threads_away RENAME TO threads");
+    mail.search("winte");
+    mail.settle();
+    assert_eq!(rows(mail.shown()), (vec![7], Some(7)));
+    app.hide().unwrap();
+}
+
+/// A reply answers the message chosen last. It quotes what the reader shows
+/// only once that is this message.
+#[test]
+fn a_reply_quotes_the_chosen_message() {
+    let mail = Mailbox::new(two_threads(), Duration::from_secs(60));
+    let app = &mail.app;
+    let core = mail.core.file_core();
+    let accounts = mail.runtime.block_on(core.list_accounts()).unwrap();
+    mail.state.borrow_mut().connected_accounts = accounts;
+    let _composers = crate::composer::install(
+        app,
+        &mail.state,
+        mail.runtime.handle(),
+        crate::documents::default_provider(),
+        mail._dir.path().into(),
+        false,
+    );
+    let reply = || {
+        app.invoke_compose_message_action("reply".into());
+        let composer = app.global::<ComposerUi>();
+        (composer.get_quote(), composer.get_quote_text())
+    };
+    mail.choose(Scope::UNIFIED_INBOX);
+    let reader = app.global::<ReaderUi>();
+    reader.set_selected_plain_text("What the reader shows".into());
+    let (quote, text) = reply();
+    assert_eq!(quote, "reply");
+    assert!(text.ends_with("\n> What the reader shows"), "{text}");
+
+    mail.state.borrow_mut().selected_id = Some(29);
+    let (quote, text) = reply();
+    assert_eq!(quote, "reply");
+    assert!(!text.contains("What the reader shows"), "{text}");
+    app.hide().unwrap();
+}
+
+/// Select all takes in the rows the list hasn't loaded, but neither those
+/// unchecked nor mail that arrives before the action (#710).
+#[test]
+fn select_all_takes_in_the_rows_the_list_has_not_loaded() {
+    use std::sync::mpsc;
+    type Event = Box<dyn FnOnce() + Send>;
+    /// Hands what comes back to the window's thread to the test.
+    struct Events(mpsc::Sender<Event>);
+    impl slint::platform::EventLoopProxy for Events {
+        fn quit_event_loop(&self) -> Result<(), slint::EventLoopError> {
+            Ok(())
+        }
+        fn invoke_from_event_loop(&self, event: Event) -> Result<(), slint::EventLoopError> {
+            let sent = self.0.send(event);
+            sent.map_err(|_| slint::EventLoopError::EventLoopTerminated)
+        }
+    }
+    struct WithEvents(Headless, mpsc::Sender<Event>);
+    impl Platform for WithEvents {
+        fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, slint::PlatformError> {
+            self.0.create_window_adapter()
+        }
+        fn new_event_loop_proxy(&self) -> Option<Box<dyn slint::platform::EventLoopProxy>> {
+            Some(Box::new(Events(self.1.clone())))
+        }
+    }
+    let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    let (events, waiting) = mpsc::channel();
+    slint::platform::set_platform(Box::new(WithEvents(Headless(window), events))).unwrap();
+    let app = AppWindow::new().unwrap();
+    app.set_startup_ready(true);
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let core = runtime
+        .block_on(CoreMailSource::start(
+            flectar_mail_core::config::Paths::for_tests(dir.path()),
+            Arc::new(DevelopmentFileCredentialStore::new(
+                dir.path().join("credentials.json"),
+            )),
+            Arc::new(flectar_mail_core::oauth::redirect::LoopbackRedirectBroker::default()),
+        ))
+        .unwrap();
+    let all = PAGE_SIZE as i64 * 3;
+    seed_inbox(&runtime, &core, all);
+    let (favicons, _) = bounded_ui_channel();
+    let (avatars, _) = bounded_ui_channel();
+    let mut state = InboxState::empty(
+        None,
+        UiSender::new(favicons, UiWake::new(app.as_weak(), |_| {})),
+        None,
+        UiSender::new(avatars, UiWake::new(app.as_weak(), |_| {})),
+        false,
+        false,
+        WarmStartCacheWriter::spawn(runtime.handle(), dir.path().join("warm.json")),
+    );
+    state.core = Some(core.clone());
+    state.using_core = true;
+    state.scope = Scope::UNIFIED_INBOX;
+    let state = Rc::new(RefCell::new(state));
+    mail_work::register(&app, &state, runtime.handle());
+    crate::undo::install(&app, &state, runtime.handle(), ExternalUrlOpener::default());
+    whole_list::install(&app, &state, runtime.handle());
+    mail_work::refresh(&app, &state, runtime.handle(), false, &[]).unwrap();
+    settle(&app, &runtime, &state);
+    let loaded = row_ids(&state);
+    assert_eq!(loaded.len(), PAGE_SIZE);
+    let ui = app.global::<WholeListUi>();
+    // Lets the runtime work and runs what it hands back, until `done`.
+    let until = |done: &dyn Fn() -> bool| {
+        for _ in 0..1_000 {
+            runtime.block_on(async { tokio::time::sleep(Duration::from_millis(5)).await });
+            while let Ok(event) = waiting.try_recv() {
+                event();
+            }
+            if done() {
+                return;
+            }
+        }
+        panic!("it never got there");
+    };
+    let archive = || {
+        let intent = whole_list::Intent::Action("archive".into());
+        whole_list::ask(&app, &state, intent);
+    };
+    let selected = || i64::from(app.get_mail_selection_count());
+
+    // The loaded rows alone are part of a list that goes on.
+    state.borrow_mut().checked_ids.extend(&loaded);
+    refresh_rows_only(&app, &state, runtime.handle());
+    assert_eq!(selected(), PAGE_SIZE as i64);
+    assert!(!ui.get_all() && !ui.get_past_loaded());
+
+    // An action asked for at once waits for the rest of the list.
+    whole_list::select(&app, &state, runtime.handle(), loaded.clone());
+    refresh_rows_only(&app, &state, runtime.handle());
+    assert!(ui.get_all() && ui.get_past_loaded());
+    archive();
+    assert!(!ui.get_asking());
+    until(&|| ui.get_asking());
+    assert_eq!(selected(), all);
+    assert_eq!(i64::from(ui.get_asked_count()), all);
+    assert_eq!(ui.get_action(), "archive");
+    assert!(ui.get_undoable());
+    ui.set_asking(false);
+    ui.invoke_cancel();
+
+    // One is unchecked, and another arrives while the question shows.
+    let kept = loaded[3];
+    state.borrow_mut().uncheck(kept);
+    refresh_rows_only(&app, &state, runtime.handle());
+    assert_eq!(selected(), all - 1);
+    assert!(!ui.get_all() && ui.get_past_loaded());
+    archive();
+    assert!(ui.get_asking());
+    assert_eq!(i64::from(ui.get_asked_count()), all - 1);
+    add_conversations(&runtime, &core, all + 1..=all + 1);
+    ui.set_asking(false);
+    ui.invoke_confirm();
+    assert_eq!(selected(), 0);
+    let notice = app.global::<Notice>();
+    until(&|| notice.get_shown());
+    let message = notice.get_message();
+    assert_eq!(message.key, "{} conversations archived.");
+    assert_eq!(message.argument, (all - 1).to_string());
+    let left = || {
+        runtime
+            .block_on(core.file_core().db.read(|conn| {
+                let mut inbox =
+                    conn.prepare("SELECT id FROM messages WHERE folder_id = 1 ORDER BY id")?;
+                Ok(inbox
+                    .query_map([], |row| row.get::<_, i64>(0))?
+                    .collect::<Result<Vec<_>, _>>()?)
+            }))
+            .unwrap()
+    };
+    assert_eq!(left(), [i64::from(kept), all + 1]);
+
+    // Undo puts them all back.
+    assert_eq!(notice.get_action(), "undo");
+    notice.invoke_act();
+    until(&|| !notice.get_shown());
+    assert_eq!(left().len() as i64, all + 1);
+
+    // An action that takes a while says so until it ends.
+    crate::undo::working();
+    assert!(!notice.get_shown());
+    until(&|| {
+        slint::platform::update_timers_and_animations();
+        notice.get_shown()
+    });
+    assert_eq!(notice.get_message().key, "Working…");
+    crate::undo::worked();
+    assert!(!notice.get_shown());
 }

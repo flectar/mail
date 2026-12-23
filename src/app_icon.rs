@@ -7,7 +7,8 @@
 //! - the tray is a separate Slint compilation unit, whose picture
 //!   src/tray.rs draws from the chosen icon's;
 //! - the Windows taskbar draws buttons and pins from shortcuts, which name
-//!   the chosen icon among those the executable embeds (src/app_icon/taskbar.rs);
+//!   the chosen icon among those the executable embeds, and notifications show
+//!   a picture the app keeps in the chosen color (src/app_icon/taskbar.rs);
 //! - macOS draws the Dock and app switcher icon from the application, not the
 //!   window;
 //! - Linux launchers, and Wayland taskbars, look the icon up in the icon
@@ -27,6 +28,8 @@ use slint::ComponentHandle;
 
 #[cfg(any(target_os = "windows", test))]
 mod taskbar;
+#[cfg(target_os = "windows")]
+pub(crate) use taskbar::notification_picture;
 
 /// Lets Settings describe where this platform shows the icon.
 #[cfg(desktop)]
@@ -118,9 +121,13 @@ pub(crate) fn window_destroyed(window: windows_sys::Win32::Foundation::HWND) {
     taskbar::forget_window(window);
 }
 
-/// The 512 px rendering of a non-default icon, for the Linux icon theme. The
-/// default icon is the installed one.
-#[cfg(all(linux_desktop, not(feature = "flatpak")))]
+/// The 512 px rendering of a non-default icon, for the Linux icon theme and
+/// Windows notifications. The default icon is the installed one.
+#[cfg(any(
+    target_os = "windows",
+    test,
+    all(linux_desktop, not(feature = "flatpak"))
+))]
 fn png_512(icon: models::AppIcon) -> Option<&'static [u8]> {
     match icon {
         models::AppIcon::Orange => None,

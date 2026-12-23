@@ -84,8 +84,8 @@ run, or a range over two.
   from 22.6 – 23.2 to 31.3 – 32.2 MiB and left the build with it at 22.9 MiB.
   Ubuntu and Fedora use huge pages only where a program asks for them.
 - **Display scale** changes the message tiles: the email body is drawn at the
-  screen's physical resolution, in tiles of about 512 device pixels with one
-  tile of overscan above and below the viewport. At scale 2 the newsletter's
+  screen's physical resolution, in tiles of 256 device pixels with one tile of
+  overscan above and below the viewport. At scale 2 the newsletter's
   tiles and other large buffers took 6.4 MiB, down from 10.6 MiB: tiles are now
   stored as RGB, without the alpha byte, and are half as tall in logical pixels
   there.

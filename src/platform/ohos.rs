@@ -2,11 +2,13 @@
 //! XComponent Slint backend live in that host tree; this module only holds
 //! what the shared application needs at runtime.
 
+use super::bundled_spelling::{BUNDLED, BundledSpelling, STAMP};
+use crate::spelling::Checker;
 use flectar_mail_core::models::AppIcon;
 use std::{
     path::PathBuf,
     sync::{
-        OnceLock,
+        Arc, OnceLock,
         atomic::{AtomicBool, Ordering},
     },
 };
@@ -88,11 +90,50 @@ pub(crate) fn stay_awake() -> crate::notifications::engine::Hold {
     crate::notifications::engine::hold()
 }
 
-/// OpenHarmony has no spell checker for apps.
-pub(crate) const CHECKS_SPELLING: bool = false;
+/// OpenHarmony has no spell checker for apps, so the app checks with the
+/// Hunspell dictionary it bundles (`super::bundled_spelling`).
+pub(crate) const CHECKS_SPELLING: bool = true;
 
-pub(crate) fn spell_checker() -> Option<std::sync::Arc<dyn crate::spelling::Checker>> {
-    None
+/// Where the bundled dictionaries are unpacked and indexed, and where the
+/// words the user adds are kept.
+static SPELLING_DIRS: OnceLock<(PathBuf, PathBuf)> = OnceLock::new();
+
+/// Supply the cache directory for the bundled dictionaries and their indexes,
+/// and the data directory for the words the user adds, before the
+/// application starts. Nothing is written there until a message is checked.
+pub fn configure_spelling(cache_dir: PathBuf, personal_dir: PathBuf) {
+    let _ = SPELLING_DIRS.set((cache_dir, personal_dir));
+}
+
+/// The directories for spelling. Tests configure none, so they get a fixed
+/// one, which later runs reuse.
+fn spelling_dirs() -> Option<(PathBuf, PathBuf)> {
+    SPELLING_DIRS.get().cloned().or_else(|| {
+        cfg!(test).then(|| {
+            let dir = std::env::temp_dir().join("flectar-mail-spelling-test");
+            (dir.join("cache"), dir.join("data"))
+        })
+    })
+}
+
+/// The checker for the bundled dictionaries, which touches nothing on disk
+/// until a message is checked.
+pub(crate) fn spell_checker() -> Option<Arc<dyn Checker>> {
+    static CHECKER: OnceLock<Arc<dyn Checker>> = OnceLock::new();
+    if let Some(checker) = CHECKER.get() {
+        return Some(Arc::clone(checker));
+    }
+    let Some((cache_dir, personal_dir)) = spelling_dirs() else {
+        tracing::warn!("spelling: the host configured no directories for the dictionaries");
+        return None;
+    };
+    let checker: Arc<dyn Checker> = Arc::new(BundledSpelling::new(
+        BUNDLED,
+        STAMP,
+        cache_dir,
+        personal_dir,
+    ));
+    Some(Arc::clone(CHECKER.get_or_init(|| checker)))
 }
 
 /// Supply the application's native library directory (the hap's `libs/<abi>`,
@@ -190,6 +231,16 @@ pub(crate) fn email_fonts() -> Option<&'static super::EmailFonts> {
     EMAIL_FONTS.get()
 }
 
+/// Only the iOS app brings a Chinese font.
+pub(crate) fn bundled_chinese_font() -> Option<PathBuf> {
+    None
+}
+
+/// The composer reads the fonts in the directory `email_fonts` names.
+pub(crate) fn composer_fonts() -> Option<&'static super::ComposerFonts> {
+    None
+}
+
 /// Whether this form factor offers the system's installed fonts by name. The
 /// 2in1 desktop lists them; the host sets this before the application starts.
 static LISTS_INSTALLED_FONTS: AtomicBool = AtomicBool::new(false);
@@ -266,6 +317,20 @@ pub(crate) fn device_description() -> flectar_mail_core::device_sync::DeviceDesc
         name,
         platform: "harmonyos".to_owned(),
     }
+}
+
+/// Whether the host offers AI agents on this device.
+static SERVES_AGENTS: AtomicBool = AtomicBool::new(false);
+
+/// Offer AI agents on this device, before the application starts. The app
+/// answers them only while it runs in the foreground, so the host offers
+/// them where an agent's app can work beside it. Off until the host says.
+pub fn configure_agents(offered: bool) {
+    SERVES_AGENTS.store(offered, Ordering::Relaxed);
+}
+
+pub(crate) fn serves_agents() -> bool {
+    SERVES_AGENTS.load(Ordering::Relaxed)
 }
 
 /// The animation reduction setting, as the page last reported it.

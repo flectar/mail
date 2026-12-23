@@ -173,6 +173,7 @@ msgstr ""
 
 #: ui/address-books.slint
 #: ui/calendars.slint
+#: ui/dialogs/settings-dialog.slint
 #: ui/views/contacts-view.slint
 msgid "Read-only"
 msgstr ""
@@ -258,6 +259,7 @@ msgstr ""
 #: ui/folder-refusals.slint
 #: ui/translation.slint
 #: ui/views/mail-list-pane.slint
+#: ui/views/mail-reading-pane.slint
 msgid "Try again"
 msgstr ""
 
@@ -452,6 +454,8 @@ msgstr ""
 #: ui/dialogs/settings-dialog.slint
 #: ui/dialogs/shortcut-editor.slint
 #: ui/link-services.slint
+#: ui/older-encryption.slint
+#: ui/remote-images.slint
 #: ui/translation.slint
 #: ui/views/contacts-view.slint
 msgid "Remove"
@@ -460,6 +464,8 @@ msgstr ""
 #: ui/ai.slint
 #: ui/certificate-trust.slint
 #: ui/components/composer-controls.slint
+#: ui/older-encryption.slint
+#: ui/remote-images.slint
 #: ui/translation.slint
 msgid "Remove {}"
 msgstr ""
@@ -994,6 +1000,7 @@ msgstr ""
 
 #: ui/app.slint
 #: ui/components/rule-editor.slint
+#: ui/components/swipe-row.slint
 #: ui/shortcuts.slint
 #: ui/views/mail-list-pane.slint
 #: ui/views/mail-reading-pane.slint
@@ -1016,6 +1023,8 @@ msgstr[1] ""
 
 #: ui/app.slint
 #: ui/components/rule-editor.slint
+#: ui/components/swipe-row.slint
+#: ui/dialogs/settings-dialog.slint
 #: ui/dialogs/unsubscribe-dialog.slint
 #: ui/shortcuts.slint
 #: ui/views/mail-list-pane.slint
@@ -2418,12 +2427,6 @@ msgid ""
 msgstr ""
 
 #: ui/app.slint
-msgid ""
-"The server shares {} with this account but doesn't let it send from that "
-"mailbox. Ask the server's administrator to allow sending from it."
-msgstr ""
-
-#: ui/app.slint
 msgid "Connect an account before creating a backup."
 msgstr ""
 
@@ -2990,6 +2993,10 @@ msgid "Remote body images and sender favicons enabled."
 msgstr ""
 
 #: ui/app.slint
+msgid "Remote images blocked except for allowed senders."
+msgstr ""
+
+#: ui/app.slint
 msgid "Remote images blocked."
 msgstr ""
 
@@ -3046,6 +3053,14 @@ msgstr ""
 
 #: ui/app.slint
 msgid "Message action failed: message is no longer available"
+msgstr ""
+
+#: ui/app.slint
+msgid "You don't have permission to change this mail."
+msgstr ""
+
+#: ui/app.slint
+msgid "You don't have permission to change some of this mail."
 msgstr ""
 
 #: ui/app.slint
@@ -3318,6 +3333,51 @@ msgstr ""
 
 #: ui/app.slint
 msgid "Could not unblock: {}"
+msgstr ""
+
+#: ui/app.slint
+msgid "You can allow up to {} senders and domains."
+msgstr ""
+
+#: ui/app.slint
+msgid "Import allowed senders"
+msgstr ""
+
+#: ui/app.slint
+msgid "Export allowed senders"
+msgstr ""
+
+#: ui/app.slint
+#: ui/remote-images.slint
+msgid "Allowed senders and domains"
+msgstr ""
+
+#: ui/app.slint
+msgid "Could not import allowed senders: {}"
+msgstr ""
+
+#: ui/app.slint
+msgid "This file is too large for a list of allowed senders."
+msgstr ""
+
+#: ui/app.slint
+msgid "Choose a valid JSON list of allowed senders exported from Flectar Mail."
+msgstr ""
+
+#: ui/app.slint
+msgid "No new senders or domains to add."
+msgstr ""
+
+#: ui/app.slint
+msgid "Allowed senders exported."
+msgstr ""
+
+#: ui/app.slint
+msgid "Could not export allowed senders: {}"
+msgstr ""
+
+#: ui/app.slint
+msgid "Could not save allowed senders: {}"
 msgstr ""
 
 #: ui/app.slint
@@ -3648,6 +3708,12 @@ msgstr ""
 
 #: ui/app.slint
 msgid "Sending message…"
+msgstr ""
+
+#: ui/app.slint
+#: ui/components/account-mail-preferences.slint
+#: ui/views/files-view.slint
+msgid "Working…"
 msgstr ""
 
 #: ui/app.slint
@@ -4488,6 +4554,130 @@ msgid "Run rule"
 msgstr ""
 
 #: ui/app.slint
+msgid "Archive selected mail?"
+msgstr ""
+
+#: ui/app.slint
+msgid "Move selected mail to Trash?"
+msgstr ""
+
+#: ui/app.slint
+msgid "Move selected mail to Spam?"
+msgstr ""
+
+#: ui/app.slint
+msgid "Permanently delete selected mail?"
+msgstr ""
+
+#: ui/app.slint
+msgid "Mark selected mail as read?"
+msgstr ""
+
+#: ui/app.slint
+msgid "Mark selected mail as unread?"
+msgstr ""
+
+#: ui/app.slint
+msgid "Star selected mail?"
+msgstr ""
+
+#: ui/app.slint
+msgid "Remove stars from selected mail?"
+msgstr ""
+
+#: ui/app.slint
+msgid "Copy selected mail to {}?"
+msgstr ""
+
+#: ui/app.slint
+msgid "Add the label {} to selected mail?"
+msgstr ""
+
+#: ui/app.slint
+msgid "Move selected mail to {}?"
+msgstr ""
+
+#: ui/app.slint
+msgid "This affects one conversation in this list."
+msgid_plural "This affects {} conversations in this list."
+msgstr[0] ""
+msgstr[1] ""
+
+#: ui/app.slint
+msgid "This affects one message in this list."
+msgid_plural "This affects {} messages in this list."
+msgstr[0] ""
+msgstr[1] ""
+
+#: ui/app.slint
+msgid "This affects one conversation in {1}."
+msgid_plural "This affects {0} conversations in {1}."
+msgstr[0] ""
+msgstr[1] ""
+
+#: ui/app.slint
+msgid "This affects one message in {1}."
+msgid_plural "This affects {0} messages in {1}."
+msgstr[0] ""
+msgstr[1] ""
+
+#: ui/app.slint
+#: ui/components/rule-editor.slint
+#: ui/components/swipe-row.slint
+#: ui/dialogs/settings-dialog.slint
+#: ui/dialogs/unsubscribe-dialog.slint
+#: ui/shortcuts.slint
+#: ui/views/mail-list-pane.slint
+#: ui/views/mail-reading-pane.slint
+msgid "Move to trash"
+msgstr ""
+
+#: ui/app.slint
+#: ui/components/rule-editor.slint
+#: ui/components/swipe-row.slint
+#: ui/dialogs/settings-dialog.slint
+#: ui/shortcuts.slint
+#: ui/views/mail-list-pane.slint
+#: ui/views/mail-reading-pane.slint
+msgid "Move to spam"
+msgstr ""
+
+#: ui/app.slint
+#: ui/components/swipe-row.slint
+#: ui/shortcuts.slint
+#: ui/views/mail-list-pane.slint
+#: ui/views/mail-reading-pane.slint
+msgid "Mark as unread"
+msgstr ""
+
+#: ui/app.slint
+msgid "Star"
+msgstr ""
+
+#: ui/app.slint
+msgid "Remove stars"
+msgstr ""
+
+#: ui/app.slint
+#: ui/components/agent-access-page.slint
+#: ui/components/email-composer.slint
+#: ui/components/selectable-text.slint
+#: ui/device-sync.slint
+#: ui/dialogs/oauth-setup-dialog.slint
+#: ui/views/mail-reading-pane.slint
+msgid "Copy"
+msgstr ""
+
+#: ui/app.slint
+#: ui/components/rule-editor.slint
+msgid "Add label"
+msgstr ""
+
+#: ui/app.slint
+msgid "Move"
+msgstr ""
+
+#: ui/app.slint
 msgid "Replace changes made elsewhere?"
 msgstr ""
 
@@ -4736,6 +4926,8 @@ msgstr ""
 #: ui/dialogs/unsubscribe-dialog.slint
 #: ui/link-services.slint
 #: ui/network.slint
+#: ui/older-encryption.slint
+#: ui/remote-images.slint
 #: ui/shared-mailboxes.slint
 #: ui/views/contacts-view.slint
 #: ui/views/files-view.slint
@@ -4812,24 +5004,36 @@ msgid "Certification path"
 msgstr ""
 
 #: ui/certificate-trust.slint
-msgid "{}, a root this device trusts"
-msgstr ""
-
-#: ui/certificate-trust.slint
 msgid "{0}, issued by {1}"
 msgstr ""
 
+#. A path's root, from the list of roots built into the app.
 #: ui/certificate-trust.slint
-msgid ""
-"The system completed the rest of the path, up to a root this device trusts."
+msgid "{}, a root built into the app"
 msgstr ""
 
+#. A path's root that the user imported in the account's settings.
 #: ui/certificate-trust.slint
-msgid "Trust this certificate"
+msgid "{}, a certificate imported for this account"
+msgstr ""
+
+#. Below the server's certificate when no path above it was found.
+#: ui/certificate-trust.slint
+msgid "The rest of the path couldn't be shown."
+msgstr ""
+
+#. {} is the account's other server, as "SMTP smtp.example.com:465".
+#: ui/certificate-trust.slint
+msgid ""
+"Trusting it also covers {}, if that server presents this same certificate."
 msgstr ""
 
 #: ui/certificate-trust.slint
 msgid "Don't trust"
+msgstr ""
+
+#: ui/certificate-trust.slint
+msgid "Trust this certificate"
 msgstr ""
 
 #: ui/certificate-trust.slint
@@ -5020,11 +5224,6 @@ msgid "Provided by the server"
 msgstr ""
 
 #: ui/components/account-mail-preferences.slint
-#: ui/views/files-view.slint
-msgid "Working…"
-msgstr ""
-
-#: ui/components/account-mail-preferences.slint
 #: ui/dialogs/settings-dialog.slint
 msgid "Default sender identity"
 msgstr ""
@@ -5099,6 +5298,7 @@ msgstr ""
 
 #: ui/components/account-mail-preferences.slint
 #: ui/dialogs/settings-dialog.slint
+#: ui/remote-images.slint
 #: ui/shared-mailboxes.slint
 #: ui/views/contacts-view.slint
 #: ui/views/onboarding-view.slint
@@ -5490,6 +5690,13 @@ msgstr ""
 
 #: ui/components/agent-access-page.slint
 msgid ""
+"Let AI apps on this device, such as an assistant or a local model, read your "
+"mail through the Model Context Protocol (MCP). Flectar Mail runs no AI "
+"itself."
+msgstr ""
+
+#: ui/components/agent-access-page.slint
+msgid ""
 "Let AI apps on this computer, such as a desktop assistant or a local model, "
 "read your mail through the Model Context Protocol (MCP). Flectar Mail runs "
 "no AI itself."
@@ -5613,16 +5820,28 @@ msgid "The app that runs your agent."
 msgstr ""
 
 #: ui/components/agent-access-page.slint
-msgid "Setup for the chosen app"
+msgid "MCP app (Streamable HTTP)"
 msgstr ""
 
 #: ui/components/agent-access-page.slint
-#: ui/components/email-composer.slint
-#: ui/components/selectable-text.slint
-#: ui/device-sync.slint
-#: ui/dialogs/oauth-setup-dialog.slint
-#: ui/views/mail-reading-pane.slint
-msgid "Copy"
+msgid ""
+"Use this address in an MCP app on this device that supports Streamable HTTP. "
+"Keep Flectar Mail open while an agent works. The address changes each time "
+"Flectar Mail starts or AI agents are turned on, and only apps on this device "
+"can use it."
+msgstr ""
+
+#: ui/components/agent-access-page.slint
+msgid ""
+"The local MCP server couldn't start. Turn AI agents off and on to try again."
+msgstr ""
+
+#: ui/components/agent-access-page.slint
+msgid "Address for MCP apps"
+msgstr ""
+
+#: ui/components/agent-access-page.slint
+msgid "Setup for the chosen app"
 msgstr ""
 
 #: ui/components/agent-access-page.slint
@@ -7142,6 +7361,7 @@ msgstr ""
 
 #: ui/components/email-composer.slint
 #: ui/components/selectable-text.slint
+#: ui/views/mail-list-pane.slint
 #: ui/views/mail-reading-pane.slint
 msgid "Select all"
 msgstr ""
@@ -7831,6 +8051,7 @@ msgstr ""
 
 #: ui/components/notice-toast.slint
 #: ui/dialogs/settings-dialog.slint
+#: ui/remote-images.slint
 msgid "Allow"
 msgstr ""
 
@@ -8115,28 +8336,10 @@ msgid "Move to folder"
 msgstr ""
 
 #: ui/components/rule-editor.slint
-msgid "Add label"
-msgstr ""
-
-#: ui/components/rule-editor.slint
+#: ui/components/swipe-row.slint
 #: ui/views/mail-list-pane.slint
 #: ui/views/mail-reading-pane.slint
 msgid "Star message"
-msgstr ""
-
-#: ui/components/rule-editor.slint
-#: ui/dialogs/unsubscribe-dialog.slint
-#: ui/shortcuts.slint
-#: ui/views/mail-list-pane.slint
-#: ui/views/mail-reading-pane.slint
-msgid "Move to trash"
-msgstr ""
-
-#: ui/components/rule-editor.slint
-#: ui/shortcuts.slint
-#: ui/views/mail-list-pane.slint
-#: ui/views/mail-reading-pane.slint
-msgid "Move to spam"
 msgstr ""
 
 #: ui/components/rule-editor.slint
@@ -8712,6 +8915,38 @@ msgstr ""
 
 #: ui/components/sidebar.slint
 msgid "No folders found"
+msgstr ""
+
+#: ui/components/swipe-row.slint
+#: ui/views/mail-list-pane.slint
+#: ui/views/mail-reading-pane.slint
+msgid "Remove star"
+msgstr ""
+
+#: ui/components/swipe-row.slint
+#: ui/views/mail-list-pane.slint
+#: ui/views/mail-reading-pane.slint
+msgid "Move to…"
+msgstr ""
+
+#. A row's snooze also takes the loaded rows checked with it.
+#: ui/components/swipe-row.slint
+#: ui/views/mail-list-pane.slint
+#: ui/views/mail-reading-pane.slint
+msgid "Snooze…"
+msgstr ""
+
+#. A row's snooze also takes the loaded rows checked with it.
+#: ui/components/swipe-row.slint
+#: ui/views/mail-list-pane.slint
+#: ui/views/mail-reading-pane.slint
+msgid "Unsnooze"
+msgstr ""
+
+#: ui/components/swipe-row.slint
+#: ui/views/mail-list-pane.slint
+#: ui/views/mail-reading-pane.slint
+msgid "Delete permanently…"
 msgstr ""
 
 #: ui/components/tab-overview.slint
@@ -11280,6 +11515,31 @@ msgid "After 5 seconds"
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
+#: ui/shortcuts.slint
+msgid "Mark as read or unread"
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
+#: ui/shortcuts.slint
+msgid "Star or remove star"
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
+#: ui/shortcuts.slint
+msgid "Move to a folder"
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
+#: ui/dialogs/when-dialog.slint
+msgid "Snooze"
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
+msgctxt "what a swipe does"
+msgid "None"
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
 msgctxt "message view"
 msgid "Original"
 msgstr ""
@@ -11635,11 +11895,32 @@ msgid "mark read opened delay receipts"
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
+msgid "Swipe left"
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
+msgid "Swipe right"
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
+msgid ""
+"swipe gesture actions archive trash delete read unread star move snooze spam"
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
 msgid "Add invitations to my calendar"
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Remote images"
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
+msgid "Load images from all senders"
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
+msgid "allowed senders domains exceptions tracking pixels"
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
@@ -11770,10 +12051,10 @@ msgstr ""
 msgid ""
 "general theme appearance palette app icon dock taskbar launcher language "
 "time clock 12-hour 24-hour workspace layout window frameless title bar "
-"renderer privacy remote images sync group messages date inbox tray "
-"background startup sign in login download location folder attachments save "
-"tabs conversations threads reduce motion animation accessibility text size "
-"font"
+"renderer privacy remote images allowed senders domains exceptions sync group "
+"messages date inbox tray background startup sign in login download location "
+"folder attachments save tabs conversations threads reduce motion animation "
+"accessibility text size font"
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
@@ -12075,6 +12356,14 @@ msgid "Show collapsible date sections in the mail list."
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
+msgid "What happens to a message you swipe to the left in the list."
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
+msgid "What happens to a message you swipe to the right in the list."
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
 msgid ""
 "Group replies with the messages they answer. Turn this off to list, open and "
 "act on each message on its own."
@@ -12107,11 +12396,13 @@ msgstr ""
 #: ui/dialogs/settings-dialog.slint
 msgid ""
 "When a sender asks to be notified that you read their message. Always send "
-"still asks when a request looks unusual."
+"still asks when a request looks unusual or the sender can't be confirmed."
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
-msgid "People you know are those you've emailed or saved as contacts."
+msgid ""
+"People you know are those you've emailed or saved as contacts, if Flectar "
+"Mail can confirm the sender. That isn't possible in every account."
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
@@ -12127,15 +12418,13 @@ msgid "Only when I answer"
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
-msgid "Load sender favicons and images embedded in message bodies."
-msgstr ""
-
-#: ui/dialogs/settings-dialog.slint
 msgid "Unavailable in this minimal build."
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
-msgid "Off by default to block tracking pixels and minimize memory use."
+msgid ""
+"Includes sender icons and tracking pixels. When off, images load "
+"automatically only in mail from your allowed senders."
 msgstr ""
 
 #. "utm_source" is part of web addresses; it stays as it is.
@@ -13776,6 +14065,18 @@ msgid ""
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
+msgid "Remove all allowed senders?"
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
+msgid "Images in their mail are blocked again on every device you sync."
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
+msgid "Remove all"
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
 msgid "Reset all shortcuts?"
 msgstr ""
 
@@ -14383,10 +14684,6 @@ msgstr ""
 
 #: ui/dialogs/when-dialog.slint
 msgid "Remind me"
-msgstr ""
-
-#: ui/dialogs/when-dialog.slint
-msgid "Snooze"
 msgstr ""
 
 #: ui/dialogs/when-dialog.slint
@@ -15072,6 +15369,37 @@ msgstr ""
 msgid "This connection is metered."
 msgstr ""
 
+#: ui/older-encryption.slint
+msgid "{} offers only older encryption"
+msgstr ""
+
+#: ui/older-encryption.slint
+msgid ""
+"This server doesn't support the encryption Flectar Mail normally requires. "
+"It offers an older kind, DHE key exchange, which current standards no longer "
+"allow because a client usually can't check its parameters. Flectar Mail has "
+"checked this server's parameters in advance. Your mail and password stay "
+"encrypted, also against someone who later obtains the server's private key, "
+"but the connection lacks some protections of current encryption. Allow it "
+"only for this server. Flectar Mail switches back to current encryption by "
+"itself once the server supports it."
+msgstr ""
+
+#: ui/older-encryption.slint
+msgid "Allow for this server"
+msgstr ""
+
+#: ui/older-encryption.slint
+msgid "Servers allowed older encryption"
+msgstr ""
+
+#: ui/older-encryption.slint
+msgid ""
+"These servers support only older encryption (DHE key exchange), which you "
+"allowed for them. Connections stay encrypted, without some protections of "
+"current encryption."
+msgstr ""
+
 #: ui/read-receipts.slint
 msgid "{} asked to be notified when you read this message."
 msgstr ""
@@ -15102,6 +15430,114 @@ msgid_plural "Show {n} more receipts"
 msgstr[0] ""
 msgstr[1] ""
 
+#: ui/remote-images.slint
+msgid "Always load images?"
+msgstr ""
+
+#: ui/remote-images.slint
+msgid "Allow images from this address across all your accounts."
+msgstr ""
+
+#: ui/remote-images.slint
+msgid ""
+"Allow just this address or everyone at {} across all your accounts. "
+"Subdomains stay blocked."
+msgstr ""
+
+#: ui/remote-images.slint
+msgid "Loading images can tell senders when you read their mail."
+msgstr ""
+
+#: ui/remote-images.slint
+msgid ""
+"Loading images can tell senders when you read their mail. Anyone can have an "
+"address at a shared domain."
+msgstr ""
+
+#: ui/remote-images.slint
+msgid "Only this address"
+msgstr ""
+
+#: ui/remote-images.slint
+msgid "Everyone at this domain"
+msgstr ""
+
+#: ui/remote-images.slint
+msgid "Senders and domains to add"
+msgstr ""
+
+#: ui/remote-images.slint
+msgid "Exact domain"
+msgstr ""
+
+#: ui/remote-images.slint
+msgid "Also allowed by domain"
+msgstr ""
+
+#: ui/remote-images.slint
+msgid "Allowed senders ({})"
+msgstr ""
+
+#: ui/remote-images.slint
+msgid "Add this to your allowed senders?"
+msgid_plural "Add these {n} to your allowed senders?"
+msgstr[0] ""
+msgstr[1] ""
+
+#: ui/remote-images.slint
+msgid ""
+"Allowed senders apply across all your accounts, and a domain allows every "
+"address there."
+msgstr ""
+
+#: ui/remote-images.slint
+#: ui/shared-mailboxes.slint
+msgid "Add"
+msgstr ""
+
+#: ui/remote-images.slint
+msgid ""
+"Allowed senders take effect when you turn off loading images from all "
+"senders."
+msgstr ""
+
+#: ui/remote-images.slint
+msgid ""
+"Images load only when Flectar Mail can confirm who sent the message, which "
+"isn’t possible in every account. Mail in Spam and from blocked senders "
+"stays blocked."
+msgstr ""
+
+#: ui/remote-images.slint
+msgid ""
+"No allowed senders yet. Messages offer “Always load…” when Flectar "
+"Mail can confirm their sender, which isn’t possible in every account."
+msgstr ""
+
+#: ui/remote-images.slint
+msgid "Search senders"
+msgstr ""
+
+#: ui/remote-images.slint
+msgid "No matching senders or domains."
+msgstr ""
+
+#: ui/remote-images.slint
+msgid "Import…"
+msgstr ""
+
+#: ui/remote-images.slint
+msgid "Export…"
+msgstr ""
+
+#: ui/remote-images.slint
+msgid "Remove all…"
+msgstr ""
+
+#: ui/shared-mailboxes.slint
+msgid "Email address or name"
+msgstr ""
+
 #: ui/shared-mailboxes.slint
 msgid ""
 "Open a mailbox your organization shares with you, such as a team's address. "
@@ -15116,16 +15552,13 @@ msgstr ""
 
 #: ui/shared-mailboxes.slint
 msgid ""
-"Type the address your server shares the mailbox under, such as a team's. The "
-"server must let this account change it and send from it."
+"Type the address or name your server shares the mailbox under, such as a "
+"team's. The server decides what you can change in it and whether you can "
+"send from it."
 msgstr ""
 
 #: ui/shared-mailboxes.slint
 msgid "Adding…"
-msgstr ""
-
-#: ui/shared-mailboxes.slint
-msgid "Add"
 msgstr ""
 
 #: ui/shortcuts.slint
@@ -15135,24 +15568,6 @@ msgstr ""
 #: ui/shortcuts.slint
 #: ui/views/mail-list-pane.slint
 msgid "Search mail"
-msgstr ""
-
-#: ui/shortcuts.slint
-msgid "Mark as read or unread"
-msgstr ""
-
-#: ui/shortcuts.slint
-msgid "Star or remove star"
-msgstr ""
-
-#: ui/shortcuts.slint
-#: ui/views/mail-list-pane.slint
-#: ui/views/mail-reading-pane.slint
-msgid "Mark as unread"
-msgstr ""
-
-#: ui/shortcuts.slint
-msgid "Move to a folder"
 msgstr ""
 
 #: ui/shortcuts.slint
@@ -16165,8 +16580,10 @@ msgid "Synchronizing mail"
 msgstr ""
 
 #: ui/views/mail-list-pane.slint
-msgid "Select all messages on this page"
-msgstr ""
+msgid "{} selected"
+msgid_plural "{} selected"
+msgstr[0] ""
+msgstr[1] ""
 
 #: ui/views/mail-list-pane.slint
 msgid "Archive selected message"
@@ -16181,17 +16598,14 @@ msgstr ""
 msgid "More message actions"
 msgstr ""
 
+#. only.
 #: ui/views/mail-list-pane.slint
 msgid "Open in new tabs"
 msgstr ""
 
+#. only.
 #: ui/views/mail-list-pane.slint
 msgid "Open in new tab"
-msgstr ""
-
-#: ui/views/mail-list-pane.slint
-#: ui/views/mail-reading-pane.slint
-msgid "Move to…"
 msgstr ""
 
 #: ui/views/mail-list-pane.slint
@@ -16202,21 +16616,6 @@ msgstr ""
 #: ui/views/mail-list-pane.slint
 #: ui/views/mail-reading-pane.slint
 msgid "Forward as attachment"
-msgstr ""
-
-#: ui/views/mail-list-pane.slint
-#: ui/views/mail-reading-pane.slint
-msgid "Unsnooze"
-msgstr ""
-
-#: ui/views/mail-list-pane.slint
-#: ui/views/mail-reading-pane.slint
-msgid "Snooze…"
-msgstr ""
-
-#: ui/views/mail-list-pane.slint
-#: ui/views/mail-reading-pane.slint
-msgid "Remove star"
 msgstr ""
 
 #. Read out first for an unread message, as its dot comes first in the row.
@@ -16256,11 +16655,6 @@ msgstr ""
 
 #: ui/views/mail-list-pane.slint
 msgid "No reply"
-msgstr ""
-
-#: ui/views/mail-list-pane.slint
-#: ui/views/mail-reading-pane.slint
-msgid "Delete permanently…"
 msgstr ""
 
 #: ui/views/mail-list-pane.slint
@@ -16539,11 +16933,27 @@ msgid "Reload message"
 msgstr ""
 
 #: ui/views/mail-reading-pane.slint
+msgid "This message couldn't be downloaded. Check the connection and try again."
+msgstr ""
+
+#: ui/views/mail-reading-pane.slint
+msgid "This message couldn't be downloaded."
+msgstr ""
+
+#: ui/views/mail-reading-pane.slint
 msgid "Remote images were blocked to protect your privacy."
 msgstr ""
 
 #: ui/views/mail-reading-pane.slint
 msgid "Load images"
+msgstr ""
+
+#: ui/views/mail-reading-pane.slint
+msgid "Always load…"
+msgstr ""
+
+#: ui/views/mail-reading-pane.slint
+msgid "Always load images…"
 msgstr ""
 
 #: ui/views/mail-reading-pane.slint

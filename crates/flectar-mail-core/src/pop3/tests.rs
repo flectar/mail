@@ -142,6 +142,7 @@ fn server_at(port: u16, security: ConnectionSecurity) -> Server<'static> {
         security,
         trusted_certificate_pem: CERT,
         certificate_exceptions: &[],
+        dhe_servers: &[],
         login: crate::models::LoginMethod::Automatic,
         timeout: crate::net::timeouts::STANDARD,
     }
@@ -493,6 +494,7 @@ async fn implicit_tls_verifies_the_account_certificate() {
     let untrusted = Server {
         trusted_certificate_pem: "",
         certificate_exceptions: &[],
+        dhe_servers: &[],
         ..server_at(port, ConnectionSecurity::Tls)
     };
     assert!(matches!(

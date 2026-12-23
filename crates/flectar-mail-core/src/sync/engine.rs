@@ -23,6 +23,7 @@
 //! way commands (body fetches, action nudges) interrupt the wait immediately
 //! because it selects on the command channel.
 
+use super::body_failures::{self, BodyFailure};
 use crate::accounts::credentials::{self, CredentialStoreHandle, Slot};
 use crate::config::Paths;
 use crate::db::Db;
@@ -33,6 +34,7 @@ use crate::imap::{self, FetchedHeader, ImapCredentials, Session};
 use crate::models::*;
 use crate::oauth::tokens::TokenProvider;
 use crate::queue;
+use crate::waiting::large_step;
 use rusqlite::OptionalExtension;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -516,6 +518,8 @@ pub struct SyncCtx {
     /// The accounts' calendar tasks: a JMAP account's worker starts one for
     /// the calendars its server offers, and passes their pushes on to it.
     pub calendars: crate::caldav::task::CalTasks,
+    /// The bodies the reader asked for that couldn't be downloaded (#1116).
+    pub body_failures: Arc<super::body_failures::BodyFailures>,
     /// The push connections of JMAP sign-ins, one for each.
     pub(crate) push_hubs: Arc<crate::jmap::push::PushHubs>,
 }
@@ -552,6 +556,7 @@ impl SyncCtx {
             pace: Default::default(),
             metered: Default::default(),
             calendars,
+            body_failures: Default::default(),
             push_hubs: Default::default(),
         }
     }
@@ -755,7 +760,7 @@ pub fn spawn_local(ctx: SyncCtx, account_id: i64) -> AccountHandle {
 
 /// Durable per-account SMTP dispatcher. It checks the database on startup and
 /// owns its own due-time timer, so delivery does not depend on a best-effort
-/// channel notification or the five-second global scheduler tick.
+/// channel notification or the global scheduler.
 async fn run_send_dispatcher(
     ctx: SyncCtx,
     config: AccountConfig,
@@ -765,12 +770,12 @@ async fn run_send_dispatcher(
     let account_id = config.id;
     tracing::debug!(account_id, "SMTP dispatcher started");
     loop {
-        match queue::execute_due_sends(&ctx, &config).await {
+        match large_step(queue::execute_due_sends(&ctx, &config)).await {
             Ok(result) => {
                 if result.processed != 0 {
                     // A successful submission enqueues durable Sent filing.
                     // Wake the IMAP actor immediately instead of waiting for
-                    // the global scheduler's next tick.
+                    // the global scheduler's next look.
                     let _ = action_tx.try_send(SyncCmd::RunActions);
                 }
                 if result.due_remaining {
@@ -964,6 +969,7 @@ async fn run_body_fetcher(
         // requests were already consumed from the channel, and nothing
         // re-nudges them until the user reopens the thread.
         let mut fetched = false;
+        let mut failure = BodyFailure::Failed;
         for attempt in 0..2 {
             if session.is_none() {
                 match connect(&ctx, &config).await {
@@ -971,6 +977,7 @@ async fn run_body_fetcher(
                     Err(e) => {
                         tracing::warn!(account_id, error = %e, "body fetcher: connect failed");
                         note_limit(&ctx, account_id, &e);
+                        failure = BodyFailure::of(&e);
                         break;
                     }
                 }
@@ -985,6 +992,7 @@ async fn run_body_fetcher(
                     tracing::warn!(account_id, error = %e, "body fetcher: the server asked to wait");
                     note_limit(&ctx, account_id, &e);
                     drop(session.take());
+                    failure = BodyFailure::of(&e);
                     break;
                 }
                 Err(e) => {
@@ -992,6 +1000,7 @@ async fn run_body_fetcher(
                         account_id, attempt, error = %e,
                         "body fetcher: batch fetch failed; dropping session",
                     );
+                    failure = BodyFailure::of(&e);
                     // The session may be broken; drop it so the retry (and any
                     // later request) reconnects.
                     drop(session.take());
@@ -999,14 +1008,12 @@ async fn run_body_fetcher(
             }
         }
         if !fetched {
-            // Fetch didn't land. Roll body_state back to "none" for all so both
-            // paths recover: a reopen re-nudges, and the bulk backfill (which
-            // only scans body_state = 'none') can pick them up. Left at
-            // "fetching" they would be stuck and the UI would show an endless
-            // skeleton. No event is emitted here on purpose - invalidating the
-            // open thread would make get_thread re-nudge immediately and, while
-            // offline, spin a tight fail/retry loop.
-            reset_bodies_none(&ctx, ids.into_iter()).await;
+            // Fetch didn't land. Roll body_state back to "none" for all, so
+            // the bulk backfill (which only scans body_state = 'none') can
+            // pick them up, and tell the reader they failed. Opening them
+            // doesn't ask again until the user does, so an offline reader
+            // can't spin a fail/retry loop (#1116).
+            body_failures::release_all(&ctx, account_id, ids, failure).await;
         }
     }
 }
@@ -1124,8 +1131,8 @@ async fn fetch_bodies_batch(
         let (Some(folder_id), Some(uid)) = (row.folder_id, row.uid) else {
             // `request_body` marks the row fetching before it reaches this
             // worker. A local-only/orphaned row cannot be fetched remotely,
-            // so release it instead of leaving an endless skeleton.
-            reset_bodies_none(ctx, std::iter::once(message_id)).await;
+            // so release it as failed instead of leaving an endless skeleton.
+            body_failures::release_all(ctx, config.id, [message_id], BodyFailure::Failed).await;
             continue;
         };
         by_folder
@@ -1142,7 +1149,8 @@ async fn fetch_bodies_batch(
         let Some(folder) = folder else {
             // Folder row gone (deleted/renamed mid-flight): don't fail the whole
             // batch - just release these back to "none" for a later retry.
-            reset_bodies_none(ctx, items.iter().map(|(_, m)| *m)).await;
+            let ids = items.iter().map(|(_, m)| *m);
+            body_failures::release_all(ctx, config.id, ids, BodyFailure::Failed).await;
             continue;
         };
         select_folder_for_remote_read(ctx, session.as_mut().ok_or(CoreError::Offline)?, &folder)
@@ -1150,7 +1158,7 @@ async fn fetch_bodies_batch(
         items.sort_unstable_by_key(|(uid, _)| *uid);
         for (uid, message_id) in items {
             if !remote_location_is_current(ctx, message_id, folder_id, i64::from(uid)).await? {
-                reset_bodies_none(ctx, std::iter::once(message_id)).await;
+                body_failures::release_all(ctx, config.id, [message_id], BodyFailure::Failed).await;
                 continue;
             }
             if let Err(e) =
@@ -1159,7 +1167,7 @@ async fn fetch_bodies_batch(
             {
                 tracing::warn!(message_id, error = %e, "priority content fetch failed; releasing");
                 record_content_failure(ctx, message_id, &e).await;
-                reset_bodies_none(ctx, std::iter::once(message_id)).await;
+                body_failures::release_all(ctx, config.id, [message_id], BodyFailure::of(&e)).await;
                 return Err(e);
             }
         }
@@ -1201,19 +1209,18 @@ async fn select_folder_for_remote_read(
         let expected_uidvalidity = folder.uidvalidity;
         let remote_uidvalidity = selected.uid_validity;
         let remote_uidnext = selected.uid_next;
-        ctx.db
+        let account_id = folder.account_id;
+        let failures = ctx.body_failures.clone();
+        let released = ctx
+            .db
             .write(move |conn| {
                 let tx = conn.transaction()?;
                 let current = repo::folders::get(&tx, folder_id)?;
+                let mut released = Vec::new();
                 if current.as_ref().is_some_and(|current| {
                     current.path == folder_name && current.uidvalidity == expected_uidvalidity
                 }) {
                     repo::folders::reset_uid_mappings(&tx, folder_id)?;
-                    tx.execute(
-                        "UPDATE messages SET body_state = 'none'
-                         WHERE folder_id = ?1 AND body_state = 'fetching'",
-                        rusqlite::params![folder_id],
-                    )?;
                     repo::folders::set_uid_state(
                         &tx,
                         folder_id,
@@ -1221,11 +1228,28 @@ async fn select_folder_for_remote_read(
                         remote_uidnext,
                         None,
                     )?;
+                    // The bodies the reader waits for can't be read by
+                    // their old UIDs: it says so (#1116). Each failure holds
+                    // until sync finds the message's new UID.
+                    let claimed = tx
+                        .prepare(
+                            "SELECT id FROM messages
+                             WHERE folder_id = ?1 AND body_state = 'fetching'",
+                        )?
+                        .query_map([folder_id], |row| row.get::<_, i64>(0))?
+                        .collect::<rusqlite::Result<Vec<_>>>()?;
+                    released = body_failures::release_in(
+                        &tx,
+                        &failures,
+                        account_id,
+                        claimed.into_iter().map(|id| (id, BodyFailure::Failed)),
+                    )?;
                 }
                 tx.commit()?;
-                Ok(())
+                Ok(released)
             })
             .await?;
+        body_failures::announce(ctx, released);
         return Err(CoreError::Imap(format!(
             "folder UIDVALIDITY changed before remote read: expected {:?}, selected {:?}",
             folder.uidvalidity, selected.uid_validity
@@ -1498,7 +1522,7 @@ async fn run_actor(
                     .unwrap_or_else(std::sync::PoisonError::into_inner),
             )
         };
-        let cycle_result = run_cycle(
+        let cycle_result = large_step(run_cycle(
             &ctx,
             &config,
             &mut s,
@@ -1516,7 +1540,7 @@ async fn run_actor(
                     checks: checks.clone(),
                 },
             },
-        )
+        ))
         .await;
         // A cycle that failed checks them in the next one.
         if cycle_result.is_err() {
@@ -2474,12 +2498,6 @@ async fn run_cycle(
         }
     }
 
-    // GC old finished actions (keep 7 days).
-    let _ = ctx
-        .db
-        .write(move |conn| repo::actions::gc(conn, now_ms() - 7 * 24 * 3600 * 1000))
-        .await;
-
     Ok(listed_new)
 }
 
@@ -2797,6 +2815,7 @@ pub(crate) async fn discover_folders(
                                 .is_some_and(|delimiter| !delimiter.is_empty()),
                             can_rename: false,
                             can_delete: false,
+                            mail: MailRights::ALL,
                         },
                     )?;
                     discovered.push((id, synthetic.name, synthetic.delimiter));
@@ -4553,17 +4572,14 @@ fn current_body_row(
     message_id: i64,
 ) -> Result<Option<CurrentBodyRow>> {
     Ok(conn
-        .query_row(
-            "SELECT folder_id, uid, body_state FROM messages WHERE id = ?1",
-            rusqlite::params![message_id],
-            |row| {
-                Ok(CurrentBodyRow {
-                    folder_id: row.get(0)?,
-                    uid: row.get(1)?,
-                    body_state: row.get(2)?,
-                })
-            },
-        )
+        .prepare_cached("SELECT folder_id, uid, body_state FROM messages WHERE id = ?1")?
+        .query_row(rusqlite::params![message_id], |row| {
+            Ok(CurrentBodyRow {
+                folder_id: row.get(0)?,
+                uid: row.get(1)?,
+                body_state: row.get(2)?,
+            })
+        })
         .optional()?)
 }
 
@@ -5249,6 +5265,16 @@ async fn drain_missing_bodies(
     let mut exhausted = HashSet::new();
     let mut pass_persisted = 0u64;
     let mut pass_had_chunks = false;
+
+    // Most ticks find nothing to download, which one read tells.
+    let cutoff_ms = settings_rx.borrow().mail_history.cutoff_ms_at(now_ms());
+    let text_waits = ctx
+        .db
+        .read(move |conn| repo::messages::text_waits_since(conn, account_id, cutoff_ms))
+        .await?;
+    if !text_waits {
+        return Ok(());
+    }
 
     loop {
         // Hold one shared page slot through worker completion. This bounds
@@ -6585,5 +6611,21 @@ mod sent_identity_tests {
             .unwrap();
         assert_eq!(row.uid, Some(99));
         assert_eq!(row.folder_id, Some(1));
+    }
+}
+
+#[cfg(test)]
+mod body_failure_tests {
+    use super::*;
+    use crate::sync::body_failures::testing;
+
+    /// A body IMAP can't download while its server can't be reached is
+    /// released as unreachable, and the reader is told (#1116).
+    #[tokio::test]
+    async fn an_unreachable_imap_server_fails_the_body() {
+        let mut fixture = testing::refused("imap", true).await;
+        let requests = fixture.request();
+        run_body_fetcher(fixture.ctx.clone(), fixture.config.clone(), requests).await;
+        fixture.assert_failed(BodyFailure::Unreachable).await;
     }
 }

@@ -1049,7 +1049,7 @@ async fn a_certificate_for_other_names_is_reported_for_pop3() {
         not_before: None,
         not_after: None,
         path: Vec::new(),
-        completed_by_system: true,
+        anchor: crate::net::tls::PathAnchor::NotFound,
     };
     let error = failure(
         &fixture.config,

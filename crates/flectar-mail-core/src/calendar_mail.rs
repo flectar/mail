@@ -13,6 +13,7 @@ use crate::db::repo;
 use crate::error::{CoreError, Result};
 use crate::events::CoreEvent;
 use crate::models::{Address, CalendarEvent, CreateEventArgs, now_ms};
+use crate::waiting::large_step;
 use crate::{Answering, Core};
 use rusqlite::Connection;
 
@@ -108,7 +109,7 @@ impl Core {
         loop {
             match events.recv().await {
                 Ok(CoreEvent::CalendarMailOwed) | Err(RecvError::Lagged(_)) => {
-                    self.send_owed_mail().await;
+                    large_step(self.send_owed_mail()).await;
                 }
                 Ok(_) => {}
                 Err(RecvError::Closed) => return,
@@ -279,7 +280,7 @@ fn about(row: &repo::calendar::SyncRow, occurrence: Option<i64>) -> CreateEventA
     if let Some(shown) = occurrence
         .zip(row.ical_raw.as_deref())
         .and_then(|(original, raw)| {
-            crate::calendar::edit::occurrence_read(raw, &row.ical_uid, original)
+            crate::calendar::edit::occurrence_read_on(raw, &row.ical_uid, original, row.on_google)
         })
     {
         about.summary = shown.summary.unwrap_or_default();

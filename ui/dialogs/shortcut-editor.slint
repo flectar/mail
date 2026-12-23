@@ -440,7 +440,8 @@ export component ShortcutEditor inherits Rectangle {
                         wrap: word-wrap;
                     }
                     // The question stands in for the buttons below until it has
-                    // an answer. Phones stack its buttons at full width.
+                    // an answer. Phones stack its buttons at full width, the
+                    // main one on top.
                     if root.mode == "taken" : Rectangle {
                         background: AppTheme.fill-subtle;
                         border-radius: LayoutMetrics.corner-radius;
@@ -474,15 +475,15 @@ export component ShortcutEditor inherits Rectangle {
                                 spacing: 8px;
                                 Button {
                                     height: LayoutMetrics.touch-target;
-                                    text: @tr("Cancel");
-                                    clicked => { root.keep(!self.focus-visible); }
-                                }
-                                Button {
-                                    height: LayoutMetrics.touch-target;
                                     primary: true;
                                     text: @tr("Use instead");
                                     init => { self.focus(); }
                                     clicked => { root.take(!self.focus-visible); }
+                                }
+                                Button {
+                                    height: LayoutMetrics.touch-target;
+                                    text: @tr("Cancel");
+                                    clicked => { root.keep(!self.focus-visible); }
                                 }
                             }
                         }
@@ -512,7 +513,7 @@ export component ShortcutEditor inherits Rectangle {
                         }
                     }
 
-                    // Phones stack the buttons at full width.
+                    // Phones stack the buttons at full width, Done on top.
                     if root.mode != "taken" && !root.compact : HorizontalLayout {
                         spacing: 8px;
                         if root.changed : Button {
@@ -532,16 +533,16 @@ export component ShortcutEditor inherits Rectangle {
                     }
                     if root.mode != "taken" && root.compact : VerticalLayout {
                         spacing: 8px;
-                        if root.changed : Button {
-                            height: LayoutMetrics.touch-target;
-                            text: @tr("Reset to default");
-                            clicked => { root.reset(!self.focus-visible); }
-                        }
                         Button {
                             height: LayoutMetrics.touch-target;
                             primary: true;
                             text: @tr("Done");
                             clicked => { root.close(!self.focus-visible); }
+                        }
+                        if root.changed : Button {
+                            height: LayoutMetrics.touch-target;
+                            text: @tr("Reset to default");
+                            clicked => { root.reset(!self.focus-visible); }
                         }
                     }
                 }

@@ -1,0 +1,129 @@
+diff --git a/crates/i-slint-core/input.rs b/crates/i-slint-core/input.rs
+index 8b08ed16a..e8227b2f1 100644
+--- a/crates/i-slint-core/input.rs
++++ b/crates/i-slint-core/input.rs
+@@ -2187,8 +2187,14 @@ fn send_mouse_event_to_item(
+ pub(crate) struct TextCursorBlinker {
+     cursor_visible: Property<bool>,
+     cursor_blink_timer: crate::timers::Timer,
++    /// How many more times the cursor toggles before it stays visible until the next `show`.
++    toggles_left: core::cell::Cell<u32>,
+ }
+ 
++/// How long the cursor blinks without being moved or typed with, as in GTK's
++/// `gtk-cursor-blink-timeout`, after which it stays visible.
++const BLINK_TIMEOUT: Duration = Duration::from_secs(10);
++
+ impl TextCursorBlinker {
+     /// Creates a new instance, wrapped in a Pin<Rc<_>> because the boolean property
+     /// the blinker properties uses the property system that requires pinning.
+@@ -2196,6 +2202,7 @@ impl TextCursorBlinker {
+         Rc::pin(Self {
+             cursor_visible: Property::new(true),
+             cursor_blink_timer: Default::default(),
++            toggles_left: Default::default(),
+         })
+     }
+ 
+@@ -2207,17 +2214,23 @@ impl TextCursorBlinker {
+         ctx: &crate::SlintContext,
+         cycle_duration: Duration,
+     ) {
+-        instance.as_ref().cursor_visible.set(true);
+-        // Re-start timer, in case.
+-        Self::start(&instance, ctx, cycle_duration);
++        instance.show(ctx, cycle_duration);
+         prop.set_binding(move || {
+             TextCursorBlinker::FIELD_OFFSETS.cursor_visible().apply_pin(instance.as_ref()).get()
+         });
+     }
+ 
+-    /// Starts the blinking cursor timer that will toggle the cursor and update all bindings that
+-    /// were installed on properties with set_binding call.
+-    pub fn start(self: &Pin<Rc<Self>>, ctx: &crate::SlintContext, cycle_duration: Duration) {
++    /// Shows the cursor and starts the blinking cursor timer over, which toggles the cursor and
++    /// updates all bindings that were installed with set_binding. A zero `cycle_duration` keeps
++    /// the cursor steady.
++    pub fn show(self: &Pin<Rc<Self>>, ctx: &crate::SlintContext, cycle_duration: Duration) {
++        self.cursor_visible.set(true);
++        if cycle_duration.is_zero() {
++            self.stop();
++            return;
++        }
++        let half_cycle = (cycle_duration / 2).max(Duration::from_millis(1));
++        self.toggles_left.set((BLINK_TIMEOUT.div_duration_f32(half_cycle) as u32).max(1));
+         if self.cursor_blink_timer.running() {
+             self.cursor_blink_timer.restart();
+         } else {
+@@ -2229,18 +2242,23 @@ impl TextCursorBlinker {
+                             .cursor_visible()
+                             .apply_pin(blinker.as_ref())
+                             .get();
+-                        blinker.cursor_visible.set(!visible);
++                        let left = blinker.toggles_left.get().saturating_sub(1);
++                        blinker.toggles_left.set(left);
++                        if left == 0 {
++                            blinker.cursor_visible.set(true);
++                            blinker.cursor_blink_timer.stop();
++                        } else {
++                            blinker.cursor_visible.set(!visible);
++                        }
+                     }
+                 }
+             };
+-            if !cycle_duration.is_zero() {
+-                self.cursor_blink_timer.start_on(
+-                    ctx,
+-                    crate::timers::TimerMode::Repeated,
+-                    cycle_duration / 2,
+-                    toggle_cursor,
+-                );
+-            }
++            self.cursor_blink_timer.start_on(
++                ctx,
++                crate::timers::TimerMode::Repeated,
++                cycle_duration / 2,
++                toggle_cursor,
++            );
+         }
+     }
+ 
+diff --git a/crates/i-slint-core/items/text.rs b/crates/i-slint-core/items/text.rs
+index 0d00cc062..9e9762026 100644
+--- a/crates/i-slint-core/items/text.rs
++++ b/crates/i-slint-core/items/text.rs
+@@ -1566,6 +1566,7 @@ impl Item for TextInput {
+                         self_rc,
+                     );
+                 }
++                WindowInner::from_pub(window_adapter.window()).restart_cursor_blink();
+                 KeyEventResult::EventAccepted
+             }
+         }
+@@ -2137,6 +2138,7 @@ impl TextInput {
+                         cursor_rect.translate(self_rc.geometry().origin.to_vector()),
+                         crate::items::ScrollBehavior::Instant,
+                     );
++                    WindowInner::from_pub(window_adapter.window()).restart_cursor_blink();
+                 }
+                 self.update_ime(window_adapter, self_rc);
+             }
+diff --git a/crates/i-slint-core/window.rs b/crates/i-slint-core/window.rs
+index 8cd9fdf54..5ff78b9ac 100644
+--- a/crates/i-slint-core/window.rs
++++ b/crates/i-slint-core/window.rs
+@@ -1599,6 +1599,14 @@ impl WindowInner {
+         TextCursorBlinker::set_binding(blinker, prop, ctx, ctx.platform().cursor_flash_cycle());
+     }
+ 
++    /// Shows the text cursor and starts its blinking over, as after an edit or a cursor move.
++    pub(crate) fn restart_cursor_blink(&self) {
++        if let Some(blinker) = self.cursor_blinker.borrow().upgrade() {
++            let ctx = self.context();
++            blinker.show(ctx, ctx.platform().cursor_flash_cycle());
++        }
++    }
++
+     /// Sets the focus to the item pointed to by item_ptr. This will remove the focus from any
+     /// currently focused item. If set_focus is false, the focus is cleared.
+     pub fn set_focus_item(&self, new_focus_item: &ItemRc, set_focus: bool, reason: FocusReason) {
