@@ -797,7 +797,7 @@ export component MailReadingPane inherits FocusScope {
     enabled: false;
     in property <bool> compact: false;
     in property <bool> full-width: false;
-    // Whether this pane is on screen. Mail view keeps one pane per layout.
+    // Whether this pane is on screen, not behind the list of a single pane.
     in property <bool> shown: true;
     private property <bool> attachment-menu-mode: root.height < 500px;
     in property <bool> show-avatars: true;
@@ -1379,6 +1379,9 @@ export component MailReadingPane inherits FocusScope {
     changed selected-thread-index => {
         root.show-message-header();
     }
+    // The handlers of changes miss what a new pane starts with, such as the
+    // conversation that was open when Mail was left.
+    init => { root.aim-scroll(); }
     // The card can scroll through the sender and toolbar while the body's
     // offset is still zero. Reset the card itself on every new message, even
     // when it has the same index in its conversation as the previous one.
@@ -1442,8 +1445,7 @@ export component MailReadingPane inherits FocusScope {
     }
     // Tells the app which part of the message is in view, for it to paint.
     // That includes the heading's room, which shows once the heading hides.
-    // Only the pane on screen tells it, as the other one, at its own width,
-    // can end elsewhere.
+    // A pane behind the list tells it nothing.
     function report-email-scroll() {
         if root.shown {
             root.email-scroll(-(root.accordion-scroll-y + root.message-body-y + root.heading-height) / 1px,
@@ -1453,6 +1455,9 @@ export component MailReadingPane inherits FocusScope {
     changed shown => {
         if self.shown {
             root.report-email-scroll();
+        } else {
+            // Another message may show here next.
+            root.label-editor-open = false;
         }
     }
     changed email-viewport-width => { root.viewport-pending = true; }

@@ -61,6 +61,7 @@ slint::slint! {
             can_load_more: root.more;
             selection-count: root.checked-count;
             compact: root.compact;
+            navigation-height: root.compact ? 80px : 0px;
             surface: AppTheme.surface;
             heading: AppTheme.heading;
             body-text: AppTheme.body;
@@ -159,6 +160,23 @@ slint::slint! {
             sync_mail => { root.checked-all-mail(); }
         }
     }
+
+    // The app makes a new mail view when it comes back to mail.
+    export component NewMailViewHarness inherits Window {
+        in property <[MailListEntry]> entries;
+        in property <bool> mail;
+        in property <bool> compact;
+        in-out property <string> page: "list";
+        if root.mail : MailView {
+            width: parent.width;
+            height: parent.height;
+            available-width: parent.width;
+            compact: root.compact;
+            compact-page <=> root.page;
+            list_entries: root.entries;
+            has_selected: true;
+        }
+    }
 }
 
 // Compile the production resolver against this harness's generated UI types.
@@ -211,8 +229,6 @@ fn targets_follow_visible_message_order_and_identity() {
     let next = mail_navigation::target(entries.clone(), 7, "next".into(), 1);
     assert_eq!(next.id, 3, "skip group headers");
     assert_eq!(next.entry_index, 3);
-    assert_eq!(next.preceding_headers, 2);
-    assert_eq!(next.preceding_messages, 1);
     let previous = mail_navigation::target(entries.clone(), 3, "previous".into(), 1);
     assert_eq!(previous.id, 7);
     assert_eq!(
@@ -398,15 +414,8 @@ fn keyboard_navigation_keeps_focus_scrolls_and_respects_text_inputs() {
     render(&window, 500, 400, "keyboard-dark");
 
     // A pointer-selected message remains the starting point for keyboard use.
-    let position = slint::LogicalPosition::new(220.0, 245.0);
-    ui.window().dispatch_event(WindowEvent::PointerPressed {
-        position,
-        button: PointerEventButton::Left,
-    });
-    ui.window().dispatch_event(WindowEvent::PointerReleased {
-        position,
-        button: PointerEventButton::Left,
-    });
+    let row = row_text(ui.window(), 2);
+    press(ui.window(), row, PointerEventButton::Left);
     assert_eq!(ui.get_cursor(), 2);
     key(ui.window(), Key::DownArrow);
     assert_eq!(ui.get_cursor(), 3);
@@ -494,11 +503,11 @@ fn keyboard_navigation_keeps_focus_scrolls_and_respects_text_inputs() {
     key(workspace.window(), Key::DownArrow);
     assert_eq!(selected.get(), 2, "F6 restores message-list navigation");
     workspace.set_layout_mode("minimal".into());
+    render(&window, 1200, 600, "workspace-minimal");
     assert!(
         !workspace.get_list_ring(),
         "layout changes restore list focus without an outline"
     );
-    render(&window, 1200, 600, "workspace-minimal");
     selected.set(-1);
     key(workspace.window(), Key::DownArrow);
     assert_eq!(workspace.get_page(), "list");
@@ -567,7 +576,7 @@ fn keyboard_navigation_keeps_focus_scrolls_and_respects_text_inputs() {
     key(workspace.window(), Key::Return);
     assert_eq!(
         selected.get(),
-        1,
+        2,
         "resizing into compact mode preserves navigation"
     );
     assert_eq!(workspace.get_page(), "message");
@@ -600,6 +609,371 @@ fn keyboard_navigation_keeps_focus_scrolls_and_respects_text_inputs() {
             );
         }
     }
+}
+
+/// Messages 1 to `count`, with a header before every fourth one.
+fn sections(count: i32) -> Vec<MailListEntry> {
+    (1..=count)
+        .flat_map(|id| {
+            let starts = (id % 4 == 1).then(|| header(&format!("section-{id}")));
+            starts.into_iter().chain([message(id)])
+        })
+        .collect()
+}
+
+#[test]
+fn the_cursor_stays_in_view_and_the_list_where_it_was_scrolled_to() {
+    use slint::platform::Key;
+    let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    slint::platform::set_platform(Box::new(Headless(window.clone()))).unwrap();
+    let ui = MailKeyboardHarness::new().unwrap();
+    ui.global::<MailListNavigation>()
+        .on_target(mail_navigation::target);
+    ui.global::<MotionSettings>().set_enabled(false);
+    ui.window().set_size(slint::PhysicalSize::new(500, 700));
+    let entries = Rc::new(VecModel::from(sections(40)));
+    ui.set_entries(ModelRc::from(entries.clone()));
+    let checks = log_checks(&ui);
+    ui.show().unwrap();
+    let frame = || render(&window, 500, 700, "sections");
+    let leave_and_return = || {
+        for active in [false, true] {
+            ui.window()
+                .dispatch_event(WindowEvent::WindowActiveChanged(active));
+            frame();
+        }
+        assert!(ui.get_focused());
+    };
+    // A soft edge lies over the list where it goes on. On phones the bars and
+    // the navigation lie over it.
+    for (compact, header_height, edge, navigation) in
+        [(false, 40.0, 40.0, 0.0), (true, 44.0, 0.0, 80.0)]
+    {
+        ui.set_compact(compact);
+        ui.invoke_focus_list();
+        key(ui.window(), Key::Home);
+        frame();
+        let first = shown(ui.window(), AccessibleStringProperty::Id, "mail-row-1");
+        let top = first.map_to_window(first.geometry().origin).y - header_height;
+        for (pressed, times) in [
+            (Key::DownArrow, 39),
+            (Key::UpArrow, 39),
+            (Key::PageDown, 20),
+            (Key::PageUp, 20),
+            (Key::End, 1),
+            (Key::Home, 1),
+        ] {
+            for _ in 0..times {
+                let before = ui.get_cursor();
+                key(ui.window(), pressed);
+                frame();
+                let cursor = ui.get_cursor();
+                let above = if ui.get_scroll_y() < 0.0 { edge } else { 0.0 };
+                // The last row brings its own room for the navigation.
+                let below = if cursor < 40 { edge + navigation } else { 0.0 };
+                whole_row(ui.window(), cursor, top + above, 700.0 - below);
+                // A page goes on where the last one ended.
+                if matches!(pressed, Key::PageDown | Key::PageUp) {
+                    let next = before + (cursor - before).signum();
+                    whole_row(ui.window(), next, top + above, 700.0 - below);
+                }
+            }
+            let end = matches!(pressed, Key::DownArrow | Key::PageDown | Key::End);
+            assert_eq!(ui.get_cursor(), if end { 40 } else { 1 });
+        }
+        // The first message brings the header above it.
+        assert_eq!((ui.get_cursor(), ui.get_scroll_y()), (1, 0.0));
+
+        ui.window().dispatch_event(WindowEvent::PointerScrolled {
+            position: slint::LogicalPosition::new(250., 400.),
+            delta_x: 0.,
+            delta_y: -1500.,
+        });
+        frame();
+        let place = ui.get_scroll_y();
+        assert!(place < -1000.0);
+        leave_and_return();
+        assert_eq!((ui.get_cursor(), ui.get_scroll_y()), (1, place));
+        key(ui.window(), Key::Tab);
+        frame();
+        chord(ui.window(), Key::Shift, Key::Backtab);
+        frame();
+        assert!(ui.get_focused());
+        assert_eq!(ui.get_scroll_y(), 0.0, "Tab goes to the cursor's row");
+
+        // When its message is gone, no other one takes the cursor. The keys
+        // start at the first message then, whichever way they go.
+        entries.remove(1);
+        leave_and_return();
+        assert_eq!(ui.get_cursor(), -1);
+        chord(ui.window(), Key::Shift, Key::UpArrow);
+        assert_eq!(ui.get_cursor(), 2);
+        assert_eq!(checks.ranges.take(), [(2, 2, -1)]);
+        entries.insert(1, message(1));
+    }
+
+    // A list too low for two rows shows the cursor's alone.
+    ui.set_compact(false);
+    let height = 220;
+    ui.window().set_size(slint::PhysicalSize::new(500, height));
+    for (pressed, times) in [(Key::Home, 1), (Key::DownArrow, 9), (Key::UpArrow, 8)] {
+        for _ in 0..times {
+            key(ui.window(), pressed);
+            render(&window, 500, height as usize, "low");
+            whole_row(ui.window(), ui.get_cursor(), 64.0, height as f32);
+        }
+    }
+
+    // One with room for two or three shows it whole, wherever the list was
+    // scrolled to.
+    entries.set_vec((1..=12).map(message).collect::<Vec<_>>());
+    for height in [280, 330, 380] {
+        ui.window().set_size(slint::PhysicalSize::new(500, height));
+        let frame = || render(&window, 500, height as usize, "low");
+        for scrolled in [20.0, 50.0, 80.0] {
+            for (pressed, next) in [(Key::DownArrow, 3), (Key::UpArrow, 1)] {
+                key(ui.window(), Key::Home);
+                frame();
+                assert_eq!(ui.get_scroll_y(), 0.0);
+                ui.window().dispatch_event(WindowEvent::PointerScrolled {
+                    position: slint::LogicalPosition::new(250., 200.),
+                    delta_x: 0.,
+                    delta_y: -scrolled,
+                });
+                frame();
+                assert_eq!(ui.get_scroll_y(), -scrolled);
+                let message = row_text(ui.window(), 2);
+                press(ui.window(), message, PointerEventButton::Left);
+                key(ui.window(), pressed);
+                frame();
+                assert_eq!(ui.get_cursor(), next);
+                whole_row(ui.window(), next, 64.0, height as f32);
+            }
+        }
+    }
+}
+
+#[test]
+fn another_layout_keeps_the_lists_place_and_goes_to_the_open_message() {
+    use slint::platform::Key;
+    let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    slint::platform::set_platform(Box::new(Headless(window.clone()))).unwrap();
+    let ui = MailViewKeyboardHarness::new().unwrap();
+    ui.global::<MailListNavigation>()
+        .on_target(mail_navigation::target);
+    ui.global::<MotionSettings>().set_enabled(false);
+    ui.window().set_size(slint::PhysicalSize::new(1200, 600));
+    ui.set_emails(ModelRc::new(VecModel::from(
+        (1..=60).map(|id| message(id).email).collect::<Vec<_>>(),
+    )));
+    let entries = Rc::new(VecModel::from(sections(60)));
+    ui.set_entries(ModelRc::from(entries.clone()));
+    let open = |id: i32, open: bool| {
+        let row = entries.iter().position(|row| row.email.id == id).unwrap();
+        let mut entry = entries.row_data(row).unwrap();
+        entry.email.selected = open;
+        entries.set_row_data(row, entry);
+    };
+    let selected = Rc::new(Cell::new(-1));
+    let count = selected.clone();
+    ui.on_selected(move |id| count.set(id));
+    ui.show().unwrap();
+    let settle = |name: &str| {
+        render(&window, 1200, 600, name);
+        // The list's place is noted before the next frame.
+        render(&window, 1200, 600, name);
+    };
+    settle("layouts-wide");
+    key(ui.window(), Key::DownArrow);
+    key(ui.window(), Key::DownArrow);
+    assert_eq!(selected.get(), 2);
+
+    // Reading on opened a message further down, while the cursor stayed.
+    open(23, true);
+    ui.set_compact(true);
+    settle("layouts-narrow");
+    row_text(ui.window(), 23);
+    key(ui.window(), Key::Return);
+    assert_eq!(selected.get(), 23, "keys act on the open message");
+    key(ui.window(), Key::Escape);
+    open(23, false);
+
+    // With nothing open, a list scrolled away from its cursor stays there.
+    let scroll = || {
+        ui.window().dispatch_event(WindowEvent::PointerScrolled {
+            position: slint::LogicalPosition::new(450., 300.),
+            delta_x: 0.,
+            delta_y: -1000.,
+        });
+    };
+    scroll();
+    settle("layouts-scrolled");
+    let place = |id: i32| {
+        let name = format!("mail-row-{id}");
+        let row = find(ui.window(), AccessibleStringProperty::Id, &name)?;
+        Some(row.map_to_window(row.geometry().origin).y)
+    };
+    assert_eq!(place(23), None);
+    let id = (24..=60).find(|id| place(*id) > Some(100.)).unwrap();
+    let narrow = place(id);
+    ui.set_compact(false);
+    settle("layouts-resized");
+    let wide = place(id);
+    assert!(wide.is_some(), "both layouts show the same messages");
+    for (compact, y) in [(true, narrow), (false, wide)] {
+        ui.set_compact(compact);
+        settle("layouts-resized");
+        assert_eq!(place(id), y);
+    }
+
+    // Minimal's rows are lower. The open message stays in view in both.
+    open(35, true);
+    for layout in ["minimal", "default", "minimal"] {
+        ui.set_layout_mode(layout.into());
+        settle(layout);
+        row_text(ui.window(), 35);
+    }
+    open(35, false);
+
+    // So does the cursor's message, whether a key or a click took it there.
+    ui.set_layout_mode("minimal".into());
+    settle("layouts-minimal");
+    for clicked in [false, true] {
+        key(ui.window(), Key::Home);
+        settle("layouts-home");
+        if clicked {
+            let row = row_text(ui.window(), 9);
+            press(ui.window(), row, PointerEventButton::Left);
+            assert_eq!(ui.get_page(), "message");
+            key(ui.window(), Key::Escape);
+        } else {
+            for _ in 1..9 {
+                key(ui.window(), Key::DownArrow);
+            }
+        }
+        settle("layouts-cursor");
+        ui.set_compact(true);
+        settle("layouts-cursor-narrow");
+        whole_row(ui.window(), 9, 60.0, 520.0);
+        ui.set_compact(false);
+        settle("layouts-cursor-wide");
+    }
+
+    // Behind a message, the list goes to the one that was read last.
+    key(ui.window(), Key::Return);
+    assert_eq!(ui.get_page(), "message");
+    open(25, true);
+    ui.set_compact(true);
+    settle("layouts-reading-narrow");
+    assert_eq!(ui.get_page(), "message");
+    open(25, false);
+    key(ui.window(), Key::Escape);
+    settle("layouts-read");
+    whole_row(ui.window(), 25, 60.0, 520.0);
+    key(ui.window(), Key::Return);
+    assert_eq!(selected.get(), 25);
+    key(ui.window(), Key::Escape);
+    ui.set_compact(false);
+    settle("layouts-read-wide");
+
+    key(ui.window(), Key::DownArrow);
+    scroll();
+    settle("layouts-scrolled-on");
+    ui.set_compact(true);
+    settle("layouts-scrolled-on-narrow");
+    assert_eq!(place(26), None, "the user scrolled on");
+
+    // In a narrow window it is clear of the bars and the navigation as well.
+    for id in [3, 20, 44, 59] {
+        for layout in ["minimal", "default"] {
+            ui.set_layout_mode(layout.into());
+            ui.set_compact(false);
+            settle("layouts-before");
+            open(id, true);
+            ui.set_compact(true);
+            settle("layouts-bars");
+            whole_row(ui.window(), id, 60.0, 520.0);
+            open(id, false);
+        }
+    }
+}
+
+#[test]
+fn a_new_mail_view_shows_the_open_message_in_its_list() {
+    let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    slint::platform::set_platform(Box::new(Headless(window.clone()))).unwrap();
+    let ui = NewMailViewHarness::new().unwrap();
+    ui.global::<MailListNavigation>()
+        .on_target(mail_navigation::target);
+    ui.global::<MotionSettings>().set_enabled(false);
+    ui.window().set_size(slint::PhysicalSize::new(1200, 600));
+    let mut entries = sections(60);
+    let open = entries.iter_mut().find(|row| row.email.id == 40).unwrap();
+    open.email.selected = true;
+    ui.set_entries(ModelRc::new(VecModel::from(entries)));
+    ui.show().unwrap();
+    let settle = |name: &str| {
+        for _ in 0..2 {
+            render(&window, 1200, 600, name);
+        }
+    };
+    settle("elsewhere");
+    ui.set_mail(true);
+    settle("new-mail-view");
+    row_text(ui.window(), 40);
+
+    // Back from the message a new view starts with, it's in the list as well.
+    ui.set_mail(false);
+    settle("elsewhere-again");
+    ui.set_compact(true);
+    ui.set_page("message".into());
+    ui.set_mail(true);
+    settle("new-behind-message");
+    ui.set_page("list".into());
+    settle("back-at-list");
+    whole_row(ui.window(), 40, 60.0, 520.0);
+}
+
+#[test]
+fn delete_spares_a_message_that_was_not_chosen() {
+    use slint::platform::Key;
+    let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    slint::platform::set_platform(Box::new(Headless(window.clone()))).unwrap();
+    let ui = MailViewKeyboardHarness::new().unwrap();
+    ui.global::<MailListNavigation>()
+        .on_target(mail_navigation::target);
+    ui.global::<MotionSettings>().set_enabled(false);
+    ui.window().set_size(slint::PhysicalSize::new(1200, 600));
+    ui.set_layout_mode("minimal".into());
+    let entries = Rc::new(VecModel::from((1..=60).map(message).collect::<Vec<_>>()));
+    ui.set_entries(ModelRc::from(entries.clone()));
+    let acted = Rc::new(RefCell::new(Vec::<(i32, String)>::new()));
+    let log = acted.clone();
+    ui.on_acted(move |id, action| log.borrow_mut().push((id, action.into())));
+    ui.show().unwrap();
+    let frame = || render(&window, 1200, 600, "deleted");
+    frame();
+    for _ in 0..40 {
+        key(ui.window(), Key::DownArrow);
+    }
+    frame();
+    key(ui.window(), Key::Return);
+    frame();
+    assert_eq!(ui.get_page(), "message");
+    // The open message goes, and back at the list the first one is far up.
+    entries.remove(39);
+    key(ui.window(), Key::Escape);
+    frame();
+    assert_eq!(ui.get_page(), "list");
+    row_text(ui.window(), 41);
+    key(ui.window(), Key::Delete);
+    assert!(acted.borrow().is_empty());
+    // The keyboard starts at the first message again.
+    key(ui.window(), Key::DownArrow);
+    frame();
+    row_text(ui.window(), 1);
+    key(ui.window(), Key::Delete);
+    assert_eq!(*acted.borrow(), [(1, "trash".to_owned())]);
 }
 
 fn chord(
@@ -1063,19 +1437,24 @@ fn point_in(item: &ItemRc, across: f32) -> slint::LogicalPosition {
 /// A message row's text, clear of its checkbox and of the actions hover shows.
 /// The whole row must be in view, so a click on it can't land elsewhere.
 fn row_text(window: &slint::Window, id: i32) -> slint::LogicalPosition {
+    let height = window.size().to_logical(window.scale_factor()).height;
+    point_in(&whole_row(window, id, 0.0, height), 0.45)
+}
+
+/// A message row, which must be in view between `top` and `bottom`.
+fn whole_row(window: &slint::Window, id: i32, top: f32, bottom: f32) -> ItemRc {
     let row = shown(
         window,
         AccessibleStringProperty::Id,
         &format!("mail-row-{id}"),
     );
-    let top = row.map_to_window(row.geometry().origin).y;
-    let bottom = top + row.geometry().height();
-    let height = window.size().to_logical(window.scale_factor()).height;
+    let start = row.map_to_window(row.geometry().origin).y;
+    let end = start + row.geometry().height();
     assert!(
-        top >= 0.0 && bottom <= height,
-        "mail-row-{id} is in view, {top} to {bottom} of {height}"
+        start >= top && end <= bottom,
+        "mail-row-{id} is in view, {start} to {end} between {top} and {bottom}"
     );
-    point_in(&row, 0.45)
+    row
 }
 
 fn press(window: &slint::Window, position: slint::LogicalPosition, button: PointerEventButton) {

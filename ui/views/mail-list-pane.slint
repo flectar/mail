@@ -495,8 +495,6 @@ export component MailListPane inherits FocusScope {
     in property <bool> account-problem: false;
     in property <bool> can_load_more: false;
     in property <bool> loading_more: false;
-    // Only the pane on screen scrolls back for a shown tab; both exist.
-    in property <bool> restores-scroll: true;
     in property <int> content_revision: 0;
     in property <int> selection-count: 0;
     private property <bool> selection-mode: root.selection-count > 0;
@@ -563,7 +561,9 @@ export component MailListPane inherits FocusScope {
     // follows them.
     out property <bool> bars-hidden: bars-scroll.hidden;
     private property <int> keyboard-entry-index: -1;
-    // Message rows share one height so keyboard paging can compute positions.
+    // The list shows the cursor's row, as nothing has scrolled it since.
+    private property <bool> cursor-in-view;
+    // Message rows share one height, so the keyboard knows how many a page has.
     // Each line keeps its 12px design and grows with the platform font.
     private property <length> sender-line: max(MailListMetrics.line-height, sender-line-probe.preferred-height);
     private property <length> subject-line: max(MailListMetrics.line-height, subject-line-probe.preferred-height);
@@ -579,7 +579,6 @@ export component MailListPane inherits FocusScope {
     private property <length> message-row-height: root.dense ? 44px
         : root.row-top + root.sender-line + root.line-gap + root.subject-line
             + (root.inline-detail ? 0px : root.line-gap + root.preview-height) + root.row-bottom;
-    private property <length> group-row-height: root.compact ? 44px : 40px;
     // A label shows only with room for the start of its name, and its gap.
     private property <length> label-least-width: label-probe.least-width + 4px;
     forward-focus: list-keyboard;
@@ -589,58 +588,74 @@ export component MailListPane inherits FocusScope {
     detail-line-probe := Text { visible: false; text: "Ag"; font-size: TypeScale.secondary; }
     label-probe := LabelChip { visible: false; compact: true; name: "Long label name"; }
 
-    // Brings a row into view, clear of the bars and the navigation on phones
-    // even while they're slid away. The list counts the room above its first
-    // row only while it has that row laid out. Further down it estimates the
-    // rows above from the ones it has, without the room, so a row lands
-    // clear of the bars and the navigation either way.
-    function reveal-target(target: MailNavigationTarget) {
-        if root.list-view-height <= 0px { return; }
-        let top = target.preceding_headers * root.group-row-height
-            + target.preceding_messages * root.message-row-height;
-        if top + mail-list-scroll.content-y < root.bars-room {
-            let y = min(0px, root.bars-room - top);
-            if y == 0px {
-                root.scroll-to-top();
-            } else {
-                mail-list-scroll.content-y = y;
-            }
-        } else if top + root.message-row-height > -mail-list-scroll.content-y + root.list-view-height {
-            if root.bars-overlay && target.entry_index == root.list_entries.length - 1
-                && TabsUi.list-restore < 0px {
-                // The last row carries the room for the navigation, so the
-                // list's own seek puts it right above the navigation, where
-                // the estimate above would stop short by the room for the
-                // bars.
-                mail-list-scroll.ensure-row-visible(target.entry_index, ScrollBehavior.instant);
-            } else {
-                mail-list-scroll.content-y = min(0px, root.list-view-height - top - root.message-row-height);
-            }
-        }
+    // How many rows further than the cursor's the list goes. A soft edge lies
+    // over it where it goes on, and one row leaves the cursor's clear of that.
+    // On phones the bars and the navigation lie over the list as well, or can
+    // slide back over it, so there it's two. A list too low for two rows shows
+    // the cursor's alone.
+    private property <int> rows-further: root.bars-overlay ? 2 : root.list-view-height < 2 * root.message-row-height ? 0 : 1;
+
+    // Brings the cursor's row into view. The list looks for a row by its
+    // number, as it only knows the place of rows it has laid out and counts the
+    // others at their mean height.
+    function reveal-cursor() {
+        // A shown tab's position comes first.
+        if root.list-view-height <= 0px || TabsUi.list-restore >= 0px { return; }
+        let index = root.keyboard-entry-index;
+        let rows = root.list_entries.length;
+        // Date headers can put this a row off. A low list has no room to allow
+        // for that.
+        let first-whole-row = ceil(-mail-list-scroll.content-y * rows / mail-list-scroll.content-height);
+        let near-top = root.list-view-height < 4 * root.message-row-height ? root.rows-further : 2;
+        root.cursor-in-view = true;
+        mail-list-scroll.ensure-row-visible(
+            index <= 1 || index - near-top < first-whole-row
+                ? max(0, index - root.rows-further)
+                : min(rows - 1, index + root.rows-further),
+            ScrollBehavior.instant);
+    }
+
+    // Puts the cursor on a row. The list stays where it is.
+    function place-cursor(movement: string, step: int) {
+        let target = MailListNavigation.target(root.list_entries, root.keyboard-email-id, movement, step);
+        let found = target.id >= 0 && root.list_entries.length > 0;
+        root.keyboard-email-id = found ? target.id : -1;
+        root.keyboard-entry-index = found ? target.entry_index : -1;
     }
 
     function move-cursor(movement: string, step: int, preview: bool) {
         // Moving by keyboard ends a shown tab's scroll restore.
         if movement != "current" { TabsUi.list-restore = -1px; }
-        let target = MailListNavigation.target(root.list_entries, root.keyboard-email-id, movement, step);
-        if target.id < 0 || root.list_entries.length == 0 {
-            root.keyboard-email-id = -1;
-            root.keyboard-entry-index = -1;
-            return;
-        }
-        root.keyboard-email-id = target.id;
-        root.keyboard-entry-index = target.entry_index;
-        root.reveal-target(target);
-        if preview && root.preview-on-navigation { root.select_email(target.id); }
+        root.place-cursor(movement, step);
+        if root.keyboard-email-id < 0 { return; }
+        root.reveal-cursor();
+        if preview && root.preview-on-navigation { root.select_email(root.keyboard-email-id); }
         pagination.user-scrolled();
     }
 
-    // Restoring focus after startup or a layout change stays quiet; the
-    // outline returns as soon as the user presses a key.
+    // Restoring focus after startup or a closed message stays quiet. The
+    // outline returns as soon as the user presses a key, and the list stays
+    // where it was scrolled to. The cursor goes to no message that wasn't
+    // chosen, as it could be out of view, and Delete acts on it.
     public function focus-list(show-focus: bool) {
         list-keyboard.focus();
-        if !show-focus { list-keyboard.pointer-activated(); }
-        root.move-cursor("current", 1, false);
+        if show-focus {
+            root.move-cursor("current", 1, false);
+        } else {
+            list-keyboard.pointer-activated();
+            root.place-cursor("kept", 1);
+        }
+    }
+
+    // The mail view is new, or the window's layout changed around the list. It
+    // goes on from the open message, which reading on can have moved away from
+    // the cursor. Without one, it keeps showing the cursor's row, or stays
+    // where the user scrolled it.
+    public function follow-layout() {
+        let open = root.open-message-id();
+        if open >= 0 { root.keyboard-email-id = open; }
+        root.place-cursor("kept", 1);
+        if root.keyboard-entry-index >= 0 && (open >= 0 || root.cursor-in-view) { root.reveal-cursor(); }
     }
 
     public function focus-search() { search-toolbar.focus-search(); }
@@ -797,10 +812,8 @@ export component MailListPane inherits FocusScope {
 
     function pointer-focus(id: int) {
         root.keyboard-email-id = id;
-        let target = MailListNavigation.target(root.list_entries, id, "current", 1);
-        root.keyboard-entry-index = target.entry_index;
-        list-keyboard.focus();
-        list-keyboard.pointer-activated();
+        root.cursor-in-view = true;
+        root.focus-list(false);
     }
 
     // Where Shift checks a range from (#710): the message last clicked,
@@ -821,8 +834,7 @@ export component MailListPane inherits FocusScope {
 
     // The open message, or -1 when the list doesn't show it.
     pure function open-message-id() -> int {
-        let row = MailListNavigation.target(root.list_entries, -1, "current", 1);
-        row.id >= 0 && root.list_entries[row.entry_index].email.selected ? row.id : -1
+        MailListNavigation.target(root.list_entries, -1, "kept", 1).id
     }
 
     // Shift+click checks from the anchor to `id`. Without one, the range
@@ -896,6 +908,7 @@ export component MailListPane inherits FocusScope {
 
     // After the user scrolls the list.
     function list-scrolled() {
+        root.cursor-in-view = false;
         TabsUi.list-restore = -1px;
         pagination.user-scrolled();
         bars-scroll.user-scrolled();
@@ -957,12 +970,13 @@ export component MailListPane inherits FocusScope {
         return TabsUi.list-restore-view == root.selected_scope + "\n" + root.search_query + "\n" + root.search_filter;
     }
     function scroll-restorable() -> bool {
-        return root.restores-scroll && TabsUi.list-restore >= 0px && root.restore-view-shown()
+        return TabsUi.list-restore >= 0px && root.restore-view-shown()
             && root.list_entries.length > 0 && mail-list-scroll.visible-height > 0px
             && mail-list-scroll.content-height > 0px;
     }
     function apply-restored-scroll() {
         let bottom = max(0px, mail-list-scroll.content-height - mail-list-scroll.visible-height);
+        root.cursor-in-view = false;
         mail-list-scroll.content-y = -min(TabsUi.list-restore, bottom);
     }
     private property <int> restore-request: TabsUi.list-restore-request;
@@ -990,6 +1004,9 @@ export component MailListPane inherits FocusScope {
             if !root.loading && !root.loading_more {
                 self.stop();
                 TabsUi.list-restore = -1px;
+                // Back at the list, keys act on the open message, which
+                // reading on can have moved away from here.
+                if !root.visible { root.follow-layout(); }
             }
         }
     }
@@ -1378,8 +1395,12 @@ export component MailListPane inherits FocusScope {
                             focus-on-tab-navigation: true;
                             focus-on-click: false;
                             accessible-role: none;
+                            // Tab goes to the cursor's row. Back from another window
+                            // or a menu, the list stays where it was scrolled to.
                             changed has-focus => {
-                                if self.has-focus { root.move-cursor("current", 1, false); }
+                                if !self.has-focus { return; }
+                                if self.reached-by-tab { root.move-cursor("current", 1, false); }
+                                else { root.place-cursor("kept", 1); }
                             }
                             // Only the list itself navigates; focused row controls keep their keys.
                             for shortcut in Shortcuts.next-message : KeyBinding {
@@ -1422,7 +1443,11 @@ export component MailListPane inherits FocusScope {
                             }
                             key-pressed(event) => {
                                 if !self.has-focus || event.modifiers.meta || event.modifiers.alt { return reject; }
-                                let page = max(1, floor(root.list-view-height / root.message-row-height));
+                                // The next page begins with the message after this one, clear
+                                // of the soft edge above it. So none is passed unseen. On
+                                // phones the rows further go under the bars or the navigation.
+                                let page-height = root.list-view-height + min(root.bars-room, root.navigation-height) - list-fade.fade-height;
+                                let page = max(1, floor(page-height / root.message-row-height) - root.rows-further);
                                 // Ctrl+A, Command-A on a Mac, selects all of the list, as
                                 // Select All does in other lists (#710).
                                 if event.modifiers.control {
@@ -2355,7 +2380,7 @@ export component MailListPane inherits FocusScope {
 
                         // From below the bars and above the navigation, or to
                         // the window's edge under a navigation that floats.
-                        ScrollFade {
+                        list-fade := ScrollFade {
                             x: mail-list-scroll.x;
                             y: mail-list-scroll.y + root.list-top-cover;
                             width: mail-list-scroll.visible-width;
