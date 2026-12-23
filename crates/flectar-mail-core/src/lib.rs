@@ -8896,19 +8896,19 @@ impl Core {
     }
 
     pub async fn cancel_send(&self, action_id: i64) -> Result<bool> {
-        let draft_id: Option<i64> = self
+        let action: Option<(i64, Option<i64>)> = self
             .db
             .read(move |conn| {
                 Ok(conn
                     .query_row(
-                        "SELECT message_id FROM pending_actions WHERE id = ?1",
+                        "SELECT account_id, message_id FROM pending_actions WHERE id = ?1",
                         [action_id],
-                        |row| row.get(0),
+                        |row| Ok((row.get(0)?, row.get(1)?)),
                     )
-                    .optional()?
-                    .flatten())
+                    .optional()?)
             })
             .await?;
+        let draft_id = action.and_then(|(_, draft_id)| draft_id);
         let cancelled = if self
             .db
             .read(move |conn| repo::actions::is_held_on_server(conn, action_id))
@@ -8921,6 +8921,16 @@ impl Core {
                 .write(move |conn| repo::actions::try_cancel(conn, action_id))
                 .await?
         };
+        if let Some((account_id, _)) = action {
+            let pace = self.pace.account(account_id);
+            if cancelled {
+                pace.forget_send(action_id);
+            } else {
+                // A try may be under way. If it reaches no server,
+                // `wait_for_send` takes the message back then.
+                pace.want_send_back(action_id);
+            }
+        }
         if cancelled {
             self.bus.emit(CoreEvent::SendPermissionsChanged);
         }

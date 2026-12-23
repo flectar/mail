@@ -15,7 +15,7 @@
 
 use crate::error::{CoreError, LimitKind};
 use crate::models::{AccountSettings, CheckInterval, now_ms};
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::Duration;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
@@ -297,6 +297,8 @@ struct PaceState {
     /// in a row, and when the last one was by the wall clock, which goes on
     /// while the device sleeps.
     unsent: HashMap<i64, (u32, i64)>,
+    /// Messages someone wanted back while a try was under way.
+    wanted_back: HashSet<i64>,
     /// Connections allowed for background work, and permits to retire when
     /// they come back.
     bulk_allowed: usize,
@@ -319,6 +321,7 @@ impl AccountPace {
                 limits: Backoff::default(),
                 pause: None,
                 unsent: HashMap::new(),
+                wanted_back: HashSet::new(),
                 bulk_allowed: BULK_CONNECTIONS,
                 bulk_owed: 0,
                 start: None,
@@ -418,14 +421,24 @@ impl AccountPace {
     }
 
     /// The message of `action` reached the server it goes out through,
-    /// whatever came of it: its waits start over.
-    pub(crate) fn send_reached(&self, action: i64) {
-        lock(&self.state).unsent.remove(&action);
+    /// whatever came of it, or was taken back: its waits start over.
+    pub(crate) fn forget_send(&self, action: i64) {
+        let mut state = lock(&self.state);
+        state.unsent.remove(&action);
+        state.wanted_back.remove(&action);
     }
 
-    /// Whether the last try of `action` reached no server.
+    /// Someone wants the message of `action` back while a try is under way,
+    /// which nothing can stop: it gets no other try.
+    pub(crate) fn want_send_back(&self, action: i64) {
+        lock(&self.state).wanted_back.insert(action);
+    }
+
+    /// Whether the last try of `action` reached no server and it may be tried
+    /// again.
     pub(crate) fn is_send_unreached(&self, action: i64) -> bool {
-        lock(&self.state).unsent.contains_key(&action)
+        let state = lock(&self.state);
+        state.unsent.contains_key(&action) && !state.wanted_back.contains(&action)
     }
 
     /// Someone asked for a check: a wait sync chose ends, one the server
@@ -677,7 +690,7 @@ mod tests {
         // Another message has waits of its own.
         assert!(!account.is_send_unreached(2));
         assert_eq!(wait(2, 0, 0.5), FAILURE_FIRST);
-        account.send_reached(2);
+        account.forget_send(2);
         assert!(account.is_send_unreached(1) && !account.is_send_unreached(2));
         assert_eq!(wait(2, 0, 0.5), FAILURE_FIRST);
 

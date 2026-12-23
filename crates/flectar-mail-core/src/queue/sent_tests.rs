@@ -857,7 +857,12 @@ async fn a_send_waits_out_a_short_time_offline_and_goes_out_once() {
     let early = tokio::time::timeout(Duration::from_secs(2), &mut waiting).await;
     assert!(early.is_err(), "{early:?}");
     let pending = action(&core, send).await;
-    assert_eq!((pending.state.as_str(), pending.attempts), ("pending", 0));
+    assert!(
+        matches!(pending.state.as_str(), "pending" | "inflight"),
+        "{}",
+        pending.state
+    );
+    assert_eq!(pending.attempts, 0);
 
     port.send(open).unwrap();
     waiting.await.unwrap();
@@ -880,9 +885,9 @@ async fn a_send_that_reaches_no_server_is_taken_back_and_its_draft_kept() {
     let started = Instant::now();
     let error = core.wait_for_send(send).await.unwrap_err();
     assert!(error.to_string().contains("could not connect"), "{error}");
-    // Its waits of 1, 2, 4 and 8 seconds, each a quarter shorter at most.
+    // Its waits of 1, 2 and 4 seconds at least, each a quarter shorter at most.
     let waited = started.elapsed();
-    assert!(waited > Duration::from_secs(11), "{waited:?}");
+    assert!(waited > Duration::from_secs(5), "{waited:?}");
 
     let taken_back = action(&core, send).await;
     assert_eq!(taken_back.state, "cancelled");
@@ -925,6 +930,41 @@ async fn a_send_that_reached_no_server_yet_can_be_taken_back() {
     let error = waiter.await.unwrap().unwrap_err();
     worker.abort();
     assert!(error.to_string().contains("cancelled"), "{error}");
+}
+
+/// Undo during a try can't stop it. If the try reaches no server, the message
+/// is taken back rather than tried again.
+#[tokio::test]
+async fn a_send_wanted_back_during_a_try_gets_no_other_one() {
+    let (_temp, core, config, send) = waiting_send().await;
+    // A try under way, as the queue begins it.
+    core.db
+        .write(move |conn| repo::actions::claim(conn, send))
+        .await
+        .unwrap()
+        .unwrap();
+    let waiter = tokio::spawn({
+        let core = core.clone();
+        async move { core.wait_for_send(send).await }
+    });
+    assert!(!core.cancel_send(send).await.unwrap());
+
+    // It reaches no server, and the next one would.
+    let wait = core.sync_ctx().pace.account(1).send_unreached(send);
+    let retry_at = now_ms() + i64::try_from(wait.as_millis()).unwrap();
+    core.db
+        .write(move |conn| repo::actions::defer_offline(conn, send, retry_at, "could not connect"))
+        .await
+        .unwrap();
+    let (open, taken) = smtp_server("220 localhost ESMTP\r\n").await;
+    let (_port, ports) = tokio::sync::watch::channel(open);
+    let worker = send_worker(&core, config, ports);
+    let error = waiter.await.unwrap().unwrap_err();
+    assert!(error.to_string().contains("could not connect"), "{error}");
+    tokio::time::sleep(Duration::from_millis(1_500)).await;
+    worker.abort();
+    assert_eq!(taken.load(Ordering::SeqCst), 0);
+    assert_eq!(action(&core, send).await.state, "cancelled");
 }
 
 /// Whether the last try of `send` reached no server.

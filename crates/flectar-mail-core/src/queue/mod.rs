@@ -212,7 +212,7 @@ async fn execute_actions(
 
         let outcome = execute_one(ctx, &mut target, &action).await;
         if action.kind == "send" && !matches!(&outcome, Err(e) if e.never_connected()) {
-            ctx.pace.account(account_id).send_reached(action_id);
+            ctx.pace.account(account_id).forget_send(action_id);
         }
         match outcome {
             Ok(()) => {
