@@ -927,6 +927,10 @@ impl MockJmap {
                 );
                 continue;
             }
+            if places.get(id).is_some_and(Value::is_null) {
+                not_updated.insert(id.clone(), json!({"type": "notFound"}));
+                continue;
+            }
             if let Some(place) = places.get_mut(id) {
                 // Into or out of Scheduled, by name or by a whole new set
                 // of mailboxes.
@@ -5015,20 +5019,12 @@ async fn taking_a_keyword_off_sends_null() {
     execute_actions(&ctx, &config, &mock.connected)
         .await
         .unwrap();
-    let mut removals = mock
-        .calls("Email/set")
-        .into_iter()
-        .map(|call| call["update"]["E1"].to_string())
-        .collect::<Vec<_>>();
-    removals.sort();
-    assert_eq!(
-        removals,
-        [
-            r#"{"keywords/$flagged":null}"#,
-            r#"{"keywords/$seen":null}"#,
-            r#"{"keywords/work":null}"#
-        ]
-    );
+    let removals = json!({
+        "keywords/$flagged": null, "keywords/$seen": null, "keywords/work": null
+    });
+    let calls = mock.calls("Email/set");
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0]["update"], json!({"E1": removals}));
     // A server that allows only true took each off.
     assert_eq!(
         mock.places.lock().unwrap()["E1"]["keywords"],
@@ -11271,6 +11267,8 @@ async fn jmap_calendar_colors_and_defaults_chosen_elsewhere_follow() {
 #[path = "calendar_live_tests.rs"]
 mod calendar_live_tests;
 
+#[path = "changes_tests.rs"]
+mod changes_tests;
 #[path = "filing_tests.rs"]
 mod filing_tests;
 #[path = "mail_live_tests.rs"]
