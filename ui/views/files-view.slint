@@ -7,12 +7,13 @@ import { Select } from "../components/select.slint";
 import { AppTheme, ControlMetrics, LayoutMetrics, MailIconPalette, MailListMetrics, MotionSettings, RailMetrics, ServiceIconPalette, SettingsIconPalette, SidebarMetrics, TabStripMetrics, ToolbarMetrics } from "../design-system.slint";
 import { TypeScale } from "../typography.slint";
 import { Button } from "../components/button.slint";
+import { ConfirmationDialog } from "../components/confirmation-dialog.slint";
 import { DetailEmptyState } from "../components/detail-empty-state.slint";
 import { AccountRow } from "../models.slint";
 import { DialogArea } from "../components/window-backdrop.slint";
 import { DrawerSettingsItem, SidebarGroupLabel, SidebarItem, SidebarSectionHeader } from "../components/sidebar-controls.slint";
 import { SidebarStyle } from "../components/sidebar-row.slint";
-import { CollapsibleWorkspaceSidebar, WorkspaceMiniHeading, WorkspacePaneResizeHandle, WorkspaceTitleRow, WorkspaceSearchToolbar } from "../components/workspace-layout.slint";
+import { CollapsibleWorkspaceSidebar, DrawerMetrics, WorkspaceMiniHeading, WorkspacePaneResizeHandle, WorkspaceTitleRow, WorkspaceSearchToolbar } from "../components/workspace-layout.slint";
 import { PopupMenu, PopupMenuEntry } from "../components/popup-menu.slint";
 import { WorkspaceListLoadingRow } from "../components/workspace-list.slint";
 import { CheckBox, FloatingActionButton, LineEdit, ToolbarIconButton } from "../components/controls.slint";
@@ -127,7 +128,7 @@ component FilesNavigation inherits Rectangle {
                 padding-top: LayoutMetrics.sidebar-action-top;
                 padding-left: LayoutMetrics.sidebar-inset;
                 padding-right: LayoutMetrics.sidebar-inset;
-                padding-bottom: 12px;
+                padding-bottom: 12px + (root.touch ? 0px : WindowChrome.end-inset);
                 spacing: 8px;
                 Button {
                     height: LayoutMetrics.sidebar-action-height;
@@ -294,6 +295,9 @@ export component FilesView inherits Rectangle {
     in property <length> navigation-height: 0px;
     // How much of the list's bottom the navigation covers now, as it slides.
     in property <length> navigation-cover: 0px;
+    // The status line, the new button and the edge fade stay above it, and
+    // above the system's own bar.
+    private property <length> end-cover: max(root.navigation-cover, WindowChrome.end-inset);
     // The bars above the list have slid away, and the window's navigation
     // follows them.
     out property <bool> bars-hidden: bars-scroll.hidden;
@@ -321,7 +325,7 @@ export component FilesView inherits Rectangle {
     // below its last row too.
     private property <length> status-height: status-layout.preferred-height;
     private property <length> list-bottom-room: root.bars-overlay ? root.navigation-height + root.status-height : 0px;
-    private property <length> list-bottom-cover: root.bars-overlay ? root.navigation-cover + root.status-height : 0px;
+    private property <length> list-bottom-cover: root.bars-overlay ? root.end-cover + root.status-height : 0px;
     changed active => { if !root.active { root.search-pending = false; FilesUi.command("release-preview", "", ""); FilesUi.preview-open = false; } }
     public function close-navigation() -> bool {
         if root.setup { root.setup = false; return true; }
@@ -392,15 +396,16 @@ export component FilesView inherits Rectangle {
     Timer { interval: 500ms; running: root.active; triggered => { FilesUi.command("worker", "", ""); } }
     Timer { interval: 100ms; running: FilesUi.busy; triggered => { FilesUi.command("progress", "", ""); } }
     in-out property <bool> setup <=> FilesUi.setup-open;
-    // The dialogs below cover the whole view above the navigation. The
-    // window dims around it while one is open.
+    // The dialogs below cover the whole view above the navigation and the
+    // on-screen keyboard. The window dims around it while one is open.
+    private property <length> dialogs-height: root.height - max(root.navigation-cover, WindowChrome.keyboard-inset);
     out property <DialogArea> dialog-area: {
         open: FilesUi.dialog != "" || root.setup,
         form: root.setup || FilesUi.dialog != "delete",
         x: root.absolute-position.x,
         y: root.absolute-position.y,
         width: root.width,
-        height: root.height - root.navigation-cover,
+        height: root.dialogs-height,
     };
     private property <bool> connection-attempted: false;
     changed setup => { root.connection-attempted = false; }
@@ -734,10 +739,10 @@ export component FilesView inherits Rectangle {
             }
             }
             status-line := Rectangle {
-                // Above the navigation on phones.
-                y: parent.height - self.height - root.navigation-cover;
+                // Above the navigation on phones, which its ground goes on under.
+                y: parent.height - self.height;
                 width: parent.width;
-                height: status-layout.preferred-height;
+                height: root.status-height + root.end-cover;
                 background: TabStripMetrics.layered ? TabStripMetrics.content : AppTheme.surface;
             status-layout := HorizontalBox {
                 y: 0px;
@@ -767,6 +772,10 @@ export component FilesView inherits Rectangle {
             VerticalBox {
                 width: parent.width; height: parent.height;
                 padding: root.compact ? 12px : 24px; spacing: 16px; cross-axis-alignment: stretch;
+                padding-bottom: (root.compact ? 12px : 24px) + WindowChrome.end-inset;
+                // Buttons in capsules stand on the line of the list's toolbar.
+                padding-top: root.compact ? 12px
+                    : ToolbarMetrics.capsules ? (LayoutMetrics.desktop-mail-toolbar-height - LayoutMetrics.touch-target) / 2 : 24px;
                 if FilesUi.preview-open : WorkspaceTitleRow {
                     title: FilesUi.activity-open ? @tr("Sharing activity") : root.selected-row.name;
                     show-leading: root.single-surface;
@@ -819,7 +828,7 @@ export component FilesView inherits Rectangle {
             visible: root.navigation-open || self.x > -self.width - 11px;
             x: root.navigation-open ? 0px : -self.width - 12px;
             y: 0px;
-            width: min(LayoutMetrics.sidebar-width + 40px, parent.width - 24px);
+            width: DrawerMetrics.files(parent.width);
             height: parent.height;
             background: AppTheme.sidebar-bg;
             opacity: root.navigation-open ? 1 : 0.92;
@@ -830,7 +839,7 @@ export component FilesView inherits Rectangle {
             animate opacity { duration: 180ms; easing: ease-out; enabled: MotionSettings.enabled; }
             animate drop-shadow-blur { duration: 180ms; easing: ease-out; enabled: MotionSettings.movement; }
             VerticalBox {
-                padding: 0px; spacing: 0px;
+                padding: 0px; padding-bottom: WindowChrome.end-inset; spacing: 0px;
                 WorkspaceTitleRow { title: @tr("File sources"); horizontal-inset: 12px; Button { text: @tr("Close"); clicked => { root.navigation-open = false; } } }
                 FilesNavigation { vertical-stretch: 1; account-model: root.account-model; touch: true; add-account => { root.navigation-open = false; root.add-account(); }
                     navigate(action, value, scope) => { root.navigate(action, value, scope); }
@@ -847,8 +856,28 @@ export component FilesView inherits Rectangle {
         }
     }
 
-    if FilesUi.dialog != "" : Rectangle {
-        y: 0px; height: parent.height - root.navigation-cover;
+    if FilesUi.dialog == "delete" : ConfirmationDialog {
+        y: 0px;
+        height: root.dialogs-height;
+        open: true;
+        title: @tr("Delete permanently?");
+        description: @tr("This permanently deletes “{}” and all of its contents from storage. This cannot be undone.", root.selected-row.name);
+        detail: "";
+        confirm-label: @tr("Delete permanently");
+        can-confirm: !FilesUi.busy;
+        icon: Icons.trash;
+        dialog-border-color: AppTheme.border;
+        title-color: AppTheme.title;
+        body-color: AppTheme.body;
+        muted-color: AppTheme.muted;
+        confirmed => {
+            FilesUi.command("delete", root.value, root.destination);
+            FilesUi.dialog = "";
+        }
+        cancelled => { FilesUi.dialog = ""; }
+    }
+    if FilesUi.dialog != "" && FilesUi.dialog != "delete" : Rectangle {
+        y: 0px; height: root.dialogs-height;
         background: AppTheme.scrim;
         TouchArea { }
         DialogSurface {
@@ -971,7 +1000,7 @@ export component FilesView inherits Rectangle {
         }
     }
     if root.setup : Rectangle {
-        y: 0px; height: parent.height - root.navigation-cover;
+        y: 0px; height: root.dialogs-height;
         background: AppTheme.scrim; z: 100;
         TouchArea {}
         DialogSurface {
@@ -1025,7 +1054,7 @@ export component FilesView inherits Rectangle {
         y: 0px; height: parent.height - root.navigation-cover;
         background: AppTheme.surface;
         VerticalBox {
-            padding: 16px; spacing: 12px;
+            padding: 16px; padding-bottom: 16px + root.end-cover - root.navigation-cover; spacing: 12px;
             HorizontalBox {Text {text:@tr("Transfers and operations");color:AppTheme.heading;font-size:TypeScale.title;} Button {text:@tr("Close");clicked=>{FilesUi.transfers-open=false;}}}
             Text {text:@tr("Interrupted changes need review before retrying. Refresh storage and inspect the destination first.");wrap:word-wrap;color:AppTheme.secondary;}
             ListView {

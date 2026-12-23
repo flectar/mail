@@ -12,6 +12,7 @@ import { ControlMetrics, LayoutMetrics, MailIconPalette, MailListMetrics, Motion
 import { LocalMailUi } from "../local-mail.slint";
 import { SavedSearchUi } from "../saved-searches.slint";
 import { Updates } from "../updates.slint";
+import { WindowChrome } from "../window-chrome.slint";
 import { TypeScale } from "../typography.slint";
 import { Icons } from "../look.slint";
 import { SidebarAction } from "../look-parts.slint";
@@ -201,6 +202,9 @@ export component MailSidebar inherits CollapsibleWorkspaceSidebar {
                 ? parent.height - 2 * SidebarMetrics.panel-margin - SidebarMetrics.head-room : parent.height)
             - root.content-top;
         padding: 0px;
+        // Under a drawer's list stands the way to Settings. A tablet's list runs
+        // on to the screen's end, and its last row keeps clear of the system's bar.
+        padding-bottom: root.touch-mode ? WindowChrome.end-inset : 0px;
         spacing: 8px;
 
         // The phone drawer opens on the profile, once there are profiles.
@@ -281,6 +285,12 @@ export component MailSidebar inherits CollapsibleWorkspaceSidebar {
                         : entry.kind == SidebarRowKind.accounts-heading ? root.accounts-heading-height
                         : entry.kind == SidebarRowKind.account && entry.mailbox.detail != "" ? root.account-row-height
                         : root.touch-row + SidebarStyle.row-gap;
+                    private property <length> end-room: root.touch-mode || index < root.rows.length - 1 ? 0px : WindowChrome.end-inset;
+                    // At the sidebar's inset, whatever the button's.
+                    x: LayoutMetrics.sidebar-inset;
+                    width: max(0px, mailbox-scroll.visible-width - self.x - LayoutMetrics.sidebar-scrollbar-gutter);
+                    height: !entry.show_row || (entry.reveal_row && !self.reveal-ready && MotionSettings.movement) ? 0px
+                        : self.open-height + self.end-room;
                     background: transparent;
                     // A mark that slides passes over the rows, which hold
                     // back only what is in them while they open and close.

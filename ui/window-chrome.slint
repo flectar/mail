@@ -30,6 +30,16 @@ export global WindowChrome {
     // Desktop layouts with accounts carry the controls in the top bar with
     // the tabs; other layouts place them in the toolbar corners.
     in property <bool> top-bar;
+    // How far the system's own bar at the end of a phone's or a tablet's
+    // screen reaches up into the window: a home indicator or Android's
+    // navigation. The pages run on under it, and what ends one, its last row or
+    // a foot, keeps this much clear.
+    in property <length> end-inset;
+    // The same, or how far the on-screen keyboard reaches up while it's open.
+    // The dialogs end above it, and so does a page with a foot below its
+    // fields, as the composer. What scrolls to the page's end needs only the
+    // one above, as Slint takes the keyboard off a scroll view's room itself.
+    in property <length> keyboard-inset;
 
     out property <bool> available: root.platform != "";
     out property <bool> controls-visible: root.available && root.integrated && !root.full-screen;

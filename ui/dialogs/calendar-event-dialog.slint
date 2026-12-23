@@ -10,6 +10,7 @@ import { TypeScale } from "../typography.slint";
 import { CalendarEditorExtras, CalendarEditorForm } from "../components/calendar-editor-extras.slint";
 import { CalendarDescription, CalendarDescriptionLinkEditor } from "../components/calendar-description.slint";
 import { ComposerContactMenu } from "../components/composer-contact-menu.slint";
+import { DialogArea } from "../components/window-backdrop.slint";
 import { DialogSurface, FormTitle, Icons } from "../look.slint";
 import { FormAnswers } from "../look-parts.slint";
 
@@ -315,6 +316,15 @@ export component CalendarEventDialog inherits FocusScope {
     changed question-open => {
         if root.calendar_editor_open && !root.question-open { tab-start.focus(); }
     }
+    // Where they open on a phone. The window dims around it while one is open.
+    out property <DialogArea> dialog-area: {
+        open: root.question-open || CalendarDescription.link-editor-open,
+        form: CalendarDescription.link-editor-open,
+        x: root.absolute-position.x,
+        y: root.absolute-position.y,
+        width: root.width,
+        height: root.height,
+    };
     key-pressed(event) => {
         if event.text == Key.Escape
             && !event.modifiers.control && !event.modifiers.alt

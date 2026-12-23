@@ -40,6 +40,7 @@ import { SnoozeUi } from "../dialogs/when-dialog.slint";
 import { PopupMenu } from "../components/popup-menu.slint";
 import { Icons, ListRowSurface, PressSurface } from "../look.slint";
 import { ListHeadSlot } from "../look-parts.slint";
+import { WindowChrome } from "../window-chrome.slint";
 
 // A chip on a message-list row that acts on what it shows instead of
 // opening the message. Other buttons act on the row, as anywhere else on it.
@@ -518,6 +519,9 @@ export component MailListPane inherits FocusScope {
     // How much of the list's bottom the navigation covers now, as it slides.
     // The edge fade goes down to it.
     in property <length> navigation-cover: 0px;
+    // The compose button and the scrollbar also stay above the system's own
+    // bar, which the list runs on under.
+    private property <length> end-cover: max(root.navigation-cover, WindowChrome.end-inset);
     in-out property <bool> mail_sidebar_collapsed: false;
     in property <color> accent;
     in property <color> accent-soft;
@@ -2437,7 +2441,7 @@ export component MailListPane inherits FocusScope {
                             visible: root.bars-overlay;
                             x: mail-list-scroll.x + mail-list-scroll.width - root.row-inset - self.width;
                             y: mail-list-scroll.y + root.list-top-cover;
-                            height: max(0px, mail-list-scroll.visible-height - root.list-top-cover - root.navigation-cover);
+                            height: max(0px, mail-list-scroll.visible-height - root.list-top-cover - root.end-cover);
                             list-content-height: mail-list-scroll.content-height;
                             list-visible-height: mail-list-scroll.visible-height;
                             content-y <=> mail-list-scroll.content-y;
@@ -2519,8 +2523,8 @@ export component MailListPane inherits FocusScope {
                             x: parent.width - self.width - 16px;
                             // Above the navigation, riding along as it slides,
                             // or at the end of one that floats.
-                            y: RailMetrics.compact-bar-floats ? parent.height - self.height - 16px
-                                : parent.height - self.height - 16px - root.navigation-cover;
+                            y: parent.height - self.height - 16px
+                                - (RailMetrics.compact-bar-floats && root.compact ? root.navigation-height - LayoutMetrics.compact-navigation-height : root.end-cover);
                             icon: Icons.compose-filled;
                             tooltip-text: @tr("New email");
                             accessible-id: "mail-compose-button";

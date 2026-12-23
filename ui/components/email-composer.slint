@@ -8,6 +8,7 @@ import { ComposerFromRow, ComposerHeader, ComposerRecipients, ComposerSubject } 
 import { ComposerAttachments, ComposerLimits, ComposerFooter, ComposerNotice, ComposerPhotos, ComposerToolbar, DiscardConfirmation, ImageAltEditor, ImageBar, ImageResizeFrame, LayoutBar, LayoutHtmlEditor, LinkEditor, TranslateEditor } from "composer-actions.slint";
 import { EmailTemplates } from "email-templates.slint";
 import { TypeScale } from "../typography.slint";
+import { MenuCommands } from "../shortcuts.slint";
 import { ConfirmationDialog } from "confirmation-dialog.slint";
 import { IconButton } from "controls.slint";
 import { ControlMetrics, LayoutMetrics, MotionSettings } from "../design-system.slint";
@@ -376,6 +377,27 @@ export component EmailComposer inherits Rectangle {
         body-input.focus();
     }
 
+    // One of the forms and pickers over the message is open, or a question.
+    // `step-back` closes each.
+    out property <bool> form-open: (root.templates-open && !root.compact) || root.link-editor-open
+        || root.translate-open || root.image-alt-open || root.layout-html-open
+        || root.font-picker-open || AccountMailPreferences.composer-sender-picker-open;
+    // The templates, which fill a phone's page, and with nothing over them.
+    out property <bool> templates-page: root.compact && root.templates-open;
+    out property <bool> page-open: root.templates-page && !templates-dialog.asks;
+    out property <bool> asks: root.form-open || root.templates-page || root.confirm-discard || root.send-check-open;
+    changed asks => { MenuCommands.composer-asks = root.asks; }
+    private property <int> menu-asked: MenuCommands.asked;
+    changed menu-asked => {
+        if MenuCommands.command == "format" {
+            root.apply-format(MenuCommands.argument);
+        } else if MenuCommands.command == "fonts" {
+            root.open-font-picker();
+        } else if MenuCommands.command == "send" && root.can-send {
+            root.submit(true);
+        }
+    }
+
     // Asks for the selected image's alt text.
     function edit-layout-html() {
         root.layout-selection-start = root.selection-start;
@@ -440,6 +462,15 @@ export component EmailComposer inherits Rectangle {
         } else {
             root.request-close();
         }
+    }
+
+    function open-font-picker() {
+        root.font-selection-start = root.selection-start;
+        root.font-selection-end = root.selection-end;
+        InstalledFonts.query = "";
+        InstalledFonts.current = root.active-family;
+        InstalledFonts.search("");
+        root.font-picker-open = true;
     }
 
     // Leaves the font picker without a font, back at the text it was for.

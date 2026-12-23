@@ -5,6 +5,13 @@ import { WindowDragArea } from "../window-chrome.slint";
 // coordinates.
 export struct DialogArea {
     open: bool,
+    // A form or a picker is open in it, not only a question, which a system
+    // may ask itself.
+    form: bool,
+    // It is a phone's whole page and nothing is open over it, so nothing
+    // around it is dimmed. `ground` is the color at the head of such a page.
+    page: bool,
+    ground: color,
     x: length,
     y: length,
     width: length,

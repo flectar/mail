@@ -1,7 +1,8 @@
 import { EmailLink, EmailRow, EmailTile, EmailReader, MailboxRole, MailProfileRow, SidebarRow, MailLabelRow, MailListEntry, MessageDetails, ThreadMessageRow } from "../models.slint";
 import { LayoutMetrics, MotionSettings, TabStripMetrics } from "../design-system.slint";
 import { MailSidebar } from "../components/sidebar.slint";
-import { WorkspacePaneResizeHandle } from "../components/workspace-layout.slint";
+import { DrawerMetrics, WorkspacePaneResizeHandle } from "../components/workspace-layout.slint";
+import { WindowChrome } from "../window-chrome.slint";
 import { MailListPane } from "mail-list-pane.slint";
 import { BoundReadingPane, ReaderUi } from "../reader-ui.slint";
 import { TabsUi } from "../components/workspace-navigation.slint";
@@ -102,7 +103,7 @@ export component MailView inherits FocusScope {
         x: reading-pane.absolute-position.x,
         y: reading-pane.absolute-position.y,
         width: reading-pane.width,
-        height: reading-pane.height,
+        height: reading-pane.height - WindowChrome.keyboard-inset,
     };
     // The list's offset, saved with the tab when it is left.
     private property <length> list-scroll-offset: -list-pane.scroll-y;
@@ -637,7 +638,7 @@ export component MailView inherits FocusScope {
                 visible: root.folders-open || self.x > -self.width - 11px;
                 x: root.folders-open ? 0px : -self.width - 12px;
                 y: 0px;
-                width: min(300px, parent.width - 48px);
+                width: DrawerMetrics.mail(parent.width);
                 height: parent.height;
                 z: 101;
                 opacity: root.folders-open ? 1 : 0.92;

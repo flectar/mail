@@ -77,7 +77,7 @@ export { InterfaceText } from "typography.slint";
 export { InstalledFonts } from "components/font-picker.slint";
 // What the build's look hands the Rust code, if anything (docs/design-system.md, Looks).
 export * from "look-host.slint";
-import { AppTheme, LayoutMetrics, MotionSettings, RailMetrics, SettingsMetrics, TabStripMetrics } from "design-system.slint";
+import { AppTheme, DialogMetrics, LayoutMetrics, MotionSettings, RailMetrics, SettingsMetrics, TabStripMetrics } from "design-system.slint";
 import { SwitcherSlot } from "look-parts.slint";
 import { PopupMenuSpace } from "components/popup-menu.slint";
 import { Button } from "components/button.slint";
@@ -94,7 +94,7 @@ export { TabsUi, TabRow } from "components/workspace-navigation.slint";
 export { ProfileMenu } from "components/profile-switcher.slint";
 import { TabsUi } from "components/workspace-navigation.slint";
 import { TabOverview } from "components/tab-overview.slint";
-import { WorkspaceFrame } from "components/workspace-layout.slint";
+import { DrawerMetrics, WorkspaceFrame } from "components/workspace-layout.slint";
 import { SidebarStyle } from "components/sidebar-row.slint";
 import { CalendarEventDialog } from "dialogs/calendar-event-dialog.slint";
 import { ComposeDialog } from "dialogs/compose-dialog.slint";
@@ -157,7 +157,7 @@ export { FileDay, FileWords } from "file-words.slint";
 import { FilesView, FilesUi } from "views/files-view.slint";
 import { ContactsView } from "views/contacts-view.slint";
 import { OnboardingView } from "views/onboarding-view.slint";
-import { DialogSurface, FormTitle, Icons } from "look.slint";
+import { CompactBarStrip, DialogSurface, FormTitle, Icons, SystemQuestion } from "look.slint";
 
 // Rust view-models call this global for the date vocabulary and status text
 // that must be materialized before it enters a Slint model. Keeping the
@@ -2104,13 +2104,31 @@ export component AppWindow inherits Window {
     private property <length> content-x: root.safe-area-insets.left;
     private property <length> content-y: root.safe-area-insets.top + (root.top-bar ? WindowChrome.band-height : 0px);
     private property <length> content-width: root.width - root.safe-area-insets.left - root.safe-area-insets.right;
-    private property <length> content-height: root.height - root.content-y - root.safe-area-insets.bottom;
-    // The questions, pickers and forms placed over the content area.
-    private property <bool> question-open: Unsubscribe.stage != ""
-        || BlockSender.stage != ""
+    // The pages run on to the end of the screen, under the system's own bar
+    // there (WindowChrome.end-inset). The dialogs over them end above it, and
+    // above the on-screen keyboard while it's open.
+    private property <length> content-height: root.height - root.content-y - root.keyboard-inset;
+    private property <length> end-inset: root.safe-area-insets.bottom;
+    changed end-inset => { root.sync-window-chrome(); }
+    // A keyboard that floats over a tablet's page takes no room from it, as
+    // UIKit's layout guide for the keyboard has it. iOS moves the keyboard's
+    // place as it opens and closes, and Android changes its height.
+    private property <length> keyboard-height: root.virtual-keyboard-size.width < root.width - 1px ? 0px
+        : Platform.os == OperatingSystemType.ios ? root.height - root.virtual-keyboard-position.y
+        : root.virtual-keyboard-size.height;
+    // What it takes from a page. A field without any room to show loses the
+    // cursor, so a row, a line of text and a bar stay on a small phone held
+    // sideways. With a hardware keyboard attached, Android's own on-screen
+    // keyboard can report the whole window as its place while it shows
+    // nothing. Then the page stays as it is.
+    private property <length> keyboard-inset: max(root.end-inset,
+        root.keyboard-height > root.height - root.content-y - 44px ? 0px
+        : min(root.keyboard-height, root.height - root.content-y - 144px));
+    changed keyboard-inset => { root.sync-window-chrome(); }
+    // The questions placed over the content area, and the pickers and forms.
+    private property <bool> asking: BlockSender.stage == "confirm"
+        || LinkWarning.open
         || RemoteImages.choosing
-        || CompanyDirectory.account-id > 0
-        || ContactImport.stage != ""
         || root.trash-delete-open
         || root.send-trash-open
         || root.mark-all-read-open
@@ -2118,18 +2136,24 @@ export component AppWindow inherits Window {
         || WholeListUi.asking
         || AutoReplies.question-open
         || ExchangeSetup.question-open
+        || SavedSearchUi.stage == "delete"
+        || (root.folder-dialog-open && root.folder-dialog-mode == "delete");
+    private property <bool> form-open: Unsubscribe.stage != ""
+        || CompanyDirectory.account-id > 0
+        || ContactImport.stage != ""
         || AccountImport.open
         || MovePickerUi.open
         || WhenUi.open
-        || SavedSearchUi.stage != ""
-        || root.folder-dialog-open
+        || (SavedSearchUi.stage != "" && SavedSearchUi.stage != "delete")
+        || (root.folder-dialog-open && root.folder-dialog-mode != "delete")
         || root.welcome-join-shown;
+    private property <bool> question-open: root.asking || root.form-open;
     // The app opens the damaged database dialog by itself, so it waits for
     // the launch and for a dialog the user is in, a view's own included, and
     // shows as that one closes. A message or an event being written does not
     // hold it back: it may be the one that can't be saved.
     private property <bool> store-damage-shown: StoreDamage.open && root.startup_ready
-        && !root.question-open && !LinkWarning.open && !root.view-dialog.open;
+        && !root.question-open && !root.view-dialog.open;
     // The launch failure screen asks before the mail database starts over.
     private property <bool> startup-asks: false;
     private property <bool> startup-asks-to-start-over: root.startup-asks
@@ -2137,34 +2161,78 @@ export component AppWindow inherits Window {
     // Dialogs dim the whole window. A dialog's own scrim covers the part of
     // the window it opens over, and the backdrop dims the rest, the top bar,
     // the tabs and the rail included. The dialogs placed here cover the
-    // content area; on phones the composer, the event editor and the
-    // attachment preview are full pages instead.
-    private property <bool> window-dialog-open: root.question-open
-        || root.store-damage-shown
-        || root.startup-asks-to-start-over
+    // content area; on phones the composer, the event editor, the attachment
+    // preview and the import are full pages instead.
+    private property <bool> window-form-open: (root.form-open && !(root.compact-layout && AccountImport.open))
         || (!root.compact-layout && (ComposerUi.modal || root.calendar-editor-shown || MailAttachments.open));
-    // The views report where their own dialogs open. Only the view on screen
-    // counts, since a view that goes away can't take its report back.
+    private property <bool> window-dialog-open: root.window-form-open
+        || root.asking
+        || root.store-damage-shown
+        || root.startup-asks-to-start-over;
+    // The views report where their own dialogs open, and so do a phone's full
+    // pages. Only what is on screen counts, since a view that goes away can't
+    // take its report back.
+    private property <DialogArea> composer-dialog;
+    private property <DialogArea> event-dialog;
     private property <DialogArea> settings-dialog;
     private property <DialogArea> files-dialog;
     private property <DialogArea> calendar-dialog;
     private property <DialogArea> mail-dialog;
     private property <DialogArea> no-dialog;
-    private property <DialogArea> view-dialog: !root.has-mail ? root.no-dialog
+    private property <DialogArea> view-dialog: root.compact-layout && ComposerUi.open ? root.composer-dialog
+        : root.compact-layout && root.calendar-editor-shown ? root.event-dialog
+        : !root.has-mail ? root.no-dialog
         : root.active_view == "settings" ? root.settings-dialog
         : root.active_view == "files" ? root.files-dialog
         : root.active_view == "calendar" ? root.calendar-dialog
         : root.active_view == "mail" ? root.mail-dialog
         : root.no-dialog;
-    private property <DialogArea> dialog-area: root.window-dialog-open ? {
+    // A system that asks a question itself also dims the window itself. The app
+    // then dims it only around a form that is open under the question.
+    private property <bool> view-dims: root.view-dialog.open && !root.view-dialog.page
+        && (!SystemQuestion.open || root.view-dialog.form);
+    private property <DialogArea> dialog-area: (!SystemQuestion.open && root.window-dialog-open) || root.window-form-open ? {
         open: true,
         x: root.content-x,
         y: root.content-y,
         width: root.content-width,
         height: root.content-height,
-    } : root.view-dialog;
+    } : root.view-dims ? root.view-dialog : root.no-dialog;
     // Tab shortcuts wait while a dialog is open.
-    out property <bool> dialog-open: root.dialog-area.open;
+    out property <bool> dialog-open: root.window-dialog-open || root.question-open || root.view-dialog.open;
+    // A phone's page goes on behind the system's own bars: this is the color at
+    // its head, and in the wide layout the tab strip's. What the views show
+    // inside themselves they report as they do their dialogs.
+    private property <color> page-head: !root.compact-layout ? (root.top-bar ? root.tab-strip-bg : root.page-bg)
+        : AccountMailPreferences.reader-open ? root.surface
+        : AccountImport.open || MailAttachments.open ? DialogMetrics.page-ground
+        : root.view-dialog.ground.alpha > 0 ? root.view-dialog.ground
+        : ComposerUi.open ? root.surface-raised
+        : root.calendar-editor-shown ? DialogMetrics.page-ground
+        : !root.has-mail ? root.page-bg
+        : TabsUi.overview-open ? root.surface
+        : root.active_view == "settings" ? root.settings-ground
+        : (root.active_view == "mail" && root.mail-compact-page == "message")
+            || (root.active_view == "contacts" && root.contacts-detail-visible) ? root.surface-raised
+        : root.surface;
+    // The pages that lie over a view end above the system's bar at the end of
+    // the screen, and this is the ground they go on with there: a text's, a
+    // form's or that of the composer's foot.
+    private property <bool> form-page: AccountImport.open || MailAttachments.open || root.view-dialog.ground.alpha > 0
+        || (root.calendar-editor-shown && !ComposerUi.open);
+    private property <bool> page-over: AccountMailPreferences.reader-open || (root.compact-layout && (root.form-page || ComposerUi.open));
+    private property <color> page-foot: AccountMailPreferences.reader-open ? root.surface
+        : root.form-page ? DialogMetrics.page-ground : root.surface-raised;
+    // What the settings pages' own bar stands on.
+    private property <color> settings-ground: TabStripMetrics.layered ? transparent
+        : SettingsMetrics.sidebar-on-page ? root.surface-raised : root.sidebar-bg;
+    // A phone's drawer goes on behind those bars too, with what it dims.
+    private property <bool> settings-nav-open: false;
+    private property <bool> drawer-open: root.active_view == "mail" ? root.mail-folders-open
+        : root.active_view == "files" ? FilesUi.navigation-open
+        : root.active_view == "settings" ? root.settings-nav-open : false;
+    private property <length> drawer-width: root.active_view == "files" ? DrawerMetrics.files(root.content-width)
+        : root.active_view == "settings" ? DrawerMetrics.settings(root.content-width) : DrawerMetrics.mail(root.content-width);
     // Linux draws the whole frame, so it also provides the resize border and
     // window outline that the window manager would otherwise draw.
     private property <bool> client-frame: root.no-frame && !root.maximized && !root.full-screen;
@@ -2175,8 +2243,12 @@ export component AppWindow inherits Window {
         && !(root.active_view == "mail" && root.mail-compact-page == "message")
         && !(root.active_view == "mail" && root.mail-folders-open)
         && !(root.active_view == "contacts" && root.contacts-detail-visible)
+        && !(root.active_view == "calendar" && root.calendar-dialog.ground.alpha > 0)
         && !(root.active_view == "files" && (FilesUi.preview-open || FilesUi.navigation-open));
-    private property <length> compact-primary-nav-height: LayoutMetrics.compact-navigation-height;
+    // Its ground goes on under the system's bar, and one that floats goes a
+    // part of the way itself.
+    private property <length> compact-primary-nav-height: LayoutMetrics.compact-navigation-height
+        + max(0px, root.end-inset - RailMetrics.compact-bar-sinks);
     // The navigation slides away with the shown view's bars while the user
     // scrolls its list down, and comes back with them. This is the view
     // whose bars are away, if any.
@@ -2191,11 +2263,11 @@ export component AppWindow inherits Window {
         || (root.compact-primary-nav-visible && !MotionSettings.movement && root.compact-nav-opacity > 0)
         ? 0px : root.compact-primary-nav-height;
     animate compact-nav-drop { duration: 240ms; easing: spring(0); enabled: MotionSettings.movement; }
-    // How much of the window's bottom the navigation covers now.
+    // How much of the window's bottom the navigation covers now, as it slides.
     private property <length> compact-nav-cover: root.compact-layout
         ? root.compact-primary-nav-height - root.compact-nav-drop : 0px;
-    // How far a view's list keeps clear of the navigation below its last row.
-    private property <length> compact-nav-room: root.compact-layout ? root.compact-primary-nav-height : 0px;
+    // How far a view's list keeps clear of either below its last row.
+    private property <length> compact-nav-room: root.compact-layout ? root.compact-primary-nav-height : root.end-inset;
     function view-bars-hidden(view: string, hidden: bool) {
         if hidden {
             root.bars-hidden-view = view;
@@ -2332,6 +2404,12 @@ export component AppWindow inherits Window {
     private property <bool> settings-overlay: root.has-mail && root.settings-pages-shown
         && root.settings-overlay-report;
     private property <int> settings-back-presses;
+    // Whether Mail or the calendar has a dialog of its own open, the details of
+    // an event included, which it closes itself. On a phone the page of a message
+    // or an event being written lies over them.
+    private property <bool> view-overlay: root.view-dialog.open
+        && (root.active_view == "mail" || root.active_view == "calendar")
+        && !(root.compact-layout && (ComposerUi.open || root.calendar-editor-shown));
 
     // One step back through the app's screens: what Android's back and a
     // mouse's back button do. "" when there's nothing to go back to, and then
@@ -2360,9 +2438,10 @@ export component AppWindow inherits Window {
         if root.welcome-join-shown { return "welcome-join"; }
         // A question or a picker over the content closes as Escape closes
         // it, and keeps back from what lies beneath it.
-        if root.question-open || LinkWarning.open { return "question"; }
+        if root.question-open { return "question"; }
         // So does one over Settings, which the page closes itself.
         if root.settings-overlay { return "settings-overlay"; }
+        if root.view-overlay { return "view-dialog"; }
         // Sign-in settings over the welcome screen. Settings shows a copy of
         // its own.
         if !root.has-mail && root.oauth_setup_open { return "oauth-setup"; }
@@ -2421,6 +2500,8 @@ export component AppWindow inherits Window {
             DialogBack.presses += 1;
         } else if step == "settings-overlay" {
             root.settings-back-presses += 1;
+        } else if step == "view-dialog" {
+            DialogBack.view-presses += 1;
         } else if step == "oauth-setup" {
             // As Escape in the dialog, which waits while the keys save.
             if !root.oauth_settings_saving { root.oauth_setup_open = false; }
@@ -2519,6 +2600,8 @@ export component AppWindow inherits Window {
         WindowChrome.full-screen = root.full-screen;
         WindowChrome.compact = root.compact-layout;
         WindowChrome.top-bar = root.top-bar;
+        WindowChrome.end-inset = root.end-inset;
+        WindowChrome.keyboard-inset = root.keyboard-inset;
         AppTheme.top-bar = root.top-bar;
         TabsUi.enabled = root.tabs-on;
         TabsUi.compact = root.compact-layout;
@@ -2527,12 +2610,42 @@ export component AppWindow inherits Window {
         }
     }
 
-    // Seeds WindowChrome once; the handlers above keep it current. A child
-    // element runs this so AppWindow's own init stays free for tooling.
-    Rectangle {
-        width: 0px;
-        height: 0px;
+    // Behind everything else, so that a dialog dims it too. It also seeds
+    // WindowChrome once; the handlers above keep it current. A child element
+    // runs this so AppWindow's own init stays free for tooling.
+    CompactBarStrip {
+        x: 0px;
+        y: 0px;
+        width: parent.width;
+        // Beside the page as well, on a phone on its side.
+        height: root.compact-layout && root.content-width < root.width ? parent.height : root.safe-area-insets.top;
+        fill: root.page-head;
+        above-bars: root.compact-primary-nav-visible;
         init => { root.sync-window-chrome(); }
+    }
+
+    // The part of a phone's drawer behind the system's bars, with the motion of
+    // the drawer itself. The page covers the rest of it.
+    if root.compact-layout && root.has-mail && (root.safe-area-insets.top > 0px || root.content-width < root.width) : Rectangle {
+        Rectangle {
+            visible: root.drawer-open || self.opacity > 0;
+            background: root.active_view == "files" ? #00000060 : #00000055;
+            opacity: root.drawer-open ? 1 : 0;
+            animate opacity { duration: 180ms; easing: ease-out; enabled: MotionSettings.enabled; }
+        }
+        Rectangle {
+            visible: root.drawer-open || self.x > -root.drawer-width - 11px;
+            x: root.drawer-open ? 0px : -root.drawer-width - 12px;
+            width: root.content-x + root.drawer-width;
+            background: root.active_view == "settings" ? root.settings-ground : root.sidebar-bg;
+            opacity: root.drawer-open ? 1 : 0.92;
+            drop-shadow-blur: root.drawer-open ? 24px : 0px;
+            drop-shadow-offset-x: 6px;
+            drop-shadow-color: #00000035;
+            animate x { duration: 260ms; easing: spring(0.08); enabled: MotionSettings.movement; }
+            animate opacity { duration: 180ms; easing: ease-out; enabled: MotionSettings.enabled; }
+            animate drop-shadow-blur { duration: 180ms; easing: ease-out; enabled: MotionSettings.movement; }
+        }
     }
 
     // Toolbar rows sit above this band; wherever they have no interactive
@@ -2590,7 +2703,7 @@ export component AppWindow inherits Window {
         x: root.content-x;
         y: root.content-y;
         width: root.content-width;
-        height: root.content-height;
+        height: root.height - root.content-y;
         // The window's own ground shows beside the content of a look whose
         // rail stands on the window.
         background: RailMetrics.on-page ? RailMetrics.ground : root.page-bg;
@@ -2628,6 +2741,7 @@ export component AppWindow inherits Window {
                 : root.startup_ready && (root.active_view == "calendar" ? !root.calendar_sidebar_collapsed
                     : root.active_view == "contacts" ? !root.contacts_sidebar_collapsed
                     : root.active_view == "settings");
+            dimmed: root.view-dims && root.view-dialog.x <= root.content-x + LayoutMetrics.product-rail-width;
             mail-name: @tr("Mail");
             calendar-name: @tr("Calendar");
             files-name: @tr("Files");
@@ -3069,15 +3183,19 @@ export component AppWindow inherits Window {
             init => {
                 root.settings-dialog = self.dialog-area;
                 root.settings-overlay-report = self.overlay-shown;
+                root.settings-nav-open = false;
             }
             changed dialog-area => { root.settings-dialog = self.dialog-area; }
             changed overlay-shown => { root.settings-overlay-report = self.overlay-shown; }
             back-presses: root.settings-back-presses;
             compact: root.compact-layout;
+            compact-nav-open <=> root.settings-nav-open;
             x: 0px;
             y: 0px;
             width: parent.width;
-            height: parent.height;
+            // Its dialogs end above the system's bar, and its page goes on
+            // under it.
+            height: root.content-height;
             connected_accounts: root.connected_accounts;
             privacy-consent-withdrawable: root.privacy_consent_withdrawable;
             has_device_mail: root.has_device_mail;
@@ -3120,8 +3238,7 @@ export component AppWindow inherits Window {
             // The same sidebar as every workspace's, or the page's own
             // ground in a look whose list of pages stands on the page. Under
             // the strip a look's own layer may show there instead.
-            sidebar-bg: TabStripMetrics.layered ? transparent
-                : SettingsMetrics.sidebar-on-page ? root.surface-raised : root.sidebar-bg;
+            sidebar-bg: root.settings-ground;
             // Where a look's cards are boxes on the page, the two grounds change
             // places: the page is the plain surface and a card the raised one.
             surface: SettingsMetrics.boxed-cards ? root.surface-raised : root.surface;
@@ -3405,11 +3522,13 @@ export component AppWindow inherits Window {
         }
 
         if root.calendar-editor-shown : CalendarEventDialog {
+            init => { root.event-dialog = self.dialog-area; }
+            changed dialog-area => { root.event-dialog = self.dialog-area; }
             compact: root.compact-layout;
             x: 0px;
             y: 0px;
             width: parent.width;
-            height: parent.height;
+            height: root.content-height;
             accent: root.accent;
             border: root.border;
             border-subtle: root.border-subtle;
@@ -3441,7 +3560,7 @@ export component AppWindow inherits Window {
             // Above the phone's navigation, and above the compose button
             // where it shows.
             y: parent.height - self.height - 20px
-                - root.compact-nav-cover
+                - max(root.compact-nav-cover, root.keyboard-inset)
                 - (root.active_view == "mail" && (root.compact-layout || root.mail_sidebar_collapsed)
                     ? LayoutMetrics.touch-target + 12px : 0px);
             z: 9000;
@@ -3458,7 +3577,7 @@ export component AppWindow inherits Window {
             // Where a notice goes: above the phone's navigation, and above
             // the compose button where it shows.
             y: parent.height - self.height - 20px
-                - root.compact-nav-cover
+                - max(root.compact-nav-cover, root.keyboard-inset)
                 - (root.compact-layout || root.mail_sidebar_collapsed ? LayoutMetrics.touch-target + 12px : 0px);
             z: 9000;
         }
@@ -3507,7 +3626,8 @@ export component AppWindow inherits Window {
         }
 
         if ComposerUi.open : ComposeDialog {
-
+            init => { root.composer-dialog = self.dialog-area; }
+            changed dialog-area => { root.composer-dialog = self.dialog-area; }
             in property <int> back-request: root.compose-back-request;
             changed back-request => { if (self.back-request > 0) { self.back-requested(); } }
             compact: root.compact-layout;
@@ -3516,9 +3636,16 @@ export component AppWindow inherits Window {
             x: 0px;
             y: 0px;
             width: parent.width;
-            height: parent.height;
+            height: root.content-height;
         }
+    }
 
+    if root.page-over && root.keyboard-inset > 0px : Rectangle {
+        y: parent.height - self.height;
+        height: root.keyboard-inset;
+        background: root.page-foot;
+        // Nothing under it reacts.
+        TouchArea { }
     }
 
     if Unsubscribe.stage != "" : UnsubscribeDialog {
@@ -4252,9 +4379,9 @@ export component AppWindow inherits Window {
         }
     }
 
-    // Above the top bar and every dialog layer, below the action help and the
-    // window controls, which stay usable.
-    if root.dialog-open : WindowBackdrop {
+    // Above the top bar and every dialog layer, below the window controls,
+    // which stay usable, and the action help.
+    if root.dialog-area.open : WindowBackdrop {
         x: 0px;
         y: 0px;
         width: root.width;

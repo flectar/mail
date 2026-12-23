@@ -16,7 +16,7 @@ import { CalendarAgenda, CalendarAgendaFilter } from "calendar-agenda.slint";
 import { CalendarAgendaRow, CalendarAgendaFilterRow } from "../models.slint";
 import { ScrollFade } from "scroll-fade.slint";
 import { ActionTooltipLayer } from "tooltip-bubble.slint";
-import { WindowControlsClearance } from "../window-chrome.slint";
+import { WindowChrome, WindowControlsClearance } from "../window-chrome.slint";
 import { DialogArea } from "window-backdrop.slint";
 import { DialogBack } from "../dialog-back.slint";
 import { TabSwitcherButton } from "tab-overview.slint";
@@ -547,6 +547,9 @@ export component FunctionalCalendarView inherits Rectangle {
     in property <length> navigation-height: 0px;
     // How much of the view's bottom the navigation covers now, as it slides.
     in property <length> navigation-cover: 0px;
+    // The new event button and an event's details stay above it, and above
+    // the system's own bar.
+    private property <length> end-cover: max(root.navigation-cover, WindowChrome.end-inset);
     // Checking the calendars, after a pull.
     in property <bool> refreshing: false;
     callback refresh();
@@ -602,10 +605,13 @@ export component FunctionalCalendarView inherits Rectangle {
     // above the navigation. The window dims around it while one is open.
     out property <DialogArea> dialog-area: {
         open: root.detail-open || root.delete-confirmation-open,
+        form: root.detail-open && !root.compact,
+        page: root.compact && root.detail-open && !root.delete-confirmation-open,
+        ground: root.compact && root.detail-open ? root.accent-background : transparent,
         x: root.absolute-position.x,
         y: root.absolute-position.y,
         width: root.width,
-        height: root.height - root.navigation-cover,
+        height: root.height - root.end-cover,
     };
     private property <int> back-presses: DialogBack.view-presses;
     changed back-presses => {
@@ -747,7 +753,7 @@ export component FunctionalCalendarView inherits Rectangle {
     private property <length> strip-height: 3px + max(1, min(root.week-lanes, 3)) * root.strip-pitch;
     // Month cells stack bars under the day number, as many as fit. A week
     // with more keeps the last lane for "+N more".
-    private property <length> month-cell-height: (root.height - LayoutMetrics.desktop-mail-toolbar-height - 34px) / 6;
+    private property <length> month-cell-height: (root.height - LayoutMetrics.desktop-mail-toolbar-height - 34px - WindowChrome.end-inset) / 6;
     private property <length> month-bar-height: max(20px, month-line.preferred-height + 4px);
     private property <length> month-pitch: root.month-bar-height + 2px;
     private property <int> month-lane-room: max(1, floor((root.month-cell-height - 36px) / root.month-pitch));
@@ -968,7 +974,7 @@ export component FunctionalCalendarView inherits Rectangle {
                 width: parent.width;
                 height: parent.height - self.y;
                 content-width: self.visible-width;
-                content-height: 24 * root.hour-height;
+                content-height: 24 * root.hour-height + WindowChrome.end-inset;
                 horizontal-scrollbar-policy: always-off;
                 // Open on the morning, with the 08:00 label in full.
                 init => { self.content-y = -8 * root.hour-height + 12px; }
@@ -1183,7 +1189,7 @@ export component FunctionalCalendarView inherits Rectangle {
             accessible-label: compact-view-tabs.labels[0];
             y: 116px;
             width: parent.width;
-            height: max(0px, parent.height - 116px - root.navigation-cover);
+            height: max(0px, parent.height - 116px - root.end-cover);
             at-top: agenda-scroll.content-y >= -1px;
             refreshing: root.refreshing;
             refresh => { root.refresh(); }
@@ -1310,9 +1316,7 @@ export component FunctionalCalendarView inherits Rectangle {
         top-room: root.bars-room;
         bottom-room: root.navigation-height;
         top-cover: root.bars-overlay ? bars-scroll.bars-cover : 0px;
-        // Its fade and its scrollbar end above the navigation, or at the
-        // window's edge under one that floats.
-        bottom-cover: RailMetrics.compact-bar-floats ? 0px : root.navigation-cover;
+        bottom-cover: root.navigation-cover;
         init => { root.agenda-content-y = self.scroll-offset; }
         changed scroll-offset => { root.agenda-content-y = self.scroll-offset; }
         scrolled => { bars-scroll.user-scrolled(); }
@@ -1411,8 +1415,8 @@ export component FunctionalCalendarView inherits Rectangle {
         x: root.width - self.width - 16px;
         // Above the navigation, riding along as it slides, or at the end of
         // one that floats.
-        y: RailMetrics.compact-bar-floats ? root.height - self.height - 16px
-            : root.height - self.height - 16px - root.navigation-cover;
+        y: root.height - self.height - 16px
+            - (RailMetrics.compact-bar-floats && root.compact ? root.navigation-height - LayoutMetrics.compact-navigation-height : root.end-cover);
         icon: Icons.calendar-add-filled;
         tooltip-text: @tr("New event");
         accessible-id: "calendar-new-event";
@@ -1423,7 +1427,7 @@ export component FunctionalCalendarView inherits Rectangle {
         x: 0px;
         y: 0px;
         width: parent.width;
-        height: parent.height - root.navigation-cover;
+        height: parent.height - root.end-cover;
         open <=> root.detail-open;
         compact: root.compact;
         kind: root.detail-kind;
@@ -1477,7 +1481,7 @@ export component FunctionalCalendarView inherits Rectangle {
         z: 1000;
         y: 0px;
         width: parent.width;
-        height: parent.height - root.navigation-cover;
+        height: parent.height - root.end-cover;
         open <=> root.delete-confirmation-open;
         // One event of a repeating series goes alone, or with all the others.
         title: root.detail-repeats ? @tr("Delete a repeating event?") : @tr("Delete this event?");

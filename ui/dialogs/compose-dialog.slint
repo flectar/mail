@@ -4,6 +4,7 @@ import { BoundComposer, ComposerUi } from "../components/composer-ui.slint";
 import { ComposerText } from "../components/composer-fields.slint";
 import { ToolbarIconButton } from "../components/controls.slint";
 import { FocusVisibleScope } from "../components/focus-visible-scope.slint";
+import { DialogArea } from "../components/window-backdrop.slint";
 import { WindowChrome } from "../window-chrome.slint";
 import { Icons, PopoverSurface } from "../look.slint";
 
@@ -26,6 +27,19 @@ export component ComposeDialog inherits Rectangle {
     // Phones always show the whole composer.
     private property <bool> minimized: !root.compact && ComposerUi.minimized;
     private property <bool> maximized: !root.compact && ComposerUi.maximized;
+
+    // Where the composer's own dialogs open on a phone. The window dims around
+    // it while one is open.
+    out property <DialogArea> dialog-area: {
+        open: composer.asks,
+        form: composer.form-open,
+        page: composer.page-open,
+        ground: composer.templates-page ? AppTheme.surface-raised : transparent,
+        x: root.absolute-position.x,
+        y: root.absolute-position.y,
+        width: root.width,
+        height: root.height,
+    };
 
     // A window narrowed to a phone's layout shows the whole message, which
     // keeps its keys again.

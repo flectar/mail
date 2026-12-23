@@ -31,6 +31,14 @@ export component WorkspaceFrame inherits PageSurface {
     @children
 }
 
+// How wide a phone's drawers are in a page of this width. The window has them
+// go on behind the system's bars around the page (ui/app.slint).
+export global DrawerMetrics {
+    public pure function mail(page: length) -> length { return min(300px, page - 48px); }
+    public pure function files(page: length) -> length { return min(LayoutMetrics.sidebar-width + 40px, page - 24px); }
+    public pure function settings(page: length) -> length { return min(310px, page - 48px); }
+}
+
 // A vertical divider between panes. Under the tab strip it fades in from the
 // strip's border, so it doesn't run into the open foot of the active tab.
 export component PaneDivider inherits Rectangle {

@@ -8,7 +8,7 @@ import { FocusVisibleScope } from "focus-visible-scope.slint";
 import { TabRow, TabsUi, WorkspaceIcon } from "tabs-ui.slint";
 import { MailboxWords } from "../mailbox-words.slint";
 import { Icons } from "../look.slint";
-import { WindowControlsClearance } from "../window-chrome.slint";
+import { WindowChrome, WindowControlsClearance } from "../window-chrome.slint";
 
 // Opens the tab overview. The number of open tabs sits in a rounded square,
 // as in mobile browsers.
@@ -221,7 +221,7 @@ export component TabOverview inherits Rectangle {
         y: header.height;
         width: parent.width;
         height: parent.height - self.y;
-        content-height: TabCardMetrics.gap + ceil(root.count / root.columns) * root.row-height;
+        content-height: TabCardMetrics.gap + ceil(root.count / root.columns) * root.row-height + WindowChrome.end-inset;
         accessible-role: tab-list;
         accessible-label: @tr("Tabs");
         accessible-item-count: root.count;

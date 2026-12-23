@@ -63,7 +63,7 @@ import { RuntimeColorPicker, ThemeEditor } from "../components/theme-editor.slin
 import { InterfaceText, TypeScale } from "../typography.slint";
 import { FontPicker, InstalledFonts } from "../components/font-picker.slint";
 import { AppTheme, ControlMetrics, DialogMetrics, LayoutMetrics, LookSettings, MotionSettings, SettingsIconPalette, SettingsMetrics, ServiceIconPalette, SidebarMetrics, TabStripMetrics } from "../design-system.slint";
-import { CompactPageHeader, WorkspaceSidebarSurface } from "../components/workspace-layout.slint";
+import { CompactPageHeader, DrawerMetrics, WorkspaceSidebarSurface } from "../components/workspace-layout.slint";
 import { TabSwitcherButton } from "../components/tab-overview.slint";
 import { LocalMailUi } from "../local-mail.slint";
 import { Numbers } from "../numbers.slint";
@@ -740,7 +740,10 @@ export component SettingsDialog inherits Rectangle {
     in property <bool> has_device_mail: false;
     in property <bool> mail_export_running: false;
     in property <string> mail_export_status: "";
-    private property <bool> compact-nav-open: false;
+    // The list of pages is out, a phone's drawer.
+    in-out property <bool> compact-nav-open: false;
+    // The room below a page's last card.
+    private property <length> page-end: 32px + WindowChrome.end-inset;
     private property <bool> clear-contact-suggestions-confirming: false;
     private property <string> settings-search-query: "";
     private property <bool> profile-editor-open: false;
@@ -931,10 +934,10 @@ export component SettingsDialog inherits Rectangle {
     // Asked before every action's keys go back to the defaults.
     private property <bool> reset-shortcuts-confirmation: false;
 
-    // Whether one of the dialogs at the end of this page is open; keep it in
-    // step with them. They cover the whole page, and the window dims around
-    // it while one is open.
-    private property <bool> dialog-open: root.caldav_account_id > 0
+    // Whether one of the dialogs at the end of this page is open, a form or a
+    // picker, or a question; keep both in step with them. They cover the whole
+    // page, and the window dims around it while one is open.
+    private property <bool> form-open: root.caldav_account_id > 0
         || root.carddav_account_id > 0
         || root.account_form_open
         || root.profile-editor-open
@@ -963,7 +966,8 @@ export component SettingsDialog inherits Rectangle {
         || root.reset-shortcuts-confirmation
         || RemoteImages.clearing;
     out property <DialogArea> dialog-area: {
-        open: root.dialog-open,
+        open: root.form-open || root.asking,
+        form: root.form-open,
         x: root.absolute-position.x,
         y: root.absolute-position.y,
         width: root.width,
@@ -1872,12 +1876,7 @@ export component SettingsDialog inherits Rectangle {
     // A confirmation, a Sync dialog or the shortcut editor open over the
     // settings page. These close themselves on Back, the editor one step at
     // a time as Escape takes it.
-    private property <bool> question-open: root.delete_data_confirmation
-        || root.withdraw_privacy_confirmation
-        || root.delete_local_mail_confirmation
-        || root.delete_account_confirmation
-        || root.delete-profile-confirmation
-        || root.remove-calendar-confirmation
+    private property <bool> question-open: root.asking
         || SyncUi.recovery-words.length > 0
         || SyncUi.dialog != ""
         || root.shortcut-action != "";
@@ -2022,11 +2021,12 @@ export component SettingsDialog inherits Rectangle {
             x: 0px;
             y: 0px;
             width: parent.width;
-            height: parent.height;
-            // A look's own layer shows under the strip (TabStripMetrics.layered),
-            // around the cards of a page, which are on its content layer
-            // (TabStripMetrics.content).
-            background: TabStripMetrics.layered ? transparent : root.page-bg;
+            height: parent.height + WindowChrome.keyboard-inset;
+            // What a look has behind the workspaces shows in the sidebar
+            // (SidebarMetrics.see-through), and a layer of its own under the
+            // strip (TabStripMetrics.layered) around the cards of a page too,
+            // which are on its content layer (TabStripMetrics.content).
+            background: SidebarMetrics.see-through ? transparent : root.page-bg;
 
             HorizontalBox {
                 x: 0px;
@@ -2095,7 +2095,7 @@ export component SettingsDialog inherits Rectangle {
                             x: root.compact ? 16px : max(24px, (general-scroll.visible-width - 920px) / 2);
                             width: root.compact ? general-scroll.visible-width - 32px : min(920px, general-scroll.visible-width - 48px);
                             padding-top: root.compact ? LayoutMetrics.compact-header-height + 16px : 28px;
-                            padding-bottom: 32px;
+                            padding-bottom: root.page-end;
                             spacing: 12px;
 
                             SettingsPageTitle { label: @tr("General"); title-color: root.title-color; }
@@ -3193,7 +3193,7 @@ export component SettingsDialog inherits Rectangle {
                             x: root.compact ? 16px : max(24px, (contacts-settings-scroll.visible-width - 920px) / 2);
                             width: root.compact ? contacts-settings-scroll.visible-width - 32px : min(920px, contacts-settings-scroll.visible-width - 48px);
                             padding-top: root.compact ? LayoutMetrics.compact-header-height + 16px : 28px;
-                            padding-bottom: 32px;
+                            padding-bottom: root.page-end;
                             spacing: 14px;
 
                             SettingsPageTitle { label: @tr("Contacts"); title-color: root.title-color; }
@@ -3384,7 +3384,7 @@ export component SettingsDialog inherits Rectangle {
                             x: root.compact ? 16px : max(24px, (translation-settings-scroll.visible-width - 920px) / 2);
                             width: root.compact ? translation-settings-scroll.visible-width - 32px : min(920px, translation-settings-scroll.visible-width - 48px);
                             padding-top: root.compact ? LayoutMetrics.compact-header-height + 16px : 28px;
-                            padding-bottom: 32px;
+                            padding-bottom: root.page-end;
                             spacing: 14px;
                             alignment: start;
 
@@ -3415,7 +3415,7 @@ export component SettingsDialog inherits Rectangle {
                             x: root.compact ? 16px : max(24px, (ai-settings-scroll.visible-width - 920px) / 2);
                             width: root.compact ? ai-settings-scroll.visible-width - 32px : min(920px, ai-settings-scroll.visible-width - 48px);
                             padding-top: root.compact ? LayoutMetrics.compact-header-height + 16px : 28px;
-                            padding-bottom: 32px;
+                            padding-bottom: root.page-end;
                             spacing: 14px;
                             alignment: start;
 
@@ -3443,7 +3443,7 @@ export component SettingsDialog inherits Rectangle {
                             x: root.compact ? 16px : max(24px, (rules-settings-scroll.visible-width - 920px) / 2);
                             width: root.compact ? rules-settings-scroll.visible-width - 32px : min(920px, rules-settings-scroll.visible-width - 48px);
                             padding-top: root.compact ? LayoutMetrics.compact-header-height + 16px : 28px;
-                            padding-bottom: 32px;
+                            padding-bottom: root.page-end;
                             spacing: 14px;
                             alignment: start;
 
@@ -3686,7 +3686,7 @@ export component SettingsDialog inherits Rectangle {
                             x: root.compact ? 16px : max(24px, (accounts-scroll.visible-width - 920px) / 2);
                             width: root.compact ? accounts-scroll.visible-width - 32px : min(920px, accounts-scroll.visible-width - 48px);
                             padding-top: root.compact ? LayoutMetrics.compact-header-height + 16px : 28px;
-                            padding-bottom: 32px;
+                            padding-bottom: root.page-end;
                             spacing: 14px;
                             SettingsPageTitle { label: @tr("Accounts"); title-color: root.title-color; }
                             Text { height: max(root.compact ? 34px : 17px, self.preferred-height); text: @tr("Manage connected mailboxes and add providers. Drag an account to change its order everywhere."); color: root.secondary-text; font-size: TypeScale.secondary; wrap: word-wrap; }
@@ -4801,7 +4801,7 @@ export component SettingsDialog inherits Rectangle {
                             x: root.compact ? 16px : max(24px, (network-settings-scroll.visible-width - 920px) / 2);
                             width: root.compact ? network-settings-scroll.visible-width - 32px : min(920px, network-settings-scroll.visible-width - 48px);
                             padding-top: root.compact ? LayoutMetrics.compact-header-height + 16px : 28px;
-                            padding-bottom: 32px;
+                            padding-bottom: root.page-end;
                             spacing: 14px;
                             alignment: start;
 
@@ -4828,7 +4828,7 @@ export component SettingsDialog inherits Rectangle {
                             x: root.compact ? 16px : max(24px, (data-scroll.visible-width - 920px) / 2);
                             width: root.compact ? data-scroll.visible-width - 32px : min(920px, data-scroll.visible-width - 48px);
                             padding-top: root.compact ? LayoutMetrics.compact-header-height + 16px : 28px;
-                            padding-bottom: 32px;
+                            padding-bottom: root.page-end;
                             spacing: 10px;
 
                             SettingsPageTitle { label: @tr("Storage"); title-color: root.title-color; }
@@ -4921,7 +4921,7 @@ export component SettingsDialog inherits Rectangle {
                         width: parent.width; height: parent.height;
                         mouse-drag-pan-enabled: root.compact;
                         content-width: self.visible-width;
-                        VerticalBox { x: root.compact ? 16px : max(24px, (notifications-scroll.visible-width - 920px) / 2); width: root.compact ? notifications-scroll.visible-width - 32px : min(920px, notifications-scroll.visible-width - 48px); padding-top: root.compact ? LayoutMetrics.compact-header-height + 16px : 28px; padding-bottom: 32px; spacing: 10px;
+                        VerticalBox { x: root.compact ? 16px : max(24px, (notifications-scroll.visible-width - 920px) / 2); width: root.compact ? notifications-scroll.visible-width - 32px : min(920px, notifications-scroll.visible-width - 48px); padding-top: root.compact ? LayoutMetrics.compact-header-height + 16px : 28px; padding-bottom: root.page-end; spacing: 10px;
                             SettingsPageTitle { label: @tr("Notifications"); title-color: root.title-color; }
                             Text { height: max(20px, self.preferred-height); text: @tr("Choose how Flectar Mail gets your attention."); color: root.secondary-text; font-size: TypeScale.secondary; vertical-alignment: center; wrap: word-wrap; }
                             CardSurface {
@@ -5091,7 +5091,7 @@ export component SettingsDialog inherits Rectangle {
                         width: parent.width; height: parent.height;
                         mouse-drag-pan-enabled: root.compact;
                         content-width: self.visible-width;
-                        VerticalBox { x: root.compact ? 16px : max(24px, (shortcuts-scroll.visible-width - 920px) / 2); width: root.compact ? shortcuts-scroll.visible-width - 32px : min(920px, shortcuts-scroll.visible-width - 48px); padding-top: root.compact ? LayoutMetrics.compact-header-height + 16px : 28px; padding-bottom: 32px; spacing: 10px;
+                        VerticalBox { x: root.compact ? 16px : max(24px, (shortcuts-scroll.visible-width - 920px) / 2); width: root.compact ? shortcuts-scroll.visible-width - 32px : min(920px, shortcuts-scroll.visible-width - 48px); padding-top: root.compact ? LayoutMetrics.compact-header-height + 16px : 28px; padding-bottom: root.page-end; spacing: 10px;
                             SettingsPageTitle { label: @tr("Keyboard shortcuts"); title-color: root.title-color; }
                             Text { height: max(20px, self.preferred-height); text: @tr("Move through mail without leaving the keyboard.") + " " + @tr("Choose an action to change its keys."); color: root.secondary-text; font-size: TypeScale.secondary; vertical-alignment: center; wrap: word-wrap; }
                             // Shortcuts of one character can be turned off, as WCAG 2.1.4
@@ -5244,7 +5244,7 @@ export component SettingsDialog inherits Rectangle {
                             x: root.compact ? 16px : max(24px, (agents-scroll.visible-width - 920px) / 2);
                             width: root.compact ? agents-scroll.visible-width - 32px : min(920px, agents-scroll.visible-width - 48px);
                             padding-top: root.compact ? LayoutMetrics.compact-header-height + 16px : 28px;
-                            padding-bottom: 32px;
+                            padding-bottom: root.page-end;
                             spacing: 12px;
 
                             SettingsPageTitle { label: @tr("AI agents"); title-color: root.title-color; }
@@ -5272,7 +5272,7 @@ export component SettingsDialog inherits Rectangle {
                             x: root.compact ? 16px : max(24px, (services-scroll.visible-width - 920px) / 2);
                             width: root.compact ? services-scroll.visible-width - 32px : min(920px, services-scroll.visible-width - 48px);
                             padding-top: root.compact ? LayoutMetrics.compact-header-height + 16px : 28px;
-                            padding-bottom: 32px;
+                            padding-bottom: root.page-end;
                             spacing: 12px;
                             alignment: start;
 
@@ -5302,7 +5302,7 @@ export component SettingsDialog inherits Rectangle {
                             x: root.compact ? 16px : max(24px, (about-scroll.visible-width - 920px) / 2);
                             width: root.compact ? about-scroll.visible-width - 32px : min(920px, about-scroll.visible-width - 48px);
                             padding-top: root.compact ? LayoutMetrics.compact-header-height + 16px : 28px;
-                            padding-bottom: 32px;
+                            padding-bottom: root.page-end;
                             spacing: 14px;
 
                             SettingsPageTitle { label: @tr("About"); title-color: root.title-color; }
@@ -5615,7 +5615,7 @@ export component SettingsDialog inherits Rectangle {
                 visible: root.compact && (root.compact-nav-open || self.x > -self.width - 11px);
                 x: root.compact-nav-open ? 0px : -self.width - 12px;
                 y: 0px;
-                width: min(310px, parent.width - 48px);
+                width: DrawerMetrics.settings(parent.width);
                 height: parent.height;
                 z: 210;
                 background: root.sidebar-bg;
@@ -5629,7 +5629,7 @@ export component SettingsDialog inherits Rectangle {
                 VerticalBox {
                     padding-top: 18px;
                     padding-right: 12px;
-                    padding-bottom: 18px;
+                    padding-bottom: 18px + WindowChrome.end-inset;
                     padding-left: 12px;
                     spacing: SidebarStyle.row-gap;
                     SidebarSearch { query <=> root.settings-search-query; placeholder: @tr("Search settings"); clear-tooltip: @tr("Clear settings search"); muted-color: root.muted-text; edited(value) => { root.update-settings-search(value); } }

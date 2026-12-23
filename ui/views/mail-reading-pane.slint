@@ -1066,8 +1066,9 @@ export component MailReadingPane inherits FocusScope {
     private property <length> message-actions-height: root.toolbar-button + 2 * root.message-actions-padding
         + root.waiting-line-height;
     // The scroll content ends this far below the last card, so the card's
-    // border shows at the end while the viewport runs to the window edge.
-    private property <length> scroll-end-gap: root.compact ? 10px : 12px;
+    // border shows at the end while the viewport runs to the window edge, on a
+    // phone under the system's own bar.
+    private property <length> scroll-end-gap: (root.compact ? 10px : 12px) + WindowChrome.end-inset;
     // Header lines keep their 12px design and grow with the platform font.
     private property <length> thread-sender-height: max(23px, thread-sender-probe.preferred-height);
     private property <length> thread-detail-height: max(24px, thread-detail-probe.preferred-height);
@@ -1450,7 +1451,7 @@ export component MailReadingPane inherits FocusScope {
     // Where the bar sits in the pane, never above the top of the body.
     private property <length> sideways-scrollbar-y: max(
         root.accordion-scroll-y + root.heading-height + root.message-body-y + root.banner-offset,
-        min(email-surface.height - root.sideways-scrollbar-height,
+        min(email-surface.height - WindowChrome.end-inset - root.sideways-scrollbar-height,
             root.accordion-scroll-y + root.heading-height + root.message-body-y + root.rendered-email-height)
     );
     function sync-email-scroll() {
@@ -3421,7 +3422,7 @@ export component MailReadingPane inherits FocusScope {
                                         private property <length> body-origin-x: email-scroll.content-x + root.message-card-inset + root.message-card-border-width;
                                         private property <length> body-origin-y: -root.heading-cover + email-scroll.content-y + root.heading-height + root.message-body-y + root.banner-offset;
                                         private property <length> visible-top: 8px;
-                                        private property <length> visible-bottom: max(self.visible-top, parent.height - self.height - 8px);
+                                        private property <length> visible-bottom: max(self.visible-top, parent.height - WindowChrome.end-inset - self.height - 8px);
                                         private property <length> above-y: self.body-origin-y + EmailReader.selection-start.y * 1px - self.height - 8px;
                                         private property <length> below-y: self.body-origin-y + (EmailReader.selection-end.y + EmailReader.selection-end.height) * 1px + 48px;
                                         private property <length> center-x: self.body-origin-x + (EmailReader.selection-start.x + EmailReader.selection-end.x) * 0.5px;
@@ -3544,7 +3545,7 @@ export component MailReadingPane inherits FocusScope {
                                     private property <length> pointer-y: email-input.absolute-position.y + email-input.mouse-y - email-surface.absolute-position.y;
                                     private property <bool> beside-pointer: email-input.has-hover && self.pointer-y > parent.height - message-fade.fade-height;
                                     x: self.beside-pointer && self.pointer-x < parent.width / 2 ? parent.width - self.width - root.page-padding : root.page-padding;
-                                    y: parent.height - self.height - 4px;
+                                    y: parent.height - self.height - 4px - WindowChrome.end-inset;
                                     width: min(address.preferred-width + 16px, (self.beside-pointer ? parent.width / 2 : parent.width - root.page-padding) - root.page-padding);
                                     height: max(20px, address.preferred-height + 4px);
                                     background: root.surface-raised;
@@ -3606,7 +3607,7 @@ export component MailReadingPane inherits FocusScope {
                     x: 0px;
                     y: 0px;
                     width: parent.width;
-                    height: parent.height;
+                    height: parent.height - WindowChrome.keyboard-inset;
                     background: AppTheme.scrim;
 
                     TouchArea {
@@ -3715,7 +3716,7 @@ export component MailReadingPane inherits FocusScope {
                     x: 0px;
                     y: 0px;
                     width: root.width;
-                    height: root.height;
+                    height: root.height - WindowChrome.keyboard-inset;
                     accent: root.accent;
                     accent-soft: root.accent-soft;
                     border: root.border;

@@ -107,6 +107,9 @@ export component ContactsView inherits Rectangle {
     // How much of the list's bottom the navigation covers now, as it slides.
     // The new contact button and the edge fade stay above it.
     in property <length> navigation-cover: 0px;
+    // The new contact button and the scrollbar also stay above the system's
+    // own bar, which the list runs on under.
+    private property <length> end-cover: max(root.navigation-cover, WindowChrome.end-inset);
     // Reloading the contacts and checking the address books, after a pull.
     in property <bool> refreshing: false;
     // The bars above the list have slid away, and the window's navigation
@@ -598,7 +601,7 @@ export component ContactsView inherits Rectangle {
                         visible: root.bars-overlay;
                         x: contact-list.x + contact-list.width - self.width;
                         y: contact-list.y + root.list-top-cover;
-                        height: max(0px, contact-list.visible-height - root.list-top-cover - root.navigation-cover);
+                        height: max(0px, contact-list.visible-height - root.list-top-cover - root.end-cover);
                         list-content-height: contact-list.content-height;
                         list-visible-height: contact-list.visible-height;
                         content-y <=> contact-list.content-y;
@@ -664,8 +667,8 @@ export component ContactsView inherits Rectangle {
                         x: parent.width - self.width - 16px;
                         // Above the navigation, riding along as it slides, or
                         // at the end of one that floats.
-                        y: RailMetrics.compact-bar-floats ? parent.height - self.height - 16px
-                            : parent.height - self.height - 16px - root.navigation-cover;
+                        y: parent.height - self.height - 16px
+                            - (RailMetrics.compact-bar-floats && root.compact ? root.navigation-height - LayoutMetrics.compact-navigation-height : root.end-cover);
                         icon: Icons.person-add-filled;
                         tooltip-text: @tr("New contact");
                         accessible-id: "contacts-new-button";
@@ -803,7 +806,7 @@ export component ContactsView inherits Rectangle {
                         height: self.preferred-height;
                         padding-top: 22px;
                         padding-right: root.compact ? 16px : 28px;
-                        padding-bottom: 28px;
+                        padding-bottom: 28px + WindowChrome.end-inset;
                         padding-left: root.compact ? 16px : 28px;
                         spacing: 7px;
 

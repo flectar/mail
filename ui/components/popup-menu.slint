@@ -3,7 +3,6 @@ import { AppTheme, ControlMetrics, MenuMetrics } from "../design-system.slint";
 import { TypeScale } from "../typography.slint";
 import { Icons, MenuLine, MenuRowFace, PopoverSurface, SystemMenu } from "../look.slint";
 import { MenuPlace, PopupMenuEntry } from "menu-entry.slint";
-import { MenuPlace, PopupMenuEntry } from "menu-entry.slint";
 export { PopupMenuEntry }
 
 // The window's size, which each window keeps here, so that a menu with no
@@ -108,9 +107,9 @@ component PopupMenuRow {
         visible: root.shown;
 
         content := HorizontalLayout {
-            padding-left: root.check-column ? 56px : root.leading ? 32px : 8px;
-            padding-right: 16px;
-            spacing: 24px;
+            padding-left: root.title-x;
+            padding-right: MenuMetrics.end-inset;
+            spacing: MenuMetrics.gap;
 
             Text {
                 horizontal-stretch: 1;

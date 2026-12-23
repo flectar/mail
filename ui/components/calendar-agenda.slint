@@ -10,6 +10,7 @@ import { ScrollFade } from "scroll-fade.slint";
 import { Badge } from "badge.slint";
 import { ListScrollbar } from "hide-on-scroll.slint";
 import { Icons, PressSurface } from "../look.slint";
+import { WindowChrome } from "../window-chrome.slint";
 
 export global CalendarAgendaStyle {
     public pure function color(index: int) -> color {
@@ -324,7 +325,7 @@ export component CalendarAgenda inherits Rectangle {
         visible: root.overlaid;
         x: parent.width - self.width;
         y: root.top-cover;
-        height: max(0px, parent.height - root.top-cover - root.bottom-cover);
+        height: max(0px, parent.height - root.top-cover - max(root.bottom-cover, WindowChrome.end-inset));
         list-content-height: agenda-list.content-height;
         list-visible-height: agenda-list.visible-height;
         content-y <=> root.scroll-y;
