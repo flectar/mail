@@ -4362,18 +4362,11 @@ pub(super) fn scoped_search_query(query: &str, view: View) -> String {
     if names_folder_positively(&parsed) {
         return trimmed.to_owned();
     }
-    if parsed.expression.is_some() {
-        format!("in:{role} ({trimmed})")
-    } else {
-        format!("in:{role} {trimmed}")
-    }
+    format!("in:{role} ({trimmed})")
 }
 
 pub(super) fn scoped_search_query_for_scope(query: &str, scope: Scope) -> String {
-    let view = match scope {
-        Scope::Unified(mailbox) => standard_mailbox_view(mailbox),
-        _ => return query.trim().to_owned(),
-    };
+    let view = resolve_scope(scope, &[], &[]).view;
     scoped_search_query(query, view)
 }
 
@@ -7555,23 +7548,59 @@ mod account_removal_snapshot_tests {
 
     #[test]
     fn search_query_is_scoped_to_trash_or_spam_view() {
-        assert_eq!(scoped_search_query("invoice", View::Trash), "in:trash invoice");
-        assert_eq!(scoped_search_query("  invoice ", View::Spam), "in:spam invoice");
+        assert_eq!(
+            scoped_search_query("invoice", View::Trash),
+            "in:trash (invoice)"
+        );
+        assert_eq!(
+            scoped_search_query("  invoice ", View::Spam),
+            "in:spam (invoice)"
+        );
         assert_eq!(scoped_search_query("invoice", View::Inbox), "invoice");
         assert_eq!(scoped_search_query("  ", View::Trash), "");
         assert_eq!(
             scoped_search_query("invoice OR receipt", View::Trash),
             "in:trash (invoice OR receipt)"
         );
-        assert_eq!(scoped_search_query("in:anywhere invoice", View::Trash), "in:anywhere invoice");
-        assert_eq!(scoped_search_query("in:inbox invoice", View::Spam), "in:inbox invoice");
+        assert_eq!(
+            scoped_search_query("OR invoice", View::Trash),
+            "in:trash (OR invoice)"
+        );
+        assert_eq!(
+            scoped_search_query("in:anywhere invoice", View::Trash),
+            "in:anywhere invoice"
+        );
+        assert_eq!(
+            scoped_search_query("in:inbox invoice", View::Spam),
+            "in:inbox invoice"
+        );
         assert_eq!(
             scoped_search_query("-in:inbox invoice", View::Trash),
             "in:trash (-in:inbox invoice)"
         );
         assert_eq!(
             scoped_search_query_for_scope("invoice", Scope::Unified(StandardMailbox::Trash)),
-            "in:trash invoice"
+            "in:trash (invoice)"
+        );
+        assert_eq!(
+            scoped_search_query_for_scope(
+                "invoice",
+                Scope::Account {
+                    account_id: 1,
+                    mailbox: StandardMailbox::Trash,
+                },
+            ),
+            "in:trash (invoice)"
+        );
+        assert_eq!(
+            scoped_search_query_for_scope(
+                "invoice",
+                Scope::Account {
+                    account_id: 1,
+                    mailbox: StandardMailbox::Spam,
+                },
+            ),
+            "in:spam (invoice)"
         );
     }
 }
