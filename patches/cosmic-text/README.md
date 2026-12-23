@@ -4,7 +4,8 @@ The composer uses the [published 0.19.0 library](https://docs.rs/crate/cosmic-te
 revision `c24886c2471e5606587c46090cd25dbbf209186b`. [upstream.json](upstream.json)
 pins the archive checksum. The source subset contains `src`, the manifests,
 the upstream revision, README and both license texts. Patch 0001 omits the
-test and benchmark targets that rely on the upstream fixtures and fonts.
+test and benchmark targets that rely on the upstream fixtures and fonts,
+along with their development dependencies.
 
 ## Reproducing the limitation
 
