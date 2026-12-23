@@ -641,7 +641,16 @@ export component FilesView inherits Rectangle {
                         press-x: hit.pressed-x;
                         press-y: hit.pressed-y;
                         y: index == 0 ? root.bars-room : 0px;
-                        x: LayoutMetrics.list-row-inset; width: max(0px, file-list.visible-width - 2 * LayoutMetrics.list-row-inset); height: 82px; border-radius: LayoutMetrics.small-radius; background: FilesUi.selected == index ? AppTheme.accent-soft : hit.has-hover ? (TabStripMetrics.layered ? AppTheme.muted-control-bg : AppTheme.sidebar-tint) : transparent;
+                        x: LayoutMetrics.list-row-inset; width: max(0px, file-list.visible-width - 2 * LayoutMetrics.list-row-inset); height: 82px; border-radius: MailListMetrics.round-rows ? LayoutMetrics.container-radius : LayoutMetrics.small-radius;
+                        // A look can fill the chosen row with the accent, as the mail list's,
+                        // and gives the inks of what stands on it.
+                        background: (MailListMetrics.opened-row-stays || !root.compact) && FilesUi.selected == index
+                                ? (MailListMetrics.accent-selection && !root.compact ? MailListMetrics.selected-fill : AppTheme.selected-file)
+                            : hit.has-hover ? (TabStripMetrics.layered ? AppTheme.muted-control-bg : AppTheme.sidebar-tint) : transparent;
+                        // A contrast theme has no fill of its own for the row the
+                        // pointer is on, so that has an outline.
+                        border-width: ControlMetrics.contrast && hit.has-hover ? 2px : 0px;
+                        border-color: AppTheme.accent;
                         HorizontalBox {
                             padding: 12px; spacing: 12px;
                             Image { width: 24px; height: 24px; source: row.directory ? Icons.file-directory : row.attachment ? Icons.paperclip : Icons.file; colorize: MailListMetrics.accent-selection && !root.compact && FilesUi.selected == index ? MailListMetrics.selected-ink : row.directory ? AppTheme.accent : AppTheme.secondary; }
