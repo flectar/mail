@@ -118,7 +118,7 @@ slint::slint! {
             y: 100px;
             width: 200px;
             height: 200px;
-            close-policy: no-auto-close;
+            close-policy: close-on-click-outside;
 
             Flickable {
                 content-height: 9000px;
@@ -1249,6 +1249,7 @@ fn a_finger_that_is_left_over_flicks_as_far_as_one_alone() {
     assert_eq!(log.take(), [""; 0]);
 }
 
+/// Its press would close the popup as well.
 #[test]
 fn a_finger_that_is_left_over_scrolls_nothing_behind_a_popup() {
     let (screen, ui, _log) = scrolling();
@@ -1266,6 +1267,9 @@ fn a_finger_that_is_left_over_scrolls_nothing_behind_a_popup() {
         screen.touch_by(1, (x, 190.0), TouchPhase::Ended);
         assert_eq!(ui.get_down(), 0.0);
     }
+    let before = ui.get_popup_down();
+    screen.drag((250.0, 250.0), (0.0, -60.0), 4);
+    assert!(ui.get_popup_down() < before, "it is still open");
 }
 
 /// Nor does it put the caret into a text field or scroll what is behind it.
