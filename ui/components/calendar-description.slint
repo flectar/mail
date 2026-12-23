@@ -183,7 +183,8 @@ export component CalendarDescriptionEditor inherits VerticalLayout {
                 height: max(scroll.visible-height,CalendarDescription.content-height * 1px);
                 text <=> CalendarDescription.text;
                 color: transparent;
-                selection-background-color: transparent;
+                // Unseen, but Android's cursor handles take its color.
+                selection-background-color: AppTheme.text-selection.with-alpha(0);
                 selection-foreground-color: transparent;
                 text-cursor-width: 0px;
                 font-size: TypeScale.body;

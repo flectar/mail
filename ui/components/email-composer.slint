@@ -11,7 +11,7 @@ import { TypeScale } from "../typography.slint";
 import { MenuCommands } from "../shortcuts.slint";
 import { ConfirmationDialog } from "confirmation-dialog.slint";
 import { IconButton } from "controls.slint";
-import { ControlMetrics, LayoutMetrics, MotionSettings } from "../design-system.slint";
+import { AppTheme, ControlMetrics, LayoutMetrics, MotionSettings } from "../design-system.slint";
 import { PopupMenu, PopupMenuEntry } from "popup-menu.slint";
 import { Icons } from "../look.slint";
 
@@ -865,7 +865,8 @@ export component EmailComposer inherits Rectangle {
                     text <=> root.body;
                     accessible-label: body-scroll.body-hint;
                     color: transparent;
-                    selection-background-color: transparent;
+                    // Unseen, but Android's cursor handles take its color.
+                    selection-background-color: AppTheme.text-selection.with-alpha(0);
                     selection-foreground-color: transparent;
                     font-size: TypeScale.body-large;
                     text-cursor-width: 0px;
