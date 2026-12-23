@@ -55,8 +55,7 @@ pub(super) struct Composers {
     quote_poll_pending: Cell<bool>,
     /// Files dropped on the main window with no message open there, for the
     /// new one they start. They arrive one at a time.
-    #[cfg(desktop)]
-    dropped: RefCell<Vec<PathBuf>>,
+    dropped: RefCell<Vec<documents::ImportedDocument>>,
 }
 
 /// An original moved into the message's text by Edit.
@@ -109,8 +108,7 @@ pub(super) struct ComposeSession {
     send_action: Cell<Option<i64>>,
     picking: Cell<bool>,
     /// Files dropped on the message, which go in together once the drop ends.
-    #[cfg(desktop)]
-    dropped: RefCell<Vec<PathBuf>>,
+    dropped: RefCell<Vec<documents::ImportedDocument>>,
     /// The signature block this composer inserted, while the user has not
     /// edited it, and the signatures of its sending account.
     signature: RefCell<Option<String>>,
@@ -306,7 +304,6 @@ pub(super) fn install(
         sessions: RefCell::default(),
         quote_wake: UiWake::new(app.as_weak(), |app| app.invoke_refresh_composer_quotes()),
         quote_poll_pending: Cell::new(false),
-        #[cfg(desktop)]
         dropped: RefCell::default(),
     });
     COMPOSERS.with(|slot| *slot.borrow_mut() = Some(Rc::clone(&composers)));
@@ -434,7 +431,6 @@ pub(super) fn edit_signature(app: &AppWindow, account_id: i64, signature: Option
 
 /// Files dragged over the main window, for its open message to show where
 /// they'll go, or the window when they'd start a new one.
-#[cfg(desktop)]
 pub(super) fn files_hovered(hovering: bool) {
     with_composers(|composers| match composers.in_app() {
         Some(session) => {
@@ -452,9 +448,38 @@ pub(super) fn files_hovered(hovering: bool) {
 /// new one.
 #[cfg(desktop)]
 pub(super) fn file_dropped(path: PathBuf) {
+    dropped(documents::ImportedDocument::source(path));
+}
+
+fn dropped(file: documents::ImportedDocument) {
     with_composers(|composers| match composers.in_app() {
-        Some(session) => session.file_dropped(path),
-        None => composers.dropped_for_new_message(path),
+        Some(session) => session.file_dropped(file),
+        None => composers.dropped_for_new_message(file),
+    });
+}
+
+/// Files another app drags over the window, or away from it, as a host
+/// reports them from its own thread.
+pub fn drag_files_hovered(hovering: bool) {
+    let _ = slint::invoke_from_event_loop(move || files_hovered(hovering));
+}
+
+/// Files another app dropped on the window, which the host copied for the app
+/// first, from the host's thread. They go where a desktop's dropped files go,
+/// and each copy is released when the message no longer needs it.
+pub fn files_dropped(files: Vec<documents::ImportedDocument>) {
+    let _ = slint::invoke_from_event_loop(move || {
+        for file in files {
+            dropped(file);
+        }
+    });
+}
+
+/// Files another app dropped that the host couldn't copy, and why, from the
+/// host's thread.
+pub fn files_drop_failed(error: String) {
+    let _ = slint::invoke_from_event_loop(move || {
+        with_composers(|composers| composers.drop_failed(error));
     });
 }
 
@@ -956,7 +981,6 @@ impl Composers {
             edited_quote: RefCell::default(),
             send_action: Cell::new(None),
             picking: Cell::new(false),
-            #[cfg(desktop)]
             dropped: RefCell::default(),
             signature: RefCell::default(),
             signatures: RefCell::default(),
@@ -1115,7 +1139,6 @@ impl Composers {
 
     /// Shows over the main window that files dropped there start a new
     /// message, while one could.
-    #[cfg(desktop)]
     fn new_message_hint(&self, hovering: bool) {
         let Some(app) = self.app.upgrade() else {
             return;
@@ -1127,10 +1150,9 @@ impl Composers {
     /// A file dropped on the main window with no message open there. The
     /// others of the same drop follow at once, and they start one new
     /// message together.
-    #[cfg(desktop)]
-    fn dropped_for_new_message(self: &Rc<Self>, path: PathBuf) {
+    fn dropped_for_new_message(self: &Rc<Self>, file: documents::ImportedDocument) {
         let mut dropped = self.dropped.borrow_mut();
-        dropped.push(path);
+        dropped.push(file);
         if dropped.len() > 1 {
             return;
         }
@@ -1142,19 +1164,29 @@ impl Composers {
         });
     }
 
-    #[cfg(desktop)]
     fn start_with_dropped(self: &Rc<Self>) {
-        let paths = std::mem::take(&mut *self.dropped.borrow_mut());
+        let files = std::mem::take(&mut *self.dropped.borrow_mut());
         let Some(app) = self.app.upgrade() else {
             return;
         };
         // No event ends the hover once files are dropped.
         app.set_drop_starts_message(false);
-        if paths.is_empty() {
+        if files.is_empty() {
             return;
         }
         if let Some(session) = self.open_new(&app, "") {
-            session.place_files(paths);
+            session.place_files(files);
+        }
+    }
+
+    /// Says why files another app dropped didn't arrive: in the open message,
+    /// as the file picker does, or at the foot of the window.
+    fn drop_failed(&self, error: String) {
+        let message = UiMessage::detail("Could not add attachments: {}", error);
+        if let Some(host) = self.in_app().and_then(|session| session.host()) {
+            host.ui().set_notice(message, true);
+        } else if let Some(app) = self.app.upgrade() {
+            crate::undo::warn(&app, message);
         }
     }
 
@@ -2133,7 +2165,7 @@ impl ComposeSession {
                 }
                 WindowEvent::DroppedFile(path) => {
                     if let Some(session) = session.upgrade() {
-                        session.file_dropped(path.clone());
+                        session.file_dropped(documents::ImportedDocument::source(path.clone()));
                     }
                 }
                 _ => {}
@@ -3833,7 +3865,6 @@ impl ComposeSession {
 
     /// Files dragged over the message's window show where they'll go, until they're dropped
     /// or taken away.
-    #[cfg(desktop)]
     fn files_hovered(&self, hovering: bool) {
         if let Some(host) = self.host() {
             let ui = host.ui();
@@ -3842,10 +3873,9 @@ impl ComposeSession {
     }
 
     /// A file dropped on the message. Several come one after another, and go in together.
-    #[cfg(desktop)]
-    fn file_dropped(self: &Rc<Self>, path: PathBuf) {
+    fn file_dropped(self: &Rc<Self>, file: documents::ImportedDocument) {
         let mut dropped = self.dropped.borrow_mut();
-        dropped.push(path);
+        dropped.push(file);
         if dropped.len() > 1 {
             return;
         }
@@ -3857,16 +3887,14 @@ impl ComposeSession {
         });
     }
 
-    #[cfg(desktop)]
     fn place_dropped_files(self: &Rc<Self>) {
-        let paths = std::mem::take(&mut *self.dropped.borrow_mut());
-        self.place_files(paths);
+        let files = std::mem::take(&mut *self.dropped.borrow_mut());
+        self.place_files(files);
     }
 
     /// Puts dropped pictures in the text at the caret, as pasting does, and attaches the
     /// other files.
-    #[cfg(desktop)]
-    fn place_files(self: &Rc<Self>, paths: Vec<PathBuf>) {
+    fn place_files(self: &Rc<Self>, files: Vec<documents::ImportedDocument>) {
         let Some(host) = self.host() else {
             return;
         };
@@ -3876,10 +3904,10 @@ impl ComposeSession {
             return;
         }
         let mut attachments = Vec::new();
-        for path in paths {
+        for file in files {
             // Plain text holds no pictures, so they're attached.
-            let image = (is_image_name(&path) && !self.plain_text.get())
-                .then(|| read_image_file(&path, self.remaining_image_budget()))
+            let image = (is_image_name(file.path()) && !self.plain_text.get())
+                .then(|| read_image_file(file.path(), self.remaining_image_budget()))
                 .flatten()
                 .and_then(|bytes| crate::rich_compose::InlineImage::from_file_bytes(bytes, ""));
             match image {
@@ -3889,11 +3917,9 @@ impl ComposeSession {
                     }
                 }
                 None => attachments.push(NewAttachment {
-                    filename: path
-                        .file_name()
-                        .map(|name| name.to_string_lossy().into_owned()),
-                    path,
-                    import: None,
+                    path: file.path().to_path_buf(),
+                    filename: file.name(),
+                    import: Some(file),
                 }),
             }
         }
@@ -5244,7 +5270,6 @@ fn attachments_notice(added: usize, skipped: usize) -> (UiMessage, bool) {
 }
 
 /// Whether a file's name says it's a picture the text can show.
-#[cfg(desktop)]
 fn is_image_name(path: &std::path::Path) -> bool {
     path.extension()
         .and_then(|extension| extension.to_str())
@@ -6040,6 +6065,64 @@ mod tests {
         wait_for_the_rest();
         assert!(Rc::ptr_eq(&composers.in_app().unwrap(), &session));
         assert_eq!(names(), ["notes.txt", "plan.pdf", "agenda.txt"]);
+    }
+
+    #[test]
+    fn a_copy_another_app_dropped_keeps_its_name_and_goes_with_the_attachment() {
+        let Setup {
+            app: _app,
+            composers,
+            _runtime,
+            _dir,
+        } = setup();
+        let cache = tempfile::tempdir().unwrap();
+        let copy = cache.path().join("import-7f3a.pdf");
+        std::fs::write(&copy, "%PDF-1.4").unwrap();
+
+        // The host copies a dropped file under a name of its own.
+        dropped(
+            documents::ImportedDocument::temporary(copy.clone(), |path| {
+                let _ = std::fs::remove_file(path);
+            })
+            .with_name("Quarterly plan.pdf"),
+        );
+        std::thread::sleep(Duration::from_millis(40));
+        slint::platform::update_timers_and_animations();
+        let session = composers.in_app().expect("a new message opened");
+        let names = session
+            .files
+            .borrow()
+            .iter()
+            .map(|file| file.filename.clone())
+            .collect::<Vec<_>>();
+        assert_eq!(names, ["Quarterly plan.pdf"]);
+        assert!(copy.exists(), "the message holds the copy");
+
+        session.remove_attachment(0);
+        assert!(!copy.exists(), "the copy goes with its attachment");
+    }
+
+    #[test]
+    fn a_drop_another_app_could_not_hand_over_says_why_in_the_open_message() {
+        let Setup {
+            app,
+            composers,
+            _runtime,
+            _dir,
+        } = setup();
+        app.invoke_open_compose("ana@example.test".into());
+        let session = composers.in_app().unwrap();
+
+        composers.drop_failed("There is not enough free space on this device.".into());
+        let host = session.host().unwrap();
+        let ui = host.ui();
+        assert!(ui.get_notice_is_error());
+        let message = ui.get_message();
+        assert_eq!(message.key, "Could not add attachments: {}");
+        assert_eq!(
+            message.argument,
+            "There is not enough free space on this device."
+        );
     }
 
     #[test]
