@@ -91,7 +91,7 @@ pub(super) fn attach(reader: &ReaderRef) {
                 .await
                 .map_err(|error| error.to_string())?;
             let path = file.into_temp_path();
-            let name = format!("{}.eml", documents::safe_name(file_stem(&subject)));
+            let name = saved_name(&subject);
             // Where downloads go, as attachments save.
             let dialog = documents::download_dialog_for(&core).await;
             let saved = documents
@@ -116,14 +116,12 @@ pub(super) fn forget(key: ReaderKey) {
     SOURCES.with(|sources| sources.remove(key));
 }
 
-/// The name a saved message's file starts with.
-fn file_stem(subject: &str) -> &str {
-    let subject = subject.trim();
-    if subject.is_empty() {
-        "message"
-    } else {
-        subject
-    }
+/// The file a message with `subject` saves as, named as a message forwarded
+/// as a file is.
+fn saved_name(subject: &str) -> String {
+    use flectar_mail_core::mime::{message_file_name, without_bidi_controls};
+    let name = message_file_name(&without_bidi_controls(subject));
+    documents::safe_name(name.as_deref().unwrap_or("message.eml"), None)
 }
 
 /// Show the open message's original in place of the message.
@@ -252,7 +250,15 @@ mod tests {
 
     #[test]
     fn a_message_without_a_subject_saves_as_message() {
-        assert_eq!(file_stem("  "), "message");
-        assert_eq!(file_stem(" Invoice "), "Invoice");
+        assert_eq!(saved_name("  "), "message.eml");
+        assert_eq!(saved_name("\u{202E}"), "message.eml");
+        assert_eq!(saved_name(" Invoice "), "Invoice.eml");
+    }
+
+    #[test]
+    fn a_saved_message_stays_a_message() {
+        assert_eq!(saved_name("Re: FT 2026/00123"), "Re FT 2026 00123.eml");
+        let long = saved_name(&"\u{1F4C4}".repeat(300));
+        assert!(long.len() <= 255 && long.ends_with(".eml"), "{long}");
     }
 }
