@@ -661,6 +661,7 @@ pub(super) fn save_open_messages() {
             let Some(host) = session.host() else {
                 continue;
             };
+            crate::input_method::finish_word(host.window());
             let ui = host.ui();
             let body = ui.get_body();
             if !session.should_save_on_quit(&ui, &body) {
@@ -6112,6 +6113,44 @@ mod tests {
         );
         press_key(window, 'y');
         assert_eq!(ui.get_body(), ">Buy milk and! eggs\n• y");
+    }
+
+    /// Every Korean text has one at its end.
+    #[test]
+    fn quitting_keeps_a_word_the_input_method_is_still_at() {
+        use i_slint_core::input::{FocusReason, InternalKeyEvent, KeyEventType};
+        use i_slint_core::{items::TextInput, window::WindowInner};
+        let Setup {
+            app,
+            composers,
+            _runtime,
+            _dir,
+        } = setup();
+        app.set_compose_in_window(true);
+        app.invoke_open_compose("first@example.com".into());
+        let session = composers.sessions.borrow()[0].clone();
+        let host = session.host().unwrap();
+        let (window, ui) = (host.window(), host.ui());
+        window.set_size(slint::PhysicalSize::new(1400, 900));
+        window.take_snapshot().unwrap();
+        ui.invoke_edit_body("안".into(), 3, 3, "".into());
+        let message = find_item(window, |item| {
+            item.downcast::<TextInput>()
+                .is_some_and(|input| input.as_pin_ref().text() == "안")
+        })
+        .expect("the message's text input");
+        WindowInner::from_pub(window).set_focus_item(&message, true, FocusReason::PointerClick);
+        press_key(window, slint::platform::Key::End);
+
+        window.dispatch_event(WindowEvent::internal(InternalKeyEvent {
+            event_type: KeyEventType::UpdateComposition,
+            preedit_text: "녕".into(),
+            ..InternalKeyEvent::default()
+        }));
+        assert_eq!(ui.get_body(), "안");
+        save_open_messages();
+        assert_eq!(ui.get_body(), "안녕");
+        assert_eq!(session.document.borrow().text(), "안녕");
     }
 
     #[test]

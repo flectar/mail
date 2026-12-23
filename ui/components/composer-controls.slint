@@ -340,7 +340,7 @@ export component RecipientRow inherits Rectangle {
                 Text {
                     width: parent.width;
                     height: parent.height;
-                    visible: root.chips.length == 0 && root.draft == "";
+                    visible: root.chips.length == 0 && root.draft == "" && field.preedit-text == "";
                     text: root.placeholder-text;
                     color: root.placeholder-color;
                     font-size: TypeScale.body;

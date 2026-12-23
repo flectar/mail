@@ -7,6 +7,7 @@ use i_slint_common::unicode_utils::byte_offset_to_utf16_offset;
 use i_slint_core::accessibility::{
     AccessibilityAction, AccessibleStringProperty, SupportedAccessibilityAction,
 };
+use i_slint_core::input::{InternalKeyEvent, KeyEventType};
 use i_slint_core::item_tree::{ItemRc, ParentItemTraversalMode};
 use i_slint_core::items::Clip;
 use i_slint_core::window::WindowInner;
@@ -231,6 +232,54 @@ fn android_corrections_and_deletions_keep_the_caret_in_the_word() {
     assert_eq!(ui.get_notes(), "😀 ca later");
 }
 
+/// Show a word that an input method is still at, as it does.
+fn compose(ui: &SearchFieldsHarness, word: &str) {
+    let event = InternalKeyEvent {
+        event_type: KeyEventType::UpdateComposition,
+        preedit_text: word.into(),
+        ..InternalKeyEvent::default()
+    };
+    ui.window().dispatch_event(WindowEvent::internal(event));
+}
+
+/// Whether the field shows its hint, which is an element of its own.
+fn hint_shows(ui: &SearchFieldsHarness, placeholder: &str) -> bool {
+    let inner = WindowInner::from_pub(ui.window());
+    ItemRc::new_root(inner.component())
+        .visit_descendants(|item| {
+            let text = |property| item.accessible_string_property(property);
+            if text(AccessibleStringProperty::Label).as_deref() == Some(placeholder)
+                && text(AccessibleStringProperty::Value).is_none()
+                && item.is_visible()
+            {
+                ControlFlow::Break(())
+            } else {
+                ControlFlow::Continue(())
+            }
+        })
+        .is_some()
+}
+
+/// A word that an input method is still at stands where the hint was, although
+/// the field's text doesn't have it yet.
+#[test]
+fn a_hint_makes_room_for_a_word_being_composed() {
+    let ui = shown_harness(900);
+    for placeholder in [
+        "Search mail",
+        "Find folder or label",
+        "Notes about this contact",
+    ] {
+        click(&ui, &field(&ui, placeholder));
+        assert!(hint_shows(&ui, placeholder));
+        compose(&ui, "Spar");
+        assert!(!hint_shows(&ui, placeholder), "{placeholder} stays");
+        assert_eq!(shows(&ui, placeholder), "");
+        compose(&ui, "");
+        assert!(hint_shows(&ui, placeholder), "{placeholder} is gone");
+    }
+}
+
 /// Whether the keyboard focus is on `item` or inside it.
 fn focus_is_in(ui: &SearchFieldsHarness, item: &ItemRc) -> bool {
     let mut current = WindowInner::from_pub(ui.window())
@@ -265,6 +314,25 @@ fn fields_follow_values_set_after_typing() {
     // Opening another contact shows its notes.
     ui.set_notes("Prefers email".into());
     assert_eq!(shows(&ui, "Notes about this contact"), "Prefers email");
+}
+
+/// Screen readers say what a field is for, a longer text's field as much as a
+/// search box.
+#[test]
+fn fields_are_named_by_their_placeholders() {
+    let ui = shown_harness(900);
+    for placeholder in [
+        "Search mail",
+        "Find folder or label",
+        "Notes about this contact",
+    ] {
+        assert_eq!(
+            field(&ui, placeholder)
+                .accessible_string_property(AccessibleStringProperty::Label)
+                .as_deref(),
+            Some(placeholder)
+        );
+    }
 }
 
 /// The shown element with this accessible string, such as its id or label.

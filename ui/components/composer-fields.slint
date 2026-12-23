@@ -905,7 +905,7 @@ export component ComposerSubject inherits Rectangle {
                 x: subject-label.x + subject-label.width + 12px;
                 width: parent.width - self.x - 12px;
                 height: parent.height;
-                visible: root.subject == "";
+                visible: root.subject == "" && subject-input.preedit-text == "";
                 text: root.naming-signature ? @tr("Signature name, for example Work") : @tr("What is this email about?");
                 color: root.muted-color;
                 font-size: TypeScale.body;

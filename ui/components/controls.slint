@@ -49,7 +49,7 @@ export component TextEdit inherits Rectangle {
             x: root.flat ? 0px : face.text-inset;
             y: 10px;
             width: parent.width - (root.flat ? 0px : 2 * face.text-inset);
-            visible: root.text == "";
+            visible: root.text == "" && editor.preedit-text == "";
             text: root.placeholder-text;
             color: ControlMetrics.inks-disabled && !root.enabled ? ControlMetrics.disabled-hint : AppTheme.placeholder;
             font-size: root.font-size;
@@ -592,6 +592,8 @@ export component LineEdit inherits Rectangle {
     callback select-all;
     callback copy;
     out property <bool> has-focus: editor.has-focus;
+    // An input method is still at a word, which `text` doesn't have yet.
+    out property <bool> composing: editor.preedit-text != "";
     forward-focus: editor;
 
     // Hide the password again once the field is cleared, as when a form
@@ -633,7 +635,7 @@ export component LineEdit inherits Rectangle {
             width: max(0px, parent.width - root.text-inset - root.text-end-inset - root.trailing-content-width - root.clear-width
                 - (face.icon-at-end && root.show-leading-icon ? face.icon-room : 0px));
             height: parent.height;
-            visible: root.text == "";
+            visible: root.text == "" && !root.composing;
             text: root.placeholder-text;
             color: ControlMetrics.inks-disabled && !root.enabled ? ControlMetrics.disabled-hint : AppTheme.placeholder;
             font-size: TypeScale.body;
@@ -814,7 +816,7 @@ export component AddressField inherits Rectangle {
             y: root.inset;
             width: max(0px, parent.width - 2 * face.text-inset);
             height: root.line-height;
-            visible: root.text == "";
+            visible: root.text == "" && editor.preedit-text == "";
             text: root.placeholder-text;
             color: ControlMetrics.inks-disabled && !root.enabled ? ControlMetrics.disabled-hint : AppTheme.placeholder;
             font-size: TypeScale.body;

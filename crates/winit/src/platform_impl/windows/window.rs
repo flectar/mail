@@ -65,7 +65,7 @@ use crate::platform_impl::platform::ime::ImeContext;
 use crate::platform_impl::platform::keyboard::KeyEventBuilder;
 use crate::platform_impl::platform::monitor::{self, MonitorHandle};
 use crate::platform_impl::platform::window_state::{
-    CursorFlags, SavedWindow, WindowFlags, WindowState,
+    CursorFlags, ImeState, SavedWindow, WindowFlags, WindowState,
 };
 use crate::platform_impl::platform::{util, Fullscreen, SelectedCursor, WindowId};
 use crate::window::{
@@ -923,7 +923,18 @@ impl Window {
         let window = self.window;
         let state = self.window_state.clone();
         self.thread_executor.execute_in_thread(move || unsafe {
-            state.lock().unwrap().ime_allowed = allowed;
+            // Messages about a composition that ends here are ignored, also those that come once
+            // the input method is allowed again. The lock is free again for the ones that the
+            // calls below send.
+            let composing = {
+                let mut state = state.lock().unwrap();
+                state.ime_allowed = allowed;
+                !allowed
+                    && mem::replace(&mut state.ime_state, ImeState::Disabled) != ImeState::Disabled
+            };
+            if composing {
+                ImeContext::current(window).cancel_composition();
+            }
             ImeContext::set_ime_allowed(window, allowed);
         })
     }
