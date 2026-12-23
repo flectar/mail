@@ -308,93 +308,26 @@ component MailRow inherits Rectangle {
     }
 }
 
-component SecondaryActions inherits HorizontalLayout {
-    callback close();
-    spacing: 8px;
+// What a step lists. On phones, where the import is a page, it reaches the
+// screen's sides, so that a finger beside the rows scrolls them too.
+component StepScroll inherits Rectangle {
+    in property <bool> compact;
+    // The page's margin.
+    private property <length> beside: root.compact ? 22px : 0px;
+    vertical-stretch: 1;
+    min-height: 50px;
 
-    // Reading can be abandoned; its result is then ignored. Writing goes on
-    // with the dialog hidden, and mail stops after the messages being stored.
-    if AccountImport.stage != "importing" : Button {
-        min-width: max(64px, self.content-width);
-        text: AccountImport.stage == "done" ? @tr("Close") : @tr("Cancel");
-        clicked => { root.close(); }
-    }
-    if AccountImport.stage == "importing" && AccountImport.mail-progress >= 0 : Button {
-        min-width: max(64px, self.content-width);
-        text: AccountImport.stopping ? @tr("Stopping…") : @tr("Stop");
-        enabled: !AccountImport.stopping;
-        clicked => { AccountImport.stop(); }
-    }
-    if AccountImport.stage == "importing" : Button {
-        min-width: max(64px, self.content-width);
-        text: @tr("Continue in background");
-        clicked => { root.close(); }
-    }
-    if AccountImport.stage == "review" || AccountImport.stage == "mail" || AccountImport.stage == "error" : Button {
-        min-width: max(64px, self.content-width);
-        text: @tr("Back");
-        clicked => { AccountImport.back(); }
-    }
-    if AccountImport.stage == "choose" && AccountImport.folder-supported : Button {
-        min-width: max(64px, self.content-width);
-        text: @tr("Choose folder…");
-        icon: Icons.file-directory;
-        has-icon: true;
-        clicked => { AccountImport.choose-folder(); }
-    }
-}
+    ScrollView {
+        x: -root.beside;
+        y: 0px;
+        width: parent.width + 2 * root.beside;
+        height: parent.height;
+        mouse-drag-pan-enabled: root.compact;
 
-component PrimaryAction inherits HorizontalLayout {
-    callback open-accounts();
-    callback show-mail();
-
-    if AccountImport.stage == "choose" : Button {
-        min-width: max(64px, self.content-width);
-        text: @tr("Choose file…");
-        icon: Icons.file;
-        has-icon: true;
-        primary: true;
-        clicked => { AccountImport.choose-file(); }
-    }
-    if AccountImport.stage == "review" && AccountImport.has-mail : Button {
-        min-width: max(64px, self.content-width);
-        text: @tr("Next");
-        primary: true;
-        clicked => { AccountImport.next(); }
-    }
-    if AccountImport.stage == "review" && !AccountImport.has-mail : Button {
-        min-width: max(64px, self.content-width);
-        text: @tr("Import one account" | "Import {n} accounts" % AccountImport.selected-count);
-        primary: true;
-        enabled: AccountImport.selected-count > 0;
-        clicked => { AccountImport.confirm(); }
-    }
-    // With no folder chosen, the accounts chosen before are imported alone.
-    if AccountImport.stage == "mail" : Button {
-        min-width: max(64px, self.content-width);
-        text: AccountImport.mail-selected-count == 0 && AccountImport.selected-count > 0
-            ? @tr("Import one account" | "Import {n} accounts" % AccountImport.selected-count)
-            : @tr("Import");
-        primary: true;
-        enabled: AccountImport.mail-selected-count > 0 || AccountImport.selected-count > 0;
-        clicked => { AccountImport.confirm(); }
-    }
-    if AccountImport.stage == "done" && AccountImport.imported > 0 : Button {
-        min-width: max(64px, self.content-width);
-        text: @tr("Open accounts");
-        primary: true;
-        clicked => {
-            root.open-accounts();
-            AccountImport.close();
-        }
-    }
-    if AccountImport.stage == "done" && AccountImport.imported == 0 && AccountImport.mail-results && AccountImport.mail-imported + AccountImport.mail-already-present > 0 : Button {
-        min-width: max(64px, self.content-width);
-        text: @tr("Show mail");
-        primary: true;
-        clicked => {
-            root.show-mail();
-            AccountImport.show-mail();
+        VerticalLayout {
+            padding-left: root.beside;
+            padding-right: root.beside;
+            @children
         }
     }
 }
@@ -697,9 +630,8 @@ export component ImportDialog inherits Rectangle {
                         font-size: TypeScale.secondary;
                         wrap: word-wrap;
                     }
-                    ScrollView {
-                        vertical-stretch: 1;
-                        mouse-drag-pan-enabled: root.compact;
+                    StepScroll {
+                        compact: root.compact;
                         VerticalLayout {
                             spacing: 8px;
                             for account[index] in AccountImport.accounts : Rectangle {
@@ -766,9 +698,8 @@ export component ImportDialog inherits Rectangle {
                         font-size: TypeScale.secondary;
                         wrap: word-wrap;
                     }
-                    ScrollView {
-                        vertical-stretch: 1;
-                        mouse-drag-pan-enabled: root.compact;
+                    StepScroll {
+                        compact: root.compact;
                         VerticalLayout {
                             alignment: start;
                             spacing: 2px;
@@ -847,9 +778,8 @@ export component ImportDialog inherits Rectangle {
                         font-size: TypeScale.secondary;
                         wrap: word-wrap;
                     }
-                    ScrollView {
-                        vertical-stretch: 1;
-                        mouse-drag-pan-enabled: root.compact;
+                    StepScroll {
+                        compact: root.compact;
                         VerticalLayout {
                             alignment: start;
                             spacing: 6px;

@@ -97,6 +97,58 @@ mod apple {
     }
 }
 
+/// A list with its bar over it, as where it reaches under a page's own bars
+/// (`ListScrollbar`), in each look. A row counts the swipes across it.
+macro_rules! overlaid {
+    // A `literal` would reach Slint's macro as a group, which it can't read.
+    ($look:ident, $folder:tt) => {
+        mod $look {
+            slint::slint! {
+                #[edition = "1.19"]
+                #[library_path(look) = $folder]
+                import { ListScrollbar } from "../ui/components/hide-on-scroll.slint";
+                import { MotionSettings } from "../ui/design-system.slint";
+                import { ListView } from "../ui/scroll-view.slint";
+
+                export component Overlaid inherits Window {
+                    in-out property <length> place;
+                    out property <int> swipes;
+                    width: 300px;
+                    height: 400px;
+                    init => { MotionSettings.enabled = false; }
+
+                    // Neither has an id, as `:=` doesn't get through a macro.
+                    ListView {
+                        vertical-scrollbar-policy: always-off;
+                        content-y <=> root.place;
+
+                        for index in 50 : Rectangle {
+                            height: 40px;
+
+                            SwipeGestureHandler {
+                                handle-swipe-left: true;
+                                swiped => { root.swipes += 1; }
+                            }
+                        }
+                    }
+                    ListScrollbar {
+                        x: root.width - self.width;
+                        height: root.height;
+                        list-content-height: 2000px;
+                        list-visible-height: root.height;
+                        content-y <=> root.place;
+                    }
+                }
+            }
+        }
+    };
+}
+
+overlaid!(overlaid_flectar, "ui/looks/flectar");
+overlaid!(overlaid_apple, "ui/looks/apple");
+overlaid!(overlaid_windows, "ui/looks/windows");
+overlaid!(overlaid_material, "ui/looks/material");
+
 /// Where the bar is, 6 px inside the window's right edge.
 const BAR: f32 = 294.0;
 /// How far the content scrolls: it is 2000 px tall in a view of 400.
@@ -388,6 +440,63 @@ fn a_finger_scrolls_the_content_also_over_the_bar() {
     );
     screen.finger(BAR, 200.0, TouchPhase::Ended);
 }
+
+/// The bar over a list is there for a mouse. A finger that comes down on it
+/// swipes the row under it or scrolls the list.
+macro_rules! a_finger_on_the_bar_over_a_list {
+    ($($name:ident: $look:ident),*) => {$(
+        #[test]
+        fn $name() {
+            let screen = Screen::new();
+            let ui = $look::Overlaid::new().unwrap();
+            screen.show(&ui);
+            // The bar is in view after that.
+            screen.wheel(100.0, 100.0, 60.0);
+            let place = ui.get_place();
+            assert!(place < 0.0, "the wheel scrolled the list");
+
+            screen.finger(BAR, 300.0, TouchPhase::Started);
+            for x in [280.0, 260.0, 220.0, 180.0] {
+                screen.finger(x, 300.0, TouchPhase::Moved);
+            }
+            screen.finger(180.0, 300.0, TouchPhase::Ended);
+            assert_eq!(ui.get_swipes(), 1, "the row under the bar");
+            near(ui.get_place(), place, "and the list stays");
+
+            screen.finger(BAR, 300.0, TouchPhase::Started);
+            for y in [280.0, 260.0, 240.0, 220.0, 200.0] {
+                screen.finger(BAR, y, TouchPhase::Moved);
+            }
+            let moved = place - ui.get_place();
+            assert!(
+                (60.0..=100.0).contains(&moved),
+                "the list goes with the finger, by {moved} of its 100 px"
+            );
+            screen.finger(BAR, 200.0, TouchPhase::Cancelled);
+            assert_eq!(ui.get_swipes(), 1);
+            screen.advance(1000);
+
+            // The thumb is a fifth of the bar and still near its start.
+            screen.wheel(100.0, 100.0, 60.0);
+            let place = ui.get_place();
+            screen.press(BAR, 100.0);
+            screen.mouse(BAR, 200.0);
+            screen.release(BAR, 200.0);
+            assert!(
+                ui.get_place() < place - 300.0,
+                "a mouse took the list from {place} to {}",
+                ui.get_place()
+            );
+        }
+    )*};
+}
+
+a_finger_on_the_bar_over_a_list!(
+    a_finger_on_the_bar_over_a_list: overlaid_flectar,
+    a_finger_on_the_bar_over_a_list_on_an_iphone: overlaid_apple,
+    a_finger_on_the_bar_over_a_list_on_windows: overlaid_windows,
+    a_finger_on_the_bar_over_a_list_on_android: overlaid_material
+);
 
 #[test]
 fn a_list_makes_only_the_rows_that_show() {

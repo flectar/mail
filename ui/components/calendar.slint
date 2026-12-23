@@ -324,18 +324,23 @@ export component FunctionalCalendarSidebar inherits CollapsibleWorkspaceSidebar 
             // virtualize through a wrapper or inherited ListView.
             content-width: self.visible-width;
             horizontal-scrollbar-policy: always-off;
-            x: LayoutMetrics.sidebar-inset;
+            // From the sidebar's side, so that a finger beside the rows
+            // scrolls them too.
+            x: 0px;
             y: 300px + SidebarStyle.group-label-height + SidebarStyle.row-gap;
-            width: parent.width - LayoutMetrics.sidebar-inset - LayoutMetrics.divider-width;
+            width: parent.width - LayoutMetrics.divider-width;
             height: max(0px, parent.height - self.y);
             content-y <=> root.source-scroll-y;
-            for calendar in root.sources: Rectangle {
-                width: max(0px, source-scroll.visible-width - LayoutMetrics.sidebar-scrollbar-gutter);
+            for calendar[index] in root.sources: Rectangle {
+                x: LayoutMetrics.sidebar-inset;
+                width: max(0px, source-scroll.visible-width - self.x - LayoutMetrics.sidebar-scrollbar-gutter);
                 // An account's first calendar carries the account's heading.
                 private property <length> heading-height: calendar.email == "" || calendar.account-name == "" ? SidebarStyle.row-height
                     : 7px + max(20px, account-name-probe.preferred-height) + max(15px, account-detail-probe.preferred-height);
                 private property <length> row-y: calendar.group-start ? self.heading-height + SidebarStyle.row-gap : 0px;
-                height: self.row-y + SidebarStyle.row-height + SidebarStyle.row-gap;
+                // The last row keeps clear of the system's bar at the screen's end.
+                height: self.row-y + SidebarStyle.row-height + SidebarStyle.row-gap
+                    + (index < root.sources.length - 1 ? 0px : WindowChrome.end-inset);
 
                 if calendar.group-start: SidebarAccountHeading {
                     x: 0px;
@@ -418,11 +423,10 @@ export component FunctionalCalendarSidebar inherits CollapsibleWorkspaceSidebar 
         }
 
         ScrollFade {
-            x: source-scroll.x;
+            x: source-scroll.x + LayoutMetrics.sidebar-inset;
             y: source-scroll.y;
-            width: source-scroll.visible-width;
-            // No fade to a color where a look's own layer shows in the pane.
-            height: TabStripMetrics.layered ? 0px : source-scroll.visible-height;
+            width: source-scroll.visible-width - LayoutMetrics.sidebar-inset;
+            height: source-scroll.visible-height;
             surface-color: root.surface-color;
             content-y: source-scroll.content-y;
             content-height: source-scroll.content-height;
@@ -1243,17 +1247,19 @@ export component FunctionalCalendarView inherits Rectangle {
         Rectangle { x: 14px; y: 270px; width: parent.width - 28px; height: 1px; background: root.subtle-border-color; }
         Text { x: 16px; y: 278px; width: parent.width - 32px; height: 28px; text: @tr("Agenda · {}", root.selected-date-label); color: root.secondary-color; font-size: TypeScale.secondary; font-weight: 700; vertical-alignment: center; }
 
+        // From side to side, so that a finger beside the events scrolls them too.
         agenda-scroll := ScrollView {
-            x: 8px;
+            x: 0px;
             y: 306px;
-            width: parent.width - 16px;
+            width: parent.width;
             height: max(0px, parent.height - 314px);
             content-width: self.visible-width;
             horizontal-scrollbar-policy: always-off;
             mouse-drag-pan-enabled: true;
             VerticalBox {
                 width: agenda-scroll.visible-width;
-                padding-right: 4px;
+                padding-left: 16px;
+                padding-right: 12px;
                 spacing: 7px;
                 for event in root.selected-day-events : Rectangle {
                     height: agenda-detail.y + agenda-detail.height + 10px;

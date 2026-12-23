@@ -1611,10 +1611,15 @@ export component MailListPane inherits FocusScope {
                                     ? (root.dense ? MailListMetrics.avatar-x + 38px : MailListMetrics.avatar-x + 12px + root.avatar-size)
                                     : MailListMetrics.text-x;
 
+                            // On phones a swipe can start at the screen's very
+                            // side, as a scroll can.
                             row-swipe := SwipeRow {
+                                x: -root.row-inset;
                                 y: index == 0 ? root.bars-room : 0px;
-                                width: mail-row.width;
+                                width: root.bars-overlay ? mail-list-scroll.visible-width : mail-row.width;
                                 height: mail-row.height;
+                                row-x: root.row-inset;
+                                row-width: mail-row.width;
                                 // Without swipes, a drag to the side is what it is elsewhere.
                                 swipeable: root.compact && !entry.is_header
                                     && (SwipeSettings.left != "none" || SwipeSettings.right != "none");
@@ -1626,8 +1631,11 @@ export component MailListPane inherits FocusScope {
                                     return root.leaves-with(action);
                                 }
 
-                            mail-row := Rectangle {
-                                x: row-swipe.offset;
+                            mail-row := PressSurface {
+                                pressed: row-hit.pressed;
+                                press-x: row-hit.pressed-x;
+                                press-y: row-hit.pressed-y;
+                                x: root.row-inset + row-swipe.offset;
                                 private property <EmailRow> mail-data: entry.email;
                                 private property <bool> local-mail: mail-data.account_id == LocalMailUi.account-id;
                                 // What its quick actions offer.

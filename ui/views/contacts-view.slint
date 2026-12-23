@@ -253,23 +253,26 @@ export component ContactsView inherits Rectangle {
                     contact-nav-scroll := ListView {
                         // Keep a direct ListView repeater; Slint does not
                         // virtualize through a wrapper or inherited ListView.
-                        // The rows start at the sidebar's inset, whatever the
-                        // button's, and reach into its margin, where the scroll
-                        // bar goes.
-                        x: LayoutMetrics.sidebar-inset - SidebarMetrics.action-inset;
-                        width: parent.width + (2 * SidebarMetrics.action-inset - LayoutMetrics.sidebar-inset);
+                        // It reaches into the sidebar's margins, where a finger
+                        // beside the rows scrolls them too and the scroll bar goes.
+                        x: -SidebarMetrics.action-inset;
+                        width: parent.width + 2 * SidebarMetrics.action-inset;
                         content-width: self.visible-width;
                         horizontal-scrollbar-policy: always-off;
 
                         content-y <=> root.sidebar-scroll-y;
-                        for entry in root.sidebar-rows: Rectangle {
-                            width: max(0px, contact-nav-scroll.visible-width - LayoutMetrics.sidebar-scrollbar-gutter);
-                            // The same rows, labels and gaps as Mail's sidebar.
-                            height: entry.kind == ContactSidebarRowKind.unified-heading ? SidebarStyle.group-label-height
+                        for entry[index] in root.sidebar-rows: Rectangle {
+                            // At the sidebar's inset, whatever the button's.
+                            x: LayoutMetrics.sidebar-inset;
+                            width: max(0px, contact-nav-scroll.visible-width - self.x - LayoutMetrics.sidebar-scrollbar-gutter);
+                            // The same rows, labels and gaps as Mail's sidebar, and the
+                            // last one keeps clear of the system's bar as there.
+                            height: (entry.kind == ContactSidebarRowKind.unified-heading ? SidebarStyle.group-label-height
                                 : entry.kind == ContactSidebarRowKind.accounts-heading ? SidebarStyle.group-gap + SidebarStyle.group-label-height
                                 : entry.kind == ContactSidebarRowKind.account && entry.account.email != ""
                                     ? 7px + max(20px, account-name-line.preferred-height) + max(15px, account-detail-line.preferred-height) + SidebarStyle.row-gap
-                                : SidebarStyle.row-height + SidebarStyle.row-gap;
+                                : SidebarStyle.row-height + SidebarStyle.row-gap)
+                                + (index < root.sidebar-rows.length - 1 ? 0px : WindowChrome.end-inset);
 
                             if entry.kind == ContactSidebarRowKind.unified-heading || entry.kind == ContactSidebarRowKind.accounts-heading: SidebarGroupLabel {
                                 x: 0px;
@@ -338,11 +341,10 @@ export component ContactsView inherits Rectangle {
                     }
 
                     ScrollFade {
-                        x: contact-nav-scroll.x;
+                        x: contact-nav-scroll.x + LayoutMetrics.sidebar-inset;
                         y: contact-nav-scroll.y;
-                        width: contact-nav-scroll.visible-width;
-                        // No fade to a color where a look's own layer shows in the pane.
-                        height: TabStripMetrics.layered ? 0px : contact-nav-scroll.visible-height;
+                        width: contact-nav-scroll.visible-width - LayoutMetrics.sidebar-inset;
+                        height: contact-nav-scroll.visible-height;
                         surface-color: root.sidebar-bg;
                         content-y: contact-nav-scroll.content-y;
                         content-height: contact-nav-scroll.content-height;

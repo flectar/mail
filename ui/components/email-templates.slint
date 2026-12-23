@@ -7,7 +7,7 @@ import { IconButton, LineEdit, TextEdit } from "controls.slint";
 import { AppTheme, ControlMetrics, DialogMetrics, LayoutMetrics } from "../design-system.slint";
 import { TypeScale } from "../typography.slint";
 import { PopupMenu } from "popup-menu.slint";
-import { DialogSurface, FormTitle, Icons } from "../look.slint";
+import { DialogSurface, FormTitle, Icons, PressSurface } from "../look.slint";
 import { FormAnswers } from "../look-parts.slint";
 
 export component EmailTemplates inherits Rectangle {
@@ -209,16 +209,23 @@ export component EmailTemplates inherits Rectangle {
                 }
 
                 templates-list := ListView {
-                    x: 12px;
+                    // On phones it reaches the page's sides, so that a finger
+                    // beside the rows scrolls them too.
+                    private property <length> beside: root.compact ? 12px : 0px;
+                    x: 12px - self.beside;
                     y: 60px;
-                    width: parent.width - 24px;
+                    width: parent.width - 2 * self.x;
                     height: parent.height - 72px;
                     content-width: self.visible-width;
                     horizontal-scrollbar-policy: always-off;
                     mouse-drag-pan-enabled: root.compact;
 
-                    for template[index] in root.templates : Rectangle {
-                        width: max(0px, templates-list.visible-width - 12px);
+                    for template[index] in root.templates : PressSurface {
+                        pressed: template-hit.pressed;
+                        press-x: template-hit.pressed-x;
+                        press-y: template-hit.pressed-y;
+                        x: templates-list.beside;
+                        width: max(0px, templates-list.visible-width - 2 * self.x - 12px);
                         height: template-detail.y + template-detail.height + 12px;
                         border-radius: LayoutMetrics.corner-base * 0.7;
                         background: template-hit.has-hover ? root.hover-color : transparent;

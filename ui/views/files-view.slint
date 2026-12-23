@@ -139,13 +139,14 @@ component FilesNavigation inherits Rectangle {
                 }
                 Rectangle {
                     vertical-stretch: 1;
-                    // It reaches into the sidebar's margin, where the scroll bar goes.
+                    // It reaches into the sidebar's margins, where a finger beside
+                    // the rows scrolls them too and the scroll bar goes.
                     ScrollView {
-                        x: 0px; width: parent.width + LayoutMetrics.sidebar-inset; height: parent.height;
+                        x: -LayoutMetrics.sidebar-inset; width: parent.width + 2 * LayoutMetrics.sidebar-inset; height: parent.height;
                         content-width: self.visible-width;
                         horizontal-scrollbar-policy: always-off;
                         VerticalBox {
-                            padding: 0px; padding-right: LayoutMetrics.sidebar-scrollbar-gutter;
+                            padding: 0px; padding-left: LayoutMetrics.sidebar-inset; padding-right: LayoutMetrics.sidebar-scrollbar-gutter;
                             spacing: SidebarStyle.row-gap;
                             SidebarGroupLabel { first: true; label: SidebarMetrics.group-labels-in-capitals ? @tr("ALL ACCOUNTS") : @tr("All accounts"); }
                             FilesSidebarItem {

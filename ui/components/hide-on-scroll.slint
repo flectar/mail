@@ -144,13 +144,13 @@ export component SlidingBars inherits Flickable {
 // A list's scrollbar for a list that reaches under bars at its top and the
 // navigation at its bottom: a scroll of its own along the list's right edge,
 // tied to the list's, draws it clear of them where the list's own would be.
-// Turn the list's own off.
+// Turn the list's own off. Only the bar has a place, to the left of that
+// edge. A page of its own would keep a finger from the row under it.
 export component ListScrollbar inherits ScrollView {
     in property <length> list-content-height;
     in property <length> list-visible-height;
-    // The width of the style's scrollbar.
-    width: 14px;
-    content-width: self.width;
+    width: 0px;
+    content-width: 0px;
     content-height: root.list-content-height - root.list-visible-height + self.visible-height;
     horizontal-scrollbar-policy: always-off;
 }

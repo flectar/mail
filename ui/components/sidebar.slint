@@ -8,7 +8,7 @@ import { SidebarStyle } from "sidebar-row.slint";
 import { IconButton } from "controls.slint";
 import { ProfileSwitcher } from "profile-switcher.slint";
 import { CollapsibleWorkspaceSidebar } from "workspace-layout.slint";
-import { ControlMetrics, LayoutMetrics, MailIconPalette, MailListMetrics, MotionSettings, SidebarMetrics, TabStripMetrics } from "../design-system.slint";
+import { ControlMetrics, LayoutMetrics, MailIconPalette, MailListMetrics, MotionSettings, RailMetrics, SidebarMetrics } from "../design-system.slint";
 import { LocalMailUi } from "../local-mail.slint";
 import { SavedSearchUi } from "../saved-searches.slint";
 import { Updates } from "../updates.slint";
@@ -267,11 +267,11 @@ export component MailSidebar inherits CollapsibleWorkspaceSidebar {
                 // virtualize through a wrapper or inherited ListView.
                 content-width: self.visible-width;
                 horizontal-scrollbar-policy: always-off;
-                // The rows start at the sidebar's inset, whatever the button's.
-                x: LayoutMetrics.sidebar-inset - SidebarMetrics.action-inset;
+                // Into the sidebar's margins, where a finger beside the rows
+                // scrolls them too and the scroll bar goes.
+                x: -SidebarMetrics.action-inset;
                 y: 0px;
-                // Into the sidebar's margin, where the scroll bar goes.
-                width: parent.width + (2 * SidebarMetrics.action-inset - LayoutMetrics.sidebar-inset);
+                width: parent.width + 2 * SidebarMetrics.action-inset;
                 height: parent.height;
                 content-y <=> root.scroll-y;
 
@@ -944,11 +944,11 @@ export component MailSidebar inherits CollapsibleWorkspaceSidebar {
             }
 
             ScrollFade {
-                x: mailbox-scroll.x;
+                x: mailbox-scroll.x + LayoutMetrics.sidebar-inset;
                 y: mailbox-scroll.y;
-                width: mailbox-scroll.visible-width;
-                // No fade to a color where a look's own layer shows in the pane.
-                height: TabStripMetrics.layered ? 0px : mailbox-scroll.visible-height;
+                width: mailbox-scroll.visible-width - LayoutMetrics.sidebar-inset;
+                height: mailbox-scroll.visible-height;
+                under-controls: RailMetrics.compact-bar-floats && root.flat;
                 surface-color: root.background-color;
                 content-y: mailbox-scroll.content-y;
                 content-height: mailbox-scroll.content-height;

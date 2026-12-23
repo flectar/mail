@@ -10,7 +10,7 @@ import { Icons } from "../look.slint";
 // Every drag that goes more up or down than sideways still scrolls the list
 // (0015 in patches/slint-core).
 //
-// Whoever uses it puts the row in, at `offset`.
+// Whoever uses it puts the row in, at `offset` from its place.
 export component SwipeRow inherits SwipeGestureHandler {
     in property <bool> swipeable: true;
     // The message in the row.
@@ -20,9 +20,12 @@ export component SwipeRow inherits SwipeGestureHandler {
     // still isn't a tap on it.
     in property <string> left-action;
     in property <string> right-action;
+    // Where the row stands in it, as a swipe can start beside the row too.
+    in property <length> row-x: 0px;
+    in property <length> row-width: root.width;
     // How far the row is from its place. One that leaves goes past the edge
     // of the list as well, which can be a little further out.
-    out property <length> offset: root.away ? (root.to-left ? -1.1 : 1.1) * root.width : root.travel;
+    out property <length> offset: root.away ? (root.to-left ? -1.1 : 1.1) * root.row-width : root.travel;
     // Acts on the message, and says whether it leaves the list for it.
     callback act(/* action */ string) -> bool;
 
@@ -120,8 +123,8 @@ export component SwipeRow inherits SwipeGestureHandler {
     if root.offset != 0px : Rectangle {
         private property <color> fill: root.armed ? root.tint(root.action) : AppTheme.fill-pressed;
         private property <color> ink: root.armed ? ThemeUtilities.contrasting-foreground(self.fill) : AppTheme.body;
-        x: root.to-left ? parent.width - self.width : 0px;
-        width: min(parent.width, abs(root.offset));
+        x: root.row-x + (root.to-left ? root.row-width - self.width : 0px);
+        width: min(root.row-width, abs(root.offset));
         height: parent.height;
         border-radius: MailListMetrics.round-rows ? LayoutMetrics.container-radius : LayoutMetrics.small-radius;
         clip: true;

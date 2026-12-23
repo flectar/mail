@@ -513,22 +513,23 @@ export component CalendarDetailsDialog inherits Rectangle {
             }
         }
 
-        // The view reaches a little past the details on the sides, and the
-        // details end a little above its bottom, so that the focus rings of
-        // their links and buttons aren't cut off.
+        // The view reaches past the details on the sides, where a finger
+        // scrolls them too, and the details end a little above its bottom, so
+        // that the focus rings of their links and buttons aren't cut off.
         details-scroll := ScrollView {
-            x: 24px - LayoutMetrics.focus-ring-width - 1px;
+            private property <length> end-room: root.compact ? 24px : LayoutMetrics.focus-ring-width + 1px;
+            x: 0px;
             y: details-header.height + 16px;
-            width: parent.width - 48px + 2 * (LayoutMetrics.focus-ring-width + 1px);
-            height: max(0px, parent.height - self.y - 70px);
+            width: parent.width - 24px + self.end-room;
+            height: max(0px, details-answers.y - details-answers.above - self.y);
             content-width: self.visible-width;
             horizontal-scrollbar-policy: always-off;
 
             VerticalBox {
                 width: details-scroll.visible-width;
                 padding: 0px;
-                padding-left: LayoutMetrics.focus-ring-width + 1px;
-                padding-right: LayoutMetrics.focus-ring-width + 1px;
+                padding-left: 24px;
+                padding-right: details-scroll.end-room;
                 padding-bottom: LayoutMetrics.focus-ring-width + 1px;
                 spacing: 8px;
                 alignment: start;

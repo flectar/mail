@@ -455,10 +455,13 @@ export component CalendarEventDialog inherits FocusScope {
                     accessible-live-region: polite;
                 }
                 fields-scroll := ScrollView {
-                    x: 20px;
+                    // From side to side, as a finger beside the fields scrolls
+                    // them too.
+                    x: 0px;
                     y: event-heading.y + event-heading.height + 12px + event-error.height;
                     // The scrollbar occupies the margin, not the fields' edge.
-                    width: parent.width - 24px;
+                    private property <length> beside: root.compact ? 0px : 4px;
+                    width: parent.width - self.beside;
                     height: max(0px, event-answers.y - event-answers.above - self.y);
                     content-width: self.visible-width;
                     horizontal-scrollbar-policy: always-off;
@@ -466,7 +469,7 @@ export component CalendarEventDialog inherits FocusScope {
                     event-fields := VerticalLayout {
                         x: 20px;
                         y: 0px;
-                        width: max(0px, fields-scroll.visible-width - 16px);
+                        width: max(0px, fields-scroll.visible-width - 40px + fields-scroll.beside);
                         height: self.preferred-height;
                         padding: 4px;
                         spacing: 16px;
