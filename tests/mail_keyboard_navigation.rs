@@ -1169,18 +1169,29 @@ fn an_opened_message_takes_the_focus_once_it_shows() {
     assert_eq!(acted.replace(-1), 2, "the list has the focus");
     selected.take();
 
-    // So does going to the search.
-    becomes(true);
-    ui.invoke_focus_list();
-    key(ui.window(), Key::Return);
-    chord(ui.window(), Key::Control, "k");
-    becomes(false);
-    key(ui.window(), "a");
-    assert_eq!(ui.get_query(), "a", "the search has the focus");
-    assert_eq!(acted.get(), -1);
-    ui.set_query("".into());
-    ui.invoke_focus_list();
-    selected.take();
+    // So does going to the search, with the keyboard or the pointer.
+    for clicks in [false, true] {
+        becomes(true);
+        ui.invoke_focus_list();
+        key(ui.window(), Key::Return);
+        if clicks {
+            let search = shown(ui.window(), AccessibleStringProperty::Label, "Search mail");
+            press(
+                ui.window(),
+                point_in(&search, 0.5),
+                PointerEventButton::Left,
+            );
+        } else {
+            chord(ui.window(), Key::Control, "k");
+        }
+        becomes(false);
+        key(ui.window(), "a");
+        assert_eq!(ui.get_query(), "a", "the search has the focus");
+        assert_eq!(acted.get(), -1);
+        ui.set_query("".into());
+        ui.invoke_focus_list();
+        selected.take();
+    }
 
     // The rows of the last list can't be opened, in either layout.
     ui.set_replacing(true);
