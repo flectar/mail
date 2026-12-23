@@ -233,6 +233,14 @@ nothing. The area gets the press first and usually keeps it. One that is no
 longer enabled by the end of its `pointer-event` leaves it to what is behind, as
 our scroll bars do with a finger.
 
+`0022-measure-text-again-after-a-new-surface.patch` is the part of
+[Slint #15414](https://github.com/slint-ui/slint/pull/15414), merged upstream
+after 1.19 was branched off, for a cache that is emptied as a whole. Skia does
+that with the text it has measured each time Android gives the app a new
+surface, and FemtoVG when Wayland takes a hidden window away. Layouts measured
+before then missed every later change of that text, so an app that came back
+from the background cut a new label to the size of the old one.
+
 `Cargo.toml.orig` is kept unchanged for provenance. The standalone lockfile is
 omitted, and the application lockfiles resolve the patched crate.
 
@@ -247,9 +255,9 @@ applies the patches, and compares every file with the vendored crate. It also
 checks that the root, Android and OpenHarmony workspaces patch the crate and
 that their lockfiles resolve it locally for Slint 1.19.1.
 
-Slint 1.20 has the changes of the eleventh, the twelfth, the sixteenth and the
-eighteenth patch. The thirteenth and the fourteenth only save memory and time, and don't have to
-outlive the others. When a Slint release keeps flings with reduced motion,
+Slint 1.20 has the changes of the eleventh, the twelfth, the sixteenth, the
+eighteenth and the twenty-second patch. The thirteenth and the fourteenth only
+save memory and time, and don't have to outlive the others. When a Slint release keeps flings with reduced motion,
 scrolls a `Flickable` for a drag near its edge, reports a reliable layer texture
 limit, places the Android text menu of read-only text, shows an image the
 application draws at the size it takes, lets the application choose its own
