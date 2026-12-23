@@ -16,6 +16,12 @@ Android cancels once it takes the swipe for Back. Slint passed the touch on at
 once, and its press outside an open menu or list closed it, as a tap outside
 does, so the Back that followed found nothing open and stepped back past it.
 
+Android reports the button of a mouse as a touch that has the button in its
+state, and as an event of the button too. Slint passes both on, so one click
+presses twice, once as a finger and once as the mouse. In text that can make a
+double click, which selects the word, and a right click can tap what is under
+it as well.
+
 An Android keyboard can keep a word open for corrections. Slint 1.19.1
 removes that word from the editable text and displays it at the cursor.
 A period can then land before the word, and Backspace can delete the
@@ -28,7 +34,7 @@ come back.
 ## Sources and adaptation
 
 `crates/i-slint-backend-android-activity` is the published 1.19.1 archive,
-revision `5d235f5fbf237c74d18c1c6af4dd1821fe46acd0`, plus five local patches
+revision `5d235f5fbf237c74d18c1c6af4dd1821fe46acd0`, plus six local patches
 and two adapted backports. `0001-back-as-close-request.patch` sends a Back that no
 element takes to the app as a close request, whether it comes as
 `KEYCODE_BACK` or through `OnBackInvokedCallback`, and the activity finishes
@@ -115,6 +121,15 @@ properties before the event loop waits, as `patches/slint-winit` does on the
 desktop. Back over an open question asks the question to close in such a
 handler, and nothing else happens then, so it closed only at the next touch.
 
+`0008-mouse-is-no-finger.patch` takes a touch with a mouse button in its state
+as the mouse's, with its moves and its release. Android sets
+[these buttons](https://developer.android.com/reference/android/view/MotionEvent#BUTTON_PRIMARY)
+only when the user pushes one, never for a finger or the tip of a stylus. The
+first event that has the button counts, as touchpads send no event of the
+button
+[before Android 14](https://android.googlesource.com/platform/frameworks/native/+/refs/tags/android-13.0.0_r1/services/inputflinger/reader/mapper/TouchInputMapper.cpp).
+Two fingers that scroll on a touchpad press no button and stay a touch.
+
 ## Verification and removal
 
 ```sh
@@ -140,10 +155,11 @@ release leaves a popup open for a touch that Android cancels. Drop
 `0006-keep-the-input-of-a-window-without-the-focus.patch` when a Slint release
 keeps the keyboard of a device that is turned while someone writes, and
 `0007-run-change-handlers-before-waiting.patch` when one runs these handlers
-before it waits. When no patch is left, because Flectar Mail also takes
-Back as a key itself, remove the vendored crate, this directory, the manifest
-patch, the root workspace exclusion, the `.gitignore` and `.gitattributes`
-entries, the verifier, its CI step, and its paragraph in
+before it waits. Drop `0008-mouse-is-no-finger.patch` when a Slint release
+passes the button of a mouse on once. When no patch is left, because Flectar
+Mail also takes Back as a key itself, remove the vendored crate, this directory,
+the manifest patch, the root workspace exclusion, the `.gitignore` and
+`.gitattributes` entries, the verifier, its CI step, and its paragraph in
 `THIRD_PARTY_NOTICES.md`. Then update the Android lockfile. The
 `android:enableOnBackInvokedCallback` attribute in `AndroidManifest.xml` stays
 until a Slint release takes one Back press once on Android 16.
