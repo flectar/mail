@@ -2,13 +2,18 @@
 //! new message in To (#704). The main window creates its composer as it
 //! opens, and a composer window has its own from the start, so both are
 //! checked, on a desktop and on a phone. A message opened in place of a
-//! minimized one starts there too (#1134).
+//! minimized one starts there too (#1134). Cc and Bcc open ready to type in
+//! as well (#1506).
+use i_slint_core::accessibility::AccessibleStringProperty;
+use i_slint_core::item_tree::ItemRc;
+use i_slint_core::items::AccessibleRole;
+use i_slint_core::window::WindowInner;
 use slint::platform::{
-    Key, Platform, WindowAdapter, WindowEvent,
+    Key, Platform, PointerEventButton, WindowAdapter, WindowEvent,
     software_renderer::{MinimalSoftwareWindow, RepaintBufferType},
 };
 use slint::{ComponentHandle, Rgb8Pixel, SharedString};
-use std::rc::Rc;
+use std::{ops::ControlFlow, rc::Rc};
 
 #[path = "../crates/i-slint-backend-android-activity/ime.rs"]
 mod android_ime;
@@ -352,4 +357,96 @@ fn a_minimized_message_comes_back_in_its_body() {
             message.mode, message.caret
         );
     }
+}
+
+/// Clicks the button that shows or hides Cc or Bcc.
+fn toggle(window: &slint::Window, draw: &impl Fn(), label: &str) {
+    let root = ItemRc::new_root(WindowInner::from_pub(window).component());
+    let button = root
+        .visit_descendants(|item| {
+            if item.accessible_role() == AccessibleRole::Button
+                && item
+                    .accessible_string_property(AccessibleStringProperty::Label)
+                    .as_deref()
+                    == Some(label)
+            {
+                ControlFlow::Break(item.clone())
+            } else {
+                ControlFlow::Continue(())
+            }
+        })
+        .unwrap_or_else(|| panic!("no button {label}"));
+    let geometry = button.geometry();
+    let at = button.map_to_window(geometry.origin);
+    let position = slint::LogicalPosition::new(
+        at.x + geometry.width() / 2.0,
+        at.y + geometry.height() / 2.0,
+    );
+    let button = PointerEventButton::Left;
+    window.dispatch_event(WindowEvent::PointerMoved { position });
+    window.dispatch_event(WindowEvent::PointerPressed { position, button });
+    window.dispatch_event(WindowEvent::PointerReleased { position, button });
+    draw();
+}
+
+fn cc_and_bcc_take_the_cursor(compact: bool) {
+    let (width, height) = if compact { (390, 844) } else { (1320, 800) };
+    let (ui, draw) = shown!(MainWindowComposer, width, height);
+    ui.set_compact(compact);
+    let composer = ui.global::<ComposerUi>();
+    let window = ui.window();
+    let fields = || [composer.get_to(), composer.get_cc(), composer.get_bcc()].map(String::from);
+    open(&composer, message("new", ""));
+    draw();
+
+    // An address typed in To is finished as the cursor leaves it.
+    type_key(window, &draw, "a");
+    toggle(window, &draw, "Cc");
+    type_key(window, &draw, "c");
+    assert_eq!(fields(), ["a", "c", ""], "Cc opened with the cursor in it");
+    toggle(window, &draw, "Bcc");
+    type_key(window, &draw, "b");
+    assert_eq!(fields(), ["a", "c", "b"], "so did Bcc");
+
+    // A field without the cursor leaves it where it is as it closes.
+    toggle(window, &draw, "Cc");
+    type_key(window, &draw, "b");
+    assert_eq!(
+        fields(),
+        ["a", "c", "bb"],
+        "Cc closed, the cursor is in Bcc"
+    );
+    // One with the cursor gives it back to To, and keeps what it has.
+    toggle(window, &draw, "Bcc");
+    type_key(window, &draw, "t");
+    assert_eq!(
+        fields(),
+        ["a, t", "c", "bb"],
+        "Bcc closed, To has the cursor"
+    );
+
+    // From the message's text the cursor goes there too, and stays there as
+    // the field closes from elsewhere.
+    toggle(window, &draw, "Bcc");
+    type_key(window, &draw, "x");
+    assert_eq!(
+        fields(),
+        ["a, t", "c", "bb, x"],
+        "opened again, after its chip"
+    );
+    type_key(window, &draw, Key::Tab);
+    type_key(window, &draw, "S");
+    toggle(window, &draw, "Bcc");
+    type_key(window, &draw, "S");
+    assert_eq!(fields(), ["a, t", "c", "bb, x"], "the cursor stayed below");
+}
+
+#[test]
+fn cc_and_bcc_open_with_the_cursor_in_them() {
+    cc_and_bcc_take_the_cursor(false);
+}
+
+#[test]
+fn cc_and_bcc_open_with_the_cursor_in_them_on_a_phone() {
+    cc_and_bcc_take_the_cursor(true);
 }
