@@ -9,11 +9,13 @@ notes say which signing shipped.
 
 ## How a release is signed
 
-The `macos` job in `.github/workflows/native-platforms.yml` builds the app and
-packages it with an ad-hoc signature, as before. It then signs that app again
-with a throwaway self-signed identity, using the same scripts as a release, so
-every packaging run checks the signing path. Apple rejects such an identity, so
-only notarization and the Gatekeeper checks are left out there.
+In `.github/workflows/native-platforms.yml`, the `macos-build` jobs build the
+app for Apple silicon and for Intel, both on Intel Macs. The `macos` job
+packages each with an ad-hoc signature and runs it, on the kind of Mac the app
+is for. It then signs that app again with a throwaway self-signed identity,
+using the same scripts as a release, so every packaging run checks the signing
+path. Apple rejects such an identity, so only notarization and the Gatekeeper
+checks are left out there.
 
 The `macos-release` job runs for release tags and for runs dispatched on
 `main` with macOS included. It uses the `macos-release` environment, which
@@ -53,6 +55,25 @@ of Mac the app is for, and runs the PDF preview test on the app inside. No job
 that holds the secrets runs the app. A release publishes only when both
 architectures pass. These jobs must stay on GitHub-hosted runners, which
 start clean for every job.
+
+### The Intel Macs
+
+Building on Intel Macs is a bridge until autumn 2027. GitHub
+[ends Intel on macOS](https://github.blog/changelog/2025-09-19-github-actions-macos-13-runner-image-is-closing-down/)
+when it retires its macOS 15 images, and it removes those on November 29, 2027
+([actions/runner-images#15456](https://github.com/actions/runner-images/issues/15456)).
+Jobs on macOS 15 already fail in announced windows from November 1, 2027. The
+label `macos-26-intel`, which the iOS builds use, came after that notice, and
+GitHub has published no later end for it, so plan for it to go as well.
+
+Before then:
+
+- The builds, the lints and the signing have to be back on Apple silicon. Rust
+  builds for either kind of Mac on both, so that takes a change of `runs-on`,
+  and for the lints one compiler at a time again, since GitHub's Apple silicon
+  Macs have half the memory.
+- The jobs that run the Intel app, `macos` and `macos-release-check`, need
+  another way to test it, because GitHub will have no Intel Mac left.
 
 ### Library validation
 
