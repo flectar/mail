@@ -366,6 +366,7 @@ python3 scripts/verify-slint-winit.py
 cargo test --locked --test password_field
 cargo test --locked --test windows_clipboard
 cargo test --locked --test fades
+cargo test --locked --test control_click
 ```
 
 The verifier downloads the checksum-pinned archive, checks its revision,
