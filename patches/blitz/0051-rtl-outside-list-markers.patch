@@ -1,3 +1,19 @@
+diff --git a/crates/blitz-dom/src/layout/list.rs b/crates/blitz-dom/src/layout/list.rs
+index 596a2fe16..5f4b0b740 100644
+--- a/crates/blitz-dom/src/layout/list.rs
++++ b/crates/blitz-dom/src/layout/list.rs
+@@ -116,6 +116,11 @@ fn list_item_layout(
+                 true,
+                 &parley_style,
+             );
++            // The point after a number is on the side the item goes on.
++            builder.set_base_direction(stylo_to_parley::base_direction(
++                styles.clone_direction(),
++                styles.clone_unicode_bidi(),
++            ));
+ 
+             match &marker {
+                 Marker::Char(char) => {
 diff --git a/crates/blitz-paint/src/render.rs b/crates/blitz-paint/src/render.rs
 index 20db40097..c622b6c5f 100644
 --- a/crates/blitz-paint/src/render.rs

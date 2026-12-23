@@ -1,7 +1,7 @@
 //! Behavioral coverage for the overlap between upstream layout and our email patches.
 use anyrender::render_to_buffer;
 use anyrender_vello_cpu::VelloCpuImageRenderer;
-use blitz_dom::{DocumentConfig, Node};
+use blitz_dom::{DocumentConfig, Node, node::ListItemLayoutPosition};
 use blitz_html::HtmlDocument;
 use blitz_traits::shell::{ColorScheme, Viewport};
 use keyboard_types::NamedKey;
@@ -1083,6 +1083,34 @@ fn inline_controls_preserve_tab_stops_and_copy_in_logical_order() {
     let id = block.id;
     doc.set_text_selection(id, 0, id, len);
     assert_eq!(doc.get_selected_text().as_deref(), Some("A123!\tB"));
+}
+
+#[test]
+fn list_numbers_go_the_way_of_their_item() {
+    for (list, expected) in [
+        ("<ol dir=rtl><li>שלום", " .1"),
+        ("<ol dir=rtl><li>Ada", " .1"),
+        ("<ol><li dir=auto>שלום", " .1"),
+        ("<ol><li>שלום", "1. "),
+        ("<ol dir=rtl><li dir=ltr>Ada", "1. "),
+    ] {
+        let doc = document(list);
+        let item = node(&doc, "li").element_data().unwrap();
+        let ListItemLayoutPosition::Outside(marker) =
+            &item.list_item_data.as_ref().unwrap().position
+        else {
+            panic!("the marker is outside");
+        };
+        let mut letters: Vec<(f32, usize)> = marker
+            .lines()
+            .flat_map(|line| line.runs().collect::<Vec<_>>())
+            .flat_map(|run| run.clusters().collect::<Vec<_>>())
+            .map(|c| (c.visual_offset().unwrap(), c.text_range().start))
+            .collect();
+        letters.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let shown: String = letters.iter().map(|&(_, at)| &"1. "[at..=at]).collect();
+        assert_eq!(shown, expected, "{list}");
+    }
 }
 
 #[test]
