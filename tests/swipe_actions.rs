@@ -21,6 +21,7 @@ slint::slint! {
     import { MailListPane } from "../ui/views/mail-list-pane.slint";
     import { MotionSettings } from "../ui/design-system.slint";
     import { SwipeRow } from "../ui/components/swipe-row.slint";
+    export { AppIcon } from "../ui/app-icon.slint";
     export { LocalMailUi } from "../ui/local-mail.slint";
     export { MailLimits } from "../ui/mail-limits.slint";
     export { MovePickerUi } from "../ui/dialogs/move-dialog.slint";
@@ -626,6 +627,8 @@ fn a_finger_beside_a_row_swipes_it_or_scrolls_the_list() {
     const BAR: f32 = 371.0;
     const SIDES: [f32; 3] = [2.0, BAR, 388.0];
     let (screen, ui, log) = list(|_| {});
+    // Its whole width pulls down there.
+    ui.global::<AppIcon>().set_platform("android".into());
     let y = 400.0;
     screen.finger(&[(200.0, y), (200.0, y)]);
     let opened = log.take().pop().unwrap();
@@ -1064,4 +1067,27 @@ fn a_swipe_that_drifts_down_from_the_top_is_no_pull() {
     assert_eq!(ui.get_scroll(), 0.0);
     screen.drag((200.0, 300.0), (0.0, 200.0), 8);
     assert_eq!(log.take(), ["check -1"], "straight down still checks");
+}
+
+/// On a computer a narrow window's list can be pulled down as well.
+#[test]
+fn a_mouse_drags_the_scroll_bar_down_from_the_top() {
+    let (screen, ui, log) = list(|_| {});
+    let drag = |x: f32, down: &[f32]| {
+        screen.pointer(press(0, (x, 150.0)));
+        for y in down {
+            screen.pointer(moved(0, (x, 150.0 + y)));
+        }
+    };
+    drag(200.0, &[20.0, 100.0, 200.0]);
+    screen.pointer(release(0, (200.0, 350.0)));
+    assert_eq!(log.take(), ["check -1"]);
+    assert_eq!(ui.get_scroll(), 0.0);
+
+    drag(371.0, &[20.0, 150.0]);
+    assert!(ui.get_scroll() < -100.0, "{}", ui.get_scroll());
+    screen.pointer(moved(0, (371.0, 150.0)));
+    assert_eq!(ui.get_scroll(), 0.0, "the thumb stays under the mouse");
+    screen.pointer(release(0, (371.0, 150.0)));
+    assert_eq!(log.take(), [""; 0]);
 }
