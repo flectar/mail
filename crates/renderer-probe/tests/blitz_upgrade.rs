@@ -1,7 +1,10 @@
 //! Behavioral coverage for the overlap between upstream layout and our email patches.
 use anyrender::render_to_buffer;
 use anyrender_vello_cpu::VelloCpuImageRenderer;
-use blitz_dom::{DocumentConfig, Node, node::ListItemLayoutPosition};
+use blitz_dom::{
+    DocumentConfig, Node,
+    node::{GeneratedText, ListItemLayoutPosition},
+};
 use blitz_html::HtmlDocument;
 use blitz_traits::shell::{ColorScheme, Viewport};
 use keyboard_types::NamedKey;
@@ -1083,6 +1086,117 @@ fn inline_controls_preserve_tab_stops_and_copy_in_logical_order() {
     let id = block.id;
     doc.set_text_selection(id, 0, id, len);
     assert_eq!(doc.get_selected_text().as_deref(), Some("A123!\tB"));
+}
+
+/// The letters on each line of a paragraph from left to right, as they are
+/// painted, without the spaces at its ends.
+fn painted_lines(doc: &HtmlDocument, selector: &str) -> Vec<String> {
+    let inline = text::inline(doc, node(doc, selector).id).unwrap();
+    let lines = inline.layout.lines().map(|line| {
+        let mut letters: Vec<(f32, &str)> = line
+            .runs()
+            .flat_map(|run| run.clusters().collect::<Vec<_>>())
+            .filter(|c| c.style().brush.generated == GeneratedText::None)
+            .filter(|c| !c.is_hard_line_break())
+            .map(|c| (c.visual_offset().unwrap(), &inline.text[c.text_range()]))
+            .collect();
+        letters.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let line: String = letters.into_iter().map(|(_, letter)| letter).collect();
+        line.trim().to_owned()
+    });
+    lines.collect()
+}
+
+#[test]
+fn each_line_after_a_break_is_ordered_by_itself() {
+    // The order Chromium paints. CSS Writing Modes 4 section 2.4.4 has the
+    // directional scopes end at a forced break and start again after it.
+    for (html, expected) in [
+        ("<p>שלום<br>123-456</p>", &["םולש", "123-456"][..]),
+        ("<p dir=rtl>שלום<br>123-456</p>", &["םולש", "123-456"]),
+        (
+            "<p dir=rtl>שלום <br> <bdi></bdi> 123-456</p>",
+            &["םולש", "123-456"],
+        ),
+        (
+            "<p dir=rtl>טלפון:<br><a href='tel:1'>+20 2 1234-5678</a></p>",
+            &[":ןופלט", "1234-5678 2 20+"],
+        ),
+        (
+            "<p dir=rtl>טלפון:<br><a dir=ltr href='tel:1'>+20 2 1234-5678</a></p>",
+            &[":ןופלט", "+20 2 1234-5678"],
+        ),
+        (
+            "<p><span dir=rtl>Hello!<br>World!</span></p>",
+            &["!Hello", "!World"],
+        ),
+        (
+            "<p>(<span dir=rtl>Hello! <bdi>Ada!<br>Bob!</bdi> Sam!<br> World!</span>) x</p>",
+            &["(Ada! !Hello", "!Sam Bob!", "!World) x"],
+        ),
+        ("<p><bdo dir=rtl>abc<br>def</bdo></p>", &["cba", "fed"]),
+        (
+            "<p style='white-space:pre'><bdo dir=rtl>abc\ndef</bdo></p>",
+            &["cba", "fed"],
+        ),
+        (
+            "<p style='white-space:pre-line' dir=rtl>שלום \n <bdi>Ada!</bdi>  123-456 </p>",
+            &["םולש", "123-456 Ada!"],
+        ),
+        (
+            "<p style='unicode-bidi:bidi-override;direction:rtl'>abc!<br>de</p>",
+            &["!cba", "ed"],
+        ),
+        (
+            "<p style='unicode-bidi:plaintext'>שלום<br>123-456</p>",
+            &["םולש", "123-456"],
+        ),
+    ] {
+        let doc = document(html);
+        assert_eq!(painted_lines(&doc, "p"), expected, "{html}");
+        let inline = text::inline(&doc, node(&doc, "p").id).unwrap();
+        let read = inline.document_text(0..inline.text.len()).unwrap();
+        assert!(!read.contains("\n "), "{html}: {read:?}");
+    }
+    // Leaving an element after its last break adds no line.
+    let height = |html: &str| node(&document(html), "p").final_layout().size.height;
+    assert_eq!(
+        height("<p>שלום <bdi>Ada!<br></bdi></p>"),
+        height("<p>שלום <bdi>Ada!</bdi></p>")
+    );
+}
+
+#[test]
+fn directions_leave_left_to_right_paragraphs_as_they_were() {
+    // Invisible controls would change where lines end.
+    let words = "Your order has shipped, Ada (invoice 2026-12-23). ";
+    let plain = words.repeat(4);
+    let marked = format!(
+        "<span dir=ltr>{}</span>{}<span dir=auto>{words}</span>",
+        words.repeat(2),
+        "Your order has <bdi>shipped, </bdi><bdo dir=ltr>Ada </bdo>(invoice 2026-12-23). "
+    );
+    let lines = |html: &str| {
+        let doc = document(&format!("<p style='width:180px'>{html}</p>"));
+        let inline = text::inline(&doc, node(&doc, "p").id).unwrap();
+        assert_eq!(inline.text, plain.trim_end());
+        let ranges = inline.layout.lines().map(|line| line.text_range());
+        ranges.collect::<Vec<_>>()
+    };
+    assert!(lines(&plain).len() > 4);
+    assert_eq!(lines(&marked), lines(&plain));
+}
+
+#[test]
+fn a_paragraph_can_have_any_number_of_directions() {
+    // Parley panics above 65,535 styles in one paragraph.
+    let doc = document(&format!(
+        "<p>{}</p>",
+        "<bdo dir=rtl>ab</bdo>".repeat(20_000)
+    ));
+    let inline = text::inline(&doc, node(&doc, "p").id).unwrap();
+    let read = inline.document_text(0..inline.text.len()).unwrap();
+    assert!(read == "ab".repeat(20_000));
 }
 
 #[test]
