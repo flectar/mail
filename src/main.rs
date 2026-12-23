@@ -70,6 +70,7 @@ mod folder_visibility;
 mod gpu_start;
 mod han_fallback;
 mod import_controller;
+mod input_method;
 mod installed_fonts;
 mod invitation;
 mod kept_messages;

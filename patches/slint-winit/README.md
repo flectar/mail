@@ -344,6 +344,46 @@ That is about 2.5 times as fast with the SSE2 instructions that every x86-64
 processor has, and the pixels stay the same. A row with a translucent pixel, as
 only a transparent window has, is blended as before.
 
+`0019-macos-software-frames-with-their-alpha.patch` does on macOS what patch
+0013 does on Windows, behind the same feature, which a build with the
+Apple-style look turns on there. While a window's background isn't opaque, the
+IOSurface presenter of patch 0011 copies the frame's own alpha, and the GPU
+renderer's Metal layer composites with it as before. A framed window stays
+opaque meanwhile. The background can turn clear and opaque again while the
+window is up, as a sidebar folds away. Slint updates a window's properties
+from a timer, after the frame that the change made necessary, so the patch
+also looks at the background before each frame. Softbuffer ignores the alpha,
+and `presentation_may_use_transparency()` says so where it presents.
+
+`0020-macos-control-click.patch` makes a click with the left button a right
+click on a Mac while Control is held, up to the release, as Qt and Chromium
+do. AppKit reports it as the left button's, and winit leaves the rest to the
+toolkit ([winit #4469](https://github.com/rust-windowing/winit/issues/4469)).
+
+`0021-end-the-last-text-input-s-composition.patch` turns the input method off
+and on again when another text field takes the focus, as Slint 1.19 did itself
+before the core's `0018-keep-the-keyboard-between-text-inputs.patch`, and when a
+field is pressed while the input method composes a word, as Slint 1.20 does
+([Slint #15048](https://github.com/slint-ui/slint/pull/15048)). That closes the
+accent menu of a held key and, on a Mac with winit's patch 0008
+(`patches/winit/README.md`), ends the word, which the field has put into its
+text already. On iOS it would put the keyboard away, so there the input method
+stays on.
+
+`0022-ios-forget-a-closed-keyboard.patch` reports no on-screen keyboard once it
+has left the window. The backend follows the keyboard's frame and kept the last
+one, below the screen, as its place. After the device was turned, that place
+lay inside the window, and the interface kept clear of a keyboard that wasn't
+there. Slint's main branch still does.
+
+`0023-run-change-handlers-before-waiting.patch` runs the handlers of changed
+properties before the event loop waits. Slint runs them as the next iteration
+begins, so a change that drew nothing new waited for another event. A question
+that the window's close button should close stayed for three seconds on Linux,
+or until the mouse moved over the window. Slint does this itself after a
+callback of `invoke_from_event_loop()`
+([Slint #14797](https://github.com/slint-ui/slint/pull/14797)).
+
 `Cargo.toml.orig` is kept unchanged for provenance. The standalone lockfile is
 omitted, and the application lockfiles resolve the patched manifest.
 
@@ -407,5 +447,9 @@ the Windows clipboard, and its tests in `tests/windows_clipboard.rs` use the
 patched module directly too. Patch 0018 goes with Slint 1.20, whose
 `Argb8888Pixel` blends with SIMD instructions
 ([Slint #15034](https://github.com/slint-ui/slint/pull/15034)). Its test in
-`tests/fades.rs` uses the patched module as well.
+`tests/fades.rs` uses the patched module as well, and so does the test of
+patch 0020, `tests/control_click.rs`. That patch stays until a Slint release
+treats a Control-click as a right click. Patch 0021 goes with the core's 0018
+at Slint 1.20. Patch 0022 stays until a Slint release forgets a closed
+keyboard's place, and patch 0023 until one runs these handlers before it waits.
 Remove the vendored crate when none is left.

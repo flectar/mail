@@ -1009,6 +1009,11 @@ pub(crate) fn install(app: &AppWindow) -> Rc<RefCell<CalendarForm>> {
                     document.update_selection(selected.start, selected.end);
                 }
                 state.apply(&app);
+                #[cfg(mobile)]
+                if kind == "up" {
+                    drop(state);
+                    crate::input_method::show_keyboard_again(app.window());
+                }
             }
         });
     let weak = app.as_weak();

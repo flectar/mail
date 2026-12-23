@@ -68,12 +68,23 @@ gesture, like one where the finger lifts
 ([Slint #14876](https://github.com/slint-ui/slint/issues/14876)). What was under
 the finger was clicked, and a message swiped far enough was archived.
 
+Slint 1.19 disables the input method when a text field loses the focus and
+enables it again for the next one
+([Slint #14968](https://github.com/slint-ui/slint/issues/14968)). On an iPhone
+the keyboard slides down and up again each time, and everything above it moves
+along. In a test on Android 13 it stayed away.
+
+A keyboard the user put away comes back at a tap into its field, as a
+`TextInput` asks for it when a finger lifts from it. Flectar Mail draws a
+message's text and an event's description itself, over a `TextInput` that never
+gets the touches, and Slint 1.19 has no way for an application to ask.
+
 ## Sources and adaptation
 
 `crates/i-slint-core` is the published 1.19.1 archive, revision
-`5d235f5fbf237c74d18c1c6af4dd1821fe46acd0`, plus seventeen patches. The
-ninth, the eleventh, the twelfth and the sixteenth are Slint's own changes, the
-others are ours.
+`5d235f5fbf237c74d18c1c6af4dd1821fe46acd0`, plus nineteen patches. The
+ninth, the eleventh, the twelfth, the sixteenth and the eighteenth bring Slint's
+own changes, the others are ours.
 
 `0001-keep-flings-with-reduced-motion.patch` lets a release fling as
 usual while motion is reduced. What stays reduced is the decoration around it.
@@ -199,6 +210,21 @@ pointer leaves the window. GNOME hides the pointer once a finger lands, and
 winit reports that as leaving. Slint takes it for the end of the touch, so with
 the patch before this one that tap would be lost.
 
+`0018-keep-the-keyboard-between-text-inputs.patch` is
+[Slint #15048](https://github.com/slint-ui/slint/pull/15048), which Slint 1.20
+has. The input method is disabled after a focus change, and only if the new
+focus item takes no text, so a phone's keyboard stays up from one text field to
+the next. A text input that loses the focus or is pressed puts the word an
+input method is still composing into its text. Slint 1.19 did that on Android
+alone and dropped the word elsewhere, which cost Korean its last syllable and
+Japanese a whole clause. Unlike upstream, the word also replaces the selection
+it was typed over when the focus goes to another item. The winit backend's
+`0021-end-the-last-text-input-s-composition.patch` goes together with it.
+
+`0019-ask-for-the-keyboard-again.patch` makes `ensure_focus_and_ime()` public,
+with which a `TextInput` asks. `src/input_method.rs` calls it once a finger
+lifts from a text that the app draws.
+
 `Cargo.toml.orig` is kept unchanged for provenance. The standalone lockfile is
 omitted, and the application lockfiles resolve the patched crate.
 
@@ -213,16 +239,16 @@ applies the patches, and compares every file with the vendored crate. It also
 checks that the root, Android and OpenHarmony workspaces patch the crate and
 that their lockfiles resolve it locally for Slint 1.19.1.
 
-Slint 1.20 has the changes of the eleventh, the twelfth and the sixteenth patch.
-The thirteenth and the fourteenth only save memory and time, and don't have to
+Slint 1.20 has the changes of the eleventh, the twelfth, the sixteenth and the
+eighteenth patch. The thirteenth and the fourteenth only save memory and time, and don't have to
 outlive the others. When a Slint release keeps flings with reduced motion,
 scrolls a `Flickable` for a drag near its edge, reports a reliable layer texture
 limit, places the Android text menu of read-only text, shows an image the
 application draws at the size it takes, lets the application choose its own
 motion preference, stops blinking the text cursor after a while, doesn't repaint
-an input of which nothing shows, gives a list's rows the swipes across them and
-keeps a touch when the mouse pointer leaves, remove the vendored crate, this
-directory, the three manifest patches, the root workspace exclusion, the
+an input of which nothing shows, gives a list's rows the swipes across them,
+keeps a touch when the mouse pointer leaves and lets the application ask for the
+keyboard, remove the vendored crate, this directory, the three manifest patches, the root workspace exclusion, the
 `.gitattributes` entry, the verifier, its CI step, and its paragraph in
 `THIRD_PARTY_NOTICES.md`. Then update the three lockfiles and
 `packaging/flatpak/cargo-sources.json`.

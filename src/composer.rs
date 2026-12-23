@@ -3704,6 +3704,10 @@ impl ComposeSession {
                 )
             });
         self.magnify(&host, kind, touch, dragged, (x, y), window);
+        #[cfg(mobile)]
+        if kind == "up" {
+            crate::input_method::show_keyboard_again(host.window());
+        }
     }
 
     /// Shows the system's magnifier while a finger drags the selection, as

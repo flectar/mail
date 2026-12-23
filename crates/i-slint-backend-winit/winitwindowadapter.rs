@@ -686,6 +686,11 @@ pub struct WinitWindowAdapter {
     transparent: Cell<bool>,
     #[cfg(target_os = "macos")]
     input_method: crate::macos_ime::InputMethod,
+    /// The text input that the input method is enabled for.
+    #[cfg(not(any(target_arch = "wasm32", target_os = "ios")))]
+    ime_client: RefCell<Option<corelib::item_tree::ItemWeak>>,
+    /// Whether the input method has a composition in progress.
+    ime_composing: Cell<bool>,
 
     pub(crate) renderer: Box<dyn WinitCompatibleRenderer>,
     /// We cache the size because winit_window.inner_size() can return different value between calls (eg, on X11)
@@ -790,6 +795,9 @@ impl WinitWindowAdapter {
             transparent: Cell::default(),
             #[cfg(target_os = "macos")]
             input_method: Default::default(),
+            #[cfg(not(any(target_arch = "wasm32", target_os = "ios")))]
+            ime_client: Default::default(),
+            ime_composing: Default::default(),
             winit_window_or_none: RefCell::new(WinitWindowOrNone::None(window_attributes.into())),
             window_existence_wakers: RefCell::new(Vec::default()),
             size: Cell::default(),
@@ -2754,10 +2762,25 @@ impl WindowAdapterInternal for WinitWindowAdapter {
             let request = self.input_method.filter(request);
             let props = match &request {
                 corelib::window::InputMethodRequest::Enable(props) => {
+                    // Ends what the input method had going on, in the last text input or in this
+                    // one, which has put its composition into the text already. On iOS this would
+                    // put the keyboard away and bring it back.
+                    #[cfg(not(target_os = "ios"))]
+                    {
+                        let client =
+                            WindowInner::from_pub(self.window()).focus_item.borrow().clone();
+                        let last = self.ime_client.replace(Some(client.clone()));
+                        if self.ime_composing.take() || last.is_some_and(|last| last != client) {
+                            winit_window.set_ime_allowed(false);
+                        }
+                    }
                     winit_window.set_ime_allowed(true);
                     props
                 }
                 corelib::window::InputMethodRequest::Disable => {
+                    #[cfg(not(target_os = "ios"))]
+                    self.ime_client.take();
+                    self.ime_composing.set(false);
                     return winit_window.set_ime_allowed(false);
                 }
                 corelib::window::InputMethodRequest::Update(props) => props,
