@@ -182,6 +182,35 @@ fn editor_opens_for_every_place_with_its_buttons_inside() {
         }
     }
 
+    // The note on a rule that an AI agent wrote wraps inside the editor,
+    // above the rule, and goes with the agent's rule.
+    let note = "A desktop assistant with a long name of its own wrote this rule. Check it, and \
+                save it only if it's right.";
+    rules.set_editing_id(0);
+    for (width, height, compact) in [(1320, 800, false), (390, 844, true), (320, 568, true)] {
+        ui.window()
+            .set_size(slint::PhysicalSize::new(width, height));
+        ui.set_compact(compact);
+        rules.set_review_note(note.into());
+        rules.set_editing(true);
+        draw();
+        let editor = open_editor(&ui).expect("the editor opens with a note");
+        let shown = labelled_in(&editor, note).expect("the note is in the editor");
+        assert!(shown.is_visible(), "the note shows at {width}x{height}");
+        let bottom = shown.map_to_window(shown.geometry().origin).y + shown.geometry().height();
+        let heading = labelled_in(&editor, "When new mail meets").unwrap();
+        let conditions = heading.map_to_window(heading.geometry().origin).y;
+        assert!(
+            shown.geometry().height() >= 34.0 && bottom < conditions,
+            "the note ends at {bottom}, over the conditions at {conditions}, at {width}x{height}"
+        );
+        rules.set_review_note("".into());
+        draw();
+        assert!(labelled_in(&editor, note).is_none());
+        rules.set_editing(false);
+        draw();
+    }
+
     // Large text on a desktop makes the four labels wider than the editor,
     // as a long translation does, so the buttons stack in the editor's full
     // 640 px, Save rule on top and Cancel at the bottom, with Delete rule just

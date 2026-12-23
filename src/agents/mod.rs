@@ -28,7 +28,7 @@ pub use bridge::run_bridge_if_requested;
 pub(crate) use settings::register as register_settings;
 
 use self::protocol::{Request, Response};
-use flectar_mail_core::Core;
+use flectar_mail_core::{Core, models::MailRule};
 use rmcp::model::{
     CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, Implementation,
     MetaObject, ServerCapabilities, ServerConfig, Tool, ToolAnnotations,
@@ -38,8 +38,9 @@ use std::path::PathBuf;
 use std::{
     path::Path,
     sync::{Arc, Mutex},
+    time::Duration,
 };
-use tokio::runtime::Handle;
+use tokio::{runtime::Handle, sync::oneshot};
 
 /// The MCP server identity and capabilities shared by the desktop bridge and
 /// the in-app HTTP endpoint.
@@ -290,6 +291,68 @@ fn request_review(draft_id: i64, agent: String) -> Result<(), ReviewRefused> {
 #[cfg(desktop)]
 pub(crate) fn review_ended(draft_id: i64) {
     REVIEWS.ended(draft_id);
+}
+
+/// How long the app gets to open a rule an agent wrote.
+const RULE_REVIEW_TIMEOUT: Duration = Duration::from_secs(15);
+
+/// A rule an agent wrote, for the user to check in the rule editor. Nothing
+/// is stored until they save it there.
+#[cfg_attr(not(desktop), allow(dead_code))]
+pub(crate) struct RuleReview {
+    /// A new rule (id 0), or a rule as the agent would change it.
+    pub(crate) rule: MailRule,
+    pub(crate) agent: String,
+    /// Takes whether the editor shows it. Closed once nobody waits for that,
+    /// and then the rule must not open any more.
+    pub(crate) answer: oneshot::Sender<RuleReviewAnswer>,
+}
+
+/// What became of a rule an agent asked the user to check.
+#[cfg_attr(not(desktop), allow(dead_code))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum RuleReviewAnswer {
+    /// The editor shows it, now or since the agent asked before.
+    Opened,
+    /// The user has another rule or a dialog open, which stays as it is.
+    Busy,
+    /// Nothing in the app can show it.
+    NoEditor,
+}
+
+type RuleReviewListener = Box<dyn Fn(RuleReview) + Send>;
+
+static RULE_REVIEW_LISTENER: Mutex<Option<RuleReviewListener>> = Mutex::new(None);
+
+/// Calls `listener` with each rule an agent asks the user to check. It opens
+/// the rule in the rule editor, and answers the review.
+#[cfg(desktop)]
+pub(crate) fn on_rule_review(listener: impl Fn(RuleReview) + Send + 'static) {
+    if let Ok(mut slot) = RULE_REVIEW_LISTENER.lock() {
+        *slot = Some(Box::new(listener));
+    }
+}
+
+/// Opens `rule`, which `agent` wrote, for the user to check and save.
+async fn request_rule_review(rule: MailRule, agent: String) -> RuleReviewAnswer {
+    let opened = {
+        let (answer, opened) = oneshot::channel();
+        if let Ok(slot) = RULE_REVIEW_LISTENER.lock()
+            && let Some(listener) = slot.as_ref()
+        {
+            listener(RuleReview {
+                rule,
+                agent,
+                answer,
+            });
+        }
+        opened
+    };
+    // If nothing took the sender, it is gone here, so the agent does not wait.
+    match tokio::time::timeout(RULE_REVIEW_TIMEOUT, opened).await {
+        Ok(Ok(answer)) => answer,
+        _ => RuleReviewAnswer::NoEditor,
+    }
 }
 
 fn activity_recorded() {

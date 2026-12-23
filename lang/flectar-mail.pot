@@ -1301,6 +1301,14 @@ msgid "Asked to send a draft"
 msgstr ""
 
 #: ui/app.slint
+msgid "{} wrote this rule. Check it, and save it only if it's right."
+msgstr ""
+
+#: ui/app.slint
+msgid "{} wrote changes to this rule. Check it, and save it only if it's right."
+msgstr ""
+
+#: ui/app.slint
 msgid "{} asked to send this message. Check it, and send it only if it's right."
 msgstr ""
 

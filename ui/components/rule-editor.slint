@@ -354,6 +354,34 @@ export component RuleEditor inherits DialogSurface {
                         clicked => { root.close(); }
                     }
                 }
+                if MailRules.review-note != "" : Rectangle {
+                    background: AppTheme.accent-soft;
+                    border-radius: LayoutMetrics.small-radius;
+                    height: review-row.preferred-height;
+                    accessible-role: text;
+                    accessible-label: MailRules.review-note;
+                    review-row := HorizontalLayout {
+                        padding: 10px;
+                        padding-left: 12px;
+                        padding-right: 12px;
+                        spacing: 10px;
+                        Image {
+                            y: (parent.height - self.height) / 2;
+                            width: 18px;
+                            height: 18px;
+                            source: Icons.bot-filled;
+                            colorize: AppTheme.accent;
+                        }
+                        Text {
+                            horizontal-stretch: 1;
+                            text: MailRules.review-note;
+                            color: AppTheme.heading;
+                            font-size: TypeScale.secondary;
+                            vertical-alignment: center;
+                            wrap: word-wrap;
+                        }
+                    }
+                }
                 name-field := FormField {
                     label: @tr("Name");
                     value <=> MailRules.name;
