@@ -495,16 +495,10 @@ pub(super) fn show_tiles(
 }
 
 pub(super) fn compose_editor_style(ui: &ComposerUi<'_>) -> ComposeEditorStyle {
-    let selection = ui.get_editor_selection_color();
     ComposeEditorStyle {
         text: ui.get_editor_text_color(),
         link: ui.get_editor_link_color(),
-        selection: slint::Color::from_argb_u8(
-            140,
-            selection.red(),
-            selection.green(),
-            selection.blue(),
-        ),
+        selection: ui.get_editor_selection_color(),
         selected_text: ui.get_editor_selected_text_color(),
         misspelling: ui.get_editor_misspelling_color(),
         // Plain text is written in the font it's read in (#544).

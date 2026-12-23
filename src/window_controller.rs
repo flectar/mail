@@ -290,7 +290,7 @@ pub(super) fn window_closed() {
 
 pub(super) fn show_from_tray(app: &AppWindow) {
     LIFECYCLE.with(|lifecycle| lifecycle.quit_after_composers.set(false));
-    crate::window_chrome::before_show();
+    crate::window_chrome::before_show(app);
     // A window closed to the background was destroyed. The event loop
     // creates it again, and in GPU mode its device, as at the first start.
     #[cfg(desktop)]

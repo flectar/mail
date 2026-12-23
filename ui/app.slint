@@ -1743,10 +1743,11 @@ export component AppWindow inherits Window {
     // saved search.
     in property <MailboxTitle> selected_scope_mailbox: { role: MailboxRole.inbox, account: "", unified: true };
     in property <string> selected_scope_title;
-    private property <string> display_scope_title: MailboxWords.title(root.selected_scope_mailbox, root.selected_scope_title);
+    out property <string> display_scope_title: MailboxWords.title(root.selected_scope_mailbox, root.selected_scope_title);
     in property <bool> trash_view: false;
     in-out property <bool> mail_sidebar_collapsed: false;
     in-out property <bool> contacts_sidebar_collapsed: false;
+    in-out property <bool> files_sidebar_collapsed: false;
     in property <string> unified_count: "";
     in-out property <string> search_query: "";
     in property <string> search_filter: "All mail";
@@ -1845,7 +1846,7 @@ export component AppWindow inherits Window {
         if root.settings-open { root.close-settings(); } else { root.open-settings(); }
     }
     callback product-changed(string);
-    private property <string> mail-compact-page: "list";
+    out property <string> mail-compact-page: "list";
     private property <bool> mail-folders-open: false;
     private property <bool> contacts-detail-visible: false;
     public function show-contact-editor() { root.contacts-detail-visible = true; }
@@ -2091,10 +2092,10 @@ export component AppWindow inherits Window {
     private property <color> muted-text: AppTheme.muted;
     private property <color> faint-text: AppTheme.faint;
     // Mail to show: an account's, or mail imported to this device alone.
-    private property <bool> has-mail: root.connected_accounts.length > 0 || LocalMailUi.account-id >= 0;
+    out property <bool> has-mail: root.connected_accounts.length > 0 || LocalMailUi.account-id >= 0;
     // This content-driven breakpoint is the smallest width that can hold the
     // rail, folders, message list, and a useful reading pane simultaneously.
-    private property <bool> compact-layout: root.width - root.safe-area-insets.left - root.safe-area-insets.right < 980px;
+    out property <bool> compact-layout: root.width - root.safe-area-insets.left - root.safe-area-insets.right < 980px;
     // In the integrated frame the window controls sit over the top corners
     // and toolbars reserve room for them, so content keeps the full window.
     // Desktop windows with accounts show a top bar above the product rail,
@@ -2929,11 +2930,7 @@ export component AppWindow inherits Window {
             }
             toggle_mail_group(key) => { root.toggle_mail_group(key); }
             request_empty_trash(account-id) => { root.confirm-trash-deletion("empty", account-id); }
-            request_mark_all_read(scope, name) => {
-                root.mark-all-read-scope = scope;
-                root.mark-all-read-name = name;
-                root.mark-all-read-open = true;
-            }
+            request_mark_all_read(scope, name) => { root.ask-to-mark-all-read(scope, name); }
             set_email_checked(id, checked) => { root.set_email_checked(id, checked); }
             set_all_emails_checked(checked) => { root.set_all_emails_checked(checked); }
             check_email_range(anchor, target, previous) => { root.check_email_range(anchor, target, previous); }
@@ -3158,6 +3155,7 @@ export component AppWindow inherits Window {
                 navigation-height: root.compact-nav-room;
                 navigation-cover: root.compact-nav-cover;
                 active: root.active_view == "files";
+                sidebar-collapsed <=> root.files_sidebar_collapsed;
                 width: parent.width;
                 height: parent.height;
                 available-width: parent.width;

@@ -3362,7 +3362,7 @@ const RULE_HTML: &str = "<hr style=\"border:0;border-top:1px solid #b4b4b4;margi
 /// A line starts with one tab for each step it's indented, before any list or quote marker.
 pub(crate) const INDENT: char = '\t';
 /// How far in Tab and Indent take a line, in steps.
-const MAX_INDENT: usize = 8;
+pub(crate) const MAX_INDENT: usize = 8;
 /// How far one step of indent takes a line in the HTML that goes out.
 const INDENT_PX: usize = 40;
 

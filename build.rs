@@ -171,6 +171,19 @@ fn main() {
     for dependency in tray_dependencies {
         println!("cargo:rerun-if-changed={}", dependency.display());
     }
+    // The words of the Mac's menu bar are a unit of their own for the same
+    // reason (src/menu_bar.rs).
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
+        slint_build::compile_with_output_path(
+            manifest_dir.join("ui/menu-bar.slint"),
+            out_dir.join("menu_bar.rs"),
+            config
+                .clone()
+                .with_bundled_translations(manifest_dir.join("lang")),
+        )
+        .expect("failed to compile the menu bar's words");
+        println!("cargo:rerun-if-changed=ui/menu-bar.slint");
+    }
 
     // The UI reaches the look it is drawn with, a folder in ui/looks, as the
     // `look` library (docs/design-system.md, Looks). slint-project.json names
