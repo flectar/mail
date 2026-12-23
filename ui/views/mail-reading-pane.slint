@@ -1192,6 +1192,7 @@ export component MailReadingPane inherits FocusScope {
 
     function toggle-reader-mode() {
         EmailReader.reader-mode = !EmailReader.reader-mode;
+        EmailReader.command("reader-mode");
         if EmailReader.reader-mode {
             root.text_mode = false;
             root.source_mode = false;
@@ -1310,7 +1311,8 @@ export component MailReadingPane inherits FocusScope {
         activated => { root.message_action(root.selected_starred ? "unstar" : "star"); }
     }
 
-    private property <bool> viewport-pending: false;
+    // `changed` misses the size a new pane starts with, so it's told as well.
+    private property <bool> viewport-pending: true;
     private property <int> transition-message-id: EmailReader.message-id;
 
     changed transition-message-id => {
@@ -1464,7 +1466,7 @@ export component MailReadingPane inherits FocusScope {
     changed email-viewport-height => { root.viewport-pending = true; }
     Timer { interval: 50ms; running: root.viewport-pending; triggered => {
         root.viewport-pending = false;
-        if EmailReader.available { EmailReader.command("viewport"); }
+        if EmailReader.available { root.report-email-scroll(); EmailReader.command("viewport"); }
     } }
     private property <bool> selecting: false;
     private property <bool> touch-pending: false;
@@ -2257,6 +2259,9 @@ export component MailReadingPane inherits FocusScope {
                                                         width: root.email-viewport-width * max(1, row.width_ratio);
                                                         height: tile.height * root.email-viewport-width * max(1, row.width_ratio);
                                                         source: tile.image;
+                                                        // Lets go of the last tile's pixels
+                                                        // while out of view, too.
+                                                        changed source => { }
                                                         vertical-alignment: top;
                                                         image-fit: fill;
                                                         accessible-role: none;
@@ -2571,6 +2576,11 @@ export component MailReadingPane inherits FocusScope {
 
                                                     for tile in root.email_tiles : Image {
                                                         source: tile.image;
+                                                        // Rows out of view aren't drawn, and would
+                                                        // hold on to the pixels of the tile before.
+                                                        // The GPU keeps its copy until they are, or
+                                                        // until another message opens.
+                                                        changed source => { }
                                                         x: email-scroll.content-x;
                                                         y: tile.y * root.email-viewport-width * EmailReader.width-ratio + root.banner-offset;
                                                         width: root.email-viewport-width * EmailReader.width-ratio;

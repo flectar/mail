@@ -1617,7 +1617,6 @@ impl Tabs {
         let y = restore.offset.min(bottom);
         if restore.applied != Some(y) {
             app.global::<ReaderUi>().set_email_scroll_y(-y);
-            app.global::<ReaderUi>().invoke_email_scroll(y, viewport);
             restore.applied = Some(y);
             self.reader_restore.set(Some(restore));
         }

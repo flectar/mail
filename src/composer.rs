@@ -1810,12 +1810,7 @@ impl ComposeSession {
             if let Err(error) = renderer.configure_resources(composers.runtime.clone(), false) {
                 tracing::warn!(%error, "quoted message images unavailable");
             }
-            // In physical pixels, as the reader prepares a message.
-            renderer.preparation_viewport = (
-                (width * scale).ceil() as u32,
-                (viewport * scale).ceil() as u32,
-                scale,
-            );
+            renderer.prepare_for(width as u32, viewport as u32, scale);
             // Line the quote up with the reply above it, and give unstyled
             // text such as the attribution line the reply's size rather than
             // the reader's 16px default. A plain-text message shows the
@@ -1854,15 +1849,10 @@ impl ComposeSession {
         let Some(renderer) = slot.as_mut() else {
             return;
         };
-        // The quote shows at the editor's width. Content laid out wider, even
-        // zoomed out, is scaled down to it whole rather than squeezed
-        // sideways, so the part in view reaches further down it.
-        let fit = width / renderer.layout_width.max(width);
-        renderer.set_visible_region(
-            ((ui.get_editor_scroll_y() - ui.get_quote_top()) / fit).max(0.0),
-            viewport / fit,
-        );
-        match renderer.render_cpu_if_needed(width as u32, viewport as u32, scale) {
+        // Content laid out wider, even zoomed out, is scaled down to the
+        // editor's width whole rather than squeezed sideways.
+        let top = ui.get_editor_scroll_y() - ui.get_quote_top();
+        match renderer.render_scaled_to_width(top, width as u32, viewport as u32, scale) {
             Ok(Some(rendered)) => {
                 // Tiles come normalized to the laid-out width.
                 let tiles = rendered
