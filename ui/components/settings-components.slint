@@ -1,5 +1,5 @@
 import { HorizontalBox, StyleMetrics, VerticalBox } from "std-widgets.slint";
-import { AppTheme, LayoutMetrics, MailIconPalette, SettingsMetrics, SidebarMetrics } from "../design-system.slint";
+import { AppTheme, ControlMetrics, LayoutMetrics, MailIconPalette, SettingsMetrics, SidebarMetrics } from "../design-system.slint";
 import { MailboxWords } from "../mailbox-words.slint";
 import { MailboxRole, SidebarViewChoice, SidebarVisibility } from "../models.slint";
 import { SidebarViewsUi } from "../sidebar-views.slint";
@@ -62,7 +62,7 @@ export component SettingsNavItem inherits SidebarRowSurface {
         accessible-checked: root.selected;
         accessible-action-default => { root.clicked(); }
         clicked => { root.clicked(); }
-        mouse-cursor: pointer;
+        mouse-cursor: ControlMetrics.press-cursor;
     }
 }
 
@@ -410,7 +410,7 @@ component PickerField inherits FocusVisibleScope {
             accessible-role: none;
         }
         area := TouchArea {
-            mouse-cursor: pointer;
+            mouse-cursor: ControlMetrics.press-cursor;
             clicked => {
                 root.focus();
                 root.pointer-activated();
@@ -683,7 +683,7 @@ export component ShortcutRow inherits Rectangle {
         }
     }
     row-hit := TouchArea {
-        mouse-cursor: pointer;
+        mouse-cursor: ControlMetrics.press-cursor;
         clicked => { keyboard.focus(); keyboard.pointer-activated(); root.clicked(true); }
     }
     layout := HorizontalLayout {

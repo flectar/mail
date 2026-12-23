@@ -1,5 +1,5 @@
 import { ScrollView } from "std-widgets.slint";
-import { AppTheme, LayoutMetrics } from "../design-system.slint";
+import { AppTheme, ControlMetrics, LayoutMetrics } from "../design-system.slint";
 import { TypeScale } from "../typography.slint";
 import { LineEdit, ToolbarIconButton } from "controls.slint";
 import { Icons } from "../look.slint";
@@ -220,7 +220,7 @@ export component SearchPicker inherits Rectangle {
                                     if self.has-hover { root.highlighted = index; }
                                 }
                                 clicked => { root.choose(row.index); }
-                                mouse-cursor: pointer;
+                                mouse-cursor: ControlMetrics.press-cursor;
                             }
                         }
                     }

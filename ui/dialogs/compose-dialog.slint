@@ -1,4 +1,4 @@
-import { AppTheme, LayoutMetrics, MotionSettings } from "../design-system.slint";
+import { AppTheme, ControlMetrics, LayoutMetrics, MotionSettings } from "../design-system.slint";
 import { TypeScale } from "../typography.slint";
 import { BoundComposer, ComposerUi } from "../components/composer-ui.slint";
 import { ComposerText } from "../components/composer-fields.slint";
@@ -115,7 +115,7 @@ export component ComposeDialog inherits Rectangle {
 
         bar-hit := TouchArea {
             enabled: root.minimized;
-            mouse-cursor: pointer;
+            mouse-cursor: ControlMetrics.press-cursor;
             clicked => { ComposerUi.minimized = false; }
         }
 

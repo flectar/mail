@@ -1,6 +1,6 @@
 import { ScrollView } from "std-widgets.slint";
 import { Select } from "../components/select.slint";
-import { AppTheme, LayoutMetrics } from "../design-system.slint";
+import { AppTheme, ControlMetrics, LayoutMetrics } from "../design-system.slint";
 import { Button } from "../components/button.slint";
 import { SelectionCheckBox } from "../components/controls.slint";
 import { FocusVisibleScope } from "../components/focus-visible-scope.slint";
@@ -559,7 +559,7 @@ export component ImportDialog inherits Rectangle {
                                         }
                                     }
                                     profile-hit := TouchArea {
-                                        mouse-cursor: pointer;
+                                        mouse-cursor: ControlMetrics.press-cursor;
                                         clicked => {
                                             profile-key.pointer-activated();
                                             AccountImport.choose-profile(index);

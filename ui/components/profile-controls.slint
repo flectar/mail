@@ -1,6 +1,6 @@
 import { ScrollView } from "std-widgets.slint";
 import { AccountRow, MailProfileRow, ProfileMemberRow } from "../models.slint";
-import { AppTheme, LayoutMetrics, MotionSettings } from "../design-system.slint";
+import { AppTheme, ControlMetrics, LayoutMetrics, MotionSettings } from "../design-system.slint";
 import { TypeScale } from "../typography.slint";
 import { Avatar } from "avatar.slint";
 import { Button } from "button.slint";
@@ -55,7 +55,7 @@ export component ProfileColorChoice inherits FocusVisibleScope {
         border-color: root.selected || root.focus-visible ? AppTheme.heading : AppTheme.border;
         background: root.value;
     }
-    TouchArea { mouse-cursor: pointer; clicked => { root.focus(); root.pointer-activated(); root.chosen(); } }
+    TouchArea { mouse-cursor: ControlMetrics.press-cursor; clicked => { root.focus(); root.pointer-activated(); root.chosen(); } }
 }
 
 // One choice in a list of profiles: its color, name and account count, with
@@ -132,7 +132,7 @@ export component ProfileChoiceRow inherits FocusVisibleScope {
         accessible-role: none;
     }
     hit := TouchArea {
-        mouse-cursor: pointer;
+        mouse-cursor: ControlMetrics.press-cursor;
         clicked => { root.focus(); root.pointer-activated(); root.clicked(); }
     }
 }
@@ -185,7 +185,7 @@ export component ProfileActionRow inherits FocusVisibleScope {
         accessible-role: none;
     }
     hit := TouchArea {
-        mouse-cursor: pointer;
+        mouse-cursor: ControlMetrics.press-cursor;
         clicked => { root.focus(); root.pointer-activated(); root.clicked(); }
     }
 }
@@ -279,7 +279,7 @@ export component ProfileMemberChoice inherits FocusVisibleScope {
         accessible-role: none;
     }
     hit := TouchArea {
-        mouse-cursor: pointer;
+        mouse-cursor: ControlMetrics.press-cursor;
         clicked => { root.focus(); root.pointer-activated(); root.toggled(); }
     }
 }

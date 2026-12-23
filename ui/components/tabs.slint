@@ -1,4 +1,4 @@
-import { LayoutMetrics } from "../design-system.slint";
+import { ControlMetrics, LayoutMetrics } from "../design-system.slint";
 import { TypeScale } from "../typography.slint";
 import { FocusVisibleScope } from "focus-visible-scope.slint";
 import { FocusRing, TabFace, TabTrackFace } from "../look.slint";
@@ -32,7 +32,7 @@ component TabTrigger inherits TabFace {
     }
 
     touch := TouchArea {
-        mouse-cursor: pointer;
+        mouse-cursor: ControlMetrics.press-cursor;
         clicked => { root.activate(); }
     }
 }

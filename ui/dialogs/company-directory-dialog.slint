@@ -1,7 +1,7 @@
 import { ScrollView } from "std-widgets.slint";
 import { CompanyDirectory, DirectoryStatus } from "../company-directory.slint";
 import { DialogBack } from "../dialog-back.slint";
-import { AppTheme, LayoutMetrics } from "../design-system.slint";
+import { AppTheme, ControlMetrics, LayoutMetrics } from "../design-system.slint";
 import { TypeScale } from "../typography.slint";
 import { LineEdit, ToolbarIconButton } from "../components/controls.slint";
 import { Avatar } from "../components/avatar.slint";
@@ -196,7 +196,7 @@ export component CompanyDirectoryDialog inherits Rectangle {
                         border-radius: LayoutMetrics.small-radius;
                         background: index == root.highlighted || hit.has-hover ? AppTheme.muted-control-bg : transparent;
                         hit := TouchArea {
-                            mouse-cursor: pointer;
+                            mouse-cursor: ControlMetrics.press-cursor;
                             accessible-role: button;
                             accessible-label: row.name + ", " + row.email + ", " + row.detail;
                             accessible-action-default => { root.highlight(index); }

@@ -7,7 +7,7 @@ import { SidebarStyle } from "sidebar-row.slint";
 import { IconButton } from "controls.slint";
 import { ProfileSwitcher } from "profile-switcher.slint";
 import { CollapsibleWorkspaceSidebar } from "workspace-layout.slint";
-import { LayoutMetrics, MailIconPalette, MailListMetrics, MotionSettings, SidebarMetrics, TabStripMetrics } from "../design-system.slint";
+import { ControlMetrics, LayoutMetrics, MailIconPalette, MailListMetrics, MotionSettings, SidebarMetrics, TabStripMetrics } from "../design-system.slint";
 import { LocalMailUi } from "../local-mail.slint";
 import { SavedSearchUi } from "../saved-searches.slint";
 import { Updates } from "../updates.slint";
@@ -88,7 +88,7 @@ component UpdateNotice inherits Rectangle {
         accessible-role: button;
         accessible-label: @tr("Flectar Mail {} is out. Open its release page.", Updates.version);
         accessible-action-default => { Updates.open-release(); }
-        mouse-cursor: pointer;
+        mouse-cursor: ControlMetrics.press-cursor;
         clicked => { Updates.open-release(); }
     }
     IconButton {

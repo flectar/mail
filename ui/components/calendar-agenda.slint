@@ -1,6 +1,6 @@
 import { ListView, HorizontalBox, VerticalBox } from "std-widgets.slint";
 import { CalendarAgendaRow, CalendarAgendaFilterRow, CalendarEventRow } from "../models.slint";
-import { AppTheme, LayoutMetrics, TabStripMetrics } from "../design-system.slint";
+import { AppTheme, ControlMetrics, LayoutMetrics, TabStripMetrics } from "../design-system.slint";
 import { TypeScale } from "../typography.slint";
 import { Button } from "button.slint";
 import { ToolbarIconButton } from "controls.slint";
@@ -110,7 +110,7 @@ export component CalendarAgendaFilter inherits Rectangle {
                                     reject
                                 }
                             }
-                            filter-hit := TouchArea { mouse-cursor: pointer; clicked => { filter-keyboard.focus(); filter-keyboard.pointer-activated(); root.toggled(filter.id, !filter.checked); } }
+                            filter-hit := TouchArea { mouse-cursor: ControlMetrics.press-cursor; clicked => { filter-keyboard.focus(); filter-keyboard.pointer-activated(); root.toggled(filter.id, !filter.checked); } }
                         }
                     }
                 }

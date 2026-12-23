@@ -1,5 +1,5 @@
 import { ScrollView } from "std-widgets.slint";
-import { AppTheme, LayoutMetrics, MailIconPalette, SidebarMetrics } from "../design-system.slint";
+import { AppTheme, ControlMetrics, LayoutMetrics, MailIconPalette, SidebarMetrics } from "../design-system.slint";
 import { TypeScale } from "../typography.slint";
 import { MailboxWords } from "../mailbox-words.slint";
 import { MailboxRole } from "../models.slint";
@@ -369,7 +369,7 @@ export component MoveDialog inherits Rectangle {
                                         root.highlighted = index;
                                         root.choose-highlighted();
                                     }
-                                    mouse-cursor: pointer;
+                                    mouse-cursor: ControlMetrics.press-cursor;
                                 }
                             }
                         }

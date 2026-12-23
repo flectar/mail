@@ -59,7 +59,7 @@ import { SenderPicker } from "../components/search-picker.slint";
 import { RuntimeColorPicker, ThemeEditor } from "../components/theme-editor.slint";
 import { InterfaceText, TypeScale } from "../typography.slint";
 import { FontPicker, InstalledFonts } from "../components/font-picker.slint";
-import { AppTheme, LayoutMetrics, LookSettings, MotionSettings, SettingsIconPalette, SettingsMetrics, ServiceIconPalette, SidebarMetrics, TabStripMetrics } from "../design-system.slint";
+import { AppTheme, ControlMetrics, LayoutMetrics, LookSettings, MotionSettings, SettingsIconPalette, SettingsMetrics, ServiceIconPalette, SidebarMetrics, TabStripMetrics } from "../design-system.slint";
 import { CompactPageHeader, WorkspaceSidebarSurface } from "../components/workspace-layout.slint";
 import { TabSwitcherButton } from "../components/tab-overview.slint";
 import { LocalMailUi } from "../local-mail.slint";
@@ -166,7 +166,7 @@ component WorkspaceLayoutChoice inherits FocusVisibleScope {
             font-size: TypeScale.caption; font-weight: root.selected ? 700 : 600;
             horizontal-alignment: center; vertical-alignment: center; overflow: elide;
         }
-        layout-hit := TouchArea { clicked => { root.pointer-activated(); root.chosen(); } mouse-cursor: pointer; }
+        layout-hit := TouchArea { clicked => { root.pointer-activated(); root.chosen(); } mouse-cursor: ControlMetrics.press-cursor; }
     }
 }
 

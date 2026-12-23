@@ -3,7 +3,7 @@ import { EmailTemplateRow } from "../models.slint";
 import { Button } from "button.slint";
 import { ConfirmationDialog } from "confirmation-dialog.slint";
 import { IconButton, LineEdit, TextEdit } from "controls.slint";
-import { AppTheme, LayoutMetrics } from "../design-system.slint";
+import { AppTheme, ControlMetrics, LayoutMetrics } from "../design-system.slint";
 import { TypeScale } from "../typography.slint";
 import { PopupMenu } from "popup-menu.slint";
 import { Icons } from "../look.slint";
@@ -255,7 +255,7 @@ export component EmailTemplates inherits Rectangle {
                             clicked => {
                                 if root.use-template(template.id) { root.close-dialog(); }
                             }
-                            mouse-cursor: pointer;
+                            mouse-cursor: ControlMetrics.press-cursor;
                         }
 
                         Button {

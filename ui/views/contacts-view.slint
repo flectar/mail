@@ -8,7 +8,7 @@ import { FloatingActionButton, LineEdit, TextEdit, ToolbarIconButton } from "../
 import { SidebarGroupLabel, SidebarItem, SidebarSectionHeader } from "../components/sidebar-controls.slint";
 import { SidebarStyle } from "../components/sidebar-row.slint";
 import { TypeScale } from "../typography.slint";
-import { AppTheme, LayoutMetrics, MailIconPalette, RailMetrics, SettingsIconPalette, SidebarMetrics, TabStripMetrics } from "../design-system.slint";
+import { AppTheme, ControlMetrics, LayoutMetrics, MailIconPalette, RailMetrics, SettingsIconPalette, SidebarMetrics, TabStripMetrics } from "../design-system.slint";
 import { ContactImport } from "../contact-import.slint";
 import { CompanyDirectory } from "../company-directory.slint";
 import { ScrollFade } from "../components/scroll-fade.slint";
@@ -585,7 +585,7 @@ export component ContactsView inherits Rectangle {
                                         root.detail-page-visible = true;
                                         root.select-contact(contact.id);
                                     }
-                                    mouse-cursor: pointer;
+                                    mouse-cursor: ControlMetrics.press-cursor;
                                 }
                             }
                             }

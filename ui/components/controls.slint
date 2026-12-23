@@ -169,7 +169,7 @@ export component Switch inherits Rectangle {
                 root.checked = !root.checked;
                 root.toggled();
             }
-            mouse-cursor: pointer;
+            mouse-cursor: ControlMetrics.press-cursor;
         }
     }
 
@@ -238,7 +238,7 @@ export component SelectionCheckBox inherits FocusVisibleScope {
             if event.kind == PointerEventKind.down { root.shift-pressed = event.modifiers.shift; }
         }
         clicked => { root.pointer-activated(); root.toggled(!root.checked); }
-        mouse-cursor: pointer;
+        mouse-cursor: ControlMetrics.press-cursor;
     }
 }
 
@@ -289,7 +289,7 @@ export component CheckBox inherits FocusVisibleScope {
 
     touch := TouchArea {
         enabled: root.enabled;
-        mouse-cursor: pointer;
+        mouse-cursor: ControlMetrics.press-cursor;
         clicked => {
             root.focus();
             root.pointer-activated();
@@ -323,7 +323,7 @@ export component RadioButton inherits Rectangle {
         accessible-label: root.text;
         accessible-checked: root.checked;
         clicked => { root.clicked(); }
-        mouse-cursor: pointer;
+        mouse-cursor: ControlMetrics.press-cursor;
     }
 }
 
@@ -480,7 +480,6 @@ export component IconButton inherits Rectangle {
             tooltip.hide();
             root.clicked();
         }
-        mouse-cursor: pointer;
     }
 
     // The window draws the help, so it is not clipped by this button's pane

@@ -1,7 +1,7 @@
 import { RecipientChip, RecipientChips } from "../models.slint";
 import { PopupMenu } from "popup-menu.slint";
 import { TypeScale } from "../typography.slint";
-import { AppTheme, LayoutMetrics, ThemeUtilities } from "../design-system.slint";
+import { AppTheme, ControlMetrics, LayoutMetrics, ThemeUtilities } from "../design-system.slint";
 import { Icons } from "../look.slint";
 
 // One address in a recipient row. Clicking it asks the row for its menu, and
@@ -53,7 +53,7 @@ component RecipientChipView inherits Rectangle {
         clicked => {
             root.menu();
         }
-        mouse-cursor: pointer;
+        mouse-cursor: ControlMetrics.press-cursor;
     }
 
     chip-text := Text {
@@ -110,7 +110,7 @@ component RecipientChipView inherits Rectangle {
             clicked => {
                 root.remove();
             }
-            mouse-cursor: pointer;
+            mouse-cursor: ControlMetrics.press-cursor;
         }
     }
 }
@@ -488,6 +488,6 @@ export component ModeButton inherits Rectangle {
         accessible-checked: root.selected;
         accessible-action-default => { root.clicked(); }
         clicked => { root.clicked(); }
-        mouse-cursor: pointer;
+        mouse-cursor: ControlMetrics.press-cursor;
     }
 }

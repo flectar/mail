@@ -1,4 +1,4 @@
-import { AppTheme, LayoutMetrics, ThemeUtilities } from "../design-system.slint";
+import { AppTheme, ControlMetrics, LayoutMetrics, ThemeUtilities } from "../design-system.slint";
 import { TypeScale } from "../typography.slint";
 import { Button } from "button.slint";
 import { IconButton, LineEdit } from "controls.slint";
@@ -72,7 +72,7 @@ component PickerHeading inherits Rectangle {
     }
 
     touch := TouchArea {
-        mouse-cursor: pointer;
+        mouse-cursor: ControlMetrics.press-cursor;
         clicked => {
             keyboard.focus();
             keyboard.pointer-activated();
@@ -200,7 +200,7 @@ component PickerMonth inherits Rectangle {
     }
 
     touch := TouchArea {
-        mouse-cursor: pointer;
+        mouse-cursor: ControlMetrics.press-cursor;
         clicked => { root.chosen(); }
     }
 }

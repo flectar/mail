@@ -10,7 +10,7 @@ import { EmailTemplates } from "email-templates.slint";
 import { TypeScale } from "../typography.slint";
 import { ConfirmationDialog } from "confirmation-dialog.slint";
 import { IconButton } from "controls.slint";
-import { LayoutMetrics, MotionSettings } from "../design-system.slint";
+import { ControlMetrics, LayoutMetrics, MotionSettings } from "../design-system.slint";
 import { PopupMenu, PopupMenuEntry } from "popup-menu.slint";
 import { Icons } from "../look.slint";
 
@@ -1185,7 +1185,7 @@ export component EmailComposer inherits Rectangle {
 
                     quote-toggle := TouchArea {
                         width: parent.width - 80px;
-                        mouse-cursor: pointer;
+                        mouse-cursor: ControlMetrics.press-cursor;
                         clicked => { root.quote-expanded = !root.quote-expanded; }
                     }
 
@@ -1246,7 +1246,7 @@ export component EmailComposer inherits Rectangle {
 
                     restore-touch := TouchArea {
                         width: parent.width;
-                        mouse-cursor: pointer;
+                        mouse-cursor: ControlMetrics.press-cursor;
                         clicked => { root.restore-quote(); }
                     }
 

@@ -11,7 +11,7 @@ import { LabelChip } from "../components/label-chip.slint";
 import { MailboxWords } from "../mailbox-words.slint";
 import { TypeScale } from "../typography.slint";
 import { Numbers } from "../numbers.slint";
-import { AppTheme, LayoutMetrics, MailIconPalette, MailListMetrics, MotionSettings, RailMetrics, TabStripMetrics } from "../design-system.slint";
+import { AppTheme, ControlMetrics, LayoutMetrics, MailIconPalette, MailListMetrics, MotionSettings, RailMetrics, TabStripMetrics } from "../design-system.slint";
 import { ScrollFade } from "../components/scroll-fade.slint";
 import { WorkspaceSearchToolbar } from "../components/workspace-layout.slint";
 import { WorkspaceListLoadingRow } from "../components/workspace-list.slint";
@@ -85,7 +85,7 @@ component MailListChip inherits Rectangle {
         y: (parent.height - self.height) / 2;
         width: parent.width + (root.touch ? 8px : 0px);
         height: root.touch ? max(parent.height, 32px) : parent.height;
-        mouse-cursor: pointer;
+        mouse-cursor: ControlMetrics.press-cursor;
         clicked => { root.activated(true); }
         pointer-event(event) => {
             if event.kind != PointerEventKind.down {
@@ -319,7 +319,7 @@ component MailGroupHeader inherits Rectangle {
         }
     }
     header-hit := TouchArea {
-        mouse-cursor: pointer;
+        mouse-cursor: ControlMetrics.press-cursor;
         clicked => { header-keyboard.focus(); header-keyboard.pointer-activated(); root.toggled(root.group-key); }
     }
 }
@@ -1763,7 +1763,7 @@ export component MailListPane inherits FocusScope {
                                         row-hit := TouchArea {
                                             width: parent.width;
                                             height: parent.height;
-                                            mouse-cursor: pointer;
+                                            mouse-cursor: ControlMetrics.press-cursor;
                                             pointer-event(event) => {
                                                 // Middle-click opens the conversation in a background
                                                 // tab, as in a browser.

@@ -7,7 +7,7 @@ import { ActivitySpinner } from "activity-spinner.slint";
 import { Avatar } from "avatar.slint";
 import { IconButton, LineEdit } from "controls.slint";
 import { WorkspaceMiniHeading } from "workspace-layout.slint";
-import { AppTheme, LayoutMetrics, SidebarMetrics } from "../design-system.slint";
+import { AppTheme, ControlMetrics, LayoutMetrics, SidebarMetrics } from "../design-system.slint";
 import { TypeScale } from "../typography.slint";
 import { PopupMenu } from "popup-menu.slint";
 import { SidebarCount } from "../look-parts.slint";
@@ -412,7 +412,7 @@ export component SidebarItem inherits SidebarRowSurface {
             accessible-action-default => { root.clicked(root.scope); }
             activated => { root.clicked(root.scope); }
             open-menu(position) => { row-menu.open-at(self.absolute-position.x + position.x, self.absolute-position.y + position.y, false); }
-            mouse-cursor: pointer;
+            mouse-cursor: ControlMetrics.press-cursor;
         }
     }
 
@@ -432,7 +432,7 @@ export component SidebarItem inherits SidebarRowSurface {
             root.toggled(root.folder-id, !root.expanded);
         }
         clicked => { root.toggled(root.folder-id, !root.expanded); }
-        mouse-cursor: pointer;
+        mouse-cursor: ControlMetrics.press-cursor;
     }
 
     mail-drop-target := MailDropTarget {
@@ -645,7 +645,7 @@ export component SidebarSectionHeader inherits SidebarRowSurface {
                 root.toggled(!root.open);
             }
             open-menu(position) => { heading-menu.open-at(self.absolute-position.x + position.x, self.absolute-position.y + position.y, false); }
-            mouse-cursor: pointer;
+            mouse-cursor: ControlMetrics.press-cursor;
         }
     }
 

@@ -1,7 +1,7 @@
 import { VerticalBox } from "std-widgets.slint";
 import { TypeScale } from "../typography.slint";
 import { ActionTooltip, ActionTooltipSource } from "tooltip-bubble.slint";
-import { AppTheme, LayoutMetrics, MotionSettings, RailMetrics, TabStripMetrics } from "../design-system.slint";
+import { AppTheme, ControlMetrics, LayoutMetrics, MotionSettings, RailMetrics, TabStripMetrics } from "../design-system.slint";
 import { IconButton } from "controls.slint";
 import { WindowChrome, WindowDragArea } from "../window-chrome.slint";
 import { MailProfileRow } from "../models.slint";
@@ -177,7 +177,7 @@ component CompactProductNavItem inherits CompactNavItemFace {
     // around its indicator and label.
     nav-hit := TouchArea {
         enabled: root.interactive;
-        mouse-cursor: pointer;
+        mouse-cursor: ControlMetrics.press-cursor;
         accessible-role: button;
         accessible-enabled: root.interactive;
         accessible-label: root.label;
@@ -420,7 +420,7 @@ component TabItem inherits Rectangle {
             property <int> pressed-id: -1;
             // A middle press here closes the tab when released over it.
             property <bool> middle-pressed;
-            mouse-cursor: pointer;
+            mouse-cursor: ControlMetrics.press-cursor;
             accessible-role: tab;
             accessible-label: root.title;
             accessible-item-selectable: true;
@@ -502,7 +502,7 @@ component TabItem inherits Rectangle {
                     accessible-role: none;
                 }
                 close-hit := TouchArea {
-                    mouse-cursor: pointer;
+                    mouse-cursor: ControlMetrics.press-cursor;
                     accessible-role: button;
                     accessible-label: @tr("Close tab");
                     accessible-action-default => { TabsUi.close(root.entry.id); }
@@ -594,7 +594,7 @@ component NewTabButton inherits Rectangle {
         }
     }
     hit := TouchArea {
-        mouse-cursor: pointer;
+        mouse-cursor: ControlMetrics.press-cursor;
         accessible-role: button;
         accessible-label: @tr("New tab");
         accessible-action-default => { TabsUi.create(); }

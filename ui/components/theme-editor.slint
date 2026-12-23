@@ -1,5 +1,5 @@
 import { HorizontalBox, VerticalBox } from "std-widgets.slint";
-import { AppTheme, ThemeUtilities, LayoutMetrics, SettingsMetrics, TabStripMetrics } from "../design-system.slint";
+import { AppTheme, ControlMetrics, ThemeUtilities, LayoutMetrics, SettingsMetrics, TabStripMetrics } from "../design-system.slint";
 import { TypeScale } from "../typography.slint";
 import { Button } from "button.slint";
 import { LineEdit, RadioButton } from "controls.slint";
@@ -78,7 +78,7 @@ component ThemePresetCard inherits FocusVisibleScope {
         }
         preset-hit := TouchArea {
             clicked => { root.pointer-activated(); root.chosen(); }
-            mouse-cursor: pointer;
+            mouse-cursor: ControlMetrics.press-cursor;
         }
     }
 }
@@ -124,7 +124,7 @@ component ThemeModeCard inherits FocusVisibleScope {
             font-size: TypeScale.caption; font-weight: root.selected ? 700 : 600;
             horizontal-alignment: center; vertical-alignment: center; overflow: elide;
         }
-        mode-hit := TouchArea { clicked => { root.pointer-activated(); root.chosen(); } mouse-cursor: pointer; }
+        mode-hit := TouchArea { clicked => { root.pointer-activated(); root.chosen(); } mouse-cursor: ControlMetrics.press-cursor; }
     }
 }
 
@@ -178,7 +178,7 @@ component ThemeColorChip inherits FocusVisibleScope {
         }
         chip-hit := TouchArea {
             clicked => { root.pointer-activated(); root.chosen(); }
-            mouse-cursor: pointer;
+            mouse-cursor: ControlMetrics.press-cursor;
         }
     }
 }
@@ -310,7 +310,7 @@ export component RuntimeColorPicker inherits Rectangle {
                             root.update-hue(self.mouse-x);
                         }
                     }
-                    mouse-cursor: pointer;
+                    mouse-cursor: ControlMetrics.press-cursor;
                 }
                 Rectangle {
                     x: (root.hue / 360 * parent.width - self.width / 2).clamp(-self.width / 2, parent.width - self.width / 2);

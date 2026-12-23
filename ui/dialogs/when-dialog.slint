@@ -1,4 +1,4 @@
-import { AppTheme, LayoutMetrics } from "../design-system.slint";
+import { AppTheme, ControlMetrics, LayoutMetrics } from "../design-system.slint";
 import { TypeScale } from "../typography.slint";
 import { Button } from "../components/button.slint";
 import { ToolbarIconButton } from "../components/controls.slint";
@@ -387,7 +387,7 @@ export component WhenDialog inherits Rectangle {
                                 root.highlighted = index;
                                 root.choose-highlighted();
                             }
-                            mouse-cursor: pointer;
+                            mouse-cursor: ControlMetrics.press-cursor;
                         }
                     }
                 }

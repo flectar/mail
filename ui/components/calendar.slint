@@ -9,7 +9,7 @@ import { EventReminderChoice } from "../event-reminders.slint";
 import { ConfirmationDialog } from "confirmation-dialog.slint";
 import { HorizontalBox, ListView, ScrollView, VerticalBox } from "std-widgets.slint";
 import { TypeScale } from "../typography.slint";
-import { LayoutMetrics, RailMetrics, SidebarMetrics, TabStripMetrics } from "../design-system.slint";
+import { ControlMetrics, LayoutMetrics, RailMetrics, SidebarMetrics, TabStripMetrics } from "../design-system.slint";
 import { CollapsibleWorkspaceSidebar, CompactPageHeader } from "workspace-layout.slint";
 import { CalendarAgenda, CalendarAgendaFilter } from "calendar-agenda.slint";
 import { CalendarAgendaRow, CalendarAgendaFilterRow } from "../models.slint";
@@ -48,7 +48,7 @@ component DayMoreButton inherits Rectangle {
         accessible-label: @tr("Show all events on {}", root.date-label);
         accessible-action-default => { root.clicked(); }
         clicked => { root.clicked(); }
-        mouse-cursor: pointer;
+        mouse-cursor: ControlMetrics.press-cursor;
     }
 }
 
@@ -124,7 +124,7 @@ export component CalendarEvent inherits Rectangle {
         accessible-description: root.state;
         accessible-action-default => { root.clicked(); }
         clicked => { root.clicked(); }
-        mouse-cursor: pointer;
+        mouse-cursor: ControlMetrics.press-cursor;
     }
 }
 
@@ -287,7 +287,7 @@ export component FunctionalCalendarSidebar inherits CollapsibleWorkspaceSidebar 
                     accessible-checked: day.is-selected;
                     accessible-action-default => { root.select-date(day.iso-date); }
                     clicked => { root.select-date(day.iso-date); }
-                    mouse-cursor: pointer;
+                    mouse-cursor: ControlMetrics.press-cursor;
                 }
             }
         }
@@ -354,7 +354,7 @@ export component FunctionalCalendarSidebar inherits CollapsibleWorkspaceSidebar 
                         accessible-label: @tr("View details for {}", calendar.name != "" ? calendar.name : @tr("Calendar"));
                         accessible-action-default => { root.source-clicked(calendar); }
                         clicked => { root.source-clicked(calendar); }
-                        mouse-cursor: pointer;
+                        mouse-cursor: ControlMetrics.press-cursor;
                     }
 
                     SidebarColorToggle {
@@ -400,7 +400,7 @@ export component FunctionalCalendarSidebar inherits CollapsibleWorkspaceSidebar 
                         accessible-checked: calendar.enabled;
                         accessible-action-default => { root.source-toggled(calendar.id, !calendar.enabled); }
                         clicked => { root.source-toggled(calendar.id, !calendar.enabled); }
-                        mouse-cursor: pointer;
+                        mouse-cursor: ControlMetrics.press-cursor;
                     }
                 }
             }
@@ -1051,7 +1051,7 @@ export component FunctionalCalendarView inherits Rectangle {
                     accessible-description: root.state(bar.event) != "" ? root.state(bar.event) + " · " + bar.event.detail : bar.event.detail;
                     accessible-action-default => { root.show-event(bar.event); }
                     clicked => { root.show-event(bar.event); }
-                    mouse-cursor: pointer;
+                    mouse-cursor: ControlMetrics.press-cursor;
                 }
             }
             for day[index] in root.month-days : DayMoreButton {
@@ -1195,7 +1195,7 @@ export component FunctionalCalendarView inherits Rectangle {
                     Text { text: day.day; color: day.is-selected ? white : day.outside-month ? root.muted-color : day.is-today ? root.accent-color : root.body-color; font-size: TypeScale.body; font-weight: day.is-selected || day.is-today ? 700 : 500; horizontal-alignment: center; vertical-alignment: center; }
                     Rectangle { visible: day.has-events && !day.is-selected; x: 16px; y: 31px; width: 4px; height: 4px; border-radius: self.height / 2; background: root.accent-color; }
                     day-hit := TouchArea {
-                        mouse-cursor: pointer;
+                        mouse-cursor: ControlMetrics.press-cursor;
                         accessible-role: button;
                         accessible-label: @tr("Select {}", day.date-label);
                         accessible-checked: day.is-selected;
@@ -1239,7 +1239,7 @@ export component FunctionalCalendarView inherits Rectangle {
                         accessible-description: root.state(event);
                         accessible-action-default => { root.show-event(event); }
                         clicked => { root.show-event(event); }
-                        mouse-cursor: pointer;
+                        mouse-cursor: ControlMetrics.press-cursor;
                     }
                 }
                 Rectangle {
@@ -1362,7 +1362,7 @@ export component FunctionalCalendarView inherits Rectangle {
                             accessible-description: root.state(event);
                             accessible-action-default => { day-list.close(); root.show-event(event); }
                             clicked => { day-list.close(); root.show-event(event); }
-                            mouse-cursor: pointer;
+                            mouse-cursor: ControlMetrics.press-cursor;
                         }
                     }
                 }

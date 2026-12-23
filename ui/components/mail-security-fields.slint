@@ -4,7 +4,7 @@ import { Button } from "button.slint";
 import { Switch, TextEdit } from "controls.slint";
 import { FocusVisibleScope } from "focus-visible-scope.slint";
 import { FormField } from "settings-components.slint";
-import { AppTheme, LayoutMetrics } from "../design-system.slint";
+import { AppTheme, ControlMetrics, LayoutMetrics } from "../design-system.slint";
 import { TypeScale } from "../typography.slint";
 import { Icons } from "../look.slint";
 
@@ -259,7 +259,7 @@ export component MailAdvancedFields inherits VerticalBox {
         }
         header-hit := TouchArea {
             enabled: root.enabled;
-            mouse-cursor: pointer;
+            mouse-cursor: ControlMetrics.press-cursor;
             clicked => { header-focus.focus(); header-focus.pointer-activated(); root.expanded = !root.expanded; }
         }
     }

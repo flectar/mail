@@ -18,7 +18,7 @@ import { RenderingInfoDialog } from "../dialogs/rendering-info-dialog.slint";
 import { MovePickerUi } from "../dialogs/move-dialog.slint";
 import { ReminderUi, SendLaterUi, SnoozeUi } from "../dialogs/when-dialog.slint";
 import { TypeScale } from "../typography.slint";
-import { AppTheme, LayoutMetrics, MailIconPalette, MotionSettings, ReaderMetrics, TabStripMetrics } from "../design-system.slint";
+import { AppTheme, ControlMetrics, LayoutMetrics, MailIconPalette, MotionSettings, ReaderMetrics, TabStripMetrics } from "../design-system.slint";
 import { MessageColors } from "../message-colors.slint";
 import { WindowChrome, WindowControlsClearance } from "../window-chrome.slint";
 import { Shortcut, Shortcuts } from "../shortcuts.slint";
@@ -155,7 +155,7 @@ component LabelColorSwatch inherits Rectangle {
         accessible-checked: root.selected;
         accessible-action-default => { root.chosen(); }
         clicked => { root.chosen(); }
-        mouse-cursor: pointer;
+        mouse-cursor: ControlMetrics.press-cursor;
     }
 }
 
@@ -1968,7 +1968,7 @@ export component MailReadingPane inherits FocusScope {
                                                                 root.toggle-mail-label(label.id, !label.applied);
                                                                 label-popup.close();
                                                             }
-                                                            mouse-cursor: pointer;
+                                                            mouse-cursor: ControlMetrics.press-cursor;
                                                         }
                                                         IconButton {
                                                             x: parent.width - 34px;
@@ -3083,7 +3083,7 @@ export component MailReadingPane inherits FocusScope {
                                                                     attachment-focus.pointer-activated();
                                                                     MailAttachments.command(attachment.previewable ? "preview" : "download", attachment.id);
                                                                 }
-                                                                mouse-cursor: pointer;
+                                                                mouse-cursor: ControlMetrics.press-cursor;
                                                             }
                                                         }
                                                     }
@@ -3445,7 +3445,7 @@ export component MailReadingPane inherits FocusScope {
                                                     vertical-alignment: center;
                                                 }
                                                 bar-touch := TouchArea {
-                                                    mouse-cursor: pointer;
+                                                    mouse-cursor: ControlMetrics.press-cursor;
                                                     clicked => {
                                                         if action.id == "copy" {
                                                             root.copy-to-clipboard(root.selected_text);
