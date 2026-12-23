@@ -12,6 +12,7 @@ use std::rc::Rc;
 
 slint::slint! {
     #[edition = "1.19"]
+    #[library_path(look) = "ui/looks/flectar"]
     import { FlectarTray } from "../ui/tray.slint";
 
     export component TrayHarness inherits FlectarTray {

@@ -6,7 +6,7 @@ use i_slint_core::accessibility::{
     AccessibilityAction, AccessibleStringProperty, SupportedAccessibilityAction,
 };
 use i_slint_core::item_tree::{ItemRc, ParentItemTraversalMode};
-use i_slint_core::items::Clip;
+use i_slint_core::items::{AccessibleRole, Clip};
 use i_slint_core::window::WindowInner;
 use slint::ComponentHandle;
 use slint::platform::{
@@ -17,6 +17,7 @@ use std::{cell::RefCell, ops::ControlFlow, rc::Rc};
 
 slint::slint! {
     #[edition = "1.19"]
+    #[library_path(look) = "ui/looks/flectar"]
     import { SettingsDialog } from "../ui/dialogs/settings-dialog.slint";
     import { AccountRow } from "../ui/models.slint";
 
@@ -108,6 +109,11 @@ slint::slint! {
                 smtp_port: "465",
                 incoming_login: "automatic",
                 smtp_login: "automatic",
+            }, {
+                id: 9,
+                email: "someone.with.a.long.name@example.com",
+                provider: "generic",
+                mail_protocol: "imap",
             }];
             add_password_account(protocol, email, username, password, jmap-url, incoming-host, incoming-port, smtp-host, smtp-port) => {
                 root.connect(email, password);
@@ -472,4 +478,43 @@ fn an_edit_keeps_the_accounts_address() {
         address(ui.window(), AccessibleStringProperty::Enabled),
         "false"
     );
+}
+
+/// On a phone an address too long for the form's title leaves the button that
+/// closes the form where it is.
+#[test]
+fn a_long_address_leaves_the_close_button_in_the_card() {
+    slint::platform::set_platform(Box::new(Headless)).unwrap();
+    let ui = EditAccountHarness::new().unwrap();
+    ui.window().set_size(slint::PhysicalSize::new(360, 780));
+    ui.set_compact(true);
+    ui.show().unwrap();
+    let close = |account| {
+        ui.set_edit_account(account);
+        slint::platform::update_timers_and_animations();
+        let form = shown(
+            ui.window(),
+            AccessibleStringProperty::Label,
+            "Edit mail account",
+        );
+        let button = form
+            .visit_descendants(|item| {
+                if item.accessible_role() == AccessibleRole::Button
+                    && item
+                        .accessible_string_property(AccessibleStringProperty::Label)
+                        .as_deref()
+                        == Some("Close")
+                {
+                    ControlFlow::Break(item.clone())
+                } else {
+                    ControlFlow::Continue(())
+                }
+            })
+            .expect("the form has a button that closes it");
+        button.map_to_window(button.geometry().origin).x + button.geometry().size.width
+    };
+    let right = close(7);
+    // The card keeps 12 px to the window's sides.
+    assert!(right < 348.0, "the button ends at {right}");
+    assert_eq!(close(9), right);
 }

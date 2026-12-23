@@ -59,8 +59,14 @@ fn gmail_mail_transport(address: &str, protocol: MailProtocol) -> Option<Account
     {
         return None;
     }
+    Some(gmail_imap_config(address))
+}
+
+/// The same fixed TLS endpoints for address-based suggestions and for
+/// someone who explicitly chose Gmail on the welcome screen.
+pub(super) fn gmail_imap_config(address: &str) -> AccountConfig {
     let servers = &flectar_mail_core::accounts::providers::GMAIL;
-    Some(AccountConfig {
+    AccountConfig {
         id: 0,
         email: address.trim().into(),
         display_name: None,
@@ -78,7 +84,7 @@ fn gmail_mail_transport(address: &str, protocol: MailProtocol) -> Option<Account
         smtp_host: servers.smtp_host.into(),
         smtp_port: servers.smtp_port,
         settings: flectar_mail_core::models::AccountSettings::new(servers.connection()),
-    })
+    }
 }
 
 /// The servers to fill in for a new manual account. The user's other
@@ -275,7 +281,7 @@ pub(super) fn reconcile_removed_account(state: &mut InboxState, account_id: i64)
     {
         state.selected_id = None;
         state.preview_closed = true;
-        state.remote_images_override_id = None;
+        state.kept.open.reset_images();
     }
     state
         .messages
@@ -335,7 +341,7 @@ pub(super) fn reconcile_removed_account(state: &mut InboxState, account_id: i64)
             .iter()
             .any(|mailbox| mailbox.folder_id == *id)
     });
-    state.checked_ids.clear();
+    state.clear_checks();
     state.next_cursor = None;
     state.page = 1;
     state.inbox_count = 0;
@@ -409,6 +415,8 @@ pub(super) fn apply_connected_accounts(
             } else {
                 (-1, String::new())
             };
+            let device_account = account.mail_protocol == MailProtocol::Exchange
+                && account.auth_kind == flectar_mail_core::models::AuthKind::Device;
             Some(AccountRow {
                 id: i32::try_from(account.id).ok()?,
                 drag_key: account.id.to_string().into(),
@@ -452,6 +460,11 @@ pub(super) fn apply_connected_accounts(
                 username: config.username.clone().into(),
                 jmap_url: config.jmap_url.clone().into(),
                 ews_url: config.ews_url.clone().into(),
+                organization_sign_in: account.mail_protocol == MailProtocol::Exchange
+                    && account.auth_kind == flectar_mail_core::models::AuthKind::Oauth2,
+                device_account,
+                device_sign_in: device_account
+                    && exchange_setup::holds_device_sign_in(app, &config.username),
                 incoming_security: config.settings.connection.incoming_security.as_str().into(),
                 smtp_security: config.settings.connection.smtp_security.as_str().into(),
                 trusted_certificate_pem: config
@@ -460,11 +473,16 @@ pub(super) fn apply_connected_accounts(
                     .trusted_certificate_pem
                     .clone()
                     .into(),
+                certificate_exceptions: certificate_trust::rows(
+                    &config.settings.connection.certificate_exceptions,
+                ),
+                dhe_servers: older_encryption::rows(&config.settings.connection.dhe_servers),
                 incoming_host: config.incoming_host.clone().into(),
                 incoming_port: config.incoming_port.to_string().into(),
                 smtp_host: config.smtp_host.clone().into(),
                 smtp_port: config.smtp_port.to_string().into(),
                 receive_only: !config.sends_mail(),
+                read_only: account.read_only,
                 incoming_login: config.settings.connection.incoming_login.as_str().into(),
                 smtp_login: config.settings.connection.smtp_login.as_str().into(),
                 smtp_username: config
@@ -494,7 +512,11 @@ pub(super) fn apply_connected_accounts(
                     .unwrap_or(-1),
                 calendar_connections: calendar_connection_rows(calendars),
                 provider_calendar_connected: calendars.iter().any(|connection| {
-                    connection.kind != flectar_mail_core::models::CalendarConnectionKind::Generic
+                    matches!(
+                        connection.kind,
+                        flectar_mail_core::models::CalendarConnectionKind::Google
+                            | flectar_mail_core::models::CalendarConnectionKind::Microsoft
+                    )
                 }),
                 provider_calendar_error: calendar_errors
                     .get(&account.id)
@@ -502,6 +524,15 @@ pub(super) fn apply_connected_accounts(
                     .unwrap_or_default()
                     .into(),
                 carddav_connected: carddav.is_some(),
+                directory_available: config.can_search_company_directory(),
+                directory_enabled: config.can_search_company_directory()
+                    && config.settings.company_directory,
+                outlook_contacts: carddav.map_or_else(
+                    || config.can_sync_outlook_contacts(),
+                    |connection| {
+                        connection.kind == flectar_mail_core::models::CardDavKind::Microsoft
+                    },
+                ),
                 carddav_google: carddav.is_some_and(|connection| {
                     connection.kind == flectar_mail_core::models::CardDavKind::Google
                 }),
@@ -525,6 +556,11 @@ pub(super) fn apply_connected_accounts(
                     .unwrap_or_default()
                     .into(),
                 opened_with: config.shared_mailbox_owner().unwrap_or_default().into(),
+                opened_with_id: configs
+                    .values()
+                    .find(|owner| owner.opens_shared_mailbox(config))
+                    .and_then(|owner| i32::try_from(owner.id).ok())
+                    .unwrap_or(-1),
                 opens_shared_mailboxes: config.opens_shared_mailboxes(),
                 shared_mailbox_count: i32::try_from(
                     configs
@@ -574,7 +610,23 @@ pub(super) fn apply_connected_accounts(
             .map(profile_row)
             .unwrap_or_default(),
     );
+    show_profile_menu(app);
     app.set_show_account_markers(presentation.show_markers);
+}
+
+/// Lists the profiles in the profile switcher's menu, with a check on the one
+/// the mail view shows. Slint writes each entry (`ProfileMenu.entry`), so the
+/// words in it are in the app's language, and a change of language lists them
+/// again.
+pub(super) fn show_profile_menu(app: &AppWindow) {
+    let active = app.get_active_mail_profile().id;
+    let menu = app.global::<ProfileMenu>();
+    let entries = app
+        .get_mail_profiles()
+        .iter()
+        .map(|profile| menu.invoke_entry(profile, active.clone()))
+        .collect::<Vec<_>>();
+    menu.set_entries(ModelRc::new(VecModel::from(entries)));
 }
 
 pub(super) fn refresh_connected_accounts(app: &AppWindow, state: &Rc<RefCell<InboxState>>) {
@@ -609,7 +661,7 @@ pub(super) fn refresh_connected_accounts(app: &AppWindow, state: &Rc<RefCell<Inb
     ui.set_size(
         state
             .local_mail
-            .map(|local| crate::data_controller::format_storage_size(local.bytes))
+            .map(|local| crate::number_format::bytes(local.bytes))
             .unwrap_or_default()
             .into(),
     );
@@ -727,7 +779,7 @@ pub(super) fn update_connected_accounts(
             let mut state = state.borrow_mut();
             state.page = 1;
             state.next_cursor = None;
-            state.checked_ids.clear();
+            state.clear_checks();
         }
         if let Err(error) = refresh_from_source(app, state, runtime, false, &[]) {
             app.set_render_status(UiMessage::detail("Mail refresh failed: {}", error));
@@ -762,6 +814,7 @@ fn calendar_connection_rows(connections: &[&CalendarConnection]) -> ModelRc<Cale
                 calendar_count: i32::try_from(connection.calendars.len()).unwrap_or(i32::MAX),
                 enabled: connection.enabled,
                 error: connection.last_error.as_deref().unwrap_or_default().into(),
+                switches_to_jmap: connection.switches_to_jmap,
             })
         })
         .collect::<Vec<_>>();
@@ -802,6 +855,7 @@ pub(super) fn apply_connected_account_rows(app: &AppWindow, rows: Vec<AccountRow
         set_compose_account(app, selected);
     }
     app.set_connected_accounts(ModelRc::new(VecModel::from(rows)));
+    crate::company_directory::accounts_changed(app);
     show_new_mail_accounts(app);
     composer::accounts_changed(app);
     #[cfg(mobile)]

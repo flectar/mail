@@ -10,9 +10,14 @@ use slint::platform::{
 };
 use std::{cell::Cell, ops::ControlFlow, rc::Rc, time::Duration};
 
+#[path = "../src/keyboard_keys.rs"]
+mod keyboard_keys;
+
 slint::slint! {
     #[edition = "1.19"]
+    #[library_path(look) = "ui/looks/flectar"]
     import { EmailComposer } from "../ui/components/email-composer.slint";
+    export { KeyChord, KeyboardKeys } from "../ui/components/kbd.slint";
     export { MotionSettings } from "../ui/design-system.slint";
 
     export component ComposerHarness inherits Window {
@@ -84,6 +89,7 @@ impl Harness {
         let ui = ComposerHarness::new().unwrap();
         ui.window().set_size(slint::PhysicalSize::new(900, 640));
         ui.global::<MotionSettings>().set_enabled(false);
+        ui.global::<KeyboardKeys>().on_chord(keyboard_keys::chord);
         ui.show().unwrap();
         let harness = Self { ui, window, clock };
         harness.settle();

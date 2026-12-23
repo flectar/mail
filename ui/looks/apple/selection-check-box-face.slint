@@ -1,0 +1,84 @@
+import { AppTheme, LayoutMetrics } from "../../design-system.slint";
+import { FocusRing } from "focus-ring.slint";
+import { Apple, CheckMark } from "apple.slint";
+
+// What a SelectionCheckBox looks like in the Apple-style look
+// (docs/design-system.md, Looks): AppKit's checkbox for the items of a list,
+// checked, clear or partly checked, and gray while it can't be used. Where it
+// covers an avatar it is the round mark a phone's list selects with, on a soft
+// disc.
+export component SelectionCheckBoxFace inherits Rectangle {
+    // The variant: over an avatar, which it replaces while items are chosen.
+    in property <bool> avatar-overlay;
+    // The state.
+    in property <bool> checked;
+    in property <bool> indeterminate;
+    in property <bool> enabled;
+    in property <bool> hovered;
+    in property <bool> pressed;
+    // Where the pointer last went down.
+    in property <length> press-x;
+    in property <length> press-y;
+    in property <bool> focus-visible;
+
+    private property <bool> marked: root.checked || root.indeterminate;
+    private property <length> size: root.avatar-overlay ? 22px : 16px;
+    private property <color> ink: root.enabled ? Apple.on-control-accent : Apple.disabled-label;
+
+    // The disc that keeps the mark readable on any picture.
+    Rectangle {
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        width: 28px;
+        height: 28px;
+        border-radius: self.width / 2;
+        background: root.avatar-overlay ? AppTheme.surface.with-alpha(0.78) : transparent;
+    }
+
+    mark := Rectangle {
+        x: (parent.width - root.size) / 2;
+        y: (parent.height - root.size) / 2;
+        width: root.size;
+        height: root.size;
+        border-radius: root.avatar-overlay ? self.width / 2 : LayoutMetrics.small-radius;
+        border-width: root.avatar-overlay && !root.marked ? 1.5px : 0px;
+        border-color: Apple.empty-mark;
+        background: root.marked ? (!root.enabled ? Apple.control
+                : root.pressed ? Apple.control-accent-pressed : Apple.control-accent)
+            : root.avatar-overlay ? transparent
+            : !root.enabled ? Apple.track.transparentize(1 - Apple.off-strength)
+            : root.pressed ? Apple.gray3 : Apple.track;
+
+        CheckMark {
+            visible: root.checked && !root.indeterminate;
+            width: parent.width;
+            height: parent.height;
+            ink: root.ink;
+        }
+
+        // Partly checked: a dash.
+        Rectangle {
+            visible: root.indeterminate;
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            width: parent.width / 2;
+            height: 2px;
+            border-radius: self.height / 2;
+            background: root.ink;
+        }
+    }
+
+    if root.focus-visible : Rectangle {
+        x: mark.x;
+        y: mark.y;
+        width: mark.width;
+        height: mark.height;
+        accessible-role: none;
+
+        FocusRing {
+            radius: mark.border-radius;
+            around-width: parent.width;
+            around-height: parent.height;
+        }
+    }
+}

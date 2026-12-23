@@ -4,11 +4,12 @@ on:
   push:
     branches:
       - main
+  # Every pull request and merge group runs, so the "Required checks" job
+  # below always reports. Weblate's catalog changes run too: the app builds
+  # the catalogs in, and the tests read them.
   pull_request:
-    # Weblate's pull requests change only these, and translations.yml checks
-    # them. A pull request that changes anything else as well runs here too.
-    paths-ignore:
-      - "lang/*/LC_MESSAGES/**"
+  merge_group:
+    types: [checks_requested]
   schedule:
     - cron: "17 4 * * *"
   workflow_dispatch:
@@ -22,7 +23,8 @@ concurrency:
   # push run waiting on main (a group keeps only its newest waiting run).
   group: quality-${{ github.workflow }}-${{ github.ref }}${{ github.event_name == 'schedule' && '-nightly' || '' }}
   # Only pull request runs cancel the run in progress. On main, a push or a
-  # dispatch waits for it instead of cutting it short.
+  # dispatch waits for it instead of cutting it short, and each merge group
+  # has a ref of its own, so nothing cancels its run.
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
@@ -37,9 +39,14 @@ jobs:
     # Clippy stops before code generation, so it shares little with the test
     # build. These checks run beside the tests rather than before them.
     name: Format and lint
+    timeout-minutes: 50
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - name: Check that the merge group is still queued
+        if: github.event_name == 'merge_group'
+        shell: bash
+        run: scripts/check-merge-group.sh
       - uses: ./.github/actions/linux-build-setup
       - uses: dtolnay/rust-toolchain@4360b52568e2003a75bf9bc1d59f33a8e3fc893c # stable
         with:
@@ -57,6 +64,10 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Check formatting
         run: cargo fmt --all -- --check
+      # Only a self-hosted runner can build the OpenHarmony workspace
+      # (ohos.yml), but its format check needs no SDK, so pull requests run it.
+      - name: Check the OpenHarmony workspace's formatting
+        run: cargo fmt --manifest-path platform/ohos/Cargo.toml --all -- --check
       - name: Validate repository support files
         shell: bash
         run: |
@@ -80,10 +91,15 @@ jobs:
           python3 scripts/test-benchmark-startup.py
           python3 ui/icons/lucide/generate.py --check
           python3 resources/app-icon/generate.py --check
+          python3 scripts/embed-email-pictures.py --check
       - name: Keep operating-system names in the platform layer
         run: python3 scripts/check-platform-gates.py
       - name: Keep corners on the design system's values
         run: python3 scripts/check-design-corners.py
+      - name: Keep faces and icons behind the look
+        run: python3 scripts/check-looks.py
+      - name: Keep every job in the required checks
+        run: python3 scripts/check-required-checks.py
       - name: Verify the Blitz patch queue
         run: bash scripts/blitz-patches.sh verify
       - name: Verify the Slint winit file drop patch
@@ -94,11 +110,15 @@ jobs:
         run: python3 scripts/verify-slint-renderer-software.py
       - name: Verify the Slint core fling fix
         run: python3 scripts/verify-slint-core.py
-      - name: Verify the fontique slant fix
+      - name: Verify and test the Slint compiler patches
+        run: |
+          python3 scripts/verify-slint-compiler.py
+          cargo test --manifest-path crates/vtable/Cargo.toml --locked --target-dir target/vtable-tests
+      - name: Verify the fontique patches
         run: python3 scripts/verify-fontique.py
       - name: Verify the Vello bitmap strike fix
         run: python3 scripts/verify-vello.py
-      - name: Verify the winit accent menu fix
+      - name: Verify the winit patches
         run: python3 scripts/verify-winit.py
       - name: Verify the jmap-client patches
         run: python3 scripts/verify-jmap-client.py
@@ -125,11 +145,33 @@ jobs:
           python3 scripts/test-android-jni.py
           python3 scripts/test-android-oauth.py
           python3 scripts/test-android-signing.py
+          python3 scripts/test-macos-signing-setup.py
+          python3 scripts/test-check-macos-app-zip.py
+          python3 scripts/test-app-store-signing-setup.py
+          python3 scripts/test-ios-app-store.py
+          python3 scripts/test-check-required-checks.py
           python3 scripts/test-store-listing.py
           python3 scripts/test-google-play.py
+          python3 scripts/test-ios-privacy-manifest.py
+          python3 scripts/test-ios-look-framework.py
+          python3 scripts/test-link-in-order.py
           python3 scripts/check-store-listing.py
       - name: Validate Android workspace lockfile
         run: cargo metadata --manifest-path platform/android/Cargo.toml --locked --format-version 1 > /dev/null
+      # Without Slint's `accessibility` feature, screen readers find an empty
+      # window, and nothing else fails.
+      - name: Keep screen reader support in the desktop builds
+        shell: bash
+        run: |
+          set -euo pipefail
+          for pair in x86_64-unknown-linux-gnu:accesskit_unix x86_64-pc-windows-msvc:accesskit_windows aarch64-apple-darwin:accesskit_macos; do
+            target=${pair%%:*} adapter=${pair#*:}
+            tree=$(cargo tree --locked -p flectar-mail --target "$target" -e normal -i "$adapter" --depth 0 || true)
+            if [[ "$tree" != "$adapter "* ]]; then
+              echo "::error::The $target build has lost $adapter. Keep the accessibility feature on slint for the desktop targets in Cargo.toml."
+              exit 1
+            fi
+          done
       # The Flatpak builds offline from these sources, so a git dependency
       # pinned elsewhere than they say would only fail there.
       - name: Check the Flatpak cargo sources
@@ -148,11 +190,10 @@ jobs:
           cargo install slint-tr-extractor --version 1.19.0 --locked
           bash scripts/check-translations.sh
 
-  # translations.yml restores this job's cache. The cache key includes the
-  # job id, so the two jobs keep the same id.
   quality:
     if: github.event_name != 'schedule'
     name: Test
+    timeout-minutes: 120
     runs-on: ubuntu-24.04
     permissions:
       contents: read
@@ -164,8 +205,16 @@ jobs:
       # file and line where it failed.
       CARGO_PROFILE_DEV_DEBUG: "0"
       CARGO_PROFILE_TEST_DEBUG: "0"
+      # The DHE key exchange's test against another implementation runs
+      # OpenSSL's s_server, which the runner image has. Named here, the test
+      # fails rather than skips when it's missing.
+      FLECTAR_TEST_OPENSSL: openssl
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - name: Check that the merge group is still queued
+        if: github.event_name == 'merge_group'
+        shell: bash
+        run: scripts/check-merge-group.sh
       - uses: ./.github/actions/linux-build-setup
       - uses: dtolnay/rust-toolchain@4360b52568e2003a75bf9bc1d59f33a8e3fc893c # stable
         with:
@@ -183,13 +232,14 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
+          ACTOR: ${{ github.actor }}
           FORK_PULL_REQUEST: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository }}
           # Pinned by digest, and the tag names the server commit it was built
           # from. Update both together when the tests need a newer server.
           SYNC_SERVER_IMAGE: ghcr.io/flectar/mail-sync-server:sha-11097b0@sha256:73141b5afdc57f5511512875c72d5d569d495aaaf5c082f2a992cfa3a40684e1
         run: |
           pulled=false
-          if echo "$GH_TOKEN" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin \
+          if echo "$GH_TOKEN" | docker login ghcr.io -u "$ACTOR" --password-stdin \
             && docker create --name sync-server "$SYNC_SERVER_IMAGE" > /dev/null; then
             docker cp sync-server:/usr/local/bin/flectar-mail-sync-server "$RUNNER_TEMP/"
             docker rm sync-server > /dev/null
@@ -233,9 +283,14 @@ jobs:
     # compile apart from the default build, so these run beside that job
     # rather than after it.
     name: Feature builds
+    timeout-minutes: 60
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - name: Check that the merge group is still queued
+        if: github.event_name == 'merge_group'
+        shell: bash
+        run: scripts/check-merge-group.sh
       - uses: ./.github/actions/linux-build-setup
       - uses: dtolnay/rust-toolchain@4360b52568e2003a75bf9bc1d59f33a8e3fc893c # stable
         with:
@@ -252,6 +307,17 @@ jobs:
         run: cargo clippy -p flectar-mail --no-default-features --features remote-content,gpu-renderer,flatpak --locked -- -D warnings
       - name: Lint the CPU-only renderer build
         run: cargo clippy -p flectar-mail --no-default-features --features remote-content --locked -- -D warnings
+      # Every other build draws the default look, so a view that uses something
+      # another look lacks would pass them all. The other features are those of
+      # the step above, so only the app crate compiles again for a look. The
+      # Apple-style one also turns on a part of Slint's core, so Slint compiles
+      # again for it.
+      - name: Lint the Windows-style look
+        run: cargo clippy -p flectar-mail --no-default-features --features remote-content,look-windows --locked -- -D warnings
+      - name: Lint the Material-style look
+        run: cargo clippy -p flectar-mail --no-default-features --features remote-content,look-material --locked -- -D warnings
+      - name: Lint the Apple-style look
+        run: cargo clippy -p flectar-mail --no-default-features --features remote-content,look-apple --locked -- -D warnings
 
   platforms:
     if: github.event_name != 'schedule'
@@ -265,9 +331,11 @@ jobs:
         include:
           - name: Windows
             runner: windows-2025
+            timeout: 80
             command: cargo clippy --workspace --all-targets --locked -- -D warnings
           - name: Android
             runner: ubuntu-24.04
+            timeout: 30
             target: aarch64-linux-android
             # The shared application is a path dependency of this separate
             # workspace, so `-- -D warnings` alone would not cover it.
@@ -276,8 +344,13 @@ jobs:
               cargo clippy --manifest-path platform/android/Cargo.toml --locked
               --target aarch64-linux-android -- -D warnings
     runs-on: ${{ matrix.runner }}
+    timeout-minutes: ${{ matrix.timeout }}
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - name: Check that the merge group is still queued
+        if: github.event_name == 'merge_group'
+        shell: bash
+        run: scripts/check-merge-group.sh
       - uses: dtolnay/rust-toolchain@4360b52568e2003a75bf9bc1d59f33a8e3fc893c # stable
         with:
           toolchain: stable
@@ -294,6 +367,14 @@ jobs:
         with:
           distribution: temurin
           java-version: "21"
+      # Gradle's downloads come from main's cache. Only main saves it, and the
+      # signed release build never restores it (native-platforms.yml).
+      - uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a # v4
+        id: gradle
+        if: matrix.name == 'Android'
+        with:
+          cache-disabled: ${{ github.ref_type == 'tag' }}
+          cache-read-only: ${{ github.ref != 'refs/heads/main' }}
       - name: Configure Android NDK compiler
         if: matrix.name == 'Android'
         run: |
@@ -313,108 +394,73 @@ jobs:
       - name: Lint without warnings
         shell: bash
         run: ${{ matrix.command }}
-
-  apple-changes:
-    if: github.event_name != 'schedule'
-    # GitHub's macOS machines are scarce, so a pull request lints the Apple
-    # targets only when it changes Apple code or the build. Main, release tags
-    # and dispatched runs lint them every time.
-    name: Choose the Apple lints
-    runs-on: ubuntu-24.04
-    outputs:
-      lint: ${{ steps.choose.outputs.lint }}
-    steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
-        if: github.event_name == 'pull_request'
-        with:
-          # The pull request's merge commit and the base it merges into.
-          fetch-depth: 2
-          persist-credentials: false
-      - name: Choose
-        id: choose
+      # The window's material is the only Rust code this look has for one
+      # system alone, so no other build compiles it (src/look/windows.rs). The
+      # feature turns on a part of Slint's winit backend, so Slint compiles
+      # again for it.
+      - name: Lint the Windows-style look on Windows
+        if: matrix.name == 'Windows' && (success() || failure())
         shell: bash
-        run: |
-          if [[ "$GITHUB_EVENT_NAME" != pull_request ]]; then
-            echo "lint=true" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-          changed="$(git diff --name-only --no-renames HEAD^1 HEAD)"
-          # The Apple hosts, the macOS sandbox, modules named for an Apple
-          # system, and anything that changes how every target builds. The
-          # Android, OpenHarmony and Windows hosts are workspaces of their own.
-          apple='^(platform/(ios|macos)/|crates/macos-sandbox/|src/platform/mod\.rs$)|(^|/)(macos|ios|apple)([_.][^/]*)?(/|$)|(^|/)coretext\.rs$'
-          build='^(\.cargo/|rust-toolchain(\.toml)?$|clippy\.toml$|\.github/workflows/quality\.yml$)|(^|/)(Cargo\.toml|Cargo\.lock|build\.rs)$'
-          if grep -E "$apple" <<<"$changed" ||
-            grep -v -E '^platform/(android|ohos|windows)/' <<<"$changed" | grep -E "$build"; then
-            echo "lint=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "No Apple code or build change, so the macOS and iOS lints run after the merge."
-            echo "lint=false" >> "$GITHUB_OUTPUT"
-          fi
+        run: cargo clippy -p flectar-mail --features look-windows --locked -- -D warnings
+      # The colors from the wallpaper are the only Rust code this look has for
+      # one system alone (src/look/material.rs, platform/android/src/wallpaper.rs).
+      - name: Lint the Material-style look on Android
+        if: matrix.name == 'Android' && (success() || failure())
+        run: >-
+          RUSTFLAGS="-D warnings"
+          cargo clippy --manifest-path platform/android/Cargo.toml --locked
+          --features look-material --target aarch64-linux-android -- -D warnings
+      # Desktop builds leave out the core's code for mobile systems, so only a
+      # mobile target shows a test that can't build there. OpenHarmony isn't
+      # built on pull requests (platform/README.md), and Android compiles the
+      # same mobile code.
+      - name: Lint the core's tests on Android
+        if: matrix.name == 'Android' && (success() || failure())
+        run: >-
+          RUSTFLAGS="-D warnings"
+          cargo clippy -p flectar-mail-core --all-targets --locked
+          --target aarch64-linux-android -- -D warnings
+      # Nothing else compiles the app's Java before a release. These tasks
+      # don't build the Rust library, so they take a few minutes. The step runs
+      # after a failed clippy step, but never with a wrapper that failed
+      # setup-gradle's checksum validation.
+      - name: Compile and lint the Android app's Java
+        if: matrix.name == 'Android' && !cancelled() && steps.gradle.outcome == 'success'
+        run: >-
+          ./platform/android/gradle/gradlew --no-daemon -p platform/android/gradle
+          :app:compileDebugJavaWithJavac
+          :app:compileDebugAndroidTestJavaWithJavac
+          :app:lintDebug
+      - name: Upload the Android lint report
+        if: matrix.name == 'Android' && failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: android-lint-report
+          path: target/android/gradle/app/reports/lint-results-debug.*
+          if-no-files-found: ignore
 
   apple:
-    needs: apple-changes
-    if: needs.apple-changes.outputs.lint == 'true'
-    # Both Apple targets in one job, since every job waits for a macOS machine
-    # of its own.
-    name: Lint macOS and iOS
-    runs-on: macos-15
-    steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
-      - uses: dtolnay/rust-toolchain@4360b52568e2003a75bf9bc1d59f33a8e3fc893c # stable
-        with:
-          toolchain: stable
-          components: clippy
-          targets: aarch64-apple-ios
-      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
-        if: github.ref_type != 'tag'
-        with:
-          key: quality-apple
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-      - name: Lint macOS without warnings
-        run: cargo clippy --workspace --all-targets --locked -- -D warnings
-      # The sandbox is a crate of its own, so this doesn't build the app's tests.
-      - name: Test macOS PDF worker isolation
-        run: cargo test -p flectar-macos-sandbox --locked
-      - name: Lint iOS without warnings
-        id: ios
-        # Report the iOS lint as well when the macOS one fails.
-        if: success() || failure()
-        env:
-          # The app's deployment target (platform/ios/project.yml).
-          IPHONEOS_DEPLOYMENT_TARGET: "17.0"
-        run: >-
-          cargo clippy --locked --target aarch64-apple-ios --bin flectar-mail
-          --no-default-features --features remote-content,ios -- -D warnings
-      # rustc links without compiler-rt, so an Objective-C `@available` check
-      # above the deployment target would only fail when the release build
-      # links the app.
-      - name: Keep the Objective-C bridges linkable
-        if: (success() || failure()) && steps.ios.outcome == 'success'
-        run: |
-          shopt -s nullglob
-          archive=""
-          # Cargo 1.100 keeps a build script's output in build/<package>/<hash>,
-          # earlier versions in build/<package>-<hash>.
-          for candidate in target/aarch64-apple-ios/debug/build/flectar-mail{-*,/*}/out/libflectar_documents.a; do
-            if [[ -z "$archive" || "$candidate" -nt "$archive" ]]; then archive="$candidate"; fi
-          done
-          if [[ -z "$archive" ]]; then
-            echo "::error::The iOS lint left no libflectar_documents.a to check."
-            exit 1
-          fi
-          undefined="$(nm -u "$archive")"
-          if grep -E '___is(Platform|OS)VersionAtLeast' <<<"$undefined"; then
-            echo "::error::Use a runtime check instead of @available in platform/ios; rustc doesn't link compiler-rt."
-            exit 1
-          fi
+    # Main, merge groups, release tags and dispatched runs lint the Apple
+    # targets every time. A pull request runs apple-lints.yml by itself, and
+    # only when it changes Apple code or the build. The merge queue is the last
+    # check before main, so it never leaves them out.
+    if: github.event_name != 'pull_request' && github.event_name != 'schedule'
+    name: Apple lints
+    uses: ./.github/workflows/apple-lints.yml
+    permissions:
+      contents: read
 
   optional-embeddings:
     if: github.event_name != 'schedule'
     name: Optional embedding runtime
+    timeout-minutes: 40
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - name: Check that the merge group is still queued
+        if: github.event_name == 'merge_group'
+        shell: bash
+        run: scripts/check-merge-group.sh
       - name: Install native core dependencies
         run: |
           # The image's Microsoft repo sometimes answers 403 and nothing here comes from it.
@@ -442,9 +488,14 @@ jobs:
     # that this works without keyring access, as on Flathub, and that older
     # keyring credentials move into the file.
     name: Flatpak credentials through the Secret portal
+    timeout-minutes: 30
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - name: Check that the merge group is still queued
+        if: github.event_name == 'merge_group'
+        shell: bash
+        run: scripts/check-merge-group.sh
       - name: Install Flatpak, the portal and GNOME Keyring
         run: |
           # The image's Microsoft repo sometimes answers 403 and nothing here comes from it.
@@ -480,8 +531,47 @@ jobs:
   rustsec:
     name: RustSec advisory scan
     runs-on: ubuntu-24.04
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      # A newly published advisory fails this scan for every pull request at
+      # once. When a pull request or merge group leaves the dependencies and
+      # the exceptions below alone, the scan still runs and shows its result,
+      # but doesn't block the merge. Main and the nightly scan always block.
+      # Anything but a clear "false" here, an error included, blocks too.
+      - name: Check whether the dependencies changed
+        id: deps
+        if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
+        shell: bash
+        env:
+          EVENT: ${{ github.event_name }}
+          GROUP_BASE: ${{ github.event.merge_group.base_sha }}
+        run: |
+          set -uo pipefail
+          # A pull request's checkout is its merge commit, whose first parent
+          # is the base branch, fetched by its own SHA as translations.yml
+          # does. A merge group's commit sits on the base branch's commit plus
+          # the pull requests ahead of it in the queue.
+          base_commit() {
+            if [[ $EVENT == merge_group ]]; then
+              [[ $GROUP_BASE =~ ^[0-9a-f]{40}$ ]] && echo "$GROUP_BASE"
+            else
+              git cat-file commit HEAD | sed -n '0,/^parent /s/^parent //p' | grep -E '^[0-9a-f]{40}$'
+            fi
+          }
+          changed=true
+          if base=$(base_commit) \
+            && git fetch --quiet --depth=1 --no-tags origin "$base" \
+            && files=$(git diff --no-renames --name-only "$base" HEAD); then
+            # The scan reads the lockfiles, and its exceptions are in this file.
+            if ! grep -qE '(^|/)Cargo\.(toml|lock)$|^\.cargo/|^\.github/workflows/quality\.yml$' <<<"$files"; then
+              changed=false
+            fi
+          else
+            echo "::warning::The changed files couldn't be listed, so the scan blocks."
+          fi
+          echo "Dependencies changed: $changed."
+          echo "changed=$changed" >> "$GITHUB_OUTPUT"
       - uses: dtolnay/rust-toolchain@4360b52568e2003a75bf9bc1d59f33a8e3fc893c # stable
         with:
           toolchain: stable
@@ -494,6 +584,9 @@ jobs:
       - name: Install pinned cargo-audit
         run: cargo install cargo-audit --locked --version 0.22.2
       - name: Audit the locked dependency graph
+        continue-on-error: >-
+          ${{ (github.event_name == 'pull_request' || github.event_name == 'merge_group') &&
+          steps.deps.outputs.changed == 'false' }}
         # The first four exceptions are unmaintained notices in optional/build
         # or Slint/Blitz typography dependencies. The next three cover crates
         # folded into zbus 6: remove them when Slint, ashpd, and ksni migrate
@@ -523,3 +616,60 @@ jobs:
               --ignore RUSTSEC-2026-0543 \
               --ignore RUSTSEC-2026-0542
           done
+
+  # The one check the merge queue requires, so a renamed, added or skipped job
+  # needs no change to the rules. Every other job goes in its needs, which
+  # scripts/check-required-checks.py checks. Without !cancelled(), a failed
+  # job would skip this one, and a skipped required check counts as passed.
+  required:
+    name: Required checks
+    if: ${{ !cancelled() }}
+    needs:
+      - lint
+      - quality
+      - features
+      - platforms
+      - apple
+      - optional-embeddings
+      - flatpak-secrets
+      - rustsec
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Check every job's result
+        shell: bash
+        env:
+          EVENT: ${{ github.event_name }}
+          NEEDS: ${{ toJSON(needs) }}
+        run: |
+          set -euo pipefail
+          # Which jobs may skip. Anything else that skips fails this check, so
+          # a wrong condition can't pass a merge group that ran nothing.
+          may_skip() {
+            local job=$1
+            case "$EVENT" in
+              schedule) [[ $job != rustsec ]] ;;
+              pull_request) [[ $job == apple ]] ;;
+              *) return 1 ;;
+            esac
+          }
+          failed=false
+          while IFS=$'\t' read -r job result; do
+            case "$result" in
+              success) echo "$job: passed" ;;
+              skipped)
+                if may_skip "$job"; then
+                  echo "$job: skipped"
+                else
+                  echo "::error::$job was skipped, and this run must not skip it."
+                  failed=true
+                fi
+                ;;
+              *)
+                echo "::error::$job ended as $result."
+                failed=true
+                ;;
+            esac
+          done < <(jq -r 'to_entries[] | [.key, .value.result] | @tsv' <<<"$NEEDS")
+          [[ $failed == false ]]

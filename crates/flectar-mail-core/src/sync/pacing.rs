@@ -53,8 +53,8 @@ const QUOTA_WINDOW: Duration = Duration::from_secs(60);
 /// to [`REFUSED_MOST`]. The same sign-in won't work if tried again unchanged
 /// (RFC 9051 7.1), and fail2ban bans an address after 5 failures in 10
 /// minutes by default.
-const REFUSED_FIRST: Duration = Duration::from_secs(5 * 60);
-const REFUSED_MOST: Duration = Duration::from_secs(5 * 60 * 60);
+pub(crate) const REFUSED_FIRST: Duration = Duration::from_secs(5 * 60);
+pub(crate) const REFUSED_MOST: Duration = Duration::from_secs(5 * 60 * 60);
 
 /// Accounts that start together connect at once up to this many; the rest
 /// take turns.
@@ -138,14 +138,14 @@ impl Backoff {
 }
 
 /// `first`, doubled `times` times, at most `most`.
-fn doubled(first: Duration, most: Duration, times: u32) -> Duration {
+pub(crate) fn doubled(first: Duration, most: Duration, times: u32) -> Duration {
     first
         .checked_mul(1u32.checked_shl(times.min(31)).unwrap_or(u32::MAX))
         .map_or(most, |wait| wait.min(most))
 }
 
 /// `wait`, longer or shorter by up to a quarter.
-fn spread(wait: Duration, random: f64) -> Duration {
+pub(crate) fn spread(wait: Duration, random: f64) -> Duration {
     wait.mul_f64(1.0 - SPREAD + 2.0 * SPREAD * random.clamp(0.0, 1.0))
 }
 
@@ -202,8 +202,8 @@ pub(crate) fn check_interval(settings: &AccountSettings, app: Duration) -> Optio
 }
 
 /// Whether the server tells the account of new mail as it arrives (IMAP
-/// IDLE, JMAP's event source). An account that checks only when asked
-/// doesn't listen either.
+/// IDLE, JMAP's event source, Exchange's streaming notifications). An
+/// account that checks only when asked doesn't listen either.
 pub(crate) fn push(settings: &AccountSettings) -> bool {
     settings.push && settings.check_interval != CheckInterval::Manual
 }
@@ -360,6 +360,13 @@ impl AccountPace {
         let mut state = lock(&self.state);
         state.limits.reset();
         state.pause = None;
+    }
+
+    /// The server answered a request of the account: when it next asks to
+    /// wait, the wait starts over from the first. A wait it asked for
+    /// meanwhile, of the account's other tasks, goes on.
+    pub(crate) fn answered(&self) {
+        lock(&self.state).limits.reset();
     }
 
     /// The wait the server asked for, while it lasts.

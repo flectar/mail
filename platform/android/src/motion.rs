@@ -1,8 +1,8 @@
-//! Bridge to FlectarActivity.animationsRemoved for the Reduce motion
-//! setting.
+//! Bridge to FlectarActivity: animationsRemoved for the Reduce motion
+//! setting, and takesSwipeFrom for the swipes that are Android's own.
 use jni::{
     JavaVM,
-    objects::{GlobalRef, JObject},
+    objects::{GlobalRef, JObject, JValue},
 };
 use std::sync::{Mutex, OnceLock, PoisonError};
 
@@ -33,21 +33,25 @@ pub fn install(app: &slint::android::AndroidApp) -> Result<(), String> {
             vm,
             activity: Mutex::new(activity),
         })
-        .map_err(|_| "Reduce motion bridge already initialized")?;
-    flectar_mail::platform::configure_reduce_motion(|| match animations_removed() {
-        Ok(removed) => removed,
-        Err(error) => {
+        .map_err(|_| "motion bridge already initialized")?;
+    flectar_mail::platform::configure_reduce_motion(|| {
+        ask("animationsRemoved", "()Z", &[]).unwrap_or_else(|error| {
             tracing::warn!(%error, "could not read the animation setting");
             false
-        }
+        })
+    });
+    flectar_mail::platform::configure_system_swipes(|x| {
+        ask("takesSwipeFrom", "(F)Z", &[JValue::Float(x)]).unwrap_or_else(|error| {
+            tracing::warn!(%error, "could not read where Android's gestures start");
+            false
+        })
     });
     Ok(())
 }
 
-fn animations_removed() -> Result<bool, String> {
-    let bridge = BRIDGE
-        .get()
-        .ok_or("Reduce motion bridge is not initialized")?;
+/// What a method of the activity answers.
+fn ask(method: &str, signature: &str, arguments: &[JValue]) -> Result<bool, String> {
+    let bridge = BRIDGE.get().ok_or("motion bridge is not initialized")?;
     let mut env = bridge
         .vm
         .attach_current_thread()
@@ -58,9 +62,9 @@ fn animations_removed() -> Result<bool, String> {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .as_obj(),
-        "animationsRemoved",
-        "()Z",
-        &[],
+        method,
+        signature,
+        arguments,
     );
     if result.is_err() {
         let _ = env.exception_clear();

@@ -84,6 +84,7 @@ impl Core {
         proxy: ProxySettings,
         password: ProxyPassword,
     ) -> Result<()> {
+        self.credentials.ask_again();
         let proxy = checked_settings(proxy)?;
         self.store_proxy_password(APP, &proxy.manual, password)
             .await?;
@@ -135,6 +136,7 @@ impl Core {
         proxy: AccountProxy,
         password: ProxyPassword,
     ) -> Result<()> {
+        self.credentials.ask_again();
         let proxy = match proxy {
             AccountProxy::Own(manual) => AccountProxy::Own(checked_manual(manual)?),
             other => other,
@@ -353,10 +355,8 @@ impl Core {
         for &account_id in accounts {
             self.restart_actor(account_id).await;
         }
-        for (account_id, handle) in self.cal_handles.read().await.iter() {
-            if accounts.contains(account_id) {
-                handle.nudge();
-            }
+        for &account_id in accounts {
+            self.cal_tasks.nudge(Some(account_id)).await;
         }
         for (account_id, handle) in self.card_handles.read().await.iter() {
             if accounts.contains(account_id) {
@@ -394,6 +394,7 @@ fn incoming_server(config: &AccountConfig) -> Option<(&'static str, String, u16)
                 url.port_or_known_default()?,
             ))
         }
+        MailProtocol::Graph => Some(("https", "graph.microsoft.com".into(), 443)),
         MailProtocol::Gmail => Some(("https", "gmail.googleapis.com".into(), 443)),
         MailProtocol::Local => None,
     }

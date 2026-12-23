@@ -1,0 +1,43 @@
+import { AppTheme, DialogMetrics } from "../../design-system.slint";
+import { TypeScale } from "../../typography.slint";
+import { M3 } from "m3.slint";
+import { QuestionHeading } from "question-heading.slint";
+
+// What a question says in the Material look (docs/design-system.md, Looks): a
+// dialog's icon and headline, and the supporting text under them
+// (DialogTokens, AlertDialog.kt). The question
+// (components/confirmation-dialog.slint) owns the card and the answers.
+export component QuestionWords inherits Rectangle {
+    in property <string> title;
+    // Who or what it is about, in a line of its own.
+    in property <string> subject;
+    in property <string> description;
+    in property <string> detail;
+    // The detail says what went wrong.
+    in property <bool> detail-is-error;
+    in property <image> icon;
+    // The icon's color, by what the answer does.
+    in property <color> tone;
+    in property <color> title-color;
+    in property <color> body-color;
+    in property <color> muted-color;
+    // How wide the answers are in a row, which can be more than the words.
+    in property <length> answers-width;
+    // The card is narrower than a phone's usual one.
+    in property <bool> narrow;
+    // How wide the card wants to be, and from which width on its answers fit
+    // beside each other.
+    // As wide as the longest text or the answers in a row, between
+    // DialogMinWidth and DialogMaxWidth.
+    out property <length> card-width: clamp(max(words.preferred-width, root.answers-width) + 2 * DialogMetrics.side, 280px, 560px);
+
+    words := VerticalLayout {
+        QuestionHeading { title: root.title; icon: root.icon; title-color: root.title-color; }
+        VerticalLayout {
+            spacing: 8px;
+            if root.subject != "" : Text { text: root.subject; color: root.title-color; font-size: TypeScale.body; font-weight: 500; wrap: char-wrap; }
+            Text { text: root.description; color: M3.on-surface-variant; font-size: TypeScale.body; wrap: word-wrap; }
+            if root.detail != "" : Text { text: root.detail; color: root.detail-is-error ? AppTheme.destructive-text : M3.on-surface-variant; font-size: TypeScale.body; wrap: word-wrap; }
+        }
+    }
+}

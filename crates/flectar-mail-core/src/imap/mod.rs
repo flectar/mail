@@ -19,6 +19,12 @@ use std::time::Duration;
 use tokio::net::TcpStream;
 use tokio_rustls::TlsConnector;
 
+mod bulk;
+pub use bulk::{
+    CommandLimits, Moved, store_flag_of_many, uid_copy_many, uid_expunge_many,
+    uid_fetch_message_ids, uid_move_many, uid_search_among,
+};
+
 // async-imap with runtime-tokio speaks tokio's AsyncRead/AsyncWrite natively.
 pub type Session = async_imap::Session<MailStream>;
 
@@ -236,6 +242,30 @@ fn leading_response_code(text: &str) -> Option<String> {
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-'))
     .then(|| atom.to_ascii_uppercase())
+}
+
+/// The response code of a refusal, as [`CoreError::ImapRefused`] quotes it.
+fn refusal_code(reply: &str) -> Option<String> {
+    leading_response_code(reply.split_once(' ')?.1)
+}
+
+/// Whether a server refused a command only for now: with UNAVAILABLE, as part
+/// of it is down, or INUSE, as something else holds the mailbox (RFC 5530).
+pub(crate) fn refused_for_now(reply: &str) -> bool {
+    matches!(
+        refusal_code(reply).as_deref(),
+        Some("UNAVAILABLE" | "INUSE")
+    )
+}
+
+/// Whether a server refused a command over a mailbox, and so for all messages
+/// it names: there is no such mailbox, or the user may not do that there (RFC
+/// 9051's TRYCREATE, RFC 5530's NONEXISTENT and NOPERM).
+pub(crate) fn refused_mailbox(reply: &str) -> bool {
+    matches!(
+        refusal_code(reply).as_deref(),
+        Some("TRYCREATE" | "NONEXISTENT" | "NOPERM")
+    )
 }
 
 /// Read back a string written with `{:?}`.
@@ -648,7 +678,13 @@ async fn connect_inner(
             "OAuth sign-in needs an encrypted connection.".into(),
         ));
     }
-    let connector = net::tls::connector(&settings.trusted_certificate_pem)?;
+    let connector = net::tls::connector(
+        &settings.trusted_certificate_pem,
+        &settings.certificate_exceptions,
+        &settings.dhe_servers,
+        host,
+        port,
+    )?;
     let scheme = if security == ConnectionSecurity::Tls {
         "imaps"
     } else {
@@ -721,12 +757,7 @@ async fn tls_handshake(
 ) -> Result<MailStream> {
     let tls = net::tls::handshake(connector, tcp, host)
         .await
-        .map_err(|e| {
-            CoreError::Tls(format!(
-                "IMAP {host}:{port}: {e}. {}",
-                net::tls::handshake_advice(&e)
-            ))
-        })?;
+        .map_err(|e| net::tls::handshake_error("IMAP", host, port, &e))?;
     Ok(MailStream::Tls(Box::new(tls)))
 }
 
@@ -1175,6 +1206,19 @@ async fn select_inner(session: &mut Session, folder: &str) -> Result<SelectedFol
     })
 }
 
+/// Open `folder` read-only (EXAMINE, RFC 9051 6.3.3): nothing done on the
+/// connection can change the mailbox, and opening it marks nothing as seen.
+pub async fn examine(session: &mut Session, folder: &str) -> Result<()> {
+    with_deadline("EXAMINE", METADATA_TIMEOUT, async {
+        session
+            .examine(folder)
+            .await
+            .map(drop)
+            .map_err(command_error)
+    })
+    .await
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct FetchedFlags {
     pub seen: bool,
@@ -1230,7 +1274,7 @@ fn fetched_flags(attributes: &[AttributeValue<'_>]) -> FetchedFlags {
 /// The keyword recording that a read receipt was sent or declined (RFC 3503).
 pub const MDN_SENT: &str = "$MDNSent";
 
-const HEADER_FIELDS: &str = "BODY.PEEK[HEADER.FIELDS (MESSAGE-ID X-FLECTAR-SUBMISSION-ID IN-REPLY-TO REFERENCES SUBJECT FROM TO CC BCC DATE LIST-ID LIST-UNSUBSCRIBE LIST-UNSUBSCRIBE-POST PRECEDENCE AUTO-SUBMITTED AUTHENTICATION-RESULTS RETURN-PATH DISPOSITION-NOTIFICATION-TO DISPOSITION-NOTIFICATION-OPTIONS IMPORTANCE X-PRIORITY X-MSMAIL-PRIORITY PRIORITY)]";
+const HEADER_FIELDS: &str = "BODY.PEEK[HEADER.FIELDS (MESSAGE-ID X-FLECTAR-SUBMISSION-ID IN-REPLY-TO REFERENCES SUBJECT FROM REPLY-TO TO CC BCC DATE LIST-ID LIST-UNSUBSCRIBE LIST-UNSUBSCRIBE-POST PRECEDENCE AUTO-SUBMITTED AUTHENTICATION-RESULTS RETURN-PATH DISPOSITION-NOTIFICATION-TO DISPOSITION-NOTIFICATION-OPTIONS IMPORTANCE X-PRIORITY X-MSMAIL-PRIORITY PRIORITY)]";
 
 /// Fetch envelope headers + flags for a UID set (e.g. "100:200" or "5,7,9").
 pub async fn fetch_headers(session: &mut Session, uid_set: &str) -> Result<Vec<FetchedHeader>> {
@@ -2593,15 +2637,18 @@ pub async fn uid_delete_permanently(session: &mut Session, uid: u32) -> Result<(
     }).await
 }
 
-/// Expunges `uid` from the selected folder. async-imap's expunge streams end
-/// at the tagged reply without reading its status, so one the server turned
-/// down looked done (#968). Here a NO or BAD is an error.
-async fn uid_expunge_checked<T>(session: &mut async_imap::Session<T>, uid: u32) -> Result<()>
+/// Expunges the UID set `uids` from the selected folder. async-imap's expunge
+/// streams end at the tagged reply without reading its status, so one the
+/// server turned down looked done (#968). Here a NO or BAD is an error.
+async fn uid_expunge_checked<T>(
+    session: &mut async_imap::Session<T>,
+    uids: impl std::fmt::Display,
+) -> Result<()>
 where
     T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + std::fmt::Debug + Send,
 {
     session
-        .run_command_and_check_ok(format!("UID EXPUNGE {uid}"))
+        .run_command_and_check_ok(format!("UID EXPUNGE {uids}"))
         .await
         .map_err(command_error)
 }
@@ -2656,6 +2703,12 @@ pub struct ServerCapabilities {
     pub list_status: bool,
     /// Which literals the server takes without waiting (RFC 7888).
     pub literals: Literals,
+    /// MOVE (RFC 6851): one command moves messages.
+    pub moves: bool,
+    /// UIDPLUS (RFC 4315): expunges the messages a command names, and no
+    /// others.
+    pub uidplus: bool,
+    pub limits: CommandLimits,
 }
 
 pub async fn capabilities(session: &mut Session) -> Result<ServerCapabilities> {
@@ -2664,14 +2717,19 @@ pub async fn capabilities(session: &mut Session) -> Result<ServerCapabilities> {
 
 async fn capabilities_inner(session: &mut Session) -> Result<ServerCapabilities> {
     let caps = session.capabilities().await.map_err(command_error)?;
+    // IMAP4rev2 includes these, but a server that also speaks IMAP4rev1
+    // enables only the IMAP4rev1 base until ENABLE IMAP4rev2 (RFC 9051,
+    // section 6.1.1), so it must name the extensions.
+    let has = |extension: &str| {
+        caps.has_str(extension) || (caps.has_str("IMAP4rev2") && !caps.has_str("IMAP4rev1"))
+    };
     Ok(ServerCapabilities {
         idle: caps.has_str("IDLE"),
-        // IMAP4rev2 includes LIST-STATUS, but a server that also speaks
-        // IMAP4rev1 enables only the IMAP4rev1 base until ENABLE IMAP4rev2
-        // (RFC 9051, section 6.1.1), so it must name the extension.
-        list_status: caps.has_str("LIST-STATUS")
-            || (caps.has_str("IMAP4rev2") && !caps.has_str("IMAP4rev1")),
+        list_status: has("LIST-STATUS"),
         literals: Literals::offered(&caps),
+        moves: has("MOVE"),
+        uidplus: has("UIDPLUS"),
+        limits: CommandLimits::offered(&caps),
     })
 }
 
@@ -2991,6 +3049,18 @@ mod tests {
     use crate::error::{CoreError, LimitKind};
     use base64::Engine as _;
     use std::time::Duration;
+
+    /// The headers fetched carry Reply-To, which a reply answers (#767),
+    /// also with the headers rules ask for after it.
+    #[test]
+    fn header_fetches_ask_for_reply_to() {
+        for section in [
+            super::header_section(&[]),
+            super::header_section(&["X-Spam".to_owned()]),
+        ] {
+            assert!(section.contains(" FROM REPLY-TO TO "), "{section}");
+        }
+    }
 
     #[test]
     fn idle_pushes_name_what_changed() {
@@ -3401,7 +3471,7 @@ mod tests {
     }
 
     /// The server side of a scripted IMAP conversation.
-    struct ScriptedServer {
+    pub(super) struct ScriptedServer {
         read: tokio::io::BufReader<tokio::io::ReadHalf<tokio::io::DuplexStream>>,
         write: tokio::io::WriteHalf<tokio::io::DuplexStream>,
     }
@@ -3422,7 +3492,7 @@ mod tests {
         }
 
         /// Expect a command, returning its tag.
-        async fn expect(&mut self, command: &str) -> String {
+        pub(super) async fn expect(&mut self, command: &str) -> String {
             let line = self.next_line().await.expect("the client hung up");
             let (tag, rest) = line.split_once(' ').unwrap();
             assert!(
@@ -3432,7 +3502,7 @@ mod tests {
             tag.to_owned()
         }
 
-        async fn send(&mut self, line: &str) {
+        pub(super) async fn send(&mut self, line: &str) {
             use tokio::io::AsyncWriteExt;
             self.write
                 .write_all(format!("{line}\r\n").as_bytes())
@@ -4026,7 +4096,8 @@ mod tests {
     }
 
     /// A session signed in to a scripted server.
-    async fn scripted_session() -> (async_imap::Session<tokio::io::DuplexStream>, ScriptedServer) {
+    pub(super) async fn scripted_session()
+    -> (async_imap::Session<tokio::io::DuplexStream>, ScriptedServer) {
         let (client, mut server) = ScriptedServer::start();
         let script = tokio::spawn(async move {
             let tag = server.expect("LOGIN").await;

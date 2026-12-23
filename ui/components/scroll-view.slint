@@ -1,0 +1,317 @@
+import { ScrollBarFace } from "../look.slint";
+import { ControlMetrics, MotionSettings } from "../design-system.slint";
+
+// What the system's own settings say of scroll bars. A look for a system that
+// has them hands this to the app's Rust code (host.slint). Without a word from
+// there the bars show only while they're in use.
+export global ScrollBars {
+    // They stay in view, each in room of its own beside the content.
+    in property <bool> always-shown: false;
+    // A press beside the thumb goes to that place, not one page further.
+    in property <bool> press-jumps: false;
+    // The pointer moves over the window, or has a moment ago. A look whose
+    // bars show then says so (follows-pointer) and has this set.
+    in property <bool> pointer-moves: false;
+}
+
+// One bar of a scroll view: where its thumb is, when it shows, and what the
+// pointer does with it. The look draws it, and the values its face gives out
+// say what its system does differently:
+// - end-inset, the room before and after the track
+// - least-thumb and most-thumb, how short the thumb gets, and how long as a
+//   share of the track
+// - linger, how long the bar stays once all is still
+// - greets: it shows for a moment as soon as there is something to scroll
+// - wakes: a mouse over the hidden bar brings it into view
+// - follows-pointer: it also shows while the pointer moves over the window
+// - steps: the room at each end of the bar is a button, and how far one press
+//   of it scrolls
+// - jumps: a press beside the thumb goes to that place, not one page further
+// - fingers: a finger takes the thumb too
+component ScrollBar inherits Rectangle {
+    in property <bool> horizontal;
+    in property <bool> enabled: true;
+    in property <ScrollBarPolicy> policy: ScrollBarPolicy.as-needed;
+    // How far the content scrolls, and how much of it shows.
+    in property <length> maximum;
+    in property <length> page-size;
+    // Where the content is, from 0px down to -maximum.
+    in-out property <length> value;
+    callback scrolled();
+
+    // The content is larger than the view. A fraction of a pixel, which a
+    // scaled layout leaves, is nothing to scroll.
+    out property <bool> needed: root.policy == ScrollBarPolicy.always-on
+        || (root.policy == ScrollBarPolicy.as-needed && root.maximum >= 1px);
+    // The room this bar takes beside the content. The content's size depends
+    // on it, and whether the bar is needed on the content's size, so it is
+    // settled after the layout: a bar only goes once the content fits beside
+    // it, and it then fits without it too.
+    private property <bool> settled;
+    out property <length> room: ScrollBars.always-shown && root.settled ? ControlMetrics.scroll-bar-size : 0px;
+
+    // It shows from the moment the content moves until it has been still for
+    // a while and the pointer is elsewhere.
+    private property <bool> awake;
+    out property <bool> shown: root.needed && (ScrollBars.always-shown || root.awake
+        || (face.follows-pointer && ScrollBars.pointer-moves));
+    // The pointer has been on it since it last came into view.
+    private property <bool> used;
+    // A finger is on the content under it.
+    private property <bool> touched;
+
+    private property <length> along: root.horizontal ? root.width : root.height;
+    private property <length> track: max(0px, root.along - 2 * face.end-inset);
+    private property <length> thumb: root.maximum <= 0px ? root.track
+        : clamp(root.track * min(root.page-size / (root.maximum + root.page-size), face.most-thumb), min(face.least-thumb, root.track), root.track);
+    private property <length> thumb-start: face.end-inset + (root.maximum <= 0px ? 0px
+        : (root.track - root.thumb) * clamp(-root.value / root.maximum, 0, 1));
+
+    function wake() {
+        root.awake = true;
+        rest.start();
+        rest.restart();
+    }
+
+    function go(to: length) {
+        let value = -clamp(to, 0px, max(0px, root.maximum));
+        if value != root.value {
+            root.value = value;
+            root.scrolled();
+        }
+    }
+
+    // One page back or on towards the pointer, with a little of the last one
+    // kept in view, until the thumb is there.
+    function page(back: bool, at: length) {
+        if back ? at < root.thumb-start : at > root.thumb-start + root.thumb {
+            let page = max(root.page-size / 2, root.page-size - 10px);
+            root.go(back ? -root.value - page : -root.value + page);
+        } else {
+            paging.stop();
+        }
+    }
+
+    init => { root.settled = root.needed; }
+    changed value => { root.wake(); }
+    changed needed => {
+        root.settled = root.needed;
+        // It says that there is more to see as soon as there is.
+        if face.greets && root.needed && MotionSettings.enabled {
+            root.wake();
+        }
+    }
+    changed shown => {
+        if !root.shown {
+            root.used = false;
+        }
+    }
+
+    rest := Timer {
+        interval: face.linger;
+        running: false;
+        triggered => {
+            self.stop();
+            root.touched = false;
+            if !touch.has-hover && !touch.pressed {
+                root.awake = false;
+            }
+        }
+    }
+
+    // The pointer held on the track goes on, page after page, and held on a
+    // button of the bar step after step.
+    paging := Timer {
+        interval: 500ms;
+        running: false;
+        triggered => {
+            self.interval = 50ms;
+            if touch.stepping == 0 {
+                root.page(touch.back, touch.at);
+            } else if touch.stepping == touch.button {
+                root.go(-root.value + touch.stepping * face.steps);
+            }
+        }
+    }
+
+    face := ScrollBarFace {
+        width: parent.width;
+        height: parent.height;
+        horizontal: root.horizontal;
+        enabled: root.enabled;
+        shown: root.shown;
+        fixed: ScrollBars.always-shown;
+        hovered: touch.has-hover || touch.pressed;
+        thumb-hovered: touch.has-hover && touch.on-thumb;
+        pressed: touch.pressed;
+        button: touch.has-hover || touch.pressed ? touch.button : 0;
+        button-pressed: touch.stepping;
+        used: root.used;
+        thumb-start: root.thumb-start;
+        thumb-length: root.thumb;
+    }
+
+    touch := TouchArea {
+        private property <length> at: root.horizontal ? self.mouse-x : self.mouse-y;
+        private property <bool> on-thumb: self.at >= root.thumb-start && self.at <= root.thumb-start + root.thumb;
+        private property <bool> dragging;
+        // How far into the thumb the pointer took it. The thumb stays there
+        // under the pointer, also while a list learns the heights of its rows
+        // and with them how far it scrolls.
+        private property <length> grip;
+        // The press on the track was before the thumb.
+        private property <bool> back;
+        // The button of the bar the pointer is at, -1 for the one at its start
+        // and 1 for the one at its end, and the one that is held.
+        private property <int> button: face.steps == 0px ? 0
+            : self.at < face.end-inset ? -1 : self.at >= root.along - face.end-inset ? 1 : 0;
+        private property <int> stepping;
+
+        function drag() {
+            if root.track > root.thumb {
+                root.go((self.at - self.grip - face.end-inset) * (root.maximum / (root.track - root.thumb)));
+            }
+        }
+
+        enabled: root.enabled && (root.shown || (face.wakes && root.needed)) && !root.touched;
+        changed has-hover => {
+            if self.has-hover {
+                root.used = true;
+            }
+            root.wake();
+        }
+        changed pressed => {
+            if !self.pressed {
+                self.dragging = false;
+                self.stepping = 0;
+                paging.stop();
+                root.wake();
+            }
+        }
+        pointer-event(event) => {
+            if event.kind != PointerEventKind.down {
+                return;
+            }
+            if event.touch-finger-id != 0 && !(face.fingers && root.shown && self.on-thumb) {
+                // A finger scrolls the content, also from its edge. A disabled
+                // area leaves the press to what is under it.
+                root.touched = true;
+                rest.start();
+                rest.restart();
+                return;
+            }
+            if event.button != PointerEventButton.left {
+                return;
+            }
+            if self.button != 0 {
+                self.stepping = self.button;
+                root.go(-root.value + self.button * face.steps);
+                paging.interval = face.step-delay;
+                paging.start();
+                paging.restart();
+                return;
+            }
+            let on-thumb = self.on-thumb;
+            if !on-thumb && !face.jumps && !ScrollBars.press-jumps {
+                self.back = self.at < root.thumb-start;
+                root.page(self.back, self.at);
+                paging.interval = 500ms;
+                paging.start();
+                paging.restart();
+                return;
+            }
+            self.dragging = true;
+            self.grip = on-thumb ? self.at - root.thumb-start : root.thumb / 2;
+            if !on-thumb {
+                self.drag();
+                // At an end of the track the thumb's middle stops short of
+                // the pointer.
+                self.grip = clamp(self.at - root.thumb-start, 0px, root.thumb);
+            }
+        }
+        moved => {
+            if self.dragging {
+                self.drag();
+            }
+        }
+        scroll-event(event) => {
+            // Over the content, the content under the bar takes the wheel.
+            let delta = root.horizontal ? event.delta-x : event.delta-y;
+            if !ScrollBars.always-shown || delta == 0px {
+                return reject;
+            }
+            root.go(-root.value - delta);
+            accept
+        }
+    }
+}
+
+// A scroll view whose bars the look draws, with the properties of Slint's own
+// that the app uses.
+export component ScrollView {
+    in property <bool> enabled: true;
+    out property <length> visible-width <=> flickable.width;
+    out property <length> visible-height <=> flickable.height;
+    in-out property <length> content-width <=> flickable.content-width;
+    in-out property <length> content-height <=> flickable.content-height;
+    in-out property <length> content-x <=> flickable.content-x;
+    in-out property <length> content-y <=> flickable.content-y;
+    in property <ScrollBarPolicy> vertical-scrollbar-policy <=> vertical-bar.policy;
+    in property <ScrollBarPolicy> horizontal-scrollbar-policy <=> horizontal-bar.policy;
+    in property <bool> mouse-drag-pan-enabled <=> flickable.mouse-drag-pan-enabled;
+    callback scrolled <=> flickable.flicked;
+
+    min-height: 50px;
+    min-width: 50px;
+    horizontal-stretch: 1;
+    vertical-stretch: 1;
+    preferred-height: 100%;
+    preferred-width: 100%;
+
+    flickable := Flickable {
+        mouse-drag-pan-enabled: false;
+        x: 0px;
+        y: 0px;
+        width: max(0px, parent.width - vertical-bar.room);
+        height: max(0px, parent.height - horizontal-bar.room);
+
+        @children
+    }
+
+    vertical-bar := ScrollBar {
+        enabled: root.enabled;
+        x: parent.width - self.width;
+        y: 0px;
+        width: ControlMetrics.scroll-bar-size;
+        height: max(0px, parent.height - (horizontal-bar.needed ? horizontal-bar.height : 0px));
+        maximum: flickable.content-height - flickable.height;
+        page-size: flickable.height;
+        value <=> flickable.content-y;
+        scrolled => { root.scrolled(); }
+    }
+
+    horizontal-bar := ScrollBar {
+        enabled: root.enabled;
+        horizontal: true;
+        x: 0px;
+        y: parent.height - self.height;
+        width: max(0px, parent.width - (vertical-bar.needed ? vertical-bar.width : 0px));
+        height: ControlMetrics.scroll-bar-size;
+        maximum: flickable.content-width - flickable.width;
+        page-size: flickable.width;
+        value <=> flickable.content-x;
+        scrolled => { root.scrolled(); }
+    }
+}
+
+// The list Slint builds only the rows of that show. Slint knows it by its
+// name and by the properties it scrolls with.
+export component ListView inherits ScrollView {
+    accessible-role: list;
+    accessible-orientation: Orientation.vertical;
+
+    @children
+
+    // Slint writes what it does.
+    public function ensure-row-visible(row: int, behavior: ScrollBehavior) {}
+}

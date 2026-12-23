@@ -266,6 +266,7 @@ pub fn list_connections(conn: &Connection) -> Result<Vec<CalendarConnection>> {
             username: cfg.username,
             enabled: cfg.enabled,
             last_error: cfg.last_error.or_else(|| failures.remove(&cfg.id)),
+            switches_to_jmap: false,
         })
         .collect())
 }
@@ -464,6 +465,40 @@ pub fn forget_calendar(conn: &Connection, calendar_id: i64) -> Result<()> {
     Ok(())
 }
 
+/// Hands a collection's events to the JMAP connection `to`, whose server
+/// has the same calendars, as a switch to it does. The server's events wait
+/// unfiled, with their ids, until the connection's first listing finds them
+/// by their UIDs (see [`super::calendar::upsert_remote`]); those it doesn't
+/// find go then (see [`super::jmap_calendars::settle_switched`]). What
+/// exists only here stays as [`forget_calendar`] keeps it, and deletions
+/// that never reached the server are undone there, as its event stays.
+/// Edits of the server's events that never reached it must have been dealt
+/// with first, or they stay as new events of the user's own.
+pub fn hand_over_calendar(conn: &Connection, calendar_id: i64, to: i64) -> Result<()> {
+    conn.execute(
+        "UPDATE calendar_events
+         SET calendar_id = NULL, caldav_href = NULL, etag = NULL, dirty = 0, edited_fields = 0,
+             server_raw = NULL,
+             is_local = CASE WHEN message_id IS NULL THEN 1 ELSE is_local END
+         WHERE calendar_id = ?1
+           AND (message_id IS NOT NULL OR (dirty = 1 AND deleted = 0))",
+        params![calendar_id],
+    )?;
+    conn.execute(
+        "UPDATE calendar_events
+         SET calendar_id = NULL, caldav_href = NULL, etag = NULL, server_raw = NULL,
+             switched_to = ?2
+         WHERE calendar_id = ?1 AND dirty = 0 AND deleted = 0",
+        params![calendar_id, to],
+    )?;
+    conn.execute(
+        "DELETE FROM calendar_events WHERE calendar_id = ?1",
+        params![calendar_id],
+    )?;
+    conn.execute("DELETE FROM calendars WHERE id = ?1", params![calendar_id])?;
+    Ok(())
+}
+
 fn connection_calendar_ids(conn: &Connection, connection_id: i64) -> Result<Vec<i64>> {
     let mut stmt = conn.prepare("SELECT id FROM calendars WHERE connection_id = ?1")?;
     let rows = stmt
@@ -534,10 +569,17 @@ pub fn set_calendar_color(conn: &Connection, calendar_id: i64, color: Option<&st
 }
 
 /// Exactly one default (new-event target) per account, whichever of its
-/// connections holds it.
+/// connections holds it. The old default goes first: SQLite checks
+/// `idx_calendars_one_default` at each row an update changes, so a single
+/// statement that sets the new default and clears the old one fails when
+/// it reaches the new one first.
 pub fn set_default_calendar(conn: &Connection, account_id: i64, calendar_id: i64) -> Result<()> {
     conn.execute(
-        "UPDATE calendars SET is_default = (id = ?2) WHERE account_id = ?1",
+        "UPDATE calendars SET is_default = 0 WHERE account_id = ?1 AND is_default = 1 AND id <> ?2",
+        params![account_id, calendar_id],
+    )?;
+    conn.execute(
+        "UPDATE calendars SET is_default = 1 WHERE account_id = ?1 AND id = ?2",
         params![account_id, calendar_id],
     )?;
     Ok(())
@@ -739,6 +781,11 @@ pub(crate) mod tests {
             Some("#dc2626")
         );
 
+        set_default_calendar(&c, 1, b).unwrap();
+        assert_eq!(default_calendar(&c, 1).unwrap().unwrap().id, b);
+        // Back to an older one too, which the update reaches first.
+        set_default_calendar(&c, 1, a).unwrap();
+        assert_eq!(default_calendar(&c, 1).unwrap().unwrap().id, a);
         set_default_calendar(&c, 1, b).unwrap();
         assert_eq!(default_calendar(&c, 1).unwrap().unwrap().id, b);
         set_calendar_enabled(&c, b, false).unwrap();

@@ -18,7 +18,7 @@ pub(crate) struct Added {
 /// The entries of an address field as typed: separated by commas,
 /// semicolons or lines outside quoted names.
 fn entries(field: &str) -> impl Iterator<Item = &str> {
-    crate::mail::recipient_entries(field)
+    crate::recipient_field::recipient_entries(field)
 }
 
 /// An entry's address in lowercase, from "Name <address>" or the address.
@@ -45,6 +45,12 @@ fn without(field: &str, addresses: &[String]) -> String {
         .filter(|entry| !addresses.contains(&address_of(entry)))
         .collect::<Vec<_>>()
         .join(", ")
+}
+
+/// A message's Cc and Bcc without the entries this composer added
+/// automatically.
+pub(crate) fn without_added(cc: &str, bcc: &str, added: &Added) -> (String, String) {
+    (without(cc, &added.cc), without(bcc, &added.bcc))
 }
 
 /// `field` with `address` after its entries.
@@ -115,7 +121,9 @@ pub(crate) fn adopt(cc: &str, bcc: &str, copies: &AutomaticCopies) -> Added {
 
 /// The addresses Settings' Cc or Bcc field holds.
 pub(crate) fn parse(field: &str) -> Result<Vec<Address>, String> {
-    entries(field).map(crate::mail::parse_address).collect()
+    entries(field)
+        .map(crate::recipient_field::parse_address)
+        .collect()
 }
 
 /// Addresses as Settings shows them.

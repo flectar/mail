@@ -85,18 +85,17 @@ impl Core {
         let identities = match account.mail_protocol {
             MailProtocol::Gmail => self.gmail_sender_identities(&account).await?,
             MailProtocol::Jmap => {
-                let secret = crate::accounts::credentials::load_async(
-                    self.credentials.clone(),
-                    account.id,
-                    crate::accounts::credentials::Slot::Password,
-                )
-                .await?;
-                let connected = crate::jmap::client::connect(&account, &secret).await?;
+                let connected =
+                    crate::jmap::client::connect_signed_in(&self.db, &self.credentials, &account)
+                        .await?;
                 jmap_sender_identities(&account, &connected).await?
             }
             // SMTP servers publish no identity list, and Flectar Mail doesn't
             // read one from Exchange yet.
-            MailProtocol::Imap | MailProtocol::Pop3 | MailProtocol::Exchange => {
+            MailProtocol::Imap
+            | MailProtocol::Pop3
+            | MailProtocol::Exchange
+            | MailProtocol::Graph => {
                 vec![primary_identity(&account)]
             }
             // It has no address to send from.
@@ -154,6 +153,48 @@ impl Core {
                 )?;
                 account.settings.default_sender_email = Some(email);
                 repo::accounts::set_settings(conn, account_id, &account.settings)
+            })
+            .await
+    }
+
+    /// Choose the name people see next to the account's sign-in address in
+    /// mail from it (#1219), or with `None` go back to the name the provider
+    /// gives. The address, the account's name in lists and the names of its
+    /// other sender addresses stay as they are. The user's other devices get
+    /// it with the account's settings.
+    pub async fn set_sender_name(&self, account_id: i64, name: Option<String>) -> Result<()> {
+        let name = chosen_sender_name(name)?;
+        self.db
+            .write(move |conn| {
+                let mut account = repo::accounts::get_config(conn, account_id)?
+                    .ok_or_else(|| CoreError::NotFound(format!("account {account_id}")))?;
+                if account.mail_protocol == MailProtocol::Local {
+                    return Err(CoreError::Other(
+                        "this account has no address to send from".into(),
+                    ));
+                }
+                if name.is_some() && !sender_name_choosable(&account) {
+                    return Err(CoreError::Other(
+                        "this account's server decides the name its mail goes out with".into(),
+                    ));
+                }
+                account.settings.sender_name = name;
+                repo::accounts::set_settings(conn, account_id, &account.settings)
+            })
+            .await?;
+        self.device_sync_now();
+        Ok(())
+    }
+
+    /// The name the provider gives the account's sign-in address, which mail
+    /// from it carries while the user has chosen none (#1219).
+    pub async fn provider_sender_name(&self, account_id: i64) -> Result<Option<String>> {
+        self.db
+            .write(move |conn| {
+                let account = repo::accounts::get_config(conn, account_id)?
+                    .ok_or_else(|| CoreError::NotFound(format!("account {account_id}")))?;
+                repo::sender_identities::ensure_primary(conn, &account)?;
+                repo::sender_identities::provider_name(conn, account_id)
             })
             .await
     }
@@ -403,6 +444,18 @@ fn primary_identity(account: &AccountConfig) -> SenderIdentity {
     }
 }
 
+/// The name mail from the sign-in address goes out with: the one the user
+/// chose (#1219) or the provider gave it, as `identities` from
+/// [`repo::sender_identities::list`] carry it, else `owner`, the provider's
+/// name for the account's owner.
+pub(crate) fn sign_in_name(identities: &[SenderIdentity], owner: Option<&str>) -> Option<String> {
+    identities
+        .iter()
+        .find(|identity| identity.is_primary)
+        .and_then(|identity| identity.display_name.clone())
+        .or_else(|| owner.map(str::to_owned))
+}
+
 /// Which manually entered addresses an account may use.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ManualIdentityPolicy {
@@ -427,13 +480,7 @@ pub(crate) fn manual_identity_fields(
             "{email} is not a valid email address"
         )));
     }
-    let display_name = clean_optional(display_name);
-    if display_name
-        .as_deref()
-        .is_some_and(|name| name.chars().count() > MAX_DISPLAY_NAME_CHARS)
-    {
-        return Err(CoreError::Other("the sender name is too long".into()));
-    }
+    let display_name = chosen_sender_name(display_name)?;
     let reply_to_email = clean_optional(reply_to_email);
     if let Some(reply_to) = reply_to_email.as_deref()
         && (!valid_email(reply_to) || reply_to.starts_with("*@"))
@@ -445,13 +492,52 @@ pub(crate) fn manual_identity_fields(
     Ok((email, display_name, reply_to_email))
 }
 
+/// A sender name as the user typed or pasted it, on one line: each run of
+/// white space, line breaks and tabs too, becomes one space, and other
+/// control characters go, since a line break would end the From header
+/// early. `None` when nothing is left.
+pub(crate) fn chosen_sender_name(name: Option<String>) -> Result<Option<String>> {
+    let Some(name) = name else {
+        return Ok(None);
+    };
+    let words = name
+        .split_whitespace()
+        .map(|word| word.chars().filter(|c| !c.is_control()).collect::<String>())
+        .filter(|word| !word.is_empty())
+        .collect::<Vec<_>>();
+    if words.is_empty() {
+        return Ok(None);
+    }
+    let name = words.join(" ");
+    if name.chars().count() > MAX_DISPLAY_NAME_CHARS {
+        return Err(CoreError::Other("the sender name is too long".into()));
+    }
+    Ok(Some(name))
+}
+
 pub fn manual_identity_policy(account: &AccountConfig) -> ManualIdentityPolicy {
     manual_identity_policy_for(account.mail_protocol)
 }
 
+/// Whether mail from the account's sign-in address goes out with a name the
+/// user chooses (#1219). Exchange gives mail a mailbox sends through
+/// Microsoft Graph or Exchange Web Services its owner's name from the
+/// Microsoft account or the organization's directory ([MS-OXOMSG] 2.2.1.51),
+/// and a Microsoft account's mail goes through Graph whenever Microsoft
+/// refuses SMTP.
+pub fn sender_name_choosable(account: &AccountConfig) -> bool {
+    account.provider != Provider::Microsoft
+        && !matches!(
+            account.mail_protocol,
+            MailProtocol::Graph | MailProtocol::Exchange | MailProtocol::Local
+        )
+}
+
 pub(crate) fn manual_identity_policy_for(protocol: MailProtocol) -> ManualIdentityPolicy {
     match protocol {
-        MailProtocol::Gmail | MailProtocol::Local => ManualIdentityPolicy::Never,
+        MailProtocol::Gmail | MailProtocol::Graph | MailProtocol::Local => {
+            ManualIdentityPolicy::Never
+        }
         MailProtocol::Jmap => ManualIdentityPolicy::WithinWildcard,
         MailProtocol::Imap | MailProtocol::Pop3 | MailProtocol::Exchange => {
             ManualIdentityPolicy::Any
@@ -923,6 +1009,88 @@ mod tests {
             name: None,
             email: email.into(),
         }
+    }
+
+    /// Meeting mail from the sign-in address carries the name its other mail
+    /// does, the owner's name from the provider only without one (#1219).
+    #[test]
+    fn the_sign_in_name_comes_from_the_primary_identity() {
+        let mut login = manual("login@example.test");
+        login.is_primary = true;
+        login.display_name = Some("Alex Rivera".into());
+        let mut alias = manual("alias@example.test");
+        alias.display_name = Some("Alias".into());
+        assert_eq!(
+            sign_in_name(&[alias.clone(), login.clone()], Some("Owner")).as_deref(),
+            Some("Alex Rivera")
+        );
+        login.display_name = None;
+        assert_eq!(
+            sign_in_name(&[alias.clone(), login], Some("Owner")).as_deref(),
+            Some("Owner")
+        );
+        assert_eq!(sign_in_name(&[alias], None), None);
+    }
+
+    /// Exchange names mail from a Microsoft mailbox after its owner, so only
+    /// other servers send with the name the user chooses (#1219).
+    #[test]
+    fn microsoft_and_exchange_keep_their_own_sender_names() {
+        let with = |provider, mail_protocol| AccountConfig {
+            provider,
+            mail_protocol,
+            ..account()
+        };
+        for (provider, protocol) in [
+            (Provider::Gmail, MailProtocol::Gmail),
+            (Provider::Generic, MailProtocol::Imap),
+            (Provider::Generic, MailProtocol::Pop3),
+            (Provider::Generic, MailProtocol::Jmap),
+        ] {
+            assert!(
+                sender_name_choosable(&with(provider, protocol)),
+                "{provider:?} {protocol:?}"
+            );
+        }
+        for (provider, protocol) in [
+            (Provider::Microsoft, MailProtocol::Graph),
+            (Provider::Microsoft, MailProtocol::Imap),
+            (Provider::Microsoft, MailProtocol::Exchange),
+            (Provider::Generic, MailProtocol::Exchange),
+            (Provider::Generic, MailProtocol::Local),
+        ] {
+            assert!(
+                !sender_name_choosable(&with(provider, protocol)),
+                "{provider:?} {protocol:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn chosen_sender_names_are_one_trimmed_line() {
+        let chosen = |name: &str| chosen_sender_name(Some(name.into())).unwrap();
+        assert_eq!(chosen_sender_name(None).unwrap(), None);
+        assert_eq!(chosen(" \t\r\n "), None);
+        assert_eq!(chosen("\u{7}"), None);
+        assert_eq!(
+            chosen("  Rivera, Alex \"AR\" ").as_deref(),
+            Some("Rivera, Alex \"AR\"")
+        );
+        // A pasted line break, as Windows writes it, or a tab is a space,
+        // so nothing gets into the header after the name.
+        assert_eq!(
+            chosen("Alex\r\nBcc: x@example.com").as_deref(),
+            Some("Alex Bcc: x@example.com")
+        );
+        assert_eq!(
+            chosen("Alex\t \u{2028}Rivera\u{7}").as_deref(),
+            Some("Alex Rivera")
+        );
+        assert_eq!(
+            chosen(&"é".repeat(MAX_DISPLAY_NAME_CHARS)).map(|name| name.chars().count()),
+            Some(MAX_DISPLAY_NAME_CHARS)
+        );
+        assert!(chosen_sender_name(Some("x".repeat(MAX_DISPLAY_NAME_CHARS + 1))).is_err());
     }
 
     fn copy(email: &str) -> Address {

@@ -16,9 +16,6 @@ def mail_label($id; $name; $color):
   {id: $id, name: $name, name_has_emoji: false, color: $color, applied: true, is_auto: false};
 def contact($name; $initials; $email; $company; $detail):
   . + {name: $name, initials: $initials, email: $email, company: $company, detail: $detail};
-# The reader dates a message as the app does, today being Wednesday, 9 September.
-def reader_time($list_time):
-  {"Mon": "Sep 7", "Sun": "Sep 6", "Fri": "Sep 4", "Thu": "Sep 3", "Wed": "Sep 2"}[$list_time] // $list_time;
 
 [
   ["Lena Ortiz", "Flectar", "LO", "lena@ortiz.example", "Lisbon trip: flights are booked", "Both legs are confirmed. Here's the plan for Saturday…"],
@@ -66,7 +63,9 @@ def reader_time($list_time):
 | .selected_address = $row.address
 | .selected_initials = $row.initials
 | .selected_subject = $row.subject
-| .selected_time = reader_time($row.time)
+# The reader dates a message as the list does, unless it came yesterday. The
+# store pictures open today's first row or an older one.
+| .selected_time = $row.time
 | .selected_label = ($row.label_summary | ascii_upcase)
 # The reader lists the account's labels and marks the open message's.
 | ($row.labels | map(.id)) as $applied

@@ -270,6 +270,13 @@ impl GpuEmailRenderer {
             })
             .unwrap_or_default()
     }
+    /// Whether text is drawn at a point, rather than an image or empty space.
+    pub fn text_at(&self, x: f32, y: f32) -> bool {
+        self.email
+            .as_ref()
+            .and_then(|email| email.document.hit(x / self.zoom, y / self.zoom))
+            .is_some_and(|hit| hit.is_text)
+    }
     /// The attachment that the image at a point shows, when it is one of
     /// the message's own: the core names it on each image it draws in.
     pub fn image_at(&self, x: f32, y: f32) -> Option<i64> {

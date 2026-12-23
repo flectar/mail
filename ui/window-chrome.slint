@@ -1,4 +1,4 @@
-import { AppTheme, MotionSettings, LayoutMetrics } from "design-system.slint";
+import { AppTheme, ControlMetrics, MotionSettings, LayoutMetrics, TabStripMetrics } from "design-system.slint";
 import { TypeScale } from "typography.slint";
 
 // Window frame state shared by the window controls, the toolbars that make
@@ -30,12 +30,24 @@ export global WindowChrome {
     // Desktop layouts with accounts carry the controls in the top bar with
     // the tabs; other layouts place them in the toolbar corners.
     in property <bool> top-bar;
+    // How far the system's own bar at the end of a phone's or a tablet's
+    // screen reaches up into the window: a home indicator or Android's
+    // navigation. The pages run on under it, and what ends one, its last row or
+    // a foot, keeps this much clear.
+    in property <length> end-inset;
+    // The same, or how far the on-screen keyboard reaches up while it's open.
+    // The dialogs end above it, and so does a page with a foot below its
+    // fields, as the composer. What scrolls to the page's end needs only the
+    // one above, as Slint takes the keyboard off a scroll view's room itself.
+    in property <length> keyboard-inset;
 
     out property <bool> available: root.platform != "";
     out property <bool> controls-visible: root.available && root.integrated && !root.full-screen;
-    // The controls share the top bar, or the toolbars' row: 64px on
-    // desktop, 60px compact.
-    out property <length> band-height: root.top-bar ? 44px : root.compact ? 60px : 64px;
+    // The controls share the top bar, or the toolbars' row: the look's on
+    // desktop, 60px compact. On a Mac either is as high as the title bar with
+    // which AppKit centres its traffic lights (src/window_chrome/macos.rs).
+    out property <length> band-height: root.platform == "macos" && root.integrated ? 52px
+        : root.top-bar ? 44px : root.compact ? 60px : TabStripMetrics.controls-row;
     out property <length> caption-button-width: 46px;
     // Space toolbars leave free at the window's top corners. Windows uses
     // full-height Fluent caption buttons; Linux uses 34px Adwaita targets with
@@ -52,10 +64,9 @@ export global WindowChrome {
         : root.platform == "macos" ? 2 * root.traffic-light-x + 2 * root.traffic-light-spacing + root.traffic-light-size
         : root.platform == "linux" ? root.linux-cluster-width(root.leading-controls.length)
         : 0px;
-    // Rust moves the macOS traffic lights here, keeping AppKit's own button
-    // pitch and size, and reports both: 14pt buttons 20pt apart before
-    // macOS 26, 14pt buttons 23pt apart from macOS 26 Tahoe.
-    out property <length> traffic-light-x: 20px;
+    // AppKit places the macOS traffic lights, and Rust reports where: 14pt
+    // buttons 20pt apart before macOS 26, 23pt apart from macOS 26 Tahoe.
+    in property <length> traffic-light-x: 19px;
     in property <length> traffic-light-spacing: 23px;
     in property <length> traffic-light-size: 14px;
 
@@ -186,7 +197,8 @@ component FluentCaptionButton inherits Rectangle {
     private property <bool> close: root.kind == "close";
 
     width: WindowChrome.caption-button-width;
-    background: root.close
+    background: ControlMetrics.contrast && (root.hovered || root.pressed) ? ControlMetrics.contrast-fill
+        : root.close
         ? (root.pressed ? #c42b1ce6 : root.hovered ? #c42b1c : #c42b1c00)
         // Fluent SubtleFillColorTertiary and SubtleFillColorSecondary.
         : root.pressed ? (AppTheme.dark ? #ffffff0a : #00000006)
@@ -214,7 +226,8 @@ component FluentCaptionButton inherits Rectangle {
         fluent: true;
         kind: root.kind;
         maximized: root.maximized;
-        stroke: root.close && (root.hovered || root.pressed)
+        stroke: ControlMetrics.contrast && (root.hovered || root.pressed) ? ControlMetrics.contrast-ink
+            : root.close && (root.hovered || root.pressed)
             ? (root.pressed ? #ffffffb3 : white)
             : root.foreground;
     }
@@ -291,7 +304,8 @@ export component WindowControls inherits Rectangle {
     in property <color> background-color;
     // Native controls dim while the window is inactive.
     private property <float> content-opacity: WindowChrome.active ? 1 : 0.5;
-    private property <color> glyph-color: root.foreground.with-alpha(root.content-opacity);
+    private property <color> glyph-color: ControlMetrics.contrast && !WindowChrome.active ? ControlMetrics.contrast-disabled
+        : root.foreground.with-alpha(root.content-opacity);
 
     // Inactive windows dim the glyphs; hover and press stay at full strength.
     if WindowChrome.platform == "windows" : HorizontalLayout {

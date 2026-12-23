@@ -1,12 +1,13 @@
 //! Native window and system-tray lifecycle wiring.
 //!
 //! Window close behavior, tray actions, background resource release, and
-//! persistence of the close-to-tray, sign-in and window-frame preferences form
+//! persistence of the background, sign-in and window-frame preferences form
 //! one lifecycle boundary. Keeping that boundary here makes the application
 //! composition root independent of platform window policy.
 
 use super::*;
 use crate::tray_ui::FlectarTray;
+use flectar_mail_core::models::BackgroundSettings;
 
 #[cfg(target_os = "macos")]
 mod macos;
@@ -41,6 +42,9 @@ struct Lifecycle {
     /// read in their own windows; the application ends when the last one
     /// closes.
     quit_after_composers: Cell<bool>,
+    /// What ends the app once an event's unsaved changes are discarded, while
+    /// it asks whether they are.
+    ends_after_event: Cell<Option<fn(&AppWindow)>>,
     /// When the last click on the tray icon that counted arrived.
     last_tray_click: Cell<Option<Instant>>,
 }
@@ -48,21 +52,14 @@ struct Lifecycle {
 pub(super) fn create_and_register_window_lifecycle(
     app: &AppWindow,
     runtime: &tokio::runtime::Handle,
+    #[cfg(desktop)] instance: Option<Rc<single_instance::Primary>>,
 ) -> Result<Option<FlectarTray>, slint::PlatformError> {
     #[cfg(not(any(mobile, feature = "flatpak")))]
     let tray = Some(FlectarTray::new()?);
     #[cfg(any(mobile, feature = "flatpak"))]
     let tray: Option<FlectarTray> = None;
 
-    #[cfg(mobile)]
-    {
-        app.set_close_to_tray(false);
-        app.set_show_tray_icon(false);
-        app.set_start_minimized(false);
-        app.set_integrations_available(false);
-    }
-    // The Flatpak has no tray icon: closing keeps it running in the
-    // background, and Settings says so.
+    app.set_integrations_available(cfg!(desktop));
     #[cfg(feature = "flatpak")]
     app.set_tray_supported(false);
 
@@ -92,7 +89,7 @@ pub(super) fn create_and_register_window_lifecycle(
         });
         let app_for_tray_quit = app.as_weak();
         tray.on_quit_app(move || match app_for_tray_quit.upgrade() {
-            Some(app) => quit(&app),
+            Some(app) => ask_to_quit(&app),
             None => {
                 let _ = slint::quit_event_loop();
             }
@@ -105,12 +102,40 @@ pub(super) fn create_and_register_window_lifecycle(
         let app = app.as_weak();
         slint::Timer::single_shot(Duration::ZERO, move || {
             macos::on_reopen(move || {
-                if let Some(app) = app.upgrade() {
+                let Some(app) = app.upgrade() else {
+                    return;
+                };
+                if !app.get_notification_open_in_window() {
                     activate(&app, None);
+                    return;
                 }
+                let reopen = Instant::now();
+                if crate::notification_claim::take_for(reopen) {
+                    return;
+                }
+                if app.window().is_visible() && !app.window().is_minimized() {
+                    activate(&app, None);
+                    return;
+                }
+                // A notification can follow the reopen. Wait before showing a
+                // hidden window so we never have to hide it again afterwards.
+                slint::Timer::single_shot(crate::notification_claim::REOPEN_WAIT, move || {
+                    if !crate::notification_claim::take_for(reopen) {
+                        activate(&app, None);
+                    }
+                });
             });
         });
     }
+
+    // Settings also offers Quit when there is no tray menu.
+    let app_for_quit = app.as_weak();
+    app.on_quit_app(move || {
+        if let Some(app) = app_for_quit.upgrade() {
+            ask_to_quit(&app);
+        }
+    });
+    end_once_an_event_is_discarded(app);
 
     let app_for_close = app.as_weak();
     #[cfg(feature = "flatpak")]
@@ -119,6 +144,11 @@ pub(super) fn create_and_register_window_lifecycle(
         let Some(app) = app_for_close.upgrade() else {
             return slint::CloseRequestResponse::HideWindow;
         };
+        // A menu or another popup over the window closes first, as a tap
+        // outside it does (#1055).
+        if crate::popup_back::close_top_popup(app.window()) {
+            return slint::CloseRequestResponse::KeepWindowShown;
+        }
         // On a phone the system's back arrives as a close request: one step
         // back through the app's screens, as a mouse's back button takes.
         #[cfg(mobile)]
@@ -128,13 +158,22 @@ pub(super) fn create_and_register_window_lifecycle(
         if stepped_back {
             return slint::CloseRequestResponse::KeepWindowShown;
         }
-        if app.get_close_to_tray() {
+        if app.get_keep_running_on_close() {
+            // Keep a native window reachable if a later launch cannot show
+            // it, or the Flatpak is still waiting for background permission.
+            #[cfg(desktop)]
+            if !can_reopen(instance.as_deref()) || app.get_background_busy() {
+                crate::window_chrome::minimize(app.window());
+                return slint::CloseRequestResponse::KeepWindowShown;
+            }
             prepare_for_tray(&app);
             #[cfg(feature = "flatpak")]
             describe_background(&app, &runtime);
             slint::CloseRequestResponse::HideWindow
+        } else if ask_about_unsaved_event(&app, close) {
+            slint::CloseRequestResponse::KeepWindowShown
         } else if other_windows() > 0 {
-            LIFECYCLE.with(|lifecycle| lifecycle.quit_after_composers.set(true));
+            quit_after_last_window();
             prepare_for_tray(&app);
             slint::CloseRequestResponse::HideWindow
         } else {
@@ -146,11 +185,59 @@ pub(super) fn create_and_register_window_lifecycle(
     Ok(tray)
 }
 
-/// End the app, as Quit in the tray menu or a desktop's background-apps list
-/// asks.
+/// End the app, whatever is open in it.
 pub(super) fn quit(app: &AppWindow) {
     let _ = app.hide();
     let _ = slint::quit_event_loop();
+}
+
+/// End the app from Settings, the tray menu, the keyboard or the desktop, once
+/// an event being written may go.
+pub(super) fn ask_to_quit(app: &AppWindow) {
+    if !ask_about_unsaved_event(app, quit) {
+        quit(app);
+    }
+}
+
+/// What the window's close button does.
+fn close(app: &AppWindow) {
+    app.window()
+        .dispatch_event(slint::platform::WindowEvent::CloseRequested);
+}
+
+/// Before the app ends: show an event with unsaved changes, and ask whether
+/// to discard them. Once they are, `end` goes on with it, as an app does that
+/// asks about a document. Returns whether there is such an event.
+pub(super) fn ask_about_unsaved_event(app: &AppWindow, end: fn(&AppWindow)) -> bool {
+    let unsaved = crate::calendar_form::unsaved(app);
+    if unsaved {
+        activate(app, None);
+        app.set_active_view("calendar".into());
+        app.global::<CalendarEditorForm>().set_confirm_discard(true);
+        LIFECYCLE.with(|lifecycle| lifecycle.ends_after_event.set(Some(end)));
+    }
+    unsaved
+}
+
+/// Follow the answers to that question. Changes that are kept keep the app
+/// open too.
+pub(super) fn end_once_an_event_is_discarded(app: &AppWindow) {
+    let weak = app.as_weak();
+    app.global::<CalendarEditorForm>()
+        .on_discard_answered(move |discarded| {
+            let end = LIFECYCLE.with(|lifecycle| lifecycle.ends_after_event.take());
+            if let Some(end) = end
+                && discarded
+            {
+                let weak = weak.clone();
+                // Once the question itself is done with its answer.
+                slint::Timer::single_shot(Duration::ZERO, move || {
+                    if let Some(app) = weak.upgrade() {
+                        end(&app);
+                    }
+                });
+            }
+        });
 }
 
 /// Tell the desktop, in the current language, what the Flatpak does while
@@ -169,6 +256,9 @@ pub(super) fn prepare_for_tray(app: &AppWindow) {
         lifecycle.released_while_minimized.set(false);
         lifecycle.hidden_state.set(state);
     });
+    // A window hidden before its first frame starts again when it is shown.
+    #[cfg(desktop)]
+    crate::gpu_start::abandoned();
     app.invoke_suspend_rendering(true);
     slint::Timer::single_shot(TRIM_DELAY, release_free_memory);
 }
@@ -183,6 +273,12 @@ fn other_windows() -> usize {
     composer::open_windows() + conversations
 }
 
+/// Only secondary windows are open, either after closing the main window
+/// or after starting directly in a reader. Showing the main window cancels it.
+pub(super) fn quit_after_last_window() {
+    LIFECYCLE.with(|lifecycle| lifecycle.quit_after_composers.set(true));
+}
+
 /// A composer's or a conversation's window closed. Once the last one is
 /// gone, a main window that was closed while they were open ends the
 /// application.
@@ -194,12 +290,23 @@ pub(super) fn window_closed() {
 
 pub(super) fn show_from_tray(app: &AppWindow) {
     LIFECYCLE.with(|lifecycle| lifecycle.quit_after_composers.set(false));
-    crate::window_chrome::before_show();
+    crate::window_chrome::before_show(app);
+    // A window closed to the background was destroyed. The event loop
+    // creates it again, and in GPU mode its device, as at the first start.
+    #[cfg(desktop)]
+    {
+        use slint::winit_030::WinitWindowAccessor;
+        if !app.window().has_winit_window() {
+            crate::gpu_start::showing(app);
+        }
+    }
     if let Err(error) = app.show() {
         eprintln!("could not restore window: {error}");
+        #[cfg(desktop)]
+        crate::gpu_start::abandoned();
         return;
     }
-    // A start in the tray shows the window here first.
+    // A background start shows the window here first.
     #[cfg(desktop)]
     crate::window_places::shown(crate::window_places::Kind::Main, app);
     let (maximized, fullscreen) = LIFECYCLE.with(|lifecycle| {
@@ -241,9 +348,8 @@ fn restore_window_state(app: &AppWindow, maximized: bool, fullscreen: bool) {
     let _ = (app, maximized, fullscreen);
 }
 
-/// A click on the tray icon. The window the user is looking at goes to the
-/// tray, as closing it does with close-to-tray on; a hidden, minimized or
-/// covered window comes to them instead.
+/// A tray click hides the focused window or brings a hidden, minimized or
+/// covered window back.
 fn toggle_from_tray(app: &AppWindow) {
     let counts = LIFECYCLE.with(|lifecycle| {
         tray_click_counts(
@@ -315,7 +421,7 @@ pub(super) fn activate(app: &AppWindow, activation_token: Option<String>) {
 }
 
 /// Return memory freed by startup work that ran while the window is hidden,
-/// as after a start in the tray. Hiding the window trims on its own.
+/// as after a background start. Hiding the window trims on its own.
 pub(super) fn trim_while_hidden(app: &AppWindow) {
     if app.window().is_visible() {
         return;
@@ -331,6 +437,7 @@ pub(super) fn trim_while_hidden(app: &AppWindow) {
 
 /// Run `hook` once the window is visible: now, or when a background start
 /// first shows it.
+#[cfg(desktop)]
 pub(super) fn when_first_shown(app: &AppWindow, hook: impl FnOnce() + 'static) {
     if app.window().is_visible() {
         hook();
@@ -391,47 +498,11 @@ pub(crate) fn reported_minimized() -> bool {
     LIFECYCLE.with(|lifecycle| lifecycle.minimized.get())
 }
 
-/// Whether a background start leaves the user a way back to the window. A
-/// tray icon is one: Linux needs a StatusNotifier host for it, which some
-/// desktops (GNOME without an extension) do not provide, while Windows and
-/// macOS always have one. The Flatpak has no tray icon; opening it again
-/// brings the window back, and GNOME lists it under Background Apps meanwhile.
+/// The Dock can reopen the app on macOS. Elsewhere the launcher must
+/// reach this instance, even on desktops without a tray host.
 #[cfg(desktop)]
-pub(super) fn can_start_hidden(runtime: &tokio::runtime::Handle) -> bool {
-    if cfg!(feature = "flatpak") {
-        return true;
-    }
-    #[cfg(linux_desktop)]
-    return runtime.block_on(status_notifier_host_registered());
-    #[cfg(not(linux_desktop))]
-    {
-        let _ = runtime;
-        true
-    }
-}
-
-#[cfg(linux_desktop)]
-async fn status_notifier_host_registered() -> bool {
-    use ashpd::zbus;
-    let query = async {
-        let connection = zbus::Connection::session().await.ok()?;
-        let watcher = zbus::Proxy::new(
-            &connection,
-            "org.kde.StatusNotifierWatcher",
-            "/StatusNotifierWatcher",
-            "org.kde.StatusNotifierWatcher",
-        )
-        .await
-        .ok()?;
-        watcher
-            .get_property::<bool>("IsStatusNotifierHostRegistered")
-            .await
-            .ok()
-    };
-    matches!(
-        tokio::time::timeout(Duration::from_secs(1), query).await,
-        Ok(Some(true))
-    )
+pub(super) fn can_reopen(instance: Option<&single_instance::Primary>) -> bool {
+    cfg!(target_os = "macos") || instance.is_some_and(single_instance::Primary::can_reopen)
 }
 
 /// Return memory once the window has gone to the tray or stayed minimized.
@@ -497,247 +568,153 @@ pub(super) fn register_window_preference_callbacks(
         }
     });
 
-    let state = Rc::clone(state);
-    let runtime = runtime.clone();
-    let choose = Rc::new(move |app: &AppWindow, choice: TrayChoice, enabled: bool| {
-        // The switch has already moved when its toggle arrives.
-        let before = choice.before(TrayPreferences::shown(app), enabled);
-        if cfg!(mobile) {
-            TrayPreferences::default().show(app);
-            app.set_sync_status(UiMessage::plain(
-                "System tray behavior is unavailable in this package.",
-            ));
-            return;
+    let toggle = |choice: BackgroundChoice| {
+        let app = app.as_weak();
+        let state = Rc::clone(state);
+        let runtime = runtime.clone();
+        move |enabled: bool| {
+            let Some(app) = app.upgrade() else {
+                return;
+            };
+            if cfg!(mobile) {
+                apply_background_settings(&app, BackgroundSettings::default());
+                return;
+            }
+            let core = state.borrow().core.clone();
+            #[cfg(feature = "flatpak")]
+            if matches!(choice, BackgroundChoice::KeepRunning) && enabled {
+                request_background(&app, core, &runtime);
+                return;
+            }
+            choice.save(&app, core.as_ref(), &runtime, enabled);
         }
-        let next = choice.applied(before, enabled);
-        next.show(app);
-        let core = state.borrow().core.clone();
-        // The Flatpak may run with its window closed only while the desktop
-        // allows it, which may first ask the user. The switches wait for the
-        // answer, so a refusal can restore them as they were.
-        #[cfg(feature = "flatpak")]
-        if next.close_to_tray && !before.close_to_tray {
-            app.set_tray_busy(true);
-            app.set_sync_status(UiMessage::plain("Saving close behavior…"));
-            let app = app.as_weak();
-            let save_runtime = runtime.clone();
-            runtime.spawn(async move {
-                let refusal = background_refusal().await;
-                let _ = app.upgrade_in_event_loop(move |app| {
-                    app.set_tray_busy(false);
-                    // A restored backup or a reset meanwhile saved its own.
-                    if TrayPreferences::shown(&app) != next {
-                        return;
-                    }
-                    match refusal {
-                        Some(message) => {
-                            before.show(&app);
-                            app.set_sync_status(message);
-                        }
-                        None => save_tray(&app, core.as_ref(), &save_runtime, choice, before, next),
-                    }
-                });
+    };
+    app.on_set_show_tray_icon(toggle(BackgroundChoice::Icon));
+    app.on_set_keep_running_on_close(toggle(BackgroundChoice::KeepRunning));
+    app.on_set_start_in_background(toggle(BackgroundChoice::StartInBackground));
+}
+
+pub(super) fn apply_background_settings(app: &AppWindow, settings: BackgroundSettings) {
+    app.set_show_tray_icon(cfg!(desktop) && settings.show_tray_icon);
+    app.set_keep_running_on_close(cfg!(desktop) && settings.keep_running_on_close);
+    app.set_start_in_background(cfg!(desktop) && settings.start_in_background);
+}
+
+fn background_settings(app: &AppWindow) -> BackgroundSettings {
+    BackgroundSettings {
+        show_tray_icon: app.get_show_tray_icon(),
+        keep_running_on_close: app.get_keep_running_on_close(),
+        start_in_background: app.get_start_in_background(),
+    }
+}
+
+#[derive(Clone, Copy)]
+enum BackgroundChoice {
+    Icon,
+    KeepRunning,
+    StartInBackground,
+}
+
+impl BackgroundChoice {
+    fn set(self, settings: &mut BackgroundSettings, enabled: bool) {
+        match self {
+            Self::Icon => settings.show_tray_icon = enabled,
+            Self::KeepRunning => settings.keep_running_on_close = enabled,
+            Self::StartInBackground => settings.start_in_background = enabled,
+        }
+    }
+
+    fn save(
+        self,
+        app: &AppWindow,
+        core: Option<&CoreMailSource>,
+        runtime: &tokio::runtime::Handle,
+        enabled: bool,
+    ) {
+        // Only write the switch that moved. On failure put it back without
+        // disturbing either of the other choices.
+        let revert = || {
+            let mut previous = background_settings(app);
+            self.set(&mut previous, !enabled);
+            apply_background_settings(app, previous);
+        };
+        let Some(core) = core else {
+            // A session-only preference cannot affect the next sign-in.
+            app.set_sync_status(match self {
+                Self::Icon => UiMessage::plain("Icon preference updated for this session."),
+                Self::KeepRunning => UiMessage::plain("Close behavior updated for this session."),
+                Self::StartInBackground => {
+                    revert();
+                    UiMessage::plain("Startup changes require local mail data.")
+                }
             });
             return;
-        }
-        save_tray(app, core.as_ref(), &runtime, choice, before, next);
-    });
-
-    for choice in [
-        TrayChoice::Icon,
-        TrayChoice::CloseToTray,
-        TrayChoice::StartMinimized,
-    ] {
-        let app_weak = app.as_weak();
-        let choose = Rc::clone(&choose);
-        let toggled = move |enabled| {
-            if let Some(app) = app_weak.upgrade() {
-                choose(&app, choice, enabled);
-            }
         };
-        match choice {
-            TrayChoice::Icon => app.on_set_show_tray_icon(toggled),
-            TrayChoice::CloseToTray => app.on_set_close_to_tray(toggled),
-            TrayChoice::StartMinimized => app.on_set_start_minimized(toggled),
-        }
-    }
-}
-
-/// Save the tray choices Settings now shows, `next`; when they cannot be
-/// saved, show the ones from `before` the switch moved again.
-fn save_tray(
-    app: &AppWindow,
-    core: Option<&CoreMailSource>,
-    runtime: &tokio::runtime::Handle,
-    choice: TrayChoice,
-    before: TrayPreferences,
-    next: TrayPreferences,
-) {
-    let Some(core) = core else {
-        // Without local data the choices last until the app quits, which
-        // leaves the next start nothing to go by.
-        let message = match choice {
-            TrayChoice::Icon => UiMessage::plain("Tray icon updated for this session."),
-            TrayChoice::CloseToTray => {
-                UiMessage::plain("Close-to-tray is active for this session.")
+        let saved = runtime.block_on(core.update_settings(move |settings| {
+            self.set(&mut settings.background, enabled);
+        }));
+        app.set_sync_status(match saved {
+            Ok(()) => self.saved(enabled),
+            Err(error) => {
+                revert();
+                match self {
+                    Self::Icon => UiMessage::detail("Could not save icon preference: {}", error),
+                    Self::KeepRunning => {
+                        UiMessage::detail("Could not save close behavior: {}", error)
+                    }
+                    Self::StartInBackground => {
+                        UiMessage::detail("Could not change startup behavior: {}", error)
+                    }
+                }
             }
-            TrayChoice::StartMinimized => {
-                before.show(app);
-                UiMessage::plain("Startup changes require local mail data.")
-            }
-        };
-        app.set_sync_status(message);
-        return;
-    };
-    let saved = runtime.block_on(core.set_tray_settings(
-        next.show_icon,
-        next.close_to_tray,
-        next.start_minimized,
-    ));
-    match saved {
-        Ok(()) => app.set_sync_status(choice.saved(next)),
-        Err(error) => {
-            before.show(app);
-            app.set_sync_status(choice.not_saved(error));
-        }
-    }
-}
-
-/// The tray choices in Settings. Closing to the tray and starting in it both
-/// need the icon, to bring the window back: turning either on shows the
-/// icon, and hiding the icon turns both off.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(super) struct TrayPreferences {
-    pub(super) show_icon: bool,
-    pub(super) close_to_tray: bool,
-    pub(super) start_minimized: bool,
-}
-
-impl TrayPreferences {
-    /// The choices as saved, on platforms that have them.
-    pub(super) fn saved(settings: &Settings) -> Self {
-        if cfg!(mobile) {
-            return Self::default();
-        }
-        let start_minimized = settings.starts_minimized();
-        Self {
-            // Settings from before the icon had its own switch showed it
-            // whenever closing to the tray was on.
-            show_icon: settings.show_tray_icon || settings.close_to_tray || start_minimized,
-            close_to_tray: settings.close_to_tray,
-            start_minimized,
-        }
+        });
     }
 
-    /// The choices as Settings shows them.
-    fn shown(app: &AppWindow) -> Self {
-        Self {
-            show_icon: app.get_show_tray_icon(),
-            close_to_tray: app.get_close_to_tray(),
-            start_minimized: app.get_start_minimized(),
-        }
-    }
-
-    pub(super) fn show(self, app: &AppWindow) {
-        app.set_show_tray_icon(self.show_icon);
-        app.set_close_to_tray(self.close_to_tray);
-        app.set_start_minimized(self.start_minimized);
-    }
-
-    fn with_icon(self, show_icon: bool) -> Self {
-        Self {
-            show_icon,
-            close_to_tray: show_icon && self.close_to_tray,
-            start_minimized: show_icon && self.start_minimized,
-        }
-    }
-
-    fn with_close_to_tray(self, close_to_tray: bool) -> Self {
-        Self {
-            show_icon: self.show_icon || close_to_tray,
-            close_to_tray,
-            ..self
-        }
-    }
-
-    fn with_start_minimized(self, start_minimized: bool) -> Self {
-        Self {
-            show_icon: self.show_icon || start_minimized,
-            start_minimized,
-            ..self
-        }
-    }
-}
-
-/// The tray switch the user turned on or off.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum TrayChoice {
-    Icon,
-    CloseToTray,
-    StartMinimized,
-}
-
-impl TrayChoice {
-    /// The choices before this switch moved to `enabled`, given those shown
-    /// after it did.
-    fn before(self, shown: TrayPreferences, enabled: bool) -> TrayPreferences {
+    fn saved(self, enabled: bool) -> UiMessage {
         match self {
-            Self::Icon => TrayPreferences {
-                show_icon: !enabled,
-                ..shown
-            },
-            Self::CloseToTray => TrayPreferences {
-                close_to_tray: !enabled,
-                ..shown
-            },
-            Self::StartMinimized => TrayPreferences {
-                start_minimized: !enabled,
-                ..shown
-            },
-        }
-    }
-
-    /// The choices once this switch is `enabled`, with those that depend on
-    /// it.
-    fn applied(self, before: TrayPreferences, enabled: bool) -> TrayPreferences {
-        match self {
-            Self::Icon => before.with_icon(enabled),
-            Self::CloseToTray => before.with_close_to_tray(enabled),
-            Self::StartMinimized => before.with_start_minimized(enabled),
-        }
-    }
-
-    /// What the saved choice does from now on.
-    fn saved(self, next: TrayPreferences) -> UiMessage {
-        match self {
-            Self::Icon if next.show_icon => {
-                UiMessage::plain("Flectar Mail will show its icon in the system tray.")
-            }
-            Self::Icon => {
-                UiMessage::plain("Flectar Mail will no longer show its icon in the system tray.")
-            }
-            Self::CloseToTray => close_behavior_saved(next.close_to_tray),
-            Self::StartMinimized if !next.start_minimized => {
-                UiMessage::plain("Flectar Mail will open its window when you sign in.")
-            }
-            Self::StartMinimized if cfg!(feature = "flatpak") => {
+            Self::Icon => UiMessage::plain("Icon preference saved."),
+            Self::KeepRunning if enabled => UiMessage::plain(
+                "Closing the window will now keep Flectar Mail running in the background.",
+            ),
+            Self::KeepRunning => UiMessage::plain("Closing the window will now quit Flectar Mail."),
+            Self::StartInBackground if enabled => {
                 UiMessage::plain("Flectar Mail will start in the background when you sign in.")
             }
-            Self::StartMinimized => {
-                UiMessage::plain("Flectar Mail will start in the system tray when you sign in.")
+            Self::StartInBackground => {
+                UiMessage::plain("Flectar Mail will open its window when you sign in.")
             }
         }
     }
+}
 
-    fn not_saved(self, error: impl ToString) -> UiMessage {
-        match self {
-            Self::Icon => UiMessage::detail("Could not save tray icon preference: {}", error),
-            Self::CloseToTray => UiMessage::detail("Could not save close behavior: {}", error),
-            Self::StartMinimized => {
-                UiMessage::detail("Could not change startup behavior: {}", error)
+/// Keep the switches still until the desktop answers. A restored backup
+/// or a reset can replace the pending choices in the meantime.
+#[cfg(feature = "flatpak")]
+fn request_background(
+    app: &AppWindow,
+    core: Option<CoreMailSource>,
+    runtime: &tokio::runtime::Handle,
+) {
+    let pending = background_settings(app);
+    app.set_background_busy(true);
+    app.set_sync_status(UiMessage::plain("Saving close behavior…"));
+    let app = app.as_weak();
+    let save_runtime = runtime.clone();
+    runtime.spawn(async move {
+        let refusal = background_refusal().await;
+        let _ = app.upgrade_in_event_loop(move |app| {
+            app.set_background_busy(false);
+            if background_settings(&app) != pending {
+                return;
             }
-        }
-    }
+            if let Some(message) = refusal {
+                app.set_keep_running_on_close(false);
+                app.set_sync_status(message);
+            } else {
+                BackgroundChoice::KeepRunning.save(&app, core.as_ref(), &save_runtime, true);
+            }
+        });
+    });
 }
 
 /// Ask the desktop to let the Flatpak run with its window closed; what to
@@ -757,17 +734,6 @@ async fn background_refusal() -> Option<UiMessage> {
             "Could not save close behavior: {}",
             error,
         )),
-    }
-}
-
-/// What closing the window does now.
-fn close_behavior_saved(enabled: bool) -> UiMessage {
-    if !enabled {
-        UiMessage::plain("Closing the window will now quit Flectar Mail.")
-    } else if cfg!(feature = "flatpak") {
-        UiMessage::plain("Closing the window will now keep Flectar Mail running in the background.")
-    } else {
-        UiMessage::plain("Closing the window will now keep Flectar Mail in the tray.")
     }
 }
 
@@ -877,79 +843,47 @@ impl LaunchAtLogin {
 
 #[cfg(test)]
 mod tests {
-    use super::TrayChoice::{CloseToTray, Icon, StartMinimized};
-    use super::{TrayPreferences, tray_click_counts};
+    use super::BackgroundChoice::{Icon, KeepRunning, StartInBackground};
+    use super::{BackgroundSettings, tray_click_counts};
     use std::cell::Cell;
     use std::time::{Duration, Instant};
 
-    /// The icon, closing to the tray and starting in it.
-    const fn tray(show_icon: bool, close_to_tray: bool, start_minimized: bool) -> TrayPreferences {
-        TrayPreferences {
-            show_icon,
-            close_to_tray,
-            start_minimized,
-        }
-    }
-
-    const OFF: TrayPreferences = tray(false, false, false);
-
     #[test]
-    fn closing_or_starting_in_the_tray_shows_its_icon() {
-        let closing = OFF.with_close_to_tray(true);
-        assert!(closing.show_icon && closing.close_to_tray && !closing.start_minimized);
-        let starting = OFF.with_start_minimized(true);
-        assert!(starting.show_icon && starting.start_minimized && !starting.close_to_tray);
-        // Turning them off again leaves the icon as the user set it.
-        assert!(closing.with_close_to_tray(false).show_icon);
-    }
-
-    #[test]
-    fn hiding_the_icon_turns_off_what_needs_it() {
-        let all = OFF.with_close_to_tray(true).with_start_minimized(true);
-        assert_eq!(all.with_icon(false), OFF);
-        assert_eq!(OFF.with_icon(true), tray(true, false, false));
-    }
-
-    #[test]
-    fn a_failed_save_restores_the_choices_from_before_the_switch_moved() {
-        let all = tray(true, true, true);
-        // (switch, before, turned on, after)
-        let cases = [
-            (Icon, all, false, OFF),
-            (CloseToTray, OFF, true, tray(true, true, false)),
-            (StartMinimized, OFF, true, tray(true, false, true)),
-            (CloseToTray, all, false, tray(true, false, true)),
-        ];
-        for (choice, before, enabled, next) in cases {
-            // Settings shows the switch in its new position by the time its
-            // toggle arrives.
-            let mut shown = before;
-            match choice {
-                Icon => shown.show_icon = enabled,
-                CloseToTray => shown.close_to_tray = enabled,
-                StartMinimized => shown.start_minimized = enabled,
-            }
-            assert_eq!(choice.before(shown, enabled), before, "{choice:?}");
-            assert_eq!(choice.applied(before, enabled), next, "{choice:?}");
-        }
-    }
-
-    #[test]
-    fn saved_choices_show_the_icon_that_brings_the_window_back() {
-        use flectar_mail_core::models::Settings;
-        let saved = |show_tray_icon, close_to_tray, start_minimized| {
-            TrayPreferences::saved(&Settings {
-                show_tray_icon,
-                close_to_tray,
-                start_minimized,
-                ..Settings::default()
-            })
+    fn changing_or_reverting_one_switch_leaves_the_others_alone() {
+        let all = BackgroundSettings {
+            show_tray_icon: true,
+            keep_running_on_close: true,
+            start_in_background: true,
         };
-        assert_eq!(saved(false, false, None), OFF);
-        // Closing to the tray once kept the icon, and started there too.
-        assert_eq!(saved(false, true, None), tray(true, true, true));
-        assert_eq!(saved(false, false, Some(true)), tray(true, false, true));
-        assert_eq!(saved(true, true, Some(false)), tray(true, true, false));
+        for (choice, expected) in [
+            (
+                Icon,
+                BackgroundSettings {
+                    show_tray_icon: false,
+                    ..all
+                },
+            ),
+            (
+                KeepRunning,
+                BackgroundSettings {
+                    keep_running_on_close: false,
+                    ..all
+                },
+            ),
+            (
+                StartInBackground,
+                BackgroundSettings {
+                    start_in_background: false,
+                    ..all
+                },
+            ),
+        ] {
+            let mut settings = all;
+            choice.set(&mut settings, false);
+            assert_eq!(settings, expected);
+            choice.set(&mut settings, true);
+            assert_eq!(settings, all);
+        }
     }
 
     #[test]

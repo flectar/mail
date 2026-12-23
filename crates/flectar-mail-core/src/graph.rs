@@ -1,10 +1,6 @@
-//! Minimal Microsoft Graph client: mint a Teams online meeting, write events
-//! into the user's Outlook / Microsoft 365 calendar, and pull calendars +
-//! events back (calendarView delta) for two-way sync - Microsoft has no
-//! CalDAV endpoint, so Graph is the only calendar API for these accounts.
-//!
-//! Auth is a delegated (per-user) Graph access token obtained separately from
-//! the mail token, see `oauth::tokens::TokenProvider::access_token_for_scope`.
+//! Microsoft Graph transport, Outlook mail and calendar, and Teams meetings.
+//! Mail uses a delegated token for the account's mailbox protocol. Optional
+//! features obtain their own scoped tokens through the same token provider.
 
 use crate::error::{CoreError, Result};
 use crate::http_body;
@@ -26,6 +22,35 @@ fn graph_http_client(owner: Owner) -> Result<reqwest::Client> {
     });
     HTTP.get(owner)
         .map_err(|error| CoreError::Network(format!("graph HTTP client: {error}")))
+}
+
+pub(crate) mod contacts;
+pub mod directory;
+pub(crate) mod mail;
+
+/// Requests always validate the destination before a test can substitute
+/// its loopback server. Production never follows HTTP redirects.
+fn transport(owner: Owner, url: url::Url, _token: &str) -> Result<(url::Url, reqwest::Client)> {
+    #[cfg(test)]
+    let (url, client) = match test_server::endpoint(_token) {
+        Some(origin) => {
+            let mut local = url::Url::parse(&origin).expect("mock origin");
+            local.set_path(url.path());
+            local.set_query(url.query());
+            (
+                local,
+                crate::net::tls::client_builder()
+                    .no_proxy()
+                    .redirect(reqwest::redirect::Policy::none())
+                    .build()
+                    .unwrap(),
+            )
+        }
+        None => (url, graph_http_client(owner)?),
+    };
+    #[cfg(not(test))]
+    let client = graph_http_client(owner)?;
+    Ok((url, client))
 }
 
 /// A created Teams online meeting (only the fields we surface today).
@@ -85,26 +110,7 @@ async fn request_raw(
     prefer: Option<&str>,
 ) -> Result<(u16, String)> {
     let url = validated_graph_url(path_or_url)?;
-    #[cfg(test)]
-    let (url, client) = match test_server::endpoint(access_token) {
-        Some(origin) => {
-            let mut local = url::Url::parse(&origin).expect("mock origin");
-            local.set_path(url.path());
-            local.set_query(url.query());
-            (
-                local,
-                crate::net::tls::client_builder()
-                    .no_proxy()
-                    .build()
-                    .unwrap(),
-            )
-        }
-        None => (url, graph_http_client(owner)?),
-    };
-    #[cfg(not(test))]
-    let client = graph_http_client(owner)?;
-    // reqwest is built without the `json` feature here, so set the body/headers
-    // by hand rather than `.json()`.
+    let (url, client) = transport(owner, url, access_token)?;
     let mut req = client.request(method, url).bearer_auth(access_token);
     if let Some(prefer) = prefer {
         req = req.header("Prefer", prefer);
@@ -178,11 +184,15 @@ async fn request_json(
 /// A request that never got an answer. Unreachable is offline, as for the
 /// other calendar servers, so calendar sync and its queued changes wait for
 /// the network instead of failing.
+/// URLs may contain delta tokens or pre-authorized upload credentials.
 fn send_error(error: reqwest::Error) -> CoreError {
     if error.is_connect() || error.is_timeout() {
         CoreError::Offline
     } else {
-        CoreError::Network(format!("graph request failed: {error}"))
+        CoreError::Network(format!(
+            "Microsoft Graph request failed: {}",
+            error.without_url()
+        ))
     }
 }
 
@@ -228,6 +238,26 @@ fn graph_resource_url(segments: &[&str]) -> Result<url::Url> {
         }
     }
     Ok(url)
+}
+
+/// Graph can express a resource key as /collection/id or /collection('id').
+/// Split before decoding so encoded slashes stay part of the key.
+fn resource_key<'a>(path: &'a [&str], collection: &str) -> Option<(String, &'a [&'a str])> {
+    use percent_encoding::percent_decode_str;
+    let (segment, rest) = path.split_first()?;
+    let segment = percent_decode_str(segment).decode_utf8().ok()?;
+    if segment.eq_ignore_ascii_case(collection) {
+        let (key, rest) = rest.split_first()?;
+        return Some((
+            percent_decode_str(key).decode_utf8().ok()?.into_owned(),
+            rest,
+        ));
+    }
+    let (name, key) = segment.split_once("('")?;
+    if !name.eq_ignore_ascii_case(collection) {
+        return None;
+    }
+    Some((key.strip_suffix("')")?.replace("''", "'"), rest))
 }
 
 fn response_excerpt(body: &str) -> String {
@@ -871,6 +901,7 @@ pub async fn list_calendars(owner: Owner, access_token: &str) -> Result<Vec<Grap
 
 /// One event from a calendarView delta page, reduced to the fields sync
 /// stores. `removed` items carry only the id.
+#[derive(Clone, Default)]
 pub struct DeltaEvent {
     pub id: String,
     pub removed: bool,
@@ -899,10 +930,26 @@ pub struct DeltaEvent {
     /// Minutes before the start that Outlook reminds of it, when it does
     /// (`isReminderOn`, `reminderMinutesBeforeStart`).
     pub reminder_minutes: Option<i64>,
+    pub(crate) provided: DeltaFields,
     pub editor: crate::calendar::editor::EventEditorDetails,
 }
 
+/// Keep property presence before normalizing empty strings, nulls and
+/// arrays. An exception can clear any of these fields for just one date.
+#[derive(Clone, Default)]
+pub(crate) struct DeltaFields {
+    pub subject: bool,
+    pub body: bool,
+    pub location: bool,
+    pub organizer: bool,
+    pub attendees: bool,
+    pub meeting: bool,
+    pub reminder: bool,
+    pub categories: bool,
+}
+
 /// One attendee of a delta event.
+#[derive(Clone)]
 pub struct DeltaAttendee {
     pub email: String,
     pub name: Option<String>,
@@ -979,30 +1026,45 @@ pub async fn delta_page(owner: Owner, access_token: &str, url: &str) -> Result<O
     }))
 }
 
+/// Fetch one calendar event (`GET /me/events/{id}`), e.g. a `seriesMaster`
+/// omitted from an incremental `calendarView/delta` page. A 404 returns
+/// `Ok(None)` when the master no longer exists remotely.
+pub async fn get_event(
+    owner: Owner,
+    access_token: &str,
+    event_id: &str,
+) -> Result<Option<DeltaEvent>> {
+    let url = graph_resource_url(&["me", "events", event_id])?;
+    let (status, text) = request_raw(
+        owner,
+        reqwest::Method::GET,
+        access_token,
+        url.as_str(),
+        None,
+        Some(r#"outlook.body-content-type="html""#),
+    )
+    .await?;
+    if status == 404 {
+        return Ok(None);
+    }
+    if !(200..300).contains(&status) {
+        return Err(CoreError::Network(format!(
+            "graph event fetch failed ({status}): {}",
+            response_excerpt(&text)
+        )));
+    }
+    let event: serde_json::Value = serde_json::from_str(&text)
+        .map_err(|e| CoreError::Other(format!("graph event parse: {e}")))?;
+    Ok(parse_delta_event(&event).filter(|ev| !ev.removed))
+}
+
 fn parse_delta_event(v: &serde_json::Value) -> Option<DeltaEvent> {
     let id = v.get("id").and_then(|x| x.as_str())?.to_string();
     if v.get("@removed").is_some() {
         return Some(DeltaEvent {
             id,
             removed: true,
-            ical_uid: None,
-            event_type: None,
-            series_master_id: None,
-            original_start_ms: None,
-            etag: None,
-            subject: None,
-            body: None,
-            body_preview: None,
-            location: None,
-            organizer_email: None,
-            attendees: Vec::new(),
-            join_url: None,
-            start_ms: 0,
-            end_ms: None,
-            all_day: false,
-            cancelled: false,
-            reminder_minutes: None,
-            editor: Default::default(),
+            ..Default::default()
         });
     }
     let s = |path: &[&str]| -> Option<String> {
@@ -1052,10 +1114,11 @@ fn parse_delta_event(v: &serde_json::Value) -> Option<DeltaEvent> {
         .collect();
     let body = v.get("body").and_then(body_text);
     let location = s(&["location", "displayName"]);
-    let join_url = s(&["onlineMeeting", "joinUrl"])
-        .or_else(|| s(&["onlineMeetingUrl"]))
-        .or_else(|| crate::calendar::meeting_link_in(location.as_deref(), body.as_deref()))
-        .or_else(|| v.get("body").and_then(body_meeting_link));
+    // Links in a location or body belong to that property. Discover them
+    // after inheritance, since an exception can replace either one.
+    let join_url = s(&["onlineMeeting", "joinUrl"]).or_else(|| s(&["onlineMeetingUrl"]));
+    let reminder_on = v.get("isReminderOn").and_then(|x| x.as_bool());
+    let has = |property: &str| v.get(property).is_some();
     Some(DeltaEvent {
         removed: false,
         ical_uid: s(&["iCalUId"]),
@@ -1098,12 +1161,22 @@ fn parse_delta_event(v: &serde_json::Value) -> Option<DeltaEvent> {
             .get("isCancelled")
             .and_then(|x| x.as_bool())
             .unwrap_or(false),
-        reminder_minutes: v
-            .get("isReminderOn")
-            .and_then(|x| x.as_bool())
+        reminder_minutes: reminder_on
             .filter(|&on| on)
             .and_then(|_| v.get("reminderMinutesBeforeStart")?.as_i64())
             .filter(|&minutes| minutes >= 0),
+        provided: DeltaFields {
+            subject: has("subject"),
+            body: has("body") || has("bodyPreview"),
+            location: has("location"),
+            organizer: has("organizer"),
+            attendees: has("attendees"),
+            meeting: has("onlineMeeting")
+                || has("onlineMeetingUrl")
+                || v.get("isOnlineMeeting").and_then(|v| v.as_bool()) == Some(false),
+            reminder: has("isReminderOn"),
+            categories: has("categories"),
+        },
         id,
     })
 }
@@ -1127,17 +1200,6 @@ fn body_text(body: &serde_json::Value) -> Option<String> {
 
 /// Read anchor destinations independently of their visible labels. This
 /// tokenizes HTML only; it never loads a link, image or other remote resource.
-fn body_meeting_link(body: &serde_json::Value) -> Option<String> {
-    if !body
-        .get("contentType")?
-        .as_str()?
-        .eq_ignore_ascii_case("html")
-    {
-        return None;
-    }
-    html_meeting_link(body.get("content")?.as_str()?)
-}
-
 pub(crate) fn html_meeting_link(html: &str) -> Option<String> {
     use html5ever::tokenizer::{
         BufferQueue, TagKind, Token, TokenSink, TokenSinkResult, Tokenizer,

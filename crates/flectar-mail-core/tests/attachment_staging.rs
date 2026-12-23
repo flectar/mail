@@ -6,6 +6,8 @@
 //! app-managed staging dir at save time and persists only the staged path;
 //! dispatch additionally refuses to read anything outside that dir. This test
 //! locks in the save-time control (the primary boundary) end-to-end.
+#[path = "support/core.rs"]
+mod test_core;
 
 use flectar_mail_core::Core;
 use flectar_mail_core::config::Paths;
@@ -61,7 +63,7 @@ async fn save_draft_stages_external_file_into_app_dir() {
     let secret = tmp.path().join("secret.txt");
     std::fs::write(&secret, b"top secret bytes").unwrap();
 
-    let core = Core::start(paths.clone()).await.unwrap();
+    let core = test_core::start(paths.clone()).await.unwrap();
     core.db
         .write(|conn| {
             conn.execute_batch(
@@ -114,7 +116,7 @@ async fn save_draft_neutralizes_traversal_filename_and_is_idempotent() {
     let src = tmp.path().join("payload.bin");
     std::fs::write(&src, b"xyz").unwrap();
 
-    let core = Core::start(paths.clone()).await.unwrap();
+    let core = test_core::start(paths.clone()).await.unwrap();
     core.db
         .write(|conn| {
             conn.execute_batch(

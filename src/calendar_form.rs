@@ -311,8 +311,8 @@ impl RepeatForm {
 /// reads them, or the first entry that isn't an email address.
 pub(crate) fn parse_attendees(field: &str) -> Result<Vec<Address>, String> {
     let mut attendees: Vec<Address> = Vec::new();
-    for entry in crate::mail::recipient_entries(field) {
-        let address = crate::mail::parse_address(entry)
+    for entry in crate::recipient_field::recipient_entries(field) {
+        let address = crate::recipient_field::parse_address(entry)
             .ok()
             .filter(|address| flectar_mail_core::carddav::vcard::usable_email(&address.email))
             .ok_or_else(|| entry.to_owned())?;
@@ -747,7 +747,7 @@ impl CalendarForm {
                 || self.document.plain_text(),
                 |html| {
                     flectar_mail_core::calendar::editor::html_plain_text(&html)
-                        .trim_end()
+                        .trim()
                         .to_owned()
                 },
             )
@@ -829,7 +829,7 @@ impl CalendarForm {
                 height: t.height,
             })
             .collect::<Vec<_>>();
-        ui.set_tiles(ModelRc::new(VecModel::from(tiles)));
+        crate::compose_controller::show_tiles(ui.get_tiles(), tiles, |model| ui.set_tiles(model));
         ui.set_content_height(rendered.content_height);
         ui.set_caret_x(rendered.caret_x);
         ui.set_caret_y(rendered.caret_y);
@@ -865,6 +865,21 @@ impl CalendarForm {
             self.reminder_rows.remove(chosen.len());
         }
     }
+}
+
+/// Whether the open editor holds something that ending the app would lose, as
+/// closing the editor finds it: a change to the event, or a date or a time
+/// whose text isn't read yet. A word an input method is still at counts too.
+pub(crate) fn unsaved(app: &AppWindow) -> bool {
+    if !app.get_calendar_editor_open() {
+        return false;
+    }
+    let form = app.global::<CalendarEditorForm>();
+    let shown = app.get_calendar_editor_shown();
+    if shown {
+        crate::input_method::finish_word(app.window());
+    }
+    !form.invoke_unchanged() || (shown && form.get_unread_times())
 }
 
 pub(crate) fn install(app: &AppWindow) -> Rc<RefCell<CalendarForm>> {
@@ -917,9 +932,12 @@ pub(crate) fn install(app: &AppWindow) -> Rc<RefCell<CalendarForm>> {
     let weak = app.as_weak();
     let kept = state.clone();
     app.global::<CalendarDescription>()
-        .on_selection(move |anchor, cursor| {
+        .on_selection(move |text, anchor, cursor| {
+            // Slint gives the new caret position before `edited`. The document
+            // still has the old text then, which would replace what was typed.
             if let Some(app) = weak.upgrade()
                 && let Ok(mut state) = kept.try_borrow_mut()
+                && text.as_str() == state.document.text()
             {
                 state.document.update_selection(anchor, cursor);
                 state.apply(&app);
@@ -1006,6 +1024,11 @@ pub(crate) fn install(app: &AppWindow) -> Rc<RefCell<CalendarForm>> {
                     document.update_selection(selected.start, selected.end);
                 }
                 state.apply(&app);
+                #[cfg(mobile)]
+                if kind == "up" {
+                    drop(state);
+                    crate::input_method::show_keyboard_again(app.window());
+                }
             }
         });
     let weak = app.as_weak();
@@ -1454,6 +1477,42 @@ mod tests {
     }
 
     #[test]
+    fn a_description_google_wrote_as_html_opens_formatted() {
+        // Google Calendar's own HTML, kept in DESCRIPTION (#1015), as the
+        // editor and the event read it.
+        let raw = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Google Inc//Google Calendar 70.9054//EN\r\n\
+            BEGIN:VEVENT\r\nUID:release@example.com\r\n\
+            DTSTART:20261214T090000Z\r\nSUMMARY:Release\r\n\
+            DESCRIPTION:<ul><li>Post the scope in <a href=\"https://example.com/release\">Release</a> \
+            with <b>expected items</b></li><li>Deploy &amp\\; verify<br><ul><li>Smoke test</li>\
+            </ul></li></ul><br>Schedule &amp\\; Sync:\\n<u>Slides</u> and <i>notes</i>\r\n\
+            END:VEVENT\r\nEND:VCALENDAR\r\n";
+        let details = flectar_mail_core::calendar::editor::read(raw, "release@example.com", None);
+        let text = flectar_mail_core::calendar::parse_ics(raw)
+            .remove(0)
+            .description
+            .unwrap();
+        assert!(
+            text.contains("Schedule & Sync:\nSlides and notes"),
+            "{text}"
+        );
+        let mut document = RichComposeDocument::default();
+        assert!(load_description(
+            &mut document,
+            details.html.as_deref(),
+            &text
+        ));
+        let saved = document.body_html().unwrap();
+        for tag in ["<ul", "<strong>", "href=\"https://example.com/release\""] {
+            assert!(saved.contains(tag), "{saved}");
+        }
+        assert!(same_description_text(
+            &flectar_mail_core::calendar::editor::html_plain_text(&saved),
+            &text,
+        ));
+    }
+
+    #[test]
     fn formatted_link_runs_and_dial_in_numbers_reopen_together() {
         let mut document = RichComposeDocument::default();
         let html = "<p><a href=\"https://x.example/a\">Open </a>\
@@ -1498,13 +1557,13 @@ mod tests {
         }
     }
 
-    fn click_action(app: &AppWindow, label: &str) {
+    fn labelled(app: &AppWindow, label: &str) -> i_slint_core::item_tree::ItemRc {
         use i_slint_core::{
             accessibility::AccessibleStringProperty, item_tree::ItemRc, window::WindowInner,
         };
         use std::ops::ControlFlow;
         let inner = WindowInner::from_pub(app.window());
-        let item = ItemRc::new_root(inner.component())
+        ItemRc::new_root(inner.component())
             .visit_descendants(|item| {
                 if item.is_visible()
                     && item
@@ -1517,7 +1576,11 @@ mod tests {
                     ControlFlow::Continue(())
                 }
             })
-            .unwrap_or_else(|| panic!("no visible action called {label}"));
+            .unwrap_or_else(|| panic!("no visible action called {label}"))
+    }
+
+    fn click_action(app: &AppWindow, label: &str) {
+        let item = labelled(app, label);
         let rect = item.geometry();
         let origin = item.map_to_native_window(rect.origin);
         let position = slint::LogicalPosition::new(
@@ -1541,23 +1604,15 @@ mod tests {
         slint::platform::update_timers_and_animations();
     }
 
-    fn description_scroll_surfaces(
-        app: &AppWindow,
-    ) -> (
-        i_slint_core::item_tree::ItemRc,
-        i_slint_core::item_tree::ItemRc,
-    ) {
+    fn description_input(app: &AppWindow) -> i_slint_core::item_tree::ItemRc {
         use i_slint_core::{
-            accessibility::AccessibleStringProperty,
-            item_tree::{ItemRc, ParentItemTraversalMode},
-            items::Flickable,
-            window::WindowInner,
+            accessibility::AccessibleStringProperty, item_tree::ItemRc, window::WindowInner,
         };
         use std::ops::ControlFlow;
         let inner = WindowInner::from_pub(app.window());
         // Find it even while clipped away: is_visible() is deliberately not
         // used until the real wheel events have brought its viewport on screen.
-        let input = ItemRc::new_root(inner.component())
+        ItemRc::new_root(inner.component())
             .visit_descendants(|item| {
                 if item
                     .accessible_string_property(AccessibleStringProperty::Label)
@@ -1569,7 +1624,17 @@ mod tests {
                     ControlFlow::Continue(())
                 }
             })
-            .expect("the production description input exists");
+            .expect("the production description input exists")
+    }
+
+    fn description_scroll_surfaces(
+        app: &AppWindow,
+    ) -> (
+        i_slint_core::item_tree::ItemRc,
+        i_slint_core::item_tree::ItemRc,
+    ) {
+        use i_slint_core::{item_tree::ParentItemTraversalMode, items::Flickable};
+        let input = description_input(app);
         let mut ancestor = input.parent_item(ParentItemTraversalMode::StopAtPopups);
         let mut surfaces = Vec::new();
         while let Some(item) = ancestor {
@@ -1709,6 +1774,267 @@ mod tests {
         );
     }
 
+    // The calendar with its event form closed, without a display.
+    fn closed_form() -> (
+        Rc<slint::platform::software_renderer::MinimalSoftwareWindow>,
+        AppWindow,
+        Rc<RefCell<CalendarForm>>,
+    ) {
+        use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
+        let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+        slint::platform::set_platform(Box::new(Headless(window.clone()))).unwrap();
+        let app = AppWindow::new().unwrap();
+        app.set_startup_ready(true);
+        app.set_startup_hydrated(true);
+        app.global::<crate::LocalMailUi>().set_account_id(0);
+        crate::date_fields_ui::install(&app, crate::date_format::current);
+        app.global::<crate::CalendarEditorTimes>()
+            .set_start_date("2026-12-10".into());
+        app.global::<crate::MotionSettings>().set_enabled(false);
+        let form = install(&app);
+        app.set_active_view("calendar".into());
+        (window, app, form)
+    }
+
+    fn open_form(app: &AppWindow, form: &RefCell<CalendarForm>, description: &str) {
+        form.borrow_mut().open(
+            app,
+            EventEditorDetails::default(),
+            description,
+            Vec::new(),
+            false,
+            false,
+        );
+        app.set_calendar_editor_open(true);
+    }
+
+    // The event form with this description, on screen without a display.
+    fn shown_form(
+        description: &str,
+    ) -> (
+        Rc<slint::platform::software_renderer::MinimalSoftwareWindow>,
+        AppWindow,
+        Rc<RefCell<CalendarForm>>,
+    ) {
+        let (window, app, form) = closed_form();
+        open_form(&app, &form, description);
+        app.show().unwrap();
+        window.set_size(slint::PhysicalSize::new(1320, 1000));
+        for _ in 0..3 {
+            draw_form(&window);
+        }
+        (window, app, form)
+    }
+
+    fn draw_form(
+        window: &slint::platform::software_renderer::MinimalSoftwareWindow,
+    ) -> Vec<slint::Rgb8Pixel> {
+        CLOCK.with(|clock| clock.set(clock.get() + std::time::Duration::from_secs(1)));
+        slint::platform::update_timers_and_animations();
+        window.request_redraw();
+        let size = window.size();
+        let mut pixels = vec![slint::Rgb8Pixel::default(); (size.width * size.height) as usize];
+        window.draw_if_needed(|renderer| {
+            renderer.render(&mut pixels, size.width as usize);
+        });
+        pixels
+    }
+
+    // Turn the mouse wheel over the middle of `item`, or over the form's
+    // empty edge, beside its fields and left of its scroll bar.
+    fn turn_wheel(app: &AppWindow, item: &i_slint_core::item_tree::ItemRc, edge: bool, by: f32) {
+        let [x, y, width, height] = screen_bounds(item);
+        let across = if edge { width - 18.0 } else { width / 2.0 };
+        app.window()
+            .dispatch_event(slint::platform::WindowEvent::PointerScrolled {
+                position: slint::LogicalPosition::new(x + across, y + height / 2.0),
+                delta_x: 0.0,
+                delta_y: by,
+            });
+    }
+
+    // Scroll the form, which is taller than the window, to its description.
+    fn scroll_to_description(
+        window: &slint::platform::software_renderer::MinimalSoftwareWindow,
+        app: &AppWindow,
+    ) -> Vec<slint::Rgb8Pixel> {
+        for _ in 0..12 {
+            let pixels = draw_form(window);
+            if description_is_in_view(app) {
+                return pixels;
+            }
+            let (_, form) = description_scroll_surfaces(app);
+            turn_wheel(app, &form, true, -200.0);
+        }
+        panic!("the wheel didn't reach it: {}", scroll_diagnostics(app));
+    }
+
+    // Ending the app asks about an event as closing its editor does, and goes
+    // on once the event may go. The editor's own question ends nothing else.
+    #[test]
+    fn the_app_ends_once_an_unsaved_event_may_go() {
+        use crate::window_controller::{ask_to_quit, end_once_an_event_is_discarded};
+        use i_slint_core::accessibility::AccessibilityAction;
+        let (window, app, form) = shown_form("");
+        end_once_an_event_is_discarded(&app);
+        let editor = app.global::<CalendarEditorForm>();
+        assert!(!unsaved(&app), "it opens as the event is");
+
+        // The form reads a date once its field is left, so it doesn't know of
+        // this one yet.
+        click_action(&app, "Start date");
+        labelled(&app, "Start date")
+            .accessible_action(&AccessibilityAction::SetValue("Someday".into()));
+        draw_form(&window);
+        assert!(editor.invoke_unchanged());
+        ask_to_quit(&app);
+        draw_form(&window);
+        click_action(&app, "Keep editing");
+        draw_form(&window);
+        assert!(app.get_calendar_editor_open() && app.window().is_visible());
+
+        editor.set_back_presses(editor.get_back_presses() + 1);
+        draw_form(&window);
+        click_action(&app, "Discard changes");
+        draw_form(&window);
+        assert!(!app.get_calendar_editor_open());
+        assert!(app.window().is_visible());
+
+        // The event goes under the question, as one does that is deleted on
+        // another device. The next one's question is its own again.
+        open_form(&app, &form, "");
+        app.set_calendar_event_title("Lunch".into());
+        draw_form(&window);
+        ask_to_quit(&app);
+        draw_form(&window);
+        app.set_calendar_editor_open(false);
+        draw_form(&window);
+        open_form(&app, &form, "");
+        draw_form(&window);
+        assert!(!editor.get_confirm_discard());
+        app.set_calendar_event_title("Dinner".into());
+        editor.set_back_presses(editor.get_back_presses() + 1);
+        draw_form(&window);
+        click_action(&app, "Discard changes");
+        draw_form(&window);
+        assert!(!app.get_calendar_editor_open() && app.window().is_visible());
+
+        open_form(&app, &form, "");
+        app.set_calendar_event_title("Lunch".into());
+        draw_form(&window);
+        ask_to_quit(&app);
+        draw_form(&window);
+        assert!(app.window().is_visible());
+        click_action(&app, "Discard changes");
+        draw_form(&window);
+        assert!(!app.window().is_visible());
+    }
+
+    // The form opens in a window that keeps its size meanwhile, and again
+    // after the window changed its size and the last event was scrolled down.
+    #[test]
+    fn a_description_shows_as_soon_as_the_form_opens() {
+        use i_slint_core::{items::Flickable, lengths::LogicalLength};
+        let (window, app, form) = closed_form();
+        app.show().unwrap();
+        let long = "Bring the signed agenda\n".repeat(120);
+        for (width, height, text) in [
+            (1320, 1000, long.as_str()),
+            (700, 900, "Bring the signed agenda\nand the plan"),
+            (1320, 1000, long.as_str()),
+        ] {
+            window.set_size(slint::PhysicalSize::new(width, height));
+            for _ in 0..3 {
+                draw_form(&window);
+            }
+            open_form(&app, &form, text);
+            for _ in 0..3 {
+                draw_form(&window);
+            }
+            let (viewport, _) = description_scroll_surfaces(&app);
+            // Scroll the form alone, which leaves the box as it opened.
+            let pixels = scroll_to_description(&window, &app);
+            assert_description_pixels("opened", &app, &pixels, width, height);
+            let global = app.global::<CalendarDescription>();
+            assert_eq!(global.get_scroll_y(), 0.0);
+            assert_eq!(global.get_viewport_height(), viewport.geometry().height());
+            assert_eq!(global.get_editor_width(), viewport.geometry().width());
+
+            let scroll = viewport.downcast::<Flickable>().unwrap();
+            scroll.content_y.set(LogicalLength::new(-400.0));
+            draw_form(&window);
+            app.set_calendar_editor_open(false);
+            for _ in 0..3 {
+                draw_form(&window);
+            }
+        }
+        app.hide().unwrap();
+    }
+
+    #[test]
+    fn a_long_description_shows_the_lines_scrolled_to() {
+        use i_slint_core::items::Flickable;
+        let text = (0..120)
+            .map(|line| format!("Line {line}\n"))
+            .collect::<String>();
+        let (window, app, _form) = shown_form(&text);
+        scroll_to_description(&window, &app);
+        let (viewport, _) = description_scroll_surfaces(&app);
+        let height = viewport.geometry().height();
+        let scroll = viewport.downcast::<Flickable>().unwrap();
+        let mut before = -1.0;
+        for _ in 0..8 {
+            let top = -scroll.content_y.get_internal().get();
+            assert!(top > before, "the wheel scrolls it: {top} after {before}");
+            before = top;
+            let tiles = app.global::<CalendarDescription>().get_tiles();
+            for y in [top, top + height - 1.0] {
+                let mut tiles = tiles.iter();
+                assert!(
+                    tiles.any(|tile| tile.y <= y && y < tile.y + tile.height),
+                    "scrolled to {top}, nothing is drawn at {y}"
+                );
+            }
+            turn_wheel(&app, &viewport, false, -150.0);
+            draw_form(&window);
+        }
+        app.hide().unwrap();
+    }
+
+    #[test]
+    fn a_description_keeps_what_is_typed() {
+        use slint::platform::{Key, PointerEventButton, WindowEvent};
+        let (window, app, form) = shown_form("");
+        scroll_to_description(&window, &app);
+        let (viewport, _) = description_scroll_surfaces(&app);
+        let [x, y, width, height] = screen_bounds(&viewport);
+        let position = slint::LogicalPosition::new(x + width / 2.0, y + height / 2.0);
+        let button = PointerEventButton::Left;
+        app.window()
+            .dispatch_event(WindowEvent::PointerPressed { position, button });
+        app.window()
+            .dispatch_event(WindowEvent::PointerReleased { position, button });
+        draw_form(&window);
+        let press = |text: slint::SharedString| {
+            app.window()
+                .dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
+            app.window()
+                .dispatch_event(WindowEvent::KeyReleased { text });
+        };
+        let description = app.global::<CalendarDescription>();
+        for letter in "Agendas".chars() {
+            press(letter.into());
+        }
+        assert_eq!(description.get_text(), "Agendas");
+        press(Key::Backspace.into());
+        press(Key::Return.into());
+        press('1'.into());
+        assert_eq!(description.get_text(), "Agenda\n1");
+        assert_eq!((description.get_anchor(), description.get_cursor()), (8, 8));
+        assert_eq!(form.borrow().document.text(), "Agenda\n1");
+        app.hide().unwrap();
+    }
+
     #[test]
     fn a_changed_reminder_keeps_its_row_in_the_same_model() {
         use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
@@ -1838,7 +2164,7 @@ mod tests {
         assert!(!unchanged());
         app.set_calendar_event_title("".into());
         let description = app.global::<CalendarDescription>();
-        description.invoke_selection(0, 6);
+        description.invoke_selection("Agenda".into(), 0, 6);
         assert!(
             description.get_bold(),
             "the shared toolbar receives loaded active marks"
@@ -2219,13 +2545,9 @@ mod tests {
         let saved = saves.clone();
         let temp = tempfile::tempdir().unwrap();
         let runtime = Rc::new(tokio::runtime::Runtime::new().unwrap());
-        let core = Rc::new(
-            runtime
-                .block_on(flectar_mail_core::Core::start_mail_ui(
-                    flectar_mail_core::config::Paths::for_tests(temp.path()),
-                ))
-                .unwrap(),
-        );
+        let core = Rc::new(runtime.block_on(crate::test_support::start_core(
+            flectar_mail_core::config::Paths::for_tests(temp.path()),
+        )));
         let saving = core.clone();
         let saving_runtime = runtime.clone();
         let saving_form = form.clone();

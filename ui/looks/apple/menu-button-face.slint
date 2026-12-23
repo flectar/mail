@@ -1,0 +1,107 @@
+import { AppTheme, MotionSettings } from "../../design-system.slint";
+import { TypeScale } from "../../typography.slint";
+import { Apple, MenuChevron, PopUpChevrons } from "apple.slint";
+import { FocusRing } from "focus-ring.slint";
+import { Glass, SidebarGlass } from "glass.slint";
+import { SidebarMaterial } from "tokens.slint";
+
+// What a MenuButton looks like in the Apple-style look
+// (docs/design-system.md, Looks). In a pane it is AppKit's pop-up button: a
+// push button's face with the choice and the two chevrons that say it opens a
+// list. On a bar it is a capsule of glass, as a toolbar's buttons are, with
+// the wash that follows the pointer and one chevron after the choice.
+export component MenuButtonFace inherits Rectangle {
+    // The content: the choice's name and its dot.
+    in property <string> text;
+    in property <color> dot;
+    // The variant.
+    in property <bool> on-bar;
+    // The state. This look marks no choice: its dot says it.
+    in property <bool> selected;
+    in property <bool> enabled;
+    in property <bool> hovered;
+    in property <bool> pressed;
+    // Where the pointer last went down.
+    in property <length> press-x;
+    in property <length> press-y;
+    in property <bool> focus-visible;
+    in property <bool> open;
+    // The width that shows the whole name.
+    public pure function content-width() -> length { row.preferred-width }
+
+    private property <bool> held: root.pressed || root.open;
+    // A capsule on a bar, and a push button's corners in a pane
+    // (button-face.slint).
+    private property <length> radius: root.on-bar ? root.height / 2 : Apple.grown(root.border-radius, root.height);
+    private property <color> ink: !root.enabled ? Apple.disabled-label : root.on-bar ? Apple.on-glass : AppTheme.heading;
+
+    // The bar is the sidebar's own ground where one shows.
+    if root.on-bar && SidebarMaterial.shown : SidebarGlass { }
+    if root.on-bar && !SidebarMaterial.shown : Glass {
+        shadow-blur: 12px;
+        shadow-y: 2px;
+    }
+    if root.on-bar : Rectangle {
+        x: 2px;
+        y: 2px;
+        width: parent.width - 4px;
+        height: parent.height - 4px;
+        border-radius: self.height / 2;
+        background: root.held ? Apple.fill : root.hovered ? Apple.tertiary-fill : transparent;
+        animate background { duration: 100ms; easing: ease-out; enabled: MotionSettings.enabled; }
+    }
+
+    if !root.on-bar : Rectangle {
+        border-radius: root.radius;
+        background: !root.enabled ? Apple.control.transparentize(1 - Apple.off-strength)
+            : root.held ? Apple.control-pressed : root.hovered ? Apple.control-hover : Apple.control;
+        animate background { duration: 100ms; easing: ease-out; enabled: MotionSettings.enabled; }
+    }
+
+    // The focus ring, around the same shape.
+    if root.focus-visible : FocusRing {
+        radius: root.radius;
+        around-width: root.width;
+        around-height: root.height;
+    }
+
+    row := HorizontalLayout {
+        padding-left: Apple.pop-up-text-x;
+        padding-right: root.on-bar ? 10px : Apple.pop-up-end;
+        spacing: root.on-bar ? 5px : 6px;
+
+        if root.dot.alpha > 0 : Rectangle {
+            y: (parent.height - self.height) / 2;
+            width: 10px;
+            height: 10px;
+            border-radius: self.height / 2;
+            background: root.dot;
+        }
+
+        Text {
+            horizontal-stretch: 1;
+            text: root.text;
+            color: root.ink;
+            // On a bar the name is as large as a tab's.
+            font-size: root.on-bar ? TypeScale.secondary : TypeScale.body;
+            font-weight: root.on-bar ? 500 : 400;
+            vertical-alignment: center;
+            overflow: elide;
+            accessible-role: none;
+        }
+
+        if root.on-bar : MenuChevron {
+            y: (parent.height - self.height) / 2;
+            width: 12px;
+            height: 12px;
+            ink: root.ink;
+        }
+
+        if !root.on-bar : PopUpChevrons {
+            y: (parent.height - self.height) / 2;
+            width: 12px;
+            height: 12px;
+            ink: root.ink;
+        }
+    }
+}

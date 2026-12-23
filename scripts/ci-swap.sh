@@ -14,6 +14,7 @@
 # The file goes in the runner's temporary directory, which is on the
 # runner's own disk in container jobs too: swap can't live on a container's
 # overlay filesystem, and a container job needs --privileged to turn it on.
+# For zram it also needs kmod and the host's /lib/modules mounted.
 set -euo pipefail
 
 swapfile="${RUNNER_TEMP:-/tmp}/swapfile-release-build"
@@ -28,12 +29,29 @@ as_root() {
   fi
 }
 
+# Adds a 12 GiB zram device and prints its node. It uses the kernel's sysfs
+# interface: zramctl resets the device first, which the kernel refuses while
+# udev still has a new device open. A container's /dev only has the devices
+# that existed when it started, so the node may need making too.
+add_zram() {
+  local id major minor
+  # With num_devices=0 a first load makes no device; hot_add makes ours.
+  as_root modprobe zram num_devices=0 2>/dev/null || return
+  id=$(as_root cat /sys/class/zram-control/hot_add) || return
+  echo zstd | as_root tee "/sys/block/zram$id/comp_algorithm" >/dev/null || return
+  echo 12G | as_root tee "/sys/block/zram$id/disksize" >/dev/null || return
+  if [[ ! -b /dev/zram$id ]]; then
+    IFS=: read -r major minor <"/sys/block/zram$id/dev" || return
+    as_root mknod -m 0660 "/dev/zram$id" b "$major" "$minor" || return
+  fi
+  echo "/dev/zram$id"
+}
+
 case "${1:-}" in
 on)
   size=${2:-8}
-  # Containers can't load modules; they keep the file alone.
-  if as_root modprobe zram 2>/dev/null &&
-    zram=$(as_root zramctl --find --size 12G --algorithm zstd 2>/dev/null); then
+  # Where zram can't be loaded, the file is all the swap there is.
+  if zram=$(add_zram); then
     as_root mkswap "$zram" >/dev/null
     as_root swapon --priority 100 "$zram"
     echo "$zram" >"$zram_record"
@@ -59,7 +77,7 @@ off)
   if [[ -f "$zram_record" ]]; then
     zram=$(<"$zram_record")
     as_root swapoff "$zram"
-    as_root zramctl --reset "$zram"
+    echo "${zram#/dev/zram}" | as_root tee /sys/class/zram-control/hot_remove >/dev/null
     rm -f "$zram_record"
   fi
   ;;

@@ -4,6 +4,7 @@ use super::test_server::{CERT, FakeExchange, Reply, SERVER_BUSY, Setup, channel_
 use super::*;
 use crate::net::proxy::test_proxy::{Kind, TestProxy};
 use crate::net::proxy::{AccountOverride, Manual, ManualProxy, ProxyKind, set_account};
+use std::sync::Arc;
 
 fn credentials() -> Credentials {
     Credentials {
@@ -222,6 +223,29 @@ async fn names_ways_of_signing_in_it_lacks_and_sends_no_password() {
 }
 
 #[tokio::test]
+async fn a_server_that_signs_in_only_at_ad_fs_points_to_the_organizations_sign_in_page() {
+    let server = FakeExchange::start(Setup {
+        offers: vec![
+            r#"Bearer authorization_uri="https://adfs.example.com/adfs/oauth2/authorize/""#,
+        ],
+        ..Setup::ntlm()
+    })
+    .await;
+    let error = client(&server, "ana@example.com", "s3cret")
+        .check_sign_in()
+        .await
+        .unwrap_err();
+    let CoreError::Exchange(message) = error else {
+        panic!("{error:?}");
+    };
+    assert!(
+        message.ends_with("sign in through your organization instead of with a password"),
+        "{message}"
+    );
+    assert_eq!(server.steps(), steps(&[(1, "")]));
+}
+
+#[tokio::test]
 async fn trusts_a_certificate_imported_for_the_account() {
     let server = FakeExchange::start(Setup::ntlm()).await;
     let untrusting = Client::new(
@@ -286,7 +310,7 @@ async fn connects_through_the_accounts_http_proxy() {
 #[tokio::test]
 async fn a_busy_server_asks_to_wait_and_keeps_the_connection() {
     let server = FakeExchange::start(Setup {
-        answer: |_| Reply::new(500, SERVER_BUSY),
+        answer: Arc::new(|_| Reply::new(500, SERVER_BUSY)),
         ..Setup::ntlm()
     })
     .await;
@@ -312,7 +336,7 @@ async fn a_busy_server_asks_to_wait_and_keeps_the_connection() {
 async fn explains_http_failures() {
     async fn failure(answer: fn(&str) -> Reply) -> CoreError {
         let server = FakeExchange::start(Setup {
-            answer,
+            answer: Arc::new(answer),
             ..Setup::ntlm()
         })
         .await;
@@ -357,7 +381,7 @@ async fn an_address_that_doesnt_ask_to_sign_in_is_no_exchange_server() {
     // A web server without sign-in, as at a mistyped address.
     let server = FakeExchange::start(Setup {
         offers: Vec::new(),
-        answer: |_| Reply::new(404, "Not found"),
+        answer: Arc::new(|_| Reply::new(404, "Not found")),
         ..Setup::ntlm()
     })
     .await;
@@ -376,7 +400,7 @@ async fn an_address_that_doesnt_ask_to_sign_in_is_no_exchange_server() {
 #[tokio::test]
 async fn a_request_that_went_out_is_not_sent_again() {
     let server = FakeExchange::start(Setup {
-        answer: |_| Reply::hang_up(),
+        answer: Arc::new(|_| Reply::hang_up()),
         ..Setup::ntlm()
     })
     .await;

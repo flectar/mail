@@ -1,12 +1,14 @@
-import { ScrollView } from "std-widgets.slint";
+import { ScrollView } from "../scroll-view.slint";
 import { Select } from "../components/select.slint";
-import { AppTheme, LayoutMetrics } from "../design-system.slint";
+import { AppTheme, ControlMetrics, DialogMetrics, LayoutMetrics } from "../design-system.slint";
 import { Button } from "../components/button.slint";
 import { SelectionCheckBox } from "../components/controls.slint";
 import { FocusVisibleScope } from "../components/focus-visible-scope.slint";
 import { ToolbarIconButton } from "../components/controls.slint";
 import { Numbers } from "../numbers.slint";
 import { TypeScale } from "../typography.slint";
+import { DialogSurface, FormTitle, Icons } from "../look.slint";
+import { ThreeAnswers } from "../look-parts.slint";
 
 export struct ImportFindingRow {
     code: string,
@@ -167,7 +169,7 @@ global ImportText {
     public pure function error(code: string, detail: string) -> string {
         if code == "unreadable" { return @tr("The file could not be read: {}", detail); }
         if code == "too-large" { return @tr("The settings file is too large."); }
-        if code == "unknown-format" { return @tr("This is not a supported settings export or mail file. Choose a .k9s file, a Thunderbird profile export or prefs.js, a Flectar Mail backup, or mail saved as .mbox or .eml files."); }
+        if code == "unknown-format" { return @tr("This is not a supported settings export or mail file. Choose a .k9s file, a Thunderbird profile export or prefs.js, a Flectar Mail backup, or mail saved as .mbox, .eml or .msg files."); }
         if code == "malformed" { return @tr("The file is damaged: {}", detail); }
         if code == "unsupported-version" { return @tr("This settings format (version {}) is not supported.", detail); }
         if code == "no-accounts" { return @tr("The settings contain no mail accounts."); }
@@ -207,15 +209,15 @@ component FindingLine inherits HorizontalLayout {
         y: 1px;
         width: 14px;
         height: 14px;
-        source: root.finding.blocking ? @image-url("../icons/lucide/outline/alert.svg") : @image-url("../icons/lucide/outline/info.svg");
-        colorize: root.finding.blocking ? AppTheme.destructive : AppTheme.secondary;
+        source: root.finding.blocking ? Icons.alert : Icons.info;
+        colorize: root.finding.blocking ? AppTheme.destructive-text : AppTheme.secondary;
         image-fit: contain;
         accessible-role: none;
     }
     Text {
         horizontal-stretch: 1;
         text: ImportText.finding(root.finding.code, root.finding.detail, root.finding.count);
-        color: root.finding.blocking ? AppTheme.destructive : AppTheme.secondary;
+        color: root.finding.blocking ? AppTheme.destructive-text : AppTheme.secondary;
         font-size: TypeScale.caption;
         wrap: word-wrap;
     }
@@ -306,93 +308,26 @@ component MailRow inherits Rectangle {
     }
 }
 
-component SecondaryActions inherits HorizontalLayout {
-    callback close();
-    spacing: 8px;
+// What a step lists. On phones, where the import is a page, it reaches the
+// screen's sides, so that a finger beside the rows scrolls them too.
+component StepScroll inherits Rectangle {
+    in property <bool> compact;
+    // The page's margin.
+    private property <length> beside: root.compact ? 22px : 0px;
+    vertical-stretch: 1;
+    min-height: 50px;
 
-    // Reading can be abandoned; its result is then ignored. Writing goes on
-    // with the dialog hidden, and mail stops after the messages being stored.
-    if AccountImport.stage != "importing" : Button {
-        min-width: max(64px, self.content-width);
-        text: AccountImport.stage == "done" ? @tr("Close") : @tr("Cancel");
-        clicked => { root.close(); }
-    }
-    if AccountImport.stage == "importing" && AccountImport.mail-progress >= 0 : Button {
-        min-width: max(64px, self.content-width);
-        text: AccountImport.stopping ? @tr("Stopping…") : @tr("Stop");
-        enabled: !AccountImport.stopping;
-        clicked => { AccountImport.stop(); }
-    }
-    if AccountImport.stage == "importing" : Button {
-        min-width: max(64px, self.content-width);
-        text: @tr("Continue in background");
-        clicked => { root.close(); }
-    }
-    if AccountImport.stage == "review" || AccountImport.stage == "mail" || AccountImport.stage == "error" : Button {
-        min-width: max(64px, self.content-width);
-        text: @tr("Back");
-        clicked => { AccountImport.back(); }
-    }
-    if AccountImport.stage == "choose" && AccountImport.folder-supported : Button {
-        min-width: max(64px, self.content-width);
-        text: @tr("Choose folder…");
-        icon: @image-url("../icons/lucide/outline/file-directory.svg");
-        has-icon: true;
-        clicked => { AccountImport.choose-folder(); }
-    }
-}
+    ScrollView {
+        x: -root.beside;
+        y: 0px;
+        width: parent.width + 2 * root.beside;
+        height: parent.height;
+        mouse-drag-pan-enabled: root.compact;
 
-component PrimaryAction inherits HorizontalLayout {
-    callback open-accounts();
-    callback show-mail();
-
-    if AccountImport.stage == "choose" : Button {
-        min-width: max(64px, self.content-width);
-        text: @tr("Choose file…");
-        icon: @image-url("../icons/lucide/outline/file.svg");
-        has-icon: true;
-        primary: true;
-        clicked => { AccountImport.choose-file(); }
-    }
-    if AccountImport.stage == "review" && AccountImport.has-mail : Button {
-        min-width: max(64px, self.content-width);
-        text: @tr("Next");
-        primary: true;
-        clicked => { AccountImport.next(); }
-    }
-    if AccountImport.stage == "review" && !AccountImport.has-mail : Button {
-        min-width: max(64px, self.content-width);
-        text: @tr("Import one account" | "Import {n} accounts" % AccountImport.selected-count);
-        primary: true;
-        enabled: AccountImport.selected-count > 0;
-        clicked => { AccountImport.confirm(); }
-    }
-    // With no folder chosen, the accounts chosen before are imported alone.
-    if AccountImport.stage == "mail" : Button {
-        min-width: max(64px, self.content-width);
-        text: AccountImport.mail-selected-count == 0 && AccountImport.selected-count > 0
-            ? @tr("Import one account" | "Import {n} accounts" % AccountImport.selected-count)
-            : @tr("Import");
-        primary: true;
-        enabled: AccountImport.mail-selected-count > 0 || AccountImport.selected-count > 0;
-        clicked => { AccountImport.confirm(); }
-    }
-    if AccountImport.stage == "done" && AccountImport.imported > 0 : Button {
-        min-width: max(64px, self.content-width);
-        text: @tr("Open accounts");
-        primary: true;
-        clicked => {
-            root.open-accounts();
-            AccountImport.close();
-        }
-    }
-    if AccountImport.stage == "done" && AccountImport.imported == 0 && AccountImport.mail-results && AccountImport.mail-imported + AccountImport.mail-already-present > 0 : Button {
-        min-width: max(64px, self.content-width);
-        text: @tr("Show mail");
-        primary: true;
-        clicked => {
-            root.show-mail();
-            AccountImport.show-mail();
+        VerticalLayout {
+            padding-left: root.beside;
+            padding-right: root.beside;
+            @children
         }
     }
 }
@@ -408,6 +343,56 @@ export component ImportDialog inherits Rectangle {
 
     // The scrim does not dismiss: an in-progress choice ends explicitly.
     TouchArea { }
+
+    // The buttons of each step: the one that leaves the dialog, another way or
+    // the way back, and the way on. Reading can be abandoned; its result is
+    // then ignored. Writing goes on with the dialog hidden, and mail stops
+    // after the messages being stored.
+    private property <string> leave-label: root.stage == "importing" ? @tr("Continue in background")
+        : root.stage == "done" ? @tr("Close") : @tr("Cancel");
+    private property <string> other-label: root.stage == "choose" ? (AccountImport.folder-supported ? @tr("Choose folder…") : "")
+        : root.stage == "importing" ? (AccountImport.mail-progress < 0 ? "" : AccountImport.stopping ? @tr("Stopping…") : @tr("Stop"))
+        : root.goes-back ? @tr("Back") : "";
+    private property <bool> goes-back: root.stage == "review" || root.stage == "mail" || root.stage == "error";
+    private property <bool> can-other: root.stage != "importing" || !AccountImport.stopping;
+    // With no folder chosen, the accounts chosen before are imported alone.
+    private property <string> next-label: root.stage == "choose" ? @tr("Choose file…")
+        : root.stage == "review" && AccountImport.has-mail ? @tr("Next")
+        : root.stage == "review" || (root.stage == "mail" && AccountImport.mail-selected-count == 0 && AccountImport.selected-count > 0)
+            ? @tr("Import one account" | "Import {n} accounts" % AccountImport.selected-count)
+        : root.stage == "mail" ? @tr("Import")
+        : root.stage == "done" && AccountImport.imported > 0 ? @tr("Open accounts")
+        : root.stage == "done" && AccountImport.mail-results && AccountImport.mail-imported + AccountImport.mail-already-present > 0 ? @tr("Show mail")
+        : "";
+    private property <bool> can-next: root.stage == "review" ? AccountImport.has-mail || AccountImport.selected-count > 0
+        : root.stage != "mail" || AccountImport.mail-selected-count > 0 || AccountImport.selected-count > 0;
+
+    // 0 leaves, 1 is the other way and 2 goes on.
+    function answer(answer: int) {
+        if answer == 0 {
+            root.close();
+        } else if answer == 1 {
+            if root.stage == "choose" {
+                AccountImport.choose-folder();
+            } else if root.stage == "importing" {
+                AccountImport.stop();
+            } else {
+                AccountImport.back();
+            }
+        } else if root.stage == "choose" {
+            AccountImport.choose-file();
+        } else if root.stage == "review" && AccountImport.has-mail {
+            AccountImport.next();
+        } else if root.stage != "done" {
+            AccountImport.confirm();
+        } else if AccountImport.imported > 0 {
+            root.open-accounts();
+            AccountImport.close();
+        } else {
+            root.show-mail();
+            AccountImport.show-mail();
+        }
+    }
 
     // An import that is writing goes on in the background instead.
     function close() {
@@ -452,25 +437,20 @@ export component ImportDialog inherits Rectangle {
             reject
         }
 
-        card := Rectangle {
+        card := DialogSurface {
             width: root.compact ? parent.width : min(600px, parent.width - 32px);
             height: root.compact ? parent.height : min(640px, parent.height - 48px);
             x: (parent.width - self.width) / 2;
             y: (parent.height - self.height) / 2;
-            border-radius: root.compact ? 0px : LayoutMetrics.corner-base * 1.2;
-            border-width: root.compact ? 0px : 1px;
-            border-color: AppTheme.border;
-            background: AppTheme.surface;
-            drop-shadow-blur: 24px;
-            drop-shadow-offset-y: 8px;
-            drop-shadow-color: #00000055;
+            fills-window: root.compact;
+            foot: root.compact ? 0px : DialogMetrics.form-foot;
 
             VerticalLayout {
                 padding: 22px;
                 padding-top: root.compact ? 28px : 22px;
                 spacing: 14px;
 
-                Text {
+                FormTitle {
                     text: AccountImport.stage == "review" ? @tr("Choose accounts to import")
                         : AccountImport.stage == "mail" ? @tr("Choose mail to import")
                         : AccountImport.stage == "done" && AccountImport.mail-stopped ? @tr("Import stopped")
@@ -478,8 +458,6 @@ export component ImportDialog inherits Rectangle {
                         : AccountImport.stage == "error" ? ImportText.error-title(AccountImport.error-code)
                         : @tr("Import accounts and mail");
                     color: AppTheme.title;
-                    font-size: TypeScale.heading;
-                    font-weight: 700;
                     wrap: word-wrap;
                     accessible-role: text;
                 }
@@ -529,7 +507,7 @@ export component ImportDialog inherits Rectangle {
                                         spacing: 12px;
                                         Image {
                                             width: 18px;
-                                            source: @image-url("../icons/lucide/outline/file-directory.svg");
+                                            source: Icons.file-directory;
                                             colorize: AppTheme.accent;
                                             image-fit: contain;
                                             accessible-role: none;
@@ -551,14 +529,14 @@ export component ImportDialog inherits Rectangle {
                                         }
                                         Image {
                                             width: 16px;
-                                            source: @image-url("../icons/lucide/outline/chevron-right.svg");
+                                            source: Icons.chevron-right;
                                             colorize: AppTheme.muted;
                                             image-fit: contain;
                                             accessible-role: none;
                                         }
                                     }
                                     profile-hit := TouchArea {
-                                        mouse-cursor: pointer;
+                                        mouse-cursor: ControlMetrics.press-cursor;
                                         clicked => {
                                             profile-key.pointer-activated();
                                             AccountImport.choose-profile(index);
@@ -572,8 +550,8 @@ export component ImportDialog inherits Rectangle {
                     Text {
                         // Only desktops can choose a profile folder.
                         text: AccountImport.folder-supported
-                            ? @tr("Supported: Thunderbird for Android and K-9 Mail settings (.k9s), Thunderbird profile exports (.zip), profile folders and prefs.js, Flectar Mail backups (.json), and mail saved as .mbox or .eml files, in maildir folders, or in ZIP archives of them.")
-                            : @tr("Supported: Thunderbird for Android and K-9 Mail settings (.k9s), Thunderbird profile exports (.zip) and prefs.js, Flectar Mail backups (.json), and mail saved as .mbox or .eml files or in ZIP archives of them.");
+                            ? @tr("Supported: Thunderbird for Android and K-9 Mail settings (.k9s), Thunderbird profile exports (.zip), profile folders and prefs.js, Flectar Mail backups (.json), and mail saved as .mbox, .eml or .msg files, in maildir folders, or in ZIP archives of them.")
+                            : @tr("Supported: Thunderbird for Android and K-9 Mail settings (.k9s), Thunderbird profile exports (.zip) and prefs.js, Flectar Mail backups (.json), and mail saved as .mbox, .eml or .msg files or in ZIP archives of them.");
                         color: AppTheme.faint;
                         font-size: TypeScale.caption;
                         wrap: word-wrap;
@@ -652,16 +630,15 @@ export component ImportDialog inherits Rectangle {
                         font-size: TypeScale.secondary;
                         wrap: word-wrap;
                     }
-                    ScrollView {
-                        vertical-stretch: 1;
-                        mouse-drag-pan-enabled: root.compact;
+                    StepScroll {
+                        compact: root.compact;
                         VerticalLayout {
                             spacing: 8px;
                             for account[index] in AccountImport.accounts : Rectangle {
                                 border-radius: LayoutMetrics.corner-radius;
                                 border-width: 1px;
                                 border-color: account.selected ? AppTheme.accent : AppTheme.border-subtle;
-                                background: account.status == "ready" ? AppTheme.surface-raised : AppTheme.surface;
+                                background: account.status == "ready" ? AppTheme.surface-raised : AppTheme.dialog-bg;
                                 HorizontalLayout {
                                     padding: 10px;
                                     spacing: 8px;
@@ -690,7 +667,7 @@ export component ImportDialog inherits Rectangle {
                                                 : account.sign-in == "google" ? @tr("Sign in with Google after import")
                                                 : account.sign-in == "microsoft" ? @tr("Sign in with Microsoft after import")
                                                 : @tr("{} · enter your password after import", account.server);
-                                            color: account.status == "unsupported" ? AppTheme.destructive : AppTheme.secondary;
+                                            color: account.status == "unsupported" ? AppTheme.destructive-text : AppTheme.secondary;
                                             font-size: TypeScale.caption;
                                             wrap: word-wrap;
                                         }
@@ -721,9 +698,8 @@ export component ImportDialog inherits Rectangle {
                         font-size: TypeScale.secondary;
                         wrap: word-wrap;
                     }
-                    ScrollView {
-                        vertical-stretch: 1;
-                        mouse-drag-pan-enabled: root.compact;
+                    StepScroll {
+                        compact: root.compact;
                         VerticalLayout {
                             alignment: start;
                             spacing: 2px;
@@ -792,7 +768,7 @@ export component ImportDialog inherits Rectangle {
                     }
                     if AccountImport.mail-results && AccountImport.mail-refused > 0 : Text {
                         text: @tr("The server refused one message: {1}" | "The server refused {0} messages: {1}" % AccountImport.mail-refused, Numbers.count(AccountImport.mail-refused), AccountImport.mail-refusal);
-                        color: AppTheme.destructive;
+                        color: AppTheme.destructive-text;
                         font-size: TypeScale.secondary;
                         wrap: word-wrap;
                     }
@@ -802,21 +778,20 @@ export component ImportDialog inherits Rectangle {
                         font-size: TypeScale.secondary;
                         wrap: word-wrap;
                     }
-                    ScrollView {
-                        vertical-stretch: 1;
-                        mouse-drag-pan-enabled: root.compact;
+                    StepScroll {
+                        compact: root.compact;
                         VerticalLayout {
                             alignment: start;
                             spacing: 6px;
                             for failure in AccountImport.failures : Text {
                                 text: @tr("{} could not be imported: {}", failure.email, failure.error);
-                                color: AppTheme.destructive;
+                                color: AppTheme.destructive-text;
                                 font-size: TypeScale.secondary;
                                 wrap: word-wrap;
                             }
                             for failure in AccountImport.mail-failures : Text {
                                 text: @tr("Some mail in {} could not be read: {}", failure.email, failure.error);
-                                color: AppTheme.destructive;
+                                color: AppTheme.destructive-text;
                                 font-size: TypeScale.secondary;
                                 wrap: word-wrap;
                             }
@@ -824,30 +799,58 @@ export component ImportDialog inherits Rectangle {
                     }
                 }
 
-                // Buttons are never narrower than their labels and share the rest
-                // of the row. Phones give the primary action its own row.
-                if !root.compact : HorizontalLayout {
-                    spacing: 8px;
-                    vertical-stretch: 0;
-                    SecondaryActions {
-                        horizontal-stretch: 2;
-                        close => { root.close(); }
-                    }
-                    PrimaryAction {
-                        horizontal-stretch: 1;
-                        open-accounts => { root.open-accounts(); }
-                        show-mail => { root.show-mail(); }
-                    }
+                // Buttons are never narrower than their labels. Phones give the
+                // way on its own row.
+                if !root.compact : ThreeAnswers {
+                    above: 14px;
+                    below: 22px;
+                    fills: true;
+                    other-starts: root.stage == "importing";
+                    other-goes-back: root.goes-back;
+                    cancel-label: root.leave-label;
+                    other-label: root.other-label;
+                    can-other: root.can-other;
+                    confirm-label: root.next-label;
+                    can-confirm: root.can-next;
+                    has-icons: root.stage == "choose";
+                    confirm-icon: Icons.file;
+                    other-icon: Icons.file-directory;
+                    answered(answer) => { root.answer(answer); }
                 }
                 if root.compact : VerticalLayout {
                     spacing: 8px;
                     vertical-stretch: 0;
-                    PrimaryAction {
-                        open-accounts => { root.open-accounts(); }
-                        show-mail => { root.show-mail(); }
+                    HorizontalLayout {
+                        if root.next-label != "" : Button {
+                            min-width: max(64px, self.content-width);
+                            text: root.next-label;
+                            icon: Icons.file;
+                            has-icon: root.stage == "choose";
+                            primary: true;
+                            enabled: root.can-next;
+                            clicked => { root.answer(2); }
+                        }
                     }
-                    SecondaryActions {
-                        close => { root.close(); }
+                    HorizontalLayout {
+                        spacing: 8px;
+                        if root.stage != "importing" : Button {
+                            min-width: max(64px, self.content-width);
+                            text: root.leave-label;
+                            clicked => { root.answer(0); }
+                        }
+                        if root.other-label != "" : Button {
+                            min-width: max(64px, self.content-width);
+                            text: root.other-label;
+                            icon: Icons.file-directory;
+                            has-icon: root.stage == "choose";
+                            enabled: root.can-other;
+                            clicked => { root.answer(1); }
+                        }
+                        if root.stage == "importing" : Button {
+                            min-width: max(64px, self.content-width);
+                            text: root.leave-label;
+                            clicked => { root.answer(0); }
+                        }
                     }
                 }
             }
@@ -907,9 +910,9 @@ export component ImportActivity inherits Rectangle {
         spacing: 10px;
         Image {
             width: 16px;
-            source: root.running ? @image-url("../icons/lucide/outline/download.svg")
-                : AccountImport.stage == "error" ? @image-url("../icons/lucide/outline/alert.svg")
-                : @image-url("../icons/lucide/outline/check-circle.svg");
+            source: root.running ? Icons.download
+                : AccountImport.stage == "error" ? Icons.alert
+                : Icons.check-circle;
             colorize: AccountImport.stage == "error" ? AppTheme.destructive : AppTheme.accent;
             image-fit: contain;
             accessible-role: none;
@@ -955,7 +958,7 @@ export component ImportActivity inherits Rectangle {
             horizontal-stretch: 0;
             alignment: center;
             ToolbarIconButton {
-                icon: @image-url("../icons/lucide/outline/x.svg");
+                icon: Icons.x;
                 icon-color: AppTheme.secondary;
                 tooltip-text: @tr("Dismiss");
                 clicked => { AccountImport.close(); }

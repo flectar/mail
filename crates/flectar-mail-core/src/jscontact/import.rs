@@ -4,10 +4,11 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 use serde_json::{Map, Value, json};
 
-use super::line::{Line, Param, parse_card};
+use super::document::parse_card;
 use super::values::{self, anniversary_date, jcard_property, offset_zone, utc_from_vcard};
 use super::{Card, Error, VERSION, has_scheme, is_id, language_tag, patch};
 use crate::carddav::vcard::{MAX_VCARD_BYTES, split_escaped, unescape};
+use crate::jsconvert::line::{Line, Param};
 
 /// Converts one vCard (version 3.0 or 4.0) to a JSContact Card.
 pub fn from_vcard(input: &str) -> Result<Card, Error> {
@@ -343,7 +344,7 @@ fn adr_group(position: usize) -> usize {
 /// converts to: the name, the keywords, or the entry its PROP-ID (RFC 9554
 /// section 4.7) keys. `None` for a line that keys no entry.
 pub(crate) fn converted_path(line: &str) -> Option<Vec<String>> {
-    let line = super::line::parse_line(line)?;
+    let line = crate::jsconvert::line::parse_line(line)?;
     match line.name.as_str() {
         "FN" | "N" => Some(vec!["name".into()]),
         "CATEGORIES" => Some(vec!["keywords".into()]),
@@ -357,7 +358,7 @@ pub(crate) fn converted_path(line: &str) -> Option<Vec<String>> {
 
 /// The pointer of an unfolded JSPROP line (RFC 9555 section 3.2.1).
 pub(crate) fn jsprop_pointer(line: &str) -> Option<Vec<String>> {
-    let line = super::line::parse_line(line)?;
+    let line = crate::jsconvert::line::parse_line(line)?;
     if line.name != "JSPROP" {
         return None;
     }
@@ -374,7 +375,7 @@ pub(crate) fn jsprop_pointer(line: &str) -> Option<Vec<String>> {
 /// repeat them, as when they convert (Table 2). An address without values
 /// reads as its LABEL.
 pub(crate) fn address_text(line: &str) -> String {
-    let Some(line) = super::line::parse_line(line) else {
+    let Some(line) = crate::jsconvert::line::parse_line(line) else {
         return String::new();
     };
     let parts = values::structured(&line.value);

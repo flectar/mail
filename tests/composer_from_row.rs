@@ -3,55 +3,29 @@
 use i_slint_core::accessibility::{AccessibilityAction, AccessibleStringProperty};
 use i_slint_core::item_tree::ItemRc;
 use i_slint_core::window::WindowInner;
-use slint::ComponentHandle;
 use slint::platform::{
-    Platform, WindowAdapter,
+    Platform, PointerEventButton, WindowAdapter, WindowEvent,
     software_renderer::{MinimalSoftwareWindow, RepaintBufferType},
 };
-use std::{cell::Cell, ops::ControlFlow, rc::Rc, time::Duration};
+use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
+use std::cell::{Cell, RefCell};
+use std::{ops::ControlFlow, rc::Rc, time::Duration};
 
 slint::slint! {
     #[edition = "1.19"]
-    import { ComposerFromRow } from "../ui/components/composer-fields.slint";
-    import { AppTheme } from "../ui/design-system.slint";
+    #[library_path(look) = "ui/looks/flectar"]
+    export { FromRowHarness } from "composer_from_row.slint";
     export { MotionSettings } from "../ui/design-system.slint";
+}
 
-    export component FromRowHarness inherits Window {
-        preferred-width: 720px;
-        preferred-height: 360px;
-        background: AppTheme.surface;
-        in-out property <int> account-id: 1;
-        in-out property <int> chosen-sender: -1;
-        in-out property <int> chosen-signature: -1;
-        in-out property <bool> asked-for-more: false;
-        in property <[string]> senders: ["Alex Rivera <alex@flectar.com>", "Alex Rivera <billing@flectar.com>"];
-        in property <string> security: "";
-
-        ComposerFromRow {
-            y: 0px;
-            width: parent.width;
-            accounts: [
-                { id: 1, name: "Alex Rivera", email: "alex@flectar.com", initials: "AR" },
-                { id: 2, name: "Flectar Support", email: "support@flectar.com", initials: "FS" },
-            ];
-            selected-account-id <=> root.account-id;
-            from-label: "Alex Rivera  <alex@flectar.com>";
-            sender-names: root.senders;
-            sender-index: 0;
-            signature-names: ["No signature", "Work", "Short"];
-            signature-index: 1;
-            security: root.security;
-            background-color: AppTheme.surface;
-            frame-border-color: AppTheme.border;
-            hover-color: AppTheme.muted-control-bg;
-            muted-color: AppTheme.muted;
-            secondary-color: AppTheme.secondary;
-            selected-background: AppTheme.accent-soft;
-            title-color: AppTheme.heading;
-            sender-chosen(index) => { root.chosen-sender = index; }
-            more-senders => { root.asked-for-more = true; }
-            signature-chosen(index) => { root.chosen-signature = index; }
-        }
+/// The row where the system shows the lists itself, as a Mac and an iPhone do in
+/// their look.
+mod shown_by_the_system {
+    slint::slint! {
+        #[edition = "1.19"]
+        #[library_path(look) = "ui/looks/apple"]
+        export { FromRowHarness } from "composer_from_row.slint";
+        export { MenuAnswer, SystemMenus } from "../ui/looks/apple/system-menu.slint";
     }
 }
 
@@ -70,14 +44,23 @@ impl Platform for Headless {
     }
 }
 
-struct Harness {
-    ui: FromRowHarness,
+struct Harness<T> {
+    ui: T,
     window: Rc<MinimalSoftwareWindow>,
     clock: Rc<Cell<Duration>>,
 }
 
-impl Harness {
+impl Harness<FromRowHarness> {
     fn new() -> Self {
+        let harness = Self::show(FromRowHarness::new);
+        harness.ui.global::<MotionSettings>().set_enabled(false);
+        harness.settle();
+        harness
+    }
+}
+
+impl<T: ComponentHandle> Harness<T> {
+    fn show(new: fn() -> Result<T, slint::PlatformError>) -> Self {
         let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
         let clock = Rc::new(Cell::new(Duration::ZERO));
         slint::platform::set_platform(Box::new(Headless {
@@ -85,9 +68,8 @@ impl Harness {
             clock: clock.clone(),
         }))
         .unwrap();
-        let ui = FromRowHarness::new().unwrap();
+        let ui = new().unwrap();
         ui.window().set_size(slint::PhysicalSize::new(720, 360));
-        ui.global::<MotionSettings>().set_enabled(false);
         ui.show().unwrap();
         let harness = Self { ui, window, clock };
         harness.settle();
@@ -182,12 +164,7 @@ fn the_from_menu_picks_an_account_or_one_of_its_addresses() {
 #[test]
 fn many_addresses_are_searched_for_instead_of_listed() {
     let harness = Harness::new();
-    let many = (1..=11)
-        .map(|n| slint::SharedString::from(format!("Alex <alex{n}@flectar.com>")))
-        .collect::<Vec<_>>();
-    harness
-        .ui
-        .set_senders(slint::ModelRc::new(slint::VecModel::from(many)));
+    harness.ui.set_senders(eleven());
     harness.settle();
     harness.press("From");
     assert!(
@@ -214,9 +191,9 @@ fn an_account_with_one_address_lists_only_the_accounts() {
     let harness = Harness::new();
     harness
         .ui
-        .set_senders(slint::ModelRc::new(slint::VecModel::from(vec![
-            slint::SharedString::from("Alex Rivera <alex@flectar.com>"),
-        ])));
+        .set_senders(ModelRc::new(VecModel::from(vec![SharedString::from(
+            "Alex Rivera <alex@flectar.com>",
+        )])));
     harness.settle();
     harness.press("From");
     assert!(popup_shows(
@@ -227,4 +204,91 @@ fn an_account_with_one_address_lists_only_the_accounts() {
         harness.ui.window(),
         "Alex Rivera <alex@flectar.com>"
     ));
+}
+
+/// Eleven addresses are too many for a list.
+fn eleven() -> ModelRc<SharedString> {
+    let addresses = (1..=11).map(|n| format!("Alex <alex{n}@flectar.com>").into());
+    ModelRc::new(addresses.collect::<VecModel<_>>())
+}
+
+/// The lists open on the press, so that the pointer can go on to an entry, and
+/// what the system answers does what the app's own lists do. The cursor stays in
+/// the text meanwhile, and with it a phone's keyboard.
+#[test]
+fn the_system_shows_the_lists_where_it_has_its_own() {
+    use shown_by_the_system::{MenuAnswer, SystemMenus};
+
+    let harness = Harness::show(shown_by_the_system::FromRowHarness::new);
+    let ui = &harness.ui;
+    let asked = Rc::new(RefCell::new(Vec::new()));
+    let menus = ui.global::<SystemMenus>();
+    menus.on_show({
+        let asked = Rc::clone(&asked);
+        move |request| {
+            asked.borrow_mut().push(request);
+            let number = asked.borrow().len() as i32;
+            ModelRc::new(VecModel::from(vec![number]))
+        }
+    });
+    menus.set_live(true);
+    let answer = |id: &str, index| {
+        menus.set_answer(MenuAnswer {
+            menu: asked.borrow().len() as i32,
+            chosen: true,
+            id: id.into(),
+            index,
+        });
+        harness.settle();
+    };
+
+    let click = |label: &str, opened: usize| {
+        let field = find(ui.window(), label).unwrap_or_else(|| panic!("no shown {label:?}"));
+        let position = field.map_to_window(field.geometry().center());
+        let position = slint::LogicalPosition::new(position.x, position.y);
+        let button = PointerEventButton::Left;
+        ui.window()
+            .dispatch_event(WindowEvent::PointerPressed { position, button });
+        assert_eq!(asked.borrow().len(), opened, "{label} opens on the press");
+        ui.window()
+            .dispatch_event(WindowEvent::PointerReleased { position, button });
+        assert_eq!(asked.borrow().len(), opened);
+        assert!(ui.get_writing(), "{label} leaves the cursor where it is");
+    };
+    ui.window()
+        .dispatch_event(WindowEvent::WindowActiveChanged(true));
+    assert!(ui.get_writing());
+    click("From", 1);
+    {
+        let asked = asked.borrow();
+        assert_eq!((asked[0].accounts.row_count(), asked[0].account), (2, 1));
+        assert_eq!(
+            (asked[0].model_titles.row_count(), asked[0].current),
+            (2, 0)
+        );
+        assert!(asked[0].trailing.iter().all(|entry| entry.hidden));
+    }
+    answer("", 1);
+    assert_eq!(ui.get_account_id(), 2);
+    harness.press("From");
+    answer("", 3);
+    assert_eq!((ui.get_account_id(), ui.get_chosen_sender()), (2, 1));
+
+    ui.set_senders(eleven());
+    harness.press("From");
+    {
+        let asked = asked.borrow();
+        assert_eq!(asked[2].model_titles.row_count(), 0);
+        assert!(asked[2].trailing.iter().all(|entry| !entry.hidden));
+    }
+    answer("more", -1);
+    assert!(ui.get_asked_for_more());
+
+    click("Signature", 4);
+    assert_eq!(asked.borrow()[3].first_title, "No signature");
+    assert_eq!(asked.borrow()[3].current, 1);
+    answer("", 2);
+    assert_eq!(ui.get_chosen_signature(), 2);
+    assert_eq!(asked.borrow().len(), 4);
+    assert!(!popup_open(ui.window()), "the app shows none of its own");
 }

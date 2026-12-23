@@ -6,7 +6,10 @@ import { LocalizedMessage } from "models.slint";
 export global Notice {
     in property <bool> shown;
     in property <LocalizedMessage> message;
-    // What its button does: "undo", "open-draft", or "" for no button.
+    // A second line under that, or one without a key for none.
+    in property <LocalizedMessage> note-message;
+    // What its button does: "undo", "open-draft", "allow-send" to let the app
+    // send for an account, "cancel-allow" to stop that, or "" for no button.
     in property <string> action;
     // It tells of something that went wrong.
     in property <bool> error;

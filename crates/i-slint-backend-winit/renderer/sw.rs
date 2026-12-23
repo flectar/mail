@@ -17,6 +17,8 @@ use winit::event_loop::ActiveEventLoop;
 
 use super::WinitCompatibleRenderer;
 
+mod opaque_blend;
+
 pub struct WinitSoftwareRenderer {
     renderer: SoftwareRenderer,
     _context: RefCell<Option<softbuffer::Context<Arc<winit::window::Window>>>>,
@@ -26,6 +28,11 @@ pub struct WinitSoftwareRenderer {
     /// Presents instead of softbuffer, whose GDI blits can tear.
     #[cfg(target_os = "windows")]
     swap_chain: RefCell<Option<dxgi::SwapChainPresenter>>,
+    /// Whether the swap chain presents frames with their alpha, which it does for as long as
+    /// the window lives. The window's erase handler reads it, which Windows may call while a
+    /// frame is being presented.
+    #[cfg(all(target_os = "windows", feature = "renderer-software-transparency"))]
+    presents_alpha: core::cell::Cell<bool>,
     /// Presents instead of softbuffer, which draws and uploads the whole window every frame.
     #[cfg(target_os = "macos")]
     layer: RefCell<Option<iosurface::LayerPresenter>>,
@@ -67,6 +74,23 @@ impl TargetPixel for SoftBufferPixel {
         *self = x.into();
     }
 
+    fn blend_slice(slice: &mut [Self], color: PremultipliedRgbaColor) {
+        const OPAQUE: u32 = 0xff << 24;
+        if color.alpha == u8::MAX {
+            slice.fill(Self::from_rgb(color.red, color.green, color.blue));
+        } else if slice.iter().fold(OPAQUE, |all, pixel| all & pixel.0) == OPAQUE {
+            opaque_blend::blend_over_opaque(
+                bytemuck::cast_slice_mut(slice),
+                Self::from(color).0.to_ne_bytes(),
+                color.alpha,
+            );
+        } else {
+            for pixel in slice {
+                pixel.blend(color);
+            }
+        }
+    }
+
     fn from_rgb(r: u8, g: u8, b: u8) -> Self {
         Self(0xff000000 | ((r as u32) << 16) | ((g as u32) << 8) | (b as u32))
     }
@@ -89,6 +113,8 @@ impl WinitSoftwareRenderer {
             surface: RefCell::new(None),
             #[cfg(target_os = "windows")]
             swap_chain: RefCell::new(None),
+            #[cfg(all(target_os = "windows", feature = "renderer-software-transparency"))]
+            presents_alpha: core::cell::Cell::new(false),
             #[cfg(target_os = "macos")]
             layer: RefCell::new(None),
         }))
@@ -128,8 +154,25 @@ impl WinitSoftwareRenderer {
         };
         let winit_window = presenter.window().clone();
         let presented = presenter.presented();
+        #[cfg(feature = "renderer-software-transparency")]
+        let composed = presenter.composed();
         // A window takes one flip model swap chain at a time.
         *swap_chain = None;
+        // One composition target too, which went with the presenter. The window counts on its
+        // frames' alpha, which only another presenter of its kind keeps.
+        #[cfg(feature = "renderer-software-transparency")]
+        if composed {
+            i_slint_core::debug_log!(
+                "Slint: Presenting through DirectComposition failed, making a new swap chain: {error}"
+            );
+            let mut presenter = dxgi::SwapChainPresenter::new_composed(winit_window)
+                .map_err(|e| format!("Error making a new DirectComposition swap chain: {e}"))?;
+            presenter.render(&self.renderer, width, height).map_err(|e| {
+                format!("Error presenting through a new DirectComposition swap chain: {e}")
+            })?;
+            *swap_chain = Some(presenter);
+            return Ok(true);
+        }
         if presented {
             i_slint_core::debug_log!(
                 "Slint: Presenting through DXGI failed, making a new swap chain: {error}"
@@ -280,6 +323,25 @@ impl super::WinitCompatibleRenderer for WinitSoftwareRenderer {
         &self.renderer
     }
 
+    #[cfg(all(target_os = "windows", feature = "renderer-software-transparency"))]
+    fn presentation_may_use_transparency(&self) -> bool {
+        self.presents_alpha.get()
+    }
+
+    // Softbuffer ignores the alpha.
+    #[cfg(all(target_os = "macos", feature = "renderer-software-transparency"))]
+    fn presentation_may_use_transparency(&self) -> bool {
+        self.layer.borrow().is_some()
+    }
+
+    #[cfg(all(target_os = "macos", feature = "renderer-software-transparency"))]
+    fn set_transparent(&self, transparent: bool) -> Result<(), PlatformError> {
+        if let Some(presenter) = self.layer.borrow_mut().as_mut() {
+            presenter.set_alpha(transparent);
+        }
+        Ok(())
+    }
+
     fn occluded(&self, occluded: bool) {
         // On X11 and Windows, the buffer is completely cleared when the window is hidden
         // and the buffer age doesn't respect that, so clean the partial rendering cache
@@ -300,6 +362,19 @@ impl super::WinitCompatibleRenderer for WinitSoftwareRenderer {
         window_attributes: winit::window::WindowAttributes,
         _window_adapter_weak: std::rc::Weak<crate::winitwindowadapter::WinitWindowAdapter>,
     ) -> Result<Arc<winit::window::Window>, PlatformError> {
+        // The window's attributes can't say whether it stands on what is behind it: every Slint
+        // window on Windows is made a transparent one, unless it has a native menu bar. Its
+        // background can.
+        #[cfg(all(target_os = "windows", feature = "renderer-software-transparency"))]
+        let translucent = window_attributes.transparent
+            && _window_adapter_weak.upgrade().is_some_and(|adapter| {
+                use i_slint_core::window::WindowAdapter as _;
+                i_slint_core::window::WindowInner::from_pub(adapter.window())
+                    .window_item()
+                    .is_some_and(|item| !item.as_pin_ref().background().is_opaque())
+            });
+        #[cfg(all(target_os = "macos", feature = "renderer-software-transparency"))]
+        let translucent = window_attributes.transparent;
         let winit_window =
             active_event_loop.create_window(window_attributes).map_err(|winit_os_error| {
                 PlatformError::from(format!(
@@ -307,6 +382,28 @@ impl super::WinitCompatibleRenderer for WinitSoftwareRenderer {
                 ))
             })?;
         let winit_window = Arc::new(winit_window);
+
+        // A window whose background isn't opaque presents with its alpha, as the GPU renderers'
+        // surfaces do: what is behind the window shows through the pixels that aren't opaque.
+        // The choice is made with the window and holds for as long as it lives, so a window
+        // that is to stand on what is behind it has its background clear by now. Every other
+        // window, and this one where composing doesn't work, presents opaque frames through
+        // its own swap chain below.
+        #[cfg(all(target_os = "windows", feature = "renderer-software-transparency"))]
+        if translucent && std::env::var_os("SLINT_SOFTWARE_GDI").is_none() {
+            match dxgi::SwapChainPresenter::new_composed(winit_window.clone()) {
+                Ok(presenter) => {
+                    *self.swap_chain.borrow_mut() = Some(presenter);
+                    self.presents_alpha.set(true);
+                    return Ok(winit_window);
+                }
+                Err(error) => {
+                    i_slint_core::debug_log!(
+                        "Slint: Presenting through DirectComposition is unavailable: {error}"
+                    )
+                }
+            }
+        }
 
         // Like Firefox's software WebRender, present through Direct3D 11 where it works and
         // fall back to GDI, which SLINT_SOFTWARE_GDI also selects.
@@ -329,7 +426,10 @@ impl super::WinitCompatibleRenderer for WinitSoftwareRenderer {
         #[cfg(target_os = "macos")]
         if std::env::var_os("SLINT_SOFTWARE_CGIMAGE").is_none() {
             match iosurface::LayerPresenter::new(winit_window.clone()) {
-                Ok(presenter) => {
+                #[allow(unused_mut)]
+                Ok(mut presenter) => {
+                    #[cfg(feature = "renderer-software-transparency")]
+                    presenter.set_alpha(translucent);
                     *self.layer.borrow_mut() = Some(presenter);
                     return Ok(winit_window);
                 }
@@ -349,6 +449,8 @@ impl super::WinitCompatibleRenderer for WinitSoftwareRenderer {
     fn suspend(&self) -> Result<(), PlatformError> {
         #[cfg(target_os = "windows")]
         drop(self.swap_chain.borrow_mut().take());
+        #[cfg(all(target_os = "windows", feature = "renderer-software-transparency"))]
+        self.presents_alpha.set(false);
         #[cfg(target_os = "macos")]
         drop(self.layer.borrow_mut().take());
         drop(self.surface.borrow_mut().take());
@@ -404,6 +506,8 @@ mod iosurface {
         surfaces: Vec<Surface>,
         /// A frame drawn while the window server held every surface, still to be presented.
         pending: bool,
+        /// Set in every pixel copied: the alpha of a frame whose own is ignored, or nothing.
+        opaque: u32,
     }
 
     struct Surface {
@@ -438,7 +542,20 @@ mod iosurface {
                 frame: Vec::new(),
                 surfaces: Vec::new(),
                 pending: false,
+                opaque: 0xff00_0000,
             })
+        }
+
+        /// Whether frames keep their alpha, so that the window shows through the pixels that
+        /// aren't opaque.
+        #[cfg(feature = "renderer-software-transparency")]
+        pub fn set_alpha(&mut self, alpha: bool) {
+            let opaque = if alpha { 0 } else { 0xff00_0000 };
+            if core::mem::replace(&mut self.opaque, opaque) != opaque {
+                for surface in &mut self.surfaces {
+                    surface.stale = vec![[0, 0, self.size.0, self.size.1]];
+                }
+            }
         }
 
         pub fn window(&self) -> &Arc<winit::window::Window> {
@@ -494,7 +611,7 @@ mod iosurface {
             };
             self.pending = false;
             let mut surface = self.surfaces.remove(index);
-            surface.copy_from(&self.frame, size)?;
+            surface.copy_from(&self.frame, size, self.opaque)?;
 
             self.window.pre_present_notify();
             // A change of the layer's contents or geometry fades in a quarter second by default.
@@ -545,11 +662,13 @@ mod iosurface {
             Ok(Self { surface, stale: vec![[0, 0, width, height]] })
         }
 
-        /// Copies what is stale from the frame, with the alpha that softbuffer also ignores set.
+        /// Copies what is stale from the frame, with `opaque` set in every pixel: the alpha that
+        /// softbuffer also ignores, unless the frame's own is kept.
         fn copy_from(
             &mut self,
             frame: &[SoftBufferPixel],
             (width, height): (usize, usize),
+            opaque: u32,
         ) -> Result<(), String> {
             let surface = &self.surface;
             let stride = surface.bytes_per_row() / core::mem::size_of::<SoftBufferPixel>();
@@ -574,7 +693,7 @@ mod iosurface {
                 for row in y..y + h {
                     let source = &frame[row * width + x..][..w];
                     for (target, pixel) in pixels[row * stride + x..][..w].iter_mut().zip(source) {
-                        *target = pixel.0 | 0xff00_0000;
+                        *target = pixel.0 | opaque;
                     }
                 }
             }
@@ -664,9 +783,17 @@ mod dxgi {
         D3D11_SDK_VERSION, D3D11_TEXTURE2D_DESC, D3D11_USAGE_STAGING, D3D11CreateDevice,
         ID3D11Device, ID3D11DeviceContext, ID3D11Texture2D,
     };
+    #[cfg(feature = "renderer-software-transparency")]
+    use windows::Win32::Graphics::DirectComposition::{
+        DCompositionCreateDevice, IDCompositionDevice, IDCompositionTarget, IDCompositionVisual,
+    };
+    #[cfg(feature = "renderer-software-transparency")]
+    use windows::Win32::Graphics::Dxgi::Common::DXGI_ALPHA_MODE_PREMULTIPLIED;
     use windows::Win32::Graphics::Dxgi::Common::{
         DXGI_ALPHA_MODE_IGNORE, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_UNKNOWN, DXGI_SAMPLE_DESC,
     };
+    #[cfg(feature = "renderer-software-transparency")]
+    use windows::Win32::Graphics::Dxgi::IDXGIDevice;
     use windows::Win32::Graphics::Dxgi::{
         CreateDXGIFactory1, DXGI_MWA_NO_ALT_ENTER, DXGI_MWA_NO_WINDOW_CHANGES, DXGI_PRESENT,
         DXGI_PRESENT_PARAMETERS, DXGI_SCALING_STRETCH, DXGI_SWAP_CHAIN_DESC1, DXGI_SWAP_CHAIN_FLAG,
@@ -734,6 +861,19 @@ mod dxgi {
         /// The swap chain's buffers are new, so the next present covers the whole frame.
         present_whole_frame: bool,
         presented: bool,
+        /// Shows the swap chain over the window with its alpha, where the window's own swap
+        /// chain presents opaque frames.
+        #[cfg(feature = "renderer-software-transparency")]
+        composition: Option<Composition>,
+    }
+
+    /// The visual tree that shows a swap chain over a window. DirectComposition shows it for
+    /// as long as these live.
+    #[cfg(feature = "renderer-software-transparency")]
+    struct Composition {
+        _device: IDCompositionDevice,
+        _target: IDCompositionTarget,
+        _visual: IDCompositionVisual,
     }
 
     impl SwapChainPresenter {
@@ -782,7 +922,110 @@ mod dxgi {
                 staging: None,
                 present_whole_frame: true,
                 presented: false,
+                #[cfg(feature = "renderer-software-transparency")]
+                composition: None,
             })
+        }
+
+        /// A presenter whose frames keep their alpha, so that what is behind the window shows
+        /// through the pixels that aren't opaque. A window's own swap chain has no alpha, so
+        /// this one is made for composition and DirectComposition shows it over the window, as
+        /// in Qt's Direct3D backend, in Chromium's software output and in wgpu, which presents
+        /// the GPU renderers' frames this way. Under it lies the window's own surface, which
+        /// the window adapter keeps transparent.
+        #[cfg(feature = "renderer-software-transparency")]
+        pub fn new_composed(window: Arc<winit::window::Window>) -> Result<Self> {
+            let hwnd = match window.window_handle().map(|handle| handle.as_raw()) {
+                Ok(RawWindowHandle::Win32(handle)) => {
+                    HWND(handle.hwnd.get() as *mut core::ffi::c_void)
+                }
+                _ => return Err(Error::empty()),
+            };
+            let device = Device::shared()?;
+            let size = window.inner_size();
+            let desc = DXGI_SWAP_CHAIN_DESC1 {
+                Width: size.width.max(1),
+                Height: size.height.max(1),
+                Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+                BufferUsage: DXGI_USAGE_RENDER_TARGET_OUTPUT,
+                BufferCount: 2,
+                // The only scaling a swap chain for composition takes. DirectComposition shows
+                // its pixels as they are.
+                Scaling: DXGI_SCALING_STRETCH,
+                SwapEffect: DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL,
+                // The software renderer's pixels are premultiplied.
+                AlphaMode: DXGI_ALPHA_MODE_PREMULTIPLIED,
+                ..Default::default()
+            };
+            let swap_chain = unsafe {
+                device.factory.CreateSwapChainForComposition(
+                    &device.device,
+                    &desc,
+                    None::<&IDXGIOutput>,
+                )?
+            };
+            // The visual tree holds nothing that DirectComposition draws itself, so it needs
+            // no device to draw with.
+            let composition: IDCompositionDevice =
+                unsafe { DCompositionCreateDevice(None::<&IDXGIDevice>)? };
+            let target = unsafe { composition.CreateTargetForHwnd(hwnd, true)? };
+            let visual = unsafe { composition.CreateVisual()? };
+            unsafe {
+                visual.SetContent(&swap_chain)?;
+                target.SetRoot(&visual)?;
+                composition.Commit()?;
+            }
+            let mut presenter = Self {
+                window,
+                device,
+                swap_chain,
+                size: (desc.Width, desc.Height),
+                staging: None,
+                present_whole_frame: true,
+                presented: false,
+                composition: Some(Composition {
+                    _device: composition,
+                    _target: target,
+                    _visual: visual,
+                }),
+            };
+            presenter.present_clear()?;
+            Ok(presenter)
+        }
+
+        /// Presents a first frame that is clear all over, through which the window shows what
+        /// is behind it until it has drawn. A window counts on its frames' alpha from here
+        /// on, so a swap chain that can't present is found out now, while the window's own
+        /// swap chain can still take its place.
+        #[cfg(feature = "renderer-software-transparency")]
+        fn present_clear(&mut self) -> Result<()> {
+            let staging = self.create_staging()?;
+            let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
+            unsafe {
+                self.device.context.Map(&staging, 0, D3D11_MAP_READ_WRITE, 0, Some(&mut mapped))?
+            };
+            // SAFETY: the mapping holds `DepthPitch` bytes and stays valid until the `Unmap`
+            // below.
+            unsafe { mapped.pData.cast::<u8>().write_bytes(0, mapped.DepthPitch as usize) };
+            unsafe { self.device.context.Unmap(&staging, 0) };
+            let back_buffer: ID3D11Texture2D = unsafe { self.swap_chain.GetBuffer(0)? };
+            unsafe { self.device.context.CopyResource(&back_buffer, &staging) };
+            drop(back_buffer);
+            let parameters = DXGI_PRESENT_PARAMETERS::default();
+            unsafe { self.swap_chain.Present1(0, DXGI_PRESENT(0), &parameters) }.ok()?;
+            self.presented = true;
+            i_slint_core::debug_log!("Slint: Presenting software frames through DXGI");
+            i_slint_core::debug_log!(
+                "Slint: The frames keep their alpha through DirectComposition"
+            );
+            Ok(())
+        }
+
+        /// Whether the frames keep their alpha.
+        #[cfg(feature = "renderer-software-transparency")]
+        pub fn composed(&self) -> bool {
+            self.composition.is_some()
         }
 
         pub fn window(&self) -> &Arc<winit::window::Window> {

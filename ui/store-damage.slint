@@ -1,5 +1,45 @@
-// Tells that SQLite called one of the app's databases damaged (#869,
-// src/store_damage.rs).
+// What starting the mail database over kept of the mail that is only on
+// this device, and what it could not keep (#948).
+export struct StartOverKept {
+    // Accounts on mail servers are as they were: their mail is read again.
+    accounts-kept: bool,
+    // Rows of accounts did not read: those accounts have to be added again.
+    accounts-lost: bool,
+    // Messages kept only on this device that are filed again.
+    messages: int,
+    // Those of them in the folder for recovered mail.
+    recovered: int,
+    // Those of them that were waiting to be sent.
+    unsent: int,
+    // Messages that were waiting to be sent, or to be sent later, and are
+    // not among those: this device does not send them now.
+    unsent-gone: int,
+    // Flectar Mail Sync was on, or nothing says it was not, and a message
+    // was waiting to be sent later: another device may still send it.
+    scheduled-elsewhere: bool,
+    // Files of messages kept only on this device that could not be read.
+    // They stay where they are.
+    unreadable: int,
+    // The settings did not read and are the app's own again.
+    settings-reset: bool,
+    // Rules that were turned off: a folder or a label they name is gone.
+    rules-off: int,
+    // Flectar Mail Sync was on, and is off on this device now.
+    sync-off: bool,
+    // AI agents had access and have none now: an account or a folder that
+    // was hidden from them is gone.
+    agents-off: bool,
+    // The name of the folder for recovered mail.
+    folder: string,
+    // How many days the damaged file still stays on this device. None where
+    // no file is named or the file is gone: removing an account takes it
+    // away before its time.
+    damaged-file-days: int,
+}
+
+// Tells that SQLite called one of the app's databases damaged (#869), and
+// repairs it when the user asks (#948, src/store_damage.rs). A mail database
+// a repair cannot read all of starts over when the user asks for that.
 export global StoreDamage {
     // The dialog is due. The window shows it once the launch is over and no
     // other dialog is open.
@@ -13,4 +53,30 @@ export global StoreDamage {
     in-out property <int> back-presses;
     // The dialog closed.
     callback closed();
+    // Where a repair of the database stands: "" before one, "repairing"
+    // while it runs, and then how it ended: "repaired", "unreadable",
+    // "in-use", "no-room" or "failed".
+    in property <string> repair;
+    // How far the repair has got, from 0 to 1.
+    in property <float> repair-progress;
+    // How many days the damaged file stays beside a repaired database.
+    in property <int> kept-days: 14;
+    // The repair could not read the text that search had taken from
+    // attachment files, and the app takes it again from the files on this
+    // device.
+    in property <bool> attachment-text-again;
+    // Repair was chosen.
+    callback repair-chosen();
+    // Where starting the mail database over stands: "" when nothing asks
+    // for it, "asking" while the dialog asks, and "asked" once it waits for
+    // the app to open again. A launch that started over says how that
+    // ended: "done", "in-use", "no-room" or "failed".
+    in-out property <string> start-over;
+    // What a start over kept.
+    in property <StartOverKept> kept;
+    // The app ends itself once starting over is chosen, as a desktop's
+    // does. Where it cannot, the user closes it.
+    in property <bool> quits;
+    // Starting over was chosen: it runs as the app opens next.
+    callback start-over-chosen();
 }

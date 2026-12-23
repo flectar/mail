@@ -53,7 +53,7 @@ pub use util::CustomCursor;
 use atoms::*;
 use dnd::{Dnd, DndState};
 use event_processor::{EventProcessor, MAX_MOD_REPLAY_LEN};
-use ime::{Ime, ImeCreationError, ImeReceiver, ImeRequest, ImeSender};
+use ime::{Ime, ImeCreationError, ImeEventSender, ImeReceiver, ImeRequest, ImeSender};
 pub(crate) use monitor::{MonitorHandle, VideoModeHandle};
 use window::UnownedWindow;
 pub(crate) use xdisplay::{XConnection, XError, XNotSupported};
@@ -134,6 +134,8 @@ pub struct ActiveEventLoop {
     exit: Cell<Option<i32>>,
     root: xproto::Window,
     ime: Option<RefCell<Ime>>,
+    // Taken when the input method is opened.
+    ime_event_sender: Option<ImeEventSender>,
     windows: RefCell<HashMap<WindowId, Weak<UnownedWindow>>>,
     redraw_sender: WakeSender<WindowId>,
     activation_sender: WakeSender<ActivationToken>,
@@ -208,15 +210,6 @@ impl<T: 'static> EventLoop<T> {
             }
         }
 
-        let ime = Ime::new(Arc::clone(&xconn), ime_event_sender);
-        if let Err(ImeCreationError::OpenFailure(state)) = ime.as_ref() {
-            warn!("Failed to open input method: {state:#?}");
-        } else if let Err(err) = ime.as_ref() {
-            warn!("Failed to set input method destruction callback: {err:?}");
-        }
-
-        let ime = ime.ok().map(RefCell::new);
-
         let randr_event_offset =
             xconn.select_xrandr_input(root).expect("Failed to query XRandR extension");
 
@@ -285,7 +278,8 @@ impl<T: 'static> EventLoop<T> {
         xmodmap.reload_from_x_connection(&xconn);
 
         let window_target = ActiveEventLoop {
-            ime,
+            ime: None,
+            ime_event_sender: Some(ime_event_sender),
             root,
             control_flow: Cell::new(ControlFlow::default()),
             exit: Cell::new(None),
@@ -635,6 +629,24 @@ impl ActiveEventLoop {
     #[inline]
     pub(crate) fn x_connection(&self) -> &Arc<XConnection> {
         &self.xconn
+    }
+
+    /// Opens the input method, the first time it is called.
+    ///
+    /// That waits for the input method's server, or, without one, for libX11 to parse the
+    /// locale's whole Compose file, and keys only go through it in a window that allows IME. So
+    /// it isn't opened before a window does.
+    fn open_ime(&mut self) {
+        let Some(event_sender) = self.ime_event_sender.take() else {
+            return;
+        };
+        let ime = Ime::new(Arc::clone(&self.xconn), event_sender);
+        if let Err(ImeCreationError::OpenFailure(state)) = ime.as_ref() {
+            warn!("Failed to open input method: {state:#?}");
+        } else if let Err(err) = ime.as_ref() {
+            warn!("Failed to set input method destruction callback: {err:?}");
+        }
+        self.ime = ime.ok().map(RefCell::new);
     }
 
     pub fn available_monitors(&self) -> impl Iterator<Item = MonitorHandle> {

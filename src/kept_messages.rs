@@ -36,12 +36,7 @@ impl KeptMessage {
             match self.renderer.render_cpu_if_needed(width, height, scale) {
                 Ok(Some(frame)) => {
                     let tiles = frame.tiles.into_iter().map(slint_email_tile).collect();
-                    crate::reconcile_model_rows_by(
-                        &*self.tiles,
-                        tiles,
-                        |tile| tile.y.to_bits(),
-                        PartialEq::eq,
-                    );
+                    crate::tile_rows::show_tiles(&self.tiles, tiles, |tile| (tile.y, tile.height));
                     true
                 }
                 Ok(None) => false,
@@ -217,8 +212,7 @@ pub(super) fn reconcile(app: &AppWindow, state: &mut InboxState, active: i32) {
         if !open.is_kept_open(message.id) {
             continue;
         }
-        let allow_remote =
-            state.remote_images_enabled || state.remote_images_override_id == Some(message.id);
+        let allow_remote = state.allow_remote_images(message, open.images_loaded(message.id));
         let html = shown_html(message);
         let mut hash = std::collections::hash_map::DefaultHasher::new();
         html.hash(&mut hash);
@@ -249,11 +243,7 @@ pub(super) fn reconcile(app: &AppWindow, state: &mut InboxState, active: i32) {
         if kept.renderer.loaded_key == Some(key) {
             continue;
         }
-        kept.renderer.preparation_viewport = (
-            (width as f32 * scale).ceil() as u32,
-            (height as f32 * scale).ceil() as u32,
-            scale,
-        );
+        kept.renderer.prepare_for(width, height, scale);
         match kept.renderer.prepare_email_html(&html, allow_remote) {
             Ok(prepared) => kept.renderer.set_email(prepared),
             Err(error) => {
@@ -340,6 +330,7 @@ pub(super) fn keep_bodies(
             .find(|before| before.id == message.id && before.html.is_some())
         {
             message.html = before.html.clone();
+            message.html_part = before.html_part;
             message.text = before.text.clone();
             message.body_pending = false;
         }

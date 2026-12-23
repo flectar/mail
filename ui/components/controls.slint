@@ -1,14 +1,16 @@
-import { ScrollView } from "std-widgets.slint";
-import { FocusRing } from "focus-ring.slint";
-import { AppTheme, LayoutMetrics, MotionSettings, ThemeUtilities } from "../design-system.slint";
+import { ScrollView } from "../scroll-view.slint";
+import { AppTheme, ControlMetrics, LayoutMetrics, MotionSettings, ThemeUtilities } from "../design-system.slint";
 import { FocusVisibleScope } from "focus-visible-scope.slint";
 import { TypeScale } from "../typography.slint";
-import { ActionTooltip, ActionTooltipSource, TooltipBubble } from "tooltip-bubble.slint";
+import { ActionTooltip, ActionTooltipSource } from "tooltip-bubble.slint";
 import { WindowChrome } from "../window-chrome.slint";
+import { CheckBoxFace, FieldFace, FocusRing, IconButtonFace, Icons, RadioButtonFace, SelectionCheckBoxFace, SwitchFace, TextLinkFace } from "../look.slint";
 
 export component TextEdit inherits Rectangle {
     in-out property <string> text;
     in property <string> placeholder-text;
+    // What screen readers call the field, or else its placeholder.
+    in property <string> input-label;
     in property <bool> enabled: true;
     in property <bool> read-only: false;
     // A document reader rather than a form field: no field border or shadow,
@@ -29,30 +31,27 @@ export component TextEdit inherits Rectangle {
     min-height: 80px;
     border-radius: root.flat ? 0px : LayoutMetrics.corner-radius;
 
-    // The face draws the control and the root stays a plain box. A root with
-    // a shadow, an opacity or an animated color makes Slint copy the whole
-    // control into each of its uses, more than the release build's memory
-    // allows; this way it builds the control once.
-    face := Rectangle {
+    // The look's face draws the field and the root stays a plain box. A root
+    // with a shadow, an opacity or an animated color makes Slint copy the
+    // whole control into each of its uses, more than the release build's
+    // memory allows; this way it builds the control once.
+    face := FieldFace {
         width: parent.width;
         height: parent.height;
         border-radius: root.border-radius;
-        border-width: root.flat ? 0px : 1px;
-        border-color: root.flat ? transparent
-            : editor.has-focus ? AppTheme.focus-ring : AppTheme.input-border;
-        background: root.flat ? transparent : root.background-color;
-        drop-shadow-blur: root.flat ? 0px : 2px;
-        drop-shadow-offset-y: root.flat ? 0px : 1px;
-        drop-shadow-color: root.flat ? transparent : AppTheme.control-shadow;
-        opacity: root.enabled ? 1 : 0.5;
+        outlined: true;
+        flat: root.flat;
+        fill: root.background-color;
+        enabled: root.enabled;
+        focused: editor.has-focus;
 
         Text {
-            x: root.flat ? 0px : 12px;
+            x: root.flat ? 0px : face.text-inset;
             y: 10px;
-            width: parent.width - (root.flat ? 0px : 24px);
-            visible: root.text == "";
+            width: parent.width - (root.flat ? 0px : 2 * face.text-inset);
+            visible: root.text == "" && editor.preedit-text == "";
             text: root.placeholder-text;
-            color: AppTheme.placeholder;
+            color: ControlMetrics.inks-disabled && !root.enabled ? ControlMetrics.disabled-hint : AppTheme.placeholder;
             font-size: root.font-size;
             wrap: word-wrap;
             // A hint, such as person@example.org=FULL_FINGERPRINT, is cut short
@@ -62,9 +61,9 @@ export component TextEdit inherits Rectangle {
 
         // Longer text scrolls inside the field, and the caret stays in view.
         editor-scroll := ScrollView {
-            x: root.flat ? 0px : 12px;
+            x: root.flat ? 0px : face.text-inset;
             y: 10px;
-            width: parent.width - (root.flat ? 0px : 24px);
+            width: parent.width - (root.flat ? 0px : 2 * face.text-inset);
             height: parent.height - 20px;
             content-width: self.visible-width;
             content-height: editor.height;
@@ -73,15 +72,16 @@ export component TextEdit inherits Rectangle {
                 width: editor-scroll.visible-width;
                 height: max(editor-scroll.visible-height, self.preferred-height);
                 text <=> root.text;
-                color: root.text-color;
-                selection-background-color: AppTheme.accent;
-                selection-foreground-color: white;
+                color: ControlMetrics.inks-disabled && !root.enabled ? ControlMetrics.disabled-ink : root.text-color;
+                selection-background-color: AppTheme.text-selection;
+                selection-foreground-color: AppTheme.on-text-selection;
                 font-size: root.font-size;
                 single-line: false;
                 wrap: word-wrap;
                 enabled: root.enabled;
                 read-only: root.read-only;
                 page-height: editor-scroll.visible-height;
+                accessible-label: root.input-label != "" ? root.input-label : root.placeholder-text;
                 edited => { root.edited(self.text); }
                 cursor-position-changed(cursor) => {
                     let line = self.font-metrics.ascent - self.font-metrics.descent;
@@ -102,6 +102,7 @@ export component TextEdit inherits Rectangle {
     // A flat reader shows its focus with the caret and the selection, as
     // a document does, rather than with a ring around the text.
     if editor.has-focus && !root.flat : FocusRing {
+        field: true;
         radius: root.border-radius;
         around-width: root.width;
         around-height: root.height;
@@ -114,31 +115,25 @@ export component Switch inherits Rectangle {
     in property <string> control-label: "";
     callback toggled;
 
-    width: 38px;
-    height: 22px;
+    width: face.natural-width;
+    height: face.natural-height;
     border-radius: self.height / 2;
 
-    // The track draws the switch and the root stays a plain box. A root with
-    // a shadow, an opacity or an animated color makes Slint copy the whole
-    // control into each of its uses, more than the release build's memory
-    // allows; this way it builds the control once.
-    track := Rectangle {
+    // The look's face draws the switch and the root stays a plain box. A root
+    // with a shadow, an opacity or an animated color makes Slint copy the
+    // whole control into each of its uses, more than the release build's
+    // memory allows; this way it builds the control once.
+    face := SwitchFace {
         width: parent.width;
         height: parent.height;
         border-radius: root.border-radius;
-        background: root.checked ? AppTheme.accent : AppTheme.control-border;
-        opacity: root.enabled ? 1 : 0.45;
-        animate background { duration: 140ms; easing: ease-out; }
-
-        Rectangle {
-            x: root.checked ? parent.width - self.width - 3px : 3px;
-            y: 3px;
-            width: 16px;
-            height: 16px;
-            border-radius: self.width / 2;
-            background: white;
-            animate x { duration: 180ms; easing: spring(0.18); enabled: MotionSettings.movement; }
-        }
+        checked: root.checked;
+        enabled: root.enabled;
+        hovered: switch-touch.has-hover;
+        pressed: switch-touch.pressed;
+        press-x: switch-touch.pressed-x;
+        press-y: switch-touch.pressed-y;
+        focus-visible: switch-focus.focus-visible;
     }
 
     switch-focus := FocusVisibleScope {
@@ -148,6 +143,7 @@ export component Switch inherits Rectangle {
         focus-on-click: true;
         focus-on-tab-navigation: true;
         accessible-role: switch;
+        accessible-checkable: true;
         accessible-label: root.control-label == "" ? (root.checked ? @tr("On") : @tr("Off")) : root.control-label;
         accessible-checked: root.checked;
         // A screen reader tells that a closed switch can't change.
@@ -166,7 +162,7 @@ export component Switch inherits Rectangle {
             }
             reject
         }
-        TouchArea {
+        switch-touch := TouchArea {
             x: (parent.width - max(parent.width, 44px)) / 2;
             y: (parent.height - 44px) / 2;
             width: max(parent.width, 44px);
@@ -179,7 +175,7 @@ export component Switch inherits Rectangle {
                 root.checked = !root.checked;
                 root.toggled();
             }
-            mouse-cursor: pointer;
+            mouse-cursor: ControlMetrics.press-cursor;
         }
     }
 
@@ -196,6 +192,9 @@ export component SelectionCheckBox inherits FocusVisibleScope {
     in property <bool> checked: false;
     in property <bool> indeterminate: false;
     in property <bool> avatar-overlay: false;
+    // Shift was down for the click or key that toggled it last, for lists
+    // where Shift checks a range (#710).
+    out property <bool> shift-pressed: false;
     callback toggled(bool);
 
     width: 32px;
@@ -203,76 +202,52 @@ export component SelectionCheckBox inherits FocusVisibleScope {
     focus-on-click: true;
     focus-on-tab-navigation: true;
     accessible-role: checkbox;
+    accessible-checkable: true;
     accessible-label: root.checked ? @tr("Clear selection") : @tr("Select");
     accessible-checked: root.checked;
     accessible-action-default => {
         if root.enabled {
+            root.shift-pressed = false;
             root.toggled(!root.checked);
         }
     }
     key-pressed(event) => {
         if event.text == Key.Return || event.text == Key.Space {
+            root.shift-pressed = event.modifiers.shift;
             root.toggled(!root.checked);
             return accept;
         }
         reject
     }
 
-    // The checkbox dims here rather than on its root, so Slint builds it once
-    // instead of copying it into each of its uses.
-    content := Rectangle {
+    // The look's face draws the checkbox and dims it. The root stays plain,
+    // so Slint builds the control once instead of copying it into each of its
+    // uses.
+    face := SelectionCheckBoxFace {
         width: parent.width;
         height: parent.height;
-        opacity: root.enabled ? 1 : 0.45;
-
-        Rectangle {
-            x: (parent.width - 24px) / 2;
-            y: (parent.height - 24px) / 2;
-            width: 24px;
-            height: 24px;
-            border-radius: root.avatar-overlay ? self.width / 2 : LayoutMetrics.small-radius;
-            border-width: root.focus-visible ? 2px : 0px;
-            border-color: AppTheme.accent;
-            background: root.avatar-overlay ? AppTheme.surface.with-alpha(0.72) : transparent;
-            drop-shadow-blur: root.avatar-overlay ? 7px : 0px;
-            drop-shadow-offset-y: root.avatar-overlay ? 1px : 0px;
-            drop-shadow-color: root.avatar-overlay ? #00000038 : transparent;
-
-            Rectangle {
-                x: (parent.width - self.width) / 2;
-                y: (parent.height - self.height) / 2;
-                width: 18px;
-                height: 18px;
-                border-radius: max(2px, LayoutMetrics.corner-base * 0.4);
-                border-width: root.checked || root.indeterminate ? 0px : 1px;
-                border-color: AppTheme.secondary;
-                background: root.checked || root.indeterminate ? AppTheme.accent : AppTheme.input-bg;
-
-                Image {
-                    visible: root.checked || root.indeterminate;
-                    x: (parent.width - self.width) / 2;
-                    y: (parent.height - self.height) / 2;
-                    width: 12px;
-                    height: 12px;
-                    source: root.indeterminate
-                        ? @image-url("../icons/lucide/outline/dash.svg")
-                        : @image-url("../icons/lucide/outline/check.svg");
-                    colorize: white;
-                    image-fit: contain;
-                    accessible-role: none;
-                }
-            }
-        }
+        avatar-overlay: root.avatar-overlay;
+        checked: root.checked;
+        indeterminate: root.indeterminate;
+        enabled: root.enabled;
+        hovered: touch.has-hover;
+        pressed: touch.pressed;
+        press-x: touch.pressed-x;
+        press-y: touch.pressed-y;
+        focus-visible: root.focus-visible;
     }
 
-    TouchArea {
+    touch := TouchArea {
         x: (parent.width - max(parent.width, 44px)) / 2;
         y: (parent.height - max(parent.height, 44px)) / 2;
         width: max(parent.width, 44px);
         height: max(parent.height, 44px);
         enabled: root.enabled;
+        pointer-event(event) => {
+            if event.kind == PointerEventKind.down { root.shift-pressed = event.modifiers.shift; }
+        }
         clicked => { root.pointer-activated(); root.toggled(!root.checked); }
-        mouse-cursor: pointer;
+        mouse-cursor: ControlMetrics.press-cursor;
     }
 }
 
@@ -290,8 +265,8 @@ export component CheckBox inherits FocusVisibleScope {
         }
     }
 
-    preferred-width: 26px + label.preferred-width;
-    min-height: max(LayoutMetrics.small-control-height, label.preferred-height);
+    preferred-width: face.content-width;
+    min-height: max(LayoutMetrics.small-control-height, face.content-height);
     focus-on-click: true;
     focus-on-tab-navigation: true;
     accessible-role: checkbox;
@@ -307,60 +282,25 @@ export component CheckBox inherits FocusVisibleScope {
         reject
     }
 
-    // The checkbox dims here rather than on its root, so Slint builds it once
-    // instead of copying it into each of its uses.
-    content := Rectangle {
+    // The look's face draws the checkbox and its label, and dims them. The
+    // root stays plain, so Slint builds the control once instead of copying
+    // it into each of its uses.
+    face := CheckBoxFace {
         width: parent.width;
         height: parent.height;
-        opacity: root.enabled ? 1 : 0.5;
-
-        box := Rectangle {
-            x: 0px;
-            y: (parent.height - self.height) / 2;
-            width: 18px;
-            height: 18px;
-            border-radius: max(2px, LayoutMetrics.corner-base * 0.4);
-            border-width: root.checked ? 0px : 1px;
-            border-color: root.focus-visible ? AppTheme.focus-ring : AppTheme.secondary;
-            background: root.checked ? AppTheme.accent : AppTheme.input-bg;
-            drop-shadow-blur: 2px;
-            drop-shadow-offset-y: 1px;
-            drop-shadow-color: root.checked ? transparent : AppTheme.control-shadow;
-            animate background { duration: 120ms; easing: ease-out; }
-
-            Image {
-                visible: root.checked;
-                x: (parent.width - self.width) / 2;
-                y: (parent.height - self.height) / 2;
-                width: 12px;
-                height: 12px;
-                source: @image-url("../icons/lucide/outline/check.svg");
-                colorize: white;
-                image-fit: contain;
-                accessible-role: none;
-            }
-            if root.focus-visible : FocusRing {
-                radius: box.border-radius;
-                around-width: box.width;
-                around-height: box.height;
-            }
-        }
-
-        label := Text {
-            x: 26px;
-            width: parent.width - 26px;
-            text: root.text;
-            color: AppTheme.body;
-            font-size: TypeScale.body;
-            vertical-alignment: center;
-            wrap: word-wrap;
-            accessible-role: none;
-        }
+        text: root.text;
+        checked: root.checked;
+        enabled: root.enabled;
+        hovered: touch.has-hover;
+        pressed: touch.pressed;
+        press-x: touch.pressed-x;
+        press-y: touch.pressed-y;
+        focus-visible: root.focus-visible;
     }
 
-    TouchArea {
+    touch := TouchArea {
         enabled: root.enabled;
-        mouse-cursor: pointer;
+        mouse-cursor: ControlMetrics.press-cursor;
         clicked => {
             root.focus();
             root.pointer-activated();
@@ -374,49 +314,30 @@ export component RadioButton inherits Rectangle {
     in property <bool> checked: false;
     callback clicked;
 
-    height: 28px;
-    min-width: label.preferred-width + 28px;
+    height: face.natural-height;
+    min-width: face.content-width;
     background: transparent;
 
-    Rectangle {
-        x: 1px;
-        y: (parent.height - 16px) / 2;
-        width: 16px;
-        height: 16px;
-        border-radius: self.width / 2;
-        border-width: 1px;
-        border-color: root.checked ? AppTheme.accent : AppTheme.secondary;
-        background: transparent;
-
-        Rectangle {
-            visible: root.checked;
-            x: 4px;
-            y: 4px;
-            width: 8px;
-            height: 8px;
-            border-radius: self.width / 2;
-            background: AppTheme.accent;
-        }
-    }
-
-    label := Text {
-        x: 24px;
-        width: parent.width - 24px;
+    face := RadioButtonFace {
+        width: parent.width;
         height: parent.height;
-        text: root.text;
-        color: AppTheme.body;
-        font-size: TypeScale.body;
-        vertical-alignment: center;
+        text <=> root.text;
+        checked: root.checked;
+        hovered: touch.has-hover;
+        pressed: touch.pressed;
+        press-x: touch.pressed-x;
+        press-y: touch.pressed-y;
     }
 
-    TouchArea {
+    touch := TouchArea {
         y: (parent.height - 44px) / 2;
         height: 44px;
         accessible-role: radio-button;
+        accessible-checkable: true;
         accessible-label: root.text;
         accessible-checked: root.checked;
         clicked => { root.clicked(); }
-        mouse-cursor: pointer;
+        mouse-cursor: ControlMetrics.press-cursor;
     }
 }
 
@@ -442,12 +363,19 @@ export component IconButton inherits Rectangle {
     out property <bool> focus-visible: keyboard.focus-visible;
     // The pointer is on it, for a parent that draws the help itself.
     out property <bool> hovered: hit-area.has-hover;
+    // How wide the look draws it with its name.
+    out property <length> natural-width: face.natural-width;
     in property <length> icon-size: LayoutMetrics.icon-size;
+    // The button's name where a look shows one with the icon, as under a
+    // destination's. The default look shows the icon alone.
+    in property <string> label: "";
     in property <string> tooltip-text: "";
     in property <bool> tooltip-above: false;
     in property <bool> tooltip-align-left: false;
-    // A button in a popup draws its own help: the popup covers the window's
-    // shared bubble.
+    // The help stands this far to the button's right, where it is more than 0.
+    in property <length> tooltip-beside: 0px;
+    // A button in a popup, which covers the window's help and draws its own
+    // with an `ActionTooltipLayer`.
     in property <bool> tooltip-in-popup: false;
     // A click focuses the button, as it does a FocusScope. The buttons of a text editor's
     // toolbar turn this off, so the text keeps the focus and its selection. Tab still
@@ -460,6 +388,17 @@ export component IconButton inherits Rectangle {
     in property <length> face-shadow-blur: 0px;
     in property <length> face-shadow-offset-y: 0px;
     in property <color> face-shadow-color: transparent;
+    // A toolbar says which of its buttons belong together: that the button
+    // stands in a group, whether a button of the group stands before it and
+    // after it, and the space between them. A look can draw a group as one
+    // shape; the default look draws each button alone.
+    in property <bool> grouped: false;
+    in property <bool> joined-before: false;
+    in property <bool> joined-after: false;
+    in property <length> group-spacing: 0px;
+    // It opens a menu, which some looks do as the button goes down
+    // (`ControlMetrics.menus-on-press`).
+    in property <bool> opens-menu: false;
     callback clicked;
 
     public function pointer-activated() {
@@ -473,11 +412,6 @@ export component IconButton inherits Rectangle {
     width: LayoutMetrics.small-control-height;
     height: LayoutMetrics.small-control-height;
     border-radius: LayoutMetrics.corner-radius;
-    private property <color> fill-color: root.primary
-        ? (hit-area.pressed ? root.primary-pressed-background : hit-area.has-hover ? root.primary-hover-background : root.primary-background)
-        : root.ghost
-            ? (hit-area.pressed || root.active ? root.active-background : hit-area.has-hover ? root.hover-background : transparent)
-            : root.active ? root.active-background : hit-area.has-hover ? root.hover-background : root.idle-background;
     forward-focus: keyboard;
     accessible-role: button;
     accessible-label: root.tooltip-text;
@@ -487,34 +421,39 @@ export component IconButton inherits Rectangle {
         }
     }
 
-    // The face draws the control and the root stays a plain box. A root with
-    // a shadow, an opacity or an animated color makes Slint copy the whole
-    // control into each of its uses, more than the release build's memory
-    // allows; this way it builds the control once.
-    face := Rectangle {
+    // The look's face draws the control and the root stays a plain box. A
+    // root with a shadow, an opacity or an animated color makes Slint copy the
+    // whole control into each of its uses, more than the release build's
+    // memory allows; this way it builds the control once.
+    face := IconButtonFace {
         width: parent.width;
         height: parent.height;
         border-radius: root.border-radius;
-        background: root.fill-color;
-        border-width: keyboard.focus-visible ? 1px : 0px;
-        border-color: AppTheme.focus-ring;
-        drop-shadow-blur: root.face-shadow-blur;
-        drop-shadow-offset-y: root.face-shadow-offset-y;
-        drop-shadow-color: root.face-shadow-color;
-        opacity: root.interactive ? 1 : 0.42;
-        animate background { duration: 120ms; easing: ease-out; }
-
-        Image {
-            x: (parent.width - root.icon-size) / 2;
-            y: (parent.height - root.icon-size) / 2 + (hit-area.pressed ? 1px : 0px);
-            width: root.icon-size;
-            height: root.icon-size;
-            source: root.icon;
-            colorize: root.primary ? ThemeUtilities.contrasting-foreground(root.fill-color) : root.icon-color;
-            image-fit: contain;
-            accessible-role: none;
-            animate y { duration: 140ms; easing: spring(0); enabled: MotionSettings.movement; }
-        }
+        icon: root.icon;
+        icon-color: root.icon-color;
+        icon-size: root.icon-size;
+        label: root.label;
+        fill: root.primary
+            ? (hit-area.pressed ? root.primary-pressed-background : hit-area.has-hover ? root.primary-hover-background : root.primary-background)
+            : root.ghost
+                ? (hit-area.pressed || root.active ? root.active-background : hit-area.has-hover ? root.hover-background : transparent)
+                : root.active ? root.active-background : hit-area.has-hover ? root.hover-background : root.idle-background;
+        ghost: root.ghost;
+        primary: root.primary;
+        active: root.active;
+        enabled: root.interactive;
+        hovered: hit-area.has-hover;
+        pressed: hit-area.pressed;
+        press-x: hit-area.pressed-x;
+        press-y: hit-area.pressed-y;
+        focus-visible: keyboard.focus-visible;
+        shadow-blur: root.face-shadow-blur;
+        shadow-offset-y: root.face-shadow-offset-y;
+        shadow-color: root.face-shadow-color;
+        grouped: root.grouped;
+        joined-before: root.joined-before;
+        joined-after: root.joined-after;
+        group-spacing: root.group-spacing;
     }
 
     keyboard := FocusVisibleScope {
@@ -550,9 +489,20 @@ export component IconButton inherits Rectangle {
             if event.kind == PointerEventKind.move {
                 ActionTooltip.keyboard = false;
             }
+            if ControlMetrics.menus-on-press && root.opens-menu && event.kind == PointerEventKind.down && event.button == PointerEventButton.left {
+                hit-area.activate();
+            }
         }
         clicked => {
-            if root.focus-on-click {
+            if !(ControlMetrics.menus-on-press && root.opens-menu) {
+                hit-area.activate();
+            }
+        }
+        mouse-cursor: ControlMetrics.press-cursor;
+
+        function activate() {
+            // A menu that opens on the press leaves the cursor where it is.
+            if root.focus-on-click && !(ControlMetrics.menus-on-press && root.opens-menu) {
                 keyboard.focus();
             }
             root.pointer-activated();
@@ -562,7 +512,6 @@ export component IconButton inherits Rectangle {
             tooltip.hide();
             root.clicked();
         }
-        mouse-cursor: pointer;
     }
 
     // The window draws the help, so it is not clipped by this button's pane
@@ -572,25 +521,17 @@ export component IconButton inherits Rectangle {
         height: parent.height;
         shown: root.tooltip-shown;
         follows-focus: ActionTooltip.keyboard;
-        local: root.tooltip-in-popup;
+        in-popup: root.tooltip-in-popup;
         text: root.tooltip-text;
         above: root.tooltip-above;
         align-left: root.tooltip-align-left;
+        beside: root.tooltip-beside;
+        pointer-x: hit-area.mouse-x;
+        pointer-y: hit-area.mouse-y;
     }
 
-    // A popup is drawn above the window, so its buttons show their own help.
-    // Aligned with the button's trailing edge, or its leading one with
-    // `tooltip-align-left`, rather than centred, so the popup's edge does not
-    // cut it off. The caret still points at the button's centre.
-    if root.tooltip-in-popup && tooltip.active : TooltipBubble {
-        text: root.tooltip-text;
-        caret-side: root.tooltip-above ? "bottom" : "top";
-        x: root.tooltip-align-left ? 0px : parent.width - self.width;
-        y: root.tooltip-above ? -self.height - 2px : parent.height + 2px;
-        caret-at: root.width / 2 - self.x;
-    }
-
-    if keyboard.focus-visible : FocusRing {
+    // A look whose faces draw the focus in their own shape has no ring here.
+    if keyboard.focus-visible && !ControlMetrics.faces-draw-focus : FocusRing {
         radius: root.border-radius;
         around-width: root.width;
         around-height: root.height;
@@ -602,6 +543,7 @@ export component IconButton inherits Rectangle {
 export component LineEdit inherits Rectangle {
     in-out property <string> text;
     in property <string> placeholder-text;
+    // What screen readers call the field, or else its placeholder.
     in property <string> input-label;
     // What screen readers say after the label, such as what is wrong with
     // the text.
@@ -621,6 +563,8 @@ export component LineEdit inherits Rectangle {
     // A search field: a soft fill with no edge at rest, which turns into a
     // form field while it has the focus (docs/design-system.md).
     in property <bool> filled: false;
+    // A search field in a bar that a list has gone up under.
+    in property <bool> over-content: false;
     // A search field's clear button: while there is text, a button at the
     // end, before the trailing content, empties the field, and so does
     // Escape. An empty field passes Escape on, so a dialog still closes on
@@ -636,19 +580,24 @@ export component LineEdit inherits Rectangle {
         && root.enabled && !root.read-only;
     // The clear button is a square as tall as the field.
     private property <length> clear-width: root.can-clear ? root.height : 0px;
-    private property <length> text-inset: root.show-leading-icon ? 40px : 12px;
+    // The look says where the text starts and ends, and which side of it the
+    // icon is on (FieldFace).
+    private property <length> text-inset: !face.icon-at-end && root.show-leading-icon
+        ? face.text-inset + face.icon-room : face.text-inset;
     // Password fields can be shown while typing (NIST SP 800-63B-4
     // 3.1.1.2), on desktop only: a shown password is plain text to the input
     // method, and phone keyboards learn what is typed as plain text.
     private property <bool> can-reveal: root.input-type == InputType.password
         && WindowChrome.platform != "";
     private property <bool> revealed: false;
-    private property <length> text-end-inset: root.can-reveal ? 36px : 12px;
+    private property <length> text-end-inset: root.can-reveal ? 36px : face.text-end-inset;
     callback edited(string);
     callback accepted(string);
     callback select-all;
     callback copy;
     out property <bool> has-focus: editor.has-focus;
+    // An input method is still at a word, which `text` doesn't have yet.
+    out property <bool> composing: editor.preedit-text != "";
     forward-focus: editor;
 
     // Hide the password again once the field is cleared, as when a form
@@ -669,31 +618,30 @@ export component LineEdit inherits Rectangle {
     min-width: 80px;
     border-radius: LayoutMetrics.corner-radius;
 
-    // The face draws the control and the root stays a plain box. A root with
-    // a shadow, an opacity or an animated color makes Slint copy the whole
-    // control into each of its uses, more than the release build's memory
-    // allows; this way it builds the control once.
-    face := Rectangle {
+    // The look's face draws the field and the root stays a plain box. A root
+    // with a shadow, an opacity or an animated color makes Slint copy the
+    // whole control into each of its uses, more than the release build's
+    // memory allows; this way it builds the control once.
+    face := FieldFace {
         width: parent.width;
         height: parent.height;
         border-radius: root.border-radius;
-        border-width: editor.has-focus || root.outlined || root.invalid ? 1px : 0px;
-        border-color: root.invalid ? AppTheme.destructive
-            : editor.has-focus ? AppTheme.focus-ring : AppTheme.input-border;
-        background: root.outlined || (root.filled && editor.has-focus) ? AppTheme.input-bg
-            : root.filled ? AppTheme.fill-subtle : transparent;
-        drop-shadow-blur: 2px;
-        drop-shadow-offset-y: 1px;
-        drop-shadow-color: root.outlined ? AppTheme.control-shadow : transparent;
-        opacity: root.enabled ? 1 : 0.5;
+        outlined: root.outlined;
+        filled: root.filled;
+        over-content: root.over-content;
+        fill: AppTheme.input-bg;
+        invalid: root.invalid;
+        enabled: root.enabled;
+        focused: editor.has-focus;
 
         Text {
             x: root.text-inset;
-            width: max(0px, parent.width - root.text-inset - root.text-end-inset - root.trailing-content-width - root.clear-width);
+            width: max(0px, parent.width - root.text-inset - root.text-end-inset - root.trailing-content-width - root.clear-width
+                - (face.icon-at-end && root.show-leading-icon ? face.icon-room : 0px));
             height: parent.height;
-            visible: root.text == "";
+            visible: root.text == "" && !root.composing;
             text: root.placeholder-text;
-            color: AppTheme.placeholder;
+            color: ControlMetrics.inks-disabled && !root.enabled ? ControlMetrics.disabled-hint : AppTheme.placeholder;
             font-size: TypeScale.body;
             vertical-alignment: center;
             overflow: elide;
@@ -701,17 +649,26 @@ export component LineEdit inherits Rectangle {
 
         editor := TextInput {
             x: root.text-inset;
-            width: max(0px, parent.width - root.text-inset - root.text-end-inset - root.trailing-content-width - root.clear-width);
+            width: max(0px, parent.width - root.text-inset - root.text-end-inset - root.trailing-content-width - root.clear-width
+                - (face.icon-at-end && root.show-leading-icon ? face.icon-room : 0px));
             height: parent.height;
             text <=> root.text;
-            color: AppTheme.heading;
-            selection-background-color: AppTheme.accent;
-            selection-foreground-color: white;
+            color: ControlMetrics.inks-disabled && !root.enabled ? ControlMetrics.disabled-ink : AppTheme.heading;
+            selection-background-color: AppTheme.text-selection;
+            selection-foreground-color: AppTheme.on-text-selection;
             font-size: TypeScale.body;
             single-line: true;
             vertical-alignment: center;
             input-type: root.revealed ? InputType.text : root.input-type;
-            accessible-label: root.input-label;
+            // The macOS backend also keeps Dictation out of a revealed
+            // password. Keep the field's hints when only its mask changes.
+            input-method-hints: {
+                capitalization: root.input-type == InputType.password
+                    ? CapitalizationMode.none : CapitalizationMode.sentences,
+                auto-correct: root.input-type != InputType.password,
+                auto-complete: root.input-type != InputType.password,
+            };
+            accessible-label: root.input-label != "" ? root.input-label : root.placeholder-text;
             accessible-description: root.input-description;
             enabled: root.enabled;
             read-only: root.read-only;
@@ -733,21 +690,23 @@ export component LineEdit inherits Rectangle {
         }
 
         if root.show-leading-icon : Image {
-            x: 20px - self.width / 2;
+            x: face.icon-at-end ? parent.width - root.trailing-content-width - face.icon-center - self.width / 2
+                : face.icon-center - self.width / 2;
             y: (parent.height - self.height) / 2;
             width: LayoutMetrics.icon-size;
             height: LayoutMetrics.icon-size;
             source: root.leading-icon;
-            colorize: root.leading-icon-color;
+            colorize: ControlMetrics.inks-disabled && !root.enabled ? ControlMetrics.disabled-ink : root.leading-icon-color;
             image-fit: contain;
             accessible-role: none;
         }
 
         if root.can-clear : IconButton {
-            x: parent.width - root.trailing-content-width - self.width;
+            x: parent.width - root.trailing-content-width - self.width
+                - (face.icon-at-end && root.show-leading-icon ? face.icon-room : 0px);
             width: root.clear-width;
             height: parent.height;
-            icon: @image-url("../icons/lucide/outline/x.svg");
+            icon: Icons.x;
             icon-size: root.clear-icon-size;
             icon-color: root.leading-icon-color;
             ghost: true;
@@ -768,7 +727,7 @@ export component LineEdit inherits Rectangle {
         if root.can-reveal : IconButton {
             x: parent.width - root.trailing-content-width - self.width - 2px;
             y: (parent.height - self.height) / 2;
-            icon: root.revealed ? @image-url("../icons/lucide/outline/eye-off.svg") : @image-url("../icons/lucide/outline/eye.svg");
+            icon: root.revealed ? Icons.eye-off : Icons.eye;
             icon-size: 16px;
             icon-color: AppTheme.secondary;
             ghost: true;
@@ -791,6 +750,7 @@ export component LineEdit inherits Rectangle {
     copy => { editor.copy(); }
 
     if editor.has-focus && root.enabled : FocusRing {
+        field: true;
         radius: root.border-radius;
         around-width: root.width;
         around-height: root.height;
@@ -843,37 +803,34 @@ export component AddressField inherits Rectangle {
         font-size: TypeScale.body;
     }
 
-    // The face draws the control and the root stays a plain box, as in
+    // The look's face draws the field and the root stays a plain box, as in
     // LineEdit.
-    face := Rectangle {
+    face := FieldFace {
         width: parent.width;
         height: parent.height;
         border-radius: root.border-radius;
-        border-width: 1px;
-        border-color: root.invalid ? AppTheme.destructive
-            : editor.has-focus ? AppTheme.focus-ring : AppTheme.input-border;
-        background: AppTheme.input-bg;
-        drop-shadow-blur: 2px;
-        drop-shadow-offset-y: 1px;
-        drop-shadow-color: AppTheme.control-shadow;
-        opacity: root.enabled ? 1 : 0.5;
+        outlined: true;
+        fill: AppTheme.input-bg;
+        invalid: root.invalid;
+        enabled: root.enabled;
+        focused: editor.has-focus;
 
         Text {
-            x: 12px;
+            x: face.text-inset;
             y: root.inset;
-            width: max(0px, parent.width - 24px);
+            width: max(0px, parent.width - 2 * face.text-inset);
             height: root.line-height;
-            visible: root.text == "";
+            visible: root.text == "" && editor.preedit-text == "";
             text: root.placeholder-text;
-            color: AppTheme.placeholder;
+            color: ControlMetrics.inks-disabled && !root.enabled ? ControlMetrics.disabled-hint : AppTheme.placeholder;
             font-size: TypeScale.body;
             overflow: elide;
         }
 
         scroller := Flickable {
-            x: 12px;
+            x: face.text-inset;
             y: root.inset;
-            width: max(0px, parent.width - 24px);
+            width: max(0px, parent.width - 2 * face.text-inset);
             height: max(0px, parent.height - 2 * root.inset);
             content-height: editor.height;
 
@@ -881,9 +838,9 @@ export component AddressField inherits Rectangle {
                 width: scroller.width;
                 height: max(scroller.height, self.preferred-height);
                 text <=> root.text;
-                color: AppTheme.heading;
-                selection-background-color: AppTheme.accent;
-                selection-foreground-color: white;
+                color: ControlMetrics.inks-disabled && !root.enabled ? ControlMetrics.disabled-ink : AppTheme.heading;
+                selection-background-color: AppTheme.text-selection;
+                selection-foreground-color: AppTheme.on-text-selection;
                 font-size: TypeScale.body;
                 single-line: false;
                 wrap: word-wrap;
@@ -909,6 +866,7 @@ export component AddressField inherits Rectangle {
     }
 
     if editor.has-focus && root.enabled : FocusRing {
+        field: true;
         radius: root.border-radius;
         around-width: root.width;
         around-height: root.height;
@@ -916,8 +874,11 @@ export component AddressField inherits Rectangle {
 }
 
 export component FloatingActionButton inherits IconButton {
-    width: LayoutMetrics.touch-target + 8px;
-    height: LayoutMetrics.touch-target + 8px;
+    // A look that names its floating button shows what the help says beside
+    // the icon, and the button is as wide as that asks.
+    width: ControlMetrics.floating-button-named ? self.natural-width : ControlMetrics.floating-button-size;
+    height: ControlMetrics.floating-button-size;
+    label: ControlMetrics.floating-button-named ? self.tooltip-text : "";
     border-radius: self.width / 2;
     icon-size: 22px;
     primary: true;
@@ -935,46 +896,23 @@ export component TextLink inherits Rectangle {
     out property <bool> focus-visible: keyboard.focus-visible;
     callback clicked;
 
-    width: pill.width;
-    height: max(LayoutMetrics.touch-target, pill.height);
+    width: face.width;
+    height: max(LayoutMetrics.touch-target, face.height);
     forward-focus: keyboard;
     accessible-role: button;
     accessible-label: root.text;
     accessible-action-default => { root.clicked(); }
 
-    pill := Rectangle {
+    face := TextLinkFace {
         y: (parent.height - self.height) / 2;
-        width: content.preferred-width;
-        height: content.preferred-height;
-        border-radius: LayoutMetrics.corner-radius - 2px;
-        border-width: keyboard.focus-visible ? 2px : 0px;
-        border-color: AppTheme.accent;
-        background: link-area.has-hover ? AppTheme.accent-soft : transparent;
-        animate background { duration: 120ms; easing: ease-out; }
-
-        content := HorizontalLayout {
-            padding-left: 8px;
-            padding-right: 8px;
-            padding-top: 4px;
-            padding-bottom: 4px;
-            spacing: 4px;
-            Text {
-                text: root.text;
-                color: AppTheme.accent;
-                font-size: TypeScale.caption;
-                font-weight: 500;
-                vertical-alignment: center;
-                accessible-role: none;
-            }
-            Image {
-                width: 12px;
-                height: 12px;
-                source: @image-url("../icons/lucide/outline/external-link.svg");
-                colorize: AppTheme.accent;
-                image-fit: contain;
-                accessible-role: none;
-            }
-        }
+        width: self.content-width();
+        height: self.content-height();
+        text: root.text;
+        hovered: link-area.has-hover;
+        pressed: link-area.pressed;
+        press-x: link-area.pressed-x;
+        press-y: link-area.pressed-y;
+        focus-visible: keyboard.focus-visible;
     }
 
     keyboard := FocusVisibleScope {
@@ -1001,4 +939,25 @@ export component ToolbarIconButton inherits IconButton {
     // App-bar actions are visually quiet until hovered, pressed, or active.
     // Primary actions still use IconButton's primary branch.
     ghost: true;
+}
+
+// A toolbar's button in a look's slot, where the look draws a head of its own
+// around a view's toolbar (ui/look-parts.slint). The slot hands on what the
+// view said of the button, so its name for tests and what it tells of its
+// badge are said here, by the control, as every button's are.
+export component SlotToolbarButton inherits ToolbarIconButton {
+    in property <string> id;
+    in property <string> description;
+
+    accessible-id: root.id;
+    accessible-description: root.description;
+}
+
+// A destination's button in a look's slot, where the look shows the rail's
+// destinations in a place of its own (ui/look-parts.slint). It says that it
+// is the open one, as the rail's button does.
+export component SlotDestinationButton inherits IconButton {
+    in property <bool> current;
+
+    accessible-checked: root.current;
 }

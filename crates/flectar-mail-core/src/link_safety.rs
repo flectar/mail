@@ -84,6 +84,35 @@ pub fn shown_address(url: &str) -> String {
     )
 }
 
+/// `address` as the reader shows it: its domain in the letters it was
+/// registered in unless a label could pass for another, which shows in
+/// ASCII (xn--…) using the same UTS #39 checks as `site_name`. Addresses
+/// without a domain, or with a numeric literal or a domain IDNA rejects,
+/// show as trimmed.
+pub fn shown_email(address: &str) -> String {
+    let trimmed = address.trim();
+    let Some((local, domain)) = trimmed.rsplit_once('@') else {
+        return trimmed.to_owned();
+    };
+    if local.is_empty() || domain.is_empty() || domain.starts_with('[') {
+        return trimmed.to_owned();
+    }
+    let (domain_body, trailing_dot) = match domain.strip_suffix('.') {
+        Some(rest) if !rest.is_empty() => (rest, "."),
+        _ => (domain, ""),
+    };
+    let (shown, result) = Uts46::new().to_user_interface(
+        domain_body.as_bytes(),
+        AsciiDenyList::URL,
+        Hyphens::Allow,
+        |label, tld, _| reads_as_itself(label, tld),
+    );
+    if result.is_err() {
+        return trimmed.to_owned();
+    }
+    format!("{local}@{shown}{trailing_dot}")
+}
+
 /// The longest site name shown whole, in characters. A longer one loses
 /// its start, so that the end, which says whose site it is, stays in view
 /// in a tooltip or a dialog, as the WHATWG URL Standard's rendering
@@ -291,7 +320,7 @@ fn known_site(url: &Url) -> bool {
 /// registrable domain, such as www.example.com and mail.example.com, as
 /// Thunderbird compares them. A host without one, such as localhost or a
 /// numeric address, matches only itself.
-fn same_site(a: &Host<&str>, b: &Host<&str>) -> bool {
+pub(crate) fn same_site(a: &Host<&str>, b: &Host<&str>) -> bool {
     match (a, b) {
         (Host::Domain(a), Host::Domain(b)) => {
             let (a, b) = (a.trim_end_matches('.'), b.trim_end_matches('.'));
@@ -657,5 +686,48 @@ mod tests {
             shown_address(&format!("https://www.{site}/")),
             format!("https://…{site}/")
         );
+    }
+
+    #[test]
+    fn shown_emails_use_ascii_for_lookalike_domains() {
+        // Cyrillic letters that read as Latin show in ASCII (xn--...).
+        assert_eq!(
+            shown_email("security@аррӏе.com"),
+            "security@xn--80ak6aa92e.com"
+        );
+        assert_eq!(
+            shown_email("security@xn--80ak6aa92e.com"),
+            "security@xn--80ak6aa92e.com"
+        );
+        // Mixed Latin and Cyrillic label.
+        assert_eq!(
+            shown_email("billing@xn--pypal-4ve.com"),
+            "billing@xn--pypal-4ve.com"
+        );
+        // Under a Cyrillic country's domain, or in one script, it stays readable.
+        assert_eq!(shown_email("hi@xn--80ak6aa92e.ru"), "hi@аррӏе.ru");
+        assert_eq!(shown_email("info@xn--bcher-kva.de"), "info@bücher.de");
+        assert_eq!(shown_email("info@xn--r8jz45g.jp"), "info@例え.jp");
+        assert_eq!(shown_email("info@пример.рф"), "info@пример.рф");
+        // Trailing dot and surrounding whitespace are kept/trimmed properly.
+        assert_eq!(
+            shown_email("  help@аррӏе.com. "),
+            "help@xn--80ak6aa92e.com."
+        );
+        // Local part casing is preserved; ASCII domains pass through.
+        assert_eq!(shown_email("Alice@Example.com"), "Alice@example.com");
+        // Non-domain forms stay as trimmed.
+        assert_eq!(shown_email("not-an-email"), "not-an-email");
+        assert_eq!(shown_email("alice@[203.0.113.7]"), "alice@[203.0.113.7]");
+        assert_eq!(shown_email("alice@"), "alice@");
+        assert_eq!(shown_email("@аррӏе.com"), "@аррӏе.com");
+        // IDNA-invalid domains fall back without losing the address.
+        assert_eq!(
+            shown_email("alice@bad host.example"),
+            "alice@bad host.example"
+        );
+        // Empty labels still keep lookalike labels in ASCII.
+        let got = shown_email("help@аррӏе..com");
+        assert_eq!(got, "help@xn--80ak6aa92e..com");
     }
 }

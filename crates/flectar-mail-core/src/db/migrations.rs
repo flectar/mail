@@ -122,6 +122,22 @@ const MIGRATIONS: &[Migration] = &[
     Migration::Plain(include_str!("migrations/097_jmap_contacts_switch.sql")),
     Migration::Plain(include_str!("migrations/098_kept_contact_revisions.sql")),
     Migration::Plain(include_str!("migrations/099_folder_refusals.sql")),
+    Migration::Plain(include_str!("migrations/100_exchange_mail.sql")),
+    Migration::Plain(include_str!("migrations/101_messages_inside_files.sql")),
+    Migration::Plain(include_str!("migrations/102_attached_messages_shown.sql")),
+    Migration::Plain(include_str!("migrations/103_ledger_new_mail.sql")),
+    Migration::Plain(include_str!("migrations/104_files_of_drafts.sql")),
+    Migration::Plain(include_str!("migrations/105_reply_to.sql")),
+    Migration::TableRebuild(include_str!("migrations/106_graph_mail.sql")),
+    Migration::Plain(include_str!(
+        "migrations/107_notification_preview_waited.sql"
+    )),
+    Migration::Plain(include_str!("migrations/108_graph_contacts.sql")),
+    Migration::Plain(include_str!("migrations/109_pop3_retrieved_in.sql")),
+    Migration::Plain(include_str!("migrations/110_gmail_history_threads.sql")),
+    Migration::TableRebuild(include_str!("migrations/111_device_sign_in.sql")),
+    Migration::Plain(include_str!("migrations/112_gmail_refused_changes.sql")),
+    Migration::Plain(include_str!("migrations/113_folder_mail_rights.sql")),
 ];
 pub const LATEST_VERSION: i64 = MIGRATIONS.len() as i64;
 
@@ -452,6 +468,12 @@ pub fn run(conn: &mut Connection) -> Result<()> {
     upgrade_to(conn, LATEST_VERSION)
 }
 
+/// Bring a store to `version` and no further: the schema an older build
+/// left a store at.
+pub(crate) fn run_to(conn: &mut Connection, version: i64) -> Result<()> {
+    upgrade_to(conn, version)
+}
+
 fn upgrade_to(conn: &mut Connection, latest: i64) -> Result<()> {
     let version: i64 = conn.query_row("PRAGMA user_version", [], |row| row.get(0))?;
     if version > LATEST_VERSION {
@@ -644,6 +666,7 @@ mod tests {
             "app_settings",
             "auto_replies",
             "attachment_files_fts",
+            "attachment_messages",
             "attachment_text_fts",
             "attachments",
             "blocked_senders",
@@ -664,7 +687,10 @@ mod tests {
             "device_sync_outbox",
             "draft_attachments",
             "drafts_meta",
+            "ews_folders",
+            "ews_sync_state",
             "folders",
+            "gmail_history_threads",
             "gmail_labels",
             "gmail_sync_state",
             "html_bodies_to_read_again",
@@ -707,6 +733,7 @@ mod tests {
             "synced_sends",
             "synced_snoozes",
             "threads",
+            "written_bodies",
         ]
         .into_iter()
         .map(str::to_owned)
@@ -737,6 +764,10 @@ mod tests {
         );
         assert_eq!(
             index_columns("idx_messages_gmail_pending_body"),
+            ["account_id", "date", "id"]
+        );
+        assert_eq!(
+            index_columns("idx_messages_ews_pending_body"),
             ["account_id", "date", "id"]
         );
         assert_eq!(index_columns("idx_contacts_unfolded"), ["id"]);
@@ -2053,6 +2084,7 @@ mod tests {
             (3, "generic", "password", "pop3"),
             (4, "gmail", "oauth2", "gmail"),
             (5, "microsoft", "oauth2", "imap"),
+            (6, "microsoft", "oauth2", "graph"),
         ] {
             insert(id, provider, auth, protocol).unwrap();
         }
@@ -2063,6 +2095,8 @@ mod tests {
             (13, "microsoft", "oauth2", "jmap"),
             (14, "microsoft", "oauth2", "pop3"),
             (15, "generic", "password", "smtp"),
+            (16, "generic", "oauth2", "graph"),
+            (17, "microsoft", "password", "graph"),
         ] {
             assert!(
                 insert(id, provider, auth, protocol).is_err(),
@@ -2080,6 +2114,154 @@ mod tests {
             )
             .is_err(),
             "settings are always written explicitly"
+        );
+    }
+
+    #[test]
+    fn graph_upgrade_preserves_existing_accounts_and_mail() {
+        let mut conn = staged(105);
+        seed_mail_graph(&conn);
+        conn.execute_batch(
+            r#"UPDATE messages SET reply_to = '[{"email":"team@example.test"}]' WHERE id = 1;
+             INSERT INTO pending_actions (account_id, kind, message_id, thread_id, payload, created_at)
+               VALUES (1, 'star', 1, 1, '{}', 1);
+             INSERT INTO accounts (
+                email, provider, auth_kind, mail_protocol, username, ews_url, incoming_host,
+                incoming_port, smtp_host, smtp_port, created_at, settings_json
+             ) VALUES
+                ('work@example.test', 'microsoft', 'oauth2', 'imap', 'me', '', 'imap', 993, 'smtp', 587, 1, '{}'),
+                ('home@example.test', 'generic', 'password', 'exchange', 'me', 'https://home.test/EWS/Exchange.asmx', '', 0, '', 0, 2, '{}');
+             CREATE TEMP TABLE old_accounts AS SELECT * FROM accounts;"#,
+        )
+        .unwrap();
+        let before = account_dependents(&conn);
+        upgrade_to(&mut conn, 106).unwrap();
+        assert_eq!(account_dependents(&conn), before);
+        assert_eq!(foreign_key_violations(&conn).unwrap(), 0);
+        let lost: i64 = conn
+            .query_row(
+                "SELECT count(*) FROM (SELECT * FROM old_accounts EXCEPT SELECT * FROM accounts)",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(lost, 0);
+        let recipient: String = conn
+            .query_row(
+                "SELECT json_extract(m.reply_to, '$[0].email')
+                 FROM pending_actions a JOIN messages m ON m.id = a.message_id
+                 WHERE a.kind = 'star' AND m.uid = 7 AND m.graph_draft_key IS NULL",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(recipient, "team@example.test");
+        conn.prepare("SELECT * FROM directory_accounts").unwrap();
+    }
+
+    #[test]
+    fn device_sign_in_upgrade_keeps_accounts_and_takes_only_exchange_ones() {
+        let mut conn = staged(110);
+        seed_mail_graph(&conn);
+        conn.execute_batch(
+            "INSERT INTO pending_actions (account_id, kind, message_id, thread_id, payload, created_at)
+               VALUES (1, 'star', 1, 1, '{}', 1);
+             INSERT INTO accounts (
+                email, provider, auth_kind, mail_protocol, username, ews_url, incoming_host,
+                incoming_port, smtp_host, smtp_port, created_at, settings_json
+             ) VALUES
+                ('work@example.test', 'microsoft', 'oauth2', 'graph', 'me', '', '', 0, '', 0, 1, '{}'),
+                ('home@example.test', 'generic', 'oauth2', 'exchange', 'me', 'https://home.test/EWS/Exchange.asmx', '', 0, '', 0, 2, '{}');
+             CREATE TEMP TABLE old_accounts AS SELECT * FROM accounts;",
+        )
+        .unwrap();
+        let before = account_dependents(&conn);
+        upgrade_to(&mut conn, 111).unwrap();
+        assert_eq!(account_dependents(&conn), before);
+        assert_eq!(foreign_key_violations(&conn).unwrap(), 0);
+        let lost: i64 = conn
+            .query_row(
+                "SELECT count(*) FROM (SELECT * FROM old_accounts EXCEPT SELECT * FROM accounts)",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(lost, 0);
+        conn.prepare("SELECT * FROM directory_accounts").unwrap();
+        // A new account gets its sync id and contact learning state.
+        conn.execute(
+            "INSERT INTO accounts (
+                email, provider, auth_kind, mail_protocol, username, ews_url, incoming_host,
+                incoming_port, smtp_host, smtp_port, created_at, settings_json
+             ) VALUES ('ana@example.test', 'generic', 'device', 'exchange', 'ana@CORP.EXAMPLE.TEST',
+                       'https://mail.example.test/EWS/Exchange.asmx', '', 0, '', 0, 3, '{}')",
+            [],
+        )
+        .unwrap();
+        let (sync_id, learning): (Option<String>, i64) = conn
+            .query_row(
+                "SELECT a.sync_id, (SELECT count(*) FROM contact_learning_state s WHERE s.account_id = a.id)
+                 FROM accounts a WHERE a.email = 'ana@example.test'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(sync_id.map(|id| id.len()), Some(32));
+        assert_eq!(learning, 1);
+        assert!(
+            conn.execute(
+                "INSERT INTO accounts (
+                    email, provider, auth_kind, mail_protocol, username, incoming_host,
+                    incoming_port, smtp_host, smtp_port, created_at, settings_json
+                 ) VALUES ('bob@example.test', 'generic', 'device', 'imap', 'bob', 'h', 993,
+                           'h', 465, 4, '{}')",
+                [],
+            )
+            .is_err(),
+            "only Exchange accounts sign in with the computer's Kerberos"
+        );
+    }
+
+    #[test]
+    fn graph_contacts_upgrade_keeps_dav_credentials_settings_and_pending_work() {
+        let mut conn = staged(107);
+        seed_mail_graph(&conn);
+        conn.execute_batch(
+            "INSERT INTO carddav_config
+                (account_id,base_url,username,principal_url,home_set_url,enabled,last_error,kind)
+             VALUES (1,'https://dav.example/','me','/me','/books',0,'offline','google');
+             INSERT INTO carddav_addressbooks (id,account_id,url,sync_token,is_default)
+             VALUES (1,1,'https://dav.example/book','cursor',1);
+             INSERT INTO carddav_objects (id,addressbook_id,href,etag,dirty,revision)
+             VALUES (1,1,'contact.vcf','tag',1,3);",
+        )
+        .unwrap();
+        run(&mut conn).unwrap();
+        let config = crate::db::repo::carddav::get_config(&conn, 1)
+            .unwrap()
+            .unwrap();
+        assert_eq!(config.kind, crate::models::CardDavKind::Google);
+        assert!(!config.enabled);
+        assert_eq!(config.last_error.as_deref(), Some("offline"));
+        assert_eq!(config.principal_url.as_deref(), Some("/me"));
+        assert_eq!(
+            crate::db::repo::carddav::sync_state(&conn, 1)
+                .unwrap()
+                .1
+                .as_deref(),
+            Some("cursor")
+        );
+        let work = crate::db::repo::carddav::pending_uploads(&conn, 1).unwrap();
+        assert_eq!(work[0].revision, 3);
+        assert!(
+            conn.execute("UPDATE carddav_config SET kind='unknown'", [])
+                .is_err()
+        );
+        conn.execute("DELETE FROM accounts WHERE id=1", []).unwrap();
+        assert!(
+            crate::db::repo::carddav::get_config(&conn, 1)
+                .unwrap()
+                .is_none()
         );
     }
 
@@ -2942,6 +3124,61 @@ mod tests {
         assert_eq!(counts, [(1, 0), (2, 2)]);
     }
 
+    /// The Gmail sync of an older version cleared the paperclip of a draft.
+    #[test]
+    fn drafts_with_files_get_their_paperclip_back() {
+        let mut conn = staged(103);
+        seed_mail_graph(&conn);
+        conn.execute_batch(
+            "INSERT INTO threads (id, account_id, subject_norm, attachment_count)
+             VALUES (2, 1, 'synced', 0), (3, 1, 'no files', 0), (4, 1, 'received', 0);
+             INSERT INTO messages (id, account_id, thread_id, folder_id, subject, date,
+                                   has_attachments, is_draft, jmap_id, jmap_blob_id,
+                                   jmap_attachments_blob_id)
+             VALUES (2, 1, 1, 1, 'Files from the composer', 2, 0, 1, NULL, NULL, NULL),
+                    (3, 1, 2, 1, 'Files from sync', 3, 0, 1, NULL, NULL, NULL),
+                    (4, 1, 3, 1, 'No files', 4, 0, 1, NULL, NULL, NULL),
+                    (5, 1, 3, 1, 'A logo in the text', 5, 0, 1, NULL, NULL, NULL),
+                    (6, 1, 3, 1, 'Files of an older version', 6, 0, 1, 'e6', 'b6', 'old'),
+                    (7, 1, 4, 1, 'Received', 7, 0, 0, NULL, NULL, NULL);
+             INSERT INTO draft_attachments (draft_id, file_path, filename)
+             VALUES (2, '/staging/offer.pdf', 'offer.pdf'), (2, '/staging/plan.txt', 'plan.txt');
+             INSERT INTO attachments (message_id, filename, mime_type, content_id, is_inline)
+             VALUES (3, 'offer.pdf', 'application/pdf', NULL, 0),
+                    (5, 'logo.png', 'image/png', 'logo', 1),
+                    (6, 'offer.pdf', 'application/pdf', NULL, 0),
+                    (7, 'offer.pdf', 'application/pdf', NULL, 0);",
+        )
+        .unwrap();
+        upgrade_to(&mut conn, 104).unwrap();
+        let pairs = |sql: &str| -> Vec<(i64, i64)> {
+            conn.prepare(sql)
+                .unwrap()
+                .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+                .unwrap()
+                .collect::<rusqlite::Result<_>>()
+                .unwrap()
+        };
+        // Only drafts change: received mail had its recounts in 083 and 089.
+        assert_eq!(
+            pairs("SELECT id, has_attachments FROM messages ORDER BY id"),
+            [(1, 0), (2, 1), (3, 1), (4, 0), (5, 0), (6, 0), (7, 0)]
+        );
+        assert_eq!(
+            pairs("SELECT id, attachment_count FROM threads ORDER BY id"),
+            [(1, 1), (2, 1), (3, 0), (4, 0)]
+        );
+
+        // The list shows the paperclip and the files.
+        run(&mut conn).unwrap();
+        let rows = super::super::repo::threads::get_message_summaries(&conn, &[2, 3]).unwrap();
+        let files = rows
+            .iter()
+            .map(|row| (row.has_attachments, row.attachment_total))
+            .collect::<Vec<_>>();
+        assert_eq!(files, [(true, 2), (true, 1)]);
+    }
+
     #[test]
     fn labels_whose_keywords_no_server_takes_get_new_ones() {
         let mut conn = staged(90);
@@ -3138,5 +3375,131 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn issue_257_attached_messages_upgrade_marks_their_files_and_reads_bodies_again() {
+        let mut conn = staged(101);
+        seed_mail_graph(&conn);
+        conn.execute_batch(
+            "INSERT INTO messages (id, account_id, thread_id, folder_id, subject, date,
+                                   body_state, is_draft)
+             VALUES (2, 1, 1, 1, 'Fwd', 2, 'cached', 0),
+                    (3, 1, 1, 1, 'Draft', 3, 'cached', 1),
+                    (4, 1, 1, 1, 'Plain', 4, 'cached', 0);
+             INSERT INTO attachments (id, message_id, part_id, imap_section, parent_id,
+                                      filename, mime_type)
+             VALUES (1, 2, '1', NULL, NULL, 'Fwd.eml', 'message/rfc822'),
+                    (2, 2, '1.0', NULL, NULL, 'a.pdf', 'application/pdf'),
+                    (3, 2, NULL, '3', NULL, 'Other.eml', 'MESSAGE/RFC822'),
+                    (4, 2, NULL, '3.2', NULL, 'b.pdf', 'application/pdf'),
+                    (5, 2, NULL, '4', NULL, 'c.pdf', 'application/pdf'),
+                    (6, 2, '5', NULL, NULL, 'mail.msg', 'application/vnd.ms-outlook'),
+                    (7, 2, '0', NULL, 6, 'Held.eml', 'message/rfc822'),
+                    (8, 2, '0.0', NULL, 6, 'd.pdf', 'application/pdf'),
+                    (9, 4, '1.1', NULL, NULL, 'e.pdf', 'application/pdf'),
+                    (10, 3, '1', NULL, NULL, 'Kept.eml', 'message/rfc822');",
+        )
+        .unwrap();
+        upgrade_to(&mut conn, 102).unwrap();
+        let ids = |sql: &str| -> Vec<i64> {
+            conn.prepare(sql)
+                .unwrap()
+                .query_map([], |row| row.get(0))
+                .unwrap()
+                .collect::<rusqlite::Result<_>>()
+                .unwrap()
+        };
+        // The files numbered after a message, by its part or its IMAP
+        // section, and those of the message an Outlook message file holds.
+        // A multipart's parts aren't inside a message.
+        assert_eq!(
+            ids("SELECT id FROM attachments WHERE inside_message = 1 ORDER BY id"),
+            [2, 4, 8]
+        );
+        // A draft keeps what was written here.
+        assert_eq!(
+            ids("SELECT message_id FROM bodies_to_read_again ORDER BY message_id"),
+            [2]
+        );
+    }
+
+    #[test]
+    fn gmail_history_upgrade_keeps_notification_preview_deadlines() {
+        let mut conn = staged(109);
+        seed_mail_graph(&conn);
+        conn.execute(
+            "INSERT INTO notification_outbox (
+               account_id, message_id, notified_message_id, preview_deadline, created_at
+             ) VALUES (1, 1, 1, 42, 0)",
+            [],
+        )
+        .unwrap();
+        upgrade_to(&mut conn, 110).unwrap();
+        let deadline: i64 = conn
+            .query_row(
+                "SELECT preview_deadline FROM notification_outbox WHERE message_id = 1",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(deadline, 42);
+        conn.execute(
+            "INSERT INTO gmail_history_threads (account_id, thread_id) VALUES (1, 't1')",
+            [],
+        )
+        .unwrap();
+        assert_eq!(foreign_key_violations(&conn).unwrap(), 0);
+        conn.execute("DELETE FROM accounts WHERE id = 1", [])
+            .unwrap();
+        let left: i64 = conn
+            .query_row("SELECT COUNT(*) FROM gmail_history_threads", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert_eq!(left, 0);
+    }
+
+    #[test]
+    fn upgrade_reads_again_what_gmail_refused_to_change() {
+        let mut conn = staged(111);
+        seed_mail_graph(&conn);
+        conn.execute_batch(
+            "INSERT INTO accounts (
+                id, email, provider, auth_kind, mail_protocol, username, incoming_host,
+                incoming_port, smtp_host, smtp_port, created_at, settings_json
+             ) VALUES (2, 'me@gmail.example', 'gmail', 'oauth2', 'gmail', 'me', '', 0, '', 0, 0, '{}');
+             INSERT INTO messages (id, account_id, gm_msgid, gm_thrid, date) VALUES
+               (11, 2, 'moved', 't1', 1),
+               (12, 2, 'starred', 't1', 1),
+               (13, 2, 'read', 't2', 1),
+               (14, 2, 'done', 't3', 1),
+               (15, 2, 'draft', 't4', 1),
+               (16, 2, 'waiting', 't5', 1);
+             INSERT INTO gmail_history_threads (account_id, thread_id, added)
+               VALUES (2, 't2', '[\"new\"]');
+             UPDATE messages SET gm_thrid = 'imap' WHERE id = 1;
+             INSERT INTO pending_actions (account_id, kind, message_id, state, created_at) VALUES
+               (2, 'move', 11, 'failed', 1),
+               (2, 'star', 12, 'failed', 1),
+               (2, 'mark_read', 13, 'failed', 1),
+               (2, 'move', 14, 'done', 1),
+               (2, 'save_draft', 15, 'failed', 1),
+               (2, 'move', 16, 'pending', 1),
+               (2, 'empty_trash', NULL, 'failed', 1),
+               (1, 'move', 1, 'failed', 1);",
+        )
+        .unwrap();
+        upgrade_to(&mut conn, 112).unwrap();
+        let listed = crate::db::repo::gmail::history_threads(&conn, 2).unwrap();
+        assert_eq!(
+            listed,
+            [
+                ("t1".to_owned(), vec![]),
+                ("t2".to_owned(), vec!["new".to_owned()]),
+            ]
+        );
+        let elsewhere = crate::db::repo::gmail::history_threads(&conn, 1).unwrap();
+        assert!(elsewhere.is_empty(), "{elsewhere:?}");
     }
 }

@@ -32,18 +32,22 @@ mod date_fields;
 #[path = "../src/date_fields_ui.rs"]
 #[allow(dead_code)]
 mod date_fields_ui;
+#[path = "../src/keyboard_keys.rs"]
+mod keyboard_keys;
 
 use calendar_editor::EditorTiming;
 use date_fields::FieldText;
 
 slint::slint! {
     #[edition = "1.19"]
+    #[library_path(look) = "ui/looks/flectar"]
     import { Palette } from "std-widgets.slint";
     import { CalendarEventDialog } from "../ui/dialogs/calendar-event-dialog.slint";
     export { CalendarEditorForm } from "../ui/components/calendar-editor-extras.slint";
     export { CalendarDescription } from "../ui/components/calendar-description.slint";
     export { CalendarEditorCalendars, CalendarEditorProblem, CalendarEditorTarget, CalendarEditorTimes } from "../ui/dialogs/calendar-event-dialog.slint";
     export { DateGridDay, DateStep, DateTimeFields } from "../ui/components/date-time-fields.slint";
+    export { KeyChord, KeyboardKeys } from "../ui/components/kbd.slint";
     import { PopupMenuSpace } from "../ui/components/popup-menu.slint";
     import { AppTheme } from "../ui/design-system.slint";
     export { MotionSettings } from "../ui/design-system.slint";
@@ -76,7 +80,6 @@ slint::slint! {
             border-subtle: AppTheme.border-subtle;
             control-bg: AppTheme.control-bg;
             muted-text: AppTheme.muted;
-            surface: AppTheme.surface;
             title-color: AppTheme.heading;
             calendar_editor_open <=> root.open;
             calendar_event_editing: root.editing;
@@ -397,6 +400,7 @@ fn the_editor_takes_typed_and_picked_times() {
     slint::platform::set_platform(Box::new(Headless(window.clone()))).unwrap();
     let ui = CalendarEditorHarness::new().unwrap();
     ui.global::<MotionSettings>().set_enabled(false);
+    ui.global::<KeyboardKeys>().on_chord(keyboard_keys::chord);
     let timing = Rc::new(RefCell::new(EditorTiming::default()));
     calendar_editor_times::install(&ui, Rc::clone(&timing));
     date_fields_ui::install(&ui, || Rc::new(English));
@@ -548,10 +552,22 @@ fn the_editor_takes_typed_and_picked_times() {
         Some("11:30 AM")
     );
 
+    // The app asks before it ends while a date's or a time's text says
+    // something that the form doesn't hold.
+    let unread = || ui.global::<CalendarEditorForm>().get_unread_times();
+    assert!(!unread());
+    type_over(&ui, "Start time", "11:3");
+    assert!(unread());
+    type_over(&ui, "Start time", "11:30 am");
+    assert!(!unread(), "it says the same as before");
+    key(&ui, Key::Tab.into());
+    assert!(!unread());
+
     // A date that isn't one stays for correction and says what to type,
     // and the editor doesn't save it.
     let date_hint = "Enter a date such as Tue, Dec 8, 2026";
     enter(&ui, "Start date", "Dec 41");
+    assert!(unread());
     assert_eq!(description(&ui, "Start date"), date_hint);
     assert!(labelled(&ui, date_hint).is_some());
     render(&window, "typed-date-mistake");
@@ -562,7 +578,9 @@ fn the_editor_takes_typed_and_picked_times() {
     // The mistake goes away as soon as the text is right, before it's read.
     type_over(&ui, "Start date", "Dec 12");
     assert!(labelled(&ui, date_hint).is_none());
+    assert!(unread());
     key(&ui, Key::Tab.into());
+    assert!(!unread());
     assert_eq!(
         times(&ui),
         (("2026-12-12".into(), 690), ("2026-12-12".into(), 750))
@@ -989,11 +1007,12 @@ fn the_editor_takes_typed_and_picked_times() {
     click(&ui, "Bold · Ctrl+B");
     assert_eq!(formats.borrow().last().map(String::as_str), Some("bold"));
     assert!(
-        labelled(&ui, "Insert image").is_none(),
+        labelled(&ui, "Insert").is_none(),
         "calendar opts out without changing the mail toolbar default"
     );
-    // The font, the text size and inline code stay out too, so the tools fit.
-    for tool in ["Font", "Text size", "Inline code"] {
+    // The font, the text size, paragraph styles and inline code stay out too,
+    // so the tools fit.
+    for tool in ["Font", "Text size", "Paragraph style", "Inline code"] {
         assert!(find_label(&ui, tool, false).is_none(), "{tool}");
     }
     reveal(&ui, "Text color");

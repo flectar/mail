@@ -6,10 +6,10 @@
 use crate::Core;
 use crate::db::repo;
 use crate::db::repo::agent_activity::{NewAgentActivity, Undo};
-use crate::error::Result;
+use crate::error::{CoreError, Result};
 use crate::models::{
-    ActionKind, ActionParams, ActionTarget, Address, AgentAccess, AgentActivity, AttachmentMeta,
-    FolderInfo, MailProtocol, MessageCursor, MessageDetail, MessagePage, MessageSearchCursor,
+    ActionKind, ActionParams, ActionTarget, Address, AgentAccess, AgentActivity, FolderInfo,
+    MailProtocol, MessageCursor, MessageDetail, MessagePage, MessageSearchCursor,
     MessageSearchPage, PerformActionArgs, SaveDraftArgs, now_ms, roles,
 };
 use crate::search::{Filter, ParsedQuery};
@@ -77,15 +77,17 @@ impl Core {
     /// its HTML. A body that isn't downloaded yet starts downloading.
     ///
     /// A draft with files from the composer or an agent lists these files in
-    /// place of its synced attachments. Their `id` is the `id` of a
-    /// `draft_attachments` row, thus `get_attachment` does not accept it.
+    /// place of its synced attachments, with the `id` that the reader gives
+    /// them.
     pub async fn stored_message(&self, message_id: i64) -> Result<MessageDetail> {
         let mut message = self
             .db
             .read(move |conn| repo::messages::detail(conn, message_id))
             .await?;
         if message.body_state == "none" {
-            self.request_body(message.account_id, message_id).await;
+            let _ = self
+                .request_body(message.account_id, message_id, false)
+                .await;
         }
         self.show_staged_attachments(std::slice::from_mut(&mut message))
             .await?;
@@ -109,11 +111,7 @@ impl Core {
     /// files stay out: an agent gets the name, the type and the size.
     async fn show_staged_attachments(&self, messages: &mut [MessageDetail]) -> Result<()> {
         for message in messages.iter_mut().filter(|message| message.is_draft) {
-            let draft_id = message.id;
-            let staged = self
-                .db
-                .read(move |conn| repo::messages::staged_attachments(conn, draft_id))
-                .await?;
+            let staged = self.staged_files(message.id).await?;
             if staged.is_empty() {
                 // The synced files without a name get the names that
                 // `get_draft` gives them. Thus the draft tools find them.
@@ -127,24 +125,7 @@ impl Core {
             message
                 .attachments
                 .retain(|attachment| attachment.is_inline);
-            for file in staged {
-                let size = tokio::fs::metadata(&file.file_path)
-                    .await
-                    .ok()
-                    .map(|metadata| i64::try_from(metadata.len()).unwrap_or(i64::MAX));
-                message.attachments.push(AttachmentMeta {
-                    id: file.id,
-                    mime_type: Some(
-                        file.mime_type
-                            .unwrap_or_else(|| crate::queue::mime_guess_from_name(&file.filename)),
-                    ),
-                    filename: Some(crate::mime::shown_attachment_name(&file.filename)),
-                    size,
-                    is_inline: false,
-                    in_body: false,
-                    holds_files: false,
-                });
-            }
+            message.attachments.extend(staged);
         }
         Ok(())
     }
@@ -286,7 +267,8 @@ impl Core {
         undone
     }
 
-    /// Takes back queued actions, and puts labels back as they were.
+    /// Takes back queued actions, and puts labels back as they were, where
+    /// the mail's folders still allow it.
     async fn take_back(&self, undo: Undo) -> Result<bool> {
         let mut undone = !undo.action_ids.is_empty() && self.undo_actions(undo.action_ids).await?;
         let mut labels = BTreeMap::<(i64, bool), Vec<i64>>::new();
@@ -297,21 +279,25 @@ impl Core {
                 .push(change.message_id);
         }
         for ((label_id, added), message_ids) in labels {
-            self.perform_action(PerformActionArgs {
-                kind: if added {
-                    ActionKind::RemoveLabel
-                } else {
-                    ActionKind::AddLabel
-                },
-                target: ActionTarget::Messages(message_ids),
-                params: Some(ActionParams {
-                    wake_at: None,
-                    target_folder_id: None,
-                    label_id: Some(label_id),
-                }),
-            })
-            .await?;
-            undone = true;
+            let relabeled = self
+                .perform_action(PerformActionArgs {
+                    kind: if added {
+                        ActionKind::RemoveLabel
+                    } else {
+                        ActionKind::AddLabel
+                    },
+                    target: ActionTarget::Messages(message_ids),
+                    params: Some(ActionParams {
+                        label_id: Some(label_id),
+                        ..Default::default()
+                    }),
+                })
+                .await;
+            match relabeled {
+                Ok(_) => undone = true,
+                Err(CoreError::NotAllowed(_)) => {}
+                Err(error) => return Err(error),
+            }
         }
         Ok(undone)
     }
@@ -360,7 +346,8 @@ pub fn own_folder_ids(protocol: MailProtocol, folders: &[&FolderInfo]) -> HashSe
         | MailProtocol::Jmap
         | MailProtocol::Pop3
         | MailProtocol::Local
-        | MailProtocol::Exchange => folders
+        | MailProtocol::Exchange
+        | MailProtocol::Graph => folders
             .iter()
             .filter(|folder| folder.selectable)
             .map(|folder| folder.id)
@@ -483,7 +470,7 @@ fn is_in_one_of(folders: &[std::path::PathBuf], path: &Path) -> bool {
 mod tests {
     use super::*;
     use crate::db::testutil;
-    use crate::error::CoreError;
+    use crate::models::{AttachmentMeta, MailRights};
 
     fn attachment(filename: &str, mime_type: &str) -> AttachmentMeta {
         AttachmentMeta {
@@ -494,6 +481,7 @@ mod tests {
             is_inline: false,
             in_body: false,
             holds_files: false,
+            inside_message: false,
         }
     }
 
@@ -511,6 +499,7 @@ mod tests {
             can_create_children: true,
             can_rename: true,
             can_delete: true,
+            mail_rights: MailRights::ALL,
         }
     }
 
@@ -569,6 +558,7 @@ mod tests {
             MailProtocol::Pop3,
             MailProtocol::Local,
             MailProtocol::Exchange,
+            MailProtocol::Graph,
         ] {
             assert_eq!(own(protocol, &in_inbox), [1, 2, 3, 4, 6]);
         }
@@ -1120,9 +1110,8 @@ mod tests {
             kind: ActionKind::AddLabel,
             target: ActionTarget::Messages(vec![message_id]),
             params: Some(ActionParams {
-                wake_at: None,
-                target_folder_id: None,
                 label_id: Some(7),
+                ..Default::default()
             }),
         })
         .await

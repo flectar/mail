@@ -1,5 +1,5 @@
 use crate::error::Result;
-use crate::models::{FolderInfo, MailProtocol, now_ms, roles};
+use crate::models::{FolderInfo, MailProtocol, MailRights, now_ms, roles};
 use rusqlite::{Connection, OptionalExtension, Row, named_params, params};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
@@ -35,6 +35,7 @@ pub struct Folder {
     pub can_create_children: bool,
     pub can_rename: bool,
     pub can_delete: bool,
+    pub mail_rights: MailRights,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -42,6 +43,7 @@ pub struct FolderPermissions {
     pub can_create_children: bool,
     pub can_rename: bool,
     pub can_delete: bool,
+    pub mail: MailRights,
 }
 
 impl FolderPermissions {
@@ -49,6 +51,7 @@ impl FolderPermissions {
         can_create_children: true,
         can_rename: true,
         can_delete: true,
+        mail: MailRights::ALL,
     };
 }
 
@@ -71,6 +74,12 @@ fn from_row(row: &Row) -> rusqlite::Result<Folder> {
         can_create_children: row.get::<_, i64>("can_create_children")? != 0,
         can_rename: row.get::<_, i64>("can_rename")? != 0,
         can_delete: row.get::<_, i64>("can_delete")? != 0,
+        mail_rights: MailRights {
+            add: row.get("can_add_mail")?,
+            remove: row.get("can_remove_mail")?,
+            mark_read: row.get("can_mark_read")?,
+            set_keywords: row.get("can_set_keywords")?,
+        },
     })
 }
 
@@ -102,33 +111,21 @@ pub fn upsert_discovered(
     permissions: FolderPermissions,
 ) -> Result<i64> {
     conn.execute(
-        "INSERT INTO folders (account_id, path, delimiter, role, detected_role, selectable,
-                              can_create_children, can_rename, can_delete)
-         VALUES (?1,?2,?3,?4,?4,?5,?6,?7,?8)
+        "INSERT INTO folders (account_id, path, delimiter, role, detected_role, selectable)
+         VALUES (?1,?2,?3,?4,?4,?5)
          ON CONFLICT(account_id, path)
          DO UPDATE SET delimiter = excluded.delimiter, role = excluded.role,
                        detected_role = excluded.detected_role,
-                       selectable = excluded.selectable,
-                       can_create_children = excluded.can_create_children,
-                       can_rename = excluded.can_rename,
-                       can_delete = excluded.can_delete, jmap_id = NULL,
+                       selectable = excluded.selectable, jmap_id = NULL,
                        missing_on_server = 0",
-        params![
-            account_id,
-            path,
-            delimiter,
-            role,
-            selectable,
-            permissions.can_create_children,
-            permissions.can_rename,
-            permissions.can_delete,
-        ],
+        params![account_id, path, delimiter, role, selectable],
     )?;
     let id: i64 = conn.query_row(
         "SELECT id FROM folders WHERE account_id = ?1 AND path = ?2",
         params![account_id, path],
         |r| r.get(0),
     )?;
+    set_permissions(conn, id, permissions)?;
     Ok(id)
 }
 
@@ -142,7 +139,9 @@ pub fn list(conn: &Connection, account_id: Option<i64>) -> Result<Vec<Folder>> {
                 f.backfill_done AS backfill_done, f.jmap_id AS jmap_id,
                 f.selectable AS selectable,
                 f.can_create_children AS can_create_children,
-                f.can_rename AS can_rename, f.can_delete AS can_delete
+                f.can_rename AS can_rename, f.can_delete AS can_delete,
+                f.can_add_mail AS can_add_mail, f.can_remove_mail AS can_remove_mail,
+                f.can_mark_read AS can_mark_read, f.can_set_keywords AS can_set_keywords
          FROM folders f
          JOIN accounts a ON a.id = f.account_id
          WHERE (?1 IS NULL OR f.account_id = ?1) AND f.missing_on_server = 0
@@ -178,7 +177,8 @@ pub fn list_info(conn: &Connection, account_id: Option<i64>) -> Result<Vec<Folde
                     MailProtocol::Jmap
                     | MailProtocol::Pop3
                     | MailProtocol::Local
-                    | MailProtocol::Exchange,
+                    | MailProtocol::Exchange
+                    | MailProtocol::Graph,
                 )
                 | None => f.path.clone(),
             },
@@ -190,6 +190,7 @@ pub fn list_info(conn: &Connection, account_id: Option<i64>) -> Result<Vec<Folde
             can_create_children: f.can_create_children,
             can_rename: f.can_rename,
             can_delete: f.can_delete,
+            mail_rights: f.mail_rights,
         })
         .collect())
 }
@@ -316,7 +317,8 @@ pub fn syncs(folder: &Folder, unsynced: &BTreeSet<String>) -> bool {
 }
 
 /// The folders of `account_id` this device leaves out of its sync, which
-/// `unsynced` names by their paths (#253).
+/// `unsynced` names by their paths (#253). One that holds no mail, or none
+/// the user may read, has nothing to leave out.
 pub fn left_out(
     conn: &Connection,
     account_id: i64,
@@ -327,7 +329,7 @@ pub fn left_out(
     }
     Ok(list(conn, Some(account_id))?
         .into_iter()
-        .filter(|folder| !syncs(folder, unsynced))
+        .filter(|folder| folder.selectable && !syncs(folder, unsynced))
         .collect())
 }
 
@@ -545,7 +547,8 @@ pub fn get(conn: &Connection, id: i64) -> Result<Option<Folder>> {
     let mut stmt = conn.prepare(
         "SELECT id, account_id, parent_id, path, delimiter, role, uidvalidity, uidnext,
                 highestmodseq, last_seen_uid, backfill_cursor, backfill_done, jmap_id, selectable,
-                can_create_children, can_rename, can_delete
+                can_create_children, can_rename, can_delete,
+                can_add_mail, can_remove_mail, can_mark_read, can_set_keywords
          FROM folders WHERE id = ?1",
     )?;
     Ok(stmt.query_row(params![id], from_row).optional()?)
@@ -609,7 +612,23 @@ pub fn detected_roles(conn: &Connection, account_id: i64) -> Result<HashMap<i64,
 
 /// The account's folder for a purpose, among those `list` shows.
 pub fn by_role(conn: &Connection, account_id: i64, role: &str) -> Result<Option<Folder>> {
-    let mut stmt = conn.prepare(
+    with_role(conn, account_id, role, "f.selectable = 1")
+}
+
+/// The folder with `role` to move mail to. A JMAP mailbox may take the user's
+/// mail and not show it (RFC 8621 section 2, `mayAddItems`).
+pub fn destination(conn: &Connection, account_id: i64, role: &str) -> Result<Option<Folder>> {
+    let takes_mail = "(f.selectable = 1 OR f.jmap_id IS NOT NULL AND f.can_add_mail = 1)";
+    with_role(conn, account_id, role, takes_mail)
+}
+
+fn with_role(
+    conn: &Connection,
+    account_id: i64,
+    role: &str,
+    condition: &str,
+) -> Result<Option<Folder>> {
+    let mut stmt = conn.prepare(&format!(
         "SELECT f.id AS id, f.account_id AS account_id, f.parent_id AS parent_id,
                 f.path AS path, f.delimiter AS delimiter, f.role AS role,
                 f.uidvalidity AS uidvalidity, f.uidnext AS uidnext,
@@ -617,15 +636,17 @@ pub fn by_role(conn: &Connection, account_id: i64, role: &str) -> Result<Option<
                 f.backfill_cursor AS backfill_cursor, f.backfill_done AS backfill_done,
                 f.jmap_id AS jmap_id, f.selectable AS selectable,
                 f.can_create_children AS can_create_children,
-                f.can_rename AS can_rename, f.can_delete AS can_delete
+                f.can_rename AS can_rename, f.can_delete AS can_delete,
+                f.can_add_mail AS can_add_mail, f.can_remove_mail AS can_remove_mail,
+                f.can_mark_read AS can_mark_read, f.can_set_keywords AS can_set_keywords
          FROM folders f
          JOIN accounts a ON a.id = f.account_id
-         WHERE f.account_id = ?1 AND f.role = ?2 AND f.selectable = 1
+         WHERE f.account_id = ?1 AND f.role = ?2 AND {condition}
            AND f.missing_on_server = 0
            AND (a.mail_protocol = 'jmap') = (f.jmap_id IS NOT NULL)
          ORDER BY f.id
-         LIMIT 1",
-    )?;
+         LIMIT 1"
+    ))?;
     Ok(stmt
         .query_row(params![account_id, role], from_row)
         .optional()?)
@@ -635,7 +656,8 @@ pub fn by_jmap_role(conn: &Connection, account_id: i64, role: &str) -> Result<Op
     let mut stmt = conn.prepare(
         "SELECT id, account_id, parent_id, path, delimiter, role, uidvalidity, uidnext,
                 highestmodseq, last_seen_uid, backfill_cursor, backfill_done, jmap_id, selectable,
-                can_create_children, can_rename, can_delete
+                can_create_children, can_rename, can_delete,
+                can_add_mail, can_remove_mail, can_mark_read, can_set_keywords
          FROM folders
          WHERE account_id=?1 AND role=?2 AND jmap_id IS NOT NULL AND selectable = 1
          LIMIT 1",
@@ -649,7 +671,8 @@ pub fn by_jmap_id(conn: &Connection, account_id: i64, jmap_id: &str) -> Result<O
     let mut stmt = conn.prepare(
         "SELECT id, account_id, parent_id, path, delimiter, role, uidvalidity, uidnext,
                 highestmodseq, last_seen_uid, backfill_cursor, backfill_done, jmap_id, selectable,
-                can_create_children, can_rename, can_delete
+                can_create_children, can_rename, can_delete,
+                can_add_mail, can_remove_mail, can_mark_read, can_set_keywords
          FROM folders WHERE account_id = ?1 AND jmap_id = ?2 LIMIT 1",
     )?;
     Ok(stmt
@@ -672,14 +695,34 @@ pub fn set_permissions(
 ) -> Result<()> {
     conn.execute(
         "UPDATE folders
-         SET can_create_children=?2, can_rename=?3, can_delete=?4
+         SET can_create_children=?2, can_rename=?3, can_delete=?4,
+             can_add_mail=?5, can_remove_mail=?6, can_mark_read=?7, can_set_keywords=?8
          WHERE id=?1",
         params![
             folder_id,
             permissions.can_create_children,
             permissions.can_rename,
             permissions.can_delete,
+            permissions.mail.add,
+            permissions.mail.remove,
+            permissions.mail.mark_read,
+            permissions.mail.set_keywords,
         ],
+    )?;
+    Ok(())
+}
+
+/// What a folder is once its account's JMAP server no longer lists it: its
+/// mail is only here, where everything can be done with it.
+pub(crate) const OFF_SERVER: &str = "jmap_id = NULL, can_add_mail = 1, can_remove_mail = 1,
+     can_mark_read = 1, can_set_keywords = 1";
+
+/// Keep a folder whose mail the user may not read for the folders in it, as
+/// a mailbox that holds no mail is.
+pub fn keep_as_container(conn: &Connection, folder_id: i64) -> Result<()> {
+    conn.execute(
+        "UPDATE folders SET selectable = 0 WHERE id = ?1",
+        params![folder_id],
     )?;
     Ok(())
 }
@@ -828,6 +871,7 @@ pub fn mark_missing_on_server(
         .collect::<Vec<_>>();
     drop(stmt);
     for folder_id in missing {
+        super::actions::end_empty_trash_for_lost_folder(conn, folder_id)?;
         conn.execute(
             "UPDATE pending_actions SET state = 'cancelled', finished_at = ?2,
                last_error = 'the folder is no longer on the server'
@@ -940,6 +984,7 @@ pub fn reset_uid_mappings(conn: &Connection, id: i64) -> Result<()> {
         |row| row.get(0),
     )?;
     super::messages::await_relink(conn, account_id, Some(id))?;
+    super::actions::forget_source_uids(conn, account_id, id)?;
     conn.execute(
         "DELETE FROM sync_failures WHERE folder_id = ?1 AND stage = 'header'",
         params![id],
@@ -1145,6 +1190,30 @@ mod tests {
                 .collect::<Vec<_>>(),
             vec![2]
         );
+    }
+
+    #[test]
+    fn what_a_folder_allows_is_as_last_listed() {
+        let conn = testutil::conn();
+        testutil::seed_account(&conn);
+        let rights = || get(&conn, 1).unwrap().unwrap().mail_rights;
+        assert_eq!(rights(), MailRights::ALL);
+        let mail = MailRights {
+            add: true,
+            remove: false,
+            mark_read: true,
+            set_keywords: false,
+        };
+        let listed = FolderPermissions {
+            mail,
+            ..FolderPermissions::FULL
+        };
+        set_permissions(&conn, 1, listed).unwrap();
+        assert_eq!(rights(), mail);
+        // As the account's new server has it.
+        let full = FolderPermissions::FULL;
+        upsert_discovered(&conn, 1, "INBOX", Some("/"), Some("inbox"), true, full).unwrap();
+        assert_eq!(rights(), MailRights::ALL);
     }
 
     #[test]
@@ -1451,8 +1520,15 @@ mod tests {
             )
             .unwrap()
         });
-        crate::db::repo::sync_failures::record_header(&conn, projects, 11, None, "bad header")
-            .unwrap();
+        crate::db::repo::sync_failures::record_header(
+            &conn,
+            projects,
+            11,
+            None,
+            "bad header",
+            None,
+        )
+        .unwrap();
 
         // The server spells INBOX its own way, and JMAP folders aren't IMAP's.
         let listed = HashSet::from(["Inbox".to_owned()]);
@@ -1831,6 +1907,17 @@ mod tests {
     }
 
     #[test]
+    fn a_folder_without_mail_to_read_has_none_to_leave_out() {
+        let conn = testutil::conn();
+        testutil::seed_account(&conn);
+        let lists = upsert(&conn, 1, "Lists", Some("/"), None).unwrap();
+        let unsynced = BTreeSet::from(["Lists".to_owned()]);
+        assert_eq!(left_out(&conn, 1, &unsynced).unwrap().len(), 1);
+        keep_as_container(&conn, lists).unwrap();
+        assert!(left_out(&conn, 1, &unsynced).unwrap().is_empty());
+    }
+
+    #[test]
     fn a_new_uidvalidity_unlinks_the_mail_that_came_from_the_server() {
         let conn = testutil::conn();
         testutil::seed_account(&conn);
@@ -1850,7 +1937,8 @@ mod tests {
             params![local],
         )
         .unwrap();
-        crate::db::repo::sync_failures::record_header(&conn, 1, 12, None, "bad header").unwrap();
+        crate::db::repo::sync_failures::record_header(&conn, 1, 12, None, "bad header", None)
+            .unwrap();
         crate::db::repo::sync_failures::record_content(&conn, received, None, "no body").unwrap();
 
         reset_uid_mappings(&conn, 1).unwrap();

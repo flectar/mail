@@ -1,4 +1,5 @@
 import { MailboxTitle } from "../models.slint";
+import { Icons } from "../look.slint";
 
 export struct TabRow {
     id: int,
@@ -64,6 +65,9 @@ export global TabsUi {
     in-out property <length> list-restore: -1px;
     in-out property <string> list-restore-view;
     in-out property <int> list-restore-request;
+    // Counts the mail lists that took the place of another one, which each
+    // start at their top.
+    in-out property <int> list-replaced;
     // Re-apply the active tab once local mail storage is ready.
     callback restore-active();
     // Forget every tab and its saved state, leaving one Inbox tab.
@@ -85,14 +89,14 @@ export component WorkspaceIcon inherits Image {
     in property <string> workspace;
     in property <bool> filled;
     source: root.workspace == "calendar"
-            ? (root.filled ? @image-url("../icons/lucide/filled/calendar.svg") : @image-url("../icons/lucide/outline/calendar.svg"))
+            ? (root.filled ? Icons.calendar-filled : Icons.calendar)
         : root.workspace == "files"
-            ? (root.filled ? @image-url("../icons/lucide/filled/files.svg") : @image-url("../icons/lucide/outline/files.svg"))
+            ? (root.filled ? Icons.files-filled : Icons.files)
         : root.workspace == "contacts"
-            ? (root.filled ? @image-url("../icons/lucide/filled/contacts.svg") : @image-url("../icons/lucide/outline/contacts.svg"))
+            ? (root.filled ? Icons.contacts-filled : Icons.contacts)
         : root.workspace == "settings"
-            ? (root.filled ? @image-url("../icons/lucide/filled/gear.svg") : @image-url("../icons/lucide/outline/gear.svg"))
-        : (root.filled ? @image-url("../icons/lucide/filled/mail.svg") : @image-url("../icons/lucide/outline/mail.svg"));
+            ? (root.filled ? Icons.gear-filled : Icons.gear)
+        : (root.filled ? Icons.mail-filled : Icons.mail);
     image-fit: contain;
     accessible-role: none;
 }

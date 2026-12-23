@@ -4,6 +4,7 @@ import { IconButton, Switch } from "controls.slint";
 import { CopyableDiagnostic } from "copyable-diagnostic.slint";
 import { TypeScale } from "../typography.slint";
 import { AppTheme, LayoutMetrics } from "../design-system.slint";
+import { Icons } from "../look.slint";
 
 // Change or remove one connection. Google and Microsoft calendars sign in
 // with the account, so they reconnect through it instead of being edited.
@@ -16,7 +17,7 @@ component ConnectionActions inherits HorizontalLayout {
 
     spacing: 2px;
     if root.provider : IconButton {
-        icon: @image-url("../icons/lucide/outline/sign-in.svg");
+        icon: Icons.sign-in;
         icon-color: AppTheme.secondary;
         ghost: true;
         hover-background: AppTheme.muted-control-bg;
@@ -25,7 +26,7 @@ component ConnectionActions inherits HorizontalLayout {
         clicked => { root.reconnect(); }
     }
     if !root.provider : IconButton {
-        icon: @image-url("../icons/lucide/outline/pencil.svg");
+        icon: Icons.pencil;
         icon-color: AppTheme.secondary;
         ghost: true;
         hover-background: AppTheme.muted-control-bg;
@@ -33,7 +34,7 @@ component ConnectionActions inherits HorizontalLayout {
         clicked => { root.edit(); }
     }
     IconButton {
-        icon: @image-url("../icons/lucide/outline/trash.svg");
+        icon: Icons.trash;
         icon-color: AppTheme.destructive;
         ghost: true;
         hover-background: AppTheme.destructive.with-alpha(0.12);
@@ -44,7 +45,10 @@ component ConnectionActions inherits HorizontalLayout {
 
 // One calendar server in an account card: what it syncs, whether it syncs
 // now, and why not. Phones give the explanation and the actions rows of
-// their own, so the name keeps its width.
+// their own, so the name keeps its width. A CalDAV server syncing what the
+// account's JMAP server offers can hand its calendars over to it, and that
+// server's calendars open for the user to manage. An Exchange account's
+// calendars are those of its mailbox.
 component CalendarConnectionItem inherits Rectangle {
     in property <CalendarConnectionRow> connection;
     in property <bool> compact;
@@ -56,24 +60,34 @@ component CalendarConnectionItem inherits Rectangle {
     callback reconnect();
     callback remove();
     callback toggled(bool);
+    callback use-jmap();
+    callback manage();
 
-    private property <bool> provider: root.connection.kind != "generic";
+    private property <bool> provider: root.connection.kind == "google" || root.connection.kind == "microsoft";
+    // A JMAP account's server offers its calendars with its mail, and an
+    // Exchange account's mailbox has them, so they can be paused but not
+    // edited or removed.
+    private property <bool> jmap: root.connection.kind == "jmap";
+    private property <bool> exchange: root.connection.kind == "exchange";
+    private property <bool> with-mail: root.jmap || root.exchange;
     // A CalDAV server syncing one calendar is known by that calendar.
-    private property <bool> named: !root.provider && root.connection.calendar-count == 1 && root.connection.calendar-name != "";
+    private property <bool> named: root.connection.kind == "generic" && root.connection.calendar-count == 1 && root.connection.calendar-name != "";
     private property <string> title: root.connection.kind == "google" ? @tr("Google Calendar")
         : root.connection.kind == "microsoft" ? @tr("Outlook calendar")
         : root.named ? root.connection.calendar-name
         : root.connection.host;
     private property <string> count: @tr("One calendar" | "{n} calendars" % root.connection.calendar-count);
     private property <string> detail: root.provider ? root.count
+        : root.jmap ? root.count + " · " + @tr("JMAP")
+        : root.exchange ? root.count + " · " + @tr("Exchange")
         : (root.named ? root.connection.host : root.count)
             + (root.connection.username != "" ? " · " + root.connection.username : "");
     private property <string> state: !root.connection.enabled ? @tr("Paused")
         : root.connection.error == "needs_reauth"
-            ? (root.provider ? @tr("Sign-in required") : @tr("The server did not accept the username or app password."))
+            ? (root.provider || root.with-mail ? @tr("Sign-in required") : @tr("The server did not accept the username or app password."))
         : root.connection.error == "offline" ? @tr("Offline · retrying automatically")
         : "";
-    private property <color> state-color: root.connection.enabled && root.connection.error == "needs_reauth" ? AppTheme.destructive : root.description-color;
+    private property <color> state-color: root.connection.enabled && root.connection.error == "needs_reauth" ? AppTheme.destructive-text : root.description-color;
     // A server error has no explanation of its own; it is shown as is.
     private property <bool> diagnostic: root.state == "" && root.connection.error != "";
     // The icon column and its gap: phone rows below the name line up with it.
@@ -108,7 +122,7 @@ component CalendarConnectionItem inherits Rectangle {
                     height: 18px;
                     source: root.connection.kind == "google" ? @image-url("../icons/brand/gmail.svg")
                         : root.connection.kind == "microsoft" ? @image-url("../icons/brand/outlook.svg")
-                        : @image-url("../icons/lucide/outline/calendar.svg");
+                        : Icons.calendar;
                     colorize: root.provider ? transparent : AppTheme.accent;
                     image-fit: contain;
                     accessible-role: none;
@@ -145,7 +159,7 @@ component CalendarConnectionItem inherits Rectangle {
                 }
                 if !root.compact && root.diagnostic : CopyableDiagnostic {
                     text: @tr("Calendar sync error: {}", root.connection.error);
-                    text-color: AppTheme.destructive;
+                    text-color: AppTheme.destructive-text;
                     font-size: TypeScale.caption;
                 }
             }
@@ -153,7 +167,19 @@ component CalendarConnectionItem inherits Rectangle {
             HorizontalLayout {
                 spacing: 2px;
                 cross-axis-alignment: center;
-                if !root.compact : ConnectionActions {
+                if !root.compact && root.connection.switches-to-jmap : Button {
+                    width: max(64px, self.content-width);
+                    height: LayoutMetrics.medium-control-height;
+                    text: @tr("Switch to JMAP");
+                    clicked => { root.use-jmap(); }
+                }
+                if !root.compact && root.jmap : Button {
+                    width: max(64px, self.content-width);
+                    height: LayoutMetrics.medium-control-height;
+                    text: @tr("Calendars");
+                    clicked => { root.manage(); }
+                }
+                if !root.compact && !root.with-mail : ConnectionActions {
                     provider: root.provider;
                     provider-actions-enabled: root.provider-actions-enabled;
                     edit => { root.edit(); }
@@ -188,18 +214,39 @@ component CalendarConnectionItem inherits Rectangle {
             padding-left: root.text-inset;
             CopyableDiagnostic {
                 text: @tr("Calendar sync error: {}", root.connection.error);
-                text-color: AppTheme.destructive;
+                text-color: AppTheme.destructive-text;
                 font-size: TypeScale.caption;
             }
         }
-        if root.compact : HorizontalLayout {
-            alignment: end;
+        if root.compact && !root.with-mail : HorizontalLayout {
+            // The switch lines up with the texts, apart from the icons.
+            padding-top: root.connection.switches-to-jmap ? 8px : 0px;
+            padding-left: root.connection.switches-to-jmap ? root.text-inset : 0px;
+            alignment: root.connection.switches-to-jmap ? space-between : end;
+            if root.connection.switches-to-jmap : Button {
+                width: max(64px, self.content-width);
+                height: LayoutMetrics.touch-target;
+                text: @tr("Switch to JMAP");
+                clicked => { root.use-jmap(); }
+            }
             ConnectionActions {
                 provider: root.provider;
                 provider-actions-enabled: root.provider-actions-enabled;
                 edit => { root.edit(); }
                 reconnect => { root.reconnect(); }
                 remove => { root.remove(); }
+            }
+        }
+        // As the switch to JMAP lines up on a CalDAV server's row.
+        if root.compact && root.jmap : HorizontalLayout {
+            padding-top: 8px;
+            padding-left: root.text-inset;
+            alignment: start;
+            Button {
+                width: max(64px, self.content-width);
+                height: LayoutMetrics.touch-target;
+                text: @tr("Calendars");
+                clicked => { root.manage(); }
             }
         }
     }
@@ -223,6 +270,9 @@ export component AccountCalendars inherits VerticalLayout {
     callback edit(CalendarConnectionRow);
     callback remove(CalendarConnectionRow);
     callback set-enabled(int, bool);
+    callback use-jmap();
+    // Open the calendars of the account's JMAP server.
+    callback manage-calendars();
 
     // A shared mailbox opens for mail only: its Outlook calendar would be
     // the calendar of the account it opens with.
@@ -284,7 +334,7 @@ export component AccountCalendars inherits VerticalLayout {
 
     if root.account.provider-calendar-error != "" && root.can-connect-provider : CopyableDiagnostic {
         text: @tr("Could not connect calendar: {}", root.account.provider-calendar-error);
-        text-color: AppTheme.destructive;
+        text-color: AppTheme.destructive-text;
         font-size: TypeScale.caption;
     }
 
@@ -299,6 +349,8 @@ export component AccountCalendars inherits VerticalLayout {
         reconnect => { root.connect-provider(); }
         remove => { root.remove(connection); }
         toggled(enabled) => { root.set-enabled(connection.id, enabled); }
+        use-jmap => { root.use-jmap(); }
+        manage => { root.manage-calendars(); }
     }
 
     if root.compact && root.can-connect-provider : Button {

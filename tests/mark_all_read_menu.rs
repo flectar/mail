@@ -12,6 +12,7 @@ use std::{ops::ControlFlow, rc::Rc};
 
 slint::slint! {
     #[edition = "1.19"]
+    #[library_path(look) = "ui/looks/flectar"]
     import { SidebarItem } from "../ui/components/sidebar-controls.slint";
 
     export component MarkAllHarness inherits Window {

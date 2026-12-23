@@ -19,7 +19,7 @@ pub(crate) const UI_LANGUAGES: [&str; 14] = [
 /// moves to [`UI_LANGUAGES`] once Weblate has it nearly complete. A code can
 /// be listed before Weblate's pull request brings its catalog.
 #[cfg(test)]
-const CATALOGS_IN_PROGRESS: [&str; 2] = ["pt", "zh_Hant"];
+const CATALOGS_IN_PROGRESS: [&str; 3] = ["ar", "pt", "zh_Hant"];
 
 /// A stored or synced preference as one of [`UI_LANGUAGES`], or "system".
 pub(crate) fn normalized_language_preference(language: &str) -> &'static str {
@@ -206,6 +206,59 @@ mod tests {
                 "{code} is both offered and in progress"
             );
         }
+    }
+
+    /// The App Store lists the languages the iOS app declares, and iOS shows
+    /// its own parts of the app in them.
+    #[test]
+    fn ios_declares_every_ui_language() {
+        let project = std::fs::read_to_string(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("platform/ios/project.yml"),
+        )
+        .unwrap();
+        let declared: Vec<&str> = project
+            .lines()
+            .find_map(|line| line.trim().strip_prefix("CFBundleLocalizations:"))
+            .expect("platform/ios/project.yml declares CFBundleLocalizations")
+            .trim()
+            .trim_start_matches('[')
+            .trim_end_matches(']')
+            .split(',')
+            .map(str::trim)
+            .collect();
+        let languages: Vec<String> = UI_LANGUAGES
+            .iter()
+            .map(|code| code.replace('_', "-"))
+            .collect();
+        assert_eq!(
+            declared, languages,
+            "CFBundleLocalizations in platform/ios/project.yml and platform/ios/Info.plist should list UI_LANGUAGES"
+        );
+    }
+
+    /// macOS shows its own parts of the app, such as the About window and
+    /// Services, in the languages the bundle declares, and offers them for
+    /// the app in System Settings.
+    #[test]
+    fn macos_declares_every_ui_language() {
+        let plist = std::fs::read_to_string(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("platform/macos/Info.plist.in"),
+        )
+        .unwrap();
+        let declared: Vec<&str> = plist
+            .split_once("<key>CFBundleLocalizations</key>")
+            .and_then(|(_, rest)| rest.split_once("</array>"))
+            .expect("platform/macos/Info.plist.in declares CFBundleLocalizations")
+            .0
+            .split("<string>")
+            .skip(1)
+            .filter_map(|entry| Some(entry.split_once("</string>")?.0))
+            .collect();
+        let languages: Vec<String> = UI_LANGUAGES
+            .iter()
+            .map(|code| code.replace('_', "-"))
+            .collect();
+        assert_eq!(declared, languages);
     }
 
     #[test]

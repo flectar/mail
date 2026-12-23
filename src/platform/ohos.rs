@@ -2,11 +2,13 @@
 //! XComponent Slint backend live in that host tree; this module only holds
 //! what the shared application needs at runtime.
 
+use super::bundled_spelling::{BUNDLED, BundledSpelling, STAMP};
+use crate::spelling::Checker;
 use flectar_mail_core::models::AppIcon;
 use std::{
     path::PathBuf,
     sync::{
-        OnceLock,
+        Arc, OnceLock,
         atomic::{AtomicBool, Ordering},
     },
 };
@@ -42,17 +44,96 @@ pub(crate) fn connection_metered() -> Option<bool> {
     METERED.get().map(|read| read())
 }
 
-/// The native window is the app while the page is showing; account changes
-/// that request notification permission come from that foreground session.
-pub(crate) fn app_is_active() -> bool {
-    true
+/// Whether the app is in front of the user, as the page reports it from the
+/// ability and window lifecycle.
+static ACTIVE: AtomicBool = AtomicBool::new(false);
+
+/// The app came to the front (`true`) or went behind another app. Account
+/// changes that request notification permission come from the foreground
+/// session, and returning forgets the mail the user has now seen.
+pub fn set_app_active(active: bool) {
+    ACTIVE.store(active, Ordering::Relaxed);
+    if active {
+        crate::motion::system_changed();
+        #[cfg(background_checks)]
+        {
+            crate::notifications::app_became_active();
+            let _ = slint::invoke_from_event_loop(crate::notifications::ui::came_to_front);
+        }
+    } else {
+        #[cfg(background_checks)]
+        crate::notifications::app_left_the_front();
+    }
 }
 
-/// OpenHarmony has no spell checker for apps.
-pub(crate) const CHECKS_SPELLING: bool = false;
+/// Whether the app is in front of the user.
+pub(crate) fn app_is_active() -> bool {
+    ACTIVE.load(Ordering::Relaxed)
+}
 
-pub(crate) fn spell_checker() -> Option<std::sync::Arc<dyn crate::spelling::Checker>> {
-    None
+/// Whether the app may check for new mail in the background. The host
+/// schedules the check through WorkScheduler; the user can turn it off in
+/// Settings, which the shared dispatcher reports through
+/// `checks_wanted`.
+#[cfg(background_checks)]
+pub(crate) fn background_refresh() -> super::BackgroundRefresh {
+    super::BackgroundRefresh::On
+}
+
+#[cfg(background_checks)]
+pub(crate) fn open_app_settings() {}
+
+/// Keep the mail store open for a button's action to reach the server, as
+/// Android does with its background engine.
+#[cfg(background_engine)]
+pub(crate) fn stay_awake() -> crate::notifications::engine::Hold {
+    crate::notifications::engine::hold()
+}
+
+/// OpenHarmony has no spell checker for apps, so the app checks with the
+/// Hunspell dictionary it bundles (`super::bundled_spelling`).
+pub(crate) const CHECKS_SPELLING: bool = true;
+
+/// Where the bundled dictionaries are unpacked and indexed, and where the
+/// words the user adds are kept.
+static SPELLING_DIRS: OnceLock<(PathBuf, PathBuf)> = OnceLock::new();
+
+/// Supply the cache directory for the bundled dictionaries and their indexes,
+/// and the data directory for the words the user adds, before the
+/// application starts. Nothing is written there until a message is checked.
+pub fn configure_spelling(cache_dir: PathBuf, personal_dir: PathBuf) {
+    let _ = SPELLING_DIRS.set((cache_dir, personal_dir));
+}
+
+/// The directories for spelling. Tests configure none, so they get a fixed
+/// one, which later runs reuse.
+fn spelling_dirs() -> Option<(PathBuf, PathBuf)> {
+    SPELLING_DIRS.get().cloned().or_else(|| {
+        cfg!(test).then(|| {
+            let dir = std::env::temp_dir().join("flectar-mail-spelling-test");
+            (dir.join("cache"), dir.join("data"))
+        })
+    })
+}
+
+/// The checker for the bundled dictionaries, which touches nothing on disk
+/// until a message is checked.
+pub(crate) fn spell_checker() -> Option<Arc<dyn Checker>> {
+    static CHECKER: OnceLock<Arc<dyn Checker>> = OnceLock::new();
+    if let Some(checker) = CHECKER.get() {
+        return Some(Arc::clone(checker));
+    }
+    let Some((cache_dir, personal_dir)) = spelling_dirs() else {
+        tracing::warn!("spelling: the host configured no directories for the dictionaries");
+        return None;
+    };
+    let checker: Arc<dyn Checker> = Arc::new(BundledSpelling::new(
+        BUNDLED,
+        STAMP,
+        cache_dir,
+        personal_dir,
+    ));
+    Some(Arc::clone(CHECKER.get_or_init(|| checker)))
 }
 
 /// Supply the application's native library directory (the hap's `libs/<abi>`,
@@ -114,12 +195,28 @@ pub(crate) fn lower_current_thread_priority() {
 /// Preview lifecycle is owned by the ArkTS shell.
 pub(crate) fn install_preview_lifecycle() {}
 
-/// Switching the home screen icon is a system API on OpenHarmony
-/// (`bundleManager.enableDynamicIcon`), so Settings does not offer the choice.
-pub(crate) const SWITCHES_APP_ICON: bool = false;
+type AppIconSink = Box<dyn Fn(AppIcon) + Send + Sync>;
 
-/// Only the default icon reaches here; see [`SWITCHES_APP_ICON`].
-pub(crate) fn show_app_icon(_icon: AppIcon) {}
+static APP_ICON_SINK: OnceLock<AppIconSink> = OnceLock::new();
+
+/// Supply the host's app icon switch, before the application starts. The
+/// host maps each icon to the alternate icon declared in app.json5
+/// (`bundleManager.setAlternateIcon`), which apps may switch to from API 26,
+/// so it supplies one only there.
+pub fn configure_app_icon(sink: impl Fn(AppIcon) + Send + Sync + 'static) {
+    let _ = APP_ICON_SINK.set(Box::new(sink));
+}
+
+/// Settings offers the choice where the host supplied its switch.
+pub(crate) fn switches_app_icon() -> bool {
+    APP_ICON_SINK.get().is_some()
+}
+
+pub(crate) fn show_app_icon(icon: AppIcon) {
+    if let Some(sink) = APP_ICON_SINK.get() {
+        sink(icon);
+    }
+}
 
 static EMAIL_FONTS: OnceLock<super::EmailFonts> = OnceLock::new();
 
@@ -132,6 +229,30 @@ pub fn configure_email_fonts(fonts: super::EmailFonts) {
 
 pub(crate) fn email_fonts() -> Option<&'static super::EmailFonts> {
     EMAIL_FONTS.get()
+}
+
+/// Only the iOS app brings a Chinese font.
+pub(crate) fn bundled_chinese_font() -> Option<PathBuf> {
+    None
+}
+
+/// The composer reads the fonts in the directory `email_fonts` names.
+pub(crate) fn composer_fonts() -> Option<&'static super::ComposerFonts> {
+    None
+}
+
+/// Whether this form factor offers the system's installed fonts by name. The
+/// 2in1 desktop lists them; the host sets this before the application starts.
+static LISTS_INSTALLED_FONTS: AtomicBool = AtomicBool::new(false);
+
+/// Say whether this device lists its installed fonts (2in1), before the
+/// application starts.
+pub fn configure_installed_fonts(offered: bool) {
+    LISTS_INSTALLED_FONTS.store(offered, Ordering::Relaxed);
+}
+
+pub(crate) fn lists_installed_fonts() -> bool {
+    LISTS_INSTALLED_FONTS.load(Ordering::Relaxed)
 }
 
 /// Google sign-in here names its OAuth client by client ID, whatever key
@@ -198,6 +319,20 @@ pub(crate) fn device_description() -> flectar_mail_core::device_sync::DeviceDesc
     }
 }
 
+/// Whether the host offers AI agents on this device.
+static SERVES_AGENTS: AtomicBool = AtomicBool::new(false);
+
+/// Offer AI agents on this device, before the application starts. The app
+/// answers them only while it runs in the foreground, so the host offers
+/// them where an agent's app can work beside it. Off until the host says.
+pub fn configure_agents(offered: bool) {
+    SERVES_AGENTS.store(offered, Ordering::Relaxed);
+}
+
+pub(crate) fn serves_agents() -> bool {
+    SERVES_AGENTS.load(Ordering::Relaxed)
+}
+
 /// The animation reduction setting, as the page last reported it.
 static REDUCE_MOTION: AtomicBool = AtomicBool::new(false);
 
@@ -214,3 +349,9 @@ pub(crate) fn reduce_motion() -> bool {
 
 /// Changes arrive through `set_reduce_motion`.
 pub(crate) fn watch_reduce_motion() {}
+
+/// The host draws nothing in the window that is light or dark as the app is.
+pub(crate) fn appearance_changed(_app: &crate::AppWindow) {}
+
+/// The system has a Back of its own, which takes the swipes from its edges.
+pub(crate) fn watch_edge_swipes(_app: &crate::AppWindow) {}

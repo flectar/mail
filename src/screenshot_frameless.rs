@@ -7,7 +7,7 @@
 //! follow the shipping layout. The message body is rendered by the reader for
 //! each theme and window size. macOS keeps AppKit's native traffic lights,
 //! which an offscreen renderer cannot draw; `screenshot_traffic_lights` paints
-//! them at macOS 26's size and spacing, where the application moves them to.
+//! them where macOS 26 has them.
 use super::*;
 use screenshot_fixture::ScreenshotWindow;
 
@@ -15,9 +15,8 @@ const SCALE: f32 = 2.0;
 const WIDTH: u32 = 1320;
 const HEIGHT: u32 = 800;
 
-/// Paint the lights where the application places the native buttons, using
-/// the macOS 26 metrics `WindowChrome` defaults to.
-fn paint_traffic_lights(app: &AppWindow, image: &mut image::RgbImage) {
+/// Paint the lights where macOS 26 has them, which `WindowChrome` defaults to.
+pub(super) fn paint_traffic_lights(app: &AppWindow, image: &mut image::RgbImage) {
     let chrome = app.global::<WindowChrome>();
     screenshot_traffic_lights::paint(
         image,
@@ -42,35 +41,6 @@ fn frameless_screenshots() {
 
     let screen = ScreenshotWindow::new(SCALE);
     let app = &screen.app;
-
-    let subject = |index: usize| {
-        app.get_emails()
-            .row_data(index)
-            .map(|row| row.subject)
-            .unwrap_or_default()
-    };
-    app.global::<TabsUi>()
-        .set_rows(ModelRc::new(VecModel::from(vec![
-            TabRow {
-                id: 1,
-                workspace: "mail".into(),
-                active: true,
-                ..Default::default()
-            },
-            TabRow {
-                id: 2,
-                workspace: "mail".into(),
-                title: subject(1),
-                active: false,
-                ..Default::default()
-            },
-            TabRow {
-                id: 3,
-                workspace: "calendar".into(),
-                active: false,
-                ..Default::default()
-            },
-        ])));
 
     let draw = |name: &str, width: u32, height: u32| {
         // Lay out at this size first so the body matches the reader's width

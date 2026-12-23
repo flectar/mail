@@ -1,0 +1,160 @@
+[
+  {
+    "@type": "Event",
+    "alerts": {
+      "3af6b697-4790-5f6e-866c-51e13862013a": {
+        "@type": "Alert",
+        "trigger": {
+          "@type": "OffsetTrigger",
+          "offset": "-PT15M"
+        }
+      },
+      "b35b770b-e2c3-50b8-b129-4871ce3b4db2": {
+        "@type": "Alert",
+        "acknowledged": "2026-12-07T11:05:00Z",
+        "trigger": {
+          "@type": "OffsetTrigger",
+          "offset": "PT0S",
+          "relativeTo": "end"
+        }
+      }
+    },
+    "calendarIds": {
+      "Default": true
+    },
+    "color": "teal",
+    "created": "2026-12-10T08:00:00Z",
+    "description": "Plain text body\nsecond line",
+    "duration": "PT1H",
+    "freeBusyStatus": "free",
+    "id": "EM8F",
+    "isDraft": false,
+    "isOrigin": true,
+    "keywords": {
+      "Probe": true,
+      "Work": true
+    },
+    "links": {
+      "1c8b8975-2b91-5144-8c89-480667e54e51": {
+        "@type": "Link",
+        "href": "https://example.test/meeting",
+        "rel": "describedby"
+      },
+      "b8f8ae24-5279-5ab2-8534-a34306dd6bb7": {
+        "@type": "Link",
+        "contentType": "application/pdf",
+        "href": "https://example.test/agenda.pdf"
+      }
+    },
+    "locations": {
+      "e56905e5-04ec-59b4-84cc-c5bfd5503a33": {
+        "@type": "Location",
+        "name": "Room 4"
+      }
+    },
+    "organizerCalendarAddress": "mailto:user1@example.com",
+    "participants": {
+      "34639c81-b388-5924-aa98-21b91a8e5775": {
+        "@type": "Participant",
+        "calendarAddress": "mailto:user2@example.com",
+        "expectReply": true,
+        "name": "Bob Example",
+        "participationStatus": "needs-action",
+        "roles": {
+          "required": true
+        }
+      },
+      "d1385423-6824-50f0-a588-db61ec68e7d4": {
+        "@type": "Participant",
+        "calendarAddress": "mailto:user1@example.com",
+        "name": "Alice Example",
+        "participationStatus": "accepted",
+        "roles": {
+          "chair": true,
+          "owner": true
+        }
+      }
+    },
+    "priority": 5,
+    "privacy": "private",
+    "prodId": "-//Flectar probe//EN",
+    "recurrenceOverrides": {
+      "2026-12-14T10:00:00": {
+        "alerts": null,
+        "color": null,
+        "created": null,
+        "description": null,
+        "freeBusyStatus": null,
+        "keywords": null,
+        "links": null,
+        "locations": null,
+        "participants/34639c81-b388-5924-aa98-21b91a8e5775/expectReply": null,
+        "participants/34639c81-b388-5924-aa98-21b91a8e5775/participationStatus": "declined",
+        "priority": null,
+        "start": "2026-12-14T12:00:00",
+        "status": null,
+        "title": "Rich probe (moved)",
+        "virtualLocations": null
+      },
+      "2026-12-21T10:00:00": {
+        "excluded": true
+      }
+    },
+    "recurrenceRule": {
+      "@type": "RecurrenceRule",
+      "count": 5,
+      "frequency": "weekly"
+    },
+    "sequence": 2,
+    "start": "2026-12-07T10:00:00",
+    "status": "confirmed",
+    "timeZone": "Europe/Berlin",
+    "title": "Rich probe",
+    "uid": "rich-probe@flectar.test",
+    "updated": "2026-12-16T03:00:00Z",
+    "version": "2.0",
+    "virtualLocations": {
+      "cc5bff46-71b8-5cf7-b23d-98e61bf9e55c": {
+        "@type": "VirtualLocation",
+        "features": {
+          "video": true
+        },
+        "name": "Join",
+        "uri": "https://meet.example.test/abc"
+      }
+    }
+  },
+  {
+    "@type": "Event",
+    "calendarIds": {
+      "Default": true
+    },
+    "duration": "P2D",
+    "id": "EM8k",
+    "isDraft": false,
+    "isOrigin": true,
+    "prodId": "-//Flectar probe//EN",
+    "showWithoutTime": true,
+    "start": "2026-12-24T00:00:00",
+    "title": "All-day probe",
+    "uid": "allday-probe@flectar.test",
+    "updated": "2026-12-16T03:00:00Z",
+    "version": "2.0"
+  },
+  {
+    "@type": "Event",
+    "calendarIds": {
+      "Default": true
+    },
+    "duration": "PT45M",
+    "id": "EM9F",
+    "isDraft": false,
+    "isOrigin": true,
+    "prodId": "-//Flectar probe//EN",
+    "start": "2026-12-28T09:00:00",
+    "title": "Floating probe",
+    "uid": "floating-probe@flectar.test",
+    "updated": "2026-12-16T03:00:00Z",
+    "version": "2.0"
+  }
+]

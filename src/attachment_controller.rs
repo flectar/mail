@@ -1,7 +1,9 @@
 //! Mail attachment metadata and an independent dialog session. Files and Mail
 //! share bounded decoders/PDF workers; opening Mail never changes Files state.
 use crate::document_preview::{Preview, image_thumbnail, preview};
+use crate::file_kinds::{file_kind, media_essence, split_extension};
 use crate::reader_host::{ReaderKey, ReaderRef};
+use crate::ui_message::translated;
 use crate::{
     EmailReader, InboxState, ListAttachment, MailAttachment, MailAttachments, mail::MailMessage,
 };
@@ -202,15 +204,7 @@ fn file_name(attachment: &flectar_mail_core::models::AttachmentMeta) -> Cow<'_, 
 }
 
 fn media_type(attachment: &flectar_mail_core::models::AttachmentMeta) -> String {
-    attachment
-        .mime_type
-        .as_deref()
-        .unwrap_or("")
-        .split(';')
-        .next()
-        .unwrap_or("")
-        .trim()
-        .to_ascii_lowercase()
+    media_essence(attachment.mime_type.as_deref().unwrap_or(""))
 }
 
 fn previewable(name: &str, media: &str) -> bool {
@@ -218,149 +212,6 @@ fn previewable(name: &str, media: &str) -> bool {
         || media.starts_with("image/")
         || media.starts_with("text/")
         || matches!(media, "application/json" | "application/xml")
-}
-
-/// A name and its extension, such as "Report" and ".pdf". Only a short
-/// final suffix counts, so "version 1.2 final" has none.
-fn split_extension(name: &str) -> (&str, &str) {
-    match name.rfind('.') {
-        Some(dot)
-            if dot > 0
-                && (2..=6).contains(&(name.len() - dot))
-                && name[dot + 1..].chars().all(|c| c.is_ascii_alphanumeric()) =>
-        {
-            name.split_at(dot)
-        }
-        _ => (name, ""),
-    }
-}
-
-/// What a file is, by its type and otherwise its name: pdf, document,
-/// spreadsheet, presentation, image, video, audio, archive, code, calendar,
-/// message or file. It picks the file's icon.
-fn file_kind(name: &str, media: &str) -> &'static str {
-    let extension = split_extension(name)
-        .1
-        .trim_start_matches('.')
-        .to_ascii_lowercase();
-    let is = |types: &[&str], extensions: &[&str], families: &[&str]| {
-        types.contains(&media)
-            || families.iter().any(|family| media.starts_with(family))
-            || extensions.contains(&extension.as_str())
-    };
-    if is(&["application/pdf"], &["pdf"], &[]) {
-        "pdf"
-    } else if is(&["message/rfc822", "message/global"], &["eml"], &[]) {
-        "message"
-    } else if is(
-        &[],
-        &[
-            "png", "jpg", "jpeg", "gif", "webp", "heic", "heif", "bmp", "tif", "tiff", "svg",
-            "avif",
-        ],
-        &["image/"],
-    ) {
-        "image"
-    } else if is(
-        &[],
-        &[
-            "mp4", "mov", "m4v", "avi", "mkv", "webm", "wmv", "mpg", "mpeg", "3gp",
-        ],
-        &["video/"],
-    ) {
-        "video"
-    } else if is(
-        &[],
-        &[
-            "mp3", "wav", "m4a", "aac", "flac", "ogg", "oga", "opus", "wma", "aif", "aiff", "amr",
-        ],
-        &["audio/"],
-    ) {
-        "audio"
-    } else if is(
-        &["text/calendar", "application/ics"],
-        &["ics", "ical", "vcs"],
-        &[],
-    ) {
-        "calendar"
-    } else if is(
-        &[
-            "text/csv",
-            "text/tab-separated-values",
-            "application/vnd.ms-excel",
-            "application/vnd.oasis.opendocument.spreadsheet",
-            "application/vnd.apple.numbers",
-        ],
-        &[
-            "xls", "xlsx", "xlsm", "xlsb", "ods", "csv", "tsv", "numbers",
-        ],
-        &["application/vnd.openxmlformats-officedocument.spreadsheetml"],
-    ) {
-        "spreadsheet"
-    } else if is(
-        &[
-            "application/vnd.ms-powerpoint",
-            "application/vnd.oasis.opendocument.presentation",
-            "application/vnd.apple.keynote",
-        ],
-        &["ppt", "pptx", "pps", "ppsx", "odp", "key"],
-        &["application/vnd.openxmlformats-officedocument.presentationml"],
-    ) {
-        "presentation"
-    } else if is(
-        &[
-            "application/msword",
-            "application/rtf",
-            "text/rtf",
-            "text/plain",
-            "text/markdown",
-            "application/vnd.oasis.opendocument.text",
-            "application/vnd.apple.pages",
-            "application/epub+zip",
-        ],
-        &["doc", "docx", "odt", "rtf", "txt", "md", "pages", "epub"],
-        &["application/vnd.openxmlformats-officedocument.wordprocessingml"],
-    ) {
-        "document"
-    } else if is(
-        &[
-            "application/zip",
-            "application/x-zip-compressed",
-            "application/vnd.rar",
-            "application/x-rar-compressed",
-            "application/x-7z-compressed",
-            "application/x-tar",
-            "application/gzip",
-            "application/x-gzip",
-            "application/x-bzip2",
-            "application/x-xz",
-            "application/zstd",
-        ],
-        &["zip", "rar", "7z", "tar", "gz", "tgz", "bz2", "xz", "zst"],
-        &[],
-    ) {
-        "archive"
-    } else if is(
-        &[
-            "application/json",
-            "application/xml",
-            "text/xml",
-            "text/html",
-            "text/css",
-            "text/javascript",
-            "application/javascript",
-            "application/x-sh",
-        ],
-        &[
-            "json", "xml", "html", "htm", "css", "js", "ts", "py", "rs", "go", "java", "c", "cpp",
-            "h", "sh", "yml", "yaml", "toml", "sql",
-        ],
-        &[],
-    ) {
-        "code"
-    } else {
-        "file"
-    }
 }
 
 /// How often an open session is checked against the message and profile shown.
@@ -567,6 +418,9 @@ pub(crate) fn register(
                     ui.set_is_image(true);
                 }
                 Ok(Some(Preview::Text(text))) => ui.set_text(text.into()),
+                Ok(Some(Preview::Notice(message))) => {
+                    ui.set_text(translated(reader.app(), &message))
+                }
                 Ok(None) => close(&ui, &current, session),
                 Err(error) => ui.set_status(error.into()),
             }
@@ -734,6 +588,7 @@ pub(crate) fn register(
                 watch.start(slint::TimerMode::Repeated, WATCH_EVERY, move || check());
             }
             if action != "page" {
+                core.ask_for_credentials_again();
                 ui.set_name(
                     selected
                         .filename
@@ -762,8 +617,10 @@ pub(crate) fn register(
                             .await
                             .map(|page| Some(Preview::Pdf(data, page)));
                     }
-                    // A winmail.dat opens as the files inside it, which then
-                    // list in its place (#257). One holding none is a file.
+                    // A winmail.dat opens as the files inside it, and an
+                    // Outlook message file as the message it holds, which
+                    // then list in its place (#257). One holding none is a
+                    // file.
                     if selected.holds_files
                         && core
                             .files_inside(selected.id)
@@ -862,6 +719,7 @@ mod tests {
                 // The body shows the first.
                 in_body: id == 0,
                 holds_files: false,
+                inside_message: false,
             })
             .collect::<Vec<_>>();
         let mut rows = attachment_rows(&files, true);
@@ -872,36 +730,6 @@ mod tests {
             ["2", "3", "4", "5"]
         );
         assert_eq!(ids[0].as_ptr(), rows[1].id.as_ptr());
-    }
-
-    #[test]
-    fn file_kinds_follow_the_type_then_the_name() {
-        for (name, media, kind) in [
-            ("Joel-Solano-CV.pdf", "application/octet-stream", "pdf"),
-            ("scan", "application/pdf", "pdf"),
-            ("photo.HEIC", "", "image"),
-            (
-                "budget.xlsx",
-                "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                "spreadsheet",
-            ),
-            ("totals.csv", "text/csv", "spreadsheet"),
-            ("deck.key", "", "presentation"),
-            ("letter.docx", "", "document"),
-            ("notes.txt", "text/plain", "document"),
-            ("book.epub", "application/epub+zip", "document"),
-            ("site.zip", "application/zip", "archive"),
-            ("invite.ics", "text/calendar", "calendar"),
-            ("Original message.eml", "message/rfc822", "message"),
-            ("thread.EML", "application/octet-stream", "message"),
-            ("Forwarded message.eml", "message/global", "message"),
-            ("clip.mov", "video/quicktime", "video"),
-            ("memo.m4a", "", "audio"),
-            ("config.json", "application/json", "code"),
-            ("data.bin", "application/octet-stream", "file"),
-        ] {
-            assert_eq!(file_kind(name, media), kind, "{name} ({media})");
-        }
     }
 
     #[test]
@@ -926,6 +754,7 @@ mod tests {
             is_inline: false,
             in_body: false,
             holds_files: false,
+            inside_message: false,
         });
         assert_eq!(chip.id, "7");
         assert_eq!(chip.stem, "portfolio");
@@ -946,6 +775,7 @@ mod tests {
                 is_inline: false,
                 in_body: false,
                 holds_files: false,
+                inside_message: false,
             },
             AttachmentMeta {
                 id: 2,
@@ -955,6 +785,7 @@ mod tests {
                 is_inline: false,
                 in_body: false,
                 holds_files: false,
+                inside_message: false,
             },
             AttachmentMeta {
                 id: 3,
@@ -964,6 +795,7 @@ mod tests {
                 is_inline: true,
                 in_body: true,
                 holds_files: false,
+                inside_message: false,
             },
             AttachmentMeta {
                 id: 4,
@@ -973,6 +805,7 @@ mod tests {
                 is_inline: false,
                 in_body: false,
                 holds_files: false,
+                inside_message: false,
             },
         ];
         let rows = attachment_rows(&files, true);
@@ -1001,6 +834,7 @@ mod tests {
             is_inline: true,
             in_body: false,
             holds_files: false,
+            inside_message: false,
         };
         set_unnamed_message("Mensaje reenviado");
         let rows = attachment_rows(
@@ -1036,6 +870,7 @@ mod tests {
                 is_inline,
                 in_body,
                 holds_files: false,
+                inside_message: false,
             };
         let files = [
             file(1, Some("image001.png"), "image/png", true, true),

@@ -370,6 +370,9 @@ fn materialize(conn: &Connection, send: &SyncedSend, mime: &[u8]) -> Result<Opti
         has_attachments,
         Some(&parsed.snippet),
     )?;
+    if let Some(written) = &parsed.written {
+        repo::messages::store_written_body(conn, imported.message_id, written)?;
+    }
     repo::threads::recompute(conn, imported.thread_id)?;
     repo::search::index_message(conn, imported.message_id)?;
     synced_sends::set_shadow(conn, &send.sync_id, Some(imported.message_id))?;
@@ -411,7 +414,8 @@ fn hold(conn: &Connection, action_id: i64) -> Result<()> {
 fn release(conn: &Connection, action_id: i64, at: i64) -> Result<bool> {
     Ok(conn.execute(
         "UPDATE pending_actions SET not_before = ?2
-         WHERE id = ?1 AND state = 'pending' AND not_before = ?3",
+         WHERE id = ?1 AND state = 'pending' AND not_before = ?3
+           AND json_extract(payload, '$.needsSendPermission') IS NULL",
         params![action_id, at, HELD],
     )? > 0)
 }
@@ -423,7 +427,8 @@ fn send_at(conn: &Connection, action_id: i64, at: i64) -> Result<bool> {
     Ok(conn.execute(
         "UPDATE pending_actions SET not_before = ?2
          WHERE id = ?1 AND state = 'pending' AND not_before IS NOT ?2
-           AND (not_before = ?3 OR attempts = 0)",
+           AND (not_before = ?3 OR attempts = 0)
+           AND json_extract(payload, '$.needsSendPermission') IS NULL",
         params![action_id, at, HELD],
     )? > 0)
 }
@@ -1659,6 +1664,26 @@ mod tests {
             |row| row.get(0),
         )
         .unwrap()
+    }
+
+    #[test]
+    fn graph_permission_holds_survive_new_device_claims_and_retiming() {
+        let conn = setup("E1");
+        let (sync_id, action) = scheduled_here(&conn);
+        let until = crate::models::now_ms() + 180_000;
+        synced_sends::set_may_send_until(&conn, &sync_id, Some(until)).unwrap();
+        assert!(repo::actions::try_claim(&conn, action).unwrap());
+        repo::graph_sends::wait(&conn, action, crate::SendPermission::Send).unwrap();
+        assert!(!release(&conn, action, AT).unwrap());
+        assert!(!send_at(&conn, action, AT + 1).unwrap());
+        assert!(!repo::actions::try_claim(&conn, action).unwrap());
+        repo::graph_sends::release(&conn, 1, crate::SendPermission::Send).unwrap();
+        // Consent doesn't extend the device lease.
+        synced_sends::set_may_send_until(&conn, &sync_id, Some(0)).unwrap();
+        assert!(!repo::actions::try_claim(&conn, action).unwrap());
+        assert!(release(&conn, action, AT).unwrap());
+        synced_sends::set_may_send_until(&conn, &sync_id, Some(until)).unwrap();
+        assert!(repo::actions::try_claim(&conn, action).unwrap());
     }
 
     #[test]

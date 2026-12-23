@@ -1,4 +1,12 @@
-# Slanted italics from a `slnt` axis
+# Fontique patches
+
+`crates/fontique` is the published 0.12.0 archive, revision
+`6e1143dda817360dd3a2a64f9133c6e5dfabd881`, plus four patches. Slint 1.19,
+Parley 0.12 and Flectar Mail share this crate. We keep `Cargo.toml.orig`
+for provenance and use the application lockfiles in place of the standalone
+lockfile.
+
+## Slanted italics from a `slnt` axis
 
 When a font has no italic face, fontique 0.12 decides how to fake one. For a
 variable font with a `slnt` axis and no `ital` axis it asks for `slnt` 14. A
@@ -9,32 +17,81 @@ Italic text in such a font stayed upright. The bundled Google Sans Flex is one
 message text, and on OpenHarmony, where fontique finds no system fonts, the
 only one. The same went for CSS obliques.
 
-## Sources and adaptation
-
-`crates/fontique` is the published 0.12.0 archive, revision
-`6e1143dda817360dd3a2a64f9133c6e5dfabd881`, plus one patch.
 `0001-negate-synthesized-slant.patch` backports upstream
 [linebender/parley#922](https://github.com/linebender/parley/pull/922), which
-negates the synthesized `slnt` values. Parley 0.13 contains it.
+negates the synthesized `slnt` values. Drop this patch when Slint and Blitz
+move to Parley 0.13 or later. Keep the `slant_axis_italics_lean_forward` test.
 
-Slint 1.19, Parley 0.12 and the application share this one crate, so the patch
-covers the message reader and the interface alike. `Cargo.toml.orig` is kept
-unchanged for provenance. The standalone lockfile is omitted, and the
-application lockfiles resolve the patched crate.
+## Chinese font fallback on Android
+
+`FallbackKey` normalizes Chinese Han requests to regional tags. Android's
+`fonts.xml` can list the families by script instead. On the devices in
+[#962](https://github.com/flectar/mail/issues/962), an exact lookup for
+`zh-CN` missed `zh-Hans` and left Simplified Chinese characters without a font.
+
+`0002-android-han-locale-fallback.patch` tries the exact tag first, then
+the script with the same region, then the script alone. For example, a
+request for `zh-HK` tries `zh-HK`, `zh-Hant-HK` and `zh-Hant` in that order.
+The matcher uses `Hans` for `zh-CN` and `zh-SG`, and `Hant` for `zh-HK`,
+`zh-MO` and `zh-TW`.
+Ties follow the order in `fonts.xml`.
+
+Fontique 0.13 and 0.14 still use exact locale matching on Android. Carry
+this patch forward until the upstream Android backend handles these cases.
+The host test imports the matcher directly, so check the same cases against
+the replacement before removing `tests/android_font_fallback.rs`.
+
+## Fallback fonts on Android 8 to 11
+
+Fontique only takes a family from `fonts.xml` when the entry has a
+`postScriptName`. Android 12 added that attribute. On Android 8 to 11 no entry
+has one, so every script beyond Latin, Greek and Cyrillic was left without a
+font.
+
+`0003-android-fonts-by-file-name.patch` finds these fonts by file name, and by
+`index` in a collection such as `NotoSansCJK-Regular.ttc`. It also reads the
+languages of Android 9, which are separated by spaces. The first family in the
+file still wins, which is the `elegant` one, as on later versions. A
+`fonts.xml` with any `postScriptName` is read as before.
+
+Fontique 0.14 still has the gap.
+[linebender/parley#884](https://github.com/linebender/parley/pull/884)
+proposes a lookup by file name without the `index`, which would give all
+Chinese, Japanese and Korean text the last font of the collection. Check the
+cases in `tests/android_font_fallback.rs` before removing this patch.
+
+## One lookup of the system fonts
+
+Slint's text and message text have a font collection each, since the fonts and
+fallbacks registered for them differ, and each looked the system's fonts up. A
+clone of a collection shares the system fonts, but also what is registered in
+it. On Linux the second lookup had Fontconfig read its whole configuration
+again on the UI thread for the first message, and keep a second copy of it.
+
+`0004-share-the-system-fonts-between-collections.patch` adds
+`Collection::with_same_system_fonts`, which gives a collection with the same
+system fonts and nothing else. `share_system_fonts` in `src/renderer.rs` hands
+message text the system fonts of Slint's collection. A panic while a message is
+laid out is caught, so the shared fonts stay usable after one.
+
+Fontique 0.14 has nothing like it. Keep the
+`message_text_shares_only_the_system_fonts_of_the_ui` test.
 
 ## Verification and removal
 
 ```sh
 python3 scripts/verify-fontique.py
+cargo test --locked --test android_font_fallback
 ```
 
 The verifier downloads the checksum-pinned archive, checks its revision,
-applies the patch, and compares every file with the vendored crate. It also
+applies the patches, and compares every file with the vendored crate. It also
 checks that the root, Android and OpenHarmony workspaces patch the crate and
 that their lockfiles resolve it locally.
 
-When Slint and Blitz move to Parley 0.13, remove the vendored crate, this
-directory, the three manifest patches, the root workspace exclusion, the
-`.gitignore` and `.gitattributes` entries, the verifier, its CI step, and the
-fontique section of `THIRD_PARTY_NOTICES.md`. Then update the three lockfiles
-and `packaging/flatpak/cargo-sources.json`, and keep the regression test.
+When the upstream version we use has all three fixes and lets collections share
+the system fonts, remove the vendored crate, this directory, the three manifest
+patches, the root workspace exclusion, the `.gitignore` and `.gitattributes`
+entries, the verifier, its CI step, and the fontique section of
+`THIRD_PARTY_NOTICES.md`. Then update the three lockfiles and
+`packaging/flatpak/cargo-sources.json`.

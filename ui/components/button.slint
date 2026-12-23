@@ -1,8 +1,6 @@
-import { HorizontalBox } from "std-widgets.slint";
-import { AppTheme, LayoutMetrics, MotionSettings, ThemeUtilities } from "../design-system.slint";
-import { TypeScale } from "../typography.slint";
+import { ControlMetrics, LayoutMetrics } from "../design-system.slint";
 import { FocusVisibleScope } from "focus-visible-scope.slint";
-import { FocusRing } from "focus-ring.slint";
+import { ButtonFace, FocusRing } from "../look.slint";
 
 // Application-owned button with deterministic geometry across compositors.
 // Outlined by default; `primary` fills it with the brand color for the main
@@ -11,47 +9,54 @@ import { FocusRing } from "focus-ring.slint";
 export component Button inherits Rectangle {
     in property <string> text;
     in property <image> icon;
+    // A row with trailing content lines up its label at the start and
+    // reserves this much room before the button's end padding.
+    in property <length> trailing-space;
     in property <bool> has-icon: false;
     in property <bool> colorize-icon: true;
     in property <length> icon-size: LayoutMetrics.icon-size;
     in property <bool> primary: false;
     in property <bool> destructive: false;
     in property <bool> selected: false;
+    // In a dialog that takes the keys itself, Return presses the `chosen`
+    // button, and `shows-focus` puts the focus ring on it once Tab moved.
+    in property <bool> chosen: false;
+    in property <bool> shows-focus: false;
+    // An answer to a question (answer-button.slint), which some looks draw in
+    // a form of its own.
+    in property <bool> dialog-answer: false;
+    private property <bool> focus-shown: keyboard.focus-visible || root.shows-focus;
     // A button that is on or off, such as one of a set of choices: it
     // reads as checked while selected.
     in property <bool> checkable: false;
     in property <bool> enabled: true;
+    // The button stands in a pointer layout's toolbar, beside its icon
+    // buttons, alone in its group (controls.slint).
+    in property <bool> toolbar: false;
     // A button that fills a fixed-width column may elide a label that does
     // not fit there; other buttons are given room for the whole label.
     in property <TextOverflow> label-overflow: clip;
     // A full-width phone button may wrap a long label onto more lines;
-    // give it `height: max(…, self.label-height)` so the lines fit.
+    // give it `height: max(…, self.label-height + 8px)` so the lines fit with
+    // room around them, and `label-overflow: elide` so a word too long for a
+    // line, such as a site's name, breaks inside the button.
     in property <bool> wrap-label: false;
+    // It opens a menu, which some looks do as the button goes down
+    // (`ControlMetrics.menus-on-press`).
+    in property <bool> opens-menu: false;
     // The width that shows the whole label, for buttons sized to it. The
     // label row moves when pressed, so it does not size the button itself.
-    out property <length> content-width: label-row.preferred-width;
+    out property <length> content-width: face.content-width();
     // The height the label row needs at the button's width.
-    out property <length> label-height: label-row.preferred-height;
+    out property <length> label-height: face.label-height();
     out property <bool> focus-visible: keyboard.focus-visible;
+    out property <bool> has-focus: keyboard.has-focus;
     callback clicked;
 
     height: LayoutMetrics.medium-control-height;
     min-width: 64px;
     border-radius: LayoutMetrics.corner-radius;
     forward-focus: keyboard;
-    private property <bool> filled: root.primary || root.destructive;
-    private property <bool> hovered: button-area.has-hover && root.enabled;
-    // Filled buttons take their color, a step darker under the pointer or a
-    // press; outlined ones a face lit from above, and a toggle that's on, or
-    // a press, looks pushed in.
-    private property <color> fill-color: root.destructive
-        ? (button-area.pressed ? AppTheme.destructive-pressed : root.hovered ? AppTheme.destructive-hover : AppTheme.destructive)
-        : root.primary ? (button-area.pressed ? AppTheme.primary-pressed : root.hovered ? AppTheme.primary-hover : AppTheme.primary)
-        : root.selected || button-area.pressed ? AppTheme.control-on
-        : root.hovered ? AppTheme.control-hover-bottom : AppTheme.control-face-bottom;
-    private property <color> foreground: root.destructive ? white
-        : root.primary ? ThemeUtilities.contrasting-foreground(root.fill-color)
-        : AppTheme.heading;
     accessible-role: button;
     accessible-label: root.text;
     accessible-checkable: root.checkable;
@@ -62,62 +67,38 @@ export component Button inherits Rectangle {
         }
     }
 
-    // The face draws the button and the root stays a plain box. A root with a
-    // shadow, an opacity or an animated color makes Slint copy the whole
-    // button into each of its hundreds of uses, more than the release build's
-    // memory allows; this way it builds the button once.
-    face := Rectangle {
+    // The look's face draws the button and the root stays a plain box. A
+    // root with a shadow, an opacity or an animated color makes Slint copy the
+    // whole button into each of its hundreds of uses, more than the release
+    // build's memory allows; this way it builds the button once.
+    face := ButtonFace {
         width: parent.width;
         height: parent.height;
         border-radius: root.border-radius;
-        background: root.filled ? @linear-gradient(180deg, root.fill-color.brighter(6%) 0%, root.fill-color 100%)
-            : root.selected || button-area.pressed ? @linear-gradient(180deg, root.fill-color 0%, root.fill-color 100%)
-            : root.hovered ? @linear-gradient(180deg, AppTheme.control-hover-top 0%, AppTheme.control-hover-bottom 100%)
-            : @linear-gradient(180deg, AppTheme.control-face-top 0%, AppTheme.control-face-bottom 100%);
-        border-width: 1px;
-        border-color: keyboard.focus-visible ? AppTheme.focus-ring
-            : root.filled ? root.fill-color.darker(14%) : AppTheme.control-edge;
-        drop-shadow-blur: root.filled ? 3px : 2px;
-        drop-shadow-offset-y: 1px;
-        drop-shadow-color: !root.enabled || root.selected || button-area.pressed ? transparent
-            : root.primary ? AppTheme.primary-shadow
-            : root.destructive ? AppTheme.destructive-shadow : AppTheme.control-shadow;
-        opacity: root.enabled ? 1 : 0.5;
-        // Every face is a two-stop gradient, so a change fades stop by stop.
-        animate background, border-color, drop-shadow-color { duration: 120ms; easing: ease-out; }
-
-        label-row := HorizontalBox {
-            y: button-area.pressed ? 1px : 0px;
-            animate y { duration: 140ms; easing: spring(0); enabled: MotionSettings.movement; }
-            padding-left: LayoutMetrics.button-padding;
-            padding-right: LayoutMetrics.button-padding;
-            spacing: 7px;
-            alignment: center;
-            cross-axis-alignment: center;
-
-            if root.has-icon : Image {
-                width: root.icon-size;
-                height: root.icon-size;
-                source: root.icon;
-                colorize: root.colorize-icon ? (root.primary || root.destructive ? root.foreground : AppTheme.body) : transparent;
-                image-fit: contain;
-                accessible-role: none;
-            }
-
-            Text {
-                text: root.text;
-                color: root.foreground;
-                font-size: TypeScale.body;
-                font-weight: 500;
-                horizontal-alignment: center;
-                vertical-alignment: center;
-                overflow: root.label-overflow;
-                wrap: root.wrap-label ? word-wrap : no-wrap;
-            }
-        }
+        text <=> root.text;
+        icon: root.icon;
+        trailing-space: root.trailing-space;
+        has-icon: root.has-icon;
+        colorize-icon: root.colorize-icon;
+        icon-size: root.icon-size;
+        label-overflow: root.label-overflow;
+        wrap-label: root.wrap-label;
+        primary: root.primary;
+        destructive: root.destructive;
+        toolbar: root.toolbar;
+        selected: root.selected;
+        chosen: root.chosen;
+        dialog-answer: root.dialog-answer;
+        enabled: root.enabled;
+        hovered: button-area.has-hover && root.enabled;
+        pressed: button-area.pressed;
+        press-x: button-area.pressed-x;
+        press-y: button-area.pressed-y;
+        focus-visible: root.focus-shown;
     }
 
-    if keyboard.focus-visible : FocusRing {
+    // A look whose faces draw the focus in their own shape has no ring here.
+    if root.focus-shown && !ControlMetrics.faces-draw-focus : FocusRing {
         radius: root.border-radius;
         around-width: root.width;
         around-height: root.height;
@@ -133,7 +114,25 @@ export component Button inherits Rectangle {
     }
     button-area := TouchArea {
         enabled: root.enabled;
-        clicked => { keyboard.focus(); keyboard.pointer-activated(); root.clicked(); }
-        mouse-cursor: pointer;
+        pointer-event(event) => {
+            if ControlMetrics.menus-on-press && root.opens-menu && event.kind == PointerEventKind.down && event.button == PointerEventButton.left {
+                button-area.activate();
+            }
+        }
+        clicked => {
+            if !(ControlMetrics.menus-on-press && root.opens-menu) {
+                button-area.activate();
+            }
+        }
+        mouse-cursor: ControlMetrics.press-cursor;
+
+        function activate() {
+            // A menu that opens on the press leaves the cursor where it is.
+            if !(ControlMetrics.menus-on-press && root.opens-menu) {
+                keyboard.focus();
+            }
+            keyboard.pointer-activated();
+            root.clicked();
+        }
     }
 }

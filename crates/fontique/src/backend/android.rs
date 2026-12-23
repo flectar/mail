@@ -14,10 +14,15 @@ use std::path::Path;
 use hashbrown::HashMap;
 use roxmltree::{Document, Node};
 
+use crate::SourceKind;
+
 use super::{
     FallbackKey, FamilyId, FamilyInfo, FamilyNameMap, GenericFamily, GenericFamilyMap, Language,
     Script, scan,
 };
+
+mod android_files;
+mod android_locale;
 
 // TODO: Use actual generic families here, where available, when fonts.xml is properly parsed.
 //       system-ui should map to `variant="compact"` in some scripts during fallback resolution.
@@ -80,6 +85,18 @@ impl SystemFonts {
                     .attribute("version")
                     .is_some_and(|v| usize::from_str(v).is_ok_and(|x| x >= 21))
             {
+                let mut files = android_files::FontFiles::default();
+                if android_files::only_files(root) {
+                    for (id, family) in &family_map {
+                        for font in family.fonts() {
+                            if let SourceKind::Path(path) = font.source().kind()
+                                && let Some(file) = path.file_name().and_then(|f| f.to_str())
+                            {
+                                files.insert(file, font.index(), *id);
+                            }
+                        }
+                    }
+                }
                 for child in root.children() {
                     match child.tag_name().name() {
                         "alias" => {
@@ -108,7 +125,7 @@ impl SystemFonts {
                                 }
                             } else if let Some(langs) = child
                                 .attribute("lang")
-                                .map(|s| s.split(',').collect::<Vec<&str>>())
+                                .map(|s| android_files::langs(s).collect::<Vec<&str>>())
                             {
                                 let (_has_for, hasnt_for): (Vec<Node<'_, '_>>, Vec<Node<'_, '_>>) =
                                     child
@@ -116,16 +133,21 @@ impl SystemFonts {
                                         .partition(|c| c.attribute("fallbackFor").is_some());
                                 {
                                     // general fallback families
-                                    let (ps_named, _ps_unnamed): (
+                                    let (ps_named, ps_unnamed): (
                                         Vec<Node<'_, '_>>,
                                         Vec<Node<'_, '_>>,
                                     ) = hasnt_for
                                         .iter()
                                         .partition(|c| c.attribute("postScriptName").is_some());
 
-                                    if let Some(family) = ps_named.iter().find_map(|x| {
-                                        postscript_names.get(x.attribute("postScriptName").unwrap())
-                                    }) {
+                                    if let Some(family) = ps_named
+                                        .iter()
+                                        .find_map(|x| {
+                                            postscript_names
+                                                .get(x.attribute("postScriptName").unwrap())
+                                        })
+                                        .or_else(|| files.family(&ps_unnamed))
+                                    {
                                         for lang in langs {
                                             if let Some(scr) = lang.strip_prefix("und-") {
                                                 // Undefined lang for script-only fallbacks
@@ -156,9 +178,6 @@ impl SystemFonts {
                                             }
                                         }
                                     }
-
-                                    // TODO: handle mapping to family names from file names
-                                    //       when postScriptName is unavailable.
                                 }
 
                                 // family-specific fallback families, currently unimplemented
@@ -195,13 +214,7 @@ impl SystemFonts {
         let key: FallbackKey = key.into();
         let script = key.script();
 
-        key.locale()
-            .and_then(|locale| {
-                self.locale_fallback
-                    .iter()
-                    .find(|(other, _)| locale == *other)
-                    .map(|(_, fid)| *fid)
-            })
+        android_locale::fallback(key, &self.locale_fallback)
             .or_else(|| {
                 self.script_fallback
                     .iter()

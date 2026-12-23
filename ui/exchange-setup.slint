@@ -1,9 +1,8 @@
 // Exchange Server accounts over Exchange Web Services (#809), set up in
 // src/exchange_setup.rs.
 export global ExchangeSetup {
-    // Whether Exchange shows among the account types. Until its mail syncs,
-    // it shows only for testers, who start Flectar Mail with
-    // FLECTAR_EXCHANGE=1.
+    // Whether Exchange shows among the account types. For now it shows
+    // only for testers, who start Flectar Mail with FLECTAR_EXCHANGE=1.
     in property <bool> available;
     // Autodiscover led to a site outside the email address's domain, which
     // gets the password only once the person allows it.
@@ -14,4 +13,10 @@ export global ExchangeSetup {
     in property <string> question-domain;
     // True sends the password to the site.
     callback answer(bool);
+    // The account this computer holds a Kerberos sign-in for, such as
+    // alice@CORP.EXAMPLE.COM, which a new Exchange account can sign in as
+    // without a password. Empty when it holds none, and on phones.
+    in property <string> device-account;
+    // Looks for that sign-in again, as the Exchange type is chosen.
+    callback look-for-device-account();
 }

@@ -218,6 +218,7 @@ impl crate::Core {
         progress: watch::Sender<MailImportProgress>,
         stop: Arc<AtomicBool>,
     ) -> Result<MailImportReport> {
+        self.credentials.ask_again();
         let MailImportRequest {
             source,
             folders: mut chosen,
@@ -236,8 +237,11 @@ impl crate::Core {
         let protocol = self.account_protocol(account_id).await?;
         match protocol {
             MailProtocol::Pop3 | MailProtocol::Local => {}
-            MailProtocol::Exchange => return Err(crate::exchange::mail_not_synced()),
-            MailProtocol::Gmail | MailProtocol::Imap | MailProtocol::Jmap => {
+            MailProtocol::Gmail
+            | MailProtocol::Imap
+            | MailProtocol::Jmap
+            | MailProtocol::Exchange
+            | MailProtocol::Graph => {
                 return self
                     .upload_mail(
                         super::upload::Upload {
@@ -476,7 +480,7 @@ fn role_for(protocol: MailProtocol, kind: FolderKind) -> Option<&'static str> {
 
 /// A folder name a path level can hold: the separator and control
 /// characters become `_`, and it has a length a folder name may have.
-pub(super) fn folder_name(name: &str) -> String {
+pub(crate) fn folder_name(name: &str) -> String {
     let name = name
         .trim()
         .chars()
@@ -651,6 +655,11 @@ fn read_file(
         })
         .map_err(|error| Halt::Failed(error.to_string()))?;
     *read += raw.len() as u64;
+    // An Outlook message is read as the message it stands for (#257).
+    if raw.len() <= MAX_MESSAGE_BYTES && crate::mime::msg::is_compound_file(&raw) {
+        raw = crate::mime::msg::to_eml(&raw)
+            .ok_or_else(|| Halt::Failed("An Outlook message file could not be read".into()))?;
+    }
     let item = if raw.len() > MAX_MESSAGE_BYTES {
         Item::TooLarge {
             folder,

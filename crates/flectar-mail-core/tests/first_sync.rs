@@ -3,8 +3,9 @@
 //! body quickly (the old 30-bodies-per-60s trickle would take ~3 minutes for
 //! this fixture), and the backfill must emit MailUpdated so the UI fills in
 //! live. Gated: FLECTAR_MAIL_TEST_IMAP=1 (see dovecot_e2e.rs for the container).
+#[path = "support/core.rs"]
+mod test_core;
 
-use flectar_mail_core::Core;
 use flectar_mail_core::config::Paths;
 use flectar_mail_core::db::Db;
 use flectar_mail_core::events::CoreEvent;
@@ -59,16 +60,13 @@ async fn first_sync_drains_bodies_fast_and_updates_live() {
     }
     // SAFETY: single-threaded test setup, before any threads read the env.
     unsafe { std::env::set_var("FLECTAR_MAIL_TLS_INSECURE", "1") };
-    let creds_file = std::env::temp_dir().join(format!(
-        "flectar-mail-firstsync-creds-{}.json",
-        std::process::id()
-    ));
-    unsafe { std::env::set_var("FLECTAR_MAIL_CREDENTIALS_INSECURE_FILE", &creds_file) };
 
     seed().await;
 
     let tmp = tempfile::tempdir().unwrap();
-    let core = Core::start(Paths::for_tests(tmp.path())).await.unwrap();
+    let core = test_core::start(Paths::for_tests(tmp.path()))
+        .await
+        .unwrap();
     let mut events = core.bus.subscribe();
 
     let started = Instant::now();
@@ -144,6 +142,4 @@ async fn first_sync_drains_bodies_fast_and_updates_live() {
         );
         tokio::time::sleep(Duration::from_millis(200)).await;
     }
-
-    let _ = std::fs::remove_file(&creds_file);
 }

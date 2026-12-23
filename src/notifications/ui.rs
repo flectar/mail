@@ -11,6 +11,7 @@ use crate::{
     AppWindow, EventReminders, I18n, InboxState, SystemNotifications, WindowChrome,
     calendar::LocalCalendarState,
     mail_scope::{Scope, StandardMailbox},
+    mail_view_model,
 };
 use chrono::TimeZone;
 #[cfg(any(desktop, background_checks))]
@@ -31,13 +32,12 @@ struct Window {
     calendar: Weak<RefCell<LocalCalendarState>>,
     host: Option<Arc<dyn NotificationHost>>,
     runtime: tokio::runtime::Handle,
+    /// Queue clicks through startup, until `core_ready` drains them in order.
+    waiting: Option<Vec<Response>>,
 }
 
 thread_local! {
     static WINDOW: RefCell<Option<Window>> = const { RefCell::new(None) };
-    /// Clicks that came before the mail store opened, such as the one that
-    /// started the app: [`core_ready`] answers them.
-    static WAITING: RefCell<Vec<Response>> = const { RefCell::new(Vec::new()) };
 }
 
 /// Give the dispatcher the window, and handle clicks and buttons on
@@ -71,7 +71,10 @@ pub(crate) fn attach(
     // doesn't (see super::reminders): Android starts the app for them, and
     // iOS, macOS and Windows are handed them ahead.
     let reminders = app.global::<EventReminders>();
-    reminders.set_supported(cfg!(any(desktop, background_checks)) && host.is_some());
+    reminders.set_supported(
+        cfg!(any(desktop, background_checks))
+            && host.as_ref().is_some_and(|host| host.shows_reminders()),
+    );
     reminders.set_while_closed(
         cfg!(background_engine) || host.as_ref().is_some_and(|host| host.schedules_reminders()),
     );
@@ -82,6 +85,7 @@ pub(crate) fn attach(
             calendar: Rc::downgrade(calendar),
             host,
             runtime: runtime.clone(),
+            waiting: Some(Vec::new()),
         });
     });
     refresh_availability();
@@ -92,8 +96,9 @@ pub(crate) fn attach(
             Request::Raise(activation_token) => {
                 crate::window_controller::activate(&app, activation_token);
             }
-            Request::Quit => crate::window_controller::quit(&app),
+            Request::Quit => crate::window_controller::ask_to_quit(&app),
             Request::OpenLink(url) => app.invoke_open_email_link(url.into()),
+            Request::OpenMailLinks(links) => crate::mailto_links::open(&app, "host", links),
         });
     });
 }
@@ -356,36 +361,191 @@ fn fixed_words(app: &AppWindow) -> FixedWords {
     }
 }
 
-/// A click on a notification: bring the window up and open what it is
-/// about. Buttons don't come here; their actions need only the stores.
-fn respond(app: &AppWindow, response: Response) {
-    let Some(state) = WINDOW.with(|window| window.borrow().as_ref()?.state.upgrade()) else {
-        return;
-    };
-    let Response {
-        route,
-        act,
-        activation_token,
-    } = response;
-    if act != Act::Open {
+/// The click can precede both the mail store and the saved preference.
+/// Keep its activation token for the window that ends up opening.
+fn respond(app: &AppWindow, mut response: Response) {
+    if response.act != Act::Open {
         return;
     }
-    crate::window_controller::activate(app, activation_token);
-    if state.borrow().core.is_none() {
-        // Opening it needs the mail store, which a click that started the
-        // app comes before.
-        WAITING.with(|waiting| {
-            waiting.borrow_mut().push(Response {
-                route,
-                act,
-                activation_token: None,
-            });
+    if WINDOW.with_borrow(|window| window.as_ref().is_some_and(|w| w.waiting.is_some())) {
+        // A launch that starts the mail database over (#948) opens no
+        // window of its own for the click: the numbers its notification has
+        // are from before. The main window comes up and says what goes on.
+        #[cfg(desktop)]
+        let wait_for_reader = response.mail_to_open().is_some()
+            && !app.get_startup_failed()
+            && app.get_startup_start_over().is_empty();
+        #[cfg(mobile)]
+        let wait_for_reader = false;
+        if !wait_for_reader {
+            crate::window_controller::activate(app, response.activation_token.take());
+        }
+        WINDOW.with_borrow_mut(|window| {
+            if let Some(waiting) = window.as_mut().and_then(|w| w.waiting.as_mut()) {
+                waiting.push(response);
+            }
         });
         return;
     }
-    match route.event {
+    open(app, response, false);
+}
+
+/// Open what a click is about. A click on a message first asks the store
+/// what its notification still names.
+fn open(app: &AppWindow, mut response: Response, start_for_reader: bool) {
+    let route = response.route;
+    let (None, Some(message_id)) = (route.event, route.message_id) else {
+        open_in_main(app, response);
+        return;
+    };
+    let Some((core, runtime)) = WINDOW.with_borrow(|window| {
+        let window = window.as_ref()?;
+        let state = window.state.upgrade()?;
+        Some((state.borrow().core.clone()?, window.runtime.clone()))
+    }) else {
+        // Nothing can look the message up.
+        response.route.thread_id = None;
+        response.route.message_id = None;
+        open_in_main(app, response);
+        return;
+    };
+    #[cfg(desktop)]
+    let reader = if app.get_notification_open_in_window() {
+        response.mail_to_open()
+    } else {
+        None
+    };
+    #[cfg(mobile)]
+    let reader = None;
+    let app = app.as_weak();
+    runtime.spawn(async move {
+        let found = look_up(&core, route, message_id, reader).await;
+        // Both the reader and the main-window fallback need the UI thread.
+        let _ = app.upgrade_in_event_loop(move |app| {
+            show_found(&app, response, message_id, found, start_for_reader);
+        });
+    });
+}
+
+/// What the store says of a click on a message.
+struct Found {
+    /// Whether the notification is still about the message of its number.
+    named: bool,
+    /// The row for the conversation's own window, where one is asked for.
+    #[cfg(desktop)]
+    row: Option<Result<Option<crate::mail::MailMessage>, String>>,
+}
+
+/// Ask the store about a click on message `message_id` of `route`. A
+/// notification names its message by the number of its row, which is
+/// another message's once that row is gone, so nothing is read by that
+/// number unless the notification is still about its message. `reader` is
+/// the conversation and the message for a window of their own.
+async fn look_up(
+    core: &crate::mail::CoreMailSource,
+    route: Route,
+    message_id: i64,
+    reader: Option<(i64, i64)>,
+) -> Found {
+    let named = core
+        .notification_names_its_message(route.account_id, message_id)
+        .await
+        .unwrap_or_else(|error| {
+            tracing::warn!(%error, "notifications: the message could not be looked up");
+            false
+        });
+    #[cfg(mobile)]
+    let _ = reader;
+    Found {
+        named,
+        #[cfg(desktop)]
+        row: match reader {
+            Some((thread_id, message_id)) if named => Some(
+                core.notification_row(route.account_id, thread_id, message_id)
+                    .await,
+            ),
+            _ => None,
+        },
+    }
+}
+
+/// Open what the store found of a click on message `message_id`: only the
+/// account's Inbox where the notification is no longer about the message of
+/// that number.
+fn show_found(
+    app: &AppWindow,
+    mut response: Response,
+    message_id: i64,
+    found: Found,
+    start_for_reader: bool,
+) {
+    if !found.named {
+        response.route.thread_id = None;
+        response.route.message_id = None;
+    }
+    #[cfg(desktop)]
+    if let Some(row) = found.row {
+        show_mail(app, response, message_id, row, start_for_reader);
+        return;
+    }
+    #[cfg(mobile)]
+    let _ = (message_id, start_for_reader);
+    open_in_main(app, response);
+}
+
+#[cfg(desktop)]
+fn show_mail(
+    app: &AppWindow,
+    mut response: Response,
+    message_id: i64,
+    row: Result<Option<crate::mail::MailMessage>, String>,
+    start_for_reader: bool,
+) {
+    match row {
+        Ok(Some(row)) => {
+            if crate::reader_window::open_notified(
+                row,
+                message_id,
+                response.activation_token.clone(),
+            ) {
+                if start_for_reader && !app.window().is_visible() {
+                    crate::window_controller::quit_after_last_window();
+                }
+                return;
+            }
+        }
+        Ok(None) => {
+            // A stale notification mustn't select unrelated mail.
+            response.route.thread_id = None;
+            response.route.message_id = None;
+        }
+        Err(error) => tracing::warn!(%error, "notifications: could not open the conversation"),
+    }
+    open_in_main(app, response);
+}
+
+fn open_in_main(app: &AppWindow, response: Response) {
+    crate::window_controller::activate(app, response.activation_token);
+    match response.route.event {
         Some(event) => show_event(app, event),
-        None => reveal(app, &state, route),
+        None => {
+            if let Some(state) = WINDOW.with_borrow(|window| window.as_ref()?.state.upgrade()) {
+                reveal(app, &state, response.route);
+            }
+        }
+    }
+}
+
+/// Show the startup error for a click that is waiting for the store. A
+/// successful retry will still open the mail.
+#[cfg(desktop)]
+pub(crate) fn startup_failed(app: &AppWindow, start_for_reader: bool) {
+    let pending = WINDOW.with_borrow_mut(|window| {
+        let click = window.as_mut()?.waiting.as_mut()?.last_mut()?;
+        Some(click.activation_token.take())
+    });
+    if start_for_reader || pending.is_some() {
+        crate::window_controller::activate(app, pending.flatten());
     }
 }
 
@@ -420,13 +580,21 @@ fn show_event(app: &AppWindow, event: EventRoute) {
 
 /// The mail store opened: answer the clicks that came before it. They run
 /// once the caller is done with the window's state.
-pub(crate) fn core_ready() {
-    let _ = slint::invoke_from_event_loop(|| {
-        let Some(app) = WINDOW.with(|window| window.borrow().as_ref()?.app.upgrade()) else {
+pub(crate) fn core_ready(start_for_reader: bool) {
+    let _ = slint::invoke_from_event_loop(move || {
+        let Some((app, waiting)) = WINDOW.with_borrow_mut(|window| {
+            let window = window.as_mut()?;
+            Some((window.app.upgrade()?, window.waiting.take()?))
+        }) else {
             return;
         };
-        for response in WAITING.with(RefCell::take) {
-            respond(&app, response);
+        // Windows also starts the app for buttons. If no click arrived and
+        // the app can't stay in the background, show the main window.
+        if start_for_reader && waiting.is_empty() && !app.window().is_visible() {
+            crate::window_controller::activate(&app, None);
+        }
+        for response in waiting {
+            open(&app, response, start_for_reader);
         }
     });
 }
@@ -436,7 +604,7 @@ pub(crate) fn core_ready() {
 /// and otherwise the account's Inbox, leaving a mail profile that leaves the
 /// account out. It opens once its page arrives, the way a restored tab
 /// opens its conversation.
-fn reveal(app: &AppWindow, state: &Rc<RefCell<InboxState>>, route: Route) {
+pub(crate) fn reveal(app: &AppWindow, state: &Rc<RefCell<InboxState>>, route: Route) {
     app.set_active_view("mail".into());
     // The active mail profile can leave the account out; every account's
     // mail shows without one.
@@ -464,17 +632,171 @@ fn reveal(app: &AppWindow, state: &Rc<RefCell<InboxState>>, route: Route) {
             && row.is_some_and(|row| state.messages.iter().any(|email| email.id == row));
         (scope, row, !state.query.trim().is_empty(), listed)
     };
-    if searching {
-        app.set_search_query("".into());
-        app.invoke_search_changed("".into());
-    } else if listed && let Some(row) = row {
-        app.invoke_select_email(row);
-        return;
+    match row {
+        Some(row) if listed && !searching => app.invoke_select_email(row),
+        _ => mail_view_model::go_to(app, state, scope, "", row),
     }
-    app.invoke_select_scope(scope.to_string().into());
-    if let Some(row) = row {
-        let mut state = state.borrow_mut();
-        state.pending_selection = Some(row);
-        state.pending_selection_opens = true;
-    }
+}
+
+#[cfg(all(test, desktop))]
+#[test]
+fn a_click_waits_with_its_token_and_a_failed_lookup_still_opens_the_mail() {
+    let inbox = crate::reader_window_tests::inbox();
+    let app = &inbox.app;
+    app.set_active_view("settings".into());
+    WINDOW.set(Some(Window {
+        app: app.as_weak(),
+        state: Rc::downgrade(&inbox.state),
+        calendar: Weak::new(),
+        host: None,
+        runtime: inbox.runtime.handle().clone(),
+        waiting: Some(Vec::new()),
+    }));
+    let click = Response {
+        route: Route {
+            account_id: 1,
+            thread_id: Some(1),
+            message_id: Some(1),
+            event: None,
+        },
+        act: Act::Open,
+        activation_token: Some("token".into()),
+    };
+    respond(app, click.clone());
+    assert!(!app.window().is_visible());
+    assert_eq!(app.get_active_view(), "settings");
+    let waiting = WINDOW.with_borrow_mut(|w| w.as_mut().unwrap().waiting.take().unwrap());
+    assert_eq!(waiting.as_slice(), std::slice::from_ref(&click));
+
+    let selected = Rc::new(std::cell::Cell::new(None));
+    let selection = Rc::clone(&selected);
+    app.on_select_email(move |id| selection.set(Some(id)));
+    app.set_notification_open_in_window(true);
+    show_mail(app, click.clone(), 1, Err("lookup failed".into()), true);
+    assert!(app.window().is_visible());
+    assert_eq!(app.get_active_view(), "mail");
+    assert_eq!(selected.take(), Some(1));
+
+    // The store reported that the message no longer belongs to this route.
+    show_mail(app, click, 1, Ok(None), false);
+    assert_eq!(selected.get(), None);
+    assert_eq!(inbox.state.borrow().pending_selection, None);
+    app.hide().unwrap();
+}
+
+/// A click opens the message its notification was shown for, in a window of
+/// its own where one is asked for, and no message that has that one's number
+/// since (#948).
+#[cfg(all(test, desktop))]
+#[test]
+fn a_click_opens_only_the_message_its_notification_was_shown_for() {
+    let inbox = crate::reader_window_tests::inbox();
+    let app = &inbox.app;
+    WINDOW.set(Some(Window {
+        app: app.as_weak(),
+        state: Rc::downgrade(&inbox.state),
+        calendar: Weak::new(),
+        host: None,
+        runtime: inbox.runtime.handle().clone(),
+        waiting: None,
+    }));
+    let core = inbox.state.borrow().core.clone().unwrap();
+    // The notification of message 1 is on screen. Message 2 has the number
+    // of a message that is gone, which a notification on screen was for.
+    inbox
+        .runtime
+        .block_on(core.file_core().db.write(|conn| {
+            conn.execute(
+                "INSERT INTO notification_outbox (account_id, message_id, notified_message_id,
+                   thread_id, state, created_at, delivered_at)
+                 VALUES (1, 1, 1, 1, 'delivered', 1, 1), (1, NULL, 2, NULL, 'delivered', 1, 1)",
+                [],
+            )?;
+            Ok(())
+        }))
+        .unwrap();
+    let click = |id| Response {
+        route: Route {
+            account_id: 1,
+            thread_id: Some(id),
+            message_id: Some(id),
+            event: None,
+        },
+        act: Act::Open,
+        activation_token: None,
+    };
+    let found = |id, reader| {
+        inbox
+            .runtime
+            .block_on(look_up(&core, click(id).route, id, reader))
+    };
+    let selected = Rc::new(std::cell::Cell::new(None));
+    let selection = Rc::clone(&selected);
+    app.on_select_email(move |id| selection.set(Some(id)));
+
+    // In the main window.
+    let store = found(1, None);
+    assert!(store.named && store.row.is_none());
+    show_found(app, click(1), 1, store, false);
+    assert!(app.window().is_visible());
+    assert_eq!(selected.take(), Some(1));
+    assert_eq!(crate::reader_window::open_windows(), 0);
+
+    // In a window of its own.
+    let store = found(1, click(1).mail_to_open());
+    assert!(store.named && matches!(store.row, Some(Ok(Some(_)))));
+    show_found(app, click(1), 1, store, false);
+    assert_eq!(crate::reader_window::open_windows(), 1);
+    assert_eq!(selected.get(), None);
+
+    // The message of a number from before is not read for a window, and
+    // none opens: the main window shows the account's Inbox.
+    let store = found(2, click(2).mail_to_open());
+    assert!(!store.named && store.row.is_none());
+    show_found(app, click(2), 2, store, false);
+    assert_eq!(crate::reader_window::open_windows(), 1);
+    assert_eq!(selected.get(), None);
+    assert_eq!(inbox.state.borrow().pending_selection, None);
+
+    crate::reader_window::close_all();
+    app.hide().unwrap();
+}
+
+/// A click that comes while the launch starts the mail database over (#948)
+/// brings the main window up, which says so, and still waits for the store.
+#[cfg(all(test, desktop))]
+#[test]
+fn a_click_during_a_start_over_brings_the_main_window_up() {
+    let inbox = crate::reader_window_tests::inbox();
+    let app = &inbox.app;
+    WINDOW.set(Some(Window {
+        app: app.as_weak(),
+        state: Rc::downgrade(&inbox.state),
+        calendar: Weak::new(),
+        host: None,
+        runtime: inbox.runtime.handle().clone(),
+        waiting: Some(Vec::new()),
+    }));
+    let click = Response {
+        route: Route {
+            account_id: 1,
+            thread_id: Some(1),
+            message_id: Some(1),
+            event: None,
+        },
+        act: Act::Open,
+        activation_token: Some("token".into()),
+    };
+    app.set_startup_start_over("running".into());
+    respond(app, click.clone());
+    assert!(app.window().is_visible());
+    let waiting = WINDOW.with_borrow_mut(|w| w.as_mut().unwrap().waiting.take().unwrap());
+    assert_eq!(
+        waiting,
+        [Response {
+            activation_token: None,
+            ..click
+        }]
+    );
+    app.hide().unwrap();
 }

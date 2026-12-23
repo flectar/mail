@@ -26,6 +26,7 @@ use crate::models::{
     AccountConfig, AccountSettings, ConnectionSecurity, KeepOnServer, LoginMethod, now_ms, roles,
 };
 use crate::pop3::{self, SignInRefusal};
+use crate::waiting::large_step;
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 use tokio::sync::{mpsc, oneshot, watch};
@@ -78,7 +79,7 @@ pub(crate) async fn run(ctx: SyncCtx, mut config: AccountConfig, mut inputs: Inp
         return;
     }
     loop {
-        if let Err(error) = super::complete_device_actions(&ctx, account_id).await {
+        if let Err(error) = large_step(super::complete_device_actions(&ctx, account_id)).await {
             tracing::warn!(account_id, %error, "completing local POP3 actions failed");
         }
         if next_sync.is_some_and(|at| at <= Instant::now()) {
@@ -87,7 +88,7 @@ pub(crate) async fn run(ctx: SyncCtx, mut config: AccountConfig, mut inputs: Inp
             // so accounts don't check together.
             let interval = check_interval(&ctx.db, &config.settings).await;
             let next_check = || interval.map(|interval| Instant::now() + pacing::varied(interval));
-            next_sync = match sync(&ctx, &config, &mut catch_up).await {
+            next_sync = match large_step(sync(&ctx, &config, &mut catch_up)).await {
                 Ok(synced) => {
                     backoff.reset();
                     refused = false;
@@ -328,6 +329,25 @@ fn failure(config: &AccountConfig, error: pop3::Error) -> Failure {
         pop3::Error::Tls(message) => {
             Failure::Other(CoreError::Tls(format!("POP3 {host}:{port}: {message}")))
         }
+        pop3::Error::CertificateName(mismatch) => Failure::Other(
+            CoreError::CertificateNameMismatch(Box::new(crate::net::tls::CertificateMismatch {
+                protocol: "POP3",
+                host: host.to_owned(),
+                port,
+                certificate: mismatch.certificate,
+                changed: mismatch.changed,
+            })),
+        ),
+        pop3::Error::KeyExchange { failure, detail } => Failure::Other(CoreError::KeyExchange(
+            Box::new(crate::net::tls::KeyExchangeMismatch {
+                protocol: "POP3",
+                host: host.to_owned(),
+                port,
+                failure,
+                detail,
+                asked: false,
+            }),
+        )),
         pop3::Error::Refused {
             command: "STLS", ..
         } => Failure::Other(CoreError::Tls(format!(
@@ -368,6 +388,8 @@ async fn connect(
         port: config.incoming_port,
         security: connection.incoming_security,
         trusted_certificate_pem: &connection.trusted_certificate_pem,
+        certificate_exceptions: &connection.certificate_exceptions,
+        dhe_servers: &connection.dhe_servers,
         login: connection.incoming_login,
         timeout: connection.server_timeout(),
     };
@@ -424,19 +446,32 @@ enum Synced {
     NotBefore(i64),
 }
 
-/// `catch_up` holds the UIDLs the server listed when this worker first
-/// reached it: mail that came in while Flectar Mail wasn't following the
-/// account. Catching up with it stays silent, as IMAP's Inbox baseline and the
-/// Gmail and JMAP live cutoffs keep it.
+/// What a worker found when it first reached the server: mail that came in
+/// while Flectar Mail wasn't following the account. Catching up with it stays
+/// silent, as IMAP's Inbox baseline and the Gmail and JMAP live cutoffs keep
+/// it.
+#[derive(Debug)]
+struct CatchUp {
+    /// When that session signed in.
+    since: i64,
+    /// The UIDLs the server listed then.
+    listed: HashSet<String>,
+}
+
 async fn sync(
     ctx: &SyncCtx,
     config: &AccountConfig,
-    catch_up: &mut Option<HashSet<String>>,
+    catch_up: &mut Option<CatchUp>,
 ) -> std::result::Result<Synced, Failure> {
     let account_id = config.id;
-    let state = ctx
+    let (state, account_created_at) = ctx
         .db
-        .read(move |conn| repo::pop3::sync_state(conn, account_id))
+        .read(move |conn| {
+            Ok((
+                repo::pop3::sync_state(conn, account_id)?,
+                repo::accounts::created_at(conn, account_id)?,
+            ))
+        })
         .await?;
     if let Some(at) = state.next_sign_in_at()
         && at > now_ms()
@@ -461,19 +496,31 @@ async fn sync(
         .await?;
 
     let listing = list(&mut session, config).await?;
-    let catch_up = catch_up
-        .get_or_insert_with(|| listing.iter().map(|message| message.uidl.clone()).collect());
+    let catch_up = catch_up.get_or_insert_with(|| CatchUp {
+        since: signed_in_at,
+        listed: listing.iter().map(|message| message.uidl.clone()).collect(),
+    });
     let known = ctx
         .db
         .read(move |conn| repo::pop3::known_uidls(conn, account_id))
         .await?;
-    let cutoff = config.settings.mail_history.cutoff_ms_at(signed_in_at);
-    let mut planned = plan(&listing, &known, cutoff, signed_in_at);
-    // Mail found by the first complete download is history, not news.
+    let cutoff = history_cutoff(config, &capabilities, signed_in_at);
+    let mut planned = plan(
+        &listing,
+        &known,
+        cutoff,
+        capabilities.keeps_no_mail(),
+        signed_in_at,
+    );
+    // Mail found by the first complete download is history, not news, and so
+    // is mail that reached the server before the account was added.
     let first_synced = state.first_synced_at.is_some();
     for candidate in &mut planned {
-        candidate.live = first_synced && !catch_up.contains(&candidate.uidl);
-        candidate.arrival = first_synced;
+        candidate.news = News {
+            arrival_since: first_synced.then(|| ingest::live_since(account_created_at)),
+            live_since: (!catch_up.listed.contains(&candidate.uidl))
+                .then(|| ingest::live_since(catch_up.since)),
+        };
     }
     let listed: HashSet<String> = listing.iter().map(|message| message.uidl.clone()).collect();
     ctx.db
@@ -486,7 +533,16 @@ async fn sync(
     // The mail folder notes that originals are being written until each is
     // part of the account or gone again.
     let originals = crate::mail_files::Originals::of(&ctx.paths, account_id);
-    let downloaded = download(ctx, config, &mut session, planned, cutoff, &originals).await;
+    let downloaded = download(
+        ctx,
+        config,
+        &mut session,
+        planned,
+        cutoff,
+        signed_in_at,
+        &originals,
+    )
+    .await;
     originals.settle().await;
     let downloaded = downloaded?;
     if downloaded == Downloaded::All {
@@ -501,8 +557,13 @@ async fn sync(
     // Everything retrieved is stored, so the server may now act on the
     // session and remove what it was asked to. After a cut-short response
     // the client sends nothing more.
-    if let Err(error) = session.quit().await {
-        tracing::debug!(account_id, %error, "POP3 QUIT failed");
+    match session.quit().await {
+        Ok(()) => {
+            ctx.db
+                .write(move |conn| repo::pop3::record_quit(conn, account_id, signed_in_at))
+                .await?;
+        }
+        Err(error) => tracing::debug!(account_id, %error, "POP3 QUIT failed"),
     }
     Ok(if downloaded == Downloaded::All && removed {
         Synced::Complete
@@ -556,21 +617,80 @@ struct Candidate {
     /// The message's date, when already known.
     sent_at: Option<i64>,
     attempts: i64,
-    /// Whether it arrived while Flectar Mail followed the account, so that
-    /// it may notify. The session settles it.
-    live: bool,
-    /// Whether it is new mail that rules sort (#238): anything after the
-    /// first complete download. The session settles it.
-    arrival: bool,
+    /// The account has it already. It is retrieved again only for a server
+    /// that keeps no mail to let go of it, as the session that retrieved it
+    /// ended without QUIT.
+    release: bool,
+    /// What it counts as once it's here. The session settles it.
+    news: News,
+}
+
+/// Whether a downloaded message is news: new mail that rules sort (#238),
+/// and that may notify when it came while Flectar Mail followed the account.
+/// The session settles that from what the server listed, and the message
+/// from when it reached the server: its topmost Received field, or else its
+/// date. A server may list only its oldest messages until they are
+/// retrieved, as Gmail's does, and so hand over mail from before the account
+/// was added, or from while the app was closed, long after its first listing.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct News {
+    /// Rules sort mail that reached the server from this time on. None until
+    /// the first complete download, whose mail is all history.
+    arrival_since: Option<i64>,
+    /// Mail that reached the server from this time on may notify. None for
+    /// mail the server listed when this worker first reached it.
+    live_since: Option<i64>,
+}
+
+impl News {
+    /// Whether rules sort a message that reached the server at `reached`.
+    fn arrival(self, reached: Option<i64>) -> bool {
+        self.arrival_since
+            .is_some_and(|since| reached.is_none_or(|at| at >= since))
+    }
+
+    /// Whether a message that reached the server at `reached` may notify.
+    fn live(self, reached: Option<i64>) -> bool {
+        self.arrival(reached)
+            && self
+                .live_since
+                .is_some_and(|since| reached.is_none_or(|at| at >= since))
+    }
+}
+
+/// How far back the session downloads: the account's mail history, unless
+/// it can't apply. Mail older than the history stays on the server, which a
+/// server that announces EXPIRE 0 doesn't permit (RFC 2449 section 6.7). Such
+/// a server may also list only its oldest messages until they are retrieved,
+/// as Gmail's lists about 250 at a time, so mail left there would keep newer
+/// mail from ever arriving. Without TOP a message's date is only known once
+/// it is retrieved, and a retrieved message must be kept, so the history
+/// can't apply then either.
+fn history_cutoff(
+    config: &AccountConfig,
+    capabilities: &pop3::Capabilities,
+    now: i64,
+) -> Option<i64> {
+    let dated_ahead = capabilities.top || !capabilities.announced;
+    let may_stay = !capabilities.keeps_no_mail();
+    config
+        .settings
+        .mail_history
+        .cutoff_ms_at(now)
+        .filter(|_| dated_ahead && may_stay)
 }
 
 /// The listed messages to download, newest first. A server numbers its
 /// messages oldest first. It must not repeat a UIDL; if one does, only the
-/// newest message under it is downloaded.
+/// newest message under it is downloaded. A server that keeps no mail lists
+/// a message the account has only when the session that retrieved it ended
+/// without QUIT, and it is retrieved again then: Gmail lists the oldest
+/// messages it holds first, so mail left there would hold up newer mail.
 fn plan(
     listing: &[Listed],
     known: &HashMap<String, KnownUidl>,
     cutoff: Option<i64>,
+    keeps_no_mail: bool,
     now: i64,
 ) -> Vec<Candidate> {
     let mut newest_first: Vec<&Listed> = listing.iter().collect();
@@ -585,11 +705,14 @@ fn plan(
             );
             continue;
         }
-        let (sent_at, attempts) = match known.get(&message.uidl) {
-            None => (None, 0),
+        let (sent_at, attempts, release) = match known.get(&message.uidl) {
+            None => (None, 0, false),
             Some(entry) => {
+                let on_device = matches!(entry.state, UidlState::Stored | UidlState::Matched);
                 let due = match entry.state {
-                    UidlState::Stored | UidlState::Matched => false,
+                    UidlState::Stored | UidlState::Matched => {
+                        keeps_no_mail && entry.retrieved_in.is_some()
+                    }
                     // Reconsidered once the mail history reaches back to it.
                     UidlState::Skipped => {
                         cutoff.is_none_or(|cutoff| entry.sent_at.is_none_or(|at| at >= cutoff))
@@ -599,7 +722,7 @@ fn plan(
                 if !due {
                     continue;
                 }
-                (entry.sent_at, entry.attempts)
+                (entry.sent_at, entry.attempts, on_device)
             }
         };
         candidates.push(Candidate {
@@ -608,8 +731,8 @@ fn plan(
             size: message.size,
             sent_at,
             attempts,
-            live: false,
-            arrival: false,
+            release,
+            news: News::default(),
         });
     }
     candidates
@@ -633,14 +756,11 @@ async fn download(
     session: &mut pop3::Session,
     candidates: Vec<Candidate>,
     cutoff: Option<i64>,
+    signed_in_at: i64,
     originals: &crate::mail_files::Originals,
 ) -> std::result::Result<Downloaded, Failure> {
     let account_id = config.id;
     let deadline = Instant::now() + SESSION_BUDGET;
-    // Without TOP a message's date is only known once it is retrieved, and
-    // a retrieved message must be kept, so the mail history can't apply.
-    let capabilities = session.capabilities();
-    let cutoff = cutoff.filter(|_| capabilities.top || !capabilities.announced);
     let mut downloaded = 0;
     for batch in candidates.chunks(DATE_BATCH) {
         let dates = match cutoff {
@@ -651,7 +771,8 @@ async fn download(
             if Instant::now() >= deadline || downloaded >= SESSION_MESSAGES {
                 return Ok(Downloaded::Partly);
             }
-            if let Some(cutoff) = cutoff
+            if !candidate.release
+                && let Some(cutoff) = cutoff
                 && let Some(sent_at) = candidate.sent_at.or(date)
                 && sent_at < cutoff
             {
@@ -664,8 +785,13 @@ async fn download(
                     .await?;
                 continue;
             }
-            match retrieve(ctx, config, session, candidate, originals).await? {
-                Retrieved::Stored => downloaded += 1,
+            let retrieved = if candidate.release {
+                release(ctx, config, session, candidate, signed_in_at).await?
+            } else {
+                retrieve(ctx, config, session, candidate, signed_in_at, originals).await?
+            };
+            match retrieved {
+                Retrieved::Stored | Retrieved::Released => downloaded += 1,
                 Retrieved::Deferred => {}
                 Retrieved::SessionEnded => return Ok(Downloaded::Ended),
             }
@@ -711,6 +837,8 @@ async fn read_dates(
 
 enum Retrieved {
     Stored,
+    /// Retrieved again for the server to let go of it.
+    Released,
     /// Recorded as failed, to be tried again later or never.
     Deferred,
     /// The session can't continue; it ends without QUIT.
@@ -725,6 +853,7 @@ async fn retrieve(
     config: &AccountConfig,
     session: &mut pop3::Session,
     candidate: &Candidate,
+    signed_in_at: i64,
     originals: &crate::mail_files::Originals,
 ) -> std::result::Result<Retrieved, Failure> {
     let limit = crate::MAX_CACHED_MESSAGE_BYTES;
@@ -759,7 +888,7 @@ async fn retrieve(
         }
         Err(error) => return Err(failure(config, error)),
     };
-    store(ctx, config.id, candidate, raw, originals)
+    store(ctx, config.id, candidate, raw, signed_in_at, originals)
         .await
         .map_err(|error| {
             Failure::Other(CoreError::Other(format!(
@@ -767,6 +896,38 @@ async fn retrieve(
             )))
         })?;
     Ok(Retrieved::Stored)
+}
+
+/// Retrieve a message the account has already, for a server that keeps no
+/// mail to let go of it when this session ends with QUIT. Gmail expects a
+/// client to download such mail again after a session that ended any other
+/// way.
+async fn release(
+    ctx: &SyncCtx,
+    config: &AccountConfig,
+    session: &mut pop3::Session,
+    candidate: &Candidate,
+    signed_in_at: i64,
+) -> std::result::Result<Retrieved, Failure> {
+    let account_id = config.id;
+    match session
+        .retrieve(candidate.number, crate::MAX_CACHED_MESSAGE_BYTES)
+        .await
+    {
+        Ok(_) => {}
+        // A later session tries again.
+        Err(error @ pop3::Error::Refused { .. }) => {
+            tracing::debug!(account_id, %error, "the POP3 server refused mail this device has");
+            return Ok(Retrieved::Deferred);
+        }
+        Err(pop3::Error::TooLarge(_)) => return Ok(Retrieved::SessionEnded),
+        Err(error) => return Err(failure(config, error)),
+    }
+    let uidl = candidate.uidl.clone();
+    ctx.db
+        .write(move |conn| repo::pop3::record_retrieved(conn, account_id, &uidl, signed_in_at))
+        .await?;
+    Ok(Retrieved::Released)
 }
 
 async fn record_failure(
@@ -867,6 +1028,7 @@ async fn store(
     account_id: i64,
     candidate: &Candidate,
     raw: Vec<u8>,
+    signed_in_at: i64,
     originals: &crate::mail_files::Originals,
 ) -> Result<()> {
     let (parsed, raw) = tokio::task::spawn_blocking(move || (ingest::parse_or_text(&raw), raw))
@@ -875,15 +1037,16 @@ async fn store(
     let path = originals
         .write(&new_original_name(), &raw, "POP3 message")
         .await?;
+    let reached = parsed.headers.received_ms.or(parsed.headers.date_ms);
+    let arrival = candidate.news.arrival(reached);
+    let live = candidate.news.live(reached);
     // Rules on any header read them from the original (#238).
-    let header_fields = candidate.arrival.then(|| crate::mime::header_fields(&raw));
+    let header_fields = arrival.then(|| crate::mime::header_fields(&raw));
     drop(raw);
     let calendar_events = ingest::calendar_parts(&parsed);
     let path_string = path.to_string_lossy().into_owned();
     let uidl = candidate.uidl.clone();
     let size = candidate.size;
-    let live = candidate.live;
-    let arrival = candidate.arrival;
     let committed = ctx
         .db
         .write_durable(move |tx| {
@@ -895,6 +1058,7 @@ async fn store(
                 && let Some(existing) = repo::messages::by_message_id(tx, account_id, message_id)?
             {
                 repo::pop3::record_matched(tx, account_id, &uidl, size, sent_at, existing.id, now)?;
+                repo::pop3::record_retrieved(tx, account_id, &uidl, signed_in_at)?;
                 return Ok(None);
             }
             let inbox = repo::folders::by_role(tx, account_id, roles::INBOX)?
@@ -954,6 +1118,7 @@ async fn store(
                 }
             }
             repo::pop3::record_stored(tx, account_id, &uidl, size, sent_at, message_id, now)?;
+            repo::pop3::record_retrieved(tx, account_id, &uidl, signed_in_at)?;
             Ok(Some((message_id, thread_ids, fresh)))
         })
         .await;

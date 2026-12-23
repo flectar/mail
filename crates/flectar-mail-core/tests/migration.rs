@@ -1,5 +1,7 @@
 //! Account migration from Thunderbird for Android/K-9 and Thunderbird desktop:
 //! reading real export layouts, planning, and persisting through Core.
+#[path = "support/core.rs"]
+mod test_core;
 
 use flectar_mail_core::Core;
 use flectar_mail_core::config::Paths;
@@ -56,7 +58,7 @@ fn thunderbird_profile() -> tempfile::TempDir {
 
 async fn core() -> (tempfile::TempDir, Core) {
     let directory = tempfile::tempdir().unwrap();
-    let core = Core::start(Paths::for_tests(directory.path()))
+    let core = test_core::start(Paths::for_tests(directory.path()))
         .await
         .unwrap();
     (directory, core)

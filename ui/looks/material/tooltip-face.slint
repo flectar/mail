@@ -1,0 +1,31 @@
+import { TypeScale } from "../../typography.slint";
+import { M3 } from "m3.slint";
+
+// A control's help in the Material look (docs/design-system.md, Looks):
+// Material 3's plain tooltip (PlainTooltipTokens), body small on the inverse
+// surface with extra small corners, and neither a shadow nor a caret. Its
+// text wraps at 200 px. Whoever shows it places it.
+export component TooltipFace inherits Rectangle {
+    in property <string> text;
+    in property <string> caret-side: "top";
+    in property <length> caret-at: 0px;
+
+    width: max(40px, min(200px, label.preferred-width + 16px));
+    height: max(24px, label.preferred-height + 8px);
+    border-radius: M3.corner-extra-small;
+    background: M3.inverse-surface;
+    accessible-role: none;
+
+    label := Text {
+        x: 8px;
+        width: parent.width - 16px;
+        height: parent.height;
+        text: root.text;
+        color: M3.inverse-on-surface;
+        font-size: TypeScale.caption;
+        wrap: word-wrap;
+        vertical-alignment: center;
+        // The control already has this name for a screen reader.
+        accessible-role: none;
+    }
+}

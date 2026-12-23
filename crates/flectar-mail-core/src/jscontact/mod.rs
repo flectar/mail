@@ -10,16 +10,17 @@
 //! member for travels in `vCardProps` and `vCardParams` (section 2.15).
 
 pub mod changes;
+mod document;
 mod export;
 mod import;
-mod line;
-mod patch;
 mod values;
 
 #[cfg(test)]
 mod tests;
 
 use serde_json::{Map, Value};
+
+use crate::jsconvert::{is_id, patch};
 
 pub use export::to_vcard;
 pub use import::from_vcard;
@@ -55,15 +56,6 @@ impl From<Error> for crate::error::CoreError {
     fn from(error: Error) -> Self {
         crate::error::CoreError::Jmap(format!("contact card: {error}"))
     }
-}
-
-/// Whether `value` is a JSContact Id (RFC 9553 section 1.4.1), which is
-/// also the syntax of a vCard PROP-ID (RFC 9554 section 4.7).
-fn is_id(value: &str) -> bool {
-    (1..=255).contains(&value.len())
-        && value
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 
 /// Whether `value` starts with a URI scheme (RFC 3986 section 3.1).

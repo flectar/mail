@@ -66,6 +66,8 @@ fn server(port: u16, security: ConnectionSecurity) -> pop3::Server<'static> {
         port,
         security,
         trusted_certificate_pem: "",
+        certificate_exceptions: &[],
+        dhe_servers: &[],
         login: flectar_mail_core::models::LoginMethod::Automatic,
         timeout: flectar_mail_core::net::timeouts::STANDARD,
     }

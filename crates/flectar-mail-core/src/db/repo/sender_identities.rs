@@ -5,9 +5,18 @@ use crate::models::{
 use rusqlite::{Connection, OptionalExtension, params};
 use std::collections::HashSet;
 
-const COLUMNS: &str = "account_id,email,display_name,reply_to_email,is_primary,
-    is_provider_default,verification_status,last_synced_at,source,delivery_status,
-    delivery_error,bcc";
+/// An identity's columns. The sign-in address goes out with the name the
+/// user chose for it in the account's settings (#1219), else with the one
+/// the provider gave, so every reader sends with the same name.
+const COLUMNS: &str = "account_id,email,
+    CASE WHEN is_primary=1 THEN COALESCE((
+      SELECT CASE WHEN json_valid(settings_json) THEN
+        CASE WHEN json_type(settings_json,'$.senderName')='text'
+          THEN NULLIF(trim(json_extract(settings_json,'$.senderName')),'') END END
+      FROM accounts WHERE accounts.id=sender_identities.account_id),display_name)
+    ELSE display_name END AS display_name,
+    reply_to_email,is_primary,is_provider_default,verification_status,last_synced_at,source,
+    delivery_status,delivery_error,bcc";
 
 fn from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<SenderIdentity> {
     Ok(SenderIdentity {
@@ -39,6 +48,19 @@ pub fn ensure_primary(conn: &Connection, account: &AccountConfig) -> Result<()> 
         params![account.id, account.email, account.display_name, now_ms()],
     )?;
     Ok(())
+}
+
+/// The name the provider gave the sign-in address, before the one the user
+/// may have chosen instead (#1219).
+pub fn provider_name(conn: &Connection, account_id: i64) -> Result<Option<String>> {
+    Ok(conn
+        .query_row(
+            "SELECT display_name FROM sender_identities WHERE account_id=?1 AND is_primary=1",
+            params![account_id],
+            |row| row.get::<_, Option<String>>(0),
+        )
+        .optional()?
+        .flatten())
 }
 
 pub fn list(conn: &Connection, account_id: i64) -> Result<Vec<SenderIdentity>> {
@@ -488,6 +510,97 @@ mod tests {
         login.bcc.clear();
         replace(&mut conn, account_id, &[login]).unwrap();
         assert!(list(&conn, account_id).unwrap()[0].bcc.is_empty());
+    }
+
+    /// Every reader gets the name the user chose for the sign-in address,
+    /// over the one a provider refresh writes (#1219), and only for it.
+    #[test]
+    fn the_sign_in_address_reads_with_the_chosen_name() {
+        let mut conn = crate::db::testutil::conn();
+        let account_id = account(&conn, Provider::Gmail);
+        let mut login = identity(account_id, "login@example.test", true, "accepted");
+        login.display_name = Some("Gmail Name".into());
+        let mut work = identity(account_id, "work@example.test", false, "accepted");
+        work.display_name = Some("Work".into());
+        replace(&mut conn, account_id, &[login.clone(), work.clone()]).unwrap();
+        let named = |conn: &Connection| {
+            list(conn, account_id)
+                .unwrap()
+                .into_iter()
+                .map(|identity| (identity.email, identity.display_name))
+                .collect::<Vec<_>>()
+        };
+        let set = |conn: &Connection, value: serde_json::Value| {
+            let mut settings = serde_json::to_value(
+                accounts::get_config(conn, account_id)
+                    .unwrap()
+                    .unwrap()
+                    .settings,
+            )
+            .unwrap();
+            settings["senderName"] = value;
+            conn.execute(
+                "UPDATE accounts SET settings_json=?2 WHERE id=?1",
+                params![account_id, settings.to_string()],
+            )
+            .unwrap();
+        };
+
+        set(&conn, serde_json::json!("Alex Rivera"));
+        assert_eq!(
+            named(&conn),
+            [
+                (
+                    "login@example.test".to_owned(),
+                    Some("Alex Rivera".to_owned())
+                ),
+                ("work@example.test".to_owned(), Some("Work".to_owned())),
+            ]
+        );
+        assert_eq!(
+            get_verified(&conn, account_id, "LOGIN@example.test")
+                .unwrap()
+                .unwrap()
+                .display_name
+                .as_deref(),
+            Some("Alex Rivera")
+        );
+        let account = accounts::get_config(&conn, account_id).unwrap().unwrap();
+        assert_eq!(account.settings.sender_name.as_deref(), Some("Alex Rivera"));
+        assert_eq!(
+            resolve_default(&conn, &account)
+                .unwrap()
+                .display_name
+                .as_deref(),
+            Some("Alex Rivera")
+        );
+        // A refresh rewrites the provider's name underneath.
+        login.display_name = Some("Renamed in Gmail".into());
+        replace(&mut conn, account_id, &[login, work]).unwrap();
+        assert_eq!(named(&conn)[0].1.as_deref(), Some("Alex Rivera"));
+        assert_eq!(
+            provider_name(&conn, account_id).unwrap().as_deref(),
+            Some("Renamed in Gmail")
+        );
+
+        // No choice, a blank one or one that isn't text reads the
+        // provider's name.
+        for value in [
+            serde_json::Value::Null,
+            serde_json::json!(""),
+            serde_json::json!(" "),
+            serde_json::json!(7),
+        ] {
+            set(&conn, value);
+            assert_eq!(named(&conn)[0].1.as_deref(), Some("Renamed in Gmail"));
+        }
+        // Settings that don't parse don't stop the list.
+        conn.execute(
+            "UPDATE accounts SET settings_json='{' WHERE id=?1",
+            params![account_id],
+        )
+        .unwrap();
+        assert_eq!(named(&conn)[0].1.as_deref(), Some("Renamed in Gmail"));
     }
 
     #[test]

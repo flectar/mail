@@ -1,0 +1,64 @@
+import { AppTheme } from "../../design-system.slint";
+import { TypeScale } from "../../typography.slint";
+import { Win } from "win.slint";
+
+// What a RadioButton looks like in the Windows look (docs/design-system.md,
+// Looks): WinUI's RadioButton. A 20 px ring with a strong outline, filled
+// with the accent around a dot for the chosen option, and its label.
+export component RadioButtonFace {
+    // The content.
+    in property <string> text;
+    // The state.
+    in property <bool> checked;
+    in property <bool> hovered;
+    in property <bool> pressed;
+    // Where the pointer last went down.
+    in property <length> press-x;
+    in property <length> press-y;
+
+    // Filling the control by percentage is what makes Slint build the face
+    // into its control.
+    width: 100%;
+    height: 100%;
+
+    // The width that shows the ring and the whole label.
+    out property <length> content-width: label.preferred-width + 28px;
+    // The height of a radio button's row in this look.
+    out property <length> natural-height: 32px;
+
+    Rectangle {
+        x: 0px;
+        y: (parent.height - 20px) / 2;
+        width: 20px;
+        height: 20px;
+        border-radius: self.width / 2;
+        border-width: root.checked ? 0px : 1px;
+        border-color: root.pressed ? Win.strong-stroke-disabled : Win.strong-stroke;
+        // RadioButtonOuterEllipseCheckedFill and RadioButtonOuterEllipseFill,
+        // at rest, under the pointer and pressed.
+        background: root.checked
+            ? (root.pressed ? AppTheme.accent-pressed : root.hovered ? AppTheme.accent-hover : AppTheme.accent)
+            : root.pressed ? Win.alt-pressed : root.hovered ? Win.alt-hover : Win.alt-fill;
+
+        // The dot: 12 px, 14 under the pointer and 10 while pressed.
+        Rectangle {
+            width: root.pressed ? 10px : root.hovered ? 14px : 12px;
+            height: self.width;
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            border-radius: self.width / 2;
+            background: !root.checked ? transparent
+                : root.hovered || root.pressed ? Win.on-accent-hover : Win.on-accent;
+        }
+    }
+
+    label := Text {
+        x: 28px;
+        width: parent.width - 28px;
+        height: parent.height;
+        text: root.text;
+        color: AppTheme.body;
+        font-size: TypeScale.body;
+        vertical-alignment: center;
+    }
+}

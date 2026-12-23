@@ -5,7 +5,7 @@
 //! Windows a named pipe only this user can open. A later launch asks that
 //! process to show its window, passing on any mail links it was opened with,
 //! and exits. So opening Flectar Mail from a launcher or a `mailto:` link while
-//! it runs in the tray uses the existing window instead of starting a second
+//! it runs in the background uses the existing window instead of starting a second
 //! sync engine on the same database. A sign-in launch that finds the
 //! application already running exits without disturbing it.
 //!
@@ -25,7 +25,7 @@ use std::{
     fs::{File, TryLockError},
     io,
     path::Path,
-    sync::Arc,
+    sync::{Arc, Mutex, PoisonError, Weak},
     time::Duration,
 };
 use tokio::{io::AsyncReadExt, runtime::Handle, task::JoinHandle};
@@ -97,6 +97,14 @@ impl Primary {
             self.server = Some((runtime.clone(), task));
         }
     }
+
+    /// A profile lock alone does not let a later launch show the window.
+    /// For example, a Unix socket path may be too long to bind.
+    pub(crate) fn can_reopen(&self) -> bool {
+        self.server
+            .as_ref()
+            .is_some_and(|(_, task)| !task.is_finished())
+    }
 }
 
 impl Drop for Primary {
@@ -147,9 +155,12 @@ fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
+/// The owner's lock on the profile, for `release` to give up.
+static OWNED: Mutex<Weak<File>> = Mutex::new(Weak::new());
+
 /// Lock the profile for this process, or `None` while another process holds
 /// the lock. The kernel drops it when the process exits.
-fn lock(data_dir: &Path) -> io::Result<Option<File>> {
+fn lock(data_dir: &Path) -> io::Result<Option<Arc<File>>> {
     let lock = File::options()
         .read(true)
         .write(true)
@@ -157,9 +168,33 @@ fn lock(data_dir: &Path) -> io::Result<Option<File>> {
         .truncate(false)
         .open(data_dir.join("instance.lock"))?;
     match lock.try_lock() {
-        Ok(()) => Ok(Some(lock)),
+        Ok(()) => {
+            let lock = Arc::new(lock);
+            *OWNED.lock().unwrap_or_else(PoisonError::into_inner) = Arc::downgrade(&lock);
+            Ok(Some(lock))
+        }
         Err(TryLockError::WouldBlock) => Ok(None),
         Err(TryLockError::Error(error)) => Err(error),
+    }
+}
+
+/// Give the profile up while its owner still runs, so the process started
+/// next can own it. Only a process that is about to be replaced without
+/// being able to end in order does this: one whose UI thread is stuck in the
+/// graphics driver (`gpu_start`).
+pub(crate) fn release() {
+    let lock = OWNED
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .upgrade();
+    if let Some(lock) = lock {
+        unlock(&lock);
+    }
+}
+
+fn unlock(lock: &File) {
+    if let Err(error) = lock.unlock() {
+        eprintln!("could not release the profile: {error}");
     }
 }
 
@@ -254,7 +289,7 @@ mod imp {
     pub(super) struct Endpoint {
         /// Held for the life of the process; the kernel drops the lock when
         /// the process exits.
-        _lock: File,
+        _lock: Arc<File>,
         listener: Option<UnixListener>,
         /// The bound socket file and its device and inode numbers.
         socket: Option<(PathBuf, (u64, u64))>,
@@ -396,7 +431,7 @@ mod imp {
         server: Option<NamedPipeServer>,
         /// Held for the life of the process; the kernel drops the lock when
         /// the process exits.
-        _lock: File,
+        _lock: Arc<File>,
     }
 
     impl Endpoint {
@@ -553,10 +588,12 @@ mod tests {
         else {
             panic!("the first launch must own the profile");
         };
+        assert!(!primary.can_reopen());
         let (shown_tx, shown_rx) = std::sync::mpsc::channel();
         primary.serve(runtime.handle(), move |activation| {
             shown_tx.send(activation).unwrap()
         });
+        assert!(primary.can_reopen());
 
         assert!(matches!(
             acquire(
@@ -636,6 +673,21 @@ mod tests {
             acquire(runtime.handle(), directory.path(), Request::Nothing).unwrap(),
             Acquired::Primary(_)
         ));
+    }
+
+    /// A process stuck in the graphics driver cannot end in order. It gives
+    /// the profile up so that the one replacing it can own it at once.
+    #[test]
+    fn a_released_profile_can_be_owned_while_its_last_owner_still_runs() {
+        let runtime = runtime();
+        let directory = tempfile::tempdir().unwrap();
+        let held = lock(directory.path()).unwrap().unwrap();
+        unlock(&held);
+        assert!(matches!(
+            acquire(runtime.handle(), directory.path(), Request::Nothing).unwrap(),
+            Acquired::Primary(_)
+        ));
+        drop(held);
     }
 
     /// Another user could create a pipe under a name known in advance and

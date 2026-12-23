@@ -87,6 +87,35 @@ fn a_click_on_the_summary_opens_and_closes_its_section() {
     assert_eq!(renderer.content_height, closed);
 }
 
+/// Shaped like the GitHub notification in #1035: a line break, styled text
+/// and a table in the section, and a block wider than the reader.
+const NOTIFICATION: &str = r#"<html><body style="margin:0">
+<details id="summary-section"><summary id="summary">AI Summary:</summary><br>
+<p><strong>Setup:</strong> niri-git, dux-shell-git</p>
+<table><tr><th>Scenario</th><th>niri IPC latency</th></tr>
+<tr><td>Idle</td><td>3.5 ms median</td></tr></table>
+<div style="width:1200px"><div style="width:1100px">Wide</div></div>
+</details></body></html>"#;
+
+#[test]
+fn a_section_closed_again_takes_back_its_room() {
+    let mut renderer = renderer(NOTIFICATION);
+    let (height, width) = (renderer.content_height, renderer.layout_width);
+    let summary = first_line(&renderer, "summary");
+    assert!(click(&mut renderer, summary));
+    assert!(open(&renderer, "summary-section"));
+    assert!(
+        renderer.layout_width > width + 500.0,
+        "{}",
+        renderer.layout_width
+    );
+
+    assert!(click(&mut renderer, summary));
+    assert!(!open(&renderer, "summary-section"));
+    assert_eq!(renderer.content_height, height);
+    assert_eq!(renderer.layout_width, width);
+}
+
 #[test]
 fn a_drag_from_the_summary_selects_instead() {
     let mut renderer = renderer(RELEASE);

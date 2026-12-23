@@ -1,15 +1,22 @@
 //! Exchange accounts through the core's account setup, against a fake
 //! Exchange server.
 
+use super::test_mailbox::{Item as Mail, Mailbox, ago};
 use super::test_server::{CERT, FakeExchange, Setup};
 use crate::Core;
 use crate::accounts::credentials::DevelopmentFileCredentialStore;
 use crate::config::Paths;
+use crate::db::repo;
 use crate::error::CoreError;
+use crate::events::CoreEvent;
 use crate::models::{
-    AddPasswordAccountArgs, ConnectionSecurity, MailConnectionSettings, MailProtocol,
+    ActionKind, ActionTarget, AddPasswordAccountArgs, Address, AuthKind, ConnectionSecurity,
+    MailConnectionSettings, MailProtocol, PerformActionArgs, Provider, QueueSendArgs,
+    SaveDraftArgs, View, now_ms,
 };
+use rusqlite::params;
 use std::sync::Arc;
+use std::time::Duration;
 
 fn args(ews_url: &str, password: &str) -> AddPasswordAccountArgs {
     AddPasswordAccountArgs {
@@ -85,13 +92,13 @@ async fn an_account_is_added_once_its_web_services_take_the_password() {
     assert_eq!(config.mail_protocol, MailProtocol::Exchange);
     assert_eq!(config.ews_url, server.url());
     assert_eq!(config.username, "EXAMPLE\\ana");
-    assert!(!config.sends_mail());
+    assert!(config.sends_mail());
     let connection = &config.settings.connection;
     assert_eq!(connection.incoming_security, ConnectionSecurity::Tls);
     assert_eq!(connection.smtp_security, ConnectionSecurity::Tls);
     assert_eq!(connection.trusted_certificate_pem, CERT);
 
-    // It stays an Exchange account, and its mail waits for sync.
+    // It stays an Exchange account.
     let imap = AddPasswordAccountArgs {
         mail_protocol: MailProtocol::Imap,
         ews_url: String::new(),
@@ -101,12 +108,448 @@ async fn an_account_is_added_once_its_web_services_take_the_password() {
     };
     let error = core.add_account_password(imap).await.unwrap_err();
     assert!(error.to_string().contains("switch"), "{error}");
-    let error = core
-        .create_folder(account.id, None, "Projects".into())
+}
+
+/// A core with an Exchange account on a fake server answering from
+/// `mailbox`, synced once.
+struct Started {
+    _server: FakeExchange,
+    _directory: tempfile::TempDir,
+    core: Core,
+    account_id: i64,
+}
+
+async fn started(mailbox: &Mailbox) -> Started {
+    let server = FakeExchange::start(Setup {
+        answer: mailbox.answer(),
+        ..Setup::ntlm()
+    })
+    .await;
+    let directory = tempfile::tempdir().unwrap();
+    let credentials = Arc::new(DevelopmentFileCredentialStore::new(
+        directory.path().join("credentials.json"),
+    ));
+    let core =
+        Core::start_mail_ui_with_credentials(Paths::for_tests(directory.path()), credentials)
+            .await
+            .unwrap();
+    core.start_accounts_now().await;
+    let account = core
+        .add_account_password(args(&server.url(), "s3cret"))
+        .await
+        .unwrap();
+    core.sync_accounts(Some(&[account.id])).await.unwrap();
+    Started {
+        _server: server,
+        _directory: directory,
+        core,
+        account_id: account.id,
+    }
+}
+
+impl Started {
+    /// Takes `kind` on `target`, as the user does.
+    async fn act(&self, kind: ActionKind, target: ActionTarget) {
+        self.core
+            .perform_action(PerformActionArgs {
+                kind,
+                target,
+                params: None,
+            })
+            .await
+            .unwrap();
+    }
+
+    /// Syncs the account, which carries out the changes queued first.
+    async fn sync(&self) {
+        self.core
+            .sync_accounts(Some(&[self.account_id]))
+            .await
+            .unwrap();
+    }
+
+    /// The queued work of the account not done.
+    async fn unfinished(&self) -> Vec<(String, Option<String>)> {
+        let account_id = self.account_id;
+        self.core
+            .db
+            .read(move |conn| {
+                let mut statement = conn.prepare(
+                    "SELECT kind, last_error FROM pending_actions
+                     WHERE account_id = ?1 AND state <> 'done' ORDER BY id",
+                )?;
+                Ok(statement
+                    .query_map([account_id], |row| Ok((row.get(0)?, row.get(1)?)))?
+                    .collect::<rusqlite::Result<Vec<_>>>()?)
+            })
+            .await
+            .unwrap()
+    }
+}
+
+/// The subjects of `items`, in order.
+fn subjects(items: Vec<Mail>) -> Vec<String> {
+    let mut subjects = items
+        .into_iter()
+        .map(|item| item.subject)
+        .collect::<Vec<_>>();
+    subjects.sort();
+    subjects
+}
+
+/// Each message of an account as (folder, subject, read).
+async fn mail(core: &Core, account_id: i64) -> Vec<(String, String, bool)> {
+    core.db
+        .read(move |conn| {
+            let mut statement = conn.prepare(
+                "SELECT f.path, m.subject, m.is_read FROM messages m
+                 JOIN folders f ON f.id = m.folder_id
+                 WHERE m.account_id = ?1 ORDER BY f.path, m.subject",
+            )?;
+            Ok(statement
+                .query_map([account_id], |row| {
+                    Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+                })?
+                .collect::<rusqlite::Result<Vec<_>>>()?)
+        })
+        .await
+        .unwrap()
+}
+
+/// The ids of a message of an account and of its thread.
+async fn ids(core: &Core, account_id: i64, subject: &'static str) -> (i64, i64) {
+    core.db
+        .read(move |conn| {
+            Ok(conn.query_row(
+                "SELECT id, thread_id FROM messages WHERE account_id = ?1 AND subject = ?2",
+                params![account_id, subject],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )?)
+        })
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn changes_to_its_mail_reach_the_server() {
+    let mailbox = Mailbox::new();
+    mailbox.add_item(Mail::message("m-1", "f-inbox", "Quarterly plan", &ago(2)));
+    mailbox.add_item(Mail::message("m-2", "f-inbox", "Weekly digest", &ago(3)));
+    mailbox.add_item(Mail {
+        from: "bo@example.test".into(),
+        ..Mail::message("m-3", "f-inbox", "Team lunch", &ago(1))
+    });
+    mailbox.add_item(Mail {
+        is_draft: true,
+        is_read: true,
+        ..Mail::message("d-1", "f-drafts", "Notes", &ago(1))
+    });
+    mailbox.add_item(Mail::message("t-1", "f-deleted", "Old offer", &ago(5)));
+    let account = started(&mailbox).await;
+    let (core, account_id) = (&account.core, account.account_id);
+    let (plan, plan_thread) = ids(core, account_id, "Quarterly plan").await;
+    let (_, lunch_thread) = ids(core, account_id, "Team lunch").await;
+    let (draft, _) = ids(core, account_id, "Notes").await;
+
+    account
+        .act(
+            ActionKind::MarkRead,
+            ActionTarget::Threads(vec![plan_thread]),
+        )
+        .await;
+    account
+        .act(ActionKind::Star, ActionTarget::Messages(vec![plan]))
+        .await;
+    account
+        .act(ActionKind::Trash, ActionTarget::Threads(vec![lunch_thread]))
+        .await;
+    core.delete_draft(draft).await.unwrap();
+    account.sync().await;
+    let flagged = mailbox.item("m-1").unwrap();
+    assert!(flagged.is_read && flagged.flagged);
+    assert_eq!(
+        subjects(mailbox.items_in("f-deleted")),
+        ["Notes", "Old offer", "Team lunch"]
+    );
+
+    core.empty_trash(Some(account_id)).await.unwrap();
+    core.mark_all_read(View::Inbox, None, Some(account_id), None, None, None)
+        .await
+        .unwrap();
+    account.sync().await;
+    assert!(mailbox.items_in("f-deleted").is_empty());
+    let deleted = mailbox.deletions();
+    assert_eq!(deleted.len(), 3);
+    assert!(
+        deleted.iter().all(|(_, how)| how == "SoftDelete"),
+        "{deleted:?}"
+    );
+    assert!(mailbox.item("m-2").unwrap().is_read);
+
+    // Blocking a sender moves their mail in the Inbox to Junk Email.
+    core.block_sender("ana@example.test").await.unwrap();
+    account.sync().await;
+    assert_eq!(
+        subjects(mailbox.items_in("f-junk")),
+        ["Quarterly plan", "Weekly digest"]
+    );
+    assert_eq!(account.unfinished().await, []);
+    assert_eq!(
+        mail(core, account_id).await,
+        vec![
+            ("Junk Email".to_owned(), "Quarterly plan".to_owned(), true),
+            ("Junk Email".to_owned(), "Weekly digest".to_owned(), true),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn mail_sent_from_here_goes_once_and_its_copy_on_the_server_is_it() {
+    let mailbox = Mailbox::new();
+    let account = started(&mailbox).await;
+    let (core, account_id) = (&account.core, account.account_id);
+    let address = |email: &str| Address {
+        name: None,
+        email: email.into(),
+    };
+    let draft_id = core
+        .save_draft(SaveDraftArgs {
+            draft_id: None,
+            account_id,
+            from: None,
+            to: vec![address("bo@example.test")],
+            cc: Vec::new(),
+            bcc: vec![address("cy@example.test")],
+            subject: "Quarterly plan".into(),
+            body_text: "The numbers are in.".into(),
+            body_html: None,
+            mode: "new".into(),
+            in_reply_to_message_id: None,
+            in_reply_to_header: None,
+            attachments: Vec::new(),
+            request_read_receipt: false,
+            importance: Default::default(),
+        })
+        .await
+        .unwrap();
+    let queued = core
+        .queue_send(QueueSendArgs {
+            draft_id,
+            send_at: Some(now_ms()),
+            remind_at: None,
+        })
+        .await
+        .unwrap();
+    tokio::time::timeout(
+        Duration::from_secs(20),
+        core.wait_for_send(queued.action_id),
+    )
+    .await
+    .expect("the send ended")
+    .unwrap();
+    let sent = mailbox.sent();
+    assert_eq!(sent.len(), 1);
+    assert!(sent[0].saved);
+    assert_eq!(sent[0].bcc, ["cy@example.test"]);
+    assert!(sent[0].mime.contains("The numbers are in."));
+    assert!(
+        !sent[0]
+            .mime
+            .to_ascii_lowercase()
+            .contains("cy@example.test"),
+        "{}",
+        sent[0].mime
+    );
+
+    // The copy the server filed is the message sent here, which changes
+    // reach.
+    account.sync().await;
+    assert_eq!(
+        mail(core, account_id).await,
+        vec![("Sent Items".to_owned(), "Quarterly plan".to_owned(), true)]
+    );
+    let [copy] = <[Mail; 1]>::try_from(mailbox.items_in("f-sent")).unwrap();
+    account
+        .act(ActionKind::Star, ActionTarget::Messages(vec![draft_id]))
+        .await;
+    account.sync().await;
+    assert!(mailbox.item(&copy.id).unwrap().flagged);
+    assert_eq!(mailbox.sent().len(), 1);
+    assert_eq!(account.unfinished().await, []);
+}
+
+#[tokio::test]
+async fn mail_moved_to_an_account_kept_here_leaves_the_server() {
+    let mailbox = Mailbox::new();
+    mailbox.add_item(Mail::message("m-1", "f-inbox", "Quarterly plan", &ago(2)));
+    let account = started(&mailbox).await;
+    let (core, account_id) = (&account.core, account.account_id);
+    let (plan, _) = ids(core, account_id, "Quarterly plan").await;
+    let kept = core
+        .db
+        .write(|conn| {
+            let account_id = repo::accounts::insert(
+                conn,
+                &repo::accounts::NewAccount {
+                    email: "me@example.com",
+                    display_name: None,
+                    avatar_url: None,
+                    provider: Provider::Generic,
+                    auth_kind: AuthKind::Password,
+                    mail_protocol: MailProtocol::Pop3,
+                    username: "me",
+                    jmap_url: "",
+                    jmap_account_id: None,
+                    ews_url: "",
+                    incoming_host: "pop.example.com",
+                    incoming_port: 995,
+                    smtp_host: "smtp.example.com",
+                    smtp_port: 465,
+                },
+                &crate::db::testutil::account_settings(),
+            )?;
+            Ok(repo::folders::by_role(conn, account_id, "inbox")?
+                .unwrap()
+                .id)
+        })
+        .await
+        .unwrap();
+    let mut events = core.bus.subscribe();
+    assert_eq!(
+        core.transfer_mail(ActionTarget::Messages(vec![plan]), kept, true)
+            .await
+            .unwrap()
+            .started,
+        1
+    );
+    let report = tokio::time::timeout(Duration::from_secs(20), async {
+        loop {
+            if let Ok(CoreEvent::TransfersFinished(report)) = events.recv().await {
+                return report;
+            }
+        }
+    })
+    .await
+    .expect("the move ended");
+    assert_eq!(report.failed, 0, "{report:?}");
+    account.sync().await;
+    assert!(mailbox.item("m-1").is_none());
+    assert_eq!(
+        mailbox.deletions(),
+        [("m-1".to_owned(), "SoftDelete".to_owned())]
+    );
+    assert!(mail(core, account_id).await.is_empty());
+    let moved = core
+        .db
+        .read(move |conn| {
+            Ok(conn.query_row(
+                "SELECT subject FROM messages WHERE folder_id = ?1",
+                [kept],
+                |row| row.get::<_, String>(0),
+            )?)
+        })
+        .await
+        .unwrap();
+    assert_eq!(moved, "Quarterly plan");
+}
+
+#[tokio::test]
+async fn its_folders_are_made_renamed_and_deleted_on_the_server() {
+    let mailbox = Mailbox::new();
+    let account = started(&mailbox).await;
+    let (core, account_id) = (&account.core, account.account_id);
+    let folder = |path: &'static str| async move {
+        core.db
+            .read(move |conn| {
+                Ok(conn
+                    .query_row(
+                        "SELECT id FROM folders WHERE account_id = ?1 AND path = ?2",
+                        params![account_id, path],
+                        |row| row.get::<_, i64>(0),
+                    )
+                    .ok())
+            })
+            .await
+            .unwrap()
+    };
+
+    core.create_folder(account_id, None, "Projects".into())
+        .await
+        .unwrap();
+    let projects = folder("Projects").await.unwrap();
+    core.create_folder(account_id, Some(projects), "2026".into())
+        .await
+        .unwrap();
+    let year = folder("Projects / 2026").await.unwrap();
+    let [made] = <[_; 1]>::try_from(mailbox.folders_named("Projects")).unwrap();
+    let [inside] = <[_; 1]>::try_from(mailbox.folders_named("2026")).unwrap();
+    assert_eq!(inside.parent, made.id);
+    // A name the server has there already, or one with the separator in
+    // it, is turned down.
+    let taken = core
+        .create_folder(account_id, None, "projects".into())
         .await
         .unwrap_err();
-    assert_eq!(
-        error.to_string(),
-        "Flectar Mail doesn't sync Exchange mail yet"
+    assert!(taken.to_string().contains("exists"), "{taken}");
+    assert!(
+        core.create_folder(account_id, None, "A / B".into())
+            .await
+            .is_err()
     );
+
+    core.rename_folder(projects, "Work".into()).await.unwrap();
+    assert_eq!(mailbox.folder(&made.id).unwrap().name, "Work");
+    assert_eq!(folder("Work").await, Some(projects));
+    assert_eq!(folder("Work / 2026").await, Some(year));
+    // The sync finds it as it is.
+    account.sync().await;
+    assert_eq!(folder("Work").await, Some(projects));
+
+    core.delete_folder(projects).await.unwrap();
+    assert!(mailbox.folder(&made.id).is_none() && mailbox.folder(&inside.id).is_none());
+    assert_eq!(folder("Work").await, None);
+    assert_eq!(folder("Work / 2026").await, None);
+    account.sync().await;
+    assert_eq!(folder("Work").await, None);
+}
+
+/// A message taken out of Deleted Items stays there on the server while its
+/// move waits for the next try. Emptying the folder waits for it, and then
+/// goes by itself (#1336).
+#[tokio::test]
+async fn empty_trash_waits_for_a_move_out_of_trash() {
+    let mailbox = Mailbox::new();
+    mailbox.add_item(Mail::message("t-1", "f-deleted", "Kept", &ago(2)));
+    mailbox.add_item(Mail::message("t-2", "f-deleted", "Old offer", &ago(3)));
+    let account = started(&mailbox).await;
+    let (core, account_id) = (&account.core, account.account_id);
+    let (kept, _) = ids(core, account_id, "Kept").await;
+    let inbox = core
+        .db
+        .read(move |conn| repo::folders::by_role(conn, account_id, "inbox"))
+        .await
+        .unwrap()
+        .unwrap();
+
+    mailbox.refuse("MoveItem", "ErrorInsufficientResources");
+    core.perform_action(PerformActionArgs {
+        kind: ActionKind::Move,
+        target: ActionTarget::Messages(vec![kept]),
+        params: Some(crate::models::ActionParams {
+            target_folder_id: Some(inbox.id),
+            ..Default::default()
+        }),
+    })
+    .await
+    .unwrap();
+    core.empty_trash(Some(account_id)).await.unwrap();
+    let deadline = now_ms() + 30_000;
+    while !account.unfinished().await.is_empty() && now_ms() < deadline {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+
+    assert_eq!(account.unfinished().await, []);
+    assert_eq!(subjects(mailbox.items_in("f-inbox")), ["Kept"]);
+    assert!(mailbox.items_in("f-deleted").is_empty());
+    assert_eq!(mailbox.requests("MoveItem").len(), 2);
 }

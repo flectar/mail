@@ -1,102 +1,101 @@
-import { HorizontalBox } from "std-widgets.slint";
-import { TypeScale } from "../typography.slint";
+import { Button } from "button.slint";
 import { ActionTooltip, ActionTooltipSource } from "tooltip-bubble.slint";
-import { LayoutMetrics } from "../design-system.slint";
+import { AppTheme, LayoutMetrics } from "../design-system.slint";
+import { AppIcon } from "../app-icon.slint";
 
-// Shared by onboarding and account settings so provider entry points keep the
-// same recognizable brand treatment throughout the app.
-export component ProviderButton inherits Rectangle {
-    in property <string> text;
-    in property <image> icon;
-    in property <bool> colorize-icon: false;
-    in property <length> icon-offset-x: 0px;
-    in property <bool> enabled: true;
-    in property <string> tooltip-text: "";
-    in property <color> foreground;
-    in property <color> muted;
-    in property <color> surface;
-    in property <color> hover-surface;
-    in property <color> button-border;
-    callback clicked;
+// Keep provider marks in their original colors. The shared Button owns
+// focus, activation, geometry and the face for the current look.
+export component ProviderButton inherits Button {
+    in property <string> tooltip-text;
+    in property <bool> compact;
+    in property <bool> narrow;
+    in property <[image]> marks;
+    private property <length> tile-size: root.compact || root.narrow ? 26px : 30px;
+    trailing-space: tiles.width + 10px;
+    // Grid rows in Accounts can stretch all three buttons to fit the longest label.
+    out property <length> row-height: max(root.tile-size + 14px, self.label-height + 8px,
+        root.compact ? LayoutMetrics.touch-target : LayoutMetrics.medium-control-height);
+    height: root.row-height;
+    wrap-label: true;
 
-    height: 48px;
-    border-radius: LayoutMetrics.corner-radius;
-    border-width: 1px;
-    border-color: root.enabled ? root.button-border : root.button-border.transparentize(0.5);
-    background: provider-hit.has-hover && root.enabled ? root.hover-surface : root.surface;
-    accessible-role: button;
     accessible-label: root.tooltip-text == "" ? root.text : root.text + ". " + root.tooltip-text;
     accessible-enabled: root.enabled;
-    accessible-action-default => {
-        if root.enabled {
-            root.clicked();
-        }
-    }
-    animate background { duration: 150ms; }
 
-    HorizontalBox {
-        padding-left: 16px;
-        padding-right: 16px;
-        spacing: 12px;
-        cross-axis-alignment: center;
+    // The entire row is one button. The marks share its click target and
+    // have no separate focus or accessibility stop.
+    tiles := HorizontalLayout {
+        width: self.preferred-width;
+        height: root.tile-size;
+        x: root.width - LayoutMetrics.button-padding - self.width;
+        y: (root.height - self.height) / 2;
+        spacing: 5px;
         opacity: root.enabled ? 1 : 0.5;
-
-        Rectangle {
-            width: 20px;
-            height: 20px;
-            background: transparent;
-
+        for mark in root.marks : Rectangle {
+            width: root.tile-size;
+            height: root.tile-size;
+            border-radius: LayoutMetrics.corner-radius;
+            background: AppTheme.surface;
+            border-width: 1px;
+            border-color: AppTheme.heading.with-alpha(AppTheme.dark ? 0.15 : 0.10);
             Image {
-                x: root.icon-offset-x;
-                width: 20px;
-                height: 20px;
-                source: root.icon;
-                colorize: root.colorize-icon ? root.foreground : transparent;
+                width: parent.width - 10px;
+                height: self.width;
+                source: mark;
                 image-fit: contain;
                 accessible-role: none;
             }
         }
-        Text {
-            horizontal-stretch: 1;
-            text: root.text;
-            color: root.foreground;
-            font-size: TypeScale.body-large;
-            font-weight: 600;
-            vertical-alignment: center;
-            overflow: elide;
-        }
-        Text {
-            text: "›";
-            color: root.muted;
-            font-size: TypeScale.title-large;
-            vertical-alignment: center;
-        }
     }
 
-    provider-hit := TouchArea {
-        clicked => {
-            // A disabled provider's help says why it is disabled, so a click
-            // on it, which does nothing else, keeps the help up.
-            if root.enabled {
-                tooltip.hide();
-                root.clicked();
-            }
-        }
+    // An unavailable provider still explains how to enable it. Only this
+    // disabled state needs a separate hover target.
+    if !root.enabled && root.tooltip-text != "" : TouchArea {
         pointer-event(event) => {
             if event.kind == PointerEventKind.move {
                 ActionTooltip.keyboard = false;
             }
         }
-        mouse-cursor: root.enabled ? pointer : default;
+        ActionTooltipSource {
+            width: parent.width;
+            height: parent.height;
+            shown: parent.has-hover && !ActionTooltip.keyboard;
+            text: root.tooltip-text;
+            above: true;
+            pointer-x: parent.mouse-x;
+            pointer-y: parent.mouse-y;
+        }
     }
+}
 
-    // Centred above the button, drawn by the window, so a scrolled list does
-    // not clip it.
-    tooltip := ActionTooltipSource {
-        width: parent.width;
-        height: parent.height;
-        shown: provider-hit.has-hover && !ActionTooltip.keyboard;
-        text: root.tooltip-text;
-        above: true;
-    }
+export global MailProviders {
+    out property <image> fastmail: @image-url("../icons/brand/fastmail.svg");
+    out property <image> stalwart: @image-url("../icons/brand/stalwart.svg");
+    out property <image> zoho: @image-url("../icons/brand/zohomail.svg");
+    out property <image> yandex: @image-url("../icons/brand/yandex-mail.svg");
+    out property <image> proton: @image-url("../icons/brand/proton-mail.svg");
+    out property <bool> bridge-available: AppIcon.platform == "linux"
+        || AppIcon.platform == "macos" || AppIcon.platform == "windows";
+    out property <string> examples: root.bridge-available
+        ? @tr("Fastmail, Stalwart, Zoho, Yandex, iCloud and Proton via Bridge")
+        : @tr("Fastmail, Stalwart, Zoho, Yandex, iCloud and more");
+}
+
+export component GmailProviderButton inherits ProviderButton {
+    text: @tr("Add Gmail");
+    marks: [@image-url("../icons/brand/gmail.svg")];
+}
+
+export component OutlookProviderButton inherits ProviderButton {
+    text: @tr("Add Outlook or Microsoft 365");
+    marks: [@image-url("../icons/brand/outlook.svg"), @image-url("../icons/brand/exchange.svg")];
+    accessible-description: @tr("Includes Exchange Online");
+}
+
+export component OtherProviderButton inherits ProviderButton {
+    marks: root.narrow
+        ? [MailProviders.fastmail, MailProviders.stalwart, MailProviders.yandex]
+        : MailProviders.bridge-available
+            ? [MailProviders.fastmail, MailProviders.stalwart, MailProviders.zoho, MailProviders.yandex, MailProviders.proton]
+            : [MailProviders.fastmail, MailProviders.stalwart, MailProviders.zoho, MailProviders.yandex];
+    accessible-description: MailProviders.examples;
 }

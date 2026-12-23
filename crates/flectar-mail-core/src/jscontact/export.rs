@@ -4,10 +4,11 @@ use std::collections::{BTreeMap, HashSet};
 
 use serde_json::{Map, Value};
 
+use super::document::write_card;
 use super::import::{self, ADR_KINDS, Entry, N_KINDS, TEL_FEATURES, entry};
-use super::line::{Line, Param, structured, text, write_card};
 use super::values::{anniversary_date_to_vcard, jcard_line, utc_to_vcard};
 use super::{Card, Error, has_scheme, is_id, normalize, patch};
+use crate::jsconvert::line::{Line, Param, structured, text};
 
 /// Converts a JSContact Card to a vCard 4.0 document.
 ///

@@ -36,6 +36,16 @@ define_class!(
             if let Some(false) = animator_ref.as_ref().map(|animator| animator.isRunning()) {
                 display_link.setPaused(true);
                 *animator_ref = None;
+                drop(animator_ref);
+                // Report no keyboard once it has left the window. The place
+                // it went to, below the screen, would lie in the window after
+                // the device is turned.
+                let in_window = this.view.superview().is_some_and(|content_view| {
+                    super::virtual_keyboard::rect_intersects(content_view.bounds(), this.view.frame())
+                });
+                if !in_window {
+                    (this.callback)(NSRect::ZERO);
+                }
             }
         }
     }

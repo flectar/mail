@@ -44,6 +44,21 @@ const LOGICAL_PX_PER_WHEEL_STEP: f32 = 50.0;
 static KEY_SHIFT: AtomicBool = AtomicBool::new(false);
 static KEY_CAPS_LOCK: AtomicBool = AtomicBool::new(false);
 
+/// The source of the last input event, as an ArkTS
+/// `inputMethod.RequestKeyboardReason` value. Slint asks for the input method
+/// shortly after the event that focuses a field; passing this source lets the
+/// input method decide whether to raise the soft keyboard, as ArkUI's own text
+/// fields do.
+const INPUT_REASON_NONE: u32 = 0;
+const INPUT_REASON_MOUSE: u32 = 1;
+const INPUT_REASON_TOUCH: u32 = 2;
+static INPUT_REASON: AtomicU32 = AtomicU32::new(INPUT_REASON_NONE);
+
+/// The input source of the event that last reached the window.
+pub(crate) fn input_reason() -> i32 {
+    INPUT_REASON.load(Ordering::Relaxed) as i32
+}
+
 /// Key codes currently held down, for auto-repeat detection.
 static KEYS_DOWN: OnceLock<Mutex<Vec<i32>>> = OnceLock::new();
 
@@ -330,14 +345,17 @@ unsafe extern "C" fn dispatch_touch_event(
         ffi::OH_NATIVEXCOMPONENT_CANCEL => TouchPhase::Cancel,
         _ => return,
     };
+    INPUT_REASON.store(INPUT_REASON_TOUCH, Ordering::Relaxed);
     let seen = TOUCH_LOGGED.fetch_add(1, Ordering::Relaxed);
+    let id = touch.id.max(0);
     if seen < TOUCH_LOG_LIMIT {
         crate::log::info(&format!(
-            "touch #{seen}: {phase:?} at ({:.0}, {:.0})",
+            "touch #{seen}: id {id} {phase:?} at ({:.0}, {:.0})",
             touch.x, touch.y
         ));
     }
     send(BackendEvent::Touch {
+        id,
         x: touch.x,
         y: touch.y,
         phase,
@@ -369,6 +387,7 @@ unsafe extern "C" fn dispatch_mouse_event(
         ffi::OH_NATIVEXCOMPONENT_MIDDLE_BUTTON => MouseButton::Middle,
         _ => MouseButton::Other,
     };
+    INPUT_REASON.store(INPUT_REASON_MOUSE, Ordering::Relaxed);
     send(BackendEvent::Mouse {
         x: mouse.x,
         y: mouse.y,
@@ -454,6 +473,7 @@ unsafe extern "C" fn on_key_event(component: *mut ffi::OH_NativeXComponent, _win
     if !ok || action < 0 {
         return;
     }
+    INPUT_REASON.store(INPUT_REASON_NONE, Ordering::Relaxed);
     let down = action == ffi::OH_NATIVEXCOMPONENT_KEY_ACTION_DOWN;
     match code {
         ffi::KEY_SHIFT_LEFT | ffi::KEY_SHIFT_RIGHT => KEY_SHIFT.store(down, Ordering::Relaxed),

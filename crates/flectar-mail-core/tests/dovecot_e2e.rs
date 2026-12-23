@@ -4,8 +4,9 @@
 //! seeded with 6 messages (2 in one thread, 2 automated senders).
 //!
 //! Gated: runs only when FLECTAR_MAIL_TEST_IMAP=1.
+#[path = "support/core.rs"]
+mod test_core;
 
-use flectar_mail_core::Core;
 use flectar_mail_core::config::Paths;
 use flectar_mail_core::models::*;
 use std::time::{Duration, Instant};
@@ -181,11 +182,6 @@ async fn full_sync_triage_and_search() {
     }
     // SAFETY: single-threaded test setup, before any threads read the env.
     unsafe { std::env::set_var("FLECTAR_MAIL_TLS_INSECURE", "1") };
-    let creds_file = std::env::temp_dir().join(format!(
-        "flectar-mail-test-creds-{}.json",
-        std::process::id()
-    ));
-    unsafe { std::env::set_var("FLECTAR_MAIL_CREDENTIALS_INSECURE_FILE", &creds_file) };
     let _ = tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()
@@ -195,7 +191,9 @@ async fn full_sync_triage_and_search() {
     seed_mailbox().await;
 
     let tmp = tempfile::tempdir().unwrap();
-    let core = Core::start(Paths::for_tests(tmp.path())).await.unwrap();
+    let core = test_core::start(Paths::for_tests(tmp.path()))
+        .await
+        .unwrap();
 
     // 1. Add the account (verifies IMAP login on the way in).
     let account = core
@@ -326,8 +324,7 @@ async fn full_sync_triage_and_search() {
         target: ActionTarget::Threads(vec![alice_id]),
         params: Some(ActionParams {
             wake_at: Some(now_ms() + 3_600_000),
-            target_folder_id: None,
-            label_id: None,
+            ..Default::default()
         }),
     })
     .await
@@ -619,11 +616,6 @@ async fn a_folder_deleted_on_the_server_goes_away_and_the_account_stays_online()
     }
     // SAFETY: single-threaded test setup, before any threads read the env.
     unsafe { std::env::set_var("FLECTAR_MAIL_TLS_INSECURE", "1") };
-    let creds_file = std::env::temp_dir().join(format!(
-        "flectar-mail-test-creds-deleted-folder-{}.json",
-        std::process::id()
-    ));
-    unsafe { std::env::set_var("FLECTAR_MAIL_CREDENTIALS_INSECURE_FILE", &creds_file) };
     let _ = tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()
@@ -661,7 +653,9 @@ async fn a_folder_deleted_on_the_server_goes_away_and_the_account_stays_online()
     imap::logout(s).await;
 
     let tmp = tempfile::tempdir().unwrap();
-    let core = Core::start(Paths::for_tests(tmp.path())).await.unwrap();
+    let core = test_core::start(Paths::for_tests(tmp.path()))
+        .await
+        .unwrap();
     // As the app does: otherwise the startup task starts the account's
     // worker afresh a minute in, which lists the folders anyway.
     core.notify_ui_ready();
@@ -758,5 +752,4 @@ async fn a_folder_deleted_on_the_server_goes_away_and_the_account_stays_online()
     .await;
     let account = core.list_accounts().await.unwrap().remove(0);
     assert_ne!(account.sync_state, "offline", "{:?}", account.sync_error);
-    let _ = std::fs::remove_file(&creds_file);
 }

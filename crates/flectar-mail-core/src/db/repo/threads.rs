@@ -2,7 +2,7 @@ use crate::error::Result;
 use crate::models::*;
 use rusqlite::{Connection, OptionalExtension, Row, params};
 
-use super::{is_a_file, parse_addrs, parse_json_column};
+use super::{is_a_file, parse_addrs, parse_json_column, shows_staged_files};
 
 fn summary_from_row(row: &Row) -> rusqlite::Result<ThreadSummary> {
     Ok(ThreadSummary {
@@ -13,6 +13,7 @@ fn summary_from_row(row: &Row) -> rusqlite::Result<ThreadSummary> {
         subject: row.get::<_, Option<String>>("subject")?.unwrap_or_default(),
         snippet: row.get("snippet")?,
         participants: parse_addrs(&row.get::<_, String>("participants_json")?, 6)?,
+        sent_to: sent_to(row)?,
         last_message_at: row.get("last_message_at")?,
         message_count: row.get("message_count")?,
         unread_count: row.get("unread_count")?,
@@ -28,26 +29,63 @@ fn summary_from_row(row: &Row) -> rusqlite::Result<ThreadSummary> {
                 .unwrap_or_default(),
         ),
         verification_code: row.get("verification_code")?,
-        first_attachment: row
-            .get::<_, Option<String>>("first_attachment")?
-            .map(|json| {
-                parse_json_column::<(i64, Option<String>, Option<String>, Option<i64>, i64)>(
-                    &json, 16,
-                )
-            })
-            .transpose()?
-            .map(|(id, filename, mime_type, size, unread)| AttachmentMeta {
-                id,
-                holds_files: unread != 0
-                    && crate::mime::tnef::is_tnef(mime_type.as_deref(), filename.as_deref()),
-                filename: filename.map(|name| crate::mime::shown_attachment_name(&name)),
-                mime_type,
-                size,
-                is_inline: false,
-                in_body: false,
-            }),
+        first_attachment: first_attachment(row)?,
         attachment_total: row.get("attachment_total")?,
+        rights: RowRights::ALL,
     })
+}
+
+/// The people in the `sent_to` column of a list row: the message's To, else
+/// its Cc, else its Bcc, without the account's own addresses. Mail kept on this
+/// device has an account without addresses, so its senders count as own too.
+/// Empty for mail to oneself, which its sender names.
+fn sent_to(row: &Row) -> rusqlite::Result<Vec<Address>> {
+    let column = row.as_ref().column_index("sent_to")?;
+    let Some(json) = row.get::<_, Option<String>>(column)? else {
+        return Ok(Vec::new());
+    };
+    let mut own: Vec<String> = parse_json_column(&row.get::<_, String>("account_addresses")?, 3)?;
+    let senders = parse_addrs(&row.get::<_, String>("participants_json")?, 6)?;
+    own.extend(senders.into_iter().map(|sender| sender.email));
+    let mut people: [Vec<Address>; 3] = parse_json_column(&json, column)?;
+    for list in &mut people {
+        list.retain(|person| {
+            !own.iter()
+                .any(|own| own.eq_ignore_ascii_case(&person.email))
+        });
+    }
+    let named = people.into_iter().find(|list| !list.is_empty());
+    Ok(named.unwrap_or_default())
+}
+
+/// The `first_attachment` column of a list row. A file of a draft can have no
+/// type, thus it gets the type of its name, as the reader gives it.
+fn first_attachment(row: &Row) -> rusqlite::Result<Option<AttachmentMeta>> {
+    let column = row.as_ref().column_index("first_attachment")?;
+    let Some(json) = row.get::<_, Option<String>>(column)? else {
+        return Ok(None);
+    };
+    let (id, filename, mime_type, size, unread) =
+        parse_json_column::<(i64, Option<String>, Option<String>, Option<i64>, i64)>(
+            &json, column,
+        )?;
+    let mime_type = match (mime_type, &filename) {
+        (None, Some(name)) if crate::draft_files::staged_row_id(id).is_some() => {
+            Some(crate::queue::mime_guess_from_name(name))
+        }
+        (mime_type, _) => mime_type,
+    };
+    Ok(Some(AttachmentMeta {
+        id,
+        holds_files: unread != 0
+            && crate::mime::holds_files(mime_type.as_deref(), filename.as_deref()),
+        filename: filename.map(|name| crate::mime::shown_attachment_name(&name)),
+        mime_type,
+        size,
+        is_inline: false,
+        in_body: false,
+        inside_message: false,
+    }))
 }
 
 /// Parse a SQLite `group_concat` result ("1,3,5") into a list of ids.
@@ -58,21 +96,57 @@ fn parse_id_list(csv: &str) -> Vec<i64> {
 }
 
 /// The tables a conversation's list row is read from, under the names
-/// [`build_filter`] uses. The unary plus in the join keeps the planner from
-/// starting at the accounts and reaching their conversations through the
-/// accounts' index: it then reads every conversation they hold and sorts
-/// them, where the timeline's index hands a page over in order. Which of the
-/// two it took depended on the statistics it had. A list of one account names
-/// that account's row, see [`build_filter`].
+/// [`build_filter`] uses. A CROSS JOIN is read in the order written: a page
+/// follows the timeline in the index it names and looks up the account of
+/// each row. With either left to it, the planner could read every
+/// conversation the accounts hold and sort them. That depended on the
+/// statistics it had, and those go on counting one account after others are
+/// added, since they are only taken again once a table has grown tenfold.
 macro_rules! thread_tables {
-    () => {
-        "FROM threads t
-    JOIN accounts a ON a.id = +t.account_id
+    ($($index:literal)?) => {
+        concat!(
+            "threads t",
+            $(" INDEXED BY ", $index,)?
+            "
+    CROSS JOIN accounts a ON a.id = t.account_id
     LEFT JOIN snoozes s ON s.thread_id = t.id"
+        )
     };
 }
 
-/// A conversation as a list row.
+/// The tables a message's list row is read from: its conversation is joined
+/// as `t` for the conversation-level filters `build_filter` shares between
+/// groupings. They are read in this order, see [`thread_tables!`]. A folder's
+/// filter needs the account alone, thus most messages of other folders are
+/// passed without a look at their conversation.
+macro_rules! message_tables {
+    ($($index:literal)?) => {
+        concat!(
+            "messages m",
+            $(" INDEXED BY ", $index,)?
+            "
+    CROSS JOIN accounts a ON a.id = m.account_id
+    CROSS JOIN threads t ON t.id = m.thread_id
+    LEFT JOIN snoozes s ON s.thread_id = m.thread_id"
+        )
+    };
+}
+
+/// SQL that holds for a conversation `t` with a draft whose files the
+/// composer staged. `idx_messages_drafts` has only the drafts, thus the list
+/// reads no other message of the conversation for it.
+macro_rules! has_staged_files {
+    () => {
+        "EXISTS (
+               SELECT 1 FROM messages sm JOIN draft_attachments staged ON staged.draft_id = sm.id
+               WHERE sm.thread_id = t.id AND sm.is_draft = 1)"
+    };
+}
+
+/// A conversation as a list row. `sent_to` has the To, Cc and Bcc of its
+/// newest message that names anyone, unless someone else wrote in it. What the
+/// account sent from another program can lack `is_outgoing`, so its addresses
+/// count as well.
 const SUMMARY_SELECT: &str = concat!(
     "
     SELECT t.id, t.account_id, a.email AS account_email,
@@ -85,6 +159,21 @@ const SUMMARY_SELECT: &str = concat!(
               FROM messages m WHERE m.thread_id = t.id ORDER BY m.date DESC LIMIT 1) AS subject,
            t.snippet, t.participants_json, t.last_message_at, t.message_count,
            t.unread_count, t.starred_count, t.attachment_count, t.important_count,
+           CASE WHEN EXISTS (
+               SELECT 1 FROM messages theirs
+               WHERE theirs.thread_id = t.id AND theirs.is_outgoing = 0 AND theirs.is_draft = 0
+                 AND NOT EXISTS (
+                     SELECT 1 FROM sender_identities si
+                     WHERE si.account_id = t.account_id
+                       AND (si.is_primary = 1 OR si.verification_status = 'accepted')
+                       AND si.email = theirs.from_addr COLLATE NOCASE)
+           ) THEN NULL ELSE (
+               SELECT '[' || ours.to_json || ',' || ours.cc_json || ',' || ours.bcc_json || ']'
+               FROM messages ours
+               WHERE ours.thread_id = t.id
+                 AND (ours.to_json <> '[]' OR ours.cc_json <> '[]' OR ours.bcc_json <> '[]')
+               ORDER BY ours.date DESC LIMIT 1
+           ) END AS sent_to,
            EXISTS (
                SELECT 1 FROM messages reply
                JOIN message_refs mr ON mr.message_id = reply.id
@@ -104,19 +193,56 @@ const SUMMARY_SELECT: &str = concat!(
               FROM messages m WHERE m.thread_id = t.id
               ORDER BY COALESCE(m.internal_date, m.date) DESC LIMIT 1)
              AS verification_code,
-           (SELECT json_array(f.id, f.filename, f.mime_type, f.size,
-                             f.unpacked IS NULL AND f.parent_id IS NULL)
-              FROM messages fm JOIN attachments f ON f.message_id = fm.id
-              WHERE fm.thread_id = t.id AND ",
+           CASE WHEN ",
+    has_staged_files!(),
+    " THEN
+             (SELECT json_array(id, filename, mime_type, size, unread) FROM (
+                SELECT f.id, f.filename, f.mime_type, f.size,
+                       f.unpacked IS NULL AND f.parent_id IS NULL AS unread,
+                       fm.date, COALESCE(f.parent_id, f.id) AS place, f.id AS step
+                  FROM messages fm JOIN attachments f ON f.message_id = fm.id
+                  WHERE fm.thread_id = t.id AND ",
     is_a_file!("f"),
     "
-              ORDER BY fm.date DESC, COALESCE(f.parent_id, f.id), f.id LIMIT 1) AS first_attachment,
-           (SELECT COUNT(*)
-              FROM messages fm JOIN attachments f ON f.message_id = fm.id
-              WHERE fm.thread_id = t.id AND ",
+                    AND NOT ",
+    shows_staged_files!("fm"),
+    "
+                UNION ALL
+                SELECT -d.id, d.filename, d.mime_type, NULL, 0, fm.date, d.id, d.id
+                  FROM messages fm JOIN draft_attachments d ON d.draft_id = fm.id
+                  WHERE fm.thread_id = t.id AND fm.is_draft = 1)
+              ORDER BY date DESC, place, step LIMIT 1)
+           ELSE
+             (SELECT json_array(f.id, f.filename, f.mime_type, f.size,
+                               f.unpacked IS NULL AND f.parent_id IS NULL)
+                FROM messages fm JOIN attachments f ON f.message_id = fm.id
+                WHERE fm.thread_id = t.id AND ",
     is_a_file!("f"),
-    ") AS attachment_total
-    ",
+    "
+                ORDER BY fm.date DESC, COALESCE(f.parent_id, f.id), f.id LIMIT 1)
+           END AS first_attachment,
+           CASE WHEN ",
+    has_staged_files!(),
+    " THEN
+             (SELECT COUNT(*)
+                FROM messages fm JOIN attachments f ON f.message_id = fm.id
+                WHERE fm.thread_id = t.id AND ",
+    is_a_file!("f"),
+    "
+                  AND NOT ",
+    shows_staged_files!("fm"),
+    ")
+             + (SELECT COUNT(*)
+                  FROM messages fm JOIN draft_attachments d ON d.draft_id = fm.id
+                  WHERE fm.thread_id = t.id AND fm.is_draft = 1)
+           ELSE
+             (SELECT COUNT(*)
+                FROM messages fm JOIN attachments f ON f.message_id = fm.id
+                WHERE fm.thread_id = t.id AND ",
+    is_a_file!("f"),
+    ")
+           END AS attachment_total
+    FROM ",
     thread_tables!()
 );
 
@@ -126,30 +252,24 @@ pub fn create(
     gm_thrid: Option<&str>,
     subject_norm: &str,
 ) -> Result<i64> {
-    conn.execute(
+    conn.prepare_cached(
         "INSERT INTO threads (account_id, gm_thrid, subject_norm) VALUES (?1,?2,?3)",
-        params![account_id, gm_thrid, subject_norm],
-    )?;
+    )?
+    .execute(params![account_id, gm_thrid, subject_norm])?;
     Ok(conn.last_insert_rowid())
 }
 
 pub fn by_gm_thrid(conn: &Connection, account_id: i64, gm_thrid: &str) -> Result<Option<i64>> {
     Ok(conn
-        .query_row(
-            "SELECT id FROM threads WHERE account_id = ?1 AND gm_thrid = ?2 LIMIT 1",
-            params![account_id, gm_thrid],
-            |r| r.get(0),
-        )
+        .prepare_cached("SELECT id FROM threads WHERE account_id = ?1 AND gm_thrid = ?2 LIMIT 1")?
+        .query_row(params![account_id, gm_thrid], |r| r.get(0))
         .optional()?)
 }
 
 pub fn by_jmap_id(conn: &Connection, account_id: i64, jmap_id: &str) -> Result<Option<i64>> {
     Ok(conn
-        .query_row(
-            "SELECT id FROM threads WHERE account_id = ?1 AND jmap_id = ?2 LIMIT 1",
-            params![account_id, jmap_id],
-            |row| row.get(0),
-        )
+        .prepare_cached("SELECT id FROM threads WHERE account_id = ?1 AND jmap_id = ?2 LIMIT 1")?
+        .query_row(params![account_id, jmap_id], |row| row.get(0))
         .optional()?)
 }
 
@@ -159,12 +279,21 @@ pub fn create_jmap(
     jmap_id: &str,
     subject_norm: &str,
 ) -> Result<i64> {
-    conn.execute(
+    conn.prepare_cached(
         "INSERT INTO threads (account_id, jmap_id, subject_norm) VALUES (?1, ?2, ?3)",
-        params![account_id, jmap_id, subject_norm],
-    )?;
+    )?
+    .execute(params![account_id, jmap_id, subject_norm])?;
     Ok(conn.last_insert_rowid())
 }
+
+/// Threads of an account's messages that refer to a Message-ID. CROSS JOIN has
+/// SQLite start with the references. Until the store has statistics, as in a
+/// first sync, it could start with the account's mail instead, and read all of
+/// it for each message stored.
+const BY_REFERENCE: &str = "SELECT DISTINCT m.thread_id, m.subject FROM message_refs mr
+     CROSS JOIN messages m ON m.id = mr.message_id
+     WHERE m.account_id = ?1 AND mr.ref_message_id = ?2 AND m.thread_id IS NOT NULL
+       AND m.id IS NOT ?3";
 
 /// Thread of the first message whose subject `accepts` takes, among those
 /// that share a Message-ID in `refs`: the message with that ID, then the
@@ -182,12 +311,7 @@ pub fn by_references(
          WHERE m.account_id = ?1 AND m.message_id = ?2 AND m.thread_id IS NOT NULL
            AND m.id IS NOT ?3",
     )?;
-    let mut by_reference = conn.prepare_cached(
-        "SELECT DISTINCT m.thread_id, m.subject FROM message_refs mr
-         JOIN messages m ON m.id = mr.message_id
-         WHERE m.account_id = ?1 AND mr.ref_message_id = ?2 AND m.thread_id IS NOT NULL
-           AND m.id IS NOT ?3",
-    )?;
+    let mut by_reference = conn.prepare_cached(BY_REFERENCE)?;
     for r in refs {
         for statement in [&mut by_id, &mut by_reference] {
             let mut rows = statement.query(params![account_id, r, besides])?;
@@ -226,17 +350,15 @@ pub fn settle(conn: &Connection, thread_id: i64) -> Result<()> {
 /// Recompute a thread's denormalized aggregates from its messages.
 pub fn recompute(conn: &Connection, thread_id: i64) -> Result<()> {
     let exists: Option<i64> = conn
-        .query_row(
-            "SELECT COUNT(*) FROM messages WHERE thread_id = ?1",
-            params![thread_id],
-            |r| r.get(0),
-        )
+        .prepare_cached("SELECT COUNT(*) FROM messages WHERE thread_id = ?1")?
+        .query_row(params![thread_id], |r| r.get(0))
         .optional()?;
     if exists.unwrap_or(0) == 0 {
-        conn.execute("DELETE FROM threads WHERE id = ?1", params![thread_id])?;
+        conn.prepare_cached("DELETE FROM threads WHERE id = ?1")?
+            .execute(params![thread_id])?;
         return Ok(());
     }
-    conn.execute(
+    conn.prepare_cached(
         "UPDATE threads SET
             last_message_at = MAX((SELECT COALESCE(MAX(date),0) FROM messages WHERE thread_id = ?1),
                                   COALESCE(resurfaced_at, 0)),
@@ -247,10 +369,10 @@ pub fn recompute(conn: &Connection, thread_id: i64) -> Result<()> {
             important_count = (SELECT COUNT(*) FROM messages WHERE thread_id = ?1 AND importance > 0),
             snippet         = COALESCE((SELECT snippet FROM messages WHERE thread_id = ?1 ORDER BY date DESC LIMIT 1), '')
          WHERE id = ?1",
-        params![thread_id],
-    )?;
+    )?
+    .execute(params![thread_id])?;
     // Participants: distinct senders, most recent first, capped at 5.
-    let mut stmt = conn.prepare(
+    let mut stmt = conn.prepare_cached(
         "SELECT from_name, from_addr, MAX(date) FROM messages
          WHERE thread_id = ?1 AND from_addr IS NOT NULL
          GROUP BY LOWER(from_addr) ORDER BY MAX(date) DESC LIMIT 5",
@@ -263,19 +385,19 @@ pub fn recompute(conn: &Connection, thread_id: i64) -> Result<()> {
             })
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
-    conn.execute(
-        "UPDATE threads SET participants_json = ?2 WHERE id = ?1",
-        params![thread_id, serde_json::to_string(&parts)?],
-    )?;
+    conn.prepare_cached("UPDATE threads SET participants_json = ?2 WHERE id = ?1")?
+        .execute(params![thread_id, serde_json::to_string(&parts)?])?;
     Ok(())
 }
 
 pub fn get_summary(conn: &Connection, thread_id: i64) -> Result<Option<ThreadSummary>> {
     let sql = format!("{SUMMARY_SELECT} WHERE t.id = ?1");
     let mut stmt = conn.prepare_cached(&sql)?;
-    Ok(stmt
+    let mut thread = stmt
         .query_row(params![thread_id], summary_from_row)
-        .optional()?)
+        .optional()?;
+    super::rights::limit_threads(conn, thread.as_mut_slice())?;
+    Ok(thread)
 }
 
 /// Summaries for many threads in one query, returned in `thread_ids` order.
@@ -289,12 +411,13 @@ pub fn get_summaries(conn: &Connection, thread_ids: &[i64]) -> Result<Vec<Thread
     let placeholders = thread_ids.iter().map(|_| "?").collect::<Vec<_>>().join(",");
     let sql = format!("{SUMMARY_SELECT} WHERE t.id IN ({placeholders})");
     let mut stmt = conn.prepare(&sql)?;
-    let rows = stmt
+    let mut rows = stmt
         .query_map(
             rusqlite::params_from_iter(thread_ids.iter()),
             summary_from_row,
         )?
         .collect::<rusqlite::Result<Vec<_>>>()?;
+    super::rights::limit_threads(conn, &mut rows)?;
     let mut by_id: std::collections::HashMap<i64, ThreadSummary> =
         rows.into_iter().map(|t| (t.id, t)).collect();
     Ok(thread_ids
@@ -307,6 +430,7 @@ pub fn get_summaries(conn: &Connection, thread_ids: &[i64]) -> Result<Vec<Thread
 /// resolved `threads.routed_tab` so a thread appears in exactly one; the
 /// Important/Other defaults catch everything still unrouted. Manual (user)
 /// labels are a cross-cutting filter, not a routed tab.
+#[derive(Clone)]
 pub enum TabFilter {
     Important,
     Other,
@@ -346,6 +470,14 @@ impl ListOrder {
             Self::OldestFirst => ">",
         }
     }
+
+    /// The comparison that keeps rows up to a place in this order.
+    const fn until(self) -> &'static str {
+        match self {
+            Self::NewestFirst => ">=",
+            Self::OldestFirst => "<=",
+        }
+    }
 }
 
 /// Important/Other follows the newest incoming message. Requiring every
@@ -379,63 +511,72 @@ pub(super) fn in_drafts() -> String {
     )
 }
 
-/// What the rows of a mail-list scope are read for.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Reading {
-    /// One page of the timeline, in its order, from the cursor on.
-    Page,
-    /// The part of such a page that is this account's mail, for a list of
-    /// several accounts: see [`merged_page_sql`].
-    PagePart(i64),
-    /// All that the scope holds, to count it or to name its rows.
-    All,
+/// Message `m` is in one of `folders` as their lists show mail: a folder of
+/// its own or, in a Gmail or JMAP account, another folder or label. `folders`
+/// completes a comparison with a folder's id, `= ?2` or `IN (SELECT ...)`.
+///
+/// Whether any mail has one of `folders` as such another folder is looked up
+/// once for the whole statement. Without any, as in all other accounts, a
+/// list passes the mail of other folders without a look at their accounts and
+/// links, in half the time. Mail without a folder of its own is in none of
+/// them, rather than NULL.
+fn in_folders(folders: &str) -> String {
+    format!(
+        "(COALESCE(m.folder_id {folders}, 0)
+          OR (EXISTS (SELECT 1 FROM message_folders mf WHERE mf.folder_id {folders})
+              AND EXISTS (SELECT 1 FROM message_folders mf
+                          WHERE mf.message_id = m.id AND mf.folder_id {folders})
+              AND EXISTS (SELECT 1 FROM accounts ma
+                          WHERE ma.id = m.account_id
+                            AND (ma.provider = 'gmail' OR ma.mail_protocol = 'jmap'))))"
+    )
+}
+
+/// Message `m` is in neither Trash nor Spam. Starred lists only such mail.
+pub(super) fn not_in_trash_or_spam() -> String {
+    let folders = format!(
+        "IN (SELECT f.id FROM folders f WHERE f.role IN ('{}', '{}'))",
+        roles::TRASH,
+        roles::SPAM
+    );
+    format!("NOT {}", in_folders(&folders))
 }
 
 /// The WHERE clause for one mail-list scope. Conversations match when any of
 /// their messages does; messages match on their own folders, flags and labels.
 /// Snooze and tab routing belong to the conversation in both groupings, so a
-/// message list joins each message's thread as `t`. A page of conversations
-/// starts past `args.cursor`; a page of messages adds its own.
+/// message list joins each message's thread as `t`. A page adds its cursor,
+/// and leaves out all but one account in `part`: see [`page_ids_sql`].
 fn build_filter(
     args: &ListArgs,
     grouping: MailGrouping,
-    reading: Reading,
+    part: Option<i64>,
 ) -> (String, Vec<Box<dyn rusqlite::types::ToSql>>) {
     let mut where_clauses: Vec<String> = Vec::new();
     let mut bind: Vec<Box<dyn rusqlite::types::ToSql>> = Vec::new();
     let messages = grouping == MailGrouping::Messages;
 
-    let role_exists = |role: &str, bind: &mut Vec<Box<dyn rusqlite::types::ToSql>>| {
-        bind.push(Box::new(role.to_string()));
+    // What a message of the conversation has to be.
+    let listed = |message: String| {
         if messages {
-            return format!(
-                "(EXISTS (SELECT 1 FROM folders f WHERE f.id = m.folder_id AND f.role = ?{0})
-                  OR (a.provider = 'gmail' AND EXISTS (
-                        SELECT 1 FROM message_folders mf
-                        JOIN folders f ON f.id = mf.folder_id
-                        WHERE mf.message_id = m.id AND f.role = ?{0}
-                  )))",
-                bind.len(),
-            );
+            message
+        } else {
+            format!("EXISTS (SELECT 1 FROM messages m WHERE m.thread_id = t.id AND {message})")
         }
-        format!(
-            "(EXISTS (SELECT 1 FROM messages m JOIN folders f ON f.id = m.folder_id
-                      WHERE m.thread_id = t.id AND f.role = ?{0})
-              OR EXISTS (
-                    SELECT 1 FROM messages m
-                    JOIN accounts ma ON ma.id = m.account_id AND ma.provider = 'gmail'
-                    JOIN message_folders mf ON mf.message_id = m.id
-                    JOIN folders f ON f.id = mf.folder_id
-                    WHERE m.thread_id = t.id AND f.role = ?{0}
-              ))",
-            bind.len(),
-        )
+    };
+    let in_role = |role: &'static str, bind: &mut Vec<Box<dyn rusqlite::types::ToSql>>| {
+        bind.push(Box::new(role));
+        let folders = format!(
+            "IN (SELECT f.id FROM folders f WHERE f.role = ?{})",
+            bind.len()
+        );
+        listed(in_folders(&folders))
     };
 
     match args.view {
         // A conversation nobody replied to in time is back in the inbox.
         View::Inbox if messages => {
-            let c = role_exists(roles::INBOX, &mut bind);
+            let c = in_role(roles::INBOX, &mut bind);
             where_clauses.push(format!(
                 "({c} OR EXISTS (SELECT 1 FROM reply_reminders rr
                    WHERE rr.account_id = m.account_id AND rr.message_id = m.message_id
@@ -444,59 +585,68 @@ fn build_filter(
             where_clauses.push("s.thread_id IS NULL".into());
         }
         View::Inbox => {
-            let c = role_exists(roles::INBOX, &mut bind);
+            let c = in_role(roles::INBOX, &mut bind);
             where_clauses.push(format!(
                 "({c} OR EXISTS (SELECT 1 FROM reply_reminders rr
                    WHERE rr.thread_id = t.id AND rr.due_at IS NOT NULL))"
             ));
             where_clauses.push("s.thread_id IS NULL".into());
         }
-        View::Starred if messages => where_clauses.push("m.is_starred = 1".into()),
-        View::Starred => where_clauses.push("t.starred_count > 0".into()),
+        // A star doesn't list mail in Trash or Spam here: a conversation
+        // needs a starred message outside them.
+        View::Starred if messages => {
+            where_clauses.push(format!("m.is_starred = 1 AND {}", not_in_trash_or_spam()))
+        }
+        View::Starred => where_clauses.push(format!(
+            "t.starred_count > 0
+             AND EXISTS (SELECT 1 FROM messages m
+                         WHERE m.thread_id = t.id AND m.is_starred = 1 AND {})",
+            not_in_trash_or_spam()
+        )),
         View::Snoozed => where_clauses.push("s.thread_id IS NOT NULL".into()),
         // From the few scheduled sends and the mail in a server's Scheduled
-        // mailbox, rather than every conversation.
+        // mailbox, rather than every conversation. The index that finds the
+        // mail of a folder is named: with most mail in one folder, the
+        // planner goes through all of it in an index of the conversations.
         View::Scheduled if messages => where_clauses.push(format!(
             "m.id IN (SELECT pa.message_id FROM pending_actions pa
-                        JOIN messages draft ON draft.id = pa.message_id
+                        CROSS JOIN messages draft ON draft.id = pa.message_id
                         WHERE draft.is_draft = 1 AND {SCHEDULED_SEND}
                       UNION
                       SELECT held.id FROM folders f
-                        JOIN messages held ON held.folder_id = f.id
+                        CROSS JOIN messages held INDEXED BY idx_messages_folder_uid
+                                ON held.folder_id = f.id
                         WHERE f.role = '{}')",
             roles::SCHEDULED
         )),
         View::Scheduled => where_clauses.push(format!(
             "t.id IN (SELECT m.thread_id FROM pending_actions pa
-                        JOIN messages m ON m.id = pa.message_id
+                        CROSS JOIN messages m ON m.id = pa.message_id
                         WHERE m.is_draft = 1 AND {SCHEDULED_SEND}
                       UNION
                       SELECT m.thread_id FROM folders f
-                        JOIN messages m ON m.folder_id = f.id
+                        CROSS JOIN messages m INDEXED BY idx_messages_folder_uid
+                                ON m.folder_id = f.id
                         WHERE f.role = '{}')",
             roles::SCHEDULED
         )),
         View::Sent => {
-            let c = role_exists(roles::SENT, &mut bind);
+            let c = in_role(roles::SENT, &mut bind);
             where_clauses.push(c);
         }
-        View::Drafts if messages => where_clauses.push(in_drafts()),
-        View::Drafts => where_clauses.push(format!(
-            "EXISTS (SELECT 1 FROM messages m WHERE m.thread_id = t.id AND {})",
-            in_drafts()
-        )),
+        View::Drafts => where_clauses.push(listed(in_drafts())),
         View::Done => {
-            let c = role_exists(roles::ARCHIVE, &mut bind);
-            let inbox = role_exists(roles::INBOX, &mut bind);
+            let c = in_role(roles::ARCHIVE, &mut bind);
+            let inbox = in_role(roles::INBOX, &mut bind);
             where_clauses.push(c);
             where_clauses.push(format!("NOT {inbox}"));
         }
         View::Trash => {
-            let c = role_exists(roles::TRASH, &mut bind);
+            let c = in_role(roles::TRASH, &mut bind);
             where_clauses.push(c);
         }
         View::Spam => {
-            let c = role_exists(roles::SPAM, &mut bind);
+            let c = in_role(roles::SPAM, &mut bind);
             where_clauses.push(c);
         }
         View::All => {}
@@ -507,39 +657,20 @@ fn build_filter(
     } else {
         "t.account_id"
     };
-    // A page of one account's mail is read from that account's index, which
-    // is in the timeline's order. Naming the account's own row has it found
-    // once, before its mail: the join of a page cannot lead from the mail to
-    // it, see [`thread_tables!`].
-    let page = reading != Reading::All;
     if let Some(acc) = args.account_id {
         bind.push(Box::new(acc));
-        let account = bind.len();
-        where_clauses.push(if page {
-            format!("{account_column} = ?{account} AND a.id = ?{account}")
-        } else {
-            format!("{account_column} = ?{account}")
-        });
+        where_clauses.push(format!("{account_column} = ?{}", bind.len()));
     }
-    if let Reading::PagePart(account) = reading {
+    if let Some(account) = part {
         // The parts of a page differ in nothing but this id, so it is
         // written out and they share every bound value.
-        where_clauses.push(format!("{account_column} = {account} AND a.id = {account}"));
+        where_clauses.push(format!("{account_column} = {account}"));
     } else if let Some(account_ids) = &args.account_ids {
-        let clause = super::search::account_set_clause(account_column, account_ids, &mut bind);
-        where_clauses.push(match account_ids.as_slice() {
-            [_] if page => {
-                let row = super::search::account_set_clause("a.id", account_ids, &mut bind);
-                format!("{clause} AND {row}")
-            }
-            // A page of more accounts than are read one by one, see
-            // [`merged_accounts`], is read along the timeline, which ends
-            // when the page is full. The unary plus keeps the accounts'
-            // index out of it: through that index the planner reads all the
-            // mail those accounts hold and sorts it.
-            [_, _, ..] if page => format!("+{clause}"),
-            _ => clause,
-        });
+        where_clauses.push(super::search::account_set_clause(
+            account_column,
+            account_ids,
+            &mut bind,
+        ));
     }
     match &args.tab {
         Some(TabFilter::Important) => where_clauses.push(format!(
@@ -572,46 +703,9 @@ fn build_filter(
         }
         None => {}
     }
-    if let Some(folder_id) = args.folder_id
-        && messages
-    {
+    if let Some(folder_id) = args.folder_id {
         bind.push(Box::new(folder_id));
-        where_clauses.push(format!(
-            "(m.folder_id = ?{0}
-              OR (a.provider = 'gmail' AND EXISTS (
-                    SELECT 1 FROM message_folders mf
-                    WHERE mf.message_id = m.id AND mf.folder_id = ?{0}
-              )))",
-            bind.len()
-        ));
-    } else if let Some(folder_id) = args.folder_id {
-        bind.push(Box::new(folder_id));
-        where_clauses.push(format!(
-            "EXISTS (SELECT 1 FROM messages m
-                     WHERE m.thread_id = t.id AND (
-                       m.folder_id = ?{0}
-                       OR (
-                         EXISTS (SELECT 1 FROM accounts ma
-                                 WHERE ma.id = m.account_id AND ma.provider = 'gmail')
-                         AND EXISTS (SELECT 1 FROM message_folders mf
-                                     WHERE mf.message_id = m.id AND mf.folder_id = ?{0})
-                       )
-                     ))",
-            bind.len()
-        ));
-    }
-    if page
-        && !messages
-        && let Some(cur) = args.cursor
-    {
-        bind.push(Box::new(cur.last_message_at));
-        let timestamp_parameter = bind.len();
-        bind.push(Box::new(cur.thread_id));
-        let id_parameter = bind.len();
-        where_clauses.push(format!(
-            "(t.last_message_at, t.id) {} (?{timestamp_parameter}, ?{id_parameter})",
-            args.order.past()
-        ));
+        where_clauses.push(listed(in_folders(&format!("= ?{}", bind.len()))));
     }
 
     let where_sql = if where_clauses.is_empty() {
@@ -623,27 +717,162 @@ fn build_filter(
 }
 
 pub fn list(conn: &Connection, args: &ListArgs) -> Result<ThreadPage> {
-    let (sql, bind) = list_sql(args);
-
-    let mut stmt = conn.prepare(&sql)?;
-    let params_ref: Vec<&dyn rusqlite::types::ToSql> = bind.iter().map(|b| b.as_ref()).collect();
-    let mut threads = stmt
-        .query_map(params_ref.as_slice(), summary_from_row)?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
-
-    let next_cursor = if threads.len() as i64 > args.limit {
-        threads.truncate(args.limit as usize);
-        threads.last().map(|thread| ThreadCursor {
+    // All of the page is of the same moment, also while mail is stored.
+    let conn = &conn.unchecked_transaction()?;
+    let (_, mut ids) = find_page(conn, args, thread_cursor(args), MailGrouping::Conversations)?;
+    let more = ids.len() as i64 > args.limit;
+    ids.truncate(args.limit as usize);
+    let threads = get_summaries(conn, &ids)?;
+    let last = threads.last().filter(|_| more);
+    Ok(ThreadPage {
+        next_cursor: last.map(|thread| ThreadCursor {
             last_message_at: thread.last_message_at,
             thread_id: thread.id,
-        })
-    } else {
-        None
-    };
-    Ok(ThreadPage {
+        }),
         threads,
-        next_cursor,
     })
+}
+
+/// The time and id a page of conversations starts past.
+fn thread_cursor(args: &ListArgs) -> Option<(i64, i64)> {
+    args.cursor
+        .map(|cursor| (cursor.last_message_at, cursor.thread_id))
+}
+
+/// The same for a page of messages.
+fn message_cursor(cursor: Option<MessageCursor>) -> Option<(i64, i64)> {
+    cursor.map(|cursor| (cursor.date, cursor.message_id))
+}
+
+/// Where a page finds its rows.
+#[derive(Clone, Copy, Debug)]
+enum PageFrom {
+    /// Along the timeline of all mail until the page is full, but no further
+    /// than this row's place in it.
+    Timeline { until: Option<(i64, i64)> },
+    /// Among what holds the list's mail.
+    HeldBy(HeldBy),
+}
+
+/// The ids of a page's rows in the list's order, with one more if more rows
+/// follow, and where they were found.
+///
+/// A page along the timeline takes the time of the mail it passes until it is
+/// full. For a list with little mail, or with none of late, that was all the
+/// mail there is. What holds such a list finds its mail without the rest, but
+/// has all of it looked up and sorted. Which is faster shows only on the way.
+/// So a page goes along the timeline for the time the lookups would take, and
+/// does those if it isn't full by then: at most about twice the time of the
+/// faster way, or a few times that while mail is still read from the disk.
+fn find_page(
+    conn: &Connection,
+    args: &ListArgs,
+    cursor: Option<(i64, i64)>,
+    grouping: MailGrouping,
+) -> Result<(PageFrom, Vec<i64>)> {
+    let read = |cursor, from, limit| -> Result<Vec<i64>> {
+        let (sql, bind) = page_ids_sql(args, cursor, grouping, from, limit);
+        let mut stmt = conn.prepare(&sql)?;
+        let params_ref: Vec<&dyn rusqlite::types::ToSql> =
+            bind.iter().map(|b| b.as_ref()).collect();
+        Ok(stmt
+            .query_map(params_ref.as_slice(), |row| row.get(0))?
+            .collect::<rusqlite::Result<_>>()?)
+    };
+    let mut ids = Vec::new();
+    let mut reached = cursor;
+    // Goes on along the timeline from where it got to, for the time of so
+    // many lookups or to its end. Returns whether the page ends there.
+    let mut go_on = |lookups: Option<i64>| -> Result<bool> {
+        let until = match lookups {
+            Some(lookups) => {
+                let rows = lookups * PASSED_IN_A_LOOKUP;
+                nth_row(conn, args, reached, grouping, rows)?
+            }
+            None => None,
+        };
+        let missing = args.limit + 1 - ids.len() as i64;
+        ids.extend(read(reached, PageFrom::Timeline { until }, missing)?);
+        reached = until;
+        Ok(until.is_none() || ids.len() as i64 > args.limit)
+    };
+    // Most lists fill their page here. No list that can fill one takes fewer
+    // lookups, so how much this one holds doesn't matter yet.
+    let mut lookups = args.limit + 1;
+    let mut ended = go_on(Some(lookups))?;
+    if !ended {
+        if let Some((held_by, held)) = HeldBy::little(conn, args, grouping)? {
+            while !ended && lookups < held {
+                let more = (held - lookups).min(3 * lookups);
+                ended = go_on(Some(more))?;
+                lookups += more;
+            }
+            if !ended {
+                let from = PageFrom::HeldBy(held_by);
+                return Ok((from, read(cursor, from, args.limit + 1)?));
+            }
+        } else {
+            go_on(None)?;
+        }
+    }
+    Ok((PageFrom::Timeline { until: reached }, ids))
+}
+
+/// The row that `rows` others come before in the timeline a page goes along,
+/// past the cursor, if it is that long. That is the timeline of the accounts
+/// the list is of, whose mail can end long before that of the others.
+fn nth_row(
+    conn: &Connection,
+    args: &ListArgs,
+    cursor: Option<(i64, i64)>,
+    grouping: MailGrouping,
+    rows: i64,
+) -> Result<Option<(i64, i64)>> {
+    let (table, of_one, of_all, row, time) = match grouping {
+        MailGrouping::Conversations => (
+            "threads t",
+            "idx_threads_recent",
+            "idx_threads_last_msg",
+            "t",
+            "t.last_message_at",
+        ),
+        MailGrouping::Messages => (
+            "messages m",
+            "idx_messages_account_recent",
+            "idx_messages_recent",
+            "m",
+            "m.date",
+        ),
+    };
+    let one = match (args.account_id, args.account_ids.as_deref()) {
+        (Some(account), _) | (None, Some(&[account])) => Some(vec![account]),
+        _ => None,
+    };
+    let mut past = String::new();
+    let mut bind = Vec::new();
+    if let Some((at, id)) = cursor {
+        past = format!(" AND ({time}, {row}.id) {} (?1, ?2)", args.order.past());
+        bind = vec![at, id];
+    }
+    let part = |index: &str, of: &str| {
+        format!("SELECT {time}, {row}.id FROM {table} INDEXED BY {index} WHERE {of}{past}")
+    };
+    // The same parts [`page_ids_sql`] merges.
+    let parts = match one.or_else(|| merged_accounts(args)) {
+        Some(accounts) => accounts
+            .iter()
+            .map(|account| part(of_one, &format!("{row}.account_id = {account}")))
+            .collect::<Vec<_>>()
+            .join(" UNION ALL "),
+        None => part(of_all, "TRUE"),
+    };
+    let direction = args.order.direction();
+    let sql = format!("{parts} ORDER BY 1 {direction}, 2 {direction} LIMIT 1 OFFSET {rows}");
+    Ok(conn
+        .query_row(&sql, rusqlite::params_from_iter(bind), |row| {
+            Ok((row.get(0)?, row.get(1)?))
+        })
+        .optional()?)
 }
 
 /// The most accounts whose mail a page reads one by one. A statement names
@@ -651,7 +880,7 @@ pub fn list(conn: &Connection, args: &ListArgs) -> Result<ThreadPage> {
 const MERGED_ACCOUNTS: usize = 32;
 
 /// The accounts of a list of several, when a page reads their mail one by
-/// one: see [`merged_page_sql`].
+/// one: see [`page_ids_sql`].
 fn merged_accounts(args: &ListArgs) -> Option<Vec<i64>> {
     if args.account_id.is_some() {
         return None;
@@ -664,74 +893,290 @@ fn merged_accounts(args: &ListArgs) -> Option<Vec<i64>> {
         .then_some(accounts)
 }
 
-/// One page of the mail of several accounts. Each of `parts` finds one
-/// account's rows through that account's own index, which is in the
-/// timeline's order, so SQLite merges them as it reads and stops when the
-/// page is full: what a page costs follows what it shows. Read along the
-/// whole timeline instead, a page of accounts with little mail, or a list's
-/// last page, went on to the timeline's end to learn that no more rows
-/// follow, through all the mail of every other account.
-///
-/// `row` is the alias of the listed table and `time` the column the
-/// timeline orders by. The rows are then read by their ids. The unary plus
-/// has those few rows sorted, where naming the columns would offer the
-/// timeline's index for the order, and with it the walk this avoids.
-fn merged_page_sql(
-    select: &str,
-    tables: &str,
-    (row, time): (&str, &str),
-    parts: &[String],
-    order: ListOrder,
-    limit: i64,
-) -> String {
-    let direction = order.direction();
-    let parts = parts
-        .iter()
-        .map(|where_sql| format!("SELECT {row}.id, {time} {tables} {where_sql}"))
-        .collect::<Vec<_>>()
-        .join(" UNION ALL ");
-    format!(
-        "{select} WHERE {row}.id IN (
-             SELECT id FROM ({parts} ORDER BY 2 {direction}, 1 {direction} LIMIT {}))
-         ORDER BY +{time} {direction}, +{row}.id {direction}",
-        limit + 1
-    )
+/// How many conversations or messages a page can pass along the timeline in
+/// the time it takes to look one up elsewhere and sort it. In memory that is
+/// about 6. From a disk it is up to 100, since the lookups are scattered.
+const PASSED_IN_A_LOOKUP: i64 = 16;
+
+/// A list is read from what holds it if that is at most one in this many of
+/// all messages. Looking up more from a disk takes longer than the whole
+/// timeline.
+const ALL_FOR_ONE_HELD: i64 = 100;
+
+/// What holds all the mail of a list, and finds it without the other mail
+/// there is.
+#[derive(Clone, Copy, Debug)]
+enum HeldBy {
+    Folder(i64),
+    Role(&'static str),
+    ManualLabel(i64),
+    AutoLabel(i64),
+    Stars,
+    Snoozes,
+    /// The sends that wait for their time, and a server's Scheduled mailbox.
+    Schedule,
 }
 
-fn list_sql(args: &ListArgs) -> (String, Vec<Box<dyn rusqlite::types::ToSql>>) {
-    if let Some(accounts) = merged_accounts(args) {
+impl HeldBy {
+    /// All that hold the mail of the list `args` asks for.
+    fn of(args: &ListArgs) -> impl Iterator<Item = Self> {
+        let tab = match args.tab {
+            Some(TabFilter::ManualLabel(id)) => Some(Self::ManualLabel(id)),
+            Some(TabFilter::AutoLabel(id)) => Some(Self::AutoLabel(id)),
+            Some(TabFilter::Important | TabFilter::Other) | None => None,
+        };
+        let view = match args.view {
+            View::Inbox => Some(Self::Role(roles::INBOX)),
+            View::Starred => Some(Self::Stars),
+            View::Snoozed => Some(Self::Snoozes),
+            View::Scheduled => Some(Self::Schedule),
+            View::Sent => Some(Self::Role(roles::SENT)),
+            View::Drafts => Some(Self::Role(roles::DRAFTS)),
+            View::Done => Some(Self::Role(roles::ARCHIVE)),
+            View::Trash => Some(Self::Role(roles::TRASH)),
+            View::Spam => Some(Self::Role(roles::SPAM)),
+            View::All => None,
+        };
+        let place = args.folder_id.map(Self::Folder).or(view);
+        tab.into_iter().chain(place)
+    }
+
+    /// The first of them that holds little, and how much, see [`find_page`].
+    /// The newest message's id stands for how many messages there are, which
+    /// would take long to count. What is held is counted up to one too many.
+    fn little(
+        conn: &Connection,
+        args: &ListArgs,
+        grouping: MailGrouping,
+    ) -> Result<Option<(Self, i64)>> {
+        let newest: Option<i64> =
+            conn.query_row("SELECT MAX(id) FROM messages", [], |row| row.get(0))?;
+        let most = newest.unwrap_or(0) / ALL_FOR_ONE_HELD;
+        for held_by in Self::of(args) {
+            let mut bind = Vec::new();
+            let (_, ids) = held_by.ids_sql(grouping, &mut bind);
+            let params_ref: Vec<&dyn rusqlite::types::ToSql> =
+                bind.iter().map(|value| value.as_ref()).collect();
+            let held: i64 = conn.query_row(
+                &format!("SELECT COUNT(*) FROM ({ids} LIMIT {})", most + 1),
+                params_ref.as_slice(),
+                |row| row.get(0),
+            )?;
+            if held <= most {
+                return Ok(Some((held_by, held)));
+            }
+        }
+        Ok(None)
+    }
+
+    /// SQL for the ids of what it holds, and whether those are conversations
+    /// or messages. For a list of messages, what holds conversations gives
+    /// all of their messages, since each of them has to be looked at. A
+    /// message that is also linked to its own folder comes twice. The mail of
+    /// accounts the list leaves out is among them: in stores of the first
+    /// versions, a conversation can have a message of another account.
+    fn ids_sql(
+        self,
+        grouping: MailGrouping,
+        bind: &mut Vec<Box<dyn rusqlite::types::ToSql>>,
+    ) -> (MailGrouping, String) {
+        let conversations = |ids: &str| match grouping {
+            MailGrouping::Conversations => (grouping, ids.to_owned()),
+            MailGrouping::Messages => (
+                grouping,
+                format!("SELECT m.id FROM ({ids}) h CROSS JOIN messages m ON m.thread_id = h.id"),
+            ),
+        };
+        let folders = match self {
+            Self::Folder(id) => {
+                bind.push(Box::new(id));
+                format!("f.id = ?{}", bind.len())
+            }
+            Self::Role(role) => {
+                bind.push(Box::new(role));
+                format!("f.role = ?{}", bind.len())
+            }
+            Self::ManualLabel(id) => {
+                bind.push(Box::new(id));
+                let label = bind.len();
+                return (
+                    MailGrouping::Messages,
+                    format!(
+                        "SELECT ml.message_id AS id FROM message_labels ml
+                         WHERE ml.label_id = ?{label}"
+                    ),
+                );
+            }
+            Self::AutoLabel(id) => {
+                bind.push(Box::new(format!("label:{id}")));
+                let tab = bind.len();
+                return conversations(&format!(
+                    "SELECT t.id FROM threads t WHERE t.routed_tab = ?{tab}"
+                ));
+            }
+            Self::Stars => {
+                return conversations(
+                    "SELECT t.id FROM threads t INDEXED BY idx_threads_starred
+                     WHERE t.starred_count > 0",
+                );
+            }
+            Self::Snoozes => return conversations("SELECT s.thread_id AS id FROM snoozes s"),
+            Self::Schedule => {
+                let (held, mailboxes) = Self::Role(roles::SCHEDULED).ids_sql(grouping, bind);
+                return (
+                    held,
+                    format!(
+                        "{mailboxes}
+                         UNION ALL
+                         SELECT pa.message_id FROM pending_actions pa WHERE {SCHEDULED_SEND}"
+                    ),
+                );
+            }
+        };
+        (
+            MailGrouping::Messages,
+            format!(
+                "SELECT m.id FROM folders f CROSS JOIN messages m ON m.folder_id = f.id
+                 WHERE {folders}
+                 UNION ALL
+                 SELECT mf.message_id
+                 FROM folders f CROSS JOIN message_folders mf ON mf.folder_id = f.id
+                 WHERE {folders}"
+            ),
+        )
+    }
+
+    /// SQL for the ids of the rows a list can have of what it holds, each
+    /// once. The list's filter still applies to them.
+    fn rows_sql(
+        self,
+        grouping: MailGrouping,
+        bind: &mut Vec<Box<dyn rusqlite::types::ToSql>>,
+    ) -> String {
+        let (held, ids) = self.ids_sql(grouping, bind);
+        let rows = if held == grouping {
+            format!("SELECT DISTINCT h.id FROM ({ids}) h")
+        } else {
+            format!(
+                "SELECT DISTINCT m.thread_id AS id
+                 FROM ({ids}) h CROSS JOIN messages m ON m.id = h.id"
+            )
+        };
+        // What nobody replied to in time is in the inbox too.
+        match (self, grouping) {
+            (Self::Role(roles::INBOX), MailGrouping::Conversations) => format!(
+                "{rows}
+                 UNION
+                 SELECT rr.thread_id FROM reply_reminders rr WHERE rr.due_at IS NOT NULL"
+            ),
+            (Self::Role(roles::INBOX), MailGrouping::Messages) => format!(
+                "{rows}
+                 UNION
+                 SELECT m.id FROM reply_reminders rr
+                 CROSS JOIN messages m
+                    ON m.account_id = rr.account_id AND m.message_id = rr.message_id
+                 WHERE rr.due_at IS NOT NULL"
+            ),
+            _ => rows,
+        }
+    }
+}
+
+/// SQL for the ids of a page's rows, or of those still missing, see
+/// [`find_page`].
+///
+/// A list of several accounts is merged from parts. Each finds one account's
+/// rows through that account's own index, which is in the timeline's order,
+/// so SQLite merges them as it reads and stops when the page is full: what a
+/// page costs follows what it shows. Read along the whole timeline instead, a
+/// page of accounts with little mail, or a list's last page, went on to the
+/// timeline's end to learn that no more rows follow, through all the mail of
+/// every other account.
+fn page_ids_sql(
+    args: &ListArgs,
+    cursor: Option<(i64, i64)>,
+    grouping: MailGrouping,
+    from: PageFrom,
+    limit: i64,
+) -> (String, Vec<Box<dyn rusqlite::types::ToSql>>) {
+    // The timeline of one account, that of all, and no order.
+    let ([of_one, of_all, tables], row, time) = match grouping {
+        MailGrouping::Conversations => (
+            [
+                thread_tables!("idx_threads_recent"),
+                thread_tables!("idx_threads_last_msg"),
+                thread_tables!(),
+            ],
+            "t",
+            "t.last_message_at",
+        ),
+        MailGrouping::Messages => (
+            [
+                message_tables!("idx_messages_account_recent"),
+                message_tables!("idx_messages_recent"),
+                message_tables!(),
+            ],
+            "m",
+            "m.date",
+        ),
+    };
+    // A row's place in the timeline against another's.
+    let place = |(at, id): (i64, i64), compare, bind: &mut Vec<Box<dyn rusqlite::types::ToSql>>| {
+        bind.push(Box::new(at));
+        bind.push(Box::new(id));
+        let bound = bind.len();
+        format!("({time}, {row}.id) {compare} (?{}, ?{bound})", bound - 1)
+    };
+    let filter = |part| {
+        let (mut where_sql, mut bind) = build_filter(args, grouping, part);
+        let mut and = |clause: String| {
+            where_sql += if where_sql.is_empty() {
+                "WHERE "
+            } else {
+                " AND "
+            };
+            where_sql += &clause;
+        };
+        if let Some(shown) = cursor {
+            and(place(shown, args.order.past(), &mut bind));
+        }
+        if let PageFrom::Timeline { until: Some(last) } = from {
+            and(place(last, args.order.until(), &mut bind));
+        }
+        (where_sql, bind)
+    };
+    let (parts, bind) = if let PageFrom::HeldBy(held_by) = from {
+        // The CROSS JOIN leads from what is held to the listed table, as in
+        // [`thread_tables!`].
+        let (where_sql, mut bind) = filter(None);
+        let rows = held_by.rows_sql(grouping, &mut bind);
+        let part = format!("({rows}) held CROSS JOIN {tables} {where_sql} AND {row}.id = held.id");
+        (vec![part], bind)
+    } else if let Some(accounts) = merged_accounts(args) {
         // Every part binds the same values in the same places.
         let mut bind = Vec::new();
         let mut parts = Vec::with_capacity(accounts.len());
         for account in accounts {
-            let (where_sql, shared) = build_filter(
-                args,
-                MailGrouping::Conversations,
-                Reading::PagePart(account),
-            );
-            parts.push(where_sql);
+            let (where_sql, shared) = filter(Some(account));
+            parts.push(format!("{of_one} {where_sql}"));
             bind = shared;
         }
-        let sql = merged_page_sql(
-            SUMMARY_SELECT,
-            thread_tables!(),
-            ("t", "t.last_message_at"),
-            &parts,
-            args.order,
-            args.limit,
-        );
-        return (sql, bind);
-    }
-    let (where_sql, bind) = build_filter(args, MailGrouping::Conversations, Reading::Page);
+        (parts, bind)
+    } else {
+        let one_account =
+            args.account_id.is_some() || matches!(args.account_ids.as_deref(), Some([_]));
+        let timeline = if one_account { of_one } else { of_all };
+        let (where_sql, bind) = filter(None);
+        (vec![format!("{timeline} {where_sql}")], bind)
+    };
+    let parts = parts
+        .iter()
+        .map(|part| format!("SELECT {row}.id, {time} FROM {part}"))
+        .collect::<Vec<_>>()
+        .join(" UNION ALL ");
     let direction = args.order.direction();
-    (
-        format!(
-            "{SUMMARY_SELECT} {where_sql}
-             ORDER BY t.last_message_at {direction}, t.id {direction} LIMIT {}",
-            args.limit + 1
-        ),
-        bind,
-    )
+    let sql = format!("{parts} ORDER BY 2 {direction}, 1 {direction} LIMIT {limit}");
+    (sql, bind)
 }
 
 /// When a list row's timeline puts it: a conversation's latest message, or
@@ -744,9 +1189,29 @@ pub fn row_time(conn: &Connection, grouping: MailGrouping, id: i64) -> Result<Op
     Ok(conn.query_row(sql, [id], |row| row.get(0)).optional()?)
 }
 
-/// Query-plan details for the exact list shape, including its cursor/filter.
+/// Query-plan details for how a page finds its rows, with its filter and
+/// cursor.
 pub fn list_query_plan(conn: &Connection, args: &ListArgs) -> Result<Vec<String>> {
-    let (sql, bind) = list_sql(args);
+    page_plan(conn, args, thread_cursor(args), MailGrouping::Conversations)
+}
+
+fn page_plan(
+    conn: &Connection,
+    args: &ListArgs,
+    cursor: Option<(i64, i64)>,
+    grouping: MailGrouping,
+) -> Result<Vec<String>> {
+    let (from, _) = find_page(conn, args, cursor, grouping)?;
+    query_plan(
+        conn,
+        page_ids_sql(args, cursor, grouping, from, args.limit + 1),
+    )
+}
+
+fn query_plan(
+    conn: &Connection,
+    (sql, bind): (String, Vec<Box<dyn rusqlite::types::ToSql>>),
+) -> Result<Vec<String>> {
     let mut stmt = conn.prepare(&format!("EXPLAIN QUERY PLAN {sql}"))?;
     let params_ref: Vec<&dyn rusqlite::types::ToSql> = bind.iter().map(|b| b.as_ref()).collect();
     Ok(stmt
@@ -758,7 +1223,7 @@ pub fn list_query_plan(conn: &Connection, args: &ListArgs) -> Result<Vec<String>
 /// thread summaries or walking cursor pages. Keeping this on the same filter
 /// builder as `list` prevents sidebar totals from drifting from list contents.
 pub fn count(conn: &Connection, args: &ListArgs) -> Result<usize> {
-    let (where_sql, bind) = build_filter(args, MailGrouping::Conversations, Reading::All);
+    let (where_sql, bind) = build_filter(args, MailGrouping::Conversations, None);
     let sql = format!(
         "SELECT COUNT(*)
          FROM threads t
@@ -804,38 +1269,10 @@ fn message_summary_from_row(row: &Row) -> rusqlite::Result<MessageSummary> {
                 .unwrap_or_default(),
         ),
         verification_code: row.get("verification_code")?,
-        first_attachment: row
-            .get::<_, Option<String>>("first_attachment")?
-            .map(|json| {
-                parse_json_column::<(i64, Option<String>, Option<String>, Option<i64>, i64)>(
-                    &json, 20,
-                )
-            })
-            .transpose()?
-            .map(|(id, filename, mime_type, size, unread)| AttachmentMeta {
-                id,
-                holds_files: unread != 0
-                    && crate::mime::tnef::is_tnef(mime_type.as_deref(), filename.as_deref()),
-                filename: filename.map(|name| crate::mime::shown_attachment_name(&name)),
-                mime_type,
-                size,
-                is_inline: false,
-                in_body: false,
-            }),
+        first_attachment: first_attachment(row)?,
         attachment_total: row.get("attachment_total")?,
+        rights: RowRights::ALL,
     })
-}
-
-/// The tables a message's list row is read from: its conversation is joined
-/// as `t` for the conversation-level filters `build_filter` shares between
-/// groupings, and its account as in [`thread_tables!`].
-macro_rules! message_tables {
-    () => {
-        "FROM messages m
-    JOIN threads t ON t.id = m.thread_id
-    JOIN accounts a ON a.id = +m.account_id
-    LEFT JOIN snoozes s ON s.thread_id = m.thread_id"
-    };
 }
 
 /// A message as a list row. A CROSS JOIN is read in the order written: an
@@ -870,18 +1307,25 @@ const MESSAGE_SUMMARY_SELECT: &str = concat!(
            (SELECT group_concat(ml.label_id) FROM message_labels ml
               WHERE ml.message_id = m.id) AS label_ids,
            m.verification_code,
-           (SELECT json_array(f.id, f.filename, f.mime_type, f.size,
-                             f.unpacked IS NULL AND f.parent_id IS NULL)
-              FROM attachments f
-              WHERE f.message_id = m.id AND ",
+           COALESCE(
+               (SELECT json_array(-d.id, d.filename, d.mime_type, NULL, 0)
+                  FROM draft_attachments d WHERE d.draft_id = m.id AND m.is_draft = 1
+                  ORDER BY d.id LIMIT 1),
+               (SELECT json_array(f.id, f.filename, f.mime_type, f.size,
+                                  f.unpacked IS NULL AND f.parent_id IS NULL)
+                  FROM attachments f
+                  WHERE f.message_id = m.id AND ",
     is_a_file!("f"),
     "
-              ORDER BY COALESCE(f.parent_id, f.id), f.id LIMIT 1) AS first_attachment,
-           (SELECT COUNT(*) FROM attachments f
-              WHERE f.message_id = m.id AND ",
+                  ORDER BY COALESCE(f.parent_id, f.id), f.id LIMIT 1)) AS first_attachment,
+           COALESCE(
+               NULLIF((SELECT COUNT(*) FROM draft_attachments d
+                         WHERE d.draft_id = m.id AND m.is_draft = 1), 0),
+               (SELECT COUNT(*) FROM attachments f
+                  WHERE f.message_id = m.id AND ",
     is_a_file!("f"),
-    ") AS attachment_total
-    ",
+    ")) AS attachment_total
+    FROM ",
     message_tables!()
 );
 
@@ -892,86 +1336,26 @@ pub fn list_messages(
     args: &ListArgs,
     cursor: Option<MessageCursor>,
 ) -> Result<MessagePage> {
-    let (sql, bind) = list_messages_sql(args, cursor);
-    let mut stmt = conn.prepare(&sql)?;
-    let params_ref: Vec<&dyn rusqlite::types::ToSql> = bind.iter().map(|b| b.as_ref()).collect();
-    let mut messages = stmt
-        .query_map(params_ref.as_slice(), message_summary_from_row)?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
-    let next_cursor = if messages.len() as i64 > args.limit {
-        messages.truncate(args.limit as usize);
-        messages.last().map(|message| MessageCursor {
+    // One moment for all of the page, as in `list`.
+    let conn = &conn.unchecked_transaction()?;
+    let (_, mut ids) = find_page(conn, args, message_cursor(cursor), MailGrouping::Messages)?;
+    let more = ids.len() as i64 > args.limit;
+    ids.truncate(args.limit as usize);
+    let messages = get_message_summaries(conn, &ids)?;
+    let last = messages.last().filter(|_| more);
+    Ok(MessagePage {
+        next_cursor: last.map(|message| MessageCursor {
             date: message.date,
             message_id: message.id,
-        })
-    } else {
-        None
-    };
-    Ok(MessagePage {
+        }),
         messages,
-        next_cursor,
     })
-}
-
-fn list_messages_sql(
-    args: &ListArgs,
-    cursor: Option<MessageCursor>,
-) -> (String, Vec<Box<dyn rusqlite::types::ToSql>>) {
-    // Rows past the cursor, whose values come after the filter's own.
-    let past_cursor = |where_sql: String, bind: &mut Vec<Box<dyn rusqlite::types::ToSql>>| {
-        let Some(cursor) = cursor else {
-            return where_sql;
-        };
-        bind.push(Box::new(cursor.date));
-        let date_parameter = bind.len();
-        bind.push(Box::new(cursor.message_id));
-        let id_parameter = bind.len();
-        let clause = format!(
-            "(m.date, m.id) {} (?{date_parameter}, ?{id_parameter})",
-            args.order.past()
-        );
-        if where_sql.is_empty() {
-            format!("WHERE {clause}")
-        } else {
-            format!("{where_sql} AND {clause}")
-        }
-    };
-    if let Some(accounts) = merged_accounts(args) {
-        let mut bind = Vec::new();
-        let mut parts = Vec::with_capacity(accounts.len());
-        for account in accounts {
-            let (where_sql, mut shared) =
-                build_filter(args, MailGrouping::Messages, Reading::PagePart(account));
-            parts.push(past_cursor(where_sql, &mut shared));
-            bind = shared;
-        }
-        let sql = merged_page_sql(
-            MESSAGE_SUMMARY_SELECT,
-            message_tables!(),
-            ("m", "m.date"),
-            &parts,
-            args.order,
-            args.limit,
-        );
-        return (sql, bind);
-    }
-    let (where_sql, mut bind) = build_filter(args, MailGrouping::Messages, Reading::Page);
-    let where_sql = past_cursor(where_sql, &mut bind);
-    let direction = args.order.direction();
-    (
-        format!(
-            "{MESSAGE_SUMMARY_SELECT} {where_sql}
-             ORDER BY m.date {direction}, m.id {direction} LIMIT {}",
-            args.limit + 1
-        ),
-        bind,
-    )
 }
 
 /// The unread messages this device keeps that a mail list shows, newest
 /// first.
 pub fn unread_message_ids(conn: &Connection, args: &ListArgs) -> Result<Vec<i64>> {
-    let (where_sql, bind) = build_filter(args, MailGrouping::Messages, Reading::All);
+    let (where_sql, bind) = build_filter(args, MailGrouping::Messages, None);
     let filter = if where_sql.is_empty() {
         "WHERE m.is_read = 0".to_owned()
     } else {
@@ -992,18 +1376,13 @@ pub fn unread_message_ids(conn: &Connection, args: &ListArgs) -> Result<Vec<i64>
         .collect::<rusqlite::Result<Vec<_>>>()?)
 }
 
-/// Query-plan details for the message list, including its cursor and filter.
+/// The same for a page of messages, see [`list_query_plan`].
 pub fn list_messages_query_plan(
     conn: &Connection,
     args: &ListArgs,
     cursor: Option<MessageCursor>,
 ) -> Result<Vec<String>> {
-    let (sql, bind) = list_messages_sql(args, cursor);
-    let mut stmt = conn.prepare(&format!("EXPLAIN QUERY PLAN {sql}"))?;
-    let params_ref: Vec<&dyn rusqlite::types::ToSql> = bind.iter().map(|b| b.as_ref()).collect();
-    Ok(stmt
-        .query_map(params_ref.as_slice(), |row| row.get(3))?
-        .collect::<rusqlite::Result<Vec<_>>>()?)
+    page_plan(conn, args, message_cursor(cursor), MailGrouping::Messages)
 }
 
 /// Summaries for many messages in one query, returned in `message_ids` order.
@@ -1022,12 +1401,13 @@ pub fn get_message_summaries(
         .join(",");
     let sql = format!("{MESSAGE_SUMMARY_SELECT} WHERE m.id IN ({placeholders})");
     let mut stmt = conn.prepare(&sql)?;
-    let rows = stmt
+    let mut rows = stmt
         .query_map(
             rusqlite::params_from_iter(message_ids.iter()),
             message_summary_from_row,
         )?
         .collect::<rusqlite::Result<Vec<_>>>()?;
+    super::rights::limit_messages(conn, &mut rows)?;
     let mut by_id: std::collections::HashMap<i64, MessageSummary> =
         rows.into_iter().map(|m| (m.id, m)).collect();
     Ok(message_ids
@@ -1096,6 +1476,101 @@ mod tests {
         recompute(&conn, thread_id).unwrap();
 
         assert!(get_summary(&conn, thread_id).unwrap().unwrap().has_replied);
+    }
+
+    /// Whom a conversation's row names until someone else has written in it.
+    #[test]
+    fn a_conversation_only_the_user_wrote_in_names_whom_it_went_to() {
+        const ME: &str = "me@test.dev";
+        const SENT: (bool, bool) = (true, false);
+        const DRAFT: (bool, bool) = (true, true);
+        const RECEIVED: (bool, bool) = (false, false);
+        // From, whether it's outgoing and a draft, then To, Cc and Bcc.
+        type Mail<'a> = (&'a str, (bool, bool), [&'a [&'a str]; 3]);
+        let conn = crate::db::testutil::conn();
+        crate::db::testutil::seed_account(&conn);
+        conn.execute_batch(
+            "INSERT OR REPLACE INTO sender_identities (account_id, email, is_primary,
+                                                       verification_status)
+             VALUES (1, 'me@test.dev', 1, 'accepted'), (1, 'alias@test.dev', 0, 'accepted'),
+                    (1, 'claimed@test.dev', 0, 'pending')",
+        )
+        .unwrap();
+        let named =
+            |mails: &[Mail]| {
+                conn.execute(
+                    "INSERT INTO threads (account_id, subject_norm) VALUES (1, 'plans')",
+                    [],
+                )
+                .unwrap();
+                let thread = conn.last_insert_rowid();
+                for (index, (from, (outgoing, draft), people)) in mails.iter().enumerate() {
+                    let [to, cc, bcc] = people.map(|list| {
+                        let list = list.iter().map(|email| Address {
+                            name: None,
+                            email: (*email).into(),
+                        });
+                        serde_json::to_string(&list.collect::<Vec<_>>()).unwrap()
+                    });
+                    conn.execute(
+                    "INSERT INTO messages (thread_id, account_id, folder_id, subject, from_addr,
+                                           is_outgoing, is_draft, to_json, cc_json, bcc_json, date)
+                     VALUES (?1, 1, 1, 'Plans', ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                    params![thread, from, outgoing, draft, to, cc, bcc, 1000 + index as i64],
+                )
+                .unwrap();
+                }
+                recompute(&conn, thread).unwrap();
+                let sent_to = get_summary(&conn, thread).unwrap().unwrap().sent_to;
+                Vec::from_iter(sent_to.into_iter().map(|person| person.email))
+            };
+
+        let to_ann: Mail = (ME, SENT, [&["ann@x.test"], &["cc@x.test"], &[]]);
+        assert_eq!(named(&[to_ann]), ["ann@x.test"]);
+        assert_eq!(
+            named(&[(ME, SENT, [&[], &["cc@x.test"], &[]])]),
+            ["cc@x.test"]
+        );
+        // A mailing goes to its sender, and to everyone else in Bcc.
+        let mailing: Mail = (ME, SENT, [&[ME], &[], &["b@x.test", "c@x.test"]]);
+        assert_eq!(named(&[mailing]), ["b@x.test", "c@x.test"]);
+        // Only to oneself: the sender names it.
+        assert!(named(&[(ME, SENT, [&["ME@test.dev"], &[], &[]])]).is_empty());
+        assert!(named(&[(ME, SENT, [&["alias@test.dev"], &[], &[]])]).is_empty());
+
+        // The newest message tells, unless it's a draft for no one yet.
+        let to_ben: Mail = ("alias@test.dev", SENT, [&["ben@x.test", ME], &[], &[]]);
+        assert_eq!(named(&[to_ann, to_ben]), ["ben@x.test"]);
+        let empty: Mail = (ME, DRAFT, [&[], &[], &[]]);
+        assert_eq!(named(&[to_ann, empty]), ["ann@x.test"]);
+        assert!(named(&[empty]).is_empty());
+        assert_eq!(
+            named(&[(ME, DRAFT, [&["ann@x.test"], &[], &[]])]),
+            ["ann@x.test"]
+        );
+
+        // Sent from another program, or as an address not confirmed yet.
+        let elsewhere: Mail = ("Me@Test.dev", RECEIVED, [&["ann@x.test"], &[], &[]]);
+        assert_eq!(named(&[elsewhere]), ["ann@x.test"]);
+        let claimed: Mail = ("claimed@test.dev", SENT, [&["ann@x.test"], &[], &[]]);
+        assert_eq!(named(&[claimed]), ["ann@x.test"]);
+
+        // Someone else wrote, before or after.
+        let from_ann: Mail = ("ann@x.test", RECEIVED, [&[ME, "carl@x.test"], &[], &[]]);
+        for mails in [
+            &[from_ann][..],
+            &[to_ann, from_ann],
+            &[from_ann, to_ann],
+            &[from_ann, (ME, DRAFT, [&["ann@x.test"], &[], &[]])],
+        ] {
+            assert!(named(mails).is_empty());
+        }
+
+        // Mail kept on this device: its account has no address.
+        conn.execute("DELETE FROM sender_identities", []).unwrap();
+        assert_eq!(named(&[to_ann, to_ben]), ["ben@x.test"]);
+        assert!(named(&[(ME, SENT, [&[ME], &[], &[]])]).is_empty());
+        assert!(named(&[from_ann]).is_empty());
     }
 
     #[test]
@@ -1218,6 +1693,31 @@ mod tests {
         assert_eq!(file.id, receipt);
         assert_eq!(file.size, None);
         assert_eq!(summary().attachment_total, 3);
+
+        // A synced file keeps its stored type, also when it has none. Only a
+        // file of a draft gets the type of its name.
+        conn.execute(
+            "INSERT INTO messages (thread_id, account_id, folder_id, uid, message_id, subject,
+             from_addr, date)
+             VALUES (?1, 1, 1, 3, 'scan', 'Re: Invoice', 'billing@acme.example', 1200)",
+            [thread_id],
+        )
+        .unwrap();
+        let scan_message = conn.last_insert_rowid();
+        conn.execute(
+            "INSERT INTO attachments (message_id, filename, mime_type, is_inline)
+             VALUES (?1, 'scan.pdf', NULL, 0)",
+            [scan_message],
+        )
+        .unwrap();
+        let file = summary().first_attachment.unwrap();
+        assert_eq!(file.filename.as_deref(), Some("scan.pdf"));
+        assert_eq!(file.mime_type, None);
+        let [row] = get_message_summaries(&conn, &[scan_message])
+            .unwrap()
+            .try_into()
+            .unwrap();
+        assert_eq!(row.first_attachment.unwrap().mime_type, None);
     }
 
     #[test]
@@ -1370,13 +1870,120 @@ mod tests {
             limit: 2,
             order: ListOrder::NewestFirst,
         };
-        let plan = list_query_plan(&conn, &args).unwrap();
+        let plan = query_plan(&conn, conversations_sql(&args, ALONG_THE_TIMELINE)).unwrap();
         assert!(
             plan.iter().any(|line| {
                 line.contains("idx_threads_recent") && line.contains("last_message_at<?")
             }),
             "keyset cursor must seek by account and timestamp: {plan:?}"
         );
+    }
+
+    /// The list finds the files of drafts through the index of drafts, and
+    /// reads no message row of the other conversations for their files.
+    #[test]
+    fn the_list_finds_the_files_of_drafts_without_the_other_messages() {
+        let conn = crate::db::testutil::conn();
+        let plan = query_plan(&conn, rows_sql(MailGrouping::Conversations, &[1, 2])).unwrap();
+        let count = |step: &str| plan.iter().filter(|line| line.contains(step)).count();
+        assert_eq!(
+            count("SEARCH sm USING COVERING INDEX idx_messages_drafts"),
+            2,
+            "{plan:?}"
+        );
+        assert_eq!(
+            count("SEARCH fm USING COVERING INDEX idx_messages_thread "),
+            2,
+            "{plan:?}"
+        );
+    }
+
+    /// Whom a conversation went to is looked up among its own messages, in
+    /// the order of their dates.
+    #[test]
+    fn the_list_finds_whom_mail_went_to_in_its_conversation() {
+        let conn = crate::db::testutil::conn();
+        let plan = query_plan(&conn, rows_sql(MailGrouping::Conversations, &[1, 2])).unwrap();
+        for step in ["SEARCH theirs", "SEARCH ours"] {
+            let step = format!("{step} USING INDEX idx_messages_thread (thread_id=?)");
+            assert!(plan.contains(&step), "{step}: {plan:?}");
+        }
+    }
+
+    #[test]
+    fn starred_leaves_out_mail_in_trash_and_spam() {
+        let conn = crate::db::testutil::conn();
+        crate::db::testutil::seed_account(&conn);
+        conn.execute_batch(
+            "INSERT INTO folders (id, account_id, path, role) VALUES
+             (2, 1, 'Trash', 'trash'), (3, 1, 'Junk', 'spam');
+             INSERT INTO accounts (id, email, provider, auth_kind, username, incoming_host,
+                                   incoming_port, smtp_host, smtp_port, created_at,
+                                   mail_protocol, settings_json)
+             SELECT 2, 'gmail@test.dev', 'gmail', auth_kind, 'gmail', incoming_host,
+                    incoming_port, smtp_host, smtp_port, created_at, 'gmail', settings_json
+             FROM accounts WHERE id = 1;
+             INSERT INTO folders (id, account_id, path, role) VALUES
+             (4, 2, '[Gmail]/All Mail', 'all'), (5, 2, '[Gmail]/Trash', 'trash');",
+        )
+        .unwrap();
+        // A starred message in the inbox, in Trash, in Spam, and in a Gmail
+        // account's All Mail with the Trash label.
+        let starred = |subject: &str, account: i64, folder: i64| {
+            let (thread_id, message_id) =
+                crate::db::testutil::seed_message(&conn, "sender@example.com", subject, false);
+            conn.execute(
+                "UPDATE messages SET account_id = ?1, folder_id = ?2, is_starred = 1
+                 WHERE id = ?3",
+                params![account, folder, message_id],
+            )
+            .unwrap();
+            conn.execute(
+                "UPDATE threads SET account_id = ?1 WHERE id = ?2",
+                params![account, thread_id],
+            )
+            .unwrap();
+            recompute(&conn, thread_id).unwrap();
+            (thread_id, message_id)
+        };
+        let (kept, kept_message) = starred("Kept", 1, 1);
+        let (trashed, _) = starred("Trashed", 1, 2);
+        let (junk, _) = starred("Junk", 1, 3);
+        let (labelled, labelled_message) = starred("Labelled", 2, 4);
+        conn.execute(
+            "INSERT INTO message_folders (message_id, folder_id) VALUES (?1, 5)",
+            [labelled_message],
+        )
+        .unwrap();
+        // A reply in Trash leaves its conversation in Starred, whose star is
+        // on a message outside Trash.
+        let (own_thread, reply) =
+            crate::db::testutil::seed_message(&conn, "sender@example.com", "Re: Kept", false);
+        conn.execute(
+            "UPDATE messages SET thread_id = ?1, folder_id = 2 WHERE id = ?2",
+            params![kept, reply],
+        )
+        .unwrap();
+        conn.execute("DELETE FROM threads WHERE id = ?1", [own_thread])
+            .unwrap();
+        recompute(&conn, kept).unwrap();
+
+        let thread_ids = |view| {
+            let mut ids = list(&conn, &scope(view))
+                .unwrap()
+                .threads
+                .iter()
+                .map(|thread| thread.id)
+                .collect::<Vec<_>>();
+            ids.sort_unstable();
+            ids
+        };
+        assert_eq!(thread_ids(View::Starred), [kept]);
+        assert_eq!(count(&conn, &scope(View::Starred)).unwrap(), 1);
+        assert_eq!(message_ids(&conn, &scope(View::Starred)), [kept_message]);
+        // The mail keeps its stars where Trash and Spam list it.
+        assert_eq!(thread_ids(View::Trash), [kept, trashed, labelled]);
+        assert_eq!(thread_ids(View::Spam), [junk]);
     }
 
     /// A conversation whose first message is in the inbox and whose reply was
@@ -1421,6 +2028,11 @@ mod tests {
     /// Accounts 1 to `accounts`, each with an inbox that has its account's id.
     fn seed_accounts(conn: &Connection, accounts: i64) {
         crate::db::testutil::seed_account(conn);
+        add_accounts(conn, accounts);
+    }
+
+    /// Accounts 2 to `accounts`, as [`seed_accounts`] adds them.
+    fn add_accounts(conn: &Connection, accounts: i64) {
         for account in 2..=accounts {
             conn.execute(
                 "INSERT INTO accounts (id, email, provider, auth_kind, username, incoming_host,
@@ -1463,12 +2075,45 @@ mod tests {
         .unwrap();
     }
 
+    /// To the timeline's end.
+    const ALONG_THE_TIMELINE: PageFrom = PageFrom::Timeline { until: None };
+
+    type Statement = (String, Vec<Box<dyn rusqlite::types::ToSql>>);
+
+    fn conversations_sql(args: &ListArgs, from: PageFrom) -> Statement {
+        page_ids_sql(
+            args,
+            thread_cursor(args),
+            MailGrouping::Conversations,
+            from,
+            args.limit + 1,
+        )
+    }
+
+    fn messages_sql(args: &ListArgs, cursor: Option<MessageCursor>, from: PageFrom) -> Statement {
+        page_ids_sql(
+            args,
+            message_cursor(cursor),
+            MailGrouping::Messages,
+            from,
+            args.limit + 1,
+        )
+    }
+
+    /// What a page reads once it knows its rows.
+    fn rows_sql(grouping: MailGrouping, ids: &[i64]) -> Statement {
+        let (select, row) = match grouping {
+            MailGrouping::Conversations => (SUMMARY_SELECT, "t"),
+            MailGrouping::Messages => (MESSAGE_SUMMARY_SELECT, "m"),
+        };
+        let ids = ids.iter().map(i64::to_string).collect::<Vec<_>>();
+        let sql = format!("{select} WHERE {row}.id IN ({})", ids.join(","));
+        (sql, Vec::new())
+    }
+
     /// Runs `sql` to its end. Returns the ids it listed and the steps the
     /// virtual machine took.
-    fn listed_in_steps(
-        conn: &Connection,
-        (sql, bind): (String, Vec<Box<dyn rusqlite::types::ToSql>>),
-    ) -> (Vec<i64>, i64) {
+    fn listed_in_steps(conn: &Connection, (sql, bind): Statement) -> (Vec<i64>, i64) {
         let mut statement = conn.prepare(&sql).unwrap();
         let bound: Vec<&dyn rusqlite::types::ToSql> =
             bind.iter().map(|value| value.as_ref()).collect();
@@ -1499,14 +2144,33 @@ mod tests {
         .unwrap();
     }
 
+    /// Storing a message looks for others that refer to the same mail. That
+    /// took reading all of the account's mail until the store had statistics,
+    /// so a first sync slowed down with each message.
+    #[test]
+    fn looking_up_a_reference_reads_only_what_refers_to_it() {
+        let conn = crate::db::testutil::conn();
+        seed_accounts(&conn, 1);
+        seed_inbox_mail(&conn, 1, 500, 1);
+        let start = ["start@example.com".to_owned()];
+        crate::db::repo::messages::insert_references(&conn, 7, &start).unwrap();
+        let found = by_references(&conn, 1, &start, None, |_| true).unwrap();
+        assert_eq!(found, Some(7));
+        let lookup = conn.prepare_cached(BY_REFERENCE).unwrap();
+        let steps = lookup.get_status(rusqlite::StatementStatus::VmStep);
+        assert!((1..100).contains(&steps), "{steps} steps");
+    }
+
     /// A page ends when it is full and takes the steps of what it shows. It
     /// is read along the timeline, or for a list of several accounts merged
     /// from each account's own part of it. With no statistics, with
     /// statistics of a part of each index, or with those of a smaller store,
     /// earlier forms read every conversation or message of the accounts
     /// asked about and sorted them, and looked for a message's answer among
-    /// all its account's mail. Read along the timeline, a list of accounts
-    /// with little mail went through all the mail of the other accounts.
+    /// all its account's mail. So did statistics from before the second
+    /// account was added, for every account but the first. Read along the
+    /// timeline, a list of accounts with little mail went through all the
+    /// mail of the other accounts.
     #[test]
     fn a_page_takes_the_steps_of_what_it_shows_whatever_the_statistics() {
         // Accounts 1 to `ACCOUNTS` share the mail. One more has three
@@ -1531,11 +2195,18 @@ mod tests {
         for statistics in [
             "no statistics",
             "statistics of a part of each index",
+            "statistics from a store with one account",
             "statistics from a smaller store",
             "current statistics",
         ] {
             let conn = crate::db::testutil::conn();
-            seed_accounts(&conn, EMPTY);
+            crate::db::testutil::seed_account(&conn);
+            if statistics == "statistics from a store with one account" {
+                seed_inbox_mail(&conn, 1, EARLIER, 1);
+                conn.execute_batch("ANALYZE; DELETE FROM messages; DELETE FROM threads")
+                    .unwrap();
+            }
+            add_accounts(&conn, EMPTY);
             seed_inbox_mail(&conn, 1, EARLIER, ACCOUNTS);
             if statistics == "statistics from a smaller store" {
                 conn.execute_batch("ANALYZE").unwrap();
@@ -1606,17 +2277,25 @@ mod tests {
                         order,
                         ..scope(View::Inbox)
                     };
-                    let check = |sql, expected: &[i64], page: &str| {
-                        let (listed, steps) = listed_in_steps(&conn, sql);
+                    let check = |sql, grouping, expected: &[i64], page: &str| {
+                        let (listed, mut steps) = listed_in_steps(&conn, sql);
                         assert_eq!(listed, expected, "{page} of {what}");
+                        steps += listed_in_steps(&conn, rows_sql(grouping, &listed)).1;
                         let allowed = STEPS_A_ROW * expected.len().max(1) as i64;
                         assert!(steps <= allowed, "{steps} steps for {page} of {what}");
                     };
                     // A page asks for one row more, to know of a next page.
                     let first = &timeline[..timeline.len().min(PAGE + 1)];
-                    check(list_sql(&args(None)), first, "a page");
+                    let (threads, messages) = (MailGrouping::Conversations, MailGrouping::Messages);
                     check(
-                        list_messages_sql(&args(None), None),
+                        conversations_sql(&args(None), ALONG_THE_TIMELINE),
+                        threads,
+                        first,
+                        "a page",
+                    );
+                    check(
+                        messages_sql(&args(None), None, ALONG_THE_TIMELINE),
+                        messages,
                         first,
                         "a page of the messages",
                     );
@@ -1631,19 +2310,465 @@ mod tests {
                         last_message_at: 1000 * last,
                         thread_id: last,
                     };
-                    check(list_sql(&args(Some(cursor))), second, "a second page");
+                    check(
+                        conversations_sql(&args(Some(cursor)), ALONG_THE_TIMELINE),
+                        threads,
+                        second,
+                        "a second page",
+                    );
                     let cursor = MessageCursor {
                         date: 1000 * last,
                         message_id: last,
                     };
                     check(
-                        list_messages_sql(&args(None), Some(cursor)),
+                        messages_sql(&args(None), Some(cursor), ALONG_THE_TIMELINE),
+                        messages,
                         second,
                         "a second page of the messages",
                     );
                 }
             }
         }
+    }
+
+    /// Every kind of list that something holds the mail of.
+    fn held_scopes(folders: &[i64], manual: &[i64], auto: &[i64]) -> Vec<ListArgs> {
+        let mut scopes = [
+            View::Inbox,
+            View::Starred,
+            View::Snoozed,
+            View::Scheduled,
+            View::Sent,
+            View::Drafts,
+            View::Done,
+            View::Trash,
+            View::Spam,
+        ]
+        .map(scope)
+        .into_iter()
+        .collect::<Vec<_>>();
+        let manual = manual.iter().map(|id| TabFilter::ManualLabel(*id));
+        let auto = auto.iter().map(|id| TabFilter::AutoLabel(*id));
+        for tab in [TabFilter::Important, TabFilter::Other]
+            .into_iter()
+            .chain(manual)
+            .chain(auto)
+        {
+            for view in [View::Inbox, View::All] {
+                scopes.push(ListArgs {
+                    tab: Some(tab.clone()),
+                    ..scope(view)
+                });
+            }
+        }
+        scopes.extend(folders.iter().map(|folder| ListArgs {
+            folder_id: Some(*folder),
+            ..scope(View::All)
+        }));
+        scopes
+    }
+
+    /// A list shows the same rows in the same order, whether it is read
+    /// along the timeline or from what holds its mail.
+    #[test]
+    fn a_list_shows_the_same_from_what_holds_its_mail() {
+        let conn = crate::db::repo::counts::tests::varied_mailbox();
+        // Some mail nobody replied to in time, once without its message and
+        // once without its conversation, mail linked to other folders, and
+        // sends that wait, in Drafts and in a server's Scheduled mailbox.
+        conn.execute_batch(
+            "UPDATE messages SET message_id = 'mid-' || id;
+             INSERT INTO reply_reminders (sync_id, account_id, message_id, remind_at, due_at,
+                                          thread_id)
+             SELECT printf('%032x', id), account_id, CASE WHEN id % 5 THEN message_id ELSE 'gone' END,
+                    1, CASE WHEN id % 3 THEN 2 END, CASE WHEN id % 7 THEN thread_id END
+             FROM messages WHERE id % 11 = 0
+             ON CONFLICT DO NOTHING;
+             INSERT INTO message_folders (message_id, folder_id)
+             SELECT id, 1 + id % 10 FROM messages WHERE account_id = 1 AND id % 4 = 0;
+             INSERT INTO pending_actions (account_id, kind, message_id, payload, created_at)
+             SELECT account_id, 'send', id, json_object('scheduled', id % 3 > 0), 1
+             FROM messages WHERE is_draft = 1;
+             INSERT INTO folders (id, account_id, path, role) VALUES (18, 1, 'Later', 'scheduled');
+             UPDATE messages SET folder_id = 18 WHERE account_id = 1 AND id % 13 = 0;",
+        )
+        .unwrap();
+        let mut shown = 0;
+        for protocol in ["imap", "jmap"] {
+            conn.execute(
+                "UPDATE accounts SET mail_protocol = ?1 WHERE id = 1",
+                [protocol],
+            )
+            .unwrap();
+            for asked in held_scopes(&[1, 4, 8, 14, 17], &[20, 21], &[1, 3]) {
+                for (account_id, account_ids) in [
+                    (None, None),
+                    (Some(1), None),
+                    (Some(2), None),
+                    (None, Some(vec![1])),
+                    (None, Some(vec![2, 1])),
+                ] {
+                    for order in [ListOrder::NewestFirst, ListOrder::OldestFirst] {
+                        let args = |cursor, limit| ListArgs {
+                            view: asked.view,
+                            tab: asked.tab.clone(),
+                            account_id,
+                            account_ids: account_ids.clone(),
+                            folder_id: asked.folder_id,
+                            cursor,
+                            limit,
+                            order,
+                        };
+                        let ids = |sql| listed_in_steps(&conn, sql).0;
+                        for held_by in HeldBy::of(&args(None, 1)) {
+                            let what = format!("{:?} from {held_by:?}, {protocol}", asked.view);
+                            let held = PageFrom::HeldBy(held_by);
+                            let list = |cursor, limit, from| {
+                                ids(conversations_sql(&args(cursor, limit), from))
+                            };
+                            let all = list(None, 1_000, ALONG_THE_TIMELINE);
+                            assert_eq!(list(None, 1_000, held), all, "{what}");
+                            shown += all.len();
+                            // A page that starts past a row and ends before the last one.
+                            if let Some(&row) = all.get(all.len() / 3) {
+                                let time = row_time(&conn, MailGrouping::Conversations, row);
+                                let last_message_at = time.unwrap().unwrap();
+                                let cursor = Some(ThreadCursor {
+                                    last_message_at,
+                                    thread_id: row,
+                                });
+                                let along = list(cursor, 5, ALONG_THE_TIMELINE);
+                                assert_eq!(list(cursor, 5, held), along, "{what}, past a row");
+                                // All up to that row.
+                                let until = Some((last_message_at, row));
+                                let up_to = list(None, 1_000, PageFrom::Timeline { until });
+                                assert_eq!(up_to[..], all[..=all.len() / 3], "{what}, up to a row");
+                            }
+
+                            let list = |cursor, limit, from| {
+                                ids(messages_sql(&args(None, limit), cursor, from))
+                            };
+                            let all = list(None, 1_000, ALONG_THE_TIMELINE);
+                            assert_eq!(list(None, 1_000, held), all, "messages of {what}");
+                            shown += all.len();
+                            if let Some(&row) = all.get(all.len() / 3) {
+                                let time = row_time(&conn, MailGrouping::Messages, row);
+                                let cursor = Some(MessageCursor {
+                                    date: time.unwrap().unwrap(),
+                                    message_id: row,
+                                });
+                                let along = list(cursor, 5, ALONG_THE_TIMELINE);
+                                let from_held = list(cursor, 5, held);
+                                assert_eq!(from_held, along, "messages of {what}, past a row");
+                                let until = cursor.map(|last| (last.date, last.message_id));
+                                let up_to = list(None, 1_000, PageFrom::Timeline { until });
+                                assert_eq!(up_to[..], all[..=all.len() / 3], "messages of {what}");
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        assert!(shown > 10_000, "{shown} rows");
+    }
+
+    /// A page that its folder, label or tab can't fill takes the steps of the
+    /// mail those hold, however much other mail there is. Along the timeline
+    /// it went to the end of that.
+    #[test]
+    fn a_list_of_little_mail_does_not_read_the_rest() {
+        const HELD: i64 = 12;
+        for analyzed in [false, true] {
+            let conn = crate::db::testutil::conn();
+            seed_accounts(&conn, 1);
+            seed_inbox_mail(&conn, 1, 6_000, 1);
+            // Each list has a dozen of the oldest, from the id it is given
+            // with below, and Spam has none.
+            conn.execute_batch(
+                "INSERT INTO folders (id, account_id, path, role) VALUES
+                 (11, 1, 'Trash', 'trash'), (12, 1, 'Project', NULL), (13, 1, 'Junk', 'spam');
+                 UPDATE messages SET folder_id = 11 WHERE id BETWEEN 1 AND 12;
+                 UPDATE messages SET folder_id = 12 WHERE id BETWEEN 101 AND 112;
+                 INSERT INTO labels (id, name, color, keyword, position, is_auto, scope, origin)
+                 VALUES (20, 'Work', '#fff', 'Work', 0, 0, 'global', 'user');
+                 INSERT INTO message_labels (message_id, label_id)
+                 SELECT id, 20 FROM messages WHERE id BETWEEN 201 AND 212;
+                 UPDATE threads SET routed_tab = 'label:1' WHERE id BETWEEN 301 AND 312;
+                 UPDATE messages SET is_starred = 1 WHERE id BETWEEN 401 AND 412;
+                 UPDATE threads SET starred_count = 1 WHERE id BETWEEN 401 AND 412;
+                 INSERT INTO snoozes (thread_id, account_id, wake_at)
+                 SELECT id, 1, 1 FROM threads WHERE id BETWEEN 501 AND 512;
+                 UPDATE messages SET is_draft = 1 WHERE id BETWEEN 601 AND 612;
+                 INSERT INTO pending_actions (account_id, kind, message_id, payload, created_at)
+                 SELECT 1, 'send', id, json_object('scheduled', 1), 1
+                 FROM messages WHERE id BETWEEN 601 AND 612;",
+            )
+            .unwrap();
+            if analyzed {
+                conn.execute_batch("ANALYZE").unwrap();
+            }
+            let tab = |view, tab| ListArgs {
+                tab: Some(tab),
+                ..scope(view)
+            };
+            let folder = ListArgs {
+                folder_id: Some(12),
+                ..scope(View::All)
+            };
+            let lists = [
+                (scope(View::Trash), 1),
+                (folder, 101),
+                (tab(View::All, TabFilter::ManualLabel(20)), 201),
+                (tab(View::Inbox, TabFilter::AutoLabel(1)), 301),
+                (scope(View::Starred), 401),
+                (scope(View::Snoozed), 501),
+                (scope(View::Scheduled), 601),
+                (scope(View::Spam), 0),
+            ];
+            for (list, first) in lists {
+                let expected = if first == 0 {
+                    Vec::new()
+                } else {
+                    (first..first + HELD).rev().collect::<Vec<_>>()
+                };
+                for account_id in [None, Some(1)] {
+                    let args = ListArgs {
+                        account_id,
+                        tab: list.tab.clone(),
+                        folder_id: list.folder_id,
+                        ..scope(list.view)
+                    };
+                    for grouping in [MailGrouping::Conversations, MailGrouping::Messages] {
+                        let (from, listed) = find_page(&conn, &args, None, grouping).unwrap();
+                        assert_eq!(listed, expected, "{:?}", args.view);
+                        assert!(matches!(from, PageFrom::HeldBy(_)), "{from:?}");
+                        let (_, steps) = listed_in_steps(
+                            &conn,
+                            page_ids_sql(&args, None, grouping, from, args.limit + 1),
+                        );
+                        assert!(steps < 2_000, "{steps} steps for {:?}", args.view);
+                    }
+                }
+            }
+            // A list of no accounts shows none of it.
+            let nobody = ListArgs {
+                account_ids: Some(Vec::new()),
+                ..scope(View::Starred)
+            };
+            assert!(list(&conn, &nobody).unwrap().threads.is_empty());
+            assert!(
+                list_messages(&conn, &nobody, None)
+                    .unwrap()
+                    .messages
+                    .is_empty()
+            );
+        }
+    }
+
+    /// A page goes along the timeline while that is no slower than looking up
+    /// all that its list holds.
+    #[test]
+    fn a_page_is_read_from_what_holds_its_mail_when_that_is_faster() {
+        const LIMIT: i64 = 10;
+        const MAIL: i64 = 4_000;
+        const MOST: i64 = MAIL / ALL_FOR_ONE_HELD;
+        let conn = crate::db::testutil::conn();
+        seed_accounts(&conn, 1);
+        seed_inbox_mail(&conn, 1, MAIL, 1);
+        conn.execute_batch("INSERT INTO folders (id, account_id, path) VALUES (12, 1, 'Project')")
+            .unwrap();
+        let folder = |order| ListArgs {
+            folder_id: Some(12),
+            limit: LIMIT,
+            order,
+            ..scope(View::All)
+        };
+        let found = |order, grouping| find_page(&conn, &folder(order), None, grouping).unwrap();
+        // With the mail `ids` in the folder: where the first pages come from,
+        // which show the newest and the oldest of it.
+        let read_from = |ids: std::ops::Range<i64>, step: usize| {
+            let ids = ids.step_by(step).collect::<Vec<_>>();
+            conn.execute("UPDATE messages SET folder_id = 1", [])
+                .unwrap();
+            for id in &ids {
+                conn.execute("UPDATE messages SET folder_id = 12 WHERE id = ?1", [id])
+                    .unwrap();
+            }
+            let page = |ids: &mut dyn Iterator<Item = &i64>| {
+                ids.take(LIMIT as usize + 1).copied().collect::<Vec<_>>()
+            };
+            let mut from = Vec::new();
+            for (order, expected) in [
+                (ListOrder::NewestFirst, page(&mut ids.iter().rev())),
+                (ListOrder::OldestFirst, page(&mut ids.iter())),
+            ] {
+                for grouping in [MailGrouping::Conversations, MailGrouping::Messages] {
+                    let (place, listed) = found(order, grouping);
+                    assert_eq!(listed, expected, "{order:?}, {grouping:?}");
+                    from.push(match place {
+                        PageFrom::Timeline { until: None } => "timeline",
+                        PageFrom::Timeline { until: Some(_) } => "timeline's start",
+                        PageFrom::HeldBy(_) => "folder",
+                    });
+                }
+            }
+            assert_eq!((from[0], from[2]), (from[1], from[3]));
+            (from[0], from[2])
+        };
+        let newest = MAIL + 1;
+        // Mail that can't fill the page, wherever it is in the timeline.
+        assert_eq!(read_from(newest - LIMIT..newest, 1), ("folder", "folder"));
+        // Mail that fills it, at one end of the timeline.
+        assert_eq!(
+            read_from(newest - MOST..newest, 1),
+            ("timeline's start", "folder")
+        );
+        // As much, all over the timeline.
+        assert_eq!(
+            read_from(1..newest, (MAIL / MOST) as usize),
+            ("folder", "folder")
+        );
+        // More than that, all of it old.
+        assert_eq!(read_from(1..MOST + 2, 1), ("timeline", "timeline's start"));
+        // A later page goes on from the last row shown.
+        let inbox = ListArgs {
+            limit: LIMIT,
+            ..scope(View::Inbox)
+        };
+        let next = (2_000 - LIMIT - 1..2_000).rev().collect::<Vec<_>>();
+        for grouping in [MailGrouping::Conversations, MailGrouping::Messages] {
+            let shown = Some((1_000 * 2_000, 2_000));
+            let (from, listed) = find_page(&conn, &inbox, shown, grouping).unwrap();
+            assert!(
+                matches!(from, PageFrom::Timeline { until: Some(_) }),
+                "{from:?}"
+            );
+            assert_eq!(listed, next);
+        }
+        // A timeline that ends before the lookups of all the folder holds
+        // would, and one that ends before those of a page.
+        for (left, held) in [
+            (400, newest - 220..newest - 180),
+            (150, newest - MOST..newest),
+        ] {
+            for gone in [
+                "DELETE FROM messages WHERE id <= ?1",
+                "DELETE FROM threads WHERE id <= ?1",
+            ] {
+                conn.execute(gone, [MAIL - left]).unwrap();
+            }
+            assert_eq!(read_from(held, 1), ("timeline", "timeline"));
+        }
+    }
+
+    /// A list of accounts with little mail ends with their mail. It doesn't
+    /// look up what an account it leaves out has.
+    #[test]
+    fn a_list_of_quiet_accounts_ends_with_their_mail() {
+        let conn = crate::db::testutil::conn();
+        seed_accounts(&conn, 3);
+        seed_inbox_mail(&conn, 1, 6_000, 1);
+        // The inboxes hold less than a list looks up at most.
+        conn.execute_batch(
+            "INSERT INTO folders (id, account_id, path) VALUES (12, 1, 'Project');
+             UPDATE messages SET folder_id = 12 WHERE id > 20;",
+        )
+        .unwrap();
+        for (id, account) in [(6_001, 2), (6_002, 3), (6_003, 2)] {
+            seed_inbox_conversation(&conn, id, account);
+        }
+        for order in [ListOrder::NewestFirst, ListOrder::OldestFirst] {
+            for (accounts, mut expected) in [
+                (vec![2, 3], vec![6_003, 6_002, 6_001]),
+                (vec![2], vec![6_003, 6_001]),
+            ] {
+                if order == ListOrder::OldestFirst {
+                    expected.reverse();
+                }
+                let args = ListArgs {
+                    account_ids: Some(accounts),
+                    order,
+                    ..scope(View::Inbox)
+                };
+                for grouping in [MailGrouping::Conversations, MailGrouping::Messages] {
+                    let (from, listed) = find_page(&conn, &args, None, grouping).unwrap();
+                    assert_eq!(listed, expected, "{order:?}, {grouping:?}");
+                    assert!(
+                        matches!(from, PageFrom::Timeline { until: None }),
+                        "{from:?}, {order:?}, {grouping:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// Where a page takes its rows from more than one stretch of the
+    /// timeline, each goes on where the last one ended.
+    #[test]
+    fn pages_go_on_where_they_got_to_in_the_timeline() {
+        const MAIL: i64 = 4_000;
+        const APART: i64 = 30;
+        const LIMIT: i64 = 10;
+        let conn = crate::db::testutil::conn();
+        seed_accounts(&conn, 1);
+        seed_inbox_mail(&conn, 1, MAIL, 1);
+        conn.execute_batch("INSERT INTO folders (id, account_id, path) VALUES (12, 1, 'Project')")
+            .unwrap();
+        conn.execute(
+            "UPDATE messages SET folder_id = 12 WHERE id % ?1 = 0",
+            [APART],
+        )
+        .unwrap();
+        for order in [ListOrder::NewestFirst, ListOrder::OldestFirst] {
+            let mut expected = (1..=MAIL / APART)
+                .map(|nth| nth * APART)
+                .collect::<Vec<_>>();
+            if order == ListOrder::NewestFirst {
+                expected.reverse();
+            }
+            let args = ListArgs {
+                folder_id: Some(12),
+                limit: LIMIT,
+                order,
+                ..scope(View::All)
+            };
+            for grouping in [MailGrouping::Conversations, MailGrouping::Messages] {
+                let mut listed: Vec<i64> = Vec::new();
+                loop {
+                    let shown = listed.last().map(|id| (1_000 * id, *id));
+                    let (_, mut page) = find_page(&conn, &args, shown, grouping).unwrap();
+                    let more = page.len() as i64 > LIMIT;
+                    page.truncate(LIMIT as usize);
+                    listed.extend(page);
+                    if !more {
+                        break;
+                    }
+                }
+                assert_eq!(listed, expected, "{order:?}, {grouping:?}");
+            }
+        }
+    }
+
+    /// In stores of the first versions, a conversation can hold a message of
+    /// another account. A list of the conversation's account shows it by that
+    /// message, however little the list holds.
+    #[test]
+    fn a_short_list_shows_conversations_with_mail_of_another_account() {
+        let conn = crate::db::testutil::conn();
+        seed_accounts(&conn, 2);
+        seed_inbox_mail(&conn, 1, 2_000, 1);
+        conn.execute_batch(
+            "INSERT INTO folders (id, account_id, path, role) VALUES (12, 2, 'Sent', 'sent');
+             UPDATE messages SET account_id = 2, folder_id = 12 WHERE id = 7;",
+        )
+        .unwrap();
+        let sent = ListArgs {
+            account_id: Some(1),
+            ..scope(View::Sent)
+        };
+        let (from, listed) = find_page(&conn, &sent, None, MailGrouping::Conversations).unwrap();
+        assert!(matches!(from, PageFrom::HeldBy(_)), "{from:?}");
+        assert_eq!(listed, [7]);
     }
 
     /// The pages of a list of several accounts go on from one another to the
@@ -1820,15 +2945,11 @@ mod tests {
         );
         assert!(second.next_cursor.is_none());
 
-        let plan = list_messages_query_plan(
-            &conn,
-            &ListArgs {
-                account_id: Some(1),
-                ..args
-            },
-            first.next_cursor,
-        )
-        .unwrap();
+        let args = ListArgs {
+            account_id: Some(1),
+            ..args
+        };
+        let plan = list_messages_query_plan(&conn, &args, first.next_cursor).unwrap();
         assert!(
             plan.iter()
                 .any(|line| line.contains("idx_messages_account_recent")),
@@ -1900,16 +3021,13 @@ mod tests {
         assert!(second.next_cursor.is_none());
 
         let plan = |order| {
-            list_query_plan(
-                &conn,
-                &ListArgs {
-                    account_id: Some(1),
-                    cursor: first.next_cursor,
-                    order,
-                    ..scope(View::Inbox)
-                },
-            )
-            .unwrap()
+            let args = ListArgs {
+                account_id: Some(1),
+                cursor: first.next_cursor,
+                order,
+                ..scope(View::Inbox)
+            };
+            query_plan(&conn, conversations_sql(&args, ALONG_THE_TIMELINE)).unwrap()
         };
         let oldest_first = plan(ListOrder::OldestFirst);
         assert!(
@@ -1955,16 +3073,12 @@ mod tests {
         assert!(last.is_none());
 
         let plan = |order| {
-            list_messages_query_plan(
-                &conn,
-                &ListArgs {
-                    account_id: Some(1),
-                    order,
-                    ..scope(View::Inbox)
-                },
-                cursor,
-            )
-            .unwrap()
+            let args = ListArgs {
+                account_id: Some(1),
+                order,
+                ..scope(View::Inbox)
+            };
+            query_plan(&conn, messages_sql(&args, cursor, ALONG_THE_TIMELINE)).unwrap()
         };
         let oldest_first = plan(ListOrder::OldestFirst);
         assert!(
@@ -1978,5 +3092,95 @@ mod tests {
             .map(|line| line.replace("date<?", "date>?"))
             .collect::<Vec<_>>();
         assert_eq!(oldest_first, newest_first);
+    }
+
+    #[test]
+    fn jmap_emails_appear_in_every_folder_membership_while_imap_uses_primary() {
+        let conn = crate::db::testutil::conn();
+        crate::db::testutil::seed_account(&conn);
+        conn.execute_batch(
+            "UPDATE accounts SET provider = 'generic', mail_protocol = 'jmap' WHERE id = 1;
+             INSERT INTO folders (id, account_id, path, role) VALUES
+                 (2, 1, 'Spam', 'spam'),
+                 (3, 1, 'Project', NULL);",
+        )
+        .unwrap();
+
+        let (spam_thread, spam_msg) =
+            crate::db::testutil::seed_message(&conn, "a@example.test", "Spam and project", false);
+        let (inbox_thread, inbox_msg) =
+            crate::db::testutil::seed_message(&conn, "b@example.test", "Inbox and project", false);
+        conn.execute_batch(&format!(
+            "UPDATE messages SET folder_id = 3, is_starred = 1 WHERE id = {spam_msg};
+             INSERT INTO message_folders (message_id, folder_id) VALUES
+                 ({spam_msg}, 2),
+                 ({spam_msg}, 3),
+                 ({inbox_msg}, 1),
+                 ({inbox_msg}, 3);"
+        ))
+        .unwrap();
+        recompute(&conn, spam_thread).unwrap();
+        recompute(&conn, inbox_thread).unwrap();
+
+        let thread_ids = |args: &ListArgs| -> Vec<i64> {
+            let mut ids = list(&conn, args)
+                .unwrap()
+                .threads
+                .into_iter()
+                .map(|thread| thread.id)
+                .collect::<Vec<_>>();
+            ids.sort_unstable();
+            ids
+        };
+        let message_ids = |args: &ListArgs| -> Vec<i64> {
+            let mut ids = list_messages(&conn, args, None)
+                .unwrap()
+                .messages
+                .into_iter()
+                .map(|message| message.id)
+                .collect::<Vec<_>>();
+            ids.sort_unstable();
+            ids
+        };
+        let folder_scope = |folder_id: i64| ListArgs {
+            folder_id: Some(folder_id),
+            ..scope(View::All)
+        };
+
+        // Both views list each email under every mailbox it belongs to.
+        assert_eq!(thread_ids(&scope(View::Spam)), [spam_thread]);
+        assert_eq!(message_ids(&scope(View::Spam)), [spam_msg]);
+        assert_eq!(thread_ids(&scope(View::Inbox)), [inbox_thread]);
+        assert_eq!(message_ids(&scope(View::Inbox)), [inbox_msg]);
+        assert_eq!(thread_ids(&folder_scope(3)), [spam_thread, inbox_thread]);
+        assert_eq!(message_ids(&folder_scope(3)), [spam_msg, inbox_msg]);
+        // Combined view lists each item once.
+        assert_eq!(thread_ids(&scope(View::All)), [spam_thread, inbox_thread]);
+        assert_eq!(message_ids(&scope(View::All)), [spam_msg, inbox_msg]);
+        // Starred excludes a starred JMAP message that also belongs to Spam.
+        assert!(thread_ids(&scope(View::Starred)).is_empty());
+        assert!(message_ids(&scope(View::Starred)).is_empty());
+
+        // Removing the Spam membership leaves it in Project and brings it back to Starred.
+        conn.execute(
+            "DELETE FROM message_folders WHERE message_id = ?1 AND folder_id = 2",
+            [spam_msg],
+        )
+        .unwrap();
+        assert!(thread_ids(&scope(View::Spam)).is_empty());
+        assert!(message_ids(&scope(View::Spam)).is_empty());
+        assert_eq!(thread_ids(&folder_scope(3)), [spam_thread, inbox_thread]);
+        assert_eq!(message_ids(&folder_scope(3)), [spam_msg, inbox_msg]);
+        assert_eq!(thread_ids(&scope(View::Starred)), [spam_thread]);
+        assert_eq!(message_ids(&scope(View::Starred)), [spam_msg]);
+
+        // An IMAP account ignores extra message_folders rows.
+        conn.execute(
+            "UPDATE accounts SET provider = 'generic', mail_protocol = 'imap' WHERE id = 1",
+            [],
+        )
+        .unwrap();
+        assert_eq!(thread_ids(&folder_scope(3)), [spam_thread]);
+        assert_eq!(message_ids(&folder_scope(3)), [spam_msg]);
     }
 }

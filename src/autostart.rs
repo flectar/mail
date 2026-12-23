@@ -7,9 +7,9 @@
 //! actually happens at the next sign-in. Only the Flatpak sandbox, which cannot
 //! read the host's autostart directory, keeps its own record of the request.
 //!
-//! Entries launch the application with [`BACKGROUND_ARGUMENT`]. Startup keeps
-//! the window hidden for that launch only when starting minimized is enabled
-//! and a tray is available; otherwise it opens the window as usual.
+//! Entries launch the application with [`BACKGROUND_ARGUMENT`]. The window
+//! stays hidden when the user chose to start in the background and can
+//! bring the window back by opening the app again.
 //!
 //! In the Flatpak the same Background portal also decides whether the app may
 //! keep running with its window closed, which is how it closes to the

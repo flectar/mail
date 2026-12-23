@@ -49,6 +49,37 @@ pub(crate) fn main_window() -> Option<windows_sys::Win32::Foundation::HWND> {
     windows::main_window()
 }
 
+/// Whether AppKit's `native` is the window that `window` draws in.
+#[cfg(target_os = "macos")]
+pub(crate) fn draws_in(window: &slint::Window, native: &objc2_app_kit::NSWindow) -> bool {
+    macos::draws_in(window, native)
+}
+
+/// The view that `window` draws in, while the native window exists.
+#[cfg(appkit_look)]
+pub(crate) fn view(window: &slint::Window) -> Option<objc2::rc::Retained<objc2_app_kit::NSView>> {
+    macos::view(window)
+}
+
+/// Give the system's own parts the light or dark appearance the app has:
+/// AppKit's on a Mac, the main window's frame on Windows, and a phone's own.
+#[cfg(any(mobile, target_os = "macos", target_os = "windows"))]
+pub(crate) fn appearance_changed(app: &AppWindow) {
+    #[cfg(mobile)]
+    crate::platform::appearance_changed(app);
+    #[cfg(target_os = "macos")]
+    macos::appearance_changed(app);
+    #[cfg(target_os = "windows")]
+    windows::appearance_changed(app);
+}
+
+/// The same for the frame of another window, once `appearance_changed` has
+/// read the app's.
+#[cfg(target_os = "windows")]
+pub(crate) fn follow_theme(window: &slint::Window) {
+    windows::follow_theme(window);
+}
+
 /// How long the main window still counts as the one the user is looking at
 /// after it lost the focus. Trays that take the focus when clicked (Windows,
 /// some X11 panels) have taken it by the time the click arrives.
@@ -184,7 +215,7 @@ pub(crate) fn register(app: &AppWindow, runtime: &tokio::runtime::Handle) {
     let weak = app.as_weak();
     chrome.on_minimize(move || {
         if let Some(app) = weak.upgrade() {
-            app.window().set_minimized(true);
+            minimize(app.window());
         }
     });
     let weak = app.as_weak();
@@ -214,33 +245,31 @@ pub(crate) fn register(app: &AppWindow, runtime: &tokio::runtime::Handle) {
     register_desktop_events(app);
 }
 
-/// Control+Q alone, the key `Shortcuts.quit` lists.
+/// One of the keys `Shortcuts.quit` lists, Control+Q unless changed in
+/// Settings. Never while Settings waits for a key to give an action.
 #[cfg(linux_desktop)]
 pub(crate) fn is_quit(
     key: &winit::keyboard::Key,
     modifiers: winit::keyboard::ModifiersState,
 ) -> bool {
-    matches!(key, winit::keyboard::Key::Character(text) if text.eq_ignore_ascii_case("q"))
-        && modifiers == winit::keyboard::ModifiersState::CONTROL
+    !crate::shortcuts::recording()
+        && crate::shortcuts::winit_press(key, modifiers)
+            .is_some_and(|press| crate::shortcuts::pressed(&press, &["quit"]).is_some())
 }
 
-/// Quit for Control+Q pressed in any of the app's windows, as GNOME and KDE
-/// have it. Messages being written go to Drafts as the app ends; only the
-/// calendar editor's unsaved changes keep it from quitting. Control+Q is the
-/// only way out of a Flatpak running in the background where the desktop
-/// lists no background apps. Returns whether it quit.
+/// Quit for Control+Q, or the key Settings gives Quit, pressed in any of
+/// the app's windows, as GNOME and KDE have it. Messages being written go to
+/// Drafts as the app ends, and an event with unsaved changes is asked about
+/// first. Returns whether it was that key.
 #[cfg(linux_desktop)]
 pub(crate) fn quit_key(
     app: &AppWindow,
     event: &winit::event::KeyEvent,
     modifiers: winit::keyboard::ModifiersState,
 ) -> bool {
-    let quits = event.state.is_pressed()
-        && !event.repeat
-        && is_quit(&event.logical_key, modifiers)
-        && !app.get_calendar_editor_open();
+    let quits = event.state.is_pressed() && !event.repeat && is_quit(&event.logical_key, modifiers);
     if quits {
-        crate::window_controller::quit(app);
+        crate::window_controller::ask_to_quit(app);
     }
     quits
 }
@@ -261,6 +290,7 @@ fn register_desktop_events(app: &AppWindow) {
     // Slint keeps one winit event filter per window; this module owns it.
     let weak = app.as_weak();
     let modifiers = Cell::new(winit::keyboard::ModifiersState::empty());
+    crate::next_frame::report_redraws();
     app.window().on_winit_window_event(move |_, event| {
         let Some(app) = weak.upgrade() else {
             return EventResult::Propagate;
@@ -268,7 +298,12 @@ fn register_desktop_events(app: &AppWindow) {
         // Input, resizing and focus changes leave freed memory behind; return
         // it once the window goes still. Repaints don't count: a blinking text
         // cursor would keep the countdown from ever ending.
-        if !matches!(event, winit::event::WindowEvent::RedrawRequested) {
+        if matches!(event, winit::event::WindowEvent::RedrawRequested) {
+            #[cfg(appkit_look)]
+            crate::look::apple::sidebar::before_frame(&app);
+            // Work waiting for this frame runs once it is drawn.
+            crate::next_frame::redraw();
+        } else {
             crate::memory::release_free_heap_when_idle();
         }
         // A key pressed anywhere hands help to the keyboard, so the help of a
@@ -312,14 +347,15 @@ fn register_desktop_events(app: &AppWindow) {
                     return EventResult::PreventDefault;
                 }
             }
-            // A mouse's back button steps back through the app's screens, and
-            // forward opens again the message back closed, as in a browser.
+            // A mouse's back button closes an open menu first, as a click
+            // outside it does, and then steps back through the app's screens.
+            // Forward opens again the message back closed, as in a browser.
             winit::event::WindowEvent::MouseInput {
                 state: winit::event::ElementState::Pressed,
                 button: winit::event::MouseButton::Back,
                 ..
             } => {
-                if app.invoke_navigate_back() {
+                if crate::popup_back::close_top_popup(app.window()) || app.invoke_navigate_back() {
                     return EventResult::PreventDefault;
                 }
             }
@@ -332,9 +368,15 @@ fn register_desktop_events(app: &AppWindow) {
                     return EventResult::PreventDefault;
                 }
             }
+            #[cfg(system_material)]
+            winit::event::WindowEvent::CursorMoved { .. } => {
+                crate::look::windows::settings::pointer_moved(&app);
+            }
             winit::event::WindowEvent::Focused(focused) => {
                 let chrome = app.global::<WindowChrome>();
                 chrome.set_active(*focused);
+                #[cfg(appkit_look)]
+                crate::look::apple::settings::set_in_front(&app, *focused);
                 if !*focused {
                     FOCUS_LOST.with(|lost| lost.set(Some(std::time::Instant::now())));
                 }
@@ -346,8 +388,6 @@ fn register_desktop_events(app: &AppWindow) {
                 if *focused && chrome.get_integrated() {
                     linux::refresh(&app);
                 }
-                #[cfg(target_os = "macos")]
-                macos::refresh(&app);
                 report_minimized(&app);
             }
             winit::event::WindowEvent::Moved(_) => {
@@ -355,10 +395,6 @@ fn register_desktop_events(app: &AppWindow) {
             }
             winit::event::WindowEvent::Resized(size) => {
                 crate::window_places::changed(crate::window_places::Kind::Main, &app);
-                // AppKit lays the title bar out again on resize and full-screen
-                // transitions, which moves the traffic lights back.
-                #[cfg(target_os = "macos")]
-                macos::refresh(&app);
                 // Windows reports minimizing as a resize to zero.
                 if size.width == 0
                     || size.height == 0
@@ -428,7 +464,7 @@ fn perform(app: &AppWindow, action: TitleBarAction, x: f32, y: f32) {
     let window = app.window();
     match action {
         TitleBarAction::ToggleMaximize => toggle_maximized(window),
-        TitleBarAction::Minimize => window.set_minimized(true),
+        TitleBarAction::Minimize => minimize(window),
         TitleBarAction::Close => close(window),
         TitleBarAction::Menu => show_window_menu(window, x, y),
         TitleBarAction::Lower => {
@@ -453,6 +489,25 @@ fn show_window_menu(window: &slint::Window, x: f32, y: f32) {
             f64::from(y * scale),
         ));
     });
+}
+
+/// Minimize a window. Wayland never tells whether a window is minimized, so
+/// winit can't say it, and Slint would record the first request for good and
+/// drop every later one. There the request goes straight to winit, and Slint
+/// never takes the window for minimized.
+pub(crate) fn minimize(window: &slint::Window) {
+    #[cfg(desktop)]
+    if window.with_winit_window(|window| {
+        let unknowable = window.is_minimized().is_none();
+        if unknowable {
+            window.set_minimized(true);
+        }
+        unknowable
+    }) == Some(true)
+    {
+        return;
+    }
+    window.set_minimized(true);
 }
 
 fn toggle_maximized(window: &slint::Window) {
@@ -493,11 +548,14 @@ pub(crate) fn launch_activation_variable() -> Option<(&'static str, String)> {
     None
 }
 
-/// Ask the platform to focus the main window, using a launcher's activation
+/// Ask the platform to focus a window, using a launcher's activation
 /// token where the desktop requires one. A window shown from the tray is
 /// created again first, so this waits for the native window.
 #[cfg(desktop)]
-pub(crate) fn focus(app: &AppWindow, activation_token: Option<String>) {
+pub(crate) fn focus(
+    app: &(impl slint::ComponentHandle + 'static),
+    activation_token: Option<String>,
+) {
     let app = app.as_weak();
     let _ = slint::spawn_local(async move {
         let Some(app) = app.upgrade() else {
@@ -521,9 +579,12 @@ pub(crate) fn focus(app: &AppWindow, activation_token: Option<String>) {
 /// Prepare platform hooks before the main window is shown again. Hiding it
 /// destroys the native window, and Slint creates the new one without the
 /// attributes hook passed to the backend selector.
-pub(crate) fn before_show() {
+pub(crate) fn before_show(app: &AppWindow) {
     #[cfg(target_os = "windows")]
     windows::rearm();
+    #[cfg(appkit_look)]
+    crate::look::apple::sidebar::before_show(app);
+    let _ = app;
 }
 
 /// Follow the same path as the platform close button so tray and
@@ -539,6 +600,7 @@ mod tests {
 
     #[test]
     fn only_control_q_quits() {
+        let _list = crate::shortcuts::use_listed_defaults();
         let control = ModifiersState::CONTROL;
         let q = Key::Character("q".into());
         assert!(is_quit(&q, control));

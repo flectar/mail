@@ -5,16 +5,15 @@
 //! running app, which alone decides what it may see.
 
 use super::{
-    endpoint,
+    endpoint, mcp_tool,
     protocol::{self, Request, Response},
-    tools,
+    request_from_call, response_from_call, server_config, tools,
 };
 use rmcp::{
     ErrorData, RoleServer, ServerHandler, ServiceExt,
     model::{
-        CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, Implementation,
-        ListToolsResult, MetaObject, PaginatedRequestParams, ServerCapabilities, ServerConfig,
-        Tool, ToolAnnotations,
+        CallToolRequestParams, CallToolResponse, ListToolsResult, PaginatedRequestParams,
+        ServerConfig, Tool,
     },
     service::RequestContext,
 };
@@ -77,12 +76,7 @@ struct Bridge {
 
 impl ServerHandler for Bridge {
     fn get_info(&self) -> ServerConfig {
-        ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
-            .with_server_info(
-                Implementation::new("flectar-mail", env!("CARGO_PKG_VERSION"))
-                    .with_title("Flectar Mail"),
-            )
-            .with_instructions(tools::INSTRUCTIONS)
+        server_config()
     }
 
     async fn list_tools(
@@ -108,50 +102,10 @@ impl ServerHandler for Bridge {
             .client_info()
             .map(|client| client.title.unwrap_or(client.name))
             .unwrap_or_default();
-        let request = Request {
-            protocol: protocol::PROTOCOL,
-            version: env!("CARGO_PKG_VERSION").to_owned(),
-            agent,
-            tool: request.name.into_owned(),
-            arguments: request.arguments.unwrap_or_default(),
-        };
+        let request = request_from_call(request, agent);
         let response = forward(&self.data_dir, &request).await;
-        let mut result = if response.is_error {
-            CallToolResult::error(vec![ContentBlock::text(response.text)])
-        } else {
-            CallToolResult::success(vec![ContentBlock::text(response.text)])
-        };
-        result.structured_content = response.structured;
-        Ok(result.into())
+        Ok(response_from_call(response))
     }
-}
-
-/// A tool as MCP describes it.
-fn mcp_tool(tool: &tools::Tool) -> Tool {
-    let schema = match (tool.input_schema)() {
-        serde_json::Value::Object(schema) => schema,
-        _ => serde_json::Map::new(),
-    };
-    let described = Tool::new(tool.name, tool.description, Arc::new(schema))
-        .with_title(tool.title)
-        .with_annotations(
-            ToolAnnotations::with_title(tool.title)
-                .read_only(tool.effect.read_only)
-                .destructive(tool.effect.destructive)
-                .idempotent(tool.effect.idempotent)
-                .open_world(false),
-        );
-    if !tool.effect.asks_user {
-        return described;
-    }
-    // Claude Code then asks the user before every call, even when its other
-    // tools run without asking.
-    let mut meta = MetaObject::new();
-    meta.0.insert(
-        "anthropic/requiresUserInteraction".into(),
-        serde_json::Value::Bool(true),
-    );
-    described.with_meta(meta)
 }
 
 /// Hands `request` to the running app and returns its answer.
@@ -486,6 +440,7 @@ mod tests {
                 mail_protocol: MailProtocol::Imap,
                 username: "alex@example.com".into(),
                 jmap_url: String::new(),
+                jmap_account_id: None,
                 ews_url: String::new(),
                 incoming_host: "imap.example.com".into(),
                 incoming_port: 993,
@@ -637,6 +592,7 @@ mod tests {
         let text = created["text"].as_str().unwrap();
         assert!(text.contains("Attached plan.txt."), "{text}");
         // The user opens the draft in a composer, which keeps it as it is now.
+        let composer = host.core.hold_draft(draft_id);
         let open = host.core.get_draft(draft_id).await.unwrap();
         // The draft has its own copy of the file, made at the call. The copy
         // that the call read goes after it.
@@ -703,6 +659,17 @@ mod tests {
         // The user can still save what the composer shows.
         host.core.save_draft(open).await.unwrap();
         assert_eq!(host.files(draft_id).await, [file("plan.txt", "first plan")]);
+        // The composer closes once it has saved. The draft keeps its own copy
+        // of the file, and the copies that it no longer has go.
+        drop(composer);
+        assert_eq!(host.files(draft_id).await, [file("plan.txt", "first plan")]);
+        let staging =
+            flectar_mail_core::config::Paths::for_tests(profile.path()).draft_attachments_dir();
+        let copies: Vec<_> = std::fs::read_dir(&staging)
+            .unwrap()
+            .flat_map(|folder| std::fs::read_dir(folder.unwrap().path()).unwrap())
+            .collect();
+        assert_eq!(copies.len(), 1, "{copies:?}");
         // After the user saves the draft, agents cannot remove its files.
         let refused = host
             .call(
@@ -2674,7 +2641,8 @@ mod tests {
             b"\r\n--inner--\r\n".to_vec(),
         ]
         .concat();
-        // A message sent as an attachment stays one file.
+        // A message sent as an attachment stays one file. The reader shows it
+        // below the text with its files, so they are listed after it (#257).
         let parts = [
             part("Content-Type: text/plain", b"See the receipt below."),
             part(
@@ -2695,13 +2663,24 @@ mod tests {
             .iter()
             .map(|file| file["name"].clone())
             .collect::<Vec<_>>();
-        assert_eq!(names, [json!("Receipt.eml")]);
+        assert_eq!(
+            names,
+            [
+                json!("Receipt.eml"),
+                json!("receipt.csv"),
+                json!("receipt.pdf")
+            ]
+        );
         let saved = save_named(&mut host, &read, "Receipt.eml", archive.path()).await;
         assert_eq!(
             String::from_utf8_lossy(&saved),
             String::from_utf8_lossy(&forwarded)
         );
         assert_eq!(saved, forwarded);
+        let saved = save_named(&mut host, &read, "receipt.csv", archive.path()).await;
+        assert_eq!(saved, "Prévu;€12".as_bytes());
+        let saved = save_named(&mut host, &read, "receipt.pdf", archive.path()).await;
+        assert_eq!(saved, invoice());
 
         // The text shows a message that is forwarded inline. Its files are
         // files of the outer message too.

@@ -13,7 +13,7 @@ impl Platform for Headless {
     }
 }
 
-fn account(id: i64) -> Account {
+pub(super) fn account(id: i64) -> Account {
     Account {
         id,
         email: format!("account-{id}@example.test"),
@@ -29,6 +29,8 @@ fn account(id: i64) -> Account {
         can_create_top_level_mailbox: true,
         server_keeps_mail_days: None,
         caught_up_at: None,
+        shared: false,
+        read_only: false,
     }
 }
 fn config(account: &Account) -> AccountConfig {

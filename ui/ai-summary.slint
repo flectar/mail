@@ -3,6 +3,7 @@ import { ToolbarIconButton } from "components/controls.slint";
 import { LayoutMetrics, SettingsIconPalette } from "design-system.slint";
 import { TypeScale } from "typography.slint";
 import { AiWords } from "ai.slint";
+import { Icons } from "look.slint";
 
 // A conversation's summary and suggested replies from the AI server (#241,
 // src/ai_features.rs). Shown only when the user asks for them.
@@ -76,7 +77,7 @@ export component SummaryCard inherits Rectangle {
                 width: LayoutMetrics.icon-size;
                 height: LayoutMetrics.icon-size;
                 y: (parent.height - self.height) / 2;
-                source: @image-url("icons/lucide/outline/sparkles.svg");
+                source: Icons.sparkles;
                 // As the AI page in Settings marks it.
                 colorize: SettingsIconPalette.ai;
                 image-fit: contain;
@@ -101,7 +102,7 @@ export component SummaryCard inherits Rectangle {
             }
             ToolbarIconButton {
                 compact: root.compact;
-                icon: @image-url("icons/lucide/outline/x.svg");
+                icon: Icons.x;
                 icon-color: root.secondary-text;
                 tooltip-text: @tr("Close the summary");
                 clicked => { AiSummary.close(); }

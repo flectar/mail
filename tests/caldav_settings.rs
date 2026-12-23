@@ -1,11 +1,16 @@
+use i_slint_core::accessibility::AccessibleStringProperty;
+use i_slint_core::item_tree::ItemRc;
+use i_slint_core::items::AccessibleRole;
+use i_slint_core::window::WindowInner;
 use slint::platform::{
     Platform, PointerEventButton, WindowAdapter, WindowEvent,
     software_renderer::{MinimalSoftwareWindow, RepaintBufferType},
 };
-use std::{cell::RefCell, rc::Rc};
+use std::{cell::RefCell, ops::ControlFlow, rc::Rc};
 
 slint::slint! {
     #[edition = "1.19"]
+    #[library_path(look) = "ui/looks/flectar"]
     import { SettingsDialog } from "../ui/dialogs/settings-dialog.slint";
 
     export component CaldavSettingsHarness inherits Window {
@@ -48,8 +53,39 @@ impl Platform for Headless {
     }
 }
 
-fn click(ui: &CaldavSettingsHarness, x: f32, y: f32) {
-    let position = slint::LogicalPosition::new(x, y);
+/// The middle of a button, all of which is in the window.
+fn button(ui: &CaldavSettingsHarness, label: &str) -> slint::LogicalPosition {
+    let inner = WindowInner::from_pub(ui.window());
+    let item = ItemRc::new_root(inner.component())
+        .visit_descendants(|item| {
+            if item.accessible_role() == AccessibleRole::Button
+                && item.is_visible()
+                && item
+                    .accessible_string_property(AccessibleStringProperty::Label)
+                    .as_deref()
+                    == Some(label)
+            {
+                ControlFlow::Break(item.clone())
+            } else {
+                ControlFlow::Continue(())
+            }
+        })
+        .unwrap_or_else(|| panic!("{label} is shown"));
+    let size = item.geometry().size;
+    let place = item.map_to_window(item.geometry().origin);
+    let window = ui.window().size();
+    assert!(
+        place.x >= 0.0
+            && place.y >= 0.0
+            && place.x + size.width <= window.width as f32
+            && place.y + size.height <= window.height as f32,
+        "{label} is in the window of {window:?}, at {place:?} and {size:?}"
+    );
+    slint::LogicalPosition::new(place.x + size.width / 2.0, place.y + size.height / 2.0)
+}
+
+fn click(ui: &CaldavSettingsHarness, label: &str) {
+    let position = button(ui, label);
     ui.window().dispatch_event(WindowEvent::PointerPressed {
         position,
         button: PointerEventButton::Left,
@@ -94,12 +130,7 @@ fn connect_stays_reachable_with_a_keyboard_and_wrapped_status() {
         ui.set_password("test-app-password".into());
         calls.borrow_mut().clear();
 
-        let panel_height = (if compact { 500.0_f32 } else { 430.0 }).min(height as f32 - 24.0);
-        let panel_width = 520.0_f32.min(width as f32 - 24.0);
-        let button_height = if compact { 44.0 } else { 34.0 };
-        let x = (width as f32 + panel_width) / 2.0 - 60.0;
-        let y = (height as f32 + panel_height) / 2.0 - 20.0 - button_height / 2.0;
-        click(&ui, x, y);
+        click(&ui, "Connect");
 
         let recorded = calls.borrow();
         assert_eq!(recorded.len(), 1, "Connect must work at {width}x{height}");
@@ -117,16 +148,15 @@ fn connect_stays_reachable_with_a_keyboard_and_wrapped_status() {
         let submitted = recorded[0].clone();
         drop(recorded);
 
+        // The fields end right above the buttons.
+        let connect = button(&ui, "Connect");
         ui.window().dispatch_event(WindowEvent::PointerScrolled {
-            position: slint::LogicalPosition::new(
-                width as f32 / 2.0,
-                (height as f32 - panel_height) / 2.0 + 100.0,
-            ),
+            position: slint::LogicalPosition::new(width as f32 / 2.0, connect.y - 38.0),
             delta_x: 0.0,
             delta_y: -500.0,
         });
         calls.borrow_mut().clear();
-        click(&ui, x, y);
+        click(&ui, "Connect");
         assert_eq!(
             calls.borrow().as_slice(),
             &[submitted],
@@ -134,7 +164,7 @@ fn connect_stays_reachable_with_a_keyboard_and_wrapped_status() {
         );
 
         ui.set_connecting(true);
-        click(&ui, x, y);
+        click(&ui, "Connecting…");
         ui.window().dispatch_event(WindowEvent::KeyPressed {
             text: slint::platform::Key::Return.into(),
         });
@@ -148,7 +178,7 @@ fn connect_stays_reachable_with_a_keyboard_and_wrapped_status() {
         );
 
         ui.set_connecting(false);
-        click(&ui, x, y);
+        click(&ui, "Connect");
         assert_eq!(
             calls.borrow().len(),
             2,
@@ -156,7 +186,7 @@ fn connect_stays_reachable_with_a_keyboard_and_wrapped_status() {
         );
 
         ui.set_password("".into());
-        click(&ui, x, y);
+        click(&ui, "Connect");
         assert_eq!(
             calls.borrow().len(),
             2,
@@ -165,7 +195,7 @@ fn connect_stays_reachable_with_a_keyboard_and_wrapped_status() {
         // Changing a saved connection submits its id and may keep the
         // saved password.
         ui.set_connection(7);
-        click(&ui, x, y);
+        click(&ui, "Reconnect");
         assert_eq!(
             calls.borrow().len(),
             3,
@@ -175,7 +205,7 @@ fn connect_stays_reachable_with_a_keyboard_and_wrapped_status() {
         assert_eq!(calls.borrow()[2].4, "");
 
         ui.set_url("".into());
-        click(&ui, x, y);
+        click(&ui, "Reconnect");
         assert_eq!(
             calls.borrow().len(),
             3,

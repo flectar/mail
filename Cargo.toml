@@ -1,6 +1,6 @@
 [workspace]
 members = ["crates/flectar-mail-core", "crates/flectar-spell", "crates/macos-sandbox", "crates/renderer-probe"]
-exclude = ["crates/blitz-dom", "crates/blitz-paint", "crates/fontique", "crates/i-slint-backend-android-activity", "crates/i-slint-backend-winit", "crates/i-slint-core", "crates/i-slint-renderer-software", "crates/jmap-client", "crates/smithay-clipboard", "crates/spellbook", "crates/vello", "crates/web_atoms", "crates/winit"]
+exclude = ["crates/blitz-dom", "crates/blitz-paint", "crates/fontique", "crates/i-slint-backend-android-activity", "crates/i-slint-backend-winit", "crates/i-slint-compiler", "crates/i-slint-core", "crates/i-slint-renderer-software", "crates/jmap-client", "crates/slint", "crates/smithay-clipboard", "crates/spellbook", "crates/vello", "crates/vtable", "crates/web_atoms", "crates/winit"]
 resolver = "3"
 
 [workspace.dependencies]
@@ -29,6 +29,11 @@ i-slint-renderer-software = { path = "crates/i-slint-renderer-software" }
 # Slint 1.19 stops a fling when the system asks for less motion, so lists
 # stop dead where the finger lifts; see patches/slint-core/README.md.
 i-slint-core = { path = "crates/i-slint-core" }
+# The code Slint 1.19 generates carries 1.8 MiB of pointers that each start
+# relocates into private memory; see patches/slint-compiler/README.md.
+i-slint-compiler = { path = "crates/i-slint-compiler" }
+slint = { path = "crates/slint" }
+vtable = { path = "crates/vtable" }
 # Fontique 0.12 slants italics from a font's `slnt` axis the wrong way, so
 # variable fonts without an italic face, such as the bundled Google Sans Flex,
 # stay upright; see patches/fontique/README.md.
@@ -51,7 +56,7 @@ repository = "https://github.com/flectar/mail"
 homepage = "https://flectar.com"
 publish = false
 edition = "2024"
-rust-version = "1.95"
+rust-version = "1.97"
 build = "build.rs"
 autobins = false
 
@@ -82,6 +87,88 @@ flatpak = []
 # Slint's documented iOS backend uses Skia. Keep it opt-in so desktop builds
 # retain the smaller software-rendered dependency set.
 ios = ["slint/renderer-skia"]
+# Draws the app in another look in place of Flectar Mail's own: the
+# Windows-style one, ui/looks/windows, the Material-style one,
+# ui/looks/material, or the Apple-style one, ui/looks/apple
+# (docs/design-system.md, Looks). A build has one look.
+look-material = []
+# On Windows 11 the Windows-style look's ground is the material Windows draws
+# behind the window, Mica (src/look/windows.rs). That needs the DWM call that
+# asks for it, with the system's version and its contrast theme
+# (src/platform/system_material.rs), and frames presented with their alpha,
+# which a patch adds to the software renderer of Slint's winit backend
+# (patches/slint-winit). No other build has any of it.
+look-windows = [
+    "dep:i-slint-backend-winit",
+    "i-slint-backend-winit/renderer-software-transparency",
+    "windows-sys/Wdk_System_SystemServices",
+    "windows-sys/Win32_UI_Accessibility",
+]
+# On macOS and iOS the Apple-style look's icons are the system's own symbols
+# (src/look/apple.rs), which the system draws at the size each one takes
+# (src/platform/system_symbols). That needs an image the app draws, which a
+# patch adds to Slint's core (patches/slint-core), and the AppKit, UIKit and
+# CoreGraphics calls that draw a symbol. Its menus, questions and colors are
+# AppKit's and UIKit's own (src/look/apple). On macOS its sidebar is AppKit's
+# too (src/platform/system_sidebar.rs), under frames presented with their
+# alpha, as the Windows-style look's are, and its scroll bars are as chosen in
+# System Settings (src/look/apple/settings.rs). No other build has any of it.
+look-apple = [
+    "i-slint-core/drawn-images",
+    "dep:i-slint-backend-winit",
+    "i-slint-backend-winit/renderer-software-transparency",
+    "dep:objc2-core-graphics",
+    "objc2-core-foundation/CFCGTypes",
+    "objc2-app-kit/objc2-core-graphics",
+    "objc2-app-kit/NSAccessibilityProtocols",
+    "objc2-app-kit/NSActionCell",
+    "objc2-app-kit/NSAlert",
+    "objc2-app-kit/NSBezierPath",
+    "objc2-app-kit/NSButtonCell",
+    "objc2-app-kit/NSColor",
+    "objc2-app-kit/NSColorSpace",
+    "objc2-app-kit/NSFont",
+    "objc2-app-kit/NSFontDescriptor",
+    "objc2-app-kit/NSGraphics",
+    "objc2-app-kit/NSGraphicsContext",
+    "objc2-app-kit/NSMenuItemBadge",
+    "objc2-app-kit/NSMenuItemCell",
+    "objc2-app-kit/NSPopUpButtonCell",
+    "objc2-app-kit/NSScroller",
+    "objc2-app-kit/NSSplitView",
+    "objc2-app-kit/NSSplitViewController",
+    "objc2-app-kit/NSSplitViewItem",
+    "objc2-app-kit/NSViewController",
+    "objc2-foundation/block2",
+    "objc2-foundation/NSNotification",
+    "objc2-foundation/NSOperation",
+    "objc2-foundation/NSProcessInfo",
+    "objc2-foundation/NSRunLoop",
+    "objc2-ui-kit/block2",
+    "objc2-ui-kit/objc2-core-foundation",
+    "objc2-ui-kit/objc2-core-graphics",
+    "objc2-ui-kit/UIAccessibility",
+    "objc2-ui-kit/UIAction",
+    "objc2-ui-kit/UIAlertController",
+    "objc2-ui-kit/UIBezierPath",
+    "objc2-ui-kit/UIButton",
+    "objc2-ui-kit/UIColor",
+    "objc2-ui-kit/UIContextMenuConfiguration",
+    "objc2-ui-kit/UIContextMenuInteraction",
+    "objc2-ui-kit/UIControl",
+    "objc2-ui-kit/UIGraphics",
+    "objc2-ui-kit/UIGraphicsImageRenderer",
+    "objc2-ui-kit/UIGraphicsRenderer",
+    "objc2-ui-kit/UIImage",
+    "objc2-ui-kit/UIImageConfiguration",
+    "objc2-ui-kit/UIImageSymbolConfiguration",
+    "objc2-ui-kit/UIMenu",
+    "objc2-ui-kit/UIMenuElement",
+    "objc2-ui-kit/UIScene",
+    "objc2-ui-kit/UITraitCollection",
+    "objc2-ui-kit/UIViewController",
+    "objc2-ui-kit/UIWindowScene",
+]
 
 [dependencies]
 pdfium-render = { version = "=0.9.4", default-features = false, features = ["pdfium_7881", "thread_safe"] }
@@ -126,8 +213,8 @@ vello = { version = "0.11", optional = true }
 # This native shell currently exposes keyword/FTS search, not local semantic
 # search. Do not link Candle, tokenizers, or Hugging Face into every AppImage.
 flectar-mail-core = { path = "crates/flectar-mail-core", default-features = false }
-# Which words spelling checks, everywhere, and on Linux the checking itself, with the system's
-# Hunspell dictionaries read in place from disk.
+# Which words spelling checks, everywhere, and the checking itself on Linux, with the system's
+# Hunspell dictionaries read in place from disk, and on OpenHarmony, with the one it bundles.
 flectar-spell = { path = "crates/flectar-spell" }
 # Slint and Blitz share Fontique 0.12, which loads Fontconfig dynamically so
 # both rendering stacks agree on the native ABI.
@@ -139,6 +226,8 @@ cosmic-text = { version = "0.19", default-features = false, features = ["std", "
 # The script type of cosmic-text's font fallback lists (src/han_fallback.rs).
 unicode-script = "0.5"
 image = { version = "0.25", default-features = false, features = ["gif", "ico", "jpeg", "png", "webp"] }
+# Use image's WebP decoder directly to limit the size of EXIF reads.
+image-webp = "0.2.4"
 # Reads photos at a half, a quarter or an eighth of their size, to shrink them and to show
 # them in the composer (src/photo_shrink.rs).
 jpeg-decoder = { version = "0.3.2", default-features = false }
@@ -176,6 +265,7 @@ webbrowser = "1.2"
 [target.'cfg(target_os = "windows")'.dependencies]
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
+    "Win32_Graphics_Dwm",
     "Win32_Graphics_Gdi",
     "Win32_Networking_WinHttp",
     "Win32_Security",
@@ -245,7 +335,9 @@ ashpd = { version = "0.11", default-features = false, features = ["async-std"] }
 zbus = { version = "5", default-features = false, features = ["async-io", "blocking-api"] }
 landlock = "0.4.7"
 seccompiler = "0.5"
-slint = { version = "1.19.1", default-features = false, features = ["backend-winit", "unstable-winit-030"] }
+# `accessibility` starts the winit backend's AccessKit adapter, which serves
+# the window's accessibility tree to screen readers over AT-SPI.
+slint = { version = "1.19.1", default-features = false, features = ["accessibility", "backend-winit", "unstable-winit-030"] }
 # Integrated window controls follow live desktop settings from the portal
 # stream and ask X11 window managers for their window menu. Both crates are
 # already part of the Linux build through ashpd and winit.
@@ -262,15 +354,22 @@ wayland-client = { version = "0.31", default-features = false }
 wayland-protocols = { version = "0.32", default-features = false, features = ["client", "staging"] }
 
 # Integrated window frames use winit window attributes and native window events.
-[target.'cfg(any(target_os = "windows", target_os = "macos", target_os = "ios"))'.dependencies]
-slint = { version = "1.19.1", default-features = false, features = ["backend-winit", "unstable-winit-030"] }
+# On Windows and macOS `accessibility` serves the window's accessibility tree
+# to screen readers through UI Automation and NSAccessibility.
+[target.'cfg(any(target_os = "windows", target_os = "macos"))'.dependencies]
+slint = { version = "1.19.1", default-features = false, features = ["accessibility", "backend-winit", "unstable-winit-030"] }
+# Slint's winit backend, named here for the feature of it that the system's
+# look turns on, in a build with `look-windows` on Windows or `look-apple` on
+# macOS alone. These are `system_material` and `appkit_look`; keep them in step
+# with the aliases in build.rs. It must stay on the version `slint` uses.
+i-slint-backend-winit = { version = "=1.19.1", default-features = false, optional = true }
 
 # The integrated title bar adjusts the native window, which winit cannot
 # change after creation, and the chosen app icon replaces the Dock icon.
 # These AppKit bindings are already in the build.
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = { version = "0.6", default-features = false, features = ["std"] }
-objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "block2", "objc2-core-foundation", "NSAccessibility", "NSApplication", "NSButton", "NSControl", "NSDockTile", "NSImage", "NSResponder", "NSRunningApplication", "NSScreen", "NSSpellChecker", "NSView", "NSWindow", "NSWorkspace"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "block2", "objc2-core-foundation", "NSAccessibility", "NSAppearance", "NSApplication", "NSButton", "NSCell", "NSControl", "NSDockTile", "NSEvent", "NSImage", "NSMenu", "NSMenuItem", "NSResponder", "NSRunningApplication", "NSScreen", "NSSpellChecker", "NSView", "NSWindow", "NSWorkspace"] }
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "block2", "objc2-core-foundation", "NSAppleEventManager", "NSArray", "NSBundle", "NSData", "NSDictionary", "NSError", "NSGeometry", "NSNotification", "NSOperation", "NSOrthography", "NSRange", "NSSet", "NSString", "NSTextCheckingResult", "NSURL", "NSUserDefaults"] }
 # Launch Services reports a default email app change through a block.
 block2 = { version = "0.6", default-features = false, features = ["std"] }
@@ -287,19 +386,27 @@ block2 = { version = "0.6", default-features = false, features = ["std"] }
 # Warms CoreText's Han font lookups off the UI thread (src/han_fallback.rs),
 # and reads the system's proxy settings (src/platform/system_proxy).
 objc2-core-foundation = { version = "0.3", default-features = false, features = ["std", "CFArray", "CFBase", "CFDate", "CFDictionary", "CFError", "CFNumber", "CFRunLoop", "CFStream", "CFString", "CFURL"] }
+# The bitmap the system draws a symbol into for the Apple-style look, in a
+# build with `look-apple` alone. This is `system_symbols`; keep it in step
+# with the alias in build.rs.
+objc2-core-graphics = { version = "0.3", default-features = false, features = ["std", "objc2", "CGBitmapContext", "CGColorSpace", "CGContext", "CGImage"], optional = true }
 objc2-core-text = { version = "0.3", default-features = false, features = ["std", "CTFont", "CTFontDescriptor"] }
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSCalendar", "NSDictionary", "NSError", "NSSet", "NSString", "NSTimeZone"] }
 objc2-user-notifications = { version = "0.3", default-features = false, features = ["std", "bitflags", "block2", "UNNotification", "UNNotificationAction", "UNNotificationCategory", "UNNotificationContent", "UNNotificationRequest", "UNNotificationResponse", "UNNotificationSettings", "UNNotificationSound", "UNNotificationTrigger", "UNUserNotificationCenter", "UNError"] }
 
 # Account secrets live in the iOS Keychain (src/platform/ios/security.rs), and
 # sign-in uses the core's async OAuth broker trait (src/platform/web_authentication.rs).
-# Spelling is checked with UITextChecker (src/platform/ios/spelling.rs).
+# Spelling is checked with UITextChecker (src/platform/ios/spelling.rs), and the
+# window tells UIKit whether the app is light or dark (src/platform/ios/window.rs).
 [target.'cfg(target_os = "ios")'.dependencies]
+# Integrated window frames as on Windows and macOS. Not `accessibility` yet:
+# its UIKit adapter needs testing with VoiceOver on an iPhone.
+slint = { version = "1.19.1", default-features = false, features = ["backend-winit", "unstable-winit-030"] }
 async-trait = "0.1"
 objc2-core-foundation = { version = "0.3", default-features = false, features = ["std", "CFBase", "CFData", "CFDictionary", "CFNumber", "CFString"] }
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSObjCRuntime", "NSRange"] }
 objc2-security = { version = "0.3", default-features = false, features = ["std", "SecBase", "SecItem"] }
-objc2-ui-kit = { version = "0.3", default-features = false, features = ["std", "UITextChecker"] }
+objc2-ui-kit = { version = "0.3", default-features = false, features = ["std", "objc2-core-foundation", "UIGeometry", "UIGestureRecognizer", "UIInterface", "UIPanGestureRecognizer", "UIResponder", "UIScreenEdgePanGestureRecognizer", "UIScrollView", "UITextChecker", "UITouch", "UIView", "UIWindow"] }
 
 # This is `desktop`; keep it in step with the `mobile` alias in build.rs.
 [target.'cfg(not(any(target_os = "android", target_os = "ios", target_env = "ohos")))'.dependencies]
@@ -309,6 +416,20 @@ rfd = { version = "0.16", default-features = false, features = ["async-std", "xd
 # The official MCP SDK, for `flectar-mail mcp`. Only that bridge process runs
 # it; the running app answers the bridge over its own small protocol.
 rmcp = { version = "3.10", default-features = false, features = ["server", "transport-io"] }
+
+# OpenHarmony has no desktop command to launch, so the app serves MCP's
+# Streamable HTTP transport itself on loopback while agent access is on.
+# This is `http_agents`; keep it in step with the alias in build.rs.
+[target.'cfg(target_env = "ohos")'.dependencies]
+bytes = "1"
+http = "1"
+http-body-util = "0.1"
+hyper = { version = "1", features = ["server", "http1"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+rand = "0.9"
+rmcp = { version = "3.10", default-features = false, features = ["server", "transport-streamable-http-server"] }
+tokio-util = "0.7"
+tower = { version = "0.5", features = ["util"] }
 
 [package.metadata.appimage]
 icon = "resources/app-icon/flectar-mail-masked-512.png"
@@ -332,19 +453,39 @@ auto_link_exclude_list = [
 # `slint-build`, iOS-only `cc`, and Windows-only `winresource` are consumed by build.rs.
 # Windows-only `windows-core` is named only by what `windows::core::implement`
 # expands to.
+# `i-slint-backend-winit`, for Windows and macOS, is named for a feature, and
+# its items are reached through `slint::winit_030`.
 # These do not appear as normal Rust paths on every host, so dependency
 # scanners need the explicit exceptions.
 [package.metadata.cargo-machete]
-ignored = ["fontique_0_12", "wayland-backend", "slint-build", "winresource", "cc", "cfg_aliases", "rspolib", "windows-core"]
+ignored = ["fontique_0_12", "wayland-backend", "slint-build", "winresource", "cc", "cfg_aliases", "rspolib", "windows-core", "i-slint-backend-winit"]
 
 # tests/text_fit.rs measures laid-out text through Slint's item tree, which
 # only the internal crate exposes. It must stay on the version `slint` uses.
 [dev-dependencies]
 i-slint-core = { version = "=1.19.1", default-features = false }
+# The Android input tests use the backend's UTF-16 conversion on the host.
+i-slint-common = { version = "=1.19.1", default-features = false }
 # src/updates.rs tests its schedule on tokio's paused clock.
 tokio = { version = "1", features = ["macros", "test-util"] }
 # src/platform/web_authentication.rs, which only iOS builds otherwise.
 async-trait = "0.1"
+# fontique's Android fonts.xml code in tests/android_font_fallback.rs.
+roxmltree = "0.21.1"
+
+# src/agents/http.rs, which only OpenHarmony builds otherwise, so CI tests
+# the in-app MCP server too. Cargo cannot evaluate build.rs aliases; this is
+# `linux_desktop`.
+[target.'cfg(all(target_os = "linux", not(target_env = "ohos")))'.dev-dependencies]
+bytes = "1"
+http = "1"
+http-body-util = "0.1"
+hyper = { version = "1", features = ["server", "http1", "client"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+rand = "0.9"
+rmcp = { version = "3.10", default-features = false, features = ["server", "transport-streamable-http-server"] }
+tokio-util = "0.7"
+tower = { version = "0.5", features = ["util"] }
 
 [build-dependencies]
 cc = "1"
@@ -362,12 +503,24 @@ codegen-units = 1
 panic = "unwind"
 strip = "symbols"
 
-# Full DWARF for this renderer/protocol dependency graph consumes many GiB and
-# makes every integration-test binary expensive to link. Line tables preserve
-# useful file/line backtraces while keeping development builds substantially
-# smaller and less memory-hungry.
+# Debug info as Cargo's build performance guide recommends. Full DWARF for
+# this renderer and protocol dependency graph takes many GiB and makes every
+# test binary expensive to link. Workspace crates keep line tables, enough for
+# file and line numbers in panic backtraces. Dependencies get no debug info.
+# The test profile inherits all of this, package overrides included.
+#
+# For a debugger session with variables and types, build with
+# `--profile debugging`. It inherits the dependency override too, and a package
+# override wins over the profile's own setting, so it sets both to full.
 [profile.dev]
-debug = 1
+debug = "line-tables-only"
 
-[profile.test]
-debug = 1
+[profile.dev.package."*"]
+debug = false
+
+[profile.debugging]
+inherits = "dev"
+debug = true
+
+[profile.debugging.package."*"]
+debug = true

@@ -1,0 +1,51 @@
+import { TypeScale } from "../../typography.slint";
+import { M3 } from "m3.slint";
+
+// What a Badge looks like in the Material look (docs/design-system.md,
+// Looks): a full shape with 12 px medium text, in Material 3's container
+// colors. A count or a plain fact is on the highest surface container,
+// what's current or new on the primary container, a strong label on the
+// primary color and a problem on the error color, as Material's own badge is
+// (BadgeTokens).
+export component BadgeFace inherits Rectangle {
+    // The content.
+    in property <string> text;
+    // `neutral`, `accent`, `solid` or `destructive`.
+    in property <string> tone;
+
+    // The width of the whole text.
+    out property <length> content-width <=> label.preferred-width;
+    // The height of a badge in this look, which is also the least it is wide,
+    // and the room it leaves each side of its text.
+    out property <length> natural-height: 20px;
+    out property <length> padding-x: 8px;
+
+    private property <color> fill: root.tone == "accent" ? M3.primary-container
+        : root.tone == "solid" ? M3.primary
+        : root.tone == "destructive" ? M3.error
+        : M3.surface-container-highest;
+    private property <color> ink: root.tone == "accent" ? M3.on-primary-container
+        : root.tone == "solid" ? M3.on-primary
+        : root.tone == "destructive" ? M3.on-error
+        : M3.on-surface-variant;
+
+    // Filling the control by percentage is what makes Slint build the face
+    // into its control.
+    width: 100%;
+    height: 100%;
+    border-radius: self.height / 2;
+    background: root.fill;
+
+    label := Text {
+        x: (parent.width - self.width) / 2;
+        width: min(self.preferred-width, parent.width - 12px);
+        text: root.text;
+        color: root.ink;
+        font-size: TypeScale.caption;
+        font-weight: 500;
+        letter-spacing: 0.1px;
+        vertical-alignment: center;
+        overflow: elide;
+        accessible-role: none;
+    }
+}

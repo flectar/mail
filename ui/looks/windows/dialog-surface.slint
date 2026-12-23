@@ -1,0 +1,52 @@
+import { AppTheme, ControlMetrics } from "../../design-system.slint";
+import { Win } from "win.slint";
+
+// What a dialog stands on in the Windows look (docs/design-system.md, Looks):
+// WinUI's ContentDialog, the card in the middle of a dimmed window that a
+// question or a form opens in, with the 8 px corners of what floats. What it
+// says stands on a lighter layer, and its buttons on the window's own color
+// under a line. Whoever opens it puts the contents in.
+export component DialogSurface inherits Rectangle {
+    // It asks something and has answers alone, no form. Both look alike here.
+    in property <bool> question: false;
+    // It fills a small window, and then has no edges.
+    in property <bool> fills-window: false;
+    // How much of its end belongs to its buttons, with the room around them.
+    in property <length> foot: 0px;
+    // The system shows the dialog itself, so this one shows nothing.
+    in property <bool> elsewhere: false;
+    // The default look's own.
+    in property <color> edge;
+    in property <length> corner;
+    in property <bool> picker: false;
+    in property <bool> flat: false;
+
+    private property <length> line: root.fills-window ? 0px : ControlMetrics.dialog-line-width;
+
+    border-radius: root.fills-window ? 0px : Win.overlay-radius;
+    border-width: root.line;
+    border-color: Win.dialog-stroke;
+    background: AppTheme.dialog-bg;
+    // The softer half of the shadow under Fluent's highest layer.
+    drop-shadow-blur: 64px;
+    drop-shadow-offset-y: 32px;
+    drop-shadow-color: root.fills-window ? transparent : Win.dialog-shadow;
+
+    if root.foot > 0px : Rectangle {
+        x: root.line;
+        y: max(root.line, parent.height - root.foot);
+        width: parent.width - 2 * root.line;
+        height: min(root.foot, parent.height - root.line) - root.line;
+        border-bottom-left-radius: max(0px, root.border-radius - root.line);
+        border-bottom-right-radius: self.border-bottom-left-radius;
+        background: AppTheme.page-bg;
+
+        Rectangle {
+            y: 0px;
+            height: ControlMetrics.dialog-line-width;
+            background: Win.card-stroke;
+        }
+    }
+
+    @children
+}

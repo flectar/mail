@@ -1,23 +1,27 @@
-import { FileIconPalette } from "../design-system.slint";
+import { AppTheme, ControlMetrics, FileIconPalette } from "../design-system.slint";
+import { Icons } from "../look.slint";
 
 // A file's type at a glance, the same wherever a file shows. `kind` is one
 // of pdf, document, spreadsheet, presentation, image, video, audio, archive,
 // code, calendar, message or file.
 export component FileTypeIcon inherits Image {
     in property <string> kind;
+    // Its one color in a contrast theme, the color of the text beside it.
+    in property <color> contrast-ink: AppTheme.title;
 
     source: root.kind == "pdf" || root.kind == "document" || root.kind == "presentation"
-        ? @image-url("../icons/lucide/filled/file-text.svg")
-        : root.kind == "spreadsheet" ? @image-url("../icons/lucide/filled/file-spreadsheet.svg")
-        : root.kind == "image" ? @image-url("../icons/lucide/filled/file-image.svg")
-        : root.kind == "video" ? @image-url("../icons/lucide/filled/file-video.svg")
-        : root.kind == "audio" ? @image-url("../icons/lucide/filled/file-audio.svg")
-        : root.kind == "archive" ? @image-url("../icons/lucide/filled/file-archive.svg")
-        : root.kind == "code" ? @image-url("../icons/lucide/filled/file-code.svg")
-        : root.kind == "calendar" ? @image-url("../icons/lucide/filled/calendar.svg")
-        : root.kind == "message" ? @image-url("../icons/lucide/filled/mail.svg")
-        : @image-url("../icons/lucide/filled/file.svg");
-    colorize: root.kind == "pdf" ? FileIconPalette.pdf
+        ? Icons.file-text-filled
+        : root.kind == "spreadsheet" ? Icons.file-spreadsheet-filled
+        : root.kind == "image" ? Icons.file-image-filled
+        : root.kind == "video" ? Icons.file-video-filled
+        : root.kind == "audio" ? Icons.file-audio-filled
+        : root.kind == "archive" ? Icons.file-archive-filled
+        : root.kind == "code" ? Icons.file-code-filled
+        : root.kind == "calendar" ? Icons.calendar-filled
+        : root.kind == "message" ? Icons.mail-filled
+        : Icons.file-filled;
+    colorize: ControlMetrics.contrast ? root.contrast-ink
+        : root.kind == "pdf" ? FileIconPalette.pdf
         : root.kind == "document" ? FileIconPalette.document
         : root.kind == "spreadsheet" ? FileIconPalette.spreadsheet
         : root.kind == "presentation" ? FileIconPalette.presentation

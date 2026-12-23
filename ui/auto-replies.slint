@@ -3,6 +3,7 @@
 import { AppTheme, LayoutMetrics } from "design-system.slint";
 import { TypeScale } from "typography.slint";
 import { Button } from "components/button.slint";
+import { Icons } from "look.slint";
 
 export global AutoReplies {
     // Some account's automatic replies are on.
@@ -50,7 +51,7 @@ export component AutoReplyActivity inherits Rectangle {
         spacing: 10px;
         Image {
             width: 16px;
-            source: @image-url("icons/lucide/outline/reply.svg");
+            source: Icons.reply;
             colorize: AppTheme.accent;
             image-fit: contain;
             accessible-role: none;

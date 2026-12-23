@@ -1,8 +1,45 @@
 import { KeyboardKeys } from "components/kbd.slint";
 
-// The keyboard shortcuts Settings lists. Handlers bind these same values, so
-// the page can only show keys that work. `Control` is Command on Apple
-// platforms and `Meta` is Control there.
+// One key that runs an action. `character` marks a key that types a
+// character, with no Control, Alt or Command, such as A or Shift+I: the
+// Single-key switch turns those off. Rust sets it for the keys people
+// choose.
+export struct Shortcut {
+    keys: keys,
+    character: bool,
+}
+
+// What a key pressed in the shortcut editor would do for an action.
+export struct ShortcutCheck {
+    // "add" when the key is free, "taken" when `other` has it, "same" when
+    // the action has it already, "refused" when it can't be a shortcut, for
+    // `reason`, and "waiting" while only modifiers are down.
+    outcome: string,
+    shortcut: Shortcut,
+    other: string,
+    reason: string,
+}
+
+// What the Mac's menu bar asks a window for that only its views can do, such
+// as putting the cursor in the search field (src/menu_bar.rs). Rust names the
+// command, then counts `asked` up.
+export global MenuCommands {
+    in property <string> command;
+    // The format for a "format", and what to do to mail for a "message".
+    in property <string> argument;
+    in property <int> asked;
+    // The conversation the list's cursor is on while the list has the focus,
+    // or -1. A "message" command acts on it, as the list's keys do.
+    in-out property <int> cursor-row: -1;
+    // Something asks about the message being written, over it.
+    in-out property <bool> composer-asks: false;
+}
+
+// The keyboard shortcuts Settings lists, as a list of keys for each action.
+// Handlers bind these same values, so the page can only show keys that work.
+// `Control` is Command on Apple platforms and `Meta` is Control there. The
+// values here are the defaults: src/shortcuts.rs reads them, then puts the
+// keys people chose in their place, in every window.
 export global Shortcuts {
     // Whether keys that type a character, such as A to archive or / to
     // search, act on mail. People who press them by accident turn them off
@@ -12,79 +49,210 @@ export global Shortcuts {
     in-out property <bool> single-keys: true;
     callback set-single-keys(bool);
 
-    out property <keys> compose: @keys(Control + N);
-    out property <keys> search: @keys(Control + K);
-    out property <keys> search-alternate: @keys(Slash);
-    out property <keys> archive: @keys(A);
-    out property <keys> spam: @keys(J);
+    in property <[Shortcut]> compose: [{ keys: @keys(Control + N) }];
+    in property <[Shortcut]> search: [{ keys: @keys(Control + K) }, { keys: @keys(Slash), character: true }];
+    in property <[Shortcut]> archive: [{ keys: @keys(A), character: true }];
+    in property <[Shortcut]> spam: [{ keys: @keys(J), character: true }];
     // Mac keyboards label Backspace "delete", and Apple Mail trashes with it.
-    out property <keys> trash: KeyboardKeys.apple ? @keys(Backspace) : @keys(Delete);
+    in property <[Shortcut]> trash: KeyboardKeys.apple ? [{ keys: @keys(Backspace) }] : [{ keys: @keys(Delete) }];
     // Thunderbird's keys for replying and forwarding. On a Mac, Command-L
     // filters the mailbox in Apple Mail, which forwards with
     // Shift-Command-F. Elsewhere that key forwards too, as in Outlook on the
     // web; Ctrl+F finds.
-    out property <keys> reply: @keys(Control + R);
-    out property <keys> reply-all: @keys(Control + Shift + R);
-    out property <keys> forward: KeyboardKeys.apple ? @keys(Control + Shift + F) : @keys(Control + L);
-    out property <keys> forward-alternate: @keys(Control + Shift + F);
+    in property <[Shortcut]> reply: [{ keys: @keys(Control + R) }];
+    in property <[Shortcut]> reply-all: [{ keys: @keys(Control + Shift + R) }];
+    in property <[Shortcut]> forward: KeyboardKeys.apple
+        ? [{ keys: @keys(Control + Shift + F) }]
+        : [{ keys: @keys(Control + L) }, { keys: @keys(Control + Shift + F) }];
     // Thunderbird's keys for marking mail read or unread and starring it.
     // Each gives the mail the state it lacks, so one key does both. Apple
     // Mail marks mail read or unread with Shift-Command-U, which Linux input
     // methods take for typing a character by its code. Mail on iCloud.com
     // flags mail with Shift-Command-L, and Outlook with Insert.
-    out property <keys> toggle-read: @keys(M);
-    out property <keys> toggle-read-alternate: @keys(Control + Shift + U);
-    out property <keys> toggle-star: @keys(S);
-    out property <keys> toggle-star-alternate: KeyboardKeys.apple ? @keys(Control + Shift + L) : @keys(Insert);
+    in property <[Shortcut]> toggle-read: KeyboardKeys.apple
+        ? [{ keys: @keys(M), character: true }, { keys: @keys(Control + Shift + U) }]
+        : [{ keys: @keys(M), character: true }];
+    in property <[Shortcut]> toggle-star: [
+        { keys: @keys(S), character: true },
+        { keys: KeyboardKeys.apple ? @keys(Control + Shift + L) : @keys(Insert) },
+    ];
     // Gmail's keys for marking mail read and for marking it unread.
-    out property <keys> mark-read: @keys(Shift + I);
-    out property <keys> mark-unread: @keys(Shift + U);
+    in property <[Shortcut]> mark-read: [{ keys: @keys(Shift + I), character: true }];
+    in property <[Shortcut]> mark-unread: [{ keys: @keys(Shift + U), character: true }];
     // Outlook's and Evolution's keys for moving and copying mail to a
     // folder.
-    out property <keys> move-to: @keys(Control + Shift + V);
-    out property <keys> copy-to: @keys(Control + Shift + Y);
+    in property <[Shortcut]> move-to: [{ keys: @keys(Control + Shift + V) }];
+    in property <[Shortcut]> copy-to: [{ keys: @keys(Control + Shift + Y) }];
     // Thunderbird's key for Edit As New Message.
-    out property <keys> edit-as-new: @keys(Control + E);
+    in property <[Shortcut]> edit-as-new: [{ keys: @keys(Control + E) }];
     // Thunderbird's key for a message's source (#253).
-    out property <keys> message-source: @keys(Control + U);
+    in property <[Shortcut]> message-source: [{ keys: @keys(Control + U) }];
     // Takes back a message just sent, as Edit > Undo does in Apple Mail.
-    out property <keys> undo: @keys(Control + Z);
+    in property <[Shortcut]> undo: [{ keys: @keys(Control + Z) }];
 
     // Thunderbird's keys: F5 checks the accounts in view, Shift+F5 every
     // account. Apple Mail checks every account with Shift-Command-N.
-    out property <keys> check-mail: @keys(F5);
-    out property <keys> check-all-mail: @keys(Shift + F5);
-    out property <keys> check-all-mail-alternate: @keys(Control + Shift + N);
+    in property <[Shortcut]> check-mail: [{ keys: @keys(F5) }];
+    in property <[Shortcut]> check-all-mail: KeyboardKeys.apple
+        ? [{ keys: @keys(Shift + F5) }, { keys: @keys(Control + Shift + N) }]
+        : [{ keys: @keys(Shift + F5) }];
 
-    out property <keys> previous-message: @keys(UpArrow);
-    out property <keys> next-message: @keys(DownArrow);
-    out property <keys> open-message: @keys(Return);
+    in property <[Shortcut]> previous-message: [{ keys: @keys(UpArrow) }];
+    in property <[Shortcut]> next-message: [{ keys: @keys(DownArrow) }];
+    in property <[Shortcut]> open-message: [{ keys: @keys(Return) }];
     // Outlook's key for a message in a window of its own (#254).
-    out property <keys> open-message-in-window: @keys(Shift + Return);
-    out property <keys> select-message: @keys(Space);
-    out property <keys> switch-pane: @keys(F6);
+    in property <[Shortcut]> open-message-in-window: [{ keys: @keys(Shift + Return) }];
+    in property <[Shortcut]> select-message: [{ keys: @keys(Space) }];
+    in property <[Shortcut]> switch-pane: [{ keys: @keys(F6) }];
 
-    out property <keys> find: @keys(Control + F);
-    out property <keys> zoom-in: @keys(Control + Plus);
+    in property <[Shortcut]> find: [{ keys: @keys(Control + F) }];
     // Plus is Shift+= on many layouts; browsers zoom on Control+= as well.
-    out property <keys> zoom-in-alternate: @keys(Control + Equals);
-    out property <keys> zoom-out: @keys(Control + HyphenMinus);
-    out property <keys> zoom-reset: @keys(Control + Digit0);
-    out property <keys> caret-browsing: @keys(F7);
+    in property <[Shortcut]> zoom-in: [{ keys: @keys(Control + Plus) }, { keys: @keys(Control + Equals) }];
+    in property <[Shortcut]> zoom-out: [{ keys: @keys(Control + HyphenMinus) }];
+    in property <[Shortcut]> zoom-reset: [{ keys: @keys(Control + Digit0) }];
+    in property <[Shortcut]> caret-browsing: [{ keys: @keys(F7) }];
 
     // Tab keys work while typing, so src/tabs.rs handles them before Slint
-    // sees the event. A test there checks these values against it.
-    out property <keys> new-tab: @keys(Control + T);
-    out property <keys> close-tab: @keys(Control + W);
-    out property <keys> reopen-tab: @keys(Control + Shift + T);
-    // Tabs cycle with the Control key on every platform, as in Safari.
-    out property <keys> next-tab: KeyboardKeys.apple ? @keys(Meta + Tab) : @keys(Control + Tab);
-    out property <keys> previous-tab: KeyboardKeys.apple ? @keys(Meta + Shift + Tab) : @keys(Control + Shift + Tab);
+    // sees the event, and they never type a character.
+    in property <[Shortcut]> new-tab: [{ keys: @keys(Control + T) }];
+    in property <[Shortcut]> close-tab: [{ keys: @keys(Control + W) }];
+    in property <[Shortcut]> reopen-tab: [{ keys: @keys(Control + Shift + T) }];
+    // Tabs cycle with the Control key on every platform, as in Safari, and
+    // with Control+Page Down and Page Up, as in browsers. Safari and Chrome
+    // on a Mac also cycle with Shift-Command-] and [.
+    in property <[Shortcut]> next-tab: KeyboardKeys.apple
+        ? [{ keys: @keys(Meta + Tab) }, { keys: @keys(Control + CloseCurlyBracket) }, { keys: @keys(Meta + PageDown) }]
+        : [{ keys: @keys(Control + Tab) }, { keys: @keys(Control + PageDown) }];
+    in property <[Shortcut]> previous-tab: KeyboardKeys.apple
+        ? [{ keys: @keys(Meta + Shift + Tab) }, { keys: @keys(Control + OpenCurlyBracket) }, { keys: @keys(Meta + PageUp) }]
+        : [{ keys: @keys(Control + Shift + Tab) }, { keys: @keys(Control + PageUp) }];
+    // The keys for a tab by its place stay as they are.
     out property <keys> first-tab: @keys(Control + Digit1);
     out property <keys> eighth-tab: @keys(Control + Digit8);
     out property <keys> last-tab: @keys(Control + Digit9);
 
     // GNOME's and KDE's key for quitting. src/window_chrome.rs handles it on
     // Linux desktops, and Settings lists it only there.
-    out property <keys> quit: @keys(Control + Q);
+    in property <[Shortcut]> quit: [{ keys: @keys(Control + Q) }];
+
+    // Rust counts up whenever keys change, so what asks `changed` asks again.
+    in property <int> revision;
+    // The most keys an action has (MOST_KEYS in src/shortcuts.rs), so menus,
+    // Settings and screen readers can show every one.
+    out property <int> most-keys: 4;
+    // Whether any action's keys differ from its defaults.
+    in property <bool> any-changed;
+    // Whether an action's keys differ from its defaults.
+    pure callback changed(/* action */ string, /* revision */ int) -> bool;
+    // What a key pressed in the editor would do for an action: its text and
+    // the modifiers held.
+    callback check(/* action */ string, /* text */ string, /* control */ bool, /* alt */ bool,
+        /* shift */ bool, /* meta */ bool) -> ShortcutCheck;
+    // Give an action a key, taking it from any action that has it.
+    callback add(/* action */ string, Shortcut);
+    // Take an action's key at this index away.
+    callback remove(/* action */ string, int);
+    callback reset(/* action */ string);
+    callback reset-all();
+    // The editor waits for a key: keys Rust handles before Slint, such as
+    // the tab keys and Quit, wait with it.
+    callback recording(bool);
+
+    // Whether a key works now: keys that type a character need the
+    // Single-key switch.
+    public pure function on(shortcut: Shortcut) -> bool {
+        return single-keys || !shortcut.character;
+    }
+
+    // An action's first key that works now, as menus show it. Actions have
+    // `most-keys` keys at most.
+    public pure function menu-text(list: [Shortcut]) -> string {
+        if list.length > 0 && on(list[0]) { return KeyboardKeys.text(list[0].keys); }
+        if list.length > 1 && on(list[1]) { return KeyboardKeys.text(list[1].keys); }
+        if list.length > 2 && on(list[2]) { return KeyboardKeys.text(list[2].keys); }
+        if list.length > 3 && on(list[3]) { return KeyboardKeys.text(list[3].keys); }
+        return "";
+    }
+
+    // An action's keys by its name, for the editor.
+    public pure function keys-of(action: string) -> [Shortcut] {
+        if action == "compose" { return compose; }
+        if action == "search" { return search; }
+        if action == "archive" { return archive; }
+        if action == "spam" { return spam; }
+        if action == "trash" { return trash; }
+        if action == "reply" { return reply; }
+        if action == "reply-all" { return reply-all; }
+        if action == "forward" { return forward; }
+        if action == "toggle-read" { return toggle-read; }
+        if action == "toggle-star" { return toggle-star; }
+        if action == "mark-read" { return mark-read; }
+        if action == "mark-unread" { return mark-unread; }
+        if action == "move-to" { return move-to; }
+        if action == "copy-to" { return copy-to; }
+        if action == "edit-as-new" { return edit-as-new; }
+        if action == "message-source" { return message-source; }
+        if action == "undo" { return undo; }
+        if action == "check-mail" { return check-mail; }
+        if action == "check-all-mail" { return check-all-mail; }
+        if action == "previous-message" { return previous-message; }
+        if action == "next-message" { return next-message; }
+        if action == "open-message" { return open-message; }
+        if action == "open-message-in-window" { return open-message-in-window; }
+        if action == "select-message" { return select-message; }
+        if action == "switch-pane" { return switch-pane; }
+        if action == "find" { return find; }
+        if action == "zoom-in" { return zoom-in; }
+        if action == "zoom-out" { return zoom-out; }
+        if action == "zoom-reset" { return zoom-reset; }
+        if action == "caret-browsing" { return caret-browsing; }
+        if action == "new-tab" { return new-tab; }
+        if action == "close-tab" { return close-tab; }
+        if action == "reopen-tab" { return reopen-tab; }
+        if action == "next-tab" { return next-tab; }
+        if action == "previous-tab" { return previous-tab; }
+        if action == "quit" { return quit; }
+        return [];
+    }
+
+    // What Settings calls an action.
+    public pure function title(action: string) -> string {
+        if action == "compose" { return @tr("Compose a new message"); }
+        if action == "search" { return @tr("Search mail"); }
+        if action == "archive" { return @tr("Archive"); }
+        if action == "spam" { return @tr("Move to spam"); }
+        if action == "trash" { return @tr("Move to trash"); }
+        if action == "reply" { return @tr("Reply"); }
+        if action == "reply-all" { return @tr("Reply all"); }
+        if action == "forward" { return @tr("Forward"); }
+        if action == "toggle-read" { return @tr("Mark as read or unread"); }
+        if action == "toggle-star" { return @tr("Star or remove star"); }
+        if action == "mark-read" { return @tr("Mark as read"); }
+        if action == "mark-unread" { return @tr("Mark as unread"); }
+        if action == "move-to" { return @tr("Move to a folder"); }
+        if action == "copy-to" { return @tr("Copy to a folder"); }
+        if action == "edit-as-new" { return @tr("Edit a message as new"); }
+        if action == "message-source" { return @tr("Show a message's source"); }
+        if action == "undo" { return @tr("Take back a message just sent"); }
+        if action == "check-mail" { return @tr("Check for new mail"); }
+        if action == "check-all-mail" { return @tr("Check every account for new mail"); }
+        if action == "previous-message" { return @tr("Previous message"); }
+        if action == "next-message" { return @tr("Next message"); }
+        if action == "open-message" { return @tr("Open message"); }
+        if action == "open-message-in-window" { return @tr("Open message in a new window"); }
+        if action == "select-message" { return @tr("Select message"); }
+        if action == "switch-pane" { return @tr("Switch between list and message"); }
+        if action == "find" { return @tr("Find in message"); }
+        if action == "zoom-in" { return @tr("Zoom in"); }
+        if action == "zoom-out" { return @tr("Zoom out"); }
+        if action == "zoom-reset" { return @tr("Reset zoom"); }
+        if action == "caret-browsing" { return @tr("Caret browsing"); }
+        if action == "new-tab" { return @tr("New tab"); }
+        if action == "close-tab" { return @tr("Close tab"); }
+        if action == "reopen-tab" { return @tr("Reopen closed tab"); }
+        if action == "next-tab" { return @tr("Next tab"); }
+        if action == "previous-tab" { return @tr("Previous tab"); }
+        if action == "quit" { return @tr("Quit Flectar Mail"); }
+        return "";
+    }
 }

@@ -33,7 +33,7 @@ pub use animated::AnimatedImage;
 pub(crate) use animated::{Frame, FrameDecoder};
 #[cfg(all(target_arch = "wasm32", not(target_os = "emscripten")))]
 mod htmlimage;
-#[cfg(feature = "svg")]
+#[cfg(all(feature = "svg", not(feature = "drawn-images")))]
 mod svg;
 
 #[allow(missing_docs)]
@@ -2351,3 +2351,10 @@ mod tests {
         }
     }
 }
+
+// With `drawn-images`, the `svg` module is `image/drawn.rs`, which holds `image/svg.rs`.
+// It is declared here, after everything else, so that no line above moves: without the
+// feature this file gives the compiler the tokens it gave before, at the same places.
+#[cfg(feature = "drawn-images")]
+#[path = "image/drawn.rs"]
+mod svg;

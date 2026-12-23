@@ -2,6 +2,8 @@
 //! dovecot_e2e.rs), with users `testuser` and `probeuser`.
 //!
 //! Gated: runs only when FLECTAR_MAIL_TEST_IMAP=1.
+#[path = "support/core.rs"]
+mod test_core;
 
 use flectar_mail_core::Core;
 use flectar_mail_core::config::Paths;
@@ -120,11 +122,6 @@ async fn mail_moves_between_imap_accounts_with_its_state() {
     }
     // SAFETY: single-threaded test setup, before any threads read the env.
     unsafe { std::env::set_var("FLECTAR_MAIL_TLS_INSECURE", "1") };
-    let credentials = std::env::temp_dir().join(format!(
-        "flectar-mail-transfer-creds-{}.json",
-        std::process::id()
-    ));
-    unsafe { std::env::set_var("FLECTAR_MAIL_CREDENTIALS_INSECURE_FILE", &credentials) };
 
     // A read and starred message for testuser, nothing for probeuser.
     let mut source = session("testuser").await;
@@ -149,7 +146,7 @@ async fn mail_moves_between_imap_accounts_with_its_state() {
     imap::logout(target).await;
 
     let directory = tempfile::tempdir().unwrap();
-    let core = Core::start(Paths::for_tests(directory.path()))
+    let core = test_core::start(Paths::for_tests(directory.path()))
         .await
         .unwrap();
     let testuser = add(&core, "testuser").await;
@@ -168,11 +165,11 @@ async fn mail_moves_between_imap_accounts_with_its_state() {
     })
     .await;
 
-    let started = core
+    let transferring = core
         .transfer_mail(ActionTarget::Threads(vec![thread]), probe_inbox, true)
         .await
         .unwrap();
-    assert_eq!(started, 1);
+    assert_eq!(transferring.started, 1);
 
     // The copy is on probeuser's server, read and starred, and the original
     // is gone from testuser's.

@@ -284,20 +284,7 @@ async fn fixture(behavior: Behavior) -> (Fixture, Option<Session>) {
     let credentials: CredentialStoreHandle = Arc::new(
         credentials::DevelopmentFileCredentialStore::new(dir.path().join("credentials.json")),
     );
-    let tokens = TokenProvider::new(
-        credentials.clone(),
-        Arc::new(crate::oauth::redirect::LoopbackRedirectBroker::default()),
-    );
-    let ctx = SyncCtx {
-        db,
-        calendar_db,
-        bus: EventBus::new(),
-        paths,
-        tokens,
-        credentials,
-        pace: Default::default(),
-        metered: Default::default(),
-    };
+    let ctx = SyncCtx::for_tests(db, calendar_db, paths, credentials);
     let (mut config, folder) = ctx
         .db
         .write(move |conn| {
@@ -341,6 +328,8 @@ async fn fixture(behavior: Behavior) -> (Fixture, Option<Session>) {
         smtp_username: None,
         server_timeout_secs: None,
         oauth_login_email: None,
+        certificate_exceptions: Vec::new(),
+        dhe_servers: Vec::new(),
     };
     credentials::store_async(
         ctx.credentials.clone(),
@@ -707,6 +696,35 @@ async fn changed_uidvalidity_prevents_full_message_fetch() {
             .iter()
             .any(|(_, line)| line.contains("BODY.PEEK[]"))
     );
+}
+
+/// A message the reader waits for whose folder's UIDVALIDITY changed says
+/// it couldn't be downloaded, rather than loading until sync finds its
+/// new UID (#1116).
+#[tokio::test]
+async fn changed_uidvalidity_says_the_body_failed() {
+    let (f, mut session) = fixture(Behavior::Reset).await;
+    let mut events = f.ctx.bus.subscribe();
+    let id = f.ids[1];
+    crate::sync::body_failures::testing::reader_asked(&f.ctx, f.config.id, vec![id]).await;
+    assert!(open_second(&f, &mut session).await.is_err());
+
+    let state = f
+        .ctx
+        .db
+        .read(move |conn| Ok(repo::messages::get_row(conn, id)?.unwrap().body_state))
+        .await
+        .unwrap();
+    assert_eq!(state, "none");
+    assert_eq!(
+        f.ctx.body_failures.recorded(id),
+        Some(crate::sync::body_failures::BodyFailure::Failed)
+    );
+    let mut told = false;
+    while let Ok(event) = events.try_recv() {
+        told |= matches!(event, CoreEvent::MailUpdated { .. });
+    }
+    assert!(told, "the reader is told");
 }
 
 /// A message the server says is larger than this app keeps isn't fetched

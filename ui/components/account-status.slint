@@ -1,7 +1,8 @@
 import { Button } from "button.slint";
 import { AccountProblem, AccountStatus } from "../models.slint";
-import { AppTheme, LayoutMetrics } from "../design-system.slint";
+import { AppTheme, LayoutMetrics, MenuMetrics } from "../design-system.slint";
 import { TypeScale } from "../typography.slint";
+import { Icons, PopoverSurface } from "../look.slint";
 
 export global AccountStatusText {
     // The name of what stops an account's checks; empty when nothing does.
@@ -34,7 +35,7 @@ export global AccountStatusText {
 // What stops an account's mail checks, and the action that fits it: trying
 // again after a failure or while the server asked to wait, or signing in
 // again after the server turned the sign-in down.
-export component AccountStatusPanel inherits Rectangle {
+export component AccountStatusPanel inherits PopoverSurface {
     in property <AccountStatus> status;
     in property <bool> can-check-mail: true;
     // Touch-sized buttons, as in the phone drawer.
@@ -48,18 +49,17 @@ export component AccountStatusPanel inherits Rectangle {
     private property <string> last-checked: AccountStatusText.last-checked(root.status.checked_day, root.status.checked_at);
     private property <string> checks-again: AccountStatusText.checks-again(root.status.resume_day, root.status.resume_at);
 
-    border-radius: LayoutMetrics.container-radius;
-    border-width: 1px;
-    border-color: AppTheme.border;
-    background: AppTheme.surface-raised;
-    drop-shadow-blur: 18px;
-    drop-shadow-offset-y: 5px;
-    drop-shadow-color: #0000002e;
+    ground: AppTheme.surface-raised;
+    edge: AppTheme.border;
+    corner: LayoutMetrics.container-radius;
+    shadow-blur: 18px;
+    shadow-y: 5px;
+    shadow: #0000002e;
     accessible-role: groupbox;
     accessible-label: AccountStatusText.problem(root.status.problem);
 
     VerticalLayout {
-        padding: 14px;
+        padding: max(14px, MenuMetrics.card-inset);
         spacing: 8px;
 
         HorizontalLayout {
@@ -73,8 +73,8 @@ export component AccountStatusPanel inherits Rectangle {
                     width: 18px;
                     height: 18px;
                     source: root.waiting
-                        ? @image-url("../icons/lucide/outline/history.svg")
-                        : @image-url("../icons/lucide/outline/alert-circle.svg");
+                        ? Icons.history
+                        : Icons.alert-circle;
                     colorize: root.waiting ? AppTheme.secondary : AppTheme.destructive;
                     image-fit: contain;
                     accessible-role: none;
@@ -102,8 +102,8 @@ export component AccountStatusPanel inherits Rectangle {
                     read-only: true;
                     single-line: false;
                     wrap: word-wrap;
-                    selection-background-color: AppTheme.accent;
-                    selection-foreground-color: white;
+                    selection-background-color: AppTheme.text-selection;
+                    selection-foreground-color: AppTheme.on-text-selection;
                     accessible-label: root.status.reason;
                 }
 

@@ -1,0 +1,54 @@
+import { AppTheme, LayoutMetrics } from "../../design-system.slint";
+import { TypeScale } from "../../typography.slint";
+import { FocusRing } from "focus-ring.slint";
+
+// What a TextLink looks like in the Apple-style look (docs/design-system.md,
+// Looks): words in the accent, as AppKit's link buttons are, with a line
+// under them while the pointer is on them.
+export component TextLinkFace inherits Rectangle {
+    // The content.
+    in property <string> text;
+    // The state.
+    in property <bool> hovered;
+    in property <bool> pressed;
+    // Where the pointer last went down.
+    in property <length> press-x;
+    in property <length> press-y;
+    in property <bool> focus-visible;
+
+    // The size that shows the whole link.
+    public pure function content-width() -> length { content.preferred-width }
+    public pure function content-height() -> length { content.preferred-height }
+
+    border-radius: LayoutMetrics.small-radius;
+
+    content := HorizontalLayout {
+        padding-left: 4px;
+        padding-right: 4px;
+        padding-top: 3px;
+        padding-bottom: 3px;
+
+        Text {
+            text: root.text;
+            color: root.pressed ? AppTheme.accent-pressed : AppTheme.accent;
+            font-size: TypeScale.caption;
+            font-weight: 400;
+            vertical-alignment: center;
+            accessible-role: none;
+        }
+    }
+
+    Rectangle {
+        x: 4px;
+        y: parent.height - 3px;
+        width: parent.width - 8px;
+        height: 1px;
+        background: root.hovered ? AppTheme.accent : transparent;
+    }
+
+    if root.focus-visible : FocusRing {
+        radius: root.border-radius;
+        around-width: root.width;
+        around-height: root.height;
+    }
+}

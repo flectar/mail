@@ -6,6 +6,7 @@ use super::{
     MIN_EMAIL_ZOOM, build_email_font_ctx, content_bottom, content_surface_width, cpu_scene,
     prepare_email_html_at_with_font_ctx,
 };
+use crate::email_document::ScannedHtml;
 use crate::message_appearance::EmailAppearance;
 use anyrender::ImageRenderer;
 use anyrender_vello_cpu::VelloCpuImageRenderer;
@@ -29,7 +30,7 @@ pub(crate) struct LayoutPicture {
 
 /// Hands a block the pictures it holds itself as soon as it asks for them, and nothing else:
 /// its HTML was cleaned of all other addresses, and nothing is loaded from the web.
-struct EmbeddedPictures;
+pub(super) struct EmbeddedPictures;
 
 impl NetProvider for EmbeddedPictures {
     fn fetch(&self, _document: usize, request: Request, handler: Box<dyn NetHandler>) {
@@ -81,11 +82,15 @@ fn paint(
 ) -> Result<LayoutPicture, String> {
     let physical_width = (width * scale).ceil().max(1.0) as u32;
     let mut email = prepare_email_html_at_with_font_ctx(
-        html,
+        &ScannedHtml::new(html),
         Some(Arc::new(EmbeddedPictures)),
-        physical_width,
-        physical_width,
-        scale,
+        (
+            physical_width,
+            physical_width,
+            scale.to_bits(),
+            width.to_bits(),
+            width.to_bits(),
+        ),
         build_email_font_ctx(),
         colors,
     )?;

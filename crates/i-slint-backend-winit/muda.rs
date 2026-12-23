@@ -608,6 +608,15 @@ impl MudaAdapter {
     }
 }
 
+/// Whether there is a main menu already, such as one the application made in
+/// AppKit, which the default menu bar would take the place of.
+#[cfg(target_os = "macos")]
+pub(crate) fn app_has_main_menu() -> bool {
+    objc2::MainThreadMarker::new().is_some_and(|main_thread| {
+        objc2_app_kit::NSApplication::sharedApplication(main_thread).mainMenu().is_some()
+    })
+}
+
 /// Used to check if these menu items look the same
 fn menu_entry_looks_same(a: &MenuEntry, b: &MenuEntry) -> bool {
     // There are two things stopping us from using the normal `Eq` trait

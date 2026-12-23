@@ -50,13 +50,18 @@ impl ClipboardProvider for SystemClipboard {
     fn get_contents(
         &mut self,
     ) -> Result<String, Box<dyn std::error::Error + Send + Sync + 'static>> {
-        self.0.get_text().map_err(Into::into)
+        let text = self.0.get_text()?;
+        #[cfg(target_os = "windows")]
+        let text = crate::windows_clipboard::pasted_text(text);
+        Ok(text)
     }
 
     fn set_contents(
         &mut self,
         contents: String,
     ) -> Result<(), Box<dyn std::error::Error + Send + Sync + 'static>> {
+        #[cfg(target_os = "windows")]
+        let contents = crate::windows_clipboard::copied_text(contents);
         self.0.set_text(contents).map_err(Into::into)
     }
 }

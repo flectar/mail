@@ -5,7 +5,10 @@
 //! Google Play listing, are ordinary light-only HTML emails. They are rendered
 //! by the same reader, at the width the reading pane lays them out at and with
 //! the message colors of the current theme preset, so dark screenshots show
-//! the shipping adaptation rather than a painted mock-up.
+//! the shipping adaptation rather than a painted mock-up. The reader shows the
+//! pictures a message carries and drops `<svg>`, so each drawing in them is a
+//! picture they hold, which `scripts/embed-email-pictures.py` makes from the
+//! SVG file beside the message.
 //! `scripts/generate-screenshots.sh` runs `email_screenshots` to give the
 //! slint-viewer screenshots one body image per preset and theme, and
 //! `scripts/generate-store-assets.sh` runs `store_email_screenshot`.
@@ -88,6 +91,35 @@ fn save(rendered: &renderer::RenderedEmail, out: &Path, name: &str) {
         serde_json::to_vec_pretty(&projection).unwrap(),
     )
     .unwrap();
+}
+
+/// A picture that doesn't load leaves a hole in every screenshot, and nothing
+/// else reports it.
+#[test]
+fn a_message_shows_a_picture_it_holds() {
+    use base64::Engine;
+    let mut png = Vec::new();
+    image::DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(
+        4,
+        4,
+        image::Rgba([230, 20, 20, 255]),
+    ))
+    .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+    .unwrap();
+    let html = format!(
+        "<img width=\"40\" height=\"40\" alt=\"\" src=\"data:image/png;base64,{}\">",
+        base64::engine::general_purpose::STANDARD.encode(png)
+    );
+    let rendered =
+        renderer::render_screenshot_email(&html, 100, 1.0, EmailAppearance::default()).unwrap();
+    let painted = rendered.tiles.iter().any(|tile| {
+        let pixels = tile.image.to_rgba8().unwrap();
+        pixels
+            .as_slice()
+            .iter()
+            .any(|pixel| pixel.r > 200 && pixel.g < 60 && pixel.b < 60)
+    });
+    assert!(painted, "the picture is not painted");
 }
 
 #[test]

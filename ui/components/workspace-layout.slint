@@ -1,5 +1,5 @@
 import { HorizontalBox } from "std-widgets.slint";
-import { AppTheme, LayoutMetrics, MotionSettings } from "../design-system.slint";
+import { AppTheme, ControlMetrics, LayoutMetrics, MotionSettings, RailMetrics, SidebarMetrics, TabStripMetrics, ToolbarMetrics } from "../design-system.slint";
 import { TypeScale } from "../typography.slint";
 import { LineEdit, ToolbarIconButton } from "controls.slint";
 import { PopupMenu, PopupMenuEntry } from "popup-menu.slint";
@@ -7,44 +7,36 @@ import { FocusVisibleScope } from "focus-visible-scope.slint";
 import { WindowChrome, WindowControlsClearance } from "../window-chrome.slint";
 import { TabSwitcherButton } from "tab-overview.slint";
 import { TabsUi } from "tabs-ui.slint";
+import { Icons, PageSurface, SidebarSurface } from "../look.slint";
 
 // All top-level workspaces are placed by this component. This prevents a view
-// from silently adding the product-rail offset or mobile navigation allowance
-// a second time.
-export component WorkspaceFrame inherits Rectangle {
+// from silently adding the product-rail offset a second time. It stands on the
+// look's page surface, which may draw where the page meets the rail and the tab
+// strip.
+export component WorkspaceFrame inherits PageSurface {
     in property <bool> compact: false;
-    in property <bool> reserve-compact-navigation: false;
     in property <length> available-width;
     in property <length> available-height;
 
-    private property <length> base-x: root.compact ? 0px : LayoutMetrics.product-rail-width;
-    private property <float> animated-reveal-progress: 0;
-    private property <float> reveal-progress: MotionSettings.enabled ? root.animated-reveal-progress : 1;
-    private property <bool> reveal-pending: true;
-
-    x: root.base-x + (MotionSettings.movement ? (1 - root.reveal-progress) * 14px : 0px);
+    // A look that shows the destinations itself gives the rail no column.
+    x: root.compact || RailMetrics.in-switcher ? 0px : LayoutMetrics.product-rail-width;
     y: 0px;
-    width: max(0px, root.available-width - root.base-x);
-    height: max(0px, root.available-height - (root.compact && root.reserve-compact-navigation ? LayoutMetrics.compact-navigation-height : 0px));
-    background: AppTheme.page-bg;
+    width: max(0px, root.available-width - root.x);
+    height: max(0px, root.available-height);
+    // What a look has behind the workspaces shows through the frame.
+    background: SidebarMetrics.see-through ? transparent : AppTheme.page-bg;
     clip: true;
-    opacity: 0.72 + root.reveal-progress * 0.28;
-
-    // Each conditionally-instantiated workspace gets a short entrance. This
-    // provides a native view-transition feel while its data model hydrates.
-    Timer {
-        interval: 16ms;
-        running: MotionSettings.enabled && root.reveal-pending;
-        triggered => {
-            root.reveal-pending = false;
-            root.animated-reveal-progress = 1;
-        }
-    }
-    animate x { duration: 240ms; easing: spring(0); enabled: MotionSettings.movement; }
-    animate height { duration: 220ms; easing: spring(0); enabled: MotionSettings.movement; }
-    animate opacity { duration: 180ms; easing: ease-out; enabled: MotionSettings.enabled; }
+    flat: root.compact;
 
     @children
+}
+
+// How wide a phone's drawers are in a page of this width. The window has them
+// go on behind the system's bars around the page (ui/app.slint).
+export global DrawerMetrics {
+    public pure function mail(page: length) -> length { return min(300px, page - 48px); }
+    public pure function files(page: length) -> length { return min(LayoutMetrics.sidebar-width + 40px, page - 24px); }
+    public pure function settings(page: length) -> length { return min(310px, page - 48px); }
 }
 
 // A vertical divider between panes. Under the tab strip it fades in from the
@@ -76,7 +68,8 @@ export component PaneDivider inherits Rectangle {
 
 // Feature-specific sidebars share their outer geometry and divider while
 // retaining their own mailboxes, calendars, contacts, or settings controls.
-export component WorkspaceSidebarSurface inherits Rectangle {
+// The look draws the pane they stand on.
+export component WorkspaceSidebarSurface inherits SidebarSurface {
     in property <color> surface-color: AppTheme.sidebar-bg;
     in property <color> divider-color: AppTheme.border;
 
@@ -88,7 +81,8 @@ export component WorkspaceSidebarSurface inherits Rectangle {
     PaneDivider {
         x: parent.width - self.width;
         height: parent.height;
-        divider-color: root.divider-color;
+        // A panel that floats has its own edge.
+        divider-color: SidebarMetrics.floating && !root.flat ? transparent : root.divider-color;
     }
 }
 
@@ -102,6 +96,7 @@ export component CollapsibleWorkspaceSidebar inherits WorkspaceSidebarSurface {
 
     width: root.animated-width;
     clip: true;
+    foldable: true;
 
     animate animated-width { duration: 220ms; easing: spring(0); enabled: MotionSettings.movement; }
 }
@@ -138,7 +133,7 @@ export component WorkspacePaneResizeHandle inherits Rectangle {
 
     private property <color> line-color: resize-hit.pressed || resize-hit.has-hover || resize-focus.focus-visible
         ? root.active-color : root.divider-color;
-    animate line-color { duration: 150ms; easing: ease-out; }
+    animate line-color { duration: 150ms; easing: ease-out; enabled: MotionSettings.enabled; }
 
     width: LayoutMetrics.divider-width;
     horizontal-stretch: 0;
@@ -148,8 +143,9 @@ export component WorkspacePaneResizeHandle inherits Rectangle {
         height: parent.height;
         divider-color: root.line-color;
         // The handle sits over the frame's page color; the panes on both
-        // sides meet the tab strip on the plain surface.
-        backdrop: AppTheme.surface;
+        // sides meet the tab strip on the plain surface, or on a look's
+        // own layer, which shows there.
+        backdrop: TabStripMetrics.layered ? transparent : AppTheme.surface;
     }
 
     resize-focus := FocusVisibleScope {
@@ -250,10 +246,14 @@ export component WorkspaceTitleRow inherits Rectangle {
     in property <length> horizontal-inset: 0px;
     // Where the title starts when there is no leading action.
     in property <length> leading-inset: root.horizontal-inset;
-    in property <length> item-spacing: 6px;
+    in property <length> item-spacing: ToolbarMetrics.capsules && root.grouped ? ToolbarMetrics.spacing : 6px;
     in property <relative-font-size> title-font-size: TypeScale.title-small;
     in property <int> title-weight: 700;
     in property <bool> leading-ghost: false;
+    // The row's buttons stand in groups, as in a pointer layout's toolbar
+    // (controls.slint). The leading one is alone in its own. A look's capsules
+    // reach past the buttons in them, and stay inside the row.
+    in property <bool> grouped: false;
     callback leading-clicked;
 
     height: LayoutMetrics.touch-target;
@@ -264,8 +264,10 @@ export component WorkspaceTitleRow inherits Rectangle {
 
     HorizontalBox {
         padding-top: 0px;
-        padding-left: max(root.leading-inset, clearance.leading);
-        padding-right: max(root.horizontal-inset, clearance.trailing);
+        padding-left: max(ToolbarMetrics.capsules && root.grouped && root.show-leading
+            ? root.leading-inset + ToolbarMetrics.reach : root.leading-inset, clearance.leading);
+        padding-right: max(ToolbarMetrics.capsules && root.grouped
+            ? root.horizontal-inset + ToolbarMetrics.reach : root.horizontal-inset, clearance.trailing);
         padding-bottom: 0px;
         spacing: root.item-spacing;
         cross-axis-alignment: center;
@@ -278,6 +280,7 @@ export component WorkspaceTitleRow inherits Rectangle {
             icon: root.leading-icon;
             icon-color: AppTheme.secondary;
             ghost: root.leading-ghost;
+            grouped: root.grouped;
             idle-background: AppTheme.control-bg;
             hover-background: AppTheme.muted-control-bg;
             active-background: AppTheme.accent-soft;
@@ -337,6 +340,13 @@ export component WorkspaceSearchToolbar inherits Rectangle {
     // to an item at the end of the menu, which still checks with one tap.
     in property <bool> show-refresh: true;
     in property <bool> refresh-enabled: true;
+    // The buttons stand in groups, as in a pointer layout's toolbar
+    // (controls.slint): the leading one alone, and the refresh with the
+    // buttons the view has before it, where it says it has some.
+    in property <bool> grouped: false;
+    in property <bool> refresh-joined: false;
+    // The list has gone up under the toolbar, on a phone.
+    in property <bool> over-content: false;
     in property <string> refresh-tooltip;
     in property <string> refresh-accessible-id;
     callback edited(string);
@@ -351,7 +361,7 @@ export component WorkspaceSearchToolbar inherits Rectangle {
     callback keyboard-entered();
     out property <bool> search-focused: search-edit.has-focus;
 
-    height: LayoutMetrics.control-height;
+    height: max(LayoutMetrics.control-height, ToolbarMetrics.search-height);
     background: transparent;
 
     // Typing replaces the field's binding, so programmatic changes (such as
@@ -371,14 +381,15 @@ export component WorkspaceSearchToolbar inherits Rectangle {
 
     HorizontalBox {
         padding: 0px;
-        padding-left: clearance.leading;
-        padding-right: clearance.trailing;
-        spacing: 6px;
-        // The field is shorter than the icon buttons; it centers on them.
+        padding-left: ToolbarMetrics.capsules && root.grouped ? clearance.leading + ToolbarMetrics.reach : clearance.leading;
+        padding-right: ToolbarMetrics.capsules && root.grouped ? clearance.trailing + ToolbarMetrics.reach : clearance.trailing;
+        spacing: ToolbarMetrics.capsules && root.grouped ? ToolbarMetrics.spacing : 6px;
+        // The field and the icon buttons center on one line.
         cross-axis-alignment: center;
 
         if root.show-leading : ToolbarIconButton {
             width: LayoutMetrics.desktop-icon-button-size;
+            grouped: root.grouped;
             icon: root.leading-icon;
             icon-color: AppTheme.secondary;
             ghost: true;
@@ -407,20 +418,24 @@ export component WorkspaceSearchToolbar inherits Rectangle {
         }
 
         search-field := Rectangle {
-            height: LayoutMetrics.medium-control-height;
+            height: ToolbarMetrics.search-height;
             horizontal-stretch: 1;
+            // The filter button is a control inside the field, as far from
+            // its end as from its top.
+            private property <length> filter-room: (ToolbarMetrics.search-height + LayoutMetrics.medium-control-height) / 2;
 
             search-edit := LineEdit {
                 width: parent.width;
                 height: parent.height;
                 outlined: false;
                 filled: true;
+                over-content: root.over-content;
                 text <=> root.text;
                 placeholder-text: root.placeholder-text;
                 show-leading-icon: true;
-                leading-icon: @image-url("../icons/lucide/outline/search.svg");
+                leading-icon: Icons.search;
                 leading-icon-color: AppTheme.secondary;
-                trailing-content-width: LayoutMetrics.medium-control-height;
+                trailing-content-width: parent.filter-room;
                 // Its clear button comes before the filter button.
                 clearable: true;
                 clear-accessible-id: root.clear-accessible-id;
@@ -429,13 +444,12 @@ export component WorkspaceSearchToolbar inherits Rectangle {
             }
 
             ToolbarIconButton {
-                // Inside the field, as tall as it.
-                x: parent.width - LayoutMetrics.medium-control-height;
+                x: parent.width - parent.filter-room;
                 width: LayoutMetrics.medium-control-height;
                 height: LayoutMetrics.medium-control-height;
                 icon: root.filter-active
-                    ? @image-url("../icons/lucide/outline/list-filter-plus.svg")
-                    : @image-url("../icons/lucide/outline/list-filter.svg");
+                    ? Icons.list-filter-plus
+                    : Icons.list-filter;
                 icon-color: root.filter-active ? AppTheme.accent : AppTheme.secondary;
                 hover-background: AppTheme.muted-control-bg;
                 active: root.filter-active || filter-menu.is-open;
@@ -444,6 +458,7 @@ export component WorkspaceSearchToolbar inherits Rectangle {
                 accessible-id: root.filter-accessible-id;
                 accessible-expandable: true;
                 accessible-expanded: filter-menu.is-open;
+                opens-menu: true;
                 clicked => {
                     filter-menu.open-below(self.absolute-position.x, self.absolute-position.y, self.width, self.height, self.focus-visible);
                 }
@@ -505,7 +520,10 @@ export component WorkspaceSearchToolbar inherits Rectangle {
 
         if root.show-refresh : ToolbarIconButton {
             interactive: root.refresh-enabled;
-            icon: @image-url("../icons/lucide/outline/sync.svg");
+            grouped: root.grouped;
+            joined-before: root.refresh-joined;
+            group-spacing: ToolbarMetrics.spacing;
+            icon: Icons.sync;
             icon-color: AppTheme.secondary;
             hover-background: AppTheme.muted-control-bg;
             tooltip-text: root.refresh-tooltip;
@@ -568,6 +586,6 @@ export component CompactPageHeader inherits Rectangle {
         y: parent.height - LayoutMetrics.divider-width;
         width: parent.width;
         height: LayoutMetrics.divider-width;
-        background: AppTheme.border-subtle;
+        background: ControlMetrics.header-line ? AppTheme.border-subtle : transparent;
     }
 }

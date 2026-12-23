@@ -1,0 +1,49 @@
+import { ConfirmationDialog } from "../components/confirmation-dialog.slint";
+import { AppTheme } from "../design-system.slint";
+import { Icons } from "../look.slint";
+
+// Asks before a folder, a label, an address book, a calendar or a saved search
+// is deleted, and says what becomes of what it holds.
+export component DeleteQuestion inherits ConfirmationDialog {
+    // folder, label, address-book, calendar or saved-search.
+    in property <string> item-kind: "folder";
+    in property <string> name;
+    // The account or label it is in, which a label's words name.
+    in property <string> parent-name;
+    in property <bool> has-descendants: false;
+    // Its mail is kept only on this device, so deleting it can't be undone:
+    // a folder of local mail or of a POP3 account.
+    in property <bool> device-only: false;
+    // An address book or calendar others have access to, who lose it too.
+    in property <bool> shared: false;
+
+    title: root.item-kind == "label" ? @tr("Delete label?")
+        : root.item-kind == "address-book" ? @tr("Delete address book?")
+        : root.item-kind == "calendar" ? @tr("Delete calendar?")
+        : root.item-kind == "saved-search" ? @tr("Delete saved search?")
+        : @tr("Delete folder?");
+    description: root.item-kind == "label"
+        ? root.has-descendants
+            ? @tr("Delete “{}” and all nested labels from “{}”? Messages will not be deleted.", root.name, root.parent-name)
+            : @tr("Delete “{}” from “{}”? Messages will not be deleted.", root.name, root.parent-name)
+        : root.item-kind == "address-book"
+            ? root.shared
+                ? @tr("Delete “{}” and its contacts from the server, for everyone it's shared with too? Contacts also in another address book stay there. This can't be undone.", root.name)
+                : @tr("Delete “{}” and its contacts from the server? Contacts also in another address book stay there. This can't be undone.", root.name)
+        : root.item-kind == "calendar"
+            ? root.shared
+                ? @tr("Delete “{}” and its events from the server, for everyone it's shared with too? This can't be undone.", root.name)
+                : @tr("Delete “{}” and its events from the server? This can't be undone.", root.name)
+        : root.item-kind == "saved-search"
+            ? @tr("“{}” leaves the sidebar. The mail it finds stays where it is.", root.name)
+        : root.device-only
+            ? @tr("Delete “{}” and its contents from this device? This can't be undone.", root.name)
+            : @tr("Delete “{}” and its contents from the mail server?", root.name);
+    detail: "";
+    confirm-label: @tr("Delete");
+    icon: Icons.trash;
+    dialog-border-color: AppTheme.border;
+    title-color: AppTheme.title;
+    body-color: AppTheme.body;
+    muted-color: AppTheme.muted;
+}

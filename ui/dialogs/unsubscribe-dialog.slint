@@ -1,9 +1,11 @@
 import { VerticalBox, HorizontalBox } from "std-widgets.slint";
-import { AppTheme, LayoutMetrics } from "../design-system.slint";
+import { AppTheme, DialogMetrics, LayoutMetrics } from "../design-system.slint";
 import { Button } from "../components/button.slint";
 import { TypeScale } from "../typography.slint";
 import { Unsubscribe } from "../unsubscribe.slint";
 import { DialogBack } from "../dialog-back.slint";
+import { DialogSurface, Icons, QuestionHeading } from "../look.slint";
+import { QuestionAnswers } from "../look-parts.slint";
 
 // Asks before leaving a mailing list, as RFC 2369 and RFC 8058 want, says
 // how it went, and then offers to clear the list's mail out of the inbox
@@ -58,18 +60,12 @@ export component UnsubscribeDialog inherits Rectangle {
     // Consume pointer input over the scrim.
     TouchArea { }
 
-    panel := Rectangle {
+    panel := DialogSurface {
         x: (parent.width - self.width) / 2;
         y: (parent.height - self.height) / 2;
         width: min(460px, parent.width - 32px);
         height: max(212px, dialog-content.preferred-height);
-        border-radius: LayoutMetrics.corner-base * 1.2;
-        border-width: 1px;
-        border-color: AppTheme.border;
-        background: AppTheme.surface;
-        drop-shadow-blur: 24px;
-        drop-shadow-offset-y: 8px;
-        drop-shadow-color: #00000055;
+        foot: answers.height + 2 * DialogMetrics.bottom;
 
         dialog-focus := FocusScope {
             key-pressed(event) => {
@@ -81,40 +77,20 @@ export component UnsubscribeDialog inherits Rectangle {
             }
 
             dialog-content := VerticalBox {
-                padding-top: 22px;
-                padding-right: 22px;
-                padding-bottom: 20px;
-                padding-left: 22px;
-                spacing: 12px;
+                padding-top: DialogMetrics.top;
+                padding-right: DialogMetrics.side;
+                padding-bottom: DialogMetrics.bottom;
+                padding-left: DialogMetrics.side;
+                spacing: DialogMetrics.spacing;
 
-                HorizontalBox {
-                    height: max(root.narrow ? 56px : 42px, dialog-title.preferred-height + 16px);
+                QuestionHeading {
                     padding: 0px;
-                    spacing: 12px;
-                    Rectangle {
-                        width: 42px;
-                        height: 42px;
-                        border-radius: self.height / 2;
-                        background: AppTheme.accent-soft;
-                        Image {
-                            x: 11px;
-                            y: 11px;
-                            width: 20px;
-                            height: 20px;
-                            source: @image-url("../icons/lucide/outline/mail-x.svg");
-                            colorize: AppTheme.accent;
-                            image-fit: contain;
-                            accessible-role: none;
-                        }
-                    }
-                    dialog-title := Text {
-                        text: root.title;
-                        color: AppTheme.title;
-                        font-size: TypeScale.heading;
-                        font-weight: 700;
-                        vertical-alignment: center;
-                        wrap: word-wrap;
-                    }
+                    title: root.title;
+                    icon: Icons.mail-x;
+                    tone: AppTheme.accent;
+                    ground: AppTheme.accent-soft;
+                    title-color: AppTheme.title;
+                    narrow: root.narrow;
                 }
 
                 Text {
@@ -153,80 +129,54 @@ export component UnsubscribeDialog inherits Rectangle {
                     font-size: TypeScale.caption;
                     wrap: word-wrap;
                 }
-                Rectangle { vertical-stretch: 1; }
+                Rectangle { vertical-stretch: 1; min-height: DialogMetrics.answers-gap; }
 
-                // Wide panels put the buttons in a row, the main one last;
-                // narrow ones stack them, the main one first.
-                if root.asking || Unsubscribe.stage == "website" : GridLayout {
-                    spacing: 8px;
-                    Button {
-                        row: root.narrow ? (root.emailed && root.asking ? 2 : 1) : 0;
-                        col: 0;
-                        height: LayoutMetrics.medium-control-height;
-                        enabled: !root.working;
-                        text: @tr("Cancel");
-                        clicked => { Unsubscribe.close(); }
-                    }
-                    if root.emailed && root.asking : Button {
-                        row: root.narrow ? 1 : 0;
-                        col: root.narrow ? 0 : 1;
-                        height: LayoutMetrics.medium-control-height;
-                        enabled: !root.working;
-                        text: @tr("Review email");
-                        clicked => { Unsubscribe.review(); }
-                    }
-                    Button {
-                        row: 0;
-                        col: root.narrow ? 0 : (root.emailed && root.asking ? 2 : 1);
-                        height: LayoutMetrics.medium-control-height;
-                        primary: true;
-                        enabled: !root.working;
-                        text: root.working ? @tr("Unsubscribing…")
+                answers := VerticalLayout {
+                    // Wide panels put the buttons in a row, and narrow ones stack
+                    // them with the main one first and Cancel last.
+                    if root.asking || Unsubscribe.stage == "website" : QuestionAnswers {
+                        cancel-label: @tr("Cancel");
+                        alternative-label: root.emailed && root.asking ? @tr("Review email") : "";
+                        confirm-label: root.working ? @tr("Unsubscribing…")
                             : Unsubscribe.kind == "website" || Unsubscribe.stage == "website" ? @tr("Open website")
                             : @tr("Unsubscribe");
-                        clicked => { Unsubscribe.confirm(); }
+                        enabled: !root.working;
+                        stacked: root.narrow;
+                        chosen: -1;
+                        answered(answer) => {
+                            if answer == 2 { Unsubscribe.confirm(); }
+                            else if answer == 1 { Unsubscribe.review(); }
+                            else { Unsubscribe.close(); }
+                        }
                     }
-                }
-                if root.cleaning : GridLayout {
-                    spacing: 8px;
-                    Button {
-                        row: root.narrow ? 2 : 0;
-                        col: 0;
-                        height: LayoutMetrics.medium-control-height;
-                        text: @tr("Keep them");
-                        clicked => { Unsubscribe.close(); }
+                    if root.cleaning : QuestionAnswers {
+                        cancel-label: @tr("Keep them");
+                        alternative-label: @tr("Move to trash");
+                        confirm-label: @tr("Archive");
+                        stacked: root.narrow;
+                        chosen: -1;
+                        answered(answer) => {
+                            if answer == 2 { Unsubscribe.clean-up("archive"); }
+                            else if answer == 1 { Unsubscribe.clean-up("trash"); }
+                            else { Unsubscribe.close(); }
+                        }
                     }
-                    Button {
-                        row: root.narrow ? 1 : 0;
-                        col: root.narrow ? 0 : 1;
-                        height: LayoutMetrics.medium-control-height;
-                        text: @tr("Move to trash");
-                        clicked => { Unsubscribe.clean-up("trash"); }
-                    }
-                    Button {
-                        row: 0;
-                        col: root.narrow ? 0 : 2;
-                        height: LayoutMetrics.medium-control-height;
-                        primary: true;
-                        text: @tr("Archive");
-                        clicked => { Unsubscribe.clean-up("archive"); }
-                    }
-                }
-                if Unsubscribe.stage == "error" : HorizontalBox {
-                    padding: 0px;
-                    spacing: 8px;
-                    Rectangle { horizontal-stretch: 1; }
-                    if root.emailed : Button {
-                        height: LayoutMetrics.medium-control-height;
-                        text: @tr("Review email");
-                        clicked => { Unsubscribe.review(); }
-                    }
-                    Button {
-                        height: LayoutMetrics.medium-control-height;
-                        min-width: 96px;
-                        primary: true;
-                        text: @tr("Close");
-                        clicked => { Unsubscribe.close(); }
+                    if Unsubscribe.stage == "error" : HorizontalBox {
+                        padding: 0px;
+                        spacing: 8px;
+                        Rectangle { horizontal-stretch: 1; }
+                        if root.emailed : Button {
+                            height: LayoutMetrics.medium-control-height;
+                            text: @tr("Review email");
+                            clicked => { Unsubscribe.review(); }
+                        }
+                        Button {
+                            height: LayoutMetrics.medium-control-height;
+                            min-width: 96px;
+                            primary: true;
+                            text: @tr("Close");
+                            clicked => { Unsubscribe.close(); }
+                        }
                     }
                 }
             }

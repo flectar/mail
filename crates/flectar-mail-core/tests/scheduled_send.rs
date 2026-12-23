@@ -3,6 +3,8 @@
 //! leaves it a draft, and Send now tries one that failed again. A reply
 //! reminder goes with a send, and brings the conversation back to the inbox.
 //! The account's servers are unreachable, so nothing is ever sent.
+#[path = "support/core.rs"]
+mod test_core;
 
 use flectar_mail_core::Core;
 use flectar_mail_core::config::Paths;
@@ -105,7 +107,9 @@ async fn a_scheduled_draft_waits_moves_and_cancels() {
     paths.ensure().unwrap();
     let db = Db::open(&paths.db_file()).unwrap();
     let account_id = seed(&db, dead_port()).await;
-    let core = Core::start(Paths::for_tests(tmp.path())).await.unwrap();
+    let core = test_core::start(Paths::for_tests(tmp.path()))
+        .await
+        .unwrap();
 
     let draft_id = draft(&core, account_id).await;
     let in_an_hour = now_ms() + 3_600_000;
@@ -161,7 +165,9 @@ async fn a_scheduled_draft_stays_out_of_moves_until_its_send_is_cancelled() {
     paths.ensure().unwrap();
     let db = Db::open(&paths.db_file()).unwrap();
     let account_id = seed(&db, dead_port()).await;
-    let core = Core::start(Paths::for_tests(tmp.path())).await.unwrap();
+    let core = test_core::start(Paths::for_tests(tmp.path()))
+        .await
+        .unwrap();
 
     let draft_id = draft(&core, account_id).await;
     core.queue_send(QueueSendArgs {
@@ -191,9 +197,8 @@ async fn a_scheduled_draft_stays_out_of_moves_until_its_send_is_cancelled() {
             kind,
             target,
             params: folder.map(|id| ActionParams {
-                wake_at: None,
                 target_folder_id: Some(id),
-                label_id: None,
+                ..Default::default()
             }),
         })
         .await
@@ -345,7 +350,9 @@ async fn a_waiting_draft_is_not_deleted_until_its_send_is_cancelled() {
     paths.ensure().unwrap();
     let db = Db::open(&paths.db_file()).unwrap();
     let account_id = seed(&db, dead_port()).await;
-    let core = Core::start(Paths::for_tests(tmp.path())).await.unwrap();
+    let core = test_core::start(Paths::for_tests(tmp.path()))
+        .await
+        .unwrap();
 
     // A scheduled draft thrown away elsewhere a year ago, in a conversation
     // thrown away since.
@@ -508,7 +515,9 @@ async fn a_send_in_the_undo_window_is_not_scheduled() {
     paths.ensure().unwrap();
     let db = Db::open(&paths.db_file()).unwrap();
     let account_id = seed(&db, dead_port()).await;
-    let core = Core::start(Paths::for_tests(tmp.path())).await.unwrap();
+    let core = test_core::start(Paths::for_tests(tmp.path()))
+        .await
+        .unwrap();
 
     let draft_id = draft(&core, account_id).await;
     core.queue_send(QueueSendArgs {
@@ -529,7 +538,9 @@ async fn a_reminder_comes_after_the_send() {
     paths.ensure().unwrap();
     let db = Db::open(&paths.db_file()).unwrap();
     let account_id = seed(&db, dead_port()).await;
-    let core = Core::start(Paths::for_tests(tmp.path())).await.unwrap();
+    let core = test_core::start(Paths::for_tests(tmp.path()))
+        .await
+        .unwrap();
 
     let draft_id = draft(&core, account_id).await;
     let send_at = now_ms() + 86_400_000;
@@ -551,7 +562,9 @@ async fn send_now_tries_a_failed_send_again() {
     paths.ensure().unwrap();
     let db = Db::open(&paths.db_file()).unwrap();
     let account_id = seed(&db, dead_port()).await;
-    let core = Core::start(Paths::for_tests(tmp.path())).await.unwrap();
+    let core = test_core::start(Paths::for_tests(tmp.path()))
+        .await
+        .unwrap();
 
     let draft_id = draft(&core, account_id).await;
     let action_id = core
@@ -615,7 +628,9 @@ async fn a_cancelled_send_takes_its_reply_reminder() {
     paths.ensure().unwrap();
     let db = Db::open(&paths.db_file()).unwrap();
     let account_id = seed(&db, dead_port()).await;
-    let core = Core::start(Paths::for_tests(tmp.path())).await.unwrap();
+    let core = test_core::start(Paths::for_tests(tmp.path()))
+        .await
+        .unwrap();
     let reminders = || {
         let db = db.clone();
         async move {
@@ -661,7 +676,9 @@ async fn a_reply_reminder_goes_with_the_send_and_brings_the_conversation_back() 
     paths.ensure().unwrap();
     let db = Db::open(&paths.db_file()).unwrap();
     let account_id = seed(&db, dead_port()).await;
-    let core = Core::start(Paths::for_tests(tmp.path())).await.unwrap();
+    let core = test_core::start(Paths::for_tests(tmp.path()))
+        .await
+        .unwrap();
 
     let draft_id = draft(&core, account_id).await;
     let remind_at = now_ms() + 3 * 24 * 3_600_000;
@@ -832,7 +849,9 @@ async fn a_jmap_server_that_holds_mail_is_handed_what_it_can_hold() {
     paths.ensure().unwrap();
     let db = Db::open(&paths.db_file()).unwrap();
     let account_id = seed_jmap(&db, dead_port()).await;
-    let core = Core::start(Paths::for_tests(tmp.path())).await.unwrap();
+    let core = test_core::start(Paths::for_tests(tmp.path()))
+        .await
+        .unwrap();
 
     // An hour on: handed to the server at once, it waits there.
     let draft_id = draft(&core, account_id).await;

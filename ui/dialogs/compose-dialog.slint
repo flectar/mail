@@ -1,10 +1,12 @@
-import { AppTheme, LayoutMetrics, MotionSettings } from "../design-system.slint";
+import { AppTheme, ControlMetrics, LayoutMetrics, MotionSettings } from "../design-system.slint";
 import { TypeScale } from "../typography.slint";
 import { BoundComposer, ComposerUi } from "../components/composer-ui.slint";
 import { ComposerText } from "../components/composer-fields.slint";
 import { ToolbarIconButton } from "../components/controls.slint";
 import { FocusVisibleScope } from "../components/focus-visible-scope.slint";
+import { DialogArea } from "../components/window-backdrop.slint";
 import { WindowChrome } from "../window-chrome.slint";
+import { Icons, PopoverSurface } from "../look.slint";
 
 // The composer inside the main window, where every message starts. On the
 // desktop it can move into a ComposerWindow of its own, fill the window, or
@@ -13,9 +15,10 @@ export component ComposeDialog inherits Rectangle {
     in property <bool> compact: false;
     in property <bool> attachment-picker-supported: true;
     in property <string> notice;
+    // The app's Back, which closes what is open in the composer first.
     callback back-requested();
 
-    back-requested => { composer.back-requested(); }
+    back-requested => { composer.step-back(); }
 
     visible: ComposerUi.open;
     background: root.compact ? AppTheme.surface : transparent;
@@ -25,6 +28,19 @@ export component ComposeDialog inherits Rectangle {
     private property <bool> minimized: !root.compact && ComposerUi.minimized;
     private property <bool> maximized: !root.compact && ComposerUi.maximized;
 
+    // Where the composer's own dialogs open on a phone. The window dims around
+    // it while one is open.
+    out property <DialogArea> dialog-area: {
+        open: composer.asks,
+        form: composer.form-open,
+        page: composer.page-open,
+        ground: composer.templates-page ? AppTheme.surface-raised : transparent,
+        x: root.absolute-position.x,
+        y: root.absolute-position.y,
+        width: root.width,
+        height: root.height,
+    };
+
     // A window narrowed to a phone's layout shows the whole message, which
     // keeps its keys again.
     changed compact => {
@@ -33,13 +49,19 @@ export component ComposeDialog inherits Rectangle {
         }
     }
 
+    // The message opened last when this one was minimized.
+    private property <int> minimized-opening: ComposerUi.openings;
     changed minimized => {
         if root.minimized {
             // Keyboard focus follows the message down to its bar.
+            root.minimized-opening = ComposerUi.openings;
             bar-focus.focus();
-        } else {
+        } else if ComposerUi.openings == root.minimized-opening {
+            // The same message comes back up, ready to go on writing.
             composer.focus-body();
         }
+        // Otherwise a new message replaced it and took its opening focus,
+        // whichever of the two changed callbacks runs first.
     }
 
     // Keep the workspace visible for context. While the composer is up it
@@ -73,6 +95,7 @@ export component ComposeDialog inherits Rectangle {
         animate y { duration: 360ms; easing: spring(0); enabled: MotionSettings.movement; }
         animate opacity { duration: 200ms; easing: ease-out; enabled: MotionSettings.enabled; }
         compact: root.compact;
+        compact-height: root.height;
         attachment-picker-supported: root.attachment-picker-supported;
         notice: root.notice;
         can-resize: !root.compact;
@@ -93,21 +116,17 @@ export component ComposeDialog inherits Rectangle {
         y: root.minimized ? root.height - self.height - 24px : root.height + 16px;
         animate y { duration: 360ms; easing: spring(0.12); enabled: MotionSettings.movement; }
 
-        bar-face := Rectangle {
-            border-radius: LayoutMetrics.container-radius;
-            border-width: 1px;
-            border-color: AppTheme.border;
-            background: bar-hit.has-hover ? AppTheme.popover-hover : AppTheme.popover-bg;
-            drop-shadow-blur: 16px;
-            drop-shadow-offset-y: 6px;
-            drop-shadow-color: AppTheme.popover-shadow;
+        bar-face := PopoverSurface {
+            lit: bar-hit.has-hover;
+            edge: AppTheme.border;
+            corner: LayoutMetrics.container-radius;
             opacity: root.minimized ? 1 : 0;
             animate opacity { duration: 160ms; easing: ease-out; enabled: MotionSettings.enabled; }
         }
 
         bar-hit := TouchArea {
             enabled: root.minimized;
-            mouse-cursor: pointer;
+            mouse-cursor: ControlMetrics.press-cursor;
             clicked => { ComposerUi.minimized = false; }
         }
 
@@ -127,7 +146,7 @@ export component ComposeDialog inherits Rectangle {
 
             Rectangle {
                 visible: bar-focus.focus-visible;
-                border-radius: LayoutMetrics.container-radius;
+                border-radius: bar-face.border-radius;
                 border-width: 2px;
                 border-color: AppTheme.focus-ring;
             }
@@ -154,7 +173,7 @@ export component ComposeDialog inherits Rectangle {
             opacity: bar-face.opacity;
             ToolbarIconButton {
                 interactive: root.minimized;
-                icon: @image-url("../icons/lucide/outline/chevron-up.svg");
+                icon: Icons.chevron-up;
                 icon-color: AppTheme.secondary;
                 hover-background: AppTheme.muted-control-bg;
                 tooltip-text: @tr("Show the message");
@@ -164,7 +183,7 @@ export component ComposeDialog inherits Rectangle {
             }
             ToolbarIconButton {
                 interactive: root.minimized;
-                icon: @image-url("../icons/lucide/outline/x.svg");
+                icon: Icons.x;
                 icon-color: AppTheme.secondary;
                 hover-background: AppTheme.muted-control-bg;
                 tooltip-text: @tr("Close");

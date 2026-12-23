@@ -652,6 +652,20 @@ class ReleaseTests(unittest.TestCase):
             rf'ValueName: ""; ValueData: """{{app}}\flectar-mail.exe"" {argument}"',
             installer,
         )
+        # The app registers its app id at every start and writes the picture
+        # its notifications show, so uninstalling removes both.
+        key = re.search(r'format!\(r"([^"{]+)\{aumid\}"\)', source).group(1)
+        self.assertIn(
+            f'Root: HKCU; Subkey: "{key}{constant("INSTALLED_AUMID")}"; Flags: dontcreatekey uninsdeletekey\n',
+            installer,
+        )
+        folder, picture = re.search(
+            r'var_os\("LOCALAPPDATA"\)\?\)\.join\("([^"]+)"\);\s*Some\(directory\.join\(format!\("([^"]+)"\)\)\)', source,
+        ).groups()
+        picture = picture.replace("{aumid}", constant("INSTALLED_AUMID"))
+        self.assertIn(
+            f'[UninstallDelete]\nType: files; Name: "{{localappdata}}\\{folder}\\{picture}"\n', installer,
+        )
         manifest = ET.parse(root / "platform/windows/msix/AppxManifest.xml.in").getroot()
         com = "{http://schemas.microsoft.com/appx/manifest/com/windows10}"
         desktop = "{http://schemas.microsoft.com/appx/manifest/desktop/windows10}"
@@ -1057,7 +1071,8 @@ output.write_text(json.dumps({
             root = Path(directory)
             layout = root / "package/windows"
             (layout / "LICENSES").mkdir(parents=True)
-            for name in ("flectar-mail.exe", "pdfium.dll", "dxcompiler.dll", "LICENSE", "LICENSES/MIT.txt"):
+            names = ("flectar-mail.exe", "flectar-mail-look.dll", "pdfium.dll", "dxcompiler.dll", "LICENSE", "LICENSES/MIT.txt")
+            for name in names:
                 (layout / name).write_text(name)
             # Stand-ins for the Windows SDK tools record their arguments and
             # keep what they would have packaged.
@@ -1112,6 +1127,7 @@ else:
                 self.assertIn("placeholder identity", result.stdout)
                 packaged = keep / f"flectar-mail-{arch}.msix"
                 self.assertEqual((packaged / "flectar-mail.exe").read_text(), "flectar-mail.exe")
+                self.assertEqual((packaged / "flectar-mail-look.dll").read_text(), "flectar-mail-look.dll")
                 self.assertEqual((packaged / "dxcompiler.dll").read_text(), "dxcompiler.dll")
                 self.assertTrue((packaged / "LICENSES/MIT.txt").is_file())
                 manifest = ET.parse(packaged / "AppxManifest.xml").getroot()
@@ -1238,7 +1254,7 @@ else:
             root = Path(directory)
             app = root / "FlectarMail.app"
             (app / "Frameworks/PDFium.framework").mkdir(parents=True)
-            (app / "Licenses/Flectar Mail").mkdir(parents=True)
+            (app / "Licenses/Flectar Mail/LICENSES").mkdir(parents=True)
             info = {
                 "CFBundleExecutable": "FlectarMail",
                 "CFBundleIdentifier": "com.flectar.mail",
@@ -1251,7 +1267,7 @@ else:
             for name, mode in (
                 ("FlectarMail", 0o755),
                 ("Frameworks/PDFium.framework/PDFium", 0o755),
-                ("Licenses/Flectar Mail/LICENSE", 0o644),
+                *((name, 0o644) for name in ios_release.LICENSE_FILES),
             ):
                 (app / name).write_bytes(name.encode())
                 (app / name).chmod(mode)
@@ -1278,6 +1294,10 @@ else:
                 "Payload/FlectarMail.app/Licenses/",
                 "Payload/FlectarMail.app/Licenses/Flectar Mail/",
                 "Payload/FlectarMail.app/Licenses/Flectar Mail/LICENSE",
+                "Payload/FlectarMail.app/Licenses/Flectar Mail/LICENSES/",
+                "Payload/FlectarMail.app/Licenses/Flectar Mail/LICENSES/LicenseRef-Slint-Royalty-free-2.0.md",
+                "Payload/FlectarMail.app/Licenses/Flectar Mail/LICENSING.md",
+                "Payload/FlectarMail.app/Licenses/Flectar Mail/THIRD_PARTY_NOTICES.md",
             ])
             # Executables stay executable.
             for name, mode in (
@@ -1307,6 +1327,14 @@ else:
             with self.assertRaises(ValueError):
                 ios_release.write_ipa(app, root / "refused.ipa", "0.1.0", "1000008")
             (app / "FlectarMail").chmod(0o755)
+            # An app without one of its license notices is refused.
+            for name in ios_release.LICENSE_FILES:
+                with self.subTest(name=name):
+                    notice = (app / name).read_bytes()
+                    (app / name).unlink()
+                    with self.assertRaisesRegex(ValueError, "lacks"):
+                        ios_release.write_ipa(app, root / "refused.ipa", "0.1.0", "1000008")
+                    (app / name).write_bytes(notice)
             # Sideloading tools sign the app; signing material and symbolic
             # links would not survive that.
             for name in ("_CodeSignature", "Frameworks/PDFium.framework/_CodeSignature", "embedded.mobileprovision"):
@@ -1322,15 +1350,62 @@ else:
             self.assertFalse((root / "refused.ipa").exists())
             ios_release.write_ipa(app, root / "accepted.ipa", "0.1.0", "1000008")
 
+    def test_ios_license_check_matches_what_the_project_bundles(self):
+        # check_app's notices are the ones the Xcode project copies into the
+        # app, so a notice added to or dropped from one is caught in the other.
+        project = (SCRIPTS.parent / "platform/ios/project.yml").read_text()
+        bundled = set(re.findall(r'cp (?:-R )?"\$SRCROOT/\.\./\.\./([^"]+)" "\$app_license_dir/\1"', project))
+        prefix = "Licenses/Flectar Mail/"
+        checked = set()
+        for name in ios_release.LICENSE_FILES:
+            self.assertTrue(name.startswith(prefix), name)
+            source = name.removeprefix(prefix)
+            checked.add(source.split("/")[0])
+            # The source exists, so the copy can produce the checked file.
+            self.assertTrue((SCRIPTS.parent / source).is_file(), source)
+        self.assertEqual(checked, bundled)
+
+    def test_only_the_ios_app_brings_the_chinese_font(self):
+        # Other systems have a Chinese font the app can read, so their
+        # packages go without these 8 MB.
+        root = SCRIPTS.parent
+        project = (root / "platform/ios/project.yml").read_text()
+        fonts = re.findall(r"- path: \.\./\.\./(resources/fonts/noto-sans-sc/\S+)", project)
+        self.assertEqual(len(fonts), 1)
+        self.assertTrue((root / fonts[0]).is_file(), fonts[0])
+        # The name src/platform/ios/fonts.rs looks for beside the program.
+        self.assertIn(f'"{Path(fonts[0]).name}"', (root / "src/platform/ios/fonts.rs").read_text())
+        readme = (root / "resources/fonts/noto-sans-sc/README.md").read_text()
+        self.assertIn(hashlib.sha256((root / fonts[0]).read_bytes()).hexdigest(), readme)
+        packaging = [
+            *(path for path in SCRIPTS.iterdir()
+              if path.suffix in (".sh", ".ps1", ".py") and path.name != Path(__file__).name),
+            # The other hosts, whose folders a build also fills with its output.
+            *(root / name for name in subprocess.run(
+                ["git", "ls-files", "platform/android", "platform/macos", "platform/ohos", "platform/windows"],
+                cwd=root, capture_output=True, text=True, check=True).stdout.splitlines()),
+            *(root / "packaging").rglob("*.yml"),
+            *(root / "resources/rpm").iterdir(),
+            *(root / ".github/workflows").iterdir(),
+            *(root / "ui").rglob("*.slint"),
+        ]
+        for path in packaging:
+            with self.subTest(path=str(path.relative_to(root))):
+                contents = path.read_bytes().lower()
+                self.assertNotIn(b"noto-sans-sc", contents)
+                self.assertNotIn(b"notosanssc", contents)
+
     def test_ios_packaging_stamps_the_release_version(self):
         # Run the real script with stand-ins for the Xcode tools, which only
         # exist on macOS.
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             (root / "scripts").mkdir()
-            for name in ("package-ios.sh", "ios-release.py", "android-version-code.py"):
+            for name in ("package-ios.sh", "ios-release.py", "android-version-code.py",
+                         "check-ios-privacy-manifest.py"):
                 shutil.copyfile(SCRIPTS / name, root / "scripts" / name)
             (root / "Cargo.toml").write_text('[package]\nname = "flectar-mail"\nversion = "0.1.0-alpha.8"\n')
+            manifest = SCRIPTS.parent / "platform/ios/PrivacyInfo.xcprivacy"
             tools = root / "bin"
             tools.mkdir()
             calls = root / "calls.log"
@@ -1348,6 +1423,10 @@ app = Path(arguments[arguments.index("-archivePath") + 1], "Products/Application
 for name in ("FlectarMail", "Frameworks/PDFium.framework/PDFium"):
     (app / name).write_bytes(b"binary")
     (app / name).chmod(0o755)
+for name in {ios_release.LICENSE_FILES!r}:
+    (app / name).parent.mkdir(parents=True, exist_ok=True)
+    (app / name).write_text("notice")
+(app / "PrivacyInfo.xcprivacy").write_bytes(Path({str(manifest)!r}).read_bytes())
 (app / "Info.plist").write_bytes(plistlib.dumps({{
     "CFBundleExecutable": "FlectarMail",
     "CFBundleIdentifier": "com.flectar.mail",
@@ -1358,15 +1437,24 @@ for name in ("FlectarMail", "Frameworks/PDFium.framework/PDFium"):
 """)
             # `codesign --display` fails for unsigned code.
             (tools / "codesign").write_text('#!/bin/sh\n[ "${FAKE_SIGNED:-}" = 1 ]\n')
+            # macOS's ditto, which zips the archive for the App Store job.
+            (tools / "ditto").write_text(
+                f'#!/bin/sh\necho "ditto $*" >> "{calls}"\nfor last; do :; done\n: > "$last"\n')
+            # The stand-in binaries import nothing.
+            (tools / "nm").write_text("#!/bin/sh\n")
             for tool in tools.iterdir():
                 tool.chmod(0o755)
             environment = {**os.environ, "PATH": f"{tools}:{os.environ['PATH']}"}
             environment.pop("SOURCE_DATE_EPOCH", None)
+            environment.pop("NM", None)
             result = subprocess.run(
                 ["bash", "scripts/package-ios.sh", "out"], cwd=root, env=environment,
                 capture_output=True, text=True,
             )
             self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("declares every required reason API it uses", result.stdout)
+            with zipfile.ZipFile(root / "out/flectar-mail-ios-arm64.ipa") as archive:
+                self.assertIn("Payload/FlectarMail.app/PrivacyInfo.xcprivacy", archive.namelist())
             with zipfile.ZipFile(root / "out/flectar-mail-ios-arm64.ipa") as archive:
                 info = plistlib.loads(archive.read("Payload/FlectarMail.app/Info.plist"))
             # Prereleases share the numeric version; the build number orders them.
@@ -1376,6 +1464,36 @@ for name in ("FlectarMail", "Frameworks/PDFium.framework/PDFium"):
             self.assertIn(f"xcodegen generate --spec {root}/platform/ios/project.yml", log)
             self.assertIn("CODE_SIGNING_ALLOWED=NO", log)
             self.assertIn(f"-archivePath {root}/out/FlectarMail.xcarchive", log)
+            # The App Store job signs this same archive rather than building again.
+            self.assertIn(f"ditto -c -k --sequesterRsrc --keepParent {root}/out/FlectarMail.xcarchive "
+                          f"{root}/out/flectar-mail-ios-archive.zip", log)
+            self.assertTrue((root / "out/flectar-mail-ios-archive.zip").exists())
+
+            # A release builds the app and its Apple-style look in two jobs
+            # at once. One stops at the archive, and a third job packages it,
+            # without building again, into the same IPA.
+            result = subprocess.run(
+                ["bash", "scripts/package-ios.sh", "built", "--archive-only"], cwd=root, env=environment,
+                capture_output=True, text=True,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertTrue((root / "built/FlectarMail.xcarchive/Products/Applications/FlectarMail.app").is_dir())
+            self.assertFalse((root / "built/flectar-mail-ios-arm64.ipa").exists())
+            builds = calls.read_text().count("xcodebuild ")
+            result = subprocess.run(
+                ["bash", "scripts/package-ios.sh", "packaged", "--archive", "built/FlectarMail.xcarchive"],
+                cwd=root, env=environment, capture_output=True, text=True,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(calls.read_text().count("xcodebuild "), builds)
+            self.assertEqual((root / "packaged/flectar-mail-ios-arm64.ipa").read_bytes(),
+                             (root / "out/flectar-mail-ios-arm64.ipa").read_bytes())
+            result = subprocess.run(
+                ["bash", "scripts/package-ios.sh", "missing", "--archive", "nowhere.xcarchive"],
+                cwd=root, env=environment, capture_output=True, text=True,
+            )
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("holds no FlectarMail.app", result.stderr)
 
             result = subprocess.run(
                 ["bash", "scripts/package-ios.sh", "signed"], cwd=root,
@@ -1390,7 +1508,7 @@ for name in ("FlectarMail", "Frameworks/PDFium.framework/PDFium"):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             for name in (
-                "scripts/package-macos.sh", "platform/macos/Info.plist.in",
+                "scripts/package-macos.sh", "scripts/macos-disk-image.sh", "platform/macos/Info.plist.in",
                 "platform/macos/com.flectar.mail.login.plist", "platform/macos/flectar-mail.entitlements",
                 "LICENSE", "THIRD_PARTY_NOTICES.md",
                 "resources/fonts/google-sans-flex/OFL.txt", "resources/fonts/google-sans-flex/README.md",
@@ -1488,6 +1606,248 @@ for name in ("FlectarMail", "Frameworks/PDFium.framework/PDFium"):
             self.assertNotEqual(result.returncode, 0)
             self.assertIn("not signed with the hardened runtime", result.stderr)
             self.assertNotIn("test-pdf-preview", calls.read_text())
+
+            # With the library of the Apple-style look, which is signed like
+            # PDFium and then started from in the signed app.
+            for test in ("test-macos-look", "test-look-start-guard"):
+                (root / f"scripts/{test}.py").write_text(
+                    "import json, sys\n"
+                    f"with open({str(calls)!r}, 'a') as log:\n"
+                    f"    log.write(json.dumps([{test!r}, *sys.argv[1:]]) + '\\n')\n"
+                )
+            look = root / "libflectar_mail.dylib"
+            look.write_bytes(b"look")
+            otool = tools / "otool"
+            otool.write_text(
+                "#!/usr/bin/env python3\n"
+                "import os, sys\n"
+                "print(sys.argv[-1] + ':')\n"
+                "print(os.environ['FAKE_LIBRARY_NAME'])\n"
+            )
+            otool.chmod(0o755)
+            packaged = f"{app}/Contents/Frameworks/libflectar-mail-look.dylib"
+            name = "@executable_path/../Frameworks/libflectar-mail-look.dylib"
+            calls.unlink()
+            result = subprocess.run(
+                [*command, str(look)], cwd=root, env={**environment, "FAKE_LIBRARY_NAME": name},
+                capture_output=True, text=True,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(Path(packaged).read_bytes(), b"look")
+            self.assertEqual([json.loads(line) for line in calls.read_text().splitlines()], [
+                ["codesign", "--force", "--sign", "-", f"{app}/Contents/Frameworks/libpdfium.dylib"],
+                ["codesign", "--force", "--sign", "-", packaged],
+                ["codesign", "--force", "--options", "runtime", "--entitlements", entitlements, "--sign", "-", app],
+                ["codesign", "--display", "--verbose=2", app],
+                ["test-pdf-preview", f"{app}/Contents/MacOS/flectar-mail"],
+                ["test-macos-look", app],
+                ["test-look-start-guard", app],
+                ["codesign", "--verify", "--deep", "--strict", app],
+            ])
+            # A library still named by where it was built is refused.
+            result = subprocess.run(
+                [*command, str(look)], cwd=root,
+                env={**environment, "FAKE_LIBRARY_NAME": "/build/target/release/deps/libflectar_mail.dylib"},
+                capture_output=True, text=True,
+            )
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("is not named", result.stderr)
+
+    def test_macos_disk_image_waits_while_it_is_in_use(self):
+        # Run the real script with a stand-in hdiutil that fails with the
+        # messages planned for each command, then works.
+        busy = "hdiutil: create failed - Resource busy"
+        locked = (
+            'hdiutil: verify: unable to recognize "Mail.dmg" as a disk image. (Resource temporarily unavailable)\n'
+            "hdiutil: verify failed - Resource temporarily unavailable"
+        )
+        broken = "hdiutil: verify failed - image not recognized"
+        full = "hdiutil: create failed - No space left on device"
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            tools = root / "bin"
+            tools.mkdir()
+            calls = root / "calls"
+            plan = root / "plan.json"
+            (tools / "ditto").write_text('#!/usr/bin/env bash\ncp -R "$1" "$2"\n')
+            (tools / "sleep").write_text(f'#!/usr/bin/env bash\necho "sleep $*" >> {str(calls)!r}\n')
+            (tools / "hdiutil").write_text(
+                "#!/usr/bin/env python3\n"
+                "import json, pathlib, sys\n"
+                f"calls, plan = pathlib.Path({str(calls)!r}), pathlib.Path({str(plan)!r})\n"
+                "with calls.open('a') as log:\n"
+                "    log.write(sys.argv[1] + '\\n')\n"
+                "failures = json.loads(plan.read_text())\n"
+                "if failures.get(sys.argv[1]):\n"
+                "    message = failures[sys.argv[1]].pop(0)\n"
+                "    plan.write_text(json.dumps(failures))\n"
+                "    print(message, file=sys.stderr)\n"
+                "    sys.exit(7)\n"
+                "if sys.argv[1] == 'create':\n"
+                "    pathlib.Path(sys.argv[-1]).write_bytes(b'disk image')\n"
+            )
+            for tool in tools.iterdir():
+                tool.chmod(0o755)
+            app = root / "Flectar Mail.app"
+            app.mkdir()
+
+            def run(**failures):
+                calls.write_text("")
+                plan.write_text(json.dumps(failures))
+                result = subprocess.run(
+                    ["bash", str(SCRIPTS / "macos-disk-image.sh"), str(app), str(root / "Mail.dmg")],
+                    env={**os.environ, "PATH": f"{tools}:{os.environ['PATH']}"}, capture_output=True, text=True,
+                )
+                return result, calls.read_text().splitlines()
+
+            again = ["sleep 3"]
+            with self.subTest("in use at first"):
+                result, log = run(create=[busy], verify=[locked, locked])
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(log, ["create", *again, "create", "verify", *again, "verify", *again, "verify"])
+                self.assertIn(busy, result.stderr)
+                self.assertIn(locked, result.stderr)
+                self.assertEqual(result.stderr.count("Trying hdiutil create again"), 1)
+                self.assertEqual(result.stderr.count("Trying hdiutil verify again"), 2)
+            for command, message, before in (("create", busy, []), ("verify", locked, ["create"])):
+                with self.subTest("in use for good", command=command):
+                    result, log = run(**{command: [message] * 50})
+                    self.assertEqual(result.returncode, 7)
+                    self.assertEqual(log, [*before, *[command, *again] * 9, command])
+            # Another error ends it at once, also after a wait.
+            for command, message, error, before in (
+                ("create", busy, full, []), ("verify", locked, broken, ["create"]),
+            ):
+                with self.subTest("another error", command=command):
+                    result, log = run(**{command: [error]})
+                    self.assertEqual((result.returncode, log), (7, [*before, command]))
+                    self.assertNotIn("again", result.stderr)
+                    result, log = run(**{command: [message, error]})
+                    self.assertEqual((result.returncode, log), (7, [*before, command, *again, command]))
+                    self.assertIn(error, result.stderr)
+
+    def test_macos_notarization_waits_for_apple(self):
+        # Run the real script with stand-ins for the Mac's tools and for the
+        # scripts it calls. FAKE_ANSWERS plans what a tool prints and how it
+        # exits, call by call; after that, and without a plan, all goes well.
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            scripts = root / "scripts"
+            tools = root / "bin"
+            scripts.mkdir()
+            tools.mkdir()
+            calls = root / "calls"
+            answers = root / "answers.json"
+            shutil.copyfile(SCRIPTS / "sign-macos-release.sh", scripts / "sign-macos-release.sh")
+            (scripts / "macos-signing-keychain.sh").write_text('if [[ "$1" == import ]]; then echo "ABC TEAM123456"; fi\n')
+            (scripts / "sign-macos-app.sh").write_text("")
+            (scripts / "check-macos-app-zip.py").write_text("")
+            (scripts / "macos-disk-image.sh").write_text('echo image > "$2"\n')
+            (tools / "ditto").write_text(
+                '#!/usr/bin/env bash\n'
+                'if [[ "$1" == -c ]]; then echo zip > "${@: -1}"; else mkdir -p "${@: -1}/Flectar Mail.app"; fi\n'
+            )
+            (tools / "codesign").write_text("#!/usr/bin/env bash\n")
+            (tools / "sleep").write_text(f'#!/usr/bin/env bash\necho "sleep $*" >> {str(calls)!r}\n')
+            (tools / "xcrun").write_text(
+                "#!/usr/bin/env python3\n"
+                "import json, pathlib, sys\n"
+                f"calls, answers = pathlib.Path({str(calls)!r}), pathlib.Path({str(answers)!r})\n"
+                "action, subject = sys.argv[2:4]\n"
+                "if action == 'log':\n"
+                "    pathlib.Path(sys.argv[-1]).write_text('{}')\n"
+                "if action in ('submit', 'wait', 'staple'):\n"
+                "    with calls.open('a') as log:\n"
+                "        log.write(f'{action} {pathlib.Path(subject).name}\\n')\n"
+                "    if action == 'wait':\n"
+                "        assert sys.argv[sys.argv.index('--timeout') + 1].endswith('s')\n"
+                "    plan = json.loads(answers.read_text())\n"
+                "    done = {'submit': {'id': 'id-' + pathlib.Path(subject).suffix[1:]}, 'wait': {'status': 'Accepted'}}\n"
+                "    output, code = plan[action].pop(0) if plan.get(action) else (json.dumps(done.get(action, '')), 0)\n"
+                "    answers.write_text(json.dumps(plan))\n"
+                "    print(output)\n"
+                "    sys.exit(code)\n"
+            )
+            (tools / "spctl").write_text(
+                "#!/usr/bin/env bash\n"
+                'if [[ -n "${FAKE_REFUSAL:-}" ]]; then echo "$FAKE_REFUSAL" >&2; exit 3; fi\n'
+                'echo "accepted source=Notarized Developer ID" >&2\n'
+            )
+            for tool in tools.iterdir():
+                tool.chmod(0o755)
+
+            def run(refusal="", **plan):
+                calls.write_text("")
+                answers.write_text(json.dumps(plan))
+                result = subprocess.run(
+                    ["bash", str(scripts / "sign-macos-release.sh"), "app.zip", str(root / "out"), "arm64"],
+                    env={
+                        **os.environ, "PATH": f"{tools}:{os.environ['PATH']}", "FAKE_REFUSAL": refusal,
+                        "FLECTAR_MACOS_THROWAWAY_IDENTITY": "", "FLECTAR_MACOS_TEAM_ID": "TEAM123456",
+                        "FLECTAR_MACOS_NOTARY_KEY_ID": "key", "FLECTAR_MACOS_NOTARY_ISSUER_ID": "issuer",
+                        "FLECTAR_MACOS_NOTARY_KEY_BASE64": "a2V5",
+                    },
+                    capture_output=True, text=True,
+                )
+                return result, calls.read_text().splitlines()
+
+            first = ["submit notarize.zip", "wait id-zip"]
+            second = ["submit flectar-mail-macos-arm64.dmg", "wait id-dmg"]
+            image = "staple flectar-mail-macos-arm64.dmg"
+            app = "staple Flectar Mail.app"
+            with self.subTest("accepted at once"):
+                result, log = run()
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(log, [*first, app, *second, image])
+            with self.subTest("a late ticket"):
+                result, log = run(staple=[["", 65], ["", 68], ["", 73], ["", 0], ["", 65]])
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(log, [
+                    *first, app, "sleep 15", app, "sleep 30", app, "sleep 60", app,
+                    *second, image, "sleep 15", image,
+                ])
+                self.assertEqual(result.stderr.count("Could not staple"), 4)
+            with self.subTest("a ticket that never comes"):
+                result, log = run(staple=[["", 65]] * 20)
+                self.assertEqual(result.returncode, 65)
+                self.assertEqual(log, [
+                    *first, app, *(line for wait in (15, 30, 60, 120, 240) for line in (f"sleep {wait}", app)),
+                ])
+                self.assertIn("its ticket could not be stapled", result.stderr)
+            with self.subTest("a dropped connection"):
+                result, log = run(wait=[["", 1], ["", 1]])
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(log, [
+                    *first, "sleep 30", "wait id-zip", "sleep 30", "wait id-zip", app, *second, image,
+                ])
+            with self.subTest("a connection that stays down"):
+                result, log = run(wait=[["", 1]] * 50)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(log, [*first, *["sleep 30", "wait id-zip"] * 9])
+                self.assertIn("Apple goes on with submission id-zip", result.stderr)
+            for answer in (["", 124], ['{"status": "In Progress"}', 0]):
+                with self.subTest("a submission Apple holds", answer=answer):
+                    result, log = run(wait=[answer])
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertEqual(log, first)
+                    self.assertIn("Apple has not finished with submission id-zip", result.stderr)
+                    self.assertNotIn("failed:", result.stderr)
+            with self.subTest("invalid"):
+                result, log = run(wait=[['{"status": "Invalid"}', 0]])
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(log, first)
+                self.assertIn("Submission id-zip: Invalid", result.stdout)
+                self.assertIn("Notarization of notarize.zip failed", result.stderr)
+            with self.subTest("a refused upload"):
+                result, log = run(submit=[["", 69]])
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(log, first[:1])
+                self.assertIn("Could not submit notarize.zip", result.stderr)
+            with self.subTest("refused by Gatekeeper"):
+                result, log = run(refusal="rejected source=Unnotarized Developer ID")
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("rejected source=Unnotarized Developer ID", result.stdout)
+                self.assertIn("Gatekeeper does not accept", result.stderr)
 
     def test_macos_app_quarantines_the_files_it_creates(self):
         # Gatekeeper only checks files that carry the quarantine attribute, so
@@ -1680,15 +2040,52 @@ for name in ("FlectarMail", "Frameworks/PDFium.framework/PDFium"):
 
     def test_notes_distinguish_android_preview(self):
         for version in ("0.1.0-beta.1", "0.1.0"):
-            self.assertIn("previews and stable releases share one signing", release_assets.release_notes(version))
-        self.assertIn("does not receive Flathub updates", release_assets.release_notes("0.1.0-beta.1"))
-        self.assertIn("build-provenance attestations", release_assets.release_notes("0.1.0-beta.1"))
-        self.assertIn("Apple silicon and Intel", release_assets.release_notes("0.1.0-beta.1"))
-        self.assertIn("Linux and Windows on x64 and arm64", release_assets.release_notes("0.1.0-beta.1"))
-        self.assertIn("-linux-arm64.rpm", release_assets.release_notes("0.1.0-beta.1"))
-        self.assertIn("sudo apt install ./flectar-mail-0.1.0-beta.1-linux-x64.deb", release_assets.release_notes("0.1.0-beta.1"))
-        self.assertIn("Sideload it with AltStore", release_assets.release_notes("0.1.0-beta.1"))
-        self.assertIn(ios_release.source_address("flectar/mail"), release_assets.release_notes("0.1.0-beta.1"))
+            self.assertIn("previews and stable releases share one signing", release_assets.release_notes(version, "ad-hoc"))
+        self.assertIn("does not receive Flathub updates", release_assets.release_notes("0.1.0-beta.1", "ad-hoc"))
+        self.assertIn("build-provenance attestations", release_assets.release_notes("0.1.0-beta.1", "ad-hoc"))
+        self.assertIn("Apple silicon and Intel", release_assets.release_notes("0.1.0-beta.1", "ad-hoc"))
+        self.assertIn("Linux and Windows on x64 and arm64", release_assets.release_notes("0.1.0-beta.1", "ad-hoc"))
+        self.assertIn("-linux-arm64.rpm", release_assets.release_notes("0.1.0-beta.1", "ad-hoc"))
+        self.assertIn("sudo apt install ./flectar-mail-0.1.0-beta.1-linux-x64.deb", release_assets.release_notes("0.1.0-beta.1", "ad-hoc"))
+        self.assertIn("Sideload it with AltStore", release_assets.release_notes("0.1.0-beta.1", "ad-hoc"))
+        self.assertIn(ios_release.source_address("flectar/mail"), release_assets.release_notes("0.1.0-beta.1", "ad-hoc"))
+
+    def test_notes_say_how_macos_downloads_are_signed(self):
+        adhoc = release_assets.release_notes("0.1.0-beta.1", "ad-hoc")
+        self.assertIn("macOS downloads are ad-hoc signed, not Developer ID signed or notarized", adhoc)
+        notarized = release_assets.release_notes("0.1.0-beta.1", "developer-id")
+        self.assertIn("macOS downloads are signed with a Developer ID and notarized by Apple", notarized)
+        self.assertNotIn("ad-hoc", notarized)
+        for notes in (adhoc, notarized):
+            self.assertIn("macOS requires version 14 or later", notes)
+        with self.assertRaises(ValueError):
+            release_assets.release_notes("0.1.0-beta.1", "throwaway")
+
+    def test_macos_signing_comes_from_both_builds(self):
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory)
+            for architecture in ("arm64", "x64"):
+                (source / f"flectar-mail-macos-{architecture}").mkdir()
+
+            def sign(arm64, x64):
+                for architecture, value in (("arm64", arm64), ("x64", x64)):
+                    path = source / f"flectar-mail-macos-{architecture}/macos-signing.txt"
+                    if value is None:
+                        path.unlink(missing_ok=True)
+                    else:
+                        path.write_text(value + "\n")
+
+            sign("ad-hoc", "ad-hoc")
+            self.assertEqual(release_assets.macos_signing(source), "ad-hoc")
+            sign("developer-id", "developer-id")
+            self.assertEqual(release_assets.macos_signing(source), "developer-id")
+            # One notarized build and one ad-hoc build can't share one note,
+            # and a CI test signing or a missing record never ships.
+            for arm64, x64 in (("developer-id", "ad-hoc"), ("throwaway", "throwaway"), ("ad-hoc", None)):
+                with self.subTest(arm64=arm64, x64=x64):
+                    sign(arm64, x64)
+                    with self.assertRaises(ValueError):
+                        release_assets.macos_signing(source)
 
     def test_metadata_rejects_stale_android_lockfile(self):
         with tempfile.TemporaryDirectory() as directory:
