@@ -341,7 +341,6 @@ pub fn has_due_sends(conn: &Connection, account_id: i64, now: i64) -> Result<boo
     )?)
 }
 
-/// Earliest future not_before across pending actions (for the scheduler).
 /// Due CalDAV write actions (the calendar task's slice of the queue).
 pub fn due_calendar(
     conn: &Connection,
@@ -406,18 +405,6 @@ pub fn untried(conn: &Connection, ids: &[i64]) -> Result<usize> {
         }
     }
     Ok(untried)
-}
-
-pub fn next_due_at(conn: &Connection) -> Result<Option<i64>> {
-    Ok(conn
-        .query_row(
-            "SELECT MIN(not_before) FROM pending_actions
-             WHERE state = 'pending' AND not_before IS NOT NULL AND not_before < ?1",
-            params![HELD],
-            |r| r.get::<_, Option<i64>>(0),
-        )
-        .optional()?
-        .flatten())
 }
 
 /// Drafts waiting to be sent at a time the user chose, soonest first.
@@ -549,17 +536,15 @@ pub fn due_between(conn: &Connection, after: i64, until: i64) -> Result<bool> {
     )?)
 }
 
-pub fn next_mail_due_at(conn: &Connection) -> Result<Option<i64>> {
-    Ok(conn
-        .query_row(
-            "SELECT MIN(not_before) FROM pending_actions
-             WHERE state = 'pending' AND not_before IS NOT NULL AND not_before < ?1
-               AND kind NOT LIKE 'cal!_%' ESCAPE '!'",
-            params![HELD],
-            |r| r.get::<_, Option<i64>>(0),
-        )
-        .optional()?
-        .flatten())
+/// When the next timed action after `now` comes due. One that is [`HELD`]
+/// never does.
+pub fn next_due_after(conn: &Connection, now: i64) -> Result<Option<i64>> {
+    Ok(conn.query_row(
+        "SELECT MIN(not_before) FROM pending_actions
+         WHERE state = 'pending' AND not_before > ?1 AND not_before < ?2",
+        params![now, HELD],
+        |row| row.get(0),
+    )?)
 }
 
 pub fn next_send_due_at(conn: &Connection, account_id: i64) -> Result<Option<i64>> {

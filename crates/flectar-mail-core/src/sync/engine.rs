@@ -760,7 +760,7 @@ pub fn spawn_local(ctx: SyncCtx, account_id: i64) -> AccountHandle {
 
 /// Durable per-account SMTP dispatcher. It checks the database on startup and
 /// owns its own due-time timer, so delivery does not depend on a best-effort
-/// channel notification or the five-second global scheduler tick.
+/// channel notification or the global scheduler.
 async fn run_send_dispatcher(
     ctx: SyncCtx,
     config: AccountConfig,
@@ -775,7 +775,7 @@ async fn run_send_dispatcher(
                 if result.processed != 0 {
                     // A successful submission enqueues durable Sent filing.
                     // Wake the IMAP actor immediately instead of waiting for
-                    // the global scheduler's next tick.
+                    // the global scheduler's next look.
                     let _ = action_tx.try_send(SyncCmd::RunActions);
                 }
                 if result.due_remaining {

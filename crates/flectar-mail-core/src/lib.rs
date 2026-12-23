@@ -1891,6 +1891,7 @@ impl Core {
             core.bus.clone(),
             core.handles.clone(),
             core.cal_tasks.clone(),
+            foreground::watch(),
             scheduler_has_existing_work,
         );
 
@@ -10401,12 +10402,11 @@ impl Core {
             });
         }
 
-        // Fire exactly when the send comes due instead of waiting for the
-        // scheduler's next tick (up to TICK_SECS of extra slop, which made even
-        // an immediate send feel sluggish). The scheduler still covers restarts
-        // and any timer this task misses. Only armed for near-term sends; far
-        // future "send later" relies on the scheduler so we don't hold a task
-        // sleeping for hours.
+        // Fire exactly when the send comes due. The scheduler hears of it up to
+        // 5 seconds later, which made even an immediate send feel sluggish. It
+        // still covers restarts and any timer this task misses. Only armed for
+        // near-term sends; far future "send later" relies on the scheduler so
+        // we don't hold a task sleeping for hours.
         if server_hold {
             self.nudge(Some(account_id), || SyncCmd::RunActions).await;
         }

@@ -413,7 +413,7 @@ mod tests {
         conn.execute("DELETE FROM messages WHERE thread_id = 7", [])
             .unwrap();
         check(&conn, 6000).unwrap();
-        assert!(!any_due(&conn).unwrap(), "nothing checks it every tick");
+        assert!(!any_due(&conn).unwrap(), "nothing is left to check");
     }
 
     #[test]
