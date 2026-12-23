@@ -2554,14 +2554,8 @@ fn issue_1490_body_overflow_goes_to_the_viewport() {
 }
 
 #[test]
-fn issue_1490_body_keeps_its_overflow_when_the_root_has_one() {
-    // The root's own `overflow` goes to the viewport, and the body clips to
-    // its one viewport of height.
-    assert_eq!(
-        red_rows_below(&body_with_red("overflow:hidden", "overflow:hidden"), 1000),
-        0
-    );
-    // So does a body with paint containment, whose overflow stays its own.
+fn issue_1490_body_keeps_its_overflow_when_contained() {
+    // A body with paint containment clips to its one viewport of height.
     assert_eq!(
         red_rows_below(&body_with_red("", "overflow:hidden;contain:paint"), 1000),
         0
@@ -2618,5 +2612,14 @@ fn issue_1490_a_body_that_clips_nothing_reads_like_one_without_overflow() {
                 assert_eq!(hit.as_deref(), Some("https://example.com/below"));
             }
         }
+    }
+}
+
+#[test]
+fn a_root_with_overflow_does_not_leave_the_body_cut_off() {
+    // The body would scroll by itself, which nothing in the reader does.
+    for overflow in ["overflow-x:hidden", "overflow:auto", "overflow:hidden"] {
+        let painted = red_rows_below(&body_with_red(overflow, overflow), 1000);
+        assert!(painted >= 1600, "{overflow}: only {painted} red rows");
     }
 }
