@@ -63,6 +63,7 @@ mod prefetch;
 pub mod queue;
 mod read_receipts;
 pub mod remote_images;
+pub mod repeated_text;
 pub mod reply_to_line;
 pub mod route;
 pub mod rules;

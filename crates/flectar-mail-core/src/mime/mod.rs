@@ -5825,6 +5825,51 @@ const PREFIX_WORDS: [&str; 29] = [
     "轉寄",       // Chinese forward, in traditional characters
 ];
 
+/// Those of [`PREFIX_WORDS`] that a forward's subject starts with. "vs" is a
+/// reply in Finnish too.
+const FORWARD_WORDS: [&str; 15] = [
+    "fwd",
+    "fw",
+    "wg",
+    "vs",
+    "vb",
+    "videresend",
+    "vl",
+    "rv",
+    "tr",
+    "enc",
+    "pd",
+    "redir.",
+    "ilt",
+    "转发",
+    "轉寄",
+];
+
+/// Whether a subject says that its message forwards another: the first
+/// prefix after any tags is a forward's, as in "[team] Fwd: Re: Lunch", or
+/// it ends with "(fwd)".
+pub(crate) fn is_forward_subject(subject: &str) -> bool {
+    let mut subject = subject.trim();
+    if strip_suffix_ignore_case(subject, "(fwd)").is_some()
+        || strip_prefix_ignore_case(subject, "[fwd:").is_some()
+    {
+        return true;
+    }
+    while let Some(rest) = strip_tag(subject) {
+        subject = rest;
+    }
+    let prefixed = |rest: &str| {
+        let rest = rest.trim_start();
+        strip_tag(rest).unwrap_or(rest).starts_with(PREFIX_COLONS)
+    };
+    subject
+        .strip_prefix('I')
+        .is_some_and(|rest| rest.starts_with(PREFIX_COLONS))
+        || FORWARD_WORDS
+            .into_iter()
+            .any(|word| strip_word(subject, word).is_some_and(prefixed))
+}
+
 /// The Italian reply and forward prefixes. Being a single letter, each
 /// counts only as mail apps write it, in upper case with the colon right
 /// after, as it could start a real subject otherwise.
@@ -6151,6 +6196,34 @@ mod tests {
         );
         assert_eq!(subject_without_markers("[Announce]"), "[Announce]");
         assert_eq!(subject_without_markers("Re:"), "");
+    }
+
+    #[test]
+    fn a_forward_is_known_by_the_first_prefix_of_its_subject() {
+        for subject in [
+            "Fwd: Lunch",
+            "FW: Lunch",
+            "[team] fwd: Re: Lunch",
+            "WG: Mittag",
+            "TR : Déjeuner",
+            "I: Pranzo",
+            "İLT: Öğle",
+            "转发：午饭",
+            "[Fwd: Lunch]",
+            "Lunch (fwd)",
+        ] {
+            assert!(super::is_forward_subject(subject), "{subject}");
+        }
+        for subject in [
+            "Lunch",
+            "Re: Fwd: Lunch",
+            "Forward: march",
+            "I think: yes",
+            "Trip: x",
+            "",
+        ] {
+            assert!(!super::is_forward_subject(subject), "{subject}");
+        }
     }
 
     #[test]
