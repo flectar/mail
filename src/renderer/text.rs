@@ -216,7 +216,14 @@ pub(super) fn move_cursor(
         NamedKey::ArrowLeft if word => cursor.previous_visual_word(layout),
         NamedKey::ArrowRight if word => cursor.next_visual_word(layout),
         NamedKey::ArrowLeft | NamedKey::ArrowRight => {
-            horizontal(text, cursor, key == NamedKey::ArrowLeft).unwrap_or(cursor)
+            let step = |from| horizontal(text, from, key == NamedKey::ArrowLeft);
+            // The end of a wrapped line and the start of the next are one
+            // place in the text, which takes no press of its own.
+            match step(cursor) {
+                Some(next) if next.index() == cursor.index() => step(next),
+                next => next,
+            }
+            .unwrap_or(cursor)
         }
         NamedKey::ArrowUp => selection.previous_line(layout, false).focus(),
         NamedKey::ArrowDown => selection.next_line(layout, false).focus(),

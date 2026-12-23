@@ -1358,7 +1358,7 @@ fn whole_paragraph_handles_touch_the_letters_inside_the_isolate() {
 }
 
 #[test]
-fn arrow_keys_distinguish_the_two_sides_of_an_rtl_line_wrap() {
+fn arrow_keys_take_one_press_for_each_letter_across_a_line_wrap() {
     let doc = document(
         "<div id=p dir=rtl style='width:65px;font:22px/32px sans-serif'>\
          אבגד אבגד אבגד אבגד</div>",
@@ -1372,14 +1372,20 @@ fn arrow_keys_distinguish_the_two_sides_of_an_rtl_line_wrap() {
         let (_, cursor) = text::move_cursor(&doc, &[p], (p, at), affinity, key, false).unwrap();
         (cursor.index(), cursor.affinity())
     };
-    assert_eq!(
-        step(wrap, Affinity::Upstream, NamedKey::ArrowLeft),
-        (wrap, Affinity::Downstream),
-    );
-    assert_eq!(
-        step(wrap, Affinity::Downstream, NamedKey::ArrowRight),
-        (wrap, Affinity::Upstream),
-    );
+    let letters: Vec<usize> = inline.text.char_indices().map(|(at, _)| at).collect();
+    let across = letters.iter().position(|&at| at == wrap).unwrap();
+    for side in [Affinity::Upstream, Affinity::Downstream] {
+        assert_eq!(step(wrap, side, NamedKey::ArrowLeft).0, letters[across + 1]);
+        assert_eq!(
+            step(wrap, side, NamedKey::ArrowRight).0,
+            letters[across - 1]
+        );
+    }
+    let mut at = (0, Affinity::Downstream);
+    for &letter in &letters[1..] {
+        at = step(at.0, at.1, NamedKey::ArrowLeft);
+        assert_eq!(at.0, letter);
+    }
     let down = step(0, Affinity::Downstream, NamedKey::ArrowDown);
     assert!(layout.get(1).unwrap().text_range().contains(&down.0));
     let up = step(down.0, down.1, NamedKey::ArrowUp);
