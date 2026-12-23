@@ -2,7 +2,7 @@ import { VerticalBox } from "std-widgets.slint";
 import { Button } from "components/button.slint";
 import { LineEdit, ToolbarIconButton } from "components/controls.slint";
 import { SettingsSelectRow, SettingsSwitchRow } from "components/settings-components.slint";
-import { LayoutMetrics, SettingsMetrics } from "design-system.slint";
+import { LayoutMetrics, SettingsMetrics, UiDirection } from "design-system.slint";
 import { TypeScale } from "typography.slint";
 import { Ai } from "ai.slint";
 import { PopupMenu } from "components/popup-menu.slint";
@@ -106,10 +106,10 @@ export component TranslationBar {
     private property <bool> has-button: Translation.state != "translating";
     private property <bool> has-menu: Translation.state == "offer" || Translation.state == "shown";
     private property <length> buttons-width: (root.has-button ? action.width : 0px) + (root.has-menu ? 8px + more-area.width : 0px);
-    private property <length> text-left: LayoutMetrics.icon-size + 8px;
+    private property <length> text-inset: LayoutMetrics.icon-size + 8px;
     // One line with the buttons beside it where it fits; otherwise the text
     // wraps and the buttons go under it.
-    private property <bool> inline: label-probe.preferred-width <= root.width - root.text-left - root.buttons-width - 8px;
+    private property <bool> inline: label-probe.preferred-width <= root.width - root.text-inset - root.buttons-width - 8px;
 
     accessible-role: groupbox;
     accessible-label: root.message;
@@ -124,7 +124,7 @@ export component TranslationBar {
     }
 
     Image {
-        x: 0px;
+        x: UiDirection.start-x(parent.width, self.width, 0px);
         y: root.inline ? (parent.height - self.height) / 2 : 4px + (min(label.preferred-height, 20px) - self.height) / 2;
         width: LayoutMetrics.icon-size;
         height: LayoutMetrics.icon-size;
@@ -135,21 +135,22 @@ export component TranslationBar {
     }
 
     label := Text {
-        x: root.text-left;
+        x: UiDirection.start-x(parent.width, self.width, root.text-inset);
         y: root.inline ? 0px : 4px;
-        width: root.inline ? parent.width - self.x - root.buttons-width - 8px : parent.width - self.x;
+        width: root.inline ? parent.width - root.text-inset - root.buttons-width - 8px : parent.width - root.text-inset;
         height: root.inline ? parent.height : self.preferred-height;
         text: root.message;
         color: root.text-color;
         font-size: TypeScale.body;
         vertical-alignment: root.inline ? center : top;
+        horizontal-alignment: UiDirection.start-alignment;
         wrap: root.inline ? no-wrap : word-wrap;
         overflow: elide;
     }
 
     action := Button {
         visible: root.has-button;
-        x: root.inline ? parent.width - root.buttons-width : root.text-left;
+        x: UiDirection.start-x(parent.width, self.width, root.inline ? parent.width - root.buttons-width : root.text-inset);
         y: root.inline ? (parent.height - self.height) / 2 : label.y + max(LayoutMetrics.icon-size, label.height) + 8px;
         width: max(96px, self.content-width);
         height: root.button-height;
@@ -171,7 +172,7 @@ export component TranslationBar {
 
     more-area := Rectangle {
         visible: root.has-menu;
-        x: action.x + action.width + 8px;
+        x: UiDirection.start-x(parent.width, self.width, root.inline ? parent.width - self.width : root.text-inset + action.width + 8px);
         y: action.y;
         width: root.button-height;
         height: root.button-height;
@@ -224,6 +225,7 @@ component Field inherits VerticalLayout {
     callback edited();
     spacing: 4px;
     Text {
+        horizontal-alignment: UiDirection.start-alignment;
         text: root.label;
         color: root.label-color;
         font-size: TypeScale.caption;
@@ -247,6 +249,7 @@ component LanguageList inherits VerticalLayout {
     in property <color> text-color;
     spacing: 6px;
     Text {
+        horizontal-alignment: UiDirection.start-alignment;
         text: root.heading;
         color: root.heading-color;
         font-weight: 600;
@@ -255,12 +258,14 @@ component LanguageList inherits VerticalLayout {
     for language in root.languages : HorizontalLayout {
         spacing: 12px;
         Text {
+            horizontal-alignment: UiDirection.start-alignment;
             text: language.name;
             color: root.text-color;
             vertical-alignment: center;
             overflow: elide;
         }
         Button {
+            layout-order: UiDirection.order(1);
             width: max(80px, self.content-width);
             text: @tr("Remove");
             accessible-label: @tr("Remove {}", language.name);
@@ -297,6 +302,7 @@ export component TranslationPage inherits VerticalLayout {
     spacing: 14px;
 
     Text {
+        horizontal-alignment: UiDirection.start-alignment;
         text: @tr("Translate messages in other languages with a service you choose. Nothing is sent until you translate a message, or ask for a language to be translated always.");
         color: root.secondary-text;
         font-size: TypeScale.secondary;
@@ -314,7 +320,7 @@ export component TranslationPage inherits VerticalLayout {
             padding-left: 20px;
             spacing: 8px;
 
-            Text { text: @tr("Service"); color: root.heading; font-size: TypeScale.subtitle; font-weight: 700; wrap: word-wrap; }
+            Text { horizontal-alignment: UiDirection.start-alignment; text: @tr("Service"); color: root.heading; font-size: TypeScale.subtitle; font-weight: 700; wrap: word-wrap; }
             SettingsSelectRow {
                 compact: root.compact;
                 title: @tr("Translate with");
@@ -346,13 +352,15 @@ export component TranslationPage inherits VerticalLayout {
             if Translation.service-index == 3 : HorizontalLayout {
                 spacing: 12px;
                 Text {
-                    text: Ai.ready ? @tr("Translates with {} on {}.", Ai.model, Ai.url)
+                    horizontal-alignment: UiDirection.start-alignment;
+                    text: Ai.ready ? @tr("Translates with {} on {}.", UiDirection.inline-value(Ai.model), UiDirection.inline-address(Ai.url))
                         : @tr("Set up an AI server to translate with a model.");
                     color: root.body-text;
                     vertical-alignment: center;
                     wrap: word-wrap;
                 }
                 Button {
+                    layout-order: UiDirection.order(1);
                     width: max(96px, self.content-width);
                     text: @tr("AI settings");
                     clicked => { root.open-ai(); }
@@ -361,12 +369,14 @@ export component TranslationPage inherits VerticalLayout {
             if Translation.service-index > 0 && Translation.service-index < 3 && Translation.key-saved : HorizontalLayout {
                 spacing: 12px;
                 Text {
+                    horizontal-alignment: UiDirection.start-alignment;
                     text: @tr("A key is saved.");
                     color: root.body-text;
                     vertical-alignment: center;
                     wrap: word-wrap;
                 }
                 Button {
+                    layout-order: UiDirection.order(1);
                     width: max(80px, self.content-width);
                     text: @tr("Remove key");
                     clicked => { Translation.remove-key(); }
@@ -382,7 +392,7 @@ export component TranslationPage inherits VerticalLayout {
             }
             if Translation.service-index > 0 && Translation.service-index < 3 : HorizontalLayout {
                 spacing: 12px;
-                alignment: start;
+                alignment: UiDirection.row-start;
                 Button {
                     width: max(96px, self.content-width);
                     primary: true;
@@ -397,6 +407,8 @@ export component TranslationPage inherits VerticalLayout {
                     }
                 }
                 Text {
+                    layout-order: UiDirection.order(1);
+                    horizontal-alignment: UiDirection.start-alignment;
                     text: Translation.settings-state == "saving" ? @tr("Checking the service…")
                         : Translation.settings-state == "ready" && !root.service-changed ? @tr("The service is ready.")
                         : "";
@@ -407,6 +419,7 @@ export component TranslationPage inherits VerticalLayout {
                 }
             }
             if Translation.settings-state == "failed" : Text {
+                horizontal-alignment: UiDirection.start-alignment;
                 text: TranslationWords.failure(Translation.settings-failure, Translation.settings-detail, "", true);
                 color: root.error-color;
                 font-size: TypeScale.caption;
@@ -426,7 +439,7 @@ export component TranslationPage inherits VerticalLayout {
             padding-left: 20px;
             spacing: 8px;
 
-            Text { text: @tr("Messages"); color: root.heading; font-size: TypeScale.subtitle; font-weight: 700; wrap: word-wrap; }
+            Text { horizontal-alignment: UiDirection.start-alignment; text: @tr("Messages"); color: root.heading; font-size: TypeScale.subtitle; font-weight: 700; wrap: word-wrap; }
             SettingsSelectRow {
                 compact: root.compact;
                 title: @tr("Translate into");

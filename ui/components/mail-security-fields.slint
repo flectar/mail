@@ -4,9 +4,9 @@ import { Button } from "button.slint";
 import { Switch, TextEdit } from "controls.slint";
 import { FocusVisibleScope } from "focus-visible-scope.slint";
 import { FormField } from "settings-components.slint";
-import { AppTheme, LayoutMetrics } from "../design-system.slint";
+import { AppTheme, LayoutMetrics, UiDirection } from "../design-system.slint";
 import { TypeScale } from "../typography.slint";
-import { Icons } from "../look.slint";
+import { DirectionalIcons, Icons } from "../look.slint";
 
 // Standard server ports. A port follows the chosen protocol or security only
 // while it still holds a standard port, so a custom port is never overwritten.
@@ -52,15 +52,17 @@ export component TrustedCertificateFields inherits VerticalBox {
         padding: 0px;
         spacing: 8px;
         Text {
+            horizontal-alignment: UiDirection.start-alignment;
             text: root.help;
             color: AppTheme.secondary; font-size: TypeScale.caption; wrap: word-wrap; height: self.preferred-height;
         }
         Button { height: LayoutMetrics.medium-control-height; text: @tr("Import certificate file"); label-overflow: elide; enabled: root.enabled; clicked => { root.import-certificate(); } }
         TextEdit { height: 90px; enabled: root.enabled; text <=> root.certificate-pem; }
-        Text { text: @tr("PEM certificate only. Do not paste a private key."); color: AppTheme.secondary; font-size: TypeScale.caption; wrap: word-wrap; height: self.preferred-height; }
+        Text { horizontal-alignment: UiDirection.start-alignment; text: @tr("PEM certificate only. Do not paste a private key."); color: AppTheme.secondary; font-size: TypeScale.caption; wrap: word-wrap; height: self.preferred-height; }
         if root.certificate-pem != "" : Button { height: LayoutMetrics.medium-control-height; text: @tr("Remove certificate"); label-overflow: elide; enabled: root.enabled; clicked => { root.certificate-pem = ""; } }
     }
     if root.certificate-pem != "" && !root.expanded : Text {
+        horizontal-alignment: UiDirection.start-alignment;
         text: @tr("Custom certificate added for this account."); color: AppTheme.secondary; font-size: TypeScale.caption; wrap: word-wrap; height: self.preferred-height;
     }
 }
@@ -117,7 +119,7 @@ export component MailSecurityFields inherits VerticalBox {
         smtp-encryption.current-index = root.security-index(root.smtp-security);
     }
 
-    Text { text: @tr("Connection security"); color: AppTheme.heading; font-size: TypeScale.secondary; font-weight: 600; }
+    Text { horizontal-alignment: UiDirection.start-alignment; text: @tr("Connection security"); color: AppTheme.heading; font-size: TypeScale.secondary; font-weight: 600; }
     HorizontalBox {
         height: 58px;
         min-width: 0px;
@@ -130,8 +132,14 @@ export component MailSecurityFields inherits VerticalBox {
             horizontal-stretch: 1;
             padding: 0px;
             spacing: 4px;
-            Text { text: root.incoming-protocol == "pop3" ? @tr("POP3 encryption") : @tr("IMAP encryption"); color: AppTheme.secondary; font-size: TypeScale.caption; }
+            incoming-encryption-label := Text {
+                horizontal-alignment: UiDirection.start-alignment;
+                text: root.incoming-protocol == "pop3" ? @tr("POP3 encryption") : @tr("IMAP encryption");
+                color: AppTheme.secondary;
+                font-size: TypeScale.caption;
+            }
             incoming-encryption := Select {
+                accessible-label: incoming-encryption-label.text;
                 height: LayoutMetrics.medium-control-height;
                 min-width: 0px;
                 enabled: root.enabled;
@@ -141,6 +149,7 @@ export component MailSecurityFields inherits VerticalBox {
             }
         }
         VerticalBox {
+            layout-order: UiDirection.order(1);
             min-width: 0px;
             preferred-width: 0px;
             horizontal-stretch: 1;
@@ -148,8 +157,14 @@ export component MailSecurityFields inherits VerticalBox {
             spacing: 4px;
             // Kept in the layout, so the IMAP selector stays half wide.
             visible: root.sends-mail;
-            Text { text: @tr("SMTP encryption"); color: AppTheme.secondary; font-size: TypeScale.caption; }
+            smtp-encryption-label := Text {
+                horizontal-alignment: UiDirection.start-alignment;
+                text: @tr("SMTP encryption");
+                color: AppTheme.secondary;
+                font-size: TypeScale.caption;
+            }
             smtp-encryption := Select {
+                accessible-label: smtp-encryption-label.text;
                 height: LayoutMetrics.medium-control-height;
                 min-width: 0px;
                 enabled: root.enabled;
@@ -160,6 +175,7 @@ export component MailSecurityFields inherits VerticalBox {
         }
     }
     if root.incoming-security == "none" || (root.sends-mail && root.smtp-security == "none") : Text {
+        horizontal-alignment: UiDirection.start-alignment;
         text: @tr("Without encryption, anyone on the network can read your password and mail. Use this only with a server on a network you trust.");
         color: AppTheme.destructive; font-size: TypeScale.caption; wrap: word-wrap; height: self.preferred-height;
     }
@@ -220,25 +236,26 @@ export component MailAdvancedFields inherits VerticalBox {
         opacity: root.enabled ? 1 : 0.5;
 
         Image {
-            x: 11px;
+            x: UiDirection.start-x(parent.width, self.width, 11px);
             y: (parent.height - self.height) / 2;
             width: 14px;
             height: 14px;
             source: root.expanded
                 ? Icons.chevron-down
-                : Icons.chevron-right;
+                : DirectionalIcons.disclosure;
             colorize: AppTheme.secondary;
             image-fit: contain;
             accessible-role: none;
         }
         Text {
-            x: 34px;
-            width: parent.width - self.x - 12px;
+            x: UiDirection.start-x(parent.width, self.width, 34px);
+            width: parent.width - 34px - 12px;
             height: parent.height;
             text: @tr("Advanced settings");
             color: AppTheme.heading;
             font-size: TypeScale.secondary;
             font-weight: 500;
+            horizontal-alignment: UiDirection.start-alignment;
             vertical-alignment: center;
             overflow: elide;
         }
@@ -274,6 +291,7 @@ export component MailAdvancedFields inherits VerticalBox {
                 min-width: 0px;
                 spacing: 2px;
                 Text {
+                    horizontal-alignment: UiDirection.start-alignment;
                     text: @tr("Send mail");
                     color: AppTheme.heading;
                     font-size: TypeScale.secondary;
@@ -281,6 +299,7 @@ export component MailAdvancedFields inherits VerticalBox {
                     wrap: word-wrap;
                 }
                 Text {
+                    horizontal-alignment: UiDirection.start-alignment;
                     text: @tr("Turn off for an account that only receives mail. It then needs no SMTP server.");
                     color: AppTheme.secondary;
                     font-size: TypeScale.caption;
@@ -288,6 +307,7 @@ export component MailAdvancedFields inherits VerticalBox {
                 }
             }
             VerticalLayout {
+                layout-order: UiDirection.order(1);
                 alignment: start;
                 Switch {
                     checked <=> root.sends-mail;
@@ -307,8 +327,14 @@ export component MailAdvancedFields inherits VerticalBox {
                 horizontal-stretch: 1;
                 padding: 0px;
                 spacing: 4px;
-                Text { text: root.incoming-protocol == "pop3" ? @tr("POP3 sign-in") : @tr("IMAP sign-in"); color: AppTheme.secondary; font-size: TypeScale.caption; }
+                incoming-login-label := Text {
+                    horizontal-alignment: UiDirection.start-alignment;
+                    text: root.incoming-protocol == "pop3" ? @tr("POP3 sign-in") : @tr("IMAP sign-in");
+                    color: AppTheme.secondary;
+                    font-size: TypeScale.caption;
+                }
                 Select {
+                    accessible-label: incoming-login-label.text;
                     height: LayoutMetrics.medium-control-height;
                     min-width: 0px;
                     enabled: root.enabled;
@@ -320,14 +346,21 @@ export component MailAdvancedFields inherits VerticalBox {
                 }
             }
             VerticalBox {
+                layout-order: UiDirection.order(1);
                 min-width: 0px;
                 preferred-width: 0px;
                 horizontal-stretch: 1;
                 padding: 0px;
                 spacing: 4px;
                 visible: root.sends-mail;
-                Text { text: @tr("SMTP sign-in"); color: AppTheme.secondary; font-size: TypeScale.caption; }
+                smtp-login-label := Text {
+                    horizontal-alignment: UiDirection.start-alignment;
+                    text: @tr("SMTP sign-in");
+                    color: AppTheme.secondary;
+                    font-size: TypeScale.caption;
+                }
                 Select {
+                    accessible-label: smtp-login-label.text;
                     height: LayoutMetrics.medium-control-height;
                     min-width: 0px;
                     enabled: root.enabled;

@@ -1,6 +1,7 @@
 import { HorizontalBox } from "std-widgets.slint";
-import { AppTheme, LayoutMetrics, MotionSettings, RailMetrics, SidebarMetrics, TabStripMetrics } from "../design-system.slint";
+import { AppTheme, LayoutMetrics, MotionSettings, RailMetrics, SidebarMetrics, TabStripMetrics, UiDirection } from "../design-system.slint";
 import { TypeScale } from "../typography.slint";
+import { FileName } from "file-name.slint";
 import { LineEdit, ToolbarIconButton } from "controls.slint";
 import { PopupMenu, PopupMenuEntry } from "popup-menu.slint";
 import { FocusVisibleScope } from "focus-visible-scope.slint";
@@ -20,15 +21,16 @@ export component WorkspaceFrame inherits PageSurface {
     in property <length> available-height;
 
     // A look that shows the destinations itself gives the rail no column.
-    private property <length> base-x: root.compact ? 0px
+    private property <length> rail-width: root.compact ? 0px
         : RailMetrics.in-switcher ? 0px : LayoutMetrics.product-rail-width;
     private property <float> animated-reveal-progress: 0;
     private property <float> reveal-progress: MotionSettings.enabled ? root.animated-reveal-progress : 1;
+    private property <length> reveal-offset: MotionSettings.movement ? (1 - root.reveal-progress) * 14px : 0px;
     private property <bool> reveal-pending: true;
 
-    x: root.base-x + (MotionSettings.movement ? (1 - root.reveal-progress) * 14px : 0px);
+    x: UiDirection.rtl ? -root.reveal-offset : root.rail-width + root.reveal-offset;
     y: 0px;
-    width: max(0px, root.available-width - root.base-x);
+    width: max(0px, root.available-width - root.rail-width);
     height: max(0px, root.available-height - (root.compact && root.reserve-compact-navigation ? LayoutMetrics.compact-navigation-height : 0px));
     // A look's own layer under the strip shows through the frame.
     background: TabStripMetrics.layered ? transparent : AppTheme.page-bg;
@@ -46,7 +48,7 @@ export component WorkspaceFrame inherits PageSurface {
             root.animated-reveal-progress = 1;
         }
     }
-    animate x { duration: 240ms; easing: spring(0); enabled: MotionSettings.movement; }
+    animate reveal-offset { duration: 240ms; easing: spring(0); enabled: MotionSettings.movement; }
     animate height { duration: 220ms; easing: spring(0); enabled: MotionSettings.movement; }
     animate opacity { duration: 180ms; easing: ease-out; enabled: MotionSettings.enabled; }
 
@@ -84,6 +86,7 @@ export component PaneDivider inherits Rectangle {
 // retaining their own mailboxes, calendars, contacts, or settings controls.
 // The look draws the pane they stand on.
 export component WorkspaceSidebarSurface inherits SidebarSurface {
+    in property <bool> on-right: false;
     in property <color> surface-color: AppTheme.sidebar-bg;
     in property <color> divider-color: AppTheme.border;
 
@@ -93,7 +96,7 @@ export component WorkspaceSidebarSurface inherits SidebarSurface {
     @children
 
     PaneDivider {
-        x: parent.width - self.width;
+        x: root.on-right ? 0px : parent.width - self.width;
         height: parent.height;
         // A panel that floats has its own edge.
         divider-color: SidebarMetrics.floating && !root.flat ? transparent : root.divider-color;
@@ -119,6 +122,7 @@ export component CollapsibleWorkspaceSidebar inherits WorkspaceSidebarSurface {
 // workspace owns the requested width so mail, contacts, and files can share a
 // persisted preference while still clamping it to their current geometry.
 export component WorkspacePaneResizeHandle inherits Rectangle {
+    in property <bool> leading-on-right: false;
     in property <length> leading-width: LayoutMetrics.list-pane-width;
     in property <length> minimum-leading-width: LayoutMetrics.list-pane-width;
     in property <length> maximum-leading-width: root.minimum-leading-width;
@@ -133,6 +137,12 @@ export component WorkspacePaneResizeHandle inherits Rectangle {
     private property <length> drag-start-pointer-x: 0px;
     private property <length> last-requested-width: root.leading-width;
     private property <bool> dragging: false;
+
+    // Only physical movement depends on which side owns the width. The
+    // slider's value and increment action always measure the list itself.
+    pure function width-delta(dx: length) -> length {
+        return root.leading-on-right ? -dx : dx;
+    }
 
     function request-width(value: length) {
         let bounded = value.clamp(root.minimum-leading-width, root.effective-maximum);
@@ -189,9 +199,9 @@ export component WorkspacePaneResizeHandle inherits Rectangle {
         key-pressed(event) => {
             let step = event.modifiers.shift ? 40px : LayoutMetrics.pane-resize-keyboard-step;
             if event.text == Key.LeftArrow {
-                root.request-width(root.leading-width - step);
+                root.request-width(root.leading-width - root.width-delta(step));
             } else if event.text == Key.RightArrow {
-                root.request-width(root.leading-width + step);
+                root.request-width(root.leading-width + root.width-delta(step));
             } else if event.text == Key.Home {
                 root.request-width(root.minimum-leading-width);
             } else if event.text == Key.End {
@@ -222,7 +232,7 @@ export component WorkspacePaneResizeHandle inherits Rectangle {
                     root.drag-start-pointer-x = self.absolute-position.x + self.mouse-x;
                 } else if event.kind == PointerEventKind.move && root.dragging {
                     let pointer-x = self.absolute-position.x + self.mouse-x;
-                    root.request-width(root.drag-start-width + pointer-x - root.drag-start-pointer-x);
+                    root.request-width(root.drag-start-width + root.width-delta(pointer-x - root.drag-start-pointer-x));
                 } else if (event.kind == PointerEventKind.up || event.kind == PointerEventKind.cancel)
                         && root.dragging {
                     root.dragging = false;
@@ -253,6 +263,8 @@ export component WorkspaceMiniHeading inherits Text {
 // headers. Feature actions are injected after the title.
 export component WorkspaceTitleRow inherits Rectangle {
     in property <string> title;
+    // When the title is a file stem, keep its extension visible beside it.
+    in property <string> title-extension;
     in property <bool> show-leading: false;
     in property <image> leading-icon;
     in property <string> leading-tooltip: "";
@@ -274,8 +286,8 @@ export component WorkspaceTitleRow inherits Rectangle {
 
     HorizontalBox {
         padding-top: 0px;
-        padding-left: max(root.leading-inset, clearance.leading);
-        padding-right: max(root.horizontal-inset, clearance.trailing);
+        padding-left: max(UiDirection.left-inset(root.leading-inset, root.horizontal-inset), clearance.leading);
+        padding-right: max(UiDirection.right-inset(root.leading-inset, root.horizontal-inset), clearance.trailing);
         padding-bottom: 0px;
         spacing: root.item-spacing;
         cross-axis-alignment: center;
@@ -283,6 +295,7 @@ export component WorkspaceTitleRow inherits Rectangle {
         // Created only when shown: a hidden button would still take the
         // row's spacing and push the title off its content's edge.
         if root.show-leading : ToolbarIconButton {
+            layout-order: UiDirection.order(-2);
             compact: root.height >= LayoutMetrics.touch-target;
             width: self.compact ? LayoutMetrics.touch-target : LayoutMetrics.desktop-icon-button-size;
             icon: root.leading-icon;
@@ -296,14 +309,28 @@ export component WorkspaceTitleRow inherits Rectangle {
             clicked => { root.leading-clicked(); }
         }
 
-        Text {
+        if root.title-extension == "" : Text {
+            layout-order: UiDirection.order(-1);
             horizontal-stretch: 1;
+            horizontal-alignment: UiDirection.start-alignment;
             text: root.title;
             color: AppTheme.title;
             font-size: root.title-font-size;
             font-weight: root.title-weight;
             vertical-alignment: center;
             overflow: elide;
+        }
+        if root.title-extension != "" : FileName {
+            layout-order: UiDirection.order(-1);
+            horizontal-stretch: 1;
+            min-width: 0px;
+            stem: root.title;
+            extension: root.title-extension;
+            color: AppTheme.title;
+            font-size: root.title-font-size;
+            font-weight: root.title-weight;
+            accessible-role: text;
+            accessible-label: UiDirection.ordered-label(UiDirection.inline-value(root.title) + root.title-extension);
         }
 
         @children
@@ -388,6 +415,7 @@ export component WorkspaceSearchToolbar inherits Rectangle {
         cross-axis-alignment: center;
 
         if root.show-leading : ToolbarIconButton {
+            layout-order: UiDirection.order(-2);
             width: LayoutMetrics.desktop-icon-button-size;
             icon: root.leading-icon;
             icon-color: AppTheme.secondary;
@@ -405,7 +433,7 @@ export component WorkspaceSearchToolbar inherits Rectangle {
             }
 
             if root.leading-badge : Rectangle {
-                x: parent.width - self.width - 3px;
+                x: UiDirection.end-x(parent.width, self.width, 3px);
                 y: 3px;
                 width: 10px;
                 height: 10px;
@@ -417,6 +445,7 @@ export component WorkspaceSearchToolbar inherits Rectangle {
         }
 
         search-field := Rectangle {
+            layout-order: UiDirection.order(-1);
             height: LayoutMetrics.medium-control-height;
             horizontal-stretch: 1;
 
@@ -440,7 +469,7 @@ export component WorkspaceSearchToolbar inherits Rectangle {
 
             ToolbarIconButton {
                 // Inside the field, as tall as it.
-                x: parent.width - LayoutMetrics.medium-control-height;
+                x: UiDirection.end-x(parent.width, self.width, 0px);
                 width: LayoutMetrics.medium-control-height;
                 height: LayoutMetrics.medium-control-height;
                 icon: root.filter-active
@@ -514,6 +543,7 @@ export component WorkspaceSearchToolbar inherits Rectangle {
         @children
 
         if root.show-refresh : ToolbarIconButton {
+            layout-order: UiDirection.order(1);
             interactive: root.refresh-enabled;
             icon: Icons.sync;
             icon-color: AppTheme.secondary;
@@ -529,6 +559,7 @@ export component WorkspaceSearchToolbar inherits Rectangle {
         }
 
         if TabsUi.enabled && TabsUi.compact : TabSwitcherButton {
+            layout-order: UiDirection.order(2);
             changed focus-visible => {
                 if self.focus-visible {
                     root.keyboard-entered();

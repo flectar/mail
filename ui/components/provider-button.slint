@@ -1,6 +1,6 @@
 import { Button } from "button.slint";
 import { ActionTooltip, ActionTooltipSource } from "tooltip-bubble.slint";
-import { AppTheme, LayoutMetrics } from "../design-system.slint";
+import { AppTheme, LayoutMetrics, UiDirection } from "../design-system.slint";
 import { AppIcon } from "../app-icon.slint";
 
 // Keep provider marks in their original colors. The shared Button owns
@@ -26,11 +26,12 @@ export component ProviderButton inherits Button {
     tiles := HorizontalLayout {
         width: self.preferred-width;
         height: root.tile-size;
-        x: root.width - LayoutMetrics.button-padding - self.width;
+        x: UiDirection.end-x(root.width, self.width, LayoutMetrics.button-padding);
         y: (root.height - self.height) / 2;
         spacing: 5px;
         opacity: root.enabled ? 1 : 0.5;
-        for mark in root.marks : Rectangle {
+        for mark[mark-index] in root.marks : Rectangle {
+            layout-order: UiDirection.order(mark-index);
             width: root.tile-size;
             height: root.tile-size;
             border-radius: LayoutMetrics.corner-radius;

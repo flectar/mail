@@ -15,6 +15,7 @@ align-right	text.alignright 2019
 archive	archivebox 2019
 archive-filled	archivebox 2019
 arrow-left	arrow.left 2019
+arrow-right	arrow.right 2019
 ban	nosign 2019
 bell	bell 2019
 bell-filled	bell.fill 2019
@@ -145,7 +146,9 @@ search-filled	magnifyingglass 2019
 share	square.and.arrow.up 2019
 shield	shield 2019
 sidebar-collapse	sidebar.left 2019
+sidebar-collapse-right	sidebar.right 2019
 sidebar-expand	sidebar.left 2019
+sidebar-expand-right	sidebar.right 2019
 sign-in	person.badge.key 2021.3
 sliders-filled	slider.horizontal.3 2019
 sparkles	sparkles 2019

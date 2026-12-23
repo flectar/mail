@@ -1,4 +1,4 @@
-import { LayoutMetrics } from "../design-system.slint";
+import { LayoutMetrics, UiDirection } from "../design-system.slint";
 import { TypeScale } from "../typography.slint";
 import { FocusVisibleScope } from "focus-visible-scope.slint";
 import { FocusRing, TabFace, TabTrackFace } from "../look.slint";
@@ -95,11 +95,11 @@ export component Tabs inherits TabTrackFace {
             if event.modifiers.control || event.modifiers.alt || event.modifiers.meta || root.labels.length == 0 {
                 return reject;
             }
-            if event.text == (root.stacked ? Key.UpArrow : Key.LeftArrow) {
+            if event.text == (root.stacked ? Key.UpArrow : UiDirection.previous-key) {
                 root.choose(root.current > 0 ? root.current - 1 : root.labels.length - 1);
                 return accept;
             }
-            if event.text == (root.stacked ? Key.DownArrow : Key.RightArrow) {
+            if event.text == (root.stacked ? Key.DownArrow : UiDirection.next-key) {
                 root.choose(root.current < root.labels.length - 1 ? root.current + 1 : 0);
                 return accept;
             }
@@ -124,6 +124,7 @@ export component Tabs inherits TabTrackFace {
             if !root.stacked : HorizontalLayout {
                 min-height: root.row-height - 2 * root.inset;
                 for label[index] in root.labels : TabTrigger {
+                    layout-order: UiDirection.order(index);
                     text: label;
                     index: index;
                     current: index == root.current;

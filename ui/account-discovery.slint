@@ -1,5 +1,5 @@
 import { CheckBox } from "components/controls.slint";
-import { AppTheme } from "design-system.slint";
+import { AppTheme, UiDirection } from "design-system.slint";
 import { TypeScale } from "typography.slint";
 
 // Server settings looked up from a new account's email address
@@ -29,17 +29,19 @@ export global AccountDiscovery {
 // form makes it only while there's something to say, since a hidden item
 // still takes its space in a layout.
 export component AccountDiscoveryNotice inherits VerticalLayout {
+    private property <string> domain: UiDirection.inline-address(AccountDiscovery.domain);
     in property <bool> enabled: true;
     in property <color> text-color: AppTheme.body;
     spacing: 6px;
 
     Text {
-        text: AccountDiscovery.state == "looking" ? @tr("Looking up the server settings for {}…", AccountDiscovery.domain)
-            : AccountDiscovery.state == "none" ? @tr("No server settings were found for {}. Your provider's help pages list them.", AccountDiscovery.domain)
-            : AccountDiscovery.source == "mail-host" ? @tr("{0}'s mail goes to servers at {1}, so these are {1}'s settings. DNS answers can be forged, so check the server names before connecting.", AccountDiscovery.domain, AccountDiscovery.mail-host)
-            : !AccountDiscovery.trusted ? @tr("These settings for {} came over an unencrypted connection and could have been changed on the way. Check the server names before connecting.", AccountDiscovery.domain)
-            : AccountDiscovery.source == "database" ? @tr("Server settings for {} are filled in from the public provider database. Check them before connecting.", AccountDiscovery.domain)
-            : @tr("Server settings are filled in from {}'s own configuration.", AccountDiscovery.domain);
+        horizontal-alignment: UiDirection.start-alignment;
+        text: AccountDiscovery.state == "looking" ? @tr("Looking up the server settings for {}…", root.domain)
+            : AccountDiscovery.state == "none" ? @tr("No server settings were found for {}. Your provider's help pages list them.", root.domain)
+            : AccountDiscovery.source == "mail-host" ? @tr("{0}'s mail goes to servers at {1}, so these are {1}'s settings. DNS answers can be forged, so check the server names before connecting.", root.domain, UiDirection.inline-address(AccountDiscovery.mail-host))
+            : !AccountDiscovery.trusted ? @tr("These settings for {} came over an unencrypted connection and could have been changed on the way. Check the server names before connecting.", root.domain)
+            : AccountDiscovery.source == "database" ? @tr("Server settings for {} are filled in from the public provider database. Check them before connecting.", root.domain)
+            : @tr("Server settings are filled in from {}'s own configuration.", root.domain);
         color: AccountDiscovery.state == "found" && !AccountDiscovery.trusted ? AppTheme.destructive : root.text-color;
         font-size: TypeScale.caption;
         wrap: word-wrap;
@@ -98,20 +100,22 @@ export global DavLookup {
 
 // What the lookup found, under a CalDAV or CardDAV dialog's server address.
 export component DavLookupNotice inherits VerticalLayout {
+    private property <string> domain: UiDirection.inline-address(DavLookup.domain);
     in property <bool> enabled: true;
     in property <color> text-color: AppTheme.body;
     spacing: 6px;
 
     Text {
-        text: DavLookup.state == "looking" ? (DavLookup.service == "calendar" ? @tr("Looking up the calendar server for {}…", DavLookup.domain) : @tr("Looking up the contacts server for {}…", DavLookup.domain))
-            : DavLookup.state == "none" ? (DavLookup.service == "calendar" ? @tr("No calendar server was found for {}. Your provider's help pages give its address.", DavLookup.domain) : @tr("No contacts server was found for {}. Your provider's help pages give its address.", DavLookup.domain))
-            : DavLookup.source == "mail-host" ? @tr("{0}'s mail goes to servers at {1}, so this is {1}'s server. DNS answers can be forged, so check the address before connecting.", DavLookup.domain, DavLookup.host)
-            : DavLookup.source == "dns" && !DavLookup.trusted ? @tr("{0}'s DNS records point to a server at {1}. DNS answers can be forged, so check the address before connecting.", DavLookup.domain, DavLookup.host)
-            : !DavLookup.trusted ? @tr("This server address for {} came over an unencrypted connection and could have been changed on the way. Check it before connecting.", DavLookup.domain)
-            : DavLookup.source == "database" ? @tr("The server address for {} is filled in from the public provider database. Check it before connecting.", DavLookup.domain)
-            : DavLookup.source == "dns" ? @tr("The server address is filled in from {}'s DNS records.", DavLookup.domain)
-            : DavLookup.source == "website" ? @tr("The server address is filled in from {}'s website.", DavLookup.domain)
-            : @tr("The server address is filled in from {}'s own configuration.", DavLookup.domain);
+        horizontal-alignment: UiDirection.start-alignment;
+        text: DavLookup.state == "looking" ? (DavLookup.service == "calendar" ? @tr("Looking up the calendar server for {}…", root.domain) : @tr("Looking up the contacts server for {}…", root.domain))
+            : DavLookup.state == "none" ? (DavLookup.service == "calendar" ? @tr("No calendar server was found for {}. Your provider's help pages give its address.", root.domain) : @tr("No contacts server was found for {}. Your provider's help pages give its address.", root.domain))
+            : DavLookup.source == "mail-host" ? @tr("{0}'s mail goes to servers at {1}, so this is {1}'s server. DNS answers can be forged, so check the address before connecting.", root.domain, UiDirection.inline-address(DavLookup.host))
+            : DavLookup.source == "dns" && !DavLookup.trusted ? @tr("{0}'s DNS records point to a server at {1}. DNS answers can be forged, so check the address before connecting.", root.domain, UiDirection.inline-address(DavLookup.host))
+            : !DavLookup.trusted ? @tr("This server address for {} came over an unencrypted connection and could have been changed on the way. Check it before connecting.", root.domain)
+            : DavLookup.source == "database" ? @tr("The server address for {} is filled in from the public provider database. Check it before connecting.", root.domain)
+            : DavLookup.source == "dns" ? @tr("The server address is filled in from {}'s DNS records.", root.domain)
+            : DavLookup.source == "website" ? @tr("The server address is filled in from {}'s website.", root.domain)
+            : @tr("The server address is filled in from {}'s own configuration.", root.domain);
         color: DavLookup.state == "found" && !DavLookup.trusted ? AppTheme.destructive : root.text-color;
         font-size: TypeScale.caption;
         wrap: word-wrap;

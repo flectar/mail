@@ -1,9 +1,9 @@
 // Automatic replies an account's server sends while the user is away (#239),
 // told over the mail list while they're on, as webmail does.
-import { AppTheme, LayoutMetrics } from "design-system.slint";
+import { AppTheme, LayoutMetrics, UiDirection } from "design-system.slint";
 import { TypeScale } from "typography.slint";
 import { Button } from "components/button.slint";
-import { Icons } from "look.slint";
+import { DirectionalIcons } from "look.slint";
 
 export global AutoReplies {
     // Some account's automatic replies are on.
@@ -46,21 +46,23 @@ export component AutoReplyActivity inherits Rectangle {
     }
 
     HorizontalLayout {
-        padding-left: root.compact ? 16px : 20px;
-        padding-right: root.compact ? 8px : 12px;
+        padding-left: UiDirection.left-inset(root.compact ? 16px : 20px, root.compact ? 8px : 12px);
+        padding-right: UiDirection.right-inset(root.compact ? 16px : 20px, root.compact ? 8px : 12px);
         spacing: 10px;
         Image {
             width: 16px;
-            source: Icons.reply;
+            source: DirectionalIcons.reply;
             colorize: AppTheme.accent;
             image-fit: contain;
             accessible-role: none;
         }
         VerticalLayout {
+            layout-order: UiDirection.order(1);
             horizontal-stretch: 1;
             alignment: center;
             spacing: 2px;
             Text {
+                horizontal-alignment: UiDirection.start-alignment;
                 text: root.title;
                 color: AppTheme.body;
                 font-size: TypeScale.secondary;
@@ -68,6 +70,7 @@ export component AutoReplyActivity inherits Rectangle {
                 overflow: elide;
             }
             Text {
+                horizontal-alignment: UiDirection.start-alignment;
                 text: AutoReplies.detail;
                 color: AppTheme.secondary;
                 font-size: TypeScale.caption;
@@ -75,6 +78,7 @@ export component AutoReplyActivity inherits Rectangle {
             }
         }
         VerticalLayout {
+            layout-order: UiDirection.order(2);
             horizontal-stretch: 0;
             alignment: center;
             Button {

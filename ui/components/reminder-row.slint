@@ -1,4 +1,4 @@
-import { AppTheme, LayoutMetrics } from "../design-system.slint";
+import { AppTheme, LayoutMetrics, UiDirection } from "../design-system.slint";
 import { IconButton } from "controls.slint";
 import { SettingsSelect } from "settings-components.slint";
 import { Icons } from "../look.slint";
@@ -23,6 +23,7 @@ export component ReminderRow inherits HorizontalLayout {
         selection-changed(index, value) => { root.chosen(index); }
     }
     IconButton {
+        layout-order: UiDirection.order(1);
         width: LayoutMetrics.medium-control-height;
         height: LayoutMetrics.medium-control-height;
         icon: Icons.x;

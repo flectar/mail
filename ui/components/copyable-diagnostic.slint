@@ -1,6 +1,6 @@
 import { HorizontalBox } from "std-widgets.slint";
 import { IconButton } from "controls.slint";
-import { AppTheme, LayoutMetrics } from "../design-system.slint";
+import { AppTheme, LayoutMetrics, UiDirection } from "../design-system.slint";
 import { Icons } from "../look.slint";
 
 // Error and status text stays selectable, while the explicit action makes
@@ -35,6 +35,7 @@ export component CopyableDiagnostic inherits Rectangle {
         }
 
         IconButton {
+            layout-order: UiDirection.order(1);
             width: LayoutMetrics.small-control-height;
             height: LayoutMetrics.small-control-height;
             icon: Icons.copy;

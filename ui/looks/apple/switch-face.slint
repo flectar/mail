@@ -1,4 +1,4 @@
-import { AppTheme, MotionSettings } from "../../design-system.slint";
+import { AppTheme, MotionSettings, UiDirection } from "../../design-system.slint";
 import { Apple } from "apple.slint";
 
 // What a Switch looks like in the Apple-style look (docs/design-system.md,
@@ -25,7 +25,7 @@ export component SwitchFace inherits Rectangle {
         // The knob keeps 2 px from the track's edge.
         width: root.enabled && root.pressed ? 23px : 20px;
         height: parent.height - 4px;
-        x: root.checked ? parent.width - self.width - 2px : 2px;
+        x: root.checked != UiDirection.rtl ? parent.width - self.width - 2px : 2px;
         y: 2px;
         border-radius: self.height / 2;
         background: #ffffff;

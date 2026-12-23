@@ -7,6 +7,7 @@ use crate::file_kinds;
 use crate::ui_message::{UiMessage, translated};
 use crate::{AppWindow, FileDay, FileRow, FilesUi, InboxState, OperationRow};
 use chrono::{Datelike, NaiveDate};
+use flectar_mail_core::display;
 use flectar_mail_core::files::{
     self, FileClient,
     service::{
@@ -784,6 +785,24 @@ fn stored_kind(directory: bool, name: &str, media_type: Option<&str>) -> (&'stat
     }
 }
 
+/// Rename, move and copy need the exact storage name. Only the displayed
+/// parts lose directional controls. A dot in a folder name is ordinary text.
+fn named_row(name: &str, directory: bool) -> FileRow {
+    let label = display::label(name);
+    let (stem, extension) = if directory {
+        (label.as_ref(), "")
+    } else {
+        file_kinds::split_extension(&label)
+    };
+    FileRow {
+        name: name.into(),
+        directory,
+        stem: stem.into(),
+        extension: extension.into(),
+        ..Default::default()
+    }
+}
+
 /// A file's size in the UI language, from the bytes its row keeps. A
 /// folder, or a file whose storage doesn't say, has none.
 fn size_words(bytes: &str) -> SharedString {
@@ -834,8 +853,12 @@ impl Snapshot {
                         None => format!("cached:{}:{}", a.account_id, a.id),
                     }
                     .into(),
-                    name: a.filename.clone().into(),
-                    detail: format!("{} · {}", a.sender, a.subject).into(),
+                    detail: format!(
+                        "{} · {}",
+                        display::inline(&a.sender),
+                        display::inline(&a.subject)
+                    )
+                    .into(),
                     bytes: a.size.to_string().into(),
                     iso_date: chrono::DateTime::from_timestamp_millis(a.date)
                         .map(|date| iso_day(date.with_timezone(&chrono::Local)))
@@ -843,7 +866,7 @@ impl Snapshot {
                         .into(),
                     attachment: true,
                     readable: true,
-                    ..Default::default()
+                    ..named_row(&a.filename, false)
                 },
                 Entry::Remote(n) => {
                     let (kind, format) =
@@ -859,7 +882,6 @@ impl Snapshot {
                         accessed: n.accessed.clone().unwrap_or_default().into(),
                         executable: n.executable,
                         subscribed: n.is_subscribed.unwrap_or(true),
-                        name: n.name.clone().into(),
                         kind: kind.into(),
                         format: format.into(),
                         bytes: n
@@ -873,7 +895,6 @@ impl Snapshot {
                             .and_then(modified_day)
                             .unwrap_or_default()
                             .into(),
-                        directory: n.is_directory(),
                         readable: n.my_rights.may_read,
                         writable: n.my_rights.modify(),
                         renameable: n.my_rights.rename(),
@@ -884,7 +905,7 @@ impl Snapshot {
                             &dir.client,
                             Some(FileClient::Dav(c)) if c.owns_lock(&n.id)
                         ),
-                        ..Default::default()
+                        ..named_row(&n.name, n.is_directory())
                     }
                 }
             })
@@ -1009,6 +1030,18 @@ mod tests {
     use super::*;
     use crate::date_format::HourCycle;
 
+    #[test]
+    fn file_labels_keep_the_extension_and_leave_the_storage_name_intact() {
+        let name = "تقرير_\u{202e}fdp.exe";
+        let file = named_row(name, false);
+        assert_eq!(file.name, name);
+        assert_eq!(file.stem, "تقرير_fdp");
+        assert_eq!(file.extension, ".exe");
+        let folder = named_row("צוות.v2", true);
+        assert_eq!(folder.stem, folder.name);
+        assert!(folder.extension.is_empty());
+    }
+
     /// The day the demo data calls today.
     fn demo_today() -> NaiveDate {
         NaiveDate::from_ymd_opt(2026, 9, 9).unwrap()
@@ -1095,6 +1128,8 @@ mod tests {
         #[derive(serde::Deserialize)]
         struct DemoRow {
             name: String,
+            stem: String,
+            extension: String,
             directory: bool,
             kind: String,
             format: String,
@@ -1109,6 +1144,9 @@ mod tests {
         let formats = DateFormats::english(HourCycle::Twelve);
         assert!(!demo.files.rows.is_empty());
         for row in &demo.files.rows {
+            let shown = named_row(&row.name, row.directory);
+            assert_eq!(shown.stem, row.stem.as_str());
+            assert_eq!(shown.extension, row.extension.as_str());
             let (kind, format) = stored_kind(row.directory, &row.name, None);
             assert_eq!(
                 (kind, format.as_str()),

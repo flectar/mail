@@ -1,5 +1,5 @@
 import { HorizontalBox, VerticalBox } from "std-widgets.slint";
-import { AppTheme, LayoutMetrics, SettingsMetrics } from "../design-system.slint";
+import { AppTheme, LayoutMetrics, SettingsMetrics, UiDirection } from "../design-system.slint";
 import { TypeScale } from "../typography.slint";
 import { Button } from "button.slint";
 import { ReminderRow } from "reminder-row.slint";
@@ -21,7 +21,7 @@ component DefaultReminders inherits VerticalLayout {
         remove => { EventReminders.remove-default(row); }
     }
     if EventReminders.defaults.length < EventReminders.most-defaults : HorizontalLayout {
-        alignment: start;
+        alignment: UiDirection.row-start;
         Button {
             width: max(64px, self.content-width);
             height: LayoutMetrics.small-control-height;
@@ -80,6 +80,7 @@ export component EventReminderSettings inherits Rectangle {
                 spacing: 2px;
                 alignment: start;
                 Text {
+                    horizontal-alignment: UiDirection.start-alignment;
                     height: max(18px, self.preferred-height);
                     text: @tr("Default reminders");
                     color: root.heading;
@@ -88,6 +89,7 @@ export component EventReminderSettings inherits Rectangle {
                     overflow: elide;
                 }
                 Text {
+                    horizontal-alignment: UiDirection.start-alignment;
                     height: max(17px, self.preferred-height);
                     text: @tr("For events you make here and invitations you answer from mail. Events from a calendar server keep the reminders set there.");
                     color: root.faint-text;
@@ -97,6 +99,7 @@ export component EventReminderSettings inherits Rectangle {
             }
             // A select row's 210px select, and the button beside it.
             DefaultReminders {
+                layout-order: UiDirection.order(1);
                 width: 216px + LayoutMetrics.medium-control-height;
             }
         }
@@ -104,6 +107,7 @@ export component EventReminderSettings inherits Rectangle {
             padding: 8px;
             spacing: 7px;
             Text {
+                horizontal-alignment: UiDirection.start-alignment;
                 height: max(20px, self.preferred-height);
                 text: @tr("Default reminders");
                 color: root.heading;
@@ -112,6 +116,7 @@ export component EventReminderSettings inherits Rectangle {
                 wrap: word-wrap;
             }
             Text {
+                horizontal-alignment: UiDirection.start-alignment;
                 text: @tr("For events you make here and invitations you answer from mail. Events from a calendar server keep the reminders set there.");
                 color: root.faint-text;
                 font-size: TypeScale.caption;

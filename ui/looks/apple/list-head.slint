@@ -1,4 +1,4 @@
-import { AppTheme, LayoutMetrics } from "../../design-system.slint";
+import { AppTheme, LayoutMetrics, UiDirection } from "../../design-system.slint";
 import { TypeScale } from "../../typography.slint";
 import { SlotToolbarButton } from "../../components/controls.slint";
 import { WindowControlsClearance } from "../../window-chrome.slint";
@@ -37,15 +37,15 @@ export component ListHeadSlot inherits Rectangle {
         y: 0px;
         height: root.head-row;
 
-        private property <length> start: max(LayoutMetrics.content-inset, clearance.leading);
-        private property <length> end: max(LayoutMetrics.content-inset, clearance.trailing);
-        private property <length> title-x: self.start + root.button + 2 * root.grow + root.gap;
-        private property <length> action-x: self.width - self.end - root.grow - root.button;
+        private property <length> start: max(LayoutMetrics.content-inset, UiDirection.rtl ? clearance.trailing : clearance.leading);
+        private property <length> end: max(LayoutMetrics.content-inset, UiDirection.rtl ? clearance.leading : clearance.trailing);
+        private property <length> title-start: self.start + root.button + 2 * root.grow + root.gap;
+        private property <length> action-start: self.width - self.end - root.grow - root.button;
 
         clearance := WindowControlsClearance { width: parent.width; height: parent.height; }
 
         SlotToolbarButton {
-            x: parent.start + root.grow;
+            x: UiDirection.start-x(parent.width, self.width, parent.start + root.grow);
             y: (parent.height - self.height) / 2;
             grouped: true;
             icon: root.leading-icon;
@@ -56,7 +56,7 @@ export component ListHeadSlot inherits Rectangle {
             clicked => { root.leading-clicked(); }
 
             if root.leading-badge : Rectangle {
-                x: parent.width - self.width + 1px;
+                x: UiDirection.end-x(parent.width, self.width, -1px);
                 y: -1px;
                 width: 10px;
                 height: 10px;
@@ -68,8 +68,8 @@ export component ListHeadSlot inherits Rectangle {
         }
 
         VerticalLayout {
-            x: parent.title-x;
-            width: max(0px, (root.show-action ? parent.action-x - root.grow - root.gap : parent.width - parent.end) - self.x);
+            x: UiDirection.start-x(parent.width, self.width, parent.title-start);
+            width: max(0px, (root.show-action ? parent.action-start - root.grow - root.gap : parent.width - parent.end) - parent.title-start);
             alignment: center;
             spacing: 1px;
 
@@ -78,6 +78,7 @@ export component ListHeadSlot inherits Rectangle {
                 color: AppTheme.title;
                 font-size: TypeScale.heading-small;
                 font-weight: 700;
+                horizontal-alignment: UiDirection.start-alignment;
                 overflow: elide;
             }
 
@@ -86,12 +87,13 @@ export component ListHeadSlot inherits Rectangle {
                 color: AppTheme.secondary;
                 font-size: TypeScale.caption;
                 font-weight: 500;
+                horizontal-alignment: UiDirection.start-alignment;
                 overflow: elide;
             }
         }
 
         if root.show-action : SlotToolbarButton {
-            x: parent.action-x;
+            x: UiDirection.start-x(parent.width, self.width, parent.action-start);
             y: (parent.height - self.height) / 2;
             grouped: true;
             icon: root.action-icon;

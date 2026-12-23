@@ -1,5 +1,5 @@
 import { HorizontalBox } from "std-widgets.slint";
-import { LayoutMetrics, MotionSettings } from "../../design-system.slint";
+import { LayoutMetrics, MotionSettings, UiDirection } from "../../design-system.slint";
 import { TypeScale } from "../../typography.slint";
 import { FocusRing } from "focus-ring.slint";
 import { M3 } from "m3.slint";
@@ -79,10 +79,10 @@ export component ButtonFace inherits Rectangle {
 
     label-row := HorizontalBox {
         // LeadingSpace, TrailingSpace and IconLabelSpace.
-        padding-left: LayoutMetrics.button-padding;
-        padding-right: LayoutMetrics.button-padding + root.trailing-space;
+        padding-left: UiDirection.left-inset(LayoutMetrics.button-padding, LayoutMetrics.button-padding + root.trailing-space);
+        padding-right: UiDirection.right-inset(LayoutMetrics.button-padding, LayoutMetrics.button-padding + root.trailing-space);
         spacing: 8px;
-        alignment: root.trailing-space > 0px ? start : center;
+        alignment: root.trailing-space > 0px ? UiDirection.row-start : center;
         cross-axis-alignment: center;
 
         if root.has-icon : Image {
@@ -97,13 +97,14 @@ export component ButtonFace inherits Rectangle {
         }
 
         Text {
+            layout-order: UiDirection.order(1);
             text: root.text;
             color: root.enabled ? root.content : M3.on-surface-variant.with-alpha(0.38);
             // LabelText: label large, 14 px medium.
             font-size: TypeScale.body;
             font-weight: 500;
             letter-spacing: 0.1px;
-            horizontal-alignment: root.trailing-space > 0px ? left : center;
+            horizontal-alignment: root.trailing-space > 0px ? UiDirection.start-alignment : center;
             vertical-alignment: center;
             overflow: root.label-overflow;
             wrap: root.wrap-label ? word-wrap : no-wrap;

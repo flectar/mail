@@ -7,12 +7,12 @@ import { SidebarStyle } from "sidebar-row.slint";
 import { IconButton } from "controls.slint";
 import { ProfileSwitcher } from "profile-switcher.slint";
 import { CollapsibleWorkspaceSidebar } from "workspace-layout.slint";
-import { LayoutMetrics, MailIconPalette, MailListMetrics, MotionSettings, SidebarMetrics, TabStripMetrics } from "../design-system.slint";
+import { LayoutMetrics, MailIconPalette, MailListMetrics, MotionSettings, SidebarMetrics, TabStripMetrics, UiDirection } from "../design-system.slint";
 import { LocalMailUi } from "../local-mail.slint";
 import { SavedSearchUi } from "../saved-searches.slint";
 import { Updates } from "../updates.slint";
 import { TypeScale } from "../typography.slint";
-import { Icons } from "../look.slint";
+import { DirectionalIcons, Icons } from "../look.slint";
 import { SidebarAction } from "../look-parts.slint";
 
 // The profile switcher across a sidebar, as tall as its buttons.
@@ -56,7 +56,7 @@ component UpdateNotice inherits Rectangle {
     background: open.has-hover ? root.hover-background : root.background-color;
 
     Image {
-        x: 12px;
+        x: UiDirection.start-x(parent.width, self.width, 12px);
         y: (parent.height - self.height) / 2;
         width: LayoutMetrics.icon-size;
         height: LayoutMetrics.icon-size;
@@ -66,10 +66,12 @@ component UpdateNotice inherits Rectangle {
         accessible-role: none;
     }
     labels := VerticalLayout {
-        x: 12px + LayoutMetrics.icon-size + 10px;
-        width: parent.width - self.x - 38px;
+        private property <length> inset: 12px + LayoutMetrics.icon-size + 10px;
+        x: UiDirection.start-x(parent.width, self.width, self.inset);
+        width: max(0px, parent.width - self.inset - 38px);
         alignment: center;
         Text {
+            horizontal-alignment: UiDirection.start-alignment;
             text: @tr("New version available");
             color: root.title-color;
             font-size: TypeScale.caption;
@@ -77,6 +79,7 @@ component UpdateNotice inherits Rectangle {
             overflow: elide;
         }
         Text {
+            horizontal-alignment: UiDirection.start-alignment;
             text: @tr("Version {}", Updates.version);
             color: root.muted-color;
             font-size: TypeScale.caption;
@@ -84,6 +87,7 @@ component UpdateNotice inherits Rectangle {
         }
     }
     open := TouchArea {
+        x: UiDirection.start-x(parent.width, self.width, 0px);
         width: parent.width - 38px;
         accessible-role: button;
         accessible-label: @tr("Flectar Mail {} is out. Open its release page.", Updates.version);
@@ -92,7 +96,7 @@ component UpdateNotice inherits Rectangle {
         clicked => { Updates.open-release(); }
     }
     IconButton {
-        x: parent.width - 34px;
+        x: UiDirection.end-x(parent.width, self.width, 6px);
         y: (parent.height - self.height) / 2;
         width: 28px;
         height: 28px;
@@ -164,6 +168,7 @@ export component MailSidebar inherits CollapsibleWorkspaceSidebar {
     callback request-set-label-listed(int, bool);
 
     surface-color: root.background-color;
+    on-right: UiDirection.rtl;
     clip: true;
     // A phone's drawer is flat in every look.
     flat: root.touch-mode;
@@ -360,7 +365,7 @@ export component MailSidebar inherits CollapsibleWorkspaceSidebar {
                         mail-drop-copies: entry.mailbox.scope == "Unified Starred";
                         view: entry.view;
                         icon: entry.mailbox.scope == "Unified Starred" ? (SidebarMetrics.plain-icons ? Icons.star : Icons.star-filled)
-                            : entry.mailbox.scope == "Unified Sent" ? Icons.paper-airplane-filled
+                            : entry.mailbox.scope == "Unified Sent" ? DirectionalIcons.send-filled
                             : entry.mailbox.scope == "Unified Spam" ? Icons.alert-filled
                             : entry.mailbox.scope == "Unified Trash" ? Icons.trash-filled
                             : entry.mailbox.scope == "Unified Archive" ? Icons.archive-filled
@@ -452,7 +457,7 @@ export component MailSidebar inherits CollapsibleWorkspaceSidebar {
                         label: MailboxWords.name(MailboxRole.important);
                         count: entry.mailbox.count;
                         can-mark-all-read: entry.mailbox.count != "" && entry.mailbox.count != "0";
-                        left-padding: SidebarStyle.icon-left + SidebarStyle.branch-indent;
+                        start-padding: SidebarStyle.icon-left + SidebarStyle.branch-indent;
                         scope: "Important";
                         mail-drop-enabled: true;
                         icon: Icons.tag-filled;
@@ -476,7 +481,7 @@ export component MailSidebar inherits CollapsibleWorkspaceSidebar {
                         label: MailboxWords.name(MailboxRole.other);
                         count: entry.mailbox.count;
                         can-mark-all-read: entry.mailbox.count != "" && entry.mailbox.count != "0";
-                        left-padding: SidebarStyle.icon-left + SidebarStyle.branch-indent;
+                        start-padding: SidebarStyle.icon-left + SidebarStyle.branch-indent;
                         scope: "Other";
                         mail-drop-enabled: true;
                         icon: Icons.tag-filled;
@@ -501,7 +506,7 @@ export component MailSidebar inherits CollapsibleWorkspaceSidebar {
                         count: entry.label.count;
                         can-mark-all-read: entry.label.count != "" && entry.label.count != "0";
                         label-has-emoji: entry.label.name_has_emoji;
-                        left-padding: SidebarStyle.icon-left + SidebarStyle.branch-indent;
+                        start-padding: SidebarStyle.icon-left + SidebarStyle.branch-indent;
                         scope: "Category:" + entry.label.id;
                         mail-drop-enabled: true;
                         icon: Icons.tag-filled;
@@ -549,7 +554,7 @@ export component MailSidebar inherits CollapsibleWorkspaceSidebar {
                         count: entry.label.count;
                         can-mark-all-read: entry.label.count != "" && entry.label.count != "0";
                         label-has-emoji: entry.label.name_has_emoji;
-                        left-padding: SidebarStyle.icon-left + SidebarStyle.branch-indent;
+                        start-padding: SidebarStyle.icon-left + SidebarStyle.branch-indent;
                         label-id: entry.label.id;
                         editable-color: entry.label.color;
                         scope: "GlobalLabel:" + entry.label.id;
@@ -605,7 +610,7 @@ export component MailSidebar inherits CollapsibleWorkspaceSidebar {
                         accessible-name: @tr("Saved search {}", entry.label.name);
                         count: entry.label.count;
                         label-has-emoji: entry.label.name_has_emoji;
-                        left-padding: SidebarStyle.icon-left + SidebarStyle.branch-indent;
+                        start-padding: SidebarStyle.icon-left + SidebarStyle.branch-indent;
                         label-id: entry.label.id;
                         saved-search: true;
                         icon: SidebarMetrics.plain-icons ? Icons.search : Icons.search-filled;
@@ -709,10 +714,10 @@ export component MailSidebar inherits CollapsibleWorkspaceSidebar {
                             || entry.mailbox.role == MailboxRole.starred);
                         mail-drop-copies: entry.mailbox.role == MailboxRole.starred;
                         view: entry.view;
-                        left-padding: SidebarStyle.icon-left + entry.mailbox.depth * SidebarStyle.branch-indent;
+                        start-padding: SidebarStyle.icon-left + entry.mailbox.depth * SidebarStyle.branch-indent;
                         icon: entry.mailbox.role == MailboxRole.inbox ? Icons.inbox-flectar-filled
                             : entry.mailbox.role == MailboxRole.starred ? (SidebarMetrics.plain-icons ? Icons.star : Icons.star-filled)
-                            : entry.mailbox.role == MailboxRole.sent ? Icons.paper-airplane-filled
+                            : entry.mailbox.role == MailboxRole.sent ? DirectionalIcons.send-filled
                             : entry.mailbox.role == MailboxRole.archive ? Icons.archive-filled
                             : entry.mailbox.role == MailboxRole.spam ? Icons.alert-filled
                             : entry.mailbox.role == MailboxRole.trash ? Icons.trash-filled
@@ -787,7 +792,7 @@ export component MailSidebar inherits CollapsibleWorkspaceSidebar {
                         count: entry.label.count;
                         can-mark-all-read: entry.label.count != "" && entry.label.count != "0";
                         label-has-emoji: entry.label.name_has_emoji;
-                        left-padding: SidebarStyle.icon-left + SidebarStyle.branch-indent
+                        start-padding: SidebarStyle.icon-left + SidebarStyle.branch-indent
                             + entry.label.depth * SidebarStyle.branch-indent;
                         label-id: entry.label.id;
                         has-children: entry.label.has_children;
@@ -840,7 +845,7 @@ export component MailSidebar inherits CollapsibleWorkspaceSidebar {
                         disclosure: true;
                         disclosure-open: entry.open;
                         scope: "";
-                        left-padding: SidebarStyle.icon-left + SidebarStyle.branch-indent;
+                        start-padding: SidebarStyle.icon-left + SidebarStyle.branch-indent;
                         icon: entry.open ? Icons.chevron-up : Icons.chevron-down;
                         sidebar-background: root.background-color;
                         selection-background: root.selection-background;
@@ -902,7 +907,7 @@ export component MailSidebar inherits CollapsibleWorkspaceSidebar {
                         row-height: root.touch-row;
                         label: @tr("New label");
                         scope: "";
-                        left-padding: SidebarStyle.icon-left + SidebarStyle.branch-indent;
+                        start-padding: SidebarStyle.icon-left + SidebarStyle.branch-indent;
                         icon: Icons.plus;
                         sidebar-background: root.background-color;
                         selection-background: root.selection-background;

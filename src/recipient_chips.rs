@@ -4,6 +4,7 @@
 
 use crate::recipient_field::{parse_address, recipient_entries, split_last_entry};
 use crate::{RecipientChip, RecipientChips};
+use flectar_mail_core::display;
 use slint::{ModelRc, VecModel};
 
 /// Answers the questions the recipient rows ask `RecipientChips`.
@@ -21,16 +22,29 @@ pub(crate) fn install(chips: &RecipientChips<'_>) {
 fn field_chips(field: &str) -> Vec<RecipientChip> {
     recipient_entries(field)
         .map(|entry| match parse_address(entry) {
-            Ok(address) => RecipientChip {
-                label: address.name.unwrap_or(address.email).into(),
-                raw: entry.into(),
-                invalid: false,
-            },
-            Err(_) => RecipientChip {
-                label: entry.into(),
-                raw: entry.into(),
-                invalid: true,
-            },
+            Ok(address) => {
+                let name = address.name.as_deref().unwrap_or_default();
+                let label = if name.is_empty() {
+                    display::address(&address.email)
+                } else {
+                    display::label(name)
+                };
+                RecipientChip {
+                    label: label.as_ref().into(),
+                    header: display::mailbox(name, &address.email).into(),
+                    raw: entry.into(),
+                    invalid: false,
+                }
+            }
+            Err(_) => {
+                let label = display::address(entry);
+                RecipientChip {
+                    label: label.as_ref().into(),
+                    header: label.as_ref().into(),
+                    raw: entry.into(),
+                    invalid: true,
+                }
+            }
         })
         .collect()
 }
@@ -112,6 +126,23 @@ mod tests {
             ]
         );
         assert_eq!(chips[0].raw.as_str(), "\"Doe, Jane\" <jane@example.com>");
+    }
+
+    #[test]
+    fn the_menu_formats_a_mailbox_but_editing_gets_the_original_entry() {
+        let entry = "ليلى (Ada) <ada@مثال.مصر>";
+        let chip = &field_chips(entry)[0];
+        assert_eq!(chip.label, "ليلى (Ada)");
+        assert!(chip.header.contains('\u{2066}'));
+        assert_eq!(chip.raw, entry);
+        assert_eq!(parse_address(&chip.raw).unwrap().email, "ada@مثال.مصر");
+
+        let spoof = "a\u{202e}@example.com";
+        let invalid = &field_chips(spoof)[0];
+        assert!(invalid.invalid);
+        assert_eq!(invalid.raw, spoof);
+        assert_eq!(invalid.header, "a%E2%80%AE@example.com");
+        assert!(parse_address(&invalid.raw).is_err());
     }
 
     #[test]

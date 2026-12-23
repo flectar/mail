@@ -10,9 +10,9 @@ import { EmailTemplates } from "email-templates.slint";
 import { TypeScale } from "../typography.slint";
 import { ConfirmationDialog } from "confirmation-dialog.slint";
 import { IconButton } from "controls.slint";
-import { LayoutMetrics } from "../design-system.slint";
+import { LayoutMetrics, UiDirection } from "../design-system.slint";
 import { PopupMenu, PopupMenuEntry } from "popup-menu.slint";
-import { Icons } from "../look.slint";
+import { DirectionalIcons, Icons } from "../look.slint";
 
 
 // cosmic-text owns visible layout, selection, hit-testing, and caret geometry.
@@ -92,7 +92,9 @@ export component EmailComposer inherits Rectangle {
     in property <string> active-highlight: "none";
     in property <string> active-size: "normal";
     in property <string> active-family: "default";
-    in property <string> active-align: "left";
+    in property <string> active-align: "auto";
+    in property <string> active-direction: "auto";
+    in property <bool> auto-align-right;
     // Whether the caret is in a list item, how far its paragraph is indented,
     // and its heading level (0 for body text).
     in property <bool> active-list: false;
@@ -594,11 +596,13 @@ export component EmailComposer inherits Rectangle {
                     colorize: root.accent-color;
                 }
                 Text {
+                    layout-order: UiDirection.order(1);
                     horizontal-stretch: 1;
                     text: root.review-note;
                     color: root.title-color;
                     font-size: TypeScale.secondary;
                     vertical-alignment: center;
+                    horizontal-alignment: UiDirection.start-alignment;
                     wrap: word-wrap;
                 }
             }
@@ -732,6 +736,8 @@ export component EmailComposer inherits Rectangle {
             active-size: root.active-size;
             active-family: root.active-family;
             active-align: root.active-align;
+            active-direction: root.active-direction;
+            auto-align-right: root.auto-align-right;
             active-indent: root.active-indent;
             active-heading: root.active-heading;
             link-active: root.active-link-url != "";
@@ -799,6 +805,8 @@ export component EmailComposer inherits Rectangle {
                     y: 16px;
                     width: body-scroll.visible-width - 36px;
                     text: body-scroll.body-hint;
+                    horizontal-alignment: root.active-align == "center" ? center
+                        : root.active-align == "right" || root.auto-align-right ? right : left;
                     color: root.muted-color;
                     font-size: TypeScale.body-large;
                     wrap: word-wrap;
@@ -853,6 +861,8 @@ export component EmailComposer inherits Rectangle {
                     }
                     key-pressed(event) => {
                         root.pending-key-text = "";
+                        // Let the input method finish composing before acting on the draft.
+                        if self.preedit-text != "" { return reject; }
                         if (event.text == Key.Escape) {
                             root.tab-leaves-text = true;
                             return reject;
@@ -1177,26 +1187,28 @@ export component EmailComposer inherits Rectangle {
                     height: 32px;
 
                     quote-toggle := TouchArea {
+                        x: UiDirection.start-x(parent.width, self.width, 0px);
                         width: parent.width - 80px;
                         mouse-cursor: pointer;
                         clicked => { root.quote-expanded = !root.quote-expanded; }
                     }
 
                     Image {
-                        x: 0px;
+                        x: UiDirection.start-x(parent.width, self.width, 0px);
                         y: (parent.height - 16px) / 2;
                         width: 16px;
                         height: 16px;
                         source: root.quote-expanded
                             ? Icons.chevron-down
-                            : Icons.chevron-right;
+                            : DirectionalIcons.disclosure;
                         colorize: root.secondary-color;
                     }
 
                     Text {
-                        x: 22px;
+                        x: UiDirection.start-x(parent.width, self.width, 22px);
                         width: parent.width - 102px;
                         height: parent.height;
+                        horizontal-alignment: UiDirection.start-alignment;
                         text: root.quote == "forward" ? @tr("Forwarded message") : @tr("Quoted text");
                         color: quote-toggle.has-hover ? root.body-color : root.secondary-color;
                         font-size: TypeScale.body;
@@ -1208,7 +1220,7 @@ export component EmailComposer inherits Rectangle {
                     }
 
                     IconButton {
-                        x: parent.width - 72px;
+                        x: UiDirection.end-x(parent.width, self.width, 72px - self.width);
                         width: LayoutMetrics.small-control-height;
                         height: LayoutMetrics.small-control-height;
                         icon: Icons.pencil;
@@ -1219,7 +1231,7 @@ export component EmailComposer inherits Rectangle {
                     }
 
                     IconButton {
-                        x: parent.width - 36px;
+                        x: UiDirection.end-x(parent.width, self.width, 36px - self.width);
                         width: LayoutMetrics.small-control-height;
                         height: LayoutMetrics.small-control-height;
                         icon: Icons.x;
@@ -1244,22 +1256,23 @@ export component EmailComposer inherits Rectangle {
                     }
 
                     Image {
-                        x: 0px;
+                        x: UiDirection.start-x(parent.width, self.width, 0px);
                         y: (parent.height - 16px) / 2;
                         width: 16px;
                         height: 16px;
-                        source: Icons.undo;
+                        source: DirectionalIcons.undo;
                         colorize: restore-touch.has-hover ? root.body-color : root.secondary-color;
                     }
 
                     Text {
-                        x: 22px;
+                        x: UiDirection.start-x(parent.width, self.width, 22px);
                         width: parent.width - 22px;
                         height: parent.height;
                         text: root.quote-left-out == "forward" ? @tr("Add the forwarded message back") : @tr("Add the quoted text back");
                         color: restore-touch.has-hover ? root.body-color : root.secondary-color;
                         font-size: TypeScale.body;
                         vertical-alignment: center;
+                        horizontal-alignment: UiDirection.start-alignment;
                         overflow: elide;
                         accessible-role: button;
                         accessible-label: self.text;
@@ -1614,7 +1627,7 @@ export component EmailComposer inherits Rectangle {
     // updating contact suggestions never steals focus from the To field or
     // dismisses the virtual keyboard on Android.
     if root.contact-menu-shown : ComposerContactMenu {
-        x: 44px;
+        x: UiDirection.start-x(parent.width, self.width, 44px);
         y: root.contact-menu-y;
         width: min(430px, parent.width - 56px);
         height: min(max(0px, parent.height - self.y - 4px),

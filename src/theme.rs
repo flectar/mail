@@ -122,19 +122,36 @@ impl CustomPalette {
     }
 }
 
-/// Give a window of its own the main window's look: its theme, colors and
-/// icon, and how much it moves, as composer and conversation windows follow
-/// them.
+/// Each detached window has its own Slint globals. Keep open windows in
+/// sync with the same settings they receive when they are created.
+#[cfg(desktop)]
+pub(crate) fn follow_appearance(app: &crate::AppWindow) {
+    use slint::ComponentHandle;
+    let weak = app.as_weak();
+    app.on_appearance_changed(move || {
+        if let Some(app) = weak.upgrade() {
+            crate::composer::appearance_changed(&app);
+            crate::reader_window::appearance_changed(&app);
+        }
+    });
+}
+
+/// Give a detached window the main window's direction and visual settings.
 #[cfg(desktop)]
 pub(crate) fn copy_look<'a, C>(app: &crate::AppWindow, window: &'a C)
 where
+    crate::UiDirection<'a>: slint::Global<'a, C>,
     crate::AppTheme<'a>: slint::Global<'a, C>,
     crate::AppIcon<'a>: slint::Global<'a, C>,
     crate::MotionSettings<'a>: slint::Global<'a, C>,
     crate::LayoutMetrics<'a>: slint::Global<'a, C>,
 {
-    use crate::{AppIcon, LayoutMetrics, MotionSettings};
+    use crate::{AppIcon, LayoutMetrics, MotionSettings, UiDirection};
     use slint::{ComponentHandle, Global};
+    crate::ui_language::apply_direction(
+        &UiDirection::get(window),
+        app.global::<UiDirection>().get_rtl(),
+    );
     let from = app.global::<AppTheme>();
     let to = AppTheme::get(window);
     to.set_preset(from.get_preset());

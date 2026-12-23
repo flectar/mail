@@ -73,6 +73,9 @@ pub struct MailMessage {
     pub account: String,
     pub folder: String,
     pub sender: String,
+    /// Only for a list row with several names that need isolation. Keep
+    /// `sender` in logical order for search, actions and the startup cache.
+    pub sender_label: Option<Box<str>>,
     pub address: String,
     pub domain: String,
     pub initials: String,
@@ -177,6 +180,7 @@ impl MailMessage {
             account: email.account.to_owned(),
             folder: email.folder.to_owned(),
             sender: email.sender.to_owned(),
+            sender_label: None,
             address: email.address.to_owned(),
             domain: domain_from_address(&email.address).unwrap_or_default(),
             initials: email.initials.to_owned(),
@@ -5115,6 +5119,7 @@ fn summary_to_message(
         account,
         folder: folder.to_owned(),
         sender,
+        sender_label: group_label(&display_participants),
         address,
         domain,
         initials,
@@ -5178,6 +5183,36 @@ pub(crate) fn display_name(person: &Address) -> &str {
         .as_deref()
         .filter(|name| !name.trim().is_empty())
         .unwrap_or(&person.email)
+}
+
+/// One person in a display-only list. A mailbox without a name shows
+/// each address component in order even when two domain labels are RTL.
+pub(crate) fn person_label(person: &Address) -> String {
+    let name = display_name(person);
+    if name == person.email {
+        flectar_mail_core::display::address(name).into_owned()
+    } else {
+        flectar_mail_core::display::inline(name)
+    }
+}
+
+/// Keep a comma inside a name separate from the comma between names.
+/// The first two names and the count stay in the order of `display_people`.
+fn group_label(people: &[&Address]) -> Option<Box<str>> {
+    let [first, second, rest @ ..] = people else {
+        return None;
+    };
+    if [first, second].iter().all(|person| {
+        let name = display_name(person);
+        name.is_ascii() && !name.contains(char::is_control)
+    }) {
+        return None;
+    }
+    let mut label = format!("{}, {}", person_label(first), person_label(second));
+    if !rest.is_empty() {
+        label.push_str(&format!(" +{}", rest.len()));
+    }
+    Some(label.into_boxed_str())
 }
 
 /// Everyone a message went to, on one line, its To recipients before its Cc
@@ -5250,6 +5285,7 @@ fn message_summary_to_message(
         account,
         folder: folder.to_owned(),
         sender,
+        sender_label: group_label(&people),
         address,
         domain,
         initials,
@@ -5374,6 +5410,7 @@ fn detail_to_message(row: &MailMessage, message: &MessageDetail, body_loaded: bo
         account: row.account.clone(),
         folder: row.folder.clone(),
         sender,
+        sender_label: None,
         address: message.from.email.clone(),
         domain: domain_from_address(&message.from.email).unwrap_or_default(),
         initials,
@@ -5583,16 +5620,20 @@ fn initials(name: &str) -> String {
 }
 
 fn text_to_html(text: &str) -> String {
-    text_to_html_in(text, false)
+    crate::plain_text_view::document(text, crate::plain_text_view::look())
 }
 
-/// A text body as the reader shows it (#544), written right to left when its
-/// language is, as a translation into Arabic or Hebrew is (#240).
+/// Translated text follows the target language, even when a paragraph
+/// starts with a name in another script (#240).
 pub(crate) fn text_to_html_in(text: &str, right_to_left: bool) -> String {
     crate::plain_text_view::document(
         text,
         crate::plain_text_view::Look {
-            right_to_left,
+            direction: if right_to_left {
+                parley::BaseDirection::Rtl
+            } else {
+                parley::BaseDirection::Ltr
+            },
             ..crate::plain_text_view::look()
         },
     )
@@ -6093,11 +6134,13 @@ mod tests {
     fn gmail_text_bodies_show_as_plain_text() {
         // The Gmail sync stores a message that has only text as that text in
         // a `<pre>`, which reads like plain-text mail from other accounts.
-        let text = "Hi <Ana> & team,\n\n> Earlier reply";
-        let stored = "<pre>Hi &lt;Ana&gt; &amp; team,\n\n&gt; Earlier reply</pre>";
+        let text = "مرحباً <Ana> & team,\n\n> Earlier reply";
+        let stored = "<pre>مرحباً &lt;Ana&gt; &amp; team,\n\n&gt; Earlier reply</pre>";
+        let plain = readable_message_html(None, Some(text), "preview");
+        assert!(plain.contains("unicode-bidi:plaintext"));
         assert_eq!(
             readable_message_html(Some(stored), Some(text), "preview"),
-            readable_message_html(None, Some(text), "preview")
+            plain
         );
         // A sender's own preformatted HTML is left as it is.
         let authored = "<pre style=\"color:#333\">Hi</pre>";
@@ -6117,8 +6160,8 @@ mod tests {
 
         assert!(html.contains("white-space:pre-wrap"));
         assert!(html.contains(
-            "<div>Hi Tomas,</div><div><br></div><blockquote><div>Earlier reply</div>\
-             <blockquote><div>Older reply</div></blockquote></blockquote>"
+            "<div>Hi Tomas,</div><div><br></div><blockquote dir=\"ltr\"><div>Earlier reply</div>\
+             <blockquote dir=\"ltr\"><div>Older reply</div></blockquote></blockquote>"
         ));
         let lines: Vec<&str> = prepared
             .plain_text
@@ -6204,6 +6247,24 @@ mod tests {
         let row = message_summary_to_message(sent, &[test_account()], "Sent").unwrap();
         assert_eq!(row.sender, "maya@example.com, alex@example.com");
         assert_eq!(row.address, "maya@example.com");
+    }
+
+    #[test]
+    fn a_mixed_conversation_keeps_search_text_separate_from_the_displayed_names() {
+        let mut sent = message_summary(
+            "person@example.com",
+            &["ada@team.example", "dana@team.example", "alex@team.example"],
+            true,
+        );
+        sent.to[0].name = Some("ليلى, Ada".into());
+        sent.to[1].name = Some("דנה".into());
+        let row = message_summary_to_message(sent, &[test_account()], "Sent").unwrap();
+        assert_eq!(row.sender, "ليلى, Ada, דנה +1");
+        assert_eq!(row.address, "ada@team.example");
+        assert_eq!(
+            row.sender_label.as_deref(),
+            Some("\u{2068}ليلى, Ada\u{2069}, \u{2068}דנה\u{2069} +1")
+        );
     }
 
     /// A scheduled draft says when it goes out, why it hasn't yet while its
@@ -6329,6 +6390,7 @@ mod tests {
             "Shop"
         );
         assert_eq!(row.sender, "Maya, Alex +1");
+        assert!(row.sender_label.is_none());
         assert_eq!(row.address, "maya@example.com");
         assert_eq!(MailTarget::of(&row), Some(MailTarget::Thread(22)));
         assert_eq!(row.subject, "Launch review");

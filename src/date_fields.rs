@@ -8,6 +8,10 @@ use chrono::{Datelike, Days, Months, NaiveDate, Weekday};
 /// How the fields write and read dates and times: the UI language's formats
 /// in the app (`date_format::DateFormats`).
 pub(crate) trait FieldText {
+    /// An ungrouped day or year in the calendar's digits.
+    fn calendar_number(&self, value: i32) -> String {
+        value.to_string()
+    }
     /// A date as a field shows it, with its weekday.
     fn date(&self, date: NaiveDate) -> String;
     /// A typed date. One typed without its year is the one nearest

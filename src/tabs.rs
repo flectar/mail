@@ -494,7 +494,7 @@ impl TabStrip {
         }
     }
 
-    /// Close the tabs to the right of `id`.
+    /// Close the tabs after `id` in model order (on the left in RTL).
     fn close_to_right(&mut self, id: i32) -> Closed {
         let Some(keep) = self.index_of(id) else {
             return Closed::Missing;
@@ -2737,10 +2737,19 @@ mod tests {
         assert!(!ui.get_can_reopen());
     }
 
-    /// Presses, drags and clicks on the rendered strip, where a rebuilt row
-    /// model used to drop the drag of a tab that was not active yet.
     #[test]
     fn the_strip_selects_drags_and_closes_tabs_with_the_pointer() {
+        exercise_tab_strip(false);
+    }
+
+    #[test]
+    fn the_rtl_strip_drags_left_to_move_a_tab_later_in_the_model() {
+        exercise_tab_strip(true);
+    }
+
+    /// Presses, drags and clicks on the rendered strip, where a rebuilt row
+    /// model used to drop the drag of a tab that was not active yet.
+    fn exercise_tab_strip(rtl: bool) {
         use slint::platform::{PointerEventButton, WindowEvent};
         let (app, context, _dir, window) = headless();
         window.set_size(slint::PhysicalSize::new(1320, 800));
@@ -2760,6 +2769,7 @@ mod tests {
         };
         ui.invoke_create();
         ui.invoke_create();
+        app.global::<UiDirection>().set_rtl(rtl);
         draw();
         assert!(ui.get_enabled(), "tabs are on once there is mail");
         let ids = || ui.get_rows().iter().map(|row| row.id).collect::<Vec<_>>();
@@ -2770,22 +2780,27 @@ mod tests {
         assert_eq!(active(), 2);
         // The tabs start after the profile pill. Three tabs share the bar at
         // their widest, 240px each.
-        let origin = {
+        let (origin, width) = {
             use i_slint_core::items::AccessibleRole;
             let window = i_slint_core::window::WindowInner::from_pub(app.window());
             let root = i_slint_core::item_tree::ItemRc::new_root(window.component());
             let mut strip = None;
             root.visit_descendants(|item| {
                 if item.accessible_role() == AccessibleRole::TabList {
-                    strip = Some(item.map_to_window(item.geometry().origin).x);
+                    let rect = item.geometry();
+                    strip = Some((item.map_to_window(rect.origin).x, rect.width()));
                     return std::ops::ControlFlow::Break(());
                 }
                 std::ops::ControlFlow::Continue(())
             });
             strip.expect("the tab strip")
         };
-        assert!(origin > 0.0, "the profile pill comes first");
-        let at = |x: f32| slint::LogicalPosition::new(origin + x, 22.0);
+        assert_eq!(width, 3.0 * 240.0);
+        let start = if rtl { 1320.0 - origin - width } else { origin };
+        assert!(start > 0.0, "the profile pill comes first");
+        let at = |x: f32| {
+            slint::LogicalPosition::new(origin + if rtl { width - x } else { x }, 22.0)
+        };
         let pointer = |event| app.window().dispatch_event(event);
         let left = PointerEventButton::Left;
 

@@ -1,5 +1,5 @@
 import { ConfirmationDialog } from "../components/confirmation-dialog.slint";
-import { AppTheme } from "../design-system.slint";
+import { AppTheme, UiDirection } from "../design-system.slint";
 import { LinkWarning } from "../link-warning.slint";
 import { Icons } from "../look.slint";
 
@@ -8,6 +8,9 @@ import { Icons } from "../look.slint";
 // The choices are Thunderbird's: the site the text names, or the link's
 // own anyway. Cancel is the default, as for every question here.
 export component LinkWarningDialog inherits Rectangle {
+    // The warning owns only labels. Go chooses a destination held by Rust.
+    private property <string> link-site: UiDirection.inline-address(LinkWarning.link-site);
+    private property <string> text-site: UiDirection.inline-address(LinkWarning.text-site);
     ConfirmationDialog {
         open <=> LinkWarning.open;
         title: LinkWarning.kind == "lookalike" ? @tr("This site may imitate another")
@@ -15,21 +18,21 @@ export component LinkWarningDialog inherits Rectangle {
             : @tr("This link goes to another site");
         description: LinkWarning.kind == "lookalike"
             // {} is a site's name in plain letters, such as xn--80ak6aa92e.com.
-            ? @tr("The link opens {}.", LinkWarning.link-site)
+            ? @tr("The link opens {}.", root.link-site)
             : LinkWarning.kind == "numeric"
             // {0} is the site a link's text names, {1} a number like 203.0.113.7.
-            ? @tr("The link shows {0} but opens {1}, a numeric address.", LinkWarning.text-site, LinkWarning.link-site)
+            ? @tr("The link shows {0} but opens {1}, a numeric address.", root.text-site, root.link-site)
             // {0} is the site a link's text names, {1} the one it opens.
-            : @tr("The link shows {0} but opens {1}.", LinkWarning.text-site, LinkWarning.link-site);
+            : @tr("The link shows {0} but opens {1}.", root.text-site, root.link-site);
         detail: LinkWarning.kind == "lookalike"
             ? @tr("Its name has letters from other alphabets that look like familiar ones, which scams use to pass for sites people trust.")
             : LinkWarning.kind == "numeric"
             ? @tr("Sites rarely use numeric addresses, and scams often do.")
             : @tr("Some senders do this to see who clicks, and scams do it to pass for a site you trust.");
         // {} is the site a link's text names.
-        alternative-label: LinkWarning.kind == "lookalike" ? "" : @tr("Go to {}", LinkWarning.text-site);
+        alternative-label: LinkWarning.kind == "lookalike" ? "" : @tr("Go to {}", root.text-site);
         // {} is the site a link opens.
-        confirm-label: @tr("Go to {} anyway", LinkWarning.link-site);
+        confirm-label: @tr("Go to {} anyway", root.link-site);
         stacked-buttons: true;
         // The site the text names is the safe way on, so it goes on top, and
         // going anyway sits just above Cancel.

@@ -1,4 +1,4 @@
-import { MotionSettings } from "../../design-system.slint";
+import { MotionSettings, UiDirection } from "../../design-system.slint";
 import { TypeScale } from "../../typography.slint";
 import { FocusRing } from "focus-ring.slint";
 import { Icons } from "icons.slint";
@@ -36,10 +36,12 @@ export component TextLinkFace inherits Rectangle {
             font-size: TypeScale.caption;
             font-weight: 500;
             letter-spacing: 0.1px;
+            horizontal-alignment: UiDirection.start-alignment;
             vertical-alignment: center;
             accessible-role: none;
         }
         Image {
+            layout-order: UiDirection.order(1);
             width: 12px;
             height: 12px;
             source: Icons.external-link;

@@ -1,4 +1,4 @@
-import { AppTheme, LayoutMetrics, MotionSettings } from "../design-system.slint";
+import { AppTheme, LayoutMetrics, MotionSettings, UiDirection } from "../design-system.slint";
 import { TypeScale } from "../typography.slint";
 import { BoundComposer, ComposerUi } from "../components/composer-ui.slint";
 import { ComposerText } from "../components/composer-fields.slint";
@@ -97,7 +97,7 @@ export component ComposeDialog inherits Rectangle {
         visible: !root.compact;
         width: min(320px, root.width - 32px);
         height: root.bar-height;
-        x: root.width - self.width - 24px;
+        x: UiDirection.end-x(root.width, self.width, 24px);
         y: root.minimized ? root.height - self.height - 24px : root.height + 16px;
         animate y { duration: 360ms; easing: spring(0.12); enabled: MotionSettings.movement; }
 
@@ -142,8 +142,8 @@ export component ComposeDialog inherits Rectangle {
         }
 
         Text {
-            x: 16px;
-            width: max(0px, bar-actions.x - self.x - 8px);
+            x: UiDirection.start-x(parent.width, self.width, 16px);
+            width: max(0px, parent.width - bar-actions.width - 30px);
             height: parent.height;
             text: root.bar-title;
             color: AppTheme.heading;
@@ -151,11 +151,12 @@ export component ComposeDialog inherits Rectangle {
             font-weight: 600;
             overflow: elide;
             vertical-alignment: center;
+            horizontal-alignment: UiDirection.start-alignment;
             opacity: bar-face.opacity;
         }
 
         bar-actions := HorizontalLayout {
-            x: parent.width - self.width - 6px;
+            x: UiDirection.end-x(parent.width, self.width, 6px);
             y: (parent.height - self.height) / 2;
             width: self.preferred-width;
             height: self.preferred-height;
@@ -171,6 +172,7 @@ export component ComposeDialog inherits Rectangle {
                 clicked => { ComposerUi.minimized = false; }
             }
             ToolbarIconButton {
+                layout-order: UiDirection.order(1);
                 interactive: root.minimized;
                 icon: Icons.x;
                 icon-color: AppTheme.secondary;

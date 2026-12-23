@@ -1,6 +1,9 @@
-//! Drive the production event details and view tabs without a display or a
-//! real account.
-use i_slint_core::accessibility::{AccessibilityAction, AccessibleStringProperty};
+//! Drive the production calendar grids, event details and view tabs without
+//! a display or a real account.
+use i_slint_core::accessibility::{
+    AccessibilityAction, AccessibleStringProperty, accessible_descendents,
+    accessible_focus_delegate_position, nearest_accessible_item,
+};
 use i_slint_core::item_tree::ItemRc;
 use i_slint_core::items::AccessibleRole;
 use i_slint_core::window::WindowInner;
@@ -8,21 +11,27 @@ use slint::platform::{
     Key, Platform, PointerEventButton, WindowAdapter, WindowEvent,
     software_renderer::{MinimalSoftwareWindow, RepaintBufferType},
 };
-use slint::{ComponentHandle, Rgb8Pixel};
+use slint::{ComponentHandle, LogicalPosition, ModelRc, Rgb8Pixel, VecModel};
 use std::{cell::Cell, ops::ControlFlow, rc::Rc};
 
 slint::slint! {
     #[edition = "1.19"]
     #[library_path(look) = "ui/looks/flectar"]
     import { Palette } from "std-widgets.slint";
-    import { CalendarEventRow } from "../ui/models.slint";
+    import { CalendarBar, CalendarDay, CalendarEventRow, CalendarTimedBlock, CalendarWeekDay } from "../ui/models.slint";
     import { FunctionalCalendarView } from "../ui/components/calendar.slint";
     import { AppTheme } from "../ui/design-system.slint";
-    export { MotionSettings } from "../ui/design-system.slint";
+    export { MotionSettings, UiDirection } from "../ui/design-system.slint";
+    export { DateTimeFields } from "../ui/components/date-time-fields.slint";
     export component CalendarEditHarness inherits Window {
         preferred-width: 800px;
         preferred-height: 720px;
         in property <CalendarEventRow> event;
+        in property <[CalendarDay]> days;
+        in property <[CalendarWeekDay]> week;
+        in property <[CalendarBar]> bars;
+        in property <[CalendarTimedBlock]> blocks;
+        in-out property <string> selected;
         in property <int> reveal;
         in property <bool> compact: false;
         in-out property <string> view-mode: "week";
@@ -38,6 +47,14 @@ slint::slint! {
             view-mode: root.view-mode;
             set-view(mode) => { root.view-mode = mode; }
             sidebar-collapsed: true;
+            month-days: root.days;
+            week-days: root.week;
+            month-bars: root.bars;
+            month-row-lanes: [root.bars.length, 0, 0, 0, 0, 0];
+            week-bars: root.bars;
+            week-lanes: root.bars.length;
+            timed-blocks: root.blocks;
+            select-date(iso) => { root.selected = iso; }
             reveal-event: root.event;
             reveal-request: root.reveal;
             month-title: "December 2026";
@@ -198,12 +215,11 @@ fn shown_with_role(ui: &CalendarEditHarness, role: AccessibleRole) -> Vec<String
     labels
 }
 
-/// The shown tab labelled `label`.
-fn tab(ui: &CalendarEditHarness, label: &str) -> ItemRc {
+fn control(ui: &CalendarEditHarness, role: AccessibleRole, label: &str) -> ItemRc {
     let inner = WindowInner::from_pub(ui.window());
-    ItemRc::new_root(inner.component())
-        .visit_descendants(|item| {
-            if item.accessible_role() == AccessibleRole::Tab
+    let find = |root: ItemRc| {
+        root.visit_descendants(|item| {
+            if item.accessible_role() == role
                 && item.is_visible()
                 && item
                     .accessible_string_property(AccessibleStringProperty::Label)
@@ -215,7 +231,199 @@ fn tab(ui: &CalendarEditHarness, label: &str) -> ItemRc {
                 ControlFlow::Continue(())
             }
         })
-        .unwrap_or_else(|| panic!("no shown tab {label:?}"))
+    };
+    for popup in inner.active_popups().iter().rev() {
+        if let Some(item) = find(ItemRc::new_root(popup.component.clone())) {
+            return item;
+        }
+    }
+    find(ItemRc::new_root(inner.component()))
+        .unwrap_or_else(|| panic!("no shown control {label:?}"))
+}
+
+fn tab(ui: &CalendarEditHarness, label: &str) -> ItemRc {
+    control(ui, AccessibleRole::Tab, label)
+}
+
+// Inspect the tab list exposed to assistive technology independently of
+// the coordinates and the traversal order of the visual items.
+fn assert_tab_focus(ui: &CalendarEditHarness, labels: &[&str], current: usize) {
+    let inner = WindowInner::from_pub(ui.window());
+    let list = nearest_accessible_item(inner.focus_item.borrow().upgrade().unwrap());
+    assert_eq!(list.accessible_role(), AccessibleRole::TabList);
+    let tabs: Vec<_> = accessible_descendents(&list).collect();
+    assert_eq!(tabs.len(), labels.len());
+    for (i, item) in tabs.iter().enumerate() {
+        assert_eq!(item.accessible_role(), AccessibleRole::Tab);
+        assert_eq!(
+            item.accessible_string_property(AccessibleStringProperty::Label)
+                .as_deref(),
+            Some(labels[i])
+        );
+        assert_eq!(
+            item.accessible_string_property(AccessibleStringProperty::ItemSelected)
+                .as_deref(),
+            Some(if i == current { "true" } else { "false" })
+        );
+    }
+    assert_eq!(accessible_focus_delegate_position(&list), Some(current));
+    assert_eq!(
+        shown_with_role(ui, AccessibleRole::TabPanel),
+        [labels[current]]
+    );
+}
+
+fn drag(ui: &CalendarEditHarness, from: LogicalPosition, to: LogicalPosition) {
+    let button = PointerEventButton::Left;
+    ui.window().dispatch_event(WindowEvent::PointerPressed {
+        position: from,
+        button,
+    });
+    ui.window()
+        .dispatch_event(WindowEvent::PointerMoved { position: to });
+    ui.window().dispatch_event(WindowEvent::PointerReleased {
+        position: to,
+        button,
+    });
+}
+
+#[test]
+fn days_spans_and_pointer_targets_change_direction_together() {
+    let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    slint::platform::set_platform(Box::new(Headless(window.clone()))).unwrap();
+    let ui = CalendarEditHarness::new().unwrap();
+    ui.global::<MotionSettings>().set_enabled(false);
+    ui.global::<DateTimeFields>().set_first_weekday(6);
+    // Sunday, December 6 through Saturday, December 19.
+    let iso = |day: i32| slint::SharedString::from(format!("2026-12-{day:02}"));
+    let event = |name: &str| CalendarEventRow {
+        title: name.into(),
+        ..Default::default()
+    };
+    // Tuesday has four all-day events. Only two rows fit above "more".
+    let bar = |name: &str, column, span, lane| CalendarBar {
+        event: event(name),
+        column,
+        span,
+        lane,
+        ..Default::default()
+    };
+    let bars = vec![
+        bar("Retreat", 1, 3, 0),
+        bar("Workshop", 2, 1, 1),
+        bar("Briefing", 2, 1, 2),
+        bar("Training", 2, 1, 3),
+    ];
+    let mut days = Vec::new();
+    let mut week = Vec::new();
+    for day in 6..=19 {
+        let rows: Vec<_> = bars
+            .iter()
+            .filter(|bar| (bar.column..bar.column + bar.span).contains(&(day - 6)))
+            .map(|bar| bar.event.clone())
+            .collect();
+        let count = rows.len() as i32;
+        let events = ModelRc::new(VecModel::from(rows));
+        let more_from = ModelRc::from([0, 1, 2, 3, 4].map(|lane| (count - lane).max(0)));
+        if day <= 12 {
+            week.push(CalendarWeekDay {
+                iso_date: iso(day),
+                date_label: iso(day),
+                day: day.to_string().into(),
+                events: events.clone(),
+                more_from: more_from.clone(),
+                ..Default::default()
+            });
+        }
+        days.push(CalendarDay {
+            iso_date: iso(day),
+            date_label: iso(day),
+            day: day.to_string().into(),
+            events,
+            more_from,
+            ..Default::default()
+        });
+    }
+    ui.set_days(ModelRc::new(VecModel::from(days)));
+    ui.set_week(ModelRc::new(VecModel::from(week)));
+    ui.set_bars(ModelRc::new(VecModel::from(bars)));
+    let block = |lane, name: &str| CalendarTimedBlock {
+        event: event(name),
+        column: 2,
+        start_minutes: 540,
+        end_minutes: 600,
+        lane,
+        lanes: 2,
+        lane_span: 1,
+        ..Default::default()
+    };
+    ui.set_blocks(ModelRc::from([block(0, "First"), block(1, "Second")]));
+    ui.show().unwrap();
+
+    let bounds = |label: &str| {
+        let item = control(&ui, AccessibleRole::Button, label);
+        let rect = item.geometry();
+        let origin = item.map_to_native_window(rect.origin);
+        (origin.x, origin.y, rect.size.width, rect.size.height)
+    };
+    let activate = |label: &str| {
+        let (x, y, w, h) = bounds(label);
+        click(&ui, x + w / 2., y + h / 2.);
+    };
+    let day = |n| {
+        let (x, y, w, _) = bounds(&format!("Select {}", iso(n)));
+        LogicalPosition::new(x + w / 2., y + 12.)
+    };
+    let mut time_bounds = None;
+    for (mode, compact) in [("week", false), ("month", false), ("month", true)] {
+        ui.set_view_mode(mode.into());
+        ui.set_compact(compact);
+        ui.window().set_size(slint::PhysicalSize::new(
+            if compact { 390 } else { 980 },
+            800,
+        ));
+        for rtl in [false, true] {
+            ui.global::<UiDirection>().set_rtl(rtl);
+            render(&window, &format!("grid-{mode}-{compact}-{rtl}"));
+            assert_eq!(day(6).x > day(12).x, rtl);
+            let first = day(6);
+            click(&ui, first.x, first.y);
+            assert_eq!(ui.get_selected(), iso(6));
+            let target = if mode == "week" { 11 } else { 16 };
+            drag(&ui, day(6), day(target));
+            assert_eq!(ui.get_selected(), iso(target));
+            drag(&ui, day(7), LogicalPosition::new(-8., day(7).y));
+            assert_eq!(ui.get_selected(), iso(target));
+            if !compact {
+                let (x, _, width, _) = bounds("View details for Retreat");
+                for n in 6..=12 {
+                    assert_eq!((x..x + width).contains(&day(n).x), (7..=9).contains(&n));
+                }
+            }
+            if mode == "week" {
+                let (a, y, w, h) = bounds("View details for First");
+                let (b, y2, w2, h2) = bounds("View details for Second");
+                assert_eq!(a > b, rtl);
+                assert_eq!((y, h), (y2, h2));
+                let (left, _, width, _) = bounds("Select 2026-12-08");
+                assert!(a.min(b) >= left && (a + w).max(b + w2) <= left + width);
+                assert_eq!(*time_bounds.get_or_insert((y, h)), (y, h));
+
+                activate("Show all events on 2026-12-08");
+                render(&window, &format!("more-{rtl}"));
+                activate("View details for Briefing");
+                render(&window, &format!("details-{rtl}"));
+                assert!(
+                    WindowInner::from_pub(ui.window())
+                        .active_popups()
+                        .is_empty()
+                );
+                control(&ui, AccessibleRole::Button, "Close calendar details");
+                activate("Close");
+            }
+        }
+    }
+    ui.hide().unwrap();
 }
 
 /// The view tabs on desktops and phones are named, and what they show is
@@ -243,6 +451,26 @@ fn view_tabs_name_their_list_and_the_panel_they_show() {
         assert_eq!(shown_with_role(&ui, AccessibleRole::TabPanel), [label]);
     }
 
+    let labels = ["Week", "Month", "Agenda"];
+    for (rtl, next, previous) in [
+        (false, Key::RightArrow, Key::LeftArrow),
+        (true, Key::LeftArrow, Key::RightArrow),
+    ] {
+        ui.global::<UiDirection>().set_rtl(rtl);
+        render(&window, &format!("view-tabs-rtl-{rtl}"));
+        let x = |label| {
+            let item = tab(&ui, label);
+            item.map_to_window(item.geometry().origin).x
+        };
+        assert_eq!(x("Week") > x("Month"), rtl);
+        tab(&ui, "Week").accessible_action(&AccessibilityAction::Default);
+        assert_tab_focus(&ui, &labels, 0);
+        for (key, index) in [(next, 1), (previous, 0), (previous, 2), (Key::Home, 0)] {
+            press(&ui, key);
+            assert_tab_focus(&ui, &labels, index);
+        }
+    }
+
     // A phone shows the month for the week view, and has no week tab.
     ui.window().set_size(slint::PhysicalSize::new(390, 780));
     ui.set_compact(true);
@@ -257,5 +485,8 @@ fn view_tabs_name_their_list_and_the_panel_they_show() {
     render(&window, "view-tabs-phone-agenda");
     assert_eq!(ui.get_view_mode(), "agenda");
     assert_eq!(shown_with_role(&ui, AccessibleRole::TabPanel), ["Agenda"]);
+    assert_tab_focus(&ui, &["Month", "Agenda"], 1);
+    press(&ui, Key::RightArrow);
+    assert_tab_focus(&ui, &["Month", "Agenda"], 0);
     ui.hide().unwrap();
 }

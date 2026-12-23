@@ -1332,7 +1332,7 @@ pub(super) fn make_thread_rows(
                 has_favicon: favicon.is_some(),
                 preview: display_preview(&message.preview).into(),
                 time: message_time(message.date_ms, &now).into(),
-                to: message.to.clone().into(),
+                to: mail_render_projection::recipient_label(message),
                 unread: message.unread,
                 outgoing: message.is_outgoing,
                 // A body that couldn't be downloaded shows its preview.
@@ -1761,7 +1761,7 @@ pub(super) fn make_rows<M: std::borrow::Borrow<MailMessage>>(
                     .into(),
                 show_account_marker: account_presentation.show_markers,
                 folder: email.folder.clone().into(),
-                sender: email.sender.clone().into(),
+                sender: email.sender_label.as_deref().unwrap_or(&email.sender).into(),
                 address: email.address.clone().into(),
                 initials: email.initials.clone().into(),
                 avatar_tone: crate::avatar_tone::avatar_tone(&email.address),
@@ -2929,6 +2929,7 @@ mod tests {
             account: String::new(),
             folder: String::new(),
             sender: String::new(),
+            sender_label: None,
             address: String::new(),
             domain: String::new(),
             initials: String::new(),
@@ -3002,19 +3003,46 @@ mod tests {
         }];
         email.date_ms = 1_763_745_720_000;
         let details = super::super::mail_render_projection::message_details(&email);
-        let rows = |model: ModelRc<slint::SharedString>| {
+        let rows = |model: ModelRc<MessageDetailValue>| {
             (0..model.row_count())
                 .filter_map(|index| model.row_data(index))
-                .map(|row| row.to_string())
+                .map(|row| row.text.to_string())
                 .collect::<Vec<_>>()
         };
-        assert_eq!(details.from, "Ada Lovelace <ada@example.com>");
+        assert_eq!(details.from.text, "Ada Lovelace <ada@example.com>");
+        assert!(details.from.label.is_empty());
         assert_eq!(
             rows(details.to),
             ["Grace <grace@example.com>", "alan@example.com"]
         );
         assert_eq!(rows(details.cc), ["edsger@example.com"]);
         assert!(details.date.contains("2025"), "{}", details.date);
+    }
+
+    #[test]
+    fn mixed_detail_labels_leave_the_selected_mailbox_in_logical_order() {
+        let mut email = message(1);
+        email.sender = "ليلى (Ada)".into();
+        email.address = "ada@مثال.مصر".into();
+        let details = super::super::mail_render_projection::message_details(&email);
+        assert_eq!(details.from.text, "ليلى (Ada) <ada@مثال.مصر>");
+        assert!(details.from.label.contains('\u{2066}'));
+        assert_eq!(
+            flectar_mail_core::mime::without_bidi_controls(&details.from.label),
+            details.from.text.as_str()
+        );
+        email.to_people = vec![flectar_mail_core::models::Address {
+            name: Some("דנה, Ada".into()),
+            email: "dana@team.example".into(),
+        }];
+        email.cc_people = vec![flectar_mail_core::models::Address {
+            name: None,
+            email: "ada@مثال.مصر".into(),
+        }];
+        email.to = "דנה, Ada, ada@مثال.مصر".into();
+        let shown = super::super::mail_render_projection::recipient_label(&email);
+        assert!(shown.starts_with("\u{2068}דנה, Ada\u{2069}, \u{2066}"));
+        assert_eq!(flectar_mail_core::mime::without_bidi_controls(&shown), email.to);
     }
 
     #[test]
@@ -3050,10 +3078,10 @@ mod tests {
         });
         let details = super::super::mail_render_projection::message_details(&email);
         assert_eq!(
-            details.reply_to.row_data(0).unwrap(),
+            details.reply_to.row_data(0).unwrap().text,
             "Billing <collect@elsewhere.test>"
         );
-        assert_eq!(details.reply_to.row_data(1).unwrap(), "desk@elsewhere.test");
+        assert_eq!(details.reply_to.row_data(1).unwrap().text, "desk@elsewhere.test");
         assert_eq!(
             details.reply_to_addresses,
             "collect@elsewhere.test, desk@elsewhere.test"

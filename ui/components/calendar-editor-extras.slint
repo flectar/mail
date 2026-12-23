@@ -4,7 +4,7 @@ import { Select } from "select.slint";
 import { DateField } from "date-field.slint";
 import { DateTimeFields } from "date-time-fields.slint";
 import { CalendarDescriptionEditor } from "calendar-description.slint";
-import { AppTheme, LayoutMetrics } from "../design-system.slint";
+import { AppTheme, LayoutMetrics, UiDirection } from "../design-system.slint";
 import { TypeScale } from "../typography.slint";
 import { ComposeContact } from "../models.slint";
 import { Icons } from "../look.slint";
@@ -97,6 +97,7 @@ export global CalendarEditorForm {
 }
 
 component FieldError inherits Text {
+    horizontal-alignment: UiDirection.start-alignment;
     height: self.text == "" ? 0px : self.preferred-height;
     color: AppTheme.destructive-text;
     font-size: TypeScale.caption;
@@ -127,7 +128,7 @@ component CalendarRecurrenceEditor inherits VerticalLayout {
         return root.show-until && last-date.invalid ? last-date.absolute-position.y : repeat-select.absolute-position.y;
     }
 
-    Text { text: @tr("REPEAT"); color: AppTheme.muted; font-size: TypeScale.caption; font-weight: 700; }
+    Text { horizontal-alignment: UiDirection.start-alignment; text: @tr("REPEAT"); color: AppTheme.muted; font-size: TypeScale.caption; font-weight: 700; }
     repeat-select := Select {
         model: CalendarEditorForm.custom-rule == "" && CalendarEditorForm.repeat-index != 7
             ? [@tr("Does not repeat"), @tr("Daily"), @tr("Weekly"), @tr("Every weekday"), @tr("Every two weeks"), @tr("Monthly"), @tr("Yearly")]
@@ -140,13 +141,14 @@ component CalendarRecurrenceEditor inherits VerticalLayout {
         selected => { CalendarEditorForm.recurrence-error = ""; }
     }
     if !CalendarEditorForm.recurrence-changeable : Text {
+        horizontal-alignment: UiDirection.start-alignment;
         text: @tr("This series has separately changed events. Its existing repeating pattern is preserved.");
         color: AppTheme.muted; font-size: TypeScale.caption; wrap: word-wrap;
     }
     // Every weekday and every two weeks have their own interval.
     if root.structured && CalendarEditorForm.repeat-index != 3 && CalendarEditorForm.repeat-index != 4 : VerticalLayout {
         spacing: 4px;
-        Text { text: @tr("Repeat every"); color: AppTheme.secondary; font-size: TypeScale.caption; }
+        Text { horizontal-alignment: UiDirection.start-alignment; text: @tr("Repeat every"); color: AppTheme.secondary; font-size: TypeScale.caption; }
         HorizontalLayout {
             spacing: 8px;
             LineEdit {
@@ -159,6 +161,8 @@ component CalendarRecurrenceEditor inherits VerticalLayout {
                 invalid: CalendarEditorForm.recurrence-error == CalendarEditorForm.validation-error("interval");
             }
             Text {
+                layout-order: UiDirection.order(1);
+                horizontal-alignment: UiDirection.start-alignment;
                 text: CalendarEditorForm.repeat-index == 1 ? @tr("repeat interval" => "day" | "days" % root.interval-count)
                     : CalendarEditorForm.repeat-index == 5 ? @tr("repeat interval" => "month" | "months" % root.interval-count)
                     : CalendarEditorForm.repeat-index == 6 ? @tr("repeat interval" => "year" | "years" % root.interval-count)
@@ -168,18 +172,19 @@ component CalendarRecurrenceEditor inherits VerticalLayout {
         }
     }
     if CalendarEditorForm.repeat-index == 4 : Text {
+        horizontal-alignment: UiDirection.start-alignment;
         text: @tr("Repeats every two weeks on the selected days.");
         color: AppTheme.muted; font-size: TypeScale.caption; wrap: word-wrap;
     }
     if CalendarEditorForm.repeat-index == 2 || CalendarEditorForm.repeat-index == 4 : VerticalLayout {
         spacing: 4px;
-        Text { text: @tr("On weekdays"); color: AppTheme.secondary; font-size: TypeScale.caption; }
+        Text { horizontal-alignment: UiDirection.start-alignment; text: @tr("On weekdays"); color: AppTheme.secondary; font-size: TypeScale.caption; }
         // One row on desktops, and rows of four and three on phones.
         GridLayout {
             spacing: 8px;
             for selected[index] in CalendarEditorForm.weekdays : CheckBox {
                 row: root.compact && index >= 4 ? 1 : 0;
-                col: root.compact && index >= 4 ? index - 4 : index;
+                col: root.compact ? UiDirection.column(mod(index, 4), 4) : UiDirection.column(index, 7);
                 text: root.day-names[mod(index + DateTimeFields.first-weekday, 7)];
                 checked <=> selected;
                 enabled: CalendarEditorForm.recurrence-changeable;
@@ -217,6 +222,7 @@ component CalendarRecurrenceEditor inherits VerticalLayout {
                 selected => { CalendarEditorForm.repeat-days-changed = true; }
             }
             Select {
+                layout-order: UiDirection.order(1);
                 height: root.field-height;
                 model: [@tr("Monday"), @tr("Tuesday"), @tr("Wednesday"), @tr("Thursday"), @tr("Friday"), @tr("Saturday"), @tr("Sunday")];
                 current-index <=> CalendarEditorForm.month-weekday;
@@ -236,6 +242,7 @@ component CalendarRecurrenceEditor inherits VerticalLayout {
             enabled: CalendarEditorForm.recurrence-changeable;
         }
         Text {
+            horizontal-alignment: UiDirection.start-alignment;
             text: @tr("This pattern cannot be shown with the repeat controls. Its original rule is kept unless you change it.");
             color: AppTheme.muted; font-size: TypeScale.caption; wrap: word-wrap;
         }
@@ -276,6 +283,7 @@ component CalendarRecurrenceEditor inherits VerticalLayout {
     }
     FieldError { text: CalendarEditorForm.recurrence-error; }
     if CalendarEditorForm.repeat-index > 0 : Text {
+        horizontal-alignment: UiDirection.start-alignment;
         text: @tr("New repeating events follow the local clock, including daylight-saving changes.");
         color: AppTheme.muted; font-size: TypeScale.caption; wrap: word-wrap;
     }
@@ -314,7 +322,7 @@ export component CalendarEditorExtras inherits VerticalLayout {
     }
     VerticalLayout {
         spacing: 4px;
-        Text { text: @tr("CATEGORIES"); color: AppTheme.muted; font-size: TypeScale.caption; font-weight: 700; }
+        Text { horizontal-alignment: UiDirection.start-alignment; text: @tr("CATEGORIES"); color: AppTheme.muted; font-size: TypeScale.caption; font-weight: 700; }
         categories-input := LineEdit {
             text <=> CalendarEditorForm.categories;
             input-label: @tr("Categories");
@@ -331,13 +339,13 @@ export component CalendarEditorExtras inherits VerticalLayout {
             selected(value) => { CalendarEditorForm.select-category(value); self.current-index = -1; }
         }
         FieldError { text: CalendarEditorForm.categories-error; }
-        Text { text: @tr("Separate categories with semicolons."); color: AppTheme.muted; font-size: TypeScale.caption; wrap: word-wrap; }
+        Text { horizontal-alignment: UiDirection.start-alignment; text: @tr("Separate categories with semicolons."); color: AppTheme.muted; font-size: TypeScale.caption; wrap: word-wrap; }
     }
     recurrence := CalendarRecurrenceEditor { compact: root.compact; start-date: root.start-date; }
     VerticalLayout {
         spacing: 8px;
-        Text { text: @tr("REMINDERS"); color: AppTheme.muted; font-size: TypeScale.caption; font-weight: 700; }
-        if CalendarEditorForm.reminders.length == 0 : Text { text: @tr("No reminders"); color: AppTheme.muted; font-size: TypeScale.body; }
+        Text { horizontal-alignment: UiDirection.start-alignment; text: @tr("REMINDERS"); color: AppTheme.muted; font-size: TypeScale.caption; font-weight: 700; }
+        if CalendarEditorForm.reminders.length == 0 : Text { horizontal-alignment: UiDirection.start-alignment; text: @tr("No reminders"); color: AppTheme.muted; font-size: TypeScale.body; }
         for choice[index] in CalendarEditorForm.reminders : HorizontalLayout {
             spacing: 8px;
             Select {
@@ -350,6 +358,7 @@ export component CalendarEditorExtras inherits VerticalLayout {
                 selected => { CalendarEditorForm.change-reminder(index,self.current-index); }
             }
             IconButton {
+                layout-order: UiDirection.order(1);
                 width: LayoutMetrics.touch-target; height: LayoutMetrics.touch-target;
                 icon: Icons.x;
                 icon-color: AppTheme.secondary;
@@ -357,7 +366,7 @@ export component CalendarEditorExtras inherits VerticalLayout {
                 clicked => { root.reminder-removed(); CalendarEditorForm.remove-reminder(index); }
             }
         }
-        Text { text: @tr("Reminder amount"); color: AppTheme.secondary; font-size: TypeScale.caption; }
+        Text { horizontal-alignment: UiDirection.start-alignment; text: @tr("Reminder amount"); color: AppTheme.secondary; font-size: TypeScale.caption; }
         HorizontalLayout {
             spacing: 8px;
             reminder-amount := LineEdit {
@@ -370,6 +379,7 @@ export component CalendarEditorExtras inherits VerticalLayout {
                 input-description: CalendarEditorForm.reminder-error;
             }
             Select {
+                layout-order: UiDirection.order(1);
                 height: root.field-height;
                 model: [@tr("reminder amount unit" => "Minutes"), @tr("reminder amount unit" => "Hours"), @tr("reminder amount unit" => "Days"), @tr("reminder amount unit" => "Weeks")];
                 current-index <=> CalendarEditorForm.reminder-unit;
@@ -386,20 +396,22 @@ export component CalendarEditorExtras inherits VerticalLayout {
         }
         FieldError { text: CalendarEditorForm.reminder-error; }
         if CalendarEditorForm.other-reminders : Text {
+            horizontal-alignment: UiDirection.start-alignment;
             text: @tr("Other alarms from the calendar are kept unless you change the reminders.");
             color: AppTheme.muted; font-size: TypeScale.caption; wrap: word-wrap;
         }
         if CalendarEditorForm.reminders.length > CalendarEditorForm.most-reminders : FieldError {
             text: CalendarEditorForm.validation-error("reminder-limit");
         }
-        if CalendarEditorForm.repeat-index > 0 : Text { text: @tr("For a repeating event, reminder choices apply to the series."); color: AppTheme.muted; font-size: TypeScale.caption; wrap: word-wrap; }
+        if CalendarEditorForm.repeat-index > 0 : Text { horizontal-alignment: UiDirection.start-alignment; text: @tr("For a repeating event, reminder choices apply to the series."); color: AppTheme.muted; font-size: TypeScale.caption; wrap: word-wrap; }
     }
     VerticalLayout {
         spacing: 4px;
-        Text { text: @tr("DESCRIPTION"); color: AppTheme.muted; font-size: TypeScale.caption; font-weight: 700; }
+        Text { horizontal-alignment: UiDirection.start-alignment; text: @tr("DESCRIPTION"); color: AppTheme.muted; font-size: TypeScale.caption; font-weight: 700; }
         description-editor := CalendarDescriptionEditor { compact: root.compact; }
         FieldError { text: CalendarEditorForm.description-error; }
         if CalendarEditorForm.description-notice != "" : Text {
+            horizontal-alignment: UiDirection.start-alignment;
             text: CalendarEditorForm.description-notice;
             color: AppTheme.secondary; font-size: TypeScale.caption; wrap: word-wrap;
             accessible-live-region: polite;

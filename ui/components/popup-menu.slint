@@ -1,39 +1,9 @@
 import { ScrollView } from "std-widgets.slint";
-import { AppTheme, ControlMetrics, LayoutMetrics } from "../design-system.slint";
+import { AppTheme, ControlMetrics, LayoutMetrics, UiDirection } from "../design-system.slint";
 import { TypeScale } from "../typography.slint";
-import { Icons, PopoverSurface } from "../look.slint";
-
-// One entry of a menu the app draws (docs/design-system.md, Menus).
-export struct PopupMenuEntry {
-    // What `activated` reports.
-    id: string,
-    title: string,
-    // A 16 px icon in the leading column.
-    icon: image,
-    // A dot of the entry's own color where an icon would be, such as a
-    // label's or a profile's. Transparent for none.
-    dot: color,
-    // A few words at the end that say more about the entry, such as how many
-    // accounts a profile has. A phone's menu shows them too.
-    detail: string,
-    // A key or chord shown at the end, such as Ctrl+R.
-    shortcut: string,
-    // Entries come in groups, in order, and a line separates two groups.
-    group: int,
-    // Leaves the entry out, for one that only applies sometimes.
-    hidden: bool,
-    disabled: bool,
-    destructive: bool,
-    // A check mark in the leading column while `checked`.
-    checkable: bool,
-    checked: bool,
-    // Opens the page of the entries whose `parent` is this, in place of the
-    // menu's first page, as phone menus show a submenu.
-    submenu: string,
-    // The page the entry is on: the `submenu` of the entry that opens it,
-    // or empty for the first page.
-    parent: string,
-}
+import { DirectionalIcons, Icons, PopoverSurface } from "../look.slint";
+import { PopupMenuEntry } from "../models.slint";
+export { PopupMenuEntry }
 
 // The window's size, which each window keeps here, so that a menu with no
 // room below its button opens above it, as a native menu does, a message's
@@ -42,6 +12,17 @@ export struct PopupMenuEntry {
 export global PopupMenuSpace {
     in-out property <length> window-width: 0px;
     in-out property <length> window-height: 0px;
+
+    public pure function fit-width(requested: length) -> length {
+        return root.window-width > 16px ? min(requested, root.window-width - 16px) : requested;
+    }
+
+    // The anchor is a physical rectangle in window coordinates. Return x in
+    // the popup parent's coordinates, including when that parent is offset.
+    public pure function popup-x(origin: length, anchor: length, span: length, size: length, align-end: bool) -> length {
+        let x = anchor + (align-end ? UiDirection.end-x(span, size, 0px) : UiDirection.start-x(span, size, 0px));
+        return (root.window-width > 16px ? clamp(x, 8px, max(8px, root.window-width - size - 8px)) : x) - origin;
+    }
 }
 
 // A row of the menu: a line above it when it starts another group, then the
@@ -71,7 +52,8 @@ component PopupMenuRow {
     private property <bool> leading: root.inset || root.entry.checkable || root.has-icon || root.has-dot;
     // With `check-column` the checks keep that column and the icons and dots
     // have the next one, so an entry shows its check beside its icon or dot.
-    private property <length> mark-x: root.check-column ? 32px : 8px;
+    private property <length> mark-start: root.check-column ? 32px : 8px;
+    private property <length> label-start: root.check-column ? 56px : root.leading ? 32px : 8px;
     private property <bool> shows-mark: root.check-column || !root.entry.checkable;
     // A look can fill the highlighted row with the accent. What stands on the
     // row then takes that look's ink.
@@ -102,13 +84,14 @@ component PopupMenuRow {
             ? (ControlMetrics.accent-menu-highlight ? AppTheme.accent : AppTheme.popover-hover) : transparent;
 
         content := HorizontalLayout {
-            padding-left: root.check-column ? 56px : root.leading ? 32px : 8px;
-            padding-right: 16px;
+            padding-left: UiDirection.left-inset(root.label-start, 16px);
+            padding-right: UiDirection.right-inset(root.label-start, 16px);
             spacing: 24px;
 
             Text {
                 horizontal-stretch: 1;
                 text: root.entry.title;
+                horizontal-alignment: UiDirection.start-alignment;
                 color: root.foreground;
                 font-size: TypeScale.body;
                 vertical-alignment: center;
@@ -117,6 +100,7 @@ component PopupMenuRow {
             }
 
             if root.entry.detail != "" : Text {
+                layout-order: UiDirection.order(1);
                 text: root.entry.detail;
                 color: ControlMetrics.accent-menu-highlight && root.highlighted
                     ? ControlMetrics.menu-highlight-ink : AppTheme.secondary.with-alpha(root.entry.disabled ? 0.5 : 1);
@@ -126,10 +110,11 @@ component PopupMenuRow {
             }
 
             if root.entry.submenu != "" : Image {
+                layout-order: UiDirection.order(2);
                 y: (parent.height - self.height) / 2;
                 width: 16px;
                 height: 16px;
-                source: Icons.chevron-right;
+                source: DirectionalIcons.disclosure;
                 colorize: ControlMetrics.accent-menu-highlight && root.highlighted
                     ? ControlMetrics.menu-highlight-ink : AppTheme.secondary.with-alpha(root.entry.disabled ? 0.5 : 1);
                 image-fit: contain;
@@ -137,6 +122,7 @@ component PopupMenuRow {
             }
 
             if root.entry.shortcut != "" && !root.compact : Text {
+                layout-order: UiDirection.order(3);
                 text: root.entry.shortcut;
                 color: ControlMetrics.accent-menu-highlight && root.highlighted
                     ? ControlMetrics.menu-highlight-ink : AppTheme.secondary.with-alpha(root.entry.disabled ? 0.5 : 1);
@@ -148,7 +134,7 @@ component PopupMenuRow {
         }
 
         if root.entry.checkable && root.entry.checked : Image {
-            x: 8px;
+            x: UiDirection.start-x(parent.width, self.width, 8px);
             y: (parent.height - self.height) / 2;
             width: 16px;
             height: 16px;
@@ -159,7 +145,7 @@ component PopupMenuRow {
         }
 
         if root.has-icon && root.shows-mark : Image {
-            x: root.mark-x;
+            x: UiDirection.start-x(parent.width, self.width, root.mark-start);
             y: (parent.height - self.height) / 2;
             width: 16px;
             height: 16px;
@@ -172,7 +158,7 @@ component PopupMenuRow {
         }
 
         if root.has-dot && root.shows-mark : Rectangle {
-            x: root.mark-x + 3px;
+            x: UiDirection.start-x(parent.width, self.width, root.mark-start + 3px);
             y: (parent.height - self.height) / 2;
             width: 10px;
             height: 10px;
@@ -254,8 +240,8 @@ export component PopupMenu {
     // The highlight moved by key, which scrolls it into view. The pointer
     // never scrolls the menu.
     private property <bool> keyboard-moved: false;
-    private property <length> anchor-start: 0px;
-    private property <length> anchor-end: 0px;
+    private property <length> anchor-x: 0px;
+    private property <length> anchor-width: 0px;
     // Where the menu's top goes when it opens below, and its bottom when it
     // opens above.
     private property <length> anchor-top: 0px;
@@ -289,8 +275,8 @@ export component PopupMenu {
     }
 
     function open-popup(x: length, top: length, bottom: length, width: length, prefer-above: bool, keyboard: bool) {
-        root.anchor-start = x - root.absolute-position.x;
-        root.anchor-end = root.anchor-start + width;
+        root.anchor-x = x;
+        root.anchor-width = width;
         root.anchor-top = top - root.absolute-position.y;
         root.anchor-bottom = bottom - root.absolute-position.y;
         root.prefer-above = prefer-above;
@@ -466,9 +452,9 @@ export component PopupMenu {
     }
 
     popup := PopupWindow {
-        x: root.align-end ? root.anchor-end - self.width : root.anchor-start;
+        x: PopupMenuSpace.popup-x(root.absolute-position.x, root.anchor-x, root.anchor-width, self.width, root.align-end);
         y: root.opens-above(self.height) ? root.anchor-bottom - self.height : root.anchor-top;
-        width: clamp(rows.preferred-width + 2px, root.min-menu-width, root.max-menu-width);
+        width: PopupMenuSpace.fit-width(clamp(rows.preferred-width + 2px, root.min-menu-width, root.max-menu-width));
         height: min(rows.preferred-height + 2px, root.max-menu-height);
         close-policy: close-on-click-outside;
         forward-focus: keys;
@@ -499,11 +485,11 @@ export component PopupMenu {
                         root.choose(root.highlighted, true);
                         return accept;
                     }
-                    if event.text == Key.RightArrow && root.shown(root.highlighted) && root.entry-at(root.highlighted).submenu != "" {
+                    if event.text == UiDirection.next-key && root.shown(root.highlighted) && root.entry-at(root.highlighted).submenu != "" {
                         root.choose(root.highlighted, true);
                         return accept;
                     }
-                    if root.page != "" && (event.text == Key.LeftArrow || event.text == Key.Escape) {
+                    if root.page != "" && (event.text == UiDirection.previous-key || event.text == Key.Escape) {
                         root.page-back(true);
                         return accept;
                     }
@@ -551,6 +537,7 @@ export component PopupMenu {
                                 width: parent.width - 16px;
                                 height: self.preferred-height;
                                 text: root.header;
+                                horizontal-alignment: UiDirection.start-alignment;
                                 color: AppTheme.secondary;
                                 font-size: TypeScale.caption;
                                 wrap: char-wrap;
@@ -568,7 +555,7 @@ export component PopupMenu {
                             }
                         }
                         if root.page != "" : PopupMenuRow {
-                            entry: { title: root.page-title, icon: Icons.chevron-left };
+                            entry: { title: root.page-title, icon: DirectionalIcons.previous };
                             shown: true;
                             compact: root.compact;
                             check-column: root.check-column;

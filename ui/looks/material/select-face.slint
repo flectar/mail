@@ -1,4 +1,4 @@
-import { LayoutMetrics } from "../../design-system.slint";
+import { LayoutMetrics, UiDirection } from "../../design-system.slint";
 import { TypeScale } from "../../typography.slint";
 import { M3 } from "m3.slint";
 
@@ -37,8 +37,8 @@ export component SelectFace inherits Rectangle {
     }
 
     HorizontalLayout {
-        padding-left: LayoutMetrics.field-padding;
-        padding-right: 8px;
+        padding-left: UiDirection.left-inset(LayoutMetrics.field-padding, 8px);
+        padding-right: UiDirection.right-inset(LayoutMetrics.field-padding, 8px);
         spacing: 4px;
         Text {
             horizontal-stretch: 1;
@@ -46,6 +46,7 @@ export component SelectFace inherits Rectangle {
             // InputColor and InputPlaceholderColor.
             color: root.has-value ? M3.on-surface : M3.on-surface-variant;
             font-size: TypeScale.body;
+            horizontal-alignment: UiDirection.start-alignment;
             vertical-alignment: center;
             overflow: elide;
             accessible-role: none;
@@ -53,6 +54,7 @@ export component SelectFace inherits Rectangle {
         // The trailing icon: Material's arrow_drop_down, and arrow_drop_up
         // while the list is open (TrailingIconColor).
         Rectangle {
+            layout-order: UiDirection.order(1);
             width: 24px;
             Path {
                 y: (parent.height - self.height) / 2;
@@ -106,6 +108,7 @@ export component SelectOptionFace inherits Rectangle {
         font-size: TypeScale.body;
         font-weight: 500;
         letter-spacing: 0.1px;
+        horizontal-alignment: UiDirection.start-alignment;
         vertical-alignment: center;
         overflow: elide;
         accessible-role: none;

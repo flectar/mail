@@ -1,5 +1,5 @@
 import { ScrollView } from "std-widgets.slint";
-import { AppTheme, LayoutMetrics } from "../design-system.slint";
+import { AppTheme, LayoutMetrics, UiDirection } from "../design-system.slint";
 import { TypeScale } from "../typography.slint";
 import { LineEdit, ToolbarIconButton } from "controls.slint";
 import { Icons } from "../look.slint";
@@ -150,6 +150,7 @@ export component SearchPicker inherits Rectangle {
                 HorizontalLayout {
                     spacing: 8px;
                     Text {
+                        horizontal-alignment: UiDirection.start-alignment;
                         text: root.title;
                         color: AppTheme.title;
                         font-size: TypeScale.heading;
@@ -159,6 +160,7 @@ export component SearchPicker inherits Rectangle {
                         horizontal-stretch: 1;
                     }
                     ToolbarIconButton {
+                        layout-order: UiDirection.order(1);
                         compact: root.compact;
                         icon: Icons.x;
                         icon-color: AppTheme.secondary;
@@ -204,6 +206,7 @@ export component SearchPicker inherits Rectangle {
                                 x: 10px;
                                 width: parent.width - 20px;
                                 height: parent.height;
+                                horizontal-alignment: UiDirection.start-alignment;
                                 text: row.label;
                                 color: AppTheme.heading;
                                 font-size: TypeScale.body;
@@ -237,6 +240,7 @@ export component SearchPicker inherits Rectangle {
                 }
 
                 if root.matches > root.rows.length : Text {
+                    horizontal-alignment: UiDirection.start-alignment;
                     text: root.more-text;
                     color: AppTheme.muted;
                     font-size: TypeScale.caption;

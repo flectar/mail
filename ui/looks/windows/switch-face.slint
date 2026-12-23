@@ -1,4 +1,4 @@
-import { AppTheme, MotionSettings } from "../../design-system.slint";
+import { AppTheme, MotionSettings, UiDirection } from "../../design-system.slint";
 import { Win } from "win.slint";
 
 // What a Switch looks like in the Windows look (docs/design-system.md,
@@ -33,7 +33,7 @@ export component SwitchFace inherits Rectangle {
         // track's end; 17 px long while pressed, toward the middle.
         height: root.enabled && (root.hovered || root.pressed) ? 14px : 12px;
         width: root.enabled && root.pressed ? 17px : self.height;
-        x: root.checked ? parent.width - 10px + self.height / 2 - self.width : 10px - self.height / 2;
+        x: root.checked != UiDirection.rtl ? parent.width - 10px + self.height / 2 - self.width : 10px - self.height / 2;
         y: (parent.height - self.height) / 2;
         border-radius: self.height / 2;
         background: root.checked

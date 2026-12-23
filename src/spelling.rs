@@ -539,18 +539,11 @@ fn default_locales(display: Option<&str>, mut system: Vec<String>) -> Vec<String
 fn default_languages(installed: &[Language], locales: &[String]) -> Vec<String> {
     let mut chosen: Vec<String> = Vec::new();
     for locale in locales {
-        let mut parts = locale.split(['-', '_']);
-        let Some(language) = parts.next().filter(|language| {
-            (2..=3).contains(&language.len()) && language.bytes().all(|b| b.is_ascii_alphabetic())
-        }) else {
+        let (language, region) = crate::ui_language::language_and_region(Some(locale));
+        if !(2..=3).contains(&language.len()) || !language.bytes().all(|b| b.is_ascii_alphabetic())
+        {
             continue;
-        };
-        let language = language.to_ascii_lowercase();
-        let region = parts
-            .find(|part| {
-                part.len() == 2 || (part.len() == 3 && part.bytes().all(|b| b.is_ascii_digit()))
-            })
-            .map(str::to_ascii_uppercase);
+        }
         let same_language: Vec<&Language> = installed
             .iter()
             .filter(|candidate| names::language_of(&candidate.id) == language)
@@ -827,7 +820,9 @@ mod tests {
 
     #[test]
     fn the_display_language_the_user_chose_comes_first() {
-        let installed = installed(&["en_GB", "en_US", "es_ES", "es_MX", "ru_RU"]);
+        let installed = installed(&[
+            "ar_MA", "ar_EG", "en_GB", "en_US", "es_ES", "es_MX", "ru_RU",
+        ]);
         let starting = |display: Option<&str>, system: &[&str]| {
             let system = system.iter().map(|locale| (*locale).to_owned()).collect();
             default_languages(&installed, &default_locales(display, system))
@@ -836,6 +831,14 @@ mod tests {
         assert_eq!(starting(None, &["en-US"]), ["en_US"]);
         // Spanish shown on an English system checks both, Spanish first.
         assert_eq!(starting(Some("es"), &["en-US"]), ["es_ES", "en_US"]);
+        // Prefer the system's Arabic dictionary, then the CLDR likely region.
+        assert_eq!(
+            starting(Some("ar"), &["en-US", "ar-MA"]),
+            ["ar_MA", "en_US"]
+        );
+        assert_eq!(starting(Some("ar"), &["ar_MA.UTF-8"]), ["ar_MA"]);
+        assert_eq!(starting(Some("ar"), &["en-US"]), ["ar_EG", "en_US"]);
+        assert_eq!(starting(None, &["ar-EG", "en-US"]), ["ar_EG", "en_US"]);
         // English shown on a British system stays British English.
         assert_eq!(
             starting(Some("en"), &["es-ES", "en-GB"]),

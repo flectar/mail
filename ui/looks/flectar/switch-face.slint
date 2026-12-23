@@ -1,4 +1,4 @@
-import { AppTheme, MotionSettings } from "../../design-system.slint";
+import { AppTheme, MotionSettings, UiDirection } from "../../design-system.slint";
 
 // What a Switch looks like in the default look (docs/design-system.md,
 // Looks): a track that takes the accent while on, and a knob that slides.
@@ -19,7 +19,7 @@ export component SwitchFace inherits Rectangle {
     animate background { duration: 140ms; easing: ease-out; enabled: MotionSettings.enabled; }
 
     Rectangle {
-        x: root.checked ? parent.width - self.width - 3px : 3px;
+        x: root.checked != UiDirection.rtl ? parent.width - self.width - 3px : 3px;
         y: 3px;
         width: 16px;
         height: 16px;

@@ -28,7 +28,9 @@ export global CalendarDescription {
     in property <string> active-highlight: "none";
     in property <string> active-family: "default";
     in property <string> active-size: "normal";
-    in property <string> active-align: "left";
+    in property <string> active-align: "auto";
+    in property <string> active-direction: "auto";
+    in property <bool> auto-align-right;
     in property <string> active-link;
     in-out property <bool> link-editor-open;
     in-out property <string> link-url;
@@ -124,6 +126,8 @@ export component CalendarDescriptionEditor inherits VerticalLayout {
         active-family: CalendarDescription.active-family;
         active-size: CalendarDescription.active-size;
         active-align: CalendarDescription.active-align;
+        active-direction: CalendarDescription.active-direction;
+        auto-align-right: CalendarDescription.auto-align-right;
         link-active: CalendarDescription.active-link != "";
         can-link: CalendarDescription.anchor != CalendarDescription.cursor;
         apply-format(kind) => { root.format(kind); }
@@ -167,7 +171,9 @@ export component CalendarDescriptionEditor inherits VerticalLayout {
                 x: 0px; y: 0px; width: scroll.visible-width; height: self.preferred-height;
                 visible: CalendarDescription.text == "" && CalendarDescription.preedit == "";
                 text: @tr("Add a description"); color: AppTheme.placeholder; font-size: TypeScale.body;
-                horizontal-alignment: left; vertical-alignment: top;
+                horizontal-alignment: CalendarDescription.active-align == "center" ? center
+                    : CalendarDescription.active-align == "right" || CalendarDescription.auto-align-right ? right : left;
+                vertical-alignment: top;
             }
             for tile in CalendarDescription.tiles : Image {
                 x: 0px; y: tile.y * 1px; width: scroll.visible-width; height: tile.height * 1px;
@@ -205,6 +211,7 @@ export component CalendarDescriptionEditor inherits VerticalLayout {
                     }
                 }
                 key-pressed(event) => {
+                    if self.preedit-text != "" { return reject; }
                     if (event.modifiers.control || event.modifiers.meta) && event.text.to-lowercase() == "b" { root.format("bold"); return accept; }
                     if (event.modifiers.control || event.modifiers.meta) && event.text.to-lowercase() == "i" { root.format("italic"); return accept; }
                     if (event.modifiers.control || event.modifiers.meta) && event.text.to-lowercase() == "u" { root.format("underline"); return accept; }

@@ -7,7 +7,7 @@
 
 import { CertificateExceptionRow } from "models.slint";
 import { Button } from "components/button.slint";
-import { AppTheme, LayoutMetrics } from "design-system.slint";
+import { AppTheme, LayoutMetrics, UiDirection } from "design-system.slint";
 import { TypeScale } from "typography.slint";
 
 // Where the certification path shown ends. The app rebuilds the path for
@@ -75,6 +75,18 @@ export global CertificateTrust {
     callback remove(index: int);
 }
 
+// The heading and each value share the space left by the row label.
+// Equal stretch keeps columns aligned even when one issuer has a long name.
+component CertificateCell inherits Text {
+    min-width: 0px;
+    preferred-width: 0px;
+    horizontal-stretch: 1;
+    horizontal-alignment: UiDirection.start-alignment;
+    font-size: TypeScale.caption;
+    wrap: word-wrap;
+    accessible-role: none;
+}
+
 // One detail of the certificate, beside the trusted certificate's when the
 // panel compares them. Screen readers hear the pair and whether it changed,
 // as the highlight shows it.
@@ -98,6 +110,7 @@ component Detail inherits VerticalLayout {
     if !(root.compares && root.stacked) : HorizontalLayout {
         spacing: root.spacing-x;
         Text {
+            horizontal-alignment: UiDirection.start-alignment;
             width: root.label-width;
             text: root.label;
             color: AppTheme.secondary;
@@ -105,33 +118,22 @@ component Detail inherits VerticalLayout {
             wrap: word-wrap;
             accessible-role: none;
         }
-        if root.compares : Text {
-            // Equal columns whatever each value's length. Stretching instead of
-            // reading root.width keeps the layout from sizing itself.
-            horizontal-stretch: 1;
-            min-width: 0px;
-            preferred-width: 0px;
+        if root.compares : CertificateCell {
+            layout-order: UiDirection.order(1);
             text: root.previous;
             color: AppTheme.body;
-            font-size: TypeScale.caption;
-            wrap: word-wrap;
-            accessible-role: none;
         }
-        Text {
-            horizontal-stretch: 1;
-            min-width: 0px;
-            preferred-width: 0px;
+        CertificateCell {
+            layout-order: UiDirection.order(2);
             text: root.value;
             color: root.differs ? AppTheme.destructive : AppTheme.body;
-            font-size: TypeScale.caption;
             font-weight: root.differs ? 600 : 400;
-            wrap: word-wrap;
-            accessible-role: none;
         }
     }
     if root.compares && root.stacked : VerticalLayout {
         spacing: 2px;
         Text {
+            horizontal-alignment: UiDirection.start-alignment;
             text: root.label;
             color: AppTheme.secondary;
             font-size: TypeScale.caption;
@@ -141,38 +143,34 @@ component Detail inherits VerticalLayout {
         HorizontalLayout {
             spacing: root.spacing-x;
             Text {
+                horizontal-alignment: UiDirection.start-alignment;
                 width: root.label-width;
                 text: @tr("Trusted");
                 color: AppTheme.secondary;
                 font-size: TypeScale.caption;
                 accessible-role: none;
             }
-            Text {
-                horizontal-stretch: 1;
+            CertificateCell {
+                layout-order: UiDirection.order(1);
                 text: root.previous;
                 color: AppTheme.body;
-                font-size: TypeScale.caption;
-                wrap: word-wrap;
-                accessible-role: none;
             }
         }
         HorizontalLayout {
             spacing: root.spacing-x;
             Text {
+                horizontal-alignment: UiDirection.start-alignment;
                 width: root.label-width;
                 text: @tr("New");
                 color: AppTheme.secondary;
                 font-size: TypeScale.caption;
                 accessible-role: none;
             }
-            Text {
-                horizontal-stretch: 1;
+            CertificateCell {
+                layout-order: UiDirection.order(1);
                 text: root.value;
                 color: root.differs ? AppTheme.destructive : AppTheme.body;
-                font-size: TypeScale.caption;
                 font-weight: root.differs ? 600 : 400;
-                wrap: word-wrap;
-                accessible-role: none;
             }
         }
     }
@@ -207,17 +205,19 @@ export component CertificateTrustPanel inherits VerticalLayout {
             spacing: 8px;
 
             title := Text {
+                horizontal-alignment: UiDirection.start-alignment;
                 text: root.certificate.changed
-                    ? @tr("The certificate of {}:{} changed", root.certificate.host, root.certificate.port)
-                    : @tr("The certificate of {} is issued for other names", root.certificate.host);
+                    ? @tr("The certificate of {}:{} changed", UiDirection.address-label(root.certificate.host), root.certificate.port)
+                    : @tr("The certificate of {} is issued for other names", UiDirection.inline-address(root.certificate.host));
                 color: AppTheme.heading;
                 font-size: TypeScale.body;
                 font-weight: 600;
                 wrap: word-wrap;
             }
             Text {
+                horizontal-alignment: UiDirection.start-alignment;
                 text: root.certificate.changed
-                    ? @tr("The server presents a different certificate from the one you trusted, and it isn't issued for {}. Your provider may have renewed it, or someone may be impersonating the server to read your mail and password. Trust it only if your provider confirms that its servers use it.", root.certificate.host)
+                    ? @tr("The server presents a different certificate from the one you trusted, and it isn't issued for {}. Your provider may have renewed it, or someone may be impersonating the server to read your mail and password. Trust it only if your provider confirms that its servers use it.", UiDirection.inline-address(root.certificate.host))
                     : @tr("The certificate is otherwise valid, but it's issued for other names. It may belong to the company that hosts your mail, or someone may be impersonating the server to read your mail and password. Trust it only if your provider confirms that its servers use this certificate.");
                 color: AppTheme.destructive;
                 font-size: TypeScale.caption;
@@ -227,7 +227,7 @@ export component CertificateTrustPanel inherits VerticalLayout {
             Detail {
                 label-width: root.label-width;
                 label: @tr("Server");
-                value: root.certificate.protocol + " " + root.certificate.host + ":" + root.certificate.port;
+                value: root.certificate.protocol + " " + UiDirection.address-label(root.certificate.host + ":" + root.certificate.port);
             }
             if root.compares && !root.stacked : HorizontalLayout {
                 spacing: 8px;
@@ -235,25 +235,17 @@ export component CertificateTrustPanel inherits VerticalLayout {
                 Rectangle {
                     width: root.label-width;
                 }
-                Text {
-                    horizontal-stretch: 1;
-                    min-width: 0px;
-                    preferred-width: 0px;
+                CertificateCell {
+                    layout-order: UiDirection.order(1);
                     text: @tr("Trusted");
                     color: AppTheme.secondary;
-                    font-size: TypeScale.caption;
                     font-weight: 600;
-                    accessible-role: none;
                 }
-                Text {
-                    horizontal-stretch: 1;
-                    min-width: 0px;
-                    preferred-width: 0px;
+                CertificateCell {
+                    layout-order: UiDirection.order(2);
                     text: @tr("New");
                     color: AppTheme.secondary;
-                    font-size: TypeScale.caption;
                     font-weight: 600;
-                    accessible-role: none;
                 }
             }
             Detail {
@@ -300,6 +292,7 @@ export component CertificateTrustPanel inherits VerticalLayout {
                 value: root.certificate.fingerprint;
             }
             Text {
+                horizontal-alignment: UiDirection.start-alignment;
                 text: @tr("Certification path");
                 color: AppTheme.secondary;
                 font-size: TypeScale.caption;
@@ -310,16 +303,18 @@ export component CertificateTrustPanel inherits VerticalLayout {
                 accessible-role: list;
                 accessible-label: @tr("Certification path");
                 for step[index] in root.certificate.path : Text {
-                    text: !step.is-root ? (step.issuer == "" ? step.subject : @tr("{0}, issued by {1}", step.subject, step.issuer))
+                    horizontal-alignment: UiDirection.start-alignment;
+                    text: !step.is-root ? (step.issuer == "" ? UiDirection.inline-value(step.subject) : @tr("{0}, issued by {1}", UiDirection.inline-value(step.subject), UiDirection.inline-value(step.issuer)))
                         // A path's root, from the list of roots built into the app.
-                        : root.certificate.path-end == CertificatePathEnd.bundled ? @tr("{}, a root built into the app", step.subject)
+                        : root.certificate.path-end == CertificatePathEnd.bundled ? @tr("{}, a root built into the app", UiDirection.inline-value(step.subject))
                         // A path's root that the user imported in the account's settings.
-                        : @tr("{}, a certificate imported for this account", step.subject);
+                        : @tr("{}, a certificate imported for this account", UiDirection.inline-value(step.subject));
                     color: AppTheme.body;
                     font-size: TypeScale.caption;
                     wrap: word-wrap;
                 }
                 if root.certificate.path-end == CertificatePathEnd.not-found : Text {
+                    horizontal-alignment: UiDirection.start-alignment;
                     // Below the server's certificate when no path above it was found.
                     text: @tr("The rest of the path couldn't be shown.");
                     color: AppTheme.secondary;
@@ -328,8 +323,9 @@ export component CertificateTrustPanel inherits VerticalLayout {
                 }
             }
             if root.certificate.also-covers != "" : Text {
+                horizontal-alignment: UiDirection.start-alignment;
                 // {} is the account's other server, as "SMTP smtp.example.com:465".
-                text: @tr("Trusting it also covers {}, if that server presents this same certificate.", root.certificate.also-covers);
+                text: @tr("Trusting it also covers {}, if that server presents this same certificate.", UiDirection.inline-address(root.certificate.also-covers));
                 color: AppTheme.body;
                 font-size: TypeScale.caption;
                 wrap: word-wrap;
@@ -344,14 +340,14 @@ export component CertificateTrustPanel inherits VerticalLayout {
             // wide as the panel and at least a touch target tall, and their
             // labels wrap rather than get cut.
             HorizontalLayout {
-                alignment: root.compact ? LayoutAlignment.stretch : LayoutAlignment.end;
+                alignment: root.compact ? LayoutAlignment.stretch : UiDirection.row-end;
                 GridLayout {
                     spacing: 8px;
                     // Always enabled: a disabled button can't take the focus,
                     // which would then move on to the next field.
                     cancel := Button {
                         row: 0;
-                        col: 0;
+                        col: root.compact ? 0 : UiDirection.column(0, 2);
                         min-width: root.compact ? 0px : max(64px, self.content-width);
                         preferred-width: root.compact ? 0px : max(64px, self.content-width);
                         height: root.compact ? max(LayoutMetrics.touch-target, self.label-height) : LayoutMetrics.medium-control-height;
@@ -362,7 +358,7 @@ export component CertificateTrustPanel inherits VerticalLayout {
                     }
                     Button {
                         row: root.compact ? 1 : 0;
-                        col: root.compact ? 0 : 1;
+                        col: root.compact ? 0 : UiDirection.column(1, 2);
                         min-width: root.compact ? 0px : max(64px, self.content-width);
                         preferred-width: root.compact ? 0px : max(64px, self.content-width);
                         height: root.compact ? max(LayoutMetrics.touch-target, self.label-height) : LayoutMetrics.medium-control-height;
@@ -387,12 +383,14 @@ export component CertificateExceptionList inherits VerticalLayout {
     spacing: 8px;
 
     Text {
+        horizontal-alignment: UiDirection.start-alignment;
         text: @tr("Trusted certificates for other names");
         color: AppTheme.secondary;
         font-size: TypeScale.caption;
         font-weight: 600;
     }
     Text {
+        horizontal-alignment: UiDirection.start-alignment;
         text: @tr("These servers' connections are encrypted, but their certificates are issued for other names, so their identity rests on your decision. A new certificate has to be trusted again here.");
         color: AppTheme.secondary;
         font-size: TypeScale.caption;
@@ -404,23 +402,27 @@ export component CertificateExceptionList inherits VerticalLayout {
             horizontal-stretch: 1;
             alignment: center;
             Text {
-                text: exception.host + ":" + exception.port;
+                horizontal-alignment: UiDirection.start-alignment;
+                text: UiDirection.address-label(exception.host + ":" + exception.port);
                 color: AppTheme.body;
                 font-size: TypeScale.caption;
                 overflow: elide;
             }
             Text {
-                text: exception.expires == "" ? @tr("Issued for {}", exception.names) : @tr("Issued for {0}, valid until {1}", exception.names, exception.expires);
+                horizontal-alignment: UiDirection.start-alignment;
+                text: exception.expires == "" ? @tr("Issued for {}", UiDirection.inline-value(exception.names))
+                    : @tr("Issued for {0}, valid until {1}", UiDirection.inline-value(exception.names), UiDirection.inline-value(exception.expires));
                 color: AppTheme.secondary;
                 font-size: TypeScale.caption;
                 wrap: word-wrap;
             }
         }
         Button {
+            layout-order: UiDirection.order(1);
             width: max(64px, self.content-width);
             text: @tr("Remove");
             destructive: true;
-            accessible-label: @tr("Remove {}", exception.host + ":" + exception.port);
+            accessible-label: @tr("Remove {}", UiDirection.inline-address(exception.host + ":" + exception.port));
             enabled: root.enabled;
             clicked => { CertificateTrust.remove(index); }
         }

@@ -124,6 +124,7 @@ psl = "2"
 # pass for another (#257): url's IDNA crate, which Firefox's IDN display
 # uses too, and Unicode's security mechanisms (UTS #39), which rustc uses.
 idna = "1.1"
+unicode-bidi = { version = "0.3.18", default-features = false, features = ["hardcoded-data"] }
 unicode-normalization = "0.1"
 unicode-script = "0.5"
 unicode-security = "0.1.3"

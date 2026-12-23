@@ -277,8 +277,11 @@ impl ComposeSession {
                     }
                     LinkState::Failed(error) => (error.as_str().into(), true),
                 };
+                let name = flectar_mail_core::display::label(&file.name);
+                let (stem, extension) = crate::file_kinds::split_extension(&name);
                 ComposeLink {
-                    name: file.name.as_str().into(),
+                    stem: stem.into(),
+                    extension: extension.into(),
                     detail,
                     failed,
                 }

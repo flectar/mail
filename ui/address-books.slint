@@ -1,6 +1,6 @@
 import { ScrollView } from "std-widgets.slint";
 import { AccountRow } from "models.slint";
-import { AppTheme, LayoutMetrics } from "design-system.slint";
+import { AppTheme, LayoutMetrics, UiDirection } from "design-system.slint";
 import { TypeScale } from "typography.slint";
 import { Badge } from "components/badge.slint";
 import { Button } from "components/button.slint";
@@ -132,6 +132,7 @@ export component AddressBooksDialog inherits Rectangle {
                         alignment: center;
                         spacing: 1px;
                         Text {
+                            horizontal-alignment: UiDirection.start-alignment;
                             text: @tr("Address books");
                             color: AppTheme.title;
                             font-size: TypeScale.heading;
@@ -139,13 +140,15 @@ export component AddressBooksDialog inherits Rectangle {
                             overflow: elide;
                         }
                         Text {
-                            text: root.account.email;
+                            horizontal-alignment: UiDirection.start-alignment;
+                            text: UiDirection.address-label(root.account.email);
                             color: AppTheme.secondary;
                             font-size: TypeScale.secondary;
                             overflow: elide;
                         }
                     }
                     IconButton {
+                        layout-order: UiDirection.order(1);
                         width: LayoutMetrics.desktop-icon-button-size;
                         height: LayoutMetrics.desktop-icon-button-size;
                         icon: Icons.x;
@@ -158,6 +161,7 @@ export component AddressBooksDialog inherits Rectangle {
                 }
 
                 Text {
+                    horizontal-alignment: UiDirection.start-alignment;
                     text: @tr("The address books on this account's server. New contacts go to the default one, and contacts only in address books that don't sync stay on the server.");
                     color: AppTheme.muted;
                     font-size: TypeScale.caption;
@@ -165,6 +169,7 @@ export component AddressBooksDialog inherits Rectangle {
                 }
 
                 if !root.loaded : Text {
+                    horizontal-alignment: UiDirection.start-alignment;
                     text: @tr("Reading the address books…");
                     color: AppTheme.secondary;
                     font-size: TypeScale.caption;
@@ -175,8 +180,9 @@ export component AddressBooksDialog inherits Rectangle {
 
                     // The switches' column.
                     HorizontalLayout {
-                        alignment: end;
-                        padding-right: root.menu-size + 6px;
+                        padding-left: UiDirection.left-inset(0px, root.menu-size + 6px);
+                        alignment: UiDirection.row-end;
+                        padding-right: UiDirection.right-inset(0px, root.menu-size + 6px);
                         Text {
                             width: root.column-width;
                             text: @tr("Sync");
@@ -210,12 +216,13 @@ export component AddressBooksDialog inherits Rectangle {
                                 private property <bool> has-menu: self.renamable || self.can-be-default || book.deletable;
 
                                 HorizontalLayout {
-                                    x: 0px;
+                                    x: UiDirection.start-x(parent.width, self.width, 0px);
                                     width: parent.width - root.columns-width - 8px;
                                     height: parent.height;
                                     spacing: 8px;
-                                    alignment: start;
+                                    alignment: UiDirection.row-start;
                                     Text {
+                                        horizontal-alignment: UiDirection.start-alignment;
                                         min-width: 0px;
                                         horizontal-stretch: 1;
                                         text: book.name;
@@ -226,6 +233,7 @@ export component AddressBooksDialog inherits Rectangle {
                                         accessible-role: none;
                                     }
                                     if book.is-default : VerticalLayout {
+                                        layout-order: UiDirection.order(1);
                                         alignment: center;
                                         Badge {
                                             text: @tr("address book" => "Default");
@@ -233,16 +241,18 @@ export component AddressBooksDialog inherits Rectangle {
                                         }
                                     }
                                     if book.shared : VerticalLayout {
+                                        layout-order: UiDirection.order(2);
                                         alignment: center;
                                         Badge { text: @tr("Shared"); }
                                     }
                                     if !book.writable : VerticalLayout {
+                                        layout-order: UiDirection.order(3);
                                         alignment: center;
                                         Badge { text: @tr("Read-only"); }
                                     }
                                 }
                                 Switch {
-                                    x: parent.width - root.columns-width + (root.column-width - self.width) / 2;
+                                    x: UiDirection.end-x(parent.width, self.width, root.columns-width - (root.column-width + self.width) / 2);
                                     y: (parent.height - self.height) / 2;
                                     checked: book.subscribed;
                                     enabled: !AddressBooksUi.busy;
@@ -250,7 +260,7 @@ export component AddressBooksDialog inherits Rectangle {
                                     toggled => { AddressBooksUi.set-subscribed(root.account.id, book.id, self.checked); }
                                 }
                                 if has-menu : IconButton {
-                                    x: parent.width - root.menu-size - 2px;
+                                    x: UiDirection.end-x(parent.width, self.width, 2px);
                                     y: (parent.height - self.height) / 2;
                                     width: root.menu-size;
                                     height: root.menu-size;
@@ -285,6 +295,7 @@ export component AddressBooksDialog inherits Rectangle {
                 }
 
                 if AddressBooksUi.error != "" && AddressBooksUi.account-id == root.account.id : Text {
+                    horizontal-alignment: UiDirection.start-alignment;
                     text: AddressBooksUi.error;
                     color: AppTheme.destructive;
                     font-size: TypeScale.caption;
@@ -292,7 +303,7 @@ export component AddressBooksDialog inherits Rectangle {
                 }
 
                 if root.loaded && AddressBooksUi.may-create : HorizontalLayout {
-                    alignment: root.compact ? stretch : start;
+                    alignment: root.compact ? stretch : UiDirection.row-start;
                     Button {
                         min-width: max(64px, self.content-width);
                         height: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.medium-control-height;

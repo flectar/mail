@@ -37,6 +37,21 @@ language after the change reaches `main`. Releases require complete Spanish and
 Russian translations, which `scripts/check-translation-completeness.sh es ru`
 checks.
 
+When translating in Weblate, keep the braces and the characters inside
+placeholders. `{}` takes the next value. `{0}` and `{1}` identify values
+you can reorder, and `{n}` is the count. For example, in `{0} and {n} more`,
+`{0}` lists the senders already shown and `{n}` counts the remaining senders.
+Translate each plural form naturally. For Arabic, check zero, one and two
+first. For larger counts, the last two digits determine the form. Use
+“few” for 03–10, “many” for 11–99 and “other” for 00–02. For example,
+102 uses “other” and 103 uses “few”.
+
+In the composer, **direction** controls how a paragraph reads and
+**alignment** controls where it sits. “Align left” always means the
+physical left edge, including in Arabic. Keep placeholders in logical
+reading order and let the app handle direction around names, addresses
+and filenames. Avoid inserting invisible direction controls in translations.
+
 README translations are maintained directly in this repository:
 
 - Use [README.md](README.md) as the source and add

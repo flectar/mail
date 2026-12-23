@@ -26,7 +26,7 @@ export component ActiveTab {
     }
 
     Rectangle {
-        x: Win.layer-line-x - root.at;
+        x: Win.layer-line-left - root.at;
         y: root.height - 1px;
         width: max(0px, 0.5px - self.x);
         height: 1px;
@@ -36,7 +36,7 @@ export component ActiveTab {
     Rectangle {
         x: root.width - 0.5px;
         y: root.height - 1px;
-        width: max(0px, WindowChrome.window-width - root.at - self.x);
+        width: max(0px, WindowChrome.window-width - Win.layer-line-right - root.at - self.x);
         height: 1px;
         background: Win.card-stroke;
         accessible-role: none;

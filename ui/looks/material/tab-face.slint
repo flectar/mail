@@ -1,4 +1,4 @@
-import { MotionSettings } from "../../design-system.slint";
+import { MotionSettings, UiDirection } from "../../design-system.slint";
 import { TypeScale } from "../../typography.slint";
 import { M3 } from "m3.slint";
 
@@ -56,7 +56,7 @@ export component TabFace inherits Rectangle {
         font-size: TypeScale.body;
         font-weight: 500;
         letter-spacing: 0.1px;
-        horizontal-alignment: root.stacked ? left : center;
+        horizontal-alignment: root.stacked ? UiDirection.start-alignment : center;
         vertical-alignment: center;
         wrap: root.stacked ? word-wrap : no-wrap;
         accessible-role: none;
@@ -86,7 +86,7 @@ export component TabFace inherits Rectangle {
     // The outline between a segment and the next one. The last segment's is
     // under the track's own.
     Rectangle {
-        x: parent.width - self.width;
+        x: UiDirection.end-x(parent.width, self.width, 0px);
         width: 1px;
         background: root.segment ? M3.outline : transparent;
         accessible-role: none;

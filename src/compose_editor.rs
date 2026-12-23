@@ -1,3 +1,8 @@
+mod paragraphs;
+use crate::rich_compose::paragraph::{self, valid_offset};
+pub(crate) use paragraphs::UI_FONT_FAMILY;
+use paragraphs::{Paragraphs, Squiggle, replace_changed_lines};
+
 use crate::message_appearance::EmailAppearance;
 use crate::renderer::LayoutPicture;
 use crate::rich_compose::{
@@ -5,10 +10,9 @@ use crate::rich_compose::{
     InlineImage, LayoutBlock, OBJECT_PLACEHOLDER, Rgb, RichComposeDocument, STRIKE, UNDERLINE,
 };
 use cosmic_text::{
-    Action, Align, Attrs, AttrsList, BidiParagraphs, Buffer, BufferLine, CacheKey,
-    Color as CosmicColor, Cursor, Edit, Editor, Family, FontSystem, LineEnding, Metrics, Motion,
-    PhysicalGlyph, Renderer, Scroll, Selection, Shaping, Style, SwashCache, SwashContent,
-    SwashImage, UnderlineStyle, Weight, Wrap, fontdb::Source,
+    Action, Attrs, Buffer, CacheKey, Color as CosmicColor, Cursor, Edit, Editor, Family,
+    FontSystem, Metrics, Motion, PhysicalGlyph, Renderer, Scroll, Selection, Style, SwashCache,
+    SwashContent, SwashImage, UnderlineStyle, Weight, Wrap, fontdb::Source,
 };
 use slint::{Color, Image, Rgba8Pixel, SharedPixelBuffer};
 use std::{
@@ -23,7 +27,6 @@ use unicode_segmentation::UnicodeSegmentation;
 
 pub(crate) const FONT_SIZE_LOGICAL: f32 = 13.0;
 const LINE_HEIGHT_LOGICAL: f32 = 18.0;
-pub(crate) const UI_FONT_FAMILY: &str = "Google Sans Flex";
 pub(crate) const UI_FONT_DATA: &[u8] = include_bytes!(
     "../resources/fonts/google-sans-flex/GoogleSansFlex-VariableFont_slnt,wdth,wght.ttf"
 );
@@ -35,11 +38,6 @@ const TILE_OVERSCAN: u32 = 5;
 /// How soon a second click or tap counts as a double one.
 pub(crate) const DOUBLE_CLICK_INTERVAL: Duration = Duration::from_millis(450);
 const MULTI_CLICK_DISTANCE: f32 = 5.0;
-// cosmic-text 0.19's rich-text path omits the final empty paragraph when the
-// supplied text ends in a newline. Keep that paragraph alive in the layout
-// with a zero-width, transparent character. This is renderer-only and never
-// enters the editable document or its byte-offset mapping.
-const TRAILING_LINE_SENTINEL: &str = "\u{200b}";
 /// What an object's place holds in the layout: a zero-width space as wide and tall as the image
 /// or layout block, which then wraps, lines up and takes the caret as text does. It's as long as
 /// the object placeholder, so places in the text stay the same.
@@ -89,7 +87,6 @@ struct LayoutKey {
     text_color: u32,
     link_color: u32,
     /// How an empty last line lines up, which follows the caret.
-    last_line_align: Alignment,
     fixed_width: bool,
     layout_colors: EmailAppearance,
 }
@@ -105,9 +102,7 @@ pub struct CosmicComposeEditor {
     editor: Editor<'static>,
     layout_key: Option<LayoutKey>,
     paint_colors: Option<(u32, u32)>,
-    layout_preedit_text: String,
-    layout_preedit_offset: usize,
-    visual_text: String,
+    paragraphs: Paragraphs,
     rendered_selection: Option<(i32, i32)>,
     content_height_physical: f32,
     tiles: BTreeMap<u32, RenderedComposeTile>,
@@ -213,9 +208,7 @@ impl CosmicComposeEditor {
             editor: Editor::new(buffer),
             layout_key: None,
             paint_colors: None,
-            layout_preedit_text: String::new(),
-            layout_preedit_offset: 0,
-            visual_text: String::new(),
+            paragraphs: Paragraphs::default(),
             rendered_selection: None,
             content_height_physical: LINE_HEIGHT_LOGICAL,
             tiles: BTreeMap::new(),
@@ -239,9 +232,7 @@ impl CosmicComposeEditor {
     pub fn reset(&mut self) {
         self.layout_key = None;
         self.paint_colors = None;
-        self.layout_preedit_text.clear();
-        self.layout_preedit_offset = 0;
-        self.visual_text.clear();
+        self.paragraphs = Paragraphs::default();
         self.rendered_selection = None;
         self.tiles.clear();
         self.misspellings.clear();
@@ -323,12 +314,7 @@ impl CosmicComposeEditor {
     ) -> Option<ComposeSelection> {
         let scale_factor = scale_factor.max(1.0);
         let (line, image) = self.image_at(x * scale_factor, y * scale_factor)?;
-        let offset = |index| {
-            self.visual_to_document_offset(cursor_to_global(
-                &self.visual_text,
-                Cursor::new(line, index),
-            ))
-        };
+        let offset = |index| self.paragraphs.document_offset(Cursor::new(line, index));
         Some(ComposeSelection {
             start: offset(image.start),
             end: offset(image.end),
@@ -426,7 +412,9 @@ impl CosmicComposeEditor {
         self.follow_misspellings(document);
         if relaid_out || self.squiggles_stale {
             self.squiggles_stale = false;
-            let squiggles = self.squiggle_geometry(document, preedit_text);
+            let squiggles = self
+                .editor
+                .with_buffer(|buffer| self.paragraphs.squiggles(buffer, &self.misspellings));
             if squiggles != self.squiggles {
                 self.squiggles = squiggles;
                 self.tiles_stale = true;
@@ -555,10 +543,12 @@ impl CosmicComposeEditor {
                     self.editor.set_cursor(Cursor::new(line, image.end));
                     return Some(self.selection_from_editor());
                 }
-                self.editor.action(&mut self.font_system, action);
+                self.paragraphs
+                    .pointer(&mut self.editor, &mut self.font_system, action);
             }
             "move" if self.pointer_down => {
-                self.editor.action(
+                self.paragraphs.pointer(
+                    &mut self.editor,
                     &mut self.font_system,
                     Action::Drag {
                         x: x_physical,
@@ -591,6 +581,9 @@ impl CosmicComposeEditor {
         alt: bool,
         meta: bool,
     ) -> Option<ComposeSelection> {
+        if !preedit_text.is_empty() {
+            return None;
+        }
         let motion = navigation_motion(key, control, alt, meta)?;
         let scale_factor = scale_factor.max(1.0);
         self.ensure_layout(
@@ -623,8 +616,16 @@ impl CosmicComposeEditor {
                     | Motion::BufferStart
                     | Motion::PageUp
             );
-            self.editor
-                .set_cursor(if collapse_to_start { start } else { end });
+            let edge = match motion {
+                Motion::Left | Motion::Right | Motion::LeftWord | Motion::RightWord => {
+                    self.editor.with_buffer(|buffer| {
+                        paragraphs::selection_edge(buffer, start, end, collapse_to_start)
+                    })
+                }
+                _ if collapse_to_start => start,
+                _ => end,
+            };
+            self.editor.set_cursor(edge);
             self.editor.set_selection(Selection::None);
             // Left and Right only collapse a selection. The other moves go on
             // from the edge they head toward, as text fields do: End from a
@@ -639,8 +640,8 @@ impl CosmicComposeEditor {
             self.editor.set_selection(Selection::None);
         }
 
-        self.editor
-            .action(&mut self.font_system, Action::Motion(motion));
+        self.paragraphs
+            .navigate(&mut self.editor, &mut self.font_system, motion);
         if !shift {
             self.editor.set_selection(Selection::None);
         }
@@ -658,33 +659,19 @@ impl CosmicComposeEditor {
     ) -> bool {
         let physical_width = (logical_width.max(1.0) * scale_factor).ceil().max(1.0) as u32;
         let text = document.text();
-        // An empty last line has no characters to hold its alignment: it lines up as typing
-        // there would, in the caret's alignment while the caret is on it.
-        let last_line_align = if valid_offset(text, selection.end) == text.len() {
-            document.typing_style().align
-        } else {
-            // That of the last character, which can take several bytes: an accented letter, an
-            // emoji or a picture.
-            text.char_indices()
-                .next_back()
-                .map_or_else(Alignment::default, |(last, _)| {
-                    document.paragraph_alignment(last)
-                })
-        };
         let key = LayoutKey {
             revision: document.revision(),
             physical_width,
             scale_bits: scale_factor.to_bits(),
             text_color: style.text.as_argb_encoded(),
             link_color: style.link.as_argb_encoded(),
-            last_line_align,
             fixed_width: style.fixed_width,
             layout_colors: style.layout_colors,
         };
         let preedit_offset = valid_offset(text, selection.end);
         if self.layout_key == Some(key)
-            && self.layout_preedit_text == preedit_text
-            && (preedit_text.is_empty() || self.layout_preedit_offset == preedit_offset)
+            && &self.paragraphs.text[self.paragraphs.preedit.clone()] == preedit_text
+            && (preedit_text.is_empty() || self.paragraphs.preedit.start == preedit_offset)
         {
             return false;
         }
@@ -733,7 +720,7 @@ impl CosmicComposeEditor {
                 )
             }))
         };
-        let mut spans = rich_spans(
+        let spans = rich_spans(
             document,
             preedit_offset,
             preedit_text,
@@ -743,43 +730,12 @@ impl CosmicComposeEditor {
             &mut picture,
         );
         self.layout_pictures.retain(|key, _| shown.contains(key));
-        self.visual_text.clear();
-        self.visual_text
-            .push_str(&document.text()[..preedit_offset]);
-        self.visual_text.push_str(preedit_text);
-        self.visual_text
-            .push_str(&document.text()[preedit_offset..]);
-        if self.visual_text.ends_with('\n') {
-            spans.push((
-                TRAILING_LINE_SENTINEL,
-                default_attrs.clone().color(CosmicColor::rgba(0, 0, 0, 0)),
-            ));
-        }
-
-        // Each paragraph lines up as the document says, found from where it starts in the text
-        // laid out, which holds any IME composition.
-        let align_at = |visual_start: usize| {
-            let start = if visual_start <= preedit_offset {
-                visual_start
-            } else {
-                visual_start
-                    .saturating_sub(preedit_text.len())
-                    .max(preedit_offset)
-            }
-            .min(text.len());
-            let align = if start == text.len() && (text.is_empty() || text.ends_with('\n')) {
-                last_line_align
-            } else {
-                let line_start = text[..start].rfind('\n').map_or(0, |index| index + 1);
-                document.paragraph_alignment(line_start)
-            };
-            match align {
-                Alignment::Left => None,
-                Alignment::Center => Some(Align::Center),
-                Alignment::Right => Some(Align::Right),
-            }
-        };
-        let lines = rich_lines(&spans, &default_attrs, align_at);
+        let lines = self.paragraphs.lines(
+            &spans,
+            &default_attrs,
+            preedit_offset..preedit_offset + preedit_text.len(),
+            |start| document.paragraph_style(start),
+        );
         let font_system = &mut self.font_system;
         self.editor.with_buffer_mut(|buffer| {
             buffer.set_metrics_and_size(metrics, Some(physical_width as f32), None);
@@ -809,9 +765,6 @@ impl CosmicComposeEditor {
                 .any(|object| matches!(object, LaidOutObject::Image(image) if image.id == *id))
         });
         self.layout_objects = objects;
-        self.layout_preedit_text.clear();
-        self.layout_preedit_text.push_str(preedit_text);
-        self.layout_preedit_offset = preedit_offset;
         self.rendered_selection = None;
         self.tiles_stale = true;
         true
@@ -826,36 +779,20 @@ impl CosmicComposeEditor {
             || self
                 .rendered_selection
                 .is_some_and(|(start, end)| start != end);
-        let (anchor_offset, cursor_offset) = if self.layout_preedit_text.is_empty() {
-            (selection.start, selection.end)
-        } else {
-            let cursor = self
-                .layout_preedit_offset
-                .saturating_add(self.layout_preedit_text.len());
-            let cursor = i32::try_from(cursor).unwrap_or(i32::MAX);
-            (cursor, cursor)
-        };
-        let anchor = global_to_cursor(&self.visual_text, anchor_offset);
-        let cursor = global_to_cursor(&self.visual_text, cursor_offset);
-        self.editor.set_cursor(cursor);
-        self.editor.set_selection(if anchor == cursor {
-            Selection::None
-        } else {
-            Selection::Normal(anchor)
-        });
+        self.paragraphs
+            .restore(&mut self.editor, selection.start, selection.end);
         self.rendered_selection = Some((selection.start, selection.end));
     }
 
     fn selection_from_editor(&self) -> ComposeSelection {
-        let cursor = self
-            .visual_to_document_offset(cursor_to_global(&self.visual_text, self.editor.cursor()));
+        let cursor = self.paragraphs.document_offset(self.editor.cursor());
         match self.editor.selection() {
             Selection::None => ComposeSelection {
                 start: cursor,
                 end: cursor,
             },
             Selection::Normal(anchor) => ComposeSelection {
-                start: self.visual_to_document_offset(cursor_to_global(&self.visual_text, anchor)),
+                start: self.paragraphs.document_offset(anchor),
                 end: cursor,
             },
             Selection::Line(_) | Selection::Word(_) => self.editor.selection_bounds().map_or(
@@ -864,61 +801,21 @@ impl CosmicComposeEditor {
                     end: cursor,
                 },
                 |(start, end)| ComposeSelection {
-                    start: self
-                        .visual_to_document_offset(cursor_to_global(&self.visual_text, start)),
-                    end: self.visual_to_document_offset(cursor_to_global(&self.visual_text, end)),
+                    start: self.paragraphs.document_offset(start),
+                    end: self.paragraphs.document_offset(end),
                 },
             ),
         }
     }
 
-    fn visual_to_document_offset(&self, offset: i32) -> i32 {
-        if self.layout_preedit_text.is_empty() {
-            return offset;
-        }
-        let offset = usize::try_from(offset).unwrap_or_default();
-        let preedit_end = self
-            .layout_preedit_offset
-            .saturating_add(self.layout_preedit_text.len());
-        let document_offset = if offset <= self.layout_preedit_offset {
-            offset
-        } else if offset <= preedit_end {
-            self.layout_preedit_offset
-        } else {
-            offset.saturating_sub(self.layout_preedit_text.len())
-        };
-        i32::try_from(document_offset).unwrap_or(i32::MAX)
-    }
-
     fn caret_geometry(&self, scale_factor: f32) -> (f32, f32, f32) {
-        let Some((x, y)) = self.editor.cursor_position() else {
-            return (0.0, 0.0, LINE_HEIGHT_LOGICAL);
-        };
         let cursor = self.editor.cursor();
-        let (x, line_height) = self.editor.with_buffer(|buffer| {
-            let run = buffer.layout_runs().find(|run| {
-                run.line_i == cursor.line
-                    && run.cursor_position(&cursor).is_some()
-                    && (run.line_top - y as f32).abs() < 0.5
-            });
-            let Some(run) = run else {
-                return (x as f32, LINE_HEIGHT_LOGICAL * scale_factor);
-            };
-            // cosmic-text puts the caret at the start of a line with nothing on it, whatever
-            // its alignment.
-            let width = buffer.size().0.unwrap_or_default();
-            let x = match buffer.lines[cursor.line].align() {
-                Some(Align::Center) if run.glyphs.is_empty() => width / 2.0,
-                Some(Align::Right) if run.glyphs.is_empty() => width,
-                _ => x as f32,
-            };
-            (x, run.line_height)
-        });
-        (
-            x / scale_factor,
-            y as f32 / scale_factor,
-            line_height / scale_factor,
-        )
+        self.editor.with_buffer(|buffer| {
+            paragraphs::caret(buffer, cursor)
+                .map_or((0.0, 0.0, LINE_HEIGHT_LOGICAL), |(x, y, height)| {
+                    (x / scale_factor, y / scale_factor, height / scale_factor)
+                })
+        })
     }
 
     #[cfg(test)]
@@ -930,53 +827,6 @@ impl CosmicComposeEditor {
                 .find(|glyph| glyph.start >= offset)
                 .map_or(f32::MAX, |glyph| glyph.x)
         })
-    }
-
-    /// Where the lines under misspelled words go in the current layout, one per visual line a
-    /// word is on. None while the IME composes, since the laid-out text then differs.
-    fn squiggle_geometry(
-        &self,
-        document: &RichComposeDocument,
-        preedit_text: &str,
-    ) -> Vec<Squiggle> {
-        if self.misspellings.is_empty() || !preedit_text.is_empty() {
-            return Vec::new();
-        }
-        let text = document.text();
-        let mut squiggles = Vec::new();
-        self.editor.with_buffer(|buffer| {
-            for range in &self.misspellings {
-                let (Ok(start), Ok(end)) = (i32::try_from(range.start), i32::try_from(range.end))
-                else {
-                    continue;
-                };
-                let (start, end) = (global_to_cursor(text, start), global_to_cursor(text, end));
-                if start.line != end.line || start.index >= end.index {
-                    continue;
-                }
-                for run in buffer.layout_runs().filter(|run| run.line_i == start.line) {
-                    let (left, right) = run
-                        .glyphs
-                        .iter()
-                        .filter(|glyph| glyph.start < end.index && glyph.end > start.index)
-                        .fold((f32::MAX, f32::MIN), |(left, right), glyph| {
-                            (left.min(glyph.x), right.max(glyph.x + glyph.w))
-                        });
-                    if left < right {
-                        squiggles.push(Squiggle {
-                            left,
-                            right,
-                            baseline: run.line_y,
-                            top: run.line_top,
-                            bottom: run.line_top + run.line_height,
-                            start: range.start,
-                            end: range.end,
-                        });
-                    }
-                }
-            }
-        });
-        squiggles
     }
 
     /// Paints those of the `wanted` tiles that are missing or show something else now, and
@@ -1148,10 +998,10 @@ impl CosmicComposeEditor {
     /// Where the image or layout block that starts the selection shows, in logical pixels, as
     /// the tiles paint it: on the bottom of its line.
     fn object_box(&self, selection: ComposeSelection, scale_factor: f32) -> Option<[f32; 4]> {
-        if !self.layout_preedit_text.is_empty() {
+        if !self.paragraphs.preedit.is_empty() {
             return None;
         }
-        let cursor = global_to_cursor(&self.visual_text, selection.start.min(selection.end));
+        let cursor = self.paragraphs.cursor(selection.start.min(selection.end));
         self.editor.with_buffer(|buffer| {
             buffer
                 .layout_runs()
@@ -1289,9 +1139,10 @@ fn rich_spans<'a>(
                     image_attrs(default_attrs, image, look, slot)
                 }
                 Embed::Layout(block) => {
-                    let picture = picture(block.as_ref(), run.style.align);
+                    let align = run.style.paragraph.align;
+                    let picture = picture(block.as_ref(), align);
                     let attrs = layout_attrs(default_attrs, &picture, look, slot);
-                    objects.push(LaidOutObject::Layout(block.id, run.style.align, picture));
+                    objects.push(LaidOutObject::Layout(block.id, align, picture));
                     attrs
                 }
             };
@@ -1333,94 +1184,6 @@ fn rich_spans<'a>(
         spans.push(("", default_attrs.clone()));
     }
     spans
-}
-
-/// A paragraph to lay out: its text, styles and alignment.
-type RichLine = (String, AttrsList, Option<Align>);
-
-/// Splits styled spans into paragraphs the way `Buffer::set_rich_text` does, each aligned as
-/// `align_at` says for where it starts.
-fn rich_lines(
-    spans: &[(&str, Attrs<'_>)],
-    default_attrs: &Attrs<'static>,
-    align_at: impl Fn(usize) -> Option<Align>,
-) -> Vec<RichLine> {
-    let mut text = String::with_capacity(spans.iter().map(|(span, _)| span.len()).sum());
-    let mut ranges = Vec::with_capacity(spans.len());
-    for (span, attrs) in spans {
-        let start = text.len();
-        text.push_str(span);
-        ranges.push((start..text.len(), attrs));
-    }
-    let base = text.as_ptr() as usize;
-    let mut lines = Vec::new();
-    let mut first_span = 0;
-    for paragraph in BidiParagraphs::new(&text) {
-        let start = paragraph.as_ptr() as usize - base;
-        let end = start + paragraph.len();
-        while ranges
-            .get(first_span)
-            .is_some_and(|(range, _)| range.end <= start)
-        {
-            first_span += 1;
-        }
-        let mut attrs_list = AttrsList::new(default_attrs);
-        for (range, attrs) in ranges[first_span..]
-            .iter()
-            .take_while(|(range, _)| range.start < end)
-        {
-            let span_start = range.start.max(start);
-            let span_end = range.end.min(end);
-            if span_start < span_end && **attrs != attrs_list.defaults() {
-                attrs_list.add_span(span_start - start..span_end - start, attrs);
-            }
-        }
-        lines.push((paragraph.to_owned(), attrs_list, align_at(start)));
-    }
-    if lines.is_empty() {
-        lines.push((String::new(), AttrsList::new(default_attrs), align_at(0)));
-    }
-    lines
-}
-
-/// Keeps the shaped lines an edit left alone. Only the changed middle is
-/// replaced, so typing reshapes one paragraph instead of the whole draft.
-/// Returns the indexes of the new lines.
-fn replace_changed_lines(buffer: &mut Buffer, lines: Vec<RichLine>) -> std::ops::Range<usize> {
-    let unchanged = |line: &BufferLine, (text, attrs, align): &RichLine| {
-        line.text() == text
-            && line.attrs_list() == attrs
-            && line.ending() == LineEnding::default()
-            && line.align() == *align
-    };
-    let prefix = buffer
-        .lines
-        .iter()
-        .zip(&lines)
-        .take_while(|(line, wanted)| unchanged(line, wanted))
-        .count();
-    let available = buffer.lines.len().min(lines.len()) - prefix;
-    let suffix = buffer
-        .lines
-        .iter()
-        .rev()
-        .zip(lines.iter().rev())
-        .take(available)
-        .take_while(|(line, wanted)| unchanged(line, wanted))
-        .count();
-    let old_end = buffer.lines.len() - suffix;
-    let new_end = lines.len() - suffix;
-    let replacement = lines
-        .into_iter()
-        .take(new_end)
-        .skip(prefix)
-        .map(|(text, attrs, align)| {
-            let mut line = BufferLine::new(text, LineEnding::default(), attrs, Shaping::Advanced);
-            line.set_align(align);
-            line
-        });
-    buffer.lines.splice(prefix..old_end, replacement);
-    prefix..new_end
 }
 
 fn push_span<'a>(spans: &mut Vec<(&'a str, Attrs<'a>)>, text: &'a str, attrs: Attrs<'a>) {
@@ -1510,8 +1273,11 @@ fn layout_picture(
     scale: f32,
     colors: EmailAppearance,
 ) -> Arc<LayoutPicture> {
-    let painted =
-        crate::renderer::paint_layout_block(&block.html, align.name(), width, scale, colors);
+    let align = match align {
+        Alignment::Auto => "left",
+        physical => physical.name(),
+    };
+    let painted = crate::renderer::paint_layout_block(&block.html, align, width, scale, colors);
     Arc::new(painted.unwrap_or_else(|error| {
         tracing::warn!(%error, "layout block shown as a box");
         let width = (width * scale).ceil().max(1.0) as u32;
@@ -1532,6 +1298,7 @@ fn character_attrs<'a>(
     look: TextLook,
 ) -> Attrs<'a> {
     let mut attrs = default_attrs.clone();
+    attrs.isolate = style.inline_direction.map(paragraphs::text_direction);
     if style.marks & BOLD != 0 {
         attrs = attrs.weight(Weight::BOLD);
     }
@@ -1627,6 +1394,26 @@ fn shown_color(color: Rgb, dark: bool) -> Rgb {
     lighten(16) | lighten(8) | lighten(0)
 }
 
+/// Backspace removes the preceding cluster, Delete the following one. Leave
+/// word and line shortcuts and Shift+Delete (cut) to the platform input.
+pub(crate) fn grapheme_delete_key(
+    key: &str,
+    control: bool,
+    shift: bool,
+    alt: bool,
+    meta: bool,
+) -> Option<bool> {
+    use slint::platform::Key;
+    if control || alt || meta || key.len() != 1 {
+        return None;
+    }
+    match key.chars().next()? {
+        key if key == char::from(Key::Backspace) => Some(true),
+        key if key == char::from(Key::Delete) && !shift => Some(false),
+        _ => None,
+    }
+}
+
 fn navigation_motion(key: &str, control: bool, alt: bool, meta: bool) -> Option<Motion> {
     let key = key.chars().next()?;
     let word = control || alt;
@@ -1653,54 +1440,8 @@ fn navigation_motion(key: &str, control: bool, alt: bool, meta: bool) -> Option<
     }
 }
 
-fn global_to_cursor(text: &str, offset: i32) -> Cursor {
-    let mut remaining = valid_offset(text, offset);
-    for (line, value) in text.split('\n').enumerate() {
-        if remaining <= value.len() {
-            return Cursor::new(line, remaining);
-        }
-        remaining = remaining.saturating_sub(value.len() + 1);
-    }
-    let line = text.matches('\n').count();
-    let index = text.rsplit('\n').next().map_or(0, str::len);
-    Cursor::new(line, index)
-}
-
-fn cursor_to_global(text: &str, cursor: Cursor) -> i32 {
-    let mut offset = 0usize;
-    for (line, value) in text.split('\n').enumerate() {
-        if line == cursor.line {
-            offset += cursor.index.min(value.len());
-            return i32::try_from(offset).unwrap_or(i32::MAX);
-        }
-        offset = offset.saturating_add(value.len() + 1);
-    }
-    i32::try_from(text.len()).unwrap_or(i32::MAX)
-}
-
-fn valid_offset(text: &str, offset: i32) -> usize {
-    let mut offset = usize::try_from(offset).unwrap_or_default().min(text.len());
-    while offset > 0 && !text.is_char_boundary(offset) {
-        offset -= 1;
-    }
-    offset
-}
-
 fn cosmic_color(color: Color) -> CosmicColor {
     CosmicColor::rgba(color.red(), color.green(), color.blue(), color.alpha())
-}
-
-/// The wavy line under a misspelled word on one visual line, in physical pixels, with the
-/// line's extent and the word's byte range for finding the word under the pointer.
-#[derive(Clone, Copy, Debug, PartialEq)]
-struct Squiggle {
-    left: f32,
-    right: f32,
-    baseline: f32,
-    top: f32,
-    bottom: f32,
-    start: usize,
-    end: usize,
 }
 
 impl Squiggle {
@@ -2170,10 +1911,13 @@ mod tests {
     #[test]
     fn global_offsets_round_trip_across_unicode_lines() {
         let text = "héllo\n世界";
+        let mut paragraphs = Paragraphs::default();
+        let base = Attrs::new();
+        paragraphs.lines(&[(text, base.clone())], &base, 0..0, |_| Default::default());
         for offset in [0, 1, 3, 6, 7, text.len() as i32] {
-            let cursor = global_to_cursor(text, offset);
+            let cursor = paragraphs.cursor(offset);
             assert_eq!(
-                cursor_to_global(text, cursor),
+                paragraphs.document_offset(cursor),
                 valid_offset(text, offset) as i32
             );
         }
@@ -3091,13 +2835,89 @@ mod tests {
             "世界",
         );
 
-        assert_eq!(surface.visual_text, "alpha 世界omega");
+        assert_eq!(surface.paragraphs.text, "alpha 世界omega");
         assert_eq!(
             surface.selection_from_editor(),
             ComposeSelection { start: 6, end: 6 }
         );
         assert!(rendered.caret_x > 0.0);
         assert!(!rendered.tiles.is_empty());
+    }
+
+    #[test]
+    fn ime_on_either_side_of_a_paragraph_break_preserves_the_document_position() {
+        let mut surface = CosmicComposeEditor::default();
+        let mut document = RichComposeDocument::default();
+        for separator in ["\r\n", "\u{2029}"] {
+            let text = format!("Ada{separator}שלום");
+            for (line, byte) in [(0, 3), (1, 3 + separator.len())] {
+                let selection = document.load(&text, byte as i32, byte as i32);
+                assert_eq!(selection.start, if line == 0 { 3 } else { 4 });
+                for preedit in ["موعد", "", "漢"] {
+                    let rendered = surface.render(
+                        &document,
+                        selection,
+                        360.,
+                        160.,
+                        0.,
+                        1.5,
+                        spelling_style(),
+                        preedit,
+                    );
+                    assert_eq!(document.text(), "Ada\nשלום");
+                    assert_eq!(surface.editor.cursor().line, line);
+                    assert_eq!(surface.selection_from_editor(), selection);
+                    assert_eq!(rendered.caret_y > 0., line == 1);
+                    surface.editor.with_buffer(|buffer| {
+                        assert_eq!(buffer.lines.len(), 2);
+                        assert!(buffer.lines[line].text().contains(preedit));
+                    });
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn opposite_paragraphs_share_one_surface_and_select_logical_bytes() {
+        let sample = "Ada (موعد) 12:30";
+        let text = format!("{sample}\n{sample}");
+        let mut document = RichComposeDocument::default();
+        document.load(&text, 0, 0);
+        let at = (sample.len() + 1) as i32;
+        document.format("align:left", &text, 0, text.len() as i32);
+        document.format("direction:ltr", &text, 0, 0);
+        document.format("direction:rtl", &text, at, at);
+        let mut surface = CosmicComposeEditor::default();
+        let style = spelling_style();
+        let mut selected = document.update_selection(at + 1, at + 1);
+        let rendered = surface.render(&document, selected, 400., 160., 0., 1., style, "");
+        assert!(rendered.caret_y > 0.);
+        assert!(
+            line_extents(&surface)
+                .iter()
+                .all(|(start, _)| start.abs() < 1.)
+        );
+        surface.editor.with_buffer(|buffer| {
+            assert_eq!(
+                buffer.layout_runs().map(|r| r.rtl).collect::<Vec<_>>(),
+                [false, true]
+            );
+        });
+        for (shift, key, expected) in [
+            (true, "\u{f703}", (at + 1, at + 2)),
+            (true, "\u{f703}", (at + 1, at + 3)),
+            (false, "\u{f702}", (at + 1, at + 1)),
+        ] {
+            let next = surface
+                .handle_navigation(
+                    &document, selected, 400., 1., style, "", key, false, shift, false, false,
+                )
+                .unwrap();
+            assert_eq!((next.start, next.end), expected);
+            selected = document.update_selection(next.start, next.end);
+            surface.render(&document, selected, 400., 160., 0., 1., style, "");
+        }
+        assert_eq!(document.text(), text);
     }
 
     #[test]
@@ -3152,7 +2972,7 @@ mod tests {
     }
 
     #[test]
-    fn trailing_line_sentinel_is_not_part_of_the_editable_document() {
+    fn the_trailing_empty_paragraph_has_no_hidden_text() {
         let mut document = RichComposeDocument::default();
         document.synchronize("message\n", 8, 8);
         let mut surface = CosmicComposeEditor::default();
@@ -3175,8 +2995,11 @@ mod tests {
             "",
         );
 
+        surface
+            .editor
+            .with_buffer(|buffer| assert_eq!(buffer.lines.last().unwrap().text(), ""));
         assert_eq!(document.text(), "message\n");
-        assert_eq!(surface.visual_text, document.text());
+        assert_eq!(surface.paragraphs.text, document.text());
         assert_eq!(
             surface.selection_from_editor(),
             ComposeSelection { start: 8, end: 8 },
@@ -3192,10 +3015,7 @@ mod tests {
         let cases: Vec<Vec<(&str, Attrs<'static>)>> = vec![
             vec![],
             vec![("plain", base.clone())],
-            vec![
-                ("first\n\nthird\n", base.clone()),
-                (TRAILING_LINE_SENTINEL, base.clone()),
-            ],
+            vec![("first\n\nthird", base.clone())],
             vec![
                 ("Hello ", base.clone()),
                 ("bold\nnext", bold.clone()),
@@ -3206,63 +3026,28 @@ mod tests {
                 ("مرحبا\n", link.clone()),
                 ("世界 👩‍💻", bold.clone()),
             ],
-            vec![("a\r\nb\u{2029}c", base.clone())],
+            vec![("a\nb\u{2029}c", base.clone())],
         ];
         for spans in cases {
             let mut expected = Buffer::new(&mut font_system, Metrics::new(13.0, 18.0));
             expected.set_rich_text(
                 spans.iter().map(|(text, attrs)| (*text, attrs.clone())),
                 &base,
-                Shaping::Advanced,
+                cosmic_text::Shaping::Advanced,
                 None,
             );
-            let lines = rich_lines(&spans, &base, |_| None);
-            assert_eq!(lines.len(), expected.lines.len(), "{spans:?}");
-            for ((text, attrs, align), line) in lines.iter().zip(&expected.lines) {
-                assert_eq!(text, line.text());
-                assert_eq!(attrs, line.attrs_list());
-                assert_eq!(*align, line.align());
+            let mut actual = Buffer::new(&mut font_system, Metrics::new(13.0, 18.0));
+            let lines = Paragraphs::default().lines(&spans, &base, 0..0, |_| {
+                paragraph::ParagraphStyle::default()
+            });
+            replace_changed_lines(&mut actual, lines);
+            assert_eq!(actual.lines.len(), expected.lines.len(), "{spans:?}");
+            for (line, reference) in actual.lines.iter().zip(&expected.lines) {
+                assert_eq!(line.text(), reference.text());
+                assert_eq!(line.attrs_list(), reference.attrs_list());
+                assert_eq!(line.align(), reference.align());
             }
         }
-    }
-
-    #[test]
-    fn typing_reshapes_only_the_edited_paragraph() {
-        let mut font_system = FontSystem::new();
-        let attrs = Attrs::new().family(Family::Name(UI_FONT_FAMILY));
-        let mut buffer = Buffer::new(&mut font_system, Metrics::new(13.0, 18.0));
-        buffer.set_size(Some(600.0), None);
-        let text = (0..200)
-            .map(|line| format!("> quoted line {line}\n"))
-            .collect::<String>();
-        let mut apply = |buffer: &mut Buffer, text: &str| {
-            let replaced = replace_changed_lines(
-                buffer,
-                rich_lines(&[(text, attrs.clone())], &attrs, |_| None),
-            );
-            let reshaped = buffer
-                .lines
-                .iter()
-                .filter(|line| line.shape_opt().is_none())
-                .count();
-            for line in replaced.clone() {
-                buffer.line_layout(&mut font_system, line);
-            }
-            buffer.shape_until_scroll(&mut font_system, false);
-            assert!(buffer.lines.iter().all(|line| line.shape_opt().is_some()));
-            (replaced, reshaped)
-        };
-
-        let (_, reshaped) = apply(&mut buffer, &text);
-        assert_eq!(reshaped, 200);
-        let typed = text.replacen("quoted line 100", "quoted line 100!", 1);
-        assert_eq!(apply(&mut buffer, &typed), (100..101, 1));
-        let split = typed.replacen("quoted line 50", "quoted\nline 50", 1);
-        assert_eq!(apply(&mut buffer, &split), (50..52, 2));
-        assert_eq!(buffer.lines.len(), 201);
-        assert_eq!(apply(&mut buffer, &typed), (50..51, 1));
-        assert_eq!(apply(&mut buffer, &typed), (200..200, 0));
-        assert_eq!(buffer.lines.len(), 200);
     }
 
     #[test]
@@ -3527,12 +3312,12 @@ mod tests {
             buffer
                 .layout_runs()
                 .map(|run| {
-                    let left = run.glyphs.first().map_or(f32::MAX, |glyph| glyph.x);
-                    let right = run
-                        .glyphs
-                        .last()
-                        .map_or(f32::MIN, |glyph| glyph.x + glyph.w);
-                    (left, right)
+                    // Glyph order follows the paragraph's direction.
+                    run.glyphs
+                        .iter()
+                        .fold((f32::MAX, f32::MIN), |(left, right), glyph| {
+                            (left.min(glyph.x), right.max(glyph.x + glyph.w))
+                        })
                 })
                 .collect()
         })
@@ -3675,8 +3460,7 @@ mod tests {
             )
         );
 
-        // Centering the empty line moves the caret there, and leaving it takes it back to the
-        // alignment typing there would have.
+        // Once formatted, the empty paragraph keeps its alignment across caret moves.
         document.format("align:center", &text, end, end);
         let caret_x = |editor: &mut CosmicComposeEditor, document: &RichComposeDocument| {
             editor
@@ -3696,7 +3480,7 @@ mod tests {
         document.update_selection(0, 0);
         caret_x(&mut editor, &document);
         document.update_selection(end, end);
-        assert!(caret_x(&mut editor, &document) > 310.0);
+        assert!((caret_x(&mut editor, &document) - 160.0).abs() <= 1.0);
     }
 
     #[test]

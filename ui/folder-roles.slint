@@ -1,6 +1,6 @@
 import { ScrollView } from "std-widgets.slint";
 import { AccountRow, MailboxRole } from "models.slint";
-import { AppTheme, LayoutMetrics } from "design-system.slint";
+import { AppTheme, LayoutMetrics, UiDirection } from "design-system.slint";
 import { TypeScale } from "typography.slint";
 import { IconButton } from "components/controls.slint";
 import { SettingsSelect } from "components/settings-components.slint";
@@ -55,7 +55,8 @@ component FolderRoleChoice inherits Rectangle {
     height: root.compact ? 26px + 36px : 36px;
 
     Text {
-        x: 0px;
+        horizontal-alignment: UiDirection.start-alignment;
+        x: UiDirection.start-x(parent.width, self.width, 0px);
         y: root.compact ? 0px : (36px - self.height) / 2;
         width: root.compact ? parent.width : 112px;
         height: 20px;
@@ -68,9 +69,10 @@ component FolderRoleChoice inherits Rectangle {
         accessible-role: none;
     }
     SettingsSelect {
-        x: root.compact ? 0px : 124px;
+        private property <length> start-inset: root.compact ? 0px : 124px;
+        x: UiDirection.start-x(parent.width, self.width, self.start-inset);
         y: root.compact ? 26px : 0px;
-        width: parent.width - self.x;
+        width: parent.width - self.start-inset;
         choices: root.choice.choices;
         selected-index: root.choice.selected;
         accessible-label: root.name;
@@ -130,6 +132,7 @@ export component FolderRolesDialog inherits Rectangle {
                         alignment: center;
                         spacing: 1px;
                         Text {
+                            horizontal-alignment: UiDirection.start-alignment;
                             text: @tr("Special folders");
                             color: AppTheme.title;
                             font-size: TypeScale.heading;
@@ -137,13 +140,15 @@ export component FolderRolesDialog inherits Rectangle {
                             overflow: elide;
                         }
                         Text {
-                            text: root.account.email;
+                            horizontal-alignment: UiDirection.start-alignment;
+                            text: UiDirection.address-label(root.account.email);
                             color: AppTheme.secondary;
                             font-size: TypeScale.secondary;
                             overflow: elide;
                         }
                     }
                     IconButton {
+                        layout-order: UiDirection.order(1);
                         width: LayoutMetrics.desktop-icon-button-size;
                         height: LayoutMetrics.desktop-icon-button-size;
                         icon: Icons.x;
@@ -156,6 +161,7 @@ export component FolderRolesDialog inherits Rectangle {
                 }
 
                 Text {
+                    horizontal-alignment: UiDirection.start-alignment;
                     text: @tr("Flectar Mail files mail in the folders your server marks for each purpose. Choose others if those aren't right.");
                     color: AppTheme.muted;
                     font-size: TypeScale.caption;
@@ -163,6 +169,7 @@ export component FolderRolesDialog inherits Rectangle {
                 }
 
                 if !root.loaded : Text {
+                    horizontal-alignment: UiDirection.start-alignment;
                     text: @tr("Reading the folders…");
                     color: AppTheme.secondary;
                     font-size: TypeScale.caption;
@@ -178,6 +185,7 @@ export component FolderRolesDialog inherits Rectangle {
                 }
 
                 if FolderRoles.error != "" && FolderRoles.account-id == root.account.id : Text {
+                    horizontal-alignment: UiDirection.start-alignment;
                     text: FolderRoles.error;
                     color: AppTheme.destructive;
                     font-size: TypeScale.caption;

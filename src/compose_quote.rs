@@ -2,14 +2,16 @@
 //! writes. It stays out of the editor: the composer shows it read-only, as
 //! the reader draws it, and sends it as HTML with a plain-text alternative.
 
-use crate::email_document::{append_escaped, quoted_body};
+use crate::email_document::{
+    MAX_DEPTH, append_escaped, close_quotes, open_quote, quote_directions, quoted_body,
+};
 use crate::rich_compose::QUOTE_MARKER;
+use flectar_mail_core::mime::flowed::quote_marks;
+use unicode_bidi::{Direction, get_base_direction};
 
 /// Marks the quote this composer appended, so a reopened draft finds it.
 const QUOTE_CLASS: &str = "flectar-quote";
 const FORWARD_CLASS: &str = "flectar-forward";
-/// The quote style mail clients have long sent, a thin rule at the left.
-const BLOCKQUOTE_STYLE: &str = "margin:0 0 0 .8ex;border-left:1px solid #ccc;padding-left:1ex";
 /// Keeps a blank line between what the user wrote and the quote.
 const SEPARATOR: &str = "<br>";
 
@@ -34,7 +36,7 @@ impl ComposeQuote {
         let mut plain = String::with_capacity(attribution.len() + text.len() + 64);
         plain.push_str(attribution);
         for line in text.lines() {
-            let (depth, content) = flectar_mail_core::mime::flowed::quote_marks(line);
+            let (depth, content) = quote_marks(line);
             plain.push('\n');
             plain.extend(std::iter::repeat_n('>', depth + 1));
             if !content.is_empty() {
@@ -42,13 +44,11 @@ impl ComposeQuote {
                 plain.push_str(content);
             }
         }
-        let mut block = format!("<div class=\"{QUOTE_CLASS}\"><div>");
+        let mut block = format!("<div class=\"{QUOTE_CLASS}\"><div dir=\"auto\">");
         append_escaped(&mut block, attribution);
-        block.push_str("<br></div><blockquote type=\"cite\" style=\"");
-        block.push_str(BLOCKQUOTE_STYLE);
-        block.push_str("\">");
-        append_original(&mut block, text, html);
-        block.push_str("</blockquote></div>");
+        block.push_str("<br></div>");
+        append_original(&mut block, text, html, true);
+        block.push_str("</div>");
         Self {
             forward: false,
             plain,
@@ -63,13 +63,14 @@ impl ComposeQuote {
         let mut plain = header.join("\n");
         plain.push_str("\n\n");
         plain.push_str(text);
-        let mut block = format!("<div class=\"{QUOTE_CLASS} {FORWARD_CLASS}\"><div>");
+        let mut block = format!("<div class=\"{QUOTE_CLASS} {FORWARD_CLASS}\">");
         for line in header {
+            block.push_str("<div dir=\"auto\">");
             append_escaped(&mut block, line);
-            block.push_str("<br>");
+            block.push_str("</div>");
         }
-        block.push_str("</div><br>");
-        append_original(&mut block, text, html);
+        block.push_str("<br>");
+        append_original(&mut block, text, html, false);
         block.push_str("</div>");
         Self {
             forward: true,
@@ -221,21 +222,55 @@ fn ends_the_message(rest: &str) -> bool {
     true
 }
 
-fn append_original(block: &mut String, text: &str, html: Option<&str>) {
-    match html.map(quoted_body).filter(|body| !body.trim().is_empty()) {
-        Some(body) => block.push_str(&body),
-        None => {
-            for line in text.lines() {
-                block.push_str("<div>");
-                if line.is_empty() {
-                    block.push_str("<br>");
-                } else {
-                    append_plain_line(block, line);
-                }
-                block.push_str("</div>");
-            }
+fn append_original(block: &mut String, text: &str, html: Option<&str>, reply: bool) {
+    if let Some(body) = html
+        .map(quoted_body)
+        .filter(|body| !body.html.trim().is_empty())
+    {
+        if reply {
+            open_quote(block, body.rtl);
         }
+        block.push_str(&body.html);
+        if reply {
+            block.push_str("</blockquote>");
+        }
+        return;
     }
+
+    // The reply adds one level. A forward leaves existing levels alone.
+    // Keep an excessive run of '>' as text instead of expanding a few
+    // bytes into enough nested markup to exceed the reader's depth limit.
+    let outer = usize::from(reply);
+    let lines = text.lines().map(|line| {
+        let (depth, content) = quote_marks(line);
+        if depth + outer + 4 > MAX_DEPTH {
+            (outer, line)
+        } else {
+            (depth + outer, content)
+        }
+    });
+    let mut directions = quote_directions(lines.clone()).into_iter();
+    let mut depth = 0;
+    for (level, content) in lines {
+        close_quotes(block, &mut depth, level);
+        while depth < level {
+            open_quote(block, directions.next() == Some(Direction::Rtl));
+            depth += 1;
+        }
+        // A line keeps its own direction even in an opposite-direction quote.
+        block.push_str(if get_base_direction(content) == Direction::Rtl {
+            r#"<div dir="rtl">"#
+        } else {
+            r#"<div dir="ltr">"#
+        });
+        if content.is_empty() {
+            block.push_str("<br>");
+        } else {
+            append_plain_line(block, content);
+        }
+        block.push_str("</div>");
+    }
+    close_quotes(block, &mut depth, 0);
 }
 
 /// A line of a plain-text original, keeping its indentation and spacing,
@@ -261,6 +296,7 @@ fn append_plain_line(block: &mut String, line: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::rich_compose::{HtmlPurpose, ParagraphDirection};
 
     #[test]
     fn a_forward_keeps_the_images_of_the_original() {
@@ -297,8 +333,8 @@ mod tests {
         );
         assert_eq!(
             quote.html,
-            "<div class=\"flectar-quote\"><div>On Mon, Maya &lt;maya@example.com&gt; wrote:<br></div>\
-             <blockquote type=\"cite\" style=\"margin:0 0 0 .8ex;border-left:1px solid #ccc;padding-left:1ex\">\
+            "<div class=\"flectar-quote\"><div dir=\"auto\">On Mon, Maya &lt;maya@example.com&gt; wrote:<br></div>\
+             <blockquote type=\"cite\" dir=\"ltr\" style=\"margin:0 0 0 .8ex;border-left:1px solid #ccc;padding-left:1ex\">\
              <p>First <b>line</b></p></blockquote></div>"
         );
     }
@@ -336,13 +372,13 @@ mod tests {
         assert!(
             quote
                 .html
-                .ends_with("<div>a &lt; b</div><div><br></div><div>c</div></blockquote></div>")
+                .ends_with("<div dir=\"ltr\">a &lt; b</div><div dir=\"ltr\"><br></div><div dir=\"ltr\">c</div></blockquote></div>")
         );
         // Indentation and runs of spaces show as the reader shows them.
         let spaced = ComposeQuote::reply("Maya wrote:", "  indented\tcode  x \nend", None);
         assert!(spaced.html.ends_with(
-            "<div>&nbsp;&nbsp;indented&nbsp;&nbsp;&nbsp;&nbsp;code &nbsp;x&nbsp;</div>\
-             <div>end</div></blockquote></div>"
+            "<div dir=\"ltr\">&nbsp;&nbsp;indented&nbsp;&nbsp;&nbsp;&nbsp;code &nbsp;x&nbsp;</div>\
+             <div dir=\"ltr\">end</div></blockquote></div>"
         ));
         let forward = ComposeQuote::forward(
             &[
@@ -359,8 +395,123 @@ mod tests {
         );
         assert_eq!(
             forward.html,
-            "<div class=\"flectar-quote flectar-forward\"><div>---------- Forwarded message ----------<br>\
-             From: Maya &lt;maya@example.com&gt;<br></div><br><p>Body</p></div>"
+            "<div class=\"flectar-quote flectar-forward\"><div dir=\"auto\">---------- Forwarded message ----------</div>\
+             <div dir=\"auto\">From: Maya &lt;maya@example.com&gt;</div><br><p>Body</p></div>"
+        );
+    }
+
+    #[test]
+    fn a_plain_reply_keeps_quote_levels_and_paragraph_directions_independent() {
+        let quote = ComposeQuote::reply("Maya wrote:", "> Earlier\nשלום\nEnglish\n> مرحبا", None);
+        assert_eq!(
+            quote.plain,
+            "Maya wrote:\n>> Earlier\n> שלום\n> English\n>> مرحبا"
+        );
+        assert_eq!(
+            quote.editable_text(),
+            "Maya wrote:\n│ > Earlier\n│ שלום\n│ English\n│ > مرحبا"
+        );
+        let right = r#"<blockquote type="cite" dir="rtl" style="margin:0 .8ex 0 0;border-right:1px solid #ccc;padding-right:1ex">"#;
+        let left = r#"<blockquote type="cite" dir="ltr" style="margin:0 0 0 .8ex;border-left:1px solid #ccc;padding-left:1ex">"#;
+        assert!(
+            quote.html.ends_with(&format!(
+                "{right}{left}<div dir=\"ltr\">Earlier</div></blockquote>\
+             <div dir=\"rtl\">שלום</div><div dir=\"ltr\">English</div>\
+             {right}<div dir=\"rtl\">مرحبا</div></blockquote></blockquote></div>"
+            )),
+            "{}",
+            quote.html
+        );
+        let forward = ComposeQuote::forward(&["From: Maya".into()], "Hello\n> שלום", None);
+        assert!(forward.html.ends_with(&format!(
+            "<div dir=\"ltr\">Hello</div>{right}<div dir=\"rtl\">שלום</div></blockquote></div>"
+        )));
+        let deep = format!("{} text", ">".repeat(MAX_DEPTH));
+        let quote = ComposeQuote::reply("Maya wrote:", &deep, None);
+        assert_eq!(quote.html.matches("<blockquote").count(), 1);
+        assert!(quote.html.contains(&"&gt;".repeat(MAX_DEPTH)));
+    }
+
+    #[test]
+    fn a_reply_and_its_forward_reopen_with_their_own_directions() {
+        use crate::rich_compose::RichComposeDocument;
+        let quote = ComposeQuote::reply(
+            "Maya wrote:",
+            "مرحبا\n> Earlier",
+            Some(
+                "<html dir=rtl><body><p>مرحبا</p><blockquote dir=ltr>Earlier</blockquote></body></html>",
+            ),
+        );
+        assert!(
+            quote
+                .html
+                .contains(r#"<div dir="auto">Maya wrote:<br></div>"#)
+        );
+        assert!(
+            quote
+                .html
+                .contains("border-right:1px solid #ccc;padding-right:1ex")
+        );
+        assert!(quote.html.contains(
+            r#"<div dir="rtl"><p>مرحبا</p><blockquote dir="ltr">Earlier</blockquote></div>"#
+        ));
+        let mut written = RichComposeDocument::default();
+        let reply = "תודה\nSee you";
+        let last = reply.len() as i32;
+        written.load(reply, 0, 0);
+        written.format("direction:rtl", reply, last, last);
+        let (text, html) = quote.below(
+            written.text(),
+            written.body_html_with(HtmlPurpose::Editable, true, None, |_| None),
+        );
+        assert!(html.starts_with(r#"<div dir="auto">תודה</div><div dir="rtl">See you</div><br>"#));
+        let mut reopened = RichComposeDocument::default();
+        let saved =
+            ComposeQuote::split_saved(&html, &text, |own| reopened.load_html_start(own, &text))
+                .unwrap();
+        assert_eq!(reopened.text(), written.text());
+        assert_eq!(reopened.body_html(), written.body_html());
+        assert_eq!(saved, quote);
+
+        let sanitized = flectar_mail_core::mime::sanitize_html(&html);
+        let saved = ComposeQuote::split_saved(&sanitized, &text, |own| {
+            reopened.load_html_start(own, &text)
+        })
+        .unwrap();
+        assert_eq!(reopened.body_html(), written.body_html());
+        assert_eq!(saved.plain, quote.plain);
+        assert_eq!(
+            reopened.paragraph_style(0).direction,
+            ParagraphDirection::Auto
+        );
+        assert_eq!(
+            reopened.paragraph_style(last as usize).direction,
+            ParagraphDirection::Rtl
+        );
+        let sent = reopened
+            .body_html_with(HtmlPurpose::Outgoing, true, None, |_| None)
+            .unwrap();
+        assert_eq!(
+            sent,
+            r#"<div dir="rtl">תודה</div><div dir="rtl">See you</div>"#
+        );
+        assert!(saved.html.contains(r#"<div dir="auto">Maya wrote:"#));
+        assert!(saved.html.contains(r#"<div dir="rtl"><p>مرحبا</p>"#));
+        assert!(saved.html.contains("border-right:"));
+
+        let forward =
+            ComposeQuote::forward(&["הודעה".into(), "From: Maya".into()], &text, Some(&html));
+        assert!(
+            forward
+                .html
+                .contains(r#"<div dir="auto">הודעה</div><div dir="auto">From: Maya</div><br>"#)
+        );
+        assert_eq!(forward.html.matches("border-right").count(), 1);
+        assert!(forward.html.contains(&quote.html));
+        let (text, html) = forward.below("FYI", Some("<div>FYI</div>".into()));
+        assert_eq!(
+            ComposeQuote::split_saved(&html, &text, |own| reopened.load_html_start(own, &text)),
+            Some(forward)
         );
     }
 
@@ -387,7 +538,7 @@ mod tests {
         written.set_link("https://example.org/plan", &source, plan, plan + 4);
         let (text, html) = quote.below(
             &written.plain_text(),
-            written.body_html_with(true, None, |_| None),
+            written.body_html_with(HtmlPurpose::Outgoing, true, None, |_| None),
         );
         let text = crate::rich_compose::with_plain_text_quotes(&text);
         assert!(
@@ -427,8 +578,10 @@ mod tests {
         // Blank lines the user left at the end, and a tab, reopen too.
         let mut written = crate::rich_compose::RichComposeDocument::default();
         written.load("Qty:\t3\n\n\n", 0, 0);
-        let (text, html) =
-            quote.below(written.text(), written.body_html_with(true, None, |_| None));
+        let (text, html) = quote.below(
+            written.text(),
+            written.body_html_with(HtmlPurpose::Editable, true, None, |_| None),
+        );
         assert_eq!(text, format!("Qty:\t3\n\n{}", quote.plain));
         let saved =
             ComposeQuote::split_saved(&html, &text, |own| document.load_html_start(own, &text))

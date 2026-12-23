@@ -1,4 +1,4 @@
-import { AppTheme, LayoutMetrics } from "../../design-system.slint";
+import { AppTheme, LayoutMetrics, UiDirection } from "../../design-system.slint";
 
 // The stronger line of a WinUI control's outline: the darker one under a
 // button in the light theme and the lighter one over it in the dark
@@ -69,10 +69,10 @@ export global Win {
     // The layer has it under a bar. Without one it begins at the window's own
     // edge, and its stroke runs straight up to it.
     out property <length> layer-radius: AppTheme.top-bar ? root.overlay-radius - 1px : 0px;
-    // Where the line along the layer's top begins in the window, under a tab
-    // strip: after the corner of the layer's stroke, which begins in the
-    // rail's last pixel.
-    out property <length> layer-line-x: LayoutMetrics.product-rail-width - 1px + root.overlay-radius;
+    // The top stroke meets the corner one radius in from the rail's inner pixel.
+    out property <length> layer-line-inset: LayoutMetrics.product-rail-width - 1px + root.overlay-radius;
+    out property <length> layer-line-left: UiDirection.rtl ? 0px : root.layer-line-inset;
+    out property <length> layer-line-right: UiDirection.rtl ? root.layer-line-inset : 0px;
     // CardStrokeColorDefault: around a card, the selected tab and the layer
     // an app's content is on. It darkens in both themes, so in the dark one
     // the fills alone tell those from the window.
@@ -115,7 +115,7 @@ export global Win {
     out property <color> text-disabled: AppTheme.dark ? #ffffff5d : #0000005c;
 }
 
-// The top left corner of the stroke around the layer an app's content is on,
+// The top corner beside the rail on the layer an app's content is on,
 // in a square of the corner's radius: the card's stroke as a ring one pixel
 // wide. A layer's stroke lies outside its fill in WinUI
 // (BackgroundSizing InnerBorderEdge), so it is on the window, which it
@@ -135,10 +135,10 @@ export component LayerCorner inherits Rectangle {
         fill: Win.card-stroke;
         accessible-role: none;
 
-        MoveTo { x: 0; y: root.r; }
-        ArcTo { x: root.r; y: 0; radius-x: root.r; radius-y: root.r; sweep: true; }
-        LineTo { x: root.r; y: 1; }
-        ArcTo { x: 1; y: root.r; radius-x: root.r - 1; radius-y: root.r - 1; sweep: false; }
+        MoveTo { x: UiDirection.rtl ? root.r : 0; y: root.r; }
+        ArcTo { x: UiDirection.rtl ? 0 : root.r; y: 0; radius-x: root.r; radius-y: root.r; sweep: !UiDirection.rtl; }
+        LineTo { x: UiDirection.rtl ? 0 : root.r; y: 1; }
+        ArcTo { x: UiDirection.rtl ? root.r - 1 : 1; y: root.r; radius-x: root.r - 1; radius-y: root.r - 1; sweep: UiDirection.rtl; }
         Close {}
     }
 }
@@ -169,7 +169,7 @@ export component LayerEdge inherits Rectangle {
         }
     }
     Rectangle {
-        x: 0px;
+        x: UiDirection.rtl ? parent.width - self.width : 0px;
         y: root.cornered ? Win.overlay-radius - 1px : 0px;
         width: 1px;
         height: parent.height - self.y;

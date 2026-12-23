@@ -1,4 +1,4 @@
-import { LayoutMetrics, MotionSettings } from "../../design-system.slint";
+import { LayoutMetrics, MotionSettings, UiDirection } from "../../design-system.slint";
 import { TypeScale } from "../../typography.slint";
 import { FocusRing } from "focus-ring.slint";
 import { M3 } from "m3.slint";
@@ -70,14 +70,14 @@ export component MenuButtonFace inherits Rectangle {
             // it is 8 px from the label, which starts 4 px further in
             // (FilterChipDefaults.horizontalArrangement in
             // androidx.compose.material3).
-            padding-left: root.has-dot ? 8px : 12px;
-            padding-right: 8px;
+            padding-left: UiDirection.left-inset(root.has-dot ? 8px : 12px, 8px);
+            padding-right: UiDirection.right-inset(root.has-dot ? 8px : 12px, 8px);
 
             if root.has-dot : Rectangle {
                 // IconSize: the dot stands in a leading icon's box.
                 width: 22px;
                 Rectangle {
-                    x: 4px;
+                    x: UiDirection.start-x(parent.width, self.width, 4px);
                     y: (parent.height - self.height) / 2;
                     width: 10px;
                     height: 10px;
@@ -87,6 +87,7 @@ export component MenuButtonFace inherits Rectangle {
             }
 
             Text {
+                layout-order: UiDirection.order(1);
                 horizontal-stretch: 1;
                 text: root.text;
                 color: root.content;
@@ -94,6 +95,7 @@ export component MenuButtonFace inherits Rectangle {
                 font-size: TypeScale.body;
                 font-weight: 500;
                 letter-spacing: 0.1px;
+                horizontal-alignment: UiDirection.start-alignment;
                 vertical-alignment: center;
                 overflow: elide;
                 accessible-role: none;
@@ -102,9 +104,10 @@ export component MenuButtonFace inherits Rectangle {
             // The trailing icon: Material's arrow_drop_down, and
             // arrow_drop_up while the menu is open, 18 px.
             Rectangle {
+                layout-order: UiDirection.order(2);
                 width: root.has-dot ? 22px : 26px;
                 Path {
-                    x: parent.width - self.width;
+                    x: UiDirection.end-x(parent.width, self.width, 0px);
                     y: (parent.height - self.height) / 2;
                     width: 18px;
                     height: 18px;
@@ -115,7 +118,7 @@ export component MenuButtonFace inherits Rectangle {
                     visible: !root.open;
                 }
                 Path {
-                    x: parent.width - self.width;
+                    x: UiDirection.end-x(parent.width, self.width, 0px);
                     y: (parent.height - self.height) / 2;
                     width: 18px;
                     height: 18px;

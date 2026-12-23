@@ -1,5 +1,5 @@
 import { HorizontalBox } from "std-widgets.slint";
-import { AppTheme, LayoutMetrics, MotionSettings } from "../../design-system.slint";
+import { AppTheme, LayoutMetrics, MotionSettings, UiDirection } from "../../design-system.slint";
 import { TypeScale } from "../../typography.slint";
 import { EdgeLine, Win } from "win.slint";
 
@@ -66,12 +66,12 @@ export component ButtonFace inherits Rectangle {
     }
 
     label-row := HorizontalBox {
-        padding-left: LayoutMetrics.button-padding;
-        padding-right: LayoutMetrics.button-padding + root.trailing-space;
+        padding-left: UiDirection.left-inset(LayoutMetrics.button-padding, LayoutMetrics.button-padding + root.trailing-space);
+        padding-right: UiDirection.right-inset(LayoutMetrics.button-padding, LayoutMetrics.button-padding + root.trailing-space);
         padding-top: 0px;
         padding-bottom: 1px;
         spacing: 8px;
-        alignment: root.trailing-space > 0px ? start : center;
+        alignment: root.trailing-space > 0px ? UiDirection.row-start : center;
         cross-axis-alignment: center;
 
         if root.has-icon : Image {
@@ -85,11 +85,12 @@ export component ButtonFace inherits Rectangle {
         }
 
         Text {
+            layout-order: UiDirection.order(1);
             text: root.text;
             color: root.foreground;
             font-size: TypeScale.body;
             font-weight: 400;
-            horizontal-alignment: root.trailing-space > 0px ? left : center;
+            horizontal-alignment: root.trailing-space > 0px ? UiDirection.start-alignment : center;
             vertical-alignment: center;
             overflow: root.label-overflow;
             wrap: root.wrap-label ? word-wrap : no-wrap;

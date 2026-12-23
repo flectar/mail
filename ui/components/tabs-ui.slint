@@ -34,7 +34,7 @@ export global TabsUi {
     in property <bool> can-reopen;
     callback select(int);
     callback close(int);
-    // Close every tab except this one, or the tabs to its right.
+    // Close every other tab, or only those after this one in model order.
     callback close-others(int);
     callback close-to-right(int);
     callback create();

@@ -1,4 +1,4 @@
-import { MotionSettings } from "../../design-system.slint";
+import { MotionSettings, UiDirection } from "../../design-system.slint";
 import { TypeScale } from "../../typography.slint";
 import { FocusRing } from "focus-ring.slint";
 import { Icons } from "icons.slint";
@@ -37,7 +37,7 @@ export component CheckBoxFace inherits Rectangle {
     }
 
     box := Rectangle {
-        x: 0px;
+        x: UiDirection.start-x(parent.width, self.width, 0px);
         y: (parent.height - self.height) / 2;
         // ContainerSize, ContainerShape and UnselectedOutlineWidth.
         width: 18px;
@@ -64,11 +64,12 @@ export component CheckBoxFace inherits Rectangle {
     }
 
     label := Text {
-        x: 34px;
+        x: UiDirection.start-x(parent.width, self.width, 34px);
         width: parent.width - 34px;
         text: root.text;
         color: root.enabled ? M3.on-surface : M3.disabled-content;
         font-size: TypeScale.body;
+        horizontal-alignment: UiDirection.start-alignment;
         vertical-alignment: center;
         wrap: word-wrap;
         accessible-role: none;

@@ -820,6 +820,13 @@ taskbar or Dock, in the system tray, in the Linux app launcher, and on Android
 and iOS home screens. On Windows, Flectar Mail's Start menu shortcut, taskbar
 pins and desktop shortcuts change color with it.
 
+Choose **Display language** in **Settings → General → System**. With
+**System language**, Flectar Mail uses the first language on your device's
+list that the app offers, falling back to English. You can choose English
+explicitly on an Arabic device. Arabic is [open for translation](https://translate.flectar.com/projects/flectar-mail/mail/ar/)
+and will appear in Settings after translation and testing. You can already
+read and write Arabic messages in any display language.
+
 The full workspace keeps your folders, message list, and selected email visible
 together. The minimal layout reduces visual noise and gives each part of your
 inbox more room when you need it.
@@ -827,11 +834,23 @@ inbox more room when you need it.
 Message appearance can follow the app theme or stay light or dark independently.
 It uses your selected color palette for HTML, plain text, and Reader mode.
 
+Formatted mail follows the sender's reading direction and alignment. When
+the sender asks for automatic direction, a paragraph or table cell can
+start on either side. An isolated name or link keeps its punctuation
+together, and right-to-left lists put bullets and numbers on the right.
+
+When a selection crosses from Arabic into English, the highlight can split
+into two areas on the same line. Copy keeps the letters in reading order.
+On the desktop, **Copy formatted selection** also keeps the direction of
+each paragraph and isolated phrase in the HTML it puts on the clipboard.
+
 Plain-text mail written as format=flowed (RFC 3676) shows each paragraph as
 one, wrapping with the window rather than at the sender's line length. Mail
 downloaded before this was supported reads its text again when it's opened.
-Plain-text mail shows each quote level as a colored bar beside the quoted
-text, links web and email addresses, and sets the signature apart. **Plain
+Each plain-text paragraph follows its own reading direction. An Arabic reply
+can start on the right and the English text it quotes on the left. Each
+quote level has a colored bar on the side where that quote starts.
+Plain-text mail links web and email addresses and sets the signature apart. **Plain
 text in a fixed-width font** in Settings → General → Reading keeps the columns
 senders lined up. It's on by default on the desktop and off on phones, and each
 device keeps its own choice.
@@ -1190,6 +1209,14 @@ elsewhere, and Esc followed by Tab or Shift+Tab always moves the focus out of
 the text. **Horizontal line** under **Insert** in the toolbar puts a line
 across the message on a line of its own.
 
+
+**Alignment and direction** lets you set the reading direction and alignment
+of each paragraph separately. **Automatic direction** follows the first
+strong letter. If an Arabic paragraph starts with an English name, choose
+**Right to left** to keep it reading from the right. **Automatic alignment**
+follows the reading direction. You can also align the paragraph left, center
+or right. Plain-text messages use automatic direction and alignment.
+
 Text pasted from web pages, documents and other messages keeps the formatting
 the composer has: bold and the other marks, links, lists, quotes, headings,
 colors and highlights. Its usual font, size and color give way to the message's,
@@ -1253,6 +1280,16 @@ A reply quotes the original without its signature, the lines after `-- `, and
 each quote level takes one more `>`. **Start replies below the quote**, in the
 same tab, puts the original into the reply as text to answer between its
 lines, with the reply written below it and the signature after that.
+
+In formatted replies and forwards, the original keeps its reading direction.
+Each header line and each paragraph you write follows its own text. The bar
+beside a right-to-left quote appears on the right, even inside a left-to-right
+conversation. **Edit as text** takes the original's words into the editor,
+where each line follows its first strong character.
+
+When you use the arrow keys inside an English address in an Arabic
+paragraph, Left and Right move along the address. Hold Shift to select
+it in the same order you would type it.
 
 The plain text of every message, on its own or beside the formatted one, goes
 out as format=flowed (RFC 3676). Lines wrap at 72 characters, quotes are

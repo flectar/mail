@@ -1,5 +1,5 @@
 import { EmailLink, EmailRow, EmailTile, EmailReader, MailProfileRow, SidebarRow, MailLabelRow, MailListEntry, MessageDetails, ThreadMessageRow } from "../models.slint";
-import { LayoutMetrics, MotionSettings, TabStripMetrics } from "../design-system.slint";
+import { LayoutMetrics, MotionSettings, TabStripMetrics, UiDirection } from "../design-system.slint";
 import { MailSidebar } from "../components/sidebar.slint";
 import { WorkspacePaneResizeHandle } from "../components/workspace-layout.slint";
 import { MailListPane } from "mail-list-pane.slint";
@@ -118,15 +118,14 @@ export component MailView inherits FocusScope {
     );
     // The panes start beside the sidebar, which on compact screens is a
     // drawer over them.
-    private property <length> content-x: root.compact ? 0px : root.desktop-sidebar-width;
-    private property <length> content-width: max(0px, root.width - root.content-x);
+    private property <length> content-start: root.compact ? 0px : root.desktop-sidebar-width;
+    private property <length> content-width: max(0px, root.width - root.content-start);
     private property <length> page-transition-distance: root.compact
         ? root.content-width
         : min(96px, root.content-width);
-    // How far a page has yet to slide to its place.
-    private property <length> list-page-offset: root.compact-page == "list" ? 0px : -root.page-transition-distance;
-    private property <length> message-page-offset: root.compact-page == "message" ? 0px : root.page-transition-distance;
-    animate list-page-offset, message-page-offset { duration: 260ms; easing: spring(0); enabled: MotionSettings.movement; }
+    // Animate navigation independently of the sidebar and the window's direction.
+    private property <float> page-progress: root.compact-page == "message" ? 1 : 0;
+    animate page-progress { duration: 260ms; easing: spring(0); enabled: MotionSettings.movement; }
     out property <length> email-viewport-width: reading-pane.email-viewport-width;
     out property <length> email-viewport-height: reading-pane.email-viewport-height;
     out property <length> email-scroll-document-height: reading-pane.email-scroll-document-height;
@@ -386,7 +385,7 @@ export component MailView inherits FocusScope {
                 manage-profiles => {
                     root.open-settings("Accounts");
                 }
-                x: 0px;
+                x: UiDirection.start-x(parent.width, self.width, 0px);
                 y: 0px;
                 height: parent.height;
                 touch-mode: false;
@@ -443,7 +442,8 @@ export component MailView inherits FocusScope {
                 spans-accounts: root.spans_accounts;
                 loading: root.loading;
                 visible: !root.single-pane || root.compact-page == "list";
-                x: root.content-x + (root.single-pane ? root.list-page-offset : 0px);
+                x: UiDirection.start-x(parent.width, self.width, root.content-start
+                    - (root.single-pane ? root.page-progress * root.page-transition-distance : 0px));
                 y: 0px;
                 width: root.single-pane ? root.content-width : root.effective-list-pane-width;
                 height: parent.height;
@@ -527,7 +527,8 @@ export component MailView inherits FocusScope {
             }
 
             if !root.single-pane : WorkspacePaneResizeHandle {
-                x: root.content-x + root.effective-list-pane-width;
+                leading-on-right: UiDirection.rtl;
+                x: UiDirection.start-x(parent.width, self.width, root.content-start + root.effective-list-pane-width);
                 y: 0px;
                 height: parent.height;
                 leading-width: root.effective-list-pane-width;
@@ -546,19 +547,20 @@ export component MailView inherits FocusScope {
             // every pixel reclaimed from a collapsing sidebar belongs to it.
             reading-pane := BoundReadingPane {
                 print_supported: root.print_supported;
-                full-width: root.single-pane;
                 show-avatars: root.show-avatars;
                 visible: !root.single-pane || root.compact-page == "message";
                 shown: self.visible;
-                x: root.content-x + (root.single-pane ? root.message-page-offset
-                    : root.effective-list-pane-width + LayoutMetrics.divider-width);
+                x: root.single-pane
+                    ? UiDirection.start-x(parent.width, self.width, root.content-start
+                        + (1 - root.page-progress) * root.page-transition-distance)
+                    : UiDirection.end-x(parent.width, self.width, 0px);
                 y: 0px;
-                width: root.single-pane ? root.content-width : max(0px, parent.width - self.x);
+                width: root.single-pane ? root.content-width
+                    : max(0px, root.content-width - root.effective-list-pane-width - LayoutMetrics.divider-width);
                 height: parent.height;
                 opacity: !root.single-pane || root.compact-page == "message" ? 1 : 0;
                 animate opacity { duration: 170ms; easing: ease-out; enabled: root.single-pane && MotionSettings.enabled; }
                 compact: root.compact;
-                window-width: root.single-pane ? self.width : root.width;
                 has_selected: root.has_selected;
                 previous-email-id: root.previous-email-id;
                 next-email-id: root.next-email-id;
@@ -615,17 +617,18 @@ export component MailView inherits FocusScope {
             }
             if root.active_view == "mail" && root.compact : MailSidebar {
                 request-mark-all-read(scope, name) => { root.request_mark_all_read(scope, name); }
-                visible: root.folders-open || self.x > -self.width - 11px;
-                x: root.folders-open ? 0px : -self.width - 12px;
+                private property <length> offset: root.folders-open ? 0px : self.width + 12px;
+                visible: root.folders-open || self.offset < self.width + 11px;
+                x: UiDirection.start-x(parent.width, self.width, -self.offset);
                 y: 0px;
                 width: min(300px, parent.width - 48px);
                 height: parent.height;
                 z: 101;
                 opacity: root.folders-open ? 1 : 0.92;
                 drop-shadow-blur: root.folders-open ? 24px : 0px;
-                drop-shadow-offset-x: 6px;
+                drop-shadow-offset-x: UiDirection.rtl ? -6px : 6px;
                 drop-shadow-color: #00000035;
-                animate x { duration: 260ms; easing: spring(0.08); enabled: MotionSettings.movement; }
+                animate offset { duration: 260ms; easing: spring(0.08); enabled: MotionSettings.movement; }
                 animate opacity { duration: 180ms; easing: ease-out; enabled: MotionSettings.enabled; }
                 animate drop-shadow-blur { duration: 180ms; easing: ease-out; enabled: MotionSettings.movement; }
                 touch-mode: true;

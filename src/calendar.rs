@@ -1103,6 +1103,7 @@ fn int_model(values: &[usize]) -> ModelRc<i32> {
 }
 
 pub(crate) fn apply_calendar(app: &AppWindow, state: &LocalCalendarState, today: NaiveDate) {
+    use crate::date_fields::FieldText as _;
     use slint::Model;
     let formats = date_format::current();
     let spans = shown_spans(state);
@@ -1123,7 +1124,7 @@ pub(crate) fn apply_calendar(app: &AppWindow, state: &LocalCalendarState, today:
         for (column, more_from) in week.from_lane.iter().enumerate() {
             let date = grid_start + ChronoDuration::days((row * 7 + column) as i64);
             month_days.push(CalendarDay {
-                day: date.day().to_string().into(),
+                day: formats.calendar_number(date.day() as i32).into(),
                 iso_date: date.format("%Y-%m-%d").to_string().into(),
                 date_label: formats.date(DateStyle::WeekdayMedium, date).into(),
                 outside_month: date.month() != state.visible_month.month(),
@@ -1156,7 +1157,7 @@ pub(crate) fn apply_calendar(app: &AppWindow, state: &LocalCalendarState, today:
                     .weekday(date.weekday().num_days_from_monday(), true)
                     .to_uppercase()
                     .into(),
-                day: date.day().to_string().into(),
+                day: formats.calendar_number(date.day() as i32).into(),
                 iso_date: date.format("%Y-%m-%d").to_string().into(),
                 date_label: formats.date(DateStyle::WeekdayMedium, date).into(),
                 is_today: date == today,

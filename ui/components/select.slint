@@ -1,3 +1,4 @@
+import { PopupMenuSpace } from "popup-menu.slint";
 import { ScrollView } from "std-widgets.slint";
 import { ControlMetrics, LayoutMetrics } from "../design-system.slint";
 import { FocusVisibleScope } from "focus-visible-scope.slint";
@@ -159,9 +160,9 @@ export component Select inherits Rectangle {
     }
 
     list-popup := PopupWindow {
-        x: 0px;
+        x: PopupMenuSpace.popup-x(root.absolute-position.x, root.absolute-position.x, root.width, self.width, false);
         y: root.height + 4px;
-        width: max(root.width, 160px);
+        width: PopupMenuSpace.fit-width(max(root.width, 160px));
         height: root.list-height;
         close-policy: close-on-click-outside;
         forward-focus: list-focus;
@@ -170,6 +171,13 @@ export component Select inherits Rectangle {
             clip: true;
 
             list-focus := FocusScope {
+                // Delegate from the keyboard focus owner so arrow keys announce the
+                // highlighted option while the selected value stays unchanged.
+                accessible-role: list;
+                accessible-label: root.accessible-label;
+                accessible-item-count: root.model.length;
+                accessible-delegate-focus: root.highlighted-index;
+
                 capture-key-pressed(event) => {
                     if event.text == Key.DownArrow {
                         root.move-highlight(1);
@@ -216,9 +224,6 @@ export component Select inherits Rectangle {
                 }
 
                 ScrollView {
-                    accessible-role: list;
-                    accessible-item-count: root.model.length;
-                    accessible-delegate-focus: root.highlighted-index;
                     content-y <=> root.scroll-y;
                     content-height: max(self.visible-height, root.model.length * root.item-height + 8px);
                     horizontal-scrollbar-policy: always-off;

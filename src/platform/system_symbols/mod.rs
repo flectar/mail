@@ -66,7 +66,7 @@ type Pixels = SharedPixelBuffer<Rgba8Pixel>;
 /// A renderer asks the image for its pixels at the size it takes, which may
 /// be at every frame, so the image keeps what it drew: showing it again
 /// costs a reference count. Windows that show the same image share that.
-pub(crate) fn image(names: &'static [&'static str], size: u32) -> Image {
+pub(crate) fn image(names: &'static [&'static str], size: u32, reflected: bool) -> Image {
     let chosen = OnceCell::new();
     let kept = RefCell::new(Vec::<((u32, u32), Option<Pixels>)>::new());
     Image::from_drawn(size, size, move |width, height| {
@@ -80,7 +80,17 @@ pub(crate) fn image(names: &'static [&'static str], size: u32) -> Image {
             if kept.len() == KEPT_SIZES {
                 kept.remove(0);
             }
-            kept.push(((width, height), draw(name, width, height)));
+            let mut pixels = draw(name, width, height);
+            // Reflect once at the requested resolution, before caching.
+            if reflected
+                && width > 0
+                && let Some(bitmap) = &mut pixels
+            {
+                for row in bitmap.make_mut_slice().chunks_exact_mut(width as usize) {
+                    row.reverse();
+                }
+            }
+            kept.push(((width, height), pixels));
         }
         kept.last().and_then(|(_, pixels)| pixels.clone())
     })
@@ -512,14 +522,23 @@ mod tests {
             assert_eq!((pixels.width(), pixels.height()), (24, 24));
             pixels
         };
-        let folder = drawn(image(&["folder"], 24));
+        let folder = drawn(image(&["folder"], 24, false));
         assert!(folder.as_slice().iter().any(|pixel| pixel.a >= INK));
-        let after_a_newer_name = drawn(image(&["no.such.symbol", "folder"], 24));
+        let after_a_newer_name = drawn(image(&["no.such.symbol", "folder"], 24, false));
         assert!(after_a_newer_name.as_slice() == folder.as_slice());
         // A symbol the system lacks shows nothing.
-        let none = drawn(image(&["no.such.symbol"], 24));
+        let none = drawn(image(&["no.such.symbol"], 24, false));
         assert!(none.as_slice().iter().all(|pixel| pixel.a == 0));
-        let no_names = drawn(image(&[], 24));
+        let no_names = drawn(image(&[], 24, false));
         assert!(no_names.as_slice().iter().all(|pixel| pixel.a == 0));
+        let reply = drawn(image(&["arrowshape.turn.up.left"], 24, false));
+        let reflected = drawn(image(&["arrowshape.turn.up.left"], 24, true));
+        for (left, right) in reply
+            .as_slice()
+            .chunks_exact(24)
+            .zip(reflected.as_slice().chunks_exact(24))
+        {
+            assert!(left.iter().eq(right.iter().rev()));
+        }
     }
 }

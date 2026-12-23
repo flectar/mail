@@ -1,4 +1,4 @@
-import { AppTheme, LayoutMetrics, MotionSettings, RailMetrics, SidebarMetrics } from "../../design-system.slint";
+import { AppTheme, LayoutMetrics, MotionSettings, RailMetrics, SidebarMetrics, UiDirection } from "../../design-system.slint";
 import { SlotDestinationButton } from "../../components/controls.slint";
 import { WindowChrome, WindowControlsClearance } from "../../window-chrome.slint";
 import { Icons } from "icons.slint";
@@ -103,29 +103,31 @@ export component SwitcherSlot inherits Rectangle {
     private property <length> cell-height: 24px;
     private property <length> rim: 2px;
 
-    x: root.in-column ? LayoutMetrics.product-rail-width : 0px;
-    width: root.full-width - self.x;
-    animate x, width { duration: 220ms; easing: ease-out; enabled: MotionSettings.movement; }
+    private property <length> column-width: root.in-column ? LayoutMetrics.product-rail-width : 0px;
+    x: UiDirection.rtl ? 0px : root.column-width;
+    width: root.full-width - root.column-width;
+    animate column-width { duration: 220ms; easing: ease-out; enabled: MotionSettings.movement; }
 
     @children
 
     if root.in-panel : Rectangle {
         // The panel's head is as tall as the toolbars beside it.
-        x: 0px;
+        x: UiDirection.start-x(parent.width, self.width, 0px);
         y: 0px;
         width: LayoutMetrics.sidebar-width;
         height: LayoutMetrics.desktop-mail-toolbar-height;
 
-        private property <length> start: max(SidebarMetrics.panel-margin + SidebarMetrics.action-inset, clearance.leading);
+        private property <length> start: max(SidebarMetrics.panel-margin + SidebarMetrics.action-inset,
+            UiDirection.rtl ? clearance.trailing : clearance.leading);
         // After the window's buttons the capsule has what is left of the
         // panel, and its buttons narrow to that.
         private property <length> cell: min(root.cell-width,
-            Math.floor((self.width - 2 * SidebarMetrics.panel-margin - self.start - 2 * root.rim) / 5px) * 1px);
+            Math.floor((self.width - max(2 * SidebarMetrics.panel-margin, UiDirection.rtl ? clearance.leading : clearance.trailing) - self.start - 2 * root.rim) / 5px) * 1px);
 
         clearance := WindowControlsClearance { width: parent.width; height: parent.height; }
 
         Glass {
-            x: parent.start;
+            x: UiDirection.start-x(parent.width, self.width, parent.start);
             y: (parent.height - self.height) / 2;
             width: 5 * parent.cell + 2 * root.rim;
             height: root.cell-height + 2 * root.rim;
@@ -134,12 +136,13 @@ export component SwitcherSlot inherits Rectangle {
         }
 
         HorizontalLayout {
-            x: parent.start + root.rim;
+            x: UiDirection.start-x(parent.width, self.width, parent.start + root.rim);
             y: (parent.height - root.cell-height) / 2;
             width: 5 * parent.cell;
             height: root.cell-height;
 
             Destination {
+                layout-order: UiDirection.order(0);
                 icon: Icons.mail;
                 name: root.mail-name;
                 current: root.active-view == "mail";
@@ -147,6 +150,7 @@ export component SwitcherSlot inherits Rectangle {
             }
 
             Destination {
+                layout-order: UiDirection.order(1);
                 icon: Icons.calendar;
                 name: root.calendar-name;
                 current: root.active-view == "calendar";
@@ -154,6 +158,7 @@ export component SwitcherSlot inherits Rectangle {
             }
 
             Destination {
+                layout-order: UiDirection.order(2);
                 icon: Icons.files;
                 name: root.files-name;
                 current: root.active-view == "files";
@@ -161,6 +166,7 @@ export component SwitcherSlot inherits Rectangle {
             }
 
             Destination {
+                layout-order: UiDirection.order(3);
                 icon: Icons.contacts;
                 name: root.contacts-name;
                 current: root.active-view == "contacts";
@@ -168,6 +174,7 @@ export component SwitcherSlot inherits Rectangle {
             }
 
             Destination {
+                layout-order: UiDirection.order(4);
                 icon: Icons.gear;
                 name: root.settings-name;
                 current: root.active-view == "settings";
@@ -179,11 +186,12 @@ export component SwitcherSlot inherits Rectangle {
     if root.in-column : VerticalLayout {
         // Beside the workspaces, in the room they leave at the window's edge,
         // and under the window's buttons where the frame has them up here.
-        x: -LayoutMetrics.product-rail-width;
+        x: UiDirection.rtl ? parent.width : -self.width;
         y: 0px;
         width: LayoutMetrics.product-rail-width;
         height: parent.height;
-        padding-top: WindowChrome.controls-visible && !WindowChrome.top-bar && WindowChrome.leading-width > 0px
+        padding-top: WindowChrome.controls-visible && !WindowChrome.top-bar
+            && (UiDirection.rtl ? WindowChrome.trailing-width : WindowChrome.leading-width) > 0px
             ? WindowChrome.band-height : RailMetrics.padding-top;
         padding-bottom: RailMetrics.padding-bottom;
         spacing: RailMetrics.spacing;

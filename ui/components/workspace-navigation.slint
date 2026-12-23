@@ -1,7 +1,7 @@
 import { VerticalBox } from "std-widgets.slint";
 import { TypeScale } from "../typography.slint";
 import { ActionTooltip, ActionTooltipSource } from "tooltip-bubble.slint";
-import { AppTheme, LayoutMetrics, MotionSettings, RailMetrics, TabStripMetrics } from "../design-system.slint";
+import { AppTheme, LayoutMetrics, MotionSettings, RailMetrics, TabStripMetrics, UiDirection } from "../design-system.slint";
 import { IconButton } from "controls.slint";
 import { WindowChrome, WindowDragArea } from "../window-chrome.slint";
 import { MailProfileRow } from "../models.slint";
@@ -84,7 +84,7 @@ export component ProductRail inherits Rectangle {
     background: root.background-color;
 
     PaneDivider {
-        x: parent.width - self.width;
+        x: UiDirection.end-x(parent.width, self.width, 0px);
         height: parent.height;
         divider-color: root.divider-color;
     }
@@ -212,6 +212,7 @@ export component CompactProductNav inherits CompactNavSurface {
     // every look: a look that draws its icons in one weight fills the glyphs
     // of this bar all the same, as a tab bar's are.
     CompactProductNavItem {
+        layout-order: UiDirection.order(0);
         horizontal-stretch: 1;
         label: @tr("Mail");
         outline-icon: Icons.mail;
@@ -224,6 +225,7 @@ export component CompactProductNav inherits CompactNavSurface {
         clicked => { root.select-view("mail"); }
     }
     CompactProductNavItem {
+        layout-order: UiDirection.order(1);
         horizontal-stretch: 1;
         label: @tr("Calendar");
         outline-icon: Icons.calendar;
@@ -236,6 +238,7 @@ export component CompactProductNav inherits CompactNavSurface {
         clicked => { root.select-view("calendar"); }
     }
     CompactProductNavItem {
+        layout-order: UiDirection.order(2);
         horizontal-stretch: 1;
         label: @tr("Files");
         outline-icon: Icons.files;
@@ -248,6 +251,7 @@ export component CompactProductNav inherits CompactNavSurface {
         clicked => { root.select-view("files"); }
     }
     CompactProductNavItem {
+        layout-order: UiDirection.order(3);
         horizontal-stretch: 1;
         label: @tr("Contacts");
         outline-icon: Icons.contacts;
@@ -309,7 +313,9 @@ component TabItem inherits Rectangle {
     private property <bool> tooltip-due;
     // A click hides the tooltip until the pointer leaves.
     private property <bool> tooltip-dismissed;
-    private property <length> offset: hit.dragging ? hit.travel : root.shift;
+    // Travel and the neighbours' shifts follow model order. Only the
+    // pointer delta and the final visual offset use screen coordinates.
+    private property <length> offset: UiDirection.sign * (hit.dragging ? hit.travel : root.shift);
     // How far the icon and the label stand in from their places in a look
     // that centres them on the tab: until the two are as far from the tab's
     // end as from its start, and not at all once the label needs that room.
@@ -374,14 +380,15 @@ component TabItem inherits Rectangle {
             animate background { duration: MotionSettings.enabled ? 120ms : 0ms; easing: ease-out; }
         }
         if root.divided : Rectangle {
-            x: parent.width - 1px;
+            x: UiDirection.end-x(parent.width, self.width, 0px);
             y: TabMetrics.middle(parent.height) - self.height / 2;
             width: 1px;
             height: 16px;
             background: root.divider-color;
         }
         WorkspaceIcon {
-            x: root.labelled ? TabStripMetrics.icon-x + (TabStripMetrics.centered ? root.lead : 0px)
+            x: root.labelled
+                ? UiDirection.start-x(parent.width, self.width, TabStripMetrics.icon-x + (TabStripMetrics.centered ? root.lead : 0px))
                 : (parent.width - self.width) / 2;
             y: TabMetrics.middle(parent.height) - self.height / 2;
             width: TabStripMetrics.icon-size;
@@ -392,11 +399,13 @@ component TabItem inherits Rectangle {
         }
         label := Text {
             visible: root.labelled;
-            x: TabStripMetrics.label-x + (TabStripMetrics.centered ? root.lead : 0px);
+            private property <length> inset: TabStripMetrics.label-x + (TabStripMetrics.centered ? root.lead : 0px);
+            x: UiDirection.start-x(parent.width, self.width, self.inset);
             y: TabMetrics.middle(parent.height) - self.height / 2;
-            width: max(0px, parent.width - self.x - TabStripMetrics.label-end);
+            width: max(0px, parent.width - self.inset - TabStripMetrics.label-end);
             height: 2 * (parent.height - TabMetrics.middle(parent.height));
             text: root.title;
+            horizontal-alignment: UiDirection.start-alignment;
             color: root.entry.active || root.hovered ? root.title-color : root.text-color;
             font-size: TypeScale.secondary;
             font-weight: TabStripMetrics.bold-active-label ? (root.entry.active ? 600 : 400) : 500;
@@ -474,7 +483,7 @@ component TabItem inherits Rectangle {
                 if self.dragging {
                     // The tab stays within the strip.
                     self.travel = max(-root.index * root.width,
-                        min((root.count - 1 - root.index) * root.width, self.mouse-x - self.pressed-x));
+                        min((root.count - 1 - root.index) * root.width, UiDirection.sign * (self.mouse-x - self.pressed-x)));
                     root.dragged(self.travel);
                 }
             }
@@ -483,8 +492,9 @@ component TabItem inherits Rectangle {
             // It stands at the tab's end, or in a look that says so at its
             // start.
             if root.labelled && (TabStripMetrics.close-always-shown || root.entry.active || root.hovered) : Rectangle {
-                x: TabStripMetrics.close-at-start ? root.offset + TabStripMetrics.close-inset
-                    : root.offset + parent.width - (TabStripMetrics.close-width + TabStripMetrics.close-inset);
+                x: root.offset + (TabStripMetrics.close-at-start
+                    ? UiDirection.start-x(parent.width, self.width, TabStripMetrics.close-inset)
+                    : UiDirection.end-x(parent.width, self.width, TabStripMetrics.close-inset));
                 y: TabMetrics.middle(parent.height) - self.height / 2;
                 width: TabStripMetrics.close-width;
                 height: TabStripMetrics.close-height;
@@ -529,7 +539,8 @@ component TabItem inherits Rectangle {
                 { id: "reopen", title: @tr("Reopen closed tab"), disabled: !TabsUi.can-reopen },
                 { id: "close", title: @tr("Close tab"), group: 1 },
                 { id: "close-others", title: @tr("Close other tabs"), group: 1, disabled: root.count <= 1 },
-                { id: "close-right", title: @tr("Close tabs to the right"), group: 1, disabled: root.index >= root.count - 1 },
+                { id: "close-after", title: UiDirection.rtl ? @tr("Close tabs to the left") : @tr("Close tabs to the right"),
+                    group: 1, disabled: root.index >= root.count - 1 },
             ];
             activated(id, index) => {
                 if id == "new" {
@@ -540,7 +551,7 @@ component TabItem inherits Rectangle {
                     TabsUi.close(root.entry.id);
                 } else if id == "close-others" {
                     TabsUi.close-others(root.entry.id);
-                } else if id == "close-right" {
+                } else if id == "close-after" {
                     TabsUi.close-to-right(root.entry.id);
                 }
             }
@@ -556,13 +567,13 @@ component TabItem inherits Rectangle {
     // Below the tab, drawn by the window, with the caret near the tab's
     // leading edge.
     tooltip := ActionTooltipSource {
-        x: 8px;
+        x: UiDirection.start-x(parent.width, self.width, 8px);
         width: 32px;
         height: parent.height;
         shown: root.tooltip-due && root.hovered && root.truncated && !root.tooltip-dismissed
             && !ActionTooltip.keyboard;
         text: root.title;
-        align-left: true;
+        align-start: true;
     }
 }
 
@@ -645,19 +656,20 @@ export component WindowTopBar inherits TabStripSurface {
     accessible-role: window-title-bar;
     accessible-label: @tr("Flectar Mail");
 
-    // The pill follows the leading window controls, and the tabs the pill.
-    private property <length> pill-x: max(8px, WindowChrome.leading-width);
+    // WindowChrome reports the physical left and right reservations.
+    // Measure the profile, strip and new-tab button from the logical start.
+    private property <length> pill-start: max(8px, UiDirection.rtl ? WindowChrome.trailing-width : WindowChrome.leading-width);
     // The first tab stands 8px from the pill, about the pill's own inset from
     // the bar's edges; its foot curves out below the pill's end. Tabs start
     // and end on whole pixels, so their borders stay sharp.
-    private property <length> tabs-x: ((profile-pill.x + profile-pill.width) / 1px).ceil() * 1px + 8px;
-    private property <length> trailing: WindowChrome.trailing-width + 8px;
+    private property <length> tabs-start: ((root.pill-start + profile-pill.width) / 1px).ceil() * 1px + 8px;
+    private property <length> trailing: (UiDirection.rtl ? WindowChrome.leading-width : WindowChrome.trailing-width) + 8px;
     private property <int> count: TabsUi.rows.length;
     // Tabs share the room up to the new-tab button. In the integrated frame
     // some of the bar stays free to drag the window by, however many tabs.
     // At the narrowest desktop width, 32 tabs still fit as icons.
     private property <length> drag-room: WindowChrome.controls-visible ? 48px : 0px;
-    private property <length> tabs-room: max(0px, root.width - root.tabs-x - 44px - root.drag-room - root.trailing);
+    private property <length> tabs-room: max(0px, root.width - root.tabs-start - 44px - root.drag-room - root.trailing);
     private property <length> fitted-slot-width: root.count == 0 ? 0px
         : max(22px, min(240px, (root.tabs-room / root.count / 1px).floor() * 1px));
     // Tabs closed one after another keep their width, and the strip its
@@ -701,7 +713,7 @@ export component WindowTopBar inherits TabStripSurface {
     }
 
     profile-pill := ProfileSwitcher {
-        x: root.pill-x;
+        x: UiDirection.start-x(parent.width, self.width, root.pill-start);
         y: TabMetrics.middle(parent.height) - self.height / 2;
         height: TabStripMetrics.profile-height;
         active: root.active-profile;
@@ -715,7 +727,7 @@ export component WindowTopBar inherits TabStripSurface {
     // integrated frame, the window controls.
     strip := TouchArea {
         visible: TabsUi.enabled;
-        x: root.tabs-x;
+        x: UiDirection.start-x(parent.width, self.width, root.tabs-start);
         width: max(root.count * root.slot-width, min(root.held-strip-width, root.tabs-room));
         height: parent.height;
         accessible-role: tab-list;
@@ -725,7 +737,7 @@ export component WindowTopBar inherits TabStripSurface {
         // A look draws here what its tabs stand in, behind them.
         TabsSlot {
             for tab-row[index] in TabsUi.rows : TabItem {
-                x: index * root.slot-width;
+                x: UiDirection.start-x(parent.width, self.width, index * root.slot-width);
                 width: root.slot-width;
                 height: parent.height;
                 entry: tab-row;
@@ -779,7 +791,8 @@ export component WindowTopBar inherits TabStripSurface {
 
     new-tab := NewTabButton {
         visible: TabsUi.enabled;
-        x: root.tabs-x + strip.width + TabMetrics.foot + TabStripMetrics.new-tab-gap;
+        x: UiDirection.start-x(parent.width, self.width,
+            root.tabs-start + strip.width + TabMetrics.foot + TabStripMetrics.new-tab-gap);
         y: TabMetrics.middle(parent.height) - self.height / 2;
         hover-background: root.hover-background;
         icon-color: root.text-color;

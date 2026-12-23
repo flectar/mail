@@ -2,12 +2,12 @@
 // showing how many tabs are open, and an overview of every tab as a card.
 
 import { TypeScale } from "../typography.slint";
-import { AppTheme, LayoutMetrics, MotionSettings } from "../design-system.slint";
+import { AppTheme, LayoutMetrics, MotionSettings, UiDirection } from "../design-system.slint";
 import { IconButton, ToolbarIconButton } from "controls.slint";
 import { FocusVisibleScope } from "focus-visible-scope.slint";
 import { TabRow, TabsUi, WorkspaceIcon } from "tabs-ui.slint";
 import { MailboxWords } from "../mailbox-words.slint";
-import { Icons } from "../look.slint";
+import { DirectionalIcons, Icons } from "../look.slint";
 import { WindowControlsClearance } from "../window-chrome.slint";
 
 // Opens the tab overview. The number of open tabs sits in a rounded square,
@@ -112,7 +112,7 @@ component TabCard inherits Rectangle {
             }
 
             WorkspaceIcon {
-                x: 14px;
+                x: UiDirection.start-x(parent.width, self.width, 14px);
                 y: (TabCardMetrics.header - self.height) / 2;
                 width: 16px;
                 height: 16px;
@@ -121,11 +121,12 @@ component TabCard inherits Rectangle {
                 colorize: root.entry.active ? AppTheme.accent : AppTheme.secondary;
             }
             Text {
-                x: 38px;
+                x: UiDirection.start-x(parent.width, self.width, 38px);
                 y: 0px;
-                width: close-button.x - self.x - 4px;
+                width: max(0px, parent.width - 38px - close-button.width - 8px);
                 height: TabCardMetrics.header;
                 text: root.workspace-name;
+                horizontal-alignment: UiDirection.start-alignment;
                 color: root.entry.active ? AppTheme.accent : AppTheme.secondary;
                 font-size: TypeScale.caption;
                 font-weight: 600;
@@ -134,7 +135,7 @@ component TabCard inherits Rectangle {
                 accessible-role: none;
             }
             close-button := IconButton {
-                x: parent.width - self.width - 4px;
+                x: UiDirection.end-x(parent.width, self.width, 4px);
                 y: (TabCardMetrics.header - self.height) / 2;
                 width: LayoutMetrics.desktop-icon-button-size;
                 height: LayoutMetrics.desktop-icon-button-size;
@@ -155,11 +156,12 @@ component TabCard inherits Rectangle {
             // A mailbox or conversation shows its name; other places, which
             // have no title of their own, their workspace's icon.
             if root.title != "" : Text {
-                x: 14px;
+                x: UiDirection.start-x(parent.width, self.width, 14px);
                 y: TabCardMetrics.header + 12px;
                 width: parent.width - 28px;
                 height: parent.height - self.y - 12px;
                 text: root.title;
+                horizontal-alignment: UiDirection.start-alignment;
                 color: AppTheme.title;
                 font-size: TypeScale.body;
                 font-weight: 600;
@@ -227,7 +229,7 @@ export component TabOverview inherits Rectangle {
         accessible-item-count: root.count;
 
         for entry[index] in TabsUi.rows : TabCard {
-            x: TabCardMetrics.gap + mod(index, root.columns) * (root.card-width + TabCardMetrics.gap);
+            x: UiDirection.start-x(parent.width, self.width, TabCardMetrics.gap + mod(index, root.columns) * (root.card-width + TabCardMetrics.gap));
             y: TabCardMetrics.gap + floor(index / root.columns) * root.row-height;
             width: root.card-width;
             entry: entry;
@@ -254,26 +256,27 @@ export component TabOverview inherits Rectangle {
 
         clearance := WindowControlsClearance { width: parent.width; height: parent.height; }
         back := IconButton {
-            x: max(LayoutMetrics.compact-inset, clearance.leading);
+            x: UiDirection.start-x(parent.width, self.width, max(LayoutMetrics.compact-inset, UiDirection.rtl ? clearance.trailing : clearance.leading));
             y: (parent.height - self.height) / 2;
             width: LayoutMetrics.touch-target;
             height: LayoutMetrics.touch-target;
-            icon: Icons.arrow-left;
+            icon: DirectionalIcons.back;
             icon-color: AppTheme.secondary;
             ghost: true;
             hover-background: AppTheme.muted-control-bg;
             active-background: AppTheme.accent-soft;
             tooltip-text: @tr("Back");
-            tooltip-align-left: true;
+            tooltip-align-start: true;
             accessible-id: "tab-overview-back";
             clicked => { root.close(); }
         }
         Text {
-            x: back.x + back.width + 8px;
+            x: UiDirection.rtl ? actions.x + actions.width + 8px : back.x + back.width + 8px;
             y: 0px;
-            width: max(0px, actions.x - self.x - 8px);
+            width: max(0px, (UiDirection.rtl ? back.x : actions.x) - self.x - 8px);
             height: parent.height;
             text: @tr("{n} tab" | "{n} tabs" % root.count);
+            horizontal-alignment: UiDirection.start-alignment;
             color: AppTheme.title;
             font-size: TypeScale.heading-small;
             font-weight: 700;
@@ -281,7 +284,7 @@ export component TabOverview inherits Rectangle {
             overflow: elide;
         }
         actions := HorizontalLayout {
-            x: parent.width - self.width - max(LayoutMetrics.compact-inset, clearance.trailing);
+            x: UiDirection.end-x(parent.width, self.width, max(LayoutMetrics.compact-inset, UiDirection.rtl ? clearance.leading : clearance.trailing));
             y: (parent.height - self.height) / 2;
             width: self.preferred-width;
             height: LayoutMetrics.touch-target;
@@ -300,6 +303,7 @@ export component TabOverview inherits Rectangle {
                 clicked => { TabsUi.reopen(); }
             }
             IconButton {
+                layout-order: UiDirection.order(1);
                 width: LayoutMetrics.touch-target;
                 height: LayoutMetrics.touch-target;
                 icon: Icons.plus;

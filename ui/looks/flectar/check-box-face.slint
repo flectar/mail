@@ -1,4 +1,4 @@
-import { AppTheme, LayoutMetrics, MotionSettings } from "../../design-system.slint";
+import { AppTheme, LayoutMetrics, MotionSettings, UiDirection } from "../../design-system.slint";
 import { TypeScale } from "../../typography.slint";
 import { FocusRing } from "focus-ring.slint";
 import { Icons } from "icons.slint";
@@ -23,7 +23,7 @@ export component CheckBoxFace inherits Rectangle {
     opacity: root.enabled ? 1 : 0.5;
 
     box := Rectangle {
-        x: 0px;
+        x: UiDirection.start-x(parent.width, self.width, 0px);
         y: (parent.height - self.height) / 2;
         width: 18px;
         height: 18px;
@@ -55,11 +55,12 @@ export component CheckBoxFace inherits Rectangle {
     }
 
     label := Text {
-        x: 26px;
+        x: UiDirection.start-x(parent.width, self.width, 26px);
         width: parent.width - 26px;
         text: root.text;
         color: AppTheme.body;
         font-size: TypeScale.body;
+        horizontal-alignment: UiDirection.start-alignment;
         vertical-alignment: center;
         wrap: word-wrap;
         accessible-role: none;

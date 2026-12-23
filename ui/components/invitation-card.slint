@@ -1,4 +1,4 @@
-import { AppTheme, LayoutMetrics } from "../design-system.slint";
+import { AppTheme, LayoutMetrics, UiDirection } from "../design-system.slint";
 import { TypeScale } from "../typography.slint";
 import { Invitation } from "../invitation.slint";
 import { Button } from "button.slint";
@@ -25,6 +25,8 @@ component CardNote inherits HorizontalLayout {
         }
     }
     Text {
+        layout-order: UiDirection.order(1);
+        horizontal-alignment: UiDirection.start-alignment;
         horizontal-stretch: 1;
         text: root.text;
         color: root.tint;
@@ -68,35 +70,37 @@ component JoinButton inherits Button {
 export component InvitationCard inherits Rectangle {
     in property <bool> compact: false;
 
+    private property <string> organizer-label: UiDirection.inline-value(Invitation.organizer);
+    private property <string> responder-label: UiDirection.inline-value(Invitation.answered-by);
     private property <bool> answer-kind: Invitation.kind == "reply" || Invitation.kind == "counter" || Invitation.kind == "refresh";
     private property <string> headline: Invitation.kind == "request"
         ? (Invitation.organized ? @tr("You sent this invitation")
             : Invitation.organizer == "" ? @tr("Invitation")
-            : Invitation.invited ? @tr("{} invited you", Invitation.organizer)
-            : @tr("Invitation from {}", Invitation.organizer))
+            : Invitation.invited ? @tr("{} invited you", root.organizer-label)
+            : @tr("Invitation from {}", root.organizer-label))
         : Invitation.kind == "cancel"
         ? (Invitation.organized ? (Invitation.occurrence ? @tr("You cancelled one occurrence") : @tr("You cancelled this event"))
             : Invitation.organizer == "" ? (Invitation.occurrence ? @tr("One occurrence was cancelled") : @tr("This event was cancelled"))
-            : Invitation.occurrence ? @tr("{} cancelled one occurrence", Invitation.organizer)
-            : @tr("{} cancelled this event", Invitation.organizer))
+            : Invitation.occurrence ? @tr("{} cancelled one occurrence", root.organizer-label)
+            : @tr("{} cancelled this event", root.organizer-label))
         : Invitation.kind == "reply"
         ? (Invitation.invited
             ? (Invitation.their-answer == "ACCEPTED" ? @tr("You accepted the invitation")
                 : Invitation.their-answer == "TENTATIVE" ? @tr("You might attend")
                 : Invitation.their-answer == "DECLINED" ? @tr("You declined the invitation")
                 : @tr("You answered the invitation"))
-            : (Invitation.their-answer == "ACCEPTED" ? @tr("{} accepted the invitation", Invitation.answered-by)
-                : Invitation.their-answer == "TENTATIVE" ? @tr("{} might attend", Invitation.answered-by)
-                : Invitation.their-answer == "DECLINED" ? @tr("{} declined the invitation", Invitation.answered-by)
-                : @tr("{} answered the invitation", Invitation.answered-by)))
-        : Invitation.kind == "counter" ? @tr("{} proposed a new time", Invitation.answered-by)
+            : (Invitation.their-answer == "ACCEPTED" ? @tr("{} accepted the invitation", root.responder-label)
+                : Invitation.their-answer == "TENTATIVE" ? @tr("{} might attend", root.responder-label)
+                : Invitation.their-answer == "DECLINED" ? @tr("{} declined the invitation", root.responder-label)
+                : @tr("{} answered the invitation", root.responder-label)))
+        : Invitation.kind == "counter" ? @tr("{} proposed a new time", root.responder-label)
         : Invitation.kind == "declinecounter"
-        ? (Invitation.organizer == "" ? @tr("Your proposed change was declined") : @tr("{} declined your proposed change", Invitation.organizer))
-        : Invitation.kind == "refresh" ? @tr("{} asked for the latest version of this event", Invitation.answered-by)
-        : Invitation.organizer == "" ? @tr("Event") : @tr("Event from {}", Invitation.organizer);
+        ? (Invitation.organizer == "" ? @tr("Your proposed change was declined") : @tr("{} declined your proposed change", root.organizer-label))
+        : Invitation.kind == "refresh" ? @tr("{} asked for the latest version of this event", root.responder-label)
+        : Invitation.organizer == "" ? @tr("Event") : @tr("Event from {}", root.organizer-label);
     private property <string> guests-text: Invitation.guest-names == "" ? ""
-        : Invitation.more-guests == 0 ? @tr("With {}", Invitation.guest-names)
-        : @tr("With {} and one more" | "With {} and {n} more" % Invitation.more-guests, Invitation.guest-names);
+        : Invitation.more-guests == 0 ? @tr("With {}", UiDirection.inline-value(Invitation.guest-names))
+        : @tr("With {} and one more" | "With {} and {n} more" % Invitation.more-guests, UiDirection.inline-value(Invitation.guest-names));
     private property <string> accepted-text: Invitation.accepted == 0 ? ""
         : @tr("One accepted" | "{n} accepted" % Invitation.accepted);
     private property <string> when-text: Invitation.when == ""
@@ -169,10 +173,12 @@ export component InvitationCard inherits Rectangle {
             }
 
             VerticalLayout {
+                layout-order: UiDirection.order(1);
                 horizontal-stretch: 1;
                 spacing: 2px;
                 alignment: start;
                 Text {
+                    horizontal-alignment: UiDirection.start-alignment;
                     text: root.headline;
                     color: Invitation.cancelled ? AppTheme.destructive : AppTheme.secondary;
                     font-size: TypeScale.secondary;
@@ -180,6 +186,7 @@ export component InvitationCard inherits Rectangle {
                     wrap: word-wrap;
                 }
                 Text {
+                    horizontal-alignment: UiDirection.start-alignment;
                     text: Invitation.title;
                     color: Invitation.cancelled ? AppTheme.secondary : AppTheme.title;
                     font-size: TypeScale.body-large;
@@ -187,18 +194,21 @@ export component InvitationCard inherits Rectangle {
                     wrap: word-wrap;
                 }
                 if root.when-text != "" : Text {
+                    horizontal-alignment: UiDirection.start-alignment;
                     text: root.when-text;
                     color: AppTheme.body;
                     font-size: TypeScale.secondary;
                     wrap: word-wrap;
                 }
                 if Invitation.location != "" : Text {
+                    horizontal-alignment: UiDirection.start-alignment;
                     text: Invitation.location;
                     color: AppTheme.secondary;
                     font-size: TypeScale.secondary;
                     wrap: word-wrap;
                 }
                 if root.guests-text != "" : Text {
+                    horizontal-alignment: UiDirection.start-alignment;
                     text: root.accepted-text == "" ? root.guests-text : root.guests-text + " · " + root.accepted-text;
                     color: AppTheme.secondary;
                     font-size: TypeScale.secondary;
@@ -207,6 +217,7 @@ export component InvitationCard inherits Rectangle {
             }
 
             if Invitation.in-calendar : VerticalLayout {
+                layout-order: UiDirection.order(2);
                 alignment: start;
                 ToolbarIconButton {
                     compact: root.compact;
@@ -226,8 +237,8 @@ export component InvitationCard inherits Rectangle {
         if Invitation.unconfirmed : CardNote {
             icon: Icons.alert;
             text: Invitation.kind == "cancel"
-                ? @tr("Flectar Mail couldn't confirm that {} sent this cancellation, so the event stays in your calendar.", Invitation.organizer)
-                : @tr("Flectar Mail couldn't confirm that {} sent this update, so your calendar keeps its version.", Invitation.organizer);
+                ? @tr("Flectar Mail couldn't confirm that {} sent this cancellation, so the event stays in your calendar.", root.organizer-label)
+                : @tr("Flectar Mail couldn't confirm that {} sent this update, so your calendar keeps its version.", root.organizer-label);
         }
         // The card shows the first event of a calendar file, such as one
         // ticket of an order.
@@ -237,7 +248,7 @@ export component InvitationCard inherits Rectangle {
         }
         if !Invitation.kept-out && Invitation.out-of-date : CardNote {
             icon: Icons.info;
-            text: root.answer-kind ? @tr("{} has answered again since.", Invitation.answered-by)
+            text: root.answer-kind ? @tr("{} has answered again since.", root.responder-label)
                 : @tr("Your calendar has a newer version of this event.");
         }
         if !Invitation.kept-out && Invitation.cancelled && Invitation.kind != "cancel" : CardNote {
@@ -256,8 +267,8 @@ export component InvitationCard inherits Rectangle {
         if Invitation.conflict != "" : CardNote {
             icon: Icons.alert;
             tint: AppTheme.body;
-            text: Invitation.more-conflicts == 0 ? @tr("At the same time as {}", Invitation.conflict)
-                : @tr("At the same time as {} and one other event" | "At the same time as {} and {n} other events" % Invitation.more-conflicts, Invitation.conflict);
+            text: Invitation.more-conflicts == 0 ? @tr("At the same time as {}", UiDirection.inline-value(Invitation.conflict))
+                : @tr("At the same time as {} and one other event" | "At the same time as {} and {n} other events" % Invitation.more-conflicts, UiDirection.inline-value(Invitation.conflict));
         }
         if !Invitation.answerable && root.answer-text != "" && !Invitation.organized && !Invitation.cancelled : CardNote {
             icon: Icons.check;
@@ -269,9 +280,10 @@ export component InvitationCard inherits Rectangle {
             spacing: 8px;
 
             if Invitation.answerable : AnswerButton { compact: root.compact; answer: "ACCEPTED"; text: @tr("Accept"); }
-            if Invitation.answerable : AnswerButton { compact: root.compact; answer: "TENTATIVE"; text: @tr("Maybe"); }
-            if Invitation.answerable : AnswerButton { compact: root.compact; answer: "DECLINED"; text: @tr("Decline"); }
+            if Invitation.answerable : AnswerButton { layout-order: UiDirection.order(1); compact: root.compact; answer: "TENTATIVE"; text: @tr("Maybe"); }
+            if Invitation.answerable : AnswerButton { layout-order: UiDirection.order(2); compact: root.compact; answer: "DECLINED"; text: @tr("Decline"); }
             if Invitation.removable : Button {
+                layout-order: UiDirection.order(3);
                 height: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.small-control-height;
                 preferred-width: max(96px, self.content-width);
                 min-width: self.preferred-width;
@@ -281,6 +293,7 @@ export component InvitationCard inherits Rectangle {
                 clicked => { Invitation.remove(); }
             }
             if Invitation.addable : Button {
+                layout-order: UiDirection.order(4);
                 height: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.small-control-height;
                 preferred-width: max(96px, self.content-width);
                 min-width: self.preferred-width;
@@ -293,6 +306,7 @@ export component InvitationCard inherits Rectangle {
                 clicked => { Invitation.add(); }
             }
             if Invitation.unconfirmed : Button {
+                layout-order: UiDirection.order(5);
                 height: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.small-control-height;
                 preferred-width: max(96px, self.content-width);
                 min-width: self.preferred-width;
@@ -303,9 +317,9 @@ export component InvitationCard inherits Rectangle {
             }
             // On a desktop the buttons keep their widths, and Join goes to
             // the end of a row it shares.
-            if !root.compact && root.has-actions : Rectangle { horizontal-stretch: 1; }
-            if root.joinable && !root.join-below : JoinButton { compact: root.compact; }
-            if !root.compact && !root.has-actions : Rectangle { horizontal-stretch: 1; }
+            if !root.compact && root.has-actions : Rectangle { layout-order: UiDirection.order(6); horizontal-stretch: 1; }
+            if root.joinable && !root.join-below : JoinButton { layout-order: UiDirection.order(7); compact: root.compact; }
+            if !root.compact && !root.has-actions : Rectangle { layout-order: UiDirection.order(8); horizontal-stretch: 1; }
         }
         if root.joinable && root.join-below : HorizontalLayout {
             JoinButton { compact: root.compact; horizontal-stretch: 1; }

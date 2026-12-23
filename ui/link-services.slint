@@ -4,7 +4,7 @@ import { LineEdit } from "components/controls.slint";
 import { OAuthBrowserHelp } from "components/oauth-browser-help.slint";
 import { SettingsSelectRow, SettingsSwitchRow } from "components/settings-components.slint";
 import { TypeScale } from "typography.slint";
-import { LayoutMetrics, SettingsMetrics } from "design-system.slint";
+import { LayoutMetrics, SettingsMetrics, UiDirection } from "design-system.slint";
 
 // A storage service files go by link from, or a Gmail or Microsoft account's storage that
 // can be turned on: its name, and who's signed in where.
@@ -105,8 +105,9 @@ export component LargeFilesCard inherits Rectangle {
         padding-left: 20px;
         spacing: 8px;
 
-        Text { text: @tr("Large files"); color: root.heading; font-size: TypeScale.subtitle; font-weight: 700; wrap: word-wrap; }
+        Text { horizontal-alignment: UiDirection.start-alignment; text: @tr("Large files"); color: root.heading; font-size: TypeScale.subtitle; font-weight: 700; wrap: word-wrap; }
         Text {
+            horizontal-alignment: UiDirection.start-alignment;
             text: @tr("Files too large for a message, and ones you share by link, go to cloud storage, and the message carries links to them. A message uses its account's Google Drive or OneDrive when that's on, and your Nextcloud or ownCloud server otherwise.");
             color: root.faint-text;
             font-size: TypeScale.secondary;
@@ -117,16 +118,18 @@ export component LargeFilesCard inherits Rectangle {
             spacing: 12px;
             VerticalLayout {
                 alignment: center;
-                Text { text: service.name; color: root.body-text; font-weight: 600; overflow: elide; }
-                Text { text: service.detail; color: root.faint-text; font-size: TypeScale.caption; overflow: elide; }
+                Text { horizontal-alignment: UiDirection.start-alignment; text: service.name; color: root.body-text; font-weight: 600; overflow: elide; }
+                Text { horizontal-alignment: UiDirection.start-alignment; text: service.detail; color: root.faint-text; font-size: TypeScale.caption; overflow: elide; }
             }
             if service.id > 0 : Button {
+                layout-order: UiDirection.order(1);
                 width: max(80px, self.content-width);
                 text: @tr("Remove");
                 accessible-label: @tr("Remove {} ({})", service.name, service.detail);
                 clicked => { LinkServices.remove(service.id); }
             }
             if service.id == 0 && LinkServices.authorizing != service.account-id : Button {
+                layout-order: UiDirection.order(2);
                 width: max(80px, self.content-width);
                 text: @tr("Turn on");
                 accessible-label: @tr("Turn on {} ({})", service.name, service.detail);
@@ -134,6 +137,7 @@ export component LargeFilesCard inherits Rectangle {
                 clicked => { LinkServices.turn-on(service.account-id); }
             }
             if service.id == 0 && LinkServices.authorizing == service.account-id : Button {
+                layout-order: UiDirection.order(3);
                 width: max(80px, self.content-width);
                 text: @tr("Cancel");
                 accessible-label: @tr("Stop turning on {} ({})", service.name, service.detail);
@@ -142,6 +146,7 @@ export component LargeFilesCard inherits Rectangle {
         }
 
         if LinkServices.authorizing != 0 : Text {
+            horizontal-alignment: UiDirection.start-alignment;
             text: @tr("Finish signing in in your browser.");
             color: root.body-text;
             wrap: word-wrap;
@@ -159,6 +164,7 @@ export component LargeFilesCard inherits Rectangle {
             background: root.border-subtle;
         }
         if !LinkServices.has-server : Text {
+            horizontal-alignment: UiDirection.start-alignment;
             text: @tr("Nextcloud or ownCloud");
             color: root.body-text;
             font-weight: 600;
@@ -168,12 +174,14 @@ export component LargeFilesCard inherits Rectangle {
         if !LinkServices.has-server && LinkServices.state == "waiting" : HorizontalLayout {
             spacing: 12px;
             Text {
+                horizontal-alignment: UiDirection.start-alignment;
                 text: @tr("Finish signing in in your browser.");
                 color: root.body-text;
                 vertical-alignment: center;
                 wrap: word-wrap;
             }
             Button {
+                layout-order: UiDirection.order(1);
                 width: max(80px, self.content-width);
                 text: @tr("Cancel");
                 clicked => { LinkServices.cancel-sign-in(); }
@@ -207,7 +215,7 @@ export component LargeFilesCard inherits Rectangle {
             // Phones stack the buttons, so neither label is cut short.
             if !root.compact : HorizontalLayout {
                 spacing: 8px;
-                alignment: start;
+                alignment: UiDirection.row-start;
                 Button {
                     width: max(96px, self.content-width);
                     primary: true;
@@ -216,6 +224,7 @@ export component LargeFilesCard inherits Rectangle {
                     clicked => { root.connect(); }
                 }
                 Button {
+                    layout-order: UiDirection.order(1);
                     width: max(96px, self.content-width);
                     text: root.with-password ? @tr("Sign in in the browser") : @tr("Use an app password");
                     enabled: LinkServices.state == "idle";
@@ -243,6 +252,7 @@ export component LargeFilesCard inherits Rectangle {
         }
 
         if LinkServices.error != "" : Text {
+            horizontal-alignment: UiDirection.start-alignment;
             text: LinkServices.error;
             color: #d04a43;
             font-size: TypeScale.caption;

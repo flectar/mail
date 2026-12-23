@@ -1,0 +1,38 @@
+import { UiDirection } from "../design-system.slint";
+
+// Keep the real extension after the stem in both interface directions.
+// Only the stem elides. A name from an RTL script is its own text run.
+export component FileName {
+    in property <string> stem;
+    in property <string> extension;
+    in property <brush> color;
+    in property <length> font-size;
+    in property <int> font-weight: 400;
+    out property <length> least-width: min(base.preferred-width, 2.5rem) + suffix.preferred-width;
+    preferred-width: base.preferred-width + suffix.preferred-width;
+    preferred-height: max(base.preferred-height, suffix.preferred-height);
+
+    base := Text {
+        x: UiDirection.start-x(parent.width, self.width + suffix.width, 0px);
+        width: min(self.preferred-width, max(0px, parent.width - suffix.preferred-width));
+        height: parent.height;
+        text: root.stem;
+        color: root.color;
+        font-size: root.font-size;
+        font-weight: root.font-weight;
+        overflow: elide;
+        vertical-alignment: center;
+        accessible-role: none;
+    }
+    suffix := Text {
+        x: base.x + base.width;
+        width: self.preferred-width;
+        height: parent.height;
+        text: root.extension;
+        color: root.color;
+        font-size: root.font-size;
+        font-weight: root.font-weight;
+        vertical-alignment: center;
+        accessible-role: none;
+    }
+}

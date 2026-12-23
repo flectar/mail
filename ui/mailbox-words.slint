@@ -1,3 +1,4 @@
+import { UiDirection } from "design-system.slint";
 import { MailboxRole, MailboxTitle, MailLabelRow } from "models.slint";
 
 // Standard mailboxes are named in the interface's language, and so are the
@@ -43,8 +44,8 @@ export global MailboxWords {
             + (categories.length > 1 ? " · " + MailboxWords.name(categories[1]) : "")
             + (categories.length > 2 ? " · " + MailboxWords.name(categories[2]) : "")
             + (categories.length > 3 ? " · " + MailboxWords.name(categories[3]) : "");
-        if names == "" { return text == "" ? "" : ", " + text; }
-        return ", " + names + (text == "" ? "" : " · " + text);
+        if names == "" { return text == "" ? "" : ", " + UiDirection.inline-value(text); }
+        return ", " + names + (text == "" ? "" : " · " + UiDirection.inline-value(text));
     }
 
     // What a list or tab is called: the standard mailbox `mailbox` names, or
@@ -61,6 +62,6 @@ export global MailboxWords {
             if mailbox.role == MailboxRole.drafts { return @tr("Unified Drafts"); }
         }
         let name = MailboxWords.name(mailbox.role);
-        return mailbox.account == "" ? name : mailbox.account + " / " + name;
+        return mailbox.account == "" ? name : UiDirection.inline-value(mailbox.account) + " / " + name;
     }
 }

@@ -9,7 +9,7 @@ import { AccountDiscovery, AccountDiscoveryNotice } from "../account-discovery.s
 import { LineEdit, TextLink, ToolbarIconButton } from "../components/controls.slint";
 import { GmailProviderButton, MailProviders, OtherProviderButton, OutlookProviderButton } from "../components/provider-button.slint";
 import { OAuthSetupDialog } from "../dialogs/oauth-setup-dialog.slint";
-import { AppTheme, LayoutMetrics } from "../design-system.slint";
+import { AppTheme, LayoutMetrics, UiDirection } from "../design-system.slint";
 import { TypeScale } from "../typography.slint";
 import { SyncUi } from "../device-sync.slint";
 import { Icons } from "../look.slint";
@@ -25,7 +25,7 @@ component SetupAction inherits Button {
     wrap-label: true;
     trailing-space: LayoutMetrics.icon-size + 12px;
     Image {
-        x: parent.width - LayoutMetrics.button-padding - self.width - 4px;
+        x: UiDirection.end-x(parent.width, self.width, LayoutMetrics.button-padding + 4px);
         width: LayoutMetrics.icon-size;
         height: self.width;
         source: root.icon;
@@ -200,13 +200,14 @@ export component OnboardingView inherits Rectangle {
                 height: root.account-form-open ? 40px : 62px;
                 Rectangle { horizontal-stretch: 1; }
                 Image {
+                    layout-order: UiDirection.order(1);
                     width: root.account-form-open ? 40px : 62px;
                     height: root.account-form-open ? 40px : 62px;
                     source: AppIcon.logo(AppIcon.variant);
                     image-fit: contain;
                     accessible-label: @tr("Flectar Mail logo");
                 }
-                Rectangle { horizontal-stretch: 1; }
+                Rectangle { layout-order: UiDirection.order(2); horizontal-stretch: 1; }
             }
             Rectangle { height: root.account-form-open ? 12px : 16px; }
             Text {
@@ -281,7 +282,7 @@ export component OnboardingView inherits Rectangle {
                     accessible-role: none;
                     color: root.body-text;
                     font-size: TypeScale.caption;
-                    horizontal-alignment: left;
+                    horizontal-alignment: UiDirection.start-alignment;
                     wrap: word-wrap;
                     height: self.preferred-height;
                 }
@@ -293,12 +294,14 @@ export component OnboardingView inherits Rectangle {
                         cross-axis-alignment: center;
                         Rectangle { height: LayoutMetrics.divider-width; background: root.ui-border; }
                         Text {
+                            layout-order: UiDirection.order(1);
+                            horizontal-alignment: UiDirection.start-alignment;
                             text: @tr("or");
                             color: root.body-text;
                             font-size: TypeScale.secondary;
                             horizontal-stretch: 0;
                         }
-                        Rectangle { height: LayoutMetrics.divider-width; background: root.ui-border; }
+                        Rectangle { layout-order: UiDirection.order(2); height: LayoutMetrics.divider-width; background: root.ui-border; }
                     }
                     Rectangle { height: 4px; }
                     SetupAction {
@@ -392,11 +395,12 @@ export component OnboardingView inherits Rectangle {
                 }
                 // Four account types take two rows on phones.
                 if !root.gmail-app-password : GridLayout {
+                    property <int> columns: self.two-rows ? 2 : root.offers-exchange ? 4 : 3;
                     property <bool> two-rows: root.compact && root.offers-exchange;
                     spacing: 8px;
                     Button {
                         row: 0;
-                        col: 0;
+                        col: UiDirection.column(0, parent.columns);
                         horizontal-stretch: 1;
                         height: root.button-height;
                         text: @tr("IMAP");
@@ -406,7 +410,7 @@ export component OnboardingView inherits Rectangle {
                     }
                     Button {
                         row: 0;
-                        col: 1;
+                        col: UiDirection.column(1, parent.columns);
                         horizontal-stretch: 1;
                         height: root.button-height;
                         text: @tr("POP3");
@@ -416,7 +420,7 @@ export component OnboardingView inherits Rectangle {
                     }
                     Button {
                         row: parent.two-rows ? 1 : 0;
-                        col: parent.two-rows ? 0 : 2;
+                        col: UiDirection.column(parent.two-rows ? 0 : 2, parent.columns);
                         horizontal-stretch: 1;
                         height: root.button-height;
                         text: @tr("JMAP");
@@ -426,7 +430,7 @@ export component OnboardingView inherits Rectangle {
                     }
                     if root.offers-exchange : Button {
                         row: parent.two-rows ? 1 : 0;
-                        col: parent.two-rows ? 1 : 3;
+                        col: UiDirection.column(parent.two-rows ? 1 : 3, parent.columns);
                         horizontal-stretch: 1;
                         // The longest label, kept whole in one row.
                         min-width: parent.two-rows ? 64px : max(64px, self.content-width);
@@ -443,6 +447,7 @@ export component OnboardingView inherits Rectangle {
                     placeholder-text: @tr("Server address (optional)");
                 }
                 if root.account-protocol == "jmap" : Text {
+                    horizontal-alignment: UiDirection.start-alignment;
                     text: @tr("Leave blank to discover /.well-known/jmap from your email domain.");
                     color: root.muted-text;
                     font-size: TypeScale.caption;
@@ -455,6 +460,7 @@ export component OnboardingView inherits Rectangle {
                     placeholder-text: @tr("Server address (optional)");
                 }
                 if root.account-protocol == "exchange" : Text {
+                    horizontal-alignment: UiDirection.start-alignment;
                     text: @tr("Leave blank to find it with Autodiscover from your email domain.");
                     color: root.muted-text;
                     font-size: TypeScale.caption;
@@ -479,6 +485,7 @@ export component OnboardingView inherits Rectangle {
                         placeholder: root.account-protocol == "pop3" ? @tr("POP3 server") : @tr("IMAP server");
                     }
                     FormField {
+                        layout-order: UiDirection.order(1);
                         enabled: !root.account-setup-in-progress;
                         width: max(82px, self.preferred-width);
                         label: @tr("Port");
@@ -501,6 +508,7 @@ export component OnboardingView inherits Rectangle {
                         placeholder: @tr("SMTP server");
                     }
                     FormField {
+                        layout-order: UiDirection.order(1);
                         enabled: !root.account-setup-in-progress;
                         width: max(82px, self.preferred-width);
                         label: @tr("Port");
@@ -511,6 +519,7 @@ export component OnboardingView inherits Rectangle {
                     }
                 }
                 if !root.gmail-app-password && MailProviders.bridge-available && root.account-protocol == "imap" : Text {
+                    horizontal-alignment: UiDirection.start-alignment;
                     text: @tr("Proton Bridge: use the local servers, ports and password shown in Bridge, and match its encryption settings.");
                     color: root.muted-text; font-size: TypeScale.caption; wrap: word-wrap; height: self.preferred-height;
                 }
@@ -686,7 +695,7 @@ export component OnboardingView inherits Rectangle {
         // Scroll with the logo so the gear never covers the form or buttons
         // on a short screen.
         if root.startup-ready && !root.account-form-open && !root.oauth-in-progress : ToolbarIconButton {
-            x: setup-scroll.visible-width - self.width - LayoutMetrics.content-inset;
+            x: UiDirection.end-x(setup-scroll.visible-width, self.width, LayoutMetrics.content-inset);
             y: LayoutMetrics.content-inset;
             compact: root.compact;
             icon: Icons.gear;

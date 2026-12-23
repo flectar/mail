@@ -17,6 +17,10 @@ work is ongoing while the app is in development.
 - Full and minimal desktop layouts, plus a compact layout for smaller screens.
 - Light and dark themes, built-in and custom color palettes, and independent
   message appearance settings. Reader mode provides another way to read mail.
+- Plain-text paragraphs can follow different reading directions in the same
+  message. When composing formatted mail, **Alignment and direction** lets
+  you set a paragraph's direction even if it starts with a name in another
+  script.
 - Accessibility labels, roles, and actions on controls such as navigation,
   tabs, and calendar buttons. On Linux, Windows, and macOS, screen readers
   read them through AT-SPI, UI Automation, and the macOS accessibility API.
@@ -33,6 +37,11 @@ apps don't expose their controls to TalkBack or VoiceOver yet
 ([#1130](https://github.com/flectar/mail/issues/1130) for Android). This
 document does not claim conformance with an accessibility standard or verified
 compatibility with any particular screen reader.
+
+The Arabic interface is in development. On a device set to Arabic,
+**System language** uses the next supported language or English. Reading
+order in mixed Arabic and English text and focus order in right-to-left
+windows still need testing with screen readers on each platform.
 
 HTML email rendering is experimental. Complex messages may display
 incorrectly, and sender-provided content can introduce additional barriers.

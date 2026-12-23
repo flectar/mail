@@ -141,9 +141,12 @@ fn open(services: impl FnOnce() -> Result<EngineServices, String>) -> Result<Hol
                 }
             };
         let settings = core.get_settings().await.ok();
-        let speech = Arc::new(Speech::new(language(
-            settings.as_ref().map_or("", |settings| &settings.language),
-        )));
+        let preference = settings
+            .as_ref()
+            .map_or("", |settings| settings.language.as_str());
+        let selected = language(preference);
+        let digits = crate::number_format::notification_digits(selected, preference);
+        let speech = Arc::new(Speech::new(selected));
         // Names the channels, in a process the window never ran in.
         host.set_words(&speech.fixed());
         let hour_cycle = HourCycle::for_preference(
@@ -152,7 +155,9 @@ fn open(services: impl FnOnce() -> Result<EngineServices, String>) -> Result<Hol
                 .unwrap_or_default(),
         );
         let headless = Headless {
-            formats: Arc::new(DateFormats::from_vocabulary(speech.as_ref(), hour_cycle)),
+            formats: Arc::new(
+                DateFormats::from_vocabulary(speech.as_ref(), hour_cycle).with_digits(digits),
+            ),
             speech,
         };
         let core = Arc::new(core);
@@ -184,7 +189,12 @@ fn open(services: impl FnOnce() -> Result<EngineServices, String>) -> Result<Hol
 /// The UI's language, as the window chooses it from the user's
 /// `preference`.
 fn language(preference: &str) -> &'static str {
-    crate::ui_language::selected_language(crate::normalized_language_preference(preference))
+    crate::ui_language::resolve(
+        preference,
+        crate::ui_language::UI_LANGUAGES,
+        sys_locale::get_locales,
+    )
+    .1
 }
 
 /// Close the store opened for errands once nothing holds it.

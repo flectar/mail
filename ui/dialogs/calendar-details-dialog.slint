@@ -1,6 +1,6 @@
 import { ScrollView, VerticalBox } from "std-widgets.slint";
 import { Button } from "../components/button.slint";
-import { AppTheme, LayoutMetrics } from "../design-system.slint";
+import { AppTheme, LayoutMetrics, UiDirection } from "../design-system.slint";
 import { TypeScale } from "../typography.slint";
 import { Badge } from "../components/badge.slint";
 import { FocusVisibleScope } from "../components/focus-visible-scope.slint";
@@ -21,6 +21,7 @@ component DetailField inherits Rectangle {
     height: root.visible ? field-value.y + field-value.height : 0px;
 
     field-label := Text {
+        horizontal-alignment: UiDirection.start-alignment;
         x: 0px;
         y: 0px;
         width: parent.width;
@@ -33,6 +34,7 @@ component DetailField inherits Rectangle {
         overflow: elide;
     }
     field-value := Text {
+        horizontal-alignment: UiDirection.start-alignment;
         x: 0px;
         y: field-label.y + field-label.height + 3px;
         width: parent.width;
@@ -73,6 +75,7 @@ component LinkedField inherits Rectangle {
     }
 
     field-label := Text {
+        horizontal-alignment: UiDirection.start-alignment;
         x: 0px;
         y: 0px;
         width: parent.width;
@@ -122,6 +125,7 @@ component LinkedField inherits Rectangle {
         }
     }
     field-value := StyledText {
+        horizontal-alignment: UiDirection.start-alignment;
         x: 0px;
         y: field-label.y + field-label.height + 3px;
         width: parent.width;
@@ -163,6 +167,8 @@ component JoinField inherits HorizontalLayout {
         clicked => { root.join(); }
     }
     Text {
+        layout-order: UiDirection.order(1);
+        horizontal-alignment: UiDirection.start-alignment;
         text: TextLinks.address(root.url);
         color: root.text-color;
         font-size: TypeScale.secondary;
@@ -182,6 +188,7 @@ component EmailField inherits VerticalLayout {
     padding-bottom: 9px;
 
     Text {
+        horizontal-alignment: UiDirection.start-alignment;
         text: @tr("EMAIL");
         color: root.label-color;
         font-size: TypeScale.caption;
@@ -189,7 +196,7 @@ component EmailField inherits VerticalLayout {
         letter-spacing: 0.4px;
     }
     HorizontalLayout {
-        alignment: start;
+        alignment: UiDirection.row-start;
         Button {
             height: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.medium-control-height;
             width: max(64px, self.content-width);
@@ -214,7 +221,7 @@ component ReminderRows inherits VerticalLayout {
         remove => { EventReminderChoice.remove(row); }
     }
     if EventReminderChoice.chosen.length < EventReminderChoice.most : HorizontalLayout {
-        alignment: start;
+        alignment: UiDirection.row-start;
         Button {
             width: max(64px, self.content-width);
             height: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.medium-control-height;
@@ -239,6 +246,7 @@ component RemindersField inherits VerticalLayout {
     padding-bottom: 9px;
 
     Text {
+        horizontal-alignment: UiDirection.start-alignment;
         text: @tr("REMINDERS");
         color: root.label-color;
         font-size: TypeScale.caption;
@@ -248,7 +256,7 @@ component RemindersField inherits VerticalLayout {
     // As Settings has them: a select row's select and the button beside
     // it, or the whole width on a phone.
     if EventReminderChoice.changeable && !root.compact : HorizontalLayout {
-        alignment: start;
+        alignment: UiDirection.row-start;
         ReminderRows {
             width: 216px + LayoutMetrics.medium-control-height;
         }
@@ -258,6 +266,7 @@ component RemindersField inherits VerticalLayout {
     }
     if !EventReminderChoice.changeable : VerticalLayout {
         for lead in EventReminderChoice.chosen : Text {
+            horizontal-alignment: UiDirection.start-alignment;
             text: EventReminderChoice.choices[lead];
             color: root.text-color;
             font-size: TypeScale.secondary;
@@ -265,18 +274,21 @@ component RemindersField inherits VerticalLayout {
         }
     }
     if EventReminderChoice.defaults : Text {
+        horizontal-alignment: UiDirection.start-alignment;
         text: @tr("Your default reminders, from Settings.");
         color: root.label-color;
         font-size: TypeScale.caption;
         wrap: word-wrap;
     }
     if EventReminderChoice.others && EventReminderChoice.changeable : Text {
+        horizontal-alignment: UiDirection.start-alignment;
         text: @tr("It also has reminders set in another app, which stay as they are.");
         color: root.label-color;
         font-size: TypeScale.caption;
         wrap: word-wrap;
     }
     if root.repeats && EventReminderChoice.changeable : Text {
+        horizontal-alignment: UiDirection.start-alignment;
         text: @tr("Reminders are for every event in the series.");
         color: root.label-color;
         font-size: TypeScale.caption;
@@ -300,6 +312,7 @@ component AnswerField inherits VerticalLayout {
     spacing: 6px;
 
     Text {
+        horizontal-alignment: UiDirection.start-alignment;
         text: @tr("MY RESPONSE");
         color: root.label-color;
         font-size: TypeScale.caption;
@@ -308,7 +321,7 @@ component AnswerField inherits VerticalLayout {
     }
     if root.pending == "" : HorizontalLayout {
         spacing: 8px;
-        alignment: start;
+        alignment: UiDirection.row-start;
         for choice in [
             { answer: "ACCEPTED", response: "accepted", label: @tr("Accept") },
             { answer: "TENTATIVE", response: "tentative", label: @tr("Maybe") },
@@ -331,6 +344,7 @@ component AnswerField inherits VerticalLayout {
     if root.pending != "" : VerticalLayout {
         spacing: 8px;
         Text {
+            horizontal-alignment: UiDirection.start-alignment;
             text: @tr("Answer for only this event, or for every event in the series?");
             color: root.text-color;
             font-size: TypeScale.secondary;
@@ -338,7 +352,7 @@ component AnswerField inherits VerticalLayout {
         }
         HorizontalLayout {
             spacing: 8px;
-            alignment: start;
+            alignment: UiDirection.row-start;
             Button {
                 height: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.small-control-height;
                 width: max(88px, self.content-width);
@@ -350,6 +364,7 @@ component AnswerField inherits VerticalLayout {
                 }
             }
             Button {
+                layout-order: UiDirection.order(1);
                 height: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.small-control-height;
                 width: max(88px, self.content-width);
                 text: @tr("All events");
@@ -359,6 +374,7 @@ component AnswerField inherits VerticalLayout {
                 }
             }
             Button {
+                layout-order: UiDirection.order(2);
                 height: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.small-control-height;
                 width: max(88px, self.content-width);
                 text: @tr("Cancel");
@@ -464,7 +480,7 @@ export component CalendarDetailsDialog inherits Rectangle {
             background: root.accent-soft;
 
             Image {
-                x: 24px;
+                x: UiDirection.start-x(parent.width, self.width, 24px);
                 y: 24px;
                 width: 36px;
                 height: 36px;
@@ -477,7 +493,8 @@ export component CalendarDetailsDialog inherits Rectangle {
                 accessible-role: none;
             }
             details-title := Text {
-                x: 74px;
+                horizontal-alignment: UiDirection.start-alignment;
+                x: UiDirection.start-x(parent.width, self.width, 74px);
                 y: 19px;
                 width: parent.width - 128px;
                 height: max(30px, self.preferred-height);
@@ -489,7 +506,8 @@ export component CalendarDetailsDialog inherits Rectangle {
                 vertical-alignment: center;
             }
             details-subtitle := Text {
-                x: 74px;
+                horizontal-alignment: UiDirection.start-alignment;
+                x: UiDirection.start-x(parent.width, self.width, 74px);
                 y: details-title.y + details-title.height;
                 width: parent.width - 98px;
                 height: max(22px, self.preferred-height);
@@ -500,7 +518,7 @@ export component CalendarDetailsDialog inherits Rectangle {
                 vertical-alignment: center;
             }
             provider-pill := Badge {
-                x: 74px;
+                x: UiDirection.start-x(parent.width, self.width, 74px);
                 y: details-subtitle.y + details-subtitle.height + 4px;
                 width: self.preferred-width;
                 text: root.provider == "gmail" ? @tr("Gmail")
@@ -574,7 +592,7 @@ export component CalendarDetailsDialog inherits Rectangle {
         Rectangle { x: 0px; y: parent.height - 64px; width: parent.width; height: 1px; background: root.border-subtle; }
         Button {
             visible: root.kind == "event" && root.deletable;
-            x: 24px;
+            x: UiDirection.start-x(parent.width, self.width, 24px);
             // Centered in the 64px band under the divider.
             y: parent.height - 32px - self.height / 2;
             width: max(90px, self.content-width);
@@ -585,7 +603,7 @@ export component CalendarDetailsDialog inherits Rectangle {
         }
         Button {
             visible: root.kind == "event" && root.removable;
-            x: 24px;
+            x: UiDirection.start-x(parent.width, self.width, 24px);
             // Centered in the 64px band under the divider.
             y: parent.height - 32px - self.height / 2;
             width: max(90px, self.content-width);
@@ -595,7 +613,7 @@ export component CalendarDetailsDialog inherits Rectangle {
         }
         Button {
             visible: root.kind == "event" && root.editable;
-            x: details-close.x - self.width - 8px;
+            x: UiDirection.end-x(parent.width, self.width, 24px + details-close.width + 8px);
             // Centered in the 64px band under the divider.
             y: parent.height - 32px - self.height / 2;
             width: max(82px, self.content-width);
@@ -605,7 +623,7 @@ export component CalendarDetailsDialog inherits Rectangle {
             clicked => { root.edit-event(); }
         }
         details-close := Button {
-            x: parent.width - self.width - 24px;
+            x: UiDirection.end-x(parent.width, self.width, 24px);
             // Centered in the 64px band under the divider.
             y: parent.height - 32px - self.height / 2;
             width: max(82px, self.content-width);

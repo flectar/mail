@@ -21,6 +21,7 @@ slint::slint! {
     export { MailAttachments, MailListNavigation, MailNavigationTarget } from "../ui/models.slint";
     import { MailListPane } from "../ui/views/mail-list-pane.slint";
     import { MotionSettings } from "../ui/design-system.slint";
+    export { UiDirection } from "../ui/design-system.slint";
 
     export component DesktopListHarness inherits Window {
         preferred-width: 397px;
@@ -728,6 +729,34 @@ fn file_chip_previews_instead_of_opening_the_message() {
     // The rest of the row still opens the message.
     click(ui.window(), x + width / 2.0, y - 24.0);
     assert_eq!(opened.get(), 9);
+}
+
+#[test]
+fn mirrored_rows_keep_the_file_and_hover_actions_on_the_same_message() {
+    let list = receipt_list(receipt(true), 2, Vec::new());
+    let window = list.ui.window();
+    for rtl in [false, true] {
+        hover(window, 0.0, 0.0);
+        list.ui.global::<UiDirection>().set_rtl(rtl);
+        settle(&list.window, Duration::ZERO);
+        let (x, y) = button_center(window, "Preview Receipt-0818.pdf, 1 more file");
+        let row = with_id(window, "mail-row-9").unwrap();
+        let (left, top, width, height) = bounds(&row);
+        assert_eq!(x > left + width / 2.0, rtl);
+        click(window, x, y);
+        assert_eq!(
+            list.file_commands.take(),
+            [("preview-listed".to_owned(), "101".to_owned())]
+        );
+        hover(window, left + width / 2.0, top + height / 2.0);
+        settle(&list.window, Duration::ZERO);
+        let star = button_center(window, "Star message");
+        let trash = button_center(window, "Move to trash");
+        assert_eq!(star.0 > trash.0, rtl);
+        click(window, star.0, star.1);
+        assert_eq!(list.row_actions.take(), [(9, "star".to_owned())]);
+        assert_eq!(list.opened.get(), -1);
+    }
 }
 
 #[test]
