@@ -245,9 +245,8 @@ fn android_period_and_backspace_edit_the_domain_in_to() {
     open(&composer, message("new", ""));
     draw();
     let address = "ann@example";
-    android_ime::ImeEditState::new(address.into(), 11, 11, 4, 11).apply(ui.window(), true);
+    android_ime::ImeEditState::new(address.into(), 11, 11).apply(ui.window(), true);
     draw();
-    android_ime::ImeEditState::new(address.into(), 11, 11, -1, -1).apply(ui.window(), false);
     type_key(ui.window(), &draw, ".");
     assert_eq!(composer.get_to(), "ann@example.");
     type_key(ui.window(), &draw, Key::Backspace);
@@ -275,7 +274,7 @@ fn android_composition_keeps_the_reply_caret_before_the_signature() {
         },
     );
     draw();
-    android_ime::ImeEditState::new("Hello\n\n-- \nAnn".into(), 5, 5, 0, 5).apply(ui.window(), true);
+    android_ime::ImeEditState::new("Hello\n\n-- \nAnn".into(), 5, 5).apply(ui.window(), true);
     draw();
     type_key(ui.window(), &draw, ".");
     assert_eq!(composer.get_body(), "Hello.\n\n-- \nAnn");

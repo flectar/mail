@@ -34,7 +34,7 @@ public final class InputConnectionTest {
 
         @Override
         void sendTextToSlint(EditState state, boolean textChanged) {
-            events.add((textChanged ? "edit " : "ranges ") + state.text + " selection "
+            events.add((textChanged ? "edit " : "select ") + state.text + " selection "
                     + state.selectionStart + ".." + state.selectionEnd + " composing "
                     + state.composingStart + ".." + state.composingEnd);
         }
@@ -52,13 +52,13 @@ public final class InputConnectionTest {
     }
 
     @Test
-    public void finishingCompositionReachesSlintBeforeTheKeyEvenInsideABatch() throws Exception {
+    public void anEditReachesSlintBeforeTheKeyEvenInsideABatch() throws Exception {
         onMainThread(() -> {
             for (int key : new int[]{KeyEvent.KEYCODE_PERIOD, KeyEvent.KEYCODE_DEL, KeyEvent.KEYCODE_ENTER}) {
                 RecordingView view = new RecordingView();
                 InputConnection input = view.onCreateInputConnection(new EditorInfo());
-                input.setComposingText("hello", 1);
                 input.beginBatchEdit();
+                input.setComposingText("hello", 1);
                 input.finishComposingText();
                 input.sendKeyEvent(new KeyEvent(KeyEvent.ACTION_DOWN, key));
                 input.sendKeyEvent(new KeyEvent(KeyEvent.ACTION_UP, key));
@@ -67,8 +67,7 @@ public final class InputConnectionTest {
                 // A duplicate text snapshot at batch end would undo the key.
                 String name = KeyEvent.keyCodeToString(key);
                 assertEquals(Arrays.asList(
-                        "edit hello selection 5..5 composing 0..5",
-                        "ranges hello selection 5..5 composing -1..-1",
+                        "edit hello selection 5..5 composing -1..-1",
                         name + " " + KeyEvent.ACTION_DOWN,
                         name + " " + KeyEvent.ACTION_UP), view.events);
             }
@@ -90,8 +89,7 @@ public final class InputConnectionTest {
             assertEquals(Arrays.asList(
                     "edit hello selection 5..5 composing 0..5",
                     name + " " + KeyEvent.ACTION_DOWN,
-                    name + " " + KeyEvent.ACTION_UP,
-                    "ranges hello selection 5..5 composing -1..-1"), view.events);
+                    name + " " + KeyEvent.ACTION_UP), view.events);
         });
     }
 
@@ -114,6 +112,55 @@ public final class InputConnectionTest {
             assertEquals(Arrays.asList(
                     "edit hello. selection 6..6 composing -1..-1",
                     "edit hello selection 5..5 composing -1..-1"), view.events);
+        });
+    }
+
+    // Slint may have selected something else by the time the word is marked.
+    @Test
+    public void markingAWordForCorrectionsIsNoChangeForSlint() throws Exception {
+        onMainThread(() -> {
+            RecordingView view = new RecordingView();
+            InputConnection input = view.onCreateInputConnection(new EditorInfo());
+            view.setTextInputEditingState(new SlintInputView.EditState("hello world", 2, 2, -1, -1));
+            input.setComposingRegion(0, 5);
+            input.finishComposingText();
+            assertTrue(view.events.isEmpty());
+            input.setSelection(0, 5);
+            assertEquals(Arrays.asList(
+                    "select hello world selection 0..5 composing -1..-1"), view.events);
+        });
+    }
+
+    @Test
+    public void onlyTheKeyboardMovesItsMarkWhileTheTextStays() throws Exception {
+        onMainThread(() -> {
+            RecordingView view = new RecordingView();
+            InputConnection input = view.onCreateInputConnection(new EditorInfo());
+            view.setTextInputEditingState(new SlintInputView.EditState("hello world", 11, 11, -1, -1));
+            input.setComposingRegion(6, 11);
+            view.setTextInputEditingState(new SlintInputView.EditState("hello world", 11, 10, -1, -1));
+            input.setComposingText("moon", 1);
+            input.finishComposingText();
+            // The letter replaces the selection, not the word that was marked.
+            view.setTextInputEditingState(new SlintInputView.EditState("hello moon", 10, 0, 6, 10));
+            input.commitText("X", 1);
+            assertEquals(Arrays.asList(
+                    "edit hello moon selection 10..10 composing 6..10",
+                    "edit X selection 1..1 composing -1..-1"), view.events);
+        });
+    }
+
+    @Test
+    public void anotherTextFromSlintEndsTheMark() throws Exception {
+        onMainThread(() -> {
+            RecordingView view = new RecordingView();
+            InputConnection input = view.onCreateInputConnection(new EditorInfo());
+            view.setTextInputEditingState(new SlintInputView.EditState("hello", 5, 5, -1, -1));
+            input.setComposingRegion(0, 5);
+            view.setTextInputEditingState(new SlintInputView.EditState("world", 5, 5, -1, -1));
+            input.commitText("!", 1);
+            assertEquals(Arrays.asList(
+                    "edit world! selection 6..6 composing -1..-1"), view.events);
         });
     }
 

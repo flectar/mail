@@ -107,8 +107,9 @@ default image.
 `InputConnectionTest` runs with `connectedDebugAndroidTest`. It drives
 Slint's Java input view on the main thread and records the events it
 would send to Rust. It covers both orders of a key and the end of
-composition, nested batches, direct text commits and deletions, a
-connection restart in the same field and switching to read-only text.
+composition, nested batches, direct text commits and deletions, a word
+marked for corrections, a connection restart in the same field and
+switching to read-only text.
 The host tests in `search_fields` and `composer_opening_focus` apply the
 Android edits to Slint fields and the message editor.
 
@@ -128,6 +129,10 @@ Keyboard where available, with suggestions enabled.
    first field appears in the second. Back should dismiss the keyboard once.
 5. Long-press read-only text and check the handles, Copy and Select all.
    The keyboard should stay hidden and Cut and Paste should be absent.
+6. With a mouse or a touchpad, double-click a word in Subject. Check that it
+   stays selected, also when another field had the cursor before. Then drag
+   from its end to the left and type a letter, which should replace just what
+   is selected.
 
 ## Sign-in acceptance check
 
