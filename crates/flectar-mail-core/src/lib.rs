@@ -17085,7 +17085,8 @@ pub fn attachment_file_name(name: &str, mime_type: Option<&str>) -> String {
 /// out of view. Invisible characters go, but for those that shape the words
 /// and emoji they stand in, which only go after a blank.
 fn safe_filename(name: &str) -> String {
-    let mut after_blank = false;
+    // The start counts as one, so that such characters alone are no name.
+    let mut after_blank = true;
     let cleaned: String = name
         .chars()
         .filter(|&c| {
@@ -17141,21 +17142,22 @@ fn is_blank(c: char) -> bool {
 }
 
 /// Whether `c` is invisible by itself but can belong to the word or emoji it
-/// stands in: the joiners of Persian and Hindi, variation selectors, the tags
-/// of flags, and the rest of Unicode's `Default_Ignorable_Code_Point` that
-/// `mailto::is_invisible_format` leaves.
+/// stands in: the joiners of Persian and Hindi, the Mongolian vowel separator,
+/// variation selectors, the tags of flags, and the rest of Unicode's
+/// `Default_Ignorable_Code_Point` that `mailto::is_invisible_format` leaves.
+/// The interlinear annotation characters U+FFF9 to U+FFFB and the object
+/// replacement character U+FFFC, which many fonts draw as nothing, count too.
 fn shapes_words(c: char) -> bool {
     matches!(
         c,
         '\u{034F}'
             | '\u{17B4}'..='\u{17B5}'
-            | '\u{180B}'..='\u{180D}'
-            | '\u{180F}'
+            | '\u{180B}'..='\u{180F}'
             | '\u{200C}'..='\u{200D}'
             | '\u{2065}'
             | '\u{206A}'..='\u{206F}'
             | '\u{FE00}'..='\u{FE0F}'
-            | '\u{FFF0}'..='\u{FFF8}'
+            | '\u{FFF0}'..='\u{FFFC}'
             | '\u{1BCA0}'..='\u{1BCA3}'
             | '\u{1D173}'..='\u{1D17A}'
             | '\u{E0000}'..='\u{E0FFF}'
@@ -17278,6 +17280,9 @@ mod safe_filename_tests {
             ("\u{FEFF}\u{AD} ", " "),
             (" \u{FE0F}", " "),
             (" \u{E0020}\u{34F}", " "),
+            (" \u{FFF0}", " "),
+            (" \u{FFFC}", " "),
+            (" \u{180E}", " "),
             ("\u{2800}", "\u{2800}"),
             ("\u{3164}", "\u{3164}"),
             ("\u{115F}\u{1160}", "\u{115F}"),
@@ -17294,6 +17299,7 @@ mod safe_filename_tests {
         for name in [
             "می\u{200C}خواهم.txt",
             "क्\u{200D}ष.pdf",
+            "ᠬᠠᠷ\u{180E}ᠠ.doc",
             "👩\u{200D}💻 ❤\u{FE0F}.png",
         ] {
             assert_eq!(safe_filename(name), name);
@@ -17407,7 +17413,7 @@ mod safe_filename_tests {
 
     #[test]
     fn empty_or_fully_trimmed_names_fall_back() {
-        for name in ["", "   ", "..."] {
+        for name in ["", "   ", "...", "\u{200D}"] {
             assert_eq!(safe_filename(name), "attachment", "{name:?}");
         }
     }
