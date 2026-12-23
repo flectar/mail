@@ -580,6 +580,17 @@ struct OpenedDraft {
 }
 
 impl OpenedDraft {
+    fn normalized(mut self, signature: Option<&str>) -> Self {
+        let body = account_mail_preferences::remove_managed_signature(&self.body, signature)
+            .unwrap_or_else(|_| self.body.clone());
+        self.to = self.to.trim().to_owned();
+        self.cc = self.cc.trim().to_owned();
+        self.bcc = self.bcc.trim().to_owned();
+        self.subject = self.subject.trim().to_owned();
+        self.body = body.trim().to_owned();
+        self
+    }
+
     fn has_content(&self) -> bool {
         !self.to.is_empty()
             || !self.cc.is_empty()
@@ -595,31 +606,6 @@ fn should_save_on_quit(current: &OpenedDraft, opened: Option<&OpenedDraft>) -> b
     match opened {
         Some(baseline) => current != baseline,
         None => current.has_content(),
-    }
-}
-
-fn snapshot_draft(
-    to: &str,
-    cc: &str,
-    bcc: &str,
-    subject: &str,
-    files: Vec<(String, u64)>,
-    has_links: bool,
-    has_quote: bool,
-    body: &str,
-    signature: Option<&str>,
-) -> OpenedDraft {
-    let body = account_mail_preferences::remove_managed_signature(body, signature)
-        .unwrap_or_else(|_| body.to_owned());
-    OpenedDraft {
-        to: to.trim().to_owned(),
-        cc: cc.trim().to_owned(),
-        bcc: bcc.trim().to_owned(),
-        subject: subject.trim().to_owned(),
-        files,
-        has_links,
-        has_quote,
-        body: body.trim().to_owned(),
     }
 }
 
@@ -2357,17 +2343,17 @@ impl ComposeSession {
             .iter()
             .map(|file| (file.filename.clone(), file.size))
             .collect();
-        snapshot_draft(
-            &ui.get_to(),
-            &ui.get_cc(),
-            &ui.get_bcc(),
-            &ui.get_subject(),
+        OpenedDraft {
+            to: ui.get_to().to_string(),
+            cc: ui.get_cc().to_string(),
+            bcc: ui.get_bcc().to_string(),
+            subject: ui.get_subject().to_string(),
             files,
-            !self.links.borrow().is_empty(),
-            self.quote.borrow().is_some(),
-            body,
-            self.signature.borrow().as_deref(),
-        )
+            has_links: !self.links.borrow().is_empty(),
+            has_quote: self.quote.borrow().is_some(),
+            body: body.to_owned(),
+        }
+        .normalized(self.signature.borrow().as_deref())
     }
 
     fn record_opened(&self, ui: &ComposerUi<'_>) {
@@ -6918,55 +6904,60 @@ mod tests {
 
     #[test]
     fn saving_open_messages_on_quit_checks_all_fields_and_baseline() {
-        let blank = snapshot_draft(
-            "",
-            "",
-            "",
-            "",
-            vec![],
-            false,
-            false,
-            "\n\n-- \nAlex",
-            Some("\n\n-- \nAlex"),
-        );
+        let blank = OpenedDraft {
+            body: "\n\n-- \nAlex".into(),
+            ..OpenedDraft::default()
+        }
+        .normalized(Some("\n\n-- \nAlex"));
         assert!(!should_save_on_quit(&blank, None));
 
         // A new message with only recipients, subject, files or links is saved.
-        let with_to = snapshot_draft("a@example.test", "", "", "", vec![], false, false, "", None);
+        let with_to = OpenedDraft {
+            to: "a@example.test".into(),
+            ..OpenedDraft::default()
+        }
+        .normalized(None);
         assert!(should_save_on_quit(&with_to, None));
-        let with_cc = snapshot_draft("", "c@example.test", "", "", vec![], false, false, "", None);
+        let with_cc = OpenedDraft {
+            cc: "c@example.test".into(),
+            ..OpenedDraft::default()
+        }
+        .normalized(None);
         assert!(should_save_on_quit(&with_cc, None));
-        let with_bcc = snapshot_draft("", "", "b@example.test", "", vec![], false, false, "", None);
+        let with_bcc = OpenedDraft {
+            bcc: "b@example.test".into(),
+            ..OpenedDraft::default()
+        }
+        .normalized(None);
         assert!(should_save_on_quit(&with_bcc, None));
-        let with_subject = snapshot_draft("", "", "", "Hello", vec![], false, false, "", None);
+        let with_subject = OpenedDraft {
+            subject: "Hello".into(),
+            ..OpenedDraft::default()
+        }
+        .normalized(None);
         assert!(should_save_on_quit(&with_subject, None));
-        let with_file = snapshot_draft(
-            "",
-            "",
-            "",
-            "",
-            vec![("notes.pdf".into(), 42)],
-            false,
-            false,
-            "",
-            None,
-        );
+        let with_file = OpenedDraft {
+            files: vec![("notes.pdf".into(), 42)],
+            ..OpenedDraft::default()
+        }
+        .normalized(None);
         assert!(should_save_on_quit(&with_file, None));
-        let with_link = snapshot_draft("", "", "", "", vec![], true, false, "", None);
+        let with_link = OpenedDraft {
+            has_links: true,
+            ..OpenedDraft::default()
+        }
+        .normalized(None);
         assert!(should_save_on_quit(&with_link, None));
 
         // An untouched reply or forward leaves no draft; editing any field saves it.
-        let reply = snapshot_draft(
-            "sender@example.test",
-            "",
-            "",
-            "Re: Plan",
-            vec![],
-            false,
-            true,
-            "\n\n-- \nAlex",
-            Some("\n\n-- \nAlex"),
-        );
+        let reply = OpenedDraft {
+            to: "sender@example.test".into(),
+            subject: "Re: Plan".into(),
+            has_quote: true,
+            body: "\n\n-- \nAlex".into(),
+            ..OpenedDraft::default()
+        }
+        .normalized(Some("\n\n-- \nAlex"));
         assert!(!should_save_on_quit(&reply, Some(&reply)));
         let mut edited_reply = reply.clone();
         edited_reply.subject = "Re: Updated Plan".into();
