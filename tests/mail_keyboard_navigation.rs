@@ -1,6 +1,9 @@
 //! Drive real keyboard events through the mail components without a display.
 use i_slint_core::accessibility::AccessibleStringProperty;
+use i_slint_core::input::TouchPhase;
 use i_slint_core::item_tree::ItemRc;
+use i_slint_core::lengths::LogicalPoint;
+use i_slint_core::platform::InternalEvent;
 use i_slint_core::window::WindowInner;
 use slint::platform::{
     Platform, PointerEventButton, WindowAdapter, WindowEvent,
@@ -17,7 +20,7 @@ slint::slint! {
     #[library_path(look) = "ui/looks/flectar"]
     import { Palette } from "std-widgets.slint";
     import { EmailRow, MailListEntry } from "../ui/models.slint";
-    export { MailListNavigation, MailNavigationTarget, EmailReader, ReaderItem } from "../ui/models.slint";
+    export { MailDragApi, MailListNavigation, MailNavigationTarget, EmailReader, ReaderItem } from "../ui/models.slint";
     export { AppTheme, MotionSettings } from "../ui/design-system.slint";
     export { Shortcut, Shortcuts } from "../ui/shortcuts.slint";
     export { TabsUi } from "../ui/components/tabs-ui.slint";
@@ -25,7 +28,8 @@ slint::slint! {
     import { AppTheme } from "../ui/design-system.slint";
     import { MailListPane } from "../ui/views/mail-list-pane.slint";
     import { MailView } from "../ui/views/mail-view.slint";
-    import { ReaderUi } from "../ui/reader-ui.slint";
+    import { ReaderUi, ReaderWindows } from "../ui/reader-ui.slint";
+    export { ReaderWindows }
 
     export component MailKeyboardHarness inherits Window {
         preferred-width: 500px;
@@ -1252,19 +1256,125 @@ fn ctrl_and_shift_clicks_check_messages_and_middle_click_opens_a_tab() {
     assert_eq!(opened.get(), 2);
     press(window, row_text(window, 4), PointerEventButton::Left);
     assert_eq!(opened.get(), 4);
+}
 
-    // A plain click on a checked message opens it and keeps the selection,
-    // so the checked messages can still be dragged together (#1399).
-    ui.set_compact(false);
-    ui.set_checked_count(2);
-    let entries = ui.get_entries();
-    let mut checked = entries.row_data(5).unwrap();
-    checked.email.checked = true;
-    entries.set_row_data(5, checked);
-    checks.all.borrow_mut().clear();
-    press(window, row_text(window, 5), PointerEventButton::Left);
+/// A plain click leaves only its own message selected (#1399), without
+/// getting in the way of a drag, a double-click or a finger.
+#[test]
+fn a_plain_click_ends_the_selection() {
+    let software = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    slint::platform::set_platform(Box::new(Headless(software.clone()))).unwrap();
+    let ui = MailKeyboardHarness::new().unwrap();
+    ui.global::<MailListNavigation>()
+        .on_target(mail_navigation::target);
+    ui.global::<MotionSettings>().set_enabled(false);
+    ui.global::<ReaderWindows>().set_available(true);
+    let windows = Rc::new(RefCell::new(Vec::new()));
+    let log = windows.clone();
+    ui.global::<ReaderWindows>()
+        .on_open(move |id| log.borrow_mut().push(id));
+    ui.global::<MailDragApi>().on_make_transfer(|_, _| {
+        let mut transfer = slint::DataTransfer::default();
+        transfer.set_user_data(Rc::new(()));
+        transfer
+    });
+    ui.window().set_size(slint::PhysicalSize::new(500, 1000));
+    six_messages(&ui);
+    let opened = Rc::new(Cell::new(-1));
+    let target = opened.clone();
+    ui.on_selected(move |id| target.set(id));
+    // Checks messages as the app does, for the list to show.
+    let check = |ids: &[i32]| {
+        let ui = ui.as_weak().unwrap();
+        let entries = ui.get_entries();
+        for index in 0..entries.row_count() {
+            let mut entry = entries.row_data(index).unwrap();
+            entry.email.checked = !entry.is_header && ids.contains(&entry.email.id);
+            entries.set_row_data(index, entry);
+        }
+        ui.set_checked_count(ids.len() as i32);
+        render(&software, 500, 1000, "a plain click");
+    };
+    let weak = ui.as_weak();
+    ui.on_all_checked(move |checked| {
+        assert!(!checked);
+        let ui = weak.unwrap();
+        let entries = ui.get_entries();
+        for index in 0..entries.row_count() {
+            let mut entry = entries.row_data(index).unwrap();
+            entry.email.checked = false;
+            entries.set_row_data(index, entry);
+        }
+        ui.set_checked_count(0);
+    });
+    ui.show().unwrap();
+    let window = ui.window();
+    let left = PointerEventButton::Left;
+
+    // On another message the press ends it. The rows stay where they are for
+    // the second click of a double-click, and then take the toolbar's room.
+    check(&[1, 2]);
+    let position = row_text(window, 5);
+    press(window, position, left);
+    assert_eq!((opened.get(), ui.get_checked_count()), (5, 0));
+    render(&software, 500, 1000, "a plain click");
+    press(window, position, left);
     assert_eq!(opened.get(), 5);
-    assert!(checks.all.borrow().is_empty());
+    assert_eq!(*windows.borrow(), [5]);
+    std::thread::sleep(std::time::Duration::from_millis(600));
+    render(&software, 500, 1000, "a plain click");
+    assert!(row_text(window, 5).y < position.y);
+
+    // On a checked message the click ends it, as when all are checked.
+    check(&[1, 2, 3, 4, 5, 6]);
+    let position = row_text(window, 3);
+    window.dispatch_event(WindowEvent::PointerMoved { position });
+    window.dispatch_event(WindowEvent::PointerPressed {
+        position,
+        button: left,
+    });
+    assert_eq!((opened.get(), ui.get_checked_count()), (3, 6));
+    window.dispatch_event(WindowEvent::PointerReleased {
+        position,
+        button: left,
+    });
+    assert_eq!(ui.get_checked_count(), 0);
+
+    // A drag takes the checked messages along, and they stay checked.
+    check(&[1, 2, 3]);
+    let position = row_text(window, 2);
+    window.dispatch_event(WindowEvent::PointerMoved { position });
+    window.dispatch_event(WindowEvent::PointerPressed {
+        position,
+        button: left,
+    });
+    for across in [10.0, 20.0, 40.0] {
+        window.dispatch_event(WindowEvent::PointerMoved {
+            position: slint::LogicalPosition::new(position.x + across, position.y),
+        });
+    }
+    window.dispatch_event(WindowEvent::PointerReleased {
+        position,
+        button: left,
+    });
+    assert_eq!(ui.get_checked_count(), 3);
+
+    // A finger opens a message, checked or not, and leaves the others checked.
+    for id in [6, 1] {
+        let position = row_text(window, id);
+        for phase in [TouchPhase::Started, TouchPhase::Ended] {
+            window.dispatch_event(WindowEvent::internal(InternalEvent::Touch {
+                id: 0,
+                position: LogicalPoint::new(position.x, position.y),
+                phase,
+                event_time: None,
+                history: Default::default(),
+            }));
+            std::thread::sleep(std::time::Duration::from_millis(150));
+            slint::platform::update_timers_and_animations();
+        }
+        assert_eq!((opened.get(), ui.get_checked_count()), (id, 3));
+    }
 }
 
 /// The toolbar counts the selection, messages the list hasn't loaded yet
