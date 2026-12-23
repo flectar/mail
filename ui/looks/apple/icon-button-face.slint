@@ -150,10 +150,7 @@ export component IconButtonFace inherits Rectangle {
         width: root.icon-size;
         height: root.icon-size;
         source: root.icon;
-        colorize: root.floating ? Apple.label
-            : root.primary ? Apple.on-accent
-            : root.grouped && !root.enabled ? root.icon-color.with-alpha(0.35)
-            : root.icon-color;
+        colorize: root.grouped && !root.enabled ? root.ink.with-alpha(0.3 * root.ink.alpha / 255) : root.ink;
         image-fit: contain;
         accessible-role: none;
     }

@@ -18,7 +18,7 @@ export component SidebarRowFace inherits Rectangle {
     // The chosen row is the accent's, under white text: a page of Settings.
     in property <bool> on-accent;
 
-    border-radius: Apple.row-radius;
-    background: root.active ? (root.on-accent ? Apple.accent : Apple.secondary-fill)
-        : root.hovered ? Apple.quaternary-fill : transparent;
+    border-radius: min(Apple.row-radius, self.height / 2);
+    background: root.active ? (root.on-accent ? Apple.accent : Apple.sidebar-selection)
+        : root.hovered ? Apple.sidebar-hover : transparent;
 }

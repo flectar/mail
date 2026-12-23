@@ -163,7 +163,7 @@ component WorkspaceLayoutChoice inherits FocusVisibleScope {
         }
         layout-name := Text {
             x: 8px; y: 47px; width: parent.width - 16px; height: max(17px, self.preferred-height);
-            text: root.name; color: root.selected ? AppTheme.accent : AppTheme.body;
+            text: root.name; color: root.selected ? AppTheme.accent-text : AppTheme.body;
             font-size: TypeScale.caption; font-weight: root.selected ? 700 : 600;
             horizontal-alignment: center; vertical-alignment: center; overflow: elide;
         }
@@ -202,7 +202,7 @@ component StorageUsageCard inherits Rectangle {
         width: parent.width - 80px;
         height: max(24px, self.preferred-height);
         text: @tr("Local storage");
-        color: SettingsMetrics.accent-headings ? AppTheme.accent : root.heading;
+        color: SettingsMetrics.accent-headings ? AppTheme.accent-text : root.heading;
         font-size: TypeScale.subtitle;
         font-weight: SettingsMetrics.card-title-weight;
         letter-spacing: SettingsMetrics.card-title-tracking;
@@ -424,7 +424,7 @@ component SyncServiceCard inherits Rectangle {
                 padding: 0px;
                 spacing: 1px;
                 horizontal-stretch: 1;
-                Text { height: max(20px, self.preferred-height); text: @tr("Flectar Mail Sync"); color: SettingsMetrics.accent-headings ? AppTheme.accent : root.heading; font-size: TypeScale.subtitle; font-weight: SettingsMetrics.card-title-weight; letter-spacing: SettingsMetrics.card-title-tracking; vertical-alignment: center; overflow: elide; }
+                Text { height: max(20px, self.preferred-height); text: @tr("Flectar Mail Sync"); color: SettingsMetrics.accent-headings ? AppTheme.accent-text : root.heading; font-size: TypeScale.subtitle; font-weight: SettingsMetrics.card-title-weight; letter-spacing: SettingsMetrics.card-title-tracking; vertical-alignment: center; overflow: elide; }
                 Text { height: max(17px, self.preferred-height); text: @tr("Your setup on every device"); color: root.faint-text; font-size: TypeScale.caption; vertical-alignment: center; overflow: elide; }
             }
             VerticalLayout {
@@ -2199,7 +2199,7 @@ export component SettingsDialog inherits Rectangle {
                                         padding-bottom: 15px;
                                         padding-left: 20px;
                                         spacing: 5px;
-                                        Text { text: @tr("Interface"); color: SettingsMetrics.accent-headings ? AppTheme.accent : root.heading; font-size: TypeScale.subtitle; font-weight: SettingsMetrics.heading-weight; wrap: word-wrap; }
+                                        Text { text: @tr("Interface"); color: SettingsMetrics.accent-headings ? AppTheme.accent-text : root.heading; font-size: TypeScale.subtitle; font-weight: SettingsMetrics.heading-weight; wrap: word-wrap; }
                                         if SettingsMetrics.offers-palette && !LookSettings.follows-system-theme : SettingsSwitchRow {
                                             compact: root.compact;
                                             title: @tr("Monochrome sidebar icons");
@@ -2357,7 +2357,7 @@ export component SettingsDialog inherits Rectangle {
                                         padding-bottom: 11px;
                                         padding-left: 20px;
                                         spacing: 5px;
-                                        Text { text: @tr("Sidebar"); color: SettingsMetrics.accent-headings ? AppTheme.accent : root.heading; font-size: TypeScale.subtitle; font-weight: SettingsMetrics.heading-weight; wrap: word-wrap; }
+                                        Text { text: @tr("Sidebar"); color: SettingsMetrics.accent-headings ? AppTheme.accent-text : root.heading; font-size: TypeScale.subtitle; font-weight: SettingsMetrics.heading-weight; wrap: word-wrap; }
                                         Text {
                                             text: @tr("Choose when the sidebar shows each mailbox, in every account. The Inbox always shows, and so does the mailbox you have open.");
                                             color: root.faint-text;
@@ -2404,7 +2404,7 @@ export component SettingsDialog inherits Rectangle {
                                         padding-bottom: 18px;
                                         padding-left: 20px;
                                         spacing: 7px;
-                                        Text { text: @tr("Inbox behavior"); color: SettingsMetrics.accent-headings ? AppTheme.accent : root.heading; font-size: TypeScale.subtitle; font-weight: SettingsMetrics.heading-weight; wrap: word-wrap; }
+                                        Text { text: @tr("Inbox behavior"); color: SettingsMetrics.accent-headings ? AppTheme.accent-text : root.heading; font-size: TypeScale.subtitle; font-weight: SettingsMetrics.heading-weight; wrap: word-wrap; }
                                         HorizontalBox {
                                             spacing: 8px;
                                             Text { horizontal-stretch: 1; text: @tr("Unified Inbox"); color: root.body-text; font-size: TypeScale.body; wrap: word-wrap; }
@@ -2545,7 +2545,7 @@ export component SettingsDialog inherits Rectangle {
                                         padding-bottom: 18px;
                                         padding-left: 20px;
                                         spacing: 4px;
-                                        Text { height: max(22px, self.preferred-height); text: @tr("Calendar"); color: SettingsMetrics.accent-headings ? AppTheme.accent : root.heading; font-size: TypeScale.subtitle; font-weight: SettingsMetrics.heading-weight; vertical-alignment: center; wrap: word-wrap; }
+                                        Text { height: max(22px, self.preferred-height); text: @tr("Calendar"); color: SettingsMetrics.accent-headings ? AppTheme.accent-text : root.heading; font-size: TypeScale.subtitle; font-weight: SettingsMetrics.heading-weight; vertical-alignment: center; wrap: word-wrap; }
                                         SettingsSelectRow {
                                             compact: root.compact;
                                             title: @tr("Add invitations to my calendar");
@@ -2574,7 +2574,7 @@ export component SettingsDialog inherits Rectangle {
                                         spacing: 7px;
                                         Text {
                                             text: @tr("Remote images");
-                                            color: SettingsMetrics.accent-headings ? AppTheme.accent : root.heading;
+                                            color: SettingsMetrics.accent-headings ? AppTheme.accent-text : root.heading;
                                             font-size: TypeScale.subtitle;
                                             font-weight: SettingsMetrics.heading-weight;
                                             wrap: word-wrap;
@@ -2607,7 +2607,7 @@ export component SettingsDialog inherits Rectangle {
                                         padding-bottom: 18px;
                                         padding-left: 20px;
                                         spacing: 7px;
-                                        Text { text: @tr("Links"); color: SettingsMetrics.accent-headings ? AppTheme.accent : root.heading; font-size: TypeScale.subtitle; font-weight: SettingsMetrics.heading-weight; wrap: word-wrap; }
+                                        Text { text: @tr("Links"); color: SettingsMetrics.accent-headings ? AppTheme.accent-text : root.heading; font-size: TypeScale.subtitle; font-weight: SettingsMetrics.heading-weight; wrap: word-wrap; }
                                         SettingsSwitchRow {
                                             compact: root.compact;
                                             title: @tr("Remove tracking from links");
@@ -2642,7 +2642,7 @@ export component SettingsDialog inherits Rectangle {
                                         spacing: 5px;
                                         // The tab's name heads this card when a search lists it
                                         // without the tabs.
-                                        if root.settings-search-query != "" : Text { text: root.general-tab-labels[2]; color: SettingsMetrics.accent-headings ? AppTheme.accent : root.heading; font-size: TypeScale.subtitle; font-weight: SettingsMetrics.heading-weight; wrap: word-wrap; }
+                                        if root.settings-search-query != "" : Text { text: root.general-tab-labels[2]; color: SettingsMetrics.accent-headings ? AppTheme.accent-text : root.heading; font-size: TypeScale.subtitle; font-weight: SettingsMetrics.heading-weight; wrap: word-wrap; }
                                         SettingsSelectRow {
                                             compact: root.compact;
                                             title: @tr("Send new messages from");
@@ -2749,7 +2749,7 @@ export component SettingsDialog inherits Rectangle {
                                         padding-bottom: 18px;
                                         padding-left: 20px;
                                         spacing: 4px;
-                                        Text { height: max(22px, self.preferred-height); text: @tr("Sending"); color: SettingsMetrics.accent-headings ? AppTheme.accent : root.heading; font-size: TypeScale.subtitle; font-weight: SettingsMetrics.heading-weight; vertical-alignment: center; wrap: word-wrap; }
+                                        Text { height: max(22px, self.preferred-height); text: @tr("Sending"); color: SettingsMetrics.accent-headings ? AppTheme.accent-text : root.heading; font-size: TypeScale.subtitle; font-weight: SettingsMetrics.heading-weight; vertical-alignment: center; wrap: word-wrap; }
                                         SettingsSelectRow {
                                             compact: root.compact;
                                             title: @tr("Undo send");
@@ -2795,7 +2795,7 @@ export component SettingsDialog inherits Rectangle {
                                         padding-bottom: 15px;
                                         padding-left: 20px;
                                         spacing: 5px;
-                                        Text { text: @tr("Language and time"); color: SettingsMetrics.accent-headings ? AppTheme.accent : root.heading; font-size: TypeScale.subtitle; font-weight: SettingsMetrics.heading-weight; wrap: word-wrap; }
+                                        Text { text: @tr("Language and time"); color: SettingsMetrics.accent-headings ? AppTheme.accent-text : root.heading; font-size: TypeScale.subtitle; font-weight: SettingsMetrics.heading-weight; wrap: word-wrap; }
                                         SettingsSelectRow {
                                             compact: root.compact;
                                             title: @tr("Display language");
@@ -2841,7 +2841,7 @@ export component SettingsDialog inherits Rectangle {
                                         padding-bottom: 18px;
                                         padding-left: 20px;
                                         spacing: 7px;
-                                        Text { text: @tr("System integration"); color: SettingsMetrics.accent-headings ? AppTheme.accent : root.heading; font-size: TypeScale.subtitle; font-weight: SettingsMetrics.heading-weight; wrap: word-wrap; }
+                                        Text { text: @tr("System integration"); color: SettingsMetrics.accent-headings ? AppTheme.accent-text : root.heading; font-size: TypeScale.subtitle; font-weight: SettingsMetrics.heading-weight; wrap: word-wrap; }
                                         // The Flatpak has no tray icon.
                                         if root.tray_supported : VerticalLayout {
                                             spacing: 7px;
@@ -2989,7 +2989,7 @@ export component SettingsDialog inherits Rectangle {
                                         padding-bottom: 18px;
                                         padding-left: 20px;
                                         spacing: 4px;
-                                        Text { height: max(22px, self.preferred-height); text: @tr("Sync and notifications"); color: SettingsMetrics.accent-headings ? AppTheme.accent : root.heading; font-size: TypeScale.subtitle; font-weight: SettingsMetrics.heading-weight; vertical-alignment: center; wrap: word-wrap; }
+                                        Text { height: max(22px, self.preferred-height); text: @tr("Sync and notifications"); color: SettingsMetrics.accent-headings ? AppTheme.accent-text : root.heading; font-size: TypeScale.subtitle; font-weight: SettingsMetrics.heading-weight; vertical-alignment: center; wrap: word-wrap; }
                                         SettingsSelectRow {
                                             compact: root.compact;
                                             title: @tr("Check for new mail");
@@ -3257,7 +3257,7 @@ export component SettingsDialog inherits Rectangle {
                                 VerticalBox {
                                     padding: 18px;
                                     spacing: 8px;
-                                    Text { text: @tr("Suggested people"); color: SettingsMetrics.accent-headings ? AppTheme.accent : root.heading; font-size: TypeScale.subtitle; font-weight: SettingsMetrics.heading-weight; wrap: word-wrap; }
+                                    Text { text: @tr("Suggested people"); color: SettingsMetrics.accent-headings ? AppTheme.accent-text : root.heading; font-size: TypeScale.subtitle; font-weight: SettingsMetrics.heading-weight; wrap: word-wrap; }
                                     Text {
                                         height: max(root.compact ? 52px : 34px, self.preferred-height);
                                         text: @tr("People you email remain available as local suggestions and never sync to CardDAV. Clear them any time to restart learning.");
@@ -3299,7 +3299,7 @@ export component SettingsDialog inherits Rectangle {
                                 blocked-senders := VerticalBox {
                                     padding: 18px;
                                     spacing: 8px;
-                                    Text { text: @tr("Blocked senders"); color: SettingsMetrics.accent-headings ? AppTheme.accent : root.heading; font-size: TypeScale.subtitle; font-weight: SettingsMetrics.heading-weight; wrap: word-wrap; }
+                                    Text { text: @tr("Blocked senders"); color: SettingsMetrics.accent-headings ? AppTheme.accent-text : root.heading; font-size: TypeScale.subtitle; font-weight: SettingsMetrics.heading-weight; wrap: word-wrap; }
                                     Text {
                                         height: self.preferred-height;
                                         text: @tr("Their mail goes to Spam when Flectar Mail receives it. Block a sender from the menu of one of their messages.");
@@ -3676,7 +3676,7 @@ export component SettingsDialog inherits Rectangle {
                                     width: parent.width - (root.compact ? 40px : 180px);
                                     height: max(24px, self.preferred-height);
                                     text: @tr("Profiles");
-                                    color: SettingsMetrics.accent-headings ? AppTheme.accent : root.heading;
+                                    color: SettingsMetrics.accent-headings ? AppTheme.accent-text : root.heading;
                                     font-size: TypeScale.subtitle;
                                     font-weight: SettingsMetrics.card-title-weight;
                                     vertical-alignment: center;

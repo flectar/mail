@@ -79,8 +79,9 @@ export component SelectOptionFace inherits Rectangle {
     in property <length> press-x;
     in property <length> press-y;
 
+    private property <bool> phone: Platform.os == OperatingSystemType.ios;
     private property <bool> lit: root.highlighted || root.pressed;
-    private property <color> ink: root.lit ? Apple.on-accent : AppTheme.heading;
+    private property <color> ink: root.lit && !root.phone ? Apple.on-accent : AppTheme.heading;
 
     border-radius: LayoutMetrics.small-radius;
     background: root.lit ? AppTheme.accent : transparent;

@@ -51,7 +51,8 @@ export component CheckBoxFace inherits Rectangle {
             height: 12px;
             source: Icons.check;
             colorize: !root.enabled ? Win.on-accent-disabled
-                : root.pressed ? Win.on-accent-pressed : Win.on-accent;
+                : root.pressed ? Win.on-accent-pressed
+                : root.hovered ? Win.on-accent-hover : Win.on-accent;
             image-fit: contain;
             accessible-role: none;
         }

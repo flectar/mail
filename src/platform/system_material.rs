@@ -8,8 +8,8 @@
 //! energy and where the user turned transparency off, so the app needs no
 //! setting of its own for any of that.
 //!
-//! The material is light or dark as the window's dark mode says, which is
-//! the system's until the app sets its own.
+//! The material is as light or dark as the window's frame
+//! (src/window_chrome/windows.rs).
 //!
 //! In a contrast theme Windows draws one dark color in the material's place,
 //! whatever the window's dark mode is. An app that may be light can't stand
@@ -20,12 +20,11 @@ use windows_sys::Wdk::System::SystemServices::RtlGetVersion;
 use windows_sys::Win32::Foundation::HWND;
 use windows_sys::Win32::Graphics::Dwm::{
     DWM_SYSTEMBACKDROP_TYPE, DWMSBT_AUTO, DWMSBT_MAINWINDOW, DWMSBT_TABBEDWINDOW,
-    DWMWA_SYSTEMBACKDROP_TYPE, DWMWA_USE_IMMERSIVE_DARK_MODE, DwmSetWindowAttribute,
+    DWMWA_SYSTEMBACKDROP_TYPE, DwmSetWindowAttribute,
 };
 use windows_sys::Win32::System::SystemInformation::OSVERSIONINFOW;
 use windows_sys::Win32::UI::Accessibility::{HCF_HIGHCONTRASTON, HIGHCONTRASTW};
 use windows_sys::Win32::UI::WindowsAndMessaging::{SPI_GETHIGHCONTRAST, SystemParametersInfoW};
-use windows_sys::core::BOOL;
 
 /// Windows 11's 2022 update, the first Windows with the materials.
 const FIRST_BUILD: u32 = 22621;
@@ -105,18 +104,4 @@ fn set_backdrop(window: HWND, backdrop: DWM_SYSTEMBACKDROP_TYPE) -> bool {
         )
     };
     result >= 0
-}
-
-/// Have Windows draw `window`'s material, and its frame, dark or light.
-pub(crate) fn set_dark(window: HWND, dark: bool) {
-    let dark = BOOL::from(dark);
-    // SAFETY: the attribute takes a BOOL, which `dark` is, of the size given.
-    unsafe {
-        DwmSetWindowAttribute(
-            window,
-            DWMWA_USE_IMMERSIVE_DARK_MODE as u32,
-            (&raw const dark).cast(),
-            size_of_val(&dark) as u32,
-        );
-    }
 }

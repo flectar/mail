@@ -21,6 +21,8 @@ export component SelectFace inherits Rectangle {
     in property <bool> open;
 
     private property <bool> held: root.pressed || root.open;
+    // The pointer is on it or presses it, or its list is open.
+    private property <bool> lit: root.enabled && (root.hovered || root.held);
 
     // ComboBoxBackground, at rest, under the pointer, pressed and disabled.
     border-width: 1px;
@@ -86,9 +88,7 @@ export component SelectOptionFace inherits Rectangle {
     // SubtleFillColorTertiary over the flyout, under a row that is pressed.
     private property <color> pressed-fill: AppTheme.dark ? #343434 : #f3f3f3;
 
-    border-radius: Win.item-radius;
-    background: root.pressed && !root.current ? root.pressed-fill
-        : root.highlighted || root.current ? AppTheme.popover-hover : transparent;
+    private property <bool> lit: root.pressed || root.highlighted || root.current;
 
     Rectangle {
         x: 0px;

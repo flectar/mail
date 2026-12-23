@@ -42,7 +42,9 @@ export component ButtonFace inherits Rectangle {
     public pure function label-height() -> length { label-row.preferred-height }
 
     private property <bool> accented: root.primary || (root.selected && !root.destructive);
-    private property <bool> filled: root.accented || root.destructive;
+    private property <bool> filled: (root.accented || root.destructive) && (root.enabled || !Win.contrast);
+    // The pointer is on it or presses it.
+    private property <bool> lit: root.enabled && !root.filled && (root.hovered || root.pressed);
     // ButtonBackground and AccentButtonBackground, at rest, under the
     // pointer, pressed and disabled.
     private property <color> fill-color: !root.enabled ? (root.filled ? Win.accent-disabled : AppTheme.disabled-bg)
@@ -52,8 +54,9 @@ export component ButtonFace inherits Rectangle {
         : root.pressed ? AppTheme.control-on
         : root.hovered ? AppTheme.control-hover-bottom : AppTheme.control-face-bottom;
     private property <color> foreground: !root.enabled ? (root.filled ? Win.on-accent-disabled : Win.text-disabled)
-        : root.filled ? (root.pressed ? Win.on-accent-pressed : Win.on-accent)
-        : root.pressed ? AppTheme.secondary : AppTheme.heading;
+        : root.destructive ? (root.pressed ? Win.on-red-pressed : root.hovered ? Win.on-red-hover : Win.on-red)
+        : root.filled ? (root.pressed ? Win.on-accent-pressed : root.hovered ? Win.on-accent-hover : Win.on-accent)
+        : Win.ink(root.lit, root.pressed ? AppTheme.secondary : AppTheme.heading);
     // The stronger line of the outline goes while the button is pressed or
     // disabled, and so does the whole outline of a filled one.
     private property <bool> raised: root.enabled && !root.pressed;

@@ -358,8 +358,8 @@ export component RecipientRow inherits Rectangle {
                     text <=> root.draft;
                     accessible-label: root.label;
                     color: root.text-color;
-                    selection-background-color: root.focus-color;
-                    selection-foreground-color: white;
+                    selection-background-color: AppTheme.text-selection;
+                    selection-foreground-color: AppTheme.on-text-selection;
                     font-size: TypeScale.body;
                     // A list pasted one address per line keeps its line breaks,
                     // which make chips, while Return never starts a line.

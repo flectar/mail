@@ -53,7 +53,7 @@ export component SelectionCheckBoxFace inherits Rectangle {
             visible: root.checked && !root.indeterminate;
             width: parent.width;
             height: parent.height;
-            ink: Apple.on-accent;
+            ink: root.ink;
         }
 
         // Partly checked: a dash.
@@ -64,7 +64,7 @@ export component SelectionCheckBoxFace inherits Rectangle {
             width: parent.width / 2;
             height: 2px;
             border-radius: self.height / 2;
-            background: Apple.on-accent;
+            background: root.ink;
         }
     }
 

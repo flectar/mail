@@ -10,7 +10,7 @@ import { ConfirmationDialog } from "confirmation-dialog.slint";
 import { HorizontalBox, VerticalBox } from "std-widgets.slint";
 import { ListView, ScrollView } from "../scroll-view.slint";
 import { TypeScale } from "../typography.slint";
-import { ControlMetrics, LayoutMetrics, RailMetrics, SidebarMetrics, TabStripMetrics, ToolbarMetrics } from "../design-system.slint";
+import { AppTheme, ControlMetrics, LayoutMetrics, RailMetrics, SidebarMetrics, TabStripMetrics, ToolbarMetrics } from "../design-system.slint";
 import { CollapsibleWorkspaceSidebar, CompactPageHeader } from "workspace-layout.slint";
 import { CalendarAgenda, CalendarAgendaFilter } from "calendar-agenda.slint";
 import { CalendarAgendaRow, CalendarAgendaFilterRow } from "../models.slint";
@@ -902,8 +902,8 @@ export component FunctionalCalendarView inherits Rectangle {
                     width: root.column-width;
                     height: parent.height;
                     background: day.is-today ? root.accent-background : transparent;
-                    Text { text: day.weekday + "\n" + day.day; color: day.is-today ? root.accent-color : root.secondary-color; font-size: TypeScale.caption; font-weight: day.is-today ? 700 : 600; horizontal-alignment: center; vertical-alignment: center; }
-                    TouchArea { accessible-role: button; accessible-label: @tr("Select {}", day.date-label); accessible-action-default => { root.select-date(day.iso-date); } clicked => { root.select-date(day.iso-date); } mouse-cursor: pointer; }
+                    Text { text: day.weekday + "\n" + day.day; color: day.is-today ? AppTheme.accent-text : root.secondary-color; font-size: TypeScale.caption; font-weight: day.is-today ? 700 : 600; horizontal-alignment: center; vertical-alignment: center; }
+                    TouchArea { accessible-role: button; accessible-label: @tr("Select {}", day.date-label); accessible-action-default => { root.select-date(day.iso-date); } clicked => { root.select-date(day.iso-date); } mouse-cursor: ControlMetrics.press-cursor; }
                 }
             }
             Rectangle { y: 47px; width: parent.width; height: 1px; background: root.ui-border-color; }
@@ -1035,9 +1035,10 @@ export component FunctionalCalendarView inherits Rectangle {
                 border-width: 1px;
                 border-color: root.subtle-border-color;
                 background: day.is-selected ? root.accent-background : TabStripMetrics.layered ? transparent : root.surface-color;
-                Text { x: 9px; y: 6px; width: 28px; height: 24px; text: day.day; color: day.is-today ? root.accent-color : day.outside-month ? root.muted-color : root.body-color; font-size: TypeScale.secondary; font-weight: day.is-today ? 700 : 500; }
-                Rectangle { visible: day.is-today; x: 7px; y: 5px; width: 25px; height: 25px; border-radius: self.height / 2; border-width: 1px; border-color: root.accent-color; background: transparent; }
-                TouchArea { accessible-role: button; accessible-label: @tr("Select {}", day.date-label); accessible-checked: day.is-selected; accessible-action-default => { root.select-date(day.iso-date); } clicked => { root.select-date(day.iso-date); } mouse-cursor: pointer; }
+                // A week's numbers are on one line, today's in its ring's middle.
+                Text { x: day.is-today ? 7px : 9px; y: 3px; width: day.is-today ? 25px : 28px; height: 25px; horizontal-alignment: day.is-today ? center : left; vertical-alignment: center; text: day.day; color: day.is-today ? AppTheme.accent-text : day.outside-month ? root.muted-color : root.body-color; font-size: TypeScale.secondary; font-weight: day.is-today ? 700 : 500; }
+                Rectangle { visible: day.is-today; x: 7px; y: 3px; width: 25px; height: 25px; border-radius: self.height / 2; border-width: 1px; border-color: root.accent-color; background: transparent; }
+                TouchArea { accessible-role: button; accessible-label: @tr("Select {}", day.date-label); accessible-checked: day.is-selected; accessible-action-default => { root.select-date(day.iso-date); } clicked => { root.select-date(day.iso-date); } mouse-cursor: ControlMetrics.press-cursor; }
             }
             for bar in root.month-bars : Rectangle {
                 visible: bar.lane < root.month-lanes(bar.row);

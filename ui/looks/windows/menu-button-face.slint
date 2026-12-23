@@ -29,6 +29,8 @@ export component MenuButtonFace inherits Rectangle {
     public pure function content-width() -> length { row.preferred-width }
 
     private property <bool> held: root.pressed || root.open;
+    // The pointer is on it or presses it, or its menu is open.
+    private property <bool> lit: root.enabled && (root.hovered || root.held);
 
     // ButtonBackground, at rest, under the pointer, pressed and disabled. On
     // a bar SubtleFillColorTransparent, Secondary and Tertiary.

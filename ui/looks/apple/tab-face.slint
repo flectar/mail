@@ -82,7 +82,7 @@ export component TabFace inherits Rectangle {
         x: root.padding-x;
         width: parent.width - 2 * root.padding-x;
         text: root.text;
-        color: root.current ? Apple.on-accent : AppTheme.heading;
+        color: root.in-toolbar ? Apple.on-glass : AppTheme.heading;
         font-size: TypeScale.body;
         font-weight: root.touch ? (root.current ? 600 : 500) : root.in-toolbar ? 500 : 400;
         horizontal-alignment: root.stacked ? left : center;

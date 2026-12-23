@@ -70,9 +70,9 @@ export component TextEdit inherits Rectangle {
                 width: editor-scroll.visible-width;
                 height: max(editor-scroll.visible-height, self.preferred-height);
                 text <=> root.text;
-                color: root.text-color;
-                selection-background-color: AppTheme.accent;
-                selection-foreground-color: white;
+                color: ControlMetrics.inks-disabled && !root.enabled ? ControlMetrics.disabled-ink : root.text-color;
+                selection-background-color: AppTheme.text-selection;
+                selection-foreground-color: AppTheme.on-text-selection;
                 font-size: root.font-size;
                 single-line: false;
                 wrap: word-wrap;
@@ -631,9 +631,9 @@ export component LineEdit inherits Rectangle {
                 - (face.icon-at-end && root.show-leading-icon ? face.icon-room : 0px));
             height: parent.height;
             text <=> root.text;
-            color: AppTheme.heading;
-            selection-background-color: AppTheme.accent;
-            selection-foreground-color: white;
+            color: ControlMetrics.inks-disabled && !root.enabled ? ControlMetrics.disabled-ink : AppTheme.heading;
+            selection-background-color: AppTheme.text-selection;
+            selection-foreground-color: AppTheme.on-text-selection;
             font-size: TypeScale.body;
             single-line: true;
             vertical-alignment: center;
@@ -816,9 +816,9 @@ export component AddressField inherits Rectangle {
                 width: scroller.width;
                 height: max(scroller.height, self.preferred-height);
                 text <=> root.text;
-                color: AppTheme.heading;
-                selection-background-color: AppTheme.accent;
-                selection-foreground-color: white;
+                color: ControlMetrics.inks-disabled && !root.enabled ? ControlMetrics.disabled-ink : AppTheme.heading;
+                selection-background-color: AppTheme.text-selection;
+                selection-foreground-color: AppTheme.on-text-selection;
                 font-size: TypeScale.body;
                 single-line: false;
                 wrap: word-wrap;

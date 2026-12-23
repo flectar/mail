@@ -137,11 +137,11 @@ export global ComposerUi {
     in-out property <string> editor-preedit-text;
     in-out property <length> quote-top;
     out property <color> editor-text-color: AppTheme.body;
-    out property <color> editor-link-color: AppTheme.accent;
-    out property <color> editor-selection-color: AppTheme.accent;
+    out property <color> editor-link-color: AppTheme.accent-text;
+    out property <color> editor-selection-color: AppTheme.editor-selection;
     // The wavy line under misspelled words, brighter on dark backgrounds.
     out property <color> editor-misspelling-color: AppTheme.dark ? #ff7b63 : AppTheme.destructive;
-    out property <color> editor-selected-text-color: white;
+    out property <color> editor-selected-text-color: AppTheme.on-text-selection;
     // Spelling, for the editor menu: whether it can be checked here and is, the languages to
     // choose from, and the misspelled word the menu opened on with its corrections.
     in property <bool> spelling-available: false;

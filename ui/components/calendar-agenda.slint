@@ -244,7 +244,7 @@ export component CalendarAgenda inherits Rectangle {
                     padding-right: parent.inset;
                     spacing: 8px;
                     cross-axis-alignment: center;
-                    Text { text: entry.date-label; color: entry.is-today ? AppTheme.accent : AppTheme.heading; font-size: TypeScale.secondary; font-weight: 600; overflow: elide; horizontal-stretch: 1; }
+                    Text { text: entry.date-label; color: entry.is-today ? AppTheme.accent-text : AppTheme.heading; font-size: TypeScale.secondary; font-weight: 600; overflow: elide; horizontal-stretch: 1; }
                     if entry.is-today: Badge { text: @tr("Today"); tone: "accent"; }
                     Text { text: @tr("{n} event" | "{n} events" % entry.count); color: AppTheme.muted; font-size: TypeScale.caption; }
                 }

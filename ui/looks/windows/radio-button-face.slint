@@ -47,7 +47,8 @@ export component RadioButtonFace {
             x: (parent.width - self.width) / 2;
             y: (parent.height - self.height) / 2;
             border-radius: self.width / 2;
-            background: root.checked ? Win.on-accent : transparent;
+            background: !root.checked ? transparent
+                : root.hovered || root.pressed ? Win.on-accent-hover : Win.on-accent;
         }
     }
 

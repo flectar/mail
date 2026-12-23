@@ -129,7 +129,7 @@ component PickerDay inherits Rectangle {
             // field doesn't take are faint, as disabled controls are.
             color: root.selected ? ThemeUtilities.contrasting-foreground(AppTheme.accent)
                 : root.day.disabled ? AppTheme.faint
-                : root.day.today ? AppTheme.accent
+                : root.day.today ? AppTheme.accent-text
                 : root.day.outside ? AppTheme.secondary : AppTheme.heading;
             font-size: TypeScale.body;
             font-weight: root.selected || root.day.today ? 600 : 400;

@@ -40,7 +40,8 @@ export component SwitchFace inherits Rectangle {
         y: (parent.height - self.height) / 2;
         border-radius: self.height / 2;
         background: root.checked
-            ? (root.enabled ? Win.on-accent : Win.on-accent-disabled)
+            ? (!root.enabled ? Win.on-accent-disabled
+                : root.hovered || root.pressed ? Win.on-accent-hover : Win.on-accent)
             : root.enabled ? Win.text-secondary : Win.text-disabled;
         animate x { duration: 167ms; easing: cubic-bezier(0, 0, 0, 1); enabled: MotionSettings.movement; }
         animate width, height { duration: 83ms; enabled: MotionSettings.movement; }

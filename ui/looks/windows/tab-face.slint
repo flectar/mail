@@ -24,6 +24,9 @@ export component TabFace inherits Rectangle {
     in property <length> press-y;
     in property <bool> focus-visible;
 
+    // A row the pointer is on or presses, or the chosen one.
+    private property <bool> lit: root.stacked && (root.current || root.hovered || root.pressed);
+
     // The size of the whole label.
     out property <length> content-width: label.preferred-width;
     out property <length> content-height: label.preferred-height;

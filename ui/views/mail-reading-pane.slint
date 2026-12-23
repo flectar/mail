@@ -641,7 +641,7 @@ component ThreadMessageHeader inherits Rectangle {
         text: root.shown-open
             ? root.address + (root.to == "" ? "" : " · " + @tr("to {}", root.to))
             : root.body-pending ? @tr("Loading message…") : root.preview;
-        color: root.body-pending ? root.accent : root.secondary-text;
+        color: root.body-pending ? AppTheme.accent-text : root.secondary-text;
         font-size: TypeScale.secondary;
         overflow: elide;
         vertical-alignment: center;

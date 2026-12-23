@@ -1,4 +1,5 @@
 import { ThemeUtilities, MotionSettings } from "../../design-system.slint";
+import { Win } from "win.slint";
 
 // What an IconButton looks like in the Windows look (docs/design-system.md,
 // Looks): a fill that follows the pointer, with the icon centered on it. The
@@ -39,7 +40,10 @@ export component IconButtonFace inherits Rectangle {
     // the name isn't shown.
     out property <length> natural-width: root.height;
 
-    background: root.fill;
+    // The pointer is on it or presses it, or what it opens or switches is on.
+    private property <bool> lit: root.enabled && !root.primary && (root.hovered || root.pressed || root.active);
+
+    background: Win.ground(root.lit, root.fill);
     drop-shadow-blur: root.shadow-blur;
     drop-shadow-offset-y: root.shadow-offset-y;
     drop-shadow-color: root.shadow-color;

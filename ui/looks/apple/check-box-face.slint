@@ -39,7 +39,7 @@ export component CheckBoxFace inherits Rectangle {
             visible: root.checked;
             width: parent.width;
             height: parent.height;
-            ink: Apple.on-accent;
+            ink: root.enabled ? Apple.on-control-accent : Apple.disabled-label;
         }
     }
 

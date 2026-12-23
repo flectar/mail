@@ -1983,7 +1983,7 @@ export component MailListPane inherits FocusScope {
                                                         Text {
                                                             text: mail-data.message_count;
                                                             color: MailListMetrics.accent-selection && !root.compact && mail-data.selected && !mail-data.checked
-                                                                ? MailListMetrics.selected-ink : root.accent;
+                                                                ? MailListMetrics.selected-ink : AppTheme.accent-text;
                                                             font-size: TypeScale.caption;
                                                             font-weight: 700;
                                                             vertical-alignment: center;
@@ -2023,7 +2023,7 @@ export component MailListPane inherits FocusScope {
                                                     text: mail-data.subject == "" ? @tr("(No subject)") : mail-data.subject;
                                                     color: MailListMetrics.accent-selection && !root.compact && mail-data.selected && !mail-data.checked
                                                         ? MailListMetrics.selected-ink
-                                                        : MailListMetrics.unread-subject-in-accent && mail-data.unread ? root.accent : root.body-text;
+                                                        : MailListMetrics.unread-subject-in-accent && mail-data.unread ? AppTheme.accent-text : root.body-text;
                                                     font-size: TypeScale.body;
                                                     font-weight: mail-data.unread ? MailListMetrics.unread-subject-weight : 400;
                                                     overflow: elide;
@@ -2131,7 +2131,7 @@ export component MailListPane inherits FocusScope {
                                                                     Text {
                                                                         text: @tr("No reply");
                                                                         color: MailListMetrics.accent-selection && !root.compact && mail-data.selected && !mail-data.checked
-                                                                            ? MailListMetrics.selected-ink : root.accent;
+                                                                            ? MailListMetrics.selected-ink : AppTheme.accent-text;
                                                                         font-size: TypeScale.caption;
                                                                         font-weight: 700;
                                                                         vertical-alignment: center;
@@ -2164,7 +2164,7 @@ export component MailListPane inherits FocusScope {
                                                                 focus-color: MailListMetrics.accent-selection && !root.compact && mail-data.selected && !mail-data.checked
                                                                     ? MailListMetrics.selected-ink : root.accent;
                                                                 copied-color: MailListMetrics.accent-selection && !root.compact && mail-data.selected && !mail-data.checked
-                                                                    ? MailListMetrics.selected-ink : root.accent;
+                                                                    ? MailListMetrics.selected-ink : AppTheme.accent-text;
                                                                 idle-background: MailListMetrics.accent-selection && !root.compact && mail-data.selected && !mail-data.checked
                                                                     ? MailListMetrics.selected-chip-fill : MailListMetrics.chip-fill;
                                                                 activated(pointer) => {
