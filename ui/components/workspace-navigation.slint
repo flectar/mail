@@ -162,6 +162,9 @@ component CompactProductNavItem inherits CompactNavItemFace {
     callback clicked;
 
     hovered: nav-hit.has-hover;
+    pressed: nav-hit.pressed;
+    press-x: nav-hit.pressed-x;
+    press-y: nav-hit.pressed-y;
 
     // Make the complete navigation item interactive, including the space
     // around its indicator and label.

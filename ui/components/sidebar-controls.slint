@@ -223,6 +223,9 @@ export component SidebarItem inherits SidebarRowSurface {
     idle-background: root.sidebar-background;
     active-background: root.selection-background;
     hovered: row-hit.has-hover || mail-drop-target.opening;
+    pressed: row-hit.pressed;
+    press-x: row-hit.pressed-x;
+    press-y: row-hit.pressed-y;
     active: root.selected || mail-drop-target.targeted;
     face-border-width: mail-drop-target.targeted ? 2px : 0px;
     face-border-color: root.accent-color;
@@ -519,6 +522,9 @@ export component SidebarSectionHeader inherits SidebarRowSurface {
     height: root.folder-row-style || root.detail == "" ? root.row-height : 7px + max(20px, header-label.preferred-height) + header-detail.height;
     idle-background: root.sidebar-background;
     hovered: header-hit.has-hover || header-drop.opening;
+    pressed: header-hit.pressed;
+    press-x: header-hit.pressed-x;
+    press-y: header-hit.pressed-y;
 
     Image {
         x: SidebarMetrics.chevron-at-end

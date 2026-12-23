@@ -9,7 +9,7 @@ import { FocusVisibleScope } from "focus-visible-scope.slint";
 import { ScrollFade } from "scroll-fade.slint";
 import { Badge } from "badge.slint";
 import { ListScrollbar } from "hide-on-scroll.slint";
-import { Icons } from "../look.slint";
+import { Icons, PressSurface } from "../look.slint";
 
 export global CalendarAgendaStyle {
     public pure function color(index: int) -> color {
@@ -212,7 +212,10 @@ export component CalendarAgenda inherits Rectangle {
             vertical-scrollbar-policy: root.overlaid ? always-off : as-needed;
             mouse-drag-pan-enabled: root.compact;
             scrolled => { root.scrolled(); }
-            for slot-index in root.top-slots + root.rows.length + root.bottom-slots: agenda-row := Rectangle {
+            for slot-index in root.top-slots + root.rows.length + root.bottom-slots: agenda-row := PressSurface {
+                pressed: event-hit.pressed;
+                press-x: event-hit.pressed-x;
+                press-y: event-hit.pressed-y;
                 // The agenda's row in this slot. The slots of the room above
                 // and below hold an empty one.
                 property <CalendarAgendaRow> entry: root.rows[slot-index - root.top-slots];

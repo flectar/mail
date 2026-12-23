@@ -78,6 +78,8 @@ export component MenuButton inherits Rectangle {
         enabled: root.enabled;
         hovered: area.has-hover && root.enabled;
         pressed: area.pressed;
+        press-x: area.pressed-x;
+        press-y: area.pressed-y;
         focus-visible: keyboard.focus-visible;
         open: root.open;
     }

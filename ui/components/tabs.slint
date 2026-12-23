@@ -12,6 +12,8 @@ component TabTrigger inherits TabFace {
 
     hovered: touch.has-hover;
     pressed: touch.pressed;
+    press-x: touch.pressed-x;
+    press-y: touch.pressed-y;
     // A row keeps each label whole. A stacked tab takes the whole width and
     // wraps a label that is longer still.
     min-width: root.stacked ? 0px : root.content-width + 2 * root.padding-x;

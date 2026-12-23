@@ -24,7 +24,7 @@ import { TabsUi } from "tabs-ui.slint";
 import { DateTimeFields } from "date-time-fields.slint";
 import { HideOnScroll, SlidingBars } from "hide-on-scroll.slint";
 import { PullToRefresh } from "pull-to-refresh.slint";
-import { Icons } from "../look.slint";
+import { Icons, PressSurface } from "../look.slint";
 
 // "+N more" under a day's lanes of bars. It lists all the day's events.
 component DayMoreButton inherits Rectangle {
@@ -352,6 +352,9 @@ export component FunctionalCalendarSidebar inherits CollapsibleWorkspaceSidebar 
                     y: parent.row-y;
                     width: parent.width;
                     hovered: calendar-hit.has-hover;
+                    pressed: calendar-hit.pressed;
+                    press-x: calendar-hit.pressed-x;
+                    press-y: calendar-hit.pressed-y;
                     calendar-hit := TouchArea {
                         accessible-role: button;
                         accessible-label: @tr("View details for {}", calendar.name != "" ? calendar.name : @tr("Calendar"));
@@ -1362,7 +1365,10 @@ export component FunctionalCalendarView inherits Rectangle {
                     height: parent.height - 54px;
                     content-width: self.visible-width;
                     horizontal-scrollbar-policy: always-off;
-                    for event in root.day-list-events : Rectangle {
+                    for event in root.day-list-events : PressSurface {
+                        pressed: day-list-hit.pressed;
+                        press-x: day-list-hit.pressed-x;
+                        press-y: day-list-hit.pressed-y;
                         width: day-list-view.visible-width;
                         height: max(56px, day-list-detail.y + day-list-detail.height + 8px);
                         border-radius: LayoutMetrics.small-radius;

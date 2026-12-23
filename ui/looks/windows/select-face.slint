@@ -14,6 +14,9 @@ export component SelectFace inherits Rectangle {
     in property <bool> enabled;
     in property <bool> hovered;
     in property <bool> pressed;
+    // Where the pointer last went down.
+    in property <length> press-x;
+    in property <length> press-y;
     in property <bool> focus-visible;
     in property <bool> open;
 
@@ -76,6 +79,9 @@ export component SelectOptionFace inherits Rectangle {
     in property <bool> current;
     in property <bool> highlighted;
     in property <bool> pressed;
+    // Where the pointer last went down.
+    in property <length> press-x;
+    in property <length> press-y;
 
     // SubtleFillColorTertiary over the flyout, under a row that is pressed.
     private property <color> pressed-fill: AppTheme.dark ? #343434 : #f3f3f3;

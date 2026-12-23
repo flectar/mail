@@ -1,6 +1,7 @@
 import { LayoutMetrics } from "../../design-system.slint";
 import { TypeScale } from "../../typography.slint";
 import { M3 } from "m3.slint";
+import { Ripple } from "ripple.slint";
 
 // What a Select's field looks like in the Material look
 // (docs/design-system.md, Looks): Material 3's exposed dropdown menu, the
@@ -14,6 +15,9 @@ export component SelectFace inherits Rectangle {
     in property <bool> enabled;
     in property <bool> hovered;
     in property <bool> pressed;
+    // Where the pointer last went down.
+    in property <length> press-x;
+    in property <length> press-y;
     in property <bool> focus-visible;
     in property <bool> open;
 
@@ -34,6 +38,14 @@ export component SelectFace inherits Rectangle {
         border-color: root.open || root.focus-visible ? M3.primary
             : !root.enabled ? M3.on-surface.with-alpha(0.32)
             : root.hovered || root.pressed ? M3.on-surface : M3.outline;
+
+        Ripple {
+            border-radius: parent.border-radius;
+            ink: M3.on-surface;
+            pressed: root.pressed;
+            press-x: root.press-x;
+            press-y: root.press-y;
+        }
     }
 
     HorizontalLayout {
@@ -89,12 +101,23 @@ export component SelectOptionFace inherits Rectangle {
     in property <bool> current;
     in property <bool> highlighted;
     in property <bool> pressed;
+    // Where the pointer last went down.
+    in property <length> press-x;
+    in property <length> press-y;
 
     private property <color> content: root.current ? M3.on-secondary-container : M3.on-surface;
 
-    border-radius: M3.corner-extra-small;
-    background: root.current ? M3.with-layer(M3.secondary-container, root.content, root.highlighted, root.pressed)
-        : M3.layer(root.content, root.highlighted, root.pressed);
+    border-radius: root.current ? M3.corner-medium : M3.corner-extra-small;
+    background: root.current ? M3.with-layer(M3.tertiary-container, root.content, root.highlighted, false)
+        : M3.layer(root.content, root.highlighted, false);
+
+    Ripple {
+        border-radius: root.border-radius;
+        ink: root.content;
+        pressed: root.pressed;
+        press-x: root.press-x;
+        press-y: root.press-y;
+    }
 
     Text {
         x: 12px;

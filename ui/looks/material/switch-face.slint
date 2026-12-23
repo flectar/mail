@@ -1,5 +1,6 @@
 import { MotionSettings } from "../../design-system.slint";
 import { M3 } from "m3.slint";
+import { Ripple } from "ripple.slint";
 
 // What a Switch looks like in the Material look (docs/design-system.md,
 // Looks): Material 3's switch (SwitchTokens). Off, an outlined track with a
@@ -11,14 +12,16 @@ export component SwitchFace inherits Rectangle {
     in property <bool> enabled;
     in property <bool> hovered;
     in property <bool> pressed;
+    // Where the pointer last went down.
+    in property <length> press-x;
+    in property <length> press-y;
     in property <bool> focus-visible;
 
     // The size of a switch in this look: TrackWidth and TrackHeight.
     out property <length> natural-width: 52px;
     out property <length> natural-height: 32px;
 
-    private property <bool> held: root.pressed || root.focus-visible;
-    private property <bool> stirred: root.hovered || root.held;
+    private property <bool> stirred: root.hovered || root.pressed || root.focus-visible;
 
     // SelectedTrackColor, and UnselectedTrackColor inside
     // UnselectedTrackOutlineColor; at DisabledTrackOpacity while disabled.
@@ -36,7 +39,17 @@ export component SwitchFace inherits Rectangle {
         height: 40px;
         border-radius: self.height / 2;
         background: !root.enabled ? transparent
-            : M3.layer(root.checked ? M3.primary : M3.on-surface, root.hovered, root.held);
+            : M3.layer(root.checked ? M3.primary : M3.on-surface, root.hovered, root.focus-visible);
+
+        Ripple {
+            border-radius: parent.border-radius;
+            ink: root.checked ? M3.primary : M3.on-surface;
+            pressed: root.pressed;
+            press-x: root.press-x;
+            press-y: root.press-y;
+            from-middle: true;
+            reach: 20px;
+        }
     }
 
     handle := Rectangle {

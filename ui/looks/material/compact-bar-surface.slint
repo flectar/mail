@@ -1,0 +1,48 @@
+import { MotionSettings } from "../../design-system.slint";
+import { M3 } from "m3.slint";
+
+// What the bars over the list that shows stand on now, for the strip above
+// them. Each view with such a list tells its own bars, and only one shows.
+global CompactBars {
+    in-out property <brush> ground;
+}
+
+// What the bars at the top of a phone's list stand on in the Material look
+// (docs/design-system.md, Looks): Material 3's top app bar, which turns from
+// the list's color to a container's once the list is under it (AppBarTokens),
+// with no line either way.
+export component CompactBarSurface inherits Rectangle {
+    // The color the view gives the bars.
+    in property <brush> fill;
+    // The list has gone up under them.
+    in property <bool> over-content;
+
+    init => { root.tell-the-strip(); }
+    changed background => { root.tell-the-strip(); }
+
+    // A message's heading has no color of its own. The list lives on beside
+    // it, and the strip follows that list again on the way back.
+    function tell-the-strip() {
+        if root.fill != transparent { CompactBars.ground = root.background; }
+    }
+
+    // OnScrollContainerColor.
+    background: root.over-content ? M3.surface-container : root.fill;
+    // The standard scheme's effects spring (StandardMotionTokens: stiffness
+    // 1600, damping 1).
+    animate background { duration: 157ms; easing: spring(0); enabled: MotionSettings.enabled; }
+
+    @children
+}
+
+// The strip behind the system's status bar, and beside a page that the system
+// keeps off the screen's sides. It goes on with the page's own color, and an app
+// bar reaches up under the status bar, so above one the strip turns with it.
+export component CompactBarStrip inherits Rectangle {
+    // The color at the head of the page that shows.
+    in property <color> fill;
+    // A list with bars of its own shows right below.
+    in property <bool> above-bars;
+
+    background: root.above-bars ? CompactBars.ground : root.fill;
+}

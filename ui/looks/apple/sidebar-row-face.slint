@@ -10,6 +10,10 @@ export component SidebarRowFace inherits Rectangle {
     in property <color> fill;
     // The state.
     in property <bool> hovered;
+    in property <bool> pressed;
+    // Where the pointer last went down.
+    in property <length> press-x;
+    in property <length> press-y;
     in property <bool> active;
     // The chosen row is the accent's, under white text: a page of Settings.
     in property <bool> on-accent;

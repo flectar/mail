@@ -14,6 +14,9 @@ export component SelectFace inherits Rectangle {
     in property <bool> enabled;
     in property <bool> hovered;
     in property <bool> pressed;
+    // Where the pointer last went down.
+    in property <length> press-x;
+    in property <length> press-y;
     in property <bool> focus-visible;
     in property <bool> open;
 
@@ -72,6 +75,9 @@ export component SelectOptionFace inherits Rectangle {
     in property <bool> current;
     in property <bool> highlighted;
     in property <bool> pressed;
+    // Where the pointer last went down.
+    in property <length> press-x;
+    in property <length> press-y;
 
     private property <bool> lit: root.highlighted || root.pressed;
     private property <color> ink: root.lit ? Apple.on-accent : AppTheme.heading;

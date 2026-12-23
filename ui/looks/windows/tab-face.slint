@@ -19,6 +19,9 @@ export component TabFace inherits Rectangle {
     in property <bool> touch;
     in property <bool> hovered;
     in property <bool> pressed;
+    // Where the pointer last went down.
+    in property <length> press-x;
+    in property <length> press-y;
     in property <bool> focus-visible;
 
     // The size of the whole label.

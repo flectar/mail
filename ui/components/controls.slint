@@ -128,6 +128,8 @@ export component Switch inherits Rectangle {
         enabled: root.enabled;
         hovered: switch-touch.has-hover;
         pressed: switch-touch.pressed;
+        press-x: switch-touch.pressed-x;
+        press-y: switch-touch.pressed-y;
         focus-visible: switch-focus.focus-visible;
     }
 
@@ -225,6 +227,8 @@ export component SelectionCheckBox inherits FocusVisibleScope {
         enabled: root.enabled;
         hovered: touch.has-hover;
         pressed: touch.pressed;
+        press-x: touch.pressed-x;
+        press-y: touch.pressed-y;
         focus-visible: root.focus-visible;
     }
 
@@ -284,6 +288,8 @@ export component CheckBox inherits FocusVisibleScope {
         enabled: root.enabled;
         hovered: touch.has-hover;
         pressed: touch.pressed;
+        press-x: touch.pressed-x;
+        press-y: touch.pressed-y;
         focus-visible: root.focus-visible;
     }
 
@@ -314,6 +320,8 @@ export component RadioButton inherits Rectangle {
         checked: root.checked;
         hovered: touch.has-hover;
         pressed: touch.pressed;
+        press-x: touch.pressed-x;
+        press-y: touch.pressed-y;
     }
 
     touch := TouchArea {
@@ -427,6 +435,8 @@ export component IconButton inherits Rectangle {
         enabled: root.interactive;
         hovered: hit-area.has-hover;
         pressed: hit-area.pressed;
+        press-x: hit-area.pressed-x;
+        press-y: hit-area.pressed-y;
         focus-visible: keyboard.focus-visible;
         shadow-blur: root.face-shadow-blur;
         shadow-offset-y: root.face-shadow-offset-y;
@@ -533,6 +543,8 @@ export component LineEdit inherits Rectangle {
     // A search field: a soft fill with no edge at rest, which turns into a
     // form field while it has the focus (docs/design-system.md).
     in property <bool> filled: false;
+    // A search field in a bar that a list has gone up under.
+    in property <bool> over-content: false;
     // A search field's clear button: while there is text, a button at the
     // end, before the trailing content, empties the field, and so does
     // Escape. An empty field passes Escape on, so a dialog still closes on
@@ -594,6 +606,7 @@ export component LineEdit inherits Rectangle {
         border-radius: root.border-radius;
         outlined: root.outlined;
         filled: root.filled;
+        over-content: root.over-content;
         fill: AppTheme.input-bg;
         invalid: root.invalid;
         enabled: root.enabled;
@@ -875,6 +888,8 @@ export component TextLink inherits Rectangle {
         text: root.text;
         hovered: link-area.has-hover;
         pressed: link-area.pressed;
+        press-x: link-area.pressed-x;
+        press-y: link-area.pressed-y;
         focus-visible: keyboard.focus-visible;
     }
 

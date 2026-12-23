@@ -29,6 +29,9 @@ export component IconButtonFace inherits Rectangle {
     in property <bool> enabled;
     in property <bool> hovered;
     in property <bool> pressed;
+    // Where the pointer last went down.
+    in property <length> press-x;
+    in property <length> press-y;
     in property <bool> focus-visible;
     // A floating button lifts off the page with a shadow under its face.
     in property <length> shadow-blur;

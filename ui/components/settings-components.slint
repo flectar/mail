@@ -9,7 +9,7 @@ import { FocusVisibleScope } from "focus-visible-scope.slint";
 import { TypeScale } from "../typography.slint";
 import { SidebarRowSurface, SidebarStyle } from "sidebar-row.slint";
 import { KbdShortcut, KeyboardKeys } from "kbd.slint";
-import { CardSurface, Icons } from "../look.slint";
+import { CardSurface, Icons, PressSurface } from "../look.slint";
 import { SettingsSwitch } from "../look-parts.slint";
 import { Shortcut, Shortcuts } from "../shortcuts.slint";
 
@@ -31,6 +31,9 @@ export component SettingsNavItem inherits SidebarRowSurface {
     height: root.touch ? LayoutMetrics.touch-target : SidebarStyle.row-height;
     active-background: root.accent-soft;
     hovered: nav-hit.has-hover;
+    pressed: nav-hit.pressed;
+    press-x: nav-hit.pressed-x;
+    press-y: nav-hit.pressed-y;
     active: root.selected;
     on-accent: SettingsMetrics.accent-selection;
 
@@ -616,7 +619,7 @@ component ShortcutKeyLines inherits VerticalLayout {
 
 // An action with its keys. Choosing the row opens the editor that changes
 // them; a row whose keys differ from the defaults offers to put them back.
-export component ShortcutRow inherits Rectangle {
+export component ShortcutRow inherits PressSurface {
     in property <string> action;
     // Phones get rows and buttons as tall as a fingertip.
     in property <bool> compact;
@@ -665,6 +668,9 @@ export component ShortcutRow inherits Rectangle {
 
     height: max(root.compact ? LayoutMetrics.touch-target : 40px, layout.preferred-height);
     border-radius: LayoutMetrics.small-radius;
+    pressed: row-hit.pressed;
+    press-x: row-hit.pressed-x;
+    press-y: row-hit.pressed-y;
     background: row-hit.has-hover ? root.hover-background : transparent;
     border-width: keyboard.focus-visible ? 2px : 0px;
     border-color: root.accent;

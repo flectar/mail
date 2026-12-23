@@ -1,5 +1,6 @@
 import { ScrollView } from "../scroll-view.slint";
 import { MotionSettings } from "../design-system.slint";
+import { CompactBarSurface } from "../look.slint";
 
 // Shared by the reader's heading and the phone's bars. They slide out of the
 // way while the user scrolls their content down and come back as soon as the
@@ -130,10 +131,11 @@ export component SlidingBars inherits Flickable {
     content-height: self.height;
     interactive: false;
 
-    Rectangle {
+    CompactBarSurface {
         y: root.bars-cover - root.height;
         height: root.height;
-        background: root.background;
+        fill: root.background;
+        over-content: root.over-content;
         opacity: root.bars-opacity;
         @children
     }

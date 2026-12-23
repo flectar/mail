@@ -88,6 +88,8 @@ export component Button inherits Rectangle {
         enabled: root.enabled;
         hovered: button-area.has-hover && root.enabled;
         pressed: button-area.pressed;
+        press-x: button-area.pressed-x;
+        press-y: button-area.pressed-y;
         focus-visible: root.focus-shown;
     }
 

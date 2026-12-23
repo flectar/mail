@@ -4,7 +4,7 @@ import { ScrollFade } from "../components/scroll-fade.slint";
 import { HorizontalBox, VerticalBox } from "std-widgets.slint";
 import { ListView, ScrollView } from "../scroll-view.slint";
 import { Select } from "../components/select.slint";
-import { AppTheme, ControlMetrics, LayoutMetrics, MailIconPalette, MailListMetrics, MotionSettings, ServiceIconPalette, SettingsIconPalette, SidebarMetrics, TabStripMetrics, ToolbarMetrics } from "../design-system.slint";
+import { AppTheme, ControlMetrics, LayoutMetrics, MailIconPalette, MailListMetrics, MotionSettings, RailMetrics, ServiceIconPalette, SettingsIconPalette, SidebarMetrics, TabStripMetrics, ToolbarMetrics } from "../design-system.slint";
 import { TypeScale } from "../typography.slint";
 import { Button } from "../components/button.slint";
 import { DetailEmptyState } from "../components/detail-empty-state.slint";
@@ -19,7 +19,7 @@ import { CheckBox, FloatingActionButton, LineEdit, ToolbarIconButton } from "../
 import { WindowChrome, WindowDragArea } from "../window-chrome.slint";
 import { HideOnScroll, ListScrollbar, SlidingBars } from "../components/hide-on-scroll.slint";
 import { PullRefresh, PullToRefresh } from "../components/pull-to-refresh.slint";
-import { Icons } from "../look.slint";
+import { Icons, PressSurface } from "../look.slint";
 import { FileDay, FileWords } from "../file-words.slint";
 
 export struct FileRow {
@@ -629,7 +629,10 @@ export component FilesView inherits Rectangle {
                     for row[index] in FilesUi.rows : Rectangle {
                         height: (index == 0 ? root.bars-room : 0px) + file-row.height
                             + (index == FilesUi.rows.length - 1 ? root.list-bottom-room : 0px);
-                    file-row := Rectangle {
+                    file-row := PressSurface {
+                        pressed: hit.pressed;
+                        press-x: hit.pressed-x;
+                        press-y: hit.pressed-y;
                         y: index == 0 ? root.bars-room : 0px;
                         x: LayoutMetrics.list-row-inset; width: max(0px, file-list.visible-width - 2 * LayoutMetrics.list-row-inset); height: 82px; border-radius: LayoutMetrics.small-radius; background: FilesUi.selected == index ? AppTheme.accent-soft : hit.has-hover ? (TabStripMetrics.layered ? AppTheme.muted-control-bg : AppTheme.sidebar-tint) : transparent;
                         HorizontalBox {
@@ -684,8 +687,9 @@ export component FilesView inherits Rectangle {
                 // From below the bars and above the status line.
                 ScrollFade {
                     x: file-list.x; y: file-list.y + root.list-top-cover; width: file-list.visible-width;
-                    // No fade to a color where a look's own layer shows in the list.
-                    height: TabStripMetrics.layered ? 0px : max(0px, file-list.visible-height - root.list-top-cover - root.list-bottom-cover);
+                    height: max(0px, file-list.visible-height - root.list-top-cover - root.list-bottom-cover);
+                    under-controls: RailMetrics.compact-bar-floats && root.compact;
+                    pane-width: parent.width;
                     surface-color: AppTheme.surface; content-y: file-list.content-y;
                     content-height: file-list.content-height; visible-height: file-list.visible-height;
                 }

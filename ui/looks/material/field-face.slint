@@ -4,7 +4,8 @@ import { M3 } from "m3.slint";
 // Looks): Material 3's outlined text field, a 1 px outline with extra small
 // corners that turns into 3 px of the primary color while the field has the
 // focus (OutlinedTextFieldTokens). A search field is a search bar, a filled
-// pill (SearchBarTokens). LineEdit, TextEdit and AddressField put their text,
+// pill (SearchBarTokens), a tone deeper in an app bar over a list
+// (AppBarTokens). LineEdit, TextEdit and AddressField put their text,
 // placeholder and buttons on it.
 export component FieldFace inherits Rectangle {
     // The variant. Outlined like a form field; or `filled`, a search bar; or
@@ -46,7 +47,7 @@ export component FieldFace inherits Rectangle {
         // ContainerShape: CornerExtraSmall, and a search bar's CornerFull.
         border-radius: root.search ? self.height / 2 : M3.corner-extra-small;
         background: root.flat ? transparent
-            : root.search ? M3.surface-container-high
+            : root.search ? (root.over-content ? M3.surface-container-highest : M3.surface-container-high)
             : root.outlined ? root.fill : transparent;
         // OutlineWidth and FocusOutlineWidth.
         border-width: !root.edged ? 0px : root.focused ? 3px : 1px;

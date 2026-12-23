@@ -38,7 +38,7 @@ import { WholeListUi } from "../whole-list.slint";
 import { MovePickerUi } from "../dialogs/move-dialog.slint";
 import { SnoozeUi } from "../dialogs/when-dialog.slint";
 import { PopupMenu } from "../components/popup-menu.slint";
-import { Icons, ListRowSurface } from "../look.slint";
+import { Icons, ListRowSurface, PressSurface } from "../look.slint";
 import { ListHeadSlot } from "../look-parts.slint";
 
 // A chip on a message-list row that acts on what it shows instead of
@@ -217,7 +217,7 @@ component MailListAttachmentChip inherits MailListChip {
     }
 }
 
-component MailGroupHeader inherits Rectangle {
+component MailGroupHeader inherits PressSurface {
     in property <string> title;
     in property <string> group-key;
     in property <int> message-count;
@@ -231,6 +231,9 @@ component MailGroupHeader inherits Rectangle {
     callback toggled(string);
 
     forward-focus: header-keyboard;
+    pressed: header-hit.pressed;
+    press-x: header-hit.pressed-x;
+    press-y: header-hit.pressed-y;
     background: header-hit.has-hover ? root.hover-color : root.surface;
     border-width: header-keyboard.focus-visible ? 2px : 0px;
     border-color: root.focus-color;
@@ -2491,10 +2494,10 @@ export component MailListPane inherits FocusScope {
                             x: mail-list-scroll.x;
                             y: mail-list-scroll.y + root.list-top-cover;
                             width: mail-list-scroll.visible-width;
-                            // No fade to a color where a look's own layer shows in the list.
-                            height: TabStripMetrics.layered ? 0px
-                                : RailMetrics.compact-bar-floats ? max(0px, mail-list-scroll.visible-height - root.list-top-cover)
+                            height: RailMetrics.compact-bar-floats ? max(0px, mail-list-scroll.visible-height - root.list-top-cover)
                                 : max(0px, mail-list-scroll.visible-height - root.list-top-cover - root.navigation-cover);
+                            under-controls: RailMetrics.compact-bar-floats && root.compact;
+                            pane-width: parent.width;
                             surface-color: root.surface;
                             content-y: mail-list-scroll.content-y;
                             content-height: mail-list-scroll.content-height;
