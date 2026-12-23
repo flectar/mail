@@ -304,6 +304,11 @@ fn mail_whose_account_shows_no_inbox_stays_as_the_rest_goes_there() {
     shared.id += 1;
     shared.account_id = 2;
     state.messages.push(shared);
+    state.connected_accounts = vec![Account {
+        shared: true,
+        mail_protocol: MailProtocol::Jmap,
+        ..account_removal_tests::account(2)
+    }];
     let (own, shared) = (state.messages[0].id, state.messages[1].id);
     let drop = |state: &InboxState, id| {
         let payload = dragged_mail(state, id, 1);
@@ -324,4 +329,14 @@ fn mail_whose_account_shows_no_inbox_stays_as_the_rest_goes_there() {
             (shared, mail_work::Operation::Drop(stays)),
         ])
     );
+
+    // Mail kept on this device has no Inbox either, and the core would call
+    // that an error, so a selection with some isn't dropped there.
+    state.connected_accounts.clear();
+    state.local_mail = Some(flectar_mail_core::models::LocalMail {
+        account_id: 2,
+        messages: 1,
+        bytes: 1,
+    });
+    assert!(drop(&state, own).is_err());
 }

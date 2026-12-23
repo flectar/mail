@@ -13,7 +13,7 @@ impl Platform for Headless {
     }
 }
 
-fn account(id: i64) -> Account {
+pub(super) fn account(id: i64) -> Account {
     Account {
         id,
         email: format!("account-{id}@example.test"),

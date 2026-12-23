@@ -1155,8 +1155,17 @@ fn resolve_mail_move(
             match standard_mailbox_folder(state, message.account_id, StandardMailbox::Inbox) {
                 Some(id) => folder(id),
                 // Mail of a shared mailbox that shows no Inbox stays as the
-                // rest of a selection goes.
-                None => MailDropDestination::Action("unarchive"),
+                // rest of a selection goes. The core refuses any other mail
+                // without one, such as mail kept on this device.
+                None if state.connected_accounts.iter().any(|account| {
+                    account.id == message.account_id
+                        && account.shared
+                        && account.mail_protocol == MailProtocol::Jmap
+                }) =>
+                {
+                    MailDropDestination::Action("unarchive")
+                }
+                None => return Err("this account has no inbox destination".to_owned()),
             }
         }
         Scope::Unified(
