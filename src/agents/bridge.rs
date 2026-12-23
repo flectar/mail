@@ -144,6 +144,8 @@ async fn forward(data_dir: &std::path::Path, request: &Request) -> Response {
 
 #[cfg(test)]
 mod tests {
+    mod rules;
+
     use super::*;
     use serde_json::{Value, json};
     use std::time::Duration;

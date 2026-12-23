@@ -2019,8 +2019,8 @@ stays off until you turn it on. The agent's app starts `flectar-mail mcp`, which
 Flectar Mail while it runs, so mail still syncs in one place.
 
 Agents can list your accounts, folders and labels, list and search messages,
-read messages and conversations as plain text, search contacts and list
-calendar events, and nothing more unless you allow it. You choose which
+read messages and conversations as plain text, list your rules, search contacts
+and list calendar events, and nothing more unless you allow it. You choose which
 accounts they can read, mail imported to this device among them, and for each
 account which folders. Spam and Trash stay out until you add them, since junk
 mail is where hostile instructions are most likely to hide. A message stays
@@ -2077,6 +2077,24 @@ With Ask to send on, an agent can ask to send a draft. It opens in a window of
 its own, with a note naming the agent, and it's sent only if you send it. One
 draft opens at a time, and a message you're writing stays as it is.
 
+Agents can also list the [rules](#rules) that sort your new mail, in their
+order, with where each one runs and why, and count the Inbox messages that a
+rule matches. A rule for one account shows only when agents can read
+that account, and a rule for every account only when they can read them all. A
+rule that moves or copies mail to a folder they can't read stays out of the
+list.
+
+With Write rules on, an agent can write a new rule or a change to one of your
+rules. It opens in the rule editor in Settings, filled in, with a note naming
+the agent, and nothing is stored until you save it. Closing it without saving
+asks first, as does closing or quitting the app. If Settings is already open,
+the page you're on stays under the editor. While you have another rule or a
+dialog open, or are writing a message or an event, the rule doesn't open, and
+the agent is told to ask again. A rule you save works like any other, so it goes
+to the mail server only where you already let Flectar Mail put rules. Turning a
+rule on or off, deleting it, changing the order and running it on the Inbox stay
+with you, and agents don't see your own filters on the server.
+
 The page shows how to add Flectar Mail to Claude Desktop, Claude Code, VS Code,
 Cursor, Zed, LM Studio and Codex, with links that add it to VS Code and LM
 Studio, and the command any other app needs. Its activity log lists what each
@@ -2091,8 +2109,8 @@ while access is on. Only apps on the device can reach it, web pages can't use
 it, and the address changes each time Flectar Mail starts or access is turned
 on. Keep Flectar Mail open while an agent works, since the system pauses apps
 in the background. And since apps can't open each other's files there, agents
-can't save attachments or attach files, and they can't ask to send a draft
-either.
+can't save attachments or attach files, and they can't ask to send a draft or
+write rules either.
 
 What a message says comes from its sender. Agents are told to treat mail as
 data, and message text reaches them between markers that say so, but no agent

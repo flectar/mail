@@ -1301,6 +1301,22 @@ msgid "Asked to send a draft"
 msgstr ""
 
 #: ui/app.slint
+msgid "Listed rules"
+msgstr ""
+
+#: ui/app.slint
+msgid "Counted the mail a rule matches"
+msgstr ""
+
+#: ui/app.slint
+msgid "Wrote a rule for you to check"
+msgstr ""
+
+#: ui/app.slint
+msgid "Wrote a change to a rule for you to check"
+msgstr ""
+
+#: ui/app.slint
 msgid "{} wrote this rule. Check it, and save it only if it's right."
 msgstr ""
 
@@ -5842,8 +5858,8 @@ msgstr ""
 
 #: ui/components/agent-access-page.slint
 msgid ""
-"Agents can read the accounts and folders you choose, your contacts and your "
-"calendars, and nothing more unless you allow it below."
+"Agents can read the accounts and folders you choose, their rules, your "
+"contacts and your calendars, and nothing more unless you allow it below."
 msgstr ""
 
 #: ui/components/agent-access-page.slint
@@ -5939,6 +5955,16 @@ msgstr ""
 msgid ""
 "Agents can ask to send a draft. It opens for you to check, and only you can "
 "send it."
+msgstr ""
+
+#: ui/components/agent-access-page.slint
+msgid "Write rules"
+msgstr ""
+
+#: ui/components/agent-access-page.slint
+msgid ""
+"Agents can write new rules and changes to your rules. Each one opens for you "
+"to check, and it runs only after you save it."
 msgstr ""
 
 #: ui/components/agent-access-page.slint

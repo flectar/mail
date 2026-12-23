@@ -5123,6 +5123,9 @@ pub struct AgentAccess {
     pub can_label: bool,
     /// Send drafts, each one approved in the app first.
     pub can_send: bool,
+    /// Write rules and changes to rules, each one saved by the user in the
+    /// app first. Settings saved before this switch existed read it as off.
+    pub can_write_rules: bool,
 }
 
 impl AgentAccess {

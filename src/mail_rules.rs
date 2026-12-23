@@ -17,6 +17,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 mod choices;
 use choices::*;
+pub(crate) use choices::{FIELDS, ops};
 
 /// The rule being edited.
 #[derive(Default)]

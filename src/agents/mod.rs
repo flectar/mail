@@ -18,6 +18,7 @@ pub(crate) mod endpoint;
 #[cfg(any(http_agents, all(test, linux_desktop)))]
 mod http;
 pub(crate) mod protocol;
+mod rule_words;
 mod sandbox;
 pub(crate) mod server;
 mod settings;
@@ -330,6 +331,13 @@ static RULE_REVIEW_LISTENER: Mutex<Option<RuleReviewListener>> = Mutex::new(None
 pub(crate) fn on_rule_review(listener: impl Fn(RuleReview) + Send + 'static) {
     if let Ok(mut slot) = RULE_REVIEW_LISTENER.lock() {
         *slot = Some(Box::new(listener));
+    }
+}
+
+#[cfg(all(test, desktop))]
+fn forget_rule_reviews() {
+    if let Ok(mut slot) = RULE_REVIEW_LISTENER.lock() {
+        *slot = None;
     }
 }
 
