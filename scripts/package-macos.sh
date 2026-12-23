@@ -94,6 +94,19 @@ sed \
   -e "s/@VERSION@/$native_version/g" \
   "$project_dir/platform/macos/Info.plist.in" > "$app_dir/Contents/Info.plist"
 
+# The About panel of the app menu shows the bundle's numeric version, which
+# leaves out a prerelease and the commit. It shows Credits.html beneath it, so
+# that says the version as Settings → About does (build.rs), with the commit
+# from FLECTAR_MAIL_COMMIT or the checkout's HEAD.
+commit="${FLECTAR_MAIL_COMMIT:-$(git -C "$project_dir" rev-parse --short=8 HEAD 2>/dev/null || true)}"
+if [[ -n "$commit" ]]; then
+  full_version="$version ($commit)"
+else
+  full_version="$version"
+fi
+printf '<p style="font: 11px -apple-system; text-align: center">Version %s</p>\n' \
+  "$full_version" > "$app_dir/Contents/Resources/Credits.html"
+
 # Sign nested code before the containing app. These ad-hoc signatures are for
 # builds without Apple credentials; sign-macos-release.sh replaces them with
 # the Developer ID and notarizes the app when the credentials exist.

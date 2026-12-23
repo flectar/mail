@@ -1581,9 +1581,17 @@ for name in {ios_release.LICENSE_FILES!r}:
                 tool.chmod(0o755)
             environment = {**os.environ, "PATH": f"{tools}:{os.environ['PATH']}"}
             command = ["bash", "scripts/package-macos.sh", str(binary), str(root / "out"), "arm64"]
-            result = subprocess.run(command, cwd=root, env=environment, capture_output=True, text=True)
+            result = subprocess.run(
+                command, cwd=root, env={**environment, "FLECTAR_MAIL_COMMIT": "0123abcd"},
+                capture_output=True, text=True,
+            )
             self.assertEqual(result.returncode, 0, result.stderr)
             app = str(root / "out/Flectar Mail.app")
+            # The app menu's About panel shows the whole version and the commit.
+            self.assertIn(
+                "Version 0.1.0-beta.1 (0123abcd)",
+                (root / "out/Flectar Mail.app/Contents/Resources/Credits.html").read_text(),
+            )
             entitlements = str(root / "platform/macos/flectar-mail.entitlements")
             log = [json.loads(line) for line in calls.read_text().splitlines()]
             self.assertEqual(log, [
