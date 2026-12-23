@@ -485,6 +485,11 @@ enum Session {
     /// A JMAP session of the account's server, as its mail signs in. Boxed,
     /// as it is many times the size of the others.
     Jmap { client: Box<ConnectedClient> },
+    /// The Exchange Web Services of the account's mailbox, signed in as its
+    /// mail is. Boxed, as the JMAP session is.
+    Exchange {
+        client: Box<crate::exchange::Client>,
+    },
 }
 
 async fn sign_in(
@@ -540,6 +545,25 @@ async fn sign_in(
                     error => error,
                 })?;
             Ok(Session::Jmap {
+                client: Box::new(client),
+            })
+        }
+        CalendarConnectionKind::Exchange => {
+            let account_id = cfg.account_id;
+            let config = mail_db
+                .read(move |conn| repo::accounts::get_config(conn, account_id))
+                .await?
+                .filter(|config| config.mail_protocol == MailProtocol::Exchange)
+                .ok_or_else(|| {
+                    CoreError::Exchange("the account no longer reads its mail over Exchange".into())
+                })?;
+            let client = crate::sync::exchange::client_for(tokens, credentials, &config)
+                .await
+                .map_err(|error| match error {
+                    CoreError::Auth(_) => CoreError::NeedsReauth,
+                    error => error,
+                })?;
+            Ok(Session::Exchange {
                 client: Box::new(client),
             })
         }
@@ -857,7 +881,7 @@ impl Cycle<'_> {
             .iter()
             .filter_map(|(cfg, session, _)| match session {
                 Session::Graph { token } => Some((cfg.id, token.as_str())),
-                Session::Dav { .. } | Session::Jmap { .. } => None,
+                Session::Dav { .. } | Session::Jmap { .. } | Session::Exchange { .. } => None,
             })
             .collect();
         if !outlook.is_empty() {
@@ -942,7 +966,7 @@ impl Cycle<'_> {
                 super::discovery::scheduling(transport, &calendar.url, cfg.principal_url.as_deref())
                     .await
             }
-            Session::Graph { .. } => return,
+            Session::Graph { .. } | Session::Exchange { .. } => return,
         };
         match scheduling {
             Ok(scheduling) => {
@@ -1089,6 +1113,11 @@ impl Cycle<'_> {
                 )
                 .await
             }
+            // Its calendars only read for now, so answers go by mail (see
+            // `crate::AnswerRoute`).
+            Session::Exchange { .. } => Err(CoreError::Other(
+                "Exchange calendars can't take answers here yet".into(),
+            )),
             Session::Dav {
                 transport,
                 google_token: None,
@@ -1192,6 +1221,8 @@ impl Cycle<'_> {
                     return Ok(false);
                 }
             }
+            // Its calendars only read for now.
+            Session::Exchange { .. } => return Ok(false),
         }
         let outlook = matches!(session, Session::Graph { .. });
         self.db
@@ -1273,7 +1304,8 @@ impl Cycle<'_> {
                 google_token: Some(_),
                 ..
             }
-            | Session::Jmap { .. } => return Ok(false),
+            | Session::Jmap { .. }
+            | Session::Exchange { .. } => return Ok(false),
             Session::Dav {
                 transport,
                 google_token: None,
@@ -1378,6 +1410,9 @@ impl Cycle<'_> {
                     )
                     .await
                 }
+                Session::Exchange { .. } => Err(CoreError::Other(
+                    "the occurrence's calendar is read-only".into(),
+                )),
             }
         }
         .await;
@@ -1455,6 +1490,21 @@ impl Cycle<'_> {
                     .await?,
                 false,
             )),
+            Session::Exchange { client } => {
+                // Exchange keeps the user's answer to a meeting apart from
+                // its guest list, which names them by any of their
+                // addresses.
+                let account_id = cfg.account_id;
+                let own = self
+                    .mail_db
+                    .read(move |conn| repo::sender_identities::own_addresses(conn, account_id))
+                    .await?;
+                let me = crate::exchangecal::Me {
+                    email: self_email,
+                    own: &own,
+                };
+                crate::exchangecal::sync_connection(self.db, client, cfg, &me, refresh_list).await
+            }
         }
     }
 

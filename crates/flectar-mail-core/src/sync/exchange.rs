@@ -21,7 +21,7 @@
 
 mod push;
 
-use crate::accounts::credentials::{self, Slot};
+use crate::accounts::credentials::{self, CredentialStoreHandle, Slot};
 use crate::db::repo::{
     self,
     ews::{KeptMessage, PlacedFolder, Removed, SyncedFolder, TreeFolder},
@@ -187,6 +187,17 @@ pub(crate) async fn graph_mail(ctx: &SyncCtx, config: &AccountConfig) -> Result<
 
 /// A client of the web services of the Exchange account `config`.
 pub(crate) async fn connect(ctx: &SyncCtx, config: &AccountConfig) -> Result<Client> {
+    client_for(&ctx.tokens, &ctx.credentials, config).await
+}
+
+/// A client of the web services of the Exchange account `config`, which
+/// signs in as its mail does, for whatever else of the mailbox syncs too,
+/// such as its calendars.
+pub(crate) async fn client_for(
+    tokens: &TokenProvider,
+    store: &CredentialStoreHandle,
+    config: &AccountConfig,
+) -> Result<Client> {
     let endpoint = Endpoint {
         url: config.ews_url.clone(),
         trusted_certificate_pem: config.settings.connection.trusted_certificate_pem.clone(),
@@ -194,7 +205,7 @@ pub(crate) async fn connect(ctx: &SyncCtx, config: &AccountConfig) -> Result<Cli
     };
     if config.auth_kind == AuthKind::Oauth2 {
         let tokens = AccountTokens {
-            tokens: ctx.tokens.clone(),
+            tokens: tokens.clone(),
             account_id: config.id,
             provider: config.provider,
         };
@@ -205,8 +216,7 @@ pub(crate) async fn connect(ctx: &SyncCtx, config: &AccountConfig) -> Result<Cli
     if config.auth_kind == AuthKind::Device {
         return Client::with_device_sign_in(&endpoint, &config.username);
     }
-    let password =
-        credentials::load_async(ctx.credentials.clone(), config.id, Slot::Password).await?;
+    let password = credentials::load_async(store.clone(), config.id, Slot::Password).await?;
     // The user name is the address unless the account has one of its own.
     let user = match config.username.trim() {
         "" => config.email.trim(),
@@ -385,6 +395,11 @@ async fn actor(
                 set_state(&ctx, config.id, "idle").await;
                 ctx.bus.emit(CoreEvent::NetworkState { online: true });
                 finish_waiters(&mut waiters, Ok(()));
+                // The mailbox's calendars sync in the account's calendar
+                // task, which signs in as mail just did.
+                if config.mail_protocol == MailProtocol::Exchange && !config.is_shared_mailbox() {
+                    crate::exchangecal::keep(&ctx, &config).await;
+                }
                 // Folders checked that have more to read go on in the next
                 // pass, which comes at once while any folder has more.
                 folder_checks

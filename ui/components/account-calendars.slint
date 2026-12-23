@@ -47,7 +47,8 @@ component ConnectionActions inherits HorizontalLayout {
 // now, and why not. Phones give the explanation and the actions rows of
 // their own, so the name keeps its width. A CalDAV server syncing what the
 // account's JMAP server offers can hand its calendars over to it, and that
-// server's calendars open for the user to manage.
+// server's calendars open for the user to manage. An Exchange account's
+// calendars are those of its mailbox.
 component CalendarConnectionItem inherits Rectangle {
     in property <CalendarConnectionRow> connection;
     in property <bool> compact;
@@ -63,9 +64,12 @@ component CalendarConnectionItem inherits Rectangle {
     callback manage();
 
     private property <bool> provider: root.connection.kind == "google" || root.connection.kind == "microsoft";
-    // A JMAP account's server offers its calendars with its mail, so they
-    // can be paused but not edited or removed.
+    // A JMAP account's server offers its calendars with its mail, and an
+    // Exchange account's mailbox has them, so they can be paused but not
+    // edited or removed.
     private property <bool> jmap: root.connection.kind == "jmap";
+    private property <bool> exchange: root.connection.kind == "exchange";
+    private property <bool> with-mail: root.jmap || root.exchange;
     // A CalDAV server syncing one calendar is known by that calendar.
     private property <bool> named: root.connection.kind == "generic" && root.connection.calendar-count == 1 && root.connection.calendar-name != "";
     private property <string> title: root.connection.kind == "google" ? @tr("Google Calendar")
@@ -75,11 +79,12 @@ component CalendarConnectionItem inherits Rectangle {
     private property <string> count: @tr("One calendar" | "{n} calendars" % root.connection.calendar-count);
     private property <string> detail: root.provider ? root.count
         : root.jmap ? root.count + " · " + @tr("JMAP")
+        : root.exchange ? root.count + " · " + @tr("Exchange")
         : (root.named ? root.connection.host : root.count)
             + (root.connection.username != "" ? " · " + root.connection.username : "");
     private property <string> state: !root.connection.enabled ? @tr("Paused")
         : root.connection.error == "needs_reauth"
-            ? (root.provider || root.jmap ? @tr("Sign-in required") : @tr("The server did not accept the username or app password."))
+            ? (root.provider || root.with-mail ? @tr("Sign-in required") : @tr("The server did not accept the username or app password."))
         : root.connection.error == "offline" ? @tr("Offline · retrying automatically")
         : "";
     private property <color> state-color: root.connection.enabled && root.connection.error == "needs_reauth" ? AppTheme.destructive : root.description-color;
@@ -174,7 +179,7 @@ component CalendarConnectionItem inherits Rectangle {
                     text: @tr("Calendars");
                     clicked => { root.manage(); }
                 }
-                if !root.compact && !root.jmap : ConnectionActions {
+                if !root.compact && !root.with-mail : ConnectionActions {
                     provider: root.provider;
                     provider-actions-enabled: root.provider-actions-enabled;
                     edit => { root.edit(); }
@@ -213,7 +218,7 @@ component CalendarConnectionItem inherits Rectangle {
                 font-size: TypeScale.caption;
             }
         }
-        if root.compact && !root.jmap : HorizontalLayout {
+        if root.compact && !root.with-mail : HorizontalLayout {
             // The switch lines up with the texts, apart from the icons.
             padding-top: root.connection.switches-to-jmap ? 8px : 0px;
             padding-left: root.connection.switches-to-jmap ? root.text-inset : 0px;

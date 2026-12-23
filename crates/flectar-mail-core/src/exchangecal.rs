@@ -1,0 +1,1067 @@
+//! The calendars of Exchange accounts over Exchange Web Services (#809),
+//! read only for now. They are the calendar folders of the account's
+//! mailbox (see [`crate::exchange::calendar`]), each a calendar of the
+//! account's `exchange` connection, which signs in as its mail does.
+//!
+//! An event is stored as the iCalendar the app keeps every event as, made
+//! from its properties by way of JSCalendar, whose writer the calendars of
+//! JMAP accounts use too ([`crate::jscalendar::to_icalendar`]): a series
+//! is its master with the rule of its pattern, the occurrences deleted
+//! from it as excluded, and those changed on their own as overrides. Its
+//! href is the item's id, and its etag the item's change key, which
+//! changes with any of its occurrences.
+//!
+//! An event keeps the time zone it was made in, by its id or by the rules
+//! Exchange has of it (see [`crate::exchange::time_zone`]). A single event
+//! in a zone no id names is kept in UTC, which says when it is as well.
+
+use std::collections::{HashMap, HashSet};
+
+use chrono::{NaiveDateTime, NaiveTime};
+use jiff::tz::TimeZone;
+use rusqlite::Connection;
+use serde_json::{Map, Value, json};
+
+use crate::caldav::sync::Synced;
+use crate::calendar::{iana_wall, parse_ics_on};
+use crate::db::Db;
+use crate::db::repo;
+use crate::db::repo::caldav::ConnectionConfig;
+use crate::db::repo::sender_identities::OwnAddresses;
+use crate::error::{CoreError, Result};
+use crate::events::{CoreEvent, NewEventInfo};
+use crate::exchange::Client;
+use crate::exchange::calendar::{
+    CalendarItem, Change, Day, Days, End, Index, ItemType, Pattern, Recurrence, Response, Role,
+    Sensitivity,
+};
+use crate::exchange::mail::BATCH;
+use crate::exchange::time_zone;
+use crate::jscalendar::uuid5;
+use crate::models::{AccountConfig, Address, Calendar, CalendarConnectionKind, now_ms};
+use crate::sync::engine::SyncCtx;
+
+/// What Exchange answers for a sync state it no longer takes, which has
+/// the folder listed again, and for a folder or an item that is gone.
+const INVALID_SYNC_STATE: &str = "ErrorInvalidSyncStateData";
+const FOLDER_NOT_FOUND: &str = "ErrorFolderNotFound";
+const SYNC_FOLDER_NOT_FOUND: &str = "ErrorSyncFolderNotFound";
+const ITEM_NOT_FOUND: &str = "ErrorItemNotFound";
+/// What it answers for an item whose properties can't be read, which no
+/// retry changes.
+const UNREADABLE: [&str; 4] = [
+    "ErrorItemCorrupt",
+    "ErrorCorruptData",
+    "ErrorContentConversionFailed",
+    "ErrorInvalidPropertyRequest",
+];
+
+/// How many events one request reads the time zones of, each of about
+/// 2 KB.
+const ZONE_BATCH: usize = 100;
+
+/// The pages of changes one calendar reads at most in a cycle, of 512
+/// changes each.
+const MAX_PAGES: usize = 1_000;
+
+/// Who the user is in a meeting: the account's address, or one it sends
+/// from.
+pub(crate) struct Me<'a> {
+    pub(crate) email: &'a str,
+    pub(crate) own: &'a OwnAddresses,
+}
+
+impl Me<'_> {
+    fn is(&self, email: &str) -> bool {
+        let email = email.trim();
+        (!email.is_empty() && email.eq_ignore_ascii_case(self.email.trim()))
+            || self.own.contains(email)
+    }
+}
+
+/// One cycle of the account's Exchange connection: the mailbox's calendar
+/// folders when `refresh_list` asks for them or none are known yet, then
+/// the changes to each calendar that syncs. Also says whether the folders
+/// were listed.
+pub(crate) async fn sync_connection(
+    db: &Db,
+    client: &Client,
+    connection: &ConnectionConfig,
+    me: &Me<'_>,
+    refresh_list: bool,
+) -> Result<(Synced, bool)> {
+    let connection_id = connection.id;
+    let mut calendars = db
+        .read(move |conn| repo::caldav::connection_calendars(conn, connection_id))
+        .await?;
+    let mut synced = Synced::default();
+    let listing = refresh_list || calendars.is_empty();
+    if listing {
+        let mut folders = client.calendar_folders().await.map_err(signed_out)?;
+        // The mailbox's own Calendar first, as Outlook shows it.
+        folders.sort_by_key(|folder| !folder.default);
+        let listed = connection.clone();
+        let before = shown(&calendars);
+        calendars = db
+            .write(move |conn| {
+                let tx = conn.transaction()?;
+                // An empty answer is never a reason to forget every
+                // calendar.
+                if !folders.is_empty() {
+                    for folder in &folders {
+                        repo::caldav::upsert_calendar(
+                            &tx,
+                            &listed,
+                            &folder.id,
+                            Some(&folder.name),
+                            None,
+                            true,
+                        )?;
+                    }
+                    let ids: HashSet<String> =
+                        folders.iter().map(|folder| folder.id.clone()).collect();
+                    repo::caldav::retain_calendars(&tx, listed.id, &ids)?;
+                }
+                let calendars = repo::caldav::connection_calendars(&tx, listed.id)?;
+                tx.commit()?;
+                Ok(calendars)
+            })
+            .await?;
+        synced.changed |= shown(&calendars) != before;
+    }
+    for calendar in calendars.into_iter().filter(|calendar| calendar.enabled) {
+        match sync_calendar(db, client, &calendar, me).await {
+            Ok((changed, fresh)) => {
+                synced.changed |= changed;
+                synced.add_new_events(fresh);
+            }
+            // The other calendars share the sign-in, and how much the server
+            // takes from the mailbox before it asks to wait.
+            Err(
+                error @ (CoreError::NeedsReauth
+                | CoreError::Offline
+                | CoreError::Auth(_)
+                | CoreError::RateLimited { .. }),
+            ) => return Err(signed_out(error)),
+            Err(error) => {
+                tracing::warn!("Exchange calendar {} sync failed: {error}", calendar.id);
+                let name = calendar.display_name.unwrap_or(calendar.url);
+                synced
+                    .calendar_error
+                    .get_or_insert(format!("{name}: {error}"));
+            }
+        }
+    }
+    Ok((synced, listing))
+}
+
+/// What the list of calendars shows of each.
+fn shown(calendars: &[Calendar]) -> Vec<(i64, Option<String>)> {
+    calendars
+        .iter()
+        .map(|calendar| (calendar.id, calendar.display_name.clone()))
+        .collect()
+}
+
+/// A sign-in the server turned down waits for the user, as the account's
+/// mail does.
+fn signed_out(error: CoreError) -> CoreError {
+    match error {
+        CoreError::Auth(_) => CoreError::NeedsReauth,
+        error => error,
+    }
+}
+
+/// An event read to be stored.
+struct Fetched {
+    href: String,
+    etag: String,
+    ics: String,
+}
+
+/// One calendar's changes since its last sync, or all its events at first
+/// and when Exchange no longer takes the state it was at. Whether anything
+/// changed here, and the events new since the last sync.
+async fn sync_calendar(
+    db: &Db,
+    client: &Client,
+    calendar: &Calendar,
+    me: &Me<'_>,
+) -> Result<(bool, Vec<NewEventInfo>)> {
+    let (account_id, calendar_id) = (calendar.account_id, calendar.id);
+    let (mut state, mut etags) = db
+        .read(move |conn| {
+            let (_, state) = repo::caldav::sync_state(conn, calendar_id)?;
+            let etags: HashMap<String, Option<String>> =
+                repo::calendar::hrefs_for_calendar(conn, calendar_id)?
+                    .into_iter()
+                    .map(|(_, href, etag)| (href, etag))
+                    .collect();
+            Ok((state, etags))
+        })
+        .await?;
+    // While the folder is listed whole, every event it has. Its state is
+    // kept only once it is all listed, when the events it no longer has go.
+    let mut listed: Option<HashSet<String>> = state.is_none().then(HashSet::new);
+    let mut changed = false;
+    let mut fresh = Vec::new();
+    for _ in 0..MAX_PAGES {
+        let page = match client
+            .calendar_changes(&calendar.url, state.as_deref())
+            .await?
+        {
+            Ok(page) => page,
+            Err(problem) if problem.code() == INVALID_SYNC_STATE && listed.is_none() => {
+                state = None;
+                listed = Some(HashSet::new());
+                continue;
+            }
+            Err(problem) if matches!(problem.code(), FOLDER_NOT_FOUND | SYNC_FOLDER_NOT_FOUND) => {
+                db.write(move |conn| repo::caldav::forget_calendar(conn, calendar_id))
+                    .await?;
+                return Ok((true, Vec::new()));
+            }
+            Err(problem) => return Err(client.error(problem)),
+        };
+        let mut wanted = Vec::new();
+        let mut gone = Vec::new();
+        let mut seen = HashSet::new();
+        for change in &page.changes {
+            match change {
+                Change::Changed { id, key, event } => {
+                    if !*event {
+                        continue;
+                    }
+                    if let Some(listed) = &mut listed {
+                        listed.insert(id.clone());
+                    }
+                    let unchanged = key.is_some() && etags.get(id).is_some_and(|etag| etag == key);
+                    if !unchanged && seen.insert(id.clone()) {
+                        wanted.push(id.clone());
+                    }
+                }
+                Change::Deleted { id } => gone.push(id.clone()),
+            }
+        }
+        let (read, missing) = read_events(client, &wanted, me).await?;
+        gone.extend(missing);
+        if page.last
+            && let Some(listed) = &listed
+        {
+            gone.extend(etags.keys().filter(|href| !listed.contains(*href)).cloned());
+        }
+        gone.retain(|href| etags.contains_key(href));
+        gone.sort();
+        gone.dedup();
+        for event in &read {
+            etags.insert(event.href.clone(), Some(event.etag.clone()));
+        }
+        for href in &gone {
+            etags.remove(href);
+        }
+        let incremental = listed.is_none();
+        let keep = (incremental || page.last).then(|| page.state.clone());
+        let (wrote, new) = db
+            .write(move |conn| {
+                let tx = conn.transaction()?;
+                let mut wrote = !gone.is_empty();
+                let mut new = Vec::new();
+                for event in &read {
+                    let events = parse_ics_on(&event.ics, false);
+                    let Some(master) = events
+                        .iter()
+                        .find(|event| event.recurrence_id_ms.is_none())
+                        .or_else(|| events.first())
+                    else {
+                        continue;
+                    };
+                    let inserted = repo::calendar::upsert_remote(
+                        &tx,
+                        account_id,
+                        calendar_id,
+                        &event.href,
+                        &event.etag,
+                        &event.ics,
+                        master,
+                    )?;
+                    wrote = true;
+                    // A calendar listed whole brings what was there before.
+                    if inserted && incremental {
+                        new.push(NewEventInfo {
+                            summary: master.summary.clone(),
+                            starts_at: master.starts_at_ms,
+                            all_day: master.all_day,
+                        });
+                    }
+                }
+                for href in &gone {
+                    repo::calendar::delete_by_href(&tx, calendar_id, href)?;
+                }
+                if let Some(state) = &keep {
+                    repo::caldav::set_sync_state(&tx, calendar_id, None, Some(state), now_ms())?;
+                }
+                tx.commit()?;
+                Ok((wrote, new))
+            })
+            .await?;
+        changed |= wrote;
+        fresh.extend(new);
+        state = Some(page.state);
+        if page.last {
+            return Ok((changed, fresh));
+        }
+    }
+    Err(CoreError::Exchange(
+        "the server kept sending calendar changes".into(),
+    ))
+}
+
+/// The events `hrefs` as iCalendar, and those gone since they were
+/// listed.
+async fn read_events(
+    client: &Client,
+    hrefs: &[String],
+    me: &Me<'_>,
+) -> Result<(Vec<Fetched>, Vec<String>)> {
+    let mut items = Vec::new();
+    let mut gone = Vec::new();
+    for batch in hrefs.chunks(BATCH) {
+        for (href, answer) in batch.iter().zip(client.calendar_items(batch).await?) {
+            match answer {
+                // A folder's changes name masters and events of their own;
+                // the occurrences of a series come with its master.
+                Ok(item) if matches!(item.kind, ItemType::Occurrence | ItemType::Exception) => {}
+                Ok(item) => items.push((href.clone(), item)),
+                Err(problem) if problem.code() == ITEM_NOT_FOUND => gone.push(href.clone()),
+                Err(problem) if UNREADABLE.contains(&problem.code()) => {
+                    tracing::warn!(
+                        code = problem.code(),
+                        "Exchange: an event's properties couldn't be read"
+                    );
+                }
+                Err(problem) => return Err(client.error(problem)),
+            }
+        }
+    }
+    read_zone_rules(client, &mut items).await?;
+    let mut read = Vec::new();
+    for (href, item) in items {
+        if item.kind == ItemType::RecurringMaster && item.recurrence.is_none() {
+            tracing::warn!("Exchange: a series' pattern couldn't be read");
+        }
+        let exceptions = exceptions_of(client, &item).await?;
+        let Some(ics) = icalendar(&item, &exceptions, me) else {
+            continue;
+        };
+        read.push(Fetched {
+            href,
+            etag: item.key.unwrap_or_default(),
+            ics,
+        });
+    }
+    Ok((read, gone))
+}
+
+/// Reads the rules of the time zones that no id names, for the events
+/// whose days follow from their zone: a series repeats on its clock, and
+/// an all-day event starts at its midnight.
+async fn read_zone_rules(client: &Client, items: &mut [(String, CalendarItem)]) -> Result<()> {
+    let mut unnamed: Vec<_> = items
+        .iter_mut()
+        .filter(|(_, item)| {
+            (item.all_day || item.kind == ItemType::RecurringMaster)
+                && item
+                    .time_zone
+                    .as_deref()
+                    .and_then(time_zone::named)
+                    .is_none()
+        })
+        .collect();
+    for batch in unnamed.chunks_mut(ZONE_BATCH) {
+        let hrefs: Vec<String> = batch.iter().map(|(href, _)| href.clone()).collect();
+        for ((_, item), answer) in batch.iter_mut().zip(client.zone_rules(&hrefs).await?) {
+            match answer {
+                Ok(rules) => item.zone_rules = rules,
+                Err(problem)
+                    if problem.code() == ITEM_NOT_FOUND || UNREADABLE.contains(&problem.code()) => {
+                }
+                Err(problem) => return Err(client.error(problem)),
+            }
+        }
+    }
+    Ok(())
+}
+
+/// What the occurrences of a series changed on their own say, by id. One
+/// gone or unreadable keeps the times its master gives it.
+async fn exceptions_of(
+    client: &Client,
+    master: &CalendarItem,
+) -> Result<HashMap<String, CalendarItem>> {
+    let ids: Vec<String> = master
+        .modified
+        .iter()
+        .map(|occurrence| occurrence.id.clone())
+        .collect();
+    let mut exceptions = HashMap::new();
+    for batch in ids.chunks(BATCH) {
+        for (id, answer) in batch.iter().zip(client.calendar_items(batch).await?) {
+            match answer {
+                Ok(exception) => {
+                    exceptions.insert(id.clone(), exception);
+                }
+                Err(problem)
+                    if problem.code() == ITEM_NOT_FOUND || UNREADABLE.contains(&problem.code()) => {
+                }
+                Err(problem) => return Err(client.error(problem)),
+            }
+        }
+    }
+    Ok(exceptions)
+}
+
+/// The iCalendar of an event, with the occurrences of a series changed on
+/// their own. None for one without times, which Exchange always gives.
+fn icalendar(
+    item: &CalendarItem,
+    exceptions: &HashMap<String, CalendarItem>,
+    me: &Me<'_>,
+) -> Option<String> {
+    let event = event(item, exceptions, me)?;
+    match crate::jscalendar::to_icalendar(&event) {
+        Ok(ics) => Some(ics),
+        Err(error) => {
+            tracing::warn!(%error, "Exchange: an event couldn't be written as iCalendar");
+            None
+        }
+    }
+}
+
+/// The clock an event's times are told on: its time zone's, or UTC for
+/// one this app doesn't know, and dates alone for an all-day event.
+struct Clock {
+    all_day: bool,
+    /// The IANA name of its zone.
+    name: String,
+    zone: TimeZone,
+}
+
+impl Clock {
+    fn of(item: &CalendarItem) -> Self {
+        let (name, zone) = item
+            .time_zone
+            .as_deref()
+            .and_then(time_zone::named)
+            .or_else(|| item.zone_rules.as_ref()?.zone(item.start_ms?))
+            .unwrap_or_else(|| ("Etc/UTC".into(), TimeZone::UTC));
+        Self {
+            all_day: item.all_day,
+            name,
+            zone,
+        }
+    }
+
+    /// When `ms` is on this clock. For an all-day event, the midnight that
+    /// starts its day: Exchange keeps it from midnight to midnight in the
+    /// zone it was made in, which is the nearest midnight on this clock.
+    fn local(&self, ms: i64) -> Option<NaiveDateTime> {
+        let wall = iana_wall(&self.zone, ms)?;
+        if !self.all_day {
+            return Some(wall);
+        }
+        let day = wall.checked_add_signed(chrono::Duration::hours(12))?.date();
+        Some(day.and_time(NaiveTime::MIN))
+    }
+
+    /// How long something from `start` to `end` lasts: whole days for an
+    /// all-day event, at least one, otherwise the exact time between them.
+    fn duration(&self, start: i64, end: i64) -> Option<String> {
+        if self.all_day {
+            let days = (self.local(end)? - self.local(start)?).num_days().max(1);
+            return Some(format!("P{days}D"));
+        }
+        Some(exact(end.saturating_sub(start).max(0) / 1_000))
+    }
+
+    /// The days that something with hours of its own is on: the midnight
+    /// that starts the first, and how many there are.
+    fn days(&self, start: i64, end: i64) -> Option<(NaiveDateTime, String)> {
+        let first = iana_wall(&self.zone, start)?.date();
+        let last = iana_wall(&self.zone, end.saturating_sub(1).max(start))?.date();
+        let days = (last - first).num_days() + 1;
+        Some((first.and_time(NaiveTime::MIN), format!("P{days}D")))
+    }
+}
+
+/// A JSCalendar duration of `seconds`, in hours, minutes and seconds.
+fn exact(seconds: i64) -> String {
+    if seconds == 0 {
+        return "PT0S".into();
+    }
+    let (hours, minutes, seconds) = (seconds / 3_600, seconds / 60 % 60, seconds % 60);
+    let mut text = String::from("PT");
+    for (amount, unit) in [(hours, 'H'), (minutes, 'M'), (seconds, 'S')] {
+        if amount > 0 {
+            text.push_str(&format!("{amount}{unit}"));
+        }
+    }
+    text
+}
+
+/// A JSCalendar LocalDateTime.
+fn local_text(at: NaiveDateTime) -> String {
+    at.format("%Y-%m-%dT%H:%M:%S").to_string()
+}
+
+/// The UID of an event: the one its invitation carried, as Exchange keeps
+/// it in the meeting's global id, or Exchange's own, which is that id in
+/// hexadecimal ([MS-OXCICAL] 2.1.3.1.1.20.26). Meeting invitations stored
+/// from mail carry the same, so the calendar's copy takes their place.
+fn uid(item: &CalendarItem) -> String {
+    if let Some(id) = item.global_object_id.as_deref().filter(|id| id.len() >= 40) {
+        return crate::graphcal::series_uid(&crate::graphcal::hex(id));
+    }
+    item.uid
+        .clone()
+        .filter(|uid| !uid.trim().is_empty())
+        .unwrap_or_else(|| item.id.clone())
+}
+
+/// The JSCalendar Event of an item, a series with its overrides.
+fn event(
+    item: &CalendarItem,
+    exceptions: &HashMap<String, CalendarItem>,
+    me: &Me<'_>,
+) -> Option<Map<String, Value>> {
+    let clock = Clock::of(item);
+    let (start_ms, end_ms) = (item.start_ms?, item.end_ms?);
+    let start = clock.local(start_ms)?;
+    let duration = clock.duration(start_ms, end_ms)?;
+    let uid = uid(item);
+    let mut event = Map::new();
+    event.insert("@type".into(), "Event".into());
+    event.insert("uid".into(), uid.clone().into());
+    event.insert("start".into(), local_text(start).into());
+    event.insert("duration".into(), duration.clone().into());
+    if clock.all_day {
+        event.insert("showWithoutTime".into(), true.into());
+    } else {
+        event.insert("timeZone".into(), clock.name.clone().into());
+    }
+    if let Some(sequence) = item.sequence.filter(|sequence| *sequence > 0) {
+        event.insert("sequence".into(), sequence.into());
+    }
+    match item.sensitivity {
+        Sensitivity::Private => {
+            event.insert("privacy".into(), "private".into());
+        }
+        Sensitivity::Confidential => {
+            event.insert("privacy".into(), "secret".into());
+        }
+        Sensitivity::Normal | Sensitivity::Personal => {}
+    }
+    if let Some(organizer) = item.organizer.as_ref().filter(|_| item.meeting) {
+        event.insert(
+            "organizerCalendarAddress".into(),
+            calendar_address(organizer).into(),
+        );
+    }
+    let details = details(item, &uid, me);
+    event.extend(details.clone());
+    if item.kind == ItemType::RecurringMaster
+        && let Some(recurrence) = &item.recurrence
+    {
+        event.insert(
+            "recurrenceRule".into(),
+            Value::Object(rule(recurrence, &clock)),
+        );
+        let series = Series {
+            clock: &clock,
+            start,
+            duration: &duration,
+            details: &details,
+            uid: &uid,
+        };
+        let overrides = series.overrides(item, exceptions, me);
+        if !overrides.is_empty() {
+            event.insert("recurrenceOverrides".into(), Value::Object(overrides));
+        }
+    }
+    Some(event)
+}
+
+/// The members of an event that an occurrence may change on its own.
+const DETAILS: [&str; 8] = [
+    "title",
+    "description",
+    "locations",
+    "keywords",
+    "freeBusyStatus",
+    "status",
+    "alerts",
+    "participants",
+];
+
+/// What an event says beyond its times, in the members of [`DETAILS`].
+fn details(item: &CalendarItem, uid: &str, me: &Me<'_>) -> Map<String, Value> {
+    let mut details = Map::new();
+    if let Some(title) = item
+        .subject
+        .as_deref()
+        .filter(|title| !title.trim().is_empty())
+    {
+        details.insert("title".into(), title.into());
+    }
+    let description = item
+        .body
+        .as_deref()
+        .map(|body| body.replace("\r\n", "\n").trim_end().to_owned())
+        .filter(|body| !body.trim().is_empty());
+    if let Some(description) = description {
+        details.insert("description".into(), description.into());
+    }
+    if let Some(name) = item
+        .location
+        .as_deref()
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+    {
+        details.insert(
+            "locations".into(),
+            json!({ uuid5(name): {"@type": "Location", "name": name} }),
+        );
+    }
+    let keywords: Map<String, Value> = item
+        .categories
+        .iter()
+        .map(|category| (category.clone(), Value::Bool(true)))
+        .collect();
+    if !keywords.is_empty() {
+        details.insert("keywords".into(), Value::Object(keywords));
+    }
+    if item.free {
+        details.insert("freeBusyStatus".into(), "free".into());
+    }
+    if item.cancelled {
+        details.insert("status".into(), "cancelled".into());
+    }
+    if let Some(minutes) = item.reminder.filter(|minutes| *minutes >= 0) {
+        let offset = match minutes {
+            0 => "PT0S".to_owned(),
+            minutes => format!("-PT{minutes}M"),
+        };
+        details.insert(
+            "alerts".into(),
+            json!({ uuid5(&format!("{uid}/reminder")): {
+                "@type": "Alert",
+                "trigger": {"@type": "OffsetTrigger", "offset": offset},
+                "action": "display",
+            }}),
+        );
+    }
+    let participants = participants(item, me);
+    if !participants.is_empty() {
+        details.insert("participants".into(), Value::Object(participants));
+    }
+    details
+}
+
+fn calendar_address(address: &Address) -> String {
+    format!("mailto:{}", address.email.trim())
+}
+
+/// The people of a meeting: its organizer, its guests, and the user, who
+/// answers it as Exchange keeps their answer. A copy of a meeting that
+/// isn't the organizer's says nothing of the other guests' answers.
+fn participants(item: &CalendarItem, me: &Me<'_>) -> Map<String, Value> {
+    if !item.meeting {
+        return Map::new();
+    }
+    let mut people: Vec<(String, Map<String, Value>)> = Vec::new();
+    if let Some(organizer) = &item.organizer {
+        add_role(person(&mut people, organizer), "owner");
+    }
+    let mut answered = false;
+    for attendee in &item.attendees {
+        let mine = me.is(&attendee.address.email);
+        let person = person(&mut people, &attendee.address);
+        add_role(
+            person,
+            match attendee.role {
+                Role::Required => "required",
+                Role::Optional => "optional",
+                Role::Resource => "informational",
+            },
+        );
+        if attendee.role == Role::Resource {
+            person.insert("kind".into(), "resource".into());
+        }
+        let answer = if mine {
+            answered = true;
+            item.my_response
+        } else {
+            attendee.response
+        };
+        if let Some(status) = answer.and_then(status) {
+            person.insert("participationStatus".into(), status.into());
+        }
+    }
+    // A meeting the user was invited to by a group, whose own address the
+    // guest list lacks: they answer it all the same.
+    let organizing = item.my_response == Some(Response::Organizer)
+        || item
+            .organizer
+            .as_ref()
+            .is_some_and(|organizer| me.is(&organizer.email));
+    if !answered && !organizing && !me.email.trim().is_empty() {
+        let address = Address {
+            name: None,
+            email: me.email.trim().to_owned(),
+        };
+        let person = person(&mut people, &address);
+        add_role(person, "required");
+        if let Some(status) = item.my_response.and_then(status) {
+            person.insert("participationStatus".into(), status.into());
+        }
+    }
+    people
+        .into_iter()
+        .map(|(_, person)| {
+            let key = person
+                .get("calendarAddress")
+                .and_then(Value::as_str)
+                .map(uuid5)
+                .unwrap_or_default();
+            (key, Value::Object(person))
+        })
+        .collect()
+}
+
+/// The participant of `address` among `people`, added when it isn't yet.
+fn person<'a>(
+    people: &'a mut Vec<(String, Map<String, Value>)>,
+    address: &Address,
+) -> &'a mut Map<String, Value> {
+    let email = address.email.trim().to_ascii_lowercase();
+    let at = match people.iter().position(|(known, _)| *known == email) {
+        Some(at) => at,
+        None => {
+            let mut person = Map::new();
+            person.insert("@type".into(), "Participant".into());
+            person.insert("calendarAddress".into(), calendar_address(address).into());
+            if let Some(name) = address
+                .name
+                .as_deref()
+                .filter(|name| !name.trim().is_empty())
+            {
+                person.insert("name".into(), name.into());
+            }
+            people.push((email, person));
+            people.len() - 1
+        }
+    };
+    &mut people[at].1
+}
+
+fn add_role(person: &mut Map<String, Value>, role: &str) {
+    if let Value::Object(roles) = person
+        .entry("roles")
+        .or_insert_with(|| Value::Object(Map::new()))
+    {
+        roles.insert(role.into(), true.into());
+    }
+}
+
+/// The participation status an answer is. The answers a copy of a meeting
+/// doesn't know are none.
+fn status(response: Response) -> Option<&'static str> {
+    match response {
+        Response::Accept => Some("accepted"),
+        Response::Tentative => Some("tentative"),
+        Response::Decline => Some("declined"),
+        Response::NoResponseReceived => Some("needs-action"),
+        Response::Unknown | Response::Organizer => None,
+    }
+}
+
+/// The recurrence rule of a pattern ([MS-OXWSCDATA] 2.2.7.1), for a series
+/// that starts at its first occurrence, as Exchange has the master start.
+fn rule(recurrence: &Recurrence, clock: &Clock) -> Map<String, Value> {
+    let mut rule = Map::new();
+    let (frequency, interval) = match &recurrence.pattern {
+        Pattern::Daily { interval } => ("daily", *interval),
+        Pattern::Weekly { interval, .. } => ("weekly", *interval),
+        Pattern::AbsoluteMonthly { interval, .. } | Pattern::RelativeMonthly { interval, .. } => {
+            ("monthly", *interval)
+        }
+        Pattern::AbsoluteYearly { .. } | Pattern::RelativeYearly { .. } => ("yearly", 1),
+    };
+    rule.insert("frequency".into(), frequency.into());
+    if interval > 1 {
+        rule.insert("interval".into(), interval.into());
+    }
+    match &recurrence.pattern {
+        Pattern::Daily { .. } => {}
+        Pattern::Weekly {
+            interval,
+            days,
+            first_day,
+        } => {
+            let days: Vec<Value> = days.iter().map(|day| json!({"day": code(*day)})).collect();
+            rule.insert("byDay".into(), days.into());
+            // The first day of the week tells which weeks count.
+            if *interval > 1
+                && let Some(first_day) = first_day
+            {
+                rule.insert("firstDayOfWeek".into(), code(*first_day).into());
+            }
+        }
+        Pattern::AbsoluteMonthly { day, .. } => month_day(&mut rule, *day),
+        Pattern::RelativeMonthly { days, index, .. } => nth_day(&mut rule, *days, *index),
+        Pattern::AbsoluteYearly { month, day } => {
+            rule.insert("byMonth".into(), json!([month.to_string()]));
+            month_day(&mut rule, *day);
+        }
+        Pattern::RelativeYearly { month, days, index } => {
+            rule.insert("byMonth".into(), json!([month.to_string()]));
+            nth_day(&mut rule, *days, *index);
+        }
+    }
+    match recurrence.end {
+        End::Never => {}
+        End::After(count) => {
+            rule.insert("count".into(), count.into());
+        }
+        // The date of the last occurrence, which ends the day.
+        End::On(date) => {
+            let time = if clock.all_day {
+                NaiveTime::MIN
+            } else {
+                NaiveTime::from_hms_opt(23, 59, 59).unwrap_or(NaiveTime::MIN)
+            };
+            rule.insert("until".into(), local_text(date.and_time(time)).into());
+        }
+    }
+    rule
+}
+
+/// A day of the month, which past the end of a month means its last day:
+/// the last of the days up to it that the month has.
+fn month_day(rule: &mut Map<String, Value>, day: u32) {
+    match day {
+        ..=28 => {
+            rule.insert("byMonthDay".into(), json!([day]));
+        }
+        31.. => {
+            rule.insert("byMonthDay".into(), json!([-1]));
+        }
+        _ => {
+            rule.insert("byMonthDay".into(), json!((28..=day).collect::<Vec<_>>()));
+            rule.insert("bySetPosition".into(), json!([-1]));
+        }
+    }
+}
+
+/// The `index`th of `days` in the month, or in the month a yearly rule
+/// names.
+fn nth_day(rule: &mut Map<String, Value>, days: Days, index: Index) {
+    match days {
+        Days::One(day) => {
+            rule.insert(
+                "byDay".into(),
+                json!([{"day": code(day), "nthOfPeriod": index.position()}]),
+            );
+        }
+        days => {
+            let days: Vec<Value> = days
+                .days()
+                .into_iter()
+                .map(|day| json!({"day": code(day)}))
+                .collect();
+            rule.insert("byDay".into(), days.into());
+            rule.insert("bySetPosition".into(), json!([index.position()]));
+        }
+    }
+}
+
+fn code(day: Day) -> &'static str {
+    match day {
+        Day::Sunday => "su",
+        Day::Monday => "mo",
+        Day::Tuesday => "tu",
+        Day::Wednesday => "we",
+        Day::Thursday => "th",
+        Day::Friday => "fr",
+        Day::Saturday => "sa",
+    }
+}
+
+/// A series as its overrides see it.
+struct Series<'a> {
+    clock: &'a Clock,
+    /// When its first occurrence starts.
+    start: NaiveDateTime,
+    duration: &'a str,
+    details: &'a Map<String, Value>,
+    uid: &'a str,
+}
+
+impl Series<'_> {
+    /// The recurrence id of the occurrence the pattern starts at `ms`: its
+    /// day at the time of the series, as the rule makes it.
+    fn key(&self, ms: i64) -> Option<String> {
+        let day = self.clock.local(ms)?.date();
+        Some(local_text(day.and_time(self.start.time())))
+    }
+
+    /// The occurrences deleted from the series, and those changed on their
+    /// own with what changed, by recurrence id.
+    fn overrides(
+        &self,
+        master: &CalendarItem,
+        exceptions: &HashMap<String, CalendarItem>,
+        me: &Me<'_>,
+    ) -> Map<String, Value> {
+        let mut overrides = Map::new();
+        for deleted in &master.deleted {
+            if let Some(key) = self.key(*deleted) {
+                overrides.insert(key, json!({"excluded": true}));
+            }
+        }
+        for occurrence in &master.modified {
+            let exception = exceptions.get(&occurrence.id);
+            let original = exception
+                .and_then(|exception| exception.original_start_ms)
+                .unwrap_or(occurrence.original_start_ms);
+            let Some(key) = self.key(original) else {
+                continue;
+            };
+            let start = exception
+                .and_then(|exception| exception.start_ms)
+                .or(occurrence.start_ms);
+            let end = exception
+                .and_then(|exception| exception.end_ms)
+                .or(occurrence.end_ms);
+            // An all-day series shows by its days, also where an occurrence
+            // was given hours.
+            let hours = self.clock.all_day && exception.is_some_and(|exception| !exception.all_day);
+            let times = start.zip(end).and_then(|(start, end)| {
+                if hours {
+                    return self.clock.days(start, end);
+                }
+                Some((self.clock.local(start)?, self.clock.duration(start, end)?))
+            });
+            let mut patch = Map::new();
+            if let Some((start, duration)) = times {
+                let start = local_text(start);
+                if start != key {
+                    patch.insert("start".into(), start.into());
+                }
+                if duration != self.duration {
+                    patch.insert("duration".into(), duration.into());
+                }
+            }
+            if let Some(exception) = exception {
+                let details = details(exception, self.uid, me);
+                for member in DETAILS {
+                    let (before, after) = (self.details.get(member), details.get(member));
+                    if before != after {
+                        patch.insert(member.into(), after.cloned().unwrap_or(Value::Null));
+                    }
+                }
+            }
+            // One changed in nothing this app shows is as the rule makes it.
+            if patch.is_empty() {
+                overrides.remove(&key);
+                continue;
+            }
+            overrides.insert(key, Value::Object(patch));
+        }
+        overrides
+    }
+}
+
+/// What [`keep`] did with the account's connection.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Kept {
+    /// Nothing, as it was there.
+    AsWas,
+    /// Nothing, but its last sign-in failed.
+    SignedOut,
+    /// It was made.
+    Made,
+}
+
+/// Keeps the calendar connection of the Exchange account `config` after a
+/// pass of its mail. Its calendars are in the mailbox the mail comes from,
+/// so the connection comes with the account's first pass and goes with the
+/// account. One the user paused stays paused, and one whose sign-in failed
+/// tries again now, as mail just signed in.
+pub(crate) async fn keep(ctx: &SyncCtx, config: &AccountConfig) {
+    let (account_id, base_url) = (config.id, config.ews_url.clone());
+    let outcome = async {
+        if let Some(kept) = ctx
+            .calendar_db
+            .read(move |conn| kept(conn, account_id))
+            .await?
+        {
+            return Ok(kept);
+        }
+        ctx.calendar_db
+            .write(move |conn| make(conn, account_id, &base_url))
+            .await
+    }
+    .await;
+    match outcome {
+        Ok(Kept::AsWas) => {}
+        Ok(Kept::SignedOut) => ctx.calendars.nudge(Some(account_id)).await,
+        Ok(Kept::Made) => {
+            ctx.calendars.refresh(account_id).await;
+            ctx.calendars.nudge(Some(account_id)).await;
+            ctx.bus.emit(CoreEvent::CalendarUpdated { account_id });
+        }
+        Err(error) => {
+            tracing::warn!(account_id, %error, "Exchange calendars could not be kept");
+        }
+    }
+}
+
+/// What [`keep`] does with the account's connection when it is there.
+fn kept(conn: &Connection, account_id: i64) -> Result<Option<Kept>> {
+    let connection =
+        repo::caldav::provider_connection(conn, account_id, CalendarConnectionKind::Exchange)?;
+    Ok(connection.map(|connection| {
+        let signed_out = connection.last_error.as_deref() == Some(CoreError::NeedsReauth.code());
+        if connection.enabled && signed_out {
+            Kept::SignedOut
+        } else {
+            Kept::AsWas
+        }
+    }))
+}
+
+/// Makes the account's connection, unless it is there.
+pub(crate) fn make(conn: &Connection, account_id: i64, base_url: &str) -> Result<Kept> {
+    if let Some(kept) = kept(conn, account_id)? {
+        return Ok(kept);
+    }
+    repo::caldav::insert_connection(
+        conn,
+        &ConnectionConfig {
+            id: 0,
+            account_id,
+            kind: CalendarConnectionKind::Exchange,
+            base_url: base_url.to_owned(),
+            username: String::new(),
+            principal_url: None,
+            home_set_url: None,
+            enabled: true,
+            last_error: None,
+        },
+    )?;
+    Ok(Kept::Made)
+}
+
+#[cfg(test)]
+#[path = "exchangecal_tests.rs"]
+mod tests;

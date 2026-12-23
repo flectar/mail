@@ -24,6 +24,7 @@ mod event_editor;
 mod event_reminders;
 pub mod events;
 pub mod exchange;
+mod exchangecal;
 mod file_io;
 pub mod files;
 pub mod foreground;
@@ -13850,10 +13851,16 @@ impl Core {
             .await?
             .ok_or_else(|| CoreError::NotFound("calendar connection".into()))?;
         // A JMAP account's calendars come and go with what its server
-        // offers, and pausing them stops their sync.
+        // offers, and an Exchange account's with the account, as its mail
+        // finds them each pass. Pausing them stops their sync.
         if connection.kind == CalendarConnectionKind::Jmap {
             return Err(CoreError::Other(
                 "the calendars of a JMAP account can be paused, not removed".into(),
+            ));
+        }
+        if connection.kind == CalendarConnectionKind::Exchange {
+            return Err(CoreError::Other(
+                "the calendars of an Exchange account can be paused, not removed".into(),
             ));
         }
         let account_id = connection.account_id;
@@ -18298,6 +18305,9 @@ impl AnswerRoute {
             Some(CalendarConnectionKind::Microsoft | CalendarConnectionKind::Google) => {
                 Self::Server
             }
+            // Exchange calendars only read for now, so the organizer hears
+            // by mail, and the copy stays in the calendar that holds it.
+            Some(CalendarConnectionKind::Exchange) => Self::Mail { store: false },
             // A JMAP server tells the organizer when asked to, which it is
             // when it schedules for the invited address
             // (draft-ietf-jmap-calendars section 5.9.2). Its reply carries
