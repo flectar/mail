@@ -10308,6 +10308,8 @@ impl Core {
                 let mut recipients = detail.to;
                 recipients.extend(detail.cc);
                 recipients.extend(serde_json::from_str::<Vec<Address>>(&bcc)?);
+                // Said now, while the person is there to correct it.
+                crate::mime::check_addresses(&recipients)?;
                 let sender = detail.from.email;
                 if repo::sender_identities::get_verified(conn, detail.account_id, &sender)?
                     .is_none()
@@ -22400,6 +22402,81 @@ mod read_receipt_answer_tests {
             .await
             .unwrap();
         assert_eq!(asked, [true, false]);
+    }
+
+    #[tokio::test]
+    async fn a_request_to_an_address_with_a_broken_part_asks_for_nothing() {
+        let (_temp, core) = core_with_identity().await;
+        // As the stored JSON writes them.
+        for (address, asks) in [
+            (r#"\"a b\"@x.test"#, true),
+            (r#"\"a\"b\"@x.test"#, false),
+            ("a(b@x.test", false),
+        ] {
+            let detail = core
+                .db
+                .write(move |conn| {
+                    let id = seed_request(conn, address, false);
+                    repo::messages::detail(conn, id)
+                })
+                .await
+                .unwrap();
+            assert_eq!(detail.receipt_request.is_some(), asks, "{address}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_message_to_an_address_with_a_broken_part_is_refused_at_once() {
+        let (_temp, core) = core_with_identity().await;
+        let draft_id = core
+            .save_draft(SaveDraftArgs {
+                draft_id: None,
+                account_id: 1,
+                from: None,
+                to: vec![Address {
+                    name: None,
+                    email: r#""a"b"@x.test"#.into(),
+                }],
+                cc: Vec::new(),
+                bcc: Vec::new(),
+                subject: "Plan".into(),
+                body_text: "Hi".into(),
+                body_html: None,
+                mode: "new".into(),
+                in_reply_to_message_id: None,
+                in_reply_to_header: None,
+                attachments: Vec::new(),
+                request_read_receipt: false,
+                importance: Default::default(),
+            })
+            .await
+            .unwrap();
+        let error = core
+            .queue_send(QueueSendArgs {
+                draft_id,
+                send_at: None,
+                remind_at: None,
+            })
+            .await
+            .unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            r#""a"b"@x.test is not an address a message can go to"#
+        );
+        // The draft is still there to correct, and nothing waits to go out.
+        core.get_draft(draft_id).await.unwrap();
+        let waiting: i64 = core
+            .db
+            .read(|conn| {
+                Ok(conn.query_row(
+                    "SELECT count(*) FROM pending_actions WHERE kind = 'send'",
+                    [],
+                    |row| row.get(0),
+                )?)
+            })
+            .await
+            .unwrap();
+        assert_eq!(waiting, 0);
     }
 
     #[tokio::test]

@@ -5598,34 +5598,71 @@ fn plain_message_id(value: &str) -> Option<&str> {
 }
 
 /// Whether `email` can go between `<` and `>` as it is. A control character
-/// would end the header line, and outside a quoted local part a bracket,
-/// comma, semicolon, quote or space would end the address or start another.
-/// Some addresses come straight from received mail, such as where a read
-/// receipt goes.
-fn plain_address(email: &str) -> bool {
+/// would end the header line, and one of RFC 5322's specials or a space would
+/// end the address or start something else, except in a quoted local part
+/// or in the brackets of a domain that is an IP address. Dots may stand
+/// anywhere, as real addresses have two in a row. Some addresses come straight
+/// from received mail, such as where a read receipt goes.
+pub(crate) fn plain_address(email: &str) -> bool {
     let Some((local, domain)) = email.rsplit_once('@') else {
         return false;
     };
-    let quoted = local.len() >= 2 && local.starts_with('"') && local.ends_with('"');
-    !local.is_empty()
-        && !domain.is_empty()
-        && !email.chars().any(char::is_control)
-        && !(if quoted { domain } else { email })
-            .chars()
-            .any(|character| {
-                character.is_whitespace() || matches!(character, '<' | '>' | ',' | ';' | '"')
-            })
+    let quoted = local
+        .strip_prefix('"')
+        .and_then(|local| local.strip_suffix('"'));
+    let literal = domain
+        .strip_prefix('[')
+        .and_then(|domain| domain.strip_suffix(']'));
+    !email.chars().any(char::is_control)
+        && quoted.map_or_else(|| plain_atoms(local), plain_quoted)
+        && literal.map_or_else(
+            || plain_atoms(domain),
+            |literal| plain_atoms(&literal.replace(':', "")),
+        )
+}
+
+/// Whether `part` of an address has only characters that need no quotation
+/// marks (RFC 5322 section 3.2.3), or dots.
+fn plain_atoms(part: &str) -> bool {
+    !part.is_empty()
+        && !part.chars().any(|character| {
+            character.is_whitespace()
+                || matches!(
+                    character,
+                    '<' | '>' | ',' | ';' | '"' | '(' | ')' | '[' | ']' | ':' | '\\' | '@'
+                )
+        })
+}
+
+/// Whether `inner` can stand between quotation marks as it is: one in it
+/// needs a backslash before it, and a backslash a character after it (RFC
+/// 5321 section 4.1.2). Angle brackets and parentheses can't, with a backslash
+/// or without: signs that some programs read as the end of the address.
+fn plain_quoted(inner: &str) -> bool {
+    if inner.is_empty() || inner.contains(['<', '>', '(', ')']) {
+        return false;
+    }
+    let mut characters = inner.chars();
+    while let Some(character) = characters.next() {
+        match character {
+            '"' => return false,
+            '\\' if characters.next().is_none() => return false,
+            _ => {}
+        }
+    }
+    true
 }
 
 /// Fails unless every address can go into the message's headers as it is.
-fn check_addresses<'a>(addresses: impl IntoIterator<Item = &'a Address>) -> Result<()> {
+pub fn check_addresses<'a>(addresses: impl IntoIterator<Item = &'a Address>) -> Result<()> {
     match addresses
         .into_iter()
         .find(|address| !plain_address(&address.email))
     {
-        Some(address) => Err(CoreError::Mime(format!(
-            "{:?} is not an address a message can go to",
-            address.email
+        // The sender of a message that isn't sent reads this.
+        Some(address) => Err(CoreError::Other(format!(
+            "{} is not an address a message can go to",
+            address.email.replace(char::is_control, " ")
         ))),
         None => Ok(()),
     }
@@ -7286,6 +7323,59 @@ mod tests {
                 .unwrap()
                 .contains("Disposition-Notification-To")
         );
+    }
+
+    #[test]
+    fn an_address_goes_out_only_when_each_part_is_whole() {
+        for email in [
+            "a@x.test",
+            "a..b@x.test",
+            "a.@x.test",
+            "o'neil+list=x@x.test",
+            "zoë@bücher.test",
+            r#""a b"@x.test"#,
+            r#""a\"b"@x.test"#,
+            r#""a\\"@x.test"#,
+            r#""a@b"@x.test"#,
+            r#""a,b"@x.test"#,
+            r#""a;b:c"@x.test"#,
+            "a@[192.0.2.1]",
+            "a@[IPv6:2001:db8::1]",
+        ] {
+            assert!(super::plain_address(email), "{email}");
+        }
+        for email in [
+            r#""a"b"@x.test"#,
+            r#""a\"@x.test"#,
+            r#"""@x.test"#,
+            r#"""""@x.test"#,
+            r#""a>b"@x.test"#,
+            r#""a\>b"@x.test"#,
+            r#""a<b"@x.test"#,
+            r#""a(b"@x.test"#,
+            r#""a\(b"@x.test"#,
+            r#""a)b"@x.test"#,
+            r#""a@x.test"#,
+            r#"a"@x.test"#,
+            r#"a"b"@x.test"#,
+            "a(b@x.test",
+            "a)b@x.test",
+            "a[b@x.test",
+            "a]b@x.test",
+            "a:b@x.test",
+            r"a\b@x.test",
+            "a@b@x.test",
+            "a b@x.test",
+            "a@x.test(b",
+            "a@x:test",
+            "a@[192.0.2.1",
+            "a@[]",
+            "a@",
+            "@x.test",
+            "a",
+        ] {
+            assert!(!super::plain_address(email), "{email}");
+        }
     }
 
     /// Names with letters outside ASCII and punctuation.

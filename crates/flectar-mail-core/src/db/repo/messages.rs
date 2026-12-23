@@ -2147,8 +2147,9 @@ fn receipt_request_from_row(row: &rusqlite::Row) -> rusqlite::Result<Option<Rece
 }
 
 /// Leave out read receipt requests no receipt can answer. Those to the
-/// account's own addresses have no one to tell, and an account that sends no
-/// mail, such as local mail or one that only receives (#252), can't send one.
+/// account's own addresses have no one to tell, one to an address no message
+/// can go to reaches no one, and an account that sends no mail, such as local
+/// mail or one that only receives (#252), can't send one.
 /// Nor does a receipt go out where the server can't keep that it did (RFC
 /// 3503 section 3).
 fn drop_unanswerable_receipt_requests(
@@ -2178,10 +2179,9 @@ fn drop_unanswerable_receipt_requests(
             }
         };
         if addresses.as_ref().is_none_or(|addresses| {
-            request
-                .to
-                .iter()
-                .any(|address| addresses.contains(&address.email))
+            request.to.iter().any(|address| {
+                addresses.contains(&address.email) || !crate::mime::plain_address(&address.email)
+            })
         }) || !super::rights::can_set_keywords(conn, detail.id)?
         {
             detail.receipt_request = None;
