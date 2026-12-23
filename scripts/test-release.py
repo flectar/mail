@@ -1753,7 +1753,7 @@ for name in {ios_release.LICENSE_FILES!r}:
             (tools / "sleep").write_text(f'#!/usr/bin/env bash\necho "sleep $*" >> {str(calls)!r}\n')
             (tools / "xcrun").write_text(
                 "#!/usr/bin/env python3\n"
-                "import json, pathlib, sys\n"
+                "import json, pathlib, sys, time\n"
                 f"calls, answers = pathlib.Path({str(calls)!r}), pathlib.Path({str(answers)!r})\n"
                 "action, subject = sys.argv[2:4]\n"
                 "if action == 'log':\n"
@@ -1762,12 +1762,16 @@ for name in {ios_release.LICENSE_FILES!r}:
                 "    with calls.open('a') as log:\n"
                 "        log.write(f'{action} {pathlib.Path(subject).name}\\n')\n"
                 "    if action == 'wait':\n"
-                "        assert sys.argv[sys.argv.index('--timeout') + 1].endswith('s')\n"
+                "        # An hour, however long the upload took.\n"
+                "        assert 3598 <= int(sys.argv[sys.argv.index('--timeout') + 1].removesuffix('s')) <= 3600\n"
                 "    plan = json.loads(answers.read_text())\n"
                 "    done = {'submit': {'id': 'id-' + pathlib.Path(subject).suffix[1:]}, 'wait': {'status': 'Accepted'}}\n"
-                "    output, code = plan[action].pop(0) if plan.get(action) else (json.dumps(done.get(action, '')), 0)\n"
+                "    output, code, *error = plan[action].pop(0) if plan.get(action) else (json.dumps(done.get(action, '')), 0)\n"
                 "    answers.write_text(json.dumps(plan))\n"
+                "    if output == 'crawl':\n"
+                "        time.sleep(60)\n"
                 "    print(output)\n"
+                "    print(*error, file=sys.stderr)\n"
                 "    sys.exit(code)\n"
             )
             (tools / "spctl").write_text(
@@ -1865,11 +1869,79 @@ for name in {ios_release.LICENSE_FILES!r}:
                 self.assertEqual(log, first)
                 self.assertIn("Submission id-zip: Invalid", result.stdout)
                 self.assertIn("Notarization of notarize.zip failed", result.stderr)
-            with self.subTest("a refused upload"):
-                result, log = run(submit=[["", 69]])
-                self.assertNotEqual(result.returncode, 0)
-                self.assertEqual(log, first[:1])
+            # What notarytool printed on a Mac with the connection cut before
+            # the first request, during the upload, and when Apple was busy.
+            lost = (
+                'Error: HTTPError(statusCode: nil, error: Error Domain=NSURLErrorDomain Code=-1005 '
+                '"The network connection was lost.")'
+            )
+            broken = "Error: abortedUpload(resumeRequest: ..., error: HTTPClientError.deadlineExceeded)"
+            busy = "Error: HTTP status code: 500. Please try again at a later time."
+            with self.subTest("a dropped upload"):
+                # A crash prints nothing.
+                result, log = run(submit=[["", 1, lost], ["", 1, broken], ["", 138], ["", 1, busy]])
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(log, [
+                    *(line for wait in (15, 30, 60, 120) for line in (first[0], f"sleep {wait}")),
+                    *first, app, *second, image, *checks,
+                ])
+                for error in (lost, broken, busy):
+                    self.assertIn(error, result.stderr)
+            with self.subTest("a dropped upload of the disk image"):
+                done = ['{"id": "id-zip"}', 0]
+                result, log = run(submit=[done, ["", 1, lost]])
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(log, [
+                    *first, app, *second[:3], "sleep 15", *second[2:], image, *checks,
+                ])
+            with self.subTest("an upload that never works"):
+                result, log = run(submit=[["", 1, lost]] * 20)
+                self.assertEqual(result.returncode, 1)
+                self.assertEqual(log, [
+                    first[0], *(line for wait in (15, 30, 60, 120, 240) for line in (f"sleep {wait}", first[0])),
+                ])
+                self.assertEqual(result.stderr.count(lost), 6)
                 self.assertIn("Could not submit notarize.zip", result.stderr)
+            script = scripts / "sign-macos-release.sh"
+            text = script.read_text()
+            minutes = dict(re.findall(r"^(notary_minutes|upload_minutes)=(\d+)$", text, re.M))
+            with self.subTest("the limits fit into the job's"):
+                for workflow, job in (("native-platforms", "macos-release"), ("macos-signing", "real-identity")):
+                    steps = (SCRIPTS.parent / f".github/workflows/{workflow}.yml").read_text()
+                    steps = re.search(rf"^  {job}:\n(?:(?:    .*)?\n)+", steps, re.M)[0]
+                    limit = int(re.search(r"^    timeout-minutes: (\d+)$", steps, re.M)[1])
+                    self.assertLessEqual(2 * sum(map(int, minutes.values())) + 25, limit, job)
+            with self.subTest("an upload that crawls"):
+                self.assertIn("\nupload_try_seconds=300\n", text)
+                script.write_text(text.replace("upload_try_seconds=300", "upload_try_seconds=2"))
+                result, log = run(submit=[["crawl", 0], ["crawl", 0]])
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(log[:6], [first[0], "sleep 15", first[0], "sleep 30", *first])
+                self.assertEqual(result.stderr.count("The upload of notarize.zip failed (exit 142)"), 2)
+            with self.subTest("uploads that take too long together"):
+                script.write_text(re.sub(r"^upload_minutes=\d+$", "upload_minutes=1", text, flags=re.M))
+                result, log = run(submit=[["", 1, lost]] * 20)
+                self.assertEqual((result.returncode, log), (1, [first[0], "sleep 15", first[0]]))
+                self.assertIn("Could not submit notarize.zip", result.stderr)
+                self.assertNotIn("Apple has not finished", result.stderr)
+            script.write_text(text)
+            for error, code in (
+                ("Error: HTTP status code: 401. Unauthenticated. Ensure that all authentication arguments are correct.", 1),
+                ("Error: HTTP status code: 403. A required agreement is missing or has expired.", 1),
+                ('Error: forbidden(statusCode: Optional(403), jsonData: Optional(["statusCode": 403]))', 1),
+                ("Error: invalidP8", 1),
+                ("Error: notarize.zip must be a zip archive (.zip)", 64),
+            ):
+                for before in ([], [["", 1, lost]]):
+                    with self.subTest("a refused upload", error=error, before=before):
+                        result, log = run(submit=[*before, ["", code, error]])
+                        self.assertEqual(result.returncode, 1)
+                        self.assertEqual(log, [*([first[0], "sleep 15"] if before else []), first[0]])
+                        self.assertIn(error, result.stderr)
+                        self.assertIn("Could not submit notarize.zip", result.stderr)
+            with self.subTest("Apple asks for patience"):
+                result, log = run(submit=[["", 1, "Error: unknownError(statusCode: Optional(429), strData: nil)"]])
+                self.assertEqual((result.returncode, log[:3]), (0, [first[0], "sleep 15", first[0]]))
             with self.subTest("refused by Gatekeeper"):
                 result, log = run(refusal="rejected source=Unnotarized Developer ID")
                 self.assertNotEqual(result.returncode, 0)

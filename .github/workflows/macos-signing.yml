@@ -71,7 +71,7 @@ jobs:
     runs-on: macos-15-intel
     # Holds the certificate and the notary key, and waits for an approval.
     environment: macos-release
-    timeout-minutes: 120
+    timeout-minutes: 180
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
