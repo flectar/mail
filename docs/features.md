@@ -56,6 +56,8 @@ message is in the conversation too, the repeated part folds behind a button with
 three dots. Click it, or press **Enter** on it, to show that part. Forwarded
 messages are left open on purpose, as you may not have seen what they carry, and
 so is a quote that holds a picture or whose words, links, colors or markings differ.
+A message that opens together with its list, as after switching folders or a
+search, shows whole that first time and folds from the next time you open it.
 
 To list, open and act on every message on its own, turn off
 **Conversation view** in Settings → General → Reading.
