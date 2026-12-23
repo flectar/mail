@@ -611,7 +611,7 @@ index 7cb71ffc6..b97376377 100644
                  MouseEvent::Pressed { .. } => event.is_from_touch() || self.swiping(),
                  MouseEvent::Released { .. } => event.is_from_touch(),
 diff --git a/crates/i-slint-core/window.rs b/crates/i-slint-core/window.rs
-index d86861ee6..f7c08f8cd 100644
+index d86861ee6..e11b40bf8 100644
 --- a/crates/i-slint-core/window.rs
 +++ b/crates/i-slint-core/window.rs
 @@ -1158,6 +1158,10 @@ impl WindowInner {
@@ -725,3 +725,14 @@ index d86861ee6..f7c08f8cd 100644
      /// Called by the input code's internal timer to send an event that was delayed
      pub(crate) fn process_delayed_event(&self) {
          self.mouse_input_state.set(crate::input::process_delayed_event(
+@@ -2238,6 +2311,10 @@ impl WindowInner {
+ 
+     /// De-registers the window with the windowing system.
+     pub fn hide(&self) -> Result<(), PlatformError> {
++        // No event ends the touches that are down
++        if self.touch_state.take().has_active_touches() {
++            self.process_mouse_input(MouseEvent::Exit);
++        }
+         let result = self.window_adapter().set_visible(false);
+         self.strong_component_ref.take();
+         result

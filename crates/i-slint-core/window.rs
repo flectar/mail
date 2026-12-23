@@ -2311,6 +2311,10 @@ impl WindowInner {
 
     /// De-registers the window with the windowing system.
     pub fn hide(&self) -> Result<(), PlatformError> {
+        // No event ends the touches that are down
+        if self.touch_state.take().has_active_touches() {
+            self.process_mouse_input(MouseEvent::Exit);
+        }
         let result = self.window_adapter().set_visible(false);
         self.strong_component_ref.take();
         result

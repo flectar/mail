@@ -1347,6 +1347,25 @@ fn a_pinch_on_a_trackpad_keeps_the_hover() {
     assert!(ui.get_row_hovered());
 }
 
+/// As when a click on the tray icon hides it. No event ends the touches then.
+#[test]
+fn a_window_that_was_hidden_under_fingers_takes_a_tap() {
+    let (screen, ui, log) = scrolling();
+    for (fingers, pressed) in [(1, vec!["strip"]), (2, vec![])] {
+        for finger in 0..fingers {
+            screen.touch_by(finger, (200.0, 300.0), TouchPhase::Started);
+        }
+        screen.advance(150);
+        screen.advance(150);
+        assert_eq!(log.take(), pressed);
+        ui.hide().unwrap();
+        ui.show().unwrap();
+        screen.advance(16);
+        screen.finger(&[(200.0, 100.0)]);
+        assert_eq!(log.take(), ["row"]);
+    }
+}
+
 /// The list is still moving, and the strip that would scroll sideways gives way
 /// to the row above it.
 #[test]
