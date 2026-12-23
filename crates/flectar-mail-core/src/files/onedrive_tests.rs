@@ -283,7 +283,7 @@ impl Drive {
             ("GET", []) => {
                 return reply(
                     200,
-                    json!({"id": OWN, "name": "OneDrive", "quota": {"used": 2048, "total": 10_240, "remaining": self.left}}),
+                    json!({"id": OWN, "name": "OneDrive", "driveType": "personal", "quota": {"used": 2048, "total": 10_240, "remaining": self.left}}),
                 );
             }
             ("GET", ["root"]) => return reply(200, json!({"id": "root"})),
@@ -322,6 +322,7 @@ impl Drive {
             }
         }
         match (method, action) {
+            ("GET", [search]) if search.starts_with("search(") => reply(200, json!({"value": []})),
             ("GET", ["children"]) => {
                 let children = self
                     .items
@@ -679,6 +680,142 @@ async fn nothing_is_done_to_an_item_that_changed_in_the_meantime() {
 }
 
 /// More than one piece of an upload.
+#[tokio::test]
+async fn an_item_without_a_tag_is_read_before_it_is_changed() {
+    let drive = drive(|drive| {
+        drive.add("a", "root", "a.txt", Some(b"a"));
+        drive.add("b", "root", "b.txt", Some(b"b"));
+    })
+    .await;
+    let client = client(&drive).await;
+    let untagged = async |name: &str| {
+        let mut node = listed(&client, None, name).await;
+        node.blob_id = None;
+        node.etag = None;
+        node
+    };
+    let a = untagged("a.txt").await;
+    client.delete(&a).await.unwrap();
+    {
+        let drive = drive.lock().unwrap();
+        assert_eq!(
+            drive.requests.last().unwrap().header("if-match"),
+            Some("c1")
+        );
+        assert!(!drive.items.contains_key("a"));
+    }
+    // It is another version, or nobody can tell.
+    let b = untagged("b.txt").await;
+    drive
+        .lock()
+        .unwrap()
+        .put("", "", b"longer".to_vec(), Some("b"));
+    assert!(client.rename(&b, "c.txt").await.is_err());
+    let b = untagged("b.txt").await;
+    let mut now = drive.lock().unwrap().json("b");
+    now.as_object_mut()
+        .unwrap()
+        .retain(|key, _| !key.ends_with("Tag"));
+    drive
+        .lock()
+        .unwrap()
+        .script("GET /me/drive/items/b", reply(200, now));
+    assert!(client.delete(&b).await.is_err());
+    let drive = drive.lock().unwrap();
+    assert_eq!(drive.items["b"].name, "b.txt");
+    let changing = drive.requests.iter().filter(|r| r.method != "GET");
+    assert_eq!(changing.count(), 1);
+}
+
+#[tokio::test]
+async fn an_upload_that_ends_as_another_file_is_told() {
+    let elsewhere = json!({"id": "x", "name": "v2.0.0", "file": {}, "size": 7});
+    let shorter = json!({"id": "x", "name": "v1.0.0", "file": {}, "size": 3});
+    for (kind, made, fine) in [
+        ("personal", &elsewhere, false),
+        ("business", &elsewhere, false),
+        ("personal", &shorter, false),
+        // OneDrive for work writes properties into some files.
+        ("business", &shorter, true),
+    ] {
+        let drive = drive(|drive| {
+            drive.script(
+                "GET /me/drive",
+                reply(200, json!({"id": OWN, "driveType": kind})),
+            );
+            drive.script("PUT /upload/", reply(201, made.clone()));
+        })
+        .await;
+        let mut client = client(&drive).await;
+        let (_directory, path) = local(b"numbers");
+        let made = client.upload(None, "v1.0.0", &path, None).await;
+        assert_eq!(made.is_ok(), fine, "{kind}");
+        if let Err(error) = made {
+            assert!(error.to_string().contains("look for it"), "{error}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_piece_that_is_refused_ends_the_upload_or_is_sent_again() {
+    for (status, code, words) in [
+        (409, "nameAlreadyExists", Some("already exists")),
+        (412, "resourceModified", Some("changed in OneDrive")),
+        (507, "insufficientStorage", Some("no room left")),
+        (416, "invalidRange", None),
+        (429, "activityLimitReached", None),
+    ] {
+        let drive = drive(|drive| drive.script("PUT /upload/", refusal(status, code))).await;
+        let mut client = client(&drive).await;
+        let (_directory, path) = local(b"numbers");
+        let made = client.upload(None, "plan.txt", &path, None).await;
+        let drive = drive.lock().unwrap();
+        match words {
+            Some(words) => {
+                let error = made.unwrap_err().to_string();
+                assert!(error.contains(words), "{status} {error}");
+                assert!(drive.find("root", "plan.txt").is_none());
+                assert!(drive.sessions.is_empty());
+            }
+            None => assert_eq!(drive.content("root", "plan.txt").unwrap(), b"numbers"),
+        }
+    }
+}
+
+#[tokio::test]
+async fn what_graph_says_of_an_error_is_not_shown() {
+    let refused = json!({"error": {"code": "generalException", "message": "Budget.xlsx of ana"}});
+    let drive = drive(|drive| {
+        drive.add("a", "root", "a.txt", Some(b"a"));
+        drive.script("DELETE /me/drive/items/a", reply(400, refused));
+    })
+    .await;
+    let client = client(&drive).await;
+    let node = listed(&client, None, "a.txt").await;
+    let error = client.delete(&node).await.unwrap_err().to_string();
+    assert!(error.contains("generalException"), "{error}");
+    assert!(!error.contains("Budget"), "{error}");
+}
+
+#[tokio::test]
+async fn what_is_gone_from_a_shared_folder_is_not_called_deleted() {
+    let drive = drive(|_| {}).await;
+    let client = client(&drive).await;
+    let node = |id: &str| FileNode {
+        id: id.into(),
+        name: "note.txt".into(),
+        etag: Some("e1".into()),
+        ..Default::default()
+    };
+    client.delete(&node("note")).await.unwrap();
+    let error = client
+        .delete(&node("drive:other-drive:note"))
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("no longer shared"), "{error}");
+}
+
 fn large() -> Vec<u8> {
     (0..25 * 1024 * 1024_u32).map(|n| (n / 7) as u8).collect()
 }
@@ -859,6 +996,14 @@ async fn a_shortcut_opens_the_shared_folder_and_is_deleted_without_it() {
     .await;
     let mut client = client(&drive).await;
     let shortcut = listed(&client, None, "Team").await;
+    // The permission may not reach other people's folders on a work account.
+    drive.lock().unwrap().script(
+        "GET /drives/other-drive/items/team",
+        refusal(403, "accessDenied"),
+    );
+    let refused = client.list(Some(shortcut.place()), "", None).await;
+    let refused = refused.err().unwrap().to_string();
+    assert!(refused.contains("doesn't let you"), "{refused}");
     assert!(shortcut.is_directory());
     assert_eq!(shortcut.id, "shortcut");
     assert!(!shortcut.my_rights.may_share);
@@ -1067,7 +1212,14 @@ async fn the_token_goes_to_graph_alone() {
         .download_to(&node, &directory.path().join("plan.txt"))
         .await
         .unwrap();
-    client.list(None, "o'reilly", None).await.ok();
+    assert!(
+        client
+            .list(None, "o'reilly", None)
+            .await
+            .unwrap()
+            .nodes
+            .is_empty()
+    );
     let drive = drive.lock().unwrap();
     let with_token = |line: &str| {
         let request = drive.requests.iter().find(|r| r.line() == line).unwrap();
@@ -1265,6 +1417,164 @@ async fn a_refusal_that_consent_cannot_lift_does_not_ask_for_it() {
         .unwrap();
     assert!(error.contains("organization"), "{error}");
     assert!(!error.contains("Connect OneDrive again"), "{error}");
+}
+
+#[tokio::test]
+async fn declining_leaves_the_account_as_it_was() {
+    let drive = drive(|_| {}).await;
+    let profile = profile(&drive).await;
+    grant(&profile.refresh, MS_FILES_SCOPE, None);
+    crate::oauth::providers::set_configured(
+        Provider::Microsoft,
+        "22222222-3333-4444-8555-666666666666",
+        "",
+    );
+    let error = profile
+        .core
+        .authorize_onedrive_files(profile.account, |page| {
+            // The browser comes back with what Microsoft answers for "Cancel".
+            let page = url::Url::parse(&page).unwrap();
+            let value = |name: &str| {
+                let mut pairs = page.query_pairs();
+                pairs.find(|(key, _)| key == name).unwrap().1.into_owned()
+            };
+            let back = url::Url::parse(&value("redirect_uri")).unwrap();
+            let port = back.port().unwrap();
+            let state = value("state");
+            tokio::spawn(async move {
+                let mut stream = tokio::net::TcpStream::connect(("127.0.0.1", port))
+                    .await
+                    .unwrap();
+                let request = format!(
+                    "GET /?error=access_denied&state={state} HTTP/1.1\r\nHost: localhost\r\n\r\n"
+                );
+                stream.write_all(request.as_bytes()).await.unwrap();
+                stream.read_to_end(&mut Vec::new()).await.ok();
+            });
+            Ok(())
+        })
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(error.ends_with("access_denied"), "{error}");
+    let mail = profile
+        .core
+        .tokens
+        .access_token(profile.account, Provider::Microsoft)
+        .await
+        .unwrap();
+    assert_eq!(mail, "mail");
+    let settings = profile
+        .core
+        .file_connection_settings(profile.account)
+        .await
+        .unwrap();
+    assert_eq!(settings, ConnectionSettings::default());
+    assert!(drive.lock().unwrap().requests.is_empty());
+}
+
+#[tokio::test]
+async fn a_change_that_was_made_is_not_called_failed() {
+    let drive = drive(|drive| {
+        drive.add("a", "root", "a.txt", Some(b"a"));
+        drive.add("b", "root", "b.txt", Some(b"b"));
+    })
+    .await;
+    let profile = profile(&drive).await;
+    let mut files = profile.connected().await;
+    drive.lock().unwrap().script(
+        "GET /me/drive/root/children",
+        refusal(500, "generalException"),
+    );
+    let chosen = files.selection(0);
+    let deleted = files
+        .execute(&profile.core, "delete", "", "", chosen.as_ref(), None, None)
+        .await;
+    assert!(matches!(deleted, Ok(Output::Status(Status::ListNotRead))));
+    assert_eq!(names(&files), ["a.txt", "b.txt"]);
+    let operations = store::operations(&profile.core.files_db, profile.account)
+        .await
+        .unwrap();
+    assert_eq!(operations[0].state, "completed");
+    profile.run(&mut files, "refresh", "", "").await.unwrap();
+    assert_eq!(names(&files), ["b.txt"]);
+}
+
+#[tokio::test]
+async fn a_shortcut_to_a_file_opens_what_the_file_holds_now() {
+    let drive = drive(|drive| {
+        drive.add_in(
+            OWN,
+            "shortcut",
+            "root",
+            "note.txt",
+            Some(b""),
+            json!({"remoteItem": {"id": "note", "file": {}, "size": 3, "parentReference": {"driveId": OTHER, "id": "their-root"}}}),
+        );
+        drive.add_in(OTHER, "note", "their-root", "note.txt", Some(b"old"), json!({}));
+    })
+    .await;
+    let profile = profile(&drive).await;
+    let files = profile.connected().await;
+    let Entry::Remote(shortcut) = &files.entries[0] else {
+        panic!("no shortcut");
+    };
+    let read = async |offline: bool| {
+        let path = super::cache::content(
+            &profile.core,
+            profile.account,
+            files.cached_space.unwrap(),
+            shortcut,
+            files.client.as_ref().filter(|_| !offline),
+            offline,
+        )
+        .await?;
+        Ok::<_, crate::error::CoreError>(std::fs::read(path).unwrap())
+    };
+    assert_eq!(read(false).await.unwrap(), b"old");
+    drive
+        .lock()
+        .unwrap()
+        .put("", "", b"new".to_vec(), Some("note"));
+    assert_eq!(read(false).await.unwrap(), b"new");
+    // A download that fails leaves the copy that is there.
+    drive
+        .lock()
+        .unwrap()
+        .script("GET /drives/other-drive/items/note", silence());
+    assert!(read(false).await.is_err());
+    assert_eq!(read(true).await.unwrap(), b"new");
+}
+
+#[tokio::test]
+async fn an_id_is_the_same_in_small_and_capital_letters() {
+    let drive = drive(|_| {}).await;
+    let profile = profile(&drive).await;
+    let files = profile.connected().await;
+    changes(
+        &drive,
+        vec![
+            folder("D8EBBD13A0551216!sf1", "root"),
+            file("D8EBBD13A0551216!sa1", "d8ebbd13a0551216!sf1"),
+            file("d8ebbd13a0551216!sa1", "D8EBBD13A0551216!sf1"),
+            file("d8ebbd13a0551216!sb2", "d8ebbd13a0551216!sf1"),
+            // Work ids look different, and their case counts.
+            file("b!a", "root"),
+            file("B!a", "root"),
+        ],
+        DELTA,
+        "token=1",
+    );
+    sync::account(&profile.core, profile.account).await.unwrap();
+    assert_eq!(profile.cached(&files, None).await.len(), 3);
+    let folder = Some("D8EBBD13A0551216!sf1");
+    assert_eq!(profile.cached(&files, folder).await.len(), 2);
+    changes(&drive, vec![gone("D8EBBD13A0551216!sb2")], DELTA, "token=2");
+    sync::account(&profile.core, profile.account).await.unwrap();
+    assert_eq!(
+        profile.cached(&files, folder).await,
+        ["d8ebbd13a0551216!sa1"]
+    );
 }
 
 /// A OneDrive for work names only the item's tag among its changes, and a

@@ -160,6 +160,11 @@ impl FileNode {
             .map_or(self.blob_id.is_none(), |kind| kind == "directory")
     }
 
+    /// It is in someone else's OneDrive.
+    pub fn is_foreign(&self) -> bool {
+        self.id.starts_with("drive:")
+    }
+
     /// Where what is in this file or folder is.
     pub fn place(&self) -> &str {
         self.target.as_deref().unwrap_or(&self.id)

@@ -44,7 +44,10 @@ pub async fn content(
         })
         .await?
         .map(|(name, size)| (directory.join(name), size));
-    if !validator.is_empty()
+    // A shortcut's tags don't tell whether the file it leads to changed.
+    let known = offline || node.target.is_none();
+    if known
+        && !validator.is_empty()
         && let Some((path, size)) = recorded
         && tokio::fs::metadata(&path)
             .await
@@ -72,14 +75,18 @@ pub async fn content(
     let reserve = super::MAX_TRANSFER as i64;
     trim(core, account, CACHE_BUDGET - reserve).await?;
     // A per-core operation lock serializes duplicate downloads and cache writes.
-    if tokio::fs::metadata(&path).await.is_ok() {
-        tokio::fs::remove_file(&path).await?;
+    // The copy that is there stays until the new one is complete.
+    let fresh = directory.join(content_key(&[&key, "fresh"]));
+    match tokio::fs::remove_file(&fresh).await {
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(error.into()),
+        _ => {}
     }
     match client.ok_or_else(|| err("Storage is disconnected."))? {
-        FileClient::Jmap(c) => c.download_to(node, &path).await?,
-        FileClient::Dav(c) => c.download_to(node, &path).await?,
-        FileClient::OneDrive(c) => c.download_to(node, &path).await?,
+        FileClient::Jmap(c) => c.download_to(node, &fresh).await?,
+        FileClient::Dav(c) => c.download_to(node, &fresh).await?,
+        FileClient::OneDrive(c) => c.download_to(node, &fresh).await?,
     }
+    tokio::fs::rename(&fresh, &path).await?;
     let size = tokio::fs::metadata(&path).await?.len() as i64;
     let remote = node.id.clone();
     let validator = validator.to_owned();

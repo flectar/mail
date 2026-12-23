@@ -120,6 +120,8 @@ pub struct OneDriveClient {
     api: Url,
     access: Access,
     pub drive_id: String,
+    /// A drive of an Outlook.com account, rather than one for work or school.
+    personal: bool,
     pub drive_name: String,
     pub root_id: String,
     pub quota_used: Option<u64>,
@@ -155,6 +157,7 @@ impl OneDriveClient {
             api,
             access,
             drive_id: String::new(),
+            personal: false,
             drive_name: "OneDrive".to_owned(),
             root_id: String::new(),
             quota_used: None,
@@ -308,8 +311,9 @@ impl OneDriveClient {
         self.drive_id = drive["id"]
             .as_str()
             .filter(|id| !id.is_empty())
-            .ok_or_else(|| err("OneDrive did not return a drive identifier."))?
-            .to_owned();
+            .map(one_case)
+            .ok_or_else(|| err("OneDrive did not return a drive identifier."))?;
+        self.personal = drive["driveType"] == "personal";
         if let Some(name) = drive["name"]
             .as_str()
             .map(str::trim)
@@ -328,8 +332,8 @@ impl OneDriveClient {
         self.root_id = root["id"]
             .as_str()
             .filter(|id| !id.is_empty())
-            .ok_or_else(|| err("OneDrive did not return a root folder identifier."))?
-            .to_owned();
+            .map(one_case)
+            .ok_or_else(|| err("OneDrive did not return a root folder identifier."))?;
         Ok(())
     }
 
@@ -409,14 +413,14 @@ impl OneDriveClient {
             .as_array()
             .ok_or_else(|| err("OneDrive returned invalid changes."))?
         {
-            let Some(id) = item["id"].as_str() else {
+            let Some(id) = item["id"].as_str().map(one_case) else {
                 continue;
             };
             if id == self.root_id || item["root"].is_object() {
                 continue;
             }
             if item["deleted"].is_object() {
-                changes.push(Change::Gone(id.to_owned()));
+                changes.push(Change::Gone(id));
             } else if let Some(node) = self.node(item) {
                 changes.push(Change::Here(Box::new(node)));
             }
@@ -507,12 +511,17 @@ impl OneDriveClient {
                 return Err(err(NO_ROOM));
             }
         }
+        let replace = match replace {
+            Some(node) => Some((node, self.seen_tag(node).await?)),
+            None => None,
+        };
+        let replace = replace.as_ref().map(|(node, tag)| (*node, tag.as_str()));
         let item = if size == 0 {
             // An upload session takes no empty file: it goes in one request.
             self.upload_empty(parent_id, &name, replace).await?
         } else {
             let (url, behavior) = match replace {
-                Some(node) => (
+                Some((node, _)) => (
                     self.item_url(&node.id, &["createUploadSession"])?,
                     "replace",
                 ),
@@ -525,7 +534,9 @@ impl OneDriveClient {
                 .http
                 .post(url)
                 .json(&json!({"item": {"@microsoft.graph.conflictBehavior": behavior}}));
-            let session = self.json(unchanged(request, replace)).await?;
+            let session = self
+                .json(unchanged(request, replace.map(|(_, tag)| tag)))
+                .await?;
             let upload_url = self
                 .open_url(session["uploadUrl"].as_str())
                 .ok_or_else(|| err("OneDrive did not start the upload session."))?;
@@ -543,18 +554,34 @@ impl OneDriveClient {
                 }
             }
         };
-        self.node(&item)
-            .ok_or_else(|| err("OneDrive did not return the uploaded file."))
+        let made = self
+            .node(&item)
+            .ok_or_else(|| err("OneDrive did not return the uploaded file."))?;
+        // Graph has answered with success for a file it put elsewhere. The size
+        // counts in a personal drive only: the others write properties into
+        // Office files.
+        let right_place = match replace {
+            Some((node, _)) => split_id(&made.id).1 == split_id(&node.id).1,
+            None => made.name == name,
+        };
+        let own = place.is_none_or(|id| split_id(id).0.is_none());
+        let right_size = !(self.personal && own) || made.size == Some(size);
+        if !(right_place && right_size) {
+            return Err(err(format!(
+                "OneDrive didn't keep “{name}” as it was sent. Refresh and look for it before trying again."
+            )));
+        }
+        Ok(made)
     }
 
     async fn upload_empty(
         &self,
         parent_id: Option<&str>,
         name: &str,
-        replace: Option<&FileNode>,
+        replace: Option<(&FileNode, &str)>,
     ) -> Result<Value> {
-        let url = if let Some(node) = replace {
-            if !self.is_current(node).await? {
+        let url = if let Some((node, tag)) = replace {
+            if !self.has_tag(node, tag).await? {
                 return Err(err(CHANGED));
             }
             self.item_url(&node.id, &["content"])?
@@ -570,15 +597,36 @@ impl OneDriveClient {
             .put(url)
             .header(reqwest::header::CONTENT_TYPE, "text/plain")
             .body(Vec::new());
-        self.json(unchanged(request, replace)).await
+        self.json(unchanged(request, replace.map(|(_, tag)| tag)))
+            .await
     }
 
-    /// Whether `node` is as it was listed.
-    async fn is_current(&self, node: &FileNode) -> Result<bool> {
+    async fn read(&self, node: &FileNode) -> Result<Value> {
         let mut url = self.item_url(&node.id, &[])?;
-        url.query_pairs_mut().append_pair("$select", "id,eTag,cTag");
-        let now = self.json(self.http.get(url)).await?;
-        Ok(tag(node).is_none_or(|tag| now["cTag"] == tag || now["eTag"] == tag))
+        url.query_pairs_mut().append_pair("$select", ITEM_SELECT);
+        self.json(self.http.get(url)).await
+    }
+
+    /// Whether `node` still has `tag`.
+    async fn has_tag(&self, node: &FileNode, tag: &str) -> Result<bool> {
+        let now = self.read(node).await?;
+        Ok(now["cTag"] == tag || now["eTag"] == tag)
+    }
+
+    /// The tag `node` was listed with. Without one the item is read, and only
+    /// has one when it looks as it was listed. Nothing is changed blindly.
+    async fn seen_tag(&self, node: &FileNode) -> Result<String> {
+        if let Some(tag) = tag(node) {
+            return Ok(tag.to_owned());
+        }
+        let now = self.read(node).await?;
+        let now = self.node(&now).ok_or_else(|| err(CHANGED))?;
+        if (&now.name, now.size, &now.modified) != (&node.name, node.size, &node.modified) {
+            return Err(err(CHANGED));
+        }
+        tag(&now).map(str::to_owned).ok_or_else(|| {
+            err("OneDrive didn't say which version this is, so nothing was changed.")
+        })
     }
 
     /// Sends the `size` bytes of the file at `local` to an upload session, and
@@ -589,7 +637,7 @@ impl OneDriveClient {
         local: &Path,
         size: u64,
         upload_url: &Url,
-        replace: Option<&FileNode>,
+        replace: Option<(&FileNode, &str)>,
     ) -> Result<Value> {
         use tokio::io::{AsyncReadExt, AsyncSeekExt};
         let mut file = tokio::fs::File::open(local).await?;
@@ -607,8 +655,8 @@ impl OneDriveClient {
             // Graph checks the tag as the session starts, which can be long ago,
             // and the last piece makes the file. A change while that piece is
             // on its way still goes unnoticed.
-            if last && let Some(node) = replace {
-                match self.is_current(node).await {
+            if last && let Some((node, tag)) = replace {
+                match self.has_tag(node, tag).await {
                     Ok(true) => {}
                     // It may be this upload that changed the file.
                     _ if maybe_done => return Err(err(UNCONFIRMED)),
@@ -746,6 +794,7 @@ impl OneDriveClient {
 
     async fn patch(&self, node: &FileNode, name: &str, parent: Option<&str>) -> Result<FileNode> {
         let url = self.item_url(&node.id, &[])?;
+        let tag = self.seen_tag(node).await?;
         let mut taken = None;
         for name in self.names(node, name) {
             let mut change = json!({ "name": name });
@@ -753,7 +802,7 @@ impl OneDriveClient {
                 change["parentReference"] = json!({ "id": parent });
             }
             let request = self.http.patch(url.clone()).json(&change);
-            match self.call(unchanged(request, Some(node))).await? {
+            match self.call(unchanged(request, Some(&tag))).await? {
                 Ok(item) => {
                     return self
                         .node(&item)
@@ -865,8 +914,14 @@ impl OneDriveClient {
     /// Delete an item (moves it to the OneDrive recycle bin).
     pub async fn delete(&self, node: &FileNode) -> Result<()> {
         let request = self.http.delete(self.item_url(&node.id, &[])?);
-        match self.call(unchanged(request, Some(node))).await? {
-            Ok(_) | Err((404, _)) => Ok(()),
+        let tag = self.seen_tag(node).await?;
+        match self.call(unchanged(request, Some(&tag))).await? {
+            Ok(_) => Ok(()),
+            // In someone else's folder this can also mean that access ended.
+            Err((404, _)) if node.is_foreign() => {
+                Err(err("This is gone, or no longer shared with you. Refresh."))
+            }
+            Err((404, _)) => Ok(()),
             Err((status, body)) => Err(graph_error(status, &body)),
         }
     }
@@ -982,12 +1037,12 @@ impl OneDriveClient {
 
     /// The id for the item `id` in `drive`, the account's own when there is none.
     fn qualified(&self, drive: Option<&str>, id: &str) -> String {
-        match drive {
-            // Graph doesn't always write a drive's id in the same case.
+        let id = one_case(id);
+        match drive.map(one_case) {
             Some(drive) if !drive.eq_ignore_ascii_case(&self.drive_id) => {
                 format!("drive:{drive}:{id}")
             }
-            _ => id.to_owned(),
+            _ => id,
         }
     }
 
@@ -1015,7 +1070,7 @@ impl OneDriveClient {
             name: item["name"].as_str()?.to_owned(),
             parent_id: parent["id"]
                 .as_str()
-                .filter(|parent| !parent.is_empty() && *parent != self.root_id)
+                .filter(|parent| !parent.is_empty() && one_case(parent) != self.root_id)
                 .map(|parent| self.qualified(drive, parent)),
             blob_id: if is_folder {
                 None
@@ -1066,15 +1121,28 @@ fn split_id(id: &str) -> (Option<&str>, &str) {
     }
 }
 
+/// `id` in the case OneDrive documents. The ids of a personal drive, and of
+/// what is in it, start with the owner's number, which Graph writes with small
+/// or capital letters from one answer to the next.
+fn one_case(id: &str) -> String {
+    let (owner, rest) = id.split_at(id.find('!').unwrap_or(id.len()));
+    // An id for work can start with a "b!", and its case counts.
+    if owner.len() > 1 && owner.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        owner.to_ascii_uppercase() + rest
+    } else {
+        id.to_owned()
+    }
+}
+
 /// What tells whether `node` is as it was listed: a file's content, or a
 /// folder's own facts, since Graph gives folders no tag for their content.
 fn tag(node: &FileNode) -> Option<&str> {
     node.blob_id.as_deref().or(node.etag.as_deref())
 }
 
-/// Has Graph refuse `request` when `node` changed since it was listed.
-fn unchanged(request: reqwest::RequestBuilder, node: Option<&FileNode>) -> reqwest::RequestBuilder {
-    match node.and_then(tag) {
+/// Has Graph refuse `request` for an item that no longer has `tag`.
+fn unchanged(request: reqwest::RequestBuilder, tag: Option<&str>) -> reqwest::RequestBuilder {
+    match tag {
         Some(tag) => request.header(IF_MATCH, tag),
         None => request,
     }
@@ -1086,10 +1154,9 @@ async fn answer(response: reqwest::Response) -> Result<Answer> {
     if status.is_success() {
         return Ok(Ok(body));
     }
-    // The message can hold file names and addresses, so only the code is kept.
     tracing::warn!(
         status = status.as_u16(),
-        code = body["error"]["code"].as_str().unwrap_or_default(),
+        code = error_code(&body),
         "OneDrive refused a request"
     );
     Ok(Err((status.as_u16(), body)))
@@ -1154,8 +1221,17 @@ fn name_taken(body: &Value) -> bool {
     body["error"]["code"] == "nameAlreadyExists"
 }
 
+/// Graph's word for an error. Its message isn't for users, and can hold file
+/// names and addresses, so it is neither shown nor logged.
+fn error_code(body: &Value) -> &str {
+    body["error"]["code"]
+        .as_str()
+        .filter(|code| code.len() <= 64 && code.bytes().all(|byte| byte.is_ascii_alphanumeric()))
+        .unwrap_or_default()
+}
+
 fn graph_error(status: u16, body: &Value) -> CoreError {
-    let code = body["error"]["code"].as_str().unwrap_or_default();
+    let code = error_code(body);
     match (status, code) {
         (401, _) => err(RECONNECT),
         (403, _) | (_, "accessDenied") => err("OneDrive doesn't let you do this here."),
@@ -1165,9 +1241,7 @@ fn graph_error(status: u16, body: &Value) -> CoreError {
         (423, _) => err("Someone has this file open or locked. Try again later."),
         (507, _) | (_, "quotaLimitReached") => err(NO_ROOM),
         (429 | 503, _) => err(BUSY),
-        _ => match body["error"]["message"].as_str().map(str::trim) {
-            Some(message) if !message.is_empty() => err(message),
-            _ => err("OneDrive refused the request."),
-        },
+        (_, "") => err("OneDrive refused the request."),
+        _ => err(format!("OneDrive refused the request ({code}).")),
     }
 }
