@@ -307,6 +307,12 @@ Renderer regression tests also use two fonts derived from it under SIL OFL
 1.1, with bitmap strikes added. Their license and reproduction instructions
 are retained in [`resources/test-fonts`](resources/test-fonts).
 
+## Noto Sans Arabic
+
+The reader and composer tests use a subset of Noto Sans Arabic Regular,
+copyright 2015–2021 Google LLC, under the [SIL Open Font License 1.1](resources/test-fonts/OFL-NotoSansArabic.txt).
+Its source and reproduction instructions are in [the test font notes](resources/test-fonts/README.md#arabic-shaping-fixture).
+
 ## Noto Emoji
 
 The bundled Noto Emoji font is distributed under the SIL Open Font License

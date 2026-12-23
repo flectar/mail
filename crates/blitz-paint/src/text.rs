@@ -1461,7 +1461,7 @@ fn synthetic_bold(font_size: f64) -> kurbo::Vec2 {
 /// word wrapped within itself, and after the text when the selection
 /// `continues` beyond it. A wrap after white space needs none, as the
 /// highlighted space shows it.
-pub(crate) fn text_selection_rects(
+pub fn text_selection_rects(
     layout: &Layout<TextBrush>,
     selection_start: usize,
     selection_end: usize,
@@ -1538,7 +1538,7 @@ pub(crate) fn text_range_rects(
     end: usize,
 ) -> Vec<(usize, Rect)> {
     let anchor = Cursor::from_byte_index(layout, start, Affinity::Downstream);
-    let focus = Cursor::from_byte_index(layout, end, Affinity::Downstream);
+    let focus = Cursor::from_byte_index(layout, end, Affinity::Upstream);
     let mut rects = Vec::new();
     Selection::new(anchor, focus).geometry_with(layout, |rect, line_idx| {
         rects.push((
