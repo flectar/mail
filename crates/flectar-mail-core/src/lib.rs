@@ -17056,6 +17056,10 @@ pub fn attachment_file_name(name: &str, mime_type: Option<&str>) -> String {
     if std::path::Path::new(&file_name).extension().is_none()
         && let Some(extension) = mime_type.and_then(ext_for_mime)
     {
+        // `.pdf`, which lost its dot, was an extension alone.
+        if file_name.eq_ignore_ascii_case(extension) {
+            file_name = "attachment".to_owned();
+        }
         file_name.push('.');
         file_name.push_str(extension);
     }
@@ -17076,16 +17080,23 @@ pub fn attachment_file_name(name: &str, mime_type: Option<&str>) -> String {
 /// cannot be opened as files on Windows either, so they are defused too.
 /// Stripping all of this unconditionally keeps one portable cache layout.
 ///
-/// A run of whitespace becomes one character, a space for a line break. Folded
+/// A run of blanks becomes one character, a space for a line break. Folded
 /// headers leave line breaks in names, and a long gap would push the extension
-/// out of view.
+/// out of view. Invisible characters go, but for those that shape the words
+/// and emoji they stand in, which only go after a blank.
 fn safe_filename(name: &str) -> String {
-    let mut in_whitespace = false;
+    let mut after_blank = false;
     let cleaned: String = name
         .chars()
-        .filter(|c| {
-            let repeated = in_whitespace && c.is_whitespace();
-            in_whitespace = c.is_whitespace();
+        .filter(|&c| {
+            if shapes_words(c) {
+                return !after_blank;
+            }
+            if crate::mailto::is_invisible_format(c) {
+                return false;
+            }
+            let repeated = after_blank && is_blank(c);
+            after_blank = is_blank(c);
             !repeated
         })
         .map(|c| {
@@ -17119,6 +17130,38 @@ fn safe_filename(name: &str) -> String {
     }
 }
 
+/// Whether `c` shows as a gap: whitespace, the Hangul fillers and the empty
+/// Braille cell.
+fn is_blank(c: char) -> bool {
+    c.is_whitespace()
+        || matches!(
+            c,
+            '\u{115F}' | '\u{1160}' | '\u{2800}' | '\u{3164}' | '\u{FFA0}'
+        )
+}
+
+/// Whether `c` is invisible by itself but can belong to the word or emoji it
+/// stands in: the joiners of Persian and Hindi, variation selectors, the tags
+/// of flags, and the rest of Unicode's `Default_Ignorable_Code_Point` that
+/// `mailto::is_invisible_format` leaves.
+fn shapes_words(c: char) -> bool {
+    matches!(
+        c,
+        '\u{034F}'
+            | '\u{17B4}'..='\u{17B5}'
+            | '\u{180B}'..='\u{180D}'
+            | '\u{180F}'
+            | '\u{200C}'..='\u{200D}'
+            | '\u{2065}'
+            | '\u{206A}'..='\u{206F}'
+            | '\u{FE00}'..='\u{FE0F}'
+            | '\u{FFF0}'..='\u{FFF8}'
+            | '\u{1BCA0}'..='\u{1BCA3}'
+            | '\u{1D173}'..='\u{1D17A}'
+            | '\u{E0000}'..='\u{E0FFF}'
+    )
+}
+
 /// Longest cached attachment name, in bytes. File systems allow 255 bytes per
 /// name (ext4, APFS) or 255 UTF-16 code units (NTFS), and a UTF-8 byte count is
 /// never smaller than the UTF-16 length. The cap leaves room for the 26 bytes
@@ -17145,9 +17188,9 @@ fn truncate_filename(name: &str, max: usize) -> String {
 }
 
 /// Trim the leading and trailing dots and spaces Windows silently drops from a
-/// file name, falling back to a fixed name when nothing usable is left.
+/// file name, and other blanks, falling back to a fixed name when nothing usable is left.
 fn trim_filename_edges(name: &str) -> String {
-    let trimmed = name.trim_matches(|c: char| c == '.' || c.is_whitespace());
+    let trimmed = name.trim_matches(|c| c == '.' || is_blank(c));
     if trimmed.is_empty() {
         "attachment".to_owned()
     } else {
@@ -17208,6 +17251,7 @@ mod safe_filename_tests {
             ),
             ("data", Some("application/octet-stream"), "data"),
             ("data", None, "data"),
+            (".pdf", Some("application/pdf"), "attachment.pdf"),
         ] {
             assert_eq!(attachment_file_name(name, mime_type), file_name, "{name:?}");
         }
@@ -17227,6 +17271,33 @@ mod safe_filename_tests {
         );
         let padded = format!("invoice.pdf{}.exe", " \u{a0}\u{2003}".repeat(40));
         assert_eq!(safe_filename(&padded), "invoice.pdf .exe");
+        for (gap, left) in [
+            ("\u{200B} ", " "),
+            ("\u{200C} ", "\u{200C} "),
+            ("\u{200D} ", "\u{200D} "),
+            ("\u{FEFF}\u{AD} ", " "),
+            (" \u{FE0F}", " "),
+            (" \u{E0020}\u{34F}", " "),
+            ("\u{2800}", "\u{2800}"),
+            ("\u{3164}", "\u{3164}"),
+            ("\u{115F}\u{1160}", "\u{115F}"),
+            ("\u{FFA0} ", "\u{FFA0}"),
+        ] {
+            let padded = format!("invoice.pdf{}.exe", gap.repeat(45));
+            assert_eq!(
+                safe_filename(&padded),
+                format!("invoice.pdf{left}.exe"),
+                "{gap:?}"
+            );
+        }
+        // These belong to the words and the emoji they stand in.
+        for name in [
+            "می\u{200C}خواهم.txt",
+            "क्\u{200D}ष.pdf",
+            "👩\u{200D}💻 ❤\u{FE0F}.png",
+        ] {
+            assert_eq!(safe_filename(name), name);
+        }
         assert_eq!(safe_filename("a\u{2028}b.txt"), "a b.txt");
         assert_eq!(
             safe_filename("資料\u{3000}最終.pdf"),
