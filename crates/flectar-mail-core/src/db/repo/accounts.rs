@@ -714,9 +714,6 @@ pub fn delete(conn: &Connection, id: i64) -> Result<()> {
     super::carddav::note_kept_contacts(conn, id)?;
     super::jmap_contacts::note_kept_contacts(conn, id)?;
     super::graph_sends::forget(conn, id)?;
-    // Foreign-key cascades don't fire AFTER DELETE triggers in SQLite, so
-    // delete the account's messages explicitly to raise message_id_floor.
-    conn.execute("DELETE FROM messages WHERE account_id = ?1", params![id])?;
     conn.execute("DELETE FROM accounts WHERE id = ?1", params![id])?;
     Ok(())
 }
