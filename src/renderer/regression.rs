@@ -2542,9 +2542,15 @@ fn issue_1490_body_overflow_goes_to_the_viewport() {
     // As in the newsletter: the body's `overflow` applies to the viewport,
     // so the body clips nothing and the whole message is painted.
     let painted = red_rows_below(&body_with_red("", "overflow-x:hidden"), 1000);
-    assert!(painted >= 1600, "only {painted} red rows below the first screen");
+    assert!(
+        painted >= 1600,
+        "only {painted} red rows below the first screen"
+    );
     let painted = red_rows_below(&body_with_red("", "overflow:hidden"), 1000);
-    assert!(painted >= 1600, "only {painted} red rows below the first screen");
+    assert!(
+        painted >= 1600,
+        "only {painted} red rows below the first screen"
+    );
 }
 
 #[test]
@@ -2560,4 +2566,16 @@ fn issue_1490_body_keeps_its_overflow_when_the_root_has_one() {
         red_rows_below(&body_with_red("", "overflow:hidden;contain:paint"), 1000),
         0
     );
+    // Any other containment on either of the two does the same.
+    for (root, body) in [
+        ("", "overflow:hidden;contain:layout"),
+        ("", "overflow:hidden;contain:style"),
+        ("contain:layout", "overflow:hidden"),
+    ] {
+        assert_eq!(
+            red_rows_below(&body_with_red(root, body), 1000),
+            0,
+            "{root} {body}"
+        );
+    }
 }

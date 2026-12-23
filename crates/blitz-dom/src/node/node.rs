@@ -1361,11 +1361,10 @@ impl Node {
     /// Whether this element's `overflow` applies to the viewport instead of
     /// to the element, which then clips nothing (css-overflow-3 §3.3): the
     /// root element's always, and that of the root's first `<body>` child
-    /// when the root is `<html>` with `overflow: visible` on both axes. Paint
-    /// containment on either element keeps the body's own (css-contain-2
-    /// §3.3).
+    /// when the root is `<html>` with `overflow: visible` on both axes. Any
+    /// containment on either element keeps the body's own (css-contain-2 §2).
     pub fn overflow_applies_to_viewport(&self) -> bool {
-        use style::values::specified::box_::{Contain, Overflow};
+        use style::values::specified::box_::Overflow;
         let is_root = |node: &Node| {
             node.is_element()
                 && node
@@ -1393,15 +1392,15 @@ impl Node {
         if first_body != Some(&self.id) {
             return false;
         }
-        let paint_contained = |node: &Node| {
+        let contained = |node: &Node| {
             node.primary_styles()
-                .is_some_and(|styles| styles.get_box().clone_contain().contains(Contain::PAINT))
+                .is_some_and(|styles| !styles.get_box().clone_contain().is_empty())
         };
         let root_visible = root.primary_styles().is_some_and(|styles| {
             matches!(styles.get_box().overflow_x, Overflow::Visible)
                 && matches!(styles.get_box().overflow_y, Overflow::Visible)
         });
-        root_visible && !paint_contained(root) && !paint_contained(self)
+        root_visible && !contained(root) && !contained(self)
     }
 
     /// Match the content clipping boundary used by the painter. The root
@@ -1412,9 +1411,7 @@ impl Node {
         let Some(styles) = self.primary_styles() else {
             return false;
         };
-        if self.data.is_element_with_tag_name(&local_name!("html"))
-            || self.overflow_applies_to_viewport()
-        {
+        if self.overflow_applies_to_viewport() {
             return false;
         }
         // `overflow` and paint containment apply to block, flex and grid containers and
