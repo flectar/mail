@@ -23846,20 +23846,20 @@ mod local_data_reset_tests {
         let core = Core::start_mail_ui(Paths::for_tests(temp.path()))
             .await
             .unwrap();
-        let message_id = core
-            .db
-            .write(|conn| {
-                db::testutil::seed_account(conn);
-                Ok(db::testutil::seed_message(
-                    conn,
-                    "sender@example.com",
-                    "Calendar invite",
-                    false,
-                )
-                .1)
-            })
-            .await
-            .unwrap();
+        let message_id =
+            core.db
+                .write(|conn| {
+                    db::testutil::seed_account(conn);
+                    Ok(db::testutil::seed_message(
+                        conn,
+                        "sender@example.com",
+                        "Calendar invite",
+                        false,
+                    )
+                    .1)
+                })
+                .await
+                .unwrap();
         let ics = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\n\
                    UID:invite-reuse@example.test\r\nDTSTART:20261224T100000Z\r\n\
                    SUMMARY:Planning\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
@@ -23917,7 +23917,8 @@ mod local_data_reset_tests {
                     [],
                 )?;
                 conn.execute(
-                    "INSERT INTO messages (account_id, subject, date) VALUES (2, 'Plain', 2000)",
+                    "INSERT INTO messages (account_id, from_addr, subject, date)
+                     VALUES (2, 'other@example.test', 'Plain', 2000)",
                     [],
                 )?;
                 Ok(conn.last_insert_rowid())
