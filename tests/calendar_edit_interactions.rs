@@ -32,6 +32,7 @@ slint::slint! {
         in property <[CalendarBar]> bars;
         in property <[CalendarTimedBlock]> blocks;
         in-out property <string> selected;
+        in-out property <int> refreshes;
         in property <int> reveal;
         in property <bool> compact: false;
         in-out property <string> view-mode: "week";
@@ -55,6 +56,7 @@ slint::slint! {
             week-lanes: root.bars.length;
             timed-blocks: root.blocks;
             select-date(iso) => { root.selected = iso; }
+            refresh => { root.refreshes += 1; }
             reveal-event: root.event;
             reveal-request: root.reveal;
             month-title: "December 2026";
@@ -279,8 +281,16 @@ fn drag(ui: &CalendarEditHarness, from: LogicalPosition, to: LogicalPosition) {
         position: from,
         button,
     });
-    ui.window()
-        .dispatch_event(WindowEvent::PointerMoved { position: to });
+    // In steps, as a pull counts from where it took over.
+    for step in 1..=10 {
+        let part = step as f32 / 10.;
+        let position = LogicalPosition::new(
+            from.x + (to.x - from.x) * part,
+            from.y + (to.y - from.y) * part,
+        );
+        ui.window()
+            .dispatch_event(WindowEvent::PointerMoved { position });
+    }
     ui.window().dispatch_event(WindowEvent::PointerReleased {
         position: to,
         button,
@@ -389,11 +399,15 @@ fn days_spans_and_pointer_targets_change_direction_together() {
             let first = day(6);
             click(&ui, first.x, first.y);
             assert_eq!(ui.get_selected(), iso(6));
-            let target = if mode == "week" { 11 } else { 16 };
-            drag(&ui, day(6), day(target));
-            assert_eq!(ui.get_selected(), iso(target));
-            drag(&ui, day(7), LogicalPosition::new(-8., day(7).y));
-            assert_eq!(ui.get_selected(), iso(target));
+            // A press that leaves its day chooses none. Down on a phone, it
+            // pulls the month and checks the calendars.
+            drag(&ui, day(if mode == "week" { 11 } else { 16 }), day(7));
+            assert_eq!(ui.get_refreshes(), 0);
+            let from = day(9);
+            drag(&ui, from, LogicalPosition::new(from.x, from.y + 180.));
+            assert_eq!(ui.get_refreshes(), i32::from(compact));
+            assert_eq!(ui.get_selected(), iso(6));
+            ui.set_refreshes(0);
             if !compact {
                 let (x, _, width, _) = bounds("View details for Retreat");
                 for n in 6..=12 {

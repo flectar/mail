@@ -482,22 +482,21 @@ in each review.
   in CI. Translated RTL strings and native touch input need device checks.
 
 - [x] **U7. Calendar.** Mirror [day columns](../ui/components/calendar.slint)
-  and [event spans](../src/calendar_layout.rs) together. Selecting or dragging
-  must target the date under the pointer. Check date and time fields, invitations
+  and [event spans](../src/calendar_layout.rs) together. A press must choose
+  the date under the pointer. Check date and time fields, invitations
   and event dialogs. Preserve the configured first weekday and event times.
 
   **Implementation for U7.** Rust keeps days in chronological order from
   the configured first weekday. Slint positions each day, multi-day bar and
-  overlapping event from the same leading edge. Dragging between day cells
-  selects the date at release. Event times stay unchanged. On phones, pull
-  down on the agenda to refresh. The [date picker](../ui/components/date-field.slint)
+  overlapping event from the same leading edge. Event times stay unchanged.
+  The [date picker](../ui/components/date-field.slint)
   follows the horizontal arrow keys through days and months. Agenda filters,
   repeat weekdays, invitations and event dialogs follow the interface direction.
 
   **Checks for U7.** Slint Viewer checked and rendered all four looks.
   Linux pointer, keyboard and accessibility checks with sample events
   covered both directions, Sunday and Monday starts, overlapping events,
-  week boundaries, overflow lists, compact drag and refresh, agenda filters,
+  week boundaries, overflow lists, pull to refresh, agenda filters,
   invitation replies and the date and time fields. Clippy passed with
   warnings denied for five UI test targets, including the [grid](../tests/calendar_edit_interactions.rs)
   and [editor](../tests/calendar_editor_interactions.rs) tests. The full

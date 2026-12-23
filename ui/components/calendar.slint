@@ -23,36 +23,6 @@ import { HideOnScroll, SlidingBars } from "hide-on-scroll.slint";
 import { PullToRefresh } from "pull-to-refresh.slint";
 import { DirectionalIcons, Icons } from "../look.slint";
 
-// The pressed cell keeps the pointer until release. Convert movement to
-// logical days within the row, rejecting releases outside the grid.
-component CalendarDayHit inherits TouchArea {
-    in property <int> day-index;
-    in property <int> day-count;
-    callback chosen(int);
-    private property <bool> selecting;
-
-    mouse-cursor: pointer;
-    accessible-role: button;
-    accessible-action-default => { root.chosen(root.day-index); }
-    pointer-event(event) => {
-        if event.kind == PointerEventKind.cancel {
-            root.selecting = false;
-        } else if event.button == PointerEventButton.left {
-            if event.kind == PointerEventKind.down {
-                root.selecting = true;
-            } else if event.kind == PointerEventKind.up && root.selecting {
-                root.selecting = false;
-                let column = mod(root.day-index, 7) + UiDirection.sign * floor(self.mouse-x / self.width);
-                let row = floor(root.day-index / 7) + floor(self.mouse-y / self.height);
-                let target = row * 7 + column;
-                if column >= 0 && column < 7 && target >= 0 && target < root.day-count {
-                    root.chosen(target);
-                }
-            }
-        }
-    }
-}
-
 // "+N more" under a day's lanes of bars. It lists all the day's events.
 component DayMoreButton inherits Rectangle {
     in property <int> count;
@@ -319,13 +289,13 @@ export component FunctionalCalendarSidebar inherits CollapsibleWorkspaceSidebar 
                     background: root.accent-color;
                 }
             }
-            mini-day-hit := CalendarDayHit {
-                day-index: index;
-                day-count: root.days.length;
+            mini-day-hit := TouchArea {
+                accessible-role: button;
                 accessible-label: @tr("Select {}", day.date-label);
                 accessible-checked: day.is-selected;
-                accessible-id: "calendar-mini-day-" + day.iso-date;
-                chosen(target) => { root.select-date(root.days[target].iso-date); }
+                accessible-action-default => { root.select-date(day.iso-date); }
+                clicked => { root.select-date(day.iso-date); }
+                mouse-cursor: pointer;
             }
         }
         Rectangle {
@@ -938,13 +908,7 @@ export component FunctionalCalendarView inherits Rectangle {
                     height: parent.height;
                     background: day.is-today ? root.accent-background : transparent;
                     Text { text: day.weekday + "\n" + day.day; color: day.is-today ? root.accent-color : root.secondary-color; font-size: TypeScale.caption; font-weight: day.is-today ? 700 : 600; horizontal-alignment: center; vertical-alignment: center; }
-                    CalendarDayHit {
-                        day-index: index;
-                        day-count: root.week-days.length;
-                        accessible-label: @tr("Select {}", day.date-label);
-                        accessible-id: "calendar-week-day-" + day.iso-date;
-                        chosen(target) => { root.select-date(root.week-days[target].iso-date); }
-                    }
+                    TouchArea { accessible-role: button; accessible-label: @tr("Select {}", day.date-label); accessible-action-default => { root.select-date(day.iso-date); } clicked => { root.select-date(day.iso-date); } mouse-cursor: pointer; }
                 }
             }
             Rectangle { y: 47px; width: parent.width; height: 1px; background: root.ui-border-color; }
@@ -1104,14 +1068,7 @@ export component FunctionalCalendarView inherits Rectangle {
                         font-weight: day.is-today ? 700 : 500;
                     }
                 }
-                CalendarDayHit {
-                    day-index: index;
-                    day-count: root.month-days.length;
-                    accessible-label: @tr("Select {}", day.date-label);
-                    accessible-checked: day.is-selected;
-                    accessible-id: "calendar-month-day-" + day.iso-date;
-                    chosen(target) => { root.select-date(root.month-days[target].iso-date); }
-                }
+                TouchArea { accessible-role: button; accessible-label: @tr("Select {}", day.date-label); accessible-checked: day.is-selected; accessible-action-default => { root.select-date(day.iso-date); } clicked => { root.select-date(day.iso-date); } mouse-cursor: pointer; }
             }
             for bar in root.month-bars : Rectangle {
                 visible: bar.lane < root.month-lanes(bar.row);
@@ -1246,13 +1203,18 @@ export component FunctionalCalendarView inherits Rectangle {
             }
         }
         }
-        if root.view-mode != "agenda": Rectangle {
+        // Above the navigation. Pulling the month down from the top of its
+        // agenda checks the calendars.
+        if root.view-mode != "agenda": PullToRefresh {
             accessible-role: tab-panel;
             accessible-label: compact-view-tabs.labels[0];
             y: 116px;
             width: parent.width;
             height: max(0px, parent.height - 116px - root.navigation-cover);
-        month-grid := Rectangle {
+            at-top: agenda-scroll.content-y >= -1px;
+            refreshing: root.refreshing;
+            refresh => { root.refresh(); }
+        Rectangle {
             x: 8px;
             y: 0px;
             width: parent.width - 16px;
@@ -1284,42 +1246,34 @@ export component FunctionalCalendarView inherits Rectangle {
                     background: day.is-selected ? root.accent-color : day-hit.has-hover ? root.accent-background : transparent;
                     Text { text: day.day; color: day.is-selected ? white : day.outside-month ? root.muted-color : day.is-today ? root.accent-color : root.body-color; font-size: TypeScale.body; font-weight: day.is-selected || day.is-today ? 700 : 500; horizontal-alignment: center; vertical-alignment: center; }
                     Rectangle { visible: day.has-events && !day.is-selected; x: 16px; y: 31px; width: 4px; height: 4px; border-radius: self.height / 2; background: root.accent-color; }
-                }
-                day-hit := CalendarDayHit {
-                    day-index: index;
-                    day-count: root.month-days.length;
-                    accessible-label: @tr("Select {}", day.date-label);
-                    accessible-checked: day.is-selected;
-                    accessible-id: "calendar-day-" + day.iso-date;
-                    chosen(target) => { root.select-date(root.month-days[target].iso-date); }
+                    day-hit := TouchArea {
+                        mouse-cursor: pointer;
+                        accessible-role: button;
+                        accessible-label: @tr("Select {}", day.date-label);
+                        accessible-checked: day.is-selected;
+                        accessible-action-default => { root.select-date(day.iso-date); }
+                        accessible-id: "calendar-day-" + day.iso-date;
+                        clicked => { root.select-date(day.iso-date); }
+                    }
                 }
             }
         }
 
-        // A drag starting in the grid selects a date, including down a row.
-        // Pulling down from the agenda still refreshes the calendars.
-        PullToRefresh {
-            y: month-grid.height;
-            width: parent.width;
-            height: max(0px, parent.height - self.y);
-            at-top: agenda-scroll.content-y >= -1px;
-            refreshing: root.refreshing;
-            refresh => { root.refresh(); }
-        Rectangle { x: 14px; y: 6px; width: parent.width - 28px; height: 1px; background: root.subtle-border-color; }
-        Text { horizontal-alignment: UiDirection.start-alignment; x: 16px; y: 14px; width: parent.width - 32px; height: 28px; text: @tr("Agenda · {}", root.selected-date-label); color: root.secondary-color; font-size: TypeScale.secondary; font-weight: 700; vertical-alignment: center; }
+        Rectangle { x: 14px; y: 270px; width: parent.width - 28px; height: 1px; background: root.subtle-border-color; }
+        Text { horizontal-alignment: UiDirection.start-alignment; x: 16px; y: 278px; width: parent.width - 32px; height: 28px; text: @tr("Agenda · {}", root.selected-date-label); color: root.secondary-color; font-size: TypeScale.secondary; font-weight: 700; vertical-alignment: center; }
 
         agenda-scroll := ScrollView {
             x: 8px;
-            y: 42px;
+            y: 306px;
             width: parent.width - 16px;
-            height: max(0px, parent.height - self.y - 8px);
+            height: max(0px, parent.height - 314px);
             content-width: self.visible-width;
             horizontal-scrollbar-policy: always-off;
             mouse-drag-pan-enabled: true;
             VerticalBox {
                 width: agenda-scroll.visible-width;
-                padding-left: 8px;
-                padding-right: 8px;
+                padding-left: UiDirection.left-inset(8px, 4px);
+                padding-right: UiDirection.right-inset(8px, 4px);
                 spacing: 7px;
                 for event in root.selected-day-events : Rectangle {
                     height: agenda-detail.y + agenda-detail.height + 10px;
@@ -1347,7 +1301,6 @@ export component FunctionalCalendarView inherits Rectangle {
                     Text { x: 20px; width: parent.width - 40px; height: parent.height; text: @tr("No events for this date"); color: root.muted-color; font-size: TypeScale.body; horizontal-alignment: center; vertical-alignment: center; }
                 }
             }
-        }
         }
         }
     }
