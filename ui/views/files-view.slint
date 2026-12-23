@@ -41,6 +41,8 @@ export struct FileRow {
     iso-date: string,
     attachment: bool, readable: bool, writable: bool, renameable: bool,
     deletable: bool, shareable: bool, locked: bool, owns-lock: bool,
+    // It leads to something in someone else's OneDrive, or is in it.
+    shortcut: bool, foreign: bool,
     created: string, modified: string, accessed: string, executable: bool, subscribed: bool,
 }
 // A change to stored files, as Transfers lists it. `action` and `state` are
@@ -948,7 +950,9 @@ export component FilesView inherits Rectangle {
         open: true;
         // OneDrive keeps what is deleted in its recycle bin.
         title: FilesUi.onedrive ? @tr("Delete") : @tr("Delete permanently?");
-        description: FilesUi.onedrive ? @tr("“{}” moves to the OneDrive recycle bin.", root.selected-row.name)
+        description: root.selected-row.shortcut ? @tr("This deletes the shortcut “{}”. What it leads to stays.", root.selected-row.name)
+            : root.selected-row.foreign ? @tr("This deletes “{}” from a folder shared with you. Only its owner may be able to restore it.", root.selected-row.name)
+            : FilesUi.onedrive ? @tr("“{}” moves to the OneDrive recycle bin.", root.selected-row.name)
             : @tr("This permanently deletes “{}” and all of its contents from storage. This cannot be undone.", root.selected-row.name);
         detail: "";
         confirm-label: FilesUi.onedrive ? @tr("Delete") : @tr("Delete permanently");

@@ -4258,6 +4258,11 @@ msgid "File selection cancelled."
 msgstr ""
 
 #: ui/app.slint
+msgid ""
+"The change was made, but the list couldn't be read again. Refresh to see it."
+msgstr ""
+
+#: ui/app.slint
 msgid "File copied to the selected storage space."
 msgstr ""
 
@@ -16421,6 +16426,16 @@ msgstr ""
 
 #: ui/views/files-view.slint
 msgid "Clear displayed activity"
+msgstr ""
+
+#: ui/views/files-view.slint
+msgid "This deletes the shortcut “{}”. What it leads to stays."
+msgstr ""
+
+#: ui/views/files-view.slint
+msgid ""
+"This deletes “{}” from a folder shared with you. Only its owner may be "
+"able to restore it."
 msgstr ""
 
 #: ui/views/files-view.slint

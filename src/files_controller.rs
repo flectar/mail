@@ -973,6 +973,8 @@ impl Snapshot {
                             .unwrap_or_default()
                             .into(),
                         directory: n.is_directory(),
+                        shortcut: n.target.is_some(),
+                        foreign: n.is_foreign(),
                         readable: n.my_rights.may_read,
                         writable: n.my_rights.modify(),
                         renameable: n.my_rights.rename(),

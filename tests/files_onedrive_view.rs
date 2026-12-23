@@ -7,7 +7,7 @@ use slint::platform::{
     Platform, PointerEventButton, WindowAdapter, WindowEvent,
     software_renderer::{MinimalSoftwareWindow, RepaintBufferType},
 };
-use slint::{ComponentHandle, LogicalPosition, ModelRc, Rgb8Pixel, VecModel};
+use slint::{ComponentHandle, LogicalPosition, Model, ModelRc, Rgb8Pixel, VecModel};
 use std::{
     cell::{Cell, RefCell},
     ops::ControlFlow,
@@ -292,6 +292,21 @@ fn onedrive_is_connected_opened_and_changed() {
     assert!(stage.says("OneDrive recycle bin"));
     assert!(!stage.says("cannot be undone"));
     stage.picture("delete");
+    // Neither a shortcut nor what is in someone else's folder goes there.
+    let mut shortcut = row("Reports", true);
+    shortcut.shortcut = true;
+    let mut foreign = row("Reports", true);
+    foreign.foreign = true;
+    for (row, words) in [
+        (shortcut, "What it leads to stays"),
+        (foreign, "Only its owner"),
+    ] {
+        files.get_rows().set_row_data(0, row);
+        stage.draw();
+        assert!(stage.says(words));
+        assert!(!stage.says("recycle bin"));
+    }
+    files.get_rows().set_row_data(0, row("Reports", true));
     files.set_dialog("share".into());
     stage.draw();
     assert!(stage.says("anyone can open without signing in until you remove it"));
