@@ -149,6 +149,9 @@ pub(super) struct ComposeSession {
     /// The subject a reply or forward started with, which mentions files of
     /// the original rather than the user's.
     opened_subject: RefCell<String>,
+    /// Snapshot of a reply, forward, edited-as-new or reopened draft as it
+    /// opened, so quitting leaves untouched messages unsaved (#1450).
+    opened_draft: RefCell<Option<OpenedDraft>>,
     /// Until the sending account's preference chooses how the message starts: whether it
     /// answers or forwards a plain-text message.
     format_pending: Cell<Option<bool>>,
@@ -564,6 +567,62 @@ pub(super) fn compose_written(message: SaveDraftArgs) {
     });
 }
 
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+struct OpenedDraft {
+    to: String,
+    cc: String,
+    bcc: String,
+    subject: String,
+    files: Vec<(String, u64)>,
+    has_links: bool,
+    has_quote: bool,
+    body: String,
+}
+
+impl OpenedDraft {
+    fn has_content(&self) -> bool {
+        !self.to.is_empty()
+            || !self.cc.is_empty()
+            || !self.bcc.is_empty()
+            || !self.subject.is_empty()
+            || !self.files.is_empty()
+            || self.has_links
+            || !self.body.is_empty()
+    }
+}
+
+fn should_save_on_quit(current: &OpenedDraft, opened: Option<&OpenedDraft>) -> bool {
+    match opened {
+        Some(baseline) => current != baseline,
+        None => current.has_content(),
+    }
+}
+
+fn snapshot_draft(
+    to: &str,
+    cc: &str,
+    bcc: &str,
+    subject: &str,
+    files: Vec<(String, u64)>,
+    has_links: bool,
+    has_quote: bool,
+    body: &str,
+    signature: Option<&str>,
+) -> OpenedDraft {
+    let body = account_mail_preferences::remove_managed_signature(body, signature)
+        .unwrap_or_else(|_| body.to_owned());
+    OpenedDraft {
+        to: to.trim().to_owned(),
+        cc: cc.trim().to_owned(),
+        bcc: bcc.trim().to_owned(),
+        subject: subject.trim().to_owned(),
+        files,
+        has_links,
+        has_quote,
+        body: body.trim().to_owned(),
+    }
+}
+
 /// The application is ending. A message someone was writing, in the main
 /// window or one of its own, goes to Drafts: nothing else would keep it.
 pub(super) fn save_open_messages() {
@@ -582,7 +641,7 @@ pub(super) fn save_open_messages() {
             };
             let ui = host.ui();
             let body = ui.get_body();
-            if session.only_inserted_signature(&body) {
+            if !session.should_save_on_quit(&ui, &body) {
                 continue;
             }
             session.save(
@@ -976,6 +1035,7 @@ impl Composers {
             subject_confirmed: Cell::new(false),
             attachment_confirmed: Cell::new(false),
             opened_subject: RefCell::default(),
+            opened_draft: RefCell::default(),
             format_pending: Cell::new(Some(false)),
             disposed: Cell::new(false),
             send_at: Cell::new(None),
@@ -1317,6 +1377,7 @@ impl Composers {
         }
         *session.intent.borrow_mut() = prepared.intent;
         session.show(action, Some(prepared.sender_email));
+        session.record_opened(&ui);
         #[cfg(desktop)]
         session.show_window();
         // A forward, and a message edited as new, carry the original's files.
@@ -1615,6 +1676,9 @@ impl Composers {
             .zip(self.core())
             .map(|(draft_id, core)| core.file_core().hold_draft(draft_id));
         session.show(mode, Some(draft_sender_email));
+        if mode == "draft" {
+            session.record_opened(&ui);
+        }
         #[cfg(desktop)]
         session.show_window();
         Some(session)
@@ -1913,6 +1977,7 @@ impl ComposeSession {
         host.preferences().invoke_composer_reset();
         self.reset_send_checks();
         self.opened_subject.borrow_mut().clear();
+        *self.opened_draft.borrow_mut() = None;
         ui.set_send_check_open(false);
         ui.set_editor_tiles(ModelRc::default());
         apply_compose_files(&ui, &[]);
@@ -2283,6 +2348,37 @@ impl ComposeSession {
     fn only_inserted_signature(&self, body: &str) -> bool {
         account_mail_preferences::remove_managed_signature(body, self.signature.borrow().as_deref())
             .is_ok_and(|rest| rest.trim().is_empty())
+    }
+
+    fn current_draft_snapshot(&self, ui: &ComposerUi<'_>, body: &str) -> OpenedDraft {
+        let files = self
+            .files
+            .borrow()
+            .iter()
+            .map(|file| (file.filename.clone(), file.size))
+            .collect();
+        snapshot_draft(
+            &ui.get_to(),
+            &ui.get_cc(),
+            &ui.get_bcc(),
+            &ui.get_subject(),
+            files,
+            !self.links.borrow().is_empty(),
+            self.quote.borrow().is_some(),
+            body,
+            self.signature.borrow().as_deref(),
+        )
+    }
+
+    fn record_opened(&self, ui: &ComposerUi<'_>) {
+        let body = ui.get_body();
+        *self.opened_draft.borrow_mut() = Some(self.current_draft_snapshot(ui, &body));
+    }
+
+    fn should_save_on_quit(&self, ui: &ComposerUi<'_>, body: &str) -> bool {
+        let current = self.current_draft_snapshot(ui, body);
+        let opened = self.opened_draft.borrow();
+        should_save_on_quit(&current, opened.as_ref())
     }
 
     /// Ask when the message goes out, or when it reminds the user, in the
@@ -2810,6 +2906,16 @@ impl ComposeSession {
             document.replace_unformatted(0..0, &inserted, caret);
         }
         self.apply_document(&host);
+        if let Some(opened) = self.opened_draft.borrow_mut().as_mut() {
+            let body = ui.get_body();
+            let rest = account_mail_preferences::remove_managed_signature(
+                &body,
+                self.signature.borrow().as_deref(),
+            )
+            .unwrap_or_else(|_| body.to_string());
+            opened.has_quote = false;
+            opened.body = rest.trim().to_owned();
+        }
         true
     }
 
@@ -4110,6 +4216,7 @@ impl ComposeSession {
                 .saturating_add(session.photos.image_bytes(&session.document.borrow()));
             let mut failure = None;
             let mut too_large = false;
+            let mut added_originals = Vec::new();
             for file in fetched.unwrap_or_else(|error| vec![Err(error)]) {
                 match file {
                     Ok((path, filename, size)) => {
@@ -4118,6 +4225,7 @@ impl ComposeSession {
                             continue;
                         }
                         total_size += size;
+                        added_originals.push((filename.clone(), size));
                         files.push(ComposeFile {
                             shrinkable: crate::photo_shrink::can_shrink_file(&path),
                             path,
@@ -4134,6 +4242,11 @@ impl ComposeSession {
             }
             let ui = host.ui();
             apply_compose_files(&ui, &files);
+            if !added_originals.is_empty()
+                && let Some(opened) = session.opened_draft.borrow_mut().as_mut()
+            {
+                opened.files.extend(added_originals);
+            }
             let notice = match failure {
                 Some(error) => {
                     UiMessage::detail("Could not attach the original's files: {}", error)
@@ -4975,10 +5088,20 @@ impl ComposeSession {
         let (new_cc, new_bcc, added) =
             automatic_copies::apply(&to, &cc, &bcc, &self.added_copies.borrow(), &copies);
         if new_cc != cc.as_str() {
-            ui.set_cc(new_cc.into());
+            ui.set_cc(new_cc.clone().into());
+            if let Some(opened) = self.opened_draft.borrow_mut().as_mut()
+                && opened.cc == cc.trim()
+            {
+                opened.cc = new_cc.trim().to_owned();
+            }
         }
         if new_bcc != bcc.as_str() {
-            ui.set_bcc(new_bcc.into());
+            ui.set_bcc(new_bcc.clone().into());
+            if let Some(opened) = self.opened_draft.borrow_mut().as_mut()
+                && opened.bcc == bcc.trim()
+            {
+                opened.bcc = new_bcc.trim().to_owned();
+            }
         }
         *self.added_copies.borrow_mut() = added;
     }
@@ -6791,5 +6914,68 @@ mod tests {
         // With nothing written above it, the whole text is improved.
         let text = "\n\nAlex";
         assert_eq!(own_text(text, Some(text)), 0..text.len());
+    }
+
+    #[test]
+    fn saving_open_messages_on_quit_checks_all_fields_and_baseline() {
+        let blank = snapshot_draft(
+            "",
+            "",
+            "",
+            "",
+            vec![],
+            false,
+            false,
+            "\n\n-- \nAlex",
+            Some("\n\n-- \nAlex"),
+        );
+        assert!(!should_save_on_quit(&blank, None));
+
+        // A new message with only recipients, subject, files or links is saved.
+        let with_to = snapshot_draft("a@example.test", "", "", "", vec![], false, false, "", None);
+        assert!(should_save_on_quit(&with_to, None));
+        let with_cc = snapshot_draft("", "c@example.test", "", "", vec![], false, false, "", None);
+        assert!(should_save_on_quit(&with_cc, None));
+        let with_bcc = snapshot_draft("", "", "b@example.test", "", vec![], false, false, "", None);
+        assert!(should_save_on_quit(&with_bcc, None));
+        let with_subject = snapshot_draft("", "", "", "Hello", vec![], false, false, "", None);
+        assert!(should_save_on_quit(&with_subject, None));
+        let with_file = snapshot_draft(
+            "",
+            "",
+            "",
+            "",
+            vec![("notes.pdf".into(), 42)],
+            false,
+            false,
+            "",
+            None,
+        );
+        assert!(should_save_on_quit(&with_file, None));
+        let with_link = snapshot_draft("", "", "", "", vec![], true, false, "", None);
+        assert!(should_save_on_quit(&with_link, None));
+
+        // An untouched reply or forward leaves no draft; editing any field saves it.
+        let reply = snapshot_draft(
+            "sender@example.test",
+            "",
+            "",
+            "Re: Plan",
+            vec![],
+            false,
+            true,
+            "\n\n-- \nAlex",
+            Some("\n\n-- \nAlex"),
+        );
+        assert!(!should_save_on_quit(&reply, Some(&reply)));
+        let mut edited_reply = reply.clone();
+        edited_reply.subject = "Re: Updated Plan".into();
+        assert!(should_save_on_quit(&edited_reply, Some(&reply)));
+        let mut edited_body = reply.clone();
+        edited_body.body = "Sounds good.".into();
+        assert!(should_save_on_quit(&edited_body, Some(&reply)));
+        let mut edited_files = reply.clone();
+        edited_files.files.push(("doc.pdf".into(), 10));
+        assert!(should_save_on_quit(&edited_files, Some(&reply)));
     }
 }
