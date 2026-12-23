@@ -141,18 +141,22 @@ export component CalendarEvent inherits Rectangle {
         background: root.title-color;
     }
     Text {
+        private property <length> room: root.height - 2px - self.y;
+        // A narrow lane shows the end time on a second line, if there's
+        // room for one.
+        private property <bool> two-lines: self.room >= 2 * (self.font-metrics.ascent - self.font-metrics.descent);
         horizontal-alignment: UiDirection.start-alignment;
-        // A narrow lane can show the end time on a second line. Keep both
-        // times in the accessible description even in a short event.
-        visible: !root.compact && self.y + self.height <= root.height - 2px;
+        // A short event shows its title alone when the time doesn't fit.
+        // The accessible description always has it.
+        visible: !root.compact && self.height <= self.room;
         x: event-title.x;
         y: event-title.y + event-title.height + 2px;
         width: event-title.width;
-        height: max(15px, self.preferred-height);
+        height: self.two-lines ? clamp(self.preferred-height, 15px, self.room) : max(15px, self.preferred-height);
         text: root.detail;
         color: root.detail-color;
         font-size: TypeScale.caption;
-        wrap: word-wrap;
+        wrap: self.two-lines ? word-wrap : no-wrap;
         overflow: elide;
     }
     event-hit := TouchArea {

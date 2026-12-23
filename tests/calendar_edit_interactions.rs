@@ -426,6 +426,45 @@ fn days_spans_and_pointer_targets_change_direction_together() {
     ui.hide().unwrap();
 }
 
+/// The week view shows when an event is as long as one line of it fits.
+#[test]
+fn an_event_shows_its_time_on_as_many_lines_as_fit() {
+    let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    slint::platform::set_platform(Box::new(Headless(window.clone()))).unwrap();
+    let ui = CalendarEditHarness::new().unwrap();
+    ui.global::<MotionSettings>().set_enabled(false);
+    ui.set_week(ModelRc::new(VecModel::from(vec![
+        CalendarWeekDay::default();
+        7
+    ])));
+    let block = |lane, detail: &str, end_minutes| CalendarTimedBlock {
+        event: CalendarEventRow {
+            title: "Review".into(),
+            detail: detail.into(),
+            ..Default::default()
+        },
+        column: 2,
+        start_minutes: 540,
+        end_minutes,
+        lane,
+        lanes: 2,
+        lane_span: 1,
+        ..Default::default()
+    };
+    let (hour, half) = ("9:00 AM – 10:00 AM", "9:00 AM – 9:30 AM");
+    ui.set_blocks(ModelRc::from([block(0, hour, 600), block(1, half, 570)]));
+    ui.show().unwrap();
+    // An hour is about 45, 55 and 85 px high. Two lines fit the last.
+    for (height, name) in [(620, "small"), (720, "one-line"), (1020, "two-lines")] {
+        ui.window().set_size(slint::PhysicalSize::new(900, height));
+        render(&window, &format!("event-time-{name}"));
+        let texts = shown_with_role(&ui, AccessibleRole::Text);
+        assert!(texts.iter().any(|text| text == hour), "{name}: {texts:?}");
+        assert!(!texts.iter().any(|text| text == half), "{name}: {texts:?}");
+    }
+    ui.hide().unwrap();
+}
+
 /// The view tabs on desktops and phones are named, and what they show is
 /// the chosen tab's panel, named as that tab.
 #[test]
