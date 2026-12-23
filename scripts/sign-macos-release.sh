@@ -179,7 +179,7 @@ if [[ "$throwaway" != 1 ]]; then
   ditto -c -k --keepParent "$app" "$work/notarize.zip"
   notarize "$work/notarize.zip"
   staple "$app"
-  xcrun stapler validate "$app"
+  bash "$scripts/retry-apple-service.sh" xcrun stapler validate "$app"
 fi
 
 mkdir -p "$output_dir"
@@ -187,7 +187,7 @@ archive="$output_dir/flectar-mail-macos-$architecture"
 rm -f "$archive.zip" "$archive.dmg"
 ditto -c -k --sequesterRsrc --keepParent "$app" "$archive.zip"
 bash "$scripts/macos-disk-image.sh" "$app" "$archive.dmg"
-codesign --force --sign "$identity" --timestamp "$archive.dmg"
+bash "$scripts/retry-apple-service.sh" codesign --force --sign "$identity" --timestamp "$archive.dmg"
 codesign --verify --strict --verbose=2 "$archive.dmg"
 
 if [[ "$throwaway" != 1 ]]; then
@@ -200,8 +200,8 @@ if [[ "$throwaway" != 1 ]]; then
   ditto -x -k "$archive.zip" "$work/check"
   checked="$work/check/Flectar Mail.app"
   codesign --verify --deep --strict --verbose=2 "$checked"
-  xcrun stapler validate "$checked"
-  xcrun stapler validate "$archive.dmg"
+  bash "$scripts/retry-apple-service.sh" xcrun stapler validate "$checked"
+  bash "$scripts/retry-apple-service.sh" xcrun stapler validate "$archive.dmg"
   # spctl fails when it refuses, so keep its reason for the check below.
   app_assessment="$(spctl --assess --type execute --verbose=4 "$checked" 2>&1)" || true
   dmg_assessment="$(spctl --assess --type open --context context:primary-signature --verbose=4 "$archive.dmg" 2>&1)" || true

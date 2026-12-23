@@ -38,6 +38,10 @@ dependency. For each architecture, `scripts/sign-macos-release.sh`:
    the ZIP, type open with the primary signature for the disk image). Any
    failure fails the job, and the release with it.
 
+Fetching a timestamp or checking a ticket can fail when the connection to Apple drops.
+The script tries again for about eight minutes, and any other failure stops it
+at once (`scripts/retry-apple-service.sh`).
+
 A ticket can't be stapled to a ZIP, which is why the app is stapled before it
 is zipped. The two notarizations usually take a few minutes each.
 

@@ -1738,7 +1738,8 @@ for name in {ios_release.LICENSE_FILES!r}:
             tools.mkdir()
             calls = root / "calls"
             answers = root / "answers.json"
-            shutil.copyfile(SCRIPTS / "sign-macos-release.sh", scripts / "sign-macos-release.sh")
+            for name in ("sign-macos-release.sh", "retry-apple-service.sh"):
+                shutil.copyfile(SCRIPTS / name, scripts / name)
             (scripts / "macos-signing-keychain.sh").write_text('if [[ "$1" == import ]]; then echo "ABC TEAM123456"; fi\n')
             (scripts / "sign-macos-app.sh").write_text("")
             (scripts / "check-macos-app-zip.py").write_text("")
@@ -1747,7 +1748,8 @@ for name in {ios_release.LICENSE_FILES!r}:
                 '#!/usr/bin/env bash\n'
                 'if [[ "$1" == -c ]]; then echo zip > "${@: -1}"; else mkdir -p "${@: -1}/Flectar Mail.app"; fi\n'
             )
-            (tools / "codesign").write_text("#!/usr/bin/env bash\n")
+            # Signs only the disk image here, and `codesign --verify` is not planned.
+            (tools / "codesign").write_text('#!/usr/bin/env bash\n[[ "$1" == --verify ]] || xcrun codesign sign "${@: -1}"\n')
             (tools / "sleep").write_text(f'#!/usr/bin/env bash\necho "sleep $*" >> {str(calls)!r}\n')
             (tools / "xcrun").write_text(
                 "#!/usr/bin/env python3\n"
@@ -1756,7 +1758,7 @@ for name in {ios_release.LICENSE_FILES!r}:
                 "action, subject = sys.argv[2:4]\n"
                 "if action == 'log':\n"
                 "    pathlib.Path(sys.argv[-1]).write_text('{}')\n"
-                "if action in ('submit', 'wait', 'staple'):\n"
+                "if action in ('submit', 'wait', 'staple', 'validate', 'sign'):\n"
                 "    with calls.open('a') as log:\n"
                 "        log.write(f'{action} {pathlib.Path(subject).name}\\n')\n"
                 "    if action == 'wait':\n"
@@ -1792,19 +1794,23 @@ for name in {ios_release.LICENSE_FILES!r}:
                 return result, calls.read_text().splitlines()
 
             first = ["submit notarize.zip", "wait id-zip"]
-            second = ["submit flectar-mail-macos-arm64.dmg", "wait id-dmg"]
+            sign = "sign flectar-mail-macos-arm64.dmg"
+            check_app = "validate Flectar Mail.app"
+            check_image = "validate flectar-mail-macos-arm64.dmg"
+            second = [check_app, sign, "submit flectar-mail-macos-arm64.dmg", "wait id-dmg"]
             image = "staple flectar-mail-macos-arm64.dmg"
             app = "staple Flectar Mail.app"
+            checks = [check_app, check_image]
             with self.subTest("accepted at once"):
                 result, log = run()
                 self.assertEqual(result.returncode, 0, result.stderr)
-                self.assertEqual(log, [*first, app, *second, image])
+                self.assertEqual(log, [*first, app, *second, image, *checks])
             with self.subTest("a late ticket"):
                 result, log = run(staple=[["", 65], ["", 68], ["", 73], ["", 0], ["", 65]])
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual(log, [
                     *first, app, "sleep 15", app, "sleep 30", app, "sleep 60", app,
-                    *second, image, "sleep 15", image,
+                    *second, image, "sleep 15", image, *checks,
                 ])
                 self.assertEqual(result.stderr.count("Could not staple"), 4)
             with self.subTest("a ticket that never comes"):
@@ -1818,8 +1824,29 @@ for name in {ios_release.LICENSE_FILES!r}:
                 result, log = run(wait=[["", 1], ["", 1]])
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual(log, [
-                    *first, "sleep 30", "wait id-zip", "sleep 30", "wait id-zip", app, *second, image,
+                    *first, "sleep 30", "wait id-zip", "sleep 30", "wait id-zip", app, *second, image, *checks,
                 ])
+            no_timestamp = ["Mail.dmg: The timestamp service is not available.", 1]
+            offline = ["CloudKit's response is inconsistent with expections: (null)\nThe validate action failed! Error 68.", 68]
+            with self.subTest("a dropped connection while signing and checking"):
+                result, log = run(sign=[no_timestamp], validate=[offline, ["", 0], ["", 0], offline, offline])
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(log, [
+                    *first, app, check_app, "sleep 15", check_app, sign, "sleep 15", *second[1:], image,
+                    check_app, check_image, "sleep 15", check_image, "sleep 30", check_image,
+                ])
+                self.assertIn(no_timestamp[0], result.stderr)
+                self.assertIn(offline[0], result.stderr)
+            with self.subTest("another signing error"):
+                result, log = run(sign=[["Mail.dmg: no identity found", 1]])
+                self.assertEqual((result.returncode, log), (1, [*first, app, check_app, sign]))
+                self.assertIn("no identity found", result.stderr)
+            for before, after in ((0, [check_app]), (1, [*second, image, *checks[:1]]), (2, [*second, image, *checks])):
+                with self.subTest("a missing ticket", before=before):
+                    missing = ["The app does not have a ticket stapled to it.", 65]
+                    result, log = run(validate=[*[["", 0]] * before, missing])
+                    self.assertEqual((result.returncode, log), (65, [*first, app, *after]))
+                    self.assertIn(missing[0], result.stderr)
             with self.subTest("a connection that stays down"):
                 result, log = run(wait=[["", 1]] * 50)
                 self.assertNotEqual(result.returncode, 0)
@@ -1848,6 +1875,85 @@ for name in {ios_release.LICENSE_FILES!r}:
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn("rejected source=Unnotarized Developer ID", result.stdout)
                 self.assertIn("Gatekeeper does not accept", result.stderr)
+
+    def test_macos_signing_waits_for_a_timestamp(self):
+        # Run the real script with stand-ins for the Mac's tools. The stand-in
+        # codesign fails with the messages planned for each name, then signs.
+        lost = "The timestamp service is not available."
+        missing = "A timestamp was expected but was not found."
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            scripts = root / "scripts"
+            tools = root / "bin"
+            scripts.mkdir()
+            tools.mkdir()
+            calls = root / "calls"
+            plan = root / "plan.json"
+            shutil.copyfile(SCRIPTS / "retry-apple-service.sh", scripts / "retry-apple-service.sh")
+            script = (SCRIPTS / "sign-macos-app.sh").read_text()
+            self.assertIn("/usr/libexec/PlistBuddy", script)
+            (scripts / "sign-macos-app.sh").write_text(script.replace("/usr/libexec/PlistBuddy", "PlistBuddy"))
+            (tools / "PlistBuddy").write_text("#!/usr/bin/env bash\necho flectar-mail\n")
+            (tools / "file").write_text('#!/usr/bin/env bash\necho "Mach-O 64-bit executable arm64"\n')
+            (tools / "sleep").write_text(f'#!/usr/bin/env bash\necho "sleep $*" >> {str(calls)!r}\n')
+            (tools / "codesign").write_text(
+                "#!/usr/bin/env python3\n"
+                "import json, pathlib, sys\n"
+                f"calls, plan = pathlib.Path({str(calls)!r}), pathlib.Path({str(plan)!r})\n"
+                "name = pathlib.Path(sys.argv[-1]).name\n"
+                "if '--display' in sys.argv:\n"
+                "    print('flags=0x10000(runtime)\\nTimestamp=now\\nTeamIdentifier=TEAM123456', file=sys.stderr)\n"
+                "if '--sign' in sys.argv:\n"
+                "    assert '--force' in sys.argv and '--timestamp' in sys.argv\n"
+                "    with calls.open('a') as log:\n"
+                "        log.write(name + '\\n')\n"
+                "    failures = json.loads(plan.read_text())\n"
+                "    if failures.get(name):\n"
+                "        print(f'{name}: {failures[name].pop(0)}', file=sys.stderr)\n"
+                "        plan.write_text(json.dumps(failures))\n"
+                "        sys.exit(1)\n"
+            )
+            for tool in tools.iterdir():
+                tool.chmod(0o755)
+            app = root / "Flectar Mail.app"
+            for name in ("MacOS/flectar-mail", "Frameworks/libpdfium.dylib"):
+                (app / "Contents" / name).parent.mkdir(parents=True)
+                (app / "Contents" / name).write_bytes(b"code")
+
+            def run(**failures):
+                calls.write_text("")
+                plan.write_text(json.dumps({{"library": library, "app": app.name}[k]: v for k, v in failures.items()}))
+                result = subprocess.run(
+                    ["bash", str(scripts / "sign-macos-app.sh"), str(app), "ABC", "TEAM123456"],
+                    env={**os.environ, "PATH": f"{tools}:{os.environ['PATH']}"}, capture_output=True, text=True,
+                )
+                return result, calls.read_text().splitlines()
+
+            library = "libpdfium.dylib"
+            with self.subTest("signed at once"):
+                result, log = run()
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(log, [library, app.name])
+            with self.subTest("a dropped connection"):
+                result, log = run(library=[lost, missing], app=[lost])
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(log, [
+                    library, "sleep 15", library, "sleep 30", library, app.name, "sleep 15", app.name,
+                ])
+                self.assertIn(f"{library}: {lost}", result.stderr)
+                self.assertIn(f"{library}: {missing}", result.stderr)
+            with self.subTest("a connection that stays down"):
+                result, log = run(library=[lost] * 20)
+                self.assertEqual(result.returncode, 1)
+                self.assertEqual(log, [
+                    library, *(line for wait in (15, 30, 60, 120, 240) for line in (f"sleep {wait}", library)),
+                ])
+            for before in ([], [lost]):
+                with self.subTest("another error", before=before):
+                    result, log = run(library=[*before, "no identity found"])
+                    self.assertEqual(result.returncode, 1)
+                    self.assertEqual(log, [*([library, "sleep 15"] if before else []), library])
+                    self.assertIn("no identity found", result.stderr)
 
     def test_macos_app_quarantines_the_files_it_creates(self):
         # Gatekeeper only checks files that carry the quarantine attribute, so

@@ -20,6 +20,7 @@ on:
       - "scripts/macos-disk-image.sh"
       - "scripts/macos-signing-keychain.sh"
       - "scripts/macos-signing-test-app.sh"
+      - "scripts/retry-apple-service.sh"
       - "scripts/sign-macos-app.sh"
       - "scripts/sign-macos-release.sh"
       - "scripts/test-macos-signing.sh"
