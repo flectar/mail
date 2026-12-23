@@ -55,11 +55,11 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     HCBT_CREATEWND, HHOOK, HTCLIENT, HTCLOSE, HTMAXBUTTON, HTMINBUTTON, HTTOP, HTTOPLEFT,
     HTTOPRIGHT, IsIconic, IsZoomed, NCCALCSIZE_PARAMS, PostMessageW, SC_CLOSE, SC_MAXIMIZE,
     SC_MINIMIZE, SC_RESTORE, SM_CXPADDEDBORDER, SM_CYSIZEFRAME, SPI_SETCLIENTAREAANIMATION,
-    SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER,
-    SetWindowPos, SetWindowsHookExW, UnhookWindowsHookEx, WH_CBT, WINDOWPOS, WM_CREATE, WM_DESTROY,
-    WM_DPICHANGED, WM_MOUSEMOVE, WM_NCCALCSIZE, WM_NCDESTROY, WM_NCHITTEST, WM_NCLBUTTONDBLCLK,
-    WM_NCLBUTTONDOWN, WM_NCLBUTTONUP, WM_NCMOUSELEAVE, WM_NCMOUSEMOVE, WM_SETTINGCHANGE,
-    WM_SYSCOMMAND, WM_WINDOWPOSCHANGING, WS_CAPTION,
+    SPI_SETNONCLIENTMETRICS, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER,
+    SWP_NOSIZE, SWP_NOZORDER, SetWindowPos, SetWindowsHookExW, UnhookWindowsHookEx, WH_CBT,
+    WINDOWPOS, WM_CREATE, WM_DESTROY, WM_DPICHANGED, WM_MOUSEMOVE, WM_NCCALCSIZE, WM_NCDESTROY,
+    WM_NCHITTEST, WM_NCLBUTTONDBLCLK, WM_NCLBUTTONDOWN, WM_NCLBUTTONUP, WM_NCMOUSELEAVE,
+    WM_NCMOUSEMOVE, WM_SETTINGCHANGE, WM_SYSCOMMAND, WM_WINDOWPOSCHANGING, WS_CAPTION,
 };
 use windows_sys::core::BOOL;
 
@@ -371,8 +371,39 @@ fn class_name(hwnd: HWND) -> String {
     let mut name = [0u16; 64];
     // SAFETY: the buffer length is passed alongside the buffer.
     let length = unsafe { GetClassNameW(hwnd, name.as_mut_ptr(), name.len() as i32) };
-    if length <= 0 {
-        return false;
+    String::from_utf16_lossy(&name[..length.max(0) as usize])
+}
+
+/// A composer's or a conversation's window, whose frame is Windows' own.
+unsafe extern "system" fn other_subclass_proc(
+    hwnd: HWND,
+    message: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+    _id: usize,
+    _data: usize,
+) -> LRESULT {
+    unhook();
+    if message == WM_NCDESTROY {
+        // SAFETY: removing this module's own subclass from its window.
+        unsafe { RemoveWindowSubclass(hwnd, Some(other_subclass_proc), SUBCLASS_ID) };
+    }
+    follow_text_size(message, wparam);
+    // SAFETY: forwarding to winit's window procedure.
+    let result = unsafe { DefSubclassProc(hwnd, message, wparam, lparam) };
+    if message == WM_CREATE || message == WM_SETTINGCHANGE {
+        keep_theme(hwnd);
+    }
+    result
+}
+
+/// Follow "Text size" in Windows' settings. The app may have had no window to
+/// hear of a change before this one was made.
+fn follow_text_size(message: u32, wparam: WPARAM) {
+    if message == WM_CREATE
+        || message == WM_SETTINGCHANGE && wparam == SPI_SETNONCLIENTMETRICS as WPARAM
+    {
+        crate::text_size::windows::system_changed();
     }
 }
 
@@ -396,6 +427,7 @@ unsafe extern "system" fn subclass_proc(
     if message == WM_SETTINGCHANGE && wparam == SPI_SETCLIENTAREAANIMATION as WPARAM {
         crate::motion::system_changed();
     }
+    follow_text_size(message, wparam);
     if message == WM_CREATE {
         crate::app_icon::window_created(hwnd);
     } else if message == WM_DESTROY {
