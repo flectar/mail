@@ -36,6 +36,11 @@ thread_local! {
 #[cfg(desktop)]
 const WINDOW_OPEN_TIMEOUT: Duration = Duration::from_secs(3);
 
+/// How far, in logical pixels, a finger may wander from where it pressed
+/// before it drags: the editor's tap test and the reader's long press allow
+/// as much.
+const TOUCH_SLOP: f32 = 8.0;
+
 /// What every composer shares: the main window, the mail state and the
 /// user's templates.
 pub(super) struct Composers {
@@ -88,6 +93,12 @@ pub(super) struct ComposeSession {
     generation: Cell<u64>,
     pub(super) document: RefCell<RichComposeDocument>,
     pub(super) editor: RefCell<LazyComposeEditor>,
+    /// Where a finger pressed in the editor, while it's down.
+    touch_down: Cell<Option<(f32, f32)>>,
+    /// Whether the button of a mouse is down in the editor.
+    mouse_down: Cell<bool>,
+    /// Whether the system's magnifier shows the text under a finger.
+    magnifying: Cell<bool>,
     contacts: RefCell<Vec<Address>>,
     contact_lookup: company_directory::Lookup,
     pub(super) intent: RefCell<ComposeIntent>,
@@ -1016,6 +1027,9 @@ impl Composers {
             generation: Cell::new(0),
             document: RefCell::default(),
             editor: RefCell::default(),
+            touch_down: Cell::new(None),
+            mouse_down: Cell::new(false),
+            magnifying: Cell::new(false),
             contacts: RefCell::default(),
             contact_lookup: company_directory::Lookup::default(),
             intent: RefCell::default(),
@@ -2635,11 +2649,13 @@ impl ComposeSession {
             }
         });
         let weak = self.reference();
-        ui.on_editor_pointer_event(move |x, y, kind, _control, shift, _alt, _meta| {
-            if let Some(session) = weak.upgrade() {
-                session.pointer(x, y, &kind, shift);
-            }
-        });
+        ui.on_editor_pointer_event(
+            move |x, y, kind, _control, shift, _alt, _meta, touch, window_x, window_y| {
+                if let Some(session) = weak.upgrade() {
+                    session.pointer(x, y, &kind, shift, touch, (window_x, window_y));
+                }
+            },
+        );
         let weak = self.reference();
         ui.on_editor_key_event(move |key, control, shift, alt, meta| {
             weak.upgrade()
@@ -3663,27 +3679,87 @@ impl ComposeSession {
         true
     }
 
-    fn pointer(&self, x: f32, y: f32, kind: &str, shift: bool) {
+    /// A press, move or release in the editor at `x`, `y`, which is at
+    /// `window` in the window, by a finger when `touch`.
+    fn pointer(&self, x: f32, y: f32, kind: &str, shift: bool, touch: bool, window: (f32, f32)) {
         if kind == "down" {
             self.editor_pressed();
         }
         let Some(host) = self.host() else {
             return;
         };
-        self.select_from_surface(&host, |editor, document, width, scale, style, preedit| {
-            editor.handle_pointer(
-                document,
-                document.selection(),
-                width,
-                scale,
-                style,
-                preedit,
-                x,
-                y,
-                kind,
-                shift,
-            )
-        });
+        let dragged =
+            self.select_from_surface(&host, |editor, document, width, scale, style, preedit| {
+                editor.handle_pointer(
+                    document,
+                    document.selection(),
+                    width,
+                    scale,
+                    style,
+                    preedit,
+                    x,
+                    y,
+                    kind,
+                    shift,
+                )
+            });
+        self.magnify(&host, kind, touch, dragged, (x, y), window);
+    }
+
+    /// Shows the system's magnifier while a finger drags the selection, as
+    /// text fields do for touch: once the finger has left where it pressed,
+    /// at its x on the line it selects, until it lifts. A mouse or touchpad
+    /// drag gets none.
+    fn magnify(
+        &self,
+        host: &HostRef,
+        kind: &str,
+        touch: bool,
+        dragged: bool,
+        (x, y): (f32, f32),
+        (window_x, window_y): (f32, f32),
+    ) {
+        match kind {
+            "down" => {
+                // Android and HarmonyOS report the button of a mouse as a
+                // finger as well, which can press after the mouse does.
+                let mouse = !touch || self.mouse_down.get();
+                self.mouse_down.set(mouse);
+                self.touch_down.set((!mouse).then_some((x, y)));
+                self.dismiss_magnifier();
+            }
+            "move" if dragged => {
+                let Some((down_x, down_y)) = self.touch_down.get() else {
+                    return;
+                };
+                if !self.magnifying.get()
+                    && (x - down_x).abs() <= TOUCH_SLOP
+                    && (y - down_y).abs() <= TOUCH_SLOP
+                {
+                    return;
+                }
+                self.magnifying.set(true);
+                // The caret is the end the finger drags, so its line is the one
+                // the finger selects.
+                let ui = host.ui();
+                let line_middle =
+                    window_y - y + ui.get_editor_caret_y() + ui.get_editor_caret_height() / 2.0;
+                let scale = host.window().scale_factor();
+                crate::platform::show_magnifier(window_x * scale, line_middle * scale);
+            }
+            "up" | "cancel" => {
+                self.mouse_down.set(false);
+                self.touch_down.set(None);
+                self.dismiss_magnifier();
+            }
+            _ => {}
+        }
+    }
+
+    fn dismiss_magnifier(&self) {
+        if self.magnifying.replace(false) {
+            crate::platform::dismiss_magnifier();
+        }
     }
 
     fn navigate(&self, key: &str, control: bool, shift: bool, alt: bool, meta: bool) -> bool {
@@ -6800,6 +6876,78 @@ mod tests {
             let drawn = size.height as f32 / size.width as f32;
             assert!((shown - drawn).abs() < 0.02, "shown {shown}, drawn {drawn}");
         }
+    }
+
+    /// A finger dragging the selection gets the system's magnifier once it
+    /// has moved off where it pressed, at its x on the line it selects, until
+    /// it lifts. A mouse drag, and a finger that stays put, get none.
+    #[test]
+    fn a_finger_dragging_the_selection_magnifies_its_line() {
+        // The bridge is the process's, so only this thread's calls count.
+        let calls = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let thread = std::thread::current().id();
+        let shown = std::sync::Arc::clone(&calls);
+        let dismissed = std::sync::Arc::clone(&calls);
+        crate::platform::configure_magnifier(crate::platform::MagnifierBridge {
+            show: Box::new(move |x, y| {
+                if std::thread::current().id() == thread {
+                    shown.lock().unwrap().push(Some((x, y)));
+                }
+            }),
+            dismiss: Box::new(move || {
+                if std::thread::current().id() == thread {
+                    dismissed.lock().unwrap().push(None);
+                }
+            }),
+        });
+        let Setup {
+            app,
+            composers,
+            _runtime,
+            _dir,
+        } = setup();
+        app.invoke_open_compose("".into());
+        let session = composers.in_app().unwrap();
+        let host = session.host().unwrap();
+        let ui = host.ui();
+        ui.set_editor_width(600.0);
+        ui.set_editor_viewport_height(400.0);
+        session
+            .document
+            .borrow_mut()
+            .load("First line\nSecond line\nThird line", 0, 0);
+        // The editor's top left corner is at (100, 200) in the window.
+        let pointer = |kind: &str, touch: bool, x: f32, y: f32| {
+            session.pointer(x, y, kind, false, touch, (100.0 + x, 200.0 + y));
+        };
+        let taken = || std::mem::take(&mut *calls.lock().unwrap());
+
+        pointer("down", false, 4.0, 4.0);
+        pointer("move", false, 60.0, 40.0);
+        pointer("up", false, 60.0, 40.0);
+        assert!(taken().is_empty(), "a mouse drag shows no magnifier");
+
+        pointer("down", false, 4.0, 4.0);
+        pointer("down", true, 4.0, 4.0);
+        pointer("move", true, 60.0, 40.0);
+        pointer("up", false, 60.0, 40.0);
+        pointer("up", true, 60.0, 40.0);
+        assert!(taken().is_empty(), "nor one reported as a finger as well");
+
+        pointer("down", true, 300.0, 4.0);
+        pointer("move", true, 305.0, 9.0);
+        assert!(taken().is_empty(), "a finger that stays put shows none");
+
+        pointer("move", true, 60.0, 40.0);
+        assert!(
+            ui.get_editor_caret_y() > 0.0,
+            "the finger is on a later line"
+        );
+        let scale = host.window().scale_factor();
+        let line_middle = 200.0 + ui.get_editor_caret_y() + ui.get_editor_caret_height() / 2.0;
+        assert_eq!(taken(), vec![Some((160.0 * scale, line_middle * scale))]);
+        pointer("up", true, 60.0, 40.0);
+        assert_eq!(taken(), vec![None]);
     }
 
     fn signature(html: &str) -> Signature {

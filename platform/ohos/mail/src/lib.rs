@@ -513,6 +513,18 @@ fn run_mail() -> std::result::Result<(), Box<dyn std::error::Error + Send + Sync
         });
     }
     flectar_mail::platform::configure_installed_fonts(device::lists_installed_fonts());
+    flectar_mail::platform::configure_magnifier(flectar_mail::platform::MagnifierBridge {
+        show: Box::new(|x_px, y_px| {
+            if let Err(error) = bridge::show_magnifier(true, x_px, y_px) {
+                tracing::warn!(%error, "could not move the text magnifier");
+            }
+        }),
+        dismiss: Box::new(|| {
+            if let Err(error) = bridge::show_magnifier(false, 0.0, 0.0) {
+                tracing::warn!(%error, "could not dismiss the text magnifier");
+            }
+        }),
+    });
     flectar_mail::platform::configure_spelling(cache.join("spelling"), internal.join("spelling"));
     // The window asks the system to stop a running WorkScheduler check before
     // loading the page, and its lock stops the check too. Wait for the check's

@@ -45,6 +45,7 @@ static NOTIFICATION_AVAILABILITY: AtomicI32 = AtomicI32::new(0);
 static SET_APP_LANGUAGE: AtomicUsize = AtomicUsize::new(0);
 static APP_LANGUAGE: OnceLock<flectar_mail::AppLanguage> = OnceLock::new();
 static SET_APP_ICON: AtomicUsize = AtomicUsize::new(0);
+static SHOW_MAGNIFIER: AtomicUsize = AtomicUsize::new(0);
 /// The last icon the shared app chose, replayed once the page installs its
 /// bridge: startup applies the saved icon before the page has loaded.
 static APP_ICON: Mutex<Option<String>> = Mutex::new(None);
@@ -199,6 +200,13 @@ pub(super) unsafe extern "C" fn set_bridge(
             call_app_language,
         );
         install_property(env, argv[0], b"setAppIcon\0", &SET_APP_ICON, call_app_icon);
+        install_property(
+            env,
+            argv[0],
+            b"showMagnifier\0",
+            &SHOW_MAGNIFIER,
+            call_magnifier,
+        );
         // The shared app may apply the saved language or icon before ArkTS
         // installs its callbacks. Flush the host's last values now.
         if let Some(language) = APP_LANGUAGE.get() {
@@ -751,6 +759,29 @@ pub(super) unsafe extern "C" fn drop_failed_napi(
     }
 }
 
+struct MagnifierCall {
+    visible: bool,
+    x_px: f32,
+    y_px: f32,
+}
+
+/// Show or hide the ArkTS `UIContext.getMagnifier` over the XComponent while
+/// the user drags a text selection. Callable from any thread.
+pub(super) fn show_magnifier(visible: bool, x_px: f32, y_px: f32) -> Result<(), String> {
+    if SHOW_MAGNIFIER.load(Ordering::SeqCst) == 0 {
+        return Ok(());
+    }
+    call_closure(
+        &SHOW_MAGNIFIER,
+        "showMagnifier",
+        MagnifierCall {
+            visible,
+            x_px,
+            y_px,
+        },
+    )
+}
+
 /// Arguments of one `imeUpdateCursor` call.
 struct CursorUpdate {
     left: f32,
@@ -1266,6 +1297,33 @@ unsafe extern "C" fn call_app_icon(
             return;
         };
         call_with_args(env, js_callback, &[argument], "setAppIcon");
+    }
+}
+
+/// JS-thread half of [`show_magnifier`] (visibility and window coordinates).
+unsafe extern "C" fn call_magnifier(
+    env: napi_env,
+    js_callback: napi_value,
+    _context: *mut c_void,
+    data: *mut c_void,
+) {
+    // SAFETY: `data` is the `MagnifierCall` boxed in `show_magnifier`; this
+    // callback owns it.
+    let call = unsafe { Box::from_raw(data.cast::<MagnifierCall>()) };
+    let mut visible: napi_value = core::ptr::null_mut();
+    // SAFETY: NAPI calls on the JS thread with live handles.
+    unsafe {
+        if ffi::napi_get_boolean(env, call.visible, &mut visible) != ffi::NAPI_OK {
+            return;
+        }
+        let mut x: napi_value = core::ptr::null_mut();
+        let mut y: napi_value = core::ptr::null_mut();
+        if ffi::napi_create_double(env, f64::from(call.x_px), &mut x) != ffi::NAPI_OK
+            || ffi::napi_create_double(env, f64::from(call.y_px), &mut y) != ffi::NAPI_OK
+        {
+            return;
+        }
+        call_with_args(env, js_callback, &[visible, x, y], "showMagnifier");
     }
 }
 

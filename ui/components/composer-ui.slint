@@ -202,7 +202,7 @@ export global ComposerUi {
     callback edit-body(string, int, int, string);
     callback update-selection(string, int, int);
     callback history(string);
-    callback editor-pointer-event(float, float, string, bool, bool, bool, bool);
+    callback editor-pointer-event(float, float, string, bool, bool, bool, bool, bool, float, float);
     callback editor-key-event(string, bool, bool, bool, bool) -> bool;
     callback editor-layout-changed();
     callback search-contacts(string, int, bool);
@@ -374,8 +374,8 @@ export component BoundComposer inherits EmailComposer {
     body-edited(body, anchor, cursor, key-text) => { ComposerUi.edit-body(body, anchor, cursor, key-text); }
     selection-changed(body, anchor, cursor) => { ComposerUi.update-selection(body, anchor, cursor); }
     history-requested(direction) => { ComposerUi.history(direction); }
-    editor-pointer-event(x, y, kind, control, shift, alt, meta) => {
-        ComposerUi.editor-pointer-event(x, y, kind, control, shift, alt, meta);
+    editor-pointer-event(x, y, kind, control, shift, alt, meta, touch, window-x, window-y) => {
+        ComposerUi.editor-pointer-event(x, y, kind, control, shift, alt, meta, touch, window-x, window-y);
     }
     editor-key-event(key, control, shift, alt, meta) => {
         ComposerUi.editor-key-event(key, control, shift, alt, meta)
