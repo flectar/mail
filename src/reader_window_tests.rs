@@ -598,3 +598,60 @@ fn the_reply_to_line_stays_out_without_a_reply_to_to_read() {
     assert_eq!(without.reply_to_line, None);
     assert!(without.reply_to_people.is_empty());
 }
+
+/// A reply opens knowing how it repeats the message it answers, and the
+/// reader folds that, while a forward of the same message shows all of it.
+#[test]
+fn a_reply_folds_the_message_it_repeats_and_a_forward_does_not() {
+    let inbox = inbox();
+    let quoted = "<p>Would Tuesday or Wednesday suit you? We meet at the station.</p>";
+    let sql = format!(
+        "INSERT INTO threads (id,account_id,subject_norm,last_message_at,message_count,unread_count)
+         VALUES (3,1,'Meeting',5,3,0);
+         INSERT INTO messages (id,account_id,thread_id,folder_id,uid,subject,from_addr,to_json,date,is_read,body_state)
+         VALUES (3,1,3,1,3,'Meeting','ben@example.org','[{{\"name\":null,\"email\":\"ana@example.org\"}}]',3,1,'cached'),
+                (4,1,3,1,4,'Re: Meeting','ana@example.org','[{{\"name\":null,\"email\":\"ben@example.org\"}}]',4,1,'cached'),
+                (5,1,3,1,5,'Fwd: Meeting','ana@example.org','[{{\"name\":null,\"email\":\"ben@example.org\"}}]',5,1,'cached');
+         INSERT INTO message_bodies (message_id,html_body)
+         VALUES (3,'{quoted}'),
+                (4,'<p>Tuesday!</p><blockquote>{quoted}</blockquote>'),
+                (5,'<p>For you</p><blockquote>{quoted}</blockquote>');"
+    );
+    inbox
+        .runtime
+        .block_on(inbox.core.file_core().db.write(move |conn| {
+            conn.execute_batch(&sql)?;
+            Ok(())
+        }))
+        .unwrap();
+    let open = |id: i64| {
+        let mut row = inbox.state.borrow().messages[0].clone();
+        row.id = i32::try_from(id).unwrap();
+        row.thread_id = Some(3);
+        row.message_id = Some(id);
+        inbox
+            .runtime
+            .block_on(inbox.core.load_conversation(&row, Some(id)))
+            .unwrap()
+            .messages
+            .remove(0)
+    };
+    let shows = |message: &MailMessage| {
+        let mut renderer = GpuEmailRenderer::default();
+        let email = renderer
+            .prepare_scanned_html(
+                &ScannedHtml::new(message.html.as_deref().unwrap()),
+                false,
+                &renderer::Repeated {
+                    ends: message.repeated_ends.clone(),
+                    open: false,
+                },
+            )
+            .unwrap();
+        renderer.set_email(email);
+        renderer.quote_button().is_some()
+    };
+    assert!(!shows(&open(3)));
+    assert!(shows(&open(4)));
+    assert!(!shows(&open(5)));
+}

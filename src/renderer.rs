@@ -27,6 +27,10 @@ use blitz_traits::net::NetWaker;
 use blitz_traits::{SmolStr, net::NetProvider, node_id::NodeId, shell::Viewport};
 use details::FindMatch;
 pub(crate) use details::set_default_summary;
+pub(crate) use quotes::{
+    Repeated, is_opened as quote_is_opened, set_name as set_quote_name,
+    set_opened as set_quote_opened,
+};
 pub(crate) use embedded::{HEADER_VALUE, HeaderLines, set_header_lines};
 use keyboard_types::{Key, NamedKey};
 pub(crate) use layout_block::{LayoutPicture, paint_layout_block};
@@ -102,26 +106,23 @@ const EMAIL_USER_AGENT_STYLE: &str = r#"
   html, body {
     font-family: Arial, "Liberation Sans", "Noto Sans", sans-serif;
   }
-  /* Auto-collapsed quoted reply history (`src/renderer/quotes.rs`). */
-  details[data-flectar-quote] {
-    margin-top: 12px;
+  /* The button that opens what a message repeats (renderer/quotes.rs) is the
+     reader's, so no rule of the sender's changes it. */
+  details[data-repeated], details[data-repeated] > summary:first-of-type,
+  details[data-repeated] > summary:first-of-type > i {
+    all: unset !important;
+    display: block !important;
   }
-  details[data-flectar-quote] > summary {
-    display: inline-block;
-    list-style: none;
-    cursor: pointer;
-    user-select: none;
-    padding: 0 9px;
-    height: 18px;
-    line-height: 16px;
-    font-size: 13px;
-    font-weight: 700;
-    letter-spacing: 1px;
-    border-radius: 9px;
-    border: 1px solid rgba(128, 128, 128, 0.35);
-    background-color: rgba(128, 128, 128, 0.14);
-    color: inherit;
-    margin-bottom: 8px;
+  details[data-repeated] > summary:first-of-type {
+    display: flex !important; align-items: center !important;
+    justify-content: center !important; box-sizing: border-box !important;
+    width: 36px !important; height: 18px !important;
+    margin: 12px 0 !important; border-radius: 9px !important;
+    background-color: #dfe2e9 !important; cursor: pointer !important;
+  }
+  details[data-repeated] > summary:first-of-type > i {
+    width: 4px !important; height: 4px !important; margin: 0 2px !important;
+    border-radius: 2px !important; background-color: #4a5064 !important;
   }
 "#;
 
@@ -288,6 +289,8 @@ pub struct GpuEmailRenderer {
     preparation_size: (u32, u32, u32, u32, u32),
     appearance: EmailAppearance,
     pub loaded_key: Option<(u64, bool)>,
+    /// What the message shown repeats, once its body is in.
+    pub repeated_ends: Option<Vec<Arc<str>>>,
     pub zoom: f32,
     pub auto_fit: bool,
     fit_viewport: Option<(u32, u32)>,
@@ -378,6 +381,7 @@ impl GpuEmailRenderer {
             preparation_size: cpu_layout_size(INITIAL_WIDTH, INITIAL_HEIGHT, 1.0, 1.0),
             appearance: EmailAppearance::default(),
             loaded_key: None,
+            repeated_ends: None,
             zoom: 1.0,
             auto_fit: false,
             fit_viewport: None,
@@ -524,13 +528,18 @@ impl GpuEmailRenderer {
         html: &str,
         allow_remote_override: bool,
     ) -> Result<PreparedEmail, String> {
-        self.prepare_scanned_html(&ScannedHtml::new(html), allow_remote_override)
+        self.prepare_scanned_html(
+            &ScannedHtml::new(html),
+            allow_remote_override,
+            &Repeated::default(),
+        )
     }
 
     pub fn prepare_scanned_html(
         &self,
         html: &ScannedHtml<'_>,
         allow_remote_override: bool,
+        repeated: &Repeated,
     ) -> Result<PreparedEmail, String> {
         let _runtime = self
             .resource_runtime
@@ -552,7 +561,14 @@ impl GpuEmailRenderer {
             self.net_provider.clone()
         };
         std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            prepare_email_html_at(html, provider, self.preparation_size, self.appearance)
+            prepare_email_html_at_with_font_ctx(
+                html,
+                provider,
+                self.preparation_size,
+                build_email_font_ctx(),
+                self.appearance,
+                repeated,
+            )
         }))
         .unwrap_or_else(|_| {
             Err("This message could not be laid out. Use the plain text view.".into())
@@ -937,19 +953,25 @@ impl GpuEmailRenderer {
         let mut priorities = std::collections::HashSet::new();
         // Only image elements are inspected; the shared scheduler holds no DOM
         // or image buffers and reorders requests that have not started yet.
-        for id in layout_nodes(&email.document) {
-            let Some(node) = email.document.get_node(id) else {
-                continue;
-            };
+        email.document.visit(|_, node| {
             let Some(element) = node.element_data() else {
-                continue;
+                return;
             };
             if element.name.local.as_str() != "img" && element.background_images.is_empty() {
-                continue;
+                return;
             }
             let y = node.absolute_position(0.0, 0.0).y;
             if y > bottom || y + node.final_layout().size.height < top {
-                continue;
+                return;
+            }
+            // What a closed section hides has no place, so it isn't in view.
+            if email
+                .document
+                .node_chain(node.id)
+                .iter()
+                .any(|&id| details::hidden_by_closed_section(&email.document, id))
+            {
+                return;
             }
             if let Some(src) = node.attr(local_name!("src"))
                 && let Ok(url) = email.document.base_url().join(src)
@@ -965,7 +987,7 @@ impl GpuEmailRenderer {
                     image.url.as_str(),
                 ));
             }
-        }
+        });
         let mut current = self
             .resource_priorities
             .lock()
@@ -2706,6 +2728,7 @@ pub(crate) fn render_screenshot_email(
         cpu_layout_size(logical_width, INITIAL_HEIGHT, scale_factor, 1.0),
         create_email_font_ctx_with_system_fonts(false),
         appearance,
+        &Repeated::default(),
     )?;
     // Its pictures came in as it was read.
     email.document.drain_pending_updates();
@@ -2725,6 +2748,7 @@ fn prepare_email_html_with_provider(
     )
 }
 /// Read a message and lay it out at `size`, as `cpu_layout_size` gives it.
+#[cfg(test)]
 fn prepare_email_html_at(
     html: &ScannedHtml<'_>,
     net_provider: Option<Arc<dyn NetProvider>>,
@@ -2737,6 +2761,7 @@ fn prepare_email_html_at(
         size,
         build_email_font_ctx(),
         appearance,
+        &Repeated::default(),
     )
 }
 
@@ -2751,6 +2776,7 @@ fn prepare_email_html_with_font_ctx(
         cpu_layout_size(INITIAL_WIDTH, INITIAL_HEIGHT, 1.0, 1.0),
         font_ctx,
         EmailAppearance::default(),
+        &Repeated::default(),
     )
 }
 
@@ -2760,6 +2786,7 @@ fn prepare_email_html_at_with_font_ctx(
     size: (u32, u32, u32, u32, u32),
     font_ctx: parley::FontContext,
     appearance: EmailAppearance,
+    repeated: &Repeated,
 ) -> Result<PreparedEmail, String> {
     let started = render_timings_enabled().then(Instant::now);
     let (html, notice) = html.bounded();
@@ -2802,7 +2829,7 @@ fn prepare_email_html_at_with_font_ctx(
             stack.extend(node.children.iter().map(|id| (*id, depth + 1)));
         }
     }
-    quotes::prepare(&mut document);
+    quotes::prepare(&mut document, repeated);
     details::prepare(&mut document);
     embedded::prepare(&mut document);
     let mut appearance = AppearanceDocument::new(appearance);

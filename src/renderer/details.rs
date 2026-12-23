@@ -30,7 +30,7 @@ fn is_open(node: &Node) -> bool {
 
 /// The summary of `details`: its first `<summary>` child. Any other summary is
 /// content of the section.
-fn summary_of(document: &BaseDocument, details: NodeId) -> Option<NodeId> {
+pub(super) fn summary_of(document: &BaseDocument, details: NodeId) -> Option<NodeId> {
     document
         .get_node(details)?
         .children

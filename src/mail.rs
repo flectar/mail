@@ -110,6 +110,9 @@ pub struct MailMessage {
     /// Where Reply sends an answer, when the reader shows it under the
     /// sender (#1111). Loaded with the open message.
     pub reply_to_line: Option<flectar_mail_core::reply_to_line::ReplyToLine>,
+    /// How its body ends where it repeats an earlier message of the
+    /// conversation, which the reader folds away. Loaded with the open message.
+    pub repeated_ends: Vec<Arc<str>>,
     pub label: String,
     pub unread: bool,
     pub starred: bool,
@@ -200,6 +203,7 @@ impl MailMessage {
             cc_people: Vec::new(),
             reply_to_people: Vec::new(),
             reply_to_line: None,
+            repeated_ends: Vec::new(),
             label: email.label.to_owned(),
             unread: email.unread,
             starred: email.starred,
@@ -1731,7 +1735,10 @@ impl CoreMailSource {
             let reply_to_line = self.reply_to_line(&message).await;
             let mut message = detail_to_conversation_message(row, &message, true)
                 .ok_or_else(|| "message id is out of range".to_owned())?;
-            message.invitation = self.invitation_card(message_id).await;
+            (message.invitation, message.repeated_ends) = tokio::join!(
+                self.invitation_card(message_id),
+                self.core.repeated_ends(message_id),
+            );
             message.reply_to_line = reply_to_line;
             let summary = self
                 .core
@@ -1790,14 +1797,19 @@ impl CoreMailSource {
             message.rights = thread.thread.rights;
         }
         // The open message's card comes with its body, so the message
-        // doesn't move down when the card arrives.
-        let card = self.invitation_card(selected_message_id).await;
+        // doesn't move down when the card arrives, and so does what it
+        // repeats, which would show first and then fold.
+        let (card, repeated_ends) = tokio::join!(
+            self.invitation_card(selected_message_id),
+            self.core.repeated_ends(selected_message_id),
+        );
         if let Some(message) = messages
             .iter_mut()
             .find(|message| i64::from(message.id) == selected_message_id)
         {
             message.invitation = card;
             message.reply_to_line = reply_to_line;
+            message.repeated_ends = repeated_ends;
         }
         Ok(Some(MailConversation { messages }))
     }
@@ -5280,6 +5292,7 @@ fn summary_to_message(
         cc_people: Vec::new(),
         reply_to_people: Vec::new(),
         reply_to_line: None,
+        repeated_ends: Vec::new(),
         label: if thread.unread_count > 0 {
             "UNREAD".to_owned()
         } else {
@@ -5416,6 +5429,7 @@ fn message_summary_to_message(
         cc_people: Vec::new(),
         reply_to_people: Vec::new(),
         reply_to_line: None,
+        repeated_ends: Vec::new(),
         label: if message.is_draft {
             "DRAFT".to_owned()
         } else if !message.is_read {
@@ -5541,6 +5555,7 @@ fn detail_to_message(row: &MailMessage, message: &MessageDetail, body_loaded: bo
         cc_people: message.cc.clone(),
         reply_to_people: message.reply_to.clone(),
         reply_to_line: None,
+        repeated_ends: Vec::new(),
         label: if message.is_draft {
             "DRAFT".to_owned()
         } else if message.is_outgoing {

@@ -47,6 +47,8 @@ fn text_under(document: &HtmlDocument, root: NodeId, closed_sections: bool) -> S
             continue;
         };
         if metadata(node)
+            // Text right inside a section has no box of its own to be hidden.
+            || (!closed_sections && details::hidden_by_closed_section(document, id))
             || (!visible(node)
                 && !(closed_sections && details::hidden_by_closed_section(document, id)))
         {
@@ -130,13 +132,14 @@ impl GpuEmailRenderer {
         };
         let sections = details::sections(&email.document);
         let mut items = Vec::new();
+        // The button of what the message repeats, whose words aren't its text.
+        let mut interface_item = None;
         email.document.visit(|id, node| {
             let chain = email.document.node_chain(id);
             if !visible(node)
-                || chain.iter().any(|&id| {
-                    email.document.get_node(id).is_some_and(excluded)
-                        || details::hidden_by_closed_section(&email.document, id)
-                })
+                || chain
+                    .iter()
+                    .any(|id| email.document.get_node(*id).is_some_and(excluded))
                 // A summary is one button, so nothing inside it is listed apart.
                 || chain[1..]
                     .iter()
@@ -145,8 +148,19 @@ impl GpuEmailRenderer {
                 return;
             }
             if let Some((section, open)) = details::summarized_section(&email.document, id) {
+                let repeated = email
+                    .document
+                    .get_node(section)
+                    .is_some_and(quotes::is_repeated);
+                if repeated {
+                    interface_item = Some(items.len());
+                }
                 items.push(crate::ReaderItem {
-                    name: subtree_text(&email.document, id).into(),
+                    name: if repeated {
+                        (&*quotes::name()).into()
+                    } else {
+                        subtree_text(&email.document, id).into()
+                    },
                     kind: "section".into(),
                     section: sections
                         .iter()
@@ -229,8 +243,9 @@ impl GpuEmailRenderer {
             // actions.
             let projected = items
                 .iter()
-                .filter(|item| item.url.is_empty())
-                .map(|item| item.name.as_str())
+                .enumerate()
+                .filter(|(index, item)| item.url.is_empty() && Some(*index) != interface_item)
+                .map(|(_, item)| item.name.as_str())
                 .collect::<Vec<_>>()
                 .join(" ");
             let normalized = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -379,10 +394,11 @@ impl GpuEmailRenderer {
         let mut items = Vec::new();
         email.document.visit(|id, node| {
             if !visible(node)
-                || email.document.node_chain(id).iter().any(|&id| {
-                    email.document.get_node(id).is_some_and(excluded)
-                        || details::hidden_by_closed_section(&email.document, id)
-                })
+                || email
+                    .document
+                    .node_chain(id)
+                    .iter()
+                    .any(|id| email.document.get_node(*id).is_some_and(excluded))
             {
                 return;
             }

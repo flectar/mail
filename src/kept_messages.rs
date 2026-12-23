@@ -244,7 +244,14 @@ pub(super) fn reconcile(app: &AppWindow, state: &mut InboxState, active: i32) {
             continue;
         }
         kept.renderer.prepare_for(width, height, scale);
-        match kept.renderer.prepare_email_html(&html, allow_remote) {
+        match kept.renderer.prepare_scanned_html(
+            &ScannedHtml::new(&html),
+            allow_remote,
+            &renderer::Repeated {
+                ends: message.repeated_ends.clone(),
+                open: renderer::quote_is_opened(message.id),
+            },
+        ) {
             Ok(prepared) => kept.renderer.set_email(prepared),
             Err(error) => {
                 eprintln!("a message kept open could not be laid out: {error}");
@@ -332,6 +339,7 @@ pub(super) fn keep_bodies(
             message.html = before.html.clone();
             message.html_part = before.html_part;
             message.text = before.text.clone();
+            message.repeated_ends.clone_from(&before.repeated_ends);
             message.body_pending = false;
         }
     }
