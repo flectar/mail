@@ -509,10 +509,21 @@ impl OnImap<'_> {
                 Ok(kept) => kept,
                 Err(error) => return Ok((mail, Some(error))),
             };
-            let before = copied.uids.len();
-            copied.uids.retain(|uid, _| kept.get(uid) != Some(&false));
-            if copied.uids.len() < before && copied.refused.is_none() {
-                copied.refused = Some(CoreError::ImapRefused(imap::KEPT.into()));
+            let stays = |uid: &u32| kept.get(uid) == Some(&false);
+            if uids.iter().any(stays) {
+                copied.uids.retain(|uid, _| !stays(uid));
+                let error = CoreError::ImapRefused(imap::KEPT.into());
+                if copied.refused.is_none() {
+                    copied.refused = Some(error);
+                } else {
+                    // The others go out again in parts, and these would be
+                    // copied again with them.
+                    let (stay, others) = mail
+                        .into_iter()
+                        .partition::<Vec<_>, _>(|mail| stays(&mail.id));
+                    mail = others;
+                    self.turn.failed(actions_of(stay), error).await?;
+                }
             }
         }
         self.note_moved(mail, to, copied).await

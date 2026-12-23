@@ -969,6 +969,65 @@ async fn mail_that_the_server_keeps_did_not_move() {
     }
 }
 
+/// The server copies one of these and keeps it, and doesn't copy another. The
+/// first isn't copied again when that one is, though it has no Message-ID.
+#[tokio::test]
+async fn mail_that_the_server_keeps_is_copied_once() {
+    for tells_uids in [true, false] {
+        let ways = Ways {
+            capabilities: "IMAP4rev1 UIDPLUS",
+            tells_uids,
+            keeping: [String::new()].into(),
+            skipping: [name(3)].into(),
+            ..Default::default()
+        };
+        let mut world = World::new(1..=4, ways).await;
+        world.server.change(|mailboxes| {
+            let second = &mut mailboxes.get_mut("INBOX").unwrap().1[1];
+            second.message_id = String::new();
+        });
+        let names = world.core.db.write(|conn| {
+            conn.execute("UPDATE messages SET message_id = NULL WHERE uid = 2", [])?;
+            Ok(())
+        });
+        names.await.unwrap();
+        world.perform(ActionKind::Archive, 1..=4).await;
+        world.run().await;
+        assert_eq!(
+            world.server.mailbox("INBOX"),
+            [stored(2, "", &[]), stored(3, &name(3), &[])]
+        );
+        let archive = world.server.mailbox("Archive").into_iter();
+        let archive = archive.map(|mail| mail.message_id).collect::<Vec<_>>();
+        assert_eq!(archive, [name(1), String::new(), name(4)]);
+        assert_eq!(
+            world.outcomes().await,
+            [
+                outcome("archive", "done", 2),
+                outcome("archive", "failed", 2)
+            ]
+        );
+    }
+}
+
+/// A server can refuse to say whether the originals are gone. The mail isn't
+/// shown as moved then until the next sync, and it is copied once.
+#[tokio::test]
+async fn mail_the_server_says_nothing_of_is_copied_once() {
+    let ways = Ways {
+        capabilities: "IMAP4rev1 UIDPLUS",
+        tells_uids: true,
+        answers: vec![("UID FETCH", "NO [CANNOT] Not now")],
+        ..Default::default()
+    };
+    let mut world = World::new(1..=2, ways).await;
+    world.perform(ActionKind::Archive, 1..=2).await;
+    world.run().await;
+    assert!(world.mail_in("INBOX").is_empty());
+    assert_eq!(world.mail_in("Archive"), [1, 2]);
+    assert_eq!(world.outcomes().await, [outcome("archive", "failed", 2)]);
+}
+
 /// A server that doesn't expunge leaves the originals marked as deleted, and
 /// the mail moved all the same.
 #[tokio::test]
@@ -1048,6 +1107,26 @@ async fn mail_that_the_server_keeps_stays_in_trash() {
     );
     let outcomes = world.outcomes().await;
     assert!(outcomes.contains(&outcome("delete_permanently", "failed", 1)));
+}
+
+/// Mail that is only marked as deleted isn't deleted for good either.
+#[tokio::test]
+async fn mail_that_is_only_marked_is_not_deleted_for_good() {
+    let ways = Ways {
+        capabilities: "IMAP4rev1 UIDPLUS",
+        ..Default::default()
+    };
+    let mut world = World::new(1..=2, ways).await;
+    world.perform(ActionKind::Trash, 1..=2).await;
+    world.run().await;
+    world.server.now(|ways| ways.expunges = false);
+    world.perform(ActionKind::DeletePermanently, 1..=2).await;
+    world.run().await;
+    let marked = [1, 2].map(|uid| stored(199 + uid, &name(uid), &["\\Deleted"]));
+    assert_eq!(world.server.mailbox("Trash"), marked);
+    assert_eq!(world.here().await.len(), 2);
+    let outcomes = world.outcomes().await;
+    assert!(outcomes.contains(&outcome("delete_permanently", "failed", 2)));
 }
 
 /// A folder that takes mail can be closed otherwise. The mail goes there one by
