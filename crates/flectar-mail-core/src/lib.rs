@@ -4867,7 +4867,7 @@ impl Core {
         if let Some(h) = self.handles.write().await.remove(&account_id) {
             h.abort();
         }
-        // Its messages go, and their ids may go to another account's.
+        // Its messages go, and what is remembered of them with them.
         self.body_failures.forget_account(account_id);
         self.pace.forget(account_id);
         self.cal_tasks.stop(account_id).await;
@@ -19457,8 +19457,7 @@ mod body_failure_tests {
         assert_eq!(core.body_failures.recorded(message_id), None);
     }
 
-    /// A removed account's failures go with its messages, whose ids may go
-    /// to another account's.
+    /// A removed account's failures go with its messages.
     #[tokio::test]
     async fn removing_the_account_forgets_its_failures() {
         let (_tmp, core, _, message_id) = core_with_message().await;

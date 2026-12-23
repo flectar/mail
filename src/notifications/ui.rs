@@ -437,9 +437,9 @@ struct Found {
 }
 
 /// Ask the store about a click on message `message_id` of `route`. A
-/// notification names its message by the number of its row, which is
-/// another message's once that row is gone, so nothing is read by that
-/// number unless the notification is still about its message. `reader` is
+/// notification names its message by the number of its row, which can be
+/// another message's once the mail store started over, so nothing is read by
+/// that number unless the notification is still about its message. `reader` is
 /// the conversation and the message for a window of their own.
 async fn look_up(
     core: &crate::mail::CoreMailSource,
