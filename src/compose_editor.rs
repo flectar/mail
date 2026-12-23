@@ -25,7 +25,7 @@ pub(crate) const FONT_SIZE_LOGICAL: f32 = 13.0;
 const LINE_HEIGHT_LOGICAL: f32 = 18.0;
 pub(crate) const UI_FONT_FAMILY: &str = "Google Sans Flex";
 pub(crate) const UI_FONT_DATA: &[u8] = include_bytes!(
-    "../resources/fonts/google-sans-flex/GoogleSansFlex-VariableFont_GRAD,ROND,opsz,slnt,wdth,wght.ttf"
+    "../resources/fonts/google-sans-flex/GoogleSansFlex-VariableFont_slnt,wdth,wght.ttf"
 );
 /// The text is painted in tiles two plain lines tall. A letter changes one or two of them, and
 /// Slint paints no more of the window again than the tiles that changed.
