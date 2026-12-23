@@ -9,6 +9,7 @@
 use super::changes::{change_labels, waiting_on};
 use super::filing::LabelMap;
 use super::*;
+use crate::queue::batch::in_parts;
 use std::collections::btree_map::Entry;
 
 /// Pages read before what they tell is filed. What the user does here goes

@@ -935,6 +935,27 @@ pub fn recover_inflight(conn: &Connection) -> Result<usize> {
     Ok(uncertain + n)
 }
 
+/// Let the changes that the account's worker was making when it stopped wait
+/// again, as [`recover_inflight`] does when the app starts. A send may have
+/// gone out, so that one is left to it.
+pub fn release_account_changes(conn: &Connection, account_id: i64) -> Result<()> {
+    // An IMAP server may have moved the mail: see `note_server_moved`.
+    conn.execute(
+        &format!(
+            "UPDATE pending_actions
+             SET state = 'pending',
+                 payload = CASE
+                   WHEN {FILES_MAIL}
+                    AND (SELECT mail_protocol FROM accounts WHERE id = ?1) = 'imap'
+                   THEN json_set(payload, '$.serverMoved', json('true'))
+                   ELSE payload END
+             WHERE account_id = ?1 AND state = 'inflight' AND kind != 'send'"
+        ),
+        params![account_id],
+    )?;
+    Ok(())
+}
+
 /// Note that the end of a send's message is about to go out: from there
 /// the mail server may take it, whatever happens to this device.
 pub fn note_end_of_data(conn: &Connection, id: i64) -> Result<()> {
@@ -1260,7 +1281,6 @@ pub fn has_active_move_from(conn: &Connection, message_id: i64, folder_id: i64) 
     Ok(false)
 }
 
-/// Most recent undoable action (pending or just done, within the window).
 /// Where the first move of `message_id` queued after action `after` takes it
 /// from: its folder, and its UID there when known. Until that move runs, the
 /// server still has the message there, though the local row shows it moved.
@@ -1288,6 +1308,72 @@ pub fn next_move_source(
         .map(|folder_id| (folder_id, payload["srcUid"].as_i64())))
 }
 
+/// Note that the server put the message of the move `done` into the folder
+/// `folder_id`, as `uid` there if it is known. The next move of the message
+/// takes it from there, if one waits, such as one that Undo queued meanwhile,
+/// and it is already shown where that one takes it.
+pub fn note_moved(
+    conn: &Connection,
+    done: &PendingAction,
+    folder_id: i64,
+    uid: Option<i64>,
+) -> Result<()> {
+    let Some(message_id) = done.message_id else {
+        return Ok(());
+    };
+    let waits = conn.execute(
+        "UPDATE pending_actions SET payload = json_set(payload, '$.srcUid',
+           CASE WHEN json_extract(payload, '$.srcFolderId') = ?3 THEN ?4
+                ELSE json_extract(payload, '$.srcUid') END)
+         WHERE id = (
+           SELECT id FROM pending_actions
+           WHERE message_id = ?1 AND id > ?2 AND state IN ('pending', 'inflight')
+             AND kind IN ('archive', 'unarchive', 'trash', 'spam', 'not_spam', 'move')
+           ORDER BY id LIMIT 1)",
+        params![message_id, done.id, folder_id, uid],
+    )?;
+    if waits == 0 {
+        // A search on the server can have listed it by that UID already. The
+        // next sync tells whether the two are the same.
+        let listed = conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM messages WHERE folder_id = ?1 AND uid = ?2 AND id <> ?3)",
+            params![folder_id, uid, message_id],
+            |row| row.get::<_, bool>(0),
+        )?;
+        let uid = uid.filter(|_| !listed);
+        super::messages::set_uid_and_folder(conn, message_id, folder_id, uid)?;
+    }
+    Ok(())
+}
+
+/// Note that the server is about to copy the message of the move `id`, and
+/// the UIDVALIDITY and next UID that the folder has where the copy goes. If the
+/// answer never comes, the copy is found among the mail since then.
+pub fn note_copies_start(conn: &Connection, id: i64, start: (i64, u32)) -> Result<()> {
+    conn.execute(
+        "UPDATE pending_actions
+         SET payload = json_set(payload, '$.copiesStart', json_array(?2, ?3)) WHERE id = ?1",
+        params![id, start.0, start.1],
+    )?;
+    Ok(())
+}
+
+/// Forget the UIDs that mail had in the folder `folder_id` when it was moved
+/// out of there, for the moves that wait. They name other mail there now, so
+/// each finds its message by Message-ID, and one that is taken back leaves
+/// that to the next sync.
+pub fn forget_source_uids(conn: &Connection, account_id: i64, folder_id: i64) -> Result<()> {
+    conn.execute(
+        "UPDATE pending_actions SET payload = json_remove(payload, '$.srcUid')
+         WHERE account_id = ?1 AND state IN ('pending', 'inflight')
+           AND kind IN ('archive', 'unarchive', 'trash', 'spam', 'not_spam', 'move')
+           AND json_extract(payload, '$.srcFolderId') = ?2",
+        params![account_id, folder_id],
+    )?;
+    Ok(())
+}
+
+/// Most recent undoable action (pending or just done, within the window).
 pub fn last_undoable(conn: &Connection, since_ms: i64) -> Result<Option<PendingAction>> {
     let mut stmt = conn.prepare(
         "SELECT id, account_id, kind, message_id, thread_id, payload, state,
@@ -2215,6 +2301,32 @@ mod tests {
         )
         .unwrap();
         assert!(has_pending_remote_creation(&conn, message_id).unwrap());
+    }
+
+    #[test]
+    fn changes_that_a_stopped_worker_was_making_wait_again() {
+        let conn = testutil::conn();
+        testutil::seed_account(&conn);
+        let kinds = ["archive", "star", "send", "mark_read"];
+        let [archive, star, send, done] = kinds.map(|kind| {
+            let id = enqueue(&conn, 1, kind, None, None, &serde_json::json!({}), None).unwrap();
+            assert!(try_claim(&conn, id).unwrap());
+            id
+        });
+        set_state(&conn, done, "done", None).unwrap();
+        let state = |id| {
+            let action = get(&conn, id).unwrap().unwrap();
+            (action.state, action.payload["serverMoved"] == true)
+        };
+        // Another account's worker stopped.
+        release_account_changes(&conn, 2).unwrap();
+        assert_eq!(state(archive).0, "inflight");
+        release_account_changes(&conn, 1).unwrap();
+        // The server may have the mail in the Archive by now.
+        assert_eq!(state(archive), ("pending".to_owned(), true));
+        assert_eq!(state(star), ("pending".to_owned(), false));
+        assert_eq!(state(send).0, "inflight");
+        assert_eq!(state(done).0, "done");
     }
 
     #[test]
