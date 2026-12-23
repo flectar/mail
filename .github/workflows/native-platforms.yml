@@ -1357,14 +1357,16 @@ jobs:
             target/android/release/signing-identities.txt
           if-no-files-found: error
 
-  # The app takes hours to build on these Macs, once for each of its two
-  # looks, and a job gets six. So the two build at once, as ios-app and
-  # ios-look, and ios packages what they made.
+  # The app takes hours to build, once for each of its two looks, and a job
+  # gets six. So the two build at once, as ios-app and ios-look, and ios
+  # packages what they made. All three run on Intel Macs, as the Mac builds do
+  # and with the same Xcode as the Apple silicon image: nothing here runs the
+  # app.
   ios-app:
     needs: metadata
     if: github.event_name == 'push' || (inputs.include_ios && inputs.app_store_archive_run_id == '')
     name: iOS app build (arm64)
-    runs-on: macos-26
+    runs-on: macos-26-intel
     env:
       SOURCE_DATE_EPOCH: ${{ needs.metadata.outputs.source_date_epoch }}
       # App Store Connect takes only builds made with Xcode 26 or later. The
@@ -1423,7 +1425,7 @@ jobs:
     needs: metadata
     if: github.event_name == 'push' || (inputs.include_ios && inputs.app_store_archive_run_id == '')
     name: iOS Apple-style look (arm64)
-    runs-on: macos-26
+    runs-on: macos-26-intel
     env:
       SOURCE_DATE_EPOCH: ${{ needs.metadata.outputs.source_date_epoch }}
       # The Xcode that builds the app.
@@ -1467,7 +1469,7 @@ jobs:
     needs: [metadata, ios-app, ios-look]
     if: github.event_name == 'push' || (inputs.include_ios && inputs.app_store_archive_run_id == '')
     name: iOS app (arm64, unsigned)
-    runs-on: macos-26
+    runs-on: macos-26-intel
     env:
       SOURCE_DATE_EPOCH: ${{ needs.metadata.outputs.source_date_epoch }}
       # The Xcode that built the app, whose tools read it here.
