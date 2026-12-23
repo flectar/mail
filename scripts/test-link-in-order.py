@@ -148,11 +148,13 @@ class LinkTests(unittest.TestCase):
     def test_a_list_for_another_program_fails_in_ci_only(self):
         self.used.write_text("gone\n")
         command = ["rustc", "-C", f"linker={self.script}", "-o", self.output / "program", self.source]
-        for ci, status in ({}, 0), ({"GITHUB_ACTIONS": "true"}, 1):
-            environment = {name: value for name, value in os.environ.items() if name != "GITHUB_ACTIONS"} | ci
+        summary = self.root / "summary.md"
+        for ci, status in ({}, 0), ({"GITHUB_ACTIONS": "true", "GITHUB_STEP_SUMMARY": str(summary)}, 1):
+            environment = {name: value for name, value in os.environ.items() if not name.startswith("GITHUB_")} | ci
             built = subprocess.run(command, env=environment, capture_output=True, text=True)
             self.assertEqual(built.returncode, status, built.stderr)
             self.assertIn("0 of the 1 listed", built.stderr)
+        self.assertIn("0 of the 1 listed", summary.read_text())
 
     def test_without_an_lld_the_program_is_linked_as_usual(self):
         source, program = self.root / "program.c", self.output / "program"

@@ -21,11 +21,12 @@ build and then with LLD's `--symbol-ordering-file`. Without an LLD it is linked
 once, in the usual order.
 
 A used function that the list lacks costs a piece of its own, so an older list
-still helps, though less with each release. CI fails once a build has fewer
-than half of the listed functions. To make a new list, build with symbols, use
-the app under Valgrind and pass on what that recorded: a launch, then mail, then
-a look at every other view. A launch is written down bit by bit, which tells
-when it first needs a function:
+still helps, though less with each release. Once a build has fewer than 85% of
+the listed functions, the summary of its CI run asks for a new list, and CI
+fails below half of them. To make one, build with symbols, use the app under
+Valgrind and pass on what that recorded: a launch, then mail, then a look at
+every other view. A launch is written down bit by bit, which tells when it
+first needs a function:
 
     CARGO_PROFILE_RELEASE_STRIP=none cargo build --release
     callgrind="valgrind --tool=callgrind --demangle=no"
@@ -131,7 +132,12 @@ def link(arguments):
         front, found = in_order(functions(named), used)
         named.unlink()
         listing.write_text("\n".join(front))
-        print(f"link-in-order: this build has {found} of the {len(used)} listed functions", file=sys.stderr)
+        count = f"this build has {found} of the {len(used)} listed functions"
+        print(f"link-in-order: {count}", file=sys.stderr)
+        summary = os.environ.get("GITHUB_STEP_SUMMARY")
+        if summary and found < len(used) * 0.85:
+            with open(summary, "a", encoding="utf-8") as text:
+                text.write(f"`scripts/link-in-order.py` needs a new list of the functions in use, as {count}.\n")
         if found < len(used) / 2 and os.environ.get("GITHUB_ACTIONS"):
             print(f"link-in-order: {USED_FUNCTIONS} is out of date, make a new list", file=sys.stderr)
             return 1
