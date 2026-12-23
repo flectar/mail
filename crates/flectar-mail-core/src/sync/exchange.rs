@@ -42,6 +42,7 @@ use crate::sync::engine::{
 };
 use crate::sync::ingest::{self, Delivery, Importer};
 use crate::sync::pacing;
+use crate::waiting::large_step;
 use futures::FutureExt;
 use push::Scope;
 use rusqlite::{OptionalExtension, params};
@@ -348,7 +349,7 @@ async fn actor(
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner),
         );
-        let outcome = async {
+        let outcome = large_step(async {
             let mut session = match reused {
                 Some(session) => session,
                 None => Session {
@@ -379,7 +380,7 @@ async fn actor(
             // made meanwhile.
             run_actions(&ctx, &config, &session.client).await?;
             Ok::<_, CoreError>((session, pass))
-        }
+        })
         .await;
         // The next check as the account's settings say, varied a little so
         // accounts don't check together; none when it checks only when asked.
@@ -481,7 +482,8 @@ async fn actor(
                 Some(session) if downloading => match wake.now_or_never() {
                     Some(wake) => wake,
                     None => {
-                        downloading = match download_ahead(&ctx, &config, &session.client).await {
+                        let download = download_ahead(&ctx, &config, &session.client);
+                        downloading = match large_step(download).await {
                             Ok(more) => more,
                             Err(error) => {
                                 tracing::warn!(account_id = config.id, %error, "Exchange body download failed; retrying after the next sync");
@@ -520,7 +522,8 @@ async fn actor(
                 // which starts with them.
                 Wake::Actions => match &connected {
                     Some(session) => {
-                        if let Err(error) = run_actions(&ctx, &config, &session.client).await {
+                        let actions = run_actions(&ctx, &config, &session.client);
+                        if let Err(error) = large_step(actions).await {
                             tracing::warn!(account_id = config.id, %error, "Exchange changes failed; retrying with a sync");
                             break;
                         }
@@ -1966,10 +1969,10 @@ async fn body_actor(ctx: SyncCtx, config: AccountConfig, mut rx: mpsc::Receiver<
     while let Some(command) = rx.recv().await {
         match command {
             PriorityFetchCmd::Body(message_id) => {
-                let fetched = async {
+                let fetched = large_step(async {
                     let connected = body_client(&ctx, &config, &mut client).await?;
                     fetch_body(&ctx, &config, connected, message_id, BodyFetch::Open).await
-                }
+                })
                 .await;
                 match fetched {
                     Ok(thread_ids) => {
@@ -1992,14 +1995,13 @@ async fn body_actor(ctx: SyncCtx, config: AccountConfig, mut rx: mpsc::Receiver<
                 attachment_id,
                 complete,
             } => {
-                let result = fetch_attachment(&ctx, &config, &mut client, attachment_id)
-                    .await
-                    .map_err(|error| {
-                        if !about_the_message(&error) {
-                            client = None;
-                        }
-                        error.to_string()
-                    });
+                let fetch = fetch_attachment(&ctx, &config, &mut client, attachment_id);
+                let result = large_step(fetch).await.map_err(|error| {
+                    if !about_the_message(&error) {
+                        client = None;
+                    }
+                    error.to_string()
+                });
                 let _ = complete.send(result);
             }
             // Exchange accounts aren't searched on their servers yet, which

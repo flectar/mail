@@ -33,6 +33,7 @@ use crate::models::{
 use crate::sieve::rules::{Action, Engine, Folder, Rule, Why, compile};
 use crate::sieve::{self, Mirrored, Question, Refused, Scripts};
 use crate::sync::engine::SyncCtx;
+use crate::waiting::large_step;
 use rusqlite::Connection;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -386,7 +387,7 @@ pub(crate) async fn mirror_now(
 pub(crate) async fn watch(ctx: SyncCtx, config: AccountConfig) {
     tokio::time::sleep(FIRST_CHECK_AFTER).await;
     loop {
-        if let Err(error) = mirror_now(&ctx, &config, None).await {
+        if let Err(error) = large_step(mirror_now(&ctx, &config, None)).await {
             tracing::warn!(account_id = config.id, %error, "rules on the server failed");
         }
         tokio::time::sleep(CHECK_EVERY).await;
@@ -824,6 +825,7 @@ impl Core {
         account_id: i64,
         answer: Option<ServerRulesAnswer>,
     ) -> Result<Option<ServerRules>> {
+        self.credentials.ask_again();
         let config = self
             .db
             .read(move |conn| repo::accounts::get_config(conn, account_id))

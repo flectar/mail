@@ -85,6 +85,9 @@ impl EventProcessor {
 
         // Handle IME requests.
         while let Ok(request) = self.ime_receiver.try_recv() {
+            if matches!(request, ImeRequest::Allow(_, true)) {
+                window_target.open_ime();
+            }
             let ime = match window_target.ime.as_mut() {
                 Some(ime) => ime,
                 None => continue,
@@ -1805,14 +1808,14 @@ impl EventProcessor {
             Some(xkb_state) => xkb_state,
             None => return,
         };
-        let mut key_processor = match xkb_context.key_context_with_state(&mut xkb_state) {
-            Some(key_processor) => key_processor,
-            None => return,
-        };
 
         for keycode in
             window_target.xconn.query_keymap().into_iter().filter(|k| *k >= KEYCODE_OFFSET)
         {
+            let mut key_processor = match xkb_context.key_context_with_state(&mut xkb_state) {
+                Some(key_processor) => key_processor,
+                None => return,
+            };
             let event = key_processor.process_key_event(keycode as u32, state, false);
             let event = Event::WindowEvent {
                 window_id,

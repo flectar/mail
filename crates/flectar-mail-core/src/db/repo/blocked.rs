@@ -6,17 +6,20 @@ use crate::error::Result;
 use crate::models::BlockedSender;
 use rusqlite::{Connection, params};
 
-/// Mail in an inbox, sent by someone else, in an account with a Spam folder
-/// to move it to. The list is one person's, so mail in a shared mailbox,
-/// which others read too, stays there. `m` is the message.
+/// Mail in an inbox that lets it out, sent by someone else, in an account
+/// with a Spam folder that takes it. The list is one person's, so mail in a
+/// shared mailbox, which others read too, stays there. `m` is the message.
 fn movable_inbox_mail() -> String {
     format!(
         "m.is_draft = 0 AND m.is_outgoing = 0
          AND m.account_id NOT IN (SELECT a.id FROM accounts a WHERE {IS_SHARED})
-         AND EXISTS (SELECT 1 FROM folders s WHERE s.account_id = m.account_id AND s.role = 'spam')
-         AND (EXISTS (SELECT 1 FROM folders f WHERE f.id = m.folder_id AND f.role = 'inbox')
+         AND EXISTS (SELECT 1 FROM folders s
+                     WHERE s.account_id = m.account_id AND s.role = 'spam' AND s.can_add_mail = 1)
+         AND (EXISTS (SELECT 1 FROM folders f
+                      WHERE f.id = m.folder_id AND f.role = 'inbox' AND f.can_remove_mail = 1)
               OR EXISTS (SELECT 1 FROM message_folders mf JOIN folders f ON f.id = mf.folder_id
-                         WHERE mf.message_id = m.id AND f.role = 'inbox'))"
+                         WHERE mf.message_id = m.id AND f.role = 'inbox'
+                           AND f.can_remove_mail = 1))"
     )
 }
 
@@ -57,11 +60,9 @@ pub fn unblock(conn: &Connection, address: &str) -> Result<bool> {
 }
 
 pub fn is_blocked(conn: &Connection, address: &str) -> Result<bool> {
-    Ok(conn.query_row(
-        "SELECT EXISTS (SELECT 1 FROM blocked_senders WHERE address = ?1)",
-        params![address],
-        |r| r.get(0),
-    )?)
+    Ok(conn
+        .prepare_cached("SELECT EXISTS (SELECT 1 FROM blocked_senders WHERE address = ?1)")?
+        .query_row(params![address], |r| r.get(0))?)
 }
 
 /// Every blocked address, alphabetically.
@@ -94,16 +95,14 @@ pub fn inbox_messages(conn: &Connection, address: &str) -> Result<Vec<i64>> {
 /// Whether sync should turn `message_id` away: mail it just stored in an
 /// inbox from a blocked sender, which can move to Spam.
 pub fn turned_away(conn: &Connection, message_id: i64) -> Result<bool> {
-    Ok(conn.query_row(
-        &format!(
+    Ok(conn
+        .prepare_cached(&format!(
             "SELECT EXISTS (SELECT 1 FROM messages m
                  JOIN blocked_senders b ON b.address = LOWER(m.from_addr)
                  WHERE m.id = ?1 AND {})",
             movable_inbox_mail()
-        ),
-        params![message_id],
-        |r| r.get(0),
-    )?)
+        ))?
+        .query_row(params![message_id], |r| r.get(0))?)
 }
 
 #[cfg(test)]

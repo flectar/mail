@@ -6,6 +6,7 @@ import { TranslationPage } from "../translation.slint";
 import { AiPage } from "../ai.slint";
 import { NetworkPage } from "../network.slint";
 import { InvitationSettings } from "../invitation-settings.slint";
+import { SwipeSettings } from "../swipe-settings.slint";
 import { RendererSettings } from "../renderer-settings.slint";
 import { WindowChrome } from "../window-chrome.slint";
 import { DialogArea } from "../components/window-backdrop.slint";
@@ -994,6 +995,27 @@ export component SettingsDialog inherits Rectangle {
     private property <int> mark-read-index: root.mark_read == "never" ? 3
         : root.mark_read == "afterFiveSeconds" ? 2
         : root.mark_read == "afterTwoSeconds" ? 1 : 0;
+    // What a swipe across a message can do, by the names SwipeSettings keeps.
+    private property <[string]> swipe-options: [
+        @tr("Archive"),
+        @tr("Move to trash"),
+        @tr("Mark as read or unread"),
+        @tr("Star or remove star"),
+        @tr("Move to a folder"),
+        @tr("Snooze"),
+        @tr("Move to spam"),
+        @tr("what a swipe does" => "None"),
+    ];
+    private property <[string]> swipe-values: ["archive", "trash", "toggle_read", "toggle_star", "move", "snooze", "spam", "none"];
+    pure function swipe-index(action: string) -> int {
+        return action == "archive" ? 0
+            : action == "trash" ? 1
+            : action == "toggle_read" ? 2
+            : action == "toggle_star" ? 3
+            : action == "move" ? 4
+            : action == "snooze" ? 5
+            : action == "spam" ? 6 : 7;
+    }
     private property <[string]> message-view-options: [
         @tr("message view" => "Original"),
         @tr("Reader mode"),
@@ -1214,6 +1236,8 @@ export component SettingsDialog inherits Rectangle {
                 + " " + @tr("Conversation view") + " " + @tr("Keep messages open") + " " + @tr("Mark messages as read")
                 + " " + @tr("Show messages as") + " " + @tr("Plain text in a fixed-width font") + " " + @tr("Read receipts")
                 + " " + @tr("mark read opened delay receipts")
+                + (root.compact ? " " + @tr("Swipe left") + " " + @tr("Swipe right")
+                    + " " + @tr("swipe gesture actions archive trash delete read unread star move snooze spam") : "")
             : card == 6 ? @tr("Calendar") + " " + @tr("Add invitations to my calendar")
             : card == 7 ? @tr("Remote images") + " " + @tr("Load images from all senders")
                 + " " + @tr("allowed senders domains exceptions tracking pixels")
@@ -2396,6 +2420,33 @@ export component SettingsDialog inherits Rectangle {
                                             toggled(checked) => {
                                                 root.group_mail_by_date = checked;
                                                 root.save_group_mail_by_date(checked);
+                                            }
+                                        }
+                                        // The phone layout's list has swipes.
+                                        if root.compact : Rectangle { height: SettingsMetrics.row-line-width; background: root.border-subtle; }
+                                        if root.compact : SettingsSelectRow {
+                                            compact: true;
+                                            title: @tr("Swipe left");
+                                            description: @tr("What happens to a message you swipe to the left in the list.");
+                                            choices: root.swipe-options;
+                                            selected-index: root.swipe-index(SwipeSettings.left);
+                                            title-color: root.body-text;
+                                            description-color: root.faint-text;
+                                            selected(index, value) => {
+                                                SwipeSettings.choose(root.swipe-values[index], SwipeSettings.right);
+                                            }
+                                        }
+                                        if root.compact : Rectangle { height: SettingsMetrics.row-line-width; background: root.border-subtle; }
+                                        if root.compact : SettingsSelectRow {
+                                            compact: true;
+                                            title: @tr("Swipe right");
+                                            description: @tr("What happens to a message you swipe to the right in the list.");
+                                            choices: root.swipe-options;
+                                            selected-index: root.swipe-index(SwipeSettings.right);
+                                            title-color: root.body-text;
+                                            description-color: root.faint-text;
+                                            selected(index, value) => {
+                                                SwipeSettings.choose(SwipeSettings.left, root.swipe-values[index]);
                                             }
                                         }
                                         Rectangle { height: SettingsMetrics.row-line-width; background: root.border-subtle; }
@@ -4012,7 +4063,16 @@ export component SettingsDialog inherits Rectangle {
                                             horizontal-stretch: 1;
                                             min-width: root.compact ? 0px : 120px;
                                             spacing: 2px;
-                                            account-name := Text { height: max(19px, self.preferred-height); text: account.name; color: root.heading; font-size: TypeScale.body-large; font-weight: SettingsMetrics.heading-weight; overflow: elide; }
+                                            HorizontalLayout {
+                                                spacing: 8px;
+                                                alignment: start;
+                                                account-name := Text { min-width: 0px; horizontal-stretch: 1; height: max(19px, self.preferred-height); text: account.name; color: root.heading; font-size: TypeScale.body-large; font-weight: SettingsMetrics.heading-weight; overflow: elide; }
+                                                // A shared mailbox whose folders can only be read.
+                                                if account.read_only : VerticalLayout {
+                                                    alignment: center;
+                                                    Badge { text: @tr("Read-only"); }
+                                                }
+                                            }
                                             account-email := Text { height: max(16px, self.preferred-height); text: account.email; color: root.secondary-text; font-size: TypeScale.caption; overflow: elide; }
                                             account-state := Text { height: max(16px, self.preferred-height); text: account.status == "offline" ? @tr("Couldn't check mail · Retrying automatically") : account.status == "throttled" ? (account.resume_at == "" ? AccountStatusText.problem(AccountProblem.waiting) : @tr("two parts of a status line" => "{0} · {1}", AccountStatusText.problem(AccountProblem.waiting), AccountStatusText.checks-again(account.resume_day, account.resume_at))) : account.status == "needs_reauth" ? @tr("Sign-in required") : account.status == "syncing" ? @tr("Checking for new mail…") : account.status == "idle" ? (account.opened_with != "" ? @tr("Connected · Shared mailbox") : account.mail_protocol == "gmail" ? @tr("Connected · Gmail") : account.mail_protocol == "jmap" ? @tr("Connected · JMAP") : account.mail_protocol == "graph" ? @tr("Connected · Microsoft Graph") : account.mail_protocol == "exchange" ? @tr("Connected · Exchange") : account.mail_protocol == "pop3" ? (account.receive_only ? (drop-target.unencrypted ? @tr("Connected without encryption · POP3") : @tr("Connected · POP3")) : drop-target.unencrypted ? @tr("Connected without encryption · POP3 + SMTP") : @tr("Connected · POP3 + SMTP")) : account.receive_only ? (drop-target.unencrypted ? @tr("Connected without encryption · IMAP") : @tr("Connected · IMAP")) : drop-target.unencrypted ? @tr("Connected without encryption · IMAP + SMTP") : @tr("Connected · IMAP + SMTP")) : @tr("Account status: {}", account.status); color: account.status == "needs_reauth" ? #c0392b : account.status == "idle" && drop-target.unencrypted ? AppTheme.destructive : root.faint-text; font-size: TypeScale.caption; overflow: elide; }
                                             // A shared mailbox names the account whose sign-in opens it.

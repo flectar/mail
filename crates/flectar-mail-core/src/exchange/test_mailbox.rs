@@ -265,6 +265,11 @@ struct State {
     delivery_time_refused: bool,
     /// Requests to turn down, by operation, with the response code.
     refusals: Vec<(String, String)>,
+    /// Items whose next change is turned down, with the response code and
+    /// whether the server stops there.
+    refused_items: Vec<(String, String, bool)>,
+    /// The server stopped at an item of the current request.
+    stopped: bool,
     /// Requests to hang up on, by operation, once read.
     hang_ups: Vec<String>,
     sent: Vec<Sent>,
@@ -555,6 +560,19 @@ impl Mailbox {
         self.state().refusals.push((operation.into(), code.into()));
     }
 
+    /// Turns down the next change to the item `id` with `code`.
+    pub(crate) fn refuse_item(&self, id: &str, code: &str) {
+        let refused = (id.into(), code.into(), false);
+        self.state().refused_items.push(refused);
+    }
+
+    /// Turns down the next change to the item `id` with `code`, and doesn't
+    /// get to those after it.
+    pub(crate) fn stop_at(&self, id: &str, code: &str) {
+        let refused = (id.into(), code.into(), true);
+        self.state().refused_items.push(refused);
+    }
+
     /// Hangs up on the next request for `operation` once it's read.
     pub(crate) fn hang_up_on(&self, operation: &str) {
         self.state().hang_ups.push(operation.into());
@@ -707,6 +725,7 @@ impl Mailbox {
                 .collect::<String>();
             return Reply::new(200, &envelope_of(&operation.name, &messages));
         }
+        state.stopped = false;
         let messages = match operation.name.as_str() {
             "Subscribe" => return state.subscribe(&operation),
             "GetStreamingEvents" => return state.stream_events(&operation),
@@ -958,6 +977,18 @@ impl State {
             .push(change);
     }
 
+    /// The response code that turns down a change to the item `id`, if any.
+    fn refusal_of(&mut self, id: &str) -> Option<String> {
+        if self.stopped {
+            return Some("ErrorBatchProcessingStopped".into());
+        }
+        let mut refused = self.refused_items.iter();
+        let at = refused.position(|(item, ..)| item == id)?;
+        let (_, code, stops) = self.refused_items.remove(at);
+        self.stopped = stops;
+        Some(code)
+    }
+
     fn update_items(&mut self, operation: &Element) -> Vec<String> {
         let suppress = operation.attribute("SuppressReadReceipts") == Some("true");
         operation
@@ -971,6 +1002,9 @@ impl State {
     fn update_item(&mut self, change: &Element, suppress: bool) -> String {
         let reference = change.child("ItemId").expect("an item id");
         let id = reference.attribute("Id").unwrap().to_owned();
+        if let Some(code) = self.refusal_of(&id) {
+            return error("UpdateItem", &code, "Items");
+        }
         let Some(index) = self.items.iter().position(|item| item.id == id) else {
             return error("UpdateItem", "ErrorItemNotFound", "Items");
         };
@@ -1062,6 +1096,9 @@ impl State {
             .children_named("ItemId")
             .map(|reference| {
                 let id = reference.attribute("Id").unwrap();
+                if let Some(code) = self.refusal_of(id) {
+                    return error("MoveItem", &code, "Items");
+                }
                 let Some(to) = to.clone() else {
                     return error("MoveItem", "ErrorToFolderNotFound", "Items");
                 };
@@ -1097,6 +1134,9 @@ impl State {
             .children_named("ItemId")
             .map(|reference| {
                 let id = reference.attribute("Id").unwrap();
+                if let Some(code) = self.refusal_of(id) {
+                    return error("DeleteItem", &code, "Items");
+                }
                 let Some(index) = self.items.iter().position(|item| item.id == id) else {
                     return error("DeleteItem", "ErrorItemNotFound", "Items");
                 };

@@ -454,6 +454,7 @@ impl Core {
 
     /// Forgets the service, and a server's app password. Links already sent keep working.
     pub async fn remove_link_service(&self, id: i64) -> Result<()> {
+        self.credentials.ask_again();
         let kind = self
             .db
             .write(move |conn| {
@@ -497,6 +498,7 @@ impl Core {
         path: &Path,
         name: &str,
     ) -> Result<SharedLink> {
+        self.credentials.ask_again();
         let name = name.trim();
         crate::files::validate_name(name)?;
         let size = tokio::fs::metadata(path).await?.len();
@@ -635,6 +637,7 @@ impl Core {
 
     /// Takes back a link and the file it shares, as a message drops it before it's sent.
     pub async fn unshare_link(&self, link: &SharedLink) -> Result<()> {
+        self.credentials.ask_again();
         let service = self.link_service(link.service_id).await?;
         match service.kind {
             LinkServiceKind::Nextcloud => {

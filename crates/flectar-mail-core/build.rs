@@ -71,7 +71,7 @@ fn main() {
         background_checks: { any(target_os = "ios", target_os = "android", target_env = "ohos") },
         // rustix exposes renameat2/renameatx_np with RENAME_NOREPLACE here.
         rename_noreplace: { any(target_os = "linux", target_os = "android", target_os = "macos", target_os = "ios") },
-        // keyring stores secrets through the freedesktop Secret Service.
+        // Secrets are kept in the freedesktop Secret Service.
         // OpenHarmony reports target_os = "linux" but has no Secret Service.
         secret_service: { all(desktop, any(target_os = "linux", target_os = "freebsd", target_os = "openbsd"), not(target_env = "ohos")) },
         // OpenHarmony, without naming it in shared source.

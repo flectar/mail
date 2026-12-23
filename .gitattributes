@@ -3,12 +3,17 @@ crates/i-slint-backend-winit/** linguist-vendored -whitespace
 crates/i-slint-backend-android-activity/** linguist-vendored -whitespace
 crates/i-slint-renderer-software/** linguist-vendored -whitespace
 crates/i-slint-core/** linguist-vendored -whitespace
+crates/i-slint-compiler/** linguist-vendored -whitespace
+crates/slint/** linguist-vendored -whitespace
+crates/vtable/** linguist-vendored -whitespace
 crates/smithay-clipboard/** linguist-vendored -whitespace
 crates/fontique/** linguist-vendored -whitespace
 crates/vello/** linguist-vendored -whitespace
 crates/jmap-client/** linguist-vendored -whitespace
 crates/web_atoms/** linguist-vendored -whitespace
 crates/winit/** linguist-vendored -whitespace
+# Made by scripts/link-in-order.py.
+packaging/linux/used-functions.txt linguist-generated
 # The bundled spelling dictionaries and their terms, byte for byte as upstream
 # ships them, which their READMEs pin.
 resources/spelling/*/*.aff -text -whitespace

@@ -79,38 +79,97 @@ bash "$scripts/sign-macos-app.sh" "$app" "$identity" "$team_id"
 # job runs the PDF test on the signed app, without any secret.
 
 notary_key="$work/notary-key.p8"
-notarize() {
-  local file="$1" result submission status
-  printf 'Submitting %s to the notary service.\n' "$(basename "$file")"
-  # notarytool exits nonzero for some failures and zero for an Invalid
-  # submission, so the status in its output decides.
-  result="$(xcrun notarytool submit "$file" \
-    --key "$notary_key" --key-id "$FLECTAR_MACOS_NOTARY_KEY_ID" \
-    --issuer "$FLECTAR_MACOS_NOTARY_ISSUER_ID" \
-    --wait --timeout 45m --output-format json)" || true
-  read -r submission status < <(
-    python3 -c 'import json, sys
+notary_minutes=45
+notarytool() {
+  local action="$1" subject="$2"
+  shift 2
+  xcrun notarytool "$action" "$subject" --key "$notary_key" --key-id "$FLECTAR_MACOS_NOTARY_KEY_ID" \
+    --issuer "$FLECTAR_MACOS_NOTARY_ISSUER_ID" "$@"
+}
+
+# The value of a field in the JSON that notarytool printed, or "-".
+notary_field() {
+  python3 -c 'import json, sys
 try:
-    data = json.loads(sys.stdin.read())
+    print(json.load(sys.stdin).get(sys.argv[1]) or "-")
 except ValueError:
-    data = {}
-print(data.get("id") or "-", data.get("status") or "-")' <<<"$result"
-  )
-  printf 'Submission %s: %s\n' "$submission" "$status"
-  if [[ "$submission" != - ]]; then
-    # Apple advises reading the log even after a success, for warnings.
-    if xcrun notarytool log "$submission" \
-      --key "$notary_key" --key-id "$FLECTAR_MACOS_NOTARY_KEY_ID" \
-      --issuer "$FLECTAR_MACOS_NOTARY_ISSUER_ID" "$work/notary-log.json" >/dev/null; then
-      python3 -m json.tool "$work/notary-log.json"
-    else
-      printf 'Could not fetch the notary log for %s.\n' "$submission" >&2
-    fi
-  fi
-  if [[ "$status" != Accepted ]]; then
-    printf 'Notarization of %s failed:\n%s\n' "$(basename "$file")" "$result" >&2
+    print("-")' "$1" <<<"$2"
+}
+
+notarize() {
+  local file="$1" name result submission status deadline left code attempt
+  name="$(basename "$file")"
+  printf 'Submitting %s to the notary service.\n' "$name"
+  # Submit and wait in two steps, so the ID is known when the waiting fails.
+  code=0
+  result="$(notarytool submit "$file" --output-format json)" || code=$?
+  submission="$(notary_field id "$result")"
+  if [[ "$code" != 0 || "$submission" == - ]]; then
+    printf 'Could not submit %s to the notary service:\n%s\n' "$name" "$result" >&2
     exit 1
   fi
+  printf 'Submission %s was uploaded.\n' "$submission"
+  deadline=$((SECONDS + notary_minutes * 60))
+  for ((attempt = 1; ; attempt++)); do
+    left=$((deadline - SECONDS))
+    code=0
+    # The exit status doesn't tell an Invalid submission from an accepted
+    # one, so the status in the output decides.
+    result="$(notarytool wait "$submission" --timeout "${left}s" --output-format json)" || code=$?
+    status="$(notary_field status "$result")"
+    case "$status" in
+      Accepted | Invalid | Rejected) break ;;
+    esac
+    # 124 is how notarytool ends at its own time limit.
+    if [[ "$status" == "In Progress" ]] || ((code == 124 || SECONDS + 30 >= deadline)); then
+      printf 'Apple has not finished with submission %s (%s) after %s minutes.\n' \
+        "$submission" "$name" "$notary_minutes" >&2
+      printf '%s\n' 'The signing itself worked. Apple can hold the first submissions of a new team or app for a day or two.' \
+        'Wait a day before you start this again (docs/macos-signing.md).' >&2
+      exit 1
+    fi
+    if ((attempt == 10)); then
+      printf 'Lost the connection to the notary service %s times. Apple goes on with submission %s (%s).\n' \
+        "$attempt" "$submission" "$name" >&2
+      exit 1
+    fi
+    printf 'Waiting for submission %s failed (exit %s). Waiting for it again in 30 seconds (attempt %s of 10).\n%s\n' \
+      "$submission" "$code" "$((attempt + 1))" "$result" >&2
+    sleep 30
+  done
+  printf 'Submission %s: %s\n' "$submission" "$status"
+  # Apple advises reading the log even after a success, for warnings.
+  if notarytool log "$submission" "$work/notary-log.json" >/dev/null; then
+    python3 -m json.tool "$work/notary-log.json"
+  else
+    printf 'Could not fetch the notary log for %s.\n' "$submission" >&2
+  fi
+  if [[ "$status" != Accepted ]]; then
+    printf 'Notarization of %s failed:\n%s\n' "$name" "$result" >&2
+    exit 1
+  fi
+}
+
+# Apple can publish the ticket a little after it accepts a submission, and
+# stapler fails until then. Try again with the waits of Node.js
+# (nodejs/node#66855), and never submit again for it.
+staple() {
+  local attempt code delay=15
+  for ((attempt = 1; ; attempt++)); do
+    code=0
+    xcrun stapler staple "$1" || code=$?
+    if ((code == 0)); then
+      return 0
+    fi
+    if ((attempt == 6)); then
+      printf 'Apple accepted %s, but its ticket could not be stapled.\n' "$(basename "$1")" >&2
+      return "$code"
+    fi
+    printf 'Could not staple %s (exit %s). Trying again in %s seconds (attempt %s of 6).\n' \
+      "$(basename "$1")" "$code" "$delay" "$((attempt + 1))" >&2
+    sleep "$delay"
+    delay=$((delay * 2))
+  done
 }
 
 if [[ "$throwaway" != 1 ]]; then
@@ -119,7 +178,7 @@ if [[ "$throwaway" != 1 ]]; then
   # own, staple the app, and only then build the downloads from it.
   ditto -c -k --keepParent "$app" "$work/notarize.zip"
   notarize "$work/notarize.zip"
-  xcrun stapler staple "$app"
+  staple "$app"
   xcrun stapler validate "$app"
 fi
 
@@ -133,7 +192,7 @@ codesign --verify --strict --verbose=2 "$archive.dmg"
 
 if [[ "$throwaway" != 1 ]]; then
   notarize "$archive.dmg"
-  xcrun stapler staple "$archive.dmg"
+  staple "$archive.dmg"
 
   # Check the downloads as people get them: the app from the ZIP and the
   # disk image itself.
@@ -143,8 +202,9 @@ if [[ "$throwaway" != 1 ]]; then
   codesign --verify --deep --strict --verbose=2 "$checked"
   xcrun stapler validate "$checked"
   xcrun stapler validate "$archive.dmg"
-  app_assessment="$(spctl --assess --type execute --verbose=4 "$checked" 2>&1)"
-  dmg_assessment="$(spctl --assess --type open --context context:primary-signature --verbose=4 "$archive.dmg" 2>&1)"
+  # spctl fails when it refuses, so keep its reason for the check below.
+  app_assessment="$(spctl --assess --type execute --verbose=4 "$checked" 2>&1)" || true
+  dmg_assessment="$(spctl --assess --type open --context context:primary-signature --verbose=4 "$archive.dmg" 2>&1)" || true
   printf '%s\n%s\n' "$app_assessment" "$dmg_assessment"
   for assessment in "$app_assessment" "$dmg_assessment"; do
     if [[ "$assessment" != *"accepted"* || "$assessment" != *"source=Notarized Developer ID"* ]]; then
