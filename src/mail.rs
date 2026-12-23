@@ -1422,7 +1422,7 @@ impl CoreMailSource {
             }
         };
         // A search lists a row for as long as it matches.
-        let query = scoped_search_query(&list.query, list.resolved.view);
+        let query = scoped_search_query(list.query, list.resolved.view);
         let (account_id, account_ids) = match list.profile_accounts {
             Some(accounts) => (None, Some(accounts.to_vec())),
             None => (list.resolved.account_id, None),
