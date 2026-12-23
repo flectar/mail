@@ -409,6 +409,13 @@ HarmonyOS 7.0.0.111 (API 26), 2-in-1 (HUAWEI MateBook Pro):
   foreground state flipping on Home and return, and a custom-scheme callback
   reaching the broker (a callback with no waiting sign-in is rejected).
 
+OpenHarmony 6.0.2.130 (API 22), foldable phone (HUAWEI Mate X7):
+
+- Native text-selection magnifier: once a finger dragging the selection in the
+  composer moves past the touch slop, the magnifier shows the selected line at
+  the finger's x, and it goes when the finger lifts while the selection stays
+  highlighted. A long press, a smaller move or a mouse drag shows none.
+
 ## Known limitations
 
 - Pasting what another app copied uses the ACL permission
