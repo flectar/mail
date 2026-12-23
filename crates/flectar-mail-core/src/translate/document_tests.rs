@@ -275,6 +275,18 @@ fn an_address_is_kept_but_a_link_label_and_title_are_translated() {
 }
 
 #[test]
+fn a_label_before_a_number_is_translated() {
+    let html =
+        "<table><tr><td>Tel:</td><td><b>Tel:</b> 030 1234</td><td>tel:030-1234</td></tr></table>";
+    let document = Document::parse(html).unwrap();
+    assert_eq!(
+        texts(&document.pieces(true)),
+        ["Tel:", "<g1>Tel:</g1> 030 1234"]
+    );
+    assert_eq!(texts(&document.pieces(false)), ["Tel:", "Tel:"]);
+}
+
+#[test]
 fn a_skipped_inline_piece_keeps_its_direction_in_a_translated_sentence() {
     let html = r#"<body><p dir="ltr">Hello <span dir="ltr">Team!</span> <b dir="ltr">Welcome</b></p></body>"#;
     let document = Document::parse(html).unwrap();

@@ -176,6 +176,8 @@ fn address_label(element: &Element) -> bool {
     };
     let label = label.trim();
     label.contains(['.', ':'])
+        // "Tel:" only names what follows it.
+        && !label.ends_with(':')
         && !label.contains(char::is_whitespace)
         && super::detect::is_url_or_address(label)
 }
