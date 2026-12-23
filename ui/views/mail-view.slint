@@ -1,4 +1,4 @@
-import { EmailLink, EmailRow, EmailTile, EmailReader, MailProfileRow, SidebarRow, MailLabelRow, MailListEntry, MessageDetails, ThreadMessageRow } from "../models.slint";
+import { EmailLink, EmailRow, EmailTile, EmailReader, MailboxRole, MailProfileRow, SidebarRow, MailLabelRow, MailListEntry, MessageDetails, ThreadMessageRow } from "../models.slint";
 import { LayoutMetrics, MotionSettings, TabStripMetrics } from "../design-system.slint";
 import { MailSidebar } from "../components/sidebar.slint";
 import { WorkspacePaneResizeHandle } from "../components/workspace-layout.slint";
@@ -47,6 +47,7 @@ export component MailView inherits FocusScope {
     in property <string> active_view: "mail";
     in property <string> selected_scope: "Unified Inbox";
     in property <string> selected_scope_title: "Unified Inbox";
+    in property <MailboxRole> selected_scope_role: MailboxRole.none;
     in property <bool> trash_view: false;
     in property <string> unified_count: "";
     in-out property <string> search_query: "";
@@ -464,6 +465,7 @@ export component MailView inherits FocusScope {
                 group_mail_by_date: root.group_mail_by_date;
                 selected_scope: root.selected_scope;
                 scope_title: root.selected_scope_title;
+                scope_role: root.selected_scope_role;
                 trash_view: root.trash_view;
                 search_query <=> root.search_query;
                 search_filter: root.search_filter;

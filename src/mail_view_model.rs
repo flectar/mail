@@ -880,6 +880,8 @@ pub(super) fn render_current(
     app.set_mail_spans_accounts(state.borrow().view_spans_accounts());
     app.set_trash_view(is_trash_scope(scope));
     app.global::<SnoozeUi>().set_view(scope == Scope::Snoozed);
+    app.global::<SwipeSettings>()
+        .set_own_folder(matches!(scope, Scope::Folder(_)));
     app.set_mail_oldest_first(state.borrow().list_order == ListOrder::OldestFirst);
     app.set_selected_scope(scope.into());
     // New mail starts from the account the view shows (#571).
@@ -2204,6 +2206,8 @@ pub(super) fn refresh_list_metadata(app: &AppWindow, state: &Rc<RefCell<InboxSta
     app.set_mail_spans_accounts(state.borrow().view_spans_accounts());
     app.set_trash_view(is_trash_scope(scope));
     app.global::<SnoozeUi>().set_view(scope == Scope::Snoozed);
+    app.global::<SwipeSettings>()
+        .set_own_folder(matches!(scope, Scope::Folder(_)));
     app.set_mail_oldest_first(state.borrow().list_order == ListOrder::OldestFirst);
     app.set_selected_scope(scope.into());
     // New mail starts from the account the view shows (#571).

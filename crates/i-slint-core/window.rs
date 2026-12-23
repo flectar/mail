@@ -1051,6 +1051,12 @@ impl WindowInner {
                 mouse_input_state,
                 &event,
             );
+        } else if matches!(event, MouseEvent::Moved { .. }) {
+            mouse_input_state = crate::input::resolve_delayed_event_on_move(
+                &window_adapter,
+                mouse_input_state,
+                &event,
+            );
         }
 
         let parent_adapter = self.parent_window_adapter().unwrap_or_else(|| window_adapter.clone());
@@ -1360,6 +1366,13 @@ impl WindowInner {
         state.arm_in_window_drag(drag_area.as_pin_ref(), source, seed_position);
         self.mouse_input_state.set(state);
         self.set_image_overlay(&self.drag_image_overlay, self.drag_image_at_pointer());
+    }
+
+    /// The mouse pointer left the window. A finger on it goes on with what it does.
+    pub(crate) fn process_mouse_left(&self) {
+        if !self.touch_state.borrow().has_active_touches() {
+            self.process_mouse_input(MouseEvent::Exit);
+        }
     }
 
     /// Receive a raw touch event from a backend and either forward it as a mouse
