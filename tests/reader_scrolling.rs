@@ -1,9 +1,13 @@
-//! Exercise the real scrolling card and both layouts' shared body offset.
+//! Exercise the real scrolling card, both layouts' shared body offset and the
+//! address of a link over the message.
 use i_slint_core::accessibility::AccessibleStringProperty;
+use i_slint_core::input::TouchPhase;
 use i_slint_core::item_tree::ItemRc;
+use i_slint_core::lengths::{LogicalPoint, LogicalRect};
+use i_slint_core::platform::InternalEvent;
 use i_slint_core::window::WindowInner;
 use slint::platform::{
-    Platform, WindowAdapter, WindowEvent,
+    Key, Platform, PointerEventButton, WindowAdapter, WindowEvent,
     software_renderer::{MinimalSoftwareWindow, RepaintBufferType},
 };
 use slint::{ComponentHandle, LogicalPosition, ModelRc, Rgb8Pixel, VecModel};
@@ -13,14 +17,17 @@ slint::slint! {
     #[edition = "1.19"]
     #[library_path(look) = "ui/looks/flectar"]
     import { MailView } from "../ui/views/mail-view.slint";
-    export { EmailReader, ThreadMessageRow } from "../ui/models.slint";
+    export { EmailLink, EmailReader, ThreadMessageRow } from "../ui/models.slint";
     export { ReaderUi } from "../ui/reader-ui.slint";
 
     export component ReaderScrollHarness inherits Window {
+        in property <length> text-size;
+        out property <length> message-room: mail.email-viewport-height;
         preferred-width: 1200px;
         preferred-height: 600px;
+        default-font-size: root.text-size;
 
-        MailView {
+        mail := MailView {
             width: parent.width;
             height: parent.height;
             available-width: parent.width;
@@ -46,7 +53,7 @@ impl Platform for Headless {
 }
 
 // Measure the on-screen position independently of what the pane tells Rust.
-fn visible_origin(window: &slint::Window, label: &str) -> Option<LogicalPosition> {
+fn visible_rect(window: &slint::Window, label: &str) -> Option<LogicalRect> {
     let inner = WindowInner::from_pub(window);
     ItemRc::new_root(inner.component()).visit_descendants(|item| {
         if item
@@ -55,8 +62,9 @@ fn visible_origin(window: &slint::Window, label: &str) -> Option<LogicalPosition
             == Some(label)
             && item.is_visible()
         {
-            let point = item.map_to_window(item.geometry().origin);
-            ControlFlow::Break(LogicalPosition::new(point.x, point.y))
+            let mut rect = item.geometry();
+            rect.origin = item.map_to_window(rect.origin);
+            ControlFlow::Break(rect)
         } else {
             ControlFlow::Continue(())
         }
@@ -134,12 +142,54 @@ impl Harness {
             });
     }
 
-    fn position(&self) -> LogicalPosition {
-        visible_origin(self.ui.window(), "Message body").expect("visible message body")
+    fn point_at(&self, at: LogicalPoint) {
+        self.ui.window().dispatch_event(WindowEvent::PointerMoved {
+            position: LogicalPosition::new(at.x, at.y),
+        });
+        self.settle();
+    }
+
+    fn click(&self, at: LogicalPoint) {
+        self.point_at(at);
+        let position = LogicalPosition::new(at.x, at.y);
+        let button = PointerEventButton::Left;
+        let window = self.ui.window();
+        window.dispatch_event(WindowEvent::PointerPressed { position, button });
+        window.dispatch_event(WindowEvent::PointerReleased { position, button });
+    }
+
+    fn touch(&self, x: f32, y: f32, phase: TouchPhase) {
+        self.ui
+            .window()
+            .dispatch_event(WindowEvent::internal(InternalEvent::Touch {
+                id: 0,
+                position: LogicalPoint::new(x, y),
+                phase,
+                event_time: None,
+                history: Default::default(),
+            }));
+        self.advance(16);
+    }
+
+    fn press(&self, key: Key) {
+        let window = self.ui.window();
+        window.dispatch_event(WindowEvent::KeyPressed { text: key.into() });
+        window.dispatch_event(WindowEvent::KeyReleased { text: key.into() });
+        self.settle();
+    }
+
+    fn rect(&self, label: &str) -> Option<LogicalRect> {
+        visible_rect(self.ui.window(), label)
+    }
+
+    fn position(&self) -> LogicalPoint {
+        self.rect("Message body")
+            .expect("visible message body")
+            .origin
     }
 
     fn heading_visible(&self) -> bool {
-        visible_origin(self.ui.window(), "Scroll test").is_some()
+        self.rect("Scroll test").is_some()
     }
 }
 
@@ -337,4 +387,104 @@ fn resizing_an_earlier_reply_keeps_the_message_being_read_in_place() {
     h.settle();
     assert_near(h.position().y, earlier + 80.0);
     assert_near(h.painted.get(), origin + start - h.position().y);
+}
+
+#[test]
+fn the_address_of_a_link_never_covers_what_is_pointed_at() {
+    const ADDRESS: &str = "https://example.com/route-map";
+    let h = Harness::new();
+    let email = h.ui.global::<EmailReader>();
+    // One link fills the message, so its address shows wherever we point.
+    email.on_link_at(|_, _| ADDRESS.into());
+    email.on_shown_address(|address| address);
+    let start = h.position();
+    let room = h.ui.get_message_room();
+
+    // Pointing where the address shows sends it to the other side, and
+    // pointing there sends it back. The message stays as it is throughout.
+    let mut at = LogicalPoint::new(950.0, 380.0);
+    for _ in 0..4 {
+        h.point_at(at);
+        let address = h.rect(ADDRESS).expect("the link's address");
+        assert!(!address.contains(at), "{address:?} covers {at:?}");
+        assert_eq!(h.position(), start);
+        assert_eq!(h.ui.get_message_room(), room, "the message got shorter");
+        at = address.center();
+    }
+    h.ui.window().dispatch_event(WindowEvent::PointerExited);
+    h.settle();
+    assert_eq!(h.rect(ADDRESS), None);
+}
+
+#[test]
+fn the_address_of_a_link_fits_larger_text() {
+    const ADDRESS: &str = "https://example.com/route-map";
+    let h = Harness::new();
+    let email = h.ui.global::<EmailReader>();
+    email.on_link_at(|_, _| ADDRESS.into());
+    email.on_shown_address(|address| address);
+    h.ui.set_text_size(24.0);
+    h.point_at(LogicalPoint::new(950.0, 380.0));
+    let address = h.rect(ADDRESS).expect("the link's address");
+    assert!(address.height() > 24.0, "24px text in {address:?}");
+}
+
+#[test]
+fn a_finger_on_a_link_shows_no_address() {
+    let h = Harness::new();
+    let email = h.ui.global::<EmailReader>();
+    email.on_link_at(|_, _| "https://example.com/".into());
+    for (x, phase) in [
+        (950.0, TouchPhase::Started),
+        (952.0, TouchPhase::Moved),
+        (952.0, TouchPhase::Ended),
+    ] {
+        h.touch(x, 380.0, phase);
+        assert_eq!(email.get_destination(), "");
+    }
+}
+
+#[test]
+fn a_link_reached_with_tab_stays_clear_of_its_address() {
+    let h = Harness::new();
+    h.ui.global::<EmailReader>()
+        .on_shown_address(|address| address);
+    let link = |name: &str, y| EmailLink {
+        x: 0.1,
+        y,
+        width: 0.2,
+        height: 0.03,
+        url: format!("https://example.com/{name}").into(),
+        name: name.into(),
+        text: name.into(),
+    };
+    h.ui.global::<ReaderUi>()
+        .set_email_links(ModelRc::new(VecModel::from(vec![
+            link("first", 1.0),
+            link("second", 2.0),
+        ])));
+    h.settle();
+
+    // From the message to a link below the pane, on to the next and back.
+    h.click(LogicalPoint::new(950.0, 380.0));
+    for (key, name) in [
+        (Key::Tab, "first"),
+        (Key::Tab, "second"),
+        (Key::Backtab, "first"),
+    ] {
+        h.press(key);
+        let focused = h.rect(&format!("Link: {name}")).expect("the focused link");
+        let address = h
+            .rect(&format!("https://example.com/{name}"))
+            .expect("its address");
+        assert!(
+            focused.max_y() <= address.min_y(),
+            "{address:?} covers {focused:?}"
+        );
+    }
+
+    // The address goes once the focus moves on from the last link.
+    h.press(Key::Tab);
+    h.press(Key::Tab);
+    assert_eq!(h.rect("https://example.com/second"), None);
 }

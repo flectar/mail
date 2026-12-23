@@ -1285,27 +1285,28 @@ impl Default for ConditionalInner {
     }
 }
 
+/// [`Conditional::ensure_updated`] in steps, so that what isn't generic is there only once. Closures
+/// for the generic part would add two vtables for each conditional element of an application.
 impl ConditionalInner {
-    /// Implements [`Conditional::ensure_updated`].
-    fn ensure_updated(
-        self: Pin<&Self>,
-        create: &dyn Fn() -> ItemTreeRc,
-        init: &dyn Fn(&ItemTreeRc),
-    ) -> bool {
-        let model = self.project_ref().model.get();
-
-        let changed = if !model {
-            self.instance.take().is_some()
-        } else if self.instance.borrow().is_none() {
-            let i = create();
-            self.instance.replace(Some(i.clone()));
-            // #13723
-            self.instance_generation.mark_dirty();
-            init(&i);
-            true
+    /// Removes the instance if the condition no longer holds. Returns whether it did, or `None`
+    /// if an instance has to be created.
+    fn update_existing(self: Pin<&Self>) -> Option<bool> {
+        if !self.project_ref().model.get() {
+            Some(self.instance.take().is_some())
         } else {
-            false
-        };
+            self.instance.borrow().is_some().then_some(false)
+        }
+    }
+
+    /// Keeps an instance that was just created.
+    fn set_instance(&self, instance: ItemTreeRc) {
+        self.instance.replace(Some(instance));
+        // #13723
+        self.instance_generation.mark_dirty();
+    }
+
+    /// Updates what is within the instance. Returns whether that changed, or `changed`.
+    fn finish_update(&self, changed: bool) -> bool {
         if changed {
             self.instance_generation.mark_dirty();
         }
@@ -1356,9 +1357,24 @@ impl<C: RepeatedItemTree + 'static> Conditional<C> {
     /// The init function is the function to create a ItemTree.
     /// Returns `true` if the instance was created or removed, or any child changed.
     pub fn ensure_updated(self: Pin<&Self>, init: impl Fn() -> ItemTreeRc<C>) -> bool {
-        self.inner().ensure_updated(&|| vtable::VRc::into_dyn(init()), &|instance| {
-            as_typed::<C>(instance).init()
-        })
+        // Not inlined, as the stack this takes would then be part of every caller, and stay in use
+        // while the elements within the instance are created.
+        #[inline(never)]
+        fn create<C: RepeatedItemTree + 'static>(
+            inner: &ConditionalInner,
+            init: impl Fn() -> ItemTreeRc<C>,
+        ) {
+            let instance = init();
+            inner.set_instance(vtable::VRc::into_dyn(instance.clone()));
+            instance.init();
+        }
+
+        let inner = self.inner();
+        let changed = inner.update_existing().unwrap_or_else(|| {
+            create(inner.get_ref(), init);
+            true
+        });
+        inner.finish_update(changed)
     }
 
     /// Set the model binding

@@ -20,6 +20,7 @@ use crate::jmap::client::ConnectedClient;
 use crate::models::{CalendarConnectionKind, MailProtocol, Provider, now_ms};
 use crate::net::proxy::Owner;
 use crate::oauth::tokens::TokenProvider;
+use crate::waiting::large_step;
 
 use super::http::{DavAuth, HttpTransport};
 use super::route::PendingPush;
@@ -461,7 +462,7 @@ pub fn spawn(
                 credentials: &credentials,
                 account_id,
             };
-            if let Err(e) = cycle.run(&mut lists_refreshed).await {
+            if let Err(e) = large_step(cycle.run(&mut lists_refreshed)).await {
                 tracing::warn!("calendar cycle for account {account_id} failed: {e}");
             }
             cycles.send_modify(|cycles| cycles.finished += 1);
@@ -1580,7 +1581,9 @@ fn gc_finished_actions(conn: &rusqlite::Connection, older_than_ms: i64) -> Resul
                      = json_extract(pending_actions.payload, '$.occurrence'))",
         rusqlite::params![OCCURRENCE_KIND, older_than_ms],
     )?;
-    repo::actions::gc(conn, older_than_ms)
+    // What is left goes after the next sync.
+    repo::actions::gc(conn, older_than_ms)?;
+    Ok(())
 }
 
 #[cfg(test)]

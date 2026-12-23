@@ -425,11 +425,8 @@ struct Waiting {
 
 fn waiting(conn: &Connection, message_id: i64) -> Result<Option<Waiting>> {
     let json: Option<String> = conn
-        .query_row(
-            "SELECT rules_waiting FROM messages WHERE id = ?1",
-            [message_id],
-            |row| row.get(0),
-        )
+        .prepare_cached("SELECT rules_waiting FROM messages WHERE id = ?1")?
+        .query_row([message_id], |row| row.get(0))
         .optional()?
         .flatten();
     Ok(json.and_then(|json| serde_json::from_str(&json).ok()))

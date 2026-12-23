@@ -79,6 +79,7 @@ mod transfer;
 pub mod translate;
 pub mod unsubscribe;
 pub mod verification_code;
+mod waiting;
 
 use crate::accounts::credentials::{self, CredentialStoreHandle, Slot};
 use crate::config::Paths;
@@ -92,6 +93,7 @@ use crate::models::*;
 use crate::oauth::redirect::{LoopbackRedirectBroker, OAuthRedirectBrokerHandle};
 use crate::oauth::tokens::TokenProvider;
 use crate::sync::engine::{AccountHandle, SyncCmd, SyncCtx, spawn_account};
+use crate::waiting::large_step;
 use rusqlite::OptionalExtension;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -1587,6 +1589,63 @@ fn without_a_damaged_side_store(step: Result<()>) -> Result<()> {
     }
 }
 
+/// Let the actions a crash stopped halfway wait again, so that a send goes out
+/// instead of sticking on "Sending…". A full disk can refuse the first try,
+/// which then gives the log's room back for the second.
+async fn recover_inflight(db: &Db) {
+    let recover = || db.write(|conn| repo::actions::recover_inflight(conn));
+    let recovered = match recover().await {
+        Err(_) => recover().await,
+        recovered => recovered,
+    };
+    match recovered {
+        Ok(0) => {}
+        Ok(count) => tracing::info!("recovered {count} orphaned in-flight action(s)"),
+        Err(error) => tracing::warn!(%error, "could not recover the orphaned in-flight actions"),
+    }
+}
+
+#[cfg(test)]
+mod recover_inflight_tests {
+    use super::*;
+    use rusqlite::functions::FunctionFlags;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    #[tokio::test]
+    async fn a_refused_write_is_tried_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Db::open(&dir.path().join("mail.db")).unwrap();
+        let send = db
+            .write(|conn| {
+                db::testutil::seed_account(conn);
+                let payload = serde_json::Value::Null;
+                let send = repo::actions::enqueue(conn, 1, "send", None, None, &payload, None)?;
+                assert!(repo::actions::try_claim(conn, send)?);
+                // The next change of an action fails, as on a full disk.
+                let failed = AtomicBool::new(false);
+                conn.create_scalar_function(
+                    "fail_once",
+                    0,
+                    FunctionFlags::SQLITE_UTF8,
+                    move |_| match failed.swap(true, Ordering::Relaxed) {
+                        false => Err(rusqlite::Error::InvalidQuery),
+                        true => Ok(0),
+                    },
+                )?;
+                conn.execute_batch(
+                    "CREATE TEMP TRIGGER disk_full BEFORE UPDATE ON pending_actions
+                     BEGIN SELECT fail_once(); END",
+                )?;
+                Ok(send)
+            })
+            .await
+            .unwrap();
+        recover_inflight(&db).await;
+        let send = db.read(move |conn| repo::actions::get(conn, send)).await;
+        assert_eq!(send.unwrap().unwrap().state, "pending");
+    }
+}
+
 impl Core {
     #[cfg(any(desktop, test))]
     pub async fn start(paths: Paths) -> Result<Core> {
@@ -1771,26 +1830,9 @@ impl Core {
         // And the proxy settings before any connection opens.
         core.load_proxy_settings().await?;
 
-        // Recover any actions orphaned mid-flight by a previous crash/kill, so a
-        // send that was executing when the app died retries instead of sticking
-        // on "Sending…" forever.
-        match core
-            .db
-            .write(|conn| repo::actions::recover_inflight(conn))
-            .await
-        {
-            Ok(n) if n > 0 => tracing::info!("recovered {n} orphaned in-flight action(s)"),
-            _ => {}
-        }
+        recover_inflight(&core.db).await;
         if core.calendar_db.is_open() {
-            match core
-                .calendar_db
-                .write(|conn| repo::actions::recover_inflight(conn))
-                .await
-            {
-                Ok(n) if n > 0 => tracing::info!("recovered {n} calendar action(s)"),
-                _ => {}
-            }
+            recover_inflight(&core.calendar_db).await;
             core.calendar_db.release_idle_connections().await?;
         }
         match core
@@ -1889,6 +1931,7 @@ impl Core {
             core.bus.clone(),
             core.handles.clone(),
             core.cal_tasks.clone(),
+            foreground::watch(),
             scheduler_has_existing_work,
         );
 
@@ -1997,7 +2040,8 @@ impl Core {
             tokio::spawn(async move { c.device_sync_loop().await });
         }
 
-        // Trash and Junk emptied of what sat there too long, as the user set.
+        // Trash and Junk emptied of what sat there too long, as the user set,
+        // and finished actions forgotten after a week.
         {
             let c = core.clone();
             tokio::spawn(async move { c.cleanup_loop().await });
@@ -2021,7 +2065,7 @@ impl Core {
         loop {
             match rx.recv().await {
                 Ok(CoreEvent::MailUpdated { .. }) => loop {
-                    match self.classify_pending(50).await {
+                    match large_step(self.classify_pending(50)).await {
                         Ok(0) => break,
                         Ok(_) => continue,
                         Err(e) => {
@@ -2139,9 +2183,10 @@ impl Core {
         }
     }
 
-    /// Stop the account's mail worker, if one runs, and release the bodies
-    /// it was to fetch, which its requests, dropped with it, would never
-    /// store. Returns the threads of the released messages.
+    /// Stop the account's mail worker, if one runs, and release the changes
+    /// it was making and the bodies it was to fetch, which its requests,
+    /// dropped with it, would never store. Returns the threads of the
+    /// messages whose bodies it released.
     async fn stop_actor(&self, account_id: i64) -> Vec<i64> {
         let _swap = self.worker_swap_lock.lock().await;
         self.stop_actor_locked(account_id).await
@@ -2160,17 +2205,17 @@ impl Core {
         handle.stop().await;
         // The new worker may well download what the old one couldn't.
         self.body_failures.forget_account(account_id);
-        match self
-            .db
-            .write(move |conn| repo::messages::release_account_body_fetches(conn, account_id))
-            .await
-        {
-            Ok(thread_ids) => thread_ids,
-            Err(error) => {
-                tracing::warn!(account_id, %error, "could not release a stopped worker's body fetches");
-                Vec::new()
-            }
-        }
+        let released = self.db.write(move |conn| {
+            let tx = conn.transaction()?;
+            repo::actions::release_account_changes(&tx, account_id)?;
+            let thread_ids = repo::messages::release_account_body_fetches(&tx, account_id)?;
+            tx.commit()?;
+            Ok(thread_ids)
+        });
+        released.await.unwrap_or_else(|error| {
+            tracing::warn!(account_id, %error, "could not release what a stopped worker was doing");
+            Vec::new()
+        })
     }
 
     /// Starts local mail's worker unless it runs already.
@@ -5421,6 +5466,7 @@ impl Core {
     }
 
     pub async fn remove_account(&self, account_id: i64) -> Result<()> {
+        self.credentials.ask_again();
         let config = self
             .db
             .read(move |conn| repo::accounts::get_config(conn, account_id))
@@ -5596,6 +5642,7 @@ impl Core {
     /// database connections usable. This is the in-app equivalent of a fresh
     /// profile; it deliberately does not touch anything on provider servers.
     pub async fn delete_all_local_data(&self) -> Result<()> {
+        self.credentials.ask_again();
         // Leave Flectar Mail Sync first: deleting accounts, templates and
         // settings while it runs would delete them on every device.
         if let Err(error) = self.device_sync_leave_for_reset().await {
@@ -5755,6 +5802,7 @@ impl Core {
         account_id: i64,
         destination: std::path::PathBuf,
     ) -> Result<MailExport> {
+        self.credentials.ask_again();
         match self.account_protocol(account_id).await? {
             MailProtocol::Pop3 | MailProtocol::Local => {}
             MailProtocol::Gmail
@@ -5951,12 +5999,20 @@ impl Core {
         Ok(raw)
     }
 
+    /// The user asked for something that the app also does by itself, such as
+    /// opening an attachment, so a keyring prompt they dismissed may come up
+    /// again. What only the user starts sees to this itself.
+    pub fn ask_for_credentials_again(&self) {
+        self.credentials.ask_again();
+    }
+
     /// Checks these accounts for new mail now, or every account with `None`,
     /// and waits until each has finished its Inbox pass. The accounts sync in
     /// parallel. Accounts without a running worker, such as one still waiting
     /// for its sign-in, are skipped; it is an error only when none of the
     /// requested accounts has one.
     pub async fn sync_accounts(&self, account_ids: Option<&[i64]>) -> Result<()> {
+        self.credentials.ask_again();
         // Diagnostics name the account when there is exactly one.
         let account_id = match account_ids {
             Some([id]) => Some(*id),
@@ -6432,6 +6488,7 @@ impl Core {
     /// Ask again for a body that couldn't be downloaded, as the user asked,
     /// and have the reader show it loading (#1116).
     pub async fn retry_body(&self, message_id: i64) -> Result<()> {
+        self.credentials.ask_again();
         self.body_failures.forget(message_id);
         let Some(row) = self
             .db
@@ -7695,6 +7752,7 @@ impl Core {
         parent_folder_id: Option<i64>,
         name: String,
     ) -> Result<()> {
+        self.credentials.ask_again();
         self.create_folder_in(account_id, parent_folder_id, name)
             .await
             .map(|_| ())
@@ -7958,6 +8016,7 @@ impl Core {
     }
 
     pub async fn rename_folder(&self, folder_id: i64, name: String) -> Result<()> {
+        self.credentials.ask_again();
         let name = validate_folder_leaf(&name)?;
         let folder = self
             .db
@@ -8091,6 +8150,7 @@ impl Core {
     }
 
     pub async fn delete_folder(&self, folder_id: i64) -> Result<()> {
+        self.credentials.ask_again();
         let folder = self
             .db
             .read(move |conn| repo::folders::get(conn, folder_id))
@@ -9143,6 +9203,7 @@ impl Core {
     /// window) and nudge its actor; one that failed is queued again. Returns
     /// false if it was already sent or cancelled.
     pub async fn send_now(&self, action_id: i64) -> Result<bool> {
+        self.credentials.ask_again();
         // A dismissed permission request for a scheduled message can be
         // reopened explicitly without bypassing its hold or its device claim.
         if self
@@ -10416,17 +10477,17 @@ impl Core {
             });
         }
 
-        // Fire exactly when the send comes due instead of waiting for the
-        // scheduler's next tick (up to TICK_SECS of extra slop, which made even
-        // an immediate send feel sluggish). The scheduler still covers restarts
-        // and any timer this task misses. Only armed for near-term sends; far
-        // future "send later" relies on the scheduler so we don't hold a task
-        // sleeping for hours.
+        // Fire exactly when the send comes due. The scheduler hears of it up to
+        // 5 seconds later, which made even an immediate send feel sluggish. It
+        // still covers restarts and any timer this task misses. Only armed for
+        // near-term sends; far future "send later" relies on the scheduler so
+        // we don't hold a task sleeping for hours.
         if server_hold {
             self.nudge(Some(account_id), || SyncCmd::RunActions).await;
         }
         let delay_ms = (dispatch_at - now_ms()).max(0);
         if delay_ms <= 15 * 60 * 1000 {
+            self.credentials.ask_again();
             let core = self.clone();
             tokio::spawn(async move {
                 tokio::time::sleep(std::time::Duration::from_millis(delay_ms as u64)).await;
@@ -11261,6 +11322,7 @@ impl Core {
     }
 
     pub async fn disconnect_carddav(&self, account_id: i64) -> Result<()> {
+        self.credentials.ask_again();
         if let Some(handle) = self.card_handles.write().await.remove(&account_id) {
             handle.abort();
         }
@@ -11336,6 +11398,7 @@ impl Core {
     /// The address books of a JMAP account's contacts, as its server has
     /// them now, for the user to manage.
     pub async fn jmap_address_books(&self, account_id: i64) -> Result<JmapAddressBooks> {
+        self.credentials.ask_again();
         let connected = self.jmap_contacts_client(account_id).await?;
         jmap::contacts::address_books(&connected).await
     }
@@ -11348,6 +11411,7 @@ impl Core {
         account_id: i64,
         change: AddressBookChange,
     ) -> Result<JmapAddressBooks> {
+        self.credentials.ask_again();
         let change = match change {
             AddressBookChange::Create { name } => AddressBookChange::Create {
                 name: address_book_name(&name)?,
@@ -11868,6 +11932,7 @@ impl Core {
         {
             return Ok(());
         }
+        self.credentials.ask_again();
         let token = self
             .tokens
             .access_token_for_scope(
@@ -13393,6 +13458,7 @@ impl Core {
         scopes: &[&str],
         open_url: impl FnOnce(String) -> std::result::Result<(), String> + Send,
     ) -> Result<String> {
+        self.credentials.ask_again();
         let scope = scopes.join(" ");
         let (account, config) = self
             .db
@@ -13594,6 +13660,7 @@ impl Core {
             /// while the first one's last sync ran has nothing left to do.
             Jmap,
         }
+        self.credentials.ask_again();
         let not_offered = || CoreError::NotFound("JMAP calendars".into());
         let logins = self
             .db
@@ -13659,6 +13726,7 @@ impl Core {
     /// The calendars of a JMAP account on its server, as it has them now,
     /// for the user to manage.
     pub async fn jmap_calendars(&self, account_id: i64) -> Result<JmapCalendars> {
+        self.credentials.ask_again();
         let connected = self.jmap_calendars_client(account_id).await?;
         jmap::calendars::calendars_to_manage(&self.calendar_db, &connected, account_id).await
     }
@@ -13677,6 +13745,7 @@ impl Core {
         /// How long the sync that follows may take before the calendars
         /// return without it.
         const SYNC_AFTER: std::time::Duration = std::time::Duration::from_secs(10);
+        self.credentials.ask_again();
         let change = match change {
             CalendarChange::Create { name } => CalendarChange::Create {
                 name: calendar_name(&name)?,
@@ -13752,6 +13821,7 @@ impl Core {
     /// outlives it only asks for a new one, while a password outliving its
     /// connection could never be found again.
     pub async fn remove_calendar_connection(&self, connection_id: i64) -> Result<()> {
+        self.credentials.ask_again();
         let connection = self
             .calendar_db
             .read(move |conn| repo::caldav::get_connection(conn, connection_id))
@@ -13953,6 +14023,7 @@ impl Core {
     /// where the store closes soon after. Call [`Self::start_accounts_now`]
     /// first.
     pub async fn sync_calendars_now(&self) {
+        self.credentials.ask_again();
         let handles = self.cal_tasks.handles().await;
         futures::future::join_all(handles.iter().map(caldav::task::CalTaskHandle::sync_now)).await;
     }
@@ -13960,6 +14031,7 @@ impl Core {
     /// Check every account's address books with their servers now, and
     /// return once each has finished a check that started after this call.
     pub async fn sync_contacts_now(&self) {
+        self.credentials.ask_again();
         let handles: Vec<carddav::task::CardDavTaskHandle> =
             self.card_handles.read().await.values().cloned().collect();
         // JMAP accounts sync their contacts in their mail worker.
@@ -14151,6 +14223,10 @@ impl Core {
         if !settings.ai.ready() {
             return Err(CoreError::AiNotConfigured);
         }
+        // The app sorts new mail and suggests replies by itself.
+        if !matches!(scenario, Scenario::Categorize | Scenario::QuickReply) {
+            self.credentials.ask_again();
+        }
         let api_key = self.ai_key().await?;
         Ok(ai::AiConfig {
             base_url: settings.ai.url.trim().to_owned(),
@@ -14225,6 +14301,7 @@ impl Core {
     }
 
     pub async fn set_ai_key(&self, api_key: String) -> Result<()> {
+        self.credentials.ask_again();
         if api_key.trim().is_empty() {
             // Only this key: account 0 also holds this device's Flectar Mail Sync
             // keys, the translation services' keys and the passwords of the
@@ -14242,7 +14319,9 @@ impl Core {
 
     pub async fn ai_status(&self) -> Result<AiStatus> {
         let settings = self.db.read(|conn| repo::settings::get(conn)).await?;
-        let key_saved = !self.ai_key().await?.trim().is_empty();
+        // A key is saved along with its server. Without one, the keyring isn't
+        // asked, which could have the user unlock it for nothing.
+        let key_saved = !settings.ai.url.is_empty() && !self.ai_key().await?.trim().is_empty();
         Ok(AiStatus {
             configured: settings.ai.ready(),
             url: settings.ai.url,
@@ -14292,6 +14371,7 @@ impl Core {
         if url.is_empty() {
             return Err(CoreError::AiNotConfigured);
         }
+        self.credentials.ask_again();
         let api_key = self.ai_key().await?;
         ai::list_models(&url, &api_key).await
     }
@@ -14636,6 +14716,7 @@ impl Core {
         cursors: Vec<(i64, models::ServerSearchCursor)>,
         limit: usize,
     ) -> Result<models::ServerSearchPage> {
+        self.credentials.ask_again();
         let mut page = models::ServerSearchPage::default();
         let Some(tree) = search::parse(&query).tree else {
             return Ok(page);
@@ -18469,8 +18550,9 @@ fn by_itself<T>(tx: &rusqlite::Transaction, step: impl FnOnce() -> Result<T>) ->
 /// `only` narrows the action to those messages of the conversation, as a mail
 /// list without conversations acts on the message it shows. Their queued
 /// actions are marked `messageOnly`, so providers that could change the whole
-/// conversation at once, such as Gmail, change just those messages. Snooze
-/// stays a conversation's.
+/// conversation at once, such as Gmail, change just those messages. So are
+/// those of a Gmail conversation that is all here: a reply that comes in
+/// meanwhile keeps its place in the Inbox. Snooze stays a conversation's.
 #[cfg(test)]
 fn apply_thread_action(
     conn: &mut rusqlite::Connection,
@@ -18578,8 +18660,11 @@ pub(crate) fn apply_thread_action_in(
         msgs.push((id, folder, uid, is_read, is_starred, role));
     }
     let message_only = only.is_some();
+    let one_by_one = message_only
+        || (mail_protocol == MailProtocol::Gmail
+            && repo::gmail::conversation_is_here(tx, thread_id)?);
     let scoped = |mut payload: serde_json::Value| {
-        if message_only {
+        if one_by_one {
             payload["messageOnly"] = serde_json::Value::Bool(true);
         }
         payload
@@ -18781,7 +18866,7 @@ pub(crate) fn apply_thread_action_in(
                     target,
                     kind_str,
                     mail_protocol,
-                    message_only,
+                    one_by_one,
                 )?;
                 applied.moved(*id, aid, account_id);
             }
@@ -18830,7 +18915,7 @@ pub(crate) fn apply_thread_action_in(
                     target,
                     kind.as_str(),
                     mail_protocol,
-                    message_only,
+                    one_by_one,
                 )?;
                 applied.moved(*id, aid, account_id);
             }
@@ -18869,7 +18954,7 @@ pub(crate) fn apply_thread_action_in(
                     target,
                     "move",
                     mail_protocol,
-                    message_only,
+                    one_by_one,
                 )?;
                 applied.moved(*id, aid, account_id);
             }
@@ -19184,6 +19269,25 @@ mod replaced_worker_tests {
     }
 
     #[tokio::test]
+    async fn replacing_the_worker_releases_its_changes() {
+        let (_tmp, core, _, message_id) = core_with_message().await;
+        worker(&core, |_| async {}).await;
+        let archive = core
+            .db
+            .write(move |conn| {
+                let (of, to) = (Some(message_id), serde_json::json!({}));
+                let id = repo::actions::enqueue(conn, 1, "archive", of, None, &to, None)?;
+                assert!(repo::actions::try_claim(conn, id)?);
+                Ok(id)
+            })
+            .await
+            .unwrap();
+        core.stop_actor(1).await;
+        let archive = core.db.read(move |conn| repo::actions::get(conn, archive));
+        assert_eq!(archive.await.unwrap().unwrap().state, "pending");
+    }
+
+    #[tokio::test]
     async fn restarting_the_worker_asks_again_for_its_bodies() {
         let (_tmp, core, thread_id, message_id) = core_with_message().await;
         let (taken_tx, taken) = oneshot::channel();
@@ -19368,9 +19472,8 @@ mod body_failure_tests {
             })
             .await
             .unwrap();
-        let background = core.clone();
-        let code_bodies = tokio::spawn(async move { background.code_body_loop().await });
-        // Let the loop subscribe before the change it reads.
+        // The core runs the loop that reads codes. Let it subscribe before the
+        // change it reads.
         tokio::task::yield_now().await;
         core.bus.emit(CoreEvent::MailUpdated {
             thread_ids: vec![thread_id],
@@ -19395,7 +19498,6 @@ mod body_failure_tests {
         ));
         assert!(requests.try_recv().is_err());
         assert_eq!(body_state(&core, message_id).await, "fetching");
-        code_bodies.abort();
     }
 
     /// The reader's download fails after the open reloaded the message,
@@ -20198,6 +20300,35 @@ mod move_action_validation_tests {
         let inverse: serde_json::Value = serde_json::from_str(&inverse).unwrap();
         assert_eq!(inverse["messageOnly"], true);
         assert_eq!(folder(&conn, first), Some(1));
+    }
+
+    /// A Gmail conversation has the id of its first message. Once that is
+    /// here, so is the rest, and a change is to the messages here alone.
+    #[test]
+    fn a_gmail_conversation_that_is_all_here_changes_message_by_message() {
+        let mut conn = db::testutil::conn();
+        db::testutil::seed_account(&conn);
+        let (thread_id, first, _) = two_message_conversation(&conn);
+        conn.execute_batch(
+            "UPDATE accounts SET mail_protocol = 'gmail', provider = 'gmail' WHERE id = 1;
+             UPDATE threads SET gm_thrid = 'first';",
+        )
+        .unwrap();
+        let one_by_one = |conn: &mut rusqlite::Connection, kind| {
+            let applied = apply_thread_action(conn, thread_id, None, kind, None).unwrap();
+            let actions = applied.actions.iter().map(|(id, _)| {
+                let action = repo::actions::get(conn, *id).unwrap().unwrap();
+                action.payload["messageOnly"] == true
+            });
+            actions.collect::<Vec<_>>()
+        };
+        assert_eq!(one_by_one(&mut conn, ActionKind::MarkRead), [false; 2]);
+        conn.execute(
+            "UPDATE messages SET gm_msgid = 'first' WHERE id = ?1",
+            [first],
+        )
+        .unwrap();
+        assert_eq!(one_by_one(&mut conn, ActionKind::MarkUnread), [true; 2]);
     }
 
     #[test]
@@ -29055,5 +29186,28 @@ mod settings_update_tests {
             .await;
         assert!(invalid.is_err());
         assert_eq!(core.get_settings().await.unwrap().google_client_id, "");
+    }
+
+    /// Without an AI server there's no key to look for, so the keyring isn't
+    /// asked, and shows no prompt to somebody who doesn't use AI.
+    #[tokio::test]
+    async fn no_ai_key_is_looked_for_without_a_server() {
+        let tmp = tempfile::tempdir().unwrap();
+        let core = Core::start_mail_ui_with_credentials(
+            Paths::for_tests(tmp.path()),
+            Arc::new(credentials::UnavailableCredentialStore),
+        )
+        .await
+        .unwrap();
+        assert!(!core.ai_status().await.unwrap().key_saved);
+
+        core.set_ai_settings(AiSettings {
+            url: "http://localhost:11434".into(),
+            model: "small".into(),
+            ..AiSettings::default()
+        })
+        .await
+        .unwrap();
+        assert!(core.ai_status().await.is_err());
     }
 }

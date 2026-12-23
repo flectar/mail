@@ -152,10 +152,28 @@ outside the checkout.
    checks the `macos-release` environment (see below), uploads the secrets
    with `gh` over stdin, and sets the repository variable. It prints and saves
    no secret. Without `--upload` it only checks.
-4. **Run it once before the next release.** Dispatch **Native platform
-   artifacts** on `main` with only **Build macOS packages** on and every other
-   box off; the defaults would also run the Android release signing and its
-   approval. Approve the `macos-release` jobs. Both must finish green, and
+4. **Try the credentials on a test app.** Run this first after the setup and
+   after every new certificate or key. In the repository, open **Actions ›
+   macOS signing › Run workflow**, keep the branch `main` and start it. Then
+   open the run, choose **Review deployments**, tick `macos-release` and
+   choose **Approve and deploy**. The job builds a tiny app and puts it through
+   `scripts/sign-macos-release.sh` as a release does. It shows that the
+   certificate signs, the notary service accepts the key and the app, stapling
+   works, and Gatekeeper answers `source=Notarized Developer ID`. It uploads
+   and publishes nothing.
+
+   Apple usually answers within 15 minutes, but it can hold the first
+   submissions of a new team or a new app for a day or two. The job then stops
+   after 45 minutes with "Apple has not finished with submission …". Nothing
+   is wrong with the setup. Wait a day before you start it again.
+
+   If the notary service answers 403 with "A required agreement is missing or
+   has expired", the Account Holder has to accept the open agreement in the
+   developer account or App Store Connect first.
+5. **Then run the whole build once before the next release.** Dispatch
+   **Native platform artifacts** on `main` with only **Build macOS packages**
+   on and every other box off; the defaults would also run the Android release
+   signing and its approval. Approve the `macos-release` jobs. Both must finish green, and
    their logs show the notary service's answer and Gatekeeper's
    `source=Notarized Developer ID`. The `macos-release-check` jobs then run
    the PDF preview test on the signed apps and must pass too. Download a DMG
@@ -205,7 +223,7 @@ expires within 30 days. Apple's [Developer ID](https://developer.apple.com/suppo
 page says that as long as the certificate "was valid when you compiled your
 app, then users can download and run your app, even after the expiration date
 of the certificate". Create the next one before it expires, export it, and run
-the setup script again.
+the setup script again, then the check on the test app (step 4 above).
 
 A Developer ID certificate can't be revoked in the developer account. Apple's
 [Revoking privileges](https://developer.apple.com/help/account/reference/revoking-privileges)

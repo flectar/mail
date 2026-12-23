@@ -230,22 +230,88 @@ pub fn set_inbox_count(
     Ok(changed)
 }
 
+/// Whether all of a conversation on Gmail is here, but for mail that came in
+/// since the last sync. Its first message then is, as a sync brings the newest
+/// mail first. Gmail gives a conversation the id of its first message.
+/// It doesn't promise to, so one that has another id counts as partly here.
+pub fn conversation_is_here(conn: &Connection, thread_id: i64) -> Result<bool> {
+    Ok(conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM threads t
+                        JOIN messages m ON m.account_id = t.account_id
+                                       AND m.gm_msgid = t.gm_thrid
+                        WHERE t.id = ?1 AND m.thread_id = t.id)",
+        params![thread_id],
+        |row| row.get(0),
+    )?)
+}
+
 /// Puts `message_id` in `folder_ids` and in no other folder. Only what
 /// changed is written, so a folder the message stays in keeps the time it
-/// went there.
-pub fn set_message_folders(conn: &Connection, message_id: i64, folder_ids: &[i64]) -> Result<()> {
-    conn.execute(
-        "DELETE FROM message_folders
-         WHERE message_id = ?1 AND folder_id NOT IN (SELECT value FROM json_each(?2))",
-        params![message_id, serde_json::to_string(folder_ids)?],
-    )?;
+/// went there. Returns whether anything did.
+pub fn set_message_folders(conn: &Connection, message_id: i64, folder_ids: &[i64]) -> Result<bool> {
+    let mut changed = conn
+        .prepare_cached(
+            "DELETE FROM message_folders
+             WHERE message_id = ?1 AND folder_id NOT IN (SELECT value FROM json_each(?2))",
+        )?
+        .execute(params![message_id, serde_json::to_string(folder_ids)?])?;
     for folder_id in folder_ids {
-        conn.execute(
-            "INSERT OR IGNORE INTO message_folders (message_id, folder_id) VALUES (?1, ?2)",
-            params![message_id, folder_id],
-        )?;
+        changed += conn
+            .prepare_cached(
+                "INSERT OR IGNORE INTO message_folders (message_id, folder_id) VALUES (?1, ?2)",
+            )?
+            .execute(params![message_id, folder_id])?;
     }
-    Ok(())
+    Ok(changed > 0)
+}
+
+/// Puts `message_id` under the labels `label_ids` and under no other that the
+/// account has on Gmail. Returns whether that changed anything.
+pub fn set_message_labels(
+    conn: &Connection,
+    account_id: i64,
+    message_id: i64,
+    label_ids: &[i64],
+) -> Result<bool> {
+    let mut changed = conn
+        .prepare_cached(
+            "DELETE FROM message_labels
+             WHERE message_id = ?1
+               AND label_id IN (SELECT local_label_id FROM gmail_labels WHERE account_id = ?2)
+               AND label_id NOT IN (SELECT value FROM json_each(?3))",
+        )?
+        .execute(params![
+            message_id,
+            account_id,
+            serde_json::to_string(label_ids)?
+        ])?;
+    for label_id in label_ids {
+        changed += conn
+            .prepare_cached(
+                "INSERT OR IGNORE INTO message_labels (message_id, label_id) VALUES (?1, ?2)",
+            )?
+            .execute(params![message_id, label_id])?;
+    }
+    Ok(changed > 0)
+}
+
+/// The ids on Gmail of the labels that `message_id` has here, by the folders
+/// it is in and the labels it is under.
+pub fn labels_of_message(
+    conn: &Connection,
+    account_id: i64,
+    message_id: i64,
+) -> Result<std::collections::BTreeSet<String>> {
+    Ok(conn
+        .prepare_cached(
+            "SELECT provider_id FROM gmail_labels
+             WHERE account_id = ?1
+               AND (folder_id IN (SELECT folder_id FROM message_folders WHERE message_id = ?2)
+                    OR local_label_id IN (SELECT label_id FROM message_labels
+                                          WHERE message_id = ?2))",
+        )?
+        .query_map(params![account_id, message_id], |row| row.get(0))?
+        .collect::<rusqlite::Result<_>>()?)
 }
 
 pub fn provider_label_for_local(
@@ -261,6 +327,19 @@ pub fn provider_label_for_local(
             |row| row.get(0),
         )
         .optional()?)
+}
+
+/// Whether the label `local_label_id`, which is new here, is still to be made
+/// on Gmail.
+pub fn label_is_to_come(conn: &Connection, account_id: i64, local_label_id: i64) -> Result<bool> {
+    Ok(conn
+        .prepare_cached(
+            "SELECT EXISTS (SELECT 1 FROM pending_actions
+                            WHERE account_id = ?1 AND kind = 'gmail_label_create'
+                              AND state IN ('pending', 'inflight')
+                              AND json_extract(payload, '$.labelId') = ?2)",
+        )?
+        .query_row(params![account_id, local_label_id], |row| row.get(0))?)
 }
 
 /// The labels of a Gmail account with an edit made on this device that
@@ -417,8 +496,9 @@ mod tests {
             [],
         )
         .unwrap();
-        set_message_folders(&conn, message_id, &[1, 2]).unwrap();
-        set_message_folders(&conn, message_id, &[2]).unwrap();
+        assert!(set_message_folders(&conn, message_id, &[1, 2]).unwrap());
+        assert!(set_message_folders(&conn, message_id, &[2]).unwrap());
+        assert!(!set_message_folders(&conn, message_id, &[2]).unwrap());
         let memberships: Vec<i64> = conn
             .prepare("SELECT folder_id FROM message_folders WHERE message_id = ?1")
             .unwrap()

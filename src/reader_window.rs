@@ -419,21 +419,11 @@ fn resources_ready(id: u64) {
         return;
     }
     let host = reader.reader(&app);
-    if !reader.window.get_render_suspended() {
-        let (width, height) = email_viewport_size(&host);
-        let frame = reader.renderer.borrow_mut().render_cpu_if_needed(
-            width,
-            height,
-            host.window().scale_factor(),
-        );
-        match frame {
-            Ok(Some(frame)) => apply_cpu_frame(&host, frame),
-            Ok(None) => {}
-            Err(error) => {
-                host.email().set_notice(error.into());
-                host.ui().set_text_mode(true);
-            }
-        }
+    if !reader.window.get_render_suspended()
+        && let Err(error) = paint_reader(&host, &reader.renderer)
+    {
+        host.email().set_notice(error.into());
+        host.ui().set_text_mode(true);
     }
     sync_reader_metadata(&host, &reader.renderer);
     host.window().request_redraw();
@@ -960,15 +950,7 @@ fn minimized_changed(id: u64, minimized: bool) {
     if minimized {
         release_email_tiles(&host);
     } else {
-        let (width, height) = email_viewport_size(&host);
-        let frame = reader.renderer.borrow_mut().render_cpu_if_needed(
-            width,
-            height,
-            host.window().scale_factor(),
-        );
-        if let Ok(Some(frame)) = frame {
-            apply_cpu_frame(&host, frame);
-        }
+        let _ = paint_reader(&host, &reader.renderer);
     }
 }
 

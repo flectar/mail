@@ -38,7 +38,7 @@ these aliases with [`cfg_aliases`](https://crates.io/crates/cfg_aliases):
 | `look_library` | The build is in the look of its system and can be that library: `look-windows` on Windows, `look-apple` on macOS and iOS. |
 | `look_package` | The system starts the app from a library, and the package holds one for each look. Its host loads the one to start in and tells the app what it found (Android). |
 | `rename_noreplace` | Core only: kernels with an atomic no-replace directory rename. |
-| `secret_service` | Core only: desktops where `keyring` stores secrets through the freedesktop Secret Service (Linux, FreeBSD and OpenBSD, not OpenHarmony). |
+| `secret_service` | Core only: desktops that keep secrets in the freedesktop Secret Service (Linux, FreeBSD and OpenBSD, not OpenHarmony). |
 
 Use them like any other `cfg`: `#[cfg(desktop)]`, `cfg!(mobile)`.
 

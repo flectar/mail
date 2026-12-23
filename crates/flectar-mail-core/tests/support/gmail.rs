@@ -65,6 +65,9 @@ impl Draft {
 pub struct Gmail {
     pub drafts: BTreeMap<String, Draft>,
     history: Vec<String>,
+    /// The records that say what changed, labels or a deletion, by their
+    /// places in the history.
+    records: BTreeMap<usize, Value>,
     pub calls: Vec<String>,
     pub requests: Vec<String>,
     pub discarding: Option<String>,
@@ -120,6 +123,14 @@ impl Gmail {
             labels: BTreeSet::from(["INBOX".to_owned(), "UNREAD".to_owned()]),
         };
         self.drafts.insert(id.to_owned(), reply);
+    }
+
+    /// Mail `id` comes into the Inbox and starts a conversation, which has the
+    /// id of its first message on Gmail.
+    #[allow(dead_code)] // Not every test that uses this module gets one.
+    pub fn start(&mut self, id: &str, mime: &str) {
+        self.receive(id, id, mime);
+        self.drafts.get_mut(id).unwrap().message = id.to_owned();
     }
 
     /// Draft `id` is a reply in `thread`. Gives the id of its message.
@@ -219,7 +230,7 @@ impl Gmail {
             return (401, json!({"error": {"code": 401, "message": message}}));
         }
         if let Some(status) = self.refusing
-            && ["/modify", "/trash", "/untrash"]
+            && ["/modify", "/batchModify", "/trash", "/untrash"]
                 .iter()
                 .any(|change| path.ends_with(change))
         {
@@ -258,7 +269,7 @@ impl Gmail {
         // A request names a message by its id, which a new version changes.
         let full = query.split('&').any(|pair| pair == "format=full");
         let draft = match parts.as_slice() {
-            ["messages", "batchDelete"] => String::new(),
+            ["messages", "batchDelete" | "batchModify"] => String::new(),
             ["messages", message, ..] => match self.draft_of(message) {
                 Some(id) => id,
                 None => return missing,
@@ -393,10 +404,14 @@ impl Gmail {
                 let seen = start.parse::<usize>().unwrap() - FIRST_HISTORY_ID;
                 let from = asked("pageToken=").map_or(seen, |token| token.parse().unwrap());
                 let page = self.history_page.unwrap_or(usize::MAX);
-                let changed = self.history[from..]
-                    .iter()
+                let changed = self.history.iter().enumerate();
+                let changed = changed
+                    .skip(from)
                     .take(page)
-                    .map(|id| {
+                    .map(|(at, id)| {
+                        if let Some(record) = self.records.get(&at) {
+                            return record.clone();
+                        }
                         let draft = self.drafts.get(id);
                         let thread = draft.map_or(id, |draft| &draft.thread);
                         json!({"messages": [{"id": id, "threadId": thread}]})
@@ -413,9 +428,28 @@ impl Gmail {
                 let body: Value = serde_json::from_str(body).unwrap();
                 for message in body["ids"].as_array().unwrap() {
                     let id = self.draft_of(message.as_str().unwrap()).unwrap();
-                    self.calls.push(format!("delete {id}"));
-                    self.drafts.remove(&id);
-                    self.history.push(id);
+                    self.delete(&id);
+                }
+                Value::Null
+            }
+            ("DELETE", ["messages", _]) => {
+                self.delete(&draft);
+                Value::Null
+            }
+            // Google doesn't say what this does when a message is gone or
+            // takes no labels, so here it changes none.
+            ("POST", ["messages", "batchModify"]) => {
+                let asked: Value = serde_json::from_str(body).unwrap();
+                let messages = asked["ids"].as_array().unwrap().iter();
+                let messages = messages.map(|id| self.draft_of(id.as_str().unwrap()));
+                let Some(messages) = messages.collect::<Option<Vec<_>>>() else {
+                    return missing;
+                };
+                self.calls.push(format!("modify {}", messages.join(" ")));
+                if messages.iter().any(|id| self.drafts[id].unsent())
+                    || !self.relabel(&messages, body)
+                {
+                    return invalid_label();
                 }
                 Value::Null
             }
@@ -491,7 +525,7 @@ impl Gmail {
     /// Change the labels of `messages` as the request `body` asks, and only
     /// those: a label it adds takes no other one off. Google's labels guide
     /// says that SENT and DRAFT can't be applied, so a request to add one
-    /// changes nothing, and this gives false.
+    /// changes nothing, and this gives false, as for one without labels.
     fn relabel(&mut self, messages: &[String], body: &str) -> bool {
         let body: Value = serde_json::from_str(body).unwrap();
         let labels = |key: &str| {
@@ -501,7 +535,9 @@ impl Gmail {
                 .collect::<Vec<_>>()
         };
         let (add, remove) = (labels("addLabelIds"), labels("removeLabelIds"));
-        if add.iter().any(|label| ["SENT", "DRAFT"].contains(label)) {
+        if add.iter().any(|label| ["SENT", "DRAFT"].contains(label))
+            || (add.is_empty() && remove.is_empty())
+        {
             return false;
         }
         for id in messages {
@@ -510,10 +546,41 @@ impl Gmail {
         true
     }
 
+    /// The account deletes message `id` for good.
+    fn delete(&mut self, id: &str) {
+        self.calls.push(format!("delete {id}"));
+        let draft = self.drafts.remove(id).unwrap();
+        let message = json!({"id": draft.message, "threadId": draft.thread});
+        let record = json!({"messagesDeleted": [{"message": message}]});
+        self.records.insert(self.history.len(), record);
+        self.history.push(id.to_owned());
+    }
+
     pub fn change(&mut self, id: &str, add: &[&str], remove: &[&str]) {
-        let labels = &mut self.drafts.get_mut(id).unwrap().labels;
+        let draft = self.drafts.get_mut(id).unwrap();
+        let before = draft.labels.clone();
+        let labels = &mut draft.labels;
         labels.extend(add.iter().map(|label| (*label).to_owned()));
         labels.retain(|label| !remove.contains(&label.as_str()));
+        // Google's reference promises the two ids of the message. Gmail gives
+        // the labels it has after the change as well.
+        let message = json!({
+            "id": draft.message, "threadId": draft.thread, "labelIds": draft.labels,
+        });
+        let mut record = serde_json::Map::new();
+        for (kind, changed) in [
+            ("labelsAdded", draft.labels.difference(&before)),
+            ("labelsRemoved", before.difference(&draft.labels)),
+        ] {
+            let changed = changed.collect::<Vec<_>>();
+            if !changed.is_empty() {
+                let changed = json!([{"message": message, "labelIds": changed}]);
+                record.insert(kind.to_owned(), changed);
+            }
+        }
+        if !record.is_empty() {
+            self.records.insert(self.history.len(), record.into());
+        }
         self.history.push(id.to_owned());
     }
 }

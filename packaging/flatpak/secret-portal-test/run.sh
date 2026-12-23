@@ -10,7 +10,9 @@ export XDG_CURRENT_DESKTOP=GNOME
 log_in() { printf 'e2e-keyring-password' | gnome-keyring-daemon --replace --unlock --components=secrets --daemonize; }
 log_in
 test -f /usr/share/xdg-desktop-portal/portals/gnome-keyring.portal
-app() { flatpak run "$@" 2>&1 | tail -1; }
+# The program's answer is all of stdout. On stderr, Flatpak's D-Bus proxy can
+# still warn after it, when the program quits before the bus's last reply.
+app() { flatpak run "$@"; }
 expect() {
   local want=$1 got
   shift

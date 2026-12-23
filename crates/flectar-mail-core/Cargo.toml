@@ -101,7 +101,7 @@ flectar-mail-sync-crypto = { git = "https://github.com/flectar/mail-sync-client"
 hostname = "0.4"
 
 # misc
-ammonia = "4.2.6"
+ammonia = "4.2.7"
 # The version ammonia parses with, so no second copy is built.
 html5ever = "0.40"
 # Finds the language a message is written in, for translation (#240).
@@ -158,11 +158,10 @@ rustix = { version = "1", features = ["fs"] }
 dirs = "6"
 keyring = { version = "3", features = ["sync-secret-service", "apple-native", "windows-native"] }
 
-# This is `secret_service`. keyring reaches the Secret Service through this
-# client; the core uses it to create a missing default collection and to explain
-# keyring's errors.
+# This is `secret_service`. The core reaches the Secret Service itself, as
+# keyring opens a connection for every call.
 [target.'cfg(all(any(target_os = "linux", target_os = "freebsd", target_os = "openbsd"), not(target_env = "ohos")))'.dependencies]
-dbus-secret-service = "4"
+dbus = "0.9"
 
 # connect_tcp turns off SYN resends for loopback connections and checks the
 # Windows build first. Exchange accounts sign in with the computer's own
@@ -175,6 +174,3 @@ windows-sys = { version = "0.61", features = ["Wdk_System_SystemServices", "Win3
 # the system's GSS-API library with dlopen.
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
-
-[target.'cfg(all(any(target_os = "linux", target_os = "freebsd", target_os = "openbsd"), not(target_env = "ohos")))'.dev-dependencies]
-dbus = "0.9"

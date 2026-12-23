@@ -1,0 +1,188 @@
+diff --git a/crates/winit/src/platform_impl/linux/common/xkb/mod.rs b/crates/winit/src/platform_impl/linux/common/xkb/mod.rs
+index 706397f6f..10b716031 100644
+--- a/crates/winit/src/platform_impl/linux/common/xkb/mod.rs
++++ b/crates/winit/src/platform_impl/linux/common/xkb/mod.rs
+@@ -57,6 +57,7 @@ pub struct Context {
+     pub core_keyboard_id: i32,
+     state: Option<XkbState>,
+     keymap: Option<XkbKeymap>,
++    compose_loaded: bool,
+     compose_state1: Option<XkbComposeState>,
+     compose_state2: Option<XkbComposeState>,
+     _compose_table: Option<XkbComposeTable>,
+@@ -71,30 +72,40 @@ impl Context {
+         }
+ 
+         let context = XkbContext::new()?;
+-        let mut compose_table = XkbComposeTable::new(&context);
+-        let mut compose_state1 = compose_table.as_ref().and_then(|table| table.new_state());
+-        let mut compose_state2 = compose_table.as_ref().and_then(|table| table.new_state());
+-
+-        // Disable compose if anything compose related failed to initialize.
+-        if compose_table.is_none() || compose_state1.is_none() || compose_state2.is_none() {
+-            compose_state2 = None;
+-            compose_state1 = None;
+-            compose_table = None;
+-        }
+ 
+         Ok(Self {
+             state: None,
+             keymap: None,
+-            compose_state1,
+-            compose_state2,
++            compose_loaded: false,
++            compose_state1: None,
++            compose_state2: None,
+             #[cfg(x11_platform)]
+             core_keyboard_id: 0,
+-            _compose_table: compose_table,
++            _compose_table: None,
+             context,
+             scratch_buffer: Vec::with_capacity(8),
+         })
+     }
+ 
++    /// Loads the compose table for the first key. xkbcommon parses the locale's whole Compose
++    /// file for it.
++    fn load_compose(&mut self) {
++        if std::mem::replace(&mut self.compose_loaded, true) {
++            return;
++        }
++
++        let compose_table = XkbComposeTable::new(&self.context);
++        let compose_state1 = compose_table.as_ref().and_then(|table| table.new_state());
++        let compose_state2 = compose_table.as_ref().and_then(|table| table.new_state());
++
++        // Leave compose disabled if anything compose related failed to initialize.
++        if compose_state1.is_some() && compose_state2.is_some() {
++            self.compose_state1 = compose_state1;
++            self.compose_state2 = compose_state2;
++            self._compose_table = compose_table;
++        }
++    }
++
+     #[cfg(feature = "x11")]
+     pub fn from_x11_xkb(xcb: *mut xcb_connection_t) -> Result<Self, Error> {
+         let result = unsafe {
+@@ -152,6 +163,7 @@ impl Context {
+ 
+     /// Key builder context with the user provided xkb state.
+     pub fn key_context(&mut self) -> Option<KeyContext<'_>> {
++        self.load_compose();
+         let state = self.state.as_mut()?;
+         let keymap = self.keymap.as_mut()?;
+         let compose_state1 = self.compose_state1.as_mut();
+@@ -168,6 +180,7 @@ impl Context {
+         &'a mut self,
+         state: &'a mut XkbState,
+     ) -> Option<KeyContext<'a>> {
++        self.load_compose();
+         let keymap = self.keymap.as_mut()?;
+         let compose_state1 = self.compose_state1.as_mut();
+         let compose_state2 = self.compose_state2.as_mut();
+diff --git a/crates/winit/src/platform_impl/linux/x11/event_processor.rs b/crates/winit/src/platform_impl/linux/x11/event_processor.rs
+index 79f5c114f..d6b3a04c6 100644
+--- a/crates/winit/src/platform_impl/linux/x11/event_processor.rs
++++ b/crates/winit/src/platform_impl/linux/x11/event_processor.rs
+@@ -85,6 +85,9 @@ impl EventProcessor {
+ 
+         // Handle IME requests.
+         while let Ok(request) = self.ime_receiver.try_recv() {
++            if matches!(request, ImeRequest::Allow(_, true)) {
++                window_target.open_ime();
++            }
+             let ime = match window_target.ime.as_mut() {
+                 Some(ime) => ime,
+                 None => continue,
+@@ -1805,14 +1808,14 @@ impl EventProcessor {
+             Some(xkb_state) => xkb_state,
+             None => return,
+         };
+-        let mut key_processor = match xkb_context.key_context_with_state(&mut xkb_state) {
+-            Some(key_processor) => key_processor,
+-            None => return,
+-        };
+ 
+         for keycode in
+             window_target.xconn.query_keymap().into_iter().filter(|k| *k >= KEYCODE_OFFSET)
+         {
++            let mut key_processor = match xkb_context.key_context_with_state(&mut xkb_state) {
++                Some(key_processor) => key_processor,
++                None => return,
++            };
+             let event = key_processor.process_key_event(keycode as u32, state, false);
+             let event = Event::WindowEvent {
+                 window_id,
+diff --git a/crates/winit/src/platform_impl/linux/x11/mod.rs b/crates/winit/src/platform_impl/linux/x11/mod.rs
+index f29b314a7..b9910faef 100644
+--- a/crates/winit/src/platform_impl/linux/x11/mod.rs
++++ b/crates/winit/src/platform_impl/linux/x11/mod.rs
+@@ -53,7 +53,7 @@ pub use util::CustomCursor;
+ use atoms::*;
+ use dnd::{Dnd, DndState};
+ use event_processor::{EventProcessor, MAX_MOD_REPLAY_LEN};
+-use ime::{Ime, ImeCreationError, ImeReceiver, ImeRequest, ImeSender};
++use ime::{Ime, ImeCreationError, ImeEventSender, ImeReceiver, ImeRequest, ImeSender};
+ pub(crate) use monitor::{MonitorHandle, VideoModeHandle};
+ use window::UnownedWindow;
+ pub(crate) use xdisplay::{XConnection, XError, XNotSupported};
+@@ -134,6 +134,8 @@ pub struct ActiveEventLoop {
+     exit: Cell<Option<i32>>,
+     root: xproto::Window,
+     ime: Option<RefCell<Ime>>,
++    // Taken when the input method is opened.
++    ime_event_sender: Option<ImeEventSender>,
+     windows: RefCell<HashMap<WindowId, Weak<UnownedWindow>>>,
+     redraw_sender: WakeSender<WindowId>,
+     activation_sender: WakeSender<ActivationToken>,
+@@ -208,15 +210,6 @@ impl<T: 'static> EventLoop<T> {
+             }
+         }
+ 
+-        let ime = Ime::new(Arc::clone(&xconn), ime_event_sender);
+-        if let Err(ImeCreationError::OpenFailure(state)) = ime.as_ref() {
+-            warn!("Failed to open input method: {state:#?}");
+-        } else if let Err(err) = ime.as_ref() {
+-            warn!("Failed to set input method destruction callback: {err:?}");
+-        }
+-
+-        let ime = ime.ok().map(RefCell::new);
+-
+         let randr_event_offset =
+             xconn.select_xrandr_input(root).expect("Failed to query XRandR extension");
+ 
+@@ -285,7 +278,8 @@ impl<T: 'static> EventLoop<T> {
+         xmodmap.reload_from_x_connection(&xconn);
+ 
+         let window_target = ActiveEventLoop {
+-            ime,
++            ime: None,
++            ime_event_sender: Some(ime_event_sender),
+             root,
+             control_flow: Cell::new(ControlFlow::default()),
+             exit: Cell::new(None),
+@@ -637,6 +631,24 @@ impl ActiveEventLoop {
+         &self.xconn
+     }
+ 
++    /// Opens the input method, the first time it is called.
++    ///
++    /// That waits for the input method's server, or, without one, for libX11 to parse the
++    /// locale's whole Compose file, and keys only go through it in a window that allows IME. So
++    /// it isn't opened before a window does.
++    fn open_ime(&mut self) {
++        let Some(event_sender) = self.ime_event_sender.take() else {
++            return;
++        };
++        let ime = Ime::new(Arc::clone(&self.xconn), event_sender);
++        if let Err(ImeCreationError::OpenFailure(state)) = ime.as_ref() {
++            warn!("Failed to open input method: {state:#?}");
++        } else if let Err(err) = ime.as_ref() {
++            warn!("Failed to set input method destruction callback: {err:?}");
++        }
++        self.ime = ime.ok().map(RefCell::new);
++    }
++
+     pub fn available_monitors(&self) -> impl Iterator<Item = MonitorHandle> {
+         self.xconn.available_monitors().into_iter().flatten()
+     }
