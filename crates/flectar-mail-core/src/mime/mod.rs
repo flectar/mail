@@ -5120,7 +5120,9 @@ fn plain_text_part(text: &str) -> mail_builder::mime::MimePart<'static> {
 /// `bytes` in base64, in lines of 76 characters.
 pub(crate) fn base64_lines(bytes: &[u8]) -> String {
     let mut encoded = Vec::with_capacity(bytes.len() / 3 * 4 + bytes.len() / 57 * 2 + 4);
-    mail_builder::encoders::base64::base64_encode_mime(bytes, &mut encoded, false)
+    mail_builder::encoders::Base64Encoder::new()
+        .wrap_lines()
+        .encode_to_writer(bytes, &mut encoded)
         .expect("writing to a Vec doesn't fail");
     String::from_utf8(encoded).expect("base64 is ASCII")
 }
@@ -7283,6 +7285,108 @@ mod tests {
             !String::from_utf8(raw)
                 .unwrap()
                 .contains("Disposition-Notification-To")
+        );
+    }
+
+    /// Names with letters outside ASCII and punctuation.
+    const NAMES: [&str; 3] = [
+        "Jörg \"JJ\" Bücher",
+        "Müller, Anna (Büro)",
+        "Zoë \"Zo\" Smith, Sales (Berlin)",
+    ];
+
+    /// Each address in the header field `field` of `raw` has its name in one
+    /// encoded word, without quotation marks around it or signs in it that
+    /// RFC 2047 section 5 (3) doesn't allow in a name.
+    fn assert_encoded_names(raw: &[u8], field: &str, count: usize) {
+        let text = String::from_utf8(raw.to_vec()).unwrap();
+        let (headers, _) = text.split_once("\r\n\r\n").unwrap();
+        let headers = headers.replace("\r\n\t", " ").replace("\r\n ", " ");
+        let start = format!("{field}: ");
+        let value = headers
+            .lines()
+            .find_map(|line| line.strip_prefix(start.as_str()))
+            .unwrap_or_else(|| panic!("no {field} in {headers}"));
+        let entries: Vec<_> = value.split(',').map(str::trim).collect();
+        assert_eq!(entries.len(), count, "{field}: {value}");
+        for entry in entries {
+            let (name, address) = entry.split_once(' ').unwrap();
+            assert!(
+                address.starts_with('<') && address.ends_with("@example.com>"),
+                "{field}: {value}"
+            );
+            let word = name
+                .strip_prefix("=?utf-8?")
+                .and_then(|word| word.strip_suffix("?="))
+                .unwrap_or_else(|| panic!("{field}: {value}"));
+            assert!(!word.contains(['"', '<', '>', ',', '(', ')']), "{value}");
+        }
+    }
+
+    #[test]
+    fn names_with_accents_and_signs_go_out_as_encoded_words() {
+        let people = NAMES.map(|name| Address {
+            name: Some(name.into()),
+            email: "someone@example.com".into(),
+        });
+        for person in &people {
+            let one = std::slice::from_ref(person);
+            let (_, raw) = build_message(&OutgoingMessage {
+                from: person.clone(),
+                reply_to: Some(person.clone()),
+                to: &people,
+                cc: one,
+                bcc: one,
+                receipt_to: one,
+                ..outgoing("Hi", None)
+            })
+            .unwrap();
+            assert_encoded_names(&raw, "To", NAMES.len());
+            for field in [
+                "From",
+                "Reply-To",
+                "Cc",
+                "Bcc",
+                "Disposition-Notification-To",
+            ] {
+                assert_encoded_names(&raw, field, 1);
+            }
+            let headers = parse_header_block(&raw).unwrap();
+            assert_eq!(headers.from.as_ref(), Some(person));
+            assert_eq!(headers.to, people);
+            for read in [&headers.reply_to, &headers.cc, &headers.bcc] {
+                assert_eq!(read, one);
+            }
+
+            let (_, raw) = build_read_receipt(&ReadReceipt {
+                recipient: person,
+                to: one,
+                original_subject: "Plan",
+                original_message_id: None,
+                user_agreed: true,
+                reporting_domain: "example.com",
+            })
+            .unwrap();
+            assert_encoded_names(&raw, "From", 1);
+            assert_encoded_names(&raw, "To", 1);
+            let headers = parse_header_block(&raw).unwrap();
+            assert_eq!(headers.from.as_ref(), Some(person));
+            assert_eq!(headers.to, one);
+        }
+    }
+
+    #[test]
+    fn base64_goes_in_lines_of_76_characters() {
+        use base64::Engine as _;
+        let bytes: Vec<u8> = (0..=255).cycle().take(200).collect();
+        let lines = base64_lines(&bytes);
+        assert!(lines.lines().all(|line| line.len() <= 76), "{lines}");
+        assert!(lines.lines().count() > 1 && !lines.replace("\r\n", "").contains('\n'));
+        assert_eq!(
+            base64::engine::general_purpose::STANDARD
+                .decode(lines.replace("\r\n", ""))
+                .unwrap(),
+            bytes
         );
     }
 
