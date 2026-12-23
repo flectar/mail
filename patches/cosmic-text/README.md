@@ -57,7 +57,9 @@ isolate. The temporary input to the bidi algorithm uses the
 [CSS mapping for inline isolates](https://www.w3.org/TR/css-writing-modes-3/#unicode-bidi)
 under [UAX #9 HL3](https://www.unicode.org/reports/tr9/#HL3). The shaper
 maps the resulting levels back to the original UTF-8 bytes before laying
-out glyphs. Paragraphs without isolates follow the existing path.
+out glyphs. The levels of the controls themselves stay with the spans they
+separate, so an isolate keeps its place beside text without a space between
+them. Paragraphs without isolates follow the existing path.
 
 Drop this patch when upstream supports inline isolates with the same glyph
 order, caret positions and hit targets in the [composer tests](../../src/compose_editor/paragraphs.rs).

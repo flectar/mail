@@ -573,6 +573,78 @@ mod tests {
         }
     }
 
+    /// A line of `spans` as the editor lays it out.
+    fn styled_line(
+        fonts: &mut FontSystem,
+        spans: &[(&str, Attrs<'_>)],
+        direction: ParagraphDirection,
+    ) -> Buffer {
+        let mut buffer = Buffer::new(fonts, Metrics::new(16., 22.));
+        buffer.set_size(Some(400.), None);
+        let format = |_| ParagraphStyle {
+            direction,
+            ..ParagraphStyle::default()
+        };
+        let lines = Paragraphs::default().lines(spans, &Attrs::new(), 0..0, format, |_| false);
+        replace_changed_lines(&mut buffer, lines);
+        buffer.shape_until_scroll(fonts, false);
+        buffer
+    }
+
+    /// The letters of the first line from left to right.
+    fn painted(buffer: &Buffer) -> String {
+        let run = buffer.layout_runs().next().unwrap();
+        let mut glyphs: Vec<_> = run.glyphs.iter().collect();
+        glyphs.sort_by(|a, b| a.x.total_cmp(&b.x));
+        glyphs.iter().map(|g| &run.text[g.start..g.end]).collect()
+    }
+
+    #[test]
+    fn an_isolate_keeps_its_place_beside_text_without_a_space() {
+        // The order Chromium paints, in a left-to-right and a right-to-left
+        // paragraph.
+        type Spans = &'static [(&'static str, Option<ParagraphDirection>)];
+        let cases: [(Spans, &str, &str); 7] = [
+            (&[("שלום", Some(Rtl)), ("!", Some(Ltr))], "םולש!", "!םולש"),
+            (&[("שלום", None), ("abc", Some(Ltr))], "םולשabc", "abcםולש"),
+            (&[("abc", None), ("def", Some(Ltr))], "abcdef", "defabc"),
+            (&[("+966", Some(Ltr)), ("55", None)], "+96655", "55+966"),
+            (
+                &[("דנה", Some(Rtl)), ("(Dana)", Some(Ltr))],
+                "הנד(Dana)",
+                "(Dana)הנד",
+            ),
+            (
+                &[("אב", None), ("גד", Some(Rtl)), ("הו", None)],
+                "והדגבא",
+                "והדגבא",
+            ),
+            (
+                &[
+                    ("12", None),
+                    ("34", Some(Rtl)),
+                    ("אב", None),
+                    ("ג", Some(Ltr)),
+                ],
+                "1234באג",
+                "גבא3412",
+            ),
+        ];
+        let mut fonts = FontSystem::new();
+        for (spans, ltr, rtl) in cases {
+            let spans: Vec<_> = spans
+                .iter()
+                .map(|&(text, isolate)| {
+                    let mut attrs = Attrs::new();
+                    attrs.isolate = isolate.map(text_direction);
+                    (text, attrs)
+                })
+                .collect();
+            assert_eq!(painted(&styled_line(&mut fonts, &spans, Ltr)), ltr);
+            assert_eq!(painted(&styled_line(&mut fonts, &spans, Rtl)), rtl);
+        }
+    }
+
     #[test]
     fn an_isolated_name_cannot_choose_the_surrounding_paragraph_direction() {
         let mut fonts = FontSystem::new();

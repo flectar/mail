@@ -891,6 +891,9 @@ impl ShapeWord {
 #[derive(Clone, Debug)]
 pub struct ShapeSpan {
     pub level: unicode_bidi::Level,
+    /// The lowest level between the span before and this one, where an isolate
+    /// starts or ends. They keep their order at any level above it.
+    edge: Option<unicode_bidi::Level>,
     pub words: Vec<ShapeWord>,
     /// Decoration data per user-level attr span within this shape span.
     /// Each entry maps a byte range to its decoration config and font metrics.
@@ -905,6 +908,7 @@ impl ShapeSpan {
     pub(crate) fn empty() -> Self {
         Self {
             level: unicode_bidi::Level::ltr(),
+            edge: None,
             words: Vec::default(),
             decoration_spans: Vec::new(),
         }
@@ -1369,7 +1373,7 @@ impl ShapeLine {
             crate::Direction::LeftToRight => Some(unicode_bidi::Level::ltr()),
             crate::Direction::RightToLeft => Some(unicode_bidi::Level::rtl()),
         };
-        let bidi = Self::bidi_info(line, attrs_list, level);
+        let (bidi, edges) = Self::bidi_info(line, attrs_list, level);
         let rtl = bidi.paragraphs.first().map_or_else(
             || direction == crate::Direction::RightToLeft,
             |para| para.level.is_rtl(),
@@ -1388,6 +1392,12 @@ impl ShapeLine {
             // Each span is a set of characters with equal levels.
             let mut start = line_range.start;
             let mut run_level = levels[start];
+            let mut edges = edges
+                .iter()
+                .copied()
+                .skip_while(|&(at, _)| at <= line_range.start)
+                .peekable();
+            let mut run_edge = None;
             spans.reserve(line_range.end - start + 1);
 
             for (i, &new_level) in levels
@@ -1396,7 +1406,10 @@ impl ShapeLine {
                 .take(line_range.end)
                 .skip(start + 1)
             {
-                if new_level != run_level {
+                // An isolate goes in spans of its own, even between text of
+                // the same level.
+                let edge = edges.next_if(|&(at, _)| at == i).map(|(_, level)| level);
+                if new_level != run_level || edge.is_some() {
                     // End of the previous run, start of a new one.
                     let mut span = cached_spans.pop().unwrap_or_else(ShapeSpan::empty);
                     span.build(
@@ -1408,9 +1421,11 @@ impl ShapeLine {
                         run_level,
                         shaping,
                     );
+                    span.edge = run_edge;
                     spans.push(span);
                     start = i;
                     run_level = new_level;
+                    run_edge = edge;
                 }
             }
             let mut span = cached_spans.pop().unwrap_or_else(ShapeSpan::empty);
@@ -1423,6 +1438,7 @@ impl ShapeLine {
                 run_level,
                 shaping,
             );
+            span.edge = run_edge;
             spans.push(span);
         }
 
@@ -1471,6 +1487,7 @@ impl ShapeLine {
             };
             ShapeSpan {
                 level,
+                edge: None,
                 words: vec![word],
                 decoration_spans: Vec::new(),
             }
@@ -1482,11 +1499,16 @@ impl ShapeLine {
 
     // Apply inline isolates only during bidi resolution (UAX #9 HL3). Shaping,
     // hit testing and selection all use offsets into the original UTF-8 line.
+    // The controls around an isolate have a level too, the lowest of which is
+    // returned with the offset they were at.
     fn bidi_info<'a>(
         line: &'a str,
         attrs: &AttrsList,
         level: Option<unicode_bidi::Level>,
-    ) -> unicode_bidi::BidiInfo<'a> {
+    ) -> (
+        unicode_bidi::BidiInfo<'a>,
+        Vec<(usize, unicode_bidi::Level)>,
+    ) {
         use crate::Direction;
         use unicode_bidi::{BidiInfo, ParagraphInfo};
 
@@ -1507,7 +1529,7 @@ impl ShapeLine {
             }
         }
         if isolates.is_empty() {
-            return BidiInfo::new(line, level);
+            return (BidiInfo::new(line, level), Vec::new());
         }
         let mut expanded = alloc::string::String::with_capacity(line.len() + isolates.len() * 6);
         let mut start = 0;
@@ -1525,10 +1547,11 @@ impl ShapeLine {
         expanded.push_str(&line[start..]);
         let resolved = BidiInfo::new(&expanded, level);
         let [paragraph] = resolved.paragraphs.as_slice() else {
-            return BidiInfo::new(line, level);
+            return (BidiInfo::new(line, level), Vec::new());
         };
         let mut levels = Vec::with_capacity(line.len());
         let mut original_classes = Vec::with_capacity(line.len());
+        let mut edges = Vec::<(usize, unicode_bidi::Level)>::with_capacity(isolates.len() * 2);
         let mut start = 0;
         let mut extra = 0;
         for boundary in isolates
@@ -1538,11 +1561,18 @@ impl ShapeLine {
         {
             let source = start + extra..boundary + extra;
             levels.extend_from_slice(&resolved.levels[source.clone()]);
-            original_classes.extend_from_slice(&resolved.original_classes[source]);
+            original_classes.extend_from_slice(&resolved.original_classes[source.clone()]);
+            if let Some(&control) = resolved.levels.get(source.end) {
+                match edges.last_mut() {
+                    // One isolate ends where the next starts.
+                    Some((at, lowest)) if *at == boundary => *lowest = min(*lowest, control),
+                    _ => edges.push((boundary, control)),
+                }
+            }
             start = boundary;
             extra += '\u{2069}'.len_utf8();
         }
-        BidiInfo {
+        let bidi = BidiInfo {
             text: line,
             levels,
             original_classes,
@@ -1550,7 +1580,8 @@ impl ShapeLine {
                 range: 0..line.len(),
                 level: paragraph.level
             }],
-        }
+        };
+        (bidi, edges)
     }
 
     // A modified version of first part of unicode_bidi::bidi_info::visual_run
@@ -1613,6 +1644,13 @@ impl ShapeLine {
         if count == 0 {
             return Vec::new();
         }
+        // An isolate's edge between a range and the one before it.
+        let edge = |i: usize| {
+            let span = line_range[i].span;
+            (line_range[i - 1].span != span)
+                .then(|| self.spans.get(span)?.edge)
+                .flatten()
+        };
 
         // Each VlRange is its own element for L2 reordering.
         // Using individual elements (not grouped runs) ensures that reversal
@@ -1621,8 +1659,8 @@ impl ShapeLine {
 
         let mut min_level = line[0];
         let mut max_level = line[0];
-        for &level in &line[1..] {
-            min_level = min(min_level, level);
+        for (i, &level) in line.iter().enumerate().skip(1) {
+            min_level = min(min_level, edge(i).map_or(level, |edge| min(edge, level)));
             max_level = max(max_level, level);
         }
 
@@ -1644,7 +1682,11 @@ impl ShapeLine {
                 // Found the start of a sequence. Now find the end.
                 let mut seq_end = seq_start + 1;
                 while seq_end < count {
-                    if line[elements[seq_end].start] < max_level {
+                    // What is reversed already has no lower edge inside it, so
+                    // the edge at a place in the line is still the one there.
+                    if line[elements[seq_end].start] < max_level
+                        || edge(seq_end).is_some_and(|edge| edge < max_level)
+                    {
                         break;
                     }
                     seq_end += 1;
