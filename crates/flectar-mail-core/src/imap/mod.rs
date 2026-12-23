@@ -4433,7 +4433,9 @@ mod tests {
 
     /// What a move of the UID 5 without MOVE comes to on a server that answers
     /// each command this way.
-    async fn legacy_move(steps: &'static [(&'static str, &'static [&'static str])]) -> Result<()> {
+    async fn legacy_move(
+        steps: &'static [(&'static str, &'static [&'static str])],
+    ) -> crate::error::Result<()> {
         let (mut session, mut server) = scripted_session().await;
         let script = tokio::spawn(async move {
             for (command, replies) in steps {
