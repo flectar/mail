@@ -2189,7 +2189,6 @@ dependencies = [
  "chrono",
  "crypto-bigint",
  "dbus",
- "dbus-secret-service",
  "deunicode",
  "dirs",
  "encoding_rs",
