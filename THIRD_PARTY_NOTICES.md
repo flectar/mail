@@ -125,6 +125,15 @@ under MIT. Its copyright and license are included in
 [`LICENSES/Parley-Emoji-MIT.txt`](LICENSES/Parley-Emoji-MIT.txt).
 Published packages and checksums are pinned in `Cargo.lock`.
 
+## cosmic-text
+
+The composer uses [cosmic-text](https://github.com/pop-os/cosmic-text)
+0.19.0, copyright © 2022 System76, under its `MIT` option. The locally
+patched library retains [LICENSE-MIT](crates/cosmic-text/LICENSE-MIT)
+and [LICENSE-APACHE](crates/cosmic-text/LICENSE-APACHE). The
+[patch notes](patches/cosmic-text/README.md) document the source checksum,
+paragraph direction and ligature changes, and removal conditions.
+
 ## fontique
 
 Slint, Parley and Flectar Mail share the locally patched `fontique` 0.12.0
