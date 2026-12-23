@@ -335,7 +335,8 @@ pub(super) fn paint(app: &AppWindow, state: &mut InboxState) -> bool {
 }
 
 /// A conversation that loads again brings only its selected message's body,
-/// so messages still open keep the bodies they had.
+/// so messages still open keep the bodies they had. None of them folds while
+/// it shows, whatever is known of it by now.
 pub(super) fn keep_bodies(
     kept: &KeptMessages,
     previous: &[MailMessage],
@@ -343,17 +344,21 @@ pub(super) fn keep_bodies(
 ) {
     for message in loaded
         .iter_mut()
-        .filter(|message| message.html.is_none() && kept.open.is_open(message.id))
+        .filter(|message| kept.open.is_open(message.id))
     {
         if let Some(before) = previous
             .iter()
             .find(|before| before.id == message.id && before.html.is_some())
         {
-            message.html = before.html.clone();
-            message.html_part = before.html_part;
-            message.text = before.text.clone();
-            message.repeated_end.clone_from(&before.repeated_end);
-            message.body_pending = false;
+            if !before.body_pending {
+                message.repeated_end.clone_from(&before.repeated_end);
+            }
+            if message.html.is_none() {
+                message.html = before.html.clone();
+                message.html_part = before.html_part;
+                message.text = before.text.clone();
+                message.body_pending = false;
+            }
         }
     }
 }

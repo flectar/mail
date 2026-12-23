@@ -178,6 +178,7 @@ mod renderer;
 mod renderer_input_controller;
 mod renderer_preferences;
 mod rendering_report;
+mod repeated_ends;
 mod retained_model;
 mod rich_compose;
 mod saved_searches;

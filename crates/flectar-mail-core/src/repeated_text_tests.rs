@@ -50,14 +50,14 @@ fn a_reply_repeats_the_message_it_answers() {
     for quoted in [
         // Each as another program writes it.
         format!("<blockquote type=\"cite\">{QUESTION}</blockquote>"),
-        format!("<div class=\"gmail_quote\"><div>Ben wrote:</div>{QUESTION}</div>"),
+        format!("<div class=\"gmail_quote\"><div>On Wed, Dec 23, 2026 at 10:05, Ben wrote:</div>{QUESTION}</div>"),
         format!("<div id=\"divRplyFwdMsg\">From: Ben</div><div>{QUESTION}</div>"),
         format!("<div id=\"x_divRplyFwdMsg\">From: Ben</div><div>{QUESTION}</div>"),
         format!(
             "<div style=\"border:none;border-top:solid #E1E1E1 1.0pt\"><p>From: Ben<br>Sent: \
              Monday<br>Subject: Meeting</p></div>{QUESTION}"
         ),
-        "<blockquote><table><tr><td>Hello Ana,<br><br>would Tuesday or\nWednesday suit you? \
+        "<blockquote><table><tr><td>Hello Ana,<br><br>would <b>Tuesday</b> or\nWednesday suit you? \
          We meet at the station and walk from there.<br>Ben</td></tr></table></blockquote>"
             .to_owned(),
     ] {
@@ -70,20 +70,77 @@ fn a_reply_repeats_the_message_it_answers() {
 }
 
 #[test]
-fn the_end_of_the_message_may_be_left_out_of_its_quote() {
-    assert_eq!(
-        repeated(
-            "<p>Yes</p><blockquote><p>Hello Ana,</p><p>would Tuesday or Wednesday suit you?</p>\
-             </blockquote>",
-            QUESTION,
+fn a_quote_may_stop_at_the_end_of_a_line_and_nowhere_else() {
+    for (earlier, quoted, is) in [
+        (
+            "<p>Hello Ana,</p><p>Tuesday?</p>",
+            "<p>Hello Ana,</p>",
+            true,
         ),
-        "HelloAna,wouldTuesdayorWednesdaysuityou?"
+        ("Hello Ana,<br>Tuesday?", "Hello Ana,", true),
+        ("<p>Hello Ana, Tuesday?</p>", "<p>Hello Ana,</p>", false),
+        ("<p>Total: 1000</p>", "<p>Total: 100</p>", false),
+        ("<p>It is not possible</p>", "<p>It is no</p>", false),
+        ("<p>It is not possible</p>", "<p>It is</p>", false),
+    ] {
+        let shown = format!("<p>Yes</p><blockquote>{quoted}</blockquote>");
+        assert_eq!(!repeated(&shown, earlier).is_empty(), is, "{quoted}");
+    }
+    // A line of plain text can be broken in the middle of a sentence.
+    let earlier = plain("It is\nnot possible\n\nBen\n");
+    for (quoted, is) in [
+        ("> It is not possible\n", true),
+        ("> It is\n", false),
+        ("> It is no\n", false),
+    ] {
+        let shown = plain(&format!("Yes\n\n{quoted}"));
+        assert_eq!(end_of(&shown, &earlier).text.is_some(), is, "{quoted}");
+    }
+}
+
+/// An answer in the last line of the quote can be how the message begins.
+#[test]
+fn an_answer_at_the_end_of_the_quote_is_new() {
+    let ben =
+        |ok: &str| format!("<p>{ok}</p><p>Two questions. When do we leave? Do we need a car?</p>");
+    for ok in ["Ok", "Yes", "Hi", "Thanks"] {
+        let ben = ben(ok);
+        let answered = format!("{ben}<p>At nine.</p><p>{ok}</p>");
+        for shown in [
+            format!("<p>My answers are below</p><blockquote>{answered}</blockquote>"),
+            format!(
+                "<p>My answers are below</p><div id=\"divRplyFwdMsg\">From: Ben</div>{answered}"
+            ),
+            format!("<p>My answers are below</p><div id=\"appendonsend\"></div>{answered}"),
+            format!(
+                "<p>My answers are below</p><div style=\"border-top:solid 1pt\">From: Ben<br>\
+                 Sent: Monday<br>Subject: Trip</div>{answered}"
+            ),
+            format!(
+                "<p>My answers are below</p><blockquote>{ben}<blockquote></blockquote>{ok}\
+                 </blockquote>"
+            ),
+        ] {
+            assert_eq!(repeated(&shown, &ben), "", "{shown}");
+        }
+    }
+    // As the review of this had it, in one line.
+    let ben = "Ok, two questions. When do we leave? Do we need a car?";
+    let shown = format!(
+        "<p>My answers are below</p><div id=\"divRplyFwdMsg\">From: Ben</div><p>{ben}</p>\
+         <p>At nine.</p><p>Ok</p>"
+    );
+    assert_eq!(repeated(&shown, ben), "");
+    let shown = plain("See below\n\n> Ok, two questions.\n> When?\nAt nine.\nOk\n");
+    assert_eq!(
+        end_of(&shown, &plain("Ok, two questions.\nWhen?\n")).text,
+        None
     );
 }
 
 #[test]
 fn new_words_are_never_repeated_ones() {
-    let start = "<p>Hello Ana,</p><p>would Tuesday or Wednesday suit you?";
+    let start = "<p>Hello Ana,</p><p>would <b>Tuesday</b> or Wednesday suit you?";
     let end = "We meet at the station and walk from there.</p><p>Ben</p>";
     for answer in [
         "Wednesday",
@@ -106,7 +163,7 @@ fn new_words_are_never_repeated_ones() {
             assert_eq!(repeated(&shown, QUESTION), "", "{answer}: {shown}");
         }
         let shown = format!("<p>Hi</p><blockquote>{answer} {QUESTION}</blockquote>");
-        assert_eq!(repeated(&shown, QUESTION), words(QUESTION), "{answer}");
+        assert_eq!(repeated(&shown, QUESTION), "", "{answer}");
     }
 }
 
@@ -142,6 +199,7 @@ fn changed_numbers_and_signs_are_new() {
         ("Yes", "Yes…"),
         ("Yes", "\"Yes\""),
         ("a|b", "ab"),
+        ("5", "&gt; 5"),
         ("1 23", "12 3"),
         ("1 000", "1000"),
         // Reads backwards from there on.
@@ -158,11 +216,14 @@ fn changed_numbers_and_signs_are_new() {
             "{after} to {before}"
         );
         let text = |value: &str| plain(&format!("We agreed on this:\n{value} is fine.\n"));
-        let quote = plain(&format!(
-            "See below\n\n> We agreed on this:\n> {after} is fine.\n"
-        ));
+        let quote = |value: &str| {
+            plain(&format!(
+                "See below\n\n> We agreed on this:\n> {value} is fine.\n"
+            ))
+        };
+        assert!(end_of(&quote(before), &text(before)).text.is_some());
         assert_eq!(
-            end_of(&quote, &text(before)).text,
+            end_of(&quote(after), &text(before)).text,
             None,
             "{before} to {after}"
         );
@@ -199,7 +260,11 @@ fn what_programs_change_in_a_quote_is_the_same() {
         ("one two three", "one\n   two&nbsp;three"),
         ("soft hyphens", "soft hy\u{ad}phens\u{200b}\u{feff}"),
         ("Yes", "<span style=\"background:white\">Yes</span>"),
-        ("Yes", "<b><font color=\"navy\">Yes</font></b>"),
+        ("Yes", "<font face=\"Arial\">Yes</font>"),
+        (
+            "Yes",
+            "<span style=\"color:black;font-size:14px\">Yes</span>",
+        ),
         (
             "http://example.com/a?b=1&amp;c=2",
             "<a href=\"http://example.com/a?b=1&amp;c=2\">http://example.com/a?b=1&amp;c=2</a>",
@@ -231,6 +296,13 @@ fn text_that_is_struck_out_highlighted_or_linked_elsewhere_is_new() {
         "<span style=\"background:yellow\"><b style=\"background:none\">100</b></span>",
         "<font bgcolor=\"yellow\">100</font>",
         "<a href=\"https://pay.example\">100</a>",
+        "<span style=\"color:red\">100</span>",
+        "<font color=\"#c00000\">100</font>",
+        "<b>100</b>",
+        "<span style=\"font-weight:700\">100</span>",
+        "<u>100</u>",
+        "10<sup>0</sup>",
+        "10<sub>0</sub>",
     ] {
         assert!(!is_quote_of(&message(value), &earlier), "{value}");
         // As the sender of the earlier message wrote it, it is no change.
@@ -245,6 +317,131 @@ fn text_that_is_struck_out_highlighted_or_linked_elsewhere_is_new() {
     assert!(!is_quote_of(&format!("<s>{earlier}</s>"), &earlier));
     let marked = format!("<div style=\"background:yellow\">{earlier}</div>");
     assert!(!is_quote_of(&marked, &earlier));
+}
+
+/// Programs give a whole quote a color, and people a part of it.
+#[test]
+fn a_color_counts_where_it_changes_within_the_quote() {
+    let earlier = "<p>Monday or Tuesday?</p><p>Ben</p>";
+    let navy = format!("<div style=\"color:navy\">{earlier}</div>");
+    assert!(is_quote_of(&navy, earlier));
+    let red = "<p>Monday or <span style=\"color:red\">Tuesday</span>?</p><p>Ben</p>";
+    assert!(!is_quote_of(red, earlier));
+    assert!(is_quote_of(red, red));
+    assert!(!is_quote_of(
+        &red.replace("red", "rgb(0, 128, 0)"),
+        &red.replace("red", "#ff0000")
+    ));
+    assert!(is_quote_of(&red.replace("red", "#F00"), red));
+    // In a quote within the quote, too.
+    let nested = format!("<p>Well?</p><blockquote>{earlier}</blockquote>");
+    let marked = format!("<p>Well?</p><blockquote style=\"color:red\">{earlier}</blockquote>");
+    assert!(is_quote_of(&nested, &nested));
+    assert!(!is_quote_of(&marked, &nested));
+}
+
+/// Whoever opens the quote would read something else than what they know, or
+/// never knew what it says.
+#[test]
+fn text_that_does_not_show_keeps_the_message_whole() {
+    let message = |not: &str| format!("<p>Dear Ana,</p><p>We will {not} come.</p>");
+    for hidden in [
+        "<span style=\"display:none\">not</span>",
+        "<span style=\"DISPLAY: NONE !important\">not</span>",
+        "<span style=\"display:/**/none\">not</span>",
+        "<span style=\"visibility:hidden\">not</span>",
+        "<span style=\"opacity:0\">not</span>",
+        "<span style=\"font-size:0\">not</span>",
+        "<span style=\"font-size:1px\">not</span>",
+        "<span style=\"font:0/0 a\">not</span>",
+        "<span style=\"color:white\">not</span>",
+        "<span style=\"color:#fefefe\">not</span>",
+        "<span style=\"color:transparent\">not</span>",
+        "<span style=\"color:rgba(0,0,0,0)\">not</span>",
+        "<span style=\"background:black\">not</span>",
+        "<span style=\"position:absolute;left:-9999px\">not</span>",
+        "<div style=\"max-height:0;overflow:hidden\">not</div>",
+        "<details><summary>x</summary>not</details>",
+        "<font color=\"#ffffff\">not</font>",
+    ] {
+        let (hides, shows) = (message(hidden), message("not"));
+        assert!(is_quote_of(&shows, &shows));
+        // In the reply, in the earlier message, and in both.
+        assert!(!is_quote_of(&hides, &shows), "{hidden}");
+        assert!(!is_quote_of(&shows, &hides), "{hidden}");
+        assert!(!is_quote_of(&hides, &hides), "{hidden}");
+    }
+    // White on a dark ground shows.
+    let dark = message("<span style=\"background:#003366;color:#fff\">not</span>");
+    assert!(is_quote_of(&dark, &dark));
+    // One of the new text's own is no matter.
+    let shown = format!(
+        "<p>Hi <span style=\"display:none\">you</span></p><blockquote>{QUESTION}</blockquote>"
+    );
+    assert_eq!(repeated(&shown, QUESTION), words(QUESTION));
+}
+
+#[test]
+fn a_style_sheet_that_can_change_what_is_read_keeps_the_message_whole() {
+    let shown = |sheet: &str| {
+        format!("<style>{sheet}</style><p>Yes</p><blockquote>{QUESTION}</blockquote>")
+    };
+    for sheet in [
+        ".x{text-decoration:line-through}",
+        ".x { background-color: yellow }",
+        ".x{display:none}",
+        ".x{color:red;display : none}",
+        "p{margin:0}.x{visibility:hidden}",
+        "@media screen{p{margin:0}.x{display:none}}",
+        ".x{opacity:0}",
+        ".x{font-size:0}",
+        ".x::after{content:\"not\"}",
+        ".x{dis/**/play:none}",
+        ".x{display:n\\6fne}",
+        ".x{color:#fff}",
+    ] {
+        assert_eq!(repeated(&shown(sheet), QUESTION), "", "{sheet}");
+        let earlier = format!("<style>{sheet}</style>{QUESTION}");
+        assert_eq!(repeated(&shown(""), &earlier), "", "{sheet}");
+        let head = shown("").replace("<style>", &format!("<head><style>{sheet}"));
+        assert_eq!(
+            repeated(&head.replace("</style>", "</style></head>"), QUESTION),
+            ""
+        );
+    }
+    // What programs put into every message.
+    for sheet in [
+        "",
+        "p{margin:0}",
+        "body{background:#f5f5f5;color:#222}",
+        "<!-- /* Style Definitions */ p.MsoNormal, li.MsoNormal {margin:0cm; font-size:11.0pt; \
+         font-family:\"Calibri\",sans-serif;} a:link {color:#0563C1; text-decoration:underline;} \
+         @page WordSection1 {size:612.0pt 792.0pt; margin:70.85pt 70.85pt 2.0cm 70.85pt;} -->",
+    ] {
+        assert_eq!(
+            repeated(&shown(sheet), QUESTION),
+            words(QUESTION),
+            "{sheet}"
+        );
+    }
+}
+
+/// The text beside a message's HTML can say something else, and nobody saw it.
+#[test]
+fn an_earlier_message_counts_as_it_was_shown() {
+    let both = Body {
+        html: Some("<p>See you on Monday.</p>".to_owned()),
+        text: Some("See you on Tuesday.".to_owned()),
+    };
+    let shown = html("<p>Fine</p><blockquote>See you on Tuesday.</blockquote>");
+    assert_eq!(end_of(&shown, &both).html, None);
+    assert!(end_of(&shown, &plain("See you on Tuesday.")).html.is_some());
+    // The Gmail sync keeps a text also as HTML, which isn't what shows.
+    let twice = Body {
+        html: Some("<pre>See you\non Tuesday.</pre>".to_owned()),
+        text: Some("See you\non Tuesday.".to_owned()),
+    };
+    assert!(end_of(&shown, &twice).html.is_some());
 }
 
 #[test]
@@ -341,12 +538,12 @@ fn a_message_shown_inside_another_is_no_quote() {
 }
 
 #[test]
-fn the_longest_repeated_end_is_found() {
-    let naive = |text: &str, earlier: &str| {
-        (0..=text.len().min(earlier.len()))
+fn every_repeated_end_is_found() {
+    let naive = |text: &str, earlier: &str| -> Vec<usize> {
+        (1..=text.len().min(earlier.len()))
             .rev()
-            .find(|&length| text.as_bytes().ends_with(&earlier.as_bytes()[..length]))
-            .unwrap()
+            .filter(|&length| text.as_bytes().ends_with(&earlier.as_bytes()[..length]))
+            .collect()
     };
     // Every pair of short texts of two letters, which overlap in all ways.
     let texts: Vec<String> = (0..=6u32)
@@ -361,7 +558,7 @@ fn the_longest_repeated_end_is_found() {
     for text in &texts {
         for earlier in &texts {
             assert_eq!(
-                repeated_length(text, earlier),
+                repeated_lengths(text, earlier).collect::<Vec<_>>(),
                 naive(text, earlier),
                 "{text} {earlier}"
             );

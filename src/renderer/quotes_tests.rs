@@ -415,7 +415,7 @@ fn find_opens_what_is_folded() {
 #[test]
 fn a_button_in_a_part_that_does_not_show_is_none() {
     for (before, after) in [
-        ("<details><summary>More</summary>", "</details>"),
+        ("<details><summary>More</summary><div>", "</div></details>"),
         ("<div style=\"display:none\">", "</div>"),
         ("<div style=\"visibility:hidden\"><div>", "</div></div>"),
     ] {
@@ -423,7 +423,8 @@ fn a_button_in_a_part_that_does_not_show_is_none() {
         assert_eq!(is_open(&reply(&html)), None, "{before}");
     }
     let mut renderer = reply(&format!(
-        "<p>Tuesday!</p><details><summary>More</summary><blockquote>{EARLIER}</blockquote></details>"
+        "<p>Tuesday!</p><details><summary>More</summary><div>\
+         <blockquote>{EARLIER}</blockquote></div></details>"
     ));
     assert!(renderer.toggle_section(0));
     assert!(is_open(&renderer).is_some());

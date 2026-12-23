@@ -599,14 +599,14 @@ fn the_reply_to_line_stays_out_without_a_reply_to_to_read() {
     assert!(without.reply_to_people.is_empty());
 }
 
-/// Stores a message from Ben and what Ana sent back about it, and tells
-/// whether the reader folds the end of Ana's. Each is its HTML and its text.
-fn folds(
+/// Stores a message from Ben and what Ana sent back about it, and gives the
+/// row that opens Ana's. Each is its HTML and its text.
+fn reply_row(
     inbox: &Inbox,
     number: i64,
     subject: &str,
     [ben, ana]: [(Option<String>, Option<String>); 2],
-) -> bool {
+) -> MailMessage {
     let (first, second) = (100 + 2 * number, 101 + 2 * number);
     let sql = format!(
         "INSERT INTO threads (id,account_id,subject_norm,last_message_at,message_count,unread_count)
@@ -632,6 +632,17 @@ fn folds(
     row.id = i32::try_from(second).unwrap();
     row.thread_id = Some(first);
     row.message_id = Some(second);
+    row
+}
+
+/// Whether the reader folds the end of Ana's message.
+fn folds(
+    inbox: &Inbox,
+    number: i64,
+    subject: &str,
+    bodies: [(Option<String>, Option<String>); 2],
+) -> bool {
+    let row = reply_row(inbox, number, subject, bodies);
     // A busy machine takes longer than an opened message waits.
     let message = inbox
         .runtime
@@ -710,4 +721,67 @@ fn the_reader_finds_every_end_that_the_core_finds() {
         let quoted = format!("{:?}", bodies[0]);
         assert!(folds(&inbox, number as i64, "Re: Plan", bodies), "{quoted}");
     }
+}
+
+fn meeting() -> [(Option<String>, Option<String>); 2] {
+    let ben = "<p>Would Tuesday or Wednesday suit you?</p>".to_owned();
+    let ana = format!("<p>Tuesday!</p><blockquote>{ben}</blockquote>");
+    [(Some(ben), None), (Some(ana), None)]
+}
+
+fn opened(inbox: &Inbox, row: &MailMessage) -> MailMessage {
+    inbox
+        .runtime
+        .block_on(inbox.core.load_conversation(row, None))
+        .unwrap()
+        .messages
+        .remove(0)
+}
+
+fn wait_until_found(inbox: &Inbox, row: &MailMessage) {
+    for _ in 0..2_000 {
+        if inbox.core.repeated_ends.found(i64::from(row.id)).is_some() {
+            return;
+        }
+        inbox
+            .runtime
+            .block_on(async { tokio::time::sleep(Duration::from_millis(5)).await });
+    }
+    panic!("the search never found it");
+}
+
+/// On a slow device the search can take longer than a message waits for it.
+#[test]
+fn a_message_whose_search_was_late_folds_the_next_time_and_not_on_screen() {
+    let inbox = inbox();
+    let row = reply_row(&inbox, 0, "Re: Plan", meeting());
+    let turn = inbox.runtime.block_on(inbox.core.repeated_ends.turn.lock());
+    let first = opened(&inbox, &row);
+    assert!(first.repeated_end.html.is_none());
+    // The same message loads again meanwhile, and its search goes on.
+    assert!(opened(&inbox, &row).repeated_end.html.is_none());
+    drop(turn);
+    wait_until_found(&inbox, &row);
+    let second = opened(&inbox, &row);
+    assert!(second.repeated_end.html.is_some());
+
+    // Loaded again while it shows, it stays as it is.
+    let mut kept = kept_messages::KeptMessages::default();
+    kept.open.open(row.id, true);
+    let mut loaded = [second];
+    kept_messages::keep_bodies(&kept, std::slice::from_ref(&first), &mut loaded);
+    assert!(loaded[0].repeated_end.html.is_none());
+}
+
+#[test]
+fn the_search_for_a_message_ends_when_another_one_opens() {
+    let inbox = inbox();
+    let left = reply_row(&inbox, 0, "Re: Plan", meeting());
+    let next = reply_row(&inbox, 1, "Re: Plan", meeting());
+    let turn = inbox.runtime.block_on(inbox.core.repeated_ends.turn.lock());
+    opened(&inbox, &left);
+    opened(&inbox, &next);
+    drop(turn);
+    wait_until_found(&inbox, &next);
+    assert!(inbox.core.repeated_ends.found(i64::from(left.id)).is_none());
 }

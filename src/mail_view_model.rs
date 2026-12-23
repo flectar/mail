@@ -782,10 +782,17 @@ pub(super) fn render_current(
         if let Some(id) = selected_id
             && state.restore_thread_message.is_none()
             && let Some(row) = state.messages.iter().find(|row| row.id == id).cloned()
-            && let Some(conversation) = crate::body_prefetch::take(&row)
+            && let Some(mut conversation) = crate::body_prefetch::take(&row)
             && !conversation.messages.is_empty()
             && !(new_list && mail_work::opens_long(&conversation))
         {
+            // What it repeats can have been found after it was read.
+            if let Some(core) = &state.core
+                && let Some(message) = conversation.messages.last_mut()
+                && let Some(end) = core.repeated_ends.found(i64::from(message.id))
+            {
+                message.repeated_end = end;
+            }
             let any_body_pending =
                 conversation.messages.iter().any(|message| message.body_pending);
             state.conversation_selected_index = conversation.messages.len() - 1;

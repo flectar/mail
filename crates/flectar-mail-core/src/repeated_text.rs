@@ -4,16 +4,18 @@
 //!
 //! Marks in the HTML can't tell it alone: mail programs give a forwarded
 //! message the same ones, people write between the lines of a quote, and a
-//! sender can put them around anything. So the end has to be marked as a
-//! quote, and to repeat, from its first word and without a gap, a message
-//! that is stored on this device. Whatever a person can change in a quote is
-//! compared, and in doubt the end is no repeated one.
+//! sender can put them around anything. So the end has to be one whole quote,
+//! from its first word on, and to repeat without a gap a message that is
+//! stored on this device, from that one's first word to the end of a line of
+//! it. How the text is marked is compared too, and in doubt the end is no
+//! repeated one.
 
 use crate::Core;
 use crate::db::repo;
 use crate::db::repo::sender_identities::OwnAddresses;
 use crate::error::Result;
-use crate::mime::is_forward_subject;
+use crate::mime::flowed::quote_marks;
+use crate::mime::{is_forward_subject, own_html};
 use crate::models::{Address, MessageDetail};
 use crate::translate::document::{Element, Node, parse};
 use rusqlite::{Connection, OptionalExtension, params};
@@ -33,9 +35,6 @@ const EARLIER_BODIES: usize = 10;
 const MOST_BYTES: usize = 512 * 1024;
 /// No further body is compared after this long.
 const LONGEST_SEARCH: Duration = Duration::from_millis(100);
-/// A repeated end this long, in bytes, is the quote of that message, so older
-/// ones needn't be read.
-const CLEARLY_REPEATED: usize = 64;
 
 /// Stands for a picture among the characters of a message, and these two
 /// around how the text after them is marked.
@@ -43,16 +42,25 @@ const PICTURE: char = '\u{fffc}';
 const MARKS: char = '\u{e000}';
 const MARKS_END: char = '\u{e001}';
 
-/// What tells a piece of text from the same words elsewhere: struck out,
-/// inserted or highlighted text, its background, and where it links.
+/// What tells a piece of text from the same words elsewhere.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 struct Marks {
     struck: bool,
     inserted: bool,
     highlighted: bool,
+    bold: bool,
+    underlined: bool,
+    /// Above the line, or below it.
+    raised: Option<bool>,
+    /// None for the usual black.
+    color: Option<Rgb>,
     background: Option<Arc<str>>,
     link: Option<Arc<str>>,
+    /// It may not show, or not as it is written.
+    hidden: bool,
 }
+
+type Rgb = [u8; 3];
 
 /// An element that [`ComparedText::open`] opened, to close it with.
 pub struct Opened {
@@ -61,15 +69,14 @@ pub struct Opened {
     quote: bool,
     header: bool,
     forward: Option<usize>,
-    cell: bool,
 }
 
 /// The text of a message in the form in which a message and its quote are the
 /// same. White space is left out, but for a space between two digits, as mail
-/// programs set lines anew, and so are characters nobody sees and the quote
-/// marks at the start of a line. Typographic quotation marks, dashes and
+/// programs set lines anew, and so are characters nobody sees. Typographic quotation marks, dashes and
 /// ellipses are read as the plain ones some programs turn them into. All else
-/// is kept: cells, pictures and how text is marked, too.
+/// is kept: cells, pictures and how text is marked, too. Programs give a whole
+/// quote a color of its own, so a color counts where it changes within one.
 ///
 /// The core reads stored HTML into it and the reader its document, element by
 /// element, so that both find the same place.
@@ -81,18 +88,31 @@ pub struct ComparedText {
     /// it begins.
     written: Marks,
     stretches: Vec<(usize, Marks)>,
+    /// The color that the quote, or the message, began with.
+    base: Rgb,
+    marks_changed: bool,
     last: Option<char>,
     line_start: bool,
     space: bool,
     cells: usize,
-    cell_depth: usize,
     quotes: usize,
+    /// A quote opened, and has no text yet.
+    quote_opened: bool,
+    /// Where the first line of the quote begins, while it is read.
+    first_line: Option<usize>,
+    /// Where quotes begin, and where lines end.
+    quote_starts: Vec<usize>,
+    line_ends: Vec<usize>,
     /// A header that some programs put before what they quote was read.
     after_header: bool,
     /// Where the last character that no quote holds ends.
     unquoted_end: usize,
     /// Where each forward's own element begins and ends.
     forwards: Vec<(usize, usize)>,
+    /// The first and the last character that may not show.
+    hidden: Option<(usize, usize)>,
+    /// A style sheet may change what the text says.
+    restyled: bool,
 }
 
 impl ComparedText {
@@ -109,8 +129,7 @@ impl ComparedText {
                 self.space = true;
                 continue;
             }
-            let quote_mark = c == '>' && self.line_start && self.cell_depth == 0;
-            if !quote_mark && !invisible(c) {
+            if !invisible(c) {
                 let at = self.push(c);
                 first.get_or_insert(at);
             }
@@ -119,6 +138,16 @@ impl ComparedText {
     }
 
     fn push(&mut self, c: char) -> usize {
+        let mut begins = std::mem::take(&mut self.quote_opened);
+        let opened = begins;
+        if self.line_start {
+            if self.last.is_some() {
+                self.line_ends.push(self.text.len());
+            }
+            if let Some(first) = self.first_line.take() {
+                begins |= is_attribution(&self.text[first..]);
+            }
+        }
         if let Some(last) = self.last {
             if self.cells > 0 {
                 self.text.extend(std::iter::repeat_n('\t', self.cells));
@@ -126,14 +155,18 @@ impl ComparedText {
                 self.text.push(' ');
             }
         }
-        if self.last.is_none() || self.marks != self.written {
-            if self.last.is_some() {
-                self.text.push(MARKS);
-                self.text.push_str(&self.marks.words());
-                self.text.push(MARKS_END);
-            }
-            self.written = self.marks.clone();
-            self.stretches.push((self.text.len(), self.marks.clone()));
+        if begins || self.marks_changed || self.last.is_none() {
+            self.mark(begins);
+        }
+        let at = self.text.len();
+        if begins {
+            self.quote_starts.push(at);
+        }
+        if opened {
+            self.first_line = Some(at);
+        }
+        if self.written.hidden {
+            self.hidden = Some((self.hidden.map_or(at, |(first, _)| first), at));
         }
         let at = self.text.len();
         match c {
@@ -152,6 +185,33 @@ impl ComparedText {
             self.unquoted_end = self.text.len();
         }
         at
+    }
+
+    /// Writes how the next character is marked, if that changes there.
+    fn mark(&mut self, begins: bool) {
+        let color = self.marks.color.unwrap_or_default();
+        let recolored = (begins || self.last.is_none()) && color != self.base;
+        if recolored {
+            self.base = color;
+        }
+        let marks = Marks {
+            color: (color != self.base).then_some(color),
+            hidden: self.marks.hidden || self.marks.are_unreadable(),
+            ..self.marks.clone()
+        };
+        if self.last.is_none() || recolored || marks != self.written {
+            if self.last.is_some() {
+                self.text.push(MARKS);
+                if recolored {
+                    self.text.push_str(&format!("{color:?}"));
+                }
+                self.text.push_str(&marks.words());
+                self.text.push(MARKS_END);
+            }
+            self.stretches.push((self.text.len(), marks.clone()));
+            self.written = marks;
+        }
+        self.marks_changed = false;
     }
 
     /// An element begins. `attribute` gives its attributes, and `content` the
@@ -190,21 +250,27 @@ impl ComparedText {
                 || (top_border(style) && content().matches([':', '：']).count() >= 3),
             forward: has_class(&["flectar-forward", "moz-forward-container"])
                 .then_some(self.text.len()),
-            cell: matches!(name, "td" | "th"),
         };
         if opened.line {
             self.line_start = true;
             self.space = true;
         }
-        if opened.cell {
-            self.cells += 1;
-            self.cell_depth += 1;
-        }
+        self.cells += usize::from(matches!(name, "td" | "th"));
         self.quotes += usize::from(opened.quote);
+        self.quote_opened |= opened.quote;
         match name {
             "s" | "strike" | "del" => self.marks.struck = true,
             "ins" => self.marks.inserted = true,
             "mark" => self.marks.highlighted = true,
+            "b" | "strong" | "th" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" => {
+                self.marks.bold = true;
+            }
+            "u" => self.marks.underlined = true,
+            "sup" => self.marks.raised = Some(true),
+            "sub" => self.marks.raised = Some(false),
+            // A closed section, and text turned around.
+            "details" => self.marks.hidden |= attribute("open").is_none(),
+            "bdo" => self.marks.hidden = true,
             "a" => {
                 if let Some(address) = attribute("href") {
                     self.marks.link = link(address, &content());
@@ -212,43 +278,39 @@ impl ComparedText {
             }
             _ => {}
         }
-        // The page's own background marks nothing in it.
-        if !matches!(name, "html" | "body") {
-            for (property, value) in style
-                .split(';')
-                .filter_map(|declaration| declaration.split_once(':'))
-            {
-                match property.trim().to_ascii_lowercase().as_str() {
-                    "text-decoration" | "text-decoration-line" => {
-                        self.marks.struck |= value.to_ascii_lowercase().contains("line-through");
-                    }
-                    "background" | "background-color" | "background-image" => {
-                        if let Some(background) = background(value) {
-                            self.marks.background = background;
-                        }
-                    }
-                    _ => {}
-                }
-            }
+        self.marks.hidden |= attribute("hidden").is_some();
+        self.marks.style(style, matches!(name, "html" | "body"));
+        if let Some(color) = attribute("color") {
+            self.marks.color(color);
+        }
+        if name != "body" {
             for name in ["bgcolor", "background"] {
                 if let Some(background) = attribute(name).and_then(background) {
                     self.marks.background = background;
                 }
             }
         }
+        self.marks_changed |= self.marks != opened.marks;
         let picture = is_picture(name).then(|| self.push(PICTURE));
         (opened, picture)
     }
 
     pub fn close(&mut self, opened: Opened) {
+        self.marks_changed |= self.marks != opened.marks;
         self.marks = opened.marks;
         if opened.line {
             self.line_start = true;
             self.space = true;
         }
-        self.cell_depth -= usize::from(opened.cell);
-        self.quotes -= usize::from(opened.quote);
-        self.after_header |= opened.header;
+        if opened.quote {
+            self.quotes -= 1;
+            self.quote_opened = false;
+            self.first_line = None;
+        }
+        if opened.header {
+            self.after_header = true;
+            self.quote_opened = true;
+        }
         if let Some(start) = opened.forward {
             self.forwards.push((start, self.text.len()));
         }
@@ -256,18 +318,32 @@ impl ComparedText {
 
     /// Of a body's HTML, up to the messages shown inside it.
     fn of_html(html: &str) -> Option<Self> {
-        let mut text = Self::default();
-        text.collect(&parse(html)?);
+        let tree = parse(html)?;
+        let mut text = Self {
+            restyled: is_restyled(&tree),
+            ..Self::default()
+        };
+        text.collect(&tree);
         Some(text)
     }
 
-    /// Of a plain text body, whose quoted lines begin with ">".
+    /// Of a plain text body, whose quoted lines begin with ">". Its lines can
+    /// be broken anywhere, so only an empty one, or one of another depth, ends
+    /// the one before.
     fn of_text(text: &str) -> Self {
         let mut compared = Self::default();
         for line in text.lines() {
-            compared.line_start = true;
+            let (depth, line) = quote_marks(line);
+            let blank = line.trim().is_empty();
+            compared.line_start |= blank || depth != compared.quotes;
             compared.space = true;
-            compared.quotes = usize::from(line.trim_start().starts_with('>'));
+            if blank && depth == 0 {
+                continue;
+            }
+            if depth != compared.quotes {
+                compared.quote_opened = depth > compared.quotes;
+                compared.quotes = depth;
+            }
             compared.push_text(line);
         }
         compared
@@ -305,12 +381,17 @@ impl ComparedText {
         self.stretches[..next].last().map(|(_, marks)| marks)
     }
 
-    /// Whether the text from `start` on may be the quote of a message that
-    /// begins with `marks`: it is marked as a quote, not as a forward, and
-    /// holds no picture, whose content isn't compared.
-    fn quotes_from(&self, start: usize, marks: Option<&Marks>) -> bool {
-        start >= self.unquoted_end
-            && self.marks_at(start) == marks
+    /// Whether the text from `start` on is one quote of the first `length`
+    /// bytes of `earlier`, which begin with the same marks. Neither may hold
+    /// text that doesn't show, a forward isn't a quote, and what a picture
+    /// shows isn't compared.
+    fn quotes_from(&self, start: usize, earlier: &Self, length: usize) -> bool {
+        self.quote_starts.binary_search(&start).is_ok()
+            && start >= self.unquoted_end
+            && (length == earlier.text.len() || earlier.line_ends.binary_search(&length).is_ok())
+            && self.marks_at(start) == earlier.marks_at(0)
+            && self.hidden.is_none_or(|(_, last)| last < start)
+            && earlier.hidden.is_none_or(|(first, _)| first >= length)
             && !self.text[start..].contains(PICTURE)
             && !self
                 .forwards
@@ -322,15 +403,197 @@ impl ComparedText {
 
 impl Marks {
     fn words(&self) -> String {
-        format!(
-            "{}{}{}{} {}",
-            if self.struck { "s" } else { "" },
-            if self.inserted { "i" } else { "" },
-            if self.highlighted { "h" } else { "" },
-            self.background.as_deref().unwrap_or_default(),
-            self.link.as_deref().unwrap_or_default(),
-        )
+        let mut words = String::new();
+        for (is, word) in [
+            (self.struck, 's'),
+            (self.inserted, 'i'),
+            (self.highlighted, 'h'),
+            (self.bold, 'b'),
+            (self.underlined, 'u'),
+            (self.raised == Some(true), '^'),
+            (self.raised == Some(false), '_'),
+        ] {
+            if is {
+                words.push(word);
+            }
+        }
+        if let Some(color) = self.color {
+            words.push_str(&format!("{color:?}"));
+        }
+        words.push_str(self.background.as_deref().unwrap_or_default());
+        words.push(' ');
+        words.push_str(self.link.as_deref().unwrap_or_default());
+        words
     }
+
+    /// What an element's `style` sets. The background of the whole page marks
+    /// nothing in it.
+    fn style(&mut self, style: &str, page: bool) {
+        // Ways to write a property that this doesn't read.
+        self.hidden |= ["/*", "\\", "var("].iter().any(|sign| style.contains(sign));
+        for (property, value) in declarations(style) {
+            self.hidden |= hides(&property, &value);
+            match property.as_str() {
+                "text-decoration" | "text-decoration-line" => {
+                    self.struck |= value.contains("line-through");
+                    self.underlined |= value.contains("underline");
+                }
+                "font-weight" => {
+                    self.bold = value.starts_with("bold")
+                        || value.parse::<f32>().is_ok_and(|weight| weight >= 600.0);
+                }
+                "font" => self.bold = value.contains("bold"),
+                "vertical-align" => match value.as_str() {
+                    "super" => self.raised = Some(true),
+                    "sub" => self.raised = Some(false),
+                    _ => {}
+                },
+                "color" => self.color(&value),
+                "background" | "background-color" | "background-image" if !page => {
+                    if let Some(background) = background(&value) {
+                        self.background = background;
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn color(&mut self, value: &str) {
+        match color(value) {
+            Color::Same => {}
+            Color::Is(color) => self.color = Some(color),
+            Color::Unknown => self.hidden = true,
+        }
+    }
+
+    /// Whether the text has nearly the color of what is behind it.
+    fn are_unreadable(&self) -> bool {
+        let behind = match self.background.as_deref() {
+            None => [255; 3],
+            Some(background) => {
+                let known = background.split(' ').find_map(|word| match color(word) {
+                    Color::Is(color) => Some(color),
+                    _ => None,
+                });
+                match known {
+                    Some(color) => color,
+                    None => return self.color.is_some(),
+                }
+            }
+        };
+        near(self.color.unwrap_or_default(), behind)
+    }
+}
+
+fn near(one: Rgb, other: Rgb) -> bool {
+    let apart: u16 = one
+        .iter()
+        .zip(other)
+        .map(|(&one, other)| u16::from(one.abs_diff(other)))
+        .sum();
+    apart < 90
+}
+
+/// The declarations of a style, in lower case.
+fn declarations(style: &str) -> impl Iterator<Item = (String, String)> {
+    style.split(';').filter_map(|declaration| {
+        let (property, value) = declaration.split_once(':')?;
+        let value = value.to_ascii_lowercase().replace("!important", "");
+        Some((
+            property.trim().to_ascii_lowercase(),
+            value.trim().to_owned(),
+        ))
+    })
+}
+
+/// Whether a declaration can keep text from being seen, or turn it around.
+fn hides(property: &str, value: &str) -> bool {
+    let sizes = || {
+        value
+            .split([' ', '/', ','])
+            .filter_map(|word| {
+                let unit = word.find(|c: char| c.is_ascii_alphabetic() || c == '%');
+                let (number, unit) = word.split_at(unit.unwrap_or(word.len()));
+                number.parse::<f32>().ok().map(|number| (number, unit))
+            })
+            .collect::<Vec<_>>()
+    };
+    let is_zero = || sizes().iter().any(|&(size, _)| size == 0.0);
+    let is_tiny = || {
+        sizes().iter().any(|&(size, unit)| match unit {
+            "px" | "pt" => size < 5.0,
+            "em" | "rem" => size < 0.4,
+            "%" => size < 40.0,
+            _ => size == 0.0,
+        })
+    };
+    match property {
+        "display" => value.contains("none"),
+        "visibility" => value != "visible",
+        "opacity" => sizes()
+            .first()
+            .is_none_or(|&(opacity, unit)| opacity < if unit == "%" { 50.0 } else { 0.5 }),
+        "font-size" | "font" => value.contains('(') || is_tiny(),
+        "height" | "max-height" | "max-width" => is_zero(),
+        "line-height" => value.starts_with('0') && is_zero(),
+        "position" => matches!(value, "absolute" | "fixed"),
+        "text-indent" | "margin" | "margin-left" | "margin-top" | "left" | "top" => {
+            sizes().iter().any(|&(size, _)| size <= -100.0)
+        }
+        "clip" | "clip-path" | "transform" | "filter" | "mask" => !matches!(value, "none" | "auto"),
+        "unicode-bidi" => value.contains("override"),
+        "content" => !matches!(value, "none" | "normal"),
+        "-webkit-text-fill-color" => true,
+        _ => false,
+    }
+}
+
+/// Whether a style sheet in an element [`restyles`] text.
+fn is_restyled(element: &Element) -> bool {
+    if element.name == "style" {
+        return restyles(&content(element));
+    }
+    element.children.iter().any(|child| match child {
+        Node::Element(inner) => is_restyled(inner),
+        Node::Text(_) => false,
+    })
+}
+
+/// Whether a style sheet may hide, strike out or highlight some of the text.
+/// Which text its rules are for isn't looked at.
+fn restyles(sheet: &str) -> bool {
+    let mut css = String::with_capacity(sheet.len());
+    let mut rest = sheet;
+    while let Some((before, comment)) = rest.split_once("/*") {
+        css.push_str(before);
+        rest = comment.split_once("*/").map_or("", |(_, after)| after);
+    }
+    css.push_str(rest);
+    css.split('}').any(|rule| {
+        let Some((selector, style)) = rule.rsplit_once('{') else {
+            return false;
+        };
+        let selector = selector.rsplit(['{', ';']).next().unwrap_or_default();
+        let page = selector
+            .trim_start()
+            .trim_start_matches("<!--")
+            .split(',')
+            .all(|name| matches!(name.trim().to_ascii_lowercase().as_str(), "html" | "body"));
+        let mut marks = Marks::default();
+        marks.style(style, page);
+        marks.hidden || marks.struck || marks.background.is_some() || marks.are_unreadable()
+    })
+}
+
+/// The line that programs write above a quote, with the date and the name or
+/// address of whom they quote.
+fn is_attribution(line: &str) -> bool {
+    let numbers = line
+        .split(|c: char| !c.is_numeric())
+        .filter(|number| !number.is_empty())
+        .count();
+    line.len() < 400 && line.ends_with([':', '：']) && (numbers >= 3 || line.contains('@'))
 }
 
 /// Characters that nobody sees or types: the soft hyphen, zero-width ones,
@@ -464,6 +727,69 @@ fn background(value: &str) -> Option<Option<Arc<str>>> {
     }
 }
 
+enum Color {
+    /// That of the text around.
+    Same,
+    Is(Rgb),
+    Unknown,
+}
+
+fn color(value: &str) -> Color {
+    let value = value.trim().to_ascii_lowercase();
+    let hex = |digits: &str| -> Option<Rgb> {
+        let digits: Vec<u8> = digits
+            .chars()
+            .map(|c| c.to_digit(16).map(|digit| digit as u8))
+            .collect::<Option<_>>()?;
+        match digits[..] {
+            [r, g, b] => Some([r * 17, g * 17, b * 17]),
+            [r, s, g, h, b, c] => Some([r * 16 + s, g * 16 + h, b * 16 + c]),
+            _ => None,
+        }
+    };
+    let parts = |parts: &str| -> Option<Rgb> {
+        let parts = parts.strip_suffix(')')?;
+        let parts: Vec<f32> = parts
+            .split([',', ' ', '/'])
+            .filter(|part| !part.is_empty())
+            .map(|part| part.parse().ok())
+            .collect::<Option<_>>()?;
+        match parts[..] {
+            [r, g, b] => Some([r as u8, g as u8, b as u8]),
+            [r, g, b, opacity] if opacity >= 0.5 => Some([r as u8, g as u8, b as u8]),
+            _ => None,
+        }
+    };
+    let known = match value.as_str() {
+        "inherit" | "currentcolor" | "unset" => return Color::Same,
+        "black" | "windowtext" | "initial" => Some([0, 0, 0]),
+        "white" => Some([255, 255, 255]),
+        "gray" | "grey" => Some([128, 128, 128]),
+        "silver" => Some([192, 192, 192]),
+        "red" => Some([255, 0, 0]),
+        "maroon" | "darkred" => Some([128, 0, 0]),
+        "orange" => Some([255, 165, 0]),
+        "yellow" => Some([255, 255, 0]),
+        "olive" => Some([128, 128, 0]),
+        "green" => Some([0, 128, 0]),
+        "lime" => Some([0, 255, 0]),
+        "teal" => Some([0, 128, 128]),
+        "aqua" | "cyan" => Some([0, 255, 255]),
+        "blue" => Some([0, 0, 255]),
+        "navy" | "darkblue" => Some([0, 0, 128]),
+        "purple" => Some([128, 0, 128]),
+        "fuchsia" | "magenta" => Some([255, 0, 255]),
+        value => match value.strip_prefix('#') {
+            Some(digits) => hex(digits),
+            None => value
+                .strip_prefix("rgb(")
+                .or_else(|| value.strip_prefix("rgba("))
+                .and_then(parts),
+        },
+    };
+    known.map_or(Color::Unknown, Color::Is)
+}
+
 /// Where a link leads, unless its own text says so, as when a program makes
 /// links of the addresses in a text.
 fn link(address: &str, text: &str) -> Option<Arc<str>> {
@@ -506,9 +832,10 @@ fn names_forward(before: &str) -> bool {
     near.contains("----------") || near.to_lowercase().contains("forwardedmessage")
 }
 
-/// The length of the longest end of `text` that `earlier` starts with, in
-/// time linear in both (the prefix function of Knuth, Morris and Pratt).
-fn repeated_length(text: &str, earlier: &str) -> usize {
+/// The lengths of the ends of `text` that `earlier` starts with, the longest
+/// first, in time linear in both (the prefix function of Knuth, Morris and
+/// Pratt).
+fn repeated_lengths(text: &str, earlier: &str) -> impl Iterator<Item = usize> + use<> {
     let longest = text.len().min(earlier.len());
     let (text, start) = (
         &text.as_bytes()[text.len() - longest..],
@@ -530,7 +857,10 @@ fn repeated_length(text: &str, earlier: &str) -> usize {
         }
         matched += usize::from(longest > 0 && byte == start[matched]);
     }
-    matched
+    std::iter::successors(Some(matched), move |&length| {
+        length.checked_sub(1).map(|last| back[last] as usize)
+    })
+    .take_while(|&length| length > 0)
 }
 
 /// How a message ends where it repeats an earlier one, as
@@ -548,35 +878,35 @@ struct Body {
     html: Option<String>,
 }
 
-/// One version of the message, and the longest end of it that repeats an
-/// earlier message so far.
+impl Body {
+    fn own_html(&self) -> Option<&str> {
+        own_html(self.html.as_deref(), self.text.as_deref())
+    }
+}
+
+/// One version of the message, and where the quote of an earlier message that
+/// ends it begins.
 struct Version {
     text: ComparedText,
-    longest: usize,
-    found: bool,
+    start: Option<usize>,
 }
 
 impl Version {
     fn new(text: ComparedText) -> Self {
-        Self {
-            text,
-            longest: 0,
-            found: false,
-        }
+        Self { text, start: None }
     }
 
     fn compare(&mut self, earlier: &ComparedText) {
-        let length = repeated_length(&self.text.text, &earlier.text);
-        let start = self.text.text.len() - length;
-        if length > self.longest && self.text.quotes_from(start, earlier.marks_at(0)) {
-            self.longest = length;
-            self.found |= length >= CLEARLY_REPEATED || length == earlier.text.len();
+        if self.start.is_none() && !self.text.restyled && !earlier.restyled {
+            let len = self.text.text.len();
+            self.start = repeated_lengths(&self.text.text, &earlier.text)
+                .find(|&length| self.text.quotes_from(len - length, earlier, length))
+                .map(|length| len - length);
         }
     }
 
     fn end(&self) -> Option<Arc<str>> {
-        let start = self.text.text.len() - self.longest;
-        (self.longest > 0).then(|| Arc::from(&self.text.text[start..]))
+        self.start.map(|start| Arc::from(&self.text.text[start..]))
     }
 }
 
@@ -590,8 +920,7 @@ impl Shown {
     fn new(body: &Body) -> Self {
         Self {
             html: body
-                .html
-                .as_deref()
+                .own_html()
                 .and_then(ComparedText::of_html)
                 .map(Version::new),
             text: body
@@ -602,13 +931,14 @@ impl Shown {
     }
 
     fn compare(&mut self, earlier: &Body) {
-        let versions = [
-            earlier.html.as_deref().and_then(ComparedText::of_html),
-            earlier.text.as_deref().map(ComparedText::of_text),
-        ];
-        for version in versions.iter().flatten() {
+        // As the reader shows it.
+        let earlier = match (earlier.own_html(), &earlier.text) {
+            (Some(html), _) => ComparedText::of_html(html),
+            (None, text) => text.as_deref().map(ComparedText::of_text),
+        };
+        if let Some(earlier) = earlier {
             for own in [&mut self.html, &mut self.text].into_iter().flatten() {
-                own.compare(version);
+                own.compare(&earlier);
             }
         }
     }
@@ -618,7 +948,7 @@ impl Shown {
         self.html
             .as_ref()
             .or(self.text.as_ref())
-            .is_none_or(|version| version.found)
+            .is_none_or(|version| version.start.is_some())
     }
 
     fn end(&self) -> RepeatedEnd {
@@ -785,10 +1115,14 @@ impl ReplyBody {
                 .filter(|body| body.len() <= MOST_BYTES)
                 .cloned()
         };
+        let body = Body {
+            text: within(&message.text_body),
+            html: within(&message.html_body),
+        };
         let quotes = !message.is_draft
             && message.body_state == "cached"
             && !is_forward_subject(&message.subject)
-            && may_quote(message.text_body.as_deref(), message.html_body.as_deref());
+            && may_quote(body.text.as_deref(), body.html.as_deref());
         quotes.then(|| Self {
             thread_id: message.thread_id,
             date: message.date,
@@ -798,10 +1132,7 @@ impl ReplyBody {
                 .chain(&message.cc)
                 .map(|address| lower(&address.email))
                 .collect(),
-            body: Body {
-                text: within(&message.text_body),
-                html: within(&message.html_body),
-            },
+            body,
         })
     }
 }
@@ -830,8 +1161,8 @@ impl Core {
         let Ok(mut shown) = tokio::task::spawn_blocking(move || Shown::new(&body)).await else {
             return RepeatedEnd::default();
         };
-        for id in earlier {
-            if started.elapsed() > LONGEST_SEARCH {
+        for (compared, id) in earlier.into_iter().enumerate() {
+            if compared > 0 && started.elapsed() > LONGEST_SEARCH {
                 break;
             }
             let Ok(Some(earlier)) = self.db.read(move |conn| stored_body(conn, id)).await else {

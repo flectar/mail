@@ -1,7 +1,8 @@
 use crate::favicon::domain_from_address;
 use crate::mail_scope::{LabelKind, Scope, StandardMailbox};
 use crate::recipient_field::{parse_address, recipient_entries};
-use flectar_mail_core::repeated_text::{RepeatedEnd, ReplyBody};
+pub(crate) use flectar_mail_core::mime::own_html;
+use flectar_mail_core::repeated_text::RepeatedEnd;
 use flectar_mail_core::{
     Core, DraftHold, ReminderChoice,
     config::Paths,
@@ -634,6 +635,7 @@ pub struct CoreMailSource {
     grouping: Arc<std::sync::Mutex<MailGrouping>>,
     /// The lists shown oldest first; every other list is newest first.
     oldest_first: Arc<std::sync::Mutex<std::collections::HashSet<Scope>>>,
+    pub(crate) repeated_ends: Arc<crate::repeated_ends::RepeatedEnds>,
 }
 
 /// Accounts changed outside the window, such as on another device through
@@ -849,6 +851,7 @@ impl CoreMailSource {
             profile_accounts: Arc::default(),
             grouping: Arc::default(),
             oldest_first: Arc::new(std::sync::Mutex::new(oldest_first)),
+            repeated_ends: Arc::default(),
         })
     }
 
@@ -1737,15 +1740,21 @@ impl CoreMailSource {
     ) -> Result<Option<MailConversation>, String> {
         // A row of a list without conversations opens only its message.
         if let Some(message_id) = row.message_id {
+            if !stored_only {
+                self.repeated_ends.open(message_id);
+            }
             let Some(message) = self.reader_body(message_id, stored_only).await? else {
                 return Ok(None);
             };
-            let search = self.search_repeated_end(&message);
+            let search = self.repeated_ends.search(&self.core, &message);
             let reply_to_line = self.reply_to_line(&message).await;
             let mut message = detail_to_conversation_message(row, &message, true)
                 .ok_or_else(|| "message id is out of range".to_owned())?;
             message.invitation = self.invitation_card(message_id).await;
-            message.repeated_end = found_end(search, repeated_end_wait).await;
+            message.repeated_end = self
+                .repeated_ends
+                .result(message_id, search, repeated_end_wait, !stored_only)
+                .await;
             message.reply_to_line = reply_to_line;
             let summary = self
                 .core
@@ -1774,10 +1783,13 @@ impl CoreMailSource {
             .filter(|id| thread.messages.iter().any(|message| message.id == *id))
             .or_else(|| thread.messages.last().map(|message| message.id))
             .ok_or_else(|| "thread has no messages".to_owned())?;
+        if !stored_only {
+            self.repeated_ends.open(selected_message_id);
+        }
         let Some(selected) = self.reader_body(selected_message_id, stored_only).await? else {
             return Ok(None);
         };
-        let search = self.search_repeated_end(&selected);
+        let search = self.repeated_ends.search(&self.core, &selected);
         let reply_to_line = self.reply_to_line(&selected).await;
         if let Some(message) = thread
             .messages
@@ -1807,7 +1819,10 @@ impl CoreMailSource {
         // The open message's card comes with its body, so the message
         // doesn't move down when the card arrives.
         let card = self.invitation_card(selected_message_id).await;
-        let repeated_end = found_end(search, repeated_end_wait).await;
+        let repeated_end = self
+            .repeated_ends
+            .result(selected_message_id, search, repeated_end_wait, !stored_only)
+            .await;
         if let Some(message) = messages
             .iter_mut()
             .find(|message| i64::from(message.id) == selected_message_id)
@@ -1845,17 +1860,6 @@ impl CoreMailSource {
                 .unwrap_or_default();
         }
         Ok(Some(message))
-    }
-
-    /// Starts to look for the earlier message that the end of `message`
-    /// repeats, beside what else loads with it.
-    fn search_repeated_end(
-        &self,
-        message: &MessageDetail,
-    ) -> Option<tokio::task::JoinHandle<RepeatedEnd>> {
-        let reply = ReplyBody::of(message)?;
-        let core = self.core.clone();
-        Some(tokio::spawn(async move { core.repeated_end(reply).await }))
     }
 
     /// Where Reply would send an answer to `message`, when the reader says
@@ -5524,22 +5528,6 @@ fn display_thread_subject(subject: &str) -> String {
     }
 }
 
-/// What the search for a message's repeated end found. The message shows
-/// whole if that takes longer than `wait`, and never folds later while it is
-/// read.
-async fn found_end(
-    search: Option<tokio::task::JoinHandle<RepeatedEnd>>,
-    wait: Duration,
-) -> RepeatedEnd {
-    let Some(search) = search else {
-        return RepeatedEnd::default();
-    };
-    match tokio::time::timeout(wait, search).await {
-        Ok(Ok(end)) => end,
-        _ => RepeatedEnd::default(),
-    }
-}
-
 fn detail_to_message(row: &MailMessage, message: &MessageDetail, body_loaded: bool) -> MailMessage {
     let sender = message
         .from
@@ -5681,14 +5669,6 @@ fn detail_to_conversation_message(
     Some(projected)
 }
 
-/// The HTML a message has of its own: not empty, and not its text in a `<pre>`,
-/// which is how the Gmail sync stores a message that has only text, so that it
-/// shows as plain-text mail from other accounts does.
-pub(crate) fn own_html<'a>(html: Option<&'a str>, text: Option<&str>) -> Option<&'a str> {
-    html.filter(|value| !value.trim().is_empty())
-        .filter(|value| !text.is_some_and(|text| is_text_in_pre(value, text)))
-}
-
 fn readable_message_html(html: Option<&str>, text: Option<&str>, snippet: &str) -> String {
     own_html(html, text)
         .map(str::to_owned)
@@ -5700,21 +5680,6 @@ fn readable_message_html(html: Option<&str>, text: Option<&str>, snippet: &str) 
         // body row while its MIME sections are in flight. Never turn that
         // transient state into a completely white reading pane.
         .unwrap_or_else(|| text_to_html(&display_preview(snippet)))
-}
-
-/// Whether `html` is `text` in a bare `<pre>`, escaped as the Gmail sync
-/// escapes it.
-fn is_text_in_pre(html: &str, text: &str) -> bool {
-    html.strip_prefix("<pre>")
-        .and_then(|html| html.strip_suffix("</pre>"))
-        .is_some_and(|inner| {
-            inner.len() >= text.len()
-                && inner
-                    == text
-                        .replace('&', "&amp;")
-                        .replace('<', "&lt;")
-                        .replace('>', "&gt;")
-        })
 }
 
 pub(crate) fn account_label(account: &Account) -> String {

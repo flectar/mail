@@ -5791,6 +5791,29 @@ fn strip_label(text: &str) -> Option<&str> {
     (end > 0 && !rest.starts_with("//")).then_some(rest)
 }
 
+/// The HTML a message has of its own: not empty, and not its text in a `<pre>`,
+/// which is how the Gmail sync stores a message that has only text, so that it
+/// shows as plain-text mail from other accounts does.
+pub fn own_html<'a>(html: Option<&'a str>, text: Option<&str>) -> Option<&'a str> {
+    html.filter(|value| !value.trim().is_empty())
+        .filter(|value| !text.is_some_and(|text| is_text_in_pre(value, text)))
+}
+
+/// Whether `html` is `text` in a bare `<pre>`, escaped as the Gmail sync
+/// escapes it.
+fn is_text_in_pre(html: &str, text: &str) -> bool {
+    html.strip_prefix("<pre>")
+        .and_then(|html| html.strip_suffix("</pre>"))
+        .is_some_and(|inner| {
+            inner.len() >= text.len()
+                && inner
+                    == text
+                        .replace('&', "&amp;")
+                        .replace('<', "&lt;")
+                        .replace('>', "&gt;")
+        })
+}
+
 /// The words reply and forward prefixes are made of, in lower case. Re, Fwd
 /// and Fw come first, then the ones mail apps write in other languages.
 const PREFIX_WORDS: [&str; 29] = [
