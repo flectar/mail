@@ -217,20 +217,23 @@ pub(super) fn project_send_later(host: &ReaderRef, email: &MailMessage) {
 /// Who a message is from and to, each with their address, and when it was
 /// sent, as the reader's details list them.
 pub(super) fn message_details(email: &MailMessage) -> MessageDetails {
-    let line = |name: Option<&str>, address: &str| -> slint::SharedString {
-        match name
-            .map(str::trim)
-            .filter(|name| !name.is_empty() && !name.eq_ignore_ascii_case(address))
-        {
-            Some(name) => format!("{name} <{address}>").into(),
-            None => address.into(),
+    let shown_email = flectar_mail_core::link_safety::shown_email;
+    let line = |name: Option<&str>, raw: &str| -> slint::SharedString {
+        let shown = shown_email(raw);
+        match name.map(str::trim).filter(|name| {
+            !name.is_empty()
+                && !name.eq_ignore_ascii_case(raw.trim())
+                && !name.eq_ignore_ascii_case(&shown)
+        }) {
+            Some(name) => format!("{name} <{shown}>").into(),
+            None => shown.into(),
         }
     };
     let lines = |people: &[flectar_mail_core::models::Address]| {
         ModelRc::new(VecModel::from(
             people
                 .iter()
-                .map(|person| line(person.name.as_deref(), person.email.trim()))
+                .map(|person| line(person.name.as_deref(), &person.email))
                 .collect::<Vec<_>>(),
         ))
     };
@@ -255,13 +258,23 @@ pub(super) fn message_details(email: &MailMessage) -> MessageDetails {
                 reply_to
                     .addresses
                     .iter()
-                    .map(|address| address.email.trim())
+                    .map(|address| shown_email(&address.email))
                     .collect::<Vec<_>>()
                     .join(", ")
             })
             .unwrap_or_default()
             .into(),
         reply_to_warning: reply_to.is_some_and(|reply_to| reply_to.warning),
+    }
+}
+
+/// A sender name shown in the reader header: when it looks like an email
+/// address, apply the same lookalike domain ASCII check as the address line.
+pub(super) fn shown_sender(sender: &str) -> String {
+    if sender.contains('@') {
+        flectar_mail_core::link_safety::shown_email(sender)
+    } else {
+        sender.to_owned()
     }
 }
 
@@ -273,8 +286,9 @@ pub(super) fn apply_email(
     allow_remote_images: bool,
 ) -> Result<(), String> {
     let ui = host.ui();
-    ui.set_selected_sender(email.sender.clone().into());
-    ui.set_selected_address(email.address.clone().into());
+    let address = flectar_mail_core::link_safety::shown_email(&email.address);
+    ui.set_selected_sender(shown_sender(&email.sender).into());
+    ui.set_selected_address(address.into());
     ui.set_selected_subject(email.subject.clone().into());
     ui.set_selected_time(message_time(email.date_ms, &Local::now()).into());
     ui.set_selected_to(email.to.clone().into());
