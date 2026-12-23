@@ -2365,9 +2365,13 @@ export component AppWindow inherits Window {
         if !root.has-mail && root.account_form_open { return "account-form"; }
         if TabsUi.overview-open { return "tab-overview"; }
         if root.compact-layout && ComposerUi.open { return "composer"; }
-        if root.compact-layout && root.calendar-editor-shown { return "calendar-editor"; }
+        if root.calendar-editor-shown { return "calendar-editor"; }
         if root.settings-open { return "settings"; }
         if root.active_view == "mail" && root.compact-layout && root.mail-folders-open { return "mail-folders"; }
+        // On a phone or a tablet a selection ends before its list is left
+        // (https://developer.android.com/develop/ui/views/components/menus).
+        if root.active_view == "mail" && root.mail_selection_count > 0
+            && (root.compact-layout ? root.mail-compact-page != "message" : PopupMenuSpace.touch) { return "mail-selection"; }
         // A phone goes back from the message to the list; a desktop closes
         // the open message, which leaves the list as it was.
         if root.active_view == "mail" && (root.compact-layout ? root.mail-compact-page == "message" : root.has_selected) { return "mail-message"; }
@@ -2427,6 +2431,8 @@ export component AppWindow inherits Window {
             root.close-settings();
         } else if step == "mail-folders" {
             root.mail-folders-open = false;
+        } else if step == "mail-selection" {
+            root.set_all_emails_checked(false);
         } else if step == "mail-message" {
             root.mail-compact-page = "list";
             root.close_preview_for_back();
