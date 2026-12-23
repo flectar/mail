@@ -143,8 +143,17 @@ struct MockJmap {
     /// them since Email/get read them.
     gone: Vec<&'static str>,
     /// Where the server keeps these Emails: the `mailboxIds` and `keywords`
-    /// of each, as Email/get reports them and Email/set changes them.
+    /// of each, as Email/get reports them and Email/set changes them. Null
+    /// once destroyed.
     places: Arc<std::sync::Mutex<HashMap<String, Value>>>,
+    /// Each change to these, for a server that keeps track of them: what
+    /// Email/changes tells then, in place of `changes`.
+    mail_log: Option<MailLog>,
+    /// Another app files this Email in this mailbox too, right before the
+    /// first Email/set that destroys it.
+    filed_meanwhile: Option<(&'static str, &'static str)>,
+    /// What goes wrong with every Email/set, until a test ends it.
+    trouble: Arc<std::sync::Mutex<Option<Trouble>>>,
     /// Like Cyrus, only a submission's `onSuccessUpdateEmail` moves an Email
     /// into or out of the Scheduled mailbox: Email/set refuses to.
     guard_scheduled: bool,
@@ -158,6 +167,17 @@ struct MockJmap {
     shared_accounts: Arc<std::sync::Mutex<serde_json::Map<String, Value>>>,
     /// While set, the Session isn't served.
     session_down: Arc<AtomicBool>,
+}
+
+type MailLog = Arc<std::sync::Mutex<Vec<(String, Change)>>>;
+
+/// What can go wrong with a change of mail.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Trouble {
+    /// The server refuses it, as in a mailbox shared only to read.
+    Refused,
+    /// The server makes it, and its answer never arrives.
+    AnswerLost,
 }
 
 impl Default for MockJmap {
@@ -183,6 +203,9 @@ impl Default for MockJmap {
             ignore_holds: false,
             gone: Vec::new(),
             places: Arc::default(),
+            mail_log: None,
+            filed_meanwhile: None,
+            trouble: Arc::default(),
             guard_scheduled: false,
             contacts: None,
             calendars: None,
@@ -202,8 +225,9 @@ struct Mock {
     submissions: Arc<std::sync::Mutex<Vec<Value>>>,
     /// The blobs downloaded, in order.
     downloads: Arc<std::sync::Mutex<Vec<String>>>,
-    /// Where the server keeps the Emails it tracks.
+    /// Where the server keeps the Emails it tracks, and what changed there.
     places: Arc<std::sync::Mutex<HashMap<String, Value>>>,
+    mail_log: Option<MailLog>,
 }
 
 impl Mock {
@@ -290,6 +314,7 @@ impl MockJmap {
         let downloads = Arc::new(std::sync::Mutex::new(Vec::new()));
         let submissions = self.submissions.clone();
         let places = self.places.clone();
+        let mail_log = self.mail_log.clone();
         let server = Arc::new((self, session));
         let task = tokio::spawn({
             let calls = calls.clone();
@@ -326,6 +351,7 @@ impl MockJmap {
             submissions,
             downloads,
             places,
+            mail_log,
         }
     }
 
@@ -499,6 +525,9 @@ impl MockJmap {
         }
         Ok(match method {
             "Email/changes" => {
+                if let Some(log) = &self.mail_log {
+                    return logged_changes(&log.lock().unwrap(), 0, args);
+                }
                 let changes = self.changes.as_ref().unwrap();
                 json!({
                     "accountId": "mail-account", "oldState": "state-0",
@@ -549,9 +578,12 @@ impl MockJmap {
                     .as_u64()
                     .map_or(usize::MAX, |limit| limit as usize);
                 let position = args["position"].as_u64().unwrap_or(0) as usize;
-                let matching = self
+                let places = self.places.lock().unwrap();
+                let emails = self
                     .emails
                     .iter()
+                    .filter_map(|email| current(email, &places));
+                let matching = emails
                     .filter(|email| {
                         after.is_none_or(|after| received(&email["receivedAt"]) > after)
                             && before.is_none_or(|before| received(&email["receivedAt"]) < before)
@@ -567,7 +599,7 @@ impl MockJmap {
                                         && seen.iter().any(|id| email["id"] == id.as_str()))
                             })
                     })
-                    .map(|email| &email["id"])
+                    .map(|email| email["id"].clone())
                     .collect::<Vec<_>>();
                 let ids = matching
                     .iter()
@@ -580,7 +612,32 @@ impl MockJmap {
                     "total": matching.len(), "ids": ids
                 })
             }
-            "Email/set" => self.email_set(args, false),
+            "Email/set" => {
+                if let Some((id, mailbox)) = self.filed_meanwhile
+                    && args["destroy"]
+                        .as_array()
+                        .is_some_and(|ids| ids.contains(&json!(id)))
+                {
+                    let mut places = self.places.lock().unwrap();
+                    let filed = &mut places.get_mut(id).unwrap()["mailboxIds"];
+                    if filed.get(mailbox).is_none() {
+                        filed[mailbox] = json!(true);
+                        self.log_mail(id, Change::Updated);
+                    }
+                }
+                // Nothing changes once the state asked for has passed (RFC
+                // 8620 section 5.3).
+                if let (Some(log), Some(state)) = (&self.mail_log, args["ifInState"].as_str())
+                    && state != logged_state(log.lock().unwrap().len())
+                {
+                    return Err(json!({"type": "stateMismatch"}));
+                }
+                let answer = self.email_set(args, false);
+                if *self.trouble.lock().unwrap() == Some(Trouble::AnswerLost) {
+                    return Err(json!({"type": "serverPartialFail"}));
+                }
+                answer
+            }
             // Each import is a new Email, named after its blob.
             "Email/import" => {
                 let mut created = serde_json::Map::new();
@@ -611,27 +668,20 @@ impl MockJmap {
                 let mut not_found = Vec::new();
                 for id in ids {
                     let known = self.emails.iter().find(|email| &email["id"] == id);
-                    let place = id.as_str().and_then(|id| places.get(id));
-                    // As Email/set last left it.
-                    let email = match (known, place) {
-                        _ if self.missing.iter().any(|missing| id == missing) => None,
-                        (known, Some(place)) => {
-                            let mut email = known.cloned().unwrap_or_else(|| json!({"id": id}));
-                            email["mailboxIds"] = place["mailboxIds"].clone();
-                            email["keywords"] = place["keywords"].clone();
-                            Some(email)
-                        }
-                        (known, None) => known.cloned(),
-                    };
+                    let tracked = id.as_str().is_some_and(|id| places.contains_key(id));
+                    let known = known.cloned().or(tracked.then(|| json!({"id": id})));
+                    let email = known
+                        .filter(|_| !self.missing.iter().any(|missing| id == missing))
+                        .and_then(|email| current(&email, &places));
                     match email {
                         Some(email) => list.push(email),
                         None => not_found.push(id),
                     }
                 }
-                let state = if self.changes.is_some() {
-                    "state-1"
-                } else {
-                    "state-0"
+                let state = match &self.mail_log {
+                    Some(log) => logged_state(log.lock().unwrap().len()),
+                    None if self.changes.is_some() => "state-1".to_owned(),
+                    None => "state-0".to_owned(),
                 };
                 json!({"accountId": "mail-account", "state": state, "list": list, "notFound": not_found})
             }
@@ -771,6 +821,13 @@ impl MockJmap {
         })
     }
 
+    /// Add to what Email/changes tells, if the server keeps track.
+    fn log_mail(&self, id: &str, change: Change) {
+        if let Some(log) = &self.mail_log {
+            log.lock().unwrap().push((id.to_owned(), change));
+        }
+    }
+
     /// Email/set, as a client asks it, or as a submission's
     /// `onSuccessUpdateEmail` and `onSuccessDestroyEmail` make it (RFC 8621
     /// section 7.5).
@@ -780,10 +837,15 @@ impl MockJmap {
             .iter()
             .find(|mailbox| mailbox["role"] == "scheduled")
             .and_then(|mailbox| mailbox["id"].as_str());
+        let refused = *self.trouble.lock().unwrap() == Some(Trouble::Refused);
         let mut places = self.places.lock().unwrap();
         let mut updated = serde_json::Map::new();
         let mut not_updated = serde_json::Map::new();
         for (id, patch) in args["update"].as_object().into_iter().flatten() {
+            if refused {
+                not_updated.insert(id.clone(), json!({"type": "forbidden"}));
+                continue;
+            }
             if self.refuse_updates {
                 not_updated.insert(
                     id.clone(),
@@ -827,6 +889,7 @@ impl MockJmap {
                     continue;
                 }
                 apply_patch(place, patch);
+                self.log_mail(id, Change::Updated);
             }
             if patch["keywords/$seen"] == true && !self.forget_seen {
                 self.seen.lock().unwrap().push(id.clone());
@@ -845,9 +908,13 @@ impl MockJmap {
             });
             if self.gone.contains(&id) {
                 not_destroyed.insert(id.to_owned(), json!({"type": "notFound"}));
-            } else if self.guard_scheduled && held {
+            } else if refused || (self.guard_scheduled && held) {
                 not_destroyed.insert(id.to_owned(), json!({"type": "forbidden"}));
             } else {
+                if let Some(place) = places.get_mut(id) {
+                    *place = Value::Null;
+                    self.log_mail(id, Change::Destroyed);
+                }
                 destroyed.push(id.to_owned());
             }
         }
@@ -857,6 +924,20 @@ impl MockJmap {
             "notCreated": {}, "notUpdated": not_updated, "notDestroyed": not_destroyed
         })
     }
+}
+
+/// `email` as Email/set last left it, for one of `places`. None once it's
+/// destroyed.
+fn current(email: &Value, places: &HashMap<String, Value>) -> Option<Value> {
+    let mut email = email.clone();
+    if let Some(place) = email["id"].as_str().and_then(|id| places.get(id)) {
+        if place.is_null() {
+            return None;
+        }
+        email["mailboxIds"] = place["mailboxIds"].clone();
+        email["keywords"] = place["keywords"].clone();
+    }
+    Some(email)
 }
 
 /// Apply an Email/set patch (RFC 8620 section 5.3) to where an Email is: a
@@ -4684,9 +4765,8 @@ async fn a_draft_moved_before_its_first_upload_stays_moved() {
             repo::actions::enqueue(&tx, 1, "save_draft", Some(draft), Some(40), &save, None)?;
             let inbox = repo::folders::by_jmap_role(&tx, 1, roles::INBOX)?.unwrap();
             let params = ActionParams {
-                wake_at: None,
                 target_folder_id: Some(inbox.id),
-                label_id: None,
+                ..Default::default()
             };
             let only = [draft];
             crate::apply_thread_action_in(&tx, 40, Some(&only), ActionKind::Move, Some(&params))?;
@@ -4699,8 +4779,10 @@ async fn a_draft_moved_before_its_first_upload_stays_moved() {
         .await
         .unwrap();
     assert_eq!(mock.calls("Email/import").len(), 1);
-    let moved = json!(mock.calls("Email/set")).to_string();
-    assert!(moved.contains("inbox-remote") && !moved.contains("drafts-remote"));
+    assert_eq!(
+        mock.calls("Email/set")[0]["update"]["E-uploaded-1"],
+        json!({"mailboxIds/inbox-remote": true, "mailboxIds/drafts-remote": null})
+    );
     assert_eq!(
         folder_role_of(&ctx, draft).await.as_deref(),
         Some(roles::INBOX)
@@ -11072,5 +11154,66 @@ async fn jmap_calendar_colors_and_defaults_chosen_elsewhere_follow() {
 #[path = "calendar_live_tests.rs"]
 mod calendar_live_tests;
 
+#[path = "filing_tests.rs"]
+mod filing_tests;
 #[path = "mail_live_tests.rs"]
 mod mail_live_tests;
+
+/// A move out of Trash that waits for its next try doesn't hold Empty Trash
+/// back, which leaves that message alone and deletes the others (#1336).
+#[tokio::test]
+async fn empty_trash_leaves_mail_whose_move_out_of_trash_waits() {
+    let trashed = |id: &str| {
+        let mut email = email(id, id);
+        email["mailboxIds"] = json!({"trash-remote": true});
+        email
+    };
+    let (_dir, ctx, config) = fixture().await;
+    let (moved, emptied) = ctx
+        .db
+        .write(|conn| {
+            conn.execute(
+                "INSERT INTO folders (id, account_id, path, role, jmap_id)
+                 VALUES (7, 1, 'Trash', 'trash', 'trash-remote')",
+                [],
+            )?;
+            // Back in the Inbox here already.
+            let (thread, message) =
+                crate::db::testutil::seed_message(conn, "sender@mail.example", "Kept", false);
+            repo::messages::set_jmap_remote(conn, message, "kept", None)?;
+            conn.execute(
+                "INSERT INTO message_folders (message_id, folder_id) VALUES (?1, 1)",
+                [message],
+            )?;
+            let payload = json!({"srcFolderId": 7, "targetFolderId": 1});
+            let moved = repo::actions::enqueue(
+                conn,
+                1,
+                "move",
+                Some(message),
+                Some(thread),
+                &payload,
+                None,
+            )?;
+            let payload = json!({"folderId": 7});
+            let emptied =
+                repo::actions::enqueue(conn, 1, "empty_trash", None, None, &payload, None)?;
+            Ok((moved, emptied))
+        })
+        .await
+        .unwrap();
+    let refusing = MockJmap {
+        emails: vec![trashed("kept"), trashed("old")],
+        refuse_updates: true,
+        ..MockJmap::default()
+    }
+    .start()
+    .await;
+    while execute_actions(&ctx, &config, &refusing.connected)
+        .await
+        .unwrap()
+    {}
+    assert_eq!(action(&ctx, moved).await.0, "pending");
+    assert_eq!(action(&ctx, emptied).await.0, "done");
+    assert_eq!(destroyed(&refusing), [json!("old")]);
+}

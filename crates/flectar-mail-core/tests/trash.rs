@@ -40,37 +40,24 @@ async fn empty_trash_queues_each_provider_mailbox_even_without_cached_messages()
 
     let first = core.empty_trash(Some(1)).await.unwrap();
     assert_eq!(first.action_ids.len(), 1);
-    let second = core.empty_trash(None).await.unwrap();
-    assert_eq!(second.action_ids.len(), 1);
+    // Asked again, it takes what was thrown away since too, so the one that
+    // still waits makes way.
     let repeated = core.empty_trash(None).await.unwrap();
-    assert!(repeated.action_ids.is_empty());
-
-    let first_action = core
-        .db
-        .read(move |conn| repo::actions::get(conn, first.action_ids[0]))
-        .await
-        .unwrap()
-        .unwrap();
-    let second_action = core
-        .db
-        .read(move |conn| repo::actions::get(conn, second.action_ids[0]))
-        .await
-        .unwrap()
-        .unwrap();
+    let mut queued = Vec::new();
+    for id in first.action_ids.into_iter().chain(repeated.action_ids) {
+        let action = core
+            .db
+            .read(move |conn| repo::actions::get(conn, id))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(action.kind, "empty_trash");
+        let folder = action.payload["folderId"].as_i64().unwrap();
+        queued.push((action.account_id, folder, action.state));
+    }
+    let expected = [(1, 11, "cancelled"), (1, 11, "pending"), (2, 22, "pending")];
     assert_eq!(
-        (
-            first_action.account_id,
-            first_action.payload["folderId"].as_i64()
-        ),
-        (1, Some(11))
+        queued,
+        expected.map(|(account, folder, state)| (account, folder, state.to_owned()))
     );
-    assert_eq!(
-        (
-            second_action.account_id,
-            second_action.payload["folderId"].as_i64()
-        ),
-        (2, Some(22))
-    );
-    assert_eq!(first_action.kind, "empty_trash");
-    assert_eq!(second_action.kind, "empty_trash");
 }

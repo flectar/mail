@@ -356,6 +356,7 @@ export component RecipientRow inherits Rectangle {
                     width: max(parent.width, self.preferred-width + 2px);
                     height: parent.height;
                     text <=> root.draft;
+                    accessible-label: root.label;
                     color: root.text-color;
                     selection-background-color: root.focus-color;
                     selection-foreground-color: white;

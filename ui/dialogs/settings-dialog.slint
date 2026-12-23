@@ -64,6 +64,7 @@ import { TabSwitcherButton } from "../components/tab-overview.slint";
 import { LocalMailUi } from "../local-mail.slint";
 import { Numbers } from "../numbers.slint";
 import { BlockSender } from "../block-sender.slint";
+import { RemoteImages, RemoteImageSettings } from "../remote-images.slint";
 import { MailRules } from "../rules.slint";
 import { RuleEditor } from "../components/rule-editor.slint";
 import { Badge } from "../components/badge.slint";
@@ -125,6 +126,7 @@ component SettingsPageTitle inherits Text {
     font-weight: SettingsMetrics.page-title-weight;
     letter-spacing: SettingsMetrics.page-title-tracking;
     vertical-alignment: center;
+    wrap: word-wrap;
 }
 
 component WorkspaceLayoutChoice inherits FocusVisibleScope {
@@ -953,6 +955,7 @@ export component SettingsDialog inherits Rectangle {
         || root.sync-remove-confirmation
         || root.shortcut-action != ""
         || root.reset-shortcuts-confirmation
+        || RemoteImages.clearing
         || root.oauth-setup-open;
     out property <DialogArea> dialog-area: {
         open: root.dialog-open,
@@ -1212,7 +1215,8 @@ export component SettingsDialog inherits Rectangle {
                 + " " + @tr("Show messages as") + " " + @tr("Plain text in a fixed-width font") + " " + @tr("Read receipts")
                 + " " + @tr("mark read opened delay receipts")
             : card == 6 ? @tr("Calendar") + " " + @tr("Add invitations to my calendar")
-            : card == 7 ? @tr("Remote images")
+            : card == 7 ? @tr("Remote images") + " " + @tr("Load images from all senders")
+                + " " + @tr("allowed senders domains exceptions tracking pixels")
             : card == 8 ? @tr("Links") + " " + @tr("Remove tracking from links") + " " + @tr("links tracking utm clicks")
             : card == 9 ? @tr("Send new messages from") + " " + @tr("Font") + " " + @tr("Text size")
                 + (InstalledFonts.offered ? " " + @tr("Installed font") : "")
@@ -1286,7 +1290,7 @@ export component SettingsDialog inherits Rectangle {
         if section == "Agents" && !AgentAccess.available { return false; }
         if root.settings-search-query == "" { return true; }
         let terms = section == "General"
-            ? @tr("general theme appearance palette app icon dock taskbar launcher language time clock 12-hour 24-hour workspace layout window frameless title bar renderer privacy remote images sync group messages date inbox tray background startup sign in login download location folder attachments save tabs conversations threads reduce motion animation accessibility text size font")
+            ? @tr("general theme appearance palette app icon dock taskbar launcher language time clock 12-hour 24-hour workspace layout window frameless title bar renderer privacy remote images allowed senders domains exceptions sync group messages date inbox tray background startup sign in login download location folder attachments save tabs conversations threads reduce motion animation accessibility text size font")
                 + " " + root.general-tab-labels[0] + " " + root.general-tab-labels[1]
                 + " " + root.general-tab-labels[2] + " " + root.general-tab-labels[3]
                 + " " + root.general-card-terms(0) + " " + root.general-card-terms(1) + " " + root.general-card-terms(2)
@@ -1821,7 +1825,8 @@ export component SettingsDialog inherits Rectangle {
         || root.sync-delete-confirmation
         || root.sync-remove-confirmation
         || root.shortcut-action != ""
-        || root.reset-shortcuts-confirmation;
+        || root.reset-shortcuts-confirmation
+        || RemoteImages.clearing;
     // A form, picker or confirmation open over the settings page. Escape
     // closes that first, and never closes Settings behind it. Back closes
     // each one too, in `changed back-presses` below, so a new one needs its
@@ -1869,7 +1874,7 @@ export component SettingsDialog inherits Rectangle {
     // Back closes what Escape would, one at a time, before it leaves
     // Settings. The app takes that step while the page reports something
     // open over it, and counts each press here.
-    out property <bool> overlay-shown: root.overlay-open;
+    out property <bool> overlay-shown: root.overlay-open || RemoteImages.preview.length > 0;
     in property <int> back-presses;
     changed back-presses => {
         // The questions close first, and the forms and pickers from the one
@@ -1916,8 +1921,12 @@ export component SettingsDialog inherits Rectangle {
         } else if root.oauth-setup-open {
             // Keys being saved keep it open, as they do for Escape.
             if !root.oauth_settings_saving { root.oauth-setup-open = false; }
-        } else {
+        } else if root.compact-nav-open {
             root.compact-nav-open = false;
+        } else {
+            // Allowed senders read from a file wait for their review, in the
+            // page itself and so under everything above.
+            RemoteImages.finish-import(false);
         }
     }
 
@@ -1939,6 +1948,10 @@ export component SettingsDialog inherits Rectangle {
                 && !event.modifiers.meta && !event.modifiers.shift {
                 if root.compact-nav-open {
                     root.compact-nav-open = false;
+                    return accept;
+                }
+                if !root.overlay-open && RemoteImages.preview.length > 0 {
+                    RemoteImages.finish-import(false);
                     return accept;
                 }
                 if !root.overlay-open {
@@ -2457,7 +2470,7 @@ export component SettingsDialog inherits Rectangle {
                                         SettingsSelectRow {
                                             compact: root.compact;
                                             title: @tr("Read receipts");
-                                            description: @tr("When a sender asks to be notified that you read their message. Always send still asks when a request looks unusual.");
+                                            description: @tr("When a sender asks to be notified that you read their message. Always send still asks when a request looks unusual or the sender can't be confirmed.");
                                             choices: root.read-receipt-options;
                                             selected-index: root.read-receipt-index;
                                             title-color: root.body-text;
@@ -2483,7 +2496,7 @@ export component SettingsDialog inherits Rectangle {
                                         SettingsSelectRow {
                                             compact: root.compact;
                                             title: @tr("Add invitations to my calendar");
-                                            description: @tr("People you know are those you've emailed or saved as contacts.");
+                                            description: @tr("People you know are those you've emailed or saved as contacts, if Flectar Mail can confirm the sender. That isn't possible in every account.");
                                             choices: [@tr("From everyone"), @tr("Only from people I know"), @tr("Only when I answer")];
                                             selected-index: InvitationSettings.add == "everyone" ? 0
                                                 : InvitationSettings.add == "answered" ? 2 : 1;
@@ -2497,26 +2510,36 @@ export component SettingsDialog inherits Rectangle {
                                 }
 
                                 if root.general-card-shown(7) : CardSurface {
-                                    height: (root.compact ? 54px : 58px) + remote-title.height + remote-description.height + remote-note.height;
+                                    height: self.preferred-height;
                                     fill: root.surface;
                                     edge: root.border-subtle;
-                                    HorizontalBox {
+                                    VerticalBox {
                                         padding-top: 18px;
                                         padding-right: 20px;
                                         padding-bottom: 18px;
                                         padding-left: 20px;
-                                        spacing: 16px;
-                                        VerticalBox {
-                                            spacing: 5px;
-                                            remote-title := Text { height: max(20px, self.preferred-height); text: @tr("Remote images"); color: SettingsMetrics.accent-headings ? AppTheme.accent : root.heading; font-size: TypeScale.subtitle; font-weight: SettingsMetrics.heading-weight; }
-                                            remote-description := Text { height: max(root.compact ? 38px : 17px, self.preferred-height); text: root.remote-images-available ? @tr("Load sender favicons and images embedded in message bodies.") : @tr("Unavailable in this minimal build."); color: root.faint-text; font-size: TypeScale.secondary; wrap: word-wrap; }
-                                            remote-note := Text { height: max(root.compact ? 34px : 17px, self.preferred-height); text: @tr("Off by default to block tracking pixels and minimize memory use."); color: root.faint-text; font-size: TypeScale.caption; wrap: word-wrap; }
+                                        spacing: 7px;
+                                        Text {
+                                            text: @tr("Remote images");
+                                            color: SettingsMetrics.accent-headings ? AppTheme.accent : root.heading;
+                                            font-size: TypeScale.subtitle;
+                                            font-weight: SettingsMetrics.heading-weight;
+                                            wrap: word-wrap;
                                         }
-                                        Rectangle { horizontal-stretch: 1; }
-                                        SettingsSwitch {
+                                        SettingsSwitchRow {
+                                            compact: root.compact;
+                                            title: @tr("Load images from all senders");
+                                            description: !root.remote-images-available ? @tr("Unavailable in this minimal build.")
+                                                : @tr("Includes sender icons and tracking pixels. When off, images load automatically only in mail from your allowed senders.");
                                             enabled: root.remote-images-available;
                                             checked: root.remote-images-enabled;
-                                            toggled => { root.set-remote-images(self.checked); }
+                                            title-color: root.body-text;
+                                            description-color: root.faint-text;
+                                            toggled(checked) => { root.set-remote-images(checked); }
+                                        }
+                                        if root.remote-images-available : RemoteImageSettings {
+                                            compact: root.compact;
+                                            allow-all: root.remote-images-enabled;
                                         }
                                     }
                                 }
@@ -6070,10 +6093,11 @@ export component SettingsDialog inherits Rectangle {
                         // the organization's sign-in page are the other ways
                         // in, in that order. Stacked, they go between the main
                         // one and Cancel. Side by side, the computer's takes
-                        // the first row whole. The organization's takes a row
-                        // of its own on a phone; on a desktop it starts the
-                        // row of the other two and wraps its label before
-                        // Cancel and Connect account would lose theirs.
+                        // the first row whole, and a long account name wraps
+                        // there rather than lose its end. The organization's
+                        // takes a row of its own on a phone; on a desktop it
+                        // starts the row of the other two and wraps its label
+                        // before Cancel and Connect account would lose theirs.
                         if !account-panel.buttons-stacked : account-buttons := GridLayout {
                             property <bool> leading: !root.compact && root.account_offers_organization_sign_in;
                             property <int> organization-row: root.account_offers_device_sign_in ? 1 : 0;
@@ -6084,7 +6108,8 @@ export component SettingsDialog inherits Rectangle {
                                 row: 0;
                                 col: 0;
                                 colspan: root.compact ? 2 : 4;
-                                height: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.medium-control-height;
+                                height: root.compact ? max(LayoutMetrics.touch-target, self.label-height + 8px) : max(LayoutMetrics.medium-control-height, self.label-height);
+                                wrap-label: true;
                                 label-overflow: elide;
                                 text: @tr("Sign in as {}", ExchangeSetup.device-account);
                                 enabled: root.ready_without_password && !root.account_setup_in_progress;
@@ -6156,6 +6181,7 @@ export component SettingsDialog inherits Rectangle {
                             if root.account_offers_device_sign_in : Button {
                                 height: max(LayoutMetrics.touch-target, self.label-height + 8px);
                                 wrap-label: true;
+                                label-overflow: elide;
                                 text: @tr("Sign in as {}", ExchangeSetup.device-account);
                                 enabled: root.ready_without_password && !root.account_setup_in_progress;
                                 clicked => {
@@ -6835,6 +6861,24 @@ export component SettingsDialog inherits Rectangle {
             body-color: root.body-text;
             muted-color: root.secondary-text;
             confirmed => { SyncUi.remove-device(root.sync-remove-id); }
+        }
+
+        // Built only while it asks, like the Sync dialogs above.
+        if RemoteImages.clearing : ConfirmationDialog {
+            z: 1000;
+            width: parent.width;
+            height: parent.height;
+            open <=> RemoteImages.clearing;
+            title: @tr("Remove all allowed senders?");
+            description: @tr("Images in their mail are blocked again on every device you sync.");
+            confirm-label: @tr("Remove all");
+            icon: Icons.trash;
+            surface: root.surface;
+            dialog-border-color: root.border-subtle;
+            title-color: root.title-color;
+            body-color: root.body-text;
+            muted-color: root.secondary-text;
+            confirmed => { RemoteImages.clear(); }
         }
 
         // Built only while it asks, like the Sync dialogs above.

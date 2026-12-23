@@ -9,11 +9,12 @@
 //! sign-ins and app keys travel sealed (`sign_ins`, `app_keys`).
 
 use super::store::{Incoming, RecordId, body_hash, set_local_hash};
+use crate::accounts::mailbox_key;
 use crate::db::repo;
 use crate::error::Result;
 use crate::models::{
-    AccountSettings, AuthKind, MailProfile, MailProtocol, PortableAccountConfig, Settings,
-    Signature, SignatureDefaults, clean_account_name,
+    AccountConfig, AccountSettings, AuthKind, MailProfile, MailProtocol, PortableAccountConfig,
+    Settings, Signature, SignatureDefaults, clean_account_name,
 };
 use flectar_mail_sync_client::{Entry, Mirrored};
 use rusqlite::{Connection, OptionalExtension, params};
@@ -118,6 +119,7 @@ pub(crate) const SYNCED_PREFERENCES: &[&str] = &[
     "firstWeekday",
     "undoSendSeconds",
     "loadRemoteImages",
+    "remoteImageSenders",
     "removeLinkTracking",
     "markRead",
     "messageView",
@@ -755,10 +757,7 @@ pub(crate) fn apply(
                     .get(&id)
                     .filter(|before| before.collection == next.collection)
                     .map(|before| &before.body);
-                let mut body = super::merge::merge(base, &local.body, &next.body, false);
-                if next.collection == SCHEDULED {
-                    super::scheduled::settle(base, &local.body, &next.body, &mut body);
-                }
+                let body = super::merge::body(base, local, next, false);
                 let merged = Entry {
                     collection: next.collection.clone(),
                     schema: next.schema,
@@ -984,6 +983,22 @@ fn apply_put(
     }
 }
 
+/// Whether `ours` and `theirs` are one account: over the same protocol, and
+/// for a shared mailbox, the same one of the same account. What is shared
+/// with one of the user's accounts can be an account of theirs too, which
+/// they signed in to on another device, and neither may become the other.
+fn same_account(ours: &AccountConfig, theirs: &PortableAccountConfig) -> bool {
+    let kind = |config: &PortableAccountConfig| {
+        let connection = &config.settings.connection;
+        let owner = connection.oauth_login_email.as_deref().map(str::trim);
+        let shared = owner
+            .filter(|owner| !owner.is_empty())
+            .map(|owner| (mailbox_key(owner), config.jmap_account_id.clone()));
+        (config.provider, config.mail_protocol, shared)
+    };
+    kind(&PortableAccountConfig::from(ours)) == kind(theirs)
+}
+
 /// Whether an account that signs in here as `here` takes the sign-in of
 /// `config` from another device: an Exchange account that signs in with the
 /// computer's Kerberos sign-in switches to the password entered on a device
@@ -1023,15 +1038,20 @@ fn apply_account(
     if local.is_none() {
         // The same mailbox added on two devices before they synced: they
         // become one account, under one id every device agrees on.
-        if let Some(existing) = repo::accounts::find_by_mailbox(conn, config.email.trim())? {
-            // The same mailbox over another protocol: this device keeps its
-            // own account, and the other device its own.
-            if (
-                existing.provider,
-                existing.auth_kind,
-                existing.mail_protocol,
-            ) != (config.provider, config.auth_kind, config.mail_protocol)
-            {
+        let existing = match repo::accounts::find_by_mailbox(conn, config.email.trim())? {
+            Some(existing) => repo::accounts::get_config(conn, existing.id)?,
+            // A JMAP shared mailbox is named after its account until the user
+            // may send from it, which only one of the devices may know yet.
+            None if config.jmap_account_id.is_some() => repo::accounts::list_configs(conn)?
+                .into_iter()
+                .find(|ours| ours.jmap_shared_mailbox() && same_account(ours, &config)),
+            None => None,
+        };
+        if let Some(existing) = existing {
+            // The same address over another protocol or sign-in, or shared
+            // with another account on one of the devices: this device keeps
+            // its own account, and the other device its own.
+            if existing.auth_kind != config.auth_kind || !same_account(&existing, &config) {
                 return Ok(Outcome::Ignored);
             }
             let own: Option<String> = conn.query_row(
@@ -1060,11 +1080,11 @@ fn apply_account(
             let Some(current) = repo::accounts::get_config(conn, local_id)? else {
                 return Ok(Outcome::Ignored);
             };
-            if (current.provider, current.mail_protocol) != (config.provider, config.mail_protocol)
+            if !same_account(&current, &config)
                 || !(current.auth_kind == config.auth_kind
                     || takes_password(current.auth_kind, &config))
             {
-                tracing::warn!("a synced account changed protocol; keeping this device's");
+                tracing::warn!("a synced account opens another way; keeping this device's");
                 return Ok(Outcome::Ignored);
             }
             let settings_json = merged_account_settings(&current.settings, &config.settings);
@@ -2158,6 +2178,85 @@ mod tests {
         assert_eq!(sync_id_of(&conn, local), smaller);
     }
 
+    #[test]
+    fn an_account_and_a_mailbox_shared_at_its_address_stay_apart() {
+        let (ours, theirs) = ("ff".repeat(16), "11".repeat(16));
+        for shared_here in [false, true] {
+            let conn = testutil::conn();
+            let local = account(&conn, "team@example.com", &ours);
+            conn.execute(
+                "UPDATE accounts SET mail_protocol = 'jmap', jmap_account_id = 't1'",
+                [],
+            )
+            .unwrap();
+            let own = repo::accounts::get_config(&conn, local).unwrap().unwrap();
+            let mut shared = own.clone();
+            shared.settings.connection.oauth_login_email = Some("me@example.com".into());
+            let (here, there) = if shared_here {
+                (shared, own)
+            } else {
+                (own, shared)
+            };
+            repo::accounts::set_settings(&conn, local, &here.settings).unwrap();
+            let body = account_body(&there, &Settings::default(), 0).unwrap();
+            // Found by its address, or under the id both had before.
+            for id in [&theirs, &ours] {
+                let applied = apply_incoming(
+                    &conn,
+                    sync_id_bytes(id).unwrap(),
+                    Incoming {
+                        previous: None,
+                        next: Some(account_entry(&there, body.clone())),
+                    },
+                );
+                assert!(!applied.accounts_changed);
+                assert_eq!(repo::accounts::list(&conn).unwrap().len(), 1);
+                assert_eq!(sync_id_of(&conn, local), ours);
+                let kept = repo::accounts::get_config(&conn, local).unwrap().unwrap();
+                assert_eq!(kept.settings, here.settings);
+            }
+        }
+    }
+
+    /// A JMAP shared mailbox is named after its account until the user may
+    /// send from it, which one of two devices can know before the other.
+    #[test]
+    fn a_mailbox_shared_under_two_names_becomes_one_account() {
+        let (ours, theirs, another) = ("ff".repeat(16), "11".repeat(16), "22".repeat(16));
+        let conn = testutil::conn();
+        let local = account(&conn, "team", &ours);
+        conn.execute(
+            "UPDATE accounts SET mail_protocol = 'jmap', jmap_account_id = 't1'",
+            [],
+        )
+        .unwrap();
+        let mut here = repo::accounts::get_config(&conn, local).unwrap().unwrap();
+        here.settings.connection.oauth_login_email = Some("me@example.com".into());
+        repo::accounts::set_settings(&conn, local, &here.settings).unwrap();
+        let mut there = here.clone();
+        there.email = "team@example.com".into();
+        // Another mailbox shared with the same account stays its own.
+        let mut other = there.clone();
+        other.email = "sales@example.com".into();
+        other.jmap_account_id = Some("t2".into());
+        for (record, id, accounts) in [(&there, &theirs, 1), (&other, &another, 2)] {
+            let body = account_body(record, &Settings::default(), 0).unwrap();
+            let applied = apply_incoming(
+                &conn,
+                sync_id_bytes(id).unwrap(),
+                Incoming {
+                    previous: None,
+                    next: Some(account_entry(record, body)),
+                },
+            );
+            assert!(applied.accounts_changed);
+            assert_eq!(repo::accounts::list(&conn).unwrap().len(), accounts);
+        }
+        assert_eq!(sync_id_of(&conn, local), theirs);
+        let kept = repo::accounts::get_config(&conn, local).unwrap().unwrap();
+        assert_eq!(kept.email, "team");
+    }
+
     /// A folder hidden on another device hides here too, as soon as its
     /// account's record comes (#253).
     #[test]
@@ -3225,6 +3324,16 @@ mod tests {
     /// An Exchange account that signs in with the computer's Kerberos
     /// sign-in.
     fn device_account(conn: &Connection, sync_id: &str) -> i64 {
+        exchange_account(conn, sync_id, AuthKind::Device, "ana@CORP.EXAMPLE.COM")
+    }
+
+    /// An Exchange account that signs in as `auth_kind`, with `username`.
+    fn exchange_account(
+        conn: &Connection,
+        sync_id: &str,
+        auth_kind: AuthKind,
+        username: &str,
+    ) -> i64 {
         let id = repo::accounts::insert(
             conn,
             &repo::accounts::NewAccount {
@@ -3232,9 +3341,9 @@ mod tests {
                 display_name: None,
                 avatar_url: None,
                 provider: Provider::Generic,
-                auth_kind: AuthKind::Device,
+                auth_kind,
                 mail_protocol: MailProtocol::Exchange,
-                username: "ana@CORP.EXAMPLE.COM",
+                username,
                 jmap_url: "",
                 jmap_account_id: None,
                 ews_url: "https://mail.example.com/EWS/Exchange.asmx",
@@ -3291,6 +3400,56 @@ mod tests {
         );
         assert!(
             applied
+                .follow_ups
+                .iter()
+                .any(|follow_up| matches!(follow_up, FollowUp::RestartAccount(id) if *id == here)),
+            "{:?}",
+            applied.follow_ups
+        );
+    }
+
+    #[test]
+    fn an_account_signed_in_at_its_organizations_page_arrives_signed_out() {
+        let sync_id = "e7".repeat(16);
+        let id = sync_id_bytes(&sync_id).unwrap();
+        let there = testutil::conn();
+        let account = exchange_account(&there, &sync_id, AuthKind::Oauth2, "ana@example.com");
+        let config = repo::accounts::get_config(&there, account)
+            .unwrap()
+            .unwrap();
+        let body = account_body(&config, &Settings::default(), 0).unwrap();
+        assert_eq!(body["authKind"], "oauth2");
+
+        let conn = testutil::conn();
+        let applied = apply_incoming(
+            &conn,
+            id,
+            Incoming {
+                previous: None,
+                next: Some(entry(ACCOUNT, body)),
+            },
+        );
+        assert!(applied.accounts_changed);
+        let here: i64 = conn
+            .query_row(
+                "SELECT id FROM accounts WHERE sync_id = ?1",
+                params![sync_id],
+                |row| row.get(0),
+            )
+            .unwrap();
+        let account = repo::accounts::get(&conn, here).unwrap().unwrap();
+        // Its sign-in stays on the device that made it, so the account waits
+        // until the user signs in at the organization's page here too.
+        assert_eq!(
+            (
+                account.provider,
+                account.auth_kind,
+                account.sync_state.as_str()
+            ),
+            (Provider::Generic, AuthKind::Oauth2, "needs_reauth")
+        );
+        assert!(
+            !applied
                 .follow_ups
                 .iter()
                 .any(|follow_up| matches!(follow_up, FollowUp::RestartAccount(id) if *id == here)),
@@ -3593,6 +3752,102 @@ mod tests {
                 "macos": {"reply": [["Control", "y"]]},
             })
         );
+    }
+
+    #[test]
+    fn remote_image_revocation_survives_an_unrelated_grant() {
+        use crate::remote_images::RemoteImageRule;
+        let conn = testutil::conn();
+        let id = [7; 16];
+        let key = "remoteImageSenders";
+        let mut names = Names::default();
+        names.insert(pref_name(key), id);
+        let save = |addresses: &[&str]| {
+            let mut settings = Settings::default();
+            for address in addresses {
+                let rule = RemoteImageRule::parse(address).unwrap();
+                assert!(settings.remote_image_senders.extend(&[rule]));
+            }
+            repo::settings::set(&conn, &settings).unwrap();
+            snapshot(&conn, &names, &BTreeMap::new(), ([1; 16], json!({}))).unwrap()
+        };
+        let base = save(&["shop.example"]);
+        let removed = save(&[]);
+        let added = save(&["shop.example", "a@news.example"]);
+        assert_eq!(removed[&id].body["value"], json!({}));
+        for newer in [true, false] {
+            let merged =
+                super::super::merge::body(Some(&base[&id].body), &removed[&id], &added[&id], newer);
+            assert_eq!(merged["value"], json!({"a@news.example": true}));
+        }
+        // The user removed the last entry while a sync was in flight.
+        save(&[]);
+        let incoming = Incoming {
+            previous: Some(base[&id].clone()),
+            next: Some(added[&id].clone()),
+        };
+        let applied = apply(
+            &conn,
+            &BTreeMap::from([(id, incoming)]),
+            &BTreeMap::new(),
+            &base,
+            &removed,
+        )
+        .unwrap();
+        assert!(applied.settings_changed);
+        let rules = repo::settings::get(&conn).unwrap().remote_image_senders;
+        assert_eq!(json!(rules), json!({"a@news.example": true}));
+    }
+
+    #[test]
+    fn remote_image_sync_keeps_individual_addresses_at_shared_domains() {
+        let conn = testutil::conn();
+        let incoming = entry(
+            PREF,
+            json!({
+                "key": "remoteImageSenders",
+                "value": {"gmail.com": true, "news@gmail.com": true, "shop.example": true}
+            }),
+        );
+        apply_incoming(
+            &conn,
+            [7; 16],
+            Incoming {
+                previous: None,
+                next: Some(incoming),
+            },
+        );
+        let rules = repo::settings::get(&conn).unwrap().remote_image_senders;
+        assert_eq!(
+            json!(rules),
+            json!({"news@gmail.com": true, "shop.example": true})
+        );
+    }
+
+    #[test]
+    fn remote_image_merges_fit_a_single_record_even_at_capacity() {
+        use crate::remote_images::MAX_RULES;
+        let full = |prefix| {
+            let mut keys = Map::new();
+            for n in 0..MAX_RULES {
+                keys.insert(
+                    format!(
+                        "{prefix}{n}@{}.{}.{}.example",
+                        "a".repeat(62),
+                        "b".repeat(62),
+                        "c".repeat(62)
+                    ),
+                    json!(true),
+                );
+            }
+            entry(PREF, json!({"key": "remoteImageSenders", "value": keys}))
+        };
+        let a = full("a");
+        let b = full("b");
+        let merged = super::super::merge::body(None, &a, &b, true);
+        assert_eq!(merged, super::super::merge::body(None, &b, &a, false));
+        assert_eq!(merged["value"].as_object().unwrap().len(), MAX_RULES);
+        assert!(serde_json::to_vec(&merged).unwrap().len() < MAX_BODY_BYTES);
     }
 
     /// Apply `incoming` as a run would, with nothing edited here meanwhile.

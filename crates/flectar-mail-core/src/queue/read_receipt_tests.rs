@@ -77,6 +77,7 @@ async fn declined() -> (
         .db
         .write(|conn| {
             testutil::seed_account(conn);
+            conn.execute("UPDATE folders SET uidvalidity = 7", [])?;
             let (thread, id) = testutil::seed_message(conn, "ana@example.com", "Plan", false);
             conn.execute(
                 "UPDATE messages SET uid = 12, receipt_to = '[{\"name\":null,\"email\":\"ana@example.com\"}]'

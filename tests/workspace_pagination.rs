@@ -121,3 +121,52 @@ fn shared_workspace_pagination_handles_geometry_retries_and_inactive_views() {
     settle();
     assert_eq!(requests.get(), 5, "a list that glides to the tail pages");
 }
+
+/// A list lays out its rows with the next frame. Its height is that of the rows
+/// before them until then, or its own when it's new.
+#[test]
+fn a_page_waits_for_the_rows_to_be_laid_out() {
+    let clock = Rc::new(Cell::new(Duration::ZERO));
+    slint::platform::set_platform(Box::new(Clock(clock.clone()))).unwrap();
+    let ui = PaginationHarness::new().unwrap();
+    let requests = Rc::new(Cell::new(0));
+    let counted = requests.clone();
+    ui.on_requested(move || counted.set(counted.get() + 1));
+    let wait = |milliseconds: u64| {
+        for _ in 0..milliseconds / 2 {
+            clock.set(clock.get() + Duration::from_millis(2));
+            slint::platform::update_timers_and_animations();
+        }
+    };
+    wait(10);
+    for (revision, (rows, before, after)) in [(25, 0., 2400.), (25, 246., 2400.), (10, 600., 960.)]
+        .into_iter()
+        .enumerate()
+    {
+        ui.set_content(before);
+        ui.set_rows(rows);
+        ui.set_revision(revision as i32 + 1);
+        ui.invoke_reset();
+        wait(16);
+        ui.set_content(after);
+        wait(400);
+        assert_eq!(
+            requests.get(),
+            0,
+            "{rows} rows reach past a list {before} px high"
+        );
+    }
+    // Rows that fill the list exactly don't change the height of a new one.
+    ui.set_content(600.);
+    ui.set_rows(6);
+    ui.invoke_reset();
+    wait(16);
+    assert_eq!(requests.get(), 0);
+    wait(400);
+    assert_eq!(
+        requests.get(),
+        1,
+        "rows that end with the list lead to the next page"
+    );
+    assert!(slint::platform::duration_until_next_timer_update().is_none());
+}

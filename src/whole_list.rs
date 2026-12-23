@@ -661,7 +661,10 @@ fn operations(
                             mail_work::Operation::Drop(MailDropDestination::Transfer(folder_id))
                         }
                         PickerMode::Move => {
-                            mail_work::Operation::Drop(MailDropDestination::Folder(folder_id))
+                            mail_work::Operation::Drop(MailDropDestination::Folder {
+                                id: folder_id,
+                                from: None,
+                            })
                         }
                         PickerMode::Copy => mail_work::Operation::Copy {
                             folder_id,

@@ -1,4 +1,4 @@
-import { HorizontalBox, VerticalBox } from "std-widgets.slint";
+import { HorizontalBox, ScrollView, VerticalBox } from "std-widgets.slint";
 import { Button } from "button.slint";
 import { TypeScale } from "../typography.slint";
 import { AppTheme, LayoutMetrics } from "../design-system.slint";
@@ -51,6 +51,8 @@ export component ConfirmationDialog inherits Rectangle {
     // The button Return and Space press, which Tab moves on: 0 cancels, 1 is
     // the alternative and 2 confirms.
     private property <int> chosen: 0;
+    // Tab moved, so the chosen button shows the focus.
+    private property <bool> tabbed;
     private property <bool> has-alternative: root.alternative-label != "";
     // Narrow panels stack their buttons, three sooner than two.
     private property <bool> stacked: root.stacked-buttons || panel.width < (root.has-alternative ? 420px : 360px);
@@ -80,6 +82,7 @@ export component ConfirmationDialog inherits Rectangle {
     // around the row. Stacked buttons run the other way, the one that
     // confirms on top and Cancel at the bottom, and Tab goes down them.
     function step(back: bool) {
+        root.tabbed = true;
         if root.has-alternative && root.stacked && root.alternative-first {
             // Top to bottom: the alternative (1), the one that confirms (2)
             // and Cancel (0).
@@ -101,8 +104,17 @@ export component ConfirmationDialog inherits Rectangle {
     function take-focus() {
         if root.open {
             root.chosen = 0;
+            root.tabbed = false;
             dialog-focus.focus();
         }
+    }
+
+    // Scrolls a dialog too tall for its window so that the button Tab chose,
+    // `top` from the window's top and `height` tall, is in view.
+    function reveal(top: length, height: length) {
+        let shown = top - whole.absolute-position.y;
+        whole.content-y = max(whole.height - whole.content-height, min(0px,
+            max(whole.content-y - shown, min(whole.content-y, whole.content-y + whole.height - shown - height))));
     }
 
     // The scrim and the panel. The root binds nothing that makes Slint
@@ -123,7 +135,9 @@ export component ConfirmationDialog inherits Rectangle {
             x: (parent.width - self.width) / 2;
             y: (parent.height - self.height) / 2;
             width: min(460px, parent.width - 32px);
-            height: max(244px, dialog-content.preferred-height);
+            // A dialog too tall for its window scrolls its texts, and when even
+            // that is not enough, scrolls as a whole.
+            height: min(max(244px, dialog-content.preferred-height), parent.height - 32px);
             border-radius: LayoutMetrics.corner-base * 1.2;
             border-width: 1px;
             border-color: root.dialog-border-color;
@@ -155,51 +169,81 @@ export component ConfirmationDialog inherits Rectangle {
                     reject
                 }
 
-                dialog-content := VerticalBox {
-                    padding-top: 22px;
-                    padding-right: 22px;
-                    padding-bottom: 20px;
-                    padding-left: 22px;
-                    spacing: 12px;
+                whole := Flickable {
+                    // Only a dialog that does not fit takes a drag.
+                    interactive: dialog-content.min-height > panel.height;
+                    content-height: dialog-content.height;
 
-                    HorizontalBox {
-                        height: max(panel.width < 360px ? 56px : 42px, dialog-title.preferred-height + 16px);
+                    dialog-content := VerticalBox {
+                        width: panel.width;
+                        height: max(panel.height, self.min-height);
+                        padding-top: 22px;
+                        padding-right: 22px;
+                        padding-bottom: 20px;
+                        padding-left: 22px;
                         spacing: 12px;
+
+                        // The texts, which scroll where the window is too short,
+                        // with their bar in the panel's margin, clear of them.
                         Rectangle {
-                            width: 42px;
-                            height: 42px;
-                            border-radius: self.height / 2;
-                            background: root.tone.with-alpha(0.14);
-                            Image { x: 11px; y: 11px; width: 20px; height: 20px; source: root.icon; colorize: root.tone; image-fit: contain; accessible-role: none; }
+                            min-height: min(words.preferred-height, 120px);
+                            preferred-height: words.preferred-height;
+                            max-height: words.preferred-height;
+
+                            ScrollView {
+                                x: 0px;
+                                width: parent.width + 12px;
+                                height: parent.height;
+                                horizontal-scrollbar-policy: always-off;
+                                content-width: self.visible-width;
+                                content-height: words.preferred-height;
+
+                                words := VerticalLayout {
+                                    width: parent.width;
+                                    padding-right: 12px;
+                                    spacing: 12px;
+
+                                    HorizontalBox {
+                                        height: max(panel.width < 360px ? 56px : 42px, dialog-title.preferred-height + 16px);
+                                        spacing: 12px;
+                                        Rectangle {
+                                            width: 42px;
+                                            height: 42px;
+                                            border-radius: self.height / 2;
+                                            background: root.tone.with-alpha(0.14);
+                                            Image { x: 11px; y: 11px; width: 20px; height: 20px; source: root.icon; colorize: root.tone; image-fit: contain; accessible-role: none; }
+                                        }
+                                        dialog-title := Text { text: root.title; color: root.title-color; font-size: TypeScale.heading; font-weight: 700; vertical-alignment: center; wrap: word-wrap; }
+                                    }
+
+                                    if root.subject != "" : Text { text: root.subject; color: root.body-color; font-size: TypeScale.secondary; font-weight: 600; wrap: char-wrap; }
+                                    Text { min-height: 42px; text: root.description; color: root.body-color; font-size: TypeScale.secondary; wrap: word-wrap; vertical-alignment: center; }
+                                    Text { min-height: 26px; text: root.detail; color: root.muted-color; font-size: TypeScale.caption; wrap: word-wrap; vertical-alignment: center; }
+                                }
+                            }
                         }
-                        dialog-title := Text { text: root.title; color: root.title-color; font-size: TypeScale.heading; font-weight: 700; vertical-alignment: center; wrap: word-wrap; }
-                    }
+                        if root.action-label != "" : Button { height: root.stacked ? max(LayoutMetrics.touch-target, self.label-height + 8px) : LayoutMetrics.medium-control-height; wrap-label: root.stacked; label-overflow: root.stacked ? TextOverflow.elide : TextOverflow.clip; text: root.action-label; enabled: root.action-enabled; clicked => { root.action(); } }
+                        if root.action-label != "" && root.action-status != "" : Text { text: root.action-status; color: root.body-color; font-size: TypeScale.caption; wrap: word-wrap; }
+                        Rectangle { vertical-stretch: 1; }
 
-                    if root.subject != "" : Text { text: root.subject; color: root.body-color; font-size: TypeScale.secondary; font-weight: 600; wrap: char-wrap; }
-                    Text { min-height: 42px; text: root.description; color: root.body-color; font-size: TypeScale.secondary; wrap: word-wrap; vertical-alignment: center; }
-                    Text { min-height: 26px; text: root.detail; color: root.muted-color; font-size: TypeScale.caption; wrap: word-wrap; vertical-alignment: center; }
-                    if root.action-label != "" : Button { height: LayoutMetrics.medium-control-height; text: root.action-label; enabled: root.action-enabled; clicked => { root.action(); } }
-                    if root.action-label != "" && root.action-status != "" : Text { text: root.action-status; color: root.body-color; font-size: TypeScale.caption; wrap: word-wrap; }
-                    Rectangle { vertical-stretch: 1; }
-
-                    // A row ends with the button that confirms. A stack starts
-                    // with it, or with the alternative when that goes first,
-                    // and ends with Cancel, in the order screen readers read
-                    // too.
-                    if !root.stacked : GridLayout {
-                        height: 34px;
-                        spacing: 8px;
-                        Button { row: 0; col: 0; height: LayoutMetrics.medium-control-height; text: root.cancel-label; label-overflow: elide; selected: root.chosen == 0; clicked => { root.cancel(); } }
-                        if root.has-alternative : Button { row: 0; col: 1; height: LayoutMetrics.medium-control-height; text: root.alternative-label; label-overflow: elide; selected: root.chosen == 1; clicked => { root.confirm-alternative(); } }
-                        Button { row: 0; col: root.has-alternative ? 2 : 1; height: LayoutMetrics.medium-control-height; text: root.confirm-label; label-overflow: elide; destructive: root.destructive; primary: !root.destructive; clicked => { root.confirm(); } }
-                    }
-                    if root.stacked : GridLayout {
-                        height: root.has-alternative ? 118px : 76px;
-                        spacing: 8px;
-                        if root.has-alternative && root.alternative-first : Button { row: 0; col: 0; height: LayoutMetrics.medium-control-height; text: root.alternative-label; label-overflow: elide; primary: true; selected: root.chosen == 1; clicked => { root.confirm-alternative(); } }
-                        Button { row: root.has-alternative && root.alternative-first ? 1 : 0; col: 0; height: LayoutMetrics.medium-control-height; text: root.confirm-label; label-overflow: elide; destructive: root.destructive; primary: !root.destructive; clicked => { root.confirm(); } }
-                        if root.has-alternative && !root.alternative-first : Button { row: 1; col: 0; height: LayoutMetrics.medium-control-height; text: root.alternative-label; label-overflow: elide; selected: root.chosen == 1; clicked => { root.confirm-alternative(); } }
-                        Button { row: root.has-alternative ? 2 : 1; col: 0; height: LayoutMetrics.medium-control-height; text: root.cancel-label; label-overflow: elide; selected: root.chosen == 0; clicked => { root.cancel(); } }
+                        // A row ends with the button that confirms. A stack starts
+                        // with it, or with the alternative when that goes first,
+                        // and ends with Cancel, in the order screen readers read
+                        // too. Tab scrolls the button it chooses into view.
+                        if !root.stacked : GridLayout {
+                            height: 34px;
+                            spacing: 8px;
+                            Button { row: 0; col: 0; height: LayoutMetrics.medium-control-height; text: root.cancel-label; label-overflow: elide; chosen: root.chosen == 0; shows-focus: self.chosen && root.tabbed; changed shows-focus => { if self.shows-focus { root.reveal(self.absolute-position.y, self.height); } } clicked => { root.cancel(); } }
+                            if root.has-alternative : Button { row: 0; col: 1; height: LayoutMetrics.medium-control-height; text: root.alternative-label; label-overflow: elide; chosen: root.chosen == 1; shows-focus: self.chosen && root.tabbed; changed shows-focus => { if self.shows-focus { root.reveal(self.absolute-position.y, self.height); } } clicked => { root.confirm-alternative(); } }
+                            Button { row: 0; col: root.has-alternative ? 2 : 1; height: LayoutMetrics.medium-control-height; text: root.confirm-label; label-overflow: elide; destructive: root.destructive; primary: !root.destructive; chosen: root.chosen == 2; shows-focus: self.chosen && root.tabbed; changed shows-focus => { if self.shows-focus { root.reveal(self.absolute-position.y, self.height); } } clicked => { root.confirm(); } }
+                        }
+                        if root.stacked : VerticalLayout {
+                            spacing: 8px;
+                            if root.has-alternative && root.alternative-first : Button { height: max(LayoutMetrics.touch-target, self.label-height + 8px); wrap-label: true; label-overflow: elide; text: root.alternative-label; primary: true; chosen: root.chosen == 1; shows-focus: self.chosen && root.tabbed; changed shows-focus => { if self.shows-focus { root.reveal(self.absolute-position.y, self.height); } } clicked => { root.confirm-alternative(); } }
+                            Button { height: max(LayoutMetrics.touch-target, self.label-height + 8px); wrap-label: true; label-overflow: elide; text: root.confirm-label; destructive: root.destructive; primary: !root.destructive; chosen: root.chosen == 2; shows-focus: self.chosen && root.tabbed; changed shows-focus => { if self.shows-focus { root.reveal(self.absolute-position.y, self.height); } } clicked => { root.confirm(); } }
+                            if root.has-alternative && !root.alternative-first : Button { height: max(LayoutMetrics.touch-target, self.label-height + 8px); wrap-label: true; label-overflow: elide; text: root.alternative-label; chosen: root.chosen == 1; shows-focus: self.chosen && root.tabbed; changed shows-focus => { if self.shows-focus { root.reveal(self.absolute-position.y, self.height); } } clicked => { root.confirm-alternative(); } }
+                            Button { height: max(LayoutMetrics.touch-target, self.label-height + 8px); wrap-label: true; label-overflow: elide; text: root.cancel-label; chosen: root.chosen == 0; shows-focus: self.chosen && root.tabbed; changed shows-focus => { if self.shows-focus { root.reveal(self.absolute-position.y, self.height); } } clicked => { root.cancel(); } }
+                        }
                     }
                 }
             }

@@ -265,7 +265,9 @@ component AttendeesField inherits VerticalLayout {
     }
 }
 
-export component CalendarEventDialog inherits Rectangle {
+// The scope wraps the whole editor so Escape reaches it from any control
+// inside. It is no Tab stop.
+export component CalendarEventDialog inherits FocusScope {
     in property <bool> compact: false;
     in property <color> accent;
     in property <color> border;
@@ -297,10 +299,37 @@ export component CalendarEventDialog inherits Rectangle {
             CalendarEditorForm.confirm-discard = false;
             root.asking-series = false;
         }
+        root.take-focus();
     }
-    // Back closes what is open over the editor first, and then the editor.
+    focus-on-tab-navigation: false;
+    // The title takes the cursor as the editor opens, as the name does in the
+    // app's other forms. An editor that `if` creates is open from the start,
+    // and `changed` is not called for a starting value.
+    init => { root.take-focus(); }
+    function take-focus() {
+        if root.calendar_editor_open { title-input.focus(); }
+    }
+    // A question takes the focus with it as it closes, and the editor takes
+    // it back for Escape and Tab to keep working. The link editor gives it to
+    // the description instead.
+    private property <bool> question-open: root.asking-series || CalendarEditorForm.confirm-discard;
+    changed question-open => {
+        if root.calendar_editor_open && !root.question-open { tab-start.focus(); }
+    }
+    key-pressed(event) => {
+        if event.text == Key.Escape
+            && !event.modifiers.control && !event.modifiers.alt
+            && !event.modifiers.meta && !event.modifiers.shift {
+            root.step-back();
+            return accept;
+        }
+        reject
+    }
     private property <int> back-presses: CalendarEditorForm.back-presses;
-    changed back-presses => {
+    changed back-presses => { root.step-back(); }
+    // Back and Escape close what is open over the editor first, and then the
+    // editor.
+    function step-back() {
         if CalendarDescription.link-editor-open {
             CalendarDescription.link-editor-open = false;
         } else if CalendarEditorForm.confirm-discard {
@@ -310,6 +339,11 @@ export component CalendarEventDialog inherits Rectangle {
         } else {
             root.request-close();
         }
+    }
+
+    function focus-start() {
+        if CalendarDescription.link-editor-open { link-start.focus(); }
+        else { tab-start.focus(); }
     }
 
     // Reads what was typed, as saving does, and closes the editor when that
@@ -357,6 +391,24 @@ export component CalendarEventDialog inherits Rectangle {
             root.calendar-save-event(!root.calendar_event_repeats);
         }
     }
+
+        // Tab never leaves the editor for the calendar behind it: focus moving
+        // back past the first control lands on the end marker, and focus moving
+        // on past the last one returns to the start. While the link editor is
+        // open, both stay in it. Tab follows `z`, so each marker has one that
+        // keeps it in its place.
+        FocusScope {
+            width: 0px;
+            height: 0px;
+            focus-gained(reason) => {
+                if reason == FocusReason.tab-navigation { tab-end.focus(); }
+            }
+        }
+        tab-start := FocusScope {
+            width: 0px;
+            height: 0px;
+            focus-on-tab-navigation: false;
+        }
 
         Rectangle {
             visible: root.calendar_editor_open;
@@ -412,7 +464,7 @@ export component CalendarEventDialog inherits Rectangle {
                         VerticalLayout {
                             spacing: 4px;
                             Text { text: @tr("TITLE"); color: root.muted-text; font-size: TypeScale.caption; font-weight: 700; wrap: word-wrap; }
-                            LineEdit {
+                            title-input := LineEdit {
                                 height: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.medium-control-height;
                                 text <=> root.calendar_event_title;
                                 placeholder-text: @tr("Event title");
@@ -500,7 +552,7 @@ export component CalendarEventDialog inherits Rectangle {
                             minutes <=> CalendarEditorTimes.end-minutes;
                             edited => { CalendarEditorTimes.end-changed(); }
                         }
-                        extras := CalendarEditorExtras { compact: root.compact; start-date: CalendarEditorTimes.start-date; all-day: CalendarEditorTimes.all-day; }
+                        extras := CalendarEditorExtras { reminder-removed => { tab-start.focus(); } compact: root.compact; start-date: CalendarEditorTimes.start-date; all-day: CalendarEditorTimes.all-day; }
                     }
                 }
                 event-divider := Rectangle { x: 0px; y: parent.height - (root.compact ? 72px : 86px); width: parent.width; height: 1px; background: root.border-subtle; }
@@ -559,9 +611,35 @@ export component CalendarEventDialog inherits Rectangle {
             muted-color: root.muted-text;
             confirmed => { root.calendar_editor_open = false; }
         }
+        link-start := FocusScope {
+            z: 5000;
+            width: 0px;
+            height: 0px;
+            enabled: CalendarDescription.link-editor-open;
+            focus-gained(reason) => {
+                if reason == FocusReason.tab-navigation { tab-end.focus(); }
+            }
+        }
         CalendarDescriptionLinkEditor {
+            z: 6000;
             width: parent.width;
             height: parent.height;
             compact: root.compact;
+        }
+        tab-end := FocusScope {
+            z: 7000;
+            width: 0px;
+            height: 0px;
+            focus-gained(reason) => {
+                if reason == FocusReason.tab-navigation { root.focus-start(); }
+            }
+        }
+        FocusScope {
+            z: 7000;
+            width: 0px;
+            height: 0px;
+            focus-gained(reason) => {
+                if reason == FocusReason.tab-navigation { root.focus-start(); }
+            }
         }
 }

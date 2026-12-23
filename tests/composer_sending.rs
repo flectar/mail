@@ -241,6 +241,20 @@ fn a_message_goes_to_cc_or_bcc_alone() {
 }
 
 #[test]
+fn text_alone_can_be_saved_as_a_draft() {
+    let harness = Harness::new();
+    harness.ui.set_subject("".into());
+    harness.settle();
+    harness.click("Save draft");
+    assert_eq!(harness.ui.get_saved(), 0, "there is nothing to save");
+
+    harness.ui.set_body("Hello".into());
+    harness.settle();
+    harness.click("Save draft");
+    assert_eq!(harness.ui.get_saved(), 1);
+}
+
+#[test]
 fn the_bar_keeps_its_buttons_apart_at_any_width() {
     let harness = Harness::new();
     // From the composer window's narrowest to wider than its usual 760 px.

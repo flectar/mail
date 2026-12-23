@@ -2,7 +2,8 @@
 //! `if` creates it already open, as the app's dialogs are. Escape and Return
 //! then reach the dialog rather than whatever opened it behind the scrim.
 //! Stacked, its buttons go from the one that confirms down to Cancel, on
-//! screen, for screen readers and for Tab alike.
+//! screen, for screen readers and for Tab alike. Tab shows which button
+//! Return presses.
 use i_slint_core::accessibility::AccessibleStringProperty;
 use i_slint_core::item_tree::ItemRc;
 use i_slint_core::window::WindowInner;
@@ -17,6 +18,7 @@ slint::slint! {
     #[edition = "1.19"]
     #[library_path(look) = "ui/looks/flectar"]
     import { ConfirmationDialog } from "../ui/components/confirmation-dialog.slint";
+    export { MotionSettings } from "../ui/design-system.slint";
 
     export component DialogHarness inherits Window {
         in-out property <bool> open;
@@ -26,7 +28,7 @@ slint::slint! {
         in property <string> alternative;
         in property <bool> alternative-first;
         preferred-width: 400px;
-        preferred-height: 300px;
+        preferred-height: 480px;
 
         if root.open : ConfirmationDialog {
             width: parent.width;
@@ -45,7 +47,8 @@ slint::slint! {
 }
 
 const WIDTH: usize = 400;
-const HEIGHT: usize = 300;
+// Tall enough for the whole stack of three, which a shorter window scrolls.
+const HEIGHT: usize = 480;
 
 struct Headless(Rc<MinimalSoftwareWindow>);
 
@@ -72,12 +75,18 @@ fn open(window: &MinimalSoftwareWindow, ui: &DialogHarness, width: usize) {
     ui.window()
         .set_size(slint::PhysicalSize::new(width as u32, HEIGHT as u32));
     ui.set_open(true);
+    drawn(window, width);
+}
+
+/// The pixels of the window, which is `width` wide.
+fn drawn(window: &MinimalSoftwareWindow, width: usize) -> Vec<slint::Rgb8Pixel> {
     slint::platform::update_timers_and_animations();
     let mut pixels = vec![slint::Rgb8Pixel::default(); width * HEIGHT];
     window.request_redraw();
     window.draw_if_needed(|renderer| {
         renderer.render(&mut pixels, width);
     });
+    pixels
 }
 
 fn press(ui: &DialogHarness, key: slint::platform::Key) {
@@ -213,4 +222,38 @@ fn a_dialog_created_open_takes_the_focus_and_stacks_its_buttons_in_order() {
     open(&window, &ui, WIDTH);
     press(&ui, slint::platform::Key::Return);
     assert_eq!(ui.get_cancelled(), 2, "Return alone still cancels");
+}
+
+#[test]
+fn tab_shows_the_button_that_return_presses() {
+    let (window, ui) = harness();
+    ui.global::<MotionSettings>().set_enabled(false);
+    open(&window, &ui, WIDTH);
+    // Two buttons share a row at this width, Cancel in the left half of the
+    // window and the one that confirms in the right.
+    let halves = || {
+        let (mut left, mut right) = (Vec::new(), Vec::new());
+        for row in drawn(&window, WIDTH).chunks(WIDTH) {
+            left.extend_from_slice(&row[..WIDTH / 2]);
+            right.extend_from_slice(&row[WIDTH / 2..]);
+        }
+        (left, right)
+    };
+    let (cancel, confirm) = halves();
+
+    press(&ui, slint::platform::Key::Tab);
+    let (_, confirm_now) = halves();
+    assert!(
+        confirm_now != confirm,
+        "the button that confirms shows the focus"
+    );
+
+    press(&ui, slint::platform::Key::Tab);
+    let (cancel_now, confirm_now) = halves();
+    assert!(cancel_now != cancel, "Cancel shows the focus");
+    assert!(confirm_now == confirm, "and the other no longer does");
+
+    press(&ui, slint::platform::Key::Tab);
+    press(&ui, slint::platform::Key::Return);
+    assert_eq!((ui.get_confirmed(), ui.get_cancelled()), (1, 0));
 }

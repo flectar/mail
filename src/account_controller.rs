@@ -281,7 +281,7 @@ pub(super) fn reconcile_removed_account(state: &mut InboxState, account_id: i64)
     {
         state.selected_id = None;
         state.preview_closed = true;
-        state.remote_images_override_id = None;
+        state.kept.open.reset_images();
     }
     state
         .messages

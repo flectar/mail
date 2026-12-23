@@ -1,0 +1,179 @@
+#!/usr/bin/env python3
+"""Exercise the script that links the app with its used functions first, on
+small programs."""
+
+import contextlib
+import importlib.util
+import io
+import os
+import platform
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+sys.dont_write_bytecode = True
+SCRIPT = Path(__file__).resolve().parent / "link-in-order.py"
+spec = importlib.util.spec_from_file_location("link_in_order", SCRIPT)
+link_in_order = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(link_in_order)
+
+# It prints where its functions are, so a stripped one can be asked too.
+PROGRAM = """
+#[inline(never)]
+fn one(n: usize) -> usize { std::hint::black_box(n) + 1 }
+#[inline(never)]
+fn two(n: usize) -> usize { std::hint::black_box(n) + 2 }
+#[inline(never)]
+fn three(n: usize) -> usize { std::hint::black_box(n) + 3 }
+fn main() {
+    for (name, function) in [("one", one as fn(usize) -> usize), ("two", two), ("three", three)] {
+        println!("{name} {}", function as *const () as usize + function(0) * 0);
+    }
+}
+"""
+
+RECORDING = """
+ob=(1) /usr/lib/libc.so.6
+fn=(1) malloc
+ob=(2) /work/target/release/flectar-mail
+fn=(2) main
+cob=(1)
+cfn=(1)
+cfn=(3) only_called
+fn=(4) _RNvCs9ZJTODg2teD_3app3run'2
+ob=(1)
+fn=(5) free
+ob=(2)
+fn=(2)
+fn=(6) 0x00000000004a1b20
+"""
+
+
+class NameTests(unittest.TestCase):
+    def test_a_function_has_the_same_name_in_every_build(self):
+        # Another compiler's hashes have another length, which moves what the
+        # name refers back to. Impl blocks before it can come and go.
+        self.assertEqual(
+            link_in_order.stable_name(
+                "_RNvXs1i_NtCsiNekjdl96nZ_4core3fmtReNtB6_7Display3fmtCs9ZJTODg2teD_3app.llvm.7320540763887987306"
+            ),
+            link_in_order.stable_name("_RNvXs_NtCs5Seity_4core3fmtReNtB2_7Display3fmtCshdRfnjVWU8l_3app"),
+        )
+        self.assertEqual(link_in_order.stable_name("parserDoubleLinkSelect.part.0"), "parserDoubleLinkSelect")
+        self.assertEqual(link_in_order.stable_name("sqlite3_step"), "sqlite3_step")
+
+    def test_the_listed_functions_come_in_the_order_of_the_list(self):
+        names = ["a", "b", "c", "c.cold", "d"]
+        self.assertEqual(link_in_order.in_order(names, ["d", "gone", "c", "a"]), (["d", "c", "c.cold", "a"], 3))
+
+    def test_a_renumbered_element_is_still_found(self):
+        def init(number):
+            return f"_RNvMs_NtC3app24slint_generatedAppWindow20InnerMailView_root_{number}init"
+
+        names = [init(113), "_RNvC3app4main", init(12), "_RNvC3app5other2"]
+        used = [link_in_order.stable_name(name) for name in (init(12), init(114), "_RNvC3app5other3")]
+        self.assertEqual(link_in_order.in_order(names, used), ([init(12), init(113)], 1))
+
+    def test_the_app_has_the_functions_around_those_of_a_launch(self):
+        source = (SCRIPT.parent.parent / "src/launch_code.rs").read_text()
+        used = link_in_order.USED_FUNCTIONS.read_text().split()
+        self.assertEqual(used[0], link_in_order.START)
+        self.assertIn(link_in_order.END, used)
+        for mark in (link_in_order.START, link_in_order.END):
+            self.assertIn(f"fn {mark}()", source)
+
+    def test_the_list_holds_the_functions_of_the_app_that_ran(self):
+        with tempfile.TemporaryDirectory() as directory:
+            launch, mail = Path(directory, "launch"), Path(directory, "mail")
+            command = [sys.executable, SCRIPT, "--list", launch, "--", mail]
+            launch.write_text(RECORDING)
+            mail.write_text(RECORDING.replace("3app3run", "3app4read"))
+            listed = subprocess.run(command, check=True, capture_output=True, text=True).stdout.split()
+            around = link_in_order.START, link_in_order.END
+            self.assertEqual(listed, [around[0], "_RNvC3app3run", "main", around[1], "_RNvC3app4read"])
+            # Valgrind makes the names readable unless it's told not to.
+            readable = Path(directory, "readable")
+            readable.write_text(RECORDING.replace("_RNvCs9ZJTODg2teD_3app3run", "app::run"))
+            for given in [readable, "--", mail], [launch, "--", readable], [launch]:
+                failed = subprocess.run([*command[:3], *given], capture_output=True, text=True)
+                self.assertEqual((failed.returncode, failed.stdout), (1, ""))
+                self.assertIn("--demangle=no", failed.stderr)
+
+
+class LinkTests(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        # Any name a folder can have works.
+        self.root = Path(directory.name, "a, b")
+        self.output = self.root / "out"
+        self.output.mkdir(parents=True)
+        self.script = self.root / "scripts/link-in-order.py"
+        self.script.parent.mkdir()
+        shutil.copy(SCRIPT, self.script)
+        self.used = self.root / "packaging/linux/used-functions.txt"
+        self.used.parent.mkdir(parents=True)
+        self.source = self.root / "program.rs"
+        self.source.write_text(PROGRAM)
+
+    def build(self, *options):
+        """Compile the program and return its functions as they lie in it."""
+        program = self.output / "program"
+        command = ["rustc", "-O", "-A", "linker_messages", *options, "-o", program, self.source]
+        subprocess.run(command, check=True)
+        self.assertEqual([file.name for file in self.output.iterdir()], ["program"])
+        lines = subprocess.run([program], check=True, capture_output=True, text=True).stdout.splitlines()
+        places = {name: int(address) for name, address in map(str.split, lines)}
+        return sorted(places, key=places.get), list(link_in_order.functions(program))
+
+    def test_the_used_functions_are_linked_in_the_order_of_the_list(self):
+        usual, names = self.build()
+        wanted = usual[::-1]
+        self.used.write_text(
+            "\n".join(link_in_order.stable_name(name) for word in wanted for name in names if name.endswith(word))
+        )
+        self.assertEqual(len(self.used.read_text().split()), 3)
+        self.assertEqual(self.build("-C", f"linker={self.script}")[0], wanted)
+        # Stripped, as the packages have it.
+        self.assertEqual(self.build("-C", f"linker={self.script}", "-C", "strip=symbols"), (wanted, []))
+        # As on arm64, where Rust doesn't ask for an LLD.
+        if platform.machine() == "x86_64":
+            options = ("-C", f"linker={self.script}", "-C", "linker-features=-lld")
+            self.assertEqual(self.build(*options)[0], wanted)
+
+    def test_a_list_for_another_program_fails_in_ci_only(self):
+        self.used.write_text("gone\n")
+        command = ["rustc", "-C", f"linker={self.script}", "-o", self.output / "program", self.source]
+        summary = self.root / "summary.md"
+        for ci, status in ({}, 0), ({"GITHUB_ACTIONS": "true", "GITHUB_STEP_SUMMARY": str(summary)}, 1):
+            environment = {name: value for name, value in os.environ.items() if not name.startswith("GITHUB_")} | ci
+            built = subprocess.run(command, env=environment, capture_output=True, text=True)
+            self.assertEqual(built.returncode, status, built.stderr)
+            self.assertIn("0 of the 1 listed", built.stderr)
+        self.assertIn("0 of the 1 listed", summary.read_text())
+
+    def test_without_an_lld_the_program_is_linked_as_usual(self):
+        source, program = self.root / "program.c", self.output / "program"
+        source.write_text("int main(void) { return 7; }")
+        with mock.patch.object(link_in_order.shutil, "which", return_value=None):
+            with contextlib.redirect_stderr(io.StringIO()) as said:
+                self.assertEqual(link_in_order.link([str(source), "-o", str(program)]), 0)
+        self.assertIn("usual order", said.getvalue())
+        self.assertEqual(subprocess.run([program]).returncode, 7)
+
+    def test_a_failed_link_stays_a_failure(self):
+        options = ["-C", f"linker={self.script}", "-C", "link-arg=-lno_such_library"]
+        failed = subprocess.run(
+            ["rustc", *options, "-o", self.output / "program", self.source], capture_output=True, text=True
+        )
+        self.assertNotEqual(failed.returncode, 0)
+        self.assertIn("no_such_library", failed.stderr)
+        self.assertFalse([left for left in self.output.iterdir() if left.is_dir()])
+
+
+if __name__ == "__main__":
+    unittest.main()

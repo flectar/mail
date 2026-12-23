@@ -521,6 +521,7 @@ export component IconButton inherits Rectangle {
 export component LineEdit inherits Rectangle {
     in-out property <string> text;
     in property <string> placeholder-text;
+    // What screen readers call the field, or else its placeholder.
     in property <string> input-label;
     // What screen readers say after the label, such as what is wrong with
     // the text.
@@ -640,7 +641,7 @@ export component LineEdit inherits Rectangle {
                 auto-correct: root.input-type != InputType.password,
                 auto-complete: root.input-type != InputType.password,
             };
-            accessible-label: root.input-label;
+            accessible-label: root.input-label != "" ? root.input-label : root.placeholder-text;
             accessible-description: root.input-description;
             enabled: root.enabled;
             read-only: root.read-only;

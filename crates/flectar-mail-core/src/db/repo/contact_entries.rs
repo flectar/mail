@@ -296,6 +296,15 @@ fn validate(record: &ContactRecord) -> Result<()> {
     Ok(())
 }
 
+/// The name of the address book a new contact of this account goes to. As
+/// saving does, CardDAV comes before JMAP. None keeps it on this device.
+pub fn destination(conn: &Connection, account_id: i64) -> Result<Option<String>> {
+    if let Some((_, url, name)) = super::carddav::new_contact_book(conn, account_id)? {
+        return Ok(Some(name.unwrap_or(url)));
+    }
+    Ok(super::jmap_contacts::new_contact_book(conn, account_id)?.map(|(_, name)| name))
+}
+
 /// Save an edited or new contact and return its id. Email addresses and phone
 /// numbers come from the value lists; the primary fields are derived. An edit
 /// must be based on the entry's current revision.
@@ -951,6 +960,34 @@ mod tests {
         )
         .unwrap();
         (conn, book)
+    }
+
+    #[test]
+    fn a_new_contacts_destination_is_the_book_it_is_saved_to() {
+        let (conn, personal) = setup();
+        // First by name, but saving goes by the order they were found in.
+        carddav::upsert_addressbook(
+            &conn,
+            1,
+            "https://dav.example/archive/",
+            Some("Archive"),
+            false,
+        )
+        .unwrap();
+        assert_eq!(destination(&conn, 1).unwrap().as_deref(), Some("Personal"));
+        let ada = Card::parse(card("ada", "")).unwrap();
+        let ada = store(&conn, None, &ada).unwrap();
+        assert!(carddav::attach_new_contact(&conn, 1, ada).unwrap());
+        let book: i64 = conn
+            .query_row(
+                "SELECT addressbook_id FROM carddav_objects WHERE entry_id=?1",
+                [ada],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(book, personal);
+        // An account with no address book keeps it on this device.
+        assert_eq!(destination(&conn, 2).unwrap(), None);
     }
 
     fn card(uid: &str, extra: &str) -> String {

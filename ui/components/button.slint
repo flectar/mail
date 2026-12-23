@@ -18,6 +18,11 @@ export component Button inherits Rectangle {
     in property <bool> primary: false;
     in property <bool> destructive: false;
     in property <bool> selected: false;
+    // In a dialog that takes the keys itself, Return presses the `chosen`
+    // button, and `shows-focus` puts the focus ring on it once Tab moved.
+    in property <bool> chosen: false;
+    in property <bool> shows-focus: false;
+    private property <bool> focus-shown: keyboard.focus-visible || root.shows-focus;
     // A button that is on or off, such as one of a set of choices: it
     // reads as checked while selected.
     in property <bool> checkable: false;
@@ -26,7 +31,9 @@ export component Button inherits Rectangle {
     // not fit there; other buttons are given room for the whole label.
     in property <TextOverflow> label-overflow: clip;
     // A full-width phone button may wrap a long label onto more lines;
-    // give it `height: max(…, self.label-height)` so the lines fit.
+    // give it `height: max(…, self.label-height + 8px)` so the lines fit with
+    // room around them, and `label-overflow: elide` so a word too long for a
+    // line, such as a site's name, breaks inside the button.
     in property <bool> wrap-label: false;
     // The width that shows the whole label, for buttons sized to it. The
     // label row moves when pressed, so it does not size the button itself.
@@ -70,14 +77,15 @@ export component Button inherits Rectangle {
         primary: root.primary;
         destructive: root.destructive;
         selected: root.selected;
+        chosen: root.chosen;
         enabled: root.enabled;
         hovered: button-area.has-hover && root.enabled;
         pressed: button-area.pressed;
-        focus-visible: keyboard.focus-visible;
+        focus-visible: root.focus-shown;
     }
 
     // A look whose faces draw the focus in their own shape has no ring here.
-    if keyboard.focus-visible && !ControlMetrics.faces-draw-focus : FocusRing {
+    if root.focus-shown && !ControlMetrics.faces-draw-focus : FocusRing {
         radius: root.border-radius;
         around-width: root.width;
         around-height: root.height;

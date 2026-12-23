@@ -157,22 +157,6 @@ impl ConnectedClient {
             .updated(id)
     }
 
-    pub async fn email_set_mailboxes<T, U>(
-        &self,
-        id: &str,
-        mailbox_ids: T,
-    ) -> jmap_client::Result<Option<Email>>
-    where
-        T: IntoIterator<Item = U>,
-        U: Into<String>,
-    {
-        let mut request = self.request();
-        request.set_email().update(id).mailbox_ids(mailbox_ids);
-        self.send_single::<EmailSetResponse>(request)
-            .await?
-            .updated(id)
-    }
-
     pub async fn email_destroy(&self, id: &str) -> jmap_client::Result<()> {
         let mut request = self.request();
         request.set_email().destroy([id]);

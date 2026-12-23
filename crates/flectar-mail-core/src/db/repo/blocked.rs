@@ -1,17 +1,24 @@
 //! Senders whose mail goes to Spam (#227). Sync turns away what they send to
 //! an inbox (see `crate::turn_away`), and blocking one moves what is in an
 //! inbox now. Flectar Mail Sync carries the list to the user's other devices.
+use super::accounts::IS_SHARED;
 use crate::error::Result;
 use crate::models::BlockedSender;
 use rusqlite::{Connection, params};
 
 /// Mail in an inbox, sent by someone else, in an account with a Spam folder
-/// to move it to. `m` is the message.
-const MOVABLE_INBOX_MAIL: &str = "m.is_draft = 0 AND m.is_outgoing = 0
-     AND EXISTS (SELECT 1 FROM folders s WHERE s.account_id = m.account_id AND s.role = 'spam')
-     AND (EXISTS (SELECT 1 FROM folders f WHERE f.id = m.folder_id AND f.role = 'inbox')
-          OR EXISTS (SELECT 1 FROM message_folders mf JOIN folders f ON f.id = mf.folder_id
-                     WHERE mf.message_id = m.id AND f.role = 'inbox'))";
+/// to move it to. The list is one person's, so mail in a shared mailbox,
+/// which others read too, stays there. `m` is the message.
+fn movable_inbox_mail() -> String {
+    format!(
+        "m.is_draft = 0 AND m.is_outgoing = 0
+         AND m.account_id NOT IN (SELECT a.id FROM accounts a WHERE {IS_SHARED})
+         AND EXISTS (SELECT 1 FROM folders s WHERE s.account_id = m.account_id AND s.role = 'spam')
+         AND (EXISTS (SELECT 1 FROM folders f WHERE f.id = m.folder_id AND f.role = 'inbox')
+              OR EXISTS (SELECT 1 FROM message_folders mf JOIN folders f ON f.id = mf.folder_id
+                         WHERE mf.message_id = m.id AND f.role = 'inbox'))"
+    )
+}
 
 /// The form an address is kept and compared in, as `LOWER(from_addr)`
 /// gives it. None for something that isn't an address.
@@ -50,11 +57,9 @@ pub fn unblock(conn: &Connection, address: &str) -> Result<bool> {
 }
 
 pub fn is_blocked(conn: &Connection, address: &str) -> Result<bool> {
-    Ok(conn.query_row(
-        "SELECT EXISTS (SELECT 1 FROM blocked_senders WHERE address = ?1)",
-        params![address],
-        |r| r.get(0),
-    )?)
+    Ok(conn
+        .prepare_cached("SELECT EXISTS (SELECT 1 FROM blocked_senders WHERE address = ?1)")?
+        .query_row(params![address], |r| r.get(0))?)
 }
 
 /// Every blocked address, alphabetically.
@@ -75,9 +80,10 @@ pub fn list(conn: &Connection) -> Result<Vec<BlockedSender>> {
 pub fn inbox_messages(conn: &Connection, address: &str) -> Result<Vec<i64>> {
     let mut stmt = conn.prepare(&format!(
         "SELECT m.id FROM messages m
-         WHERE LOWER(m.from_addr) = ?1 AND {MOVABLE_INBOX_MAIL}
+         WHERE LOWER(m.from_addr) = ?1 AND {}
          ORDER BY m.date DESC, m.id DESC
-         LIMIT 10000"
+         LIMIT 10000",
+        movable_inbox_mail()
     ))?;
     let rows = stmt.query_map(params![address], |r| r.get(0))?;
     Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
@@ -86,15 +92,14 @@ pub fn inbox_messages(conn: &Connection, address: &str) -> Result<Vec<i64>> {
 /// Whether sync should turn `message_id` away: mail it just stored in an
 /// inbox from a blocked sender, which can move to Spam.
 pub fn turned_away(conn: &Connection, message_id: i64) -> Result<bool> {
-    Ok(conn.query_row(
-        &format!(
+    Ok(conn
+        .prepare_cached(&format!(
             "SELECT EXISTS (SELECT 1 FROM messages m
                  JOIN blocked_senders b ON b.address = LOWER(m.from_addr)
-                 WHERE m.id = ?1 AND {MOVABLE_INBOX_MAIL})"
-        ),
-        params![message_id],
-        |r| r.get(0),
-    )?)
+                 WHERE m.id = ?1 AND {})",
+            movable_inbox_mail()
+        ))?
+        .query_row(params![message_id], |r| r.get(0))?)
 }
 
 #[cfg(test)]
@@ -191,5 +196,14 @@ mod tests {
         )
         .unwrap();
         assert!(turned_away(&conn, blocked).unwrap());
+
+        // A shared mailbox isn't this person's alone to sort, and the app
+        // doesn't offer it.
+        let detail = |conn: &Connection| super::super::messages::detail(conn, blocked).unwrap();
+        assert!(!detail(&conn).in_shared_mailbox);
+        testutil::share_account(&conn, 1);
+        assert!(detail(&conn).in_shared_mailbox);
+        assert!(!turned_away(&conn, blocked).unwrap());
+        assert!(inbox_messages(&conn, "ads@example.com").unwrap().is_empty());
     }
 }

@@ -652,6 +652,20 @@ class ReleaseTests(unittest.TestCase):
             rf'ValueName: ""; ValueData: """{{app}}\flectar-mail.exe"" {argument}"',
             installer,
         )
+        # The app registers its app id at every start and writes the picture
+        # its notifications show, so uninstalling removes both.
+        key = re.search(r'format!\(r"([^"{]+)\{aumid\}"\)', source).group(1)
+        self.assertIn(
+            f'Root: HKCU; Subkey: "{key}{constant("INSTALLED_AUMID")}"; Flags: dontcreatekey uninsdeletekey\n',
+            installer,
+        )
+        folder, picture = re.search(
+            r'var_os\("LOCALAPPDATA"\)\?\)\.join\("([^"]+)"\);\s*Some\(directory\.join\(format!\("([^"]+)"\)\)\)', source,
+        ).groups()
+        picture = picture.replace("{aumid}", constant("INSTALLED_AUMID"))
+        self.assertIn(
+            f'[UninstallDelete]\nType: files; Name: "{{localappdata}}\\{folder}\\{picture}"\n', installer,
+        )
         manifest = ET.parse(root / "platform/windows/msix/AppxManifest.xml.in").getroot()
         com = "{http://schemas.microsoft.com/appx/manifest/com/windows10}"
         desktop = "{http://schemas.microsoft.com/appx/manifest/desktop/windows10}"
@@ -1351,6 +1365,36 @@ else:
             self.assertTrue((SCRIPTS.parent / source).is_file(), source)
         self.assertEqual(checked, bundled)
 
+    def test_only_the_ios_app_brings_the_chinese_font(self):
+        # Other systems have a Chinese font the app can read, so their
+        # packages go without these 8 MB.
+        root = SCRIPTS.parent
+        project = (root / "platform/ios/project.yml").read_text()
+        fonts = re.findall(r"- path: \.\./\.\./(resources/fonts/noto-sans-sc/\S+)", project)
+        self.assertEqual(len(fonts), 1)
+        self.assertTrue((root / fonts[0]).is_file(), fonts[0])
+        # The name src/platform/ios/fonts.rs looks for beside the program.
+        self.assertIn(f'"{Path(fonts[0]).name}"', (root / "src/platform/ios/fonts.rs").read_text())
+        readme = (root / "resources/fonts/noto-sans-sc/README.md").read_text()
+        self.assertIn(hashlib.sha256((root / fonts[0]).read_bytes()).hexdigest(), readme)
+        packaging = [
+            *(path for path in SCRIPTS.iterdir()
+              if path.suffix in (".sh", ".ps1", ".py") and path.name != Path(__file__).name),
+            # The other hosts, whose folders a build also fills with its output.
+            *(root / name for name in subprocess.run(
+                ["git", "ls-files", "platform/android", "platform/macos", "platform/ohos", "platform/windows"],
+                cwd=root, capture_output=True, text=True, check=True).stdout.splitlines()),
+            *(root / "packaging").rglob("*.yml"),
+            *(root / "resources/rpm").iterdir(),
+            *(root / ".github/workflows").iterdir(),
+            *(root / "ui").rglob("*.slint"),
+        ]
+        for path in packaging:
+            with self.subTest(path=str(path.relative_to(root))):
+                contents = path.read_bytes().lower()
+                self.assertNotIn(b"noto-sans-sc", contents)
+                self.assertNotIn(b"notosanssc", contents)
+
     def test_ios_packaging_stamps_the_release_version(self):
         # Run the real script with stand-ins for the Xcode tools, which only
         # exist on macOS.
@@ -1608,6 +1652,202 @@ for name in {ios_release.LICENSE_FILES!r}:
             )
             self.assertNotEqual(result.returncode, 0)
             self.assertIn("is not named", result.stderr)
+
+    def test_macos_disk_image_waits_while_it_is_in_use(self):
+        # Run the real script with a stand-in hdiutil that fails with the
+        # messages planned for each command, then works.
+        busy = "hdiutil: create failed - Resource busy"
+        locked = (
+            'hdiutil: verify: unable to recognize "Mail.dmg" as a disk image. (Resource temporarily unavailable)\n'
+            "hdiutil: verify failed - Resource temporarily unavailable"
+        )
+        broken = "hdiutil: verify failed - image not recognized"
+        full = "hdiutil: create failed - No space left on device"
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            tools = root / "bin"
+            tools.mkdir()
+            calls = root / "calls"
+            plan = root / "plan.json"
+            (tools / "ditto").write_text('#!/usr/bin/env bash\ncp -R "$1" "$2"\n')
+            (tools / "sleep").write_text(f'#!/usr/bin/env bash\necho "sleep $*" >> {str(calls)!r}\n')
+            (tools / "hdiutil").write_text(
+                "#!/usr/bin/env python3\n"
+                "import json, pathlib, sys\n"
+                f"calls, plan = pathlib.Path({str(calls)!r}), pathlib.Path({str(plan)!r})\n"
+                "with calls.open('a') as log:\n"
+                "    log.write(sys.argv[1] + '\\n')\n"
+                "failures = json.loads(plan.read_text())\n"
+                "if failures.get(sys.argv[1]):\n"
+                "    message = failures[sys.argv[1]].pop(0)\n"
+                "    plan.write_text(json.dumps(failures))\n"
+                "    print(message, file=sys.stderr)\n"
+                "    sys.exit(7)\n"
+                "if sys.argv[1] == 'create':\n"
+                "    pathlib.Path(sys.argv[-1]).write_bytes(b'disk image')\n"
+            )
+            for tool in tools.iterdir():
+                tool.chmod(0o755)
+            app = root / "Flectar Mail.app"
+            app.mkdir()
+
+            def run(**failures):
+                calls.write_text("")
+                plan.write_text(json.dumps(failures))
+                result = subprocess.run(
+                    ["bash", str(SCRIPTS / "macos-disk-image.sh"), str(app), str(root / "Mail.dmg")],
+                    env={**os.environ, "PATH": f"{tools}:{os.environ['PATH']}"}, capture_output=True, text=True,
+                )
+                return result, calls.read_text().splitlines()
+
+            again = ["sleep 3"]
+            with self.subTest("in use at first"):
+                result, log = run(create=[busy], verify=[locked, locked])
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(log, ["create", *again, "create", "verify", *again, "verify", *again, "verify"])
+                self.assertIn(busy, result.stderr)
+                self.assertIn(locked, result.stderr)
+                self.assertEqual(result.stderr.count("Trying hdiutil create again"), 1)
+                self.assertEqual(result.stderr.count("Trying hdiutil verify again"), 2)
+            for command, message, before in (("create", busy, []), ("verify", locked, ["create"])):
+                with self.subTest("in use for good", command=command):
+                    result, log = run(**{command: [message] * 50})
+                    self.assertEqual(result.returncode, 7)
+                    self.assertEqual(log, [*before, *[command, *again] * 9, command])
+            # Another error ends it at once, also after a wait.
+            for command, message, error, before in (
+                ("create", busy, full, []), ("verify", locked, broken, ["create"]),
+            ):
+                with self.subTest("another error", command=command):
+                    result, log = run(**{command: [error]})
+                    self.assertEqual((result.returncode, log), (7, [*before, command]))
+                    self.assertNotIn("again", result.stderr)
+                    result, log = run(**{command: [message, error]})
+                    self.assertEqual((result.returncode, log), (7, [*before, command, *again, command]))
+                    self.assertIn(error, result.stderr)
+
+    def test_macos_notarization_waits_for_apple(self):
+        # Run the real script with stand-ins for the Mac's tools and for the
+        # scripts it calls. FAKE_ANSWERS plans what a tool prints and how it
+        # exits, call by call; after that, and without a plan, all goes well.
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            scripts = root / "scripts"
+            tools = root / "bin"
+            scripts.mkdir()
+            tools.mkdir()
+            calls = root / "calls"
+            answers = root / "answers.json"
+            shutil.copyfile(SCRIPTS / "sign-macos-release.sh", scripts / "sign-macos-release.sh")
+            (scripts / "macos-signing-keychain.sh").write_text('if [[ "$1" == import ]]; then echo "ABC TEAM123456"; fi\n')
+            (scripts / "sign-macos-app.sh").write_text("")
+            (scripts / "check-macos-app-zip.py").write_text("")
+            (scripts / "macos-disk-image.sh").write_text('echo image > "$2"\n')
+            (tools / "ditto").write_text(
+                '#!/usr/bin/env bash\n'
+                'if [[ "$1" == -c ]]; then echo zip > "${@: -1}"; else mkdir -p "${@: -1}/Flectar Mail.app"; fi\n'
+            )
+            (tools / "codesign").write_text("#!/usr/bin/env bash\n")
+            (tools / "sleep").write_text(f'#!/usr/bin/env bash\necho "sleep $*" >> {str(calls)!r}\n')
+            (tools / "xcrun").write_text(
+                "#!/usr/bin/env python3\n"
+                "import json, pathlib, sys\n"
+                f"calls, answers = pathlib.Path({str(calls)!r}), pathlib.Path({str(answers)!r})\n"
+                "action, subject = sys.argv[2:4]\n"
+                "if action == 'log':\n"
+                "    pathlib.Path(sys.argv[-1]).write_text('{}')\n"
+                "if action in ('submit', 'wait', 'staple'):\n"
+                "    with calls.open('a') as log:\n"
+                "        log.write(f'{action} {pathlib.Path(subject).name}\\n')\n"
+                "    if action == 'wait':\n"
+                "        assert sys.argv[sys.argv.index('--timeout') + 1].endswith('s')\n"
+                "    plan = json.loads(answers.read_text())\n"
+                "    done = {'submit': {'id': 'id-' + pathlib.Path(subject).suffix[1:]}, 'wait': {'status': 'Accepted'}}\n"
+                "    output, code = plan[action].pop(0) if plan.get(action) else (json.dumps(done.get(action, '')), 0)\n"
+                "    answers.write_text(json.dumps(plan))\n"
+                "    print(output)\n"
+                "    sys.exit(code)\n"
+            )
+            (tools / "spctl").write_text(
+                "#!/usr/bin/env bash\n"
+                'if [[ -n "${FAKE_REFUSAL:-}" ]]; then echo "$FAKE_REFUSAL" >&2; exit 3; fi\n'
+                'echo "accepted source=Notarized Developer ID" >&2\n'
+            )
+            for tool in tools.iterdir():
+                tool.chmod(0o755)
+
+            def run(refusal="", **plan):
+                calls.write_text("")
+                answers.write_text(json.dumps(plan))
+                result = subprocess.run(
+                    ["bash", str(scripts / "sign-macos-release.sh"), "app.zip", str(root / "out"), "arm64"],
+                    env={
+                        **os.environ, "PATH": f"{tools}:{os.environ['PATH']}", "FAKE_REFUSAL": refusal,
+                        "FLECTAR_MACOS_THROWAWAY_IDENTITY": "", "FLECTAR_MACOS_TEAM_ID": "TEAM123456",
+                        "FLECTAR_MACOS_NOTARY_KEY_ID": "key", "FLECTAR_MACOS_NOTARY_ISSUER_ID": "issuer",
+                        "FLECTAR_MACOS_NOTARY_KEY_BASE64": "a2V5",
+                    },
+                    capture_output=True, text=True,
+                )
+                return result, calls.read_text().splitlines()
+
+            first = ["submit notarize.zip", "wait id-zip"]
+            second = ["submit flectar-mail-macos-arm64.dmg", "wait id-dmg"]
+            image = "staple flectar-mail-macos-arm64.dmg"
+            app = "staple Flectar Mail.app"
+            with self.subTest("accepted at once"):
+                result, log = run()
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(log, [*first, app, *second, image])
+            with self.subTest("a late ticket"):
+                result, log = run(staple=[["", 65], ["", 68], ["", 73], ["", 0], ["", 65]])
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(log, [
+                    *first, app, "sleep 15", app, "sleep 30", app, "sleep 60", app,
+                    *second, image, "sleep 15", image,
+                ])
+                self.assertEqual(result.stderr.count("Could not staple"), 4)
+            with self.subTest("a ticket that never comes"):
+                result, log = run(staple=[["", 65]] * 20)
+                self.assertEqual(result.returncode, 65)
+                self.assertEqual(log, [
+                    *first, app, *(line for wait in (15, 30, 60, 120, 240) for line in (f"sleep {wait}", app)),
+                ])
+                self.assertIn("its ticket could not be stapled", result.stderr)
+            with self.subTest("a dropped connection"):
+                result, log = run(wait=[["", 1], ["", 1]])
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(log, [
+                    *first, "sleep 30", "wait id-zip", "sleep 30", "wait id-zip", app, *second, image,
+                ])
+            with self.subTest("a connection that stays down"):
+                result, log = run(wait=[["", 1]] * 50)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(log, [*first, *["sleep 30", "wait id-zip"] * 9])
+                self.assertIn("Apple goes on with submission id-zip", result.stderr)
+            for answer in (["", 124], ['{"status": "In Progress"}', 0]):
+                with self.subTest("a submission Apple holds", answer=answer):
+                    result, log = run(wait=[answer])
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertEqual(log, first)
+                    self.assertIn("Apple has not finished with submission id-zip", result.stderr)
+                    self.assertNotIn("failed:", result.stderr)
+            with self.subTest("invalid"):
+                result, log = run(wait=[['{"status": "Invalid"}', 0]])
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(log, first)
+                self.assertIn("Submission id-zip: Invalid", result.stdout)
+                self.assertIn("Notarization of notarize.zip failed", result.stderr)
+            with self.subTest("a refused upload"):
+                result, log = run(submit=[["", 69]])
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(log, first[:1])
+                self.assertIn("Could not submit notarize.zip", result.stderr)
+            with self.subTest("refused by Gatekeeper"):
+                result, log = run(refusal="rejected source=Unnotarized Developer ID")
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("rejected source=Unnotarized Developer ID", result.stdout)
+                self.assertIn("Gatekeeper does not accept", result.stderr)
 
     def test_macos_app_quarantines_the_files_it_creates(self):
         # Gatekeeper only checks files that carry the quarantine attribute, so

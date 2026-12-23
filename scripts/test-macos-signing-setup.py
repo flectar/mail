@@ -5,6 +5,7 @@ import base64
 import importlib.util
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -28,6 +29,32 @@ def run(*arguments, **environment):
 
 
 @unittest.skipUnless(shutil.which("openssl"), "OpenSSL is required")
+class AuthorityTests(unittest.TestCase):
+    def test_both_scripts_accept_apples_own_authorities(self):
+        # Apple's published intermediates, whose subjects are the issuers of
+        # the certificates they sign.
+        keychain = (SCRIPTS / "macos-signing-keychain.sh").read_text()
+        patterns = re.findall(r"issuer_pattern='([^']+)'", keychain)
+        self.assertEqual(len(patterns), 2)
+        for kind, file, count, pattern in (
+            ("distribution", "ios/apple-wwdr-intermediates.pem", 4, patterns[0]),
+            ("developer-id", "macos/developer-id-g2-ca.pem", 1, patterns[1]),
+        ):
+            certificates = re.findall(
+                rb"-----BEGIN CERTIFICATE-----.+?-----END CERTIFICATE-----",
+                (SCRIPTS.parent / "platform" / file).read_bytes(), re.S,
+            )
+            self.assertEqual(len(certificates), count)
+            for certificate in certificates:
+                name = configure.setup.openssl(
+                    ["x509", "-noout", "-subject", "-nameopt", "RFC2253"], data=certificate,
+                ).decode().split("=", 1)[1].strip()
+                with self.subTest(name):
+                    self.assertRegex(name, configure.setup.KINDS[kind][1])
+                    self.assertRegex(name, f"^{pattern}$")
+
+
+@unittest.skipUnless(shutil.which("openssl"), "OpenSSL is required")
 class CertificateTests(unittest.TestCase):
     def setUp(self):
         self.directory = tempfile.TemporaryDirectory()
@@ -38,7 +65,7 @@ class CertificateTests(unittest.TestCase):
         self.ca = self.root / "ca.pem"
         run("openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "2",
             "-keyout", str(self.ca_key), "-out", str(self.ca),
-            "-subj", "/C=US/O=Apple Inc./OU=G2/CN=Developer ID Certification Authority")
+            "-subj", "/CN=Developer ID Certification Authority/OU=G2/O=Apple Inc./C=US")
 
     def identity(self, subject, days=400, ca=True, encryption=()):
         key = self.root / "leaf.key"

@@ -374,6 +374,28 @@ handled (and asserted) in the script, do not "simplify" them away:
   install, an update or a cleared cache copies the dictionary into the cache
   and indexes it in the app's own process. Words added to the dictionary
   persist under the app's private files.
+- **AI agents / MCP**: on 2-in-1 devices only. Before the app starts, the
+  host reads the device type (`OH_GetDeviceType`) and passes it on with
+  `configure_agents`, and elsewhere Settings leaves out the AI agents page.
+  The system suspends an app in the background, so an agent's app has to work
+  in a window beside Flectar Mail, which must stay open while it does. There
+  is no launcher command on OpenHarmony for the desktop `flectar-mail mcp`
+  stdio bridge, so while Settings → AI agents is on the app serves MCP's
+  Streamable HTTP transport itself on `127.0.0.1`. Each start binds a random
+  loopback port and requires a random path token, so the address on the AI
+  agents page changes each time the app starts or access is turned on, and
+  any other path returns 404. The endpoint rejects browser `Origin` headers
+  and foreign `Host` headers, takes requests of up to 2 MiB as the desktop
+  bridge does, serves bounded connections with a header timeout, and runs
+  statelessly so disconnected clients don't leave sessions behind.
+  Permissions, rate limits and the activity log are the desktop bridge's,
+  with two differences. Apps here can't open each other's files, and this
+  shell has no window to check a draft in, so save_attachment, send_draft
+  and the draft tools' `attach` are left out of the tool list and refused when
+  called anyway, and the page hides Save attachments, Attach files and Ask to
+  send. And a stateless request names its app only from MCP 2026-07-28 on, so
+  the activity log lists older clients as "Unnamed agent". Linux desktop CI
+  tests the server (`src/agents/http.rs`), since it builds no OpenHarmony.
 
 ## Lint
 
@@ -449,6 +471,10 @@ HarmonyOS 7.0.0.111 (API 26), 2-in-1 (HUAWEI MateBook Pro):
   chosen in Settings.
 - The email renderer runs on the CPU (upstream enables the GPU path only on
   desktop).
+- AI agents are offered on 2-in-1 devices only, and answer only while
+  Flectar Mail stays open. MCP apps use the Streamable HTTP address the AI
+  agents page shows, which changes each time the app starts or access is
+  turned on. Agents can't save attachments, attach files or ask to send here.
 - On 2in1, Settings and the composer offer only the fonts in `/system/fonts`,
   so a font the user installed isn't listed.
 - New mail is checked in the background only once the app's process has

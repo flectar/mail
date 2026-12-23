@@ -9,11 +9,12 @@ use rusqlite::types::ValueRef;
 use std::collections::HashMap;
 
 /// Every unread conversation's messages, one conversation after another
-/// (`CROSS JOIN` keeps the conversations the outer loop), with the Gmail
-/// label folders each message is in. Its folders decide which mailboxes and
-/// folders list the conversation, as in `threads::list`. Only the index on
-/// a conversation's messages and folders is read, never the messages. Which
-/// of them Starred lists comes from [`starred_conversations_sql`].
+/// (`CROSS JOIN` keeps the conversations the outer loop), with the extra
+/// Gmail label or JMAP mailbox folders each message is in. Its folders decide
+/// which mailboxes and folders list the conversation, as in `threads::list`.
+/// Only the index on a conversation's messages and folders is read, never the
+/// messages. Which of them Starred lists comes from
+/// [`starred_conversations_sql`].
 const CONVERSATION_ROWS_SQL: &str = "
     SELECT t.id, t.account_id, t.routed_tab, s.thread_id IS NOT NULL,
            m.folder_id, mf.folder_id
@@ -22,7 +23,9 @@ const CONVERSATION_ROWS_SQL: &str = "
     CROSS JOIN messages m ON m.thread_id = t.id
     LEFT JOIN message_folders mf
            ON mf.message_id = m.id
-          AND t.account_id IN (SELECT id FROM accounts WHERE provider = 'gmail')
+          AND t.account_id IN (
+                SELECT id FROM accounts WHERE provider = 'gmail' OR mail_protocol = 'jmap'
+          )
     WHERE t.unread_count > 0";
 
 /// The unread conversations Starred lists, as in `threads::list`: those with
@@ -38,9 +41,9 @@ fn starred_conversations_sql() -> String {
     )
 }
 
-/// Every unread message, one after another, with its Gmail label folders.
-/// Snoozes and inbox tabs belong to the conversation, as in
-/// `threads::list_messages`.
+/// Every unread message, one after another, with its extra Gmail label or
+/// JMAP mailbox folders. Snoozes and inbox tabs belong to the conversation,
+/// as in `threads::list_messages`.
 const MESSAGE_ROWS_SQL: &str = "
     SELECT m.id, m.account_id, t.routed_tab, s.thread_id IS NOT NULL, m.is_starred,
            m.folder_id, mf.folder_id, m.thread_id
@@ -49,7 +52,9 @@ const MESSAGE_ROWS_SQL: &str = "
     LEFT JOIN snoozes s ON s.thread_id = m.thread_id
     LEFT JOIN message_folders mf
            ON mf.message_id = m.id
-          AND m.account_id IN (SELECT id FROM accounts WHERE provider = 'gmail')
+          AND m.account_id IN (
+                SELECT id FROM accounts WHERE provider = 'gmail' OR mail_protocol = 'jmap'
+          )
     WHERE m.is_read = 0 AND m.is_draft = 0 AND m.thread_id IS NOT NULL";
 
 /// Unread conversations per manual label, which lists conversations with a
@@ -457,14 +462,19 @@ fn drafts_sql(messages: bool) -> String {
 /// `threads::list` lists them in either grouping (#665). Each answer stops
 /// at the first mail an index finds: a starred conversation's starred
 /// message outside Trash and Spam, a message in a Spam, Trash or Scheduled
-/// folder, or one of the few snoozes and scheduled sends.
+/// folder, or one of the few snoozes and scheduled sends. The index that finds
+/// the mail of a folder is named: with most mail in one folder, the planner
+/// goes through all of it in an index of the conversations, for each folder
+/// that is empty.
 fn non_empty_sql() -> String {
     let in_folders = |role: &str| {
         format!(
-            "EXISTS (SELECT 1 FROM folders f CROSS JOIN messages m ON m.folder_id = f.id
+            "EXISTS (SELECT 1 FROM folders f
+                     CROSS JOIN messages m INDEXED BY idx_messages_folder_uid
+                             ON m.folder_id = f.id
                      WHERE f.account_id = a.id AND f.role = '{role}'
                        AND m.thread_id IS NOT NULL)
-             OR (a.provider = 'gmail' AND EXISTS (
+             OR ((a.provider = 'gmail' OR a.mail_protocol = 'jmap') AND EXISTS (
                      SELECT 1 FROM folders f
                      CROSS JOIN message_folders mf ON mf.folder_id = f.id
                      CROSS JOIN messages m ON m.id = mf.message_id
@@ -594,7 +604,7 @@ fn tab_unread(counts: &MailboxBadgeCounts, tab: &str) -> i64 {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use rusqlite::params;
 
@@ -970,7 +980,7 @@ mod tests {
     /// An IMAP and a Gmail account with every case the badges mirror: Gmail
     /// label links, two Trash folders, nested folders, snoozes, every route,
     /// drafts, sent mail, stars and manual labels.
-    fn varied_mailbox() -> Connection {
+    pub(in crate::db::repo) fn varied_mailbox() -> Connection {
         let conn = crate::db::testutil::conn();
         conn.execute_batch(&format!(
             "INSERT INTO accounts (id, email, provider, auth_kind, username, incoming_host,
@@ -1387,6 +1397,37 @@ mod tests {
         }
     }
 
+    /// An empty Trash, Spam or Scheduled is found out in a few steps, not by
+    /// going through all the mail there is.
+    #[test]
+    fn an_empty_mailbox_does_not_read_the_other_mail() {
+        let conn = crate::db::testutil::conn();
+        crate::db::testutil::seed_account(&conn);
+        conn.execute_batch(
+            "INSERT INTO folders (id, account_id, path, role) VALUES
+             (11, 1, 'Trash', 'trash'), (12, 1, 'Junk', 'spam'), (13, 1, 'Later', 'scheduled');
+             WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 2000)
+             INSERT INTO threads (id, account_id, subject_norm) SELECT i, 1, 'plans' FROM n;
+             INSERT INTO messages (id, thread_id, account_id, folder_id, subject, from_addr, date)
+             SELECT id, id, 1, 1, 'Plans', 'a@b.c', id FROM threads;",
+        )
+        .unwrap();
+        for analyzed in [false, true] {
+            if analyzed {
+                conn.execute_batch("ANALYZE").unwrap();
+            }
+            let mut statement = conn.prepare(&non_empty_sql()).unwrap();
+            let held = statement
+                .query_row([], |row| {
+                    Ok([2, 3, 4, 5].map(|at| row.get::<_, bool>(at).unwrap()))
+                })
+                .unwrap();
+            assert_eq!(held, [false; 4]);
+            let steps = statement.get_status(rusqlite::StatementStatus::VmStep);
+            assert!(steps < 1_000, "{steps} steps, analyzed: {analyzed}");
+        }
+    }
+
     fn folders_of(badges: &MailboxBadgeCounts, folder: i64) -> i64 {
         badges
             .folders
@@ -1426,6 +1467,7 @@ mod tests {
             );
             // Which conversations Starred lists comes from the starred
             // conversations' own index, and a lookup into each one's mail.
+            // The folders are few, and read once.
             let plan = conn
                 .prepare(&format!(
                     "EXPLAIN QUERY PLAN {}",
@@ -1443,7 +1485,7 @@ mod tests {
                     .strip_prefix("SCAN ")
                     .and_then(|scan| scan.split_whitespace().next());
                 assert!(
-                    scanned.is_none_or(|table| table == "t"),
+                    scanned.is_none_or(|table| ["t", "f"].contains(&table)),
                     "{line} in\n{plan}"
                 );
             }
@@ -1464,6 +1506,37 @@ mod tests {
                 .join("\n");
             assert!(plan.contains("SCAN f"), "{plan}");
             assert!(!plan.contains("SCAN m"), "{plan}");
+        }
+    }
+
+    #[test]
+    fn jmap_unread_and_non_empty_counts_follow_folder_memberships_once() {
+        let conn = test_db();
+        conn.execute_batch(
+            "UPDATE accounts SET provider = 'generic', mail_protocol = 'jmap' WHERE id = 1;
+             INSERT INTO folders (id, account_id, path, role) VALUES
+                 (2, 1, 'Spam', 'spam'),
+                 (3, 1, 'Project', NULL);",
+        )
+        .unwrap();
+        seed_thread(&conn, 1, 1, false);
+        conn.execute_batch(
+            "UPDATE messages SET folder_id = 3, is_starred = 1 WHERE thread_id = 1;
+             UPDATE threads SET starred_count = 1 WHERE id = 1;
+             INSERT INTO message_folders (message_id, folder_id) VALUES
+                 (1, 2),
+                 (1, 3);",
+        )
+        .unwrap();
+
+        for grouping in [MailGrouping::Conversations, MailGrouping::Messages] {
+            let badges = &mailbox_badge_counts(&conn, grouping).unwrap()[0];
+            assert_eq!(badges.spam, 1);
+            assert_eq!(badges.starred, 0);
+            assert_eq!(folders_of(badges, 2), 1);
+            assert_eq!(folders_of(badges, 3), 1);
+            assert!(badges.non_empty.spam);
+            assert!(!badges.non_empty.starred);
         }
     }
 }

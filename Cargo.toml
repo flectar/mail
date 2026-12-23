@@ -1,6 +1,6 @@
 [workspace]
 members = ["crates/flectar-mail-core", "crates/flectar-spell", "crates/macos-sandbox", "crates/renderer-probe"]
-exclude = ["crates/blitz-dom", "crates/blitz-paint", "crates/fontique", "crates/i-slint-backend-android-activity", "crates/i-slint-backend-winit", "crates/i-slint-core", "crates/i-slint-renderer-software", "crates/jmap-client", "crates/smithay-clipboard", "crates/spellbook", "crates/vello", "crates/web_atoms", "crates/winit"]
+exclude = ["crates/blitz-dom", "crates/blitz-paint", "crates/fontique", "crates/i-slint-backend-android-activity", "crates/i-slint-backend-winit", "crates/i-slint-compiler", "crates/i-slint-core", "crates/i-slint-renderer-software", "crates/jmap-client", "crates/slint", "crates/smithay-clipboard", "crates/spellbook", "crates/vello", "crates/vtable", "crates/web_atoms", "crates/winit"]
 resolver = "3"
 
 [workspace.dependencies]
@@ -29,6 +29,11 @@ i-slint-renderer-software = { path = "crates/i-slint-renderer-software" }
 # Slint 1.19 stops a fling when the system asks for less motion, so lists
 # stop dead where the finger lifts; see patches/slint-core/README.md.
 i-slint-core = { path = "crates/i-slint-core" }
+# The code Slint 1.19 generates carries 1.8 MiB of pointers that each start
+# relocates into private memory; see patches/slint-compiler/README.md.
+i-slint-compiler = { path = "crates/i-slint-compiler" }
+slint = { path = "crates/slint" }
+vtable = { path = "crates/vtable" }
 # Fontique 0.12 slants italics from a font's `slnt` axis the wrong way, so
 # variable fonts without an italic face, such as the bundled Google Sans Flex,
 # stay upright; see patches/fontique/README.md.
@@ -370,6 +375,20 @@ rfd = { version = "0.16", default-features = false, features = ["async-std", "xd
 # it; the running app answers the bridge over its own small protocol.
 rmcp = { version = "3.10", default-features = false, features = ["server", "transport-io"] }
 
+# OpenHarmony has no desktop command to launch, so the app serves MCP's
+# Streamable HTTP transport itself on loopback while agent access is on.
+# This is `http_agents`; keep it in step with the alias in build.rs.
+[target.'cfg(target_env = "ohos")'.dependencies]
+bytes = "1"
+http = "1"
+http-body-util = "0.1"
+hyper = { version = "1", features = ["server", "http1"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+rand = "0.9"
+rmcp = { version = "3.10", default-features = false, features = ["server", "transport-streamable-http-server"] }
+tokio-util = "0.7"
+tower = { version = "0.5", features = ["util"] }
+
 [package.metadata.appimage]
 icon = "resources/app-icon/flectar-mail-masked-512.png"
 desktop_entry = "resources/com.flectar.mail.desktop"
@@ -409,6 +428,22 @@ i-slint-common = { version = "=1.19.1", default-features = false }
 tokio = { version = "1", features = ["macros", "test-util"] }
 # src/platform/web_authentication.rs, which only iOS builds otherwise.
 async-trait = "0.1"
+# fontique's Android fonts.xml code in tests/android_font_fallback.rs.
+roxmltree = "0.21.1"
+
+# src/agents/http.rs, which only OpenHarmony builds otherwise, so CI tests
+# the in-app MCP server too. Cargo cannot evaluate build.rs aliases; this is
+# `linux_desktop`.
+[target.'cfg(all(target_os = "linux", not(target_env = "ohos")))'.dev-dependencies]
+bytes = "1"
+http = "1"
+http-body-util = "0.1"
+hyper = { version = "1", features = ["server", "http1", "client"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+rand = "0.9"
+rmcp = { version = "3.10", default-features = false, features = ["server", "transport-streamable-http-server"] }
+tokio-util = "0.7"
+tower = { version = "0.5", features = ["util"] }
 
 [build-dependencies]
 cc = "1"

@@ -31,8 +31,8 @@ struct WindowReader {
     /// What the label picker searches for, which a change of the list leaves
     /// it.
     label_search: RefCell<String>,
-    /// The user loaded remote images in this conversation here.
-    remote_images: Cell<bool>,
+    /// Only the open message may use a one-time grant.
+    images_for: Cell<Option<i32>>,
     /// Counts loads, so that only the latest one shows.
     loads: Cell<u64>,
     /// The message whose body a load is reading, so asking again waits.
@@ -340,7 +340,7 @@ fn open_row(
         renderer,
         thread_rows: Rc::new(VecModel::default()),
         label_search: RefCell::default(),
-        remote_images: Cell::new(false),
+        images_for: Cell::new(None),
         loads: Cell::new(0),
         loading: Cell::new(None),
         resources_pending: Cell::new(false),
@@ -419,21 +419,11 @@ fn resources_ready(id: u64) {
         return;
     }
     let host = reader.reader(&app);
-    if !reader.window.get_render_suspended() {
-        let (width, height) = email_viewport_size(&host);
-        let frame = reader.renderer.borrow_mut().render_cpu_if_needed(
-            width,
-            height,
-            host.window().scale_factor(),
-        );
-        match frame {
-            Ok(Some(frame)) => apply_cpu_frame(&host, frame),
-            Ok(None) => {}
-            Err(error) => {
-                host.email().set_notice(error.into());
-                host.ui().set_text_mode(true);
-            }
-        }
+    if !reader.window.get_render_suspended()
+        && let Err(error) = paint_reader(&host, &reader.renderer)
+    {
+        host.email().set_notice(error.into());
+        host.ui().set_text_mode(true);
     }
     sync_reader_metadata(&host, &reader.renderer);
     host.window().request_redraw();
@@ -601,7 +591,10 @@ fn render(windows: &Windows, reader: &WindowReader) {
             &host,
             state.favicon_icons.get(&shown.domain),
         );
-        let allow_remote = state.remote_images_enabled || reader.remote_images.get();
+        if reader.images_for.get() != Some(shown.id) {
+            reader.images_for.set(None);
+        }
+        let allow_remote = state.allow_remote_images(&shown, reader.images_for.get().is_some());
         (shown, sent_here, allow_remote)
     };
     reader
@@ -777,12 +770,24 @@ fn copy_local_mail(app: &AppWindow, host: &ReaderRef) {
     to.set_size(from.get_size());
 }
 
+/// The allowed remote-image senders changed in Settings, by sync or in a
+/// conversation window. Every window shows the new choice at once.
+pub(super) fn remote_image_senders_changed() {
+    let Some(windows) = registry() else {
+        return;
+    };
+    for reader in all() {
+        render(&windows, &reader);
+    }
+}
+
 /// Remote images were allowed or blocked in Settings.
 pub(super) fn remote_images_changed(enabled: bool) {
     let Some(windows) = registry() else {
         return;
     };
     for reader in all() {
+        reader.images_for.set(None);
         let configured = reader
             .renderer
             .borrow_mut()
@@ -834,6 +839,7 @@ fn connect(windows: &Rc<Windows>, app: &AppWindow, reader: &Rc<WindowReader>) {
     crate::ai_features::attach(&host);
     crate::unsubscribe::attach(&host);
     crate::block_sender::attach(&host);
+    crate::remote_images::attach(&host, &windows.state, &windows.runtime);
     crate::message_source::attach(&host);
     crate::mail_rules::attach(&host);
     crate::event_from_message::attach(&host);
@@ -944,15 +950,7 @@ fn minimized_changed(id: u64, minimized: bool) {
     if minimized {
         release_email_tiles(&host);
     } else {
-        let (width, height) = email_viewport_size(&host);
-        let frame = reader.renderer.borrow_mut().render_cpu_if_needed(
-            width,
-            height,
-            host.window().scale_factor(),
-        );
-        if let Ok(Some(frame)) = frame {
-            apply_cpu_frame(&host, frame);
-        }
+        let _ = paint_reader(&host, &reader.renderer);
     }
 }
 
@@ -1173,8 +1171,7 @@ fn open_in_browser(id: u64) {
     }
 }
 
-/// "Load images" on the window's message: remote images show in this
-/// conversation here, as they do in the main window for its selection.
+/// Load once in the window showing this message.
 fn load_remote_images(id: u64) {
     let (Some(windows), Some(reader)) = (registry(), find(id)) else {
         return;
@@ -1185,7 +1182,10 @@ fn load_remote_images(id: u64) {
         }
         return;
     }
-    reader.remote_images.set(true);
-    reader.renderer.borrow_mut().loaded_key = None;
+    let message = reader.window.global::<EmailReader>().get_message_id();
+    if shown_conversation_message(id) != Some(i64::from(message)) {
+        return;
+    }
+    reader.images_for.set(Some(message));
     render(&windows, &reader);
 }

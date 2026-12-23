@@ -3,18 +3,19 @@
 //! closing Settings shows that screen again.
 
 use flectar_mail::{
-    AccountRow, AppWindow, EmailRow, InstalledFonts, MailListEntry, MailListNavigation,
+    AccountRow, AppWindow, CalendarDescription, CalendarEditorCalendars, CalendarEditorForm,
+    CalendarEditorTarget, ComposerUi, EmailRow, InstalledFonts, MailListEntry, MailListNavigation,
     MailNavigationTarget, MotionSettings, SearchChoice, TabRow, TabsUi,
 };
 use i_slint_core::accessibility::{AccessibilityAction, AccessibleStringProperty};
-use i_slint_core::item_tree::ItemRc;
+use i_slint_core::item_tree::{ItemRc, ParentItemTraversalMode};
 use i_slint_core::items::AccessibleRole;
 use i_slint_core::window::WindowInner;
 use slint::platform::{
     Key, Platform, PointerEventButton, WindowAdapter, WindowEvent,
     software_renderer::{MinimalSoftwareWindow, RepaintBufferType},
 };
-use slint::{ComponentHandle, LogicalPosition, ModelRc, Rgb8Pixel, VecModel};
+use slint::{ComponentHandle, LogicalPosition, Model, ModelRc, Rgb8Pixel, VecModel};
 use std::{
     cell::{Cell, RefCell},
     ops::ControlFlow,
@@ -302,6 +303,298 @@ fn the_event_editor_stays_with_the_calendar() {
     draw();
     assert!(app.get_calendar_editor_shown());
     assert!(find(&app, "New calendar event").is_some());
+    app.hide().unwrap();
+}
+
+/// What has the keyboard, and the labels of what it is in.
+fn focused(app: &AppWindow) -> Option<(ItemRc, Vec<String>)> {
+    let item = WindowInner::from_pub(app.window())
+        .focus_item
+        .borrow()
+        .upgrade()?;
+    let mut labels = Vec::new();
+    let mut within = Some(item.clone());
+    while let Some(at) = within {
+        labels.extend(
+            at.accessible_string_property(AccessibleStringProperty::Label)
+                .map(String::from),
+        );
+        within = at.parent_item(ParentItemTraversalMode::StopAtPopups);
+    }
+    Some((item, labels))
+}
+
+/// Presses Tab `count` times, or Shift+Tab, which must come to the control
+/// labelled `label` more than once. Every control on the way is in the dialog
+/// labelled `dialog`, or has no size, as the dialog's own markers.
+fn tab_within(
+    app: &AppWindow,
+    draw: &impl Fn(),
+    (count, back): (usize, bool),
+    (dialog, label): (&str, &str),
+) {
+    let path = (0..count)
+        .map(|_| {
+            key(app, if back { Key::Backtab } else { Key::Tab });
+            draw();
+            let (item, labels) = focused(app).expect("Tab lost the keyboard");
+            let marker = item.geometry().width() == 0.0;
+            assert!(
+                marker || labels.iter().any(|within| within == dialog),
+                "Tab left {dialog} for {labels:?}"
+            );
+            labels.into_iter().next().unwrap_or_default()
+        })
+        .collect::<Vec<_>>();
+    let visits = path.iter().filter(|name| *name == label).count();
+    assert!(visits > 1, "{visits} visits to {label} in {path:?}");
+}
+
+/// The event editor takes the keyboard as it opens, keeps it while it is
+/// open, closes with Escape and gives the keyboard back to the calendar.
+fn use_the_event_editor_from_the_keyboard(width: u32, height: u32) {
+    let (app, window) = window(width, height);
+    let form = app.global::<CalendarEditorForm>();
+    let weak = app.as_weak();
+    form.on_unchanged(move || weak.unwrap().get_calendar_event_title().is_empty());
+    let calendars = app.global::<CalendarEditorCalendars>();
+    calendars.set_labels(ModelRc::new(VecModel::from(vec![
+        "Home".into(),
+        "Work".into(),
+    ])));
+    calendars.set_targets(ModelRc::new(VecModel::from(vec![
+        CalendarEditorTarget::default(),
+        CalendarEditorTarget::default(),
+    ])));
+    let weak = app.as_weak();
+    app.on_calendar_open_editor(move || {
+        let app = weak.unwrap();
+        app.set_calendar_event_title("".into());
+        app.set_calendar_editor_open(true);
+    });
+    app.set_active_view("calendar".into());
+    let draw = show(&window, &app);
+    let press = |text: slint::SharedString| {
+        key(&app, text);
+        draw();
+        draw();
+    };
+    let open = || {
+        click(&app, centre(&rail(&app, "New event")));
+        draw();
+        draw();
+        assert!(app.get_calendar_editor_shown());
+    };
+    let popup_open = || {
+        !WindowInner::from_pub(app.window())
+            .active_popups()
+            .is_empty()
+    };
+    let question = "Discard event changes?";
+    let editor = "New calendar event";
+
+    // Escape closes an editor nothing was typed in, and the calendar has the
+    // keyboard again.
+    for mode in ["week", "agenda"] {
+        app.set_calendar_view_mode(mode.into());
+        draw();
+        open();
+        press(Key::Escape.into());
+        assert!(!app.get_calendar_editor_open(), "{mode}");
+        let (item, _) = focused(&app).expect("the calendar has no keyboard");
+        assert!(item.is_visible(), "{mode}");
+    }
+
+    // The title takes what is typed, without a click. Escape asks before it
+    // drops that, and closes the question first.
+    open();
+    press("Lunch".into());
+    assert_eq!(app.get_calendar_event_title(), "Lunch");
+    press(Key::Escape.into());
+    assert!(shown(&app, question));
+    press(Key::Escape.into());
+    assert!(!shown(&app, question));
+    assert!(app.get_calendar_editor_open());
+    assert_eq!(app.get_calendar_event_title(), "Lunch");
+
+    // Tab and Shift+Tab go around the editor.
+    tab_within(&app, &draw, (90, false), (editor, "Event title"));
+    tab_within(&app, &draw, (90, true), (editor, "Event title"));
+
+    // Escape closes an open list, and not the editor.
+    while !focused(&app)
+        .unwrap()
+        .1
+        .iter()
+        .any(|label| label == "Calendar")
+    {
+        press(Key::Tab.into());
+    }
+    press(Key::Return.into());
+    assert!(popup_open());
+    press(Key::Escape.into());
+    assert!(!popup_open());
+    assert!(app.get_calendar_editor_open() && !shown(&app, question));
+
+    // The link editor keeps the keyboard too, and closes alone.
+    let description = app.global::<CalendarDescription>();
+    description.set_link_editor_open(true);
+    draw();
+    draw();
+    for back in [false, true] {
+        let mut visits = 0;
+        for _ in 0..12 {
+            press(if back { Key::Backtab } else { Key::Tab }.into());
+            let (_, labels) = focused(&app).expect("Tab lost the keyboard");
+            assert!(
+                !labels.iter().any(|label| label == editor),
+                "Tab left the link editor for {labels:?}"
+            );
+            visits += usize::from(labels.iter().any(|label| label == "Link address"));
+        }
+        assert!(visits > 1, "Tab came to the link address {visits} times");
+    }
+    press(Key::Escape.into());
+    assert!(!description.get_link_editor_open());
+    assert!(app.get_calendar_editor_open() && !shown(&app, question));
+
+    // The question's own buttons work from the keyboard.
+    press(Key::Escape.into());
+    assert!(shown(&app, question));
+    press(Key::Tab.into());
+    press(Key::Return.into());
+    assert!(!app.get_calendar_editor_open());
+    assert!(focused(&app).is_some_and(|(item, _)| item.is_visible()));
+
+    // An event being edited starts in its title too.
+    app.set_calendar_event_editing(true);
+    app.set_calendar_event_title("Dinner".into());
+    app.set_calendar_editor_open(true);
+    draw();
+    draw();
+    press("!".into());
+    assert!(app.get_calendar_event_title().contains('!'));
+    app.hide().unwrap();
+}
+
+/// A reminder that goes away leaves the keyboard where it is, unless its own
+/// button removed it. Then the keyboard stays in the editor.
+#[test]
+fn the_event_editor_keeps_the_keyboard_as_reminders_go_away() {
+    let (app, window) = window(1320, 800);
+    let form = app.global::<CalendarEditorForm>();
+    form.on_unchanged(|| true);
+    let one_reminder = || ModelRc::new(VecModel::from(vec![0]));
+    form.set_reminder_choices(ModelRc::new(VecModel::from(vec!["15 minutes".into()])));
+    form.set_reminders(one_reminder());
+    let weak = app.as_weak();
+    form.on_remove_reminder(move |_| {
+        weak.unwrap()
+            .global::<CalendarEditorForm>()
+            .set_reminders(ModelRc::default());
+    });
+    app.set_active_view("calendar".into());
+    app.set_calendar_editor_open(true);
+    let draw = show(&window, &app);
+    let has_keyboard =
+        |name: &str| focused(&app).is_some_and(|(_, labels)| labels.iter().any(|at| at == name));
+    let tab_to = |name: &str| {
+        for _ in 0..60 {
+            if has_keyboard(name) {
+                return;
+            }
+            key(&app, Key::Tab);
+            draw();
+        }
+        panic!("Tab never came to {name}");
+    };
+
+    tab_to("All day");
+    form.set_reminders(ModelRc::default());
+    draw();
+    draw();
+    assert!(has_keyboard("All day"));
+
+    form.set_reminders(one_reminder());
+    draw();
+    draw();
+    tab_to("Remove reminder");
+    key(&app, Key::Return);
+    draw();
+    draw();
+    assert_eq!(form.get_reminders().row_count(), 0);
+    key(&app, Key::Tab);
+    draw();
+    assert!(has_keyboard("Event title"));
+    key(&app, Key::Escape);
+    draw();
+    assert!(!app.get_calendar_editor_open());
+    app.hide().unwrap();
+}
+
+#[test]
+fn the_event_editor_works_from_the_keyboard() {
+    use_the_event_editor_from_the_keyboard(1320, 800);
+}
+
+#[test]
+fn a_phones_event_editor_works_from_the_keyboard() {
+    use_the_event_editor_from_the_keyboard(390, 844);
+}
+
+/// The names of the text fields shown.
+fn text_fields(app: &AppWindow) -> Vec<String> {
+    let inner = WindowInner::from_pub(app.window());
+    let mut names = Vec::new();
+    ItemRc::new_root(inner.component()).visit_descendants(|item| {
+        if item.is_visible() && item.accessible_role() == AccessibleRole::TextInput {
+            names.push(label(item));
+        }
+        ControlFlow::<()>::Continue(())
+    });
+    names
+}
+
+/// Screen readers name the search fields and the composer's fields as the
+/// window shows them.
+#[test]
+fn the_search_and_the_composer_name_their_text_fields() {
+    let (app, window) = window(1320, 800);
+    let draw = show(&window, &app);
+    for (view, name) in [
+        ("contacts", "Search contacts"),
+        ("files", "Search files"),
+        ("mail", "Search mail"),
+    ] {
+        app.set_active_view(view.into());
+        draw();
+        let fields = text_fields(&app);
+        assert!(fields.iter().any(|field| field == name), "{fields:?}");
+        assert!(!fields.contains(&String::new()), "{view}: {fields:?}");
+    }
+
+    let composer = app.global::<ComposerUi>();
+    composer.set_cc("sam@example.com".into());
+    composer.set_bcc("alex@example.com".into());
+    composer.set_open(true);
+    draw();
+    draw();
+    let fields = text_fields(&app);
+    for name in ["To", "Cc", "Bcc", "Subject", "Write your message…"] {
+        assert!(
+            fields.iter().any(|field| field == name),
+            "{name}: {fields:?}"
+        );
+    }
+    assert!(!fields.contains(&String::new()), "{fields:?}");
+
+    // The subject field holds a signature's name.
+    composer.set_mode("signature".into());
+    draw();
+    draw();
+    let fields = text_fields(&app);
+    assert!(fields.iter().any(|field| field == "Name"), "{fields:?}");
+    assert!(!fields.iter().any(|field| field == "Subject"), "{fields:?}");
     app.hide().unwrap();
 }
 

@@ -41,6 +41,7 @@ export { Notice } from "notice.slint";
 export { Unsubscribe } from "unsubscribe.slint";
 export { AccountDiscovery, DavLookup } from "account-discovery.slint";
 export { BlockSender } from "block-sender.slint";
+export { RemoteImages, RemoteImageEntry } from "remote-images.slint";
 export { ContactImport } from "contact-import.slint";
 export { CompanyDirectory, DirectoryStatus, DirectoryRow } from "company-directory.slint";
 import { CompanyDirectory } from "company-directory.slint";
@@ -106,6 +107,7 @@ import { BlockSenderDialog } from "dialogs/block-sender-dialog.slint";
 import { ContactImportDialog } from "dialogs/contact-import-dialog.slint";
 import { ContactImport } from "contact-import.slint";
 import { BlockSender } from "block-sender.slint";
+import { RemoteImages, RemoteImageDialog } from "remote-images.slint";
 import { BoundComposer, ComposerUi } from "components/composer-ui.slint";
 import { ComposerText } from "components/composer-fields.slint";
 export { ComposerUi } from "components/composer-ui.slint";
@@ -905,6 +907,7 @@ export global I18n {
         if (key == "Remote sender icons unavailable: {}") { return @tr("Remote sender icons unavailable: {}", argument); }
         if (key == "Remote images unavailable: {}") { return @tr("Remote images unavailable: {}", argument); }
         if (key == "Remote body images and sender favicons enabled.") { return @tr("Remote body images and sender favicons enabled."); }
+        if (key == "Remote images blocked except for allowed senders.") { return @tr("Remote images blocked except for allowed senders."); }
         if (key == "Remote images blocked.") { return @tr("Remote images blocked."); }
         if (key == "Could not refresh message images: {}") { return @tr("Could not refresh message images: {}", argument); }
         if (key == "Remote-image loading is disabled.") { return @tr("Remote-image loading is disabled."); }
@@ -982,6 +985,17 @@ export global I18n {
         if (key == "Unblocked {}.") { return @tr("Unblocked {}.", argument); }
         if (key == "Could not block: {}") { return @tr("Could not block: {}", argument); }
         if (key == "Could not unblock: {}") { return @tr("Could not unblock: {}", argument); }
+        if (key == "You can allow up to {} senders and domains.") { return @tr("You can allow up to {} senders and domains.", argument); }
+        if (key == "Import allowed senders") { return @tr("Import allowed senders"); }
+        if (key == "Export allowed senders") { return @tr("Export allowed senders"); }
+        if (key == "Allowed senders and domains") { return @tr("Allowed senders and domains"); }
+        if (key == "Could not import allowed senders: {}") { return @tr("Could not import allowed senders: {}", argument); }
+        if (key == "This file is too large for a list of allowed senders.") { return @tr("This file is too large for a list of allowed senders."); }
+        if (key == "Choose a valid JSON list of allowed senders exported from Flectar Mail.") { return @tr("Choose a valid JSON list of allowed senders exported from Flectar Mail."); }
+        if (key == "No new senders or domains to add.") { return @tr("No new senders or domains to add."); }
+        if (key == "Allowed senders exported.") { return @tr("Allowed senders exported."); }
+        if (key == "Could not export allowed senders: {}") { return @tr("Could not export allowed senders: {}", argument); }
+        if (key == "Could not save allowed senders: {}") { return @tr("Could not save allowed senders: {}", argument); }
         if (key == "Moved {} messages to the other account.") { return @tr("Moved one message to the other account." | "Moved {0} messages to the other account." % round(argument.to-float()), argument); }
         if (key == "Copied {} messages to the other account.") { return @tr("Copied one message to the other account." | "Copied {0} messages to the other account." % round(argument.to-float()), argument); }
         if (key == "Moved or copied {} messages to the other account.") { return @tr("Moved or copied one message to the other account." | "Moved or copied {0} messages to the other account." % round(argument.to-float()), argument); }
@@ -2089,6 +2103,7 @@ export component AppWindow inherits Window {
     // The questions, pickers and forms placed over the content area.
     private property <bool> question-open: Unsubscribe.stage != ""
         || BlockSender.stage != ""
+        || RemoteImages.choosing
         || CompanyDirectory.account-id > 0
         || ContactImport.stage != ""
         || root.trash-delete-open
@@ -2633,6 +2648,7 @@ export component AppWindow inherits Window {
             compact-page <=> root.mail-compact-page;
             folders-open <=> root.mail-folders-open;
             loading: !root.startup_hydrated || root.mail_page_loading;
+            replacing: root.mail_page_loading;
             x: 0px;
             y: 0px;
             width: parent.width;
@@ -2850,6 +2866,7 @@ export component AppWindow inherits Window {
             answer-event(event-id, response, occurrence) => { root.calendar-answer-event(event-id, response, occurrence); }
             reveal-event: root.calendar-reveal-event;
             reveal-request: root.calendar-reveal-request;
+            editor-open: root.calendar-editor-shown;
             open-link(url) => { root.open_email_link(url); }
         }
         }
@@ -3528,6 +3545,14 @@ export component AppWindow inherits Window {
         z: 16000;
     }
 
+    if RemoteImages.choosing : RemoteImageDialog {
+        x: root.content-x;
+        y: root.content-y;
+        width: root.content-width;
+        height: root.content-height;
+        z: 16000;
+    }
+
     if CompanyDirectory.account-id > 0 : CompanyDirectoryDialog {
         x: root.content-x;
         y: root.content-y;
@@ -3966,15 +3991,16 @@ export component AppWindow inherits Window {
 
     // Keep the progressively painted shell inert until its callbacks have a
     // core behind them. This disappears as soon as the first page lands.
-    // Until then the pointer says that the window is busy, as a click does
-    // nothing yet. A launch that failed waits for nothing.
+    // In a slow launch the pointer says that the window is busy, as a click
+    // does nothing yet. After a quick one it would go on saying so until the
+    // mouse moves. A launch that failed waits for nothing.
     if !root.startup_ready : TouchArea {
         x: 0px;
         y: 0px;
         width: parent.width;
         height: parent.height;
         z: 20000;
-        mouse-cursor: root.startup_failed ? MouseCursor.default : MouseCursor.wait;
+        mouse-cursor: root.startup-slow && !root.startup_failed ? MouseCursor.wait : MouseCursor.default;
     }
 
     if root.startup_failed || root.startup_start_over != "" : Rectangle {

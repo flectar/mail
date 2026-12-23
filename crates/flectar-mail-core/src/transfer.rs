@@ -18,6 +18,7 @@ use crate::mail_import::{Uploaded, Uploads};
 use crate::models::{
     ActionKind, ActionTarget, ForwardedMessage, MailProtocol, PerformActionArgs, now_ms, roles,
 };
+use crate::waiting::large_step;
 use crate::{imap, jmap, queue, sync};
 use rusqlite::{Connection, OptionalExtension, params};
 use std::collections::HashMap;
@@ -75,6 +76,7 @@ impl crate::Core {
         folder_id: i64,
         is_move: bool,
     ) -> Result<usize> {
+        self.credentials.ask_again();
         let now = now_ms();
         let started = self
             .db
@@ -135,8 +137,8 @@ impl crate::Core {
                 .await
             {
                 Ok(Some(transfer)) => {
-                    self.run_transfer(run.get_or_insert_with(Run::default), transfer)
-                        .await;
+                    let run = run.get_or_insert_with(Run::default);
+                    large_step(self.run_transfer(run, transfer)).await;
                     continue;
                 }
                 Ok(None) => {}
@@ -213,7 +215,7 @@ impl crate::Core {
                 } else {
                     run.report.copied += 1;
                 }
-                self.end_transfer(&transfer).await
+                self.end_transfer(&transfer, None).await
             }
             Err(error) => {
                 // A connection that failed is made again for the next try.
@@ -242,7 +244,7 @@ impl crate::Core {
                     tracing::warn!(id, %error, "a mail transfer failed");
                     run.report.failed += 1;
                     run.report.error.get_or_insert_with(|| error.to_string());
-                    self.end_transfer(&transfer).await
+                    self.end_transfer(&transfer, Some(error.to_string())).await
                 }
             }
         };
@@ -251,12 +253,43 @@ impl crate::Core {
         }
     }
 
-    /// The transfer's row and file go.
-    async fn end_transfer(&self, transfer: &Transfer) -> Result<()> {
-        let id = transfer.id;
-        self.db
-            .write(move |conn| repo::transfers::finish(conn, id))
+    /// Mail on its way to the Trash of an account ends the Empty Trash that
+    /// waits there, which would delete it too.
+    async fn end_empty_trash_at(&self, folder_id: i64) -> Result<()> {
+        let ended = self
+            .db
+            .write(move |conn| match repo::folders::get(conn, folder_id)? {
+                Some(folder) if folder.role.as_deref() == Some(roles::TRASH) => {
+                    repo::actions::end_empty_trash_for_arrival(conn, folder.account_id, None)
+                }
+                _ => Ok(Vec::new()),
+            })
             .await?;
+        queue::tell_ended(&self.bus, ended);
+        Ok(())
+    }
+
+    /// The transfer's row and file go. `failed` is why it failed, if it did.
+    async fn end_transfer(&self, transfer: &Transfer, failed: Option<String>) -> Result<()> {
+        let (id, account_id) = (transfer.id, transfer.source_account_id);
+        let empty_trash = self
+            .db
+            .write(move |conn| {
+                let tx = conn.transaction()?;
+                match failed {
+                    Some(reason) => repo::transfers::fail(&tx, id, &reason)?,
+                    None => repo::transfers::finish(&tx, id)?,
+                }
+                let ready = repo::actions::empty_trash_ready(&tx, account_id, now_ms())?;
+                tx.commit()?;
+                Ok(ready)
+            })
+            .await?;
+        // It waited for this transfer, and nothing else tells its worker.
+        if empty_trash {
+            self.nudge(Some(account_id), || sync::engine::SyncCmd::RunActions)
+                .await;
+        }
         if let Some(path) = &transfer.staged_path {
             let _ = tokio::fs::remove_file(path).await;
         }
@@ -303,6 +336,7 @@ impl crate::Core {
         &self,
         message_ids: Vec<i64>,
     ) -> Vec<(i64, Result<tempfile::TempPath>)> {
+        self.credentials.ask_again();
         let mut run = Run::default();
         let mut originals = Vec::with_capacity(message_ids.len());
         for message_id in message_ids {
@@ -321,6 +355,7 @@ impl crate::Core {
     /// original (#253): from where this app keeps the whole message, and
     /// otherwise from its server. A draft shows as it would be sent.
     pub async fn message_original(&self, message_id: i64) -> Result<Vec<u8>> {
+        self.credentials.ask_again();
         let (source, draft) = self
             .db
             .read(move |conn| {
@@ -559,17 +594,20 @@ impl crate::Core {
                     .ok_or_else(|| CoreError::NotFound("the folder's account".into()))
             })
             .await?;
-        match protocol {
-            MailProtocol::Pop3 | MailProtocol::Local => Ok(!self
-                .store_in_folder(
-                    folder_id,
-                    raw,
-                    transfer.seen,
-                    transfer.flagged,
-                    transfer.received_at,
-                    &mut run.originals,
-                )
-                .await?),
+        self.end_empty_trash_at(folder_id).await?;
+        let present = match protocol {
+            MailProtocol::Pop3 | MailProtocol::Local => {
+                !self
+                    .store_in_folder(
+                        folder_id,
+                        raw,
+                        transfer.seen,
+                        transfer.flagged,
+                        transfer.received_at,
+                        &mut run.originals,
+                    )
+                    .await?
+            }
             MailProtocol::Imap
             | MailProtocol::Jmap
             | MailProtocol::Gmail
@@ -586,14 +624,19 @@ impl crate::Core {
                     )
                     .await?
                 {
-                    Uploaded::Copied => Ok(false),
-                    Uploaded::Present => Ok(true),
-                    Uploaded::Refused(reason) => Err(CoreError::Other(format!(
-                        "the server refused the message: {reason}"
-                    ))),
+                    Uploaded::Copied => false,
+                    Uploaded::Present => true,
+                    Uploaded::Refused(reason) => {
+                        return Err(CoreError::Other(format!(
+                            "the server refused the message: {reason}"
+                        )));
+                    }
                 }
             }
-        }
+        };
+        // One asked for during the upload may wait for other mail.
+        self.end_empty_trash_at(folder_id).await?;
+        Ok(present)
     }
 
     /// Removes the source of a move, now that the copy is in place, the way

@@ -68,6 +68,10 @@ struct LazyStore {
 const JOB_QUEUE_CAPACITY: usize = 128;
 const MAIL_READER_CACHE_KIB: i64 = 2_048;
 const MAIL_READER_MMAP_BYTES: i64 = 2_097_152;
+/// How many statements the mail writer keeps prepared. Storing one message
+/// runs about 40 of them, and SQLite takes longer to prepare most than to run
+/// them. One takes about 6 KB, until [`Db::release_cache_memory`].
+const MAIL_WRITER_STATEMENTS: usize = 64;
 /// How long a store's writer works before it looks again at whether the
 /// planner's statistics still describe the store. A look takes a few
 /// milliseconds on a large store, and an idle writer does not look.
@@ -200,6 +204,19 @@ fn configure_query_connection(conn: &Connection, kind: StoreKind) -> Result<()> 
     Ok(())
 }
 
+fn configure_writer_connection(conn: &Connection, kind: StoreKind) -> Result<()> {
+    if matches!(kind, StoreKind::Mail) {
+        conn.set_prepared_statement_cache_capacity(MAIL_WRITER_STATEMENTS);
+        // SQLite may plan a statement by the values it is given, and prepares
+        // it again once they change. A kept statement's values are cleared
+        // after each use, so those statements were prepared for each message
+        // all the same. With this, plans don't depend on values. Those of the
+        // reader still do.
+        conn.set_db_config(DbConfig::SQLITE_DBCONFIG_ENABLE_QPSG, true)?;
+    }
+    Ok(())
+}
+
 #[derive(Clone)]
 pub struct Db {
     write_tx: Option<mpsc::Sender<Command>>,
@@ -208,6 +225,8 @@ pub struct Db {
     damage: std::sync::Arc<Damage>,
     /// The store's file.
     path: std::sync::Arc<Path>,
+    /// Told of each write once it is done.
+    written: std::sync::Arc<tokio::sync::Notify>,
 }
 
 /// What a connection thread's connection does for its store.
@@ -315,10 +334,16 @@ fn spawn_conn_thread(
 ) -> Result<mpsc::Sender<Command>> {
     let (tx, mut rx) = mpsc::channel::<Command>(JOB_QUEUE_CAPACITY);
     let query_only = matches!(role, Role::Reader);
-    let conn = open_connection(&path, kind)?;
-    if query_only {
-        configure_query_connection(&conn, kind)?;
-    }
+    let open = move |path: &Path| -> Result<Connection> {
+        let conn = open_connection(path, kind)?;
+        if query_only {
+            configure_query_connection(&conn, kind)?;
+        } else {
+            configure_writer_connection(&conn, kind)?;
+        }
+        Ok(conn)
+    };
+    let conn = open(&path)?;
     std::thread::Builder::new()
         .name(format!("flectar-mail-db-{name}"))
         .spawn(move || {
@@ -328,14 +353,18 @@ fn spawn_conn_thread(
                     Command::Release(done) => {
                         // Serialized behind earlier work: never close a connection
                         // while a transaction or result is still using it.
-                        connection.take();
+                        if let Some(conn) = connection.take() {
+                            close_connection(conn, &path);
+                        }
                         let _ = done.send(());
                     }
                     Command::ReleaseMemory(done) => {
-                        // Between jobs no statement holds a page, so SQLite can
-                        // free the whole cache. It never fails on an open
-                        // connection, and later reads fetch pages from the file.
+                        // Between jobs no statement runs or holds a page, so
+                        // the kept ones can go and SQLite can free the whole
+                        // cache. It never fails on an open connection, and
+                        // later reads fetch pages from the file.
                         if let Some(conn) = connection.as_ref() {
+                            conn.flush_prepared_statement_cache();
                             let _ = conn.release_memory();
                         }
                         let _ = done.send(());
@@ -353,11 +382,7 @@ fn spawn_conn_thread(
                     Command::Run(job) => {
                         let result = (|| {
                             if connection.is_none() {
-                                let conn = open_connection(&path, kind)?;
-                                if query_only {
-                                    configure_query_connection(&conn, kind)?;
-                                }
-                                connection = Some(conn);
+                                connection = Some(open(&path)?);
                             }
                             Ok(())
                         })();
@@ -371,6 +396,24 @@ fn spawn_conn_thread(
         })
         .map_err(CoreError::Io)?;
     Ok(tx)
+}
+
+/// The longest log a closing connection leaves. SQLite copies a store's
+/// write-ahead log into its file once the log holds 1,000 pages, 4 MiB, and
+/// writes it from the start again. A burst of mail, an update or many short
+/// sessions make it longer, and closing the store's last connection removes it.
+const LONGEST_LOG_LEFT: u64 = 16 << 20;
+
+/// Close `conn`, a connection to the store at `path`, and leave the store's
+/// log. By default the last connection to close copies the log into the file,
+/// waiting for the disk up to three times, and with it everyone who waits for
+/// the store: a launch above all, for as long as the disk is busy with others.
+fn close_connection(conn: Connection, path: &Path) {
+    let log = std::fs::metadata(repair::beside(path, "-wal")).map_or(0, |log| log.len());
+    if log <= LONGEST_LOG_LEFT {
+        // A connection that refuses this closes the default way.
+        let _ = conn.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true);
+    }
 }
 
 fn sqlite_cache_usage(conn: &Connection) -> Result<SqliteCacheUsage> {
@@ -412,12 +455,13 @@ fn sqlite_cache_usage(conn: &Connection) -> Result<SqliteCacheUsage> {
 const SLOW_STATEMENT: std::time::Duration = std::time::Duration::from_millis(100);
 
 /// Have `report` told of each statement on `conn` that takes `slow` or
-/// longer: its text as [`statement_shape`] gives it, how long it took, and
-/// how many steps it took through a table without an index.
+/// longer: its text as [`statement_shape`] gives it, how long it took, how
+/// many steps it took through a table without an index, and in how many runs.
+/// SQLite adds up the steps of all the runs of a statement that is kept.
 fn report_slow_statements(
     conn: &mut Connection,
     slow: std::time::Duration,
-    mut report: impl FnMut(&str, std::time::Duration, i32) + Send + 'static,
+    mut report: impl FnMut(&str, std::time::Duration, i32, i32) + Send + 'static,
 ) -> Result<()> {
     use rusqlite::trace::{TraceEvent, TraceEventCodes};
     conn.trace_v2(
@@ -427,7 +471,8 @@ fn report_slow_statements(
                 && took >= slow
             {
                 let scanned = statement.get_status(rusqlite::StatementStatus::FullscanStep);
-                report(&statement_shape(&statement.sql()), took, scanned);
+                let runs = statement.get_status(rusqlite::StatementStatus::Run);
+                report(&statement_shape(&statement.sql()), took, scanned, runs);
             }
         }),
     )?;
@@ -470,13 +515,14 @@ fn statement_shape(sql: &str) -> String {
 
 /// Tells whoever reads diagnostics of a slow statement on one of the app's
 /// stores, and of the thread it held up.
-fn slow_statement(shape: &str, took: std::time::Duration, scanned: i32) {
+fn slow_statement(shape: &str, took: std::time::Duration, scanned: i32, runs: i32) {
     let took_ms = u64::try_from(took.as_millis()).unwrap_or(u64::MAX);
     let thread = std::thread::current();
     let thread = thread.name().unwrap_or("a thread without a name");
     tracing::warn!(
         took_ms,
         scanned,
+        runs,
         thread,
         statement = shape,
         "slow database statement"
@@ -484,7 +530,9 @@ fn slow_statement(shape: &str, took: std::time::Duration, scanned: i32) {
     crate::events::sync_diagnostic(
         "slow_statement",
         None,
-        &format!("{took_ms} ms on {thread}, {scanned} steps without an index: {shape}"),
+        &format!(
+            "{took_ms} ms on {thread}, {scanned} steps without an index in {runs} runs: {shape}"
+        ),
     );
 }
 
@@ -634,6 +682,7 @@ fn prepare_store(
     // launch after an update that adds an index to a large table waits for
     // that table's statistics once.
     conn.execute_batch("PRAGMA optimize=0x10002;")?;
+    close_connection(conn, path);
     Ok(())
 }
 
@@ -649,6 +698,7 @@ impl Db {
             })),
             damage: Damage::new(kind),
             path: path.into(),
+            written: std::sync::Arc::default(),
         }
     }
 
@@ -739,10 +789,11 @@ impl Db {
         self.on_each_connection(Command::Release).await
     }
 
-    /// Free the page cache of each live connection once a burst of work is
-    /// over. Connections stay open and later queries read the pages they need
-    /// back from the file. A connection closed by `release_idle_connections`,
-    /// or a store that was never opened, stays closed.
+    /// Free the page cache and the kept statements of each live connection
+    /// once a burst of work is over. Connections stay open and later queries
+    /// read the pages they need back from the file. A connection closed by
+    /// `release_idle_connections`, or a store that was never opened, stays
+    /// closed.
     pub async fn release_cache_memory(&self) -> Result<()> {
         self.on_each_connection(Command::ReleaseMemory).await
     }
@@ -839,6 +890,7 @@ impl Db {
             lazy: None,
             damage: damage.clone(),
             path: path.into(),
+            written: std::sync::Arc::default(),
         })
     }
 
@@ -868,6 +920,7 @@ impl Db {
             lazy: None,
             damage: damage.clone(),
             path: path.into(),
+            written: std::sync::Arc::default(),
         })
     }
 
@@ -898,6 +951,7 @@ impl Db {
             lazy: None,
             damage: damage.clone(),
             path: path.into(),
+            written: std::sync::Arc::default(),
         })
     }
 
@@ -1025,7 +1079,23 @@ impl Db {
         F: FnOnce(&mut Connection) -> Result<T> + Send + 'static,
     {
         let db = self.ready().await?;
-        db.call(db.write_tx.as_ref().unwrap(), f).await
+        let written = self.written.clone();
+        let write = move |conn: &mut Connection| {
+            let result = f(conn);
+            if result.as_ref().is_err_and(repair::out_of_room) {
+                // Deleting mail takes room too, which the log can give back.
+                let _ = conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);");
+            }
+            written.notify_one();
+            result
+        };
+        db.call(db.write_tx.as_ref().unwrap(), write).await
+    }
+
+    /// Wait until the store has been written to since this last returned.
+    /// Only one can wait, which is the scheduler.
+    pub(crate) async fn written(&self) {
+        self.written.notified().await;
     }
 
     /// Run `f` in one transaction whose commit has reached stable storage when
@@ -1112,6 +1182,16 @@ pub(crate) mod testutil {
         .unwrap();
     }
 
+    /// Makes account `id` a mailbox shared with another account.
+    pub fn share_account(c: &Connection, id: i64) {
+        c.execute(
+            "UPDATE accounts SET settings_json = json_set(settings_json,
+                 '$.connection.oauthLoginEmail', 'owner@test.dev') WHERE id = ?1",
+            [id],
+        )
+        .unwrap();
+    }
+
     /// One incoming message in its own thread; returns (thread_id, message_id).
     pub fn seed_message(
         c: &Connection,
@@ -1165,8 +1245,8 @@ mod slow_statement_tests {
         let watched = |slow: Duration| {
             let mut conn = Connection::open_in_memory().unwrap();
             let kept = Arc::clone(&reports);
-            report_slow_statements(&mut conn, slow, move |shape, _, scanned| {
-                kept.lock().unwrap().push((shape.to_owned(), scanned));
+            report_slow_statements(&mut conn, slow, move |shape, _, scanned, runs| {
+                kept.lock().unwrap().push((shape.to_owned(), scanned, runs));
             })
             .unwrap();
             conn.execute_batch(
@@ -1178,18 +1258,25 @@ mod slow_statement_tests {
             let count = |sql: &str| -> i64 { conn.query_row(sql, [], |row| row.get(0)).unwrap() };
             assert_eq!(count("SELECT COUNT(*) FROM notes WHERE body = 'second'"), 1);
             assert_eq!(count("SELECT COUNT(*) FROM notes WHERE id = 2"), 1);
+            let mut all = conn.prepare("SELECT body FROM notes").unwrap();
+            for _ in 0..2 {
+                assert_eq!(all.query_map([], |_| Ok(())).unwrap().count(), 3);
+            }
             std::mem::take(&mut *reports.lock().unwrap())
         };
 
         let all = watched(Duration::ZERO);
-        assert_eq!(all.len(), 2, "{all:?}");
+        assert_eq!(all.len(), 4, "{all:?}");
         // The first read every row to find its note, the second went to it.
         assert_eq!(all[0].0, "SELECT COUNT(*) FROM notes WHERE body = '?'");
         assert!(all[0].1 > 0, "{all:?}");
         assert_eq!(
             all[1],
-            ("SELECT COUNT(*) FROM notes WHERE id = 2".to_owned(), 0)
+            ("SELECT COUNT(*) FROM notes WHERE id = 2".to_owned(), 0, 1)
         );
+        // The second run of a kept statement comes with the first one's steps.
+        assert_eq!((all[2].2, all[3].2), (1, 2), "{all:?}");
+        assert_eq!(all[3].1, 2 * all[2].1, "{all:?}");
 
         assert!(watched(Duration::from_secs(3600)).is_empty());
     }
@@ -1197,9 +1284,12 @@ mod slow_statement_tests {
 
 #[cfg(test)]
 mod connection_profile_tests {
-    use super::{Command, Damage, Db, StatisticsKeeper, StoreKind, refresh_statistics, statistics};
-    use rusqlite::Connection;
+    use super::{
+        Command, Damage, Db, LONGEST_LOG_LEFT, StatisticsKeeper, StoreKind, refresh_statistics,
+        repair, statistics,
+    };
     use rusqlite::config::DbConfig;
+    use rusqlite::{Connection, StatementStatus};
     use std::time::Duration;
 
     #[tokio::test]
@@ -1257,11 +1347,12 @@ mod connection_profile_tests {
     async fn releasing_cache_memory_empties_caches_and_keeps_connections_open() {
         let temp = tempfile::tempdir().unwrap();
         let mail = Db::open(&temp.path().join("mail.db")).unwrap();
-        // About 1.5 MiB of rows, one per page, warms both caches.
+        // 4 MiB of rows, one per page, warm both caches. The reader maps the
+        // first 2 MiB of the file, and a cache holds only what isn't mapped.
         mail.write(|conn| {
             conn.execute_batch(
                 "CREATE TABLE cache_probe(body BLOB);
-                 WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 512)
+                 WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 1024)
                  INSERT INTO cache_probe SELECT randomblob(3000) FROM n;",
             )?;
             Ok(())
@@ -1286,7 +1377,7 @@ mod connection_profile_tests {
                 .all(|connection| connection.usage.cache_bytes < 64 << 10),
             "{released:?}"
         );
-        assert_eq!(mail.read(scan_cache_probe).await.unwrap(), 512 * 6_000);
+        assert_eq!(mail.read(scan_cache_probe).await.unwrap(), 1024 * 6_000);
 
         // Neither a closed connection nor an unopened store is opened again.
         mail.release_idle_connections().await.unwrap();
@@ -1296,6 +1387,88 @@ mod connection_profile_tests {
         files.release_cache_memory().await.unwrap();
         assert!(!files.is_open());
         assert!(!temp.path().join("files.db").exists());
+    }
+
+    /// Storing mail runs the same statements for each message, so the writer
+    /// keeps them prepared until its memory is wanted back. SQLite would
+    /// prepare this one again for each: it may plan by whether an account's
+    /// id is 0 or 1.
+    #[tokio::test]
+    async fn the_writer_keeps_its_statements_until_a_release() {
+        let temp = tempfile::tempdir().unwrap();
+        let mail = Db::open(&temp.path().join("mail.db")).unwrap();
+        // How often the statement ran and was prepared again until now.
+        let look_up = |conn: &mut Connection| {
+            let mut statement = conn.prepare_cached(
+                "SELECT id FROM messages WHERE account_id = ?1 AND message_id = ?2
+                 ORDER BY uid IS NULL DESC, id LIMIT 1",
+            )?;
+            let status = [StatementStatus::Run, StatementStatus::RePrepare]
+                .map(|status| statement.get_status(status));
+            statement.exists(rusqlite::params![1, "plans@example.com"])?;
+            Ok(status)
+        };
+        for runs in 0..3 {
+            assert_eq!(mail.write(look_up).await.unwrap(), [runs, 0]);
+        }
+        mail.release_cache_memory().await.unwrap();
+        assert_eq!(mail.write(look_up).await.unwrap(), [0, 0]);
+    }
+
+    /// Neither a launch nor a view that gives its store back waits for the
+    /// disk to take the log in, unless the log got long.
+    #[tokio::test]
+    async fn closing_connections_leaves_a_short_log() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("mail.db");
+        let log = || std::fs::metadata(repair::beside(&path, "-wal")).map_or(0, |log| log.len());
+        let rows = |conn: &mut rusqlite::Connection| {
+            Ok(conn.query_row("SELECT COUNT(*) FROM log_probe", [], |row| {
+                row.get::<_, i64>(0)
+            })?)
+        };
+        let fill = |rows: i64| {
+            move |conn: &mut rusqlite::Connection| {
+                conn.execute(
+                    "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ?1)
+                     INSERT INTO log_probe SELECT randomblob(4000) FROM n",
+                    [rows],
+                )?;
+                Ok(())
+            }
+        };
+
+        let mail = Db::open(&path).unwrap();
+        mail.write(|conn| Ok(conn.execute_batch("CREATE TABLE log_probe(body BLOB)")?))
+            .await
+            .unwrap();
+        mail.write(fill(1)).await.unwrap();
+        mail.release_idle_connections().await.unwrap();
+        let left = log();
+        assert!(left > 0, "the view that closed left the log");
+        drop(mail);
+
+        let mail = Db::open(&path).unwrap();
+        assert!(log() >= left, "the launch left it too");
+        assert_eq!(mail.read(rows).await.unwrap(), 1);
+
+        mail.write(fill(5_000)).await.unwrap();
+        assert!(log() > LONGEST_LOG_LEFT);
+        mail.release_idle_connections().await.unwrap();
+        assert_eq!(log(), 0, "a long log goes with the last connection");
+        assert_eq!(mail.read(rows).await.unwrap(), 5_001);
+
+        let full = mail.write(|conn| {
+            conn.execute("INSERT INTO log_probe VALUES ('fits')", [])?;
+            // SQLite reports a store at its limit as it does a full device.
+            let pages: i64 = conn.pragma_query_value(None, "page_count", |row| row.get(0))?;
+            conn.pragma_update(None, "max_page_count", pages)?;
+            conn.execute("INSERT INTO log_probe VALUES (zeroblob(1 << 20))", [])?;
+            Ok(())
+        });
+        assert!(repair::out_of_room(&full.await.unwrap_err()));
+        assert_eq!(log(), 0, "a full device gets the log's room back");
+        assert_eq!(mail.read(rows).await.unwrap(), 5_002);
     }
 
     #[tokio::test]

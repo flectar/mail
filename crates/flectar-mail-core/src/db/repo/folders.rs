@@ -829,6 +829,7 @@ pub fn mark_missing_on_server(
         .collect::<Vec<_>>();
     drop(stmt);
     for folder_id in missing {
+        super::actions::end_empty_trash_for_lost_folder(conn, folder_id)?;
         conn.execute(
             "UPDATE pending_actions SET state = 'cancelled', finished_at = ?2,
                last_error = 'the folder is no longer on the server'
@@ -941,6 +942,7 @@ pub fn reset_uid_mappings(conn: &Connection, id: i64) -> Result<()> {
         |row| row.get(0),
     )?;
     super::messages::await_relink(conn, account_id, Some(id))?;
+    super::actions::forget_source_uids(conn, account_id, id)?;
     conn.execute(
         "DELETE FROM sync_failures WHERE folder_id = ?1 AND stage = 'header'",
         params![id],

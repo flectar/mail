@@ -621,10 +621,11 @@ export component OnboardingView inherits Rectangle {
                     }
                 }
                 // Instead of the password, the account this computer holds a
-                // Kerberos sign-in for, when it holds one. A long one keeps
-                // its start, the user's name.
+                // Kerberos sign-in for, when it holds one. A long one wraps,
+                // so the whole account shows.
                 if root.account-protocol == "exchange" && ExchangeSetup.device-account != "" : Button {
-                    height: root.button-height;
+                    height: root.compact ? max(root.button-height, self.label-height + 8px) : max(root.button-height, self.label-height);
+                    wrap-label: true;
                     label-overflow: elide;
                     text: @tr("Sign in as {}", ExchangeSetup.device-account);
                     enabled: root.ready-without-password && !root.account-setup-in-progress;

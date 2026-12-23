@@ -184,7 +184,7 @@ pub(crate) fn register(app: &AppWindow, runtime: &tokio::runtime::Handle) {
     let weak = app.as_weak();
     chrome.on_minimize(move || {
         if let Some(app) = weak.upgrade() {
-            app.window().set_minimized(true);
+            minimize(app.window());
         }
     });
     let weak = app.as_weak();
@@ -434,7 +434,7 @@ fn perform(app: &AppWindow, action: TitleBarAction, x: f32, y: f32) {
     let window = app.window();
     match action {
         TitleBarAction::ToggleMaximize => toggle_maximized(window),
-        TitleBarAction::Minimize => window.set_minimized(true),
+        TitleBarAction::Minimize => minimize(window),
         TitleBarAction::Close => close(window),
         TitleBarAction::Menu => show_window_menu(window, x, y),
         TitleBarAction::Lower => {
@@ -459,6 +459,25 @@ fn show_window_menu(window: &slint::Window, x: f32, y: f32) {
             f64::from(y * scale),
         ));
     });
+}
+
+/// Minimize a window. Wayland never tells whether a window is minimized, so
+/// winit can't say it, and Slint would record the first request for good and
+/// drop every later one. There the request goes straight to winit, and Slint
+/// never takes the window for minimized.
+pub(crate) fn minimize(window: &slint::Window) {
+    #[cfg(desktop)]
+    if window.with_winit_window(|window| {
+        let unknowable = window.is_minimized().is_none();
+        if unknowable {
+            window.set_minimized(true);
+        }
+        unknowable
+    }) == Some(true)
+    {
+        return;
+    }
+    window.set_minimized(true);
 }
 
 fn toggle_maximized(window: &slint::Window) {
