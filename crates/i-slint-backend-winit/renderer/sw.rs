@@ -17,6 +17,8 @@ use winit::event_loop::ActiveEventLoop;
 
 use super::WinitCompatibleRenderer;
 
+mod opaque_blend;
+
 pub struct WinitSoftwareRenderer {
     renderer: SoftwareRenderer,
     _context: RefCell<Option<softbuffer::Context<Arc<winit::window::Window>>>>,
@@ -70,6 +72,23 @@ impl TargetPixel for SoftBufferPixel {
         let mut x = PremultipliedRgbaColor::from(*self);
         x.blend(color);
         *self = x.into();
+    }
+
+    fn blend_slice(slice: &mut [Self], color: PremultipliedRgbaColor) {
+        const OPAQUE: u32 = 0xff << 24;
+        if color.alpha == u8::MAX {
+            slice.fill(Self::from_rgb(color.red, color.green, color.blue));
+        } else if slice.iter().fold(OPAQUE, |all, pixel| all & pixel.0) == OPAQUE {
+            opaque_blend::blend_over_opaque(
+                bytemuck::cast_slice_mut(slice),
+                Self::from(color).0.to_ne_bytes(),
+                color.alpha,
+            );
+        } else {
+            for pixel in slice {
+                pixel.blend(color);
+            }
+        }
     }
 
     fn from_rgb(r: u8, g: u8, b: u8) -> Self {
