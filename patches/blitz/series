@@ -44,4 +44,5 @@
 0045-hit-testing-boxes-in-padded-lines.patch
 0046-clear-layout-parents-of-freed-boxes.patch
 0047-layout-parents-below-freed-inline-roots.patch
+0048-body-overflow-goes-to-the-viewport.patch
 0090-svg-images-load-nothing.patch
