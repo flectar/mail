@@ -79,12 +79,19 @@ A keyboard the user put away comes back at a tap into its field, as a
 message's text and an event's description itself, over a `TextInput` that never
 gets the touches, and Slint 1.19 has no way for an application to ask.
 
+Slint 1.19 forwards one finger as a mouse. When a second one lands, it releases
+the button where the first one is. When either of them lifts, it presses the
+button where the other one is, and a finger that lifts there as well has
+clicked. Brushing the screen with another finger during a scroll opened the
+message under the first one, and moving two fingers apart in a message opened
+the link under one of them.
+
 ## Sources and adaptation
 
 `crates/i-slint-core` is the published 1.19.1 archive, revision
-`5d235f5fbf237c74d18c1c6af4dd1821fe46acd0`, plus nineteen patches. The
-ninth, the eleventh, the twelfth, the sixteenth and the eighteenth bring Slint's
-own changes, the others are ours.
+`5d235f5fbf237c74d18c1c6af4dd1821fe46acd0`, plus twenty-two patches. The
+ninth, the eleventh, the twelfth, the sixteenth, the eighteenth and the
+twenty-second bring Slint's own changes, the others are ours.
 
 `0001-keep-flings-with-reduced-motion.patch` lets a release fling as
 usual while motion is reduced. What stays reduced is the decoration around it.
@@ -192,10 +199,10 @@ would, and not only after the 100 ms a press is held back, which a quick drag
 doesn't last. That press keeps its time, from which an inner `Flickable` tells
 how fast a flick is. Everything else gets the press when it did before. A
 `Flickable` that loses its drag, to one further out or to the system, stays
-where it is instead of flinging. A second finger that lands ends a swipe as a
-cancelled touch does, and so does a click of the mouse. A mouse has no other
-part in the swipe of a finger, as Android and HarmonyOS report its button as a
-finger as well. Slint's own cases pass as with 1.19, apart from
+where it is instead of flinging. Another press ends a swipe as a cancelled touch
+does, be it a click of the mouse or a second finger on HarmonyOS. A mouse has no
+other part in the swipe of a finger, as Android and HarmonyOS report its button
+as a finger as well. Slint's own cases pass as with 1.19, apart from
 `input/swipegesturehandler`, which expects an inner handler to miss the moves of
 those 100 ms.
 
@@ -225,13 +232,26 @@ it was typed over when the focus goes to another item. The winit backend's
 with which a `TextInput` asks. `src/input_method.rs` calls it once a finger
 lifts from a text that the app draws.
 
+`0020-touches-with-two-fingers.patch` lets two fingers click nothing. When a
+second finger lands, whatever the first one pressed ends as a cancelled touch
+does. The finger that is left after that presses nothing, but it can still start
+a drag that a `Flickable` or a swipe handler takes. If neither does after all,
+as a list was still moving, its press is cancelled. While such a drag is on,
+other fingers have no part in it, so it neither ends nor flings when one lands,
+and a swipe goes on as well. A pinch can't begin during a drag then. Flectar
+Mail has none. Slint waits for the release of a press that an open menu blocked.
+A cancelled one has none, so the next press ends the wait, and its tap isn't
+lost. The OHOS shell doesn't use Slint's touch input. It sends each finger as a
+press of its own, and those still click.
+
 `0021-quick-drags-over-a-scroll-bar.patch` lets a quick drag that starts on a
 `TouchArea` without a `clicked` handler reach what is behind it. With the
 fifteenth patch alone any area ends the search for what takes the drag, so while
 a list could be pulled down, a flick or a swipe that began on its scroll bar did
 nothing. The area gets the press first and usually keeps it. One that is no
 longer enabled by the end of its `pointer-event` leaves it to what is behind, as
-our scroll bars do with a finger.
+our scroll bars do with a finger. A finger that is left over from two starts no
+drag there, as the area may keep its press.
 
 `0022-measure-text-again-after-a-new-surface.patch` is the part of
 [Slint #15414](https://github.com/slint-ui/slint/pull/15414), merged upstream
@@ -264,7 +284,8 @@ application draws at the size it takes, lets the application choose its own
 motion preference, stops blinking the text cursor after a while, doesn't repaint
 an input of which nothing shows, gives a list's rows the swipes across them and
 a list the quick drags over its scroll bar, keeps a touch when the mouse pointer
-leaves and lets the application ask for the keyboard, remove the vendored crate, this directory, the three manifest patches, the root workspace exclusion, the
+leaves, lets the application ask for the keyboard and clicks nothing with two
+fingers, remove the vendored crate, this directory, the three manifest patches, the root workspace exclusion, the
 `.gitattributes` entry, the verifier, its CI step, and its paragraph in
 `THIRD_PARTY_NOTICES.md`. Then update the three lockfiles and
 `packaging/flatpak/cargo-sources.json`.

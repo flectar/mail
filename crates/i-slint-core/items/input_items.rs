@@ -861,8 +861,8 @@ impl Item for SwipeGestureHandler {
         }
 
         if self.is_from_another_pointer(event) {
-            // A second finger ends the swipe, and so does a click, in case the end of the touch got
-            // lost. Other than that the mouse has no part in it.
+            // The press of another finger ends the swipe, and so does a click, in case the end of
+            // the touch got lost. Other than that the mouse has no part in it.
             let ends_swipe = match event {
                 MouseEvent::Pressed { .. } => event.is_from_touch() || self.swiping(),
                 MouseEvent::Released { .. } => event.is_from_touch(),
