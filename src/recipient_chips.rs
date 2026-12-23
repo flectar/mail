@@ -4,6 +4,7 @@
 
 use crate::recipient_field::{parse_address, recipient_entries, split_last_entry};
 use crate::{RecipientChip, RecipientChips};
+use flectar_mail_core::link_safety::shown_email;
 use slint::{ModelRc, VecModel};
 
 /// Answers the questions the recipient rows ask `RecipientChips`.
@@ -17,22 +18,47 @@ pub(crate) fn install(chips: &RecipientChips<'_>) {
 }
 
 /// One chip per entry, labelled with its name when it has one, and marked
-/// when sending can't read it as an address.
+/// when sending can't read it as an address. Addresses show as they do in an
+/// open message, while `raw` stays as written for sending and editing.
 fn field_chips(field: &str) -> Vec<RecipientChip> {
     recipient_entries(field)
         .map(|entry| match parse_address(entry) {
             Ok(address) => RecipientChip {
-                label: address.name.unwrap_or(address.email).into(),
+                label: shown_label(address.name.as_deref().unwrap_or(&address.email)).into(),
                 raw: entry.into(),
+                shown: shown_entry(entry, &address.email).into(),
                 invalid: false,
             },
             Err(_) => RecipientChip {
                 label: entry.into(),
                 raw: entry.into(),
+                shown: entry.into(),
                 invalid: true,
             },
         })
         .collect()
+}
+
+/// A name, or an address. A name can be an address as well.
+fn shown_label(label: &str) -> String {
+    if label.contains('@') {
+        shown_email(label)
+    } else {
+        label.to_owned()
+    }
+}
+
+/// `entry` with its address, the last thing in it, as an open message shows it.
+fn shown_entry(entry: &str, email: &str) -> String {
+    match entry.rfind(email) {
+        Some(start) => format!(
+            "{}{}{}",
+            &entry[..start],
+            shown_email(email),
+            &entry[start + email.len()..]
+        ),
+        None => entry.to_owned(),
+    }
 }
 
 /// The entries before the last separator, which typing or pasting one has
@@ -112,6 +138,29 @@ mod tests {
             ]
         );
         assert_eq!(chips[0].raw.as_str(), "\"Doe, Jane\" <jane@example.com>");
+    }
+
+    #[test]
+    fn an_address_shows_as_in_an_open_message_and_stays_as_written() {
+        let field = "Ann <ann@\u{430}\u{440}\u{440}\u{4cf}\u{435}.com>, \
+                     ann@\u{430}\u{440}\u{440}\u{4cf}\u{435}.com, \
+                     info@b\u{fc}cher.de, \"Doe, Jane\" <jane@example.com>";
+        let chips = field_chips(field);
+        let shown: Vec<_> = chips
+            .iter()
+            .map(|chip| (chip.label.as_str(), chip.shown.as_str()))
+            .collect();
+        assert_eq!(
+            shown,
+            [
+                ("Ann", "Ann <ann@xn--80ak6aa92e.com>"),
+                ("ann@xn--80ak6aa92e.com", "ann@xn--80ak6aa92e.com"),
+                ("info@b\u{fc}cher.de", "info@b\u{fc}cher.de"),
+                ("Doe, Jane", "\"Doe, Jane\" <jane@example.com>"),
+            ]
+        );
+        let written: Vec<_> = chips.iter().map(|chip| chip.raw.to_string()).collect();
+        assert_eq!(written, recipient_entries(field).collect::<Vec<_>>());
     }
 
     #[test]
