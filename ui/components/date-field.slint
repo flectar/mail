@@ -531,6 +531,10 @@ export component DateField inherits Rectangle {
     out property <bool> has-focus: input.has-focus;
     // The text isn't a date the field takes.
     out property <bool> invalid: root.problem != 0;
+    // The text says something that `value` doesn't: it isn't read yet, or
+    // can't be.
+    out property <bool> unread: root.invalid || input.composing
+        || (root.typed && DateTimeFields.parse-date(root.text, root.value != "" ? root.value : DateTimeFields.today, DateTimeFields.revision) != root.value);
     // What is wrong with the text, for the line under the field.
     out property <string> error: root.problem == 0 ? ""
         : root.problem == 2 ? root.range-error

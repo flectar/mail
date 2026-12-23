@@ -37,6 +37,10 @@ export component TimeField inherits Rectangle {
     out property <bool> has-focus: input.has-focus;
     // The text isn't a time.
     out property <bool> invalid: root.problem;
+    // The text says something that `minutes` doesn't: it isn't read yet, or
+    // can't be.
+    out property <bool> unread: root.invalid || input.composing
+        || (root.typed && DateTimeFields.parse-time(root.text, DateTimeFields.revision) != root.minutes);
     out property <string> error: root.problem
         ? @tr("Enter a time such as {}", DateTimeFields.format-time(9 * 60 + 30, DateTimeFields.revision))
         : "";

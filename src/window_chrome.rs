@@ -259,20 +259,17 @@ pub(crate) fn is_quit(
 
 /// Quit for Control+Q, or the key Settings gives Quit, pressed in any of
 /// the app's windows, as GNOME and KDE have it. Messages being written go to
-/// Drafts as the app ends. As in Settings, the calendar editor's unsaved
-/// changes keep the app from quitting. Returns whether it quit.
+/// Drafts as the app ends, and an event with unsaved changes is asked about
+/// first. Returns whether it was that key.
 #[cfg(linux_desktop)]
 pub(crate) fn quit_key(
     app: &AppWindow,
     event: &winit::event::KeyEvent,
     modifiers: winit::keyboard::ModifiersState,
 ) -> bool {
-    let quits = event.state.is_pressed()
-        && !event.repeat
-        && is_quit(&event.logical_key, modifiers)
-        && !app.get_calendar_editor_open();
+    let quits = event.state.is_pressed() && !event.repeat && is_quit(&event.logical_key, modifiers);
     if quits {
-        crate::window_controller::quit(app);
+        crate::window_controller::ask_to_quit(app);
     }
     quits
 }

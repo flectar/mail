@@ -138,8 +138,7 @@ impl Controller {
     fn show(&self, reader: &ReaderRef, found: EventFromMessage) {
         let app = reader.app();
         reader.raise_main();
-        if app.get_calendar_editor_open() && !app.global::<CalendarEditorForm>().invoke_unchanged()
-        {
+        if crate::calendar_form::unsaved(app) {
             app.set_active_view("calendar".into());
             crate::undo::tell(
                 app,

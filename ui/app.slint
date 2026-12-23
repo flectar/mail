@@ -1717,7 +1717,15 @@ export component AppWindow inherits Window {
     in-out property <bool> calendar_sidebar_collapsed: false;
     in-out property <string> calendar_view_mode: "week";
     in-out property <bool> calendar_editor_open: false;
-    changed calendar_editor_open => { if !root.calendar_editor_open { CalendarEditorForm.closed(); } }
+    changed calendar_editor_open => {
+        if !root.calendar_editor_open {
+            // The event can go under the editor's question, and while another
+            // view is shown, where the editor isn't there to close it.
+            CalendarEditorForm.confirm-discard = false;
+            CalendarEditorForm.discard-answered(false);
+            CalendarEditorForm.closed();
+        }
+    }
     // The event editor belongs to the calendar. Another screen, shown from a
     // tab, keeps the editor open for when the calendar shows again.
     out property <bool> calendar_editor_shown: root.calendar_editor_open && root.active_view == "calendar";
@@ -3314,7 +3322,6 @@ export component AppWindow inherits Window {
             suggest_learned_contacts <=> root.suggest_learned_contacts;
             keep_running_on_close <=> root.keep_running_on_close;
             show_tray_icon <=> root.show_tray_icon;
-            can_quit: !root.calendar_editor_open;
             start_in_background <=> root.start_in_background;
             background_busy: root.background_busy;
             integrations_available: root.integrations_available;

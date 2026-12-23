@@ -82,6 +82,7 @@ component EventTimeRow inherits VerticalLayout {
     out property <string> error: date-field.error != "" ? date-field.error
         : !root.all-day && time-field.error != "" ? time-field.error
         : root.problem;
+    out property <bool> unread: date-field.unread || (!root.all-day && time-field.unread);
     callback edited;
 
     private property <length> field-height: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.medium-control-height;
@@ -305,7 +306,12 @@ export component CalendarEventDialog inherits FocusScope {
     // The title takes the cursor as the editor opens, as the name does in the
     // app's other forms. An editor that `if` creates is open from the start,
     // and `changed` is not called for a starting value.
-    init => { root.take-focus(); }
+    init => {
+        CalendarEditorForm.unread-times = false;
+        root.take-focus();
+    }
+    private property <bool> unread-times: start-row.unread || end-row.unread || extras.unread-dates;
+    changed unread-times => { CalendarEditorForm.unread-times = root.unread-times; }
     function take-focus() {
         if root.calendar_editor_open { title-input.focus(); }
     }
@@ -314,7 +320,10 @@ export component CalendarEventDialog inherits FocusScope {
     // the description instead.
     private property <bool> question-open: root.asking-series || CalendarEditorForm.confirm-discard;
     changed question-open => {
-        if root.calendar_editor_open && !root.question-open { tab-start.focus(); }
+        if root.calendar_editor_open && !root.question-open {
+            CalendarEditorForm.discard-answered(false);
+            tab-start.focus();
+        }
     }
     // Where they open on a phone. The window dims around it while one is open.
     out property <DialogArea> dialog-area: {
@@ -632,7 +641,10 @@ export component CalendarEventDialog inherits FocusScope {
             title-color: root.title-color;
             body-color: root.title-color;
             muted-color: root.muted-text;
-            confirmed => { root.calendar_editor_open = false; }
+            confirmed => {
+                root.calendar_editor_open = false;
+                CalendarEditorForm.discard-answered(true);
+            }
         }
         link-start := FocusScope {
             z: 5000;

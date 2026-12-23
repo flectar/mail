@@ -867,6 +867,21 @@ impl CalendarForm {
     }
 }
 
+/// Whether the open editor holds something that ending the app would lose, as
+/// closing the editor finds it: a change to the event, or a date or a time
+/// whose text isn't read yet. A word an input method is still at counts too.
+pub(crate) fn unsaved(app: &AppWindow) -> bool {
+    if !app.get_calendar_editor_open() {
+        return false;
+    }
+    let form = app.global::<CalendarEditorForm>();
+    let shown = app.get_calendar_editor_shown();
+    if shown {
+        crate::input_method::finish_word(app.window());
+    }
+    !form.invoke_unchanged() || (shown && form.get_unread_times())
+}
+
 pub(crate) fn install(app: &AppWindow) -> Rc<RefCell<CalendarForm>> {
     let state = Rc::new(RefCell::new(CalendarForm::default()));
     {
@@ -1542,13 +1557,13 @@ mod tests {
         }
     }
 
-    fn click_action(app: &AppWindow, label: &str) {
+    fn labelled(app: &AppWindow, label: &str) -> i_slint_core::item_tree::ItemRc {
         use i_slint_core::{
             accessibility::AccessibleStringProperty, item_tree::ItemRc, window::WindowInner,
         };
         use std::ops::ControlFlow;
         let inner = WindowInner::from_pub(app.window());
-        let item = ItemRc::new_root(inner.component())
+        ItemRc::new_root(inner.component())
             .visit_descendants(|item| {
                 if item.is_visible()
                     && item
@@ -1561,7 +1576,11 @@ mod tests {
                     ControlFlow::Continue(())
                 }
             })
-            .unwrap_or_else(|| panic!("no visible action called {label}"));
+            .unwrap_or_else(|| panic!("no visible action called {label}"))
+    }
+
+    fn click_action(app: &AppWindow, label: &str) {
+        let item = labelled(app, label);
         let rect = item.geometry();
         let origin = item.map_to_native_window(rect.origin);
         let position = slint::LogicalPosition::new(
@@ -1848,6 +1867,67 @@ mod tests {
             turn_wheel(app, &form, true, -200.0);
         }
         panic!("the wheel didn't reach it: {}", scroll_diagnostics(app));
+    }
+
+    // Ending the app asks about an event as closing its editor does, and goes
+    // on once the event may go. The editor's own question ends nothing else.
+    #[test]
+    fn the_app_ends_once_an_unsaved_event_may_go() {
+        use crate::window_controller::{ask_to_quit, end_once_an_event_is_discarded};
+        use i_slint_core::accessibility::AccessibilityAction;
+        let (window, app, form) = shown_form("");
+        end_once_an_event_is_discarded(&app);
+        let editor = app.global::<CalendarEditorForm>();
+        assert!(!unsaved(&app), "it opens as the event is");
+
+        // The form reads a date once its field is left, so it doesn't know of
+        // this one yet.
+        click_action(&app, "Start date");
+        labelled(&app, "Start date")
+            .accessible_action(&AccessibilityAction::SetValue("Someday".into()));
+        draw_form(&window);
+        assert!(editor.invoke_unchanged());
+        ask_to_quit(&app);
+        draw_form(&window);
+        click_action(&app, "Keep editing");
+        draw_form(&window);
+        assert!(app.get_calendar_editor_open() && app.window().is_visible());
+
+        editor.set_back_presses(editor.get_back_presses() + 1);
+        draw_form(&window);
+        click_action(&app, "Discard changes");
+        draw_form(&window);
+        assert!(!app.get_calendar_editor_open());
+        assert!(app.window().is_visible());
+
+        // The event goes under the question, as one does that is deleted on
+        // another device. The next one's question is its own again.
+        open_form(&app, &form, "");
+        app.set_calendar_event_title("Lunch".into());
+        draw_form(&window);
+        ask_to_quit(&app);
+        draw_form(&window);
+        app.set_calendar_editor_open(false);
+        draw_form(&window);
+        open_form(&app, &form, "");
+        draw_form(&window);
+        assert!(!editor.get_confirm_discard());
+        app.set_calendar_event_title("Dinner".into());
+        editor.set_back_presses(editor.get_back_presses() + 1);
+        draw_form(&window);
+        click_action(&app, "Discard changes");
+        draw_form(&window);
+        assert!(!app.get_calendar_editor_open() && app.window().is_visible());
+
+        open_form(&app, &form, "");
+        app.set_calendar_event_title("Lunch".into());
+        draw_form(&window);
+        ask_to_quit(&app);
+        draw_form(&window);
+        assert!(app.window().is_visible());
+        click_action(&app, "Discard changes");
+        draw_form(&window);
+        assert!(!app.window().is_visible());
     }
 
     // The form opens in a window that keeps its size meanwhile, and again

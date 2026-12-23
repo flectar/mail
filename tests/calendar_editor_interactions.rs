@@ -552,10 +552,22 @@ fn the_editor_takes_typed_and_picked_times() {
         Some("11:30 AM")
     );
 
+    // The app asks before it ends while a date's or a time's text says
+    // something that the form doesn't hold.
+    let unread = || ui.global::<CalendarEditorForm>().get_unread_times();
+    assert!(!unread());
+    type_over(&ui, "Start time", "11:3");
+    assert!(unread());
+    type_over(&ui, "Start time", "11:30 am");
+    assert!(!unread(), "it says the same as before");
+    key(&ui, Key::Tab.into());
+    assert!(!unread());
+
     // A date that isn't one stays for correction and says what to type,
     // and the editor doesn't save it.
     let date_hint = "Enter a date such as Tue, Dec 8, 2026";
     enter(&ui, "Start date", "Dec 41");
+    assert!(unread());
     assert_eq!(description(&ui, "Start date"), date_hint);
     assert!(labelled(&ui, date_hint).is_some());
     render(&window, "typed-date-mistake");
@@ -566,7 +578,9 @@ fn the_editor_takes_typed_and_picked_times() {
     // The mistake goes away as soon as the text is right, before it's read.
     type_over(&ui, "Start date", "Dec 12");
     assert!(labelled(&ui, date_hint).is_none());
+    assert!(unread());
     key(&ui, Key::Tab.into());
+    assert!(!unread());
     assert_eq!(
         times(&ui),
         (("2026-12-12".into(), 690), ("2026-12-12".into(), 750))

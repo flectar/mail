@@ -75,6 +75,12 @@ export global CalendarEditorForm {
     // Whether the form still holds the event as it opened: saving would
     // change nothing, and closing loses nothing.
     callback unchanged() -> bool;
+    // A date's or a time's text says something that the form doesn't hold: it
+    // isn't read yet, or can't be. `unchanged` knows nothing of it.
+    in-out property <bool> unread-times;
+    // The question about discarding the changes is closed. The app that asked
+    // before it ended goes on with that once they are discarded.
+    callback discard-answered(discarded: bool);
     pure callback validation-error(string) -> string;
     validation-error(code) => {
         if code == "interval" { return @tr("Choose a repeat interval from 1 to 10000."); }
@@ -115,6 +121,8 @@ component CalendarRecurrenceEditor inherits VerticalLayout {
     private property <int> interval-count: CalendarEditorForm.interval.is-float() ? round(CalendarEditorForm.interval.to-float()) : 0;
     spacing: 8px;
     changed start-date => { CalendarEditorForm.start-date-changed(root.start-date); }
+
+    out property <bool> unread: root.show-until && CalendarEditorForm.recurrence-changeable && last-date.unread;
 
     public function commit() -> bool {
         return !root.show-until || !CalendarEditorForm.recurrence-changeable || last-date.commit();
@@ -290,6 +298,7 @@ export component CalendarEditorExtras inherits VerticalLayout {
     callback reminder-removed;
     changed all-day => { CalendarEditorForm.refresh-reminder-defaults(); }
     private property <length> field-height: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.medium-control-height;
+    out property <bool> unread-dates: recurrence.unread;
     spacing: 16px;
     public function commit() -> bool {
         let date-read = recurrence.commit();

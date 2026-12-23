@@ -96,7 +96,7 @@ pub(crate) fn attach(
             Request::Raise(activation_token) => {
                 crate::window_controller::activate(&app, activation_token);
             }
-            Request::Quit => crate::window_controller::quit(&app),
+            Request::Quit => crate::window_controller::ask_to_quit(&app),
             Request::OpenLink(url) => app.invoke_open_email_link(url.into()),
             Request::OpenMailLinks(links) => crate::mailto_links::open(&app, "host", links),
         });

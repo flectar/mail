@@ -660,7 +660,6 @@ export component SettingsDialog inherits Rectangle {
     // False where closing to the background shows no tray icon (the Flatpak):
     // opening the app again brings its window back.
     in property <bool> tray_supported: true;
-    in property <bool> can_quit: true;
     private property <string> tray-icon-title: WindowChrome.platform == "macos"
         ? @tr("Show menu bar icon") : @tr("Show tray icon");
     in-out property <string> account_email: "";
@@ -2999,7 +2998,6 @@ export component SettingsDialog inherits Rectangle {
                                                 width: max(132px, self.content-width);
                                                 height: LayoutMetrics.small-control-height;
                                                 text: @tr("Quit Flectar Mail");
-                                                enabled: root.can_quit;
                                                 clicked => { root.quit_app(); }
                                             }
                                         }
