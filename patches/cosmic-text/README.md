@@ -64,6 +64,22 @@ them. Paragraphs without isolates follow the existing path.
 Drop this patch when upstream supports inline isolates with the same glyph
 order, caret positions and hit targets in the [composer tests](../../src/compose_editor/paragraphs.rs).
 
+## Styles inside a word
+
+Patch 0005 backports two upstream fixes. A bold start no longer makes the
+rest of an ASCII word bold ([ae81b6e](https://github.com/pop-os/cosmic-text/commit/ae81b6e56159c98c9f6f9927fb8078d6eb4081ec)),
+and an underline no longer runs on to the next underlined word
+([da8115a](https://github.com/pop-os/cosmic-text/commit/da8115af7aad88d64aba14aed1aa83e627acdde6)).
+Drop it with the first release that has them.
+
+Patch 0006 puts the parts of a right-to-left word in order when its style
+changes in the middle, as in **שלום**, with a bold name before the comma.
+The shaper returns each part from left to right, so a later part goes on
+the left of the ones before it. Upstream has this as
+[#564](https://github.com/pop-os/cosmic-text/issues/564). Drop the patch
+when `a_change_of_style_inside_a_word_changes_only_its_own_letters` passes
+without it.
+
 ## Verification
 
 `python3 scripts/verify-cosmic-text.py` checks the published archive,

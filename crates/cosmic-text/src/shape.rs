@@ -823,11 +823,16 @@ impl ShapeWord {
 
         if is_simple_ascii && !word.is_empty() && {
             let attrs_start = attrs_list.get_span(word_range.start);
+            // The fast path shapes the whole word with `attrs_start`. Besides
+            // the explicit spans, an uncovered gap falls back to the defaults,
+            // so reject the fast path when those differ (e.g. a styled prefix
+            // with a default tail, otherwise shaped with the prefix's font).
             attrs_list.spans_iter().all(|(other_range, other_attrs)| {
                 word_range.end <= other_range.start
                     || other_range.end <= word_range.start
                     || attrs_start.compatible(&other_attrs.as_attrs())
-            })
+            }) && (attrs_list.spans.gaps(&word_range).next().is_none()
+                || attrs_start.compatible(&attrs_list.defaults()))
         } {
             shaping.run(
                 &mut glyphs,
@@ -842,34 +847,38 @@ impl ShapeWord {
             // Complex text path: Full grapheme iteration and attribute processing
             let mut start_run = word_range.start;
             let mut attrs = attrs_list.defaults();
-            for (egc_i, _egc) in word.grapheme_indices(true) {
-                let start_egc = word_range.start + egc_i;
-                let attrs_egc = attrs_list.get_span(start_egc);
-                if !attrs.compatible(&attrs_egc) {
-                    shaping.run(
-                        &mut glyphs,
-                        font_system,
-                        line,
-                        attrs_list,
-                        start_run,
-                        start_egc,
-                        span_rtl,
-                    );
-
-                    start_run = start_egc;
-                    attrs = attrs_egc;
-                }
-            }
-            if start_run < word_range.end {
+            // The glyphs of a run go from left to right. In right-to-left text
+            // a run is on the left of those before it, so turn each one around
+            // and then all of them together.
+            let mut shape_run = |start_run, end_run| {
+                let before = glyphs.len();
                 shaping.run(
                     &mut glyphs,
                     font_system,
                     line,
                     attrs_list,
                     start_run,
-                    word_range.end,
+                    end_run,
                     span_rtl,
                 );
+                if span_rtl {
+                    glyphs[before..].reverse();
+                }
+            };
+            for (egc_i, _egc) in word.grapheme_indices(true) {
+                let start_egc = word_range.start + egc_i;
+                let attrs_egc = attrs_list.get_span(start_egc);
+                if !attrs.compatible(&attrs_egc) {
+                    shape_run(start_run, start_egc);
+                    start_run = start_egc;
+                    attrs = attrs_egc;
+                }
+            }
+            if start_run < word_range.end {
+                shape_run(start_run, word_range.end);
+            }
+            if span_rtl {
+                glyphs.reverse();
             }
         }
 
@@ -3098,7 +3107,7 @@ impl ShapeLine {
                             let glyph_idx = glyphs.len() - 1;
                             let extends = matches!(
                                 (decorations.last(), &glyph_deco),
-                                (Some(span), Some((_, d))) if span.data == *d
+                                (Some(span), Some((_, d))) if span.data == *d && span.glyph_range.end == glyph_idx
                             );
                             if extends {
                                 if let Some(last) = decorations.last_mut() {

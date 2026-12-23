@@ -646,6 +646,43 @@ mod tests {
     }
 
     #[test]
+    fn a_change_of_style_inside_a_word_changes_only_its_own_letters() {
+        use cosmic_text::UnderlineStyle;
+        let base = Attrs::new();
+        let bold = base.clone().weight(Weight::BOLD);
+        let mut fonts = FontSystem::new();
+        // From right to left, a style's letters go on the left of those before
+        // them (pop-os/cosmic-text#564).
+        for (first, second, expected) in [
+            (("שלום", bold.clone()), (",", base.clone()), ",םולש"),
+            (("ה", base.clone()), ("פגישה", bold.clone()), "השיגפה"),
+        ] {
+            let line = styled_line(&mut fonts, &[first, second], Rtl);
+            assert_eq!(painted(&line), expected);
+        }
+        let line = styled_line(&mut fonts, &[("hel", bold), ("lo", base.clone())], Ltr);
+        let weights: Vec<_> = line.layout_runs().flat_map(|run| run.glyphs).collect();
+        let weights: Vec<_> = weights.iter().map(|g| g.font_weight).collect();
+        assert_eq!(weights[..3], [Weight::BOLD; 3]);
+        assert_eq!(weights[3..], [Weight::NORMAL; 2]);
+        // An underline ends with its word.
+        let underlined = base.clone().underline(UnderlineStyle::Single);
+        let spans = [
+            ("one", underlined.clone()),
+            (" two ", base),
+            ("six", underlined),
+        ];
+        let line = styled_line(&mut fonts, &spans, Ltr);
+        let run = line.layout_runs().next().unwrap();
+        let lines: Vec<_> = run
+            .decorations
+            .iter()
+            .map(|d| d.glyph_range.clone())
+            .collect();
+        assert_eq!(lines, [0..3, 8..11]);
+    }
+
+    #[test]
     fn an_isolated_name_cannot_choose_the_surrounding_paragraph_direction() {
         let mut fonts = FontSystem::new();
         let mut buffer = Buffer::new(&mut fonts, Metrics::new(16., 22.));
