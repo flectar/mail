@@ -14,7 +14,7 @@ import { Numbers } from "../numbers.slint";
 import { AppTheme, LayoutMetrics, MailIconPalette, MailListMetrics, MotionSettings, RailMetrics, TabStripMetrics } from "../design-system.slint";
 import { ScrollFade } from "../components/scroll-fade.slint";
 import { WorkspaceSearchToolbar } from "../components/workspace-layout.slint";
-import { WorkspaceListLoadingRow, WorkspaceListTransition } from "../components/workspace-list.slint";
+import { WorkspaceListLoadingRow } from "../components/workspace-list.slint";
 import { TabsUi } from "../components/workspace-navigation.slint";
 import { Shortcut, Shortcuts } from "../shortcuts.slint";
 import { KeyboardKeys } from "../components/kbd.slint";
@@ -1475,14 +1475,6 @@ export component MailListPane inherits FocusScope {
                                 reject
                             }
 
-                        WorkspaceListTransition {
-                            x: 0px;
-                            y: 0px;
-                            width: parent.width;
-                            height: parent.height;
-                            scope-key: root.selected_scope + "|" + root.search_filter;
-                            loading: root.loading;
-
                         mail-list-scroll := ListView {
                             x: LayoutMetrics.list-row-inset;
                             y: 0px;
@@ -2314,7 +2306,6 @@ export component MailListPane inherits FocusScope {
                                 }
                             }
                             }
-                        }
                         }
                         }
 
