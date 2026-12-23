@@ -639,19 +639,16 @@ fn a_swipe_stays_with_its_message_when_the_list_changes() {
     let id: i32 = swiped[0].strip_prefix("archive ").unwrap().parse().unwrap();
 
     // New mail moves every row down.
-    let arrive = |id| {
-        let email = EmailRow {
+    let entry = |id| MailListEntry {
+        email: EmailRow {
             id,
             account_id: 1,
             ..Default::default()
-        };
-        let entry = MailListEntry {
-            email,
-            ..Default::default()
-        };
-        rows.insert(0, entry);
+        },
+        ..Default::default()
     };
-    assert_eq!(swipe_during(&|| arrive(100)), [format!("archive {id}")]);
+    let arrive = || rows.insert(0, entry(100));
+    assert_eq!(swipe_during(&arrive), [format!("archive {id}")]);
 
     // Another device files the message first.
     let above = id - 1;
@@ -660,6 +657,10 @@ fn a_swipe_stays_with_its_message_when_the_list_changes() {
         rows.remove(at);
     };
     assert_eq!(swipe_during(&gone), [""; 0]);
+
+    // Another mailbox shows.
+    let replaced = || rows.set_vec((200..220).map(entry).collect::<Vec<_>>());
+    assert_eq!(swipe_during(&replaced), [""; 0]);
 }
 
 #[test]
