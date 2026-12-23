@@ -4,7 +4,7 @@ use blitz_dom::{
     node::{GeneratedText, TextLayout},
 };
 use keyboard_types::NamedKey;
-use parley::layout::{Affinity, Cursor, Selection};
+use parley::layout::{Affinity, Cluster, Cursor, Selection};
 use std::ops::Range;
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -93,11 +93,13 @@ pub(super) fn cursor_at(
     } else {
         hit.y - inline.block_offset
     };
-    Some((
-        id,
-        Cursor::from_point(layout, hit.x * layout.scale(), y * layout.scale()),
-        inline,
-    ))
+    let (x, y) = (hit.x * layout.scale(), y * layout.scale());
+    // A line with nothing but images in it has no place for a cursor. Parley
+    // would take the end of the paragraph.
+    if !inline.text.is_empty() && Cluster::from_point(layout, x, y).is_none() {
+        return None;
+    }
+    Some((id, Cursor::from_point(layout, x, y), inline))
 }
 
 pub(super) fn unit_at(inline: &TextLayout, cursor: Cursor, paragraph: bool) -> Range<usize> {

@@ -1339,6 +1339,21 @@ fn arrows_cross_isolates_and_rtl_paragraph_edges_without_extra_stops() {
 }
 
 #[test]
+fn a_drag_over_an_image_on_a_line_of_its_own_selects_no_text() {
+    let doc = document(
+        "<p id=p style='margin:0;font:20px/30px sans-serif'>\
+         <img style='width:390px;height:40px'>Wrapped</p><p id=i><img style='height:40px'></p>",
+    );
+    let p = node(&doc, "#p").id;
+    let below = node(&doc, "#i").absolute_position(0.0, 0.0).y;
+    assert!(text::cursor_at(&doc, 5.0, 20.0).is_none());
+    let (id, cursor, _) = text::cursor_at(&doc, 5.0, 60.0).unwrap();
+    assert_eq!((id, cursor.index()), (p, 0));
+    // One can start on an image that is a paragraph by itself.
+    assert!(text::cursor_at(&doc, 5.0, below + 10.0).is_some());
+}
+
+#[test]
 fn whole_paragraph_handles_touch_the_letters_inside_the_isolate() {
     let doc = document("<p dir=rtl><bdi dir=ltr>Ada</bdi></p>");
     let inline = text::inline(&doc, node(&doc, "p").id).unwrap();
