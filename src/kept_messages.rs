@@ -4,6 +4,7 @@
 //! where its card is in view.
 
 use super::*;
+use crate::email_document::ScannedHtml;
 use crate::open_messages::{KeptOpenRow, OpenMessageSet, kept_open_rows};
 use crate::renderer::PaintBackend;
 use flectar_mail_core::repeated_text::RepeatedEnd;

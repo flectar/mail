@@ -2,6 +2,7 @@
 //! conversation, which shows it, acts on it alone, and closes once the
 //! conversation leaves.
 use super::*;
+use crate::email_document::ScannedHtml;
 use crate::mail::Acted;
 use flectar_mail_core::accounts::credentials::DevelopmentFileCredentialStore;
 use slint::platform::{
