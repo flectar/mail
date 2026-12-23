@@ -649,6 +649,12 @@ pub struct AccountSettings {
     /// authenticated account address remains the account/login identity.
     #[serde(default)]
     pub default_sender_email: Option<String>,
+    /// The name people see next to the sign-in address in mail from it, as
+    /// the user chose it (#1219). `None` sends with the name the provider
+    /// gives, if any. Always written, null too, as Flectar Mail Sync carries
+    /// a field a record leaves out over from the copy it replaces.
+    #[serde(default)]
+    pub sender_name: Option<String>,
     #[serde(default)]
     pub sent_copy_policy: SentCopyPolicy,
     /// POP3 accounts only.
@@ -790,6 +796,7 @@ impl AccountSettings {
             security: Default::default(),
             connection,
             default_sender_email: None,
+            sender_name: None,
             sent_copy_policy: SentCopyPolicy::Auto,
             keep_on_server: KeepOnServer::Always,
             message_format: MessageFormat::Formatted,

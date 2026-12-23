@@ -3696,6 +3696,41 @@ mod tests {
         assert_eq!(merged.connection.server_timeout_secs, Some(120));
     }
 
+    /// The name chosen for the sign-in address goes to the user's other
+    /// devices, and so does clearing it (#1219).
+    #[test]
+    fn the_sign_in_address_name_travels_with_the_account() {
+        let conn = testutil::conn();
+        let id = account(&conn, "me@example.com", &"b".repeat(32));
+        let mut config = repo::accounts::get_config(&conn, id).unwrap().unwrap();
+        config.settings.sender_name = Some("Alex Rivera".into());
+        let body = account_body(&config, &Settings::default(), 0).unwrap();
+        assert_eq!(body["settings"]["senderName"], "Alex Rivera", "{body}");
+        let here = config.settings.clone();
+        let mut synced = here.clone();
+        synced.sender_name = Some("Alex R.".into());
+        assert_eq!(
+            merged_account_settings(&here, &synced)
+                .sender_name
+                .as_deref(),
+            Some("Alex R.")
+        );
+
+        // A cleared name is written as null, so the server's copy of the old
+        // one isn't carried over as a field this version doesn't know.
+        config.settings.sender_name = None;
+        let body = account_body(&config, &Settings::default(), 0).unwrap();
+        assert!(body["settings"]["senderName"].is_null(), "{body}");
+        assert!(
+            body["settings"]
+                .as_object()
+                .unwrap()
+                .contains_key("senderName")
+        );
+        synced.sender_name = None;
+        assert_eq!(merged_account_settings(&here, &synced).sender_name, None);
+    }
+
     #[test]
     fn an_account_removed_elsewhere_stays_here_synced_no_more() {
         let conn = testutil::conn();

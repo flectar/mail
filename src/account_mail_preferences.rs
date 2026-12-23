@@ -7,17 +7,32 @@ use flectar_mail_core::{
         AccountConfig, AccountSettings, AutomaticCopies, MessageFormat, SenderIdentity,
         SenderIdentitySource, Settings, Signature, SignatureDefaults,
     },
-    sender_identities::{ManualIdentityPolicy, manual_identity_policy},
+    sender_identities::{ManualIdentityPolicy, manual_identity_policy, sender_name_choosable},
 };
 use slint::SharedString;
 use std::{cell::Cell, future::Future};
 
 thread_local! {
-    /// The account's sender addresses as Settings last listed them, with its
-    /// settings, which a search lists again from (#252).
-    static IDENTITIES: RefCell<Option<(AccountSettings, Vec<SenderIdentity>)>> =
-        const { RefCell::new(None) };
+    /// The account's sender addresses as Settings last listed them, which a
+    /// search lists again from (#252).
+    static IDENTITIES: RefCell<Option<Listed>> = const { RefCell::new(None) };
 }
+
+/// An account's sender addresses as Settings lists them.
+struct Listed {
+    settings: AccountSettings,
+    identities: Vec<SenderIdentity>,
+    /// Whether the user chooses the name mail from the sign-in address goes
+    /// out with, which Microsoft's servers choose themselves (#1219).
+    sign_in_named: bool,
+    /// The name the provider gives the sign-in address, which mail from it
+    /// goes out with while the user has chosen none.
+    provider_name: Option<String>,
+}
+
+/// An account's sender addresses, read again: its settings, the addresses,
+/// and the name the provider gives the sign-in address.
+type Senders = (AccountConfig, Vec<SenderIdentity>, Option<String>);
 
 /// Async work is owned by a profile/account generation. A removed account or
 /// replaced core must never receive a late settings or decrypted-content result.
@@ -218,7 +233,12 @@ fn identity_rows(
 /// many at most (#252).
 fn list_identities(ui: &AccountMailPreferences<'_>) {
     IDENTITIES.with_borrow(|listed| {
-        let Some((settings, identities)) = listed else {
+        let Some(Listed {
+            settings,
+            identities,
+            ..
+        }) = listed
+        else {
             return;
         };
         let labels = identities
@@ -278,12 +298,15 @@ fn clear_sender_form(ui: &AccountMailPreferences<'_>) {
     ui.set_sender_form_bcc("".into());
     ui.set_sender_form_editing(false);
     ui.set_sender_form_provider(false);
+    ui.set_sender_form_sign_in(false);
+    ui.set_sender_form_default_name("".into());
 }
 
 fn project_identities(
     app: &AppWindow,
     config: &AccountConfig,
     identities: &[SenderIdentity],
+    provider_name: Option<&str>,
     refresh_warning: Option<&str>,
 ) {
     let ui = app.global::<AccountMailPreferences>();
@@ -302,7 +325,12 @@ fn project_identities(
             .collect::<Vec<_>>(),
     )));
     ui.set_sender_identities(ModelRc::new(VecModel::from(choices)));
-    IDENTITIES.set(Some((config.settings.clone(), identities.to_vec())));
+    IDENTITIES.set(Some(Listed {
+        settings: config.settings.clone(),
+        identities: identities.to_vec(),
+        sign_in_named: sender_name_choosable(config),
+        provider_name: provider_name.map(str::to_owned),
+    }));
     list_identities(&ui);
     ui.set_sender_identity_policy(policy_name(config).into());
     let configured = config.settings.default_sender_email.as_deref();
@@ -329,12 +357,13 @@ fn project_identities(
 }
 
 /// Re-read identities after a local edit without another provider refresh.
-async fn local_identities(
-    core: &Core,
-    account_id: i64,
-) -> Result<(AccountConfig, Vec<SenderIdentity>), String> {
+async fn local_identities(core: &Core, account_id: i64) -> Result<Senders, String> {
     let identities = core
         .list_sender_identities(account_id)
+        .await
+        .map_err(|error| error.to_string())?;
+    let provider_name = core
+        .provider_sender_name(account_id)
         .await
         .map_err(|error| error.to_string())?;
     let config = core
@@ -344,21 +373,22 @@ async fn local_identities(
         .into_iter()
         .find(|config| config.id == account_id)
         .ok_or_else(|| "the account is no longer connected".to_owned())?;
-    Ok((config, identities))
+    Ok((config, identities, provider_name))
 }
 
-async fn refreshed_preferences(
-    core: &Core,
-    account_id: i64,
-) -> Result<
-    (
-        Settings,
-        Vec<AccountConfig>,
-        Vec<SenderIdentity>,
-        Option<String>,
-    ),
-    String,
-> {
+/// What Settings shows of an account once its provider was asked again for
+/// its sender addresses.
+struct Refreshed {
+    settings: Settings,
+    configs: Vec<AccountConfig>,
+    identities: Vec<SenderIdentity>,
+    /// The name the provider gives the sign-in address (#1219).
+    provider_name: Option<String>,
+    /// Why the addresses are the saved ones: the provider couldn't be asked.
+    warning: Option<String>,
+}
+
+async fn refreshed_preferences(core: &Core, account_id: i64) -> Result<Refreshed, String> {
     let (identities, warning) = match core.refresh_sender_identities(account_id).await {
         Ok(identities) => (identities, None),
         Err(error) => (
@@ -368,8 +398,18 @@ async fn refreshed_preferences(
             Some(error.to_string()),
         ),
     };
+    let provider_name = core
+        .provider_sender_name(account_id)
+        .await
+        .map_err(|error| error.to_string())?;
     let (settings, configs) = preferences(core).await?;
-    Ok((settings, configs, identities, warning))
+    Ok(Refreshed {
+        settings,
+        configs,
+        identities,
+        provider_name,
+        warning,
+    })
 }
 
 /// The composer reads saved identities so opening it never waits on the
@@ -474,7 +514,13 @@ pub(super) fn register(
             move |app, result| {
                 let ui = app.global::<AccountMailPreferences>();
                 match result {
-                    Ok((settings, configs, identities, warning)) => {
+                    Ok(Refreshed {
+                        settings,
+                        configs,
+                        identities,
+                        provider_name,
+                        warning,
+                    }) => {
                         if let Some(config) = configs.iter().find(|c| c.id == i64::from(id)) {
                             ui.set_account_id(id);
                             ui.set_account_label(config.email.clone().into());
@@ -483,7 +529,13 @@ pub(super) fn register(
                             project(&app, &settings, config.id);
                             clear_sender_form(&ui);
                             ui.set_sender_identity_query("".into());
-                            project_identities(&app, config, &identities, warning.as_deref());
+                            project_identities(
+                                &app,
+                                config,
+                                &identities,
+                                provider_name.as_deref(),
+                                warning.as_deref(),
+                            );
                             project_copies(&ui, &config.settings.copies);
                             ui.invoke_edit_signature(-1);
                             ui.set_message_format_index(i32::from(
@@ -662,9 +714,21 @@ pub(super) fn register(
             true,
             async move { refreshed_preferences(&core, account_id).await },
             move |app, result| match result {
-                Ok((_settings, configs, identities, warning)) => {
+                Ok(Refreshed {
+                    configs,
+                    identities,
+                    provider_name,
+                    warning,
+                    ..
+                }) => {
                     if let Some(config) = configs.iter().find(|config| config.id == account_id) {
-                        project_identities(&app, config, &identities, warning.as_deref());
+                        project_identities(
+                            &app,
+                            config,
+                            &identities,
+                            provider_name.as_deref(),
+                            warning.as_deref(),
+                        );
                         app.global::<AccountMailPreferences>()
                             .set_status("Sender identities refreshed.".into());
                     }
@@ -729,6 +793,8 @@ pub(super) fn register(
         let editing = ui.get_sender_form_editing();
         // An address the provider gives keeps its name and reply-to address.
         let provider = ui.get_sender_form_provider();
+        // The sign-in address takes the name, or with none the provider's.
+        let sign_in = ui.get_sender_form_sign_in();
         let copies = match typed_copies(&ui.get_sender_form_cc(), &ui.get_sender_form_bcc()) {
             Ok(copies) => copies,
             Err(error) => {
@@ -745,6 +811,11 @@ pub(super) fn register(
             async move {
                 let email = if provider {
                     email
+                } else if sign_in {
+                    core.set_sender_name(account_id, name)
+                        .await
+                        .map_err(|error| error.to_string())?;
+                    email
                 } else {
                     core.save_sender_identity(account_id, email, name, reply_to)
                         .await
@@ -759,9 +830,15 @@ pub(super) fn register(
             move |app, result| {
                 let ui = app.global::<AccountMailPreferences>();
                 match result {
-                    Ok((config, identities)) => {
+                    Ok((config, identities, provider_name)) => {
                         clear_sender_form(&ui);
-                        project_identities(&app, &config, &identities, None);
+                        project_identities(
+                            &app,
+                            &config,
+                            &identities,
+                            provider_name.as_deref(),
+                            None,
+                        );
                         if provider {
                             ui.set_status(translated(&app, &UiMessage::plain("Copies saved.")));
                         } else {
@@ -791,9 +868,33 @@ pub(super) fn register(
         else {
             return;
         };
-        ui.set_sender_form_provider(!row.manual);
+        // The sign-in address's field holds the name the user chose, which
+        // a provider's later change doesn't replace (#1219). The provider's
+        // name shows as what an empty field uses. Microsoft's servers name
+        // the address themselves, so there it has only its copies.
+        let sign_in = IDENTITIES.with_borrow(|listed| {
+            listed
+                .as_ref()
+                .filter(|listed| row.primary && listed.sign_in_named)
+                .map(|listed| {
+                    let default = listed
+                        .provider_name
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|name| !name.eq_ignore_ascii_case(&row.email));
+                    (
+                        listed.settings.sender_name.clone().unwrap_or_default(),
+                        default.unwrap_or_default().to_owned(),
+                    )
+                })
+        });
+        let named = sign_in.is_some();
+        let (name, default_name) = sign_in.unwrap_or_else(|| (row.name.to_string(), String::new()));
+        ui.set_sender_form_sign_in(named);
+        ui.set_sender_form_provider(!row.manual && !named);
         ui.set_sender_form_email(row.email);
-        ui.set_sender_form_name(row.name);
+        ui.set_sender_form_name(name.into());
+        ui.set_sender_form_default_name(default_name.into());
         ui.set_sender_form_reply_to(row.reply_to);
         ui.set_sender_form_cc(row.cc);
         ui.set_sender_form_bcc(row.bcc);
@@ -896,11 +997,17 @@ pub(super) fn register(
             move |app, result| {
                 let ui = app.global::<AccountMailPreferences>();
                 match result {
-                    Ok((config, identities)) => {
+                    Ok((config, identities, provider_name)) => {
                         if ui.get_sender_form_editing() {
                             clear_sender_form(&ui);
                         }
-                        project_identities(&app, &config, &identities, None);
+                        project_identities(
+                            &app,
+                            &config,
+                            &identities,
+                            provider_name.as_deref(),
+                            None,
+                        );
                         ui.set_status("Sender address removed.".into());
                     }
                     Err(error) => ui.set_status(error.into()),
