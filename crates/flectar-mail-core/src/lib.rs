@@ -18460,8 +18460,9 @@ fn by_itself<T>(tx: &rusqlite::Transaction, step: impl FnOnce() -> Result<T>) ->
 /// `only` narrows the action to those messages of the conversation, as a mail
 /// list without conversations acts on the message it shows. Their queued
 /// actions are marked `messageOnly`, so providers that could change the whole
-/// conversation at once, such as Gmail, change just those messages. Snooze
-/// stays a conversation's.
+/// conversation at once, such as Gmail, change just those messages. So are
+/// those of a Gmail conversation that is all here: a reply that comes in
+/// meanwhile keeps its place in the Inbox. Snooze stays a conversation's.
 #[cfg(test)]
 fn apply_thread_action(
     conn: &mut rusqlite::Connection,
@@ -18563,8 +18564,11 @@ fn apply_thread_action_keeping(
         msgs.push((id, folder, uid, is_read, is_starred, role));
     }
     let message_only = only.is_some();
+    let one_by_one = message_only
+        || (mail_protocol == MailProtocol::Gmail
+            && repo::gmail::conversation_is_here(tx, thread_id)?);
     let scoped = |mut payload: serde_json::Value| {
-        if message_only {
+        if one_by_one {
             payload["messageOnly"] = serde_json::Value::Bool(true);
         }
         payload
@@ -18742,7 +18746,7 @@ fn apply_thread_action_keeping(
                     target,
                     kind_str,
                     mail_protocol,
-                    message_only,
+                    one_by_one,
                 )?;
                 out.push((aid, account_id));
             }
@@ -18787,7 +18791,7 @@ fn apply_thread_action_keeping(
                     target,
                     kind.as_str(),
                     mail_protocol,
-                    message_only,
+                    one_by_one,
                 )?;
                 out.push((aid, account_id));
             }
@@ -18826,7 +18830,7 @@ fn apply_thread_action_keeping(
                     target,
                     "move",
                     mail_protocol,
-                    message_only,
+                    one_by_one,
                 )?;
                 out.push((aid, account_id));
             }
@@ -20129,6 +20133,35 @@ mod move_action_validation_tests {
         let inverse: serde_json::Value = serde_json::from_str(&inverse).unwrap();
         assert_eq!(inverse["messageOnly"], true);
         assert_eq!(folder(&conn, first), Some(1));
+    }
+
+    /// A Gmail conversation has the id of its first message. Once that is
+    /// here, so is the rest, and a change is to the messages here alone.
+    #[test]
+    fn a_gmail_conversation_that_is_all_here_changes_message_by_message() {
+        let mut conn = db::testutil::conn();
+        db::testutil::seed_account(&conn);
+        let (thread_id, first, _) = two_message_conversation(&conn);
+        conn.execute_batch(
+            "UPDATE accounts SET mail_protocol = 'gmail', provider = 'gmail' WHERE id = 1;
+             UPDATE threads SET gm_thrid = 'first';",
+        )
+        .unwrap();
+        let one_by_one = |conn: &mut rusqlite::Connection, kind| {
+            let actions = apply_thread_action(conn, thread_id, None, kind, None).unwrap();
+            let actions = actions.iter().map(|(id, _)| {
+                let action = repo::actions::get(conn, *id).unwrap().unwrap();
+                action.payload["messageOnly"] == true
+            });
+            actions.collect::<Vec<_>>()
+        };
+        assert_eq!(one_by_one(&mut conn, ActionKind::MarkRead), [false; 2]);
+        conn.execute(
+            "UPDATE messages SET gm_msgid = 'first' WHERE id = ?1",
+            [first],
+        )
+        .unwrap();
+        assert_eq!(one_by_one(&mut conn, ActionKind::MarkUnread), [true; 2]);
     }
 
     #[test]

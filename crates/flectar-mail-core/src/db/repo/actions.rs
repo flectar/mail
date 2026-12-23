@@ -47,6 +47,9 @@ pub(super) const COPYING_FROM_TRASH: &str = "(t.stage IN ('fetch', 'upload')
 /// SQL for the accounts whose Empty Trash picks what it deletes.
 const JMAP_ACCOUNTS: &str = "(SELECT id FROM accounts WHERE mail_protocol = 'jmap')";
 
+/// SQL for the accounts whose folders are labels.
+const GMAIL_ACCOUNTS: &str = "(SELECT id FROM accounts WHERE mail_protocol = 'gmail')";
+
 /// Why Empty Trash ends when mail goes to Trash while it waits.
 pub const TRASH_GREW: &str =
     "mail was moved to Trash before it was emptied. Empty Trash again to delete everything in it";
@@ -73,15 +76,54 @@ fn leaving_trash_sql(account: &str, moves: &str) -> String {
     )
 }
 
+/// SQL over `pending_actions` of `account` (an SQL expression): the action
+/// changes a message, and an older change to it, which meets the SQL condition
+/// `waits` on `older`, has to go out first.
+///
+/// That is one to the same flag or label, which would undo this one, and any
+/// move, as the server is asked for the message where its last move put it.
+/// On Gmail a folder is a label, so there a label change counts as a move.
+/// Only JMAP moves hold nothing up: there one can overtake another (see
+/// [`jmap_moved_between`]).
+///
+/// What holds up a change also holds up all that waits for that change.
+/// Otherwise one could be due that [`claim`] refuses, and the worker would
+/// try it over and over.
+fn behind_older_sql(account: &str, waits: &str) -> String {
+    format!(
+        "EXISTS (
+          SELECT 1 FROM pending_actions older INDEXED BY idx_pending_actions_message
+          WHERE older.message_id = pending_actions.message_id AND older.state = 'pending'
+            AND (older.created_at, older.id) < (pending_actions.created_at, pending_actions.id)
+            AND {waits}
+            AND CASE
+              WHEN (older.{FILES_MAIL} AND {account} NOT IN {JMAP_ACCOUNTS})
+                  OR (older.kind IN ('add_label', 'remove_label')
+                    AND {account} IN {GMAIL_ACCOUNTS})
+                THEN pending_actions.{FILES_MAIL} OR pending_actions.{MARKS_MAIL}
+              WHEN older.kind IN ('add_label', 'remove_label')
+                THEN pending_actions.kind IN ('add_label', 'remove_label')
+                  AND json_extract(older.payload, '$.labelId')
+                    = json_extract(pending_actions.payload, '$.labelId')
+              WHEN older.kind IN ('star', 'unstar')
+                THEN pending_actions.kind IN ('star', 'unstar')
+              WHEN older.kind IN ('mark_read', 'mark_unread')
+                THEN pending_actions.kind IN ('mark_read', 'mark_unread')
+            END)"
+    )
+}
+
 /// SQL over `pending_actions` of the account `?1` at the time `?2`: the action
-/// has nothing to wait for (see [`leaving_trash_sql`]) but moves that are due
-/// too. Those run in the same pass, so Empty Trash keeps its place between
-/// what was queued before and after it, and [`claim`] checks how they ended.
+/// has nothing to wait for (see [`leaving_trash_sql`] and
+/// [`behind_older_sql`]) but what is due too. That runs in the same pass, so
+/// Empty Trash keeps its place between what was queued before and after it,
+/// and [`claim`] checks how it ended.
 fn may_run_sql() -> String {
     let moves = "(mv.state = 'inflight' OR (mv.state = 'pending' AND mv.not_before > ?2))";
     format!(
-        "(kind <> 'empty_trash' OR NOT {})",
-        leaving_trash_sql("?1", moves)
+        "(kind <> 'empty_trash' OR NOT {}) AND NOT {}",
+        leaving_trash_sql("?1", moves),
+        behind_older_sql("?1", "older.not_before > ?2")
     )
 }
 
@@ -791,7 +833,8 @@ pub fn set_payload(conn: &Connection, id: i64, payload: &serde_json::Value) -> R
 /// shared sends to check.
 ///
 /// Empty Trash waits while mail is on its way out of Trash, also when that
-/// began after the executor read what is due.
+/// began after the executor read what is due. So does a change to a message
+/// when an older one failed since (see [`behind_older_sql`]).
 pub fn try_claim(conn: &Connection, id: i64) -> Result<bool> {
     Ok(claim(conn, id)?.is_some())
 }
@@ -817,6 +860,19 @@ pub fn claim(conn: &Connection, id: i64) -> Result<Option<Vec<i64>>> {
             params![id],
             |row| row.get(0),
         )?
+    {
+        return Ok(None);
+    }
+    // The calendar store has no such changes, nor the accounts to ask about.
+    if kind
+        .as_deref()
+        .is_some_and(|kind| files_mail(kind) || marks_mail(kind))
+        && conn
+            .prepare_cached(&format!(
+                "SELECT {} FROM pending_actions WHERE id = ?1",
+                behind_older_sql("pending_actions.account_id", "TRUE")
+            ))?
+            .query_row(params![id], |row| row.get(0))?
     {
         return Ok(None);
     }
@@ -1266,6 +1322,21 @@ pub fn counts_settling(conn: &Connection, account_id: i64) -> Result<bool> {
     )?)
 }
 
+/// The actions on `message_id` that the server hasn't taken yet, oldest first.
+pub fn waiting_on(conn: &Connection, message_id: i64) -> Result<Vec<PendingAction>> {
+    let mut stmt = conn.prepare_cached(
+        "SELECT id, account_id, kind, message_id, thread_id, payload, state,
+                attempts, not_before, created_at
+         FROM pending_actions
+         WHERE message_id = ?1 AND state IN ('pending', 'inflight')
+         ORDER BY created_at, id",
+    )?;
+    let rows = stmt
+        .query_map(params![message_id], from_row)?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(rows)
+}
+
 /// Is there any pending action referencing this message (local intent wins over remote flags)?
 pub fn has_pending_for_message(conn: &Connection, message_id: i64) -> Result<bool> {
     // Its own actions, or marking its whole folder read, still on the way:
@@ -1336,6 +1407,18 @@ pub fn files_mail(kind: &str) -> bool {
     matches!(
         kind,
         "archive" | "unarchive" | "trash" | "spam" | "not_spam" | "move" | "copy"
+    )
+}
+
+/// SQL over `pending_actions`: one that changes a flag or a label of a message.
+const MARKS_MAIL: &str =
+    "kind IN ('mark_read','mark_unread','star','unstar','add_label','remove_label')";
+
+/// Whether an action of this kind changes a flag or a label of a message.
+pub fn marks_mail(kind: &str) -> bool {
+    matches!(
+        kind,
+        "mark_read" | "mark_unread" | "star" | "unstar" | "add_label" | "remove_label"
     )
 }
 
@@ -1737,6 +1820,103 @@ mod tests {
         assert_eq!(calendar_due.len(), 1);
         assert_eq!(calendar_due[0].id, calendar);
         assert_eq!(future, due(&conn, 1, 20_000, 20).unwrap()[0].id);
+    }
+
+    fn set_protocol(conn: &Connection, protocol: &str) {
+        conn.execute(
+            "UPDATE accounts SET mail_protocol = ?1,
+                                 provider = iif(?1 = 'gmail', 'gmail', 'generic')",
+            [protocol],
+        )
+        .unwrap();
+    }
+
+    /// A change waits for an older one that it depends on, both when that one
+    /// waits for its next try and when it fails in the same pass.
+    #[test]
+    fn a_change_waits_for_an_older_one_to_its_message() {
+        let conn = testutil::conn();
+        testutil::seed_account(&conn);
+        let message = |subject| testutil::seed_message(&conn, "a@test.dev", subject, false).1;
+        let (plans, lunch) = (message("plans"), message("lunch"));
+        let queue = |kind, message, label: i64| {
+            let payload = serde_json::json!({ "labelId": label });
+            enqueue(&conn, 1, kind, Some(message), None, &payload, None).unwrap()
+        };
+        for (protocol, older, newer, waits) in [
+            ("imap", ("archive", 0), ("unarchive", 0), true),
+            ("imap", ("archive", 0), ("mark_read", 0), true),
+            ("imap", ("archive", 0), ("delete_permanently", 0), false),
+            ("imap", ("mark_read", 0), ("mark_unread", 0), true),
+            ("imap", ("mark_read", 0), ("star", 0), false),
+            ("imap", ("mark_read", 0), ("archive", 0), false),
+            ("imap", ("unstar", 0), ("star", 0), true),
+            ("imap", ("add_label", 7), ("remove_label", 7), true),
+            ("imap", ("add_label", 7), ("add_label", 8), false),
+            ("imap", ("remove_label", 7), ("move", 0), false),
+            ("gmail", ("remove_label", 7), ("move", 0), true),
+            ("jmap", ("mark_read", 0), ("mark_unread", 0), true),
+            ("jmap", ("archive", 0), ("mark_read", 0), false),
+            ("jmap", ("archive", 0), ("unarchive", 0), false),
+        ] {
+            let case = format!("{protocol}, {older:?}, {newer:?}");
+            set_protocol(&conn, protocol);
+            conn.execute("DELETE FROM pending_actions", []).unwrap();
+            let first = queue(older.0, plans, older.1);
+            let other = queue(newer.0, lunch, newer.1);
+            let second = queue(newer.0, plans, newer.1);
+            let ids = |now| {
+                let due = due(&conn, 1, now, 10).unwrap();
+                assert_eq!(due_except_send(&conn, 1, now, 10).unwrap().len(), due.len());
+                due.iter().map(|action| action.id).collect::<Vec<_>>()
+            };
+            assert_eq!(ids(1_000), [first, other, second], "{case}");
+            bump_attempt(&conn, first, 2_000, "server error").unwrap();
+            let due_now = if waits {
+                vec![other]
+            } else {
+                vec![other, second]
+            };
+            assert_eq!(ids(1_000), due_now, "{case}");
+            assert_eq!(ids(2_000), [first, other, second], "{case}");
+            assert!(try_claim(&conn, other).unwrap(), "{case}");
+            assert_eq!(try_claim(&conn, second).unwrap(), !waits, "{case}");
+            assert!(!has_due(&conn, 1, 1_000).unwrap(), "{case}");
+            assert!(try_claim(&conn, first).unwrap(), "{case}");
+            set_state(&conn, first, "done", None).unwrap();
+            assert_eq!(try_claim(&conn, second).unwrap(), waits, "{case}");
+        }
+    }
+
+    /// Whatever waits for its next try, what is due can go out.
+    #[test]
+    fn a_change_that_is_due_can_be_claimed() {
+        let conn = testutil::conn();
+        testutil::seed_account(&conn);
+        let (_, message) = testutil::seed_message(&conn, "a@test.dev", "plans", false);
+        let changes = [
+            ("archive", 0),
+            ("mark_read", 0),
+            ("star", 0),
+            ("add_label", 7),
+            ("add_label", 8),
+        ];
+        for protocol in ["imap", "gmail", "jmap"] {
+            set_protocol(&conn, protocol);
+            for case in 0..125 {
+                let three = [case / 25, case / 5 % 5, case % 5].map(|at| changes[at]);
+                conn.execute("DELETE FROM pending_actions", []).unwrap();
+                let queued = three.map(|(kind, label)| {
+                    let payload = serde_json::json!({ "labelId": label });
+                    enqueue(&conn, 1, kind, Some(message), None, &payload, None).unwrap()
+                });
+                bump_attempt(&conn, queued[0], 2_000, "server error").unwrap();
+                for action in due(&conn, 1, 1_000, 10).unwrap() {
+                    let claimed = try_claim(&conn, action.id).unwrap();
+                    assert!(claimed, "{protocol}, {three:?}, {}", action.kind);
+                }
+            }
+        }
     }
 
     /// Empty Trash waits for each kind of move out of Trash until it is
