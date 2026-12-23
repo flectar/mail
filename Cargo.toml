@@ -166,6 +166,8 @@ look-apple = [
     "objc2-ui-kit/UIMenuElement",
     "objc2-ui-kit/UIScene",
     "objc2-ui-kit/UITraitCollection",
+    "objc2-ui-kit/UIViewController",
+    "objc2-ui-kit/UIWindowScene",
 ]
 
 [dependencies]
