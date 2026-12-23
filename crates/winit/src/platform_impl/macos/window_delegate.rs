@@ -320,6 +320,7 @@ declare_class!(
             if let Some(target_fullscreen) = self.ivars().target_fullscreen.take() {
                 self.set_fullscreen(target_fullscreen);
             }
+            self.emit_resize_event_out_of_fullscreen();
         }
 
         /// Invoked when fail to enter fullscreen
@@ -353,6 +354,7 @@ declare_class!(
                 };
             } else {
                 self.restore_state_from_fullscreen();
+                self.emit_resize_event_out_of_fullscreen();
             }
         }
 
@@ -1258,6 +1260,14 @@ impl WindowDelegate {
 
         self.set_style_mask(mask);
         self.set_maximized(maximized);
+    }
+
+    /// AppKit gives the window its old size before it says that the window left
+    /// full screen, so `fullscreen` still answered yes at that resize. Send one
+    /// more for applications that read the window's state when it resizes, the
+    /// only event for it (rust-windowing/winit#2334).
+    fn emit_resize_event_out_of_fullscreen(&self) {
+        self.queue_event(WindowEvent::Resized(self.inner_size()));
     }
 
     #[inline]
