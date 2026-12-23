@@ -22,7 +22,7 @@ without calling the view back, and gives the picked letter to
 outside any key event when it is clicked. winit sent those keys to the
 application anyway and dropped such text.
 
-Upstream:
+Upstream has these changes for it:
 
 - [winit#4748](https://github.com/rust-windowing/winit/pull/4748) (main)
   reports the cursor and delivers text sent outside a key event, which fixes

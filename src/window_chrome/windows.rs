@@ -15,6 +15,11 @@
 //! during creation, before the first `WM_NCCALCSIZE`, so the initial frame is
 //! already correct when the window is first shown.
 //!
+//! Composer and conversation windows keep Windows' own caption, on which
+//! Windows 11 draws Mica by itself. The same hook subclasses them, so that
+//! their caption is light or dark as the app is from the first moment on,
+//! where Settings chose a theme other than Windows' own.
+//!
 //! When the window changes DPI, winit sizes it as if it had a standard
 //! caption, which makes it one caption taller each time. The window ends on
 //! the rect Windows suggests instead, as Windows expects, and winit's own
@@ -23,11 +28,14 @@
 use super::{TitleBarAction, WindowFrame};
 use crate::{AppWindow, WindowChrome};
 use slint::ComponentHandle;
+use slint::winit_030::WinitWindowAccessor;
 use slint::winit_030::winit::platform::windows::WindowAttributesExtWindows;
+use slint::winit_030::winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use slint::winit_030::winit::window::WindowAttributes;
 use std::cell::{Cell, RefCell};
 use std::ptr::null_mut;
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+use windows_sys::Win32::Graphics::Dwm::{DWMWA_USE_IMMERSIVE_DARK_MODE, DwmSetWindowAttribute};
 use windows_sys::Win32::Graphics::Gdi::{
     GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow, ScreenToClient,
 };
@@ -40,6 +48,8 @@ use windows_sys::Win32::UI::Shell::{
     ABE_BOTTOM, ABE_LEFT, ABE_RIGHT, ABE_TOP, ABM_GETAUTOHIDEBAREX, ABM_GETSTATE, ABS_AUTOHIDE,
     APPBARDATA, DefSubclassProc, RemoveWindowSubclass, SHAppBarMessage, SetWindowSubclass,
 };
+#[cfg(system_material)]
+use windows_sys::Win32::UI::WindowsAndMessaging::WM_SYSCOLORCHANGE;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, GWL_STYLE, GetClassNameW, GetClientRect, GetWindowLongW, GetWindowRect,
     HCBT_CREATEWND, HHOOK, HTCLIENT, HTCLOSE, HTMAXBUTTON, HTMINBUTTON, HTTOP, HTTOPLEFT,
@@ -51,6 +61,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     WM_NCLBUTTONDOWN, WM_NCLBUTTONUP, WM_NCMOUSELEAVE, WM_NCMOUSEMOVE, WM_SETTINGCHANGE,
     WM_SYSCOMMAND, WM_WINDOWPOSCHANGING, WS_CAPTION,
 };
+use windows_sys::core::BOOL;
 
 /// Window class that identifies the main window during creation.
 const CLASS_NAME: &str = "FlectarMailWindow";
@@ -91,7 +102,16 @@ impl Control {
 
 struct State {
     hwnd: Cell<HWND>,
+    /// Meets the windows below as they are made, and is there only while one
+    /// is on its way.
     hook: Cell<HHOOK>,
+    /// The main window is about to be made.
+    expected: Cell<bool>,
+    /// How many composer and conversation windows are.
+    others_expected: Cell<u32>,
+    /// The theme Settings chose for the app, dark or light, or `None` while
+    /// the app has Windows' own.
+    dark: Cell<Option<bool>>,
     enabled: Cell<bool>,
     /// Logical caption-button geometry shared with Slint; zero height while
     /// the controls are hidden, for example in full screen.
@@ -101,7 +121,7 @@ struct State {
     pressed: Cell<Option<Control>>,
     tracking: Cell<bool>,
     sync_scheduled: Cell<bool>,
-    /// The hook was re-armed for a window Slint recreates after hiding it,
+    /// The main window on its way is one Slint recreates after hiding it,
     /// which carries winit's default class instead of [`CLASS_NAME`].
     recreating: Cell<bool>,
     /// The window rect Windows suggested for the DPI change winit is
@@ -114,6 +134,9 @@ thread_local! {
     static STATE: State = const { State {
         hwnd: Cell::new(null_mut()),
         hook: Cell::new(null_mut()),
+        expected: Cell::new(false),
+        others_expected: Cell::new(0),
+        dark: Cell::new(None),
         enabled: Cell::new(false),
         button_height: Cell::new(0.0),
         button_width: Cell::new(46.0),
@@ -134,39 +157,65 @@ pub(super) fn window_attributes(attributes: WindowAttributes) -> WindowAttribute
 /// Composer and conversation windows have their own class, so the creation
 /// hook never takes one for the main window.
 pub(super) fn composer_window_attributes(attributes: WindowAttributes) -> WindowAttributes {
+    STATE.with(|state| {
+        state.others_expected.set(state.others_expected.get() + 1);
+        hook(state);
+    });
     attributes.with_class_name(COMPOSER_CLASS_NAME)
 }
 
 pub(super) fn prepare(startup: WindowFrame) {
     STATE.with(|state| {
         state.enabled.set(startup == WindowFrame::Integrated);
-        if state.hook.get().is_null() {
-            // SAFETY: a thread-local CBT hook on the UI thread, removed once
-            // the main window has been subclassed.
-            let hook = unsafe {
-                SetWindowsHookExW(WH_CBT, Some(creation_hook), null_mut(), GetCurrentThreadId())
-            };
-            state.hook.set(hook);
+        state.expected.set(true);
+        hook(state);
+    });
+}
+
+/// Meets the next windows as they are made.
+fn hook(state: &State) {
+    if state.hook.get().is_null() {
+        // SAFETY: a thread-local CBT hook on the UI thread, removed once
+        // every expected window has been subclassed.
+        let hook = unsafe {
+            SetWindowsHookExW(
+                WH_CBT,
+                Some(creation_hook),
+                null_mut(),
+                GetCurrentThreadId(),
+            )
+        };
+        state.hook.set(hook);
+    }
+}
+
+/// Ends the hook once no window is on its way.
+fn unhook() {
+    let hook = STATE.with(|state| {
+        if state.expected.get() || state.others_expected.get() > 0 {
+            null_mut()
+        } else {
+            state.hook.replace(null_mut())
         }
     });
+    if !hook.is_null() {
+        // SAFETY: `hook` installed it on this thread.
+        unsafe { UnhookWindowsHookEx(hook) };
+    }
 }
 
 /// Subclass the main window again when Slint recreates it on show. Hiding to
 /// the tray destroys the native window, which removes the subclass.
 pub(super) fn rearm() {
     STATE.with(|state| {
-        if !state.hwnd.get().is_null() || !state.hook.get().is_null() {
+        if !state.hwnd.get().is_null() || state.expected.get() {
             return;
         }
         #[cfg(system_material)]
         crate::look::windows::window_expected();
         state.recreating.set(true);
-        // SAFETY: a thread-local CBT hook on the UI thread, removed once the
-        // recreated window has been subclassed.
-        let hook = unsafe {
-            SetWindowsHookExW(WH_CBT, Some(creation_hook), null_mut(), GetCurrentThreadId())
-        };
-        state.hook.set(hook);
+        state.expected.set(true);
+        hook(state);
     });
 }
 
@@ -191,6 +240,59 @@ fn sync_geometry(app: &AppWindow) {
         });
         state.button_width.set(chrome.get_caption_button_width());
     });
+}
+
+/// The theme Settings chose, or that it chose Windows' own, is the frame's
+/// too: the caption where the window has one, the line around it and its
+/// system menu.
+pub(super) fn appearance_changed(app: &AppWindow) {
+    let dark = match app.get_theme_mode().as_str() {
+        "dark" => Some(true),
+        "light" => Some(false),
+        _ => None,
+    };
+    STATE.with(|state| state.dark.set(dark));
+    follow_theme(app.window());
+}
+
+/// Gives the frame of `window` the app's theme. One that isn't made yet gets
+/// it as it is made.
+pub(super) fn follow_theme(window: &slint::Window) {
+    window.with_winit_window(|window| match STATE.with(|state| state.dark.get()) {
+        // winit isn't told of a theme of the app's own, as Slint asks winit
+        // for a window's theme to learn the system's.
+        Some(dark) => {
+            if let Ok(RawWindowHandle::Win32(handle)) =
+                window.window_handle().map(|handle| handle.as_raw())
+            {
+                set_dark(handle.hwnd.get() as HWND, dark);
+            }
+        }
+        None => window.set_theme(None),
+    });
+}
+
+/// winit gives a window the system's theme as it makes the window and
+/// whenever Windows' settings change. The app's own comes after that.
+fn keep_theme(hwnd: HWND) {
+    if let Some(dark) = STATE.with(|state| state.dark.get()) {
+        set_dark(hwnd, dark);
+    }
+}
+
+/// Have Windows draw the frame of `hwnd`, and the material behind the window,
+/// dark or light. A contrast theme has colors of its own either way.
+fn set_dark(hwnd: HWND, dark: bool) {
+    let dark = BOOL::from(dark);
+    // SAFETY: the attribute takes a BOOL, which `dark` is, of the size given.
+    unsafe {
+        DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_USE_IMMERSIVE_DARK_MODE as u32,
+            (&raw const dark).cast(),
+            size_of_val(&dark) as u32,
+        );
+    }
 }
 
 pub(super) fn title_bar_action(gesture: &str) -> Option<TitleBarAction> {
@@ -243,31 +345,35 @@ pub(super) fn set_enabled(enabled: bool) {
 unsafe extern "system" fn creation_hook(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     if code == HCBT_CREATEWND as i32 {
         let hwnd = wparam as HWND;
-        if is_main_window_class(hwnd) {
-            STATE.with(|state| {
-                if state.hwnd.get().is_null() {
-                    // SAFETY: hwnd is being created on this thread.
-                    unsafe { SetWindowSubclass(hwnd, Some(subclass_proc), SUBCLASS_ID, 0) };
-                    state.hwnd.set(hwnd);
-                    state.recreating.set(false);
-                }
-            });
-        }
+        let class = class_name(hwnd);
+        STATE.with(|state| {
+            let main = class == CLASS_NAME || (class == WINIT_CLASS_NAME && state.recreating.get());
+            if main && state.hwnd.get().is_null() {
+                // SAFETY: hwnd is being created on this thread.
+                unsafe { SetWindowSubclass(hwnd, Some(subclass_proc), SUBCLASS_ID, 0) };
+                state.hwnd.set(hwnd);
+                state.recreating.set(false);
+                state.expected.set(false);
+            } else if class == COMPOSER_CLASS_NAME {
+                // SAFETY: as above.
+                unsafe { SetWindowSubclass(hwnd, Some(other_subclass_proc), SUBCLASS_ID, 0) };
+                let left = state.others_expected.get().saturating_sub(1);
+                state.others_expected.set(left);
+            }
+        });
     }
     // SAFETY: forwarding to the next hook as required.
     unsafe { CallNextHookEx(null_mut(), code, wparam, lparam) }
 }
 
-fn is_main_window_class(hwnd: HWND) -> bool {
+/// The name of a window's class, "" for one that can't be told.
+fn class_name(hwnd: HWND) -> String {
     let mut name = [0u16; 64];
     // SAFETY: the buffer length is passed alongside the buffer.
     let length = unsafe { GetClassNameW(hwnd, name.as_mut_ptr(), name.len() as i32) };
     if length <= 0 {
         return false;
     }
-    let name = String::from_utf16_lossy(&name[..length as usize]);
-    name == CLASS_NAME
-        || (name == WINIT_CLASS_NAME && STATE.with(|state| state.recreating.get()))
 }
 
 unsafe extern "system" fn subclass_proc(
@@ -278,12 +384,7 @@ unsafe extern "system" fn subclass_proc(
     _id: usize,
     _data: usize,
 ) -> LRESULT {
-    // The hook is only needed until the main window exists.
-    let hook = STATE.with(|state| state.hook.replace(null_mut()));
-    if !hook.is_null() {
-        // SAFETY: the hook was installed by `prepare` on this thread.
-        unsafe { UnhookWindowsHookEx(hook) };
-    }
+    unhook();
     // SAFETY: the arguments of the message being processed.
     let recoloured = unsafe { crate::badge_pixels::windows::recoloured(message, wparam, lparam) };
     if message == super::taskbar_badge::button_created_message()
@@ -312,13 +413,16 @@ unsafe extern "system" fn subclass_proc(
     }
     // SAFETY: forwarding to winit's window procedure.
     let result = unsafe { DefSubclassProc(hwnd, message, wparam, lparam) };
-    // winit sets the window's material as it handles the first of these and
-    // its dark mode as it handles the second, so the look's come after. The
-    // second also tells of a contrast theme.
+    if message == WM_CREATE || message == WM_SETTINGCHANGE {
+        keep_theme(hwnd);
+    }
+    // winit sets the window's material as it handles the first of these, so
+    // the look's comes after. The second also tells of a contrast theme, and
+    // the third of its colors.
     #[cfg(system_material)]
     if message == WM_CREATE {
         crate::look::windows::window_created(hwnd);
-    } else if message == WM_SETTINGCHANGE {
+    } else if message == WM_SETTINGCHANGE || message == WM_SYSCOLORCHANGE {
         crate::look::windows::settings_changed(hwnd);
     }
     result

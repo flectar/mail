@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Reconstruct the pinned winit with its macOS accent menu fix."""
+"""Reconstruct the pinned winit with its patches."""
 
 import hashlib
 import io
