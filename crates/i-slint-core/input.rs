@@ -2368,7 +2368,13 @@ fn send_mouse_event_to_item(
 pub(crate) struct TextCursorBlinker {
     cursor_visible: Property<bool>,
     cursor_blink_timer: crate::timers::Timer,
+    /// How many more times the cursor toggles before it stays visible until the next `show`.
+    toggles_left: core::cell::Cell<u32>,
 }
+
+/// How long the cursor blinks without being moved or typed with, as in GTK's
+/// `gtk-cursor-blink-timeout`, after which it stays visible.
+const BLINK_TIMEOUT: Duration = Duration::from_secs(10);
 
 impl TextCursorBlinker {
     /// Creates a new instance, wrapped in a Pin<Rc<_>> because the boolean property
@@ -2377,6 +2383,7 @@ impl TextCursorBlinker {
         Rc::pin(Self {
             cursor_visible: Property::new(true),
             cursor_blink_timer: Default::default(),
+            toggles_left: Default::default(),
         })
     }
 
@@ -2388,17 +2395,23 @@ impl TextCursorBlinker {
         ctx: &crate::SlintContext,
         cycle_duration: Duration,
     ) {
-        instance.as_ref().cursor_visible.set(true);
-        // Re-start timer, in case.
-        Self::start(&instance, ctx, cycle_duration);
+        instance.show(ctx, cycle_duration);
         prop.set_binding(move || {
             TextCursorBlinker::FIELD_OFFSETS.cursor_visible().apply_pin(instance.as_ref()).get()
         });
     }
 
-    /// Starts the blinking cursor timer that will toggle the cursor and update all bindings that
-    /// were installed on properties with set_binding call.
-    pub fn start(self: &Pin<Rc<Self>>, ctx: &crate::SlintContext, cycle_duration: Duration) {
+    /// Shows the cursor and starts the blinking cursor timer over, which toggles the cursor and
+    /// updates all bindings that were installed with set_binding. A zero `cycle_duration` keeps
+    /// the cursor steady.
+    pub fn show(self: &Pin<Rc<Self>>, ctx: &crate::SlintContext, cycle_duration: Duration) {
+        self.cursor_visible.set(true);
+        if cycle_duration.is_zero() {
+            self.stop();
+            return;
+        }
+        let half_cycle = (cycle_duration / 2).max(Duration::from_millis(1));
+        self.toggles_left.set((BLINK_TIMEOUT.div_duration_f32(half_cycle) as u32).max(1));
         if self.cursor_blink_timer.running() {
             self.cursor_blink_timer.restart();
         } else {
@@ -2410,18 +2423,23 @@ impl TextCursorBlinker {
                             .cursor_visible()
                             .apply_pin(blinker.as_ref())
                             .get();
-                        blinker.cursor_visible.set(!visible);
+                        let left = blinker.toggles_left.get().saturating_sub(1);
+                        blinker.toggles_left.set(left);
+                        if left == 0 {
+                            blinker.cursor_visible.set(true);
+                            blinker.cursor_blink_timer.stop();
+                        } else {
+                            blinker.cursor_visible.set(!visible);
+                        }
                     }
                 }
             };
-            if !cycle_duration.is_zero() {
-                self.cursor_blink_timer.start_on(
-                    ctx,
-                    crate::timers::TimerMode::Repeated,
-                    cycle_duration / 2,
-                    toggle_cursor,
-                );
-            }
+            self.cursor_blink_timer.start_on(
+                ctx,
+                crate::timers::TimerMode::Repeated,
+                cycle_duration / 2,
+                toggle_cursor,
+            );
         }
     }
 

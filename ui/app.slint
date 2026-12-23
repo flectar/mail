@@ -2649,6 +2649,7 @@ export component AppWindow inherits Window {
             compact-page <=> root.mail-compact-page;
             folders-open <=> root.mail-folders-open;
             loading: !root.startup_hydrated || root.mail_page_loading;
+            replacing: root.mail_page_loading;
             x: 0px;
             y: 0px;
             width: parent.width;

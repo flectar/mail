@@ -715,7 +715,13 @@ impl SoftwareRenderer {
             size,
             alignment,
         );
-        if alignment != DirtyRegionAlignment::default()
+        // A region that ends within a pixel is rounded out as well, as at a fractional scale
+        // factor. Whatever else is in that pixel has to be drawn again too.
+        let rounded_out = renderer.dirty_region.iter().any(|dirty_box| {
+            let physical = dirty_box.cast::<f32>() * factor;
+            physical.round_out() != physical
+        });
+        if (alignment != DirtyRegionAlignment::default() || rounded_out)
             && self.repaint_buffer_type.get() != RepaintBufferType::NewBuffer
         {
             renderer.dirty_region = expand_dirty_region_for_alignment(

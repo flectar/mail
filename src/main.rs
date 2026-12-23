@@ -36,6 +36,7 @@ mod calendar_form;
 mod calendar_layout;
 mod calendars;
 mod certificate_trust;
+mod closing;
 mod company_directory;
 mod compose_controller;
 mod compose_editor;
@@ -74,6 +75,8 @@ mod invitation;
 mod kept_messages;
 mod keyboard_keys;
 mod latest_load;
+#[cfg(linux_desktop)]
+mod launch_code;
 mod link_cleaning;
 mod link_services;
 mod link_warning;
@@ -200,6 +203,7 @@ mod tall_surface_tests;
 mod text_links;
 mod text_size;
 mod theme;
+mod tile_rows;
 mod translation;
 mod tray;
 mod ui_dispatch;
@@ -267,7 +271,9 @@ use mail_scope::{Scope, StandardMailbox, accounts_to_check, spans_accounts};
 use mail_view_model::*;
 use reader_host::{PerReader, ReaderHost, ReaderKey, ReaderRef};
 use renderer::{GpuEmailRenderer, RenderedEmail};
-use renderer_input_controller::register_renderer_input_callbacks;
+use renderer_input_controller::{
+    paint_margin_later, paint_reader, register_renderer_input_callbacks,
+};
 use rich_compose::{ComposeSelection, RichComposeDocument};
 use settings_controller::register_settings_preference_callbacks;
 use sidebar_model::{SidebarAnimation, SidebarModel, refresh_sidebar, refresh_sidebar_with_motion};
@@ -288,7 +294,7 @@ use std::{
     time::{Duration, Instant},
 };
 use tokio::sync::mpsc::error::TryRecvError;
-use ui_dispatch::{UiSender, UiWake, bounded_ui_channel};
+use ui_dispatch::{UiSender, UiWake, bounded_ui_channel, recv_within};
 use ui_message::{AppWindowMessages, UiMessage, translated};
 use window_controller::{
     create_and_register_window_lifecycle, register_window_preference_callbacks,
@@ -853,6 +859,12 @@ struct InboxState {
     /// Selecting the pending conversation opens it, which marks it read: a
     /// background tab shown for the first time.
     pending_selection_opens: bool,
+    /// The row the next chosen mailbox opens (see [`mail_view_model::go_to`]).
+    opens_next: Option<i32>,
+    /// The reader's message doesn't belong to the rows, as those took the
+    /// place of another list's or mail was left since. They show in one step
+    /// with the message they open.
+    new_list: bool,
     /// Message a restored tab had open in a conversation, as (conversation
     /// row id, message id). Loading that conversation opens this message
     /// rather than the newest one.
@@ -1536,6 +1548,8 @@ impl InboxState {
             reopen_id: None,
             pending_selection: None,
             pending_selection_opens: false,
+            opens_next: None,
+            new_list: false,
             restore_thread_message: None,
             checked_ids: HashSet::new(),
             whole_list: Default::default(),
@@ -2015,7 +2029,12 @@ fn spawn_startup_load(
                 "hit": warm.is_some(),
             }),
         );
-        if let Some(warm) = warm {
+        // The store opens while the window paints the saved rows. What it
+        // holds waits until they had the time of a frame on the screen.
+        let painted = async {
+            let Some(warm) = warm else {
+                return true;
+            };
             let (applied_tx, applied_rx) = tokio::sync::oneshot::channel();
             if startup_tx
                 .send(StartupUpdate::Warm {
@@ -2025,22 +2044,26 @@ fn spawn_startup_load(
                 .await
                 .is_err()
             {
-                return;
+                return false;
             }
-            // Give the saved rows one event-loop turn to paint before database
-            // initialization can replace them. The timeout preserves startup
-            // progress if a platform suspends or tears down the window.
+            // The timeout preserves startup progress if a platform suspends
+            // or tears down the window.
             let _ = tokio::time::timeout(Duration::from_millis(250), applied_rx).await;
+            true
+        };
+        let (window_open, result) = tokio::join!(
+            painted,
+            load_startup_snapshot(
+                paths,
+                credentials,
+                oauth_redirects,
+                preferred_scope,
+                &metrics,
+            ),
+        );
+        if !window_open {
+            return;
         }
-
-        let result = load_startup_snapshot(
-            paths,
-            credentials,
-            oauth_redirects,
-            preferred_scope,
-            &metrics,
-        )
-        .await;
         metrics.emit(
             "local_startup_loaded",
             serde_json::json!({
@@ -2117,6 +2140,8 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     let benchmark_disable_background =
         std::env::var("FLECTAR_BENCHMARK_DISABLE_SYNC").as_deref() == Ok("1");
     normalize_appimage_environment();
+    #[cfg(linux_desktop)]
+    launch_code::read_ahead();
     // Overlaps the system's font lookups with the rest of startup.
     han_fallback::warm_up();
     // Before any connection: those that follow the system's proxy settings
@@ -2251,7 +2276,9 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     // Register the deterministic emoji face and the Han fallback before any
     // initial text is measured.
     configure_emoji_font_fallback()?;
-    han_fallback::install_ui(&mut slint::fontique_012::shared_collection());
+    let mut fonts = slint::fontique_012::shared_collection();
+    han_fallback::install_ui(&mut fonts);
+    renderer::share_system_fonts(&fonts);
 
     // Construct the window before opening or migrating either database. Seed
     // the presentation preferences visible in the inert mailbox shell from
@@ -2676,6 +2703,8 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
 
     app.set_emails(Rc::clone(&initial_state.email_rows).into());
     app.set_mail_list_entries(Rc::clone(&initial_state.mail_list_entries).into());
+    // The reader is empty until the first message shows.
+    app.set_has_selected(false);
     app.global::<ReaderUi>()
         .set_thread_messages(Rc::clone(&initial_state.conversation_rows).into());
     app.set_sidebar_rows(Rc::clone(&initial_state.sidebar_rows).into());
@@ -4415,24 +4444,10 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             let Some(app) = app.upgrade() else {
                 return;
             };
-            if !use_wgpu {
-                let (width, height) = email_viewport_size(&ReaderRef::main(&app));
-                match renderer.borrow_mut().render_cpu_if_needed(
-                    width,
-                    height,
-                    app.window().scale_factor(),
-                ) {
-                    Ok(Some(frame)) => apply_cpu_frame(&ReaderRef::main(&app), frame),
-                    Ok(None) => {}
-                    Err(error) => {
-                        app.global::<EmailReader>().set_notice(error.clone().into());
-                        app.global::<ReaderUi>().set_text_mode(true);
-                        app.set_render_status(UiMessage::detail(
-                            "Email resource render failed: {}",
-                            error,
-                        ));
-                    }
-                }
+            if !use_wgpu && let Err(error) = paint_reader(&ReaderRef::main(&app), &renderer) {
+                app.global::<EmailReader>().set_notice(error.clone().into());
+                app.global::<ReaderUi>().set_text_mode(true);
+                app.set_render_status(UiMessage::detail("Email resource render failed: {}", error));
             }
             sync_reader_metadata(&ReaderRef::main(&app), &renderer);
             app.window().request_redraw();
@@ -6119,13 +6134,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                     product_changed_unseen
                         .read_stopped(selected_row(&state).and_then(|row| row.thread_id));
                 }
-                state.email_renderer.borrow_mut().clear();
-                release_unselected_bodies(&mut state.messages, None);
-                clear_reader_projection(&ReaderRef::main(&app));
-                app.global::<ReaderUi>().set_selected_source("".into());
-                app.global::<ReaderUi>().set_selected_plain_text("".into());
-                // The next reader starts at the top, and tabs scroll it back.
-                app.global::<ReaderUi>().set_email_scroll_y(0.0);
+                mail_view_model::leave_mail(&app, &mut state);
             }
             if previous == "calendar" {
                 let mut calendar = product_calendar.borrow_mut();
@@ -6591,6 +6600,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                             selected_id,
                         );
                         state.messages = page.messages;
+                        state.new_list = true;
                         state.list_order = page.order;
                         state.labels = page.labels;
                         state.next_cursor = page.next_cursor;
@@ -9144,9 +9154,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             state.clear_checks();
             state.preview_closed = false;
         }
-        if let Err(error) =
-            refresh_from_source(&app, &state_for_search, &runtime_for_search, false, &[])
-        {
+        if let Err(error) = mail_view_model::search(&app, &state_for_search, &runtime_for_search) {
             app.set_render_status(UiMessage::detail("Mail refresh failed: {}", error));
         }
     });
@@ -9247,6 +9255,8 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             .set(mail_pagination_generation_for_scope.get().wrapping_add(1));
         mail_pagination_in_progress_for_scope.set(false);
         app.set_mail_loading_more(false);
+        // An unknown key cannot come from the sidebar; keep the inbox
+        // reachable rather than presenting a list for no mailbox.
         let scope = scope.parse().unwrap_or(Scope::UNIFIED_INBOX);
         // A folder this device doesn't sync, or one whose sync the server
         // turned down, is checked as it's opened (#253, #979).
@@ -9259,23 +9269,8 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                 }
             });
         }
-        {
-            let mut state = state_for_scope.borrow_mut();
-            // An unknown key cannot come from the sidebar; keep the inbox
-            // reachable rather than presenting a list for no mailbox.
-            state.set_scope(scope);
-            state.pending_selection = None;
-            state.pending_selection_opens = false;
-            state.restore_thread_message = None;
-            state.mail_groups.clear();
-            state.page = 1;
-            state.next_cursor = None;
-            state.selected_id = None;
-            state.clear_checks();
-            state.preview_closed = false;
-        }
         if let Err(error) =
-            refresh_from_source(&app, &state_for_scope, &runtime_for_scope, false, &[])
+            mail_view_model::choose_mailbox(&app, &state_for_scope, &runtime_for_scope, scope)
         {
             app.set_render_status(UiMessage::detail("Mail refresh failed: {}", error));
         }
@@ -9710,22 +9705,10 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         composer::main_window_suspended(suspended);
         if suspended {
             release_email_tiles(&ReaderRef::main(&app));
-        } else {
-            if !use_wgpu {
-                let (width, height) = email_viewport_size(&ReaderRef::main(&app));
-                match visibility_renderer.borrow_mut().render_cpu_if_needed(
-                    width,
-                    height,
-                    app.window().scale_factor(),
-                ) {
-                    Ok(Some(frame)) => apply_cpu_frame(&ReaderRef::main(&app), frame),
-                    Ok(None) => {}
-                    Err(error) => app.set_render_status(UiMessage::detail(
-                        "Email resource render failed: {}",
-                        error,
-                    )),
-                }
-            }
+        } else if !use_wgpu
+            && let Err(error) = paint_reader(&ReaderRef::main(&app), &visibility_renderer)
+        {
+            app.set_render_status(UiMessage::detail("Email resource render failed: {}", error));
         }
     });
 
@@ -9748,7 +9731,9 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         let until = std::time::Instant::now() + memory::PRESSURE_WINDOW;
         if renderer.borrow_mut().release_caches(until) {
             let tiles = renderer.borrow().retained_tiles();
-            mail_render_projection::retain_email_tiles(&ReaderRef::main(&app), tiles);
+            let host = ReaderRef::main(&app);
+            release_email_tiles(&host);
+            mail_render_projection::show_email_tiles(&host, tiles);
         }
         if let Ok(mut state) = state.try_borrow_mut() {
             state.kept.release_caches(until);
@@ -9782,6 +9767,32 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         gpu_start::showing(&app);
     }
 
+    let closing_app = app.as_weak();
+    let closing_state = Rc::downgrade(&state);
+    let closing_runtime = runtime.clone();
+    let closing_notifications = platform.notifications.clone();
+    closing::prepare(move || {
+        let (Some(app), Some(state)) = (closing_app.upgrade(), closing_state.upgrade()) else {
+            return;
+        };
+        // Timers stop with the event loop, so a pending tab save is written
+        // now.
+        app.global::<TabsUi>().invoke_flush();
+        // And where the windows were.
+        #[cfg(desktop)]
+        window_places::flush();
+        // So are the messages still being written.
+        composer::save_open_messages();
+        // Messages sent with an undo delay leave now, not at the next start.
+        undo::send_before_exit(&closing_runtime);
+        // Agents can't reach a closing app, and its endpoint goes with it.
+        #[cfg(any(desktop, http_agents))]
+        agents::shutdown();
+        let core = state.borrow().core.as_ref().map(CoreMailSource::file_core);
+        notifications::withdraw_before_exit(&closing_runtime, core, closing_notifications);
+        // The runtime ends with `run`, or with the process.
+        notifications::core_closed();
+    });
     // iOS may keep the app waiting here before it runs it, with nothing
     // guarded meanwhile (src/system_look.rs).
     system_look::entering_event_loop();
@@ -9793,22 +9804,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     } else {
         slint::run_event_loop()
     };
-    // Timers stop with the event loop, so a pending tab save is written now.
-    app.global::<TabsUi>().invoke_flush();
-    // And where the windows were.
-    #[cfg(desktop)]
-    window_places::flush();
-    // So are the messages still being written.
-    composer::save_open_messages();
-    // Messages sent with an undo delay leave now, not at the next start.
-    undo::send_before_exit(&runtime);
-    // Agents can't reach a closing app, and its endpoint goes with it.
-    #[cfg(any(desktop, http_agents))]
-    agents::shutdown();
-    let core = state.borrow().core.as_ref().map(CoreMailSource::file_core);
-    notifications::withdraw_before_exit(&runtime, core, platform.notifications.clone());
-    // The runtime ends with this function.
-    notifications::core_closed();
+    closing::finish();
     // In GPU mode the event loop ends with the error of a window it could
     // not create or draw: at the start, on a return from the background, and
     // when the graphics device is lost while the window is shown (#1280).

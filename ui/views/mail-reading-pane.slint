@@ -797,7 +797,7 @@ export component MailReadingPane inherits FocusScope {
     enabled: false;
     in property <bool> compact: false;
     in property <bool> full-width: false;
-    // Whether this pane is on screen. Mail view keeps one pane per layout.
+    // Whether this pane is on screen, not behind the list of a single pane.
     in property <bool> shown: true;
     private property <bool> attachment-menu-mode: root.height < 500px;
     in property <bool> show-avatars: true;
@@ -1075,7 +1075,7 @@ export component MailReadingPane inherits FocusScope {
         + root.kept-open-height(root.last-thread-message);
     // The sender, toolbar, body and scroll must move together. Sliding their
     // positions separately can put the toolbar across the sender or ask the
-    // renderer for a different page. The message fades in as a whole below.
+    // renderer for a different page.
     private property <length> selected-header-y: root.accordion-selected-index * root.thread-item-stride
         + root.kept-open-above(root.thread-messages[root.accordion-selected-index]);
     // The open message's Reply-To line adds a line to its header. The
@@ -1192,6 +1192,7 @@ export component MailReadingPane inherits FocusScope {
 
     function toggle-reader-mode() {
         EmailReader.reader-mode = !EmailReader.reader-mode;
+        EmailReader.command("reader-mode");
         if EmailReader.reader-mode {
             root.text_mode = false;
             root.source_mode = false;
@@ -1310,7 +1311,8 @@ export component MailReadingPane inherits FocusScope {
         activated => { root.message_action(root.selected_starred ? "unstar" : "star"); }
     }
 
-    private property <bool> viewport-pending: false;
+    // `changed` misses the size a new pane starts with, so it's told as well.
+    private property <bool> viewport-pending: true;
     private property <int> transition-message-id: EmailReader.message-id;
 
     changed transition-message-id => {
@@ -1379,6 +1381,9 @@ export component MailReadingPane inherits FocusScope {
     changed selected-thread-index => {
         root.show-message-header();
     }
+    // The handlers of changes miss what a new pane starts with, such as the
+    // conversation that was open when Mail was left.
+    init => { root.aim-scroll(); }
     // The card can scroll through the sender and toolbar while the body's
     // offset is still zero. Reset the card itself on every new message, even
     // when it has the same index in its conversation as the previous one.
@@ -1442,8 +1447,7 @@ export component MailReadingPane inherits FocusScope {
     }
     // Tells the app which part of the message is in view, for it to paint.
     // That includes the heading's room, which shows once the heading hides.
-    // Only the pane on screen tells it, as the other one, at its own width,
-    // can end elsewhere.
+    // A pane behind the list tells it nothing.
     function report-email-scroll() {
         if root.shown {
             root.email-scroll(-(root.accordion-scroll-y + root.message-body-y + root.heading-height) / 1px,
@@ -1453,13 +1457,16 @@ export component MailReadingPane inherits FocusScope {
     changed shown => {
         if self.shown {
             root.report-email-scroll();
+        } else {
+            // Another message may show here next.
+            root.label-editor-open = false;
         }
     }
     changed email-viewport-width => { root.viewport-pending = true; }
     changed email-viewport-height => { root.viewport-pending = true; }
     Timer { interval: 50ms; running: root.viewport-pending; triggered => {
         root.viewport-pending = false;
-        if EmailReader.available { EmailReader.command("viewport"); }
+        if EmailReader.available { root.report-email-scroll(); EmailReader.command("viewport"); }
     } }
     private property <bool> selecting: false;
     private property <bool> touch-pending: false;
@@ -2252,6 +2259,9 @@ export component MailReadingPane inherits FocusScope {
                                                         width: root.email-viewport-width * max(1, row.width_ratio);
                                                         height: tile.height * root.email-viewport-width * max(1, row.width_ratio);
                                                         source: tile.image;
+                                                        // Lets go of the last tile's pixels
+                                                        // while out of view, too.
+                                                        changed source => { }
                                                         vertical-alignment: top;
                                                         image-fit: fill;
                                                         accessible-role: none;
@@ -2566,6 +2576,11 @@ export component MailReadingPane inherits FocusScope {
 
                                                     for tile in root.email_tiles : Image {
                                                         source: tile.image;
+                                                        // Rows out of view aren't drawn, and would
+                                                        // hold on to the pixels of the tile before.
+                                                        // The GPU keeps its copy until they are, or
+                                                        // until another message opens.
+                                                        changed source => { }
                                                         x: email-scroll.content-x;
                                                         y: tile.y * root.email-viewport-width * EmailReader.width-ratio + root.banner-offset;
                                                         width: root.email-viewport-width * EmailReader.width-ratio;
@@ -2639,9 +2654,10 @@ export component MailReadingPane inherits FocusScope {
                                                         pointer-event(event) => {
                                                             // `moved` only fires while pressed; plain hover
                                                             // must also update the link cursor and destination.
-                                                            // Not while a finger drags a selection: no pointer
-                                                            // hovers then, and each move would hit-test again.
-                                                            if event.kind == PointerEventKind.move && !root.selecting {
+                                                            // Not while a selection is dragged, as each move
+                                                            // would hit-test again, and not for a finger, which
+                                                            // points at nothing: a long press shows the address.
+                                                            if event.kind == PointerEventKind.move && !root.selecting && event.touch-finger-id == 0 {
                                                                 EmailReader.destination = EmailReader.link-at(self.mouse-x / 1px, self.mouse-y / 1px);
                                                             }
                                                             root.drag-x = email-input.mouse-x / 1px; root.drag-y = email-input.mouse-y / 1px;
@@ -2923,10 +2939,14 @@ export component MailReadingPane inherits FocusScope {
                                                 changed has-focus => {
                                                     if self.has-focus {
                                                         EmailReader.destination = link.url; EmailReader.context-link = link.url; EmailReader.context-link-text = link.text;
+                                                        // Clear of the edge fades, and of the address over the lower one.
+                                                        let fade = message-fade.fade-height;
                                                         let document-y = self.y - root.message-body-y;
                                                         let top = document-y + root.email-scroll-y;
-                                                        if top < 0px { root.email-scroll-y = -document-y; }
-                                                        if top + self.height > root.below-heading-height { root.email-scroll-y = min(0px,root.below-heading-height - document-y - self.height); }
+                                                        if top < fade { root.email-scroll-y = min(0px, fade - document-y); }
+                                                        if top + self.height > root.below-heading-height - fade { root.email-scroll-y = min(0px, root.below-heading-height - fade - document-y - self.height); }
+                                                    } else if EmailReader.destination == link.url {
+                                                        EmailReader.destination = "";
                                                     }
                                                 }
                                                 key-pressed(event) => {
@@ -3475,13 +3495,33 @@ export component MailReadingPane inherits FocusScope {
                                         vertical-scrollbar-policy: always-off;
                                     }
                                 }
-                            }
-                            HorizontalLayout {
-                                padding-left: root.page-padding;
-                                padding-right: root.page-padding;
-                                Text {
-                                    height: EmailReader.destination == "" ? 0px : 20px;
-                                    text: EmailReader.shown-address(EmailReader.destination); overflow: elide; color: root.secondary-text; font-size: TypeScale.caption;
+
+                                // The address of the link under the pointer, over the
+                                // bottom of the message. A line below it would take its
+                                // height from the message and move the link away from
+                                // the pointer, which would hide the line again. With the
+                                // pointer at the bottom too, the address keeps to the
+                                // other half, as in a browser, so it covers no link
+                                // that's pointed at.
+                                if EmailReader.destination != "": Rectangle {
+                                    private property <length> pointer-x: email-input.absolute-position.x + email-input.mouse-x - email-surface.absolute-position.x;
+                                    private property <length> pointer-y: email-input.absolute-position.y + email-input.mouse-y - email-surface.absolute-position.y;
+                                    private property <bool> beside-pointer: email-input.has-hover && self.pointer-y > parent.height - message-fade.fade-height;
+                                    x: self.beside-pointer && self.pointer-x < parent.width / 2 ? parent.width - self.width - root.page-padding : root.page-padding;
+                                    y: parent.height - self.height - 4px;
+                                    width: min(address.preferred-width + 16px, (self.beside-pointer ? parent.width / 2 : parent.width - root.page-padding) - root.page-padding);
+                                    height: max(20px, address.preferred-height + 4px);
+                                    background: root.surface-raised;
+                                    border-color: root.border;
+                                    border-width: 1px;
+                                    border-radius: LayoutMetrics.small-radius;
+                                    address := Text {
+                                        x: 8px;
+                                        width: parent.width - 16px;
+                                        height: parent.height;
+                                        vertical-alignment: center;
+                                        text: EmailReader.shown-address(EmailReader.destination); overflow: elide; color: root.secondary-text; font-size: TypeScale.caption;
+                                    }
                                 }
                             }
                         }

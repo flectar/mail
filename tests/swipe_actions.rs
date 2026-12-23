@@ -1,5 +1,5 @@
 //! Swiping a message across a phone's list to act on it (#256), and the
-//! drags that go on scrolling that list (0009 to 0011 in patches/slint-core).
+//! drags that go on scrolling that list (0015 to 0017 in patches/slint-core).
 use i_slint_core::input::{BackendMouseEvent, TouchPhase};
 use i_slint_core::lengths::LogicalPoint;
 use i_slint_core::platform::InternalEvent;

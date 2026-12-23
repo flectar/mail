@@ -1,0 +1,47 @@
+diff --git a/crates/i-slint-core/api.rs b/crates/i-slint-core/api.rs
+index b151c43f4..af896a375 100644
+--- a/crates/i-slint-core/api.rs
++++ b/crates/i-slint-core/api.rs
+@@ -774,7 +774,7 @@ impl Window {
+             crate::platform::WindowEvent::Internal(event) => match event.into_inner() {
+                 crate::platform::InternalEvent::Mouse(BackendMouseEvent::Exit) => {
+                     // Teardown event, always accepted like `WindowEvent::PointerExited`.
+-                    self.0.process_mouse_input(MouseEvent::Exit);
++                    self.0.process_mouse_left();
+                     WindowEventDispatchResult::Accepted
+                 }
+                 crate::platform::InternalEvent::Mouse(event) => {
+diff --git a/crates/i-slint-core/input.rs b/crates/i-slint-core/input.rs
+index c6427c617..d98909584 100644
+--- a/crates/i-slint-core/input.rs
++++ b/crates/i-slint-core/input.rs
+@@ -2596,6 +2596,11 @@ impl TouchState {
+     /// Minimum angular change (in degrees) before two fingers are recognized as a rotation.
+     const ROTATION_THRESHOLD: f32 = 5.0;
+ 
++    /// Returns true while a finger is down.
++    pub(crate) fn has_active_touches(&self) -> bool {
++        self.active_touches.len() > 0
++    }
++
+     /// Returns the finger IDs from the current gesture state, if any.
+     fn gesture_finger_ids(&self) -> Option<(i32, i32)> {
+         match self.gesture_state {
+diff --git a/crates/i-slint-core/window.rs b/crates/i-slint-core/window.rs
+index 64a1f3580..f30593684 100644
+--- a/crates/i-slint-core/window.rs
++++ b/crates/i-slint-core/window.rs
+@@ -1368,6 +1368,13 @@ impl WindowInner {
+         self.set_image_overlay(&self.drag_image_overlay, self.drag_image_at_pointer());
+     }
+ 
++    /// The mouse pointer left the window. A finger on it goes on with what it does.
++    pub(crate) fn process_mouse_left(&self) {
++        if !self.touch_state.borrow().has_active_touches() {
++            self.process_mouse_input(MouseEvent::Exit);
++        }
++    }
++
+     /// Receive a raw touch event from a backend and either forward it as a mouse
+     /// event (single finger) or synthesize `PinchGesture`/`RotationGesture` events
+     /// (two fingers), producing the same events as platform gesture recognition.

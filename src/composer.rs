@@ -1239,10 +1239,13 @@ impl Composers {
         // text shows its quotes as bars without their quote marks, so a reply
         // quotes the text as it was written instead, marks and all (#544),
         // as it does when the reader shows messages it carries below that
-        // (#257).
+        // (#257). Until a newly selected message shows, the reader has the
+        // text of the one before it, or just a preview.
+        let answered = conversation_message_id.filter(|id| *id == source.message_id);
         let shown_text = reader
             .host(&self.app)
             .and_then(|host| host.upgrade())
+            .filter(|host| answered == Some(i64::from(host.email().get_message_id())))
             .filter(|host| !(host.email().get_plain_text() && !source.text_body.trim().is_empty()))
             .filter(|_| !source.shows_messages)
             .map(|host| host.ui().get_selected_plain_text())
@@ -1807,12 +1810,7 @@ impl ComposeSession {
             if let Err(error) = renderer.configure_resources(composers.runtime.clone(), false) {
                 tracing::warn!(%error, "quoted message images unavailable");
             }
-            // In physical pixels, as the reader prepares a message.
-            renderer.preparation_viewport = (
-                (width * scale).ceil() as u32,
-                (viewport * scale).ceil() as u32,
-                scale,
-            );
+            renderer.prepare_for(width as u32, viewport as u32, scale);
             // Line the quote up with the reply above it, and give unstyled
             // text such as the attribution line the reply's size rather than
             // the reader's 16px default. A plain-text message shows the
@@ -1851,15 +1849,10 @@ impl ComposeSession {
         let Some(renderer) = slot.as_mut() else {
             return;
         };
-        // The quote shows at the editor's width. Content laid out wider, even
-        // zoomed out, is scaled down to it whole rather than squeezed
-        // sideways, so the part in view reaches further down it.
-        let fit = width / renderer.layout_width.max(width);
-        renderer.set_visible_region(
-            ((ui.get_editor_scroll_y() - ui.get_quote_top()) / fit).max(0.0),
-            viewport / fit,
-        );
-        match renderer.render_cpu_if_needed(width as u32, viewport as u32, scale) {
+        // Content laid out wider, even zoomed out, is scaled down to the
+        // editor's width whole rather than squeezed sideways.
+        let top = ui.get_editor_scroll_y() - ui.get_quote_top();
+        match renderer.render_scaled_to_width(top, width as u32, viewport as u32, scale) {
             Ok(Some(rendered)) => {
                 // Tiles come normalized to the laid-out width.
                 let tiles = rendered
@@ -1871,20 +1864,9 @@ impl ComposeSession {
                         height: tile.height * width,
                     })
                     .collect::<Vec<_>>();
-                let retained = ui.get_quote_tiles();
-                if let Some(model) = retained
-                    .as_any()
-                    .downcast_ref::<VecModel<ComposeEditorTile>>()
-                {
-                    crate::reconcile_model_rows_by(
-                        model,
-                        tiles,
-                        |tile| tile.y.to_bits(),
-                        PartialEq::eq,
-                    );
-                } else {
-                    ui.set_quote_tiles(ModelRc::new(VecModel::from(tiles)));
-                }
+                show_tiles(ui.get_quote_tiles(), tiles, |model| {
+                    ui.set_quote_tiles(model)
+                });
                 ui.set_quote_height(width * rendered.height as f32 / rendered.width.max(1) as f32);
             }
             Ok(None) => {}

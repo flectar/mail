@@ -1631,11 +1631,11 @@ security service has wrapped and a few sites known to need them. **Remove
 tracking from links** in Settings → General → Reading keeps every link as it
 came.
 
-Pointing at a link shows its address under the message, and on a phone a long
-press on a link shows it above the link's menu. The address leaves out any
-user name and password, which can make its start look like another site, and
-a site name longer than 64 characters loses its start rather than its end,
-which says whose site it is.
+Pointing at a link, or moving to it with Tab, shows its address at the bottom
+of the message. On a phone a long press on a link shows it above the link's
+menu. The address leaves out any user name and password, which can make its
+start look like another site, and a site name longer than 64 characters loses
+its start rather than its end, which says whose site it is.
 
 Before a link opens, Flectar Mail checks where it goes. When the link's text
 is an address on another site than the one it opens, such as

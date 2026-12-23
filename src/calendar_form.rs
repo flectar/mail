@@ -829,7 +829,7 @@ impl CalendarForm {
                 height: t.height,
             })
             .collect::<Vec<_>>();
-        ui.set_tiles(ModelRc::new(VecModel::from(tiles)));
+        crate::compose_controller::show_tiles(ui.get_tiles(), tiles, |model| ui.set_tiles(model));
         ui.set_content_height(rendered.content_height);
         ui.set_caret_x(rendered.caret_x);
         ui.set_caret_y(rendered.caret_y);

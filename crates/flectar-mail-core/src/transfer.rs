@@ -18,6 +18,7 @@ use crate::mail_import::{Uploaded, Uploads};
 use crate::models::{
     ActionKind, ActionTarget, ForwardedMessage, MailProtocol, PerformActionArgs, now_ms, roles,
 };
+use crate::waiting::large_step;
 use crate::{imap, jmap, queue, sync};
 use rusqlite::{Connection, OptionalExtension, params};
 use std::collections::HashMap;
@@ -136,8 +137,8 @@ impl crate::Core {
                 .await
             {
                 Ok(Some(transfer)) => {
-                    self.run_transfer(run.get_or_insert_with(Run::default), transfer)
-                        .await;
+                    let run = run.get_or_insert_with(Run::default);
+                    large_step(self.run_transfer(run, transfer)).await;
                     continue;
                 }
                 Ok(None) => {}

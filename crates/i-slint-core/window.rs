@@ -1612,6 +1612,14 @@ impl WindowInner {
         TextCursorBlinker::set_binding(blinker, prop, ctx, ctx.platform().cursor_flash_cycle());
     }
 
+    /// Shows the text cursor and starts its blinking over, as after an edit or a cursor move.
+    pub(crate) fn restart_cursor_blink(&self) {
+        if let Some(blinker) = self.cursor_blinker.borrow().upgrade() {
+            let ctx = self.context();
+            blinker.show(ctx, ctx.platform().cursor_flash_cycle());
+        }
+    }
+
     /// Sets the focus to the item pointed to by item_ptr. This will remove the focus from any
     /// currently focused item. If set_focus is false, the focus is cleared.
     pub fn set_focus_item(&self, new_focus_item: &ItemRc, set_focus: bool, reason: FocusReason) {

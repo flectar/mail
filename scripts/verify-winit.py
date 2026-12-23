@@ -67,7 +67,7 @@ def main():
         winit = [p for p in packages if p["name"] == CRATE]
         if len(winit) != 1 or winit[0]["version"] != version or "source" in winit[0]:
             raise RuntimeError(f"{lockfile}: {CRATE} must resolve to the local crate")
-    print("winit source checksum, accent menu fix, manifests, and lockfiles verified.")
+    print("winit source checksum, patches, manifests, and lockfiles verified.")
 
 
 if __name__ == "__main__":
