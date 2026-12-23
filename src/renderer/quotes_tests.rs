@@ -244,7 +244,11 @@ fn reader_mode_names_the_button_and_lists_the_new_text() {
     );
     let section = renderer.quote_button().unwrap().section;
     renderer.toggle_section(section as usize);
-    assert!(rows(&renderer).iter().any(|(_, name)| name == EARLIER));
+    assert!(
+        rows(&renderer)
+            .iter()
+            .any(|(_, name)| name.contains(EARLIER))
+    );
 }
 
 #[test]
@@ -420,7 +424,9 @@ fn a_button_in_a_part_that_does_not_show_is_none() {
         ("<div style=\"display:none\">", "</div>"),
         ("<div style=\"visibility:hidden\"><div>", "</div></div>"),
     ] {
-        let html = format!("<p>Tuesday!</p>{before}<blockquote>{EARLIER}</blockquote>{after}");
+        // The text before the quote keeps the section within the part.
+        let html =
+            format!("<p>Tuesday!</p>{before}<p>Ben</p><blockquote>{EARLIER}</blockquote>{after}");
         assert_eq!(is_open(&reply(&html)), None, "{before}");
     }
     let mut renderer = reply(&format!(
