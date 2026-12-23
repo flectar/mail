@@ -1321,8 +1321,8 @@ pub(super) fn make_thread_rows(
             let kept = kept.get(index).cloned().unwrap_or_default();
             ThreadMessageRow {
                 index: i32::try_from(index).unwrap_or(i32::MAX),
-                sender: message.sender.clone().into(),
-                address: message.address.clone().into(),
+                sender: crate::mail_render_projection::shown_sender(&message.sender).into(),
+                address: flectar_mail_core::link_safety::shown_email(&message.address).into(),
                 initials: message.initials.clone().into(),
                 avatar_tone: crate::avatar_tone::avatar_tone(&message.address),
                 favicon: favicon.clone().unwrap_or_default(),
@@ -3059,6 +3059,38 @@ mod tests {
             "collect@elsewhere.test, desk@elsewhere.test"
         );
         assert!(details.reply_to_warning);
+    }
+
+    #[test]
+    fn the_details_show_lookalike_domains_in_ascii() {
+        use flectar_mail_core::models::Address;
+        use flectar_mail_core::reply_to_line::ReplyToLine;
+        let mut email = message(1);
+        email.sender = "Support".into();
+        email.address = "help@аррӏе.com".into();
+        let reply = Address {
+            name: Some("Billing".into()),
+            email: "pay@xn--pypal-4ve.com".into(),
+        };
+        email.reply_to_people = vec![reply.clone()];
+        email.reply_to_line = Some(ReplyToLine {
+            addresses: vec![reply],
+            warning: false,
+        });
+        let details = super::super::mail_render_projection::message_details(&email);
+        assert_eq!(details.from, "Support <help@xn--80ak6aa92e.com>");
+        assert_eq!(details.reply_to.row_data(0).unwrap(), "Billing <pay@xn--pypal-4ve.com>");
+        assert_eq!(details.reply_to_addresses, "pay@xn--pypal-4ve.com");
+    }
+
+    #[test]
+    fn thread_rows_show_lookalike_domains_in_ascii() {
+        let mut msg = message(1);
+        msg.sender = "help@аррӏе.com".into();
+        msg.address = "help@аррӏе.com".into();
+        let rows = make_thread_rows(&[msg], 0, &HashMap::new(), &[]);
+        assert_eq!(rows[0].sender, "help@xn--80ak6aa92e.com");
+        assert_eq!(rows[0].address, "help@xn--80ak6aa92e.com");
     }
 
     #[test]
