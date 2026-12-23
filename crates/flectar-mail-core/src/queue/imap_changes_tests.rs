@@ -1022,8 +1022,9 @@ async fn mail_moved_alone_is_copied_once_and_checked() {
     );
     let here = world.here().await;
     assert_eq!(here[&1], (ARCHIVE, Some(100)));
-    assert_eq!(here[&2].0, INBOX);
-    assert_eq!(here[&3].0, INBOX);
+    // Where the server has them, though that wasn't known before.
+    assert_eq!(here[&2], (INBOX, Some(2)));
+    assert_eq!(here[&3], (INBOX, Some(3)));
 }
 
 /// Mail that the server keeps isn't deleted for good, so it stays here too.

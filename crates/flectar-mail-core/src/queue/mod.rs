@@ -550,7 +550,13 @@ fn mark_failed_and_rollback(
 
     let before = repo::messages::filed_before(&tx, message_id, &failed.payload)?;
     let home = before.first().copied().unwrap_or(source_folder);
-    let source_uid = failed.payload["srcUid"].as_i64();
+    // It can have become known only when the move went out.
+    let noted = tx.query_row(
+        "SELECT json_extract(payload, '$.srcUid') FROM pending_actions WHERE id=?1",
+        rusqlite::params![failed.id],
+        |row| row.get::<_, Option<i64>>(0),
+    )?;
+    let source_uid = noted.or(failed.payload["srcUid"].as_i64());
     repo::messages::set_uid_and_folder(&tx, message_id, home, source_uid)?;
     let protocol: crate::models::MailProtocol = tx.query_row(
         "SELECT mail_protocol FROM accounts WHERE id=?1",
@@ -1063,8 +1069,20 @@ async fn move_action(
         None => resolve_source(ctx, session, action, message_id).await,
     };
     let new = match source {
-        Ok(source) => {
-            return imap_changes::move_alone(ctx, config, session, action, source, &target).await;
+        Ok((folder, uid)) => {
+            let (from, uid_validity) = (folder.id, folder.uidvalidity);
+            let source = (folder, uid);
+            let moved = imap_changes::move_alone(ctx, config, session, action, source, &target);
+            let moved = moved.await;
+            if let Err(CoreError::ImapRefused(_)) = &moved {
+                let id = action.id;
+                ctx.db
+                    .write(move |conn| {
+                        repo::actions::note_source_uid(conn, id, from, uid_validity, uid)
+                    })
+                    .await?;
+            }
+            return moved;
         }
         // It can be there already, as when the server didn't get to a move
         // that is taken back.

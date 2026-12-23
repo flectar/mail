@@ -1351,6 +1351,26 @@ pub fn note_copies_start(conn: &Connection, id: i64, start: Option<(i64, u32)>) 
     Ok(())
 }
 
+/// Note the UID that the server has the message of the move `id` under in the
+/// folder it comes from, should it go back there. UIDs count here only under
+/// the UIDVALIDITY that is known here, and only for one message.
+pub fn note_source_uid(
+    conn: &Connection,
+    id: i64,
+    folder_id: i64,
+    uid_validity: Option<i64>,
+    uid: u32,
+) -> Result<()> {
+    conn.execute(
+        "UPDATE pending_actions SET payload = json_set(payload, '$.srcUid', ?4)
+         WHERE id = ?1
+           AND EXISTS (SELECT 1 FROM folders WHERE id = ?2 AND uidvalidity = ?3)
+           AND NOT EXISTS (SELECT 1 FROM messages WHERE folder_id = ?2 AND uid = ?4)",
+        params![id, folder_id, uid_validity, uid],
+    )?;
+    Ok(())
+}
+
 /// Forget the UIDs that mail had in the folder `folder_id` when it was moved
 /// out of there, for the moves that wait. They name other mail there now, so
 /// each finds its message by Message-ID, and one that is taken back leaves
