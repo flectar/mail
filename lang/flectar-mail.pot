@@ -173,6 +173,7 @@ msgstr ""
 
 #: ui/address-books.slint
 #: ui/calendars.slint
+#: ui/dialogs/settings-dialog.slint
 #: ui/views/contacts-view.slint
 msgid "Read-only"
 msgstr ""
@@ -998,6 +999,7 @@ msgstr ""
 
 #: ui/app.slint
 #: ui/components/rule-editor.slint
+#: ui/components/swipe-row.slint
 #: ui/shortcuts.slint
 #: ui/views/mail-list-pane.slint
 #: ui/views/mail-reading-pane.slint
@@ -1020,6 +1022,8 @@ msgstr[1] ""
 
 #: ui/app.slint
 #: ui/components/rule-editor.slint
+#: ui/components/swipe-row.slint
+#: ui/dialogs/settings-dialog.slint
 #: ui/dialogs/unsubscribe-dialog.slint
 #: ui/shortcuts.slint
 #: ui/views/mail-list-pane.slint
@@ -2422,12 +2426,6 @@ msgid ""
 msgstr ""
 
 #: ui/app.slint
-msgid ""
-"The server shares {} with this account but doesn't let it send from that "
-"mailbox. Ask the server's administrator to allow sending from it."
-msgstr ""
-
-#: ui/app.slint
 msgid "Connect an account before creating a backup."
 msgstr ""
 
@@ -3042,6 +3040,14 @@ msgstr ""
 
 #: ui/app.slint
 msgid "Message action failed: message is no longer available"
+msgstr ""
+
+#: ui/app.slint
+msgid "You don't have permission to change this mail."
+msgstr ""
+
+#: ui/app.slint
+msgid "You don't have permission to change some of this mail."
 msgstr ""
 
 #: ui/app.slint
@@ -4604,6 +4610,8 @@ msgstr[1] ""
 
 #: ui/app.slint
 #: ui/components/rule-editor.slint
+#: ui/components/swipe-row.slint
+#: ui/dialogs/settings-dialog.slint
 #: ui/dialogs/unsubscribe-dialog.slint
 #: ui/shortcuts.slint
 #: ui/views/mail-list-pane.slint
@@ -4613,6 +4621,8 @@ msgstr ""
 
 #: ui/app.slint
 #: ui/components/rule-editor.slint
+#: ui/components/swipe-row.slint
+#: ui/dialogs/settings-dialog.slint
 #: ui/shortcuts.slint
 #: ui/views/mail-list-pane.slint
 #: ui/views/mail-reading-pane.slint
@@ -4620,6 +4630,7 @@ msgid "Move to spam"
 msgstr ""
 
 #: ui/app.slint
+#: ui/components/swipe-row.slint
 #: ui/shortcuts.slint
 #: ui/views/mail-list-pane.slint
 #: ui/views/mail-reading-pane.slint
@@ -5067,6 +5078,14 @@ msgstr[1] ""
 msgid "JMAP"
 msgstr ""
 
+#. The longest label, kept whole in one row.
+#: ui/components/account-calendars.slint
+#: ui/dialogs/calendar-details-dialog.slint
+#: ui/dialogs/settings-dialog.slint
+#: ui/views/onboarding-view.slint
+msgid "Exchange"
+msgstr ""
+
 #: ui/components/account-calendars.slint
 #: ui/components/calendar.slint
 #: ui/dialogs/settings-dialog.slint
@@ -5251,6 +5270,18 @@ msgstr ""
 
 #: ui/components/account-mail-preferences.slint
 msgid "Add a sender address"
+msgstr ""
+
+#: ui/components/account-mail-preferences.slint
+msgid ""
+"Recipients see this name next to your sign-in address. Leave it empty to use "
+"“{}”."
+msgstr ""
+
+#: ui/components/account-mail-preferences.slint
+msgid ""
+"Recipients see this name next to your sign-in address. Leave it empty to "
+"send with the address alone."
 msgstr ""
 
 #: ui/components/account-mail-preferences.slint
@@ -8312,6 +8343,7 @@ msgid "Move to folder"
 msgstr ""
 
 #: ui/components/rule-editor.slint
+#: ui/components/swipe-row.slint
 #: ui/views/mail-list-pane.slint
 #: ui/views/mail-reading-pane.slint
 msgid "Star message"
@@ -8890,6 +8922,38 @@ msgstr ""
 
 #: ui/components/sidebar.slint
 msgid "No folders found"
+msgstr ""
+
+#: ui/components/swipe-row.slint
+#: ui/views/mail-list-pane.slint
+#: ui/views/mail-reading-pane.slint
+msgid "Remove star"
+msgstr ""
+
+#: ui/components/swipe-row.slint
+#: ui/views/mail-list-pane.slint
+#: ui/views/mail-reading-pane.slint
+msgid "Move to…"
+msgstr ""
+
+#. A row's snooze also takes the loaded rows checked with it.
+#: ui/components/swipe-row.slint
+#: ui/views/mail-list-pane.slint
+#: ui/views/mail-reading-pane.slint
+msgid "Snooze…"
+msgstr ""
+
+#. A row's snooze also takes the loaded rows checked with it.
+#: ui/components/swipe-row.slint
+#: ui/views/mail-list-pane.slint
+#: ui/views/mail-reading-pane.slint
+msgid "Unsnooze"
+msgstr ""
+
+#: ui/components/swipe-row.slint
+#: ui/views/mail-list-pane.slint
+#: ui/views/mail-reading-pane.slint
+msgid "Delete permanently…"
 msgstr ""
 
 #: ui/components/tab-overview.slint
@@ -11457,6 +11521,31 @@ msgid "After 5 seconds"
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
+#: ui/shortcuts.slint
+msgid "Mark as read or unread"
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
+#: ui/shortcuts.slint
+msgid "Star or remove star"
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
+#: ui/shortcuts.slint
+msgid "Move to a folder"
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
+#: ui/dialogs/when-dialog.slint
+msgid "Snooze"
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
+msgctxt "what a swipe does"
+msgid "None"
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
 msgctxt "message view"
 msgid "Original"
 msgstr ""
@@ -11812,6 +11901,19 @@ msgid "mark read opened delay receipts"
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
+msgid "Swipe left"
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
+msgid "Swipe right"
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
+msgid ""
+"swipe gesture actions archive trash delete read unread star move snooze spam"
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
 msgid "Add invitations to my calendar"
 msgstr ""
 
@@ -11969,6 +12071,10 @@ msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
 msgid "signature separator line dashes --"
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
+msgid "sender name your name display name full name"
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
@@ -12257,6 +12363,14 @@ msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Show collapsible date sections in the mail list."
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
+msgid "What happens to a message you swipe to the left in the list."
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
+msgid "What happens to a message you swipe to the right in the list."
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
@@ -13641,12 +13755,6 @@ msgstr ""
 msgid "POP3"
 msgstr ""
 
-#. The longest label, kept whole in one row.
-#: ui/dialogs/settings-dialog.slint
-#: ui/views/onboarding-view.slint
-msgid "Exchange"
-msgstr ""
-
 #: ui/dialogs/settings-dialog.slint
 msgid "Server address · Optional"
 msgstr ""
@@ -14583,10 +14691,6 @@ msgid "Remind me"
 msgstr ""
 
 #: ui/dialogs/when-dialog.slint
-msgid "Snooze"
-msgstr ""
-
-#: ui/dialogs/when-dialog.slint
 msgid "Pick date and time"
 msgstr ""
 
@@ -15435,6 +15539,10 @@ msgid "Remove all…"
 msgstr ""
 
 #: ui/shared-mailboxes.slint
+msgid "Email address or name"
+msgstr ""
+
+#: ui/shared-mailboxes.slint
 msgid ""
 "Open a mailbox your organization shares with you, such as a team's address. "
 "It signs in with this account."
@@ -15448,8 +15556,9 @@ msgstr ""
 
 #: ui/shared-mailboxes.slint
 msgid ""
-"Type the address your server shares the mailbox under, such as a team's. The "
-"server must let this account change it and send from it."
+"Type the address or name your server shares the mailbox under, such as a "
+"team's. The server decides what you can change in it and whether you can "
+"send from it."
 msgstr ""
 
 #: ui/shared-mailboxes.slint
@@ -15463,18 +15572,6 @@ msgstr ""
 #: ui/shortcuts.slint
 #: ui/views/mail-list-pane.slint
 msgid "Search mail"
-msgstr ""
-
-#: ui/shortcuts.slint
-msgid "Mark as read or unread"
-msgstr ""
-
-#: ui/shortcuts.slint
-msgid "Star or remove star"
-msgstr ""
-
-#: ui/shortcuts.slint
-msgid "Move to a folder"
 msgstr ""
 
 #: ui/shortcuts.slint
@@ -16517,34 +16614,12 @@ msgstr ""
 
 #: ui/views/mail-list-pane.slint
 #: ui/views/mail-reading-pane.slint
-msgid "Move to…"
-msgstr ""
-
-#: ui/views/mail-list-pane.slint
-#: ui/views/mail-reading-pane.slint
 msgid "Copy to…"
 msgstr ""
 
 #: ui/views/mail-list-pane.slint
 #: ui/views/mail-reading-pane.slint
 msgid "Forward as attachment"
-msgstr ""
-
-#. A row's snooze also takes the loaded rows checked with it.
-#: ui/views/mail-list-pane.slint
-#: ui/views/mail-reading-pane.slint
-msgid "Unsnooze"
-msgstr ""
-
-#. A row's snooze also takes the loaded rows checked with it.
-#: ui/views/mail-list-pane.slint
-#: ui/views/mail-reading-pane.slint
-msgid "Snooze…"
-msgstr ""
-
-#: ui/views/mail-list-pane.slint
-#: ui/views/mail-reading-pane.slint
-msgid "Remove star"
 msgstr ""
 
 #. Read out first for an unread message, as its dot comes first in the row.
@@ -16584,11 +16659,6 @@ msgstr ""
 
 #: ui/views/mail-list-pane.slint
 msgid "No reply"
-msgstr ""
-
-#: ui/views/mail-list-pane.slint
-#: ui/views/mail-reading-pane.slint
-msgid "Delete permanently…"
 msgstr ""
 
 #: ui/views/mail-list-pane.slint

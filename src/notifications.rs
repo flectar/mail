@@ -80,9 +80,10 @@ pub(crate) use platform::launched_for_click;
 /// click on a notification. Only Windows passes arguments of its own.
 #[cfg(target_os = "windows")]
 pub(crate) use platform::click_argument;
-/// The app id this copy's taskbar button and shortcuts carry.
+/// The app id this copy's taskbar button and shortcuts carry, and the picture
+/// its notifications show.
 #[cfg(target_os = "windows")]
-pub(crate) use platform::{Unpackaged, unpackaged};
+pub(crate) use platform::{Unpackaged, unpackaged, write_picture};
 #[cfg(all(desktop, not(target_os = "windows")))]
 pub(crate) fn click_argument(_argument: &std::ffi::OsStr) -> bool {
     false
@@ -1465,11 +1466,17 @@ fn senders<'a>(mail: impl Iterator<Item = &'a NewMailNotification>) -> Vec<Strin
 fn message_alert(mail: &NewMailNotification, words: &FixedWords) -> Alert {
     let sender = mail.sender.trim();
     let subject = mail.subject.trim();
-    let delete = if mail.can_archive {
-        (Act::Archive, words.archive.clone())
-    } else {
-        (Act::Delete, words.delete.clone())
-    };
+    // What the message's folders allow. Mail that can't be archived can go
+    // to the Trash.
+    let mut actions = Vec::with_capacity(2);
+    if mail.can_mark_read {
+        actions.push((Act::MarkRead, words.mark_read.clone()));
+    }
+    if mail.can_archive {
+        actions.push((Act::Archive, words.archive.clone()));
+    } else if mail.can_delete {
+        actions.push((Act::Delete, words.delete.clone()));
+    }
     Alert {
         id: AlertId::Message {
             account_id: mail.account_id,
@@ -1497,7 +1504,7 @@ fn message_alert(mail: &NewMailNotification, words: &FixedWords) -> Alert {
             message_id: Some(mail.message_id),
             event: None,
         },
-        actions: vec![(Act::MarkRead, words.mark_read.clone()), delete],
+        actions,
     }
 }
 
@@ -1719,6 +1726,8 @@ mod tests {
             account: None,
             sound: false,
             can_archive: true,
+            can_delete: true,
+            can_mark_read: true,
         };
         let batch = [mail("Ann", 1), mail("Bo", 3), mail(" Ann ", 2), mail("", 4)];
         assert_eq!(senders(batch.iter()), vec!["Bo", "Ann"]);
@@ -2168,6 +2177,8 @@ mod tests {
             account: None,
             sound,
             can_archive: true,
+            can_delete: true,
+            can_mark_read: true,
         }
     }
 
@@ -2336,6 +2347,8 @@ mod tests {
             account: Some("me@example.com".into()),
             sound: true,
             can_archive: false,
+            can_delete: true,
+            can_mark_read: true,
         };
         let alert = message_alert(&mail, &words);
         assert_eq!(alert.title, "New message");
@@ -2347,6 +2360,22 @@ mod tests {
                 (Act::Delete, "Delete".into())
             ]
         );
+        // The buttons do only what the message's folders allow.
+        let buttons = |can_mark_read, can_archive, can_delete| {
+            let mail = NewMailNotification {
+                can_mark_read,
+                can_archive,
+                can_delete,
+                ..mail.clone()
+            };
+            let acts = message_alert(&mail, &words).actions.into_iter();
+            acts.map(|(act, _)| act).collect::<Vec<_>>()
+        };
+        assert_eq!(buttons(true, true, true), [Act::MarkRead, Act::Archive]);
+        assert_eq!(buttons(true, false, false), [Act::MarkRead]);
+        assert_eq!(buttons(false, true, false), [Act::Archive]);
+        assert_eq!(buttons(false, false, true), [Act::Delete]);
+        assert!(buttons(false, false, false).is_empty());
         assert_eq!(
             alert.open,
             Route {

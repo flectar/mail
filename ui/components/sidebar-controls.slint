@@ -109,7 +109,7 @@ component MailDropTarget inherits DropArea {
     can-drop(event) => {
         self.lands = self.takes-mail && MailDragApi.can-drop-on-mailbox(event.data, self.scope, self.account-id, self.folder-id);
         if self.lands {
-            return self.copies ? DragAction.copy : DragAction.move;
+            return self.copies || MailDragApi.copies-mail(event.data) ? DragAction.copy : DragAction.move;
         }
         // Slint tells a drop area that a drag left only while it takes the
         // drag, so a closed row takes the mail to time the wait. Letting go
@@ -118,7 +118,7 @@ component MailDropTarget inherits DropArea {
     }
     dropped(event) => {
         if self.lands && MailDragApi.drop-on-mailbox(event.data, self.scope, self.account-id, self.folder-id) {
-            return self.copies ? DragAction.copy : DragAction.move;
+            return self.copies || MailDragApi.copies-mail(event.data) ? DragAction.copy : DragAction.move;
         }
         return DragAction.none;
     }

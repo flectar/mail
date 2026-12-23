@@ -354,6 +354,24 @@ handled (and asserted) in the script, do not "simplify" them away:
   (`'Family', sans-serif|serif|monospace`), and renders it in the composer.
   Other form factors keep the default/serif/fixed-width choices and preserve a
   named font chosen on another device.
+- **File drops**: the XComponent takes files other apps drag onto it. While a
+  drag holds anything but text, links, HTML, a picture without a file or a
+  folder, it shows the copy badge and the shared UI shows where the files
+  would go (`dragHover`). The drop reads the FileUri entries, or the older File
+  records, and opens every file at once, since the drop lets the app read
+  them only while it lasts. The page then copies them as the picker copies
+  several: into the app cache under generated names, within the free space.
+  Rust removes each copy once the message no longer needs it
+  (`filesDropped`), and a drop that couldn't be copied says why in the open
+  message or at the foot of the window (`dropFailed`). Files dropped on an
+  open message attach (or insert as pictures in rich text); files dropped on
+  the main window start a new message with them.
+- **Selection magnifier**: while a finger drags a selection in the compose
+  editor, the host shows ArkUI's native magnifier (`UIContext.getMagnifier()`,
+  API 22 and later) bound to the XComponent, as ArkUI's text fields do for
+  touch. It appears once the finger has moved off where it pressed, at the
+  finger's x on the line being selected, and goes when the finger lifts or the
+  page disappears. A mouse or touchpad drag shows none.
 - **Spell checking**: OpenHarmony has no system spell-checking service for
   third-party apps, so the app bundles the `en_US` Hunspell dictionary from
   `resources/spelling/en_US` and checks with `flectar-spell`. The host names
@@ -421,9 +439,20 @@ HarmonyOS 7.0.0.111 (API 26), 2-in-1 (HUAWEI MateBook Pro):
   populates from `/system/fonts`, the chosen font is saved as the new-message
   default, and the composer Font menu applies a system family to selected
   text (verified with FT GreisSans and FT KliphSerif).
+- File drops: a file from Files dropped on the main window starts a new
+  message with it under its own name, files dropped on an open message attach
+  (two at once too), a picture from Gallery goes into the text, a folder or
+  dragged text does nothing, and removing an attachment deletes the app's copy.
 - NetStack's system certificate checks on API 26 (`backend=system`), the
   foreground state flipping on Home and return, and a custom-scheme callback
   reaching the broker (a callback with no waiting sign-in is rejected).
+
+OpenHarmony 6.0.2.130 (API 22), foldable phone (HUAWEI Mate X7):
+
+- Native text-selection magnifier: once a finger dragging the selection in the
+  composer moves past the touch slop, the magnifier shows the selected line at
+  the finger's x, and it goes when the finger lifts while the selection stays
+  highlighted. A long press, a smaller move or a mouse drag shows none.
 
 ## Known limitations
 
@@ -432,8 +461,9 @@ HarmonyOS 7.0.0.111 (API 26), 2-in-1 (HUAWEI MateBook Pro):
   installs only with a signing profile whose `acls.allowed-acls` lists it.
 - Backup and snapshot import and multi-account setups are not yet exercised on
   device.
-- The clipboard carries text and HTML only, so pictures can't be pasted, and
-  nothing can be dragged in.
+- The clipboard carries text and HTML only, so pictures can't be pasted.
+- Drops take files from other apps. Text, links and pictures without a file
+  can't be dropped, and folders are left out.
 - The soft keyboard is summoned explicitly (Alt+Shift on 2-in-1) because the
   system suppresses it for native surfaces with a physical keyboard.
 - Alternate app icons need API 26, so Settings offers them only from there,

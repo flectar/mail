@@ -12,7 +12,13 @@ fn dark() -> EmailAppearance {
 }
 
 fn prepared(html: &str, appearance: EmailAppearance) -> PreparedEmail {
-    prepare_email_html_at(html, None, 520, 900, 1.0, appearance).unwrap()
+    prepare_email_html_at(
+        &ScannedHtml::new(html),
+        None,
+        cpu_layout_size(520, 900, 1.0, 1.0),
+        appearance,
+    )
+    .unwrap()
 }
 
 fn colors(email: &PreparedEmail, selector: &str) -> (Color, Color) {
@@ -52,10 +58,7 @@ fn assert_color(actual: Color, expected: Color) {
 }
 
 fn pixels(email: &mut PreparedEmail) -> slint::SharedPixelBuffer<slint::Rgba8Pixel> {
-    render_prepared_cpu(email, 520, 900, 1.0).unwrap().tiles[0]
-        .image
-        .to_rgba8()
-        .unwrap()
+    render_prepared_cpu(email, 520, 900, 1.0).unwrap().picture()
 }
 
 #[test]
@@ -128,6 +131,56 @@ fn dark_html_covers_legacy_tables_inline_important_buttons_and_gradients() {
             .count()
             > frame.as_slice().len() / 2
     );
+}
+
+#[test]
+fn every_element_shows_its_color_and_few_need_a_rule_for_it() {
+    let light = EmailAppearance {
+        dark: false,
+        background: Color::from_rgb8(255, 248, 224),
+        foreground: Color::from_rgb8(48, 40, 24),
+        ..dark()
+    };
+    let has_rule = |email: &PreparedEmail, id| {
+        let element = email.document.get_node(id).unwrap().element_data().unwrap();
+        element
+            .attrs
+            .iter()
+            .any(|attr| attr.name.local.starts_with("data-flectar-appearance-"))
+    };
+    let short = r##"<body style="background:#fff">
+      <p>Inherited <b>all the way</b></p>
+      <div style="color:#111"><span id="own-style" style="letter-spacing:1px">Its own text style, the color of its parent</span></div>
+      <div style="background:#1a4fd0;color:#fff"><i>White on a color</i><i style="color:#000">Black on it</i></div>
+      <div style="color:#c22"><u>Red</u><u style="color:#c22;letter-spacing:1px">Red again</u></div>
+    </body>"##;
+    for html in [
+        short,
+        include_str!("../../resources/test-emails/revolut-precision.html"),
+        include_str!("../../resources/test-emails/mailersend-precision.html"),
+    ] {
+        for appearance in [dark(), light] {
+            let mut email = prepared(html, appearance);
+            let expected = email.appearance.text_colors(&mut email.document);
+            email.appearance.resolve(&mut email.document);
+            for (id, color) in expected {
+                let node = email.document.get_node(id).unwrap();
+                let shown = node.primary_styles().unwrap().clone_color();
+                // A rule holds its color in 8 bits.
+                assert_eq!(shown.as_color_color().to_rgba8(), color.to_rgba8());
+            }
+        }
+    }
+    let email = prepared(short, dark());
+    for (selector, needed) in [
+        ("html", true),
+        ("p", false),
+        ("b", false),
+        ("#own-style", true),
+    ] {
+        let id = email.document.query_selector(selector).unwrap().unwrap();
+        assert_eq!(has_rule(&email, id), needed, "{selector}");
+    }
 }
 
 #[test]

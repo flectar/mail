@@ -91,7 +91,7 @@ fn issue_23_missing_named_font_keeps_digits_out_of_emoji_fallback() {
         ctx,
     ).unwrap();
     let frame = render_prepared_cpu(&mut prepared, 300, 60, 1.0).unwrap();
-    let pixels = frame.tiles[0].image.to_rgba8().unwrap();
+    let pixels = frame.picture();
     let dark_pixels = pixels
         .as_slice()
         .iter()
@@ -241,10 +241,8 @@ fn issue_342_bitmap_strikes_draw_from_outlines() {
     for (font, family) in bitmap_strike_fonts() {
         let mut prepared = prepare_with_font(&font, family);
         let frame = render_prepared_cpu(&mut prepared, 120, 40, 1.0).unwrap();
-        let dark_pixels = frame.tiles[0]
-            .image
-            .to_rgba8()
-            .unwrap()
+        let dark_pixels = frame
+            .picture()
             .as_slice()
             .iter()
             .filter(|p| p.a > 0 && p.r < 100 && p.g < 100 && p.b < 100)
@@ -315,7 +313,7 @@ fn default_link_color_preserves_sender_styles() {
          <a style='color:white;background:#008000' href='https://example.com'>Button</a></body>",
     ).unwrap();
     let frame = render_prepared_cpu(&mut prepared, 520, 100, 1.0).unwrap();
-    let pixels = frame.tiles[0].image.to_rgba8().unwrap();
+    let pixels = frame.picture();
     assert!(
         pixels
             .as_slice()
@@ -366,7 +364,7 @@ fn issue_16_digits_paint_with_a_deterministic_fallback() {
     )
     .unwrap();
     let frame = render_prepared_cpu(&mut prepared, 240, 60, 1.0).unwrap();
-    let pixels = frame.tiles[0].image.to_rgba8().unwrap();
+    let pixels = frame.picture();
     let dark_pixels = pixels
         .as_slice()
         .iter()
@@ -429,7 +427,7 @@ fn scroll_latency_probe() {
                 r.render_cpu_if_needed(700, 700, 1.0).unwrap();
                 timings.push(start.elapsed().as_micros());
             }
-            assert!(r.tiles.len() <= 5);
+            assert!(r.tiles.len() <= 6);
         }
         assert_eq!(r.layout_count, layouts, "scrolling must never relayout");
         timings.sort_unstable();
@@ -458,14 +456,14 @@ fn scrolling_reuses_pixels_and_layout_with_a_bounded_cache() {
     assert!(!r.set_visible_region(30.0, 900.0));
     assert!(r.render_cpu_if_needed(520, 900, 1.0).unwrap().is_none());
     assert_eq!(r.tile_count, tiles);
-    r.set_visible_region(520.0, 900.0);
+    r.set_visible_region(300.0, 900.0);
     r.render_cpu_if_needed(520, 900, 1.0).unwrap().unwrap();
     assert_eq!(r.tiles[&1].image, first);
     assert_eq!(r.tile_count, tiles + 1);
     for y in [8000.0, 4000.0, 1000.0, 0.0] {
         r.set_visible_region(y, 900.0);
         r.render_cpu_if_needed(520, 900, 1.0).unwrap();
-        assert!(r.tiles.len() <= 5);
+        assert!(r.tiles.len() <= 7);
         assert_eq!(r.layout_count, layouts);
     }
     r.clear();
@@ -475,12 +473,12 @@ fn scrolling_reuses_pixels_and_layout_with_a_bounded_cache() {
 #[test]
 fn exact_tile_boundary_has_only_one_overscan_tile() {
     assert_eq!(
-        desired_tile_range(0.0, 512.0, 4096.0, EMAIL_TILE_HEIGHT, EMAIL_TILE_OVERSCAN),
-        0..=1
+        desired_tile_range(0.0, 512.0, 4096.0, 256.0, EMAIL_TILE_OVERSCAN),
+        0..=2
     );
     assert_eq!(
-        desired_tile_range(512.0, 512.0, 4096.0, EMAIL_TILE_HEIGHT, EMAIL_TILE_OVERSCAN),
-        0..=2
+        desired_tile_range(512.0, 512.0, 4096.0, 256.0, EMAIL_TILE_OVERSCAN),
+        1..=4
     );
 }
 
@@ -493,23 +491,23 @@ fn memory_pressure_keeps_only_the_visible_tiles_until_it_passes() {
     let tiles = |r: &GpuEmailRenderer| r.tiles.keys().copied().collect::<Vec<_>>();
     r.set_visible_region(2000.0, 900.0);
     r.render_cpu_if_needed(520, 900, 1.0).unwrap();
-    // Tiles 3 to 5 show 2000-2900; 2 and 6 are overscan.
-    assert_eq!(tiles(&r), [2, 3, 4, 5, 6]);
+    // Tiles 7 to 11 show 2000-2900; 6 and 12 are overscan.
+    assert_eq!(tiles(&r), [6, 7, 8, 9, 10, 11, 12]);
 
     assert!(r.release_caches(Instant::now() + Duration::from_secs(600)));
-    assert_eq!(tiles(&r), [3, 4, 5]);
+    assert_eq!(tiles(&r), [7, 8, 9, 10, 11]);
     assert!(r.backend.borrow().cpu_painter.is_none());
-    assert_eq!(r.retained_tiles().len(), 3);
+    assert_eq!(r.retained_tiles().len(), 5);
     // Scrolling paints what it reveals, still without overscan.
-    r.set_visible_region(2100.0, 900.0);
+    r.set_visible_region(2200.0, 900.0);
     r.render_cpu_if_needed(520, 900, 1.0).unwrap();
-    assert_eq!(tiles(&r), [4, 5]);
+    assert_eq!(tiles(&r), [8, 9, 10, 11, 12]);
 
     // Once the pressure window has passed, overscan comes back.
     r.release_caches(Instant::now());
-    assert!(r.set_visible_region(2100.0, 900.0));
+    assert!(r.set_visible_region(2200.0, 900.0));
     r.render_cpu_if_needed(520, 900, 1.0).unwrap();
-    assert_eq!(tiles(&r), [3, 4, 5, 6]);
+    assert_eq!(tiles(&r), [7, 8, 9, 10, 11, 12, 13]);
 }
 
 #[test]
@@ -542,39 +540,46 @@ fn releasing_paint_buffers_keeps_the_painter_and_its_pixels() {
     assert_eq!(pixels(&r), painted);
 }
 
+/// Tiles meet on whole device pixels whatever the display scale and the zoom,
+/// so none is resampled and no seam shows between two.
 #[test]
-fn tiles_stay_near_512_device_pixels_at_every_scale() {
-    assert_eq!(email_tile_height(1.0), 512.0);
-    assert_eq!(email_tile_height(1.5), 512.0);
-    assert_eq!(email_tile_height(2.0), 256.0);
-    assert_eq!(email_tile_height(4.0), 128.0);
-    // Display scales up to 4 times zoom up to 3.
-    for step in 2..=48 {
-        let scale = step as f32 * 0.25;
-        let device_pixels = email_tile_height(scale) * scale;
-        assert!(
-            (256.0..=768.0).contains(&device_pixels),
-            "{scale}: {device_pixels}"
-        );
+fn tiles_are_whole_device_rows_at_every_scale_and_zoom() {
+    for scale in [1.0, 1.25, 2.0] {
+        for zoom in [0.5, 0.98, 1.2] {
+            let mut r = renderer(&long_message());
+            r.set_zoom(zoom);
+            r.set_visible_region(0.0, 900.0);
+            let frame = r.render_cpu_if_needed(520, 900, scale).unwrap().unwrap();
+            let device = |of_width: f32| of_width * r.layout_width * scale;
+            let mut top = 0;
+            for tile in &frame.tiles {
+                let rows = tile.image.size().height;
+                assert_eq!(rows, 256, "scale {scale}, zoom {zoom}");
+                assert!((device(tile.y) - top as f32).abs() < 0.01);
+                assert!((device(tile.height) - rows as f32).abs() < 0.01);
+                top += rows;
+            }
+            assert!(top as f32 >= 900.0 * scale, "scale {scale}, zoom {zoom}");
+        }
     }
 }
 
 #[test]
-fn hidpi_tiles_are_opaque_rgb_and_512_device_pixels_tall() {
+fn hidpi_tiles_are_opaque_rgb_and_as_tall_as_at_any_scale() {
     let mut r = renderer(&format!(
         "<body style='margin:0'>{}</body>",
         "<p style='height:110px;margin:0'>Scrollable words</p>".repeat(100)
     ));
     let frame = r.render_cpu_if_needed(520, 900, 2.0).unwrap().unwrap();
-    // 900 logical pixels need tiles 0 to 3 of 256; tile 4 is the overscan.
-    assert_eq!(frame.tiles.len(), 5);
+    // 900 logical pixels need tiles 0 to 7 of 128; tile 8 is the overscan.
+    assert_eq!(frame.tiles.len(), 9);
     for tile in &frame.tiles {
         let pixels = tile.image.to_rgb8().expect("tiles are RGB");
-        assert_eq!((pixels.width(), pixels.height()), (1040, 512));
+        assert_eq!((pixels.width(), pixels.height()), (1040, 256));
     }
     r.set_visible_region(2000.0, 900.0);
     let frame = r.render_cpu_if_needed(520, 900, 2.0).unwrap().unwrap();
-    assert!(frame.tiles.len() <= 7);
+    assert!(frame.tiles.len() <= 10);
 }
 
 #[test]
@@ -585,22 +590,118 @@ fn scroll_steps_prioritize_visible_tiles_and_discard_obsolete_work() {
     ));
     r.render_cpu_if_needed(520, 900, 1.0).unwrap();
     let layouts = r.layout_count;
+    let step = |r: &mut GpuEmailRenderer| {
+        r.render_cpu(520, 900, 1.0, PaintExtent::ScrollStep)
+            .unwrap();
+        r.tiles.keys().copied().collect::<Vec<_>>()
+    };
+    // Tiles 19 to 23 show 5000-5900. How many a step paints depends on how
+    // long they take, but what shows comes first, from the top.
     r.set_visible_region(5000.0, 900.0);
-    let before = r.tile_count;
-    r.render_cpu_scroll_step(520, 900, 1.0).unwrap();
-    assert_eq!(r.tile_count, before + 1);
-    assert!(
-        r.tiles.contains_key(&9),
-        "the first visible tile precedes overscan tile 8"
-    );
     assert!(r.needs_repaint());
-    r.set_visible_region(0.0, 900.0);
-    for _ in 0..6 {
-        r.render_cpu_scroll_step(520, 900, 1.0).unwrap();
+    let mut held = Vec::new();
+    while r.needs_repaint() || r.needs_margin() {
+        let before = std::mem::replace(&mut held, step(&mut r));
+        assert!(held.len() > before.len(), "a step paints something");
+        assert!(
+            [19..=20, 19..=22, 19..=24, 18..=24]
+                .into_iter()
+                .any(|tiles| held.iter().copied().eq(tiles)),
+            "{held:?}"
+        );
     }
-    assert!(!r.needs_repaint());
-    assert!(r.tiles.keys().all(|index| *index <= 2));
+    assert!(r.is_settled());
+
+    // Back at the top before a step came, nothing is painted for in between.
+    r.set_visible_region(9000.0, 900.0);
+    r.set_visible_region(0.0, 900.0);
+    while r.needs_repaint() || r.needs_margin() {
+        step(&mut r);
+    }
+    assert!(r.tiles.keys().copied().eq(0..=4));
     assert_eq!(r.layout_count, layouts);
+}
+
+/// Two neighbours cost less in one pass than in two, but none of them may keep
+/// a tile that shows waiting.
+#[test]
+fn passes_start_with_what_shows_and_pair_neighbours() {
+    let passes = |missing: &[u32], in_view| {
+        tile_passes(missing.iter().copied().collect(), in_view)
+            .into_iter()
+            .map(|pass| (*pass.start(), *pass.end()))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        passes(&[18, 19, 20, 21, 22, 23, 24], 19..=23),
+        [(19, 20), (21, 22), (23, 24), (18, 18)]
+    );
+    // A scroll down or up brings in the tile beyond along with the one in view.
+    assert_eq!(passes(&[24, 25], 20..=24), [(24, 25)]);
+    assert_eq!(passes(&[17, 18], 18..=22), [(17, 18)]);
+    assert_eq!(passes(&[0, 5], 0..=4), [(0, 0), (5, 5)]);
+    assert!(passes(&[], 0..=4).is_empty());
+}
+
+/// A message laid out again during a scroll, as a zoom does, is painted as far
+/// as it showed before, however long that keeps the step.
+#[test]
+fn a_step_paints_all_that_showed_before() {
+    let mut r = renderer(&long_message());
+    r.set_visible_region(0.0, 9000.0);
+    r.render_cpu_if_needed(520, 900, 1.0).unwrap();
+    r.set_zoom(1.1);
+    r.render_cpu(520, 900, 1.0, PaintExtent::ScrollStep)
+        .unwrap()
+        .expect("the message is painted at its new zoom");
+    assert!(!r.needs_repaint());
+}
+
+/// The pane says in its own pixels what shows, whatever the zoom, and gets the
+/// same back.
+#[test]
+fn the_part_that_shows_follows_the_zoom() {
+    let mut r = renderer(&long_message());
+    r.set_visible_region(300.0, 700.0);
+    assert_eq!(r.visible_region(), (300.0, 700.0));
+    // The view keeps its height, and the top of the message it showed.
+    r.set_zoom(2.0);
+    assert_eq!(r.visible_region(), (600.0, 700.0));
+    r.set_visible_region(-300.0, 700.0);
+    assert_eq!(r.visible_region(), (0.0, 400.0));
+}
+
+/// A reader stays as large while its message zooms out to fit, and shows more
+/// of it. A quote shrinks whole to the width of its composer, so another width
+/// shows another part of it, which mustn't wait for the next scroll.
+#[test]
+fn fitting_a_message_keeps_what_shows() {
+    let wide = format!(
+        "<body style='margin:0'><table width='1040' style='width:1040px;max-width:none'>\
+         {}</table></body>",
+        "<tr><td height='400'>Newsletter</td></tr>".repeat(10)
+    );
+    let shows = |r: &GpuEmailRenderer, width: f32| {
+        let more = 1040.0 / width;
+        assert!((r.visible_scroll_y / (700.0 * more) - 1.0).abs() < 0.01);
+        assert!((r.visible_height / (500.0 * more) - 1.0).abs() < 0.01);
+        assert!(!r.needs_repaint());
+    };
+    let mut r = renderer(&wide);
+    r.set_auto_fit(true);
+    r.set_visible_region(700.0, 500.0);
+    r.render_cpu_if_needed(520, 500, 1.0).unwrap();
+    assert!(r.zoom < 0.6, "zoom {}", r.zoom);
+    shows(&r, 520.0);
+    let mut r = renderer(&wide);
+    r.set_auto_fit(true);
+    // The narrowest takes more than zooming out does.
+    for width in [520, 780, 400, 600] {
+        r.render_scaled_to_width(700.0, width, 500, 1.0)
+            .unwrap()
+            .expect("the quote is painted for its new width");
+        shows(&r, width as f32);
+    }
 }
 
 /// The pane still reports what it shows once its message is closed. A frame
@@ -615,8 +716,71 @@ fn a_closed_message_leaves_nothing_to_paint() {
         assert!(!r.set_visible_region(top, 900.0));
         r.set_zoom(1.5);
         assert!(r.render_cpu_if_needed(520, 900, 1.0).unwrap().is_none());
-        assert!(!r.needs_repaint());
+        assert!(!r.needs_repaint() && !r.needs_margin());
     }
+}
+
+/// A message that opens or changes paints what it shows first. The tiles
+/// around that follow once the reader rests.
+#[test]
+fn the_view_is_painted_before_the_tiles_around_it() {
+    let mut r = renderer(&long_message());
+    let tiles = |r: &GpuEmailRenderer| r.tiles.keys().copied().collect::<Vec<_>>();
+    r.set_visible_region(1000.0, 500.0);
+    r.render_cpu(520, 900, 1.0, PaintExtent::InView)
+        .unwrap()
+        .expect("the message is painted");
+    assert_eq!(tiles(&r), [3, 4, 5]);
+    assert!(r.needs_margin() && !r.needs_repaint());
+    // Asked again, there is nothing to paint in view.
+    assert!(
+        r.render_cpu(520, 900, 1.0, PaintExtent::InView)
+            .unwrap()
+            .is_none()
+    );
+    r.render_cpu_if_needed(520, 900, 1.0)
+        .unwrap()
+        .expect("the tiles around the view are painted");
+    assert_eq!(tiles(&r), [2, 3, 4, 5, 6]);
+    assert!(!r.needs_margin());
+}
+
+/// The body starts below the message's heading, so at the top less of it
+/// shows than the pane is tall.
+#[test]
+fn only_the_part_of_the_pane_the_body_covers_is_painted() {
+    let mut r = renderer(&long_message());
+    let mut tiles = |top: f32, height: f32| {
+        r.set_visible_region(top, height);
+        r.render_cpu(520, 900, 1.0, PaintExtent::InView).unwrap();
+        r.tiles.keys().copied().collect::<Vec<_>>()
+    };
+    assert_eq!(tiles(-300.0, 700.0), [0, 1]);
+    assert_eq!(tiles(0.0, 700.0), [0, 1, 2]);
+    // Out of view altogether, it keeps the tiles it starts with.
+    r.set_visible_region(-900.0, 700.0);
+    r.render_cpu_if_needed(520, 900, 1.0).unwrap();
+    assert!(r.tiles.keys().copied().eq(0..=1));
+}
+
+/// A pane that shows less of a message than before lets go of the pixels it
+/// no longer needs, and the view hears of it though nothing is painted.
+#[test]
+fn a_smaller_view_gives_its_tiles_back() {
+    let mut r = renderer(&long_message());
+    r.set_overlay_selection(true);
+    r.set_visible_region(0.0, 700.0);
+    r.render_cpu_if_needed(520, 700, 1.0).unwrap();
+    assert!(r.tiles.keys().copied().eq(0..=3));
+    let painted = r.tile_count;
+
+    assert!(r.set_visible_region(0.0, 440.0));
+    let frame = r
+        .render_cpu_if_needed(520, 700, 1.0)
+        .unwrap()
+        .expect("the view must drop the tile");
+    assert_eq!(frame.tiles.len(), 3);
+    assert_eq!(r.tile_count, painted);
 }
 
 #[derive(Default)]
@@ -666,7 +830,7 @@ fn image_updates_preserve_fixed_layout_and_invalidate_only_affected_tiles() {
     assert_eq!(r.layout_count, layouts);
     assert_eq!(r.tile_count, tiles + 1);
     assert_eq!(r.tiles[&0].image, top);
-    let pixels = r.tiles[&1].image.to_rgba8().unwrap();
+    let pixels = r.tiles[&2].image.to_rgba8().unwrap();
     assert!(
         pixels
             .as_slice()
@@ -729,7 +893,7 @@ fn transformed_image_delivery_repaints_cached_tiles_without_relayout() {
     assert_eq!(r.layout_count, layouts);
     assert_eq!(r.tile_count, tiles + retained);
     assert!(
-        r.tiles[&0]
+        r.tiles[&1]
             .image
             .to_rgba8()
             .unwrap()
@@ -780,7 +944,7 @@ fn downsampled_images_keep_intrinsic_layout_and_background_scale() {
             .get_node(doc.get_element_by_id("background").unwrap())
             .unwrap();
         let sample_y = (background.absolute_position(0.0, 0.0).y + 50.0) as usize;
-        let pixels = frame.tiles[0].image.to_rgba8().unwrap();
+        let pixels = frame.picture();
         let red = pixels.as_slice()[sample_y * pixels.width() as usize + 100];
         let blue = pixels.as_slice()[sample_y * pixels.width() as usize + 500];
         assert!(red.r > 180 && red.b < 30, "{format:?}: left background");
@@ -818,14 +982,17 @@ fn culled_text_tiles_match_a_full_surface() {
         );
         for scale in [1.0, 1.25] {
             let mut email = prepare_email_html(&html).unwrap();
+            let canvas = email.appearance.colors.canvas();
             let tiled = render_prepared_cpu(&mut email, 520, 900, scale).unwrap();
             if name == "cached-lines" {
                 assert!(email.paint_cache.line_count() >= 16);
             }
             let full = render_to_buffer::<VelloCpuImageRenderer, _>(
                 |scene| {
+                    let mut scene = cpu_scene::CpuScene(scene);
+                    paint_canvas(&mut scene, canvas, tiled.width, tiled.height);
                     paint_scene(
-                        &mut cpu_scene::CpuScene(scene),
+                        &mut scene,
                         &mut email.document,
                         scale as f64,
                         tiled.width,
@@ -837,12 +1004,7 @@ fn culled_text_tiles_match_a_full_surface() {
                 tiled.width,
                 tiled.height,
             );
-            let full = flatten_over_canvas(
-                &full,
-                tiled.width,
-                tiled.height,
-                email.appearance.colors.canvas(),
-            );
+            let full = opaque_pixels(&full, tiled.width, tiled.height);
             let full = full.as_bytes();
             let mut offset = 0;
             for tile in &tiled.tiles {
@@ -1201,12 +1363,9 @@ fn find_highlights_every_match_until_find_ends() {
 #[test]
 fn premultiplied_alpha_matches_white_canvas() {
     let mut email=prepare_email_html("<body style='margin:0'><div style='width:50px;height:50px;background:rgba(255,0,0,0.5)'></div></body>").unwrap();
-    let pixels = render_to_buffer::<VelloCpuImageRenderer, _>(
-        |scene| paint_scene(scene, &mut email.document, 1.0, 100, 100, 0, 0),
-        100,
-        100,
-    );
-    let pixels = flatten_over_canvas(&pixels, 100, 100, email.appearance.colors.canvas());
+    let pixels = render_prepared_cpu(&mut email, 100, 100, 1.0)
+        .unwrap()
+        .picture();
     let pixel = pixels.as_slice()[10 * 100 + 10];
     assert_eq!(pixel.r, 255);
     assert!((126..=129).contains(&pixel.g));
@@ -1380,7 +1539,7 @@ fn marketing_precision_templates_render_text_and_links_without_fallback() {
             .render_cpu_if_needed(700, 700, 1.0)
             .unwrap()
             .unwrap();
-        let pixels = frame.tiles[0].image.to_rgba8().unwrap();
+        let pixels = frame.picture();
         let ink = pixels
             .as_slice()
             .iter()
@@ -1412,7 +1571,7 @@ fn complex_template_recovery_paints_text_in_the_first_viewport() {
         .render_cpu_if_needed(700, 700, 1.0)
         .unwrap()
         .unwrap();
-    let pixels = frame.tiles[0].image.to_rgba8().unwrap();
+    let pixels = frame.picture();
     assert!(
         pixels
             .as_slice()
@@ -1522,7 +1681,7 @@ fn floated_inline_content_finishes_layout_and_remains_visible() {
                     aligned.abs() <= 1.0,
                     "{attributes} at {width}px: wrong float edge ({aligned})"
                 );
-                let pixels = frame.tiles[0].image.to_rgba8().unwrap();
+                let pixels = frame.picture();
                 let green = pixels
                     .as_slice()
                     .iter()
@@ -1804,16 +1963,66 @@ fn a_message_that_depends_on_the_height_follows_it() {
 }
 
 #[test]
-fn a_message_fitted_below_full_size_is_fitted_again() {
-    let html =
-        "<body style='margin:0'><div style='width:900px;height:80px'>Wide newsletter</div></body>";
-    let mut r = shown_at(html, EmailAppearance::default(), &[400]);
-    assert!(r.zoom < 1.0);
-    let layouts = r.layout_count;
-    r.set_visible_region(0.0, 361.0);
-    r.render_cpu_if_needed(520, 361, 1.0).unwrap();
-    assert!(r.layout_count > layouts);
-    assert!(view(&r) == view(&shown_at(html, EmailAppearance::default(), &[361])));
+fn a_message_zoomed_out_to_the_reader_follows_a_change_of_height() {
+    for (style, keeps_its_layout) in [("height:80px", true), ("height:20vh", false)] {
+        let html = format!(
+            "<body style='margin:0'><div style='width:900px;{style}'>Wide newsletter</div></body>"
+        );
+        for colors in [EmailAppearance::default(), adapted()] {
+            let mut r = shown_at(&html, colors, &[400]);
+            assert!(r.zoom < 1.0);
+            let layouts = r.layout_count;
+            r.set_visible_region(0.0, 361.0);
+            r.render_cpu_if_needed(520, 361, 1.0).unwrap();
+            assert_eq!(r.layout_count == layouts, keeps_its_layout, "{style}");
+            assert!(
+                view(&r) == view(&shown_at(&html, colors, &[361])),
+                "{style}"
+            );
+        }
+    }
+}
+
+/// A message shows with the layout it was prepared with. Only one that is
+/// wider than the reader is laid out a second time, zoomed out to it.
+#[test]
+fn opening_a_message_lays_it_out_once() {
+    let narrow = "<body><p>A message that wraps</p></body>";
+    let wide = "<body style='margin:0'><table width='600' style='width:600px;max-width:none'>\
+                <tr><td>Newsletter</td></tr></table></body>";
+    let mut r = GpuEmailRenderer::default();
+    r.set_auto_fit(true);
+    for scale in [1.0, 1.25, 1.5, 2.0] {
+        // The message before one doesn't pass its zoom on.
+        for (html, layouts) in [(narrow, 1), (wide, 2), (narrow, 1)] {
+            let before = r.layout_count;
+            r.prepare_for(593, 445, scale);
+            let email = r.prepare_email_html(html, false).unwrap();
+            r.set_email(email);
+            r.set_visible_region(0.0, 445.0);
+            r.render_cpu_if_needed(593, 445, scale)
+                .unwrap()
+                .expect("the message is painted");
+            assert_eq!(r.layout_count - before, layouts, "scale {scale}: {html}");
+            assert_eq!(r.zoom < 1.0, layouts == 2, "scale {scale}: {html}");
+        }
+    }
+}
+
+/// A reader that gets wider or narrower lays a message out once, too.
+#[test]
+fn a_message_that_fits_a_new_width_is_laid_out_once() {
+    let html = "<body style='margin:0'><p>A message that wraps</p>\
+                <a href='https://example.com'>A link</a></body>";
+    for colors in [EmailAppearance::default(), adapted()] {
+        let mut r = shown_at(html, colors, &[400]);
+        let layouts = r.layout_count;
+        r.render_cpu_if_needed(400, 400, 1.0).unwrap();
+        assert_eq!(r.layout_count, layouts + 1);
+        r.render_cpu_if_needed(520, 400, 1.0).unwrap();
+        assert_eq!(r.layout_count, layouts + 2);
+        assert!(view(&r) == view(&shown_at(html, colors, &[400])));
+    }
 }
 
 #[test]
@@ -2003,7 +2212,7 @@ fn italic_left_edges(
     )
     .unwrap();
     let frame = render_prepared_cpu(&mut prepared, 240, 200, scale).unwrap();
-    let pixels = frame.tiles[0].image.to_rgba8().unwrap();
+    let pixels = frame.picture();
     let left_edges: Vec<usize> = pixels
         .as_slice()
         .chunks(pixels.width() as usize)
@@ -2053,6 +2262,45 @@ fn slant_axis_italics_lean_forward() {
             "the italic l doesn't lean forward at {scale}x, its left edge is at {top} near the top and {bottom} near the bottom"
         );
     }
+}
+
+#[test]
+fn message_text_shares_only_the_system_fonts_of_the_ui() {
+    use parley::fontique::{Blob, Collection, CollectionOptions, FontInfoOverride, GenericFamily};
+    let names = |collection: &mut Collection| {
+        let mut names: Vec<_> = collection.family_names().map(str::to_owned).collect();
+        names.sort_unstable();
+        names
+    };
+    // As Slint makes the UI's: its clones see each other's changes.
+    let mut ui = Collection::new(CollectionOptions {
+        shared: true,
+        system_fonts: true,
+    });
+    let system = names(&mut ui);
+    let info = FontInfoOverride {
+        family_name: Some("Only in the UI"),
+        ..FontInfoOverride::default()
+    };
+    let added = ui.register_fonts(
+        Blob::new(Arc::new(crate::compose_editor::UI_FONT_DATA) as _),
+        Some(info),
+    )[0]
+    .0;
+    ui.set_generic_families(GenericFamily::Emoji, [added].into_iter());
+
+    let mut message = ui.with_same_system_fonts();
+    assert_eq!(names(&mut message), system);
+    assert!(
+        !message
+            .generic_families(GenericFamily::Emoji)
+            .any(|family| family == added)
+    );
+    message.set_generic_families(GenericFamily::Emoji, std::iter::empty());
+    assert!(
+        ui.generic_families(GenericFamily::Emoji)
+            .any(|family| family == added)
+    );
 }
 
 /// The names of the elements in a prepared message.
@@ -2241,8 +2489,8 @@ fn memory_pressure_through_one_renderer_stops_overscan_for_every_renderer() {
     assert!(!first.release_caches(Instant::now() + Duration::from_secs(600)));
     second.set_visible_region(2000.0, 900.0);
     second.render_cpu_if_needed(520, 900, 1.0).unwrap();
-    // Tiles 3 to 5 show 2000-2900, with no overscan around them.
-    assert_eq!(second.tiles.keys().copied().collect::<Vec<_>>(), [3, 4, 5]);
+    // Tiles 7 to 11 show 2000-2900, with no overscan around them.
+    assert!(second.tiles.keys().copied().eq(7..=11));
 }
 
 #[test]

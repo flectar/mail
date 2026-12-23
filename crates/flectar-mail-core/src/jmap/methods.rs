@@ -181,12 +181,17 @@ pub(crate) fn list(mut response: Value) -> Vec<Value> {
 }
 
 pub(crate) fn failure(method: &str, answer: Answer) -> CoreError {
-    match answer {
-        Answer::Failed { kind, description } => CoreError::Jmap(match description {
-            Some(description) => format!("{method} failed: {kind}: {description}"),
-            None => format!("{method} failed: {kind}"),
-        }),
-        Answer::Done(_) => CoreError::Jmap(format!("{method} answered unexpectedly")),
+    let Answer::Failed { kind, description } = answer else {
+        return CoreError::Jmap(format!("{method} answered unexpectedly"));
+    };
+    let message = match description {
+        Some(description) => format!("{method} failed: {kind}: {description}"),
+        None => format!("{method} failed: {kind}"),
+    };
+    match kind.as_str() {
+        // See `client::is_refusal`.
+        "forbidden" | "accountReadOnly" => CoreError::JmapRefused(message),
+        _ => CoreError::Jmap(message),
     }
 }
 

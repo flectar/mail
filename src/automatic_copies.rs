@@ -47,6 +47,12 @@ fn without(field: &str, addresses: &[String]) -> String {
         .join(", ")
 }
 
+/// A message's Cc and Bcc without the entries this composer added
+/// automatically.
+pub(crate) fn without_added(cc: &str, bcc: &str, added: &Added) -> (String, String) {
+    (without(cc, &added.cc), without(bcc, &added.bcc))
+}
+
 /// `field` with `address` after its entries.
 fn with(field: String, address: &Address) -> String {
     let typed = field.trim_end().trim_end_matches([',', ';']).trim_end();

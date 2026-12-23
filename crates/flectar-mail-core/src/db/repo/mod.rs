@@ -30,6 +30,7 @@ pub mod notifications;
 pub mod pop3;
 pub mod reply_reminders;
 pub mod returned_receipts;
+pub mod rights;
 pub mod rules;
 pub mod search;
 pub mod sender_identities;

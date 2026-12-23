@@ -12,8 +12,8 @@ pub mod alarms;
 pub(crate) mod edit;
 pub mod editor;
 mod timezones;
-pub(crate) use timezones::vtimezone;
 pub use timezones::{WrittenZone, written_zone};
+pub(crate) use timezones::{local_zone, vtimezone};
 pub(crate) mod windows_zones;
 
 #[cfg(test)]
@@ -284,7 +284,7 @@ fn parse_byday(v: &str) -> Option<(i32, Weekday)> {
 }
 
 /// Date of the nth `weekday` in `year`/`month` (nth = -1 means the last one).
-fn nth_weekday(year: i32, month: u32, weekday: Weekday, nth: i32) -> Option<NaiveDate> {
+pub(crate) fn nth_weekday(year: i32, month: u32, weekday: Weekday, nth: i32) -> Option<NaiveDate> {
     if nth < 0 {
         // Walk back from the last day of the month.
         let first_next = if month == 12 {

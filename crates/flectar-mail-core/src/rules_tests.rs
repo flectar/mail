@@ -279,6 +279,26 @@ fn stop_ends_the_rules_and_an_action_that_cant_be_taken_is_skipped() {
 }
 
 #[test]
+fn a_rule_leaves_mail_where_a_folder_keeps_it_and_does_the_rest() {
+    let (mut conn, message_id) = mailbox("news@example.com", "Weekly digest");
+    conn.execute("UPDATE folders SET can_add_mail = 0 WHERE id = 5", [])
+        .unwrap();
+    let sorted = sort(
+        &mut conn,
+        &[rule(
+            vec![condition(RuleField::Subject, RuleOp::Contains, "digest")],
+            vec![RuleAction::Star, RuleAction::Move { folder: 5 }],
+        )],
+        message_id,
+    );
+    assert!(!sorted.filed);
+    assert_eq!(
+        state(&conn, message_id),
+        (1, false, true, vec!["star".into()])
+    );
+}
+
+#[test]
 fn rules_leave_mail_outside_the_inbox_and_the_users_own_alone() {
     let star_all = rule(
         vec![condition(RuleField::Subject, RuleOp::Contains, "a")],

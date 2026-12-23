@@ -10,10 +10,11 @@ use blitz_dom::{
     util::{Color, ToColorColor},
 };
 use blitz_html::HtmlDocument;
-use blitz_traits::shell::ColorScheme;
+use blitz_traits::{node_id::NodeId, shell::ColorScheme};
 use std::fmt::Write;
 use style::{
     color::{AbsoluteColor, ColorSpace},
+    properties::style_structs::InheritedText,
     values::{
         computed::Image,
         generics::{
@@ -166,13 +167,37 @@ impl Backdrop {
     }
 }
 
+/// The color of an element's text.
+#[derive(Clone, Copy)]
+struct TextColor {
+    /// The style it's part of. Elements that change nothing about their text
+    /// share their parent's.
+    style: *const InheritedText,
+    /// The color the text is to show in.
+    shown: Color,
+    /// Whether that isn't the sender's color.
+    adapted: bool,
+}
+
+impl TextColor {
+    /// Whether an element inside this one needs a rule to show in `inner`.
+    fn needs_rule(self, inner: TextColor) -> bool {
+        if self.style == inner.style {
+            self.shown != inner.shown
+        } else {
+            // With a text style of its own it shows its sender's color, or
+            // this element's where that style sets none.
+            self.adapted || inner.adapted
+        }
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct AppearanceDocument {
     pub colors: EmailAppearance,
     base: String,
     base_sheet: Option<UserAgentStylesheet>,
     overrides: Option<UserAgentStylesheet>,
-    indexed: bool,
 }
 
 impl AppearanceDocument {
@@ -206,58 +231,59 @@ impl AppearanceDocument {
             }
             self.base = base;
         }
-        if !self.colors.original && !self.indexed {
-            let mut elements = Vec::new();
-            let mut stack = vec![document.root_node().id];
-            while let Some(id) = stack.pop() {
-                let Some(node) = document.get_node(id) else {
-                    continue;
-                };
-                stack.extend(node.children.iter().copied());
-                if node.element_data().is_some() {
-                    elements.push(id);
-                }
-            }
-            let mut mutation = document.mutate();
-            for id in elements {
-                mutation.set_attribute(
-                    id,
-                    QualName {
-                        prefix: None,
-                        ns: ns!(),
-                        // Stylo buckets attribute selectors by name. A unique
-                        // name keeps matching linear in the message size;
-                        // one shared attribute with unique values is quadratic.
-                        local: format!("data-flectar-appearance-{}", id.as_u64()).into(),
-                    },
-                    "",
-                );
-            }
-            self.indexed = true;
-        }
         document.resolve(0.0);
         if self.colors.original {
             return;
         }
-        let overrides = self.stylesheet(document);
-        if !overrides.is_empty() {
-            let sheet = UserAgentStylesheet::parse(&overrides);
-            document.add_user_agent_stylesheet(sheet.clone());
-            self.overrides = Some(sheet);
-            document.resolve(0.0);
+        let mut css = String::new();
+        let mut changed = Vec::new();
+        self.adapt(document, |id, _, declarations| {
+            if !declarations.is_empty() {
+                // Stylo buckets attribute selectors by name. A unique name
+                // keeps matching linear in the message size; one shared
+                // attribute with unique values is quadratic.
+                let name = format!("data-flectar-appearance-{}", id.as_u64());
+                let _ = writeln!(css, "[{name}] {{{declarations}}}");
+                changed.push((id, name));
+            }
+        });
+        if changed.is_empty() {
+            return;
         }
+        // Set without a mutation, which would lay the message out again. The
+        // sheet has every element styled again, and colors change no layout.
+        for (id, name) in changed {
+            if let Some(element) = document
+                .get_node_mut(id)
+                .and_then(|node| node.element_data_mut())
+            {
+                let name = QualName {
+                    prefix: None,
+                    ns: ns!(),
+                    local: name.into(),
+                };
+                element.attrs.set(name, "");
+            }
+        }
+        let sheet = UserAgentStylesheet::parse(&css);
+        document.add_user_agent_stylesheet(sheet.clone());
+        self.overrides = Some(sheet);
+        document.resolve(0.0);
     }
 
-    fn stylesheet(&self, document: &HtmlDocument) -> String {
-        let mut css = String::new();
+    /// Give `each` every element of a message as its sender styled it, with the
+    /// color its text is to show in and the declarations that adapt it, which
+    /// are none for an element that inherits all it needs.
+    fn adapt(&self, document: &HtmlDocument, mut each: impl FnMut(NodeId, Color, String)) {
         let canvas = Backdrop::solid(self.colors.canvas());
-        let mut stack = vec![(document.root_node().id, canvas, canvas)];
-        while let Some((id, inherited, authored_inherited)) = stack.pop() {
+        let mut stack = vec![(document.root_node().id, canvas, canvas, None)];
+        while let Some((id, inherited, authored_inherited, outer)) = stack.pop() {
             let Some(node) = document.get_node(id) else {
                 continue;
             };
             let mut backdrop = inherited;
             let mut authored_backdrop = authored_inherited;
+            let mut text = outer;
             if let Some(style) = node.element_data().and_then(|_| node.primary_styles()) {
                 let foreground = style.clone_color();
                 let background = style.get_background();
@@ -304,12 +330,16 @@ impl AppearanceDocument {
                 } else {
                     self.colors.foreground(authored_fg, backdrop)
                 };
-                let _ = write!(
-                    css,
-                    "[data-flectar-appearance-{}] {{ color: {} !important;",
-                    id.as_u64(),
-                    css_color(mapped_fg)
-                );
+                let color = TextColor {
+                    style: style.get_inherited_text(),
+                    shown: mapped_fg,
+                    adapted: mapped_fg != authored_fg,
+                };
+                let mut css = String::new();
+                if outer.map_or(color.adapted, |outer: TextColor| outer.needs_rule(color)) {
+                    let _ = write!(css, "color: {} !important;", css_color(mapped_fg));
+                }
+                text = Some(color);
                 if mapped_bg != authored_bg || !background.background_color.is_absolute() {
                     let _ = write!(
                         css,
@@ -321,29 +351,34 @@ impl AppearanceDocument {
                     let _ = write!(css, "background-image: {images} !important;");
                 }
                 let border = style.get_border();
-                for (name, color, width) in [
+                for (name, color, width, line) in [
                     (
                         "border-top-color",
                         &border.border_top_color,
                         &border.border_top_width,
+                        border.border_top_style,
                     ),
                     (
                         "border-right-color",
                         &border.border_right_color,
                         &border.border_right_width,
+                        border.border_right_style,
                     ),
                     (
                         "border-bottom-color",
                         &border.border_bottom_color,
                         &border.border_bottom_width,
+                        border.border_bottom_style,
                     ),
                     (
                         "border-left-color",
                         &border.border_left_color,
                         &border.border_left_width,
+                        border.border_left_style,
                     ),
                 ] {
-                    if width.0.to_f32_px() <= 0.0 {
+                    // An element without a border still computes a width.
+                    if line.none_or_hidden() || width.0.to_f32_px() <= 0.0 {
                         continue;
                     }
                     let color = color.resolve_to_absolute(&foreground).as_color_color();
@@ -353,16 +388,27 @@ impl AppearanceDocument {
                         let _ = write!(css, "{name}: {} !important;", css_color(mapped));
                     }
                 }
-                css.push_str("}\n");
+                each(id, mapped_fg, css);
             }
             stack.extend(
                 node.children
                     .iter()
                     .rev()
-                    .map(|id| (*id, backdrop, authored_backdrop)),
+                    .map(|id| (*id, backdrop, authored_backdrop, text)),
             );
         }
-        css
+    }
+
+    /// The color each element's text is to show in, from the sender's styles.
+    #[cfg(test)]
+    pub fn text_colors(&mut self, document: &mut HtmlDocument) -> Vec<(NodeId, Color)> {
+        if let Some(overrides) = self.overrides.take() {
+            document.remove_user_agent_stylesheet(&overrides);
+        }
+        document.resolve(0.0);
+        let mut colors = Vec::new();
+        self.adapt(document, |id, color, _| colors.push((id, color)));
+        colors
     }
 
     fn images(&self, images: &[Image], current: &AbsoluteColor) -> (Option<String>, Vec<Color>) {

@@ -1,0 +1,902 @@
+//! Many changes at once on an IMAP server.
+
+use super::super::stand_in::{Mailboxes, Server, Ways, stored};
+use super::*;
+use crate::accounts::credentials::DevelopmentFileCredentialStore;
+use crate::models::{ActionKind, ActionParams, ActionTarget, PerformActionArgs};
+use crate::{Core, config::Paths, db::testutil};
+use rusqlite::params;
+use std::sync::Arc;
+use tokio::sync::Semaphore;
+
+const INBOX: i64 = 1;
+const ARCHIVE: i64 = 2;
+const TRASH: i64 = 3;
+const PROJECTS: i64 = 4;
+
+/// The Message-ID of the message that had `uid` in the Inbox at first.
+fn name(uid: u32) -> String {
+    format!("{uid}@test.dev")
+}
+
+/// An account whose Inbox has the same mail here and on the server.
+struct World {
+    _temp: tempfile::TempDir,
+    core: Core,
+    config: AccountConfig,
+    server: Server,
+    session: Session,
+    /// The messages here, by the UIDs they had in the Inbox at first.
+    mail: BTreeMap<u32, i64>,
+}
+
+impl World {
+    async fn new(uids: impl IntoIterator<Item = u32>, ways: Ways) -> Self {
+        let uids = uids.into_iter().collect::<Vec<_>>();
+        let inbox = uids.iter().map(|uid| stored(*uid, &name(*uid), &[]));
+        let next = uids.iter().max().unwrap() + 1;
+        let mailboxes = Mailboxes::from([
+            ("INBOX".into(), (next, inbox.collect())),
+            ("Archive".into(), (100, Vec::new())),
+            ("Trash".into(), (200, Vec::new())),
+            ("Projects".into(), (300, Vec::new())),
+        ]);
+        let temp = tempfile::tempdir().unwrap();
+        let credentials = Arc::new(DevelopmentFileCredentialStore::new(
+            temp.path().join("credentials.json"),
+        ));
+        let core = Core::start_mail_ui_with_credentials(Paths::for_tests(temp.path()), credentials)
+            .await
+            .unwrap();
+        let seeded = core.db.write(move |conn| {
+            let tx = conn.transaction()?;
+            testutil::seed_account(&tx);
+            tx.execute_batch(
+                "UPDATE folders SET uidvalidity = 7;
+                 INSERT INTO folders (id, account_id, path, role, uidvalidity)
+                   VALUES (2, 1, 'Archive', 'archive', 7), (3, 1, 'Trash', 'trash', 7),
+                          (4, 1, 'Projects', NULL, 7);",
+            )?;
+            let mut mail = BTreeMap::new();
+            for uid in uids {
+                tx.execute(
+                    "INSERT INTO threads (account_id, subject_norm, unread_count, last_message_at)
+                     VALUES (1, 'plans', 1, 1000)",
+                    [],
+                )?;
+                tx.execute(
+                    "INSERT INTO messages (thread_id, account_id, folder_id, uid, message_id,
+                       subject, from_addr, date, is_read, is_draft, is_outgoing)
+                     VALUES (?1, 1, 1, ?2, ?3, 'Plans', 'alice@test.dev', 1000, 0, 0, 0)",
+                    params![tx.last_insert_rowid(), uid, name(uid)],
+                )?;
+                mail.insert(uid, tx.last_insert_rowid());
+            }
+            tx.commit()?;
+            Ok((repo::accounts::get_config(conn, 1)?.unwrap(), mail))
+        });
+        let (config, mail) = seeded.await.unwrap();
+        let server = Server::with(mailboxes, ways).await;
+        let session = server.connect().await;
+        Self {
+            _temp: temp,
+            core,
+            config,
+            server,
+            session,
+            mail,
+        }
+    }
+
+    /// Does `kind` to the messages that had `uids` in the Inbox at first.
+    async fn perform(&self, kind: ActionKind, uids: impl IntoIterator<Item = u32>) -> Vec<i64> {
+        self.perform_with(kind, uids, ActionParams::default()).await
+    }
+
+    async fn perform_with(
+        &self,
+        kind: ActionKind,
+        uids: impl IntoIterator<Item = u32>,
+        params: ActionParams,
+    ) -> Vec<i64> {
+        let mail = uids.into_iter().map(|uid| self.mail[&uid]).collect();
+        let args = PerformActionArgs {
+            kind,
+            target: ActionTarget::Messages(mail),
+            params: Some(params),
+        };
+        self.core.perform_action(args).await.unwrap().action_ids
+    }
+
+    async fn turn(&mut self) -> Result<ActionSliceResult> {
+        execute(&self.core.sync_ctx(), &self.config, &mut self.session).await
+    }
+
+    /// Takes turns until nothing is due.
+    async fn run(&mut self) {
+        while self.turn().await.unwrap().due_remaining {}
+    }
+
+    /// Makes due what waits for its next try.
+    async fn try_again(&self) {
+        let due = self.core.db.write(|conn| {
+            conn.execute("UPDATE pending_actions SET not_before = NULL", [])?;
+            Ok(())
+        });
+        due.await.unwrap();
+    }
+
+    /// How many actions of each kind are in each state.
+    async fn outcomes(&self) -> Vec<(String, String, i64)> {
+        let outcomes = self.core.db.read(|conn| {
+            let mut statement = conn.prepare(
+                "SELECT kind, state, count(*) FROM pending_actions GROUP BY 1, 2 ORDER BY 1, 2",
+            )?;
+            let rows =
+                statement.query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?;
+            Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+        });
+        outcomes.await.unwrap()
+    }
+
+    /// The folder and UID that each message has here.
+    async fn here(&self) -> BTreeMap<u32, (i64, Option<i64>)> {
+        let rows = self.core.db.read(|conn| {
+            let mut statement = conn.prepare("SELECT message_id, folder_id, uid FROM messages")?;
+            let rows = statement.query_map([], |row| {
+                let name: String = row.get(0)?;
+                let uid = name.split_once('@').unwrap().0.parse::<u32>().unwrap();
+                Ok((uid, (row.get(1)?, row.get(2)?)))
+            })?;
+            Ok(rows.collect::<rusqlite::Result<BTreeMap<_, _>>>()?)
+        });
+        rows.await.unwrap()
+    }
+
+    /// The mail in a mailbox of the server: the UIDs it had in the Inbox at
+    /// first.
+    fn mail_in(&self, mailbox: &str) -> Vec<u32> {
+        let mail = self.server.mailbox(mailbox).into_iter();
+        mail.map(|message| {
+            message
+                .message_id
+                .split_once('@')
+                .unwrap()
+                .0
+                .parse()
+                .unwrap()
+        })
+        .collect()
+    }
+}
+
+fn outcome(kind: &str, state: &str, count: i64) -> (String, String, i64) {
+    (kind.into(), state.into(), count)
+}
+
+/// A folder opens once, and then one command does the same to all its mail,
+/// the flags before the moves. The mail has its new UIDs at once, so what comes
+/// next, such as Undo, needs no search.
+#[tokio::test]
+async fn changes_go_out_by_folder_and_kind() {
+    let ways = Ways {
+        tells_uids: true,
+        ..Default::default()
+    };
+    let mut world = World::new(1..=8, ways).await;
+    let into = ActionParams {
+        target_folder_id: Some(PROJECTS),
+        ..Default::default()
+    };
+    world.perform_with(ActionKind::Move, 7..=8, into).await;
+    world.run().await;
+    assert_eq!(
+        world.server.commands(),
+        ["SELECT \"INBOX\"", "UID MOVE 7:8 \"Projects\""]
+    );
+
+    let label = world
+        .core
+        .db
+        .write(|conn| Ok(repo::labels::save(conn, None, "Work", "#123456", 0, Some(1))?.id));
+    let label = ActionParams {
+        label_id: Some(label.await.unwrap()),
+        ..Default::default()
+    };
+    world.perform(ActionKind::MarkRead, 1..=8).await;
+    world.perform(ActionKind::Star, 2..=3).await;
+    world
+        .perform_with(ActionKind::AddLabel, [1, 5], label)
+        .await;
+    let archived = world.perform(ActionKind::Archive, 1..=4).await;
+    world.perform(ActionKind::Trash, 5..=5).await;
+    world.run().await;
+    assert_eq!(
+        world.server.commands(),
+        [
+            "SELECT \"INBOX\"",
+            "UID STORE 2:3 +FLAGS.SILENT (\\Flagged)",
+            "UID STORE 1:6 +FLAGS.SILENT (\\Seen)",
+            "UID STORE 1,5 +FLAGS.SILENT (work)",
+            "UID MOVE 1:4 \"Archive\"",
+            "UID MOVE 5 \"Trash\"",
+            "SELECT \"Projects\"",
+            "UID STORE 300:301 +FLAGS.SILENT (\\Seen)",
+        ]
+    );
+    assert_eq!(
+        world.server.mailbox("Trash"),
+        [stored(200, &name(5), &["\\Seen", "work"])]
+    );
+    let here = BTreeMap::from([
+        (1, (ARCHIVE, Some(100))),
+        (2, (ARCHIVE, Some(101))),
+        (3, (ARCHIVE, Some(102))),
+        (4, (ARCHIVE, Some(103))),
+        (5, (TRASH, Some(200))),
+        (6, (INBOX, Some(6))),
+        (7, (PROJECTS, Some(300))),
+        (8, (PROJECTS, Some(301))),
+    ]);
+    assert_eq!(world.here().await, here);
+
+    assert!(world.core.undo_actions(archived).await.unwrap());
+    world.run().await;
+    assert_eq!(
+        world.server.commands(),
+        ["SELECT \"Archive\"", "UID MOVE 100:103 \"INBOX\""]
+    );
+    assert_eq!(world.mail_in("INBOX"), [6, 1, 2, 3, 4]);
+    assert_eq!(world.here().await[&1], (INBOX, Some(9)));
+}
+
+#[tokio::test]
+async fn the_last_change_to_a_flag_counts() {
+    let mut world = World::new(1..=3, Ways::default()).await;
+    world.perform(ActionKind::MarkRead, 1..=3).await;
+    world.perform(ActionKind::Star, 1..=3).await;
+    world.perform(ActionKind::MarkUnread, 2..=2).await;
+    world.perform(ActionKind::Unstar, 1..=3).await;
+    world.perform(ActionKind::Star, 3..=3).await;
+    world.run().await;
+    assert_eq!(
+        world.server.commands(),
+        [
+            "SELECT \"INBOX\"",
+            "UID STORE 1:2 -FLAGS.SILENT (\\Flagged)",
+            "UID STORE 3 +FLAGS.SILENT (\\Flagged)",
+            "UID STORE 2 -FLAGS.SILENT (\\Seen)",
+            "UID STORE 1,3 +FLAGS.SILENT (\\Seen)",
+        ]
+    );
+}
+
+/// What a command does to a whole folder keeps its place among the changes
+/// before and after it.
+#[tokio::test]
+async fn changes_wait_for_one_to_the_whole_folder() {
+    let mut world = World::new(1..=3, Ways::default()).await;
+    world.perform(ActionKind::MarkRead, 1..=1).await;
+    world.run().await;
+    world.perform(ActionKind::MarkUnread, 1..=1).await;
+    let all_read = world.core.db.write(|conn| {
+        conn.execute("UPDATE messages SET is_read = 1", [])?;
+        let through = serde_json::json!({"folderId": INBOX, "throughUid": 3, "uidValidity": 7});
+        repo::actions::enqueue(conn, 1, "mark_folder_read", None, None, &through, None)
+    });
+    all_read.await.unwrap();
+    world.perform(ActionKind::MarkUnread, 2..=2).await;
+    world.run().await;
+    let read = world.server.mailbox("INBOX").into_iter();
+    let read = read.map(|message| message.flags == ["\\Seen"]);
+    assert_eq!(read.collect::<Vec<_>>(), [true, false, true]);
+}
+
+/// A server turns a command down over one of its messages. The others still
+/// change, and that one goes back to where it was.
+#[tokio::test]
+async fn a_refused_message_holds_no_others_back() {
+    for (capabilities, tells_uids) in [
+        ("IMAP4rev1 MOVE UIDPLUS", true),
+        ("IMAP4rev1 MOVE UIDPLUS", false),
+        ("IMAP4rev1 UIDPLUS", true),
+    ] {
+        let ways = Ways {
+            capabilities,
+            tells_uids,
+            refusing: [name(7)].into(),
+            ..Default::default()
+        };
+        let mut world = World::new(1..=40, ways).await;
+        world.perform(ActionKind::Star, 1..=40).await;
+        world.perform(ActionKind::Archive, 1..=40).await;
+        world.run().await;
+
+        assert_eq!(world.server.mailbox("INBOX"), [stored(7, &name(7), &[])]);
+        assert_eq!(world.mail_in("Archive").len(), 39);
+        assert_eq!(
+            world.outcomes().await,
+            [
+                outcome("archive", "done", 39),
+                outcome("archive", "failed", 1),
+                outcome("star", "done", 39),
+                outcome("star", "failed", 1),
+            ]
+        );
+        let mut here = world.here().await;
+        assert_eq!(here.remove(&7), Some((INBOX, Some(7))));
+        for (uid, (folder, new)) in here {
+            assert_eq!(folder, ARCHIVE);
+            // Also what moved with a command that the server refused.
+            assert_eq!(new.is_some(), tells_uids, "{uid}");
+        }
+        // One by one it would take 80 and more.
+        let commands = world.server.commands();
+        assert!(commands.len() <= 45, "{commands:#?}");
+    }
+}
+
+/// What a server says of a mailbox goes for all the mail, so it is asked once.
+#[tokio::test]
+async fn a_refused_mailbox_is_asked_once() {
+    for (answer, commands) in [
+        (
+            ("UID MOVE", "NO [NOPERM] Read-only mailbox"),
+            vec!["SELECT \"INBOX\"", "UID MOVE 1:5 \"Archive\""],
+        ),
+        (
+            ("SELECT", "NO [NONEXISTENT] Unknown Mailbox"),
+            vec!["SELECT \"INBOX\""],
+        ),
+    ] {
+        let ways = Ways {
+            answers: vec![answer],
+            ..Default::default()
+        };
+        let mut world = World::new(1..=5, ways).await;
+        world.perform(ActionKind::Archive, 1..=5).await;
+        world.run().await;
+        assert_eq!(world.server.commands(), commands);
+        assert_eq!(world.outcomes().await, [outcome("archive", "failed", 5)]);
+        for (uid, here) in world.here().await {
+            assert_eq!(here, (INBOX, Some(i64::from(uid))));
+        }
+    }
+}
+
+/// A server that can't for now is asked again later, for all of it at once.
+#[tokio::test]
+async fn changes_wait_while_the_server_cannot() {
+    let ways = Ways {
+        answers: vec![("UID MOVE", "NO [UNAVAILABLE] Storage is down")],
+        ..Default::default()
+    };
+    let mut world = World::new(1..=5, ways).await;
+    world.perform(ActionKind::Archive, 1..=4).await;
+    world.run().await;
+    let waiting = world.core.db.read(|conn| {
+        Ok(conn.query_row(
+            "SELECT count(*), count(DISTINCT not_before), min(attempts), max(attempts)
+             FROM pending_actions WHERE state = 'pending' AND not_before > created_at",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+        )?)
+    });
+    let waiting: (i64, i64, i64, i64) = waiting.await.unwrap();
+    assert_eq!(waiting, (4, 1, 1, 1));
+    assert_eq!(
+        world.server.commands(),
+        ["SELECT \"INBOX\"", "UID MOVE 1:4 \"Archive\""]
+    );
+
+    // Mail that hasn't failed goes apart from it.
+    world.server.now(|ways| ways.answers.clear());
+    world.try_again().await;
+    world.perform(ActionKind::Archive, 5..=5).await;
+    world.run().await;
+    assert_eq!(
+        world.server.commands(),
+        [
+            "SELECT \"INBOX\"",
+            "UID MOVE 5 \"Archive\"",
+            "UID MOVE 1:4 \"Archive\"",
+        ]
+    );
+    assert_eq!(world.outcomes().await, [outcome("archive", "done", 5)]);
+}
+
+/// The connection goes away before the server says how it went. The changes go
+/// out again, in smaller parts should they have been too much for the server,
+/// and mail that did move is passed over.
+#[tokio::test]
+async fn unanswered_changes_go_out_again_in_smaller_parts() {
+    let ways = Ways {
+        capabilities: "IMAP4rev1 MOVE UIDPLUS MESSAGELIMIT=8",
+        tells_uids: true,
+        gone_after: Some("UID MOVE"),
+        ..Default::default()
+    };
+    let mut world = World::new(1..=8, ways).await;
+    world.perform(ActionKind::Archive, 1..=8).await;
+    assert!(world.turn().await.is_err());
+    assert_eq!(world.outcomes().await, [outcome("archive", "pending", 8)]);
+    // The server has the first two back where they were, as if it had stopped
+    // before those.
+    world.server.change(|mailboxes| {
+        let archive = &mut mailboxes.get_mut("Archive").unwrap().1;
+        let mut back = archive.drain(..2).collect::<Vec<_>>();
+        for (message, uid) in back.iter_mut().zip(1..) {
+            message.uid = uid;
+        }
+        mailboxes.get_mut("INBOX").unwrap().1 = back;
+    });
+    world.server.commands();
+
+    world.session = world.server.connect().await;
+    world.try_again().await;
+    world.run().await;
+    assert_eq!(
+        world.server.commands(),
+        [
+            "SELECT \"INBOX\"",
+            "UID MOVE 1:2 \"Archive\"",
+            "UID MOVE 3:4 \"Archive\"",
+            "UID MOVE 5:6 \"Archive\"",
+            "UID MOVE 7:8 \"Archive\"",
+        ]
+    );
+    assert_eq!(world.mail_in("Archive"), [3, 4, 5, 6, 7, 8, 1, 2]);
+    assert_eq!(world.outcomes().await, [outcome("archive", "done", 8)]);
+    // The next sync of the folder finds those that the server didn't name.
+    let here = world.here().await;
+    assert_eq!(here[&2], (ARCHIVE, Some(109)));
+    assert_eq!(here[&3], (ARCHIVE, None));
+}
+
+/// Mail that is gone from the folder on the server needs no change there, and
+/// the rest has its new UIDs all the same.
+#[tokio::test]
+async fn mail_that_is_gone_is_passed_over() {
+    let ways = Ways {
+        tells_uids: true,
+        ..Default::default()
+    };
+    let mut world = World::new(1..=5, ways).await;
+    world.server.change(|mailboxes| {
+        let inbox = &mut mailboxes.get_mut("INBOX").unwrap().1;
+        inbox.retain(|message| message.uid != 3);
+    });
+    world.perform(ActionKind::Archive, 1..=5).await;
+    world.run().await;
+    assert_eq!(
+        world.server.commands(),
+        [
+            "SELECT \"INBOX\"",
+            "UID MOVE 1:5 \"Archive\"",
+            "UID MOVE 3 \"Archive\"",
+        ]
+    );
+    assert_eq!(world.outcomes().await, [outcome("archive", "done", 5)]);
+    let here = world.here().await;
+    assert_eq!(here[&3], (ARCHIVE, None));
+    assert_eq!(here[&4], (ARCHIVE, Some(102)));
+}
+
+/// A server that takes only so many messages at once says how many, or moves as
+/// many and names them.
+#[tokio::test]
+async fn a_server_gets_no_more_than_it_takes() {
+    for (capabilities, moves_at_once, moves) in [
+        (
+            "IMAP4rev1 MOVE UIDPLUS MESSAGELIMIT=3",
+            usize::MAX,
+            ["1:3", "4:6", "7"],
+        ),
+        ("IMAP4rev1 MOVE UIDPLUS", 3, ["1:7", "4:7", "7"]),
+    ] {
+        let ways = Ways {
+            capabilities,
+            moves_at_once,
+            tells_uids: true,
+            ..Default::default()
+        };
+        let mut world = World::new(1..=7, ways).await;
+        world.perform(ActionKind::Archive, 1..=7).await;
+        world.run().await;
+        let moves = moves.map(|set| format!("UID MOVE {set} \"Archive\""));
+        assert_eq!(world.server.commands()[1..], moves);
+        assert_eq!(world.mail_in("Archive"), [1, 2, 3, 4, 5, 6, 7]);
+        assert_eq!(world.here().await[&7], (ARCHIVE, Some(106)));
+    }
+}
+
+/// Mail from all over a folder takes more characters to name than a server
+/// takes in one command.
+#[tokio::test]
+async fn commands_are_no_longer_than_the_server_takes() {
+    for (capabilities, longest_command, moves) in [
+        ("IMAP4rev1 MOVE UIDPLUS", 1_000, 3),
+        ("IMAP4rev1 MOVE UIDPLUS CONDSTORE", 8_000, 1),
+    ] {
+        let ways = Ways {
+            capabilities,
+            longest_command,
+            ..Default::default()
+        };
+        let mut world = World::new((1..=300).map(|n| n * 10_007), ways).await;
+        let mail = world.mail.keys().copied().collect::<Vec<_>>();
+        world.perform(ActionKind::Archive, mail.clone()).await;
+        world.run().await;
+        assert_eq!(world.server.commands().len(), 1 + moves);
+        assert_eq!(world.mail_in("Archive"), mail);
+        assert_eq!(world.outcomes().await, [outcome("archive", "done", 300)]);
+    }
+}
+
+/// Undo while the server moves the mail takes it back from where it went.
+#[tokio::test]
+async fn undo_during_a_move_takes_the_mail_back() {
+    let permits = Arc::new(Semaphore::new(0));
+    let ways = Ways {
+        tells_uids: true,
+        answers_late: Some(("UID MOVE", permits.clone())),
+        ..Default::default()
+    };
+    let mut world = World::new(1..=3, ways).await;
+    let archived = world.perform(ActionKind::Archive, 1..=3).await;
+    let ctx = world.core.sync_ctx();
+    let World {
+        core,
+        config,
+        server,
+        session,
+        ..
+    } = &mut world;
+    let moving = |command: &String| command.starts_with("UID MOVE");
+    let (turn, ()) = tokio::join!(execute(&ctx, config, session), async {
+        while !server.commands().iter().any(moving) {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        assert!(core.undo_actions(archived).await.unwrap());
+        permits.add_permits(2);
+    });
+    turn.unwrap();
+    world.run().await;
+    assert_eq!(world.mail_in("INBOX"), [1, 2, 3]);
+    assert!(world.mail_in("Archive").is_empty());
+    let commands = world.server.commands();
+    assert_eq!(
+        commands,
+        ["SELECT \"Archive\"", "UID MOVE 100:102 \"INBOX\""]
+    );
+    assert_eq!(world.here().await[&3], (INBOX, Some(6)));
+}
+
+/// Deleting mail for good takes the mail that is asked for, and leaves what
+/// another app only marked as deleted.
+#[tokio::test]
+async fn mail_in_trash_is_deleted_at_once() {
+    let ways = Ways {
+        tells_uids: true,
+        ..Default::default()
+    };
+    let mut world = World::new(1..=4, ways).await;
+    world.perform(ActionKind::Trash, 1..=4).await;
+    world.run().await;
+    let marked = stored(210, "marked@test.dev", &["\\Deleted"]);
+    world.server.change(|mailboxes| {
+        let trash = &mut mailboxes.get_mut("Trash").unwrap().1;
+        trash.push(marked.clone());
+    });
+    world.server.commands();
+
+    world.perform(ActionKind::DeletePermanently, 1..=4).await;
+    world.run().await;
+    assert_eq!(
+        world.server.commands(),
+        [
+            "SELECT \"Trash\"",
+            "UID STORE 200:203 +FLAGS.SILENT (\\Deleted)",
+            "UID EXPUNGE 200:203",
+        ]
+    );
+    assert_eq!(world.server.mailbox("Trash"), [marked]);
+    assert!(world.here().await.is_empty());
+}
+
+/// A server can be so slow that the turn is over while what it refused is
+/// halved. Each turn still settles some of it, as the next one begins with all
+/// that is left.
+#[tokio::test]
+async fn a_turn_that_is_over_gets_somewhere() {
+    let ways = Ways {
+        refusing: [name(8)].into(),
+        ..Default::default()
+    };
+    let mut world = World::new(1..=8, ways).await;
+    world.perform(ActionKind::Archive, 1..=8).await;
+    let ctx = world.core.sync_ctx();
+    let server = imap::capabilities(&mut world.session).await.unwrap();
+    imap::select(&mut world.session, "INBOX").await.unwrap();
+    for left in [4, 2, 1, 0] {
+        let turn = batch::Turn {
+            ctx: &ctx,
+            config: &world.config,
+            ends: Instant::now(),
+            processed: 0,
+        };
+        let mut on_imap = OnImap {
+            turn,
+            session: &mut world.session,
+            server: Some(server),
+            away: false,
+        };
+        let planned = ctx.db.read(|conn| plan(conn, 1)).await.unwrap().folders;
+        for InFolder { folder, changes } in planned {
+            for ((change, _), mail) in changes {
+                let mail = on_imap.turn.claim(mail).await.unwrap();
+                on_imap.send(&folder, &change, mail).await.unwrap();
+            }
+        }
+        let waiting = ctx.db.read(|conn| plan(conn, 1)).await.unwrap().folders;
+        let waiting = waiting.into_iter().flat_map(|folder| folder.changes);
+        assert_eq!(waiting.map(|(_, mail)| mail.len()).sum::<usize>(), left);
+    }
+    assert_eq!(
+        world.outcomes().await,
+        [
+            outcome("archive", "done", 7),
+            outcome("archive", "failed", 1)
+        ]
+    );
+}
+
+/// Without MOVE the mail is copied, and what has a copy is deleted then. If the
+/// server doesn't say where the copies are, a look into the other folder does.
+#[tokio::test]
+async fn mail_is_copied_and_deleted_without_move() {
+    for tells_uids in [true, false] {
+        let ways = Ways {
+            capabilities: "IMAP4rev1 UIDPLUS",
+            tells_uids,
+            ..Default::default()
+        };
+        let mut world = World::new(1..=5, ways).await;
+        world.perform(ActionKind::Archive, 1..=4).await;
+        world.run().await;
+        let commands = world.server.commands();
+        let commands = commands.iter().map(|command| {
+            let end = command.find(" (").unwrap_or(command.len());
+            &command[..end]
+        });
+        let mut expected = vec![
+            "SELECT \"INBOX\"",
+            "STATUS \"Archive\"",
+            "STATUS \"Archive\"",
+            "UID COPY 1:4 \"Archive\"",
+        ];
+        if !tells_uids {
+            expected.extend(["SELECT \"Archive\"", "UID FETCH 100:*", "SELECT \"INBOX\""]);
+        }
+        expected.extend(["UID STORE 1:4 +FLAGS.SILENT", "UID EXPUNGE 1:4"]);
+        assert_eq!(commands.collect::<Vec<_>>(), expected);
+        assert_eq!(world.mail_in("INBOX"), [5]);
+        assert_eq!(world.mail_in("Archive"), [1, 2, 3, 4]);
+        assert_eq!(world.here().await[&4], (ARCHIVE, Some(103)));
+    }
+}
+
+/// The connection goes away after the server copied the mail, or later. The
+/// next try finds the copies, and makes no more.
+#[tokio::test]
+async fn mail_is_copied_once() {
+    for gone_after in ["UID COPY", "UID STORE", "UID EXPUNGE"] {
+        let ways = Ways {
+            capabilities: "IMAP4rev1 UIDPLUS",
+            tells_uids: true,
+            gone_after: Some(gone_after),
+            ..Default::default()
+        };
+        let mut world = World::new(1..=4, ways).await;
+        world.perform(ActionKind::Archive, 1..=4).await;
+        assert!(world.turn().await.is_err());
+        world.session = world.server.connect().await;
+        world.try_again().await;
+        world.run().await;
+        assert!(world.mail_in("INBOX").is_empty());
+        assert_eq!(world.mail_in("Archive"), [1, 2, 3, 4]);
+        assert_eq!(world.outcomes().await, [outcome("archive", "done", 4)]);
+        assert_eq!(world.here().await[&4], (ARCHIVE, Some(103)));
+    }
+}
+
+/// Two messages can have one Message-ID, or none. Each is deleted only for a
+/// copy of its own, and one that was there before is none.
+#[tokio::test]
+async fn each_message_has_a_copy_of_its_own() {
+    let ways = Ways {
+        capabilities: "IMAP4rev1",
+        ..Default::default()
+    };
+    let mut world = World::new(1..=5, ways).await;
+    world.server.change(|mailboxes| {
+        for message in &mut mailboxes.get_mut("INBOX").unwrap().1[..4] {
+            message.message_id = match message.uid % 2 {
+                1 => "twice@test.dev".into(),
+                _ => String::new(),
+            };
+        }
+        let before = stored(50, "twice@test.dev", &[]);
+        mailboxes.get_mut("Archive").unwrap().1.push(before);
+    });
+    let names = world.core.db.write(|conn| {
+        conn.execute(
+            "UPDATE messages SET message_id = CASE uid % 2 WHEN 1 THEN 'twice@test.dev' END
+             WHERE uid < 5",
+            [],
+        )?;
+        Ok(())
+    });
+    names.await.unwrap();
+    world.perform(ActionKind::Archive, 1..=4).await;
+    world.run().await;
+
+    assert_eq!(world.outcomes().await, [outcome("archive", "done", 4)]);
+    let copies = world.server.mailbox("Archive").into_iter();
+    let copies = copies.map(|copy| (copy.uid, copy.message_id));
+    assert_eq!(
+        copies.collect::<Vec<_>>(),
+        [
+            (50, "twice@test.dev".into()),
+            (100, "twice@test.dev".into()),
+            (101, String::new()),
+            (102, "twice@test.dev".into()),
+            (103, String::new()),
+        ]
+    );
+    // This server can't expunge some of the mail alone.
+    let inbox = world.server.mailbox("INBOX").into_iter();
+    let marked = inbox.map(|message| message.flags == ["\\Deleted"]);
+    assert_eq!(marked.collect::<Vec<_>>(), [true, true, true, true, false]);
+    let here = world.core.db.read(|conn| {
+        let mut statement = conn.prepare("SELECT uid FROM messages ORDER BY id")?;
+        let uids = statement.query_map([], |row| row.get(0))?;
+        Ok(uids.collect::<rusqlite::Result<Vec<Option<i64>>>>()?)
+    });
+    let uids = [Some(100), Some(101), Some(102), Some(103), Some(5)];
+    assert_eq!(here.await.unwrap(), uids);
+}
+
+/// Other mail without a Message-ID can come to the folder before the next try.
+/// It is no copy, so the message is copied then, and not lost.
+#[tokio::test]
+async fn mail_without_a_message_id_is_not_taken_for_a_copy() {
+    let ways = Ways {
+        capabilities: "IMAP4rev1 UIDPLUS",
+        gone_after: Some("UID COPY"),
+        ..Default::default()
+    };
+    let mut world = World::new(1..=1, ways).await;
+    let names = world.core.db.write(|conn| {
+        conn.execute("UPDATE messages SET message_id = NULL", [])?;
+        Ok(())
+    });
+    names.await.unwrap();
+    world.server.change(|mailboxes| {
+        mailboxes.get_mut("INBOX").unwrap().1 = vec![stored(1, "", &["\\Flagged"])];
+    });
+    world.perform(ActionKind::Archive, 1..=1).await;
+    assert!(world.turn().await.is_err());
+    // The server didn't get to the copy.
+    let other = stored(101, "", &[]);
+    world.server.change(|mailboxes| {
+        *mailboxes.get_mut("Archive").unwrap() = (102, vec![other.clone()]);
+    });
+    world.session = world.server.connect().await;
+    world.try_again().await;
+    world.run().await;
+    assert!(world.server.mailbox("INBOX").is_empty());
+    assert_eq!(
+        world.server.mailbox("Archive"),
+        [other, stored(102, "", &["\\Flagged"])]
+    );
+    assert_eq!(world.outcomes().await, [outcome("archive", "done", 1)]);
+}
+
+/// Some servers say OK to copying a message and don't. It stays where it is,
+/// and the others move.
+#[tokio::test]
+async fn mail_without_a_copy_stays() {
+    for tells_uids in [true, false] {
+        let ways = Ways {
+            capabilities: "IMAP4rev1 UIDPLUS",
+            tells_uids,
+            skipping: [name(2)].into(),
+            ..Default::default()
+        };
+        let mut world = World::new(1..=4, ways).await;
+        world.perform(ActionKind::Archive, 1..=4).await;
+        world.run().await;
+        assert_eq!(world.server.mailbox("INBOX"), [stored(2, &name(2), &[])]);
+        assert_eq!(world.mail_in("Archive"), [1, 3, 4]);
+        assert_eq!(
+            world.outcomes().await,
+            [
+                outcome("archive", "done", 3),
+                outcome("archive", "failed", 1)
+            ]
+        );
+        let here = world.here().await;
+        assert_eq!(here[&2], (INBOX, Some(2)));
+        assert_eq!(here[&3], (ARCHIVE, Some(101)));
+    }
+}
+
+/// A folder that takes mail can be closed otherwise. The mail goes there one by
+/// one, as its copies can't be found.
+#[tokio::test]
+async fn mail_goes_to_a_closed_folder_without_move() {
+    let ways = Ways {
+        capabilities: "IMAP4rev1 UIDPLUS",
+        answers: vec![("STATUS", "NO [NOPERM] Access denied")],
+        ..Default::default()
+    };
+    let mut world = World::new(1..=2, ways).await;
+    world.perform(ActionKind::Archive, 1..=2).await;
+    world.run().await;
+    assert!(world.mail_in("INBOX").is_empty());
+    assert_eq!(world.mail_in("Archive"), [1, 2]);
+    let commands = world.server.commands();
+    assert!(commands.contains(&"UID COPY 2 \"Archive\"".into()));
+}
+
+/// The connection goes away before the server says that it moved the mail. Undo
+/// brings the mail back there too, also if the server didn't get to it.
+#[tokio::test]
+async fn undo_reaches_the_server_after_a_lost_answer() {
+    for got_there in [true, false] {
+        for alone in [true, false] {
+            let ways = Ways {
+                gone_after: Some("UID MOVE"),
+                ..Default::default()
+            };
+            let mut world = World::new(1..=2, ways).await;
+            if alone {
+                // Without a UID here each goes by itself.
+                let unknown = world.core.db.write(|conn| {
+                    conn.execute("UPDATE messages SET uid = NULL", [])?;
+                    Ok(())
+                });
+                unknown.await.unwrap();
+            }
+            let archived = world.perform(ActionKind::Archive, 1..=2).await;
+            assert!(world.turn().await.is_err());
+            let before = world.server.mailbox("Archive").len();
+            assert_eq!(before, if alone { 1 } else { 2 });
+            if !got_there {
+                world.server.change(|mailboxes| {
+                    mailboxes.get_mut("Archive").unwrap().1.clear();
+                    mailboxes.get_mut("INBOX").unwrap().1 =
+                        vec![stored(1, &name(1), &[]), stored(2, &name(2), &[])];
+                });
+            }
+            assert!(world.core.undo_actions(archived).await.unwrap());
+            world.session = world.server.connect().await;
+            world.try_again().await;
+            world.run().await;
+
+            let mut inbox = world.mail_in("INBOX");
+            inbox.sort_unstable();
+            assert_eq!(inbox, [1, 2], "{got_there} {alone}");
+            assert!(world.mail_in("Archive").is_empty());
+            for (_, (folder, _)) in world.here().await {
+                assert_eq!(folder, INBOX);
+            }
+            let outcomes = world.outcomes().await;
+            assert!(
+                outcomes.iter().all(|(_, state, _)| state != "failed"),
+                "{outcomes:?}"
+            );
+        }
+    }
+}
