@@ -1051,6 +1051,12 @@ impl WindowInner {
                 mouse_input_state,
                 &event,
             );
+        } else if matches!(event, MouseEvent::Moved { .. }) {
+            mouse_input_state = crate::input::resolve_delayed_event_on_move(
+                &window_adapter,
+                mouse_input_state,
+                &event,
+            );
         }
 
         let parent_adapter = self.parent_window_adapter().unwrap_or_else(|| window_adapter.clone());

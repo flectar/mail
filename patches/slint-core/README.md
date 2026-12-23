@@ -41,6 +41,14 @@ system's at startup. On Windows and Android it sets it again whenever a window
 gains focus. A choice the application made for itself, as Flectar Mail's No
 animations does, lasted only until then.
 
+Slint 1.19 leaves a list's rows few of the swipes across them. The list takes a
+drag over once it has gone 8 pixels up or down, even when it went much further
+sideways. What holds a press back, such as pull to refresh around the list,
+does so for 100 ms, and a flick that is over before then reaches the row as a
+click. A quick swipe across a message opened it instead, and so did a quick
+scroll that started at the top of the list. An open issue upstream has the same
+cause ([Slint #6781](https://github.com/slint-ui/slint/issues/6781)).
+
 ## Sources and adaptation
 
 `crates/i-slint-core` is the published 1.19.1 archive, revision
@@ -102,13 +110,22 @@ scrolling follow it. The backend still records what the system reports, and
 `None` follows that again, as an application's own setting and
 `gtk_settings_reset_property()` work in GTK.
 
-`0009-cross-axis-swipe-yield.patch` makes single-axis `Flickable` and
-`SwipeGestureHandler` items require their handled axis to dominate and yield
-immediately via `ForwardAndIgnore` on cross-axis drags, flushing the delayed
-press to children in `process_mouse_input()` without waiting for
-`FORWARD_DELAY`. This lets horizontal row swipes inside a vertically scrollable
-list (and under `PullToRefresh`) engage reliably even on fast diagonal thumb
-gestures.
+`0009-swipes-in-lists.patch` gives a `SwipeGestureHandler` the drags that go its
+way, inside a `Flickable` and around one. A `Flickable` still takes over a drag
+that goes mostly along an axis it can pan. One that goes mostly across that axis
+is offered to the swipe handlers and `Flickable`s further in first, and the
+`Flickable` scrolls when none of them takes it, so a drag that starts sideways
+scrolls a plain list as before. A swipe has to go at least as far along its own
+axis as across it, where 1.19 asks for half as far. A swipe handler or
+`Flickable` further in that would take a drag gets the press as soon as it
+would, and not only after the 100 ms a press is held back, which a quick drag
+doesn't last. That press keeps its time, from which an inner `Flickable` tells
+how fast a flick is. Everything else gets the press when it did before. A
+`Flickable` that loses its drag, to one further out or to the system, stays
+where it is instead of flinging. A second finger that lands ends a swipe as a
+cancelled touch does. Slint's own cases pass as with 1.19, apart from
+`input/swipegesturehandler`, which expects an inner handler to miss the moves of
+those 100 ms.
 
 `Cargo.toml.orig` is kept unchanged for provenance. The standalone lockfile is
 omitted, and the application lockfiles resolve the patched crate.
@@ -127,8 +144,9 @@ that their lockfiles resolve it locally for Slint 1.19.1.
 When a Slint release keeps flings with reduced motion, scrolls a `Flickable` for
 a drag near its edge, reports a reliable layer texture limit, places the
 Android text menu of read-only text, shows an image the application draws at
-the size it takes and lets the application choose its own motion preference,
-remove the vendored crate, this directory,
-the three manifest patches, the root workspace exclusion, the `.gitattributes`
-entry, the verifier, its CI step, and its paragraph in `THIRD_PARTY_NOTICES.md`.
+the size it takes, lets the application choose its own motion preference and
+gives a list's rows the swipes across them, remove the vendored crate, this
+directory, the three manifest patches, the root workspace exclusion, the
+`.gitattributes` entry, the verifier, its CI step, and its paragraph in
+`THIRD_PARTY_NOTICES.md`.
 Then update the three lockfiles and `packaging/flatpak/cargo-sources.json`.

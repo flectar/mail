@@ -14,7 +14,9 @@ use crate::input::{
 use crate::item_rendering::CachedRenderingData;
 use crate::items::{ItemTreeVTable, MouseCursorInner};
 use crate::layout::{LayoutInfo, Orientation};
-use crate::lengths::{LogicalLength, LogicalPoint, LogicalRect, LogicalSize, PointLengths};
+use crate::lengths::{
+    LogicalLength, LogicalPoint, LogicalRect, LogicalSize, LogicalVector, PointLengths,
+};
 use crate::once_box::OnceBox;
 use crate::properties::PropertyTracker;
 #[cfg(feature = "rtti")]
@@ -822,6 +824,8 @@ pub struct SwipeGestureHandler {
 
     // true when the cursor is pressed down and we haven't cancelled yet for another reason
     pressed: Cell<bool>,
+    // the finger that pressed, as any other one ends the swipe
+    pressed_finger_id: Cell<i32>,
     // capture_events: Cell<bool>,
     /// FIXME: remove this
     pub cached_rendering_data: CachedRenderingData,
@@ -857,12 +861,22 @@ impl Item for SwipeGestureHandler {
         }
 
         match event {
-            MouseEvent::Pressed { position, button: PointerEventButton::Left, .. } => {
+            MouseEvent::Pressed {
+                position,
+                button: PointerEventButton::Left,
+                touch_finger_id,
+                ..
+            } => {
+                if self.pressed.get() && *touch_finger_id != self.pressed_finger_id.get() {
+                    self.cancel();
+                    return InputEventFilterResult::ForwardAndIgnore;
+                }
                 Self::FIELD_OFFSETS
                     .pressed_position()
                     .apply_pin(self)
                     .set(crate::lengths::logical_position_to_api(*position));
                 self.pressed.set(true);
+                self.pressed_finger_id.set(*touch_finger_id);
                 InputEventFilterResult::DelayForwarding(
                     super::flickable::FORWARD_DELAY.as_millis() as _
                 )
@@ -871,8 +885,11 @@ impl Item for SwipeGestureHandler {
                 self.cancel();
                 InputEventFilterResult::ForwardAndIgnore
             }
-            MouseEvent::Released { button: PointerEventButton::Left, .. } => {
-                if self.swiping() {
+            MouseEvent::Released { button: PointerEventButton::Left, touch_finger_id, .. } => {
+                if *touch_finger_id != self.pressed_finger_id.get() {
+                    self.cancel();
+                    InputEventFilterResult::ForwardEvent
+                } else if self.swiping() {
                     InputEventFilterResult::Intercept
                 } else {
                     self.pressed.set(false);
@@ -884,13 +901,8 @@ impl Item for SwipeGestureHandler {
                     InputEventFilterResult::Intercept
                 } else if !self.pressed.get() {
                     InputEventFilterResult::ForwardEvent
-                } else if self.is_unhandled_direction(position) {
-                    self.pressed.set(false);
-                    InputEventFilterResult::ForwardAndIgnore
-                } else if self.is_over_threshold(position) {
-                    InputEventFilterResult::Intercept
                 } else {
-                    InputEventFilterResult::ForwardAndInterceptGrab
+                    self.filter_drag(self.distance_to(position))
                 }
             }
             MouseEvent::Wheel { .. } => InputEventFilterResult::ForwardAndIgnore,
@@ -940,7 +952,7 @@ impl Item for SwipeGestureHandler {
                 }
                 self.current_position.set(crate::lengths::logical_position_to_api(*position));
                 let mut swiping = self.swiping();
-                if !swiping && self.is_over_threshold(position) {
+                if !swiping && self.is_over_threshold(self.distance_to(position)) {
                     Self::FIELD_OFFSETS.swiping().apply_pin(self).set(true);
                     swiping = true;
                 }
@@ -1023,26 +1035,28 @@ impl SwipeGestureHandler {
         }
     }
 
-    fn is_over_threshold(self: Pin<&Self>, position: &LogicalPoint) -> bool {
-        let pressed_pos = self.pressed_position();
-        let dx = position.x - pressed_pos.x as Coord;
-        let dy = position.y - pressed_pos.y as Coord;
-        let threshold = super::flickable::DISTANCE_THRESHOLD.get();
-        (self.handle_swipe_down() && dy > threshold && dy > dx.abs() / 2 as Coord)
-            || (self.handle_swipe_up() && dy < -threshold && dy < -dx.abs() / 2 as Coord)
-            || (self.handle_swipe_left() && dx < -threshold && dx < -dy.abs() / 2 as Coord)
-            || (self.handle_swipe_right() && dx > threshold && dx > dy.abs() / 2 as Coord)
+    fn distance_to(self: Pin<&Self>, position: &LogicalPoint) -> LogicalVector {
+        *position - crate::lengths::logical_point_from_api(self.pressed_position())
     }
 
-    fn is_unhandled_direction(self: Pin<&Self>, position: &LogicalPoint) -> bool {
-        let pressed_pos = self.pressed_position();
-        let dx = position.x - pressed_pos.x as Coord;
-        let dy = position.y - pressed_pos.y as Coord;
+    /// What this does with a drag by `delta`.
+    pub(crate) fn filter_drag(self: Pin<&Self>, delta: LogicalVector) -> InputEventFilterResult {
+        if !self.enabled() {
+            InputEventFilterResult::ForwardAndIgnore
+        } else if self.is_over_threshold(delta) {
+            InputEventFilterResult::Intercept
+        } else {
+            InputEventFilterResult::ForwardAndInterceptGrab
+        }
+    }
+
+    fn is_over_threshold(self: Pin<&Self>, delta: LogicalVector) -> bool {
+        let (dx, dy) = (delta.x, delta.y);
         let threshold = super::flickable::DISTANCE_THRESHOLD.get();
-        (dy > threshold && dy > dx.abs() && !self.handle_swipe_down())
-            || (dy < -threshold && -dy > dx.abs() && !self.handle_swipe_up())
-            || (dx < -threshold && -dx > dy.abs() && !self.handle_swipe_left())
-            || (dx > threshold && dx > dy.abs() && !self.handle_swipe_right())
+        (self.handle_swipe_down() && dy > threshold && dy >= dx.abs())
+            || (self.handle_swipe_up() && dy < -threshold && dy <= -dx.abs())
+            || (self.handle_swipe_left() && dx < -threshold && dx <= -dy.abs())
+            || (self.handle_swipe_right() && dx > threshold && dx >= dy.abs())
     }
 }
 

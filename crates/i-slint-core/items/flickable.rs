@@ -382,6 +382,20 @@ impl Flickable {
         }
     }
 
+    /// What this would do with a drag by `delta` that began with `press`.
+    pub(crate) fn filter_drag(
+        self: Pin<&Self>,
+        press: &MouseEvent,
+        delta: LogicalVector,
+        self_rc: &ItemRc,
+    ) -> InputEventFilterResult {
+        if self.accepts_pan_event(press) {
+            self.data.filter_drag(delta, self, self_rc)
+        } else {
+            InputEventFilterResult::ForwardAndIgnore
+        }
+    }
+
     fn choose_min_move(
         current_view_start: Coord, // cx or cy
         view_len: Coord,           // w or h
@@ -1312,30 +1326,16 @@ impl FlickableData {
                 }
             }
             MouseEvent::Moved { position, .. } => {
-                if inner.capture_events.is_none()
-                    && let Some((_, pressed_mouse_position)) = inner.pressed_mouse_state
-                {
-                    let mouse_delta = *position - pressed_mouse_position;
-                    if self.is_cross_axis_gesture(mouse_delta, flick, flick_rc) {
-                        inner.pressed_mouse_state = None;
-                        return InputEventFilterResult::ForwardAndIgnore;
-                    }
+                if inner.capture_events.is_some() {
+                    return InputEventFilterResult::Intercept;
                 }
-                let do_intercept = inner.capture_events.is_some()
-                    || inner.pressed_mouse_state.is_some_and(
-                        |(pressed_time, pressed_mouse_position)| {
-                            let mouse_delta = *position - pressed_mouse_position;
-
-                            crate::animations::current_tick() - pressed_time <= DURATION_THRESHOLD
-                                && self.should_capture_mouse_direction(mouse_delta, flick, flick_rc)
-                        },
-                    );
-                if do_intercept {
-                    InputEventFilterResult::Intercept
-                } else if inner.pressed_mouse_state.is_some() {
+                let Some((pressed_time, pressed_mouse_position)) = inner.pressed_mouse_state else {
+                    return InputEventFilterResult::ForwardEvent;
+                };
+                if crate::animations::current_tick() - pressed_time > DURATION_THRESHOLD {
                     InputEventFilterResult::ForwardAndInterceptGrab
                 } else {
-                    InputEventFilterResult::ForwardEvent
+                    self.filter_drag(*position - pressed_mouse_position, flick, flick_rc)
                 }
             }
             MouseEvent::Wheel { position, delta_x, delta_y, phase } => {
@@ -1420,41 +1420,37 @@ impl FlickableData {
         let content_height = flick.content_height();
         let zero = LogicalLength::zero();
 
-        let can_pan_x = content_width > flickable_width || flick.content_x() != zero;
-        let can_pan_y = content_height > flickable_height || flick.content_y() != zero;
-        let dx = abs(mouse_delta.x_length());
-        let dy = abs(mouse_delta.y_length());
-
-        // When panning is only possible along one axis (such as a vertical list),
-        // require movement along that axis to dominate so diagonal horizontal
-        // swipes reach child SwipeGestureHandlers instead of jittering the list.
-        let should_capture_x = can_pan_x && dx > DISTANCE_THRESHOLD && (can_pan_y || dx > dy);
-        let should_capture_y = can_pan_y && dy > DISTANCE_THRESHOLD && (can_pan_x || dy > dx);
+        // We should capture the mouse movement, if the flickable can move in this
+        // axis, and the mouse has moved more than the threshold in this axis.
+        let should_capture_x = (content_width > flickable_width || flick.content_x() != zero)
+            && abs(mouse_delta.x_length()) > DISTANCE_THRESHOLD;
+        let should_capture_y = (content_height > flickable_height || flick.content_y() != zero)
+            && abs(mouse_delta.y_length()) > DISTANCE_THRESHOLD;
         should_capture_x || should_capture_y
     }
 
-    /// Whether the gesture clearly moves along an axis this flickable cannot pan,
-    /// so delayed forwarding should yield immediately to child gesture handlers.
-    fn is_cross_axis_gesture(
+    /// What the flickable does with a drag that has moved the mouse by `mouse_delta`.
+    /// It leaves one that goes further across the axis it can pan than along it
+    /// to the items further in, if they take it.
+    fn filter_drag(
         &self,
         mouse_delta: LogicalVector,
         flick: Pin<&Flickable>,
         flick_rc: &ItemRc,
-    ) -> bool {
-        let flickable_geometry = Flickable::geometry_without_virtual_keyboard(flick_rc);
-        let flickable_width = flickable_geometry.width_length();
-        let flickable_height = flickable_geometry.height_length();
-        let content_width = flick.content_width();
-        let content_height = flick.content_height();
-        let zero = LogicalLength::zero();
-
-        let can_pan_x = content_width > flickable_width || flick.content_x() != zero;
-        let can_pan_y = content_height > flickable_height || flick.content_y() != zero;
-        let dx = abs(mouse_delta.x_length());
-        let dy = abs(mouse_delta.y_length());
-
-        (!can_pan_x && dx > DISTANCE_THRESHOLD && dx > dy)
-            || (!can_pan_y && dy > DISTANCE_THRESHOLD && dy > dx)
+    ) -> InputEventFilterResult {
+        if !self.should_capture_mouse_direction(mouse_delta, flick, flick_rc) {
+            return InputEventFilterResult::ForwardAndInterceptGrab;
+        }
+        let along_x = LogicalVector::new(mouse_delta.x, 0 as Coord);
+        let along_y = LogicalVector::new(0 as Coord, mouse_delta.y);
+        let (dx, dy) = (abs(mouse_delta.x_length()), abs(mouse_delta.y_length()));
+        if dx >= dy && self.should_capture_mouse_direction(along_x, flick, flick_rc)
+            || dy >= dx && self.should_capture_mouse_direction(along_y, flick, flick_rc)
+        {
+            InputEventFilterResult::Intercept
+        } else {
+            InputEventFilterResult::InterceptUnlessChildDoes
+        }
     }
 
     /// Whether the flickable has any content to pan in either direction, regardless of mouse movement.
@@ -1490,7 +1486,7 @@ impl FlickableData {
             MouseEvent::Exit | MouseEvent::Released { .. } => {
                 inner.pressed_mouse_state = None;
                 if let Some(c) = inner.capture_events {
-                    if c == CaptureEvents::MouseMove {
+                    if c == CaptureEvents::MouseMove && !matches!(event, MouseEvent::Exit) {
                         let release_time = match event {
                             MouseEvent::Released { event_time: Some(time), .. } => *time,
                             _ => crate::animations::current_tick(),
@@ -1498,7 +1494,8 @@ impl FlickableData {
                         inner.animate(flick, flick_rc, release_time);
                         inner.capture_events = None;
                         InputEventResult::EventAccepted
-                    } else if c == CaptureEvents::MouseStart {
+                    } else if matches!(c, CaptureEvents::MouseStart | CaptureEvents::MouseMove) {
+                        // A drag that another item or the system took over doesn't fling
                         inner.capture_events = None;
                         inner.move_within_limits_if_outside(flick, flick_rc);
                         InputEventResult::EventAccepted
