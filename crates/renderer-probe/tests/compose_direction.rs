@@ -37,6 +37,7 @@ fn alignment_does_not_override_paragraph_direction() {
 
 // Compile the composer's actual layout and cursor mapping without a Slint window.
 #[path = "../../../src/rich_compose/paragraph.rs"]
+#[allow(dead_code)]
 mod paragraph;
 #[path = "../../../src/compose_editor/paragraphs.rs"]
 mod paragraphs;

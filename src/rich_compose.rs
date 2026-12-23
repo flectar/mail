@@ -1051,6 +1051,7 @@ impl RichComposeDocument {
 
         if effective_text.as_ref() != self.text {
             let (start, old_end, new_end) = text_change_ranges(&self.text, &effective_text, cursor);
+            let replaced = start..old_end;
             let inserted_len = new_end - start;
             let inserted = ComposeStyleRun {
                 range: 0..inserted_len,
@@ -1117,7 +1118,7 @@ impl RichComposeDocument {
                 (start, new_end) = (offsets[2], offsets[3]);
             }
             self.auto_link_urls();
-            self.normalize_paragraphs(start..new_end, Some(&before));
+            self.normalize_paragraphs(start..new_end, Some((&before, replaced)));
             self.bump_revision();
             let selection = self.update_selection_internal(anchor, cursor, false);
             self.commit_edit_with_key(before, key_text);
@@ -1245,7 +1246,7 @@ impl RichComposeDocument {
         self.styles = styles;
         self.text = text;
         self.auto_link_urls();
-        self.normalize_paragraphs(start..start + value.len(), Some(&before));
+        self.normalize_paragraphs(start..start + value.len(), Some((&before, start..end)));
         self.bump_revision();
         let caret = start.saturating_add(value.len());
         let selection = self.update_selection(to_i32(caret), to_i32(caret));
@@ -1320,7 +1321,9 @@ impl RichComposeDocument {
         self.styles = styles;
         self.text = text;
         self.auto_link_urls();
-        self.normalize_paragraphs(range.start..end, Some(&before));
+        // Every paragraph of a revision is one the message had, unless none are left.
+        let replaced = (range.start == end).then(|| (&before, range.clone()));
+        self.normalize_paragraphs(range.start..end, replaced);
         self.bump_revision();
         let anchor = if select { range.start } else { end };
         let selection = self.update_selection(to_i32(anchor), to_i32(end));
@@ -1752,7 +1755,10 @@ impl RichComposeDocument {
         self.styles = styles;
         self.text = replaced;
         self.auto_link_urls();
-        self.normalize_paragraphs(range.start..range.start + text.len(), Some(&before));
+        self.normalize_paragraphs(
+            range.start..range.start + text.len(),
+            Some((&before, range.clone())),
+        );
         // A final empty paragraph has no style run. In the middle of the
         // document, the following text already owns that paragraph.
         if range.end == before.text.len() && empty_paragraph.is_some() {
@@ -2007,14 +2013,7 @@ impl RichComposeDocument {
     /// The separator belongs to the paragraph before it. At EOF the last
     /// paragraph can have no runs at all, even after moving the caret away.
     pub(crate) fn paragraph_style(&self, byte: usize) -> ParagraphStyle {
-        if byte == self.text.len() {
-            return self
-                .empty_paragraph
-                .or_else(|| self.styles.last().map(|run| run.style.paragraph))
-                .unwrap_or_default();
-        }
-        self.style_at(byte)
-            .map_or_else(ParagraphStyle::default, |style| style.paragraph)
+        paragraph_style_at(&self.text, &self.styles, self.empty_paragraph, byte)
     }
 
     /// The line that starts at `line_start`, without its line end.
@@ -2460,21 +2459,49 @@ impl RichComposeDocument {
         self.commit_style_edit(first, before);
     }
 
-    /// Reconcile just the paragraphs touched by a text edit. The first content
-    /// run wins on a join. Even an empty first paragraph has a separator whose
-    /// style we can recover from before the deletion.
-    fn normalize_paragraphs(&mut self, range: Range<usize>, before: Option<&Snapshot>) {
+    /// Reconcile just the paragraphs touched by a text edit. When a deletion
+    /// joins two, the first keeps its settings. An empty first paragraph goes
+    /// with its line end instead, and the text below it keeps its own.
+    /// Inserted text brings its settings, but the text after it keeps those it
+    /// had. An empty line that it fills or ends lends it its settings.
+    ///
+    /// `before` is the document before the edit, with the range that the text
+    /// in `range` replaced.
+    fn normalize_paragraphs(
+        &mut self,
+        range: Range<usize>,
+        before: Option<(&Snapshot, Range<usize>)>,
+    ) {
         let start = paragraph::start(&self.text, range.start);
-        let deleted = before
-            .filter(|_| range.is_empty())
-            .and_then(|old| style_at_runs(&old.styles, range.start))
-            .map(|style| style.paragraph);
-        if range.end == self.text.len() {
-            self.empty_paragraph = deleted.filter(|_| start == self.text.len());
+        let whole_line = start == range.start;
+        let mut deletion = None;
+        let mut insertion = None;
+        if let Some((old, replaced)) = before {
+            let style = |at| paragraph_style_at(&old.text, &old.styles, old.empty_paragraph, at);
+            let first = style(replaced.start);
+            // The settings of the text after the edit, if its line has any.
+            let kept = if whole_line {
+                style(replaced.end)
+            } else {
+                first
+            };
+            if !range.is_empty() {
+                let more = old.text[replaced.end..].starts_with(|c| !paragraph::is_break(c));
+                // A line with nothing in it yet lends its settings to what goes in.
+                let lends = whole_line && !more && replaced.is_empty();
+                insertion = Some((first, more.then_some(kept), lends));
+            } else if replaced.start < old.text.len() {
+                let joins = old.text[replaced.start..].starts_with(paragraph::is_break);
+                deletion = Some((if joins { kept } else { first }, joins));
+            }
         }
-        let joined = deleted.filter(|_| {
-            before.is_some_and(|old| old.text[range.start..].starts_with(paragraph::is_break))
-        });
+        let starts_line = self.text[range.start..].starts_with(paragraph::is_break);
+        if range.end == self.text.len() {
+            self.empty_paragraph = deletion
+                .filter(|_| start == self.text.len())
+                .map(|(style, _)| style);
+        }
+        let joined = deletion.filter(|(_, joins)| *joins).map(|(style, _)| style);
         let mut changes = Vec::new();
         for (line, after) in paragraph::lines(&self.text[start..]) {
             let from = start + line.start;
@@ -2482,10 +2509,19 @@ impl RichComposeDocument {
                 break;
             }
             let end = start + after;
-            let paragraph = joined.unwrap_or_else(|| {
-                self.paragraph_content_style(from)
-                    .map_or_else(|| self.paragraph_style(from), |style| style.paragraph)
-            });
+            let own = self
+                .paragraph_content_style(from)
+                .map_or_else(|| self.paragraph_style(from), |style| style.paragraph);
+            let paragraph = match (joined, insertion) {
+                (Some(style), _) => style,
+                (None, Some((_, Some(rest), _))) if start + line.end >= range.end => rest,
+                (None, Some((first, _, lends)))
+                    if (lends && !starts_line) || (whole_line && starts_line && from == start) =>
+                {
+                    own.or(first)
+                }
+                _ => own,
+            };
             let first = self.styles.partition_point(|run| run.range.end <= from);
             let heading = self.paragraph_heading(from);
             if self.styles[first..]
@@ -2993,6 +3029,22 @@ impl RichComposeDocument {
         );
         self.revision = self.revision.wrapping_add(1);
     }
+}
+
+/// The settings of the paragraph at `byte`. No run holds those of an empty last paragraph: it
+/// has its own in `empty`, or else goes on with those of the paragraph above it.
+fn paragraph_style_at(
+    text: &str,
+    runs: &[ComposeStyleRun],
+    empty: Option<ParagraphStyle>,
+    byte: usize,
+) -> ParagraphStyle {
+    if byte == text.len() {
+        return empty
+            .or_else(|| runs.last().map(|run| run.style.paragraph))
+            .unwrap_or_default();
+    }
+    style_at_runs(runs, byte).map_or_else(ParagraphStyle::default, |style| style.paragraph)
 }
 
 fn style_at_runs(runs: &[ComposeStyleRun], byte: usize) -> Option<&CharacterStyle> {
@@ -7266,18 +7318,129 @@ mod tests {
     }
 
     #[test]
-    fn joining_an_empty_paragraph_preserves_its_own_direction() {
-        let mut document = RichComposeDocument::default();
-        document.load("\nAda", 0, 0);
-        document.format("direction:rtl", "\nAda", 0, 0);
-        let first = document.paragraph_style(0);
-        document.update_selection(1, 1);
-        document.synchronize_key_edit("Ada", 0, 0, "");
-        assert_paragraphs(&document, &[first]);
-        document.history("undo").unwrap();
-        assert_paragraphs(&document, &[first, ParagraphStyle::default()]);
-        document.history("redo").unwrap();
-        assert_paragraphs(&document, &[first]);
+    fn what_is_pasted_at_the_start_of_a_line_leaves_the_line_as_it_was() {
+        let rtl = ParagraphStyle {
+            direction: ParagraphDirection::Rtl,
+            align: Alignment::Center,
+        };
+        let ltr = ParagraphStyle {
+            direction: ParagraphDirection::Ltr,
+            ..ParagraphStyle::default()
+        };
+        let plain = ParagraphStyle::default();
+        let mixed = ParagraphStyle {
+            direction: ParagraphDirection::Ltr,
+            ..rtl
+        };
+        let pasted = |text: &str, at: i32, html: &str| {
+            let mut document = RichComposeDocument::default();
+            document.load(text, 0, 0);
+            document.format("direction:rtl", text, 0, 0);
+            document.format("align:center", text, 0, 0);
+            document.update_selection(at, at);
+            document.paste_html(html, PastedLayout::Merge).unwrap();
+            document
+        };
+        let one = "<span>Hi,</span>";
+        let ltr_one = "<div dir=ltr>Hi,</div>";
+        let two = "<div dir=ltr>One</div><div>Two</div>";
+        for (text, at, html, expected, styles) in [
+            ("Ada שלום", 0, one, "Hi,Ada שלום", vec![rtl]),
+            ("Ada שלום", 0, ltr_one, "Hi,Ada שלום", vec![rtl]),
+            ("Ada שלום", 0, two, "One\nTwoAda שלום", vec![ltr, rtl]),
+            ("Ada שלום", 3, two, "AdaOne\nTwo שלום", vec![rtl, rtl]),
+            // The end of a line has nothing after it to keep.
+            ("Ada", 3, two, "AdaOne\nTwo", vec![rtl, plain]),
+            // An empty line gives its settings to text that names none.
+            ("", 0, one, "Hi,", vec![rtl]),
+            ("", 0, two, "One\nTwo", vec![mixed, rtl]),
+            ("\nBye", 0, one, "Hi,\nBye", vec![rtl, plain]),
+        ] {
+            let mut document = pasted(text, at, html);
+            assert_eq!(document.text(), expected, "{text:?} {html}");
+            assert_paragraphs(&document, &styles);
+            document.history("undo").unwrap();
+            assert_eq!(document.text(), text);
+            assert_eq!(document.paragraph_style(0), rtl);
+            document.history("redo").unwrap();
+            assert_paragraphs(&document, &styles);
+        }
+    }
+
+    #[test]
+    fn a_first_line_keeps_its_settings_when_a_signature_goes_in_below_it() {
+        let chosen = ParagraphStyle {
+            direction: ParagraphDirection::Rtl,
+            align: Alignment::Left,
+        };
+        for text in ["", "Ada", "\n"] {
+            let mut document = RichComposeDocument::default();
+            document.load(text, 0, 0);
+            document.format("direction:rtl", text, 0, 0);
+            document.format("align:left", text, 0, 0);
+            let at = text.trim_end().len();
+            let (_, block) =
+                document.replace_signature(None, at, Some("<div>Pat</div>"), false, true);
+            assert_eq!(document.paragraph_style(0), chosen, "{text:?}");
+            let name = document.text().find("Pat").unwrap();
+            assert_eq!(document.paragraph_style(name), ParagraphStyle::default());
+            document.replace_signature(
+                block.as_deref(),
+                at,
+                Some("<div dir=ltr>Sam</div>"),
+                false,
+                true,
+            );
+            assert_eq!(document.paragraph_style(0), chosen, "{text:?}");
+            // The original goes in as text to edit in the same way.
+            document.replace_unformatted(at..at, "\n\n> Hello", at);
+            assert_eq!(document.paragraph_style(0), chosen, "{text:?}");
+        }
+    }
+
+    #[test]
+    fn deleting_an_empty_paragraph_leaves_the_one_below_as_it_was() {
+        let rtl = ParagraphStyle {
+            direction: ParagraphDirection::Rtl,
+            ..ParagraphStyle::default()
+        };
+        let centered = ParagraphStyle {
+            align: Alignment::Center,
+            ..ParagraphStyle::default()
+        };
+        let plain = ParagraphStyle::default();
+        // The line above, the empty one and the one below it, with or without text.
+        for (below, above) in [(centered, plain), (plain, rtl), (rtl, centered)] {
+            for title in ["Title", "", "\n"] {
+                let text = format!("Ada\n\n{title}");
+                let (empty, last) = (4, 5);
+                // Backspace at the start of the line below, and Delete in the empty one.
+                for (backward, caret) in [(true, last), (false, empty)] {
+                    let mut document = RichComposeDocument::default();
+                    document.load(&text, 0, 0);
+                    for (at, style) in [(empty, above), (last, below)] {
+                        let direction = format!("direction:{}", style.direction.name());
+                        document.format(&direction, &text, at, at);
+                        document.format(&format!("align:{}", style.align.name()), &text, at, at);
+                    }
+                    let mut expected = vec![plain, above, below];
+                    if title == "\n" {
+                        expected.push(document.paragraph_style(6));
+                    }
+                    assert_paragraphs(&document, &expected);
+                    document.update_selection(caret, caret);
+                    document.delete_beside_caret(backward);
+                    assert_eq!(document.text(), format!("Ada\n{title}"));
+                    let mut joined = expected.clone();
+                    joined.remove(1);
+                    assert_paragraphs(&document, &joined);
+                    document.history("undo").unwrap();
+                    assert_paragraphs(&document, &expected);
+                    document.history("redo").unwrap();
+                    assert_paragraphs(&document, &joined);
+                }
+            }
+        }
     }
 
     #[test]

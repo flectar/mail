@@ -68,6 +68,22 @@ pub(crate) struct ParagraphStyle {
     pub(crate) align: Alignment,
 }
 
+impl ParagraphStyle {
+    /// These settings, with those of `other` where they are automatic.
+    pub(super) fn or(self, other: Self) -> Self {
+        Self {
+            direction: match self.direction {
+                ParagraphDirection::Auto => other.direction,
+                chosen => chosen,
+            },
+            align: match self.align {
+                Alignment::Auto => other.align,
+                chosen => chosen,
+            },
+        }
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum HtmlPurpose {
     Editable,
