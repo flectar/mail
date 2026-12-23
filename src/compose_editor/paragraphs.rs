@@ -311,16 +311,28 @@ pub(super) fn caret(buffer: &Buffer, cursor: Cursor) -> Option<(f32, f32, f32)> 
                 _ => 0.0,
             }));
         }
+        // Several glyphs can draw one letter, as Hindi and Thai vowels do
+        // beside their consonant. The caret goes on the outside of them all.
         let before = cursor.affinity == Affinity::Before;
-        if let Some(glyph) = run.glyphs.iter().find(|g| {
-            if before {
-                g.end == cursor.index
-            } else {
-                g.start == cursor.index
-            }
-        }) {
-            let right = before != glyph.level.is_rtl();
-            return Some(position(if right { glyph.x + glyph.w } else { glyph.x }));
+        let edge = run
+            .glyphs
+            .iter()
+            .filter(|g| {
+                if before {
+                    g.end == cursor.index
+                } else {
+                    g.start == cursor.index
+                }
+            })
+            .map(|g| {
+                let right = before != g.level.is_rtl();
+                (right, if right { g.x + g.w } else { g.x })
+            })
+            .reduce(|(right, x), (_, other)| {
+                (right, if right { x.max(other) } else { x.min(other) })
+            });
+        if let Some((_, x)) = edge {
+            return Some(position(x));
         }
         if fallback.is_none() {
             fallback = run.cursor_position(&cursor).map(position);
@@ -687,6 +699,40 @@ mod tests {
             ..ParagraphStyle::default()
         });
         editor.with_buffer(|buffer| assert!(!buffer.layout_runs().last().unwrap().rtl));
+    }
+
+    #[test]
+    fn the_caret_stays_outside_a_letter_drawn_with_several_glyphs() {
+        // Hindi draws this vowel before its consonant. Without a font for
+        // them both are boxes, which are two glyphs for one letter as well.
+        let letter = "हि";
+        for (text, rtl) in [
+            (format!("a{letter}b"), false),
+            (format!("م {letter}"), false),
+            (format!("a\u{202e}{letter}\u{202c}b"), true),
+        ] {
+            let (_, editor, _) = layout(&text, 320., |_| ParagraphStyle::default());
+            let start = text.find(letter).unwrap();
+            let end = start + letter.len();
+            editor.with_buffer(|buffer| {
+                let run = buffer.layout_runs().next().unwrap();
+                let glyphs = run.glyphs.iter().filter(|g| g.start == start && g.w > 0.0);
+                let boxes: Vec<_> = glyphs.map(|g| (g.x, g.x + g.w)).collect();
+                assert_eq!(boxes.len(), 2, "{text:?}");
+                let left = boxes[0].0.min(boxes[1].0);
+                let right = boxes[0].1.max(boxes[1].1);
+                let at = |index, affinity| {
+                    let cursor = Cursor::new_with_affinity(0, index, affinity);
+                    caret(buffer, cursor).unwrap().0
+                };
+                let (first, last) = if rtl { (right, left) } else { (left, right) };
+                assert!(
+                    (at(start, Affinity::After) - first).abs() < 0.01,
+                    "{text:?}"
+                );
+                assert!((at(end, Affinity::Before) - last).abs() < 0.01, "{text:?}");
+            });
+        }
     }
 
     #[test]
