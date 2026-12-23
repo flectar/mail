@@ -2,6 +2,7 @@
 // AppKit's own on a Mac (docs/design-system.md, Looks). Controls and views
 // read them from ui/design-system.slint.
 import { Apple } from "apple.slint";
+import { SystemMenus } from "system-menu.slint";
 
 // One geometry contract for every workspace, in a Mac's measures: controls
 // 24 px tall with 6 px corners, 13 px text and a 52 px toolbar. A phone's
@@ -21,7 +22,7 @@ export global LayoutMetrics {
     out property <length> touch-target: 44px;
     // A toolbar's button is a size larger than a control, with a larger
     // glyph, as a Mac's toolbar has them.
-    out property <length> desktop-icon-button-size: 28px;
+    out property <length> desktop-icon-button-size: Platform.os == OperatingSystemType.ios ? medium-control-height : 28px;
     out property <length> icon-size: 16px;
     out property <length> small-icon-size: 14px;
     out property <length> desktop-toolbar-icon-size: 18px;
@@ -41,10 +42,11 @@ export global LayoutMetrics {
     out property <length> compact-inset: 16px;
     // AppKit's regular control is 24 px tall and its large one 28. A dense
     // row's control is a regular one too: an icon button needs that much
-    // around a 16 px glyph.
-    out property <length> small-control-height: 24px;
-    out property <length> medium-control-height: 24px;
-    out property <length> control-height: 28px;
+    // around a 16 px glyph. A finger needs more than that, 28 px at the very
+    // least and 44 px where there is room.
+    out property <length> small-control-height: Platform.os == OperatingSystemType.ios ? 32px : 24px;
+    out property <length> medium-control-height: Platform.os == OperatingSystemType.ios ? 36px : 24px;
+    out property <length> control-height: Platform.os == OperatingSystemType.ios ? 44px : 28px;
     // Settings' Corners belongs to the default look. This look's corners are
     // fixed: 6 px for a control, 10 px for what holds controls and for what
     // floats over the window, 4.5 px for a check box. The base is the one
@@ -61,6 +63,32 @@ export global LayoutMetrics {
     out property <length> field-padding: 8px;
     // The focus ring: 3 px, right around the control.
     out property <length> focus-ring-width: 3px;
+}
+
+// The main window's sidebar, which fills the window's edge from its top to its
+// bottom, as a Mac's does. On a Mac the app puts AppKit's own sidebar under
+// what the look draws and says so here (src/look/apple/sidebar.rs), and the
+// look leaves the window clear where the sidebar is. Anywhere else the look
+// paints it.
+export global SidebarMaterial {
+    in property <bool> live;
+    // How far AppKit's sidebar keeps from the window's edges: macOS 26 draws
+    // a panel that floats.
+    in property <length> margin;
+    // The width of a sidebar that is open all the way.
+    out property <length> full-width: LayoutMetrics.sidebar-width;
+    // Where the sidebar starts and how much of the window it takes, which is
+    // nothing while none shows. The slot around the workspaces
+    // (switcher.slint) and the open one's sidebar (sidebar-surface.slint) say
+    // so as they move.
+    in-out property <bool> compact;
+    in-out property <length> start;
+    in-out property <length> pane-width;
+    out property <length> width: root.compact ? 0px : root.pane-width;
+    out property <bool> shown: root.width > 0px;
+    // AppKit's sidebar comes and goes with the look's.
+    callback shown-changed();
+    changed shown => { root.shown-changed(); }
 }
 
 // Apple's system colors for the light and the dark appearance (apple.slint).
@@ -86,23 +114,24 @@ export global AppTheme {
     out property <bool> dark: Apple.dark;
 
     // Both schemes are exposed for message appearance independent of the UI:
-    // a message's paper (textBackgroundColor), its text (labelColor) and its
-    // links (linkColor).
-    out property <color> light-primary: Apple.link-on-light;
-    out property <color> dark-primary: Apple.link-on-dark;
+    // a message's paper (textBackgroundColor, UIKit's systemBackground), its
+    // text (labelColor) and its links (linkColor).
+    out property <color> light-link: Apple.link-on-light;
+    out property <color> dark-link: Apple.link-on-dark;
     out property <color> light-surface: #ffffff;
-    out property <color> dark-surface: #1e1e1e;
+    out property <color> dark-surface: Platform.os == OperatingSystemType.ios ? #000000 : #1e1e1e;
     out property <color> light-text: Apple.label-on-light;
     out property <color> dark-text: Apple.label-on-dark;
 
     // The window is its content, textBackgroundColor, with the sidebar beside
-    // it in windowBackgroundColor. A card is a grouped form's box:
-    // quaternarySystemFill on the content.
+    // it: clear in a pointer layout, where its pane draws what it is on
+    // (sidebar-surface.slint), and that color in a phone's drawer.
+    // A card is a grouped form's box.
     out property <color> page-bg: Apple.content;
     out property <color> surface: Apple.content;
-    out property <color> surface-raised: Apple.quaternary-fill-on-content;
-    out property <color> sidebar-tint: Apple.window;
-    out property <color> sidebar-bg: root.sidebar-tint;
+    out property <color> surface-raised: Apple.card;
+    out property <color> sidebar-tint: Apple.sidebar;
+    out property <color> sidebar-bg: SidebarMaterial.shown ? transparent : root.sidebar-tint;
     // quaternarySystemFill, tertiarySystemFill and secondarySystemFill on the
     // content: what rows and quiet buttons show at rest, under the pointer
     // and pressed in.
@@ -111,29 +140,34 @@ export global AppTheme {
     out property <color> fill-pressed: Apple.secondary-fill-on-content;
     out property <color> control-bg: root.fill-subtle;
     out property <color> muted-control-bg: root.fill-hover;
-    // controlAccentColor: the system's accent, systemBlue where it names
-    // none.
+    // controlAccentColor: the accent chosen in System Settings.
     out property <color> primary: Apple.accent;
     out property <color> primary-hover: Apple.accent-hover;
     out property <color> primary-pressed: Apple.accent-pressed;
     out property <color> accent: root.primary;
     out property <color> accent-hover: root.primary-hover;
     out property <color> accent-pressed: root.primary-pressed;
+    out property <color> accent-text: Apple.accent-text;
+    out property <color> on-accent: Apple.on-accent;
+    out property <color> text-selection: Apple.text-selection;
+    out property <color> on-text-selection: root.title;
+    out property <color> editor-selection <=> root.text-selection;
     out property <color> accent-soft: Apple.accent-soft;
     out property <color> accent-pale: Apple.accent-pale;
     // unemphasizedSelectedContentBackgroundColor: the views put text in its
-    // own colors on the chosen row.
+    // own colors on the chosen row, a file's too.
     out property <color> selected-row: Apple.selection;
+    out property <color> selected-file: Apple.selection;
     // systemGray4 and systemGray3 in the light appearance, a step up each in
     // the dark one.
     out property <color> avatar-bg: dark ? Apple.gray3 : Apple.gray4;
     out property <color> avatar-selected-bg: dark ? Apple.gray2 : Apple.gray3;
     // separatorColor, and half of it. systemGray3 around a control a view
-    // draws, and systemGray4 around a text field.
+    // draws, and separatorColor around a text field.
     out property <color> border: Apple.separator;
     out property <color> border-subtle: Apple.faint-separator;
     out property <color> control-border: Apple.gray3;
-    out property <color> input-border: Apple.gray4;
+    out property <color> input-border: Apple.field-edge;
     // labelColor for what is read, secondaryLabelColor for what goes with it
     // and systemGray for the least of the text, which this app still wants
     // read.
@@ -144,9 +178,11 @@ export global AppTheme {
     out property <color> muted: Apple.secondary-label;
     out property <color> faint: Apple.gray;
     out property <color> disabled-bg: Apple.quaternary-fill-on-content;
-    // A text field: textBackgroundColor in the light appearance, and a wash
-    // over it in the dark one.
-    out property <color> input-bg: dark ? Apple.quaternary-fill-on-content : Apple.content;
+    // A text field: textBackgroundColor in the light appearance, and a shade
+    // darker in the dark one. On an iPhone that is tertiarySystemFill, which
+    // is for input fields
+    // (https://developer.apple.com/documentation/uikit/uicolor/tertiarysystemfill).
+    out property <color> input-bg: Platform.os == OperatingSystemType.ios && dark ? Apple.tertiary-fill : dark ? #171717 : Apple.content;
     out property <color> placeholder: Apple.gray;
     // A push button: no outline, and a flat face, so both ends of each are
     // one color.
@@ -174,67 +210,82 @@ export global AppTheme {
     out property <color> destructive-text: Apple.red-text;
     out property <color> destructive-hover: Apple.red.mix(#ffffff, 0.92);
     out property <color> destructive-pressed: Apple.red.mix(#000000, 0.88);
-    // Behind a sheet or a dialog.
-    out property <color> scrim: #00000040;
+    // A sheet, which a form stands on. UIKit's is its elevated
+    // systemBackground.
+    out property <color> dialog-bg: Platform.os == OperatingSystemType.ios && dark ? Apple.card : dark ? #1b1b1b : #ffffff;
+    // The system darkens a window by a fifth behind a sheet or an alert, and
+    // UIKit a dark one by nearly half.
+    out property <color> scrim: Platform.os == OperatingSystemType.ios && dark ? #0000007a : #00000033;
 }
 
-// A Mac's text styles over the font size reported by the OS: Footnote 10 px,
-// Subheadline 11, Callout 12, Body 13, Title 3 15, Title 2 17, Title 1 22 and
-// Large Title 26 at the 12 px base, each of the app's sizes on the nearest of
-// them. Keeping these values relative means platform accessibility text
-// settings scale the application instead of being bypassed by fixed pixel
-// sizes.
+// The system's text styles, each of the app's sizes on the nearest of them. On a
+// Mac those are Footnote 10 px, Subheadline 11, Callout 12, Body 13, Title 3 15,
+// Title 2 17, Title 1 22 and Large Title 26. An iPhone has the same styles in
+// its own sizes, and Caption 2 for the names in a tab bar
+// (https://developer.apple.com/design/human-interface-guidelines/typography).
+// They are relative to the text size the system reports, which is 12 px on a Mac
+// and 17, its Body, on an iPhone, so Dynamic Type scales them.
 export global TypeScale {
-    out property <relative-font-size> micro: 0.8334rem;
-    out property <relative-font-size> overline: 0.9167rem;
-    out property <relative-font-size> caption: 0.9167rem;
-    out property <relative-font-size> secondary: 1rem;
-    out property <relative-font-size> body: 1.0834rem;
-    out property <relative-font-size> body-large: 1.0834rem;
-    out property <relative-font-size> subtitle: 1.25rem;
-    out property <relative-font-size> heading-small: 1.25rem;
-    out property <relative-font-size> heading: 1.4167rem;
-    out property <relative-font-size> heading-large: 1.4167rem;
-    out property <relative-font-size> title-small: 1.6667rem;
-    out property <relative-font-size> title: 1.8334rem;
-    out property <relative-font-size> title-large: 1.8334rem;
-    out property <relative-font-size> display: 2.1667rem;
-    out property <relative-font-size> display-large: 2.1667rem;
+    private property <bool> phone: Platform.os == OperatingSystemType.ios;
+    private property <relative-font-size> point: 1rem / (root.phone ? 17 : 12);
+    out property <relative-font-size> micro: (root.phone ? 11 : 10) * root.point;
+    out property <relative-font-size> overline: (root.phone ? 13 : 11) * root.point;
+    out property <relative-font-size> caption: (root.phone ? 15 : 11) * root.point;
+    out property <relative-font-size> secondary: (root.phone ? 16 : 12) * root.point;
+    out property <relative-font-size> body: (root.phone ? 17 : 13) * root.point;
+    out property <relative-font-size> body-large: (root.phone ? 17 : 13) * root.point;
+    out property <relative-font-size> subtitle: (root.phone ? 20 : 15) * root.point;
+    out property <relative-font-size> heading-small: (root.phone ? 20 : 15) * root.point;
+    out property <relative-font-size> heading: (root.phone ? 22 : 17) * root.point;
+    out property <relative-font-size> heading-large: (root.phone ? 22 : 17) * root.point;
+    out property <relative-font-size> title-small: (root.phone ? 22 : 20) * root.point;
+    out property <relative-font-size> title: (root.phone ? 28 : 22) * root.point;
+    out property <relative-font-size> title-large: (root.phone ? 28 : 22) * root.point;
+    out property <relative-font-size> display: (root.phone ? 34 : 26) * root.point;
+    out property <relative-font-size> display-large: (root.phone ? 34 : 26) * root.point;
 }
 
 // A sidebar's rows, labels and counts in Mail, Calendar, Contacts, Files and
-// Settings, after AppKit's source list: 30 px rows that touch, outline icons
-// and small group labels in sentence case.
+// Settings, after AppKit's source list on macOS 27: 32 px rows that touch,
+// outline icons and small group labels in sentence case.
 // ui/components/sidebar-row.slint hands the rows' measures on as
 // `SidebarStyle`.
 export global SidebarMetrics {
     // A sidebar's main button and what stands under it keep this far from
     // the pane's edges, as the rows do.
     out property <length> action-inset: LayoutMetrics.sidebar-inset;
-    // In a pointer layout the sidebar is a panel that floats on the
-    // window's ground, this far from its pane's edges, as a Mac's does.
+    // In a pointer layout the sidebar is laid out in a panel, this far from
+    // its pane's edges.
     out property <bool> floating: true;
-    out property <length> panel-margin: 8px;
-    // The panel has the destinations in its head (switcher.slint), which
-    // end 32 px into it. The sidebar starts 26 px in, so that its content
+    out property <length> panel-margin: SidebarMaterial.margin;
+    // The panel has the destinations in its head (switcher.slint), which end
+    // 44 px under the pane's top. The sidebar's content
     // (LayoutMetrics.sidebar-action-top) stands 8 px under them.
-    out property <length> head-room: 26px;
-    out property <length> search-height: LayoutMetrics.control-height;
+    out property <length> head-room: 38px - root.panel-margin;
+    // The window's own ground shows in a sidebar, so no workspace paints one
+    // under its own.
+    out property <bool> see-through: true;
+    // Its search is a large control, as tall as System Settings has it.
+    out property <length> search-height: 30px;
     // Where a row's icon starts, after the gutter that holds a folder's
     // disclosure arrow, and its label after the icon.
     out property <length> icon-left: 22px;
     out property <length> label-offset: 24px;
-    out property <length> row-height: 30px;
+    out property <length> row-height: 32px;
     out property <length> row-gap: 0px;
     // The weight of a row's label while the row isn't the selected one.
     out property <int> label-weight: 400;
-    // The chosen row's label keeps its weight: the row's fill marks it.
-    out property <int> selected-label-weight: 400;
+    // The chosen row's label is semibold.
+    out property <int> selected-label-weight: 600;
+    // The chosen row has no mark that slides.
+    out property <bool> mark-slides: false;
     // Icons are outline drawings in the text color, and in the accent on the
     // selected row. The sidebar icons setting doesn't apply.
     out property <bool> plain-icons: true;
-    // Every icon is in the accent, as a source list tints its glyphs.
-    out property <bool> icons-in-accent: true;
+    // Every icon is in the accent, as a source list tints its glyphs, and in
+    // the text color in a window that isn't in front.
+    out property <bool> icons-tinted: true;
+    out property <color> icon-tint: Apple.in-front ? Apple.accent : Apple.label;
     // A folder's disclosure arrow stands before its icon.
     out property <bool> chevron-at-end: false;
     out property <length> chevron-room: 0px;
@@ -254,6 +305,8 @@ export global SidebarMetrics {
     // A group's action, such as adding an account, ends this far from the
     // row's end, so its glyph ends where the counts do.
     out property <length> group-action-end: 4px;
+    // Every icon is in the accent, as a source list tints its glyphs.
+    out property <bool> icons-in-accent: true;
 }
 
 // The desktop rail that switches workspaces
@@ -271,12 +324,13 @@ export global RailMetrics {
     // The others' icons are in the text color. The current destination's
     // fill is the part's to draw.
     out property <bool> quiet-selection: true;
-    // The rail stands on the window's ground, which the sidebar's panel
-    // floats on beside it.
+    // The rail stands on the window's ground.
     out property <bool> on-page: true;
-    // What a rail on the window stands on.
-    out property <color> ground: AppTheme.page-bg;
-    // Beside a sidebar that floats, the rail ends without a line.
+    // That ground is clear while AppKit's sidebar shows through it. What the
+    // sidebar leaves of the window has the content's color then, drawn in the
+    // slot around the workspaces and on the tab strip.
+    out property <color> ground: SidebarMaterial.live && SidebarMaterial.shown ? transparent : AppTheme.page-bg;
+    // The rail ends without a line.
     out property <bool> divider: false;
     out property <length> padding-top: 8px;
     out property <length> padding-bottom: 10px;
@@ -284,22 +338,27 @@ export global RailMetrics {
     // The destinations are glyphs, and the rail draws a destination's name
     // beside it as its help.
     out property <bool> names-shown: false;
-    // A destination's help starts this far below the top of its row.
-    out property <length> tooltip-offset: 6px;
     // The bar at the bottom of a phone floats over what scrolls under it, a
     // capsule of glass (compact-nav-surface.slint). A view's list runs on
     // under it to the window's edge, and the view's floating button stands
     // at the capsule's end, on its line.
     out property <bool> compact-bar-floats: true;
+    // How far that bar stands into the system's own at the end of the screen.
+    // UIKit's ends 21 px above the screen's end where the home indicator has
+    // 34 px, measured on iOS 27.2, and so does this one with its 16 px below
+    // the capsule.
+    out property <length> compact-bar-sinks: 29px;
     // A pointer layout shows the destinations in the head of the open
     // sidebar's panel, and in a column of their own while no panel
     // shows (switcher.slint). The rail itself is for the phone alone.
     out property <bool> in-switcher: true;
+    // A destination's help starts this far below the top of its row.
+    out property <length> tooltip-offset: 6px;
 }
 
-// The tabs in the title bar (ui/components/workspace-navigation.slint), as a
-// Mac's window has them: round-shouldered, outline icons, the close button
-// under the pointer only and the current tab's title in semibold.
+// The tabs in the title bar (ui/components/workspace-navigation.slint), as the
+// tab bar of a window has them on macOS 27: round-shouldered, outline icons, and
+// the close button under the pointer only.
 export global TabStripMetrics {
     // The tabs stand in the middle of the bar, on the line of the window's
     // buttons: no room above them, and nothing lifts a tab's content.
@@ -322,12 +381,14 @@ export global TabStripMetrics {
     out property <length> label-x: 48px;
     out property <length> label-end: 12px;
     out property <bool> centered: true;
-    // The active tab's label is semibold and the others' regular.
-    out property <bool> bold-active-label: true;
-    // The close button shows on the active tab and under the pointer, as a
-    // round one at the tab's start, as far inside the pill as it is from the
-    // pill's top.
+    // Every label is regular, and the active tab's fades with the window.
+    out property <int> label-weight: 400;
+    out property <bool> bold-active-label: false;
+    out property <color> title-ink: Apple.place;
+    // The close button shows under the pointer alone, as a round one at the
+    // tab's start, as far inside the pill as it is from the pill's top.
     out property <bool> close-always-shown: false;
+    out property <bool> close-on-active: false;
     out property <bool> close-at-start: true;
     out property <length> close-inset: 5px;
     out property <length> close-width: 18px;
@@ -341,13 +402,17 @@ export global TabStripMetrics {
     out property <length> new-tab-height: 28px;
     out property <length> new-tab-corner-inset: LayoutMetrics.corner-radius - root.new-tab-height / 2;
     out property <length> new-tab-gap: 4px;
+    // The sidebar reaches the window's top, with the window's buttons and the
+    // profile switcher in it, and the tabs start beside it.
+    out property <bool> beside-sidebar: true;
+    out property <length> sidebar-end: SidebarMaterial.shown ? SidebarMaterial.start + SidebarMaterial.width : 0px;
     // The profile switcher before the tabs is a capsule of glass, as tall as
     // the tabs' track and the new-tab button.
     out property <length> profile-height: root.new-tab-height;
     // The strip is the window itself: a Mac's bar has no fill and no line of
     // its own, and what is in it floats over the window.
     out property <bool> on-page: true;
-    out property <color> ground: AppTheme.page-bg;
+    out property <color> ground: RailMetrics.ground;
     out property <length> border-width: 0px;
     // The tabs stand in their track (tabs.slint), so the fill under the
     // pointer and the rule between two tabs are the washes that show on it:
@@ -404,10 +469,17 @@ export global MailListMetrics {
     out property <bool> round-chips: false;
     // A row's star on a starred message has the starred mailbox's color.
     out property <bool> accent-star: false;
-    // The chosen row is the accent's, as the selection of the list in front
-    // is on a Mac, and what stands on it is white: its text and marks, the
-    // quieter of them, and a chip's fill.
-    out property <bool> accent-selection: true;
+    // Whether a contact's or a file's row stays filled where its list has the
+    // window to itself, once one comes back from what it opened. UIKit clears it
+    // then (UITableViewController.clearsSelectionOnViewWillAppear). A message's
+    // never stays.
+    out property <bool> opened-row-stays: Platform.os == OperatingSystemType.ios ? false : true;
+    // The chosen row is selectedContentBackgroundColor's, a shade of the
+    // accent, and what stands on it is white: its text and marks, the quieter
+    // of them, and a chip's fill. In a window that isn't in front the row is
+    // gray under its own colors, as any chosen row is and as UIKit has it.
+    out property <bool> accent-selection: Platform.os == OperatingSystemType.ios ? false : Apple.in-front;
+    out property <color> selected-fill: Apple.selected-content;
     out property <color> selected-ink: #ffffff;
     out property <color> selected-soft-ink: #ffffffcc;
     out property <color> selected-chip-fill: #ffffff38;
@@ -425,10 +497,10 @@ export global MailListMetrics {
     out property <bool> round-rows: true;
     // A pointer layout's list has a head over its search (list-head.slint):
     // the folders' button, the list's name and the new email's button in
-    // a row as tall as the reader's toolbar beside it, 52px, and 34px
+    // a row as tall as the reader's toolbar beside it, 52px, and 44px
     // under it for the search and the space below it.
     out property <bool> titled-head: true;
-    out property <length> titled-head-height: 86px;
+    out property <length> titled-head-height: 96px;
 }
 
 // The six colors of people and accounts without a photo, by the tone their
@@ -481,16 +553,33 @@ export global ReaderMetrics {
     // The toolbar's star on a starred message has the starred mailbox's
     // color.
     out property <bool> accent-star: false;
+    // The reader's canvas is the content's own ground, as the list's is:
+    // a message's card has its edge, and the toolbar's glass floats over
+    // the ground it shares with the message.
+    out property <bool> plain-canvas: true;
     // No line under the toolbar: its buttons stand on the message's ground.
     out property <length> toolbar-line-width: 0px;
     // In a pointer layout the toolbar's buttons stand further apart, for
     // the capsules around their groups and the room between those.
     out property <bool> spaced-toolbar: true;
     out property <length> toolbar-spacing: 12px;
-    // The reader's canvas is the content's own ground, as the list's is:
-    // a message's card has its edge, and the toolbar's glass floats over
-    // the ground it shares with the message.
-    out property <bool> plain-canvas: true;
+}
+
+// The toolbar over a pane: the reader's, the calendar's, and those over the
+// lists of Mail, Contacts and Files.
+export global ToolbarMetrics {
+    // No line under it: its buttons stand on the ground of what it is over.
+    out property <length> line-width: 0px;
+    // In a pointer layout its buttons stand in capsules of glass, 4 px
+    // around them and 6 px from one capsule to the next, as Mail has them.
+    out property <bool> capsules: true;
+    out property <length> spacing: 14px;
+    out property <length> reach: 4px;
+    // A list's search field is a capsule as tall as those, in the toolbar or
+    // under it, as Contacts has it.
+    out property <length> search-height: 36px;
+    // What names the place under it fades with the window.
+    out property <color> title-ink: Apple.place;
 }
 
 // Settings: its headings, its cards and their rows
@@ -523,8 +612,9 @@ export global SettingsMetrics {
     out property <length> card-edge-width: 1px;
     // The line between two rows of a card.
     out property <length> row-line-width: 1px;
-    // The chosen page's row in the sidebar is the accent under white text.
-    out property <bool> accent-selection: true;
+    // The chosen page's row in the sidebar is the accent under white text, in
+    // the window in front. UIKit's is gray.
+    out property <bool> accent-selection: Platform.os == OperatingSystemType.ios ? false : Apple.in-front;
     out property <color> selected-ink: #ffffff;
     // A card is a box a shade darker than the page, which is the content's
     // white, as a Mac groups a form's rows.
@@ -532,6 +622,139 @@ export global SettingsMetrics {
     // The list of pages is a sidebar like every workspace's, on the sidebar's
     // ground with a line beside it.
     out property <bool> sidebar-on-page: false;
+}
+
+// The help of a control, its name in a small box
+// (ui/components/tooltip-bubble.slint). `TooltipFace` draws the box.
+export global TooltipMetrics {
+    // The pointer or the keyboard focus rests on a control this long before its
+    // help shows, and for `next-wait` where other help shows or went less than
+    // `next-within` ago.
+    out property <duration> wait: 1500ms;
+    out property <duration> next-wait: 250ms;
+    out property <duration> next-within: 500ms;
+    // The help stands `gap` from its control, or `pointer-gap` from where the
+    // pointer is as it shows, in the middle over that or starting there.
+    out property <bool> at-pointer: true;
+    out property <bool> starts-at-pointer: true;
+    out property <length> gap: 2px;
+    out property <length> pointer-gap: 18px;
+    // It is above rather than below, and on the other side where there is no
+    // room for it.
+    out property <bool> above: false;
+    out property <bool> finds-room: true;
+}
+
+// A menu, as macOS 27 draws it (ui/components/popup-menu.slint), and on an
+// iPhone as iOS 27 does. On a Mac the app shows AppKit's own in its place
+// (src/look/apple/menus.rs). `MenuRowFace` draws a row's fill and the line
+// between two groups.
+export global MenuMetrics {
+    private property <bool> phone: Platform.os == OperatingSystemType.ios;
+    // The room beside the rows, and above the first and under the last.
+    out property <length> side: root.phone ? 10px : 5px;
+    out property <length> ends: root.phone ? 10px : 5px;
+    // A row in a pointer layout and on a phone, and the room it keeps above and
+    // under itself.
+    out property <length> row-height: LayoutMetrics.small-control-height;
+    out property <length> compact-row-height: LayoutMetrics.touch-target;
+    out property <length> row-margin: 0px;
+    // Where a row's title starts: alone, after a check, an icon or a dot, and
+    // after a check and one of those. And where the two of them start, and how
+    // large they are.
+    out property <length> title-x: root.phone ? 17px : 11px;
+    out property <length> title-x-marked: root.phone ? 41px : 32px;
+    out property <length> title-x-twice-marked: root.phone ? 68px : 53px;
+    out property <length> mark-x: root.phone ? 10px : 11px;
+    out property <length> second-mark-x: root.phone ? 37px : 32px;
+    out property <length> mark-size: root.phone ? 20px : 16px;
+    // Once an entry has a mark, all of the menu's titles stand after it.
+    out property <bool> titles-line-up: true;
+    // What ends a row, such as its key, stands this far from the row's end and
+    // at least `gap` after the title.
+    out property <length> end-inset: root.phone ? 17px : 14px;
+    out property <length> gap: 24px;
+    // Two groups are `line-room` apart, with the line `line-y` below the first
+    // one. It starts where the titles do and ends `line-end` before the rows
+    // do.
+    out property <length> line-room: root.phone ? 21px : 11px;
+    out property <length> line-y: root.phone ? 10px : 5px;
+    out property <bool> line-from-title: true;
+    out property <length> line-end: root.phone ? 13px : 11px;
+    // A menu's entries have no icons in a pointer layout, as macOS 27 hides
+    // them in a Mac's menus. A phone's menus show them.
+    out property <bool> icons: false;
+    // The row a menu points at is the accent's, under white text and glyphs. An
+    // iPhone's is gray under its own colors.
+    out property <bool> accent-highlight: !root.phone;
+    out property <color> highlight-ink: #ffffff;
+    // A title's weight, and the size and color of the key at a row's end
+    // (tertiaryLabelColor) and of the arrow of an entry that opens a page.
+    out property <int> title-weight: 400;
+    out property <relative-font-size> key-size: TypeScale.body;
+    out property <length> key-tracking: 1px;
+    out property <color> key-ink: Apple.disabled-label;
+    out property <color> chevron-ink: AppTheme.title;
+    // A context menu shows no keys, which the menu bar has, and leaves out
+    // what can't be chosen now, but for the commands of text
+    // (https://developer.apple.com/design/human-interface-guidelines/context-menus).
+    out property <bool> context-keys: false;
+    out property <bool> context-leaves-out: true;
+    out property <bool> context-keeps-rename: false;
+    // A checked entry has its check alone.
+    out property <bool> fills-checked: false;
+    out property <color> checked-ink: AppTheme.title;
+    // How strong an entry is that can't be chosen now (tertiaryLabelColor).
+    out property <float> off-strength: 0.25;
+    // Its icon and its key are then in the title's ink too.
+    out property <bool> off-in-one-ink: true;
+    // An entry that destroys something is red on a phone alone, as only
+    // iOS has it.
+    out property <bool> red: false;
+    out property <bool> compact-red: true;
+    // An entry's own menu takes this one's place, with a row that leads back.
+    out property <bool> second-beside: false;
+    out property <duration> second-after: 0ms;
+    // The least room the contents of a floating card keep to its edges, where they
+    // aren't rows of their own. An iPhone's corners are as round as its menus',
+    // and leave less.
+    out property <length> card-inset: root.phone ? 16px : 8px;
+    // The room a menu keeps to the window's sides, and to its top and bottom.
+    out property <length> edge-room-x: 0px;
+    out property <length> edge-room-y: 0px;
+    // A select's list and a time field's: the room beside the values, and above
+    // the first and under the last, inside the hairline, a value's height in a
+    // pointer layout and the most the list takes of the window. A Mac shows a
+    // select's list with AppKit's own menu, which opens over the field.
+    out property <length> list-side: root.phone ? 11px : 6px;
+    out property <length> list-ends: root.phone ? 11px : 6px;
+    out property <length> list-row-height: LayoutMetrics.small-control-height;
+    out property <length> list-max-height: 320px;
+    out property <bool> list-over: false;
+}
+
+// A question in the middle of a dimmed window
+// (ui/components/confirmation-dialog.slint). Its card is the look's
+// DialogSurface, its words are QuestionWords and its answers QuestionAnswers.
+export global DialogMetrics {
+    // The room around its words and its answers, and what is between two parts.
+    // Over twice that, the answers keep `answers-gap` from the words.
+    out property <length> top: Platform.os == OperatingSystemType.ios ? 22px : 20px;
+    out property <length> side: 16px;
+    out property <length> bottom: 16px;
+    out property <length> spacing: 8px;
+    out property <length> answers-gap: Platform.os == OperatingSystemType.ios ? 4px : 0px;
+    out property <length> min-height: 0px;
+    // The button for a step before the answers is as wide as the words.
+    out property <bool> action-fills: true;
+    // How tall that button is, and a form's own, in a row and in a stack. A
+    // finger's is a large one.
+    out property <length> button-height: Platform.os == OperatingSystemType.ios ? LayoutMetrics.control-height : LayoutMetrics.medium-control-height;
+    out property <length> stacked-button-height: root.button-height;
+    // A form's buttons stand on the same ground as the form.
+    out property <length> form-foot: 0px;
+    // What a form stands on that fills a phone's page.
+    out property <color> page-ground <=> AppTheme.dialog-bg;
 }
 
 // What a control is in every view, where its face alone can't say it
@@ -546,6 +769,46 @@ export global ControlMetrics {
     // look's ring, which each face draws around its own shape: a push button's
     // corners grow with it, and the control doesn't know them.
     out property <bool> faces-draw-focus: true;
+    // In a contrast theme what is chosen or lit stands on one color of the
+    // theme's, with what is on it in another, and what is off is in a third.
+    // Only Windows has these.
+    out property <bool> contrast: false;
+    out property <color> contrast-fill: transparent;
+    out property <color> contrast-ink: transparent;
+    out property <color> contrast-disabled: transparent;
+    // A field that can't be used has its text in disabledControlTextColor and
+    // is as before otherwise.
+    out property <bool> inks-disabled: true;
+    out property <color> disabled-ink: Apple.disabled-label;
+    out property <color> disabled-hint: AppTheme.placeholder;
+    // The outline of a dialog.
+    out property <length> dialog-line-width: 1px;
+    // The pointer stays an arrow over what can be pressed. A Mac has the hand
+    // for links alone
+    // (https://developer.apple.com/design/human-interface-guidelines/pointing-devices),
+    // which have it in every look.
+    out property <MouseCursor> press-cursor: MouseCursor.default;
+    // Where AppKit shows the menus, a button opens its own as it goes down, as
+    // a pull-down button does, so the pointer can go on to an entry and choose
+    // it by letting go.
+    out property <bool> menus-on-press: SystemMenus.live;
+    // A list ends at its pane's edge as it is. The effect a Mac and an iPhone
+    // have at a list's edge is for controls that float over it
+    // (https://developer.apple.com/design/human-interface-guidelines/scroll-views),
+    // which here are a phone's alone (`ScrollFade.under-controls`).
+    out property <bool> list-fades: false;
+    // Under a head with its title a list gets AppKit's hard edge, a line that
+    // shows once rows have gone under it
+    // (https://developer.apple.com/documentation/appkit/nsscrolledgeeffectstyle).
+    out property <bool> list-head-line: true;
+    // An iPhone's navigation bar has no line under its title.
+    out property <bool> header-line: false;
+    // The button a page's form ends with is as wide as its label on a Mac, and
+    // ends where the form does, as in a sheet. The ones that add a field start
+    // where it starts. On an iPhone they fill the form's width.
+    out property <LayoutAlignment> form-answer: Platform.os == OperatingSystemType.ios ? LayoutAlignment.stretch : LayoutAlignment.end;
+    // How much room a scroll view's bar takes across.
+    out property <length> scroll-bar-size: 17px;
     // The row a menu points at is the accent's, under white text and glyphs,
     // as a Mac's menus highlight.
     out property <bool> accent-menu-highlight: true;
