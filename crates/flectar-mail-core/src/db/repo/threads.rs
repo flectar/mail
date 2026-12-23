@@ -251,30 +251,24 @@ pub fn create(
     gm_thrid: Option<&str>,
     subject_norm: &str,
 ) -> Result<i64> {
-    conn.execute(
+    conn.prepare_cached(
         "INSERT INTO threads (account_id, gm_thrid, subject_norm) VALUES (?1,?2,?3)",
-        params![account_id, gm_thrid, subject_norm],
-    )?;
+    )?
+    .execute(params![account_id, gm_thrid, subject_norm])?;
     Ok(conn.last_insert_rowid())
 }
 
 pub fn by_gm_thrid(conn: &Connection, account_id: i64, gm_thrid: &str) -> Result<Option<i64>> {
     Ok(conn
-        .query_row(
-            "SELECT id FROM threads WHERE account_id = ?1 AND gm_thrid = ?2 LIMIT 1",
-            params![account_id, gm_thrid],
-            |r| r.get(0),
-        )
+        .prepare_cached("SELECT id FROM threads WHERE account_id = ?1 AND gm_thrid = ?2 LIMIT 1")?
+        .query_row(params![account_id, gm_thrid], |r| r.get(0))
         .optional()?)
 }
 
 pub fn by_jmap_id(conn: &Connection, account_id: i64, jmap_id: &str) -> Result<Option<i64>> {
     Ok(conn
-        .query_row(
-            "SELECT id FROM threads WHERE account_id = ?1 AND jmap_id = ?2 LIMIT 1",
-            params![account_id, jmap_id],
-            |row| row.get(0),
-        )
+        .prepare_cached("SELECT id FROM threads WHERE account_id = ?1 AND jmap_id = ?2 LIMIT 1")?
+        .query_row(params![account_id, jmap_id], |row| row.get(0))
         .optional()?)
 }
 
@@ -284,12 +278,21 @@ pub fn create_jmap(
     jmap_id: &str,
     subject_norm: &str,
 ) -> Result<i64> {
-    conn.execute(
+    conn.prepare_cached(
         "INSERT INTO threads (account_id, jmap_id, subject_norm) VALUES (?1, ?2, ?3)",
-        params![account_id, jmap_id, subject_norm],
-    )?;
+    )?
+    .execute(params![account_id, jmap_id, subject_norm])?;
     Ok(conn.last_insert_rowid())
 }
+
+/// Threads of an account's messages that refer to a Message-ID. CROSS JOIN has
+/// SQLite start with the references. Until the store has statistics, as in a
+/// first sync, it could start with the account's mail instead, and read all of
+/// it for each message stored.
+const BY_REFERENCE: &str = "SELECT DISTINCT m.thread_id, m.subject FROM message_refs mr
+     CROSS JOIN messages m ON m.id = mr.message_id
+     WHERE m.account_id = ?1 AND mr.ref_message_id = ?2 AND m.thread_id IS NOT NULL
+       AND m.id IS NOT ?3";
 
 /// Thread of the first message whose subject `accepts` takes, among those
 /// that share a Message-ID in `refs`: the message with that ID, then the
@@ -307,12 +310,7 @@ pub fn by_references(
          WHERE m.account_id = ?1 AND m.message_id = ?2 AND m.thread_id IS NOT NULL
            AND m.id IS NOT ?3",
     )?;
-    let mut by_reference = conn.prepare_cached(
-        "SELECT DISTINCT m.thread_id, m.subject FROM message_refs mr
-         JOIN messages m ON m.id = mr.message_id
-         WHERE m.account_id = ?1 AND mr.ref_message_id = ?2 AND m.thread_id IS NOT NULL
-           AND m.id IS NOT ?3",
-    )?;
+    let mut by_reference = conn.prepare_cached(BY_REFERENCE)?;
     for r in refs {
         for statement in [&mut by_id, &mut by_reference] {
             let mut rows = statement.query(params![account_id, r, besides])?;
@@ -351,17 +349,15 @@ pub fn settle(conn: &Connection, thread_id: i64) -> Result<()> {
 /// Recompute a thread's denormalized aggregates from its messages.
 pub fn recompute(conn: &Connection, thread_id: i64) -> Result<()> {
     let exists: Option<i64> = conn
-        .query_row(
-            "SELECT COUNT(*) FROM messages WHERE thread_id = ?1",
-            params![thread_id],
-            |r| r.get(0),
-        )
+        .prepare_cached("SELECT COUNT(*) FROM messages WHERE thread_id = ?1")?
+        .query_row(params![thread_id], |r| r.get(0))
         .optional()?;
     if exists.unwrap_or(0) == 0 {
-        conn.execute("DELETE FROM threads WHERE id = ?1", params![thread_id])?;
+        conn.prepare_cached("DELETE FROM threads WHERE id = ?1")?
+            .execute(params![thread_id])?;
         return Ok(());
     }
-    conn.execute(
+    conn.prepare_cached(
         "UPDATE threads SET
             last_message_at = MAX((SELECT COALESCE(MAX(date),0) FROM messages WHERE thread_id = ?1),
                                   COALESCE(resurfaced_at, 0)),
@@ -372,10 +368,10 @@ pub fn recompute(conn: &Connection, thread_id: i64) -> Result<()> {
             important_count = (SELECT COUNT(*) FROM messages WHERE thread_id = ?1 AND importance > 0),
             snippet         = COALESCE((SELECT snippet FROM messages WHERE thread_id = ?1 ORDER BY date DESC LIMIT 1), '')
          WHERE id = ?1",
-        params![thread_id],
-    )?;
+    )?
+    .execute(params![thread_id])?;
     // Participants: distinct senders, most recent first, capped at 5.
-    let mut stmt = conn.prepare(
+    let mut stmt = conn.prepare_cached(
         "SELECT from_name, from_addr, MAX(date) FROM messages
          WHERE thread_id = ?1 AND from_addr IS NOT NULL
          GROUP BY LOWER(from_addr) ORDER BY MAX(date) DESC LIMIT 5",
@@ -388,10 +384,8 @@ pub fn recompute(conn: &Connection, thread_id: i64) -> Result<()> {
             })
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
-    conn.execute(
-        "UPDATE threads SET participants_json = ?2 WHERE id = ?1",
-        params![thread_id, serde_json::to_string(&parts)?],
-    )?;
+    conn.prepare_cached("UPDATE threads SET participants_json = ?2 WHERE id = ?1")?
+        .execute(params![thread_id, serde_json::to_string(&parts)?])?;
     Ok(())
 }
 
@@ -2142,6 +2136,23 @@ mod tests {
             [id, account],
         )
         .unwrap();
+    }
+
+    /// Storing a message looks for others that refer to the same mail. That
+    /// took reading all of the account's mail until the store had statistics,
+    /// so a first sync slowed down with each message.
+    #[test]
+    fn looking_up_a_reference_reads_only_what_refers_to_it() {
+        let conn = crate::db::testutil::conn();
+        seed_accounts(&conn, 1);
+        seed_inbox_mail(&conn, 1, 500, 1);
+        let start = ["start@example.com".to_owned()];
+        crate::db::repo::messages::insert_references(&conn, 7, &start).unwrap();
+        let found = by_references(&conn, 1, &start, None, |_| true).unwrap();
+        assert_eq!(found, Some(7));
+        let lookup = conn.prepare_cached(BY_REFERENCE).unwrap();
+        let steps = lookup.get_status(rusqlite::StatementStatus::VmStep);
+        assert!((1..100).contains(&steps), "{steps} steps");
     }
 
     /// A page ends when it is full and takes the steps of what it shows. It
