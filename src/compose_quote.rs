@@ -599,6 +599,26 @@ mod tests {
         .unwrap();
         assert_eq!(saved, quote);
 
+        // An alignment and a direction can be chosen before anything is written.
+        for blank in ["", "\n", " \n "] {
+            let mut written = crate::rich_compose::RichComposeDocument::default();
+            written.load(blank, 0, 0);
+            written.format("align:center", blank, 0, 0);
+            written.format("direction:rtl", blank, 0, 0);
+            let (text, html) = quote.below(
+                written.text(),
+                written.body_html_with(HtmlPurpose::Editable, true, None, |_| None),
+            );
+            assert_eq!(text, quote.plain);
+            assert_ne!(html, quote.html);
+            let saved =
+                ComposeQuote::split_saved(&html, &text, |own| document.load_html_start(own, &text))
+                    .unwrap();
+            assert_eq!(saved, quote, "{blank:?}");
+            assert_eq!(document.text(), "");
+            assert_eq!(document.paragraph_style(0), written.paragraph_style(0));
+        }
+
         // A server's sanitized copy keeps the class among other attributes.
         let served = html.replace(
             "<div class=\"flectar-quote\">",

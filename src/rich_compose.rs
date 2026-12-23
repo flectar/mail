@@ -2257,6 +2257,13 @@ impl RichComposeDocument {
 
     fn reopen_html(&mut self, html: &str, text: &str, whole: bool) -> Option<usize> {
         let mut body = import_body_html(html)?;
+        if !whole && body.text.trim().is_empty() {
+            // Nothing is written above the quote yet, so the plain text is all the quote's
+            // (`ComposeQuote::below`). The alignment and direction may already be chosen.
+            let chosen = paragraph_style_at(&body.text, &body.styles, body.empty_paragraph, 0);
+            self.reopen(String::new(), Vec::new(), Some(chosen));
+            return Some(0);
+        }
         let end = if let Some(end) = saved_styles(&mut body, text, whole) {
             (body.text, body.styles) = with_whole_quote_markers(&text[..end], body.styles);
             end
