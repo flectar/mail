@@ -228,16 +228,16 @@ pub(crate) fn register(
             if let Some(task) = pending.borrow_mut().take() {
                 task.abort();
             }
-            if app.get_oauth_in_progress() {
-                if let Some(core) = inbox.borrow().core.as_ref() {
-                    core.cancel_oauth();
-                }
-                app.set_oauth_in_progress(false);
-                app.set_oauth_authorization_url("".into());
-                app.set_oauth_browser_error(false);
+            let signing_in = end_sign_in(&app);
+            if signing_in && let Some(core) = inbox.borrow().core.as_ref() {
+                core.cancel_oauth();
             }
             ui.set_busy(false);
             ui.set_list_loading(false);
+            if signing_in {
+                ui.set_status("".into());
+                return;
+            }
             if preview_pending.swap(false, std::sync::atomic::Ordering::SeqCst) {
                 ui.set_status("".into());
                 return;
@@ -330,7 +330,7 @@ pub(crate) fn register(
                 | "up"
                 | "attachment-source"
                 | "connect"
-        );
+        ) && b.as_str() != "onedrive";
         let a = if action.as_str()=="filter" {
             let size = |s:slint::SharedString|->Option<u32> {s.parse().ok()};
             let min=ui.get_min_size();let max=ui.get_max_size();
@@ -349,8 +349,8 @@ pub(crate) fn register(
             app.set_oauth_authorization_url("".into());
             app.set_oauth_browser_error(false);
             app.set_oauth_in_progress(true);
+            ui.set_signing_in(true);
         }
-        let selected_account_id = ui.get_selected_account_id();
         let documents = documents.clone();
         let scratch_root = scratch_root.clone();
         let opener = opener.clone();
@@ -406,10 +406,7 @@ pub(crate) fn register(
                 },
                 Ok(document) => {
                     let auth_error = if onedrive_oauth {
-                        let account_id = dir
-                            .account_id()
-                            .or_else(|| (selected_account_id > 0).then_some(i64::from(selected_account_id)));
-                        match account_id {
+                        match dir.account_id() {
                             Some(id) => {
                                 let browser_app = weak.clone();
                                 let opener = opener.clone();
@@ -435,6 +432,7 @@ pub(crate) fn register(
                         let path = document.as_ref().map(|document| document.path().to_owned());
                         match files::progress::track(progress, dir.execute(&core, &action, &a, &b, selected, path, name.as_deref())).await {
                             Ok(ServiceOutput::Operations(rows)) => Ok(Output::Operations(rows)),
+                            Ok(ServiceOutput::Status(Status::LinkCreated(link))) => Ok(Output::Link(link)),
                             Ok(ServiceOutput::Status(status)) => Ok(Output::Status(status_message(status))),
                             Ok(ServiceOutput::Preview(ServicePreview::Described(description))) => {
                                 Ok(Output::Described(description))
@@ -478,13 +476,11 @@ pub(crate) fn register(
                     | "clear-notifications"
             );
             let _ = weak.upgrade_in_event_loop(move |app| {
-                if onedrive_oauth {
-                    app.set_oauth_in_progress(false);
-                    app.set_oauth_authorization_url("".into());
-                    app.set_oauth_browser_error(false);
-                }
                 if generation.load(std::sync::atomic::Ordering::SeqCst) != current_generation {
                     return;
+                }
+                if onedrive_oauth {
+                    end_sign_in(&app);
                 }
                 let ui = app.global::<FilesUi>();
                 if app.get_active_view() != "files" {
@@ -558,6 +554,11 @@ pub(crate) fn register(
                         show_preview(Preview::Text(described(&app, description)))
                     }
                     Ok(Output::Status(message)) => ui.set_status(translated(&app, &message)),
+                    Ok(Output::Link(link)) => {
+                        ui.set_link(link.into());
+                        ui.set_link_revision(ui.get_link_revision().wrapping_add(1));
+                        ui.set_status(translated(&app, &UiMessage::plain("Copied link")));
+                    }
                     // Errors stay in English, as elsewhere in the app.
                     Err(error) => ui.set_status(error.into()),
                 }
@@ -572,6 +573,8 @@ pub(crate) fn register(
 enum Output {
     Operations(Vec<files::store::Operation>),
     Status(UiMessage),
+    /// A new link to a file, for the clipboard.
+    Link(String),
     Preview(Preview),
     /// A preview the UI thread writes out in the UI language.
     Described(Description),
@@ -739,7 +742,22 @@ fn all_accounts(app: &AppWindow) -> SharedString {
     translated(app, &UiMessage::plain("All accounts"))
 }
 
+/// Ends the sign-in that connecting OneDrive began, and says whether there was
+/// one. Another part of the app may have one of its own under way.
+fn end_sign_in(app: &AppWindow) -> bool {
+    let ui = app.global::<FilesUi>();
+    if !ui.get_signing_in() {
+        return false;
+    }
+    ui.set_signing_in(false);
+    app.set_oauth_in_progress(false);
+    app.set_oauth_authorization_url("".into());
+    app.set_oauth_browser_error(false);
+    true
+}
+
 fn reset_profile(app: &AppWindow) {
+    end_sign_in(app);
     let ui = app.global::<FilesUi>();
     ui.set_rows(ModelRc::new(VecModel::from(Vec::<FileRow>::new())));
     ui.set_operations(ModelRc::new(VecModel::from(Vec::<OperationRow>::new())));
@@ -999,7 +1017,7 @@ impl Snapshot {
             connected: dir.client.is_some() || dir.cached_space.is_some(),
             endpoint: dir.settings.endpoint.clone(),
             webdav: dir.settings.webdav,
-            onedrive: dir.settings.onedrive || matches!(&dir.client, Some(FileClient::OneDrive(_))),
+            onedrive: dir.settings.onedrive,
             account_is_microsoft: dir.account_is_microsoft,
             can_create: dir.can_create,
             can_lock: matches!(&dir.client,Some(FileClient::Dav(c)) if c.supports_locks),

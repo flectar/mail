@@ -3163,6 +3163,11 @@ export component AppWindow inherits Window {
                 layout-mode: root.workspace_layout;
                 list-pane-width <=> root.workspace_list_pane_width;
                 account-model: root.connected_accounts;
+                oauth-authorization-url: root.oauth_authorization_url;
+                oauth-browser-error: root.oauth_browser_error;
+                retry-oauth-browser => { root.retry_oauth_browser(); }
+                copy-oauth-link => { root.copy_oauth_link(); }
+                submit-oauth-redirect(address) => { root.submit_oauth_redirect(address); }
                 list-pane-width-committed(width) => { root.save_workspace_list_pane_width(width); }
                 show-settings => { root.open-settings(); }
                 add-account => {
