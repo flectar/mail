@@ -186,8 +186,9 @@ pub struct ConnectionSettings {
     pub endpoint: String,
     #[serde(default)]
     pub webdav: bool,
-    /// Set only when the user connects OneDrive.
-    #[serde(default)]
+    /// Set only when the user connects OneDrive. Left out otherwise, so that
+    /// the other storages' settings read as they did before there was one.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub onedrive: bool,
 }
 
@@ -296,7 +297,7 @@ impl Core {
         self.files_db.write(move |conn| {
             let tx=conn.transaction()?;
             let old:Option<String>=tx.query_row("SELECT settings_json FROM connections WHERE account_id=?1",[account],|r|r.get(0)).optional()?;
-            if old.as_ref().is_some_and(|old|old!=&value) {
+            if old.is_some_and(|old|serde_json::from_str::<ConnectionSettings>(&old).ok().as_ref()!=Some(&settings)) {
                 tx.execute("UPDATE operations SET state='cancelled',error='Storage connection changed. Select the source and destination again.' WHERE account_id=?1 AND state IN ('preparing','queued')",[account])?;
                 tx.execute("DELETE FROM spaces WHERE account_id=?1",[account])?;
                 tx.execute("UPDATE connections SET selected_space=NULL WHERE account_id=?1",[account])?;

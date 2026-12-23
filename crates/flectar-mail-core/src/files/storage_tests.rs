@@ -7,6 +7,59 @@ use crate::{
 use serde_json::json;
 
 #[tokio::test]
+async fn settings_saved_before_onedrive_are_not_a_new_connection() {
+    let root = tempfile::tempdir().unwrap();
+    let core = Core::start_mail_ui(Paths::for_tests(root.path()))
+        .await
+        .unwrap();
+    let saved = r#"{"endpoint":"https://files.example.test","webdav":true}"#;
+    core.files_db
+        .write(move |c| {
+            c.execute(
+                "INSERT INTO connections(account_id,settings_json,selected_space,updated_at) VALUES(1,?1,'a',0)",
+                [saved],
+            )?;
+            c.execute_batch(
+                "INSERT INTO spaces(id,account_id,remote_id,name,protocol) VALUES(4,1,'a','A','dav');
+                 INSERT INTO operations(account_id,space_id,action,payload_json,state,created_at,updated_at) VALUES(1,4,'upload','{}','queued',0,0);
+                 INSERT INTO content_cache(space_id,remote_id,validator,relative_path,byte_size,accessed_at,pinned) VALUES(4,'n','v','p',3,0,1);",
+            )?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    let kept = async || {
+        core.files_db
+            .read(|c| {
+                Ok(c.query_row(
+                    "SELECT (SELECT count(*) FROM spaces),(SELECT count(*) FROM content_cache WHERE pinned=1),(SELECT count(*) FROM operations WHERE state='queued'),(SELECT count(*) FROM connections WHERE selected_space='a')",
+                    [],
+                    |r| Ok([r.get::<_, i64>(0)?, r.get(1)?, r.get(2)?, r.get(3)?]),
+                )?)
+            })
+            .await
+            .unwrap()
+    };
+    let settings = ConnectionSettings {
+        endpoint: "https://files.example.test".into(),
+        webdav: true,
+        onedrive: false,
+    };
+    core.save_file_connection_settings(1, settings.clone())
+        .await
+        .unwrap();
+    assert_eq!(kept().await, [1, 1, 1, 1]);
+    assert_eq!(serde_json::to_string(&settings).unwrap(), saved);
+
+    let other = ConnectionSettings {
+        endpoint: "https://other.example.test".into(),
+        ..settings
+    };
+    core.save_file_connection_settings(1, other).await.unwrap();
+    assert_eq!(kept().await, [0, 0, 0, 0]);
+}
+
+#[tokio::test]
 async fn independent_store_migrates_legacy_settings_and_recovers_uncertain_jobs() {
     let root = tempfile::tempdir().unwrap();
     let core = Core::start_mail_ui(Paths::for_tests(root.path()))
