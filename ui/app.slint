@@ -69,7 +69,7 @@ import { Typeface } from "typeface.slint";
 
 import { Palette } from "std-widgets.slint";
 import { InterfaceText, TypeScale } from "typography.slint";
-import { ActionTooltip, ActionTooltipLayer, TooltipBubble } from "components/tooltip-bubble.slint";
+import { ActionTooltip, ActionTooltipLayer } from "components/tooltip-bubble.slint";
 // The window event filters report key presses to it (window_chrome.rs, composer.rs).
 export { ActionTooltip }
 export { AppTheme, LayoutMetrics, LookSettings, MotionSettings, ThemeUtilities } from "design-system.slint";
@@ -2582,7 +2582,7 @@ export component AppWindow inherits Window {
         // rail stands on the window.
         background: RailMetrics.on-page ? RailMetrics.ground : root.page-bg;
 
-        product-rail := ProductRail {
+        ProductRail {
             // A look that shows the destinations itself has no rail here.
             visible: RailMetrics.in-switcher ? false : !root.compact-layout;
             x: 0px;
@@ -3507,17 +3507,6 @@ export component AppWindow inherits Window {
             height: parent.height;
         }
 
-        // The rail width comes from the shared workspace geometry. Its hover label is
-        // rendered here, above the adjacent workspace, so it can extend right
-        // of the icon without being clipped by the rail component.
-        TooltipBubble {
-            visible: !root.compact-layout && product-rail.tooltip-text != "" && !ActionTooltip.keyboard;
-            x: LayoutMetrics.product-rail-width + 2px;
-            y: product-rail.tooltip-y;
-            text: product-rail.tooltip-text;
-            caret-side: "left";
-            z: 10000;
-        }
     }
 
     if Unsubscribe.stage != "" : UnsubscribeDialog {
@@ -4246,13 +4235,6 @@ export component AppWindow inherits Window {
         band-height: WindowChrome.controls-visible ? WindowChrome.band-height : 0px;
     }
 
-    // Action help, above the panes and dialogs.
-    ActionTooltipLayer {
-        width: parent.width;
-        height: parent.height;
-        z: 49000;
-    }
-
     if WindowChrome.controls-visible : WindowControls {
         x: root.content-x;
         y: root.safe-area-insets.top;
@@ -4268,5 +4250,13 @@ export component AppWindow inherits Window {
         z: 50001;
         border-width: 1px;
         border-color: AppTheme.control-border;
+    }
+
+    // Action help, above everything: a look may have it over a control, which
+    // from the toolbar reaches the window controls. It takes no presses.
+    ActionTooltipLayer {
+        width: parent.width;
+        height: parent.height;
+        z: 51000;
     }
 }

@@ -9,11 +9,12 @@ import { EventReminderChoice } from "../event-reminders.slint";
 import { ConfirmationDialog } from "confirmation-dialog.slint";
 import { HorizontalBox, ListView, ScrollView, VerticalBox } from "std-widgets.slint";
 import { TypeScale } from "../typography.slint";
-import { ControlMetrics, LayoutMetrics, RailMetrics, SidebarMetrics, TabStripMetrics } from "../design-system.slint";
+import { ControlMetrics, LayoutMetrics, RailMetrics, SidebarMetrics, TabStripMetrics, ToolbarMetrics } from "../design-system.slint";
 import { CollapsibleWorkspaceSidebar, CompactPageHeader } from "workspace-layout.slint";
 import { CalendarAgenda, CalendarAgendaFilter } from "calendar-agenda.slint";
 import { CalendarAgendaRow, CalendarAgendaFilterRow } from "../models.slint";
 import { ScrollFade } from "scroll-fade.slint";
+import { ActionTooltipLayer } from "tooltip-bubble.slint";
 import { WindowControlsClearance } from "../window-chrome.slint";
 import { DialogArea } from "window-backdrop.slint";
 import { TabSwitcherButton } from "tab-overview.slint";
@@ -830,8 +831,8 @@ export component FunctionalCalendarView inherits Rectangle {
                 }
                 Text { horizontal-stretch: 1; min-width: root.toolbar-roomy ? 120px : 0px; text: root.period-title; color: root.title-color; font-size: TypeScale.heading-small; font-weight: 600; vertical-alignment: center; overflow: elide; }
                 Text { visible: root.view-mode == "week" && root.toolbar-roomy; width: self.visible ? max(42px, self.preferred-width) : 0px; text: root.week-label; color: root.muted-color; font-size: TypeScale.caption; font-weight: 700; vertical-alignment: center; }
-                ToolbarIconButton { icon: Icons.chevron-left; icon-color: root.secondary-color; hover-background: root.control-hover-color; tooltip-text: @tr("Previous period"); clicked => { root.navigate("period", -1); } }
-                ToolbarIconButton { icon: Icons.chevron-right; icon-color: root.secondary-color; hover-background: root.control-hover-color; tooltip-text: @tr("Next period"); clicked => { root.navigate("period", 1); } }
+                ToolbarIconButton { grouped: true; joined-after: true; group-spacing: ToolbarMetrics.spacing; icon: Icons.chevron-left; icon-color: root.secondary-color; hover-background: root.control-hover-color; tooltip-text: @tr("Previous period"); clicked => { root.navigate("period", -1); } }
+                ToolbarIconButton { grouped: true; joined-before: true; group-spacing: ToolbarMetrics.spacing; icon: Icons.chevron-right; icon-color: root.secondary-color; hover-background: root.control-hover-color; tooltip-text: @tr("Next period"); clicked => { root.navigate("period", 1); } }
                 view-tabs := Tabs {
                     accessible-label: @tr("Calendar");
                     labels: [@tr("Week"), @tr("Month"), @tr("Agenda")];
@@ -1366,6 +1367,11 @@ export component FunctionalCalendarView inherits Rectangle {
                         }
                     }
                 }
+            }
+
+            // The close button's help, over the list.
+            ActionTooltipLayer {
+                popup: true;
             }
         }
     }

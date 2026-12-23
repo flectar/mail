@@ -2,7 +2,7 @@ import { ScrollView } from "std-widgets.slint";
 import { AppTheme, ControlMetrics, LayoutMetrics, MotionSettings, ThemeUtilities } from "../design-system.slint";
 import { FocusVisibleScope } from "focus-visible-scope.slint";
 import { TypeScale } from "../typography.slint";
-import { ActionTooltip, ActionTooltipSource, TooltipBubble } from "tooltip-bubble.slint";
+import { ActionTooltip, ActionTooltipSource } from "tooltip-bubble.slint";
 import { WindowChrome } from "../window-chrome.slint";
 import { CheckBoxFace, FieldFace, FocusRing, IconButtonFace, Icons, RadioButtonFace, SelectionCheckBoxFace, SwitchFace, TextLinkFace } from "../look.slint";
 
@@ -358,8 +358,10 @@ export component IconButton inherits Rectangle {
     in property <string> tooltip-text: "";
     in property <bool> tooltip-above: false;
     in property <bool> tooltip-align-left: false;
-    // A button in a popup draws its own help: the popup covers the window's
-    // shared bubble.
+    // The help stands this far to the button's right, where it is more than 0.
+    in property <length> tooltip-beside: 0px;
+    // A button in a popup, which covers the window's help and draws its own
+    // with an `ActionTooltipLayer`.
     in property <bool> tooltip-in-popup: false;
     // A click focuses the button, as it does a FocusScope. The buttons of a text editor's
     // toolbar turn this off, so the text keeps the focus and its selection. Tab still
@@ -489,22 +491,13 @@ export component IconButton inherits Rectangle {
         height: parent.height;
         shown: root.tooltip-shown;
         follows-focus: ActionTooltip.keyboard;
-        local: root.tooltip-in-popup;
+        in-popup: root.tooltip-in-popup;
         text: root.tooltip-text;
         above: root.tooltip-above;
         align-left: root.tooltip-align-left;
-    }
-
-    // A popup is drawn above the window, so its buttons show their own help.
-    // Aligned with the button's trailing edge, or its leading one with
-    // `tooltip-align-left`, rather than centred, so the popup's edge does not
-    // cut it off. The caret still points at the button's centre.
-    if root.tooltip-in-popup && tooltip.active : TooltipBubble {
-        text: root.tooltip-text;
-        caret-side: root.tooltip-above ? "bottom" : "top";
-        x: root.tooltip-align-left ? 0px : parent.width - self.width;
-        y: root.tooltip-above ? -self.height - 2px : parent.height + 2px;
-        caret-at: root.width / 2 - self.x;
+        beside: root.tooltip-beside;
+        pointer-x: hit-area.mouse-x;
+        pointer-y: hit-area.mouse-y;
     }
 
     // A look whose faces draw the focus in their own shape has no ring here.

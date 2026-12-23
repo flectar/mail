@@ -26,6 +26,7 @@ import { LocalMailUi } from "../local-mail.slint";
 import { MailLimitsUi } from "../mail-limits.slint";
 import { Unsubscribe } from "../unsubscribe.slint";
 import { ScrollFade } from "../components/scroll-fade.slint";
+import { ActionTooltipLayer } from "../components/tooltip-bubble.slint";
 import { HideOnScroll, SlidingBars } from "../components/hide-on-scroll.slint";
 import { ReadReceipts, ReceiptRequestBar, ReturnedReceiptList } from "../read-receipts.slint";
 import { Translation, TranslationBar } from "../translation.slint";
@@ -2027,6 +2028,11 @@ export component MailReadingPane inherits FocusScope {
                                                     label-popup.close();
                                                 }
                                             }
+                                        }
+
+                                        // The help of a row's button, over the rows after it.
+                                        ActionTooltipLayer {
+                                            popup: true;
                                         }
                                     }
                                 }

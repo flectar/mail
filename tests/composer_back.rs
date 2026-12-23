@@ -12,6 +12,8 @@ use slint::{ComponentHandle, ModelRc, VecModel};
 use std::ops::ControlFlow;
 use std::rc::Rc;
 
+#[path = "../src/keyboard_keys.rs"]
+mod keyboard_keys;
 #[path = "../src/recipient_chips.rs"]
 #[allow(dead_code)]
 mod recipient_chips;
@@ -26,6 +28,7 @@ slint::slint! {
     import { ComposeContact, EmailTemplateRow, RecipientChip, RecipientChips } from "../ui/models.slint";
     import { AccountMailPreferences } from "../ui/components/account-mail-preferences.slint";
     import { InstalledFonts } from "../ui/components/font-picker.slint";
+    export { KeyChord, KeyboardKeys } from "../ui/components/kbd.slint";
     export { MotionSettings } from "../ui/design-system.slint";
     export { AccountMailPreferences, InstalledFonts, RecipientChip, RecipientChips }
 
@@ -84,6 +87,7 @@ fn composer() -> (BackComposer, impl Fn()) {
     let ui = BackComposer::new().unwrap();
     ui.window().set_size(slint::PhysicalSize::new(400, 760));
     ui.global::<MotionSettings>().set_enabled(false);
+    ui.global::<KeyboardKeys>().on_chord(keyboard_keys::chord);
     // The chips' Rust side is the app's own, so To splits as sending does.
     recipient_chips::install(&ui.global::<RecipientChips>());
     ui.show().unwrap();

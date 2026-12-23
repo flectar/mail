@@ -5,6 +5,7 @@ import { IconButton, LineEdit } from "controls.slint";
 import { FocusVisibleScope } from "focus-visible-scope.slint";
 import { PopupMenuSpace } from "popup-menu.slint";
 import { DateGridDay, DateStep, DateTimeFields } from "date-time-fields.slint";
+import { ActionTooltipLayer } from "tooltip-bubble.slint";
 import { FocusRing, Icons, PopoverSurface } from "../look.slint";
 
 // A ghost button with a chevron, such as a picker's month heading, which
@@ -733,6 +734,11 @@ export component DateField inherits Rectangle {
                     root.take(iso);
                 }
                 dismissed => { picker.close(); }
+            }
+
+            // The arrows' help, over the days.
+            ActionTooltipLayer {
+                popup: true;
             }
         }
     }

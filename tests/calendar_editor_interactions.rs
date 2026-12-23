@@ -32,6 +32,8 @@ mod date_fields;
 #[path = "../src/date_fields_ui.rs"]
 #[allow(dead_code)]
 mod date_fields_ui;
+#[path = "../src/keyboard_keys.rs"]
+mod keyboard_keys;
 
 use calendar_editor::EditorTiming;
 use date_fields::FieldText;
@@ -45,6 +47,7 @@ slint::slint! {
     export { CalendarDescription } from "../ui/components/calendar-description.slint";
     export { CalendarEditorCalendars, CalendarEditorProblem, CalendarEditorTarget, CalendarEditorTimes } from "../ui/dialogs/calendar-event-dialog.slint";
     export { DateGridDay, DateStep, DateTimeFields } from "../ui/components/date-time-fields.slint";
+    export { KeyChord, KeyboardKeys } from "../ui/components/kbd.slint";
     import { PopupMenuSpace } from "../ui/components/popup-menu.slint";
     import { AppTheme } from "../ui/design-system.slint";
     export { MotionSettings } from "../ui/design-system.slint";
@@ -398,6 +401,7 @@ fn the_editor_takes_typed_and_picked_times() {
     slint::platform::set_platform(Box::new(Headless(window.clone()))).unwrap();
     let ui = CalendarEditorHarness::new().unwrap();
     ui.global::<MotionSettings>().set_enabled(false);
+    ui.global::<KeyboardKeys>().on_chord(keyboard_keys::chord);
     let timing = Rc::new(RefCell::new(EditorTiming::default()));
     calendar_editor_times::install(&ui, Rc::clone(&timing));
     date_fields_ui::install(&ui, || Rc::new(English));
