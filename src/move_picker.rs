@@ -145,6 +145,7 @@ fn account_targets(
             mailbox.account_id == account_id
                 && !mailbox.is_account
                 && mailbox.is_selectable
+                && mailbox.mail_rights.add
                 && mailbox.folder_id >= 0
         })
         .filter_map(|mailbox| {
@@ -389,6 +390,9 @@ struct MovePicker {
     local: Option<i64>,
     named: bool,
     new_device_folder: bool,
+    /// It acts on a selection that reaches past the loaded rows, which
+    /// `rows` leaves out: the choice asks first (#710).
+    past_loaded: bool,
 }
 
 /// The mail the picker acts on: a list row and the rows checked along with
@@ -456,6 +460,18 @@ pub(super) fn attach(
         let Some(reader) = host.upgrade() else {
             return;
         };
+        let past_loaded =
+            whole_list::picks_past_loaded(&request_state.borrow(), reader.key(), &source, id);
+        // The folders to offer follow from the accounts of all of it.
+        let (same_mode, same_source) = (mode.clone(), source.clone());
+        if past_loaded
+            && whole_list::once_read(&request_state, move |app| {
+                app.global::<MovePickerUi>()
+                    .invoke_request(same_mode, same_source, id);
+            })
+        {
+            return;
+        }
         let mode = if mode == "copy" {
             PickerMode::Copy
         } else {
@@ -464,14 +480,29 @@ pub(super) fn attach(
         if !request_state.borrow().using_core {
             return;
         }
-        let mail = picker_rows_of(&request_state, reader.key(), &source, id);
+        let mail = if past_loaded {
+            Vec::new()
+        } else {
+            picker_rows_of(&request_state, reader.key(), &source, id)
+        };
+        // The menus leave Move out then, but its key asks still.
+        let leaves = if past_loaded {
+            request_state.borrow().selected_rights().remove
+        } else {
+            mail.is_empty() || mail.iter().any(|message| message.rights.remove)
+        };
+        if mode == PickerMode::Move && !leaves {
+            crate::undo::not_allowed(reader.app());
+            return;
+        }
         let from = crate::reader_host::scope(&request_state, reader.key());
         let (targets, core, local, named, new_device_folder) = {
             let state = request_state.borrow();
-            let mut account_ids = mail
-                .iter()
-                .map(|message| message.account_id)
-                .collect::<Vec<_>>();
+            let mut account_ids = if past_loaded {
+                whole_list::accounts(&state)
+            } else {
+                mail.iter().map(|message| message.account_id).collect()
+            };
             account_ids.sort_unstable();
             account_ids.dedup();
             if account_ids.is_empty() {
@@ -537,6 +568,7 @@ pub(super) fn attach(
             local,
             named,
             new_device_folder,
+            past_loaded,
         };
         request_openings.set(request_openings.get() + 1);
         ui.set_mode(match mode {
@@ -587,6 +619,7 @@ pub(super) fn attach(
             rows,
             from,
             targets,
+            past_loaded,
             ..
         } = std::mem::take(&mut *choose_picker.borrow_mut());
         let Some(target) = usize::try_from(key)
@@ -595,6 +628,11 @@ pub(super) fn attach(
         else {
             return;
         };
+        if past_loaded {
+            let intent = whole_list::Intent::Pick { mode, target, from };
+            whole_list::ask(reader.app(), &choose_state, intent);
+            return;
+        }
         let result = match mode {
             PickerMode::Move => perform_mail_move(
                 &choose_state,
@@ -638,6 +676,7 @@ pub(super) fn attach(
         ui.set_folder_error(Default::default());
         let opening = openings.get();
         let name = name.to_string();
+        let named = name.clone();
         let request: documents::DocumentFuture<i64> =
             Box::pin(async move { core.create_device_folder(name).await });
         let host = reader.host();
@@ -664,8 +703,22 @@ pub(super) fn attach(
             }
             ui.set_open(false);
             let MovePicker {
-                mode, rows, local, ..
+                mode,
+                rows,
+                local,
+                past_loaded,
+                ..
             } = std::mem::take(&mut *picker.borrow_mut());
+            if past_loaded {
+                let intent = whole_list::Intent::DeviceFolder {
+                    mode,
+                    local,
+                    folder_id,
+                    name: named,
+                };
+                whole_list::ask(reader.app(), &state, intent);
+                return;
+            }
             match file_in_device_folder(&state, &rows, mode, local, folder_id) {
                 Ok(()) if mode == PickerMode::Move => {
                     crate::reader_host::conversation_left(reader.key());
@@ -707,7 +760,10 @@ fn file_in_device_folder(
                         mail_work::Operation::Drop(MailDropDestination::Transfer(folder_id))
                     }
                     PickerMode::Move => {
-                        mail_work::Operation::Drop(MailDropDestination::Folder(folder_id))
+                        mail_work::Operation::Drop(MailDropDestination::Folder {
+                            id: folder_id,
+                            from: None,
+                        })
                     }
                     PickerMode::Copy => mail_work::Operation::Copy {
                         folder_id,
@@ -800,6 +856,7 @@ mod tests {
             is_account: false,
             spam_trash_overlap: 0,
             count: 0,
+            mail_rights: Default::default(),
         }
     }
 
@@ -920,6 +977,21 @@ mod tests {
         assert_eq!(labels(&home)[0], "Home: Travel");
         assert!(home.iter().any(|target| target.folder_id == 10));
         assert!(!home.iter().any(|target| target.folder_id == 40));
+
+        // Nor is a folder that takes no mail, as in a shared mailbox.
+        let mut mailboxes = sidebar();
+        for mailbox in &mut mailboxes {
+            mailbox.mail_rights.add = mailbox.folder_id != 10;
+        }
+        let home = move_targets(
+            &mailboxes,
+            &[2],
+            Scope::Unified(StandardMailbox::Inbox),
+            PickerMode::Move,
+            &not_jmap,
+        );
+        assert!(!home.iter().any(|target| target.folder_id == 10));
+        assert!(home.iter().any(|target| target.folder_id == 22));
     }
 
     #[test]

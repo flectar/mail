@@ -21,7 +21,7 @@
 
 mod push;
 
-use crate::accounts::credentials::{self, Slot};
+use crate::accounts::credentials::{self, CredentialStoreHandle, Slot};
 use crate::db::repo::{
     self,
     ews::{KeptMessage, PlacedFolder, Removed, SyncedFolder, TreeFolder},
@@ -42,6 +42,7 @@ use crate::sync::engine::{
 };
 use crate::sync::ingest::{self, Delivery, Importer};
 use crate::sync::pacing;
+use crate::waiting::large_step;
 use futures::FutureExt;
 use push::Scope;
 use rusqlite::{OptionalExtension, params};
@@ -186,6 +187,17 @@ pub(crate) async fn graph_mail(ctx: &SyncCtx, config: &AccountConfig) -> Result<
 
 /// A client of the web services of the Exchange account `config`.
 pub(crate) async fn connect(ctx: &SyncCtx, config: &AccountConfig) -> Result<Client> {
+    client_for(&ctx.tokens, &ctx.credentials, config).await
+}
+
+/// A client of the web services of the Exchange account `config`, which
+/// signs in as its mail does, for whatever else of the mailbox syncs too,
+/// such as its calendars.
+pub(crate) async fn client_for(
+    tokens: &TokenProvider,
+    store: &CredentialStoreHandle,
+    config: &AccountConfig,
+) -> Result<Client> {
     let endpoint = Endpoint {
         url: config.ews_url.clone(),
         trusted_certificate_pem: config.settings.connection.trusted_certificate_pem.clone(),
@@ -193,14 +205,18 @@ pub(crate) async fn connect(ctx: &SyncCtx, config: &AccountConfig) -> Result<Cli
     };
     if config.auth_kind == AuthKind::Oauth2 {
         let tokens = AccountTokens {
-            tokens: ctx.tokens.clone(),
+            tokens: tokens.clone(),
             account_id: config.id,
             provider: config.provider,
         };
         return Client::with_tokens(&endpoint, Arc::new(tokens));
     }
-    let password =
-        credentials::load_async(ctx.credentials.clone(), config.id, Slot::Password).await?;
+    // As the principal the account was added as, with the computer's
+    // Kerberos sign-in for it.
+    if config.auth_kind == AuthKind::Device {
+        return Client::with_device_sign_in(&endpoint, &config.username);
+    }
+    let password = credentials::load_async(store.clone(), config.id, Slot::Password).await?;
     // The user name is the address unless the account has one of its own.
     let user = match config.username.trim() {
         "" => config.email.trim(),
@@ -333,7 +349,7 @@ async fn actor(
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner),
         );
-        let outcome = async {
+        let outcome = large_step(async {
             let mut session = match reused {
                 Some(session) => session,
                 None => Session {
@@ -364,7 +380,7 @@ async fn actor(
             // made meanwhile.
             run_actions(&ctx, &config, &session.client).await?;
             Ok::<_, CoreError>((session, pass))
-        }
+        })
         .await;
         // The next check as the account's settings say, varied a little so
         // accounts don't check together; none when it checks only when asked.
@@ -379,6 +395,11 @@ async fn actor(
                 set_state(&ctx, config.id, "idle").await;
                 ctx.bus.emit(CoreEvent::NetworkState { online: true });
                 finish_waiters(&mut waiters, Ok(()));
+                // The mailbox's calendars sync in the account's calendar
+                // task, which signs in as mail just did.
+                if config.mail_protocol == MailProtocol::Exchange && !config.is_shared_mailbox() {
+                    crate::exchangecal::keep(&ctx, &config).await;
+                }
                 // Folders checked that have more to read go on in the next
                 // pass, which comes at once while any folder has more.
                 folder_checks
@@ -461,7 +482,8 @@ async fn actor(
                 Some(session) if downloading => match wake.now_or_never() {
                     Some(wake) => wake,
                     None => {
-                        downloading = match download_ahead(&ctx, &config, &session.client).await {
+                        let download = download_ahead(&ctx, &config, &session.client);
+                        downloading = match large_step(download).await {
                             Ok(more) => more,
                             Err(error) => {
                                 tracing::warn!(account_id = config.id, %error, "Exchange body download failed; retrying after the next sync");
@@ -500,7 +522,8 @@ async fn actor(
                 // which starts with them.
                 Wake::Actions => match &connected {
                     Some(session) => {
-                        if let Err(error) = run_actions(&ctx, &config, &session.client).await {
+                        let actions = run_actions(&ctx, &config, &session.client);
+                        if let Err(error) = large_step(actions).await {
                             tracing::warn!(account_id = config.id, %error, "Exchange changes failed; retrying with a sync");
                             break;
                         }
@@ -1946,10 +1969,10 @@ async fn body_actor(ctx: SyncCtx, config: AccountConfig, mut rx: mpsc::Receiver<
     while let Some(command) = rx.recv().await {
         match command {
             PriorityFetchCmd::Body(message_id) => {
-                let fetched = async {
+                let fetched = large_step(async {
                     let connected = body_client(&ctx, &config, &mut client).await?;
                     fetch_body(&ctx, &config, connected, message_id, BodyFetch::Open).await
-                }
+                })
                 .await;
                 match fetched {
                     Ok(thread_ids) => {
@@ -1962,11 +1985,8 @@ async fn body_actor(ctx: SyncCtx, config: AccountConfig, mut rx: mpsc::Receiver<
                             client = None;
                         }
                         tracing::warn!(account_id = config.id, message_id, %error, "Exchange body fetch failed");
-                        let _ = ctx
-                            .db
-                            .write(move |conn| {
-                                repo::messages::set_body_state(conn, message_id, "none")
-                            })
+                        let failure = super::body_failures::BodyFailure::of(&error);
+                        super::body_failures::release_all(&ctx, config.id, [message_id], failure)
                             .await;
                     }
                 }
@@ -1975,14 +1995,13 @@ async fn body_actor(ctx: SyncCtx, config: AccountConfig, mut rx: mpsc::Receiver<
                 attachment_id,
                 complete,
             } => {
-                let result = fetch_attachment(&ctx, &config, &mut client, attachment_id)
-                    .await
-                    .map_err(|error| {
-                        if !about_the_message(&error) {
-                            client = None;
-                        }
-                        error.to_string()
-                    });
+                let fetch = fetch_attachment(&ctx, &config, &mut client, attachment_id);
+                let result = large_step(fetch).await.map_err(|error| {
+                    if !about_the_message(&error) {
+                        client = None;
+                    }
+                    error.to_string()
+                });
                 let _ = complete.send(result);
             }
             // Exchange accounts aren't searched on their servers yet, which

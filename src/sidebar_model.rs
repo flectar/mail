@@ -228,6 +228,9 @@ fn same_row(a: &SidebarRow, b: &SidebarRow) -> bool {
         expanded,
         role,
         is_selectable,
+        no_adding,
+        no_removing,
+        no_marking,
         can_create_children,
         can_rename,
         can_delete,
@@ -265,6 +268,9 @@ fn same_row(a: &SidebarRow, b: &SidebarRow) -> bool {
         && *expanded == other.expanded
         && *role == other.role
         && *is_selectable == other.is_selectable
+        && *no_adding == other.no_adding
+        && *no_removing == other.no_removing
+        && *no_marking == other.no_marking
         && *can_create_children == other.can_create_children
         && *can_rename == other.can_rename
         && *can_delete == other.can_delete
@@ -419,16 +425,24 @@ pub(super) fn refresh_sidebar_with_motion(state: &Rc<RefCell<InboxState>>, anima
             make_filtered_sidebar_rows(mailboxes, labels, query, &gmail_account_ids, names)
         })
     } else {
+        let mut unified = make_mailbox_rows(
+            &state.unified_mailboxes,
+            &state.profile_avatar_images,
+            &state.labels,
+            &no_collapsed_folders,
+            state.exclude_spam_trash_from_account_unread,
+        );
+        for row in &mut unified {
+            row.no_removing = row.role == MailboxRole::Trash
+                && crate::mail_limits::trash_kept(
+                    &state.mailboxes,
+                    Scope::Unified(StandardMailbox::Trash),
+                );
+        }
         make_sidebar_rows(
             &accounts,
             mailboxes,
-            make_mailbox_rows(
-                &state.unified_mailboxes,
-                &state.profile_avatar_images,
-                &state.labels,
-                &no_collapsed_folders,
-                state.exclude_spam_trash_from_account_unread,
-            ),
+            unified,
             labels,
             &gmail_account_ids,
             &state.collapsed_sidebar_sections,

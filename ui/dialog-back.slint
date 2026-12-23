@@ -3,4 +3,6 @@
 // Escape closes it.
 export global DialogBack {
     in-out property <int> presses;
+    // The same for a dialog that Mail or the calendar opens over itself.
+    in-out property <int> view-presses;
 }

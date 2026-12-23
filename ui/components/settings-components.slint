@@ -1,5 +1,5 @@
 import { HorizontalBox, StyleMetrics, VerticalBox } from "std-widgets.slint";
-import { AppTheme, LayoutMetrics, MailIconPalette, SettingsMetrics, SidebarMetrics } from "../design-system.slint";
+import { AppTheme, ControlMetrics, LayoutMetrics, MailIconPalette, SettingsMetrics, SidebarMetrics } from "../design-system.slint";
 import { MailboxWords } from "../mailbox-words.slint";
 import { MailboxRole, SidebarViewChoice, SidebarVisibility } from "../models.slint";
 import { SidebarViewsUi } from "../sidebar-views.slint";
@@ -9,7 +9,7 @@ import { FocusVisibleScope } from "focus-visible-scope.slint";
 import { TypeScale } from "../typography.slint";
 import { SidebarRowSurface, SidebarStyle } from "sidebar-row.slint";
 import { KbdShortcut, KeyboardKeys } from "kbd.slint";
-import { CardSurface, Icons } from "../look.slint";
+import { CardSurface, Icons, PressSurface } from "../look.slint";
 import { SettingsSwitch } from "../look-parts.slint";
 import { Shortcut, Shortcuts } from "../shortcuts.slint";
 
@@ -31,6 +31,9 @@ export component SettingsNavItem inherits SidebarRowSurface {
     height: root.touch ? LayoutMetrics.touch-target : SidebarStyle.row-height;
     active-background: root.accent-soft;
     hovered: nav-hit.has-hover;
+    pressed: nav-hit.pressed;
+    press-x: nav-hit.pressed-x;
+    press-y: nav-hit.pressed-y;
     active: root.selected;
     on-accent: SettingsMetrics.accent-selection;
 
@@ -41,7 +44,7 @@ export component SettingsNavItem inherits SidebarRowSurface {
         height: SidebarStyle.icon-size;
         source: root.icon;
         colorize: SettingsMetrics.accent-selection && root.selected ? SettingsMetrics.selected-ink
-            : SidebarMetrics.icons-in-accent ? root.accent : root.icon-color;
+            : SidebarMetrics.icons-tinted ? SidebarMetrics.icon-tint : root.icon-color;
         image-fit: contain;
         accessible-role: none;
     }
@@ -62,7 +65,7 @@ export component SettingsNavItem inherits SidebarRowSurface {
         accessible-checked: root.selected;
         accessible-action-default => { root.clicked(); }
         clicked => { root.clicked(); }
-        mouse-cursor: pointer;
+        mouse-cursor: ControlMetrics.press-cursor;
     }
 }
 
@@ -87,7 +90,7 @@ export component SettingsCard inherits CardSurface {
         width: parent.width - 40px;
         height: max(20px, self.preferred-height);
         text: root.title;
-        color: SettingsMetrics.accent-headings ? AppTheme.accent : root.heading;
+        color: SettingsMetrics.accent-headings ? AppTheme.accent-text : root.heading;
         font-size: TypeScale.subtitle;
         font-weight: SettingsMetrics.card-title-weight;
         letter-spacing: SettingsMetrics.card-title-tracking;
@@ -329,6 +332,7 @@ export component SettingsSelectRow inherits Rectangle {
         }
         SettingsSelect {
             width: 210px;
+            accessible-label: root.title;
             choices: root.choices;
             selected-index <=> root.selected-index;
             selection-changed(index, value) => { root.selected(index, value); }
@@ -356,6 +360,7 @@ export component SettingsSelectRow inherits Rectangle {
         }
         SettingsSelect {
             horizontal-stretch: 1;
+            accessible-label: root.title;
             choices: root.choices;
             selected-index <=> root.selected-index;
             selection-changed(index, value) => { root.selected(index, value); }
@@ -410,7 +415,7 @@ component PickerField inherits FocusVisibleScope {
             accessible-role: none;
         }
         area := TouchArea {
-            mouse-cursor: pointer;
+            mouse-cursor: ControlMetrics.press-cursor;
             clicked => {
                 root.focus();
                 root.pointer-activated();
@@ -616,7 +621,7 @@ component ShortcutKeyLines inherits VerticalLayout {
 
 // An action with its keys. Choosing the row opens the editor that changes
 // them; a row whose keys differ from the defaults offers to put them back.
-export component ShortcutRow inherits Rectangle {
+export component ShortcutRow inherits PressSurface {
     in property <string> action;
     // Phones get rows and buttons as tall as a fingertip.
     in property <bool> compact;
@@ -665,6 +670,9 @@ export component ShortcutRow inherits Rectangle {
 
     height: max(root.compact ? LayoutMetrics.touch-target : 40px, layout.preferred-height);
     border-radius: LayoutMetrics.small-radius;
+    pressed: row-hit.pressed;
+    press-x: row-hit.pressed-x;
+    press-y: row-hit.pressed-y;
     background: row-hit.has-hover ? root.hover-background : transparent;
     border-width: keyboard.focus-visible ? 2px : 0px;
     border-color: root.accent;
@@ -683,7 +691,7 @@ export component ShortcutRow inherits Rectangle {
         }
     }
     row-hit := TouchArea {
-        mouse-cursor: pointer;
+        mouse-cursor: ControlMetrics.press-cursor;
         clicked => { keyboard.focus(); keyboard.pointer-activated(); root.clicked(true); }
     }
     layout := HorizontalLayout {
@@ -948,6 +956,7 @@ export component FormField inherits VerticalBox {
         height: LayoutMetrics.medium-control-height;
         text <=> root.value;
         placeholder-text: root.placeholder;
+        input-label: root.label;
         input-type: root.input-type;
         edited(value) => { root.edited(value); }
     }

@@ -6,8 +6,8 @@ use super::{Mail, decode, invalid, refused, validated_graph_url};
 use crate::db::repo::ews::TreeFolder;
 use crate::error::{CoreError, Result};
 use crate::exchange::mail::{Delta, FlagStatus, Item, ItemChange, ItemKind, ItemPage, MessagePage};
+use crate::graph::resource_key;
 use crate::models::{Address, Importance};
-use percent_encoding::percent_decode_str;
 use reqwest::{Method, StatusCode};
 use serde::Deserialize;
 use serde_json::Value;
@@ -187,25 +187,6 @@ fn message(value: &Value) -> Result<Item> {
         transport_headers: headers(&value["internetMessageHeaders"]),
         ..Item::default()
     })
-}
-
-/// Graph can express a resource key as /collection/id or /collection('id').
-/// Split before decoding so encoded slashes stay part of the key.
-fn resource_key<'a>(path: &'a [&str], collection: &str) -> Option<(String, &'a [&'a str])> {
-    let (segment, rest) = path.split_first()?;
-    let segment = percent_decode_str(segment).decode_utf8().ok()?;
-    if segment.eq_ignore_ascii_case(collection) {
-        let (key, rest) = rest.split_first()?;
-        return Some((
-            percent_decode_str(key).decode_utf8().ok()?.into_owned(),
-            rest,
-        ));
-    }
-    let (name, key) = segment.split_once("('")?;
-    if !name.eq_ignore_ascii_case(collection) {
-        return None;
-    }
-    Some((key.strip_suffix("')")?.replace("''", "'"), rest))
 }
 
 impl Mail {

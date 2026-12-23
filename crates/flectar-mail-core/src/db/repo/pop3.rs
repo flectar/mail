@@ -224,11 +224,14 @@ pub struct KnownUidl {
     pub missing_since: Option<i64>,
     pub attempts: i64,
     pub retry_at: Option<i64>,
+    /// The sign-in time of the session that last retrieved the message,
+    /// until that session ended with QUIT.
+    pub retrieved_in: Option<i64>,
 }
 
 pub fn known_uidls(conn: &Connection, account_id: i64) -> Result<HashMap<String, KnownUidl>> {
     let mut statement = conn.prepare(
-        "SELECT uidl, state, sent_at, missing_since, attempts, retry_at
+        "SELECT uidl, state, sent_at, missing_since, attempts, retry_at, retrieved_in
          FROM pop3_uidls WHERE account_id = ?1",
     )?;
     let rows = statement.query_map([account_id], |row| {
@@ -240,6 +243,7 @@ pub fn known_uidls(conn: &Connection, account_id: i64) -> Result<HashMap<String,
                 missing_since: row.get(3)?,
                 attempts: row.get(4)?,
                 retry_at: row.get(5)?,
+                retrieved_in: row.get(6)?,
             },
         ))
     })?;
@@ -350,6 +354,33 @@ fn record_on_device(
             sent_at,
             at
         ],
+    )?;
+    Ok(())
+}
+
+/// A message on the device was retrieved in the session that signed in at
+/// `session`. A server that keeps no mail lets go of it once that session
+/// ends with QUIT.
+pub fn record_retrieved(
+    conn: &Connection,
+    account_id: i64,
+    uidl: &str,
+    session: i64,
+) -> Result<()> {
+    conn.execute(
+        "UPDATE pop3_uidls SET retrieved_in = ?3
+         WHERE account_id = ?1 AND uidl = ?2 AND state IN ('stored', 'matched')",
+        params![account_id, uidl, session],
+    )?;
+    Ok(())
+}
+
+/// The session that signed in at `session` ended with QUIT, so the server
+/// has had the chance to let go of what it retrieved.
+pub fn record_quit(conn: &Connection, account_id: i64, session: i64) -> Result<()> {
+    conn.execute(
+        "UPDATE pop3_uidls SET retrieved_in = NULL WHERE account_id = ?1 AND retrieved_in = ?2",
+        params![account_id, session],
     )?;
     Ok(())
 }

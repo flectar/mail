@@ -1,4 +1,6 @@
 import { AppTheme, LayoutMetrics } from "../../design-system.slint";
+import { ThemeUtilities } from "../../theme-utilities.slint";
+import { WindowsContrast } from "tokens.slint";
 
 // The stronger line of a WinUI control's outline: the darker one under a
 // button in the light theme and the lighter one over it in the dark
@@ -62,6 +64,33 @@ export component EdgeLine {
 // WinUI's colors and corners that have no value of their own in AppTheme or
 // LayoutMetrics.
 export global Win {
+    // Windows shows a contrast theme.
+    out property <bool> contrast: WindowsContrast.on;
+    // What the pointer is on, what is pressed and what is chosen is `lit`: in
+    // a contrast theme it stands on Highlight, and what is on it is in
+    // HighlightText. A face asks with the color it has without one.
+    pure public function ground(lit: bool, otherwise: color) -> color {
+        return root.contrast && lit ? WindowsContrast.highlight : otherwise;
+    }
+    pure public function ink(lit: bool, otherwise: color) -> color {
+        return root.contrast && lit ? WindowsContrast.highlight-text : otherwise;
+    }
+    // A control's outline, which is in GrayText while the control is disabled.
+    pure public function outline(enabled: bool) -> color {
+        return root.contrast && !enabled ? WindowsContrast.gray-text : AppTheme.control-edge;
+    }
+    // A link (SystemColorHotlightColor), which nothing else may be.
+    out property <color> link: root.contrast ? WindowsContrast.hotlight : AppTheme.accent-text;
+    // The outline of what floats: SurfaceStrokeColorFlyout, 2 px of the
+    // text's color in a contrast theme.
+    out property <color> popover-stroke: root.contrast ? WindowsContrast.window-text
+        : AppTheme.dark ? #00000033 : #0000000f;
+    out property <length> popover-line: root.contrast ? 2px : 1px;
+    // SurfaceStrokeColorDefault, around a dialog, and the wide one of the two
+    // shadows Fluent has under what is highest (shadow64).
+    out property <color> dialog-stroke: root.contrast ? WindowsContrast.window-text : #75757566;
+    out property <color> dialog-shadow: root.contrast ? transparent
+        : AppTheme.dark ? #00000047 : #00000024;
     // OverlayCornerRadius: the corners of what floats, a flyout or a menu,
     // and of the layer an app's content is on.
     out property <length> overlay-radius: 8px;
@@ -76,43 +105,73 @@ export global Win {
     // CardStrokeColorDefault: around a card, the selected tab and the layer
     // an app's content is on. It darkens in both themes, so in the dark one
     // the fills alone tell those from the window.
-    out property <color> card-stroke: AppTheme.dark ? #00000019 : #0000000f;
+    out property <color> card-stroke: root.contrast ? WindowsContrast.window-text
+        : AppTheme.dark ? #00000019 : #0000000f;
     // ComboBoxItemCornerRadius: a row of a flyout's list.
     out property <length> item-radius: 3px;
     // ControlStrokeColorSecondary: the stronger line of a button's outline,
     // its last in the light theme and its first in the dark.
-    out property <color> button-edge: AppTheme.dark ? #ffffff18 : #00000029;
+    out property <color> button-edge: root.contrast ? WindowsContrast.button-text
+        : AppTheme.dark ? #ffffff18 : #00000029;
     // ControlStrokeColorOnAccentDefault around an accent button, and
     // ControlStrokeColorOnAccentSecondary, the last line under it.
-    out property <color> accent-stroke: #ffffff14;
-    out property <color> accent-bottom: AppTheme.dark ? #00000023 : #00000066;
+    out property <color> accent-stroke: root.contrast ? WindowsContrast.button-text : #ffffff14;
+    out property <color> accent-bottom: root.contrast ? WindowsContrast.button-text
+        : AppTheme.dark ? #00000023 : #00000066;
     // ControlStrongStrokeColorDefault: under a text box, around an empty
     // check box, radio button or switch. ControlStrongStrokeColorDisabled
     // while that is pressed or disabled.
-    out property <color> strong-stroke: AppTheme.dark ? #ffffff8b : #00000072;
-    out property <color> strong-stroke-disabled: AppTheme.dark ? #ffffff28 : #00000037;
+    out property <color> strong-stroke: root.contrast ? WindowsContrast.button-text
+        : AppTheme.dark ? #ffffff8b : #00000072;
+    out property <color> strong-stroke-disabled: root.contrast ? WindowsContrast.gray-text
+        : AppTheme.dark ? #ffffff28 : #00000037;
+    // ControlStrongFillColorDefault: a scroll bar's thumb and arrows.
+    out property <color> strong-fill: root.contrast ? WindowsContrast.button-text
+        : AppTheme.dark ? #ffffff8b : #00000072;
     // ControlAltFillColorSecondary, Tertiary and Quarternary: inside an empty
     // check box, radio button or switch, under the pointer and pressed.
-    out property <color> alt-fill: AppTheme.dark ? #00000019 : #00000006;
-    out property <color> alt-hover: AppTheme.dark ? #ffffff0b : #0000000f;
-    out property <color> alt-pressed: AppTheme.dark ? #ffffff12 : #00000018;
-    // TextOnAccentFillColorPrimary, Secondary while pressed, and Disabled.
-    out property <color> on-accent: AppTheme.dark ? #000000 : #ffffff;
-    out property <color> on-accent-pressed: AppTheme.dark ? #00000080 : #ffffffb3;
-    out property <color> on-accent-disabled: AppTheme.dark ? #ffffff87 : #ffffff;
+    out property <color> alt-fill: root.contrast ? WindowsContrast.button-face
+        : AppTheme.dark ? #00000019 : #00000006;
+    out property <color> alt-hover: root.contrast ? WindowsContrast.button-face
+        : AppTheme.dark ? #ffffff0b : #0000000f;
+    out property <color> alt-pressed: root.contrast ? WindowsContrast.button-face
+        : AppTheme.dark ? #ffffff12 : #00000018;
+    // TextOnAccentFillColorPrimary, the same under the pointer, Secondary
+    // while pressed, and Disabled. In a contrast theme the pointer turns an
+    // accent fill into ButtonText (AppTheme.primary-hover).
+    out property <color> on-accent <=> AppTheme.on-accent;
+    out property <color> on-accent-hover: root.contrast ? WindowsContrast.button-face : root.on-accent;
+    out property <color> on-accent-pressed: root.contrast ? WindowsContrast.button-face : root.pressed-ink(root.on-accent);
+    pure function pressed-ink(ink: color) -> color {
+        return ink.with-alpha(ink == white ? 0.7 : 0.5);
+    }
+    // The same on the critical red, which isn't the user's to choose. A
+    // contrast theme fills with the accent there too.
+    out property <color> on-red: root.contrast ? root.on-accent : ThemeUtilities.contrasting-foreground(AppTheme.destructive);
+    out property <color> on-red-hover: root.contrast ? root.on-accent-hover : root.on-red;
+    out property <color> on-red-pressed: root.contrast ? root.on-accent-pressed : root.pressed-ink(root.on-red);
+    out property <color> on-accent-disabled: root.contrast ? WindowsContrast.window
+        : AppTheme.dark ? #ffffff87 : #ffffff;
     // AccentFillColorDisabled: what the accent fills, while disabled.
-    out property <color> accent-disabled: AppTheme.dark ? #ffffff28 : #00000037;
+    out property <color> accent-disabled: root.contrast ? WindowsContrast.gray-text
+        : AppTheme.dark ? #ffffff28 : #00000037;
     // ControlFillColorInputActive: a text box with the focus.
-    out property <color> input-active: AppTheme.dark ? #1e1e1eb3 : #ffffff;
+    out property <color> input-active: root.contrast ? WindowsContrast.button-face
+        : AppTheme.dark ? #1e1e1eb3 : #ffffff;
     // SubtleFillColorSecondary and Tertiary: under the pointer, and pressed.
-    out property <color> subtle-hover: AppTheme.dark ? #ffffff0f : #00000009;
-    out property <color> subtle-pressed: AppTheme.dark ? #ffffff0a : #00000006;
+    out property <color> subtle-hover: root.contrast ? WindowsContrast.button-face
+        : AppTheme.dark ? #ffffff0f : #00000009;
+    out property <color> subtle-pressed: root.contrast ? WindowsContrast.button-face
+        : AppTheme.dark ? #ffffff0a : #00000006;
     // TextFillColorSecondary: the knob of a switch that is off.
     // TextFillColorTertiary: a drop-down button's chevron under the pointer.
     // TextFillColorDisabled: text and glyphs, while disabled.
-    out property <color> text-secondary: AppTheme.dark ? #ffffffc5 : #0000009e;
-    out property <color> text-tertiary: AppTheme.dark ? #ffffff87 : #00000072;
-    out property <color> text-disabled: AppTheme.dark ? #ffffff5d : #0000005c;
+    out property <color> text-secondary: root.contrast ? WindowsContrast.button-text
+        : AppTheme.dark ? #ffffffc5 : #0000009e;
+    out property <color> text-tertiary: root.contrast ? WindowsContrast.button-text
+        : AppTheme.dark ? #ffffff87 : #00000072;
+    out property <color> text-disabled: root.contrast ? WindowsContrast.gray-text
+        : AppTheme.dark ? #ffffff5d : #0000005c;
 }
 
 // The top left corner of the stroke around the layer an app's content is on,

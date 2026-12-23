@@ -1,4 +1,4 @@
-import { ScrollView } from "std-widgets.slint";
+import { ScrollView } from "../scroll-view.slint";
 import { ComposeEditorTile } from "../models.slint";
 import { AppTheme, LayoutMetrics, ThemeUtilities } from "../design-system.slint";
 import { TypeScale } from "../typography.slint";
@@ -35,11 +35,13 @@ export global CalendarDescription {
     in-out property <int> link-anchor;
     in-out property <int> link-cursor;
     out property <color> text-color: AppTheme.heading;
-    out property <color> link-color: AppTheme.accent;
-    out property <color> selection-color: AppTheme.accent;
-    out property <color> selected-text-color: ThemeUtilities.contrasting-foreground(AppTheme.accent);
+    out property <color> link-color: AppTheme.accent-text;
+    out property <color> selection-color: AppTheme.text-selection;
+    // A wash leaves the text its own color.
+    out property <color> selected-text-color: AppTheme.text-selection.alpha < 255 ? AppTheme.on-text-selection
+        : ThemeUtilities.contrasting-foreground(AppTheme.text-selection);
     callback edited(string, int, int);
-    callback selection(int, int);
+    callback selection(string, int, int);
     callback format(string);
     callback apply-link(string, int, int);
     callback history(string);
@@ -54,7 +56,6 @@ export component CalendarDescriptionLinkEditor inherits LinkEditor {
     open: CalendarDescription.link-editor-open;
     url <=> CalendarDescription.link-url;
     has-existing-link: CalendarDescription.active-link != "";
-    background-color: AppTheme.surface;
     frame-border-color: AppTheme.border;
     muted-color: AppTheme.muted;
     title-color: AppTheme.heading;
@@ -103,6 +104,7 @@ export component CalendarDescriptionEditor inherits VerticalLayout {
         format-switch-shown: false;
         image-insertion-shown: false;
         font-tools-shown: false;
+        paragraph-tools-shown: false;
         code-shown: false;
         fit-popups-to-window: true;
         accent-background: AppTheme.accent-soft;
@@ -151,7 +153,14 @@ export component CalendarDescriptionEditor inherits VerticalLayout {
             horizontal-scrollbar-policy: always-off;
             private property <float> logical-width: self.visible-width / 1px;
             private property <float> logical-height: self.visible-height / 1px;
-            private property <float> logical-y: self.content-y / 1px;
+            private property <float> logical-y: max(0px, -self.content-y) / 1px;
+            // The first layout is not a property change.
+            init => {
+                CalendarDescription.editor-width = self.logical-width;
+                CalendarDescription.viewport-height = self.logical-height;
+                CalendarDescription.scroll-y = self.logical-y;
+                CalendarDescription.repaint();
+            }
             changed logical-width => { CalendarDescription.editor-width = self.logical-width; CalendarDescription.repaint(); }
             changed logical-height => { CalendarDescription.viewport-height = self.logical-height; CalendarDescription.repaint(); }
             changed logical-y => { CalendarDescription.scroll-y = self.logical-y; CalendarDescription.repaint(); }
@@ -164,6 +173,8 @@ export component CalendarDescriptionEditor inherits VerticalLayout {
             for tile in CalendarDescription.tiles : Image {
                 x: 0px; y: tile.y * 1px; width: scroll.visible-width; height: tile.height * 1px;
                 source: tile.image; image-fit: fill; accessible-role: none;
+                // Lets go of the last tile's pixels while out of view, too.
+                changed source => { }
             }
             input := TextInput {
                 x: CalendarDescription.caret-x * 1px - root.input-caret-x;
@@ -172,7 +183,8 @@ export component CalendarDescriptionEditor inherits VerticalLayout {
                 height: max(scroll.visible-height,CalendarDescription.content-height * 1px);
                 text <=> CalendarDescription.text;
                 color: transparent;
-                selection-background-color: transparent;
+                // Unseen, but Android's cursor handles take its color.
+                selection-background-color: AppTheme.text-selection.with-alpha(0);
                 selection-foreground-color: transparent;
                 text-cursor-width: 0px;
                 font-size: TypeScale.body;
@@ -187,7 +199,7 @@ export component CalendarDescriptionEditor inherits VerticalLayout {
                 }
                 cursor-position-changed(position) => {
                     root.input-caret-x = position.x; root.input-caret-y = position.y;
-                    if self.has-focus { CalendarDescription.selection(self.anchor-position-byte-offset,self.cursor-position-byte-offset); }
+                    if self.has-focus { CalendarDescription.selection(self.text,self.anchor-position-byte-offset,self.cursor-position-byte-offset); }
                     if CalendarDescription.caret-y * 1px + scroll.content-y < 0px {
                         scroll.content-y = -CalendarDescription.caret-y * 1px;
                     } else if (CalendarDescription.caret-y + CalendarDescription.caret-height) * 1px + scroll.content-y > scroll.visible-height {
@@ -221,6 +233,12 @@ export component CalendarDescriptionEditor inherits VerticalLayout {
                 mouse-cursor: text;
                 pointer-event(event) => {
                     if event.button == PointerEventButton.left || (event.kind == PointerEventKind.move && self.pressed) || event.kind == PointerEventKind.cancel {
+                        // A press puts the word that an input method is still at into the
+                        // text, where it stands, as in the system's own text fields.
+                        if event.kind == PointerEventKind.down && input.preedit-text != "" {
+                            input.clear-focus();
+                            CalendarDescription.preedit = "";
+                        }
                         if event.kind == PointerEventKind.down { input.focus(); }
                         CalendarDescription.pointer(self.mouse-x / 1px,self.mouse-y / 1px,
                             event.kind == PointerEventKind.down ? "down" : event.kind == PointerEventKind.up ? "up" : event.kind == PointerEventKind.move ? "move" : "cancel",

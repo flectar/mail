@@ -1,7 +1,7 @@
 //! Back in the composer, Android's or a mouse's, closes what is open over
 //! the message first, as Escape or Cancel closes it, and asks about the
 //! message only once nothing is (#1007).
-use i_slint_core::accessibility::AccessibleStringProperty;
+use i_slint_core::accessibility::{AccessibilityAction, AccessibleStringProperty};
 use i_slint_core::item_tree::ItemRc;
 use i_slint_core::window::WindowInner;
 use slint::platform::{
@@ -12,6 +12,8 @@ use slint::{ComponentHandle, ModelRc, VecModel};
 use std::ops::ControlFlow;
 use std::rc::Rc;
 
+#[path = "../src/keyboard_keys.rs"]
+mod keyboard_keys;
 #[path = "../src/recipient_chips.rs"]
 #[allow(dead_code)]
 mod recipient_chips;
@@ -26,6 +28,7 @@ slint::slint! {
     import { ComposeContact, EmailTemplateRow, RecipientChip, RecipientChips } from "../ui/models.slint";
     import { AccountMailPreferences } from "../ui/components/account-mail-preferences.slint";
     import { InstalledFonts } from "../ui/components/font-picker.slint";
+    export { KeyChord, KeyboardKeys } from "../ui/components/kbd.slint";
     export { MotionSettings } from "../ui/design-system.slint";
     export { AccountMailPreferences, InstalledFonts, RecipientChip, RecipientChips }
 
@@ -43,8 +46,10 @@ slint::slint! {
         out property <string> send-check-answer;
         in-out property <bool> translate-open;
         out property <int> closings;
+        in property <int> openings;
 
         composer := EmailComposer {
+            openings: root.openings;
             width: parent.width;
             height: parent.height;
             open: true;
@@ -84,6 +89,7 @@ fn composer() -> (BackComposer, impl Fn()) {
     let ui = BackComposer::new().unwrap();
     ui.window().set_size(slint::PhysicalSize::new(400, 760));
     ui.global::<MotionSettings>().set_enabled(false);
+    ui.global::<KeyboardKeys>().on_chord(keyboard_keys::chord);
     // The chips' Rust side is the app's own, so To splits as sending does.
     recipient_chips::install(&ui.global::<RecipientChips>());
     ui.show().unwrap();
@@ -152,6 +158,31 @@ fn tap_label(ui: &BackComposer, draw: &impl Fn(), label: &str) {
     draw();
 }
 
+/// Chooses the entry with this label in the open menu, as a screen reader
+/// does.
+fn choose_in_menu(ui: &BackComposer, draw: &impl Fn(), label: &str) {
+    let entry = WindowInner::from_pub(ui.window())
+        .active_popups()
+        .iter()
+        .find_map(|popup| {
+            ItemRc::new_root(popup.component.clone()).visit_descendants(|item| {
+                if item.is_visible()
+                    && item
+                        .accessible_string_property(AccessibleStringProperty::Label)
+                        .as_deref()
+                        == Some(label)
+                {
+                    ControlFlow::Break(item.clone())
+                } else {
+                    ControlFlow::Continue(())
+                }
+            })
+        })
+        .unwrap_or_else(|| panic!("no {label} in an open menu"));
+    entry.accessible_action(&AccessibilityAction::Default);
+    draw();
+}
+
 /// Scrolls the toolbar to its end, past what a phone's width shows of it.
 fn scroll_toolbar(ui: &BackComposer, draw: &impl Fn()) {
     let bold = shown(ui, "Bold · Ctrl+B").expect("the toolbar");
@@ -170,6 +201,7 @@ fn contact(name: &str, email: &str) -> ComposeContact {
         email: email.into(),
         initials: name[..1].into(),
         avatar_tone: 0,
+        directory: false,
     }
 }
 
@@ -277,6 +309,23 @@ fn back_on_the_question_keeps_the_message() {
     assert_eq!(ui.get_to(), "ann@example.com");
 }
 
+/// An email link saves the message that is open and puts another one in its
+/// place, with `open` true all along.
+#[test]
+fn a_question_goes_with_the_message_it_is_about() {
+    let (ui, draw) = composer();
+    ui.set_to("ann@example.com".into());
+    draw();
+    ui.invoke_back();
+    draw();
+    assert!(shown(&ui, ASKED).is_some());
+
+    ui.set_openings(1);
+    draw();
+    assert!(shown(&ui, ASKED).is_none());
+    assert_eq!(ui.get_closings(), 0, "the new message stays");
+}
+
 /// Back closes the link editor and leaves the message as it was.
 #[test]
 fn back_closes_the_link_editor() {
@@ -314,7 +363,8 @@ fn back_steps_out_of_the_templates_one_step_at_a_time() {
     }])));
     draw();
     scroll_toolbar(&ui, &draw);
-    tap_label(&ui, &draw, "Email templates");
+    tap_label(&ui, &draw, "Insert");
+    choose_in_menu(&ui, &draw, "Email template…");
     assert!(shown(&ui, "New template").is_some(), "the templates open");
 
     tap_label(&ui, &draw, "Delete template");

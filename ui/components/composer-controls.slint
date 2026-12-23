@@ -1,7 +1,7 @@
 import { RecipientChip, RecipientChips } from "../models.slint";
 import { PopupMenu } from "popup-menu.slint";
 import { TypeScale } from "../typography.slint";
-import { AppTheme, LayoutMetrics, ThemeUtilities } from "../design-system.slint";
+import { AppTheme, ControlMetrics, LayoutMetrics, ThemeUtilities } from "../design-system.slint";
 import { Icons } from "../look.slint";
 
 // One address in a recipient row. Clicking it asks the row for its menu, and
@@ -28,7 +28,7 @@ component RecipientChipView inherits Rectangle {
     // destructive color when it isn't an address, under text that keeps 4.5:1.
     private property <bool> lit: root.selected || root.menu-open;
     private property <color> lit-fill: root.invalid ? AppTheme.destructive : root.focus-color;
-    private property <color> lit-ink: ThemeUtilities.contrasting-foreground(root.lit-fill);
+    private property <color> lit-ink: root.invalid ? ThemeUtilities.contrasting-foreground(AppTheme.destructive) : AppTheme.on-accent;
 
     // As wide as its name, up to 20 times the text size.
     preferred-width: min(20rem, chip-text.preferred-width + 10px + root.remove-width);
@@ -53,7 +53,7 @@ component RecipientChipView inherits Rectangle {
         clicked => {
             root.menu();
         }
-        mouse-cursor: pointer;
+        mouse-cursor: ControlMetrics.press-cursor;
     }
 
     chip-text := Text {
@@ -110,7 +110,7 @@ component RecipientChipView inherits Rectangle {
             clicked => {
                 root.remove();
             }
-            mouse-cursor: pointer;
+            mouse-cursor: ControlMetrics.press-cursor;
         }
     }
 }
@@ -244,7 +244,7 @@ export component RecipientRow inherits Rectangle {
         field.set-selection-offsets(2147483647, 2147483647);
     }
 
-    height: max(40px, min(flow.preferred-height, root.max-content-height) + 12px);
+    height: root.visible ? max(40px, min(flow.preferred-height, root.max-content-height) + 12px) : 0px;
     background: root.background-color;
 
     body-line := Text {
@@ -340,7 +340,7 @@ export component RecipientRow inherits Rectangle {
                 Text {
                     width: parent.width;
                     height: parent.height;
-                    visible: root.chips.length == 0 && root.draft == "";
+                    visible: root.chips.length == 0 && root.draft == "" && field.preedit-text == "";
                     text: root.placeholder-text;
                     color: root.placeholder-color;
                     font-size: TypeScale.body;
@@ -356,9 +356,10 @@ export component RecipientRow inherits Rectangle {
                     width: max(parent.width, self.preferred-width + 2px);
                     height: parent.height;
                     text <=> root.draft;
+                    accessible-label: root.label;
                     color: root.text-color;
-                    selection-background-color: root.focus-color;
-                    selection-foreground-color: white;
+                    selection-background-color: AppTheme.text-selection;
+                    selection-foreground-color: AppTheme.on-text-selection;
                     font-size: TypeScale.body;
                     // A list pasted one address per line keeps its line breaks,
                     // which make chips, while Return never starts a line.
@@ -487,6 +488,6 @@ export component ModeButton inherits Rectangle {
         accessible-checked: root.selected;
         accessible-action-default => { root.clicked(); }
         clicked => { root.clicked(); }
-        mouse-cursor: pointer;
+        mouse-cursor: ControlMetrics.press-cursor;
     }
 }

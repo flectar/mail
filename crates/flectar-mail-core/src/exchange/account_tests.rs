@@ -418,7 +418,8 @@ async fn mail_moved_to_an_account_kept_here_leaves_the_server() {
     assert_eq!(
         core.transfer_mail(ActionTarget::Messages(vec![plan]), kept, true)
             .await
-            .unwrap(),
+            .unwrap()
+            .started,
         1
     );
     let report = tokio::time::timeout(Duration::from_secs(20), async {
@@ -510,4 +511,45 @@ async fn its_folders_are_made_renamed_and_deleted_on_the_server() {
     assert_eq!(folder("Work / 2026").await, None);
     account.sync().await;
     assert_eq!(folder("Work").await, None);
+}
+
+/// A message taken out of Deleted Items stays there on the server while its
+/// move waits for the next try. Emptying the folder waits for it, and then
+/// goes by itself (#1336).
+#[tokio::test]
+async fn empty_trash_waits_for_a_move_out_of_trash() {
+    let mailbox = Mailbox::new();
+    mailbox.add_item(Mail::message("t-1", "f-deleted", "Kept", &ago(2)));
+    mailbox.add_item(Mail::message("t-2", "f-deleted", "Old offer", &ago(3)));
+    let account = started(&mailbox).await;
+    let (core, account_id) = (&account.core, account.account_id);
+    let (kept, _) = ids(core, account_id, "Kept").await;
+    let inbox = core
+        .db
+        .read(move |conn| repo::folders::by_role(conn, account_id, "inbox"))
+        .await
+        .unwrap()
+        .unwrap();
+
+    mailbox.refuse("MoveItem", "ErrorInsufficientResources");
+    core.perform_action(PerformActionArgs {
+        kind: ActionKind::Move,
+        target: ActionTarget::Messages(vec![kept]),
+        params: Some(crate::models::ActionParams {
+            target_folder_id: Some(inbox.id),
+            ..Default::default()
+        }),
+    })
+    .await
+    .unwrap();
+    core.empty_trash(Some(account_id)).await.unwrap();
+    let deadline = now_ms() + 30_000;
+    while !account.unfinished().await.is_empty() && now_ms() < deadline {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+
+    assert_eq!(account.unfinished().await, []);
+    assert_eq!(subjects(mailbox.items_in("f-inbox")), ["Kept"]);
+    assert!(mailbox.items_in("f-deleted").is_empty());
+    assert_eq!(mailbox.requests("MoveItem").len(), 2);
 }

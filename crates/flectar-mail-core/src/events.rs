@@ -58,6 +58,13 @@ pub struct TransferReport {
     pub error: Option<String>,
 }
 
+/// The mail accounts a JMAP account's Session lists besides its own.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SharedAccountsListed {
+    pub account_id: i64,
+    pub accounts: Vec<crate::jmap::client::SessionMailAccount>,
+}
+
 #[derive(Debug, Clone)]
 pub enum CoreEvent {
     SyncProgress(SyncProgress),
@@ -175,6 +182,13 @@ pub enum CoreEvent {
     /// Accounts were added or changed outside the account screens, such as
     /// by another device through Flectar Mail Sync. Sync never removes one.
     AccountsChanged,
+    /// A JMAP account's Session was read again, listing the mail accounts
+    /// besides its own that the server shares with it.
+    SharedAccountsListed(Box<SharedAccountsListed>),
+    /// Shared mailboxes were added or removed by themselves, as their server
+    /// started or stopped sharing them, or one lets the user do something else
+    /// than before.
+    SharedMailboxesChanged,
     /// Another device blocked a sender, or stopped blocking one, through
     /// Flectar Mail Sync.
     BlockedSendersChanged,

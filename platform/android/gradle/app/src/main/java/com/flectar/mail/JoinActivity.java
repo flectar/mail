@@ -15,7 +15,7 @@ import android.os.Bundle;
  */
 public final class JoinActivity extends Activity {
     static {
-        System.loadLibrary("flectar_mail_android");
+        FlectarApplication.loadIfNone();
     }
 
     /** Dismiss the reminder {@code request} is from; the link to open, or null. */

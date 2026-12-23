@@ -8,6 +8,7 @@ import { FocusVisibleScope } from "focus-visible-scope.slint";
 import { TabRow, TabsUi, WorkspaceIcon } from "tabs-ui.slint";
 import { MailboxWords } from "../mailbox-words.slint";
 import { Icons } from "../look.slint";
+import { WindowChrome, WindowControlsClearance } from "../window-chrome.slint";
 
 // Opens the tab overview. The number of open tabs sits in a rounded square,
 // as in mobile browsers.
@@ -125,7 +126,7 @@ component TabCard inherits Rectangle {
                 width: close-button.x - self.x - 4px;
                 height: TabCardMetrics.header;
                 text: root.workspace-name;
-                color: root.entry.active ? AppTheme.accent : AppTheme.secondary;
+                color: root.entry.active ? AppTheme.accent-text : AppTheme.secondary;
                 font-size: TypeScale.caption;
                 font-weight: 600;
                 vertical-alignment: center;
@@ -220,7 +221,7 @@ export component TabOverview inherits Rectangle {
         y: header.height;
         width: parent.width;
         height: parent.height - self.y;
-        content-height: TabCardMetrics.gap + ceil(root.count / root.columns) * root.row-height;
+        content-height: TabCardMetrics.gap + ceil(root.count / root.columns) * root.row-height + WindowChrome.end-inset;
         accessible-role: tab-list;
         accessible-label: @tr("Tabs");
         accessible-item-count: root.count;
@@ -251,8 +252,9 @@ export component TabOverview inherits Rectangle {
         height: LayoutMetrics.compact-header-height;
         background: AppTheme.surface;
 
-        IconButton {
-            x: LayoutMetrics.compact-inset;
+        clearance := WindowControlsClearance { width: parent.width; height: parent.height; }
+        back := IconButton {
+            x: max(LayoutMetrics.compact-inset, clearance.leading);
             y: (parent.height - self.height) / 2;
             width: LayoutMetrics.touch-target;
             height: LayoutMetrics.touch-target;
@@ -267,9 +269,9 @@ export component TabOverview inherits Rectangle {
             clicked => { root.close(); }
         }
         Text {
-            x: LayoutMetrics.compact-inset + LayoutMetrics.touch-target + 8px;
+            x: back.x + back.width + 8px;
             y: 0px;
-            width: actions.x - self.x - 8px;
+            width: max(0px, actions.x - self.x - 8px);
             height: parent.height;
             text: @tr("{n} tab" | "{n} tabs" % root.count);
             color: AppTheme.title;
@@ -279,7 +281,7 @@ export component TabOverview inherits Rectangle {
             overflow: elide;
         }
         actions := HorizontalLayout {
-            x: parent.width - self.width - LayoutMetrics.compact-inset;
+            x: parent.width - self.width - max(LayoutMetrics.compact-inset, clearance.trailing);
             y: (parent.height - self.height) / 2;
             width: self.preferred-width;
             height: LayoutMetrics.touch-target;

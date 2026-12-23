@@ -1,5 +1,5 @@
 import { TypeScale } from "../typography.slint";
-import { AvatarTones } from "../design-system.slint";
+import { AppTheme, AvatarTones, ControlMetrics } from "../design-system.slint";
 
 // A single avatar primitive for people, accounts, and sender brands. The
 // caller owns the image data; this component owns circular clipping, fallback
@@ -79,12 +79,14 @@ export component Avatar inherits Rectangle {
     }
 
     // Draw the outline after the image so full-bleed photos cannot cover it.
+    // In a contrast theme initials stand on the window's own color, and the
+    // outline is what shows the circle.
     Rectangle {
         width: parent.width;
         height: parent.height;
         border-radius: root.size / 2;
-        border-width: root.avatar-border-width;
-        border-color: root.avatar-border-color;
+        border-width: ControlMetrics.contrast && !root.has-source ? 1px : root.avatar-border-width;
+        border-color: ControlMetrics.contrast && !root.has-source ? AppTheme.title : root.avatar-border-color;
         background: transparent;
     }
 }

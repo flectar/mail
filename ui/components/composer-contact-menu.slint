@@ -1,9 +1,10 @@
 import { ComposeContact } from "../models.slint";
 import { Avatar } from "avatar.slint";
 import { TypeScale } from "../typography.slint";
-import { LayoutMetrics } from "../design-system.slint";
+import { ControlMetrics, MenuMetrics } from "../design-system.slint";
+import { PopoverSurface, PressSurface } from "../look.slint";
 
-export component ComposerContactMenu inherits Rectangle {
+export component ComposerContactMenu inherits PopoverSurface {
     in property <[ComposeContact]> contacts: [];
     in property <int> highlighted-contact: 0;
     in property <color> accent-background;
@@ -16,69 +17,105 @@ export component ComposerContactMenu inherits Rectangle {
     in property <length> row-pitch: 46px;
     callback selected(int);
 
-    height: root.contacts.length * root.row-pitch + 8px;
-    border-radius: LayoutMetrics.corner-radius;
-    border-width: 1px;
-    border-color: root.frame-border-color;
-    background: root.background-color;
-    drop-shadow-blur: 18px;
-    drop-shadow-offset-y: 5px;
-    drop-shadow-color: #0000002e;
+    height: root.contacts.length * root.row-pitch + 2 * MenuMetrics.ends;
+    ground: root.background-color;
+    edge: root.frame-border-color;
+    shadow-blur: 18px;
+    shadow-y: 5px;
+    shadow: #0000002e;
+    lit-row: root.hover-color;
     clip: true;
 
     // Catch taps on the menu's border or gaps between rows so they don't pass
     // through to the Subject field, toolbar, or body underneath.
     TouchArea { }
 
-    for contact[index] in root.contacts : Rectangle {
-        x: 4px;
-        y: 4px + index * root.row-pitch;
-        width: parent.width - 8px;
-        height: root.row-pitch - 4px;
-        border-radius: LayoutMetrics.small-radius;
-        background: index == root.highlighted-contact || contact-hit.has-hover
-            ? root.hover-color : transparent;
-
-        Avatar {
-            x: 8px;
-            y: (parent.height - self.height) / 2;
-            size: 26px;
-            fallback: contact.initials;
-            color-tone: contact.avatar_tone;
-            background-color: root.accent-background;
-            foreground-color: root.accent-color;
+    // A small window or the on-screen keyboard may leave room for only
+    // part of the list, especially below Bcc. Keep every result reachable.
+    changed highlighted-contact => { root.reveal-highlight(); }
+    changed height => { root.reveal-highlight(); }
+    function reveal-highlight() {
+        let y = root.highlighted-contact * root.row-pitch;
+        if y + scroller.content-y < 0px {
+            scroller.content-y = -y;
+        } else if y + root.row-pitch + 2 * MenuMetrics.ends + scroller.content-y > scroller.height {
+            scroller.content-y = min(0px, scroller.height - y - root.row-pitch - 2 * MenuMetrics.ends);
         }
+    }
 
-        suggestion-name := Text {
-            x: 43px;
-            y: 4px;
-            width: parent.width - 54px;
-            height: max(18px, self.preferred-height);
-            text: contact.name == "" ? contact.email : contact.name;
-            color: root.title-color;
-            font-size: TypeScale.secondary;
-            font-weight: 600;
-            overflow: elide;
-        }
+    scroller := Flickable {
+        content-width: self.width;
+        content-height: root.contacts.length * root.row-pitch + 2 * MenuMetrics.ends;
+        interactive: self.content-height > self.height;
+        for contact[index] in root.contacts : row := PressSurface {
+            property <bool> lit: index == root.highlighted-contact || contact-hit.has-hover;
 
-        Text {
-            x: 43px;
-            y: suggestion-name.y + suggestion-name.height - 1px;
-            width: parent.width - 54px;
-            height: max(15px, self.preferred-height);
-            visible: contact.name != "";
-            text: contact.email;
-            color: root.muted-color;
-            font-size: TypeScale.caption;
-            overflow: elide;
-        }
+            pressed: contact-hit.pressed;
+            press-x: contact-hit.pressed-x;
+            press-y: contact-hit.pressed-y;
+            x: MenuMetrics.side;
+            y: MenuMetrics.ends + index * root.row-pitch;
+            width: root.width - 2 * MenuMetrics.side;
+            height: root.row-pitch - 4px;
+            border-radius: root.row-corner;
+            background: row.lit ? root.row-fill : transparent;
 
-        contact-hit := TouchArea {
-            accessible-role: button;
-            accessible-label: @tr("Select {}", contact.name == "" ? contact.email : contact.name);
-            accessible-action-default => { root.selected(index); }
-            clicked => { root.selected(index); }
-            mouse-cursor: pointer;
+            Avatar {
+                x: 8px;
+                y: (parent.height - self.height) / 2;
+                size: 26px;
+                fallback: contact.initials;
+                color-tone: contact.avatar_tone;
+                background-color: root.accent-background;
+                foreground-color: root.accent-color;
+            }
+
+            suggestion-name := Text {
+                x: 43px;
+                y: 4px;
+                width: parent.width - 54px - (contact.directory ? directory-label.width + 8px : 0px);
+                height: max(18px, self.preferred-height);
+                text: contact.name == "" ? contact.email : contact.name;
+                color: ControlMetrics.contrast && row.lit ? ControlMetrics.contrast-ink : root.title-color;
+                font-size: TypeScale.secondary;
+                font-weight: 600;
+                overflow: elide;
+            }
+
+            Text {
+                x: 43px;
+                y: suggestion-name.y + suggestion-name.height - 1px;
+                width: parent.width - 54px;
+                height: max(15px, self.preferred-height);
+                visible: contact.name != "";
+                text: contact.email;
+                color: ControlMetrics.contrast && row.lit ? ControlMetrics.contrast-ink : root.muted-color;
+                font-size: TypeScale.caption;
+                overflow: elide;
+            }
+
+            directory-label := Text {
+                visible: contact.directory;
+                x: parent.width - self.width - 10px;
+                y: suggestion-name.y;
+                width: min(self.preferred-width, parent.width * 0.4);
+                height: suggestion-name.height;
+                vertical-alignment: center;
+                text: @tr("Directory");
+                color: ControlMetrics.contrast && row.lit ? ControlMetrics.contrast-ink : root.muted-color;
+                font-size: TypeScale.caption;
+                overflow: elide;
+            }
+
+            contact-hit := TouchArea {
+                accessible-role: button;
+                accessible-label: contact.directory
+                    ? @tr("Select {} from the company directory", contact.name == "" ? contact.email : contact.name + ", " + contact.email)
+                    : @tr("Select {}", contact.name == "" ? contact.email : contact.name);
+                accessible-action-default => { root.selected(index); }
+                clicked => { root.selected(index); }
+                mouse-cursor: ControlMetrics.press-cursor;
+            }
         }
     }
 }

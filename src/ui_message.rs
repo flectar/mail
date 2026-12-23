@@ -115,6 +115,11 @@ impl Notice<'_> {
     pub(crate) fn set_text(&self, message: UiMessage) {
         self.set_message(message.as_slint());
     }
+
+    /// What it says under that, or nothing.
+    pub(crate) fn set_note(&self, note: UiMessage) {
+        self.set_note_message(note.as_slint());
+    }
 }
 
 impl AppWindowMessages for AppWindow {

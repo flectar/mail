@@ -5,12 +5,7 @@ use super::{
     AttachmentFile, PAGE_SIZE, err,
     transport::{Transport, expand, ordered_records},
 };
-use crate::{
-    Core,
-    accounts::credentials::{self, Slot},
-    error::Result,
-    models::AuthKind,
-};
+use crate::{Core, error::Result, models::AuthKind};
 use serde_json::{Value, json};
 use std::path::PathBuf;
 const MAIL: &str = "urn:ietf:params:jmap:mail";
@@ -44,8 +39,9 @@ impl Core {
                 "Server attachment search requires a JMAP password or application-password account.",
             ));
         }
-        let secret =
-            credentials::load_async(self.credentials.clone(), account, Slot::Password).await?;
+        // A shared mailbox signs in as the account it was added from.
+        let (config, secret) =
+            crate::jmap::client::sign_in(&self.db, &self.credentials, &config).await?;
         let base = crate::jmap::client::normalize_base_url(&config.jmap_url, &config.email)?;
         let transport = Transport::new(
             crate::net::proxy::Owner::Account(account),

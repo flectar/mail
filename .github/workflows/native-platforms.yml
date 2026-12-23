@@ -24,9 +24,13 @@ on:
         type: boolean
         default: true
       include_ios:
-        description: Build the unsigned iOS app
+        description: Build the unsigned iOS app (on main, also upload it to TestFlight for internal testers)
         type: boolean
         default: true
+      app_store_archive_run_id:
+        description: "App Store archive run ID: on main, skip the iOS build and sign this earlier run's App Store archive instead"
+        type: string
+        default: ""
   # A pull request builds packages only when it changes how they are built:
   # these are the files the Linux packaging jobs below read. App and
   # dependency changes get packaged by the nightly run on main instead, and
@@ -59,14 +63,16 @@ on:
       - "scripts/ci-protect-runner.sh"
       - "scripts/ci-swap.sh"
       - "scripts/flathub-manifest.py"
+      - "scripts/link-in-order.py"
       - "scripts/linux-elf.py"
       - "scripts/release-metadata.py"
       - "scripts/stage-linux-metadata.py"
       - "scripts/stage-pdfium.py"
       - "scripts/test-pdf-preview.py"
       - "scripts/test-rpm.sh"
-  # Packages main every night with the jobs a pull request runs. Off the
-  # hour, when GitHub is least likely to delay or drop a scheduled run.
+  # Packages main every night with the jobs a pull request runs, and runs the
+  # Android emulator tests. Off the hour, when GitHub is least likely to delay
+  # or drop a scheduled run.
   schedule:
     - cron: "43 2 * * *"
   push:
@@ -94,6 +100,16 @@ jobs:
     permissions:
       contents: read
       packages: read
+
+  # A pull request runs these by itself, and only when it changes what they
+  # test (android-tests.yml). Main runs them every night, so a break that gets
+  # past a pull request shows within a day.
+  android-tests:
+    if: github.event_name == 'schedule'
+    name: Nightly Android emulator tests
+    uses: ./.github/workflows/android-tests.yml
+    permissions:
+      contents: read
 
   metadata:
     name: Release preflight
@@ -227,7 +243,9 @@ jobs:
           FLECTAR_MICROSOFT_DESKTOP_CLIENT_ID: ${{ secrets.FLECTAR_MICROSOFT_DESKTOP_CLIENT_ID }}
           # Release files tell of newer releases; stores update the app themselves.
           FLECTAR_UPDATE_CHECKS: github
-        run: ./scripts/ci-build-scope.sh cargo build --locked --release --no-default-features --features remote-content,gpu-renderer --bin flectar-mail
+        # Only the final link differs, so the cached dependencies still fit.
+        # scripts/build-appimage.sh and scripts/build-deb.sh link the same way.
+        run: ./scripts/ci-build-scope.sh cargo rustc --locked --release --no-default-features --features remote-content,gpu-renderer --bin flectar-mail -- -C linker=scripts/link-in-order.py
 
       # The startup benchmark below must not measure swapped memory.
       - name: Take the build's swap away again
@@ -363,9 +381,9 @@ jobs:
         # Packed relative relocations shrink the table the dynamic loader
         # reads at every start from about 7 MB to 0.1 MB. They need glibc
         # 2.36, older than the 2.39 the executable already needs. Only the
-        # final link takes the flag, so the cached dependencies still fit.
+        # final link differs, so the cached dependencies still fit.
         # scripts/build-rpm.sh links the same way.
-        run: cargo rustc --locked --release --no-default-features --features remote-content,gpu-renderer --bin flectar-mail -- -C link-arg=-Wl,-z,pack-relative-relocs
+        run: cargo rustc --locked --release --no-default-features --features remote-content,gpu-renderer --bin flectar-mail -- -C link-arg=-Wl,-z,pack-relative-relocs -C linker=scripts/link-in-order.py
       - name: Build and inspect RPM
         env:
           FLECTAR_SKIP_BUILD: "1"
@@ -752,6 +770,22 @@ jobs:
           PY
           exit 1
 
+      # The Windows-style look is the app built again in that look. It ships
+      # beside the program as a library, which the program loads when
+      # Settings chose it (src/system_look.rs). The flags are the program's,
+      # so the two share every dependency that is built the same. No crate of
+      # its own builds it: the workspace's checks and tests would then build
+      # the app in that look on Windows.
+      - name: Build the Windows-style look
+        shell: bash
+        env:
+          RUSTFLAGS: "-C target-feature=+crt-static -C link-arg=/STACK:8000000"
+          FLECTAR_GOOGLE_DESKTOP_CLIENT_ID: ${{ secrets.FLECTAR_GOOGLE_DESKTOP_CLIENT_ID }}
+          FLECTAR_GOOGLE_DESKTOP_CLIENT_SECRET: ${{ secrets.FLECTAR_GOOGLE_DESKTOP_CLIENT_SECRET }}
+          FLECTAR_MICROSOFT_DESKTOP_CLIENT_ID: ${{ secrets.FLECTAR_MICROSOFT_DESKTOP_CLIENT_ID }}
+          FLECTAR_UPDATE_CHECKS: github
+        run: cargo rustc --locked --release --lib --crate-type cdylib --no-default-features --features remote-content,gpu-renderer,look-windows
+
       - name: Package executable
         shell: pwsh
         env:
@@ -765,6 +799,7 @@ jobs:
           python scripts/stage-dxc.py $env:ARCH target/package/windows
           if ($LASTEXITCODE -ne 0) { throw "DirectX Shader Compiler staging failed" }
           Copy-Item target/release/flectar-mail.exe target/package/windows/
+          Copy-Item target/release/flectar_mail.dll target/package/windows/flectar-mail-look.dll
           Copy-Item README.md target/package/windows/
           Copy-Item LICENSE target/package/windows/
           Copy-Item LICENSES/* target/package/windows/LICENSES/ -Recurse -Force
@@ -788,6 +823,13 @@ jobs:
           # GPU mode, on Windows' software adapter, with the shader compiler the package ships.
           python scripts/test-clean-exit.py target/package/windows/flectar-mail.exe --gpu
           if ($LASTEXITCODE -ne 0) { throw "The packaged app did not exit cleanly in GPU mode" }
+          # The Windows-style look, from the library beside the program.
+          python scripts/test-clean-exit.py target/package/windows/flectar-mail.exe --look
+          if ($LASTEXITCODE -ne 0) { throw "The packaged app did not exit cleanly in the Windows-style look" }
+          # A start in that look that doesn't finish, and the way back to
+          # Flectar Mail's own look.
+          python scripts/test-look-start-guard.py target/package/windows/flectar-mail.exe
+          if ($LASTEXITCODE -ne 0) { throw "The start in the Windows-style look is not guarded" }
 
       - name: Install pinned Inno Setup compiler
         shell: pwsh
@@ -808,6 +850,12 @@ jobs:
         run: |
           $compiler = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
           if (-not (Test-Path $compiler)) { throw "Inno Setup 6 is missing from the runner" }
+          # The installer stores what the program and the library of the
+          # Windows-style look share once, while one of them fits in the
+          # compressor's dictionary with room to spare (installer.iss).
+          $dictionary = [int64](Select-String -Path platform/windows/installer.iss -Pattern '^LZMADictionarySize=(\d+)$').Matches[0].Groups[1].Value * 1KB
+          $largest = (Get-Item target/package/windows/flectar-mail.exe, target/package/windows/flectar-mail-look.dll | Measure-Object Length -Maximum).Maximum
+          if ($largest + 16MB -gt $dictionary) { throw "The app is $largest bytes, too large for the installer's $dictionary byte dictionary. Raise LZMADictionarySize in platform/windows/installer.iss." }
           & $compiler "/DAppVersion=$env:APP_VERSION" "/DNativeVersion=$env:NATIVE_VERSION" "/DArch=$env:ARCH" platform/windows/installer.iss
           if ($LASTEXITCODE -ne 0) { throw "Inno Setup failed with exit code $LASTEXITCODE" }
 
@@ -822,6 +870,7 @@ jobs:
           $process = Start-Process $installer -ArgumentList $arguments -Wait -PassThru
           if ($process.ExitCode -ne 0) { throw "Installation failed: $($process.ExitCode)" }
           if (-not (Test-Path "$destination/flectar-mail.exe")) { throw 'Installed executable is missing' }
+          if (-not (Test-Path "$destination/flectar-mail-look.dll")) { throw 'Installed Windows-style look is missing' }
           $process = Start-Process "$destination/unins000.exe" -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART' -Wait -PassThru
           if ($process.ExitCode -ne 0) { throw "Uninstall failed: $($process.ExitCode)" }
           if (Test-Path "$destination/flectar-mail.exe") { throw 'Uninstall left the executable behind' }
@@ -893,8 +942,104 @@ jobs:
           path: target/flectar-mail-${{ needs.metadata.outputs.version }}.msixbundle
           if-no-files-found: error
 
-  macos:
+  # The app is built twice on a Mac, once for each of its two looks. On Intel
+  # the two take most of the six hours a job gets when one job makes both, so
+  # each has a job of its own and they build at once. Apple silicon builds
+  # both in one job with hours to spare, the second from the crates the first
+  # compiled, and stays one job: the organization runs five macOS jobs at
+  # once, and a release needs the others for the iOS builds. The macos job
+  # packages what these made.
+  macos-build:
     needs: metadata
+    if: github.event_name == 'push' || inputs.include_macos
+    name: macOS build (${{ matrix.name }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Apple silicon
+            runner: macos-15
+            architecture: arm64
+            builds: both
+          - name: Intel, app
+            runner: macos-15-intel
+            architecture: x64
+            builds: app
+          - name: Intel, Apple-style look
+            runner: macos-15-intel
+            architecture: x64
+            builds: look
+    runs-on: ${{ matrix.runner }}
+    env:
+      MACOSX_DEPLOYMENT_TARGET: "14.0"
+      # macOS gives an app the window buttons, menus and controls of the SDK
+      # it was built with, and the runner's own Xcode still has macOS 15's.
+      # scripts/test-macos-look.py checks the packaged app for it.
+      DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - uses: dtolnay/rust-toolchain@4360b52568e2003a75bf9bc1d59f33a8e3fc893c # stable
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+        if: github.ref_type != 'tag'
+        with:
+          cache-on-failure: true
+          key: native-macos-${{ matrix.architecture }}-${{ matrix.builds }}
+          # A job that builds the look alone keeps only the registry: its
+          # build folder would add gigabytes to a store that is full.
+          cache-targets: ${{ matrix.builds != 'look' }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Build release application
+        if: matrix.builds != 'look'
+        env:
+          FLECTAR_GOOGLE_DESKTOP_CLIENT_ID: ${{ secrets.FLECTAR_GOOGLE_DESKTOP_CLIENT_ID }}
+          FLECTAR_GOOGLE_DESKTOP_CLIENT_SECRET: ${{ secrets.FLECTAR_GOOGLE_DESKTOP_CLIENT_SECRET }}
+          FLECTAR_MICROSOFT_DESKTOP_CLIENT_ID: ${{ secrets.FLECTAR_MICROSOFT_DESKTOP_CLIENT_ID }}
+          # Release files tell of newer releases; stores update the app themselves.
+          FLECTAR_UPDATE_CHECKS: github
+        run: cargo build --locked --release --no-default-features --features remote-content,gpu-renderer --bin flectar-mail
+
+      # The Apple-style look is the app built again in that look. It ships in
+      # the app as a library, which the program loads when Settings chose it
+      # (src/system_look.rs). No crate of its own builds it: the workspace's
+      # checks and tests would then build the app in that look on a Mac.
+      - name: Build the Apple-style look
+        if: matrix.builds != 'app'
+        env:
+          FLECTAR_GOOGLE_DESKTOP_CLIENT_ID: ${{ secrets.FLECTAR_GOOGLE_DESKTOP_CLIENT_ID }}
+          FLECTAR_GOOGLE_DESKTOP_CLIENT_SECRET: ${{ secrets.FLECTAR_GOOGLE_DESKTOP_CLIENT_SECRET }}
+          FLECTAR_MICROSOFT_DESKTOP_CLIENT_ID: ${{ secrets.FLECTAR_MICROSOFT_DESKTOP_CLIENT_ID }}
+          FLECTAR_UPDATE_CHECKS: github
+        # The library is named by its place in the app, which
+        # scripts/package-macos.sh checks, not by where this job built it.
+        run: >-
+          cargo rustc --locked --release --lib --crate-type cdylib
+          --no-default-features --features remote-content,gpu-renderer,look-apple
+          -- -C link-arg=-Wl,-install_name,@executable_path/../Frameworks/libflectar-mail-look.dylib
+
+      # An artifact keeps no file modes, and the program must stay one
+      # (actions/upload-artifact, Permission Loss).
+      - name: Pack the program
+        if: matrix.builds != 'look'
+        run: tar -C target/release -cf target/release/flectar-mail.tar flectar-mail
+      - name: Pack the look
+        if: matrix.builds != 'app'
+        run: tar -C target/release -cf target/release/libflectar_mail.tar libflectar_mail.dylib
+      # Its name keeps it out of the release's flectar-mail-* downloads.
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: macos-build-${{ matrix.architecture }}-${{ matrix.builds }}
+          path: |
+            target/release/flectar-mail.tar
+            target/release/libflectar_mail.tar
+          if-no-files-found: error
+          # Long enough to run a failed packaging again.
+          retention-days: 7
+
+  macos:
+    needs: [metadata, macos-build]
     if: github.event_name == 'push' || inputs.include_macos
     name: macOS application (${{ matrix.name }})
     strategy:
@@ -908,35 +1053,22 @@ jobs:
             runner: macos-15-intel
             architecture: x64
     runs-on: ${{ matrix.runner }}
-    env:
-      MACOSX_DEPLOYMENT_TARGET: "14.0"
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
-      - uses: dtolnay/rust-toolchain@4360b52568e2003a75bf9bc1d59f33a8e3fc893c # stable
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
-          toolchain: stable
-      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
-        if: github.ref_type != 'tag'
-        with:
-          cache-on-failure: true
-          key: native-macos-${{ matrix.architecture }}
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-
-      - name: Build release application
-        env:
-          FLECTAR_GOOGLE_DESKTOP_CLIENT_ID: ${{ secrets.FLECTAR_GOOGLE_DESKTOP_CLIENT_ID }}
-          FLECTAR_GOOGLE_DESKTOP_CLIENT_SECRET: ${{ secrets.FLECTAR_GOOGLE_DESKTOP_CLIENT_SECRET }}
-          FLECTAR_MICROSOFT_DESKTOP_CLIENT_ID: ${{ secrets.FLECTAR_MICROSOFT_DESKTOP_CLIENT_ID }}
-          # Release files tell of newer releases; stores update the app themselves.
-          FLECTAR_UPDATE_CHECKS: github
-        run: cargo build --locked --release --no-default-features --features remote-content,gpu-renderer --bin flectar-mail
+          pattern: macos-build-${{ matrix.architecture }}-*
+          path: target/macos-build
+          merge-multiple: true
 
       - name: Create ad-hoc signed app bundle
         run: |
-          mkdir -p target/macos
+          mkdir -p target/release target/macos
+          tar -C target/release -xf target/macos-build/flectar-mail.tar
+          tar -C target/release -xf target/macos-build/libflectar_mail.tar
           if ./scripts/package-macos.sh \
             target/release/flectar-mail target/macos \
-            "${{ matrix.architecture }}" 2>&1 | tee target/macos/package.log; then
+            "${{ matrix.architecture }}" target/release/libflectar_mail.dylib 2>&1 | tee target/macos/package.log; then
             # The macos-release job replaces it when it signs with the
             # Developer ID; the release notes say which one shipped.
             printf 'ad-hoc\n' > target/macos/macos-signing.txt
@@ -1085,7 +1217,7 @@ jobs:
         with:
           name: flectar-mail-macos-${{ matrix.architecture }}
           path: target/macos-release
-      - name: Run the PDF preview test on the app from the ZIP
+      - name: Run the PDF preview and look tests on the app from the ZIP
         run: |
           cat target/macos-release/macos-signing.txt
           mkdir target/macos-check
@@ -1094,6 +1226,8 @@ jobs:
           codesign --verify --deep --strict --verbose=2 "$app"
           codesign --display --verbose=2 "$app"
           python3 scripts/test-pdf-preview.py "$app/Contents/MacOS/flectar-mail"
+          python3 scripts/test-macos-look.py "$app"
+          python3 scripts/test-look-start-guard.py "$app"
 
   android:
     needs: metadata
@@ -1212,10 +1346,13 @@ jobs:
             target/android/release/signing-identities.txt
           if-no-files-found: error
 
-  ios:
+  # The app takes hours to build on these Macs, once for each of its two
+  # looks, and a job gets six. So the two build at once, as ios-app and
+  # ios-look, and ios packages what they made.
+  ios-app:
     needs: metadata
-    if: github.event_name == 'push' || inputs.include_ios
-    name: iOS app (arm64, unsigned)
+    if: github.event_name == 'push' || (inputs.include_ios && inputs.app_store_archive_run_id == '')
+    name: iOS app build (arm64)
     runs-on: macos-26
     env:
       SOURCE_DATE_EPOCH: ${{ needs.metadata.outputs.source_date_epoch }}
@@ -1247,19 +1384,250 @@ jobs:
           echo "$RUNNER_TEMP/xcodegen/bin" >> "$GITHUB_PATH"
 
       # Unsigned, so people can sideload it with their own Apple ID.
-      - name: Build the IPA
+      - name: Build the app
         # Google gives iOS its own OAuth client, while one Microsoft
         # registration serves Android and iOS (platform/ios/README.md).
         env:
           FLECTAR_GOOGLE_IOS_CLIENT_ID: ${{ secrets.FLECTAR_GOOGLE_IOS_CLIENT_ID }}
           FLECTAR_MICROSOFT_IOS_CLIENT_ID: ${{ secrets.FLECTAR_MICROSOFT_ANDROID_CLIENT_ID }}
-        run: bash scripts/package-ios.sh target/ios
+        run: bash scripts/package-ios.sh target/ios --archive-only
+
+      # An artifact keeps no file modes, and the app's program must stay one
+      # (actions/upload-artifact, Permission Loss).
+      - name: Pack the archive
+        run: tar -C target/ios -cf target/ios/FlectarMail.xcarchive.tar FlectarMail.xcarchive
+      # Its name keeps it out of the release's flectar-mail-* downloads.
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: ios-build-app
+          path: target/ios/FlectarMail.xcarchive.tar
+          if-no-files-found: error
+          # Long enough to run a failed packaging again.
+          retention-days: 7
+
+  # The Apple-style look is the app built again in that look. It ships in
+  # the app as a framework, which the program loads when Settings chose it
+  # (src/system_look.rs).
+  ios-look:
+    needs: metadata
+    if: github.event_name == 'push' || (inputs.include_ios && inputs.app_store_archive_run_id == '')
+    name: iOS Apple-style look (arm64)
+    runs-on: macos-26
+    env:
+      SOURCE_DATE_EPOCH: ${{ needs.metadata.outputs.source_date_epoch }}
+      # The Xcode that builds the app.
+      DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - uses: dtolnay/rust-toolchain@4360b52568e2003a75bf9bc1d59f33a8e3fc893c # stable
+        with:
+          toolchain: stable
+          targets: aarch64-apple-ios
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+        if: github.ref_type != 'tag'
+        with:
+          cache-on-failure: true
+          key: native-ios-look-arm64-xcode26
+          # Only the registry, which is what the app's job keeps too: Xcode
+          # holds that build in a folder of its own. This build's folder
+          # would add gigabytes to a store that is full.
+          cache-targets: false
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Build the Apple-style look
+        # The registrations the app is built with.
+        env:
+          FLECTAR_GOOGLE_IOS_CLIENT_ID: ${{ secrets.FLECTAR_GOOGLE_IOS_CLIENT_ID }}
+          FLECTAR_MICROSOFT_IOS_CLIENT_ID: ${{ secrets.FLECTAR_MICROSOFT_ANDROID_CLIENT_ID }}
+        run: bash scripts/build-ios-look.sh target/ios-look
+
+      - name: Pack the look
+        run: >-
+          tar -C target/ios-look -cf target/ios-look/FlectarMailLook.tar
+          FlectarMailLook.framework FlectarMailLook.framework.dSYM
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: ios-build-look
+          path: target/ios-look/FlectarMailLook.tar
+          if-no-files-found: error
+          retention-days: 7
+
+  ios:
+    needs: [metadata, ios-app, ios-look]
+    if: github.event_name == 'push' || (inputs.include_ios && inputs.app_store_archive_run_id == '')
+    name: iOS app (arm64, unsigned)
+    runs-on: macos-26
+    env:
+      SOURCE_DATE_EPOCH: ${{ needs.metadata.outputs.source_date_epoch }}
+      # The Xcode that built the app, whose tools read it here.
+      DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          pattern: ios-build-*
+          path: target/ios-build
+          merge-multiple: true
+
+      - name: Package the IPA
+        run: |
+          mkdir -p target/ios target/ios-look
+          tar -C target/ios -xf target/ios-build/FlectarMail.xcarchive.tar
+          tar -C target/ios-look -xf target/ios-build/FlectarMailLook.tar
+          bash scripts/package-ios.sh target/ios --archive target/ios/FlectarMail.xcarchive --look target/ios-look
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: flectar-mail-ios-arm64
           path: target/ios/flectar-mail-ios-arm64.ipa
           if-no-files-found: error
+      # The same app, unsigned, for ios-app-store to sign. Its name keeps it
+      # out of the release's flectar-mail-* downloads.
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: ios-app-store-archive
+          path: target/ios/flectar-mail-ios-archive.zip
+          if-no-files-found: error
+          # As long as GitHub allows re-runs, and as long as a later dispatch
+          # may sign it again (app_store_archive_run_id).
+          retention-days: 30
+
+  ios-app-store:
+    needs: [metadata, ios]
+    # Release tags, and runs dispatched on the default branch with iOS
+    # included, whose uploads reach internal testers only. The environment
+    # admits no other ref. The release doesn't wait for this job: a failed
+    # upload is retried with "Re-run failed jobs", which keeps the archive.
+    # A dispatch with app_store_archive_run_id skips the iOS build and signs
+    # that earlier run's archive with this commit's scripts, so a fix to the
+    # signing path doesn't cost another build.
+    if: >-
+      !cancelled() && (
+      (github.event_name == 'push' && github.ref_type == 'tag' && needs.ios.result == 'success') ||
+      (github.event_name == 'workflow_dispatch' &&
+      github.ref == format('refs/heads/{0}', github.event.repository.default_branch) &&
+      (needs.ios.result == 'success' || (needs.ios.result == 'skipped' && inputs.app_store_archive_run_id != ''))))
+    name: iOS App Store upload
+    # GitHub-hosted only: a self-hosted machine would keep what a signing job
+    # leaves behind. Xcode 26.6, which the iOS build must use too:
+    # prepare-archive refuses an archive from an Xcode older than 26.
+    runs-on: macos-26
+    permissions:
+      contents: read
+      # Only to read and download an earlier run's archive.
+      actions: read
+    # The certificate, profile and upload key are secrets of this environment
+    # alone. The job compiles nothing and never runs the app: it signs the
+    # archive the ios job packaged and uploads it (docs/ios-app-store.md).
+    environment: app-store-release
+    timeout-minutes: 60
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        if: inputs.app_store_archive_run_id == ''
+        with:
+          name: ios-app-store-archive
+          path: target/ios-archive
+      # Only an archive that this workflow, in this repository, built from a
+      # dispatch on the default branch or a push of a v* tag, and only from a
+      # commit the default branch contains. The commit is what counts: a
+      # dispatch on a tag named like the default branch reports that name.
+      - name: Check the earlier run
+        if: inputs.app_store_archive_run_id != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ inputs.app_store_archive_run_id }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          if [[ ! "$RUN_ID" =~ ^[0-9]+$ ]]; then
+            echo "::error::The archive run ID must be a number."
+            exit 1
+          fi
+          IFS=$'\t' read -r path event branch repository sha < <(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID" \
+            --jq '[.path, .event, .head_branch, .head_repository.full_name, .head_sha] | @tsv')
+          if [[ "$path" != .github/workflows/native-platforms.yml || "$repository" != "$GITHUB_REPOSITORY" ]] ||
+            ! { [[ "$event" == workflow_dispatch && "$branch" == "$DEFAULT_BRANCH" ]] ||
+                [[ "$event" == push && "$branch" == v* ]]; }; then
+            echo "::error::Run $RUN_ID is $event of $path on $branch in $repository, not this workflow on $DEFAULT_BRANCH or a release tag."
+            exit 1
+          fi
+          # sha...default is "identical" or "ahead" when the default branch
+          # contains the commit, "diverged" or "behind" otherwise, and an
+          # unknown commit gives an error.
+          if [[ ! "$sha" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::Run $RUN_ID has no commit SHA."
+            exit 1
+          fi
+          status="$(gh api "repos/$GITHUB_REPOSITORY/compare/$sha...$DEFAULT_BRANCH" --jq .status)" || status=""
+          if [[ "$status" != identical && "$status" != ahead ]]; then
+            echo "::error::Run $RUN_ID built $sha, which $DEFAULT_BRANCH does not contain (${status:-no comparison})."
+            exit 1
+          fi
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        if: inputs.app_store_archive_run_id != ''
+        with:
+          name: ios-app-store-archive
+          path: target/ios-archive
+          run-id: ${{ inputs.app_store_archive_run_id }}
+          github-token: ${{ github.token }}
+
+      - name: Sign for the App Store and upload
+        id: upload
+        env:
+          FLECTAR_APP_STORE_CERTIFICATE_BASE64: ${{ secrets.FLECTAR_APP_STORE_CERTIFICATE_BASE64 }}
+          FLECTAR_APP_STORE_CERTIFICATE_PASSWORD: ${{ secrets.FLECTAR_APP_STORE_CERTIFICATE_PASSWORD }}
+          FLECTAR_APP_STORE_PROFILE_BASE64: ${{ secrets.FLECTAR_APP_STORE_PROFILE_BASE64 }}
+          FLECTAR_APP_STORE_API_KEY_ID: ${{ secrets.FLECTAR_APP_STORE_API_KEY_ID }}
+          FLECTAR_APP_STORE_API_ISSUER_ID: ${{ secrets.FLECTAR_APP_STORE_API_ISSUER_ID }}
+          FLECTAR_APP_STORE_API_KEY_BASE64: ${{ secrets.FLECTAR_APP_STORE_API_KEY_BASE64 }}
+          # Not secret, and a repository variable: the certificate and profile
+          # must belong to this team, and once it is set a run whose
+          # environment lost its secrets fails instead of skipping the upload.
+          FLECTAR_APP_STORE_TEAM_ID: ${{ vars.FLECTAR_APP_STORE_TEAM_ID }}
+          # Test uploads from main stay with internal testers.
+          FLECTAR_APP_STORE_INTERNAL_ONLY: ${{ github.event_name != 'push' }}
+          RELEASE_VERSION: ${{ needs.metadata.outputs.version }}
+        run: |
+          names=(FLECTAR_APP_STORE_CERTIFICATE_BASE64 FLECTAR_APP_STORE_CERTIFICATE_PASSWORD
+            FLECTAR_APP_STORE_PROFILE_BASE64 FLECTAR_APP_STORE_API_KEY_ID
+            FLECTAR_APP_STORE_API_ISSUER_ID FLECTAR_APP_STORE_API_KEY_BASE64 FLECTAR_APP_STORE_TEAM_ID)
+          missing=()
+          for name in "${names[@]}"; do
+            if [[ -z "${!name}" ]]; then missing+=("$name"); fi
+          done
+          if [[ ${#missing[@]} -eq ${#names[@]} ]]; then
+            echo "::notice title=No App Store upload::The app-store-release environment has no App Store credentials; docs/ios-app-store.md sets them up."
+            echo "uploaded=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if [[ ${#missing[@]} -gt 0 ]]; then
+            echo "::error title=Incomplete App Store setup::Missing in the app-store-release environment: ${missing[*]}"
+            exit 1
+          fi
+          build="$(python3 -I scripts/ios-app-store.py build-number "$RELEASE_VERSION" \
+            "$GITHUB_RUN_NUMBER" "$GITHUB_RUN_ATTEMPT")"
+          bash scripts/upload-ios-app-store.sh target/ios-archive/flectar-mail-ios-archive.zip \
+            target/ios-app-store "$build"
+          echo "uploaded=true" >> "$GITHUB_OUTPUT"
+          {
+            echo "### App Store Connect"
+            cat target/ios-app-store/app-store-upload.txt
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      # The IPA from the checked export, for checking; the upload is a second
+      # export of the same archive with the same options. Not a release
+      # download.
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: steps.upload.outputs.uploaded == 'true'
+        with:
+          name: ios-app-store-upload
+          path: target/ios-app-store
+          if-no-files-found: error
+          retention-days: 14
 
   release:
     name: Publish GitHub Release

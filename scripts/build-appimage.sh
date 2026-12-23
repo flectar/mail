@@ -67,7 +67,7 @@ if [[ "${FLECTAR_SKIP_BUILD:-0}" == "1" ]]; then
     exit 1
   fi
 else
-  cargo build "${build_args[@]}"
+  cargo rustc "${build_args[@]}" -- -C linker="$project_dir/scripts/link-in-order.py"
 fi
 # Name the package and its tools after the executable's architecture.
 architecture="$(python3 "$project_dir/scripts/linux-elf.py" arch "$executable")"

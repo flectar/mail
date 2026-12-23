@@ -1,17 +1,22 @@
-import { AppTheme, LayoutMetrics } from "design-system.slint";
+import { AppTheme, DialogMetrics, LayoutMetrics } from "design-system.slint";
 import { TypeScale } from "typography.slint";
 import { Button } from "components/button.slint";
 import { IconButton, LineEdit } from "components/controls.slint";
-import { Icons } from "look.slint";
+import { FittingTitle } from "components/fitting-title.slint";
+import { DialogSurface, Icons } from "look.slint";
+import { FormAnswers } from "look-parts.slint";
 
-// Microsoft 365 shared mailboxes (src/shared_mailboxes.rs). A work or school
-// Outlook account adds one it has Full Access to, and it opens with that
-// account's sign-in.
+// Shared mailboxes (src/shared_mailboxes.rs). A work or school Outlook
+// account adds a Microsoft 365 one it has Full Access to, and a JMAP account
+// one its server shares with it. It opens with that account's sign-in.
 export global SharedMailboxes {
-    // The Outlook account the dialog adds a shared mailbox to, and its
-    // address; -1 while the dialog is closed.
+    // The account the dialog adds a shared mailbox to, and its address; -1
+    // while the dialog is closed.
     in-out property <int> account-id: -1;
     in-out property <string> account-email;
+    // The account is an Outlook one, rather than a JMAP one, whose server may
+    // share a mailbox under a name that isn't an address.
+    in-out property <bool> microsoft: true;
     // The address typed in the dialog.
     in-out property <string> address;
     // The address is being opened, which proves the access before it's
@@ -32,6 +37,7 @@ export component SharedMailboxDialog inherits Rectangle {
     out property <length> content-height: content.preferred-height;
 
     private property <bool> can-add: SharedMailboxes.address != "" && !SharedMailboxes.adding;
+    private property <string> address-label: SharedMailboxes.microsoft ? @tr("Email address") : @tr("Email address or name");
 
     function add() {
         if root.can-add {
@@ -40,14 +46,10 @@ export component SharedMailboxDialog inherits Rectangle {
     }
 
     // The card is drawn on a face, so the root stays plain.
-    face := Rectangle {
-        background: AppTheme.surface;
-        border-radius: LayoutMetrics.container-radius;
-        border-width: 1px;
-        border-color: AppTheme.border-subtle;
-        drop-shadow-blur: 24px;
-        drop-shadow-offset-y: 8px;
-        drop-shadow-color: #00000055;
+    face := DialogSurface {
+        foot: root.compact ? 0px : DialogMetrics.form-foot;
+        edge: AppTheme.border-subtle;
+        corner: LayoutMetrics.container-radius;
 
         // Escape closes the dialog, before the field sees it.
         FocusScope {
@@ -71,12 +73,9 @@ export component SharedMailboxDialog inherits Rectangle {
                     VerticalLayout {
                         alignment: center;
                         spacing: 1px;
-                        Text {
+                        FittingTitle {
                             text: @tr("Add a shared mailbox");
                             color: AppTheme.title;
-                            font-size: TypeScale.heading;
-                            font-weight: 700;
-                            overflow: elide;
                         }
                         Text {
                             text: SharedMailboxes.account-email;
@@ -107,7 +106,7 @@ export component SharedMailboxDialog inherits Rectangle {
                 VerticalLayout {
                     spacing: 5px;
                     Text {
-                        text: @tr("Email address");
+                        text: root.address-label;
                         color: AppTheme.secondary;
                         font-size: TypeScale.caption;
                         font-weight: 600;
@@ -117,7 +116,7 @@ export component SharedMailboxDialog inherits Rectangle {
                         height: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.medium-control-height;
                         text <=> SharedMailboxes.address;
                         placeholder-text: @tr("name@example.com");
-                        input-label: @tr("Email address");
+                        input-label: root.address-label;
                         enabled: !SharedMailboxes.adding;
                         invalid: SharedMailboxes.error != "";
                         init => { self.focus(); }
@@ -134,42 +133,37 @@ export component SharedMailboxDialog inherits Rectangle {
                 }
 
                 Text {
-                    text: @tr("This account needs Full Access to the mailbox, and Send As to send from it. New permissions can take up to an hour to apply.");
+                    text: SharedMailboxes.microsoft
+                        ? @tr("This account needs Full Access to the mailbox, and Send As to send from it. New permissions can take up to an hour to apply.")
+                        : @tr("Type the address or name your server shares the mailbox under, such as a team's. The server decides what you can change in it and whether you can send from it.");
                     color: AppTheme.faint;
                     font-size: TypeScale.caption;
                     wrap: word-wrap;
                 }
 
-                // Phones stack the buttons at full width.
-                if !root.compact : HorizontalLayout {
-                    alignment: end;
-                    spacing: 8px;
-                    Button {
-                        min-width: max(64px, self.content-width);
-                        text: @tr("Cancel");
-                        clicked => { root.close(); }
-                    }
-                    Button {
-                        min-width: max(64px, self.content-width);
-                        text: SharedMailboxes.adding ? @tr("Adding…") : @tr("Add");
-                        primary: true;
-                        enabled: root.can-add;
-                        clicked => { root.add(); }
-                    }
+                // Phones stack the buttons at full width, Add on top.
+                if !root.compact : FormAnswers {
+                    above: 14px;
+                    below: 18px;
+                    cancel-label: @tr("Cancel");
+                    confirm-label: SharedMailboxes.adding ? @tr("Adding…") : @tr("Add");
+                    can-confirm: root.can-add;
+                    cancelled => { root.close(); }
+                    confirmed => { root.add(); }
                 }
                 if root.compact : VerticalLayout {
                     spacing: 8px;
                     Button {
                         height: LayoutMetrics.touch-target;
-                        text: @tr("Cancel");
-                        clicked => { root.close(); }
-                    }
-                    Button {
-                        height: LayoutMetrics.touch-target;
                         text: SharedMailboxes.adding ? @tr("Adding…") : @tr("Add");
                         primary: true;
                         enabled: root.can-add;
                         clicked => { root.add(); }
+                    }
+                    Button {
+                        height: LayoutMetrics.touch-target;
+                        text: @tr("Cancel");
+                        clicked => { root.close(); }
                     }
                 }
             }

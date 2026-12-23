@@ -218,6 +218,7 @@ impl crate::Core {
         progress: watch::Sender<MailImportProgress>,
         stop: Arc<AtomicBool>,
     ) -> Result<MailImportReport> {
+        self.credentials.ask_again();
         let MailImportRequest {
             source,
             folders: mut chosen,

@@ -90,6 +90,8 @@ const LEFT: &[&str] = &[
     "drafts_meta",
     "ews_folders",
     "ews_sync_state",
+    // What is left of a history page that `gmail_sync_state` has read past.
+    "gmail_history_threads",
     "gmail_sync_state",
     "html_bodies_to_read_again",
     "jmap_full_sync_stored",
@@ -192,8 +194,9 @@ fn asides() -> Vec<Aside> {
                 "attempts",
                 "retry_at",
                 "last_error",
+                "retrieved_in",
             ],
-            newer: &[],
+            newer: &["retrieved_in"],
             only: None,
         },
         Aside {
@@ -1099,6 +1102,10 @@ fn contacts(conn: &Connection, taken: &Taken, now: i64) -> Result<()> {
         [],
     )?;
     conn.execute(
+        "UPDATE carddav_config SET graph_folder_delta = NULL WHERE kind='microsoft'",
+        [],
+    )?;
+    conn.execute(
         "UPDATE jmap_contact_accounts SET book_state = NULL, card_state = NULL",
         [],
     )?;
@@ -1840,10 +1847,10 @@ fn pop3_ledger(conn: &Connection, taken: &Taken) -> Result<()> {
         &format!(
             "INSERT OR IGNORE INTO pop3_uidls
                  (account_id, uidl, state, message_id, size, sent_at, stored_at, missing_since,
-                  attempts, retry_at, last_error)
+                  attempts, retry_at, last_error, retrieved_in)
              SELECT ledger.account_id, ledger.uidl, ledger.state, filed.now, ledger.size,
                     ledger.sent_at, ledger.stored_at, ledger.missing_since, ledger.attempts,
-                    ledger.retry_at, ledger.last_error
+                    ledger.retry_at, ledger.last_error, ledger.retrieved_in
              FROM aside.{POP3_LEDGER} AS ledger
              LEFT JOIN temp.filed_again AS filed ON filed.was = ledger.message_id
              WHERE ledger.account_id IN (SELECT id FROM accounts WHERE mail_protocol = 'pop3')
@@ -2494,6 +2501,8 @@ mod tests {
         )
         .unwrap();
         repo::pop3::record_stored(&conn, pop3, "uidl-tulip", 10, None, tulip, 5).unwrap();
+        // Retrieved in a session that never ended with QUIT.
+        repo::pop3::record_retrieved(&conn, pop3, "uidl-tulip", 3).unwrap();
         repo::pop3::record_stored(&conn, pop3, "uidl-crocus", 10, None, crocus, 6).unwrap();
         // Downloaded, and deleted here since.
         conn.execute(
@@ -2785,6 +2794,10 @@ mod tests {
                 ("uidl-old".to_owned(), "skipped".to_owned(), None),
                 ("uidl-tulip".to_owned(), "stored".to_owned(), Some(tulip.0)),
             ]
+        );
+        assert_eq!(
+            repo::pop3::known_uidls(&conn, profile.pop3).unwrap()["uidl-tulip"].retrieved_in,
+            Some(3)
         );
         assert_eq!(
             repo::pop3::sync_state(&conn, profile.pop3)
@@ -4731,6 +4744,10 @@ mod tests {
                     "can_create_children",
                     "can_rename",
                     "can_delete",
+                    "can_add_mail",
+                    "can_remove_mail",
+                    "can_mark_read",
+                    "can_set_keywords",
                     "moved_to_at",
                     "detected_role",
                 ],

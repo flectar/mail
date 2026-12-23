@@ -107,8 +107,8 @@ export component SelectableText {
             wrap: word-wrap;
             // Selectable text, not an editor: no caret.
             text-cursor-width: 0px;
-            selection-background-color: AppTheme.accent;
-            selection-foreground-color: white;
+            selection-background-color: AppTheme.text-selection;
+            selection-foreground-color: AppTheme.on-text-selection;
             accessible-label: root.accessible-text;
             // Slint would take this from `enabled`, which compact layouts
             // turn off, and screen readers would call the text unavailable.

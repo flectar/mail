@@ -38,6 +38,8 @@
 /crates/i-slint-backend-android-activity/Cargo.lock
 /crates/i-slint-renderer-software/Cargo.lock
 /crates/i-slint-core/Cargo.lock
+/crates/i-slint-compiler/Cargo.lock
+/crates/slint/Cargo.lock
 /crates/fontique/Cargo.lock
 /crates/vello/Cargo.lock
 /crates/winit/Cargo.lock
@@ -51,3 +53,7 @@
 /packaging/flatpak/secret-portal-test/build/
 /packaging/flatpak/secret-portal-test/.flatpak-builder/
 /packaging/flatpak/secret-portal-test/Cargo.lock
+
+# Python bytecode from the scripts.
+__pycache__/
+*.pyc

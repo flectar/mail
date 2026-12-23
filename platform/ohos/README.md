@@ -18,8 +18,11 @@ operating-system name. OpenHarmony is one of the `mobile` platforms:
   target_env = "ohos")` and keeps OHOS out of `desktop`/`linux_desktop`.
 - `src/platform/ohos.rs` is the application-side platform module: the items
   of the host contract in [platform/README.md](../README.md) (PDFium location,
-  renderer name, PDF worker priority, preview lifecycle, app icon) plus the
-  system font directory for the email renderer.
+  renderer name, PDF worker priority, preview lifecycle, app icon, bundled
+  spell checking) plus the system font directory for the email renderer.
+- `src/platform/bundled_spelling.rs` checks spelling with the bundled
+  dictionary. Only its list of files is OpenHarmony's, so every platform's
+  tests build it and run it on the files in `resources/spelling`.
 - This tree is the only place that may name OpenHarmony: the host builds a
   [`PlatformContext`](../README.md) (app-private paths, a document provider, a
   credential store and an OAuth redirect broker) and calls
@@ -229,6 +232,24 @@ handled (and asserted) in the script, do not "simplify" them away:
   environment, so the fallback is the safety net. The wgpu GL-backend
   subtleties (why `Backends::GL` must be requested explicitly) are documented
   in `backend/src/gpu.rs`.
+- **Background checks**: `workScheduler.startWork` accepts a repeat no
+  shorter than 20 minutes, but the system, not the app, chooses how often the
+  `WorkSchedulerExtensionAbility` actually runs: at least two hours for most
+  apps, and 30 minutes, or 20 while charging, for apps the system classes as
+  email and keeps in its active group. Each run has about two minutes to
+  finish; the extension stops the run as soon as its check ends, without
+  cancelling the repeating schedule, so it doesn't sit idle for the rest of
+  that budget. The check runs in its own process, so a lock file serializes
+  it with the window's store. Before the window waits for that lock it takes
+  a second one, and a running check stops as soon as it sees it, even when
+  the system drops the window's request to stop the check, as it does while
+  the check's process is still starting. The window keeps both locks until
+  its process ends, so while the app stays in the background the system's
+  checks find the store taken and skip. Checks run only once the app's
+  process has ended.
+- **Notification actions**: a button starts the app's `EntryAbility` with the
+  action payload; OHOS has no public static-subscriber API to run it without
+  the window, so the action is performed as the window opens.
 - **System pickers**: the document picker opens in a window over the
   XComponent without hiding it, and frames presented into the covered surface
   leave the window unresponsive once the picker closes. Each pending picker
@@ -308,6 +329,79 @@ handled (and asserted) in the script, do not "simplify" them away:
   (`OH_GetMarketName`, or `OH_GetProductModel` when there is none), so Flectar
   Mail Sync lists this device by a name people know instead of "Unnamed
   device".
+- **App icon**: API 26 exposes alternate app icons
+  (`bundleManager.setAlternateIcon`), so the host offers the Settings picker
+  from API 26 only. `AppScope/app.json5` declares the five alternate icons;
+  the host resolves their `iconId`s while packaging, and the Settings picker
+  switches the launcher/taskbar icon, cancelling the alternate icon for
+  Orange (API 26 reports error 17700309 when Orange is already the active
+  icon). The page asks the system which icon it shows
+  (`bundleManager.getAlternateIcons`) and switches only to a different one,
+  one call at a time, since the system sets and announces an icon again even
+  when it already shows it. `resources/app-icon/generate.py` renders the
+  alternate PNGs full bleed, like `app_icon.png`. The saved choice is stored
+  by the shared app and replayed at startup.
+- **Mail links**: `EntryAbility` declares `mailto` URI skills for
+  `ohos.want.action.viewData` and `ohos.want.action.sendToData`. A cold or
+  warm `mailto:` Want is passed through the ArkTS page to Rust and opens the
+  composer pre-filled for review, with the same limits and notices as a link
+  on desktop. Selecting the default email app remains a system setting
+  (`defaultAppManager` only offers a query API).
+- **Installed fonts**: on the 2in1 form factor, Settings → General → Writing →
+  Font and the composer's Font menu list the system font families read from
+  `/system/fonts` with cosmic-text's fontdb. Choosing one names it in
+  `FontFamily::Named`, writes it into the message CSS with a generic fallback
+  (`'Family', sans-serif|serif|monospace`), and renders it in the composer.
+  Other form factors keep the default/serif/fixed-width choices and preserve a
+  named font chosen on another device.
+- **File drops**: the XComponent takes files other apps drag onto it. While a
+  drag holds anything but text, links, HTML, a picture without a file or a
+  folder, it shows the copy badge and the shared UI shows where the files
+  would go (`dragHover`). The drop reads the FileUri entries, or the older File
+  records, and opens every file at once, since the drop lets the app read
+  them only while it lasts. The page then copies them as the picker copies
+  several: into the app cache under generated names, within the free space.
+  Rust removes each copy once the message no longer needs it
+  (`filesDropped`), and a drop that couldn't be copied says why in the open
+  message or at the foot of the window (`dropFailed`). Files dropped on an
+  open message attach (or insert as pictures in rich text); files dropped on
+  the main window start a new message with them.
+- **Selection magnifier**: while a finger drags a selection in the compose
+  editor, the host shows ArkUI's native magnifier (`UIContext.getMagnifier()`,
+  API 22 and later) bound to the XComponent, as ArkUI's text fields do for
+  touch. It appears once the finger has moved off where it pressed, at the
+  finger's x on the line being selected, and goes when the finger lifts or the
+  page disappears. A mouse or touchpad drag shows none.
+- **Spell checking**: OpenHarmony has no system spell-checking service for
+  third-party apps, so the app bundles the `en_US` Hunspell dictionary from
+  `resources/spelling/en_US` and checks with `flectar-spell`. The host names
+  a cache and a data directory with `configure_spelling`, and nothing is
+  written there until a message is checked. The first check after an
+  install, an update or a cleared cache copies the dictionary into the cache
+  and indexes it in the app's own process. Words added to the dictionary
+  persist under the app's private files.
+- **AI agents / MCP**: on 2-in-1 devices only. Before the app starts, the
+  host reads the device type (`OH_GetDeviceType`) and passes it on with
+  `configure_agents`, and elsewhere Settings leaves out the AI agents page.
+  The system suspends an app in the background, so an agent's app has to work
+  in a window beside Flectar Mail, which must stay open while it does. There
+  is no launcher command on OpenHarmony for the desktop `flectar-mail mcp`
+  stdio bridge, so while Settings → AI agents is on the app serves MCP's
+  Streamable HTTP transport itself on `127.0.0.1`. Each start binds a random
+  loopback port and requires a random path token, so the address on the AI
+  agents page changes each time the app starts or access is turned on, and
+  any other path returns 404. The endpoint rejects browser `Origin` headers
+  and foreign `Host` headers, takes requests of up to 2 MiB as the desktop
+  bridge does, serves bounded connections with a header timeout, and runs
+  statelessly so disconnected clients don't leave sessions behind.
+  Permissions, rate limits and the activity log are the desktop bridge's,
+  with two differences. Apps here can't open each other's files, and this
+  shell has no window to check a draft in, so save_attachment, send_draft
+  and the draft tools' `attach` are left out of the tool list and refused when
+  called anyway, and the page hides Save attachments, Attach files and Ask to
+  send. And a stateless request names its app only from MCP 2026-07-28 on, so
+  the activity log lists older clients as "Unnamed agent". Linux desktop CI
+  tests the server (`src/agents/http.rs`), since it builds no OpenHarmony.
 
 ## Lint
 
@@ -337,9 +431,28 @@ HarmonyOS 7.0.0.111 (API 26), 2-in-1 (HUAWEI MateBook Pro):
   attachment preview through the bundled PDFium.
 - Fresh install signed with the AGC release and debug profiles under the AGC
   bundle.
+- Alternate app icon switching in Settings General, including persistence
+  across a cold start and restoring the default icon.
+- Cold and warm `mailto:` Want launches opening the composer with recipient,
+  subject and body filled in.
+- Installed font selection in Settings and the composer: the system font list
+  populates from `/system/fonts`, the chosen font is saved as the new-message
+  default, and the composer Font menu applies a system family to selected
+  text (verified with FT GreisSans and FT KliphSerif).
+- File drops: a file from Files dropped on the main window starts a new
+  message with it under its own name, files dropped on an open message attach
+  (two at once too), a picture from Gallery goes into the text, a folder or
+  dragged text does nothing, and removing an attachment deletes the app's copy.
 - NetStack's system certificate checks on API 26 (`backend=system`), the
   foreground state flipping on Home and return, and a custom-scheme callback
   reaching the broker (a callback with no waiting sign-in is rejected).
+
+OpenHarmony 6.0.2.130 (API 22), foldable phone (HUAWEI Mate X7):
+
+- Native text-selection magnifier: once a finger dragging the selection in the
+  composer moves past the touch slop, the magnifier shows the selected line at
+  the finger's x, and it goes when the finger lifts while the selection stays
+  highlighted. A long press, a smaller move or a mouse drag shows none.
 
 ## Known limitations
 
@@ -348,12 +461,40 @@ HarmonyOS 7.0.0.111 (API 26), 2-in-1 (HUAWEI MateBook Pro):
   installs only with a signing profile whose `acls.allowed-acls` lists it.
 - Backup and snapshot import and multi-account setups are not yet exercised on
   device.
-- The clipboard carries text and HTML only, so pictures can't be pasted, and
-  nothing can be dragged in.
+- The clipboard carries text and HTML only, so pictures can't be pasted.
+- Drops take files from other apps. Text, links and pictures without a file
+  can't be dropped, and folders are left out.
 - The soft keyboard is summoned explicitly (Alt+Shift on 2-in-1) because the
   system suppresses it for native surfaces with a physical keyboard.
+- Alternate app icons need API 26, so Settings offers them only from there,
+  and the window title bar keeps the primary icon while the launcher/taskbar
+  uses the alternate one. The system refuses a switch while a theme from its
+  theme store styles the app's icon, and in an app clone, and Settings still
+  shows the chosen icon then.
+- Choosing Flectar Mail as the default email app is left to system Settings;
+  `defaultAppManager` provides only `isDefaultApplication`.
+- Apps that open the system's email panel (`startAbilityByType('mail')`)
+  don't list Flectar Mail. That needs the `ComposeMail` link feature, which
+  AppGallery reviews, and reading the panel's fields from the Want.
+- Spell checking includes only the bundled `en_US` dictionary. Other
+  languages would each need a dictionary bundled the same way.
+- On a phone or tablet with no keyboard or mouse, the **Spelling** submenu
+  that chooses the languages opens only from a tap on an underlined word.
+  With the system in a language no bundled dictionary covers, nothing is
+  underlined, so English can't be turned on unless it's the display language
+  chosen in Settings.
 - The email renderer runs on the CPU (upstream enables the GPU path only on
   desktop).
+- AI agents are offered on 2-in-1 devices only, and answer only while
+  Flectar Mail stays open. MCP apps use the Streamable HTTP address the AI
+  agents page shows, which changes each time the app starts or access is
+  turned on. Agents can't save attachments, attach files or ask to send here.
+- On 2in1, Settings and the composer offer only the fonts in `/system/fonts`,
+  so a font the user installed isn't listed.
+- New mail is checked in the background only once the app's process has
+  ended (see Background checks above).
+- Event reminders aren't offered yet, since notifications here show only new
+  mail.
 
 ## Tests
 

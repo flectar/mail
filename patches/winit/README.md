@@ -1,6 +1,15 @@
-# The accent menu of a held key on macOS
+# The vendored winit
 
-On macOS, holding a letter key opens a menu of its accented letters, such as ü
+The vendored winit differs from the published one in six things. On macOS
+these are the accent menu of a held key, where the window buttons sit, what
+the application learns when a window leaves full screen and what becomes of a
+word an input method hasn't finished, on Windows that word too and how winit
+learns whether apps are light or dark, and on Linux when it loads the compose
+tables.
+
+## The accent menu of a held key
+
+Holding a letter key opens a menu of its accented letters, such as ü
 for u. In Flectar Mail the menu never opened: holding u typed uuuu, and ü could
 only be typed with a dead key such as Option-U.
 
@@ -13,7 +22,7 @@ without calling the view back, and gives the picked letter to
 outside any key event when it is clicked. winit sent those keys to the
 application anyway and dropped such text.
 
-Upstream:
+Upstream has these changes for it:
 
 - [winit#4748](https://github.com/rust-windowing/winit/pull/4748) (main)
   reports the cursor and delivers text sent outside a key event, which fixes
@@ -28,10 +37,74 @@ Upstream:
 - [winit#4903](https://github.com/rust-windowing/winit/pull/4903), stacked on
   #4748 and #4785, keeps the menu's keys from the application.
 
+## The window buttons
+
+The integrated window frame has the application's own toolbars at the top of
+the window, with AppKit's window buttons over them, in the middle of the top
+row as in Finder and Mail. An application can't move the buttons there itself:
+AppKit puts them back whenever it lays the title bar out, and the ×, − and +
+they show under the pointer stay where they were. AppKit centres them in the
+title bar, though, and an empty toolbar in the unified style makes that as
+high as the row, 52pt.
+
+[winit#3960](https://github.com/rust-windowing/winit/pull/3960) (main) adds
+that to winit as `with_unified_titlebar` and `set_unified_titlebar`.
+
+## A window that left full screen
+
+After full screen, Flectar Mail opened maximized the next time. AppKit gives a
+window its old size about half a second before it says that the window left full
+screen. An application can only read the window's state when it resizes
+([winit#2334](https://github.com/rust-windowing/winit/issues/2334)), and at
+that last resize `fullscreen` still answers that the window is in full screen.
+Slint therefore took it to be so until the next resize.
+
+## A word the input method hasn't finished
+
+Going to another text field ends a word that is being composed, in Japanese or
+Korean for example, and the text keeps what stands there
+(`patches/slint-core/README.md`, 0018). winit only forgot its own copy of the
+marked text, though. The input method went on with the word at the next key, in
+the other field
+([winit#4745](https://github.com/rust-windowing/winit/pull/4745)).
+
+On Windows winit only takes the input method's context away from the window.
+That can make the input method give the word as its result, and winit passed
+such a result on, so the word could come once more, in the other field. Qt, SDL
+and Firefox cancel the composition first, with
+[`ImmNotifyIME`](https://learn.microsoft.com/en-us/windows/win32/api/imm/nf-imm-immnotifyime)
+(`QWindowsInputContext::reset`, `IME_ClearComposition` and
+`IMMHandler::CancelComposition`).
+
+## The apps' mode on Windows
+
+With the app's theme on System, a change of the default app mode in Windows
+could leave the app in the mode before
+([winit#4161](https://github.com/rust-windowing/winit/issues/4161)). Windows
+announces the change with `WM_SETTINGCHANGE`, and winit asks uxtheme's
+undocumented `ShouldAppsUseDarkMode` while it handles that message. uxtheme
+still gives the old answer then, on Windows 11 24H2 and 25H2, and the new one
+only from the next such message on. The registry has the new mode at once.
+
+[winit#4453](https://github.com/rust-windowing/winit/pull/4453) (main) reads
+the registry and asks uxtheme only where the value is missing.
+
+## Compose tables on Linux
+
+winit loads the locale's Compose file for dead keys and the Compose key before
+the first window is made. On X11 without an input method server, libX11 parses
+the file when winit opens the input method, and xkbcommon parses it again on
+X11 and Wayland alike. With the `en_US.UTF-8` file that took 20 ms and 5 ms of
+the 47 ms until Flectar Mail's window was shown, and the tables kept 0.4 MiB
+of private memory (22 December 2026, Debian 13). Nothing needs them until a key
+is pressed. Qt's compose support loads its table with the first key press too
+(`QComposeInputContext::ensureInitialized`), and GTK 4 loads its own on another
+thread.
+
 ## Sources and adaptation
 
 `crates/winit` is the published 0.30.13 archive, revision
-`e9809ef54b18499bb4f2cac945719ecc2a61061b`, plus three patches.
+`e9809ef54b18499bb4f2cac945719ecc2a61061b`, plus nine patches.
 
 `0001-dependency-scanner.patch` lists four dependencies that `cargo machete`
 can't see used: `cfg_aliases`, which only the build script imports, and `ndk`,
@@ -57,8 +130,36 @@ handling of winit#4903 to 0.30:
   hold. Keys pressed with Cmd are always sent, since AppKit calls nothing back
   for Cmd shortcuts either.
 
-Slint's winit backend gives the text and handles `Ime::DeleteSurrounding`
+For patch 0003, Slint's winit backend gives the text and handles `Ime::DeleteSurrounding`
 (`patches/slint-winit/0012-macos-surrounding-text-for-the-input-method.patch`).
+
+`0004-linux-load-compose-tables-when-text-needs-them.patch` opens the X11 input
+method when a window first allows IME, which Slint does when a text input gets
+the focus. winit already gives keys to the input method only in such a window,
+and until then it works as it does where no input method can be opened. An input
+method server that starts after the application, as at login, is also found
+then. xkbcommon's table is loaded with the first key event.
+
+`0005-macos-unified-titlebar.patch` brings winit#3960 to 0.30, with two
+additions:
+
+- The toolbar shows icons only. By default it keeps room for a label under
+  each item, which makes the title bar 66pt high.
+- In full screen the toolbar hides and shows with the menu bar, through
+  `NSApplicationPresentationAutoHideToolbar`. Without it the empty bar stays
+  over the top of the content.
+
+`0006-windows-the-apps-mode-from-the-registry.patch` is winit#4453 for 0.30.
+
+`0007-macos-resize-after-full-screen.patch` sends one more `Resized` once the
+window has left full screen, or couldn't enter it. Upstream has no change for
+this yet.
+
+`0008-macos-discard-marked-text.patch` is winit#4745 for 0.30.
+
+`0009-windows-cancel-the-composition.patch` cancels the composition before the
+window loses its input context, and ignores what still comes of it. Upstream
+has no change for this yet.
 
 `Cargo.toml.orig` is kept unchanged for provenance. The standalone lockfile is
 omitted, and the application lockfiles resolve the patched crate.
@@ -74,9 +175,18 @@ applies the patches, and compares every file with the vendored crate. It also
 checks that the root, Android and OpenHarmony workspaces patch the crate and
 that their lockfiles resolve it locally.
 
-When a winit release that Slint uses has winit#4748, winit#4785 and winit#4903,
-and Slint gives winit the surrounding text, remove the vendored crate, this
-directory, the three manifest patches, the root workspace exclusion, the `.gitignore` and `.gitattributes` entries, the
-verifier, its CI step, its paragraph in `THIRD_PARTY_NOTICES.md` and Slint
-winit patch 0012. Then update the three lockfiles and
+Patches 0002 and 0003 go together with Slint winit patch 0012 when a winit
+release that Slint uses has winit#4748, winit#4785 and winit#4903, and Slint
+gives winit the surrounding text. Patch 0004 stays until winit loads compose
+tables on demand. Patch 0005 can go once such a release has winit#3960 and both
+additions, or once `src/window_chrome/macos.rs` makes them itself on the
+window's toolbar and delegate. Patches 0006 and 0008 can go once such a release
+has winit#4453 and winit#4745, patch 0007 once winit announces a window's new
+state after the change, as winit#2334 asks, and patch 0009 once winit ends a
+composition itself when an input method is no longer allowed.
+
+When none is left, remove the vendored crate, this directory, the three
+manifest patches, the root workspace exclusion, the `.gitignore` and
+`.gitattributes` entries, the verifier, its CI step and its paragraph in
+`THIRD_PARTY_NOTICES.md`. Then update the three lockfiles and
 `packaging/flatpak/cargo-sources.json`.

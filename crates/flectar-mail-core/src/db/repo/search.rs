@@ -42,14 +42,10 @@ pub fn index_message(conn: &Connection, message_id: i64) -> Result<()> {
     // Migration 013 enables contentless-delete mode, so this removes all old
     // terms without needing to reproduce the values that were indexed before
     // the message changed.
-    conn.execute(
-        "DELETE FROM messages_fts WHERE rowid = ?1",
-        params![message_id],
-    )?;
-    conn.execute(
-        concat!(search_rows!(), " WHERE m.id = ?1"),
-        params![message_id],
-    )?;
+    conn.prepare_cached("DELETE FROM messages_fts WHERE rowid = ?1")?
+        .execute(params![message_id])?;
+    conn.prepare_cached(concat!(search_rows!(), " WHERE m.id = ?1"))?
+        .execute(params![message_id])?;
     Ok(())
 }
 
@@ -97,8 +93,8 @@ fn bound_ids(ids: &[i64], bind: &mut Vec<Box<dyn rusqlite::types::ToSql>>) -> St
 }
 
 /// Whether message `m` is in any of `folder_ids` as mail lists show it: its
-/// folder, or for Gmail any of its labels but DRAFT, which a draft in Trash
-/// keeps. An empty set matches nothing.
+/// folder, or for Gmail or JMAP any of its other folders/labels but DRAFT,
+/// which a draft in Trash keeps. An empty set matches nothing.
 pub(crate) fn folder_set_clause(
     folder_ids: &[i64],
     bind: &mut Vec<Box<dyn rusqlite::types::ToSql>>,
@@ -110,7 +106,8 @@ pub(crate) fn folder_set_clause(
     format!(
         "(m.folder_id IN ({placeholders})
           OR (EXISTS (SELECT 1 FROM accounts ma
-                      WHERE ma.id = m.account_id AND ma.provider = 'gmail')
+                      WHERE ma.id = m.account_id
+                        AND (ma.provider = 'gmail' OR ma.mail_protocol = 'jmap'))
               AND EXISTS (SELECT 1 FROM message_folders mf JOIN folders f ON f.id = mf.folder_id
                           WHERE mf.message_id = m.id AND mf.folder_id IN ({placeholders})
                             AND f.role IS NOT '{}')))",
@@ -1566,6 +1563,16 @@ mod tests {
         ))
         .unwrap();
         assert!(found(vec![3]).is_empty());
+        // JMAP accounts match any extra folder membership as well, without duplicates.
+        c.execute(
+            "UPDATE accounts SET provider = 'generic', mail_protocol = 'jmap' WHERE id = 1",
+            [],
+        )
+        .unwrap();
+        let mut both = found(vec![2]);
+        both.sort();
+        assert_eq!(both, [inbox, junk]);
+        assert_eq!(found(vec![1, 2]).len(), 2);
     }
 
     #[test]

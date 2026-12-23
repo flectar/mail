@@ -87,8 +87,16 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     let temp = tempfile::tempdir()?;
     if !empty_profile {
-        let source_db = Path::new(&source).join("flectar-mail.db");
-        std::fs::copy(source_db, temp.path().join("flectar-mail.db"))?;
+        let source = Path::new(&source);
+        std::fs::copy(
+            source.join("flectar-mail.db"),
+            temp.path().join("flectar-mail.db"),
+        )?;
+        // The last changes can still be in the store's log.
+        let log = source.join("flectar-mail.db-wal");
+        if log.exists() {
+            std::fs::copy(log, temp.path().join("flectar-mail.db-wal"))?;
+        }
     }
     let started = Instant::now();
     let core =

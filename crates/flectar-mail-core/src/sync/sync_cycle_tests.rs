@@ -117,6 +117,7 @@ async fn courier_cycle_applies_move_and_downloads_sparse_new_uid_without_uidnext
             .unwrap();
         let mut selected = String::new();
         let mut inbox_selects = 0;
+        let mut copied = 0;
 
         loop {
             let command = read_line(&mut stream).await;
@@ -135,8 +136,9 @@ async fn courier_cycle_applies_move_and_downloads_sparse_new_uid_without_uidnext
                 "STATUS" => {
                     assert!(command.contains("\"Archive\""), "{command:?}");
                     format!(
-                        "* STATUS \"Archive\" (MESSAGES 1 UIDNEXT 89 UNSEEN 1 UIDVALIDITY 7)\r\n\
-                         {tag} OK status\r\n"
+                        "* STATUS \"Archive\" (MESSAGES {copied} UIDNEXT {} UNSEEN {copied} \
+                         UIDVALIDITY 7)\r\n{tag} OK status\r\n",
+                        88 + copied
                     )
                 }
                 "SELECT" => {
@@ -160,7 +162,10 @@ async fn courier_cycle_applies_move_and_downloads_sparse_new_uid_without_uidnext
                          {tag} OK [READ-WRITE] selected\r\n"
                     )
                 }
-                "UID" if fields[2] == "COPY" => format!("{tag} OK copied\r\n"),
+                "UID" if fields[2] == "COPY" => {
+                    copied = 1;
+                    format!("{tag} OK [COPYUID 7 42 88] COPY completed.\r\n")
+                }
                 "UID" if fields[2] == "STORE" => format!("{tag} OK stored\r\n"),
                 "UID" if fields[2] == "EXPUNGE" => {
                     format!("* 1 EXPUNGE\r\n{tag} OK expunged\r\n")
@@ -335,6 +340,7 @@ async fn courier_cycle_applies_move_and_downloads_sparse_new_uid_without_uidnext
         server_timeout_secs: None,
         oauth_login_email: None,
         certificate_exceptions: Vec::new(),
+        dhe_servers: Vec::new(),
     };
     credentials::store_async(
         ctx.credentials.clone(),
@@ -593,6 +599,7 @@ async fn deleted_mail_context(port: u16) -> (tempfile::TempDir, SyncCtx, Account
         server_timeout_secs: None,
         oauth_login_email: None,
         certificate_exceptions: Vec::new(),
+        dhe_servers: Vec::new(),
     };
     credentials::store_async(
         ctx.credentials.clone(),

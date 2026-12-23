@@ -6,8 +6,10 @@ import { EdgeLine, Win } from "win.slint";
 // What a Button looks like in the Windows look (docs/design-system.md,
 // Looks): WinUI's Button. A flat face inside a faint outline with one
 // stronger line, and the accent for the main action. A toggle that's on takes
-// the accent too, as a checked ToggleButton does. A disabled button turns
-// gray, whatever fills it.
+// the accent too, as a checked ToggleButton does. The chosen button of a dialog
+// stays plain, since a ContentDialog gives the accent to one button at most. A
+// disabled button turns gray, whatever fills it, and in a contrast theme it is
+// one button like another.
 export component ButtonFace inherits Rectangle {
     // The content.
     in property <string> text;
@@ -21,11 +23,19 @@ export component ButtonFace inherits Rectangle {
     // The variant.
     in property <bool> primary;
     in property <bool> destructive;
+    // It stands in a toolbar. This look draws it as any other.
+    in property <bool> toolbar;
+    // It answers a question. This look draws it as any other.
+    in property <bool> dialog-answer;
     // The state.
     in property <bool> selected;
+    in property <bool> chosen;
     in property <bool> enabled;
     in property <bool> hovered;
     in property <bool> pressed;
+    // Where the pointer last went down.
+    in property <length> press-x;
+    in property <length> press-y;
     in property <bool> focus-visible;
     // The width that shows the whole label, and the height the label needs at
     // the face's width.
@@ -33,25 +43,29 @@ export component ButtonFace inherits Rectangle {
     public pure function label-height() -> length { label-row.preferred-height }
 
     private property <bool> accented: root.primary || (root.selected && !root.destructive);
-    private property <bool> filled: root.accented || root.destructive;
+    private property <bool> filled: (root.accented || root.destructive) && (root.enabled || !Win.contrast);
+    // The pointer is on it or presses it.
+    private property <bool> lit: root.enabled && !root.filled && (root.hovered || root.pressed);
     // ButtonBackground and AccentButtonBackground, at rest, under the
     // pointer, pressed and disabled.
+    // In a contrast theme a destructive one is the accent's as well.
     private property <color> fill-color: !root.enabled ? (root.filled ? Win.accent-disabled : AppTheme.disabled-bg)
-        : root.destructive
+        : root.destructive && !Win.contrast
         ? (root.pressed ? AppTheme.destructive-pressed : root.hovered ? AppTheme.destructive-hover : AppTheme.destructive)
-        : root.accented ? (root.pressed ? AppTheme.primary-pressed : root.hovered ? AppTheme.primary-hover : AppTheme.primary)
+        : root.filled ? (root.pressed ? AppTheme.primary-pressed : root.hovered ? AppTheme.primary-hover : AppTheme.primary)
         : root.pressed ? AppTheme.control-on
         : root.hovered ? AppTheme.control-hover-bottom : AppTheme.control-face-bottom;
     private property <color> foreground: !root.enabled ? (root.filled ? Win.on-accent-disabled : Win.text-disabled)
-        : root.filled ? (root.pressed ? Win.on-accent-pressed : Win.on-accent)
-        : root.pressed ? AppTheme.secondary : AppTheme.heading;
+        : root.destructive ? (root.pressed ? Win.on-red-pressed : root.hovered ? Win.on-red-hover : Win.on-red)
+        : root.filled ? (root.pressed ? Win.on-accent-pressed : root.hovered ? Win.on-accent-hover : Win.on-accent)
+        : Win.ink(root.lit, root.pressed ? AppTheme.secondary : AppTheme.heading);
     // The stronger line of the outline goes while the button is pressed or
     // disabled, and so does the whole outline of a filled one.
     private property <bool> raised: root.enabled && !root.pressed;
 
-    background: root.fill-color;
+    background: Win.ground(root.lit, root.fill-color);
     border-width: 1px;
-    border-color: !root.filled ? AppTheme.control-edge : root.raised ? Win.accent-stroke : transparent;
+    border-color: !root.filled ? Win.outline(root.enabled) : root.raised ? Win.accent-stroke : transparent;
     animate background { duration: 83ms; enabled: MotionSettings.enabled; }
 
     // ControlElevationBorderBrush and AccentControlElevationBorderBrush.

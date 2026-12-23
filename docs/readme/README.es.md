@@ -45,11 +45,14 @@ una fracción de la memoria de un cliente de correo típico basado en tecnologí
 
 Flectar Mail tiene un estilo propio, el de la imagen de arriba y el de las demás
 imágenes de esta página. En Omarchy puede seguir el tema del sistema, desde
-**Estilo** en sus [ajustes de apariencia](../features.md#appearance). También se
-puede compilar con el diseño de Windows 11, de Android o de los sistemas de
-Apple, cada uno con la fuente, los iconos y la ventana de ese sistema. Por ahora
-esos tres son [opciones de compilación](../design-system.md#looks) y todavía no
-están en las descargas.
+**Estilo** en sus [ajustes de apariencia](../features.md#appearance). Desde la
+versión 0.1.0-beta.2, las descargas para Windows, macOS, iOS y Android incluyen
+además el estilo de su propio sistema, con el diseño de Windows 11, de los
+sistemas de Apple o de Android, cada uno con la fuente, los iconos y la ventana
+de ese sistema. **Estilo** también lo elige allí, y el estilo propio de Flectar
+Mail sigue siendo el predeterminado. Una compilación desde el código fuente
+tiene un solo estilo, que fija una
+[opción de compilación](../design-system.md#looks).
 
 <table>
   <thead>

@@ -157,12 +157,14 @@ fn open(services: impl FnOnce() -> Result<EngineServices, String>) -> Result<Hol
         };
         let core = Arc::new(core);
         // Shows the reminders due and keeps the alarm set for the next.
-        reminders::spawn(
-            &handle,
-            Arc::clone(&core),
-            Arc::clone(&host),
-            headless.clone(),
-        );
+        if host.shows_reminders() {
+            reminders::spawn(
+                &handle,
+                Arc::clone(&core),
+                Arc::clone(&host),
+                headless.clone(),
+            );
+        }
         // Runs the errands that waited for the store.
         super::dispatch_through(&handle, core, Some(host), headless);
     });

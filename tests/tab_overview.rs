@@ -14,6 +14,7 @@ slint::slint! {
     import { MotionSettings } from "../ui/design-system.slint";
     import { TabsUi } from "../ui/components/tabs-ui.slint";
     export { TabRow, TabsUi } from "../ui/components/tabs-ui.slint";
+    export { WindowChrome } from "../ui/window-chrome.slint";
 
     export component TabOverviewHarness inherits Window {
         preferred-width: 390px;
@@ -212,6 +213,44 @@ fn the_switcher_opens_an_overview_that_selects_and_closes_tabs() {
     // The toolbar opens a new tab and returns to it.
     harness.click(390.0 - 10.0 - 22.0, 30.0);
     assert_eq!(harness.created.get(), 1);
+    assert!(!harness.tabs().get_overview_open());
+}
+
+/// The window's own buttons are drawn over the toolbar's corners, whose
+/// actions make room for them (#1276).
+#[test]
+fn the_toolbar_stays_clear_of_the_window_buttons() {
+    let harness = Harness::new();
+    let chrome = harness.ui.global::<WindowChrome>();
+    chrome.set_window_width(390.0);
+    chrome.set_compact(true);
+    chrome.set_integrated(true);
+
+    // Three 46px buttons on the right, and 8px before them.
+    chrome.set_platform("windows".into());
+    harness.tabs().set_overview_open(true);
+    harness.draw();
+    harness.click(390.0 - 23.0, 30.0);
+    assert_eq!(harness.created.get(), 0, "New tab isn't under Close");
+    harness.click(390.0 - 146.0 - 22.0, 30.0);
+    assert_eq!(harness.created.get(), 1);
+
+    // Three 34px buttons on the left, 3px apart, with 8px around them.
+    chrome.set_platform("linux".into());
+    chrome.set_leading_controls(ModelRc::from(
+        ["close", "minimize", "maximize"]
+            .map(slint::SharedString::from)
+            .as_slice(),
+    ));
+    chrome.set_trailing_controls(ModelRc::default());
+    harness.tabs().set_overview_open(true);
+    harness.draw();
+    harness.click(25.0, 30.0);
+    assert!(
+        harness.tabs().get_overview_open(),
+        "Back isn't under the window buttons"
+    );
+    harness.click(124.0 + 22.0, 30.0);
     assert!(!harness.tabs().get_overview_open());
 }
 

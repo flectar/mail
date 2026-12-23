@@ -9,7 +9,7 @@
 //! earlier opening never replaces the current one.
 
 use super::*;
-use crate::data_controller::{format_storage_size, restore_account_backup};
+use crate::data_controller::restore_account_backup;
 use flectar_mail_core::mail_import::{
     self, ChosenFile, Destination, FolderKind, MailImportProgress, MailImportRequest, MailSource,
     SourceFolder,
@@ -520,7 +520,7 @@ fn show_mail_rows(app: &AppWindow, session: &mut ImportSession) {
             is_store: true,
             name: choice.store.label.as_str().into(),
             depth: 0,
-            size: format_storage_size(choice.store.mail.size()).into(),
+            size: crate::number_format::bytes(choice.store.mail.size()).into(),
             selected,
             partial,
             destination: choice.destination as i32,
@@ -561,7 +561,7 @@ fn show_mail_rows(app: &AppWindow, session: &mut ImportSession) {
                 size: if !folder.has_messages() {
                     slint::SharedString::default()
                 } else {
-                    format_storage_size(folder.size).into()
+                    crate::number_format::bytes(folder.size).into()
                 },
                 selected,
                 partial,
@@ -575,7 +575,7 @@ fn show_mail_rows(app: &AppWindow, session: &mut ImportSession) {
     let ui = app.global::<AccountImport>();
     ui.set_mail_rows(ModelRc::new(VecModel::from(models)));
     ui.set_mail_selected_count(chosen);
-    ui.set_mail_selected_size(format_storage_size(chosen_bytes).into());
+    ui.set_mail_selected_size(crate::number_format::bytes(chosen_bytes).into());
 }
 
 /// The chosen mail, store by store.
@@ -764,8 +764,8 @@ fn show_progress(app: &AppWindow, progress: Progress) {
         (progress.done_bytes as f64 / progress.total_bytes as f64) as f32
     });
     ui.set_mail_progress_count(i32::try_from(progress.imported).unwrap_or(i32::MAX));
-    ui.set_mail_progress_done(format_storage_size(progress.done_bytes).into());
-    ui.set_mail_progress_total(format_storage_size(progress.total_bytes).into());
+    ui.set_mail_progress_done(crate::number_format::bytes(progress.done_bytes).into());
+    ui.set_mail_progress_total(crate::number_format::bytes(progress.total_bytes).into());
     ui.set_mail_progress_folder(progress.folder.into());
 }
 
@@ -1386,9 +1386,9 @@ pub(super) fn register_import_callbacks(
         ui.set_mail_progress(if has_accounts { -1.0 } else { 0.0 });
         ui.set_mail_progress_count(0);
         ui.set_mail_progress_folder(slint::SharedString::default());
-        ui.set_mail_progress_done(format_storage_size(0).into());
+        ui.set_mail_progress_done(crate::number_format::bytes(0).into());
         ui.set_mail_progress_total(
-            format_storage_size(jobs.iter().map(|job| job.bytes).sum()).into(),
+            crate::number_format::bytes(jobs.iter().map(|job| job.bytes).sum()).into(),
         );
         ui.set_stage("importing".into());
 
@@ -1601,6 +1601,8 @@ mod tests {
             can_create_top_level_mailbox: true,
             server_keeps_mail_days: None,
             caught_up_at: None,
+            shared: false,
+            read_only: false,
         }
     }
 
@@ -1753,5 +1755,62 @@ mod tests {
             ""
         );
         assert_eq!(source_label(&[]), "");
+    }
+
+    #[test]
+    fn mail_sizes_are_written_in_the_ui_language() {
+        use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
+        struct Headless(std::rc::Rc<MinimalSoftwareWindow>);
+        impl slint::platform::Platform for Headless {
+            fn create_window_adapter(
+                &self,
+            ) -> Result<std::rc::Rc<dyn slint::platform::WindowAdapter>, slint::PlatformError>
+            {
+                Ok(self.0.clone())
+            }
+        }
+        let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+        slint::platform::set_platform(Box::new(Headless(window))).unwrap();
+        let app = AppWindow::new().unwrap();
+        // An Inbox of 1.5 KiB, a size with a decimal.
+        let directory = tempfile::tempdir().unwrap();
+        let mut inbox = MESSAGE.to_owned();
+        inbox.push_str(&"x".repeat(1535 - inbox.len()));
+        inbox.push('\n');
+        std::fs::write(directory.path().join("Inbox"), inbox).unwrap();
+        let store = MailStore {
+            account: None,
+            label: "Local Folders".into(),
+            mail: mail_import::scan_folder(directory.path()).unwrap(),
+        };
+        let mut session = ImportSession {
+            mail: vec![MailChoice::new(store)],
+            ..ImportSession::default()
+        };
+
+        crate::number_format::set_language("fr");
+        show_mail_rows(&app, &mut session);
+        let ui = app.global::<AccountImport>();
+        // The store, then its Inbox.
+        let sizes = ui
+            .get_mail_rows()
+            .iter()
+            .map(|row| row.size.to_string())
+            .collect::<Vec<_>>();
+        assert_eq!(sizes, ["1,5\u{a0}ko", "1,5\u{a0}ko"]);
+        assert_eq!(ui.get_mail_selected_size(), "1,5\u{a0}ko");
+        ui.set_stage("importing".into());
+        show_progress(
+            &app,
+            Progress {
+                mail: true,
+                done_bytes: 1536,
+                total_bytes: 2_576_980_378,
+                ..Progress::default()
+            },
+        );
+        assert_eq!(ui.get_mail_progress_done(), "1,5\u{a0}ko");
+        assert_eq!(ui.get_mail_progress_total(), "2,4\u{a0}Go");
+        crate::number_format::set_language("en");
     }
 }

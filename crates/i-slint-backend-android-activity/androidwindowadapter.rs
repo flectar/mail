@@ -76,6 +76,24 @@ pub struct AndroidWindowAdapter {
     /// Pending dead-key accent from `KeyMapChar::CombiningAccent`, composed with
     /// the next Unicode key.
     pending_dead_key: Cell<Option<char>>,
+
+    /// The focused text input and whether it only supplies a selection for the text menu.
+    #[cfg(feature = "native-activity")]
+    ime_client: RefCell<Option<(i_slint_core::item_tree::ItemWeak, bool)>>,
+    /// The latest input method update, sent once the current events are processed so the input
+    /// method never sees the intermediate states of an edit.
+    #[cfg(feature = "native-activity")]
+    pending_ime_update: RefCell<Option<i_slint_core::window::InputMethodProperties>>,
+    /// Whether the window is losing the focus or getting it back, and the text input with it.
+    #[cfg(feature = "native-activity")]
+    window_focus_changes: Cell<bool>,
+    /// Whether the keyboard was open when the window lost the focus, while the text input that
+    /// had it waits to get it back.
+    #[cfg(feature = "native-activity")]
+    keyboard_was_open: Cell<Option<bool>>,
+    /// When the keyboard last left the screen.
+    #[cfg(feature = "native-activity")]
+    keyboard_closed_at: Cell<Option<std::time::Instant>>,
 }
 
 impl WindowAdapter for AndroidWindowAdapter {
@@ -129,42 +147,82 @@ impl WindowAdapter for AndroidWindowAdapter {
 impl i_slint_core::window::WindowAdapterInternal for AndroidWindowAdapter {
     #[cfg(feature = "native-activity")]
     fn input_method_request(&self, request: InputMethodRequest) {
+        let set_client = |props: &i_slint_core::window::InputMethodProperties| {
+            self.pending_ime_update.take();
+            let focus_item = WindowInner::from_pub(&self.window).focus_item.borrow().clone();
+            let client = Some((focus_item, props.read_only));
+            let new_client = self.ime_client.replace(client.clone()) != client;
+            self.java_helper
+                .set_imm_data(
+                    props,
+                    self.window.scale_factor(),
+                    self.show_cursor_handles.get(),
+                    new_client,
+                )
+                .unwrap_or_else(|e| print_jni_error(&self.app, e));
+            new_client
+        };
         match request {
             InputMethodRequest::Enable(props) => {
-                self.java_helper
-                    .set_imm_data(
-                        &props,
-                        self.window.scale_factor(),
-                        self.show_cursor_handles.get(),
-                    )
-                    .unwrap_or_else(|e| print_jni_error(&self.app, e));
-                self.java_helper
-                    .show_or_hide_soft_input(true)
-                    .unwrap_or_else(|e| print_jni_error(&self.app, e));
+                self.read_only_idle.set(false);
+                let new_client = set_client(&props);
+                // A keyboard that the user put away before the window lost the focus stays away.
+                if new_client || self.keyboard_was_open.get() != Some(false) {
+                    self.java_helper
+                        .show_or_hide_soft_input(true)
+                        .unwrap_or_else(|e| print_jni_error(&self.app, e));
+                }
+                self.keyboard_was_open.set(None);
                 self.set_focus_handle_color();
             }
-            InputMethodRequest::Update(props) => {
+            InputMethodRequest::Update(props) if props.read_only => {
                 // Read-only text sends updates but never an Enable. Without a selection it has
                 // nothing to place, and a scrolled text sends an update for every move, so only
                 // the first of these goes through.
-                let idle = props.read_only && props.anchor_position.is_none();
+                let idle = props.anchor_position.is_none();
                 if idle && self.read_only_idle.get() {
                     return;
                 }
                 self.read_only_idle.set(idle);
-                if props.read_only {
-                    self.set_focus_handle_color();
+                self.set_focus_handle_color();
+                set_client(&props);
+            }
+            InputMethodRequest::Update(props) => {
+                if self.pending_ime_update.replace(Some(props)).is_none() {
+                    let _ = i_slint_core::api::invoke_from_event_loop(|| {
+                        if let Some(adaptor) = CURRENT_WINDOW.with_borrow(|x| x.upgrade()) {
+                            adaptor.flush_ime_update();
+                        }
+                    });
                 }
+            }
+            // Android keeps the keyboard and the connection to it for a window that gets the focus
+            // back with a text input in it. Without one it hides the keyboard, sometimes only after
+            // the request to show it again. Turning the device does this to the window's focus.
+            InputMethodRequest::Disable
+                if self.window_focus_changes.get()
+                    && matches!(*self.ime_client.borrow(), Some((_, false))) =>
+            {
+                // Android 11 may take the keyboard from the window just before the focus.
+                let open = self.window.virtual_keyboard(i_slint_core::InternalToken).is_some()
+                    || self
+                        .keyboard_closed_at
+                        .get()
+                        .is_some_and(|closed| closed.elapsed() < std::time::Duration::from_secs(1));
+                self.keyboard_was_open.set(Some(open));
+                self.flush_ime_update();
                 self.java_helper
-                    .set_imm_data(
-                        &props,
-                        self.window.scale_factor(),
-                        self.show_cursor_handles.get(),
-                    )
+                    .hide_cursor_handles()
                     .unwrap_or_else(|e| print_jni_error(&self.app, e));
             }
             InputMethodRequest::Disable => {
+                self.keyboard_was_open.set(None);
                 self.read_only_idle.set(false);
+                self.pending_ime_update.take();
+                self.ime_client.take();
+                self.java_helper
+                    .clear_text_input_client()
+                    .unwrap_or_else(|e| print_jni_error(&self.app, e));
                 self.java_helper
                     .show_or_hide_soft_input(false)
                     .unwrap_or_else(|e| print_jni_error(&self.app, e));
@@ -243,6 +301,40 @@ impl AndroidWindowAdapter {
         }
     }
 
+    #[cfg(feature = "native-activity")]
+    fn flush_ime_update(&self) {
+        if let Some(props) = self.pending_ime_update.take() {
+            self.java_helper
+                .set_imm_data(
+                    &props,
+                    self.window.scale_factor(),
+                    self.show_cursor_handles.get(),
+                    false,
+                )
+                .unwrap_or_else(|e| print_jni_error(&self.app, e));
+        }
+    }
+
+    /// Passes on that the window got or lost the focus.
+    fn set_window_active(&self, active: bool) -> Result<(), PlatformError> {
+        #[cfg(feature = "native-activity")]
+        self.window_focus_changes.set(true);
+        let result =
+            self.window.dispatch_event_with_result(WindowEvent::WindowActiveChanged(active));
+        #[cfg(feature = "native-activity")]
+        {
+            self.window_focus_changes.set(false);
+            // The text input went away while the window didn't have the focus.
+            if active && self.keyboard_was_open.get().is_some() {
+                i_slint_core::window::WindowAdapterInternal::input_method_request(
+                    self,
+                    InputMethodRequest::Disable,
+                );
+            }
+        }
+        result.map(drop)
+    }
+
     pub fn new(app: AndroidApp) -> Rc<Self> {
         // GameActivity only reports the axes that are enabled, which by default are X and Y.
         app.enable_motion_axis(Axis::Vscroll);
@@ -274,6 +366,16 @@ impl AndroidWindowAdapter {
             last_pressed_state: Cell::new(ButtonState(0)),
             held_touch: Cell::new(None),
             pending_dead_key: Cell::new(None),
+            #[cfg(feature = "native-activity")]
+            ime_client: Default::default(),
+            #[cfg(feature = "native-activity")]
+            pending_ime_update: Default::default(),
+            #[cfg(feature = "native-activity")]
+            window_focus_changes: Cell::new(false),
+            #[cfg(feature = "native-activity")]
+            keyboard_was_open: Cell::new(None),
+            #[cfg(feature = "native-activity")]
+            keyboard_closed_at: Cell::new(None),
         })
     }
 
@@ -312,10 +414,16 @@ impl AndroidWindowAdapter {
                     self.request_redraw();
 
                     // Fixes a problem for old Android versions: the soft input always prompt out on startup.
+                    // A window that comes back with a text input in it keeps the keyboard that
+                    // Android gives back to it, unless the user had put it away.
                     #[cfg(feature = "native-activity")]
-                    self.java_helper
-                        .show_or_hide_soft_input(false)
-                        .unwrap_or_else(|e| print_jni_error(&self.app, e));
+                    if !matches!(*self.ime_client.borrow(), Some((_, false)))
+                        || self.keyboard_was_open.get() == Some(false)
+                    {
+                        self.java_helper
+                            .show_or_hide_soft_input(false)
+                            .unwrap_or_else(|e| print_jni_error(&self.app, e));
+                    }
                 }
             }
             PollEvent::Main(MainEvent::LowMemory) => self.renderer.free_gpu_resources(),
@@ -334,11 +442,9 @@ impl AndroidWindowAdapter {
             PollEvent::Main(MainEvent::GainedFocus) => {
                 self.java_helper
                     .set_motion_preference(WindowInner::from_pub(&self.window).context());
-                self.window.dispatch_event_with_result(WindowEvent::WindowActiveChanged(true))?;
+                self.set_window_active(true)?;
             }
-            PollEvent::Main(MainEvent::LostFocus) => {
-                self.window.dispatch_event_with_result(WindowEvent::WindowActiveChanged(false))?;
-            }
+            PollEvent::Main(MainEvent::LostFocus) => self.set_window_active(false)?,
             PollEvent::Main(MainEvent::ConfigChanged { .. }) => {
                 let scale_factor =
                     self.app.config().density().map(|dpi| dpi as f32 / 160.0).unwrap_or(1.0);
@@ -803,6 +909,12 @@ impl AndroidWindowAdapter {
             Default::default()
         };
 
+        #[cfg(feature = "native-activity")]
+        if self.window.virtual_keyboard(i_slint_core::InternalToken).is_some()
+            && rect.1 == LogicalSize::default()
+        {
+            self.keyboard_closed_at.set(Some(std::time::Instant::now()));
+        }
         self.window.set_virtual_keyboard(rect.0, rect.1, i_slint_core::InternalToken);
     }
 }
@@ -992,14 +1104,32 @@ impl AndroidWindowAdapter {
             LayoutKey::Consumed => return None,
             LayoutKey::Fallback => map_key_code(key_event.key_code())?,
         };
-        let repeat = key_event.repeat_count() > 0;
-        match key_event.action() {
-            KeyAction::Down if repeat => Some(WindowEvent::KeyPressRepeated { text }),
-            KeyAction::Down => Some(WindowEvent::KeyPressed { text }),
-            KeyAction::Up => Some(WindowEvent::KeyReleased { text }),
-            KeyAction::Multiple if repeat => Some(WindowEvent::KeyPressRepeated { text }),
-            KeyAction::Multiple => Some(WindowEvent::KeyPressed { text }),
-            _ => None,
+        key_window_event(text, key_event.action(), key_event.repeat_count() > 0)
+    }
+
+    /// Dispatches a key that the input method sent through `InputConnection.sendKeyEvent()`.
+    /// `unicode_char` is `KeyEvent.getUnicodeChar()`, which already honors the meta state
+    /// (so Shift+A gives "A"), or 0 if the key produces no character.
+    pub(crate) fn dispatch_input_method_key(
+        &self,
+        key_code: u32,
+        unicode_char: u32,
+        action: u32,
+        repeat: bool,
+    ) {
+        let text = char::from_u32(unicode_char)
+            .filter(|c| *c != '\0' && (!c.is_control() || matches!(c, '\t' | '\n' | '\r')))
+            .map(SharedString::from)
+            .or_else(|| map_key_code(Keycode::from(key_code)));
+        let Some(event) =
+            text.and_then(|text| key_window_event(text, KeyAction::from(action), repeat))
+        else {
+            return;
+        };
+        if let Ok(WindowEventDispatchResult::Accepted) =
+            self.window.dispatch_event_with_result(event)
+        {
+            self.show_cursor_handles.set(false);
         }
     }
 
@@ -1061,6 +1191,17 @@ enum LayoutKey {
     Consumed,
     /// The layout has no Unicode for this key; use [`map_key_code`] instead.
     Fallback,
+}
+
+fn key_window_event(text: SharedString, action: KeyAction, repeat: bool) -> Option<WindowEvent> {
+    match action {
+        KeyAction::Down if repeat => Some(WindowEvent::KeyPressRepeated { text }),
+        KeyAction::Down => Some(WindowEvent::KeyPressed { text }),
+        KeyAction::Up => Some(WindowEvent::KeyReleased { text }),
+        KeyAction::Multiple if repeat => Some(WindowEvent::KeyPressRepeated { text }),
+        KeyAction::Multiple => Some(WindowEvent::KeyPressed { text }),
+        _ => None,
+    }
 }
 
 fn map_key_code(code: android_activity::input::Keycode) -> Option<SharedString> {

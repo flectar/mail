@@ -8,6 +8,21 @@ use super::parse_json_column;
 
 pub const CREDENTIAL_SETUP_STATE: &str = "credential_setup";
 
+/// Whether the account `a` is a shared mailbox, as
+/// [`AccountConfig::is_shared_mailbox`] says. Others use it too, so what the
+/// app does by itself to the mail of every account leaves it alone.
+pub(crate) const IS_SHARED: &str =
+    "(COALESCE(TRIM(json_extract(a.settings_json, '$.connection.oauthLoginEmail')), '') <> '')";
+
+/// Whether the account is a shared mailbox.
+pub fn is_shared(conn: &Connection, id: i64) -> Result<bool> {
+    Ok(conn
+        .prepare_cached(&format!(
+            "SELECT {IS_SHARED} FROM accounts a WHERE a.id = ?1"
+        ))?
+        .query_row(params![id], |row| row.get(0))?)
+}
+
 fn account_from_row(row: &Row) -> rusqlite::Result<Account> {
     Ok(Account {
         id: row.get("id")?,
@@ -29,7 +44,25 @@ fn account_from_row(row: &Row) -> rusqlite::Result<Account> {
             }
         }),
         caught_up_at: row.get("caught_up_at")?,
+        shared: row.get("shared")?,
+        read_only: row.get("read_only")?,
     })
+}
+
+/// Reads accounts for [`account_from_row`], those that `rest` picks.
+fn select_accounts(rest: &str) -> String {
+    format!(
+        "SELECT a.id, a.email, a.display_name, a.name, a.avatar_url, a.provider, a.auth_kind,
+                a.mail_protocol, a.sync_state, a.sync_error, a.sync_retry_at,
+                a.can_create_top_level_mailbox,
+                a.caught_up_at, s.expire, {IS_SHARED} AS shared,
+                COALESCE((SELECT MAX(f.can_add_mail OR f.can_remove_mail OR f.can_set_keywords) = 0
+                          FROM folders f
+                          WHERE f.account_id = a.id AND f.jmap_id IS NOT NULL
+                            AND f.selectable = 1), 0) AS read_only
+         FROM accounts a LEFT JOIN pop3_sync_state s ON s.account_id = a.id
+         {rest}"
+    )
 }
 
 fn config_from_row(row: &Row) -> rusqlite::Result<AccountConfig> {
@@ -57,15 +90,9 @@ fn config_from_row(row: &Row) -> rusqlite::Result<AccountConfig> {
 }
 
 pub fn list(conn: &Connection) -> Result<Vec<Account>> {
-    let mut stmt = conn.prepare(
-        "SELECT a.id, a.email, a.display_name, a.name, a.avatar_url, a.provider, a.auth_kind,
-                a.mail_protocol, a.sync_state, a.sync_error, a.sync_retry_at,
-                a.can_create_top_level_mailbox,
-                a.caught_up_at, s.expire
-         FROM accounts a LEFT JOIN pop3_sync_state s ON s.account_id = a.id
-         WHERE a.sync_state <> ?1 AND a.mail_protocol <> 'local'
-         ORDER BY a.sort_order, a.id",
-    )?;
+    let mut stmt = conn.prepare(&select_accounts(
+        "WHERE a.sync_state <> ?1 AND a.mail_protocol <> 'local' ORDER BY a.sort_order, a.id",
+    ))?;
     let rows = stmt
         .query_map(params![CREDENTIAL_SETUP_STATE], account_from_row)?
         .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -87,6 +114,15 @@ pub fn list_configs(conn: &Connection) -> Result<Vec<AccountConfig>> {
     Ok(rows)
 }
 
+/// When the account was added to this device.
+pub fn created_at(conn: &Connection, id: i64) -> Result<i64> {
+    Ok(conn.query_row(
+        "SELECT created_at FROM accounts WHERE id = ?1",
+        params![id],
+        |row| row.get(0),
+    )?)
+}
+
 pub fn get_config(conn: &Connection, id: i64) -> Result<Option<AccountConfig>> {
     let mut stmt = conn.prepare(
         "SELECT id, email, display_name, name, avatar_url, provider, auth_kind,
@@ -98,14 +134,9 @@ pub fn get_config(conn: &Connection, id: i64) -> Result<Option<AccountConfig>> {
 }
 
 pub fn get(conn: &Connection, id: i64) -> Result<Option<Account>> {
-    let mut stmt = conn.prepare(
-        "SELECT a.id, a.email, a.display_name, a.name, a.avatar_url, a.provider, a.auth_kind,
-                a.mail_protocol, a.sync_state, a.sync_error, a.sync_retry_at,
-                a.can_create_top_level_mailbox,
-                a.caught_up_at, s.expire
-         FROM accounts a LEFT JOIN pop3_sync_state s ON s.account_id = a.id
-         WHERE a.id = ?1 AND a.mail_protocol <> 'local'",
-    )?;
+    let mut stmt = conn.prepare(&select_accounts(
+        "WHERE a.id = ?1 AND a.mail_protocol <> 'local'",
+    ))?;
     Ok(stmt.query_row(params![id], account_from_row).optional()?)
 }
 
@@ -137,27 +168,38 @@ pub fn find_by_mailbox(conn: &Connection, email: &str) -> Result<Option<Account>
     }
 }
 
-/// The account whose OAuth sign-in `config` uses: its own, or for a
-/// Microsoft 365 shared mailbox, the Outlook account it was added from.
-/// That account keeps the only tokens, refreshed for both.
+/// The account whose sign-in `config` uses: its own, or for a shared
+/// mailbox, the account it was added from. That account keeps the only
+/// tokens, refreshed for both, or for JMAP the only password.
 pub fn token_owner(conn: &Connection, config: &AccountConfig) -> Result<i64> {
+    Ok(sign_in_owner(conn, config)?.map_or(config.id, |owner| owner.id))
+}
+
+/// For a shared mailbox, the account whose sign-in opens it, or `None` for
+/// any other account.
+pub fn sign_in_owner(conn: &Connection, config: &AccountConfig) -> Result<Option<AccountConfig>> {
     let Some(owner) = config.shared_mailbox_owner() else {
-        return Ok(config.id);
+        return Ok(None);
+    };
+    let kind = if config.mail_protocol == MailProtocol::Jmap {
+        "JMAP"
+    } else {
+        "Outlook"
     };
     list_configs(conn)?
-        .iter()
+        .into_iter()
         .find(|account| account.opens_shared_mailbox(config))
-        .map(|account| account.id)
+        .map(Some)
         .ok_or_else(|| {
             crate::error::CoreError::Other(format!(
-                "{} opens with the Outlook account {owner}, which isn't on this device. Add {owner} to open it.",
+                "{} opens with the {kind} account {owner}, which isn't on this device. Add {owner} to open it.",
                 config.email
             ))
         })
 }
 
-/// The shared mailboxes added from the Outlook account `owner`, which open
-/// with its sign-in, in the order of the account list.
+/// The shared mailboxes added from the account `owner`, which open with its
+/// sign-in, in the order of the account list.
 pub fn shared_mailboxes_of(conn: &Connection, owner: &AccountConfig) -> Result<Vec<AccountConfig>> {
     Ok(list_configs(conn)?
         .into_iter()
@@ -537,7 +579,10 @@ pub fn update_password(conn: &Connection, id: i64, a: &NewAccount) -> Result<()>
         )?;
         if old_protocol == MailProtocol::Jmap && a.mail_protocol == MailProtocol::Jmap {
             conn.execute(
-                "UPDATE folders SET jmap_id=NULL WHERE account_id=?1",
+                &format!(
+                    "UPDATE folders SET {} WHERE account_id=?1",
+                    super::folders::OFF_SERVER
+                ),
                 params![id],
             )?;
         }
@@ -575,6 +620,8 @@ pub fn set_microsoft_tenant(conn: &Connection, id: i64, tenant: Option<&str>) ->
     if config.settings.microsoft_tenant.as_deref() == Some(tenant) {
         return Ok(());
     }
+    // Permission to send searches to one organization never carries over.
+    config.settings.company_directory = false;
     config.settings.microsoft_tenant = Some(tenant.to_owned());
     set_settings(conn, id, &config.settings)
 }
@@ -636,6 +683,21 @@ pub fn set_signed_in_address(conn: &Connection, id: i64, email: &str) -> Result<
         "UPDATE messages SET from_addr = ?3
          WHERE account_id = ?1 AND is_draft = 1 AND from_addr = ?2 COLLATE NOCASE",
         params![id, previous, email],
+    )?;
+    Ok(())
+}
+
+/// Gives a shared mailbox the `address` it sends from now, in place of its
+/// account's name on the server or the address it had.
+pub fn set_shared_address(conn: &Connection, id: i64, address: &str) -> Result<()> {
+    conn.execute(
+        "DELETE FROM sender_identities
+         WHERE account_id = ?1 AND email = (SELECT email FROM accounts WHERE id = ?1)",
+        params![id],
+    )?;
+    conn.execute(
+        "UPDATE accounts SET email = ?2 WHERE id = ?1",
+        params![id, address],
     )?;
     Ok(())
 }
@@ -766,6 +828,46 @@ mod tests {
             )
             .unwrap();
         assert_eq!(entries, 0);
+    }
+
+    #[test]
+    fn a_shared_mailbox_is_read_only_while_no_folder_lets_mail_change() {
+        let conn = crate::db::testutil::conn();
+        crate::db::testutil::seed_account(&conn);
+        let kind = || {
+            let account = get(&conn, 1).unwrap().unwrap();
+            let listed = &list(&conn).unwrap()[0];
+            assert_eq!(
+                (listed.shared, listed.read_only),
+                (account.shared, account.read_only)
+            );
+            (account.shared, account.read_only)
+        };
+        assert_eq!(kind(), (false, false));
+
+        conn.execute_batch(
+            "UPDATE accounts SET mail_protocol = 'jmap',
+                 settings_json = json_set(settings_json, '$.connection.oauthLoginEmail', 'me@test.dev');
+             INSERT INTO folders (id, account_id, path) VALUES (2, 1, 'Projects');
+             UPDATE folders SET can_add_mail = 0, can_remove_mail = 0, can_set_keywords = 0;",
+        )
+        .unwrap();
+        assert_eq!(kind(), (true, false), "its folders aren't known yet");
+        conn.execute("UPDATE folders SET jmap_id = 'folder-' || id", [])
+            .unwrap();
+        assert_eq!(kind(), (true, true), "marking read is still allowed");
+        for right in ["can_add_mail", "can_remove_mail", "can_set_keywords"] {
+            let allow = |allowed: bool| {
+                conn.execute(
+                    &format!("UPDATE folders SET {right} = ?1 WHERE id = 2"),
+                    params![allowed],
+                )
+                .unwrap();
+            };
+            allow(true);
+            assert_eq!(kind(), (true, false), "{right}");
+            allow(false);
+        }
     }
 
     #[test]

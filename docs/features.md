@@ -36,6 +36,7 @@ A closer look at what the [README](../README.md) summarizes.
 - [Rules](#rules)
 - [Importance](#importance)
 - [Read receipts](#read-receipts)
+- [Remote images](#remote-images)
 - [Calendar invitations](#calendar-invitations)
 - [Translation](#translation)
 - [AI](#ai)
@@ -99,17 +100,38 @@ device shows. It can't be undone, so it asks first.
 | **Page Up/Page Down** | Move a page at a time |
 | **Enter** | Open the current message and focus its content |
 | **Space** | Check or uncheck the message for bulk actions |
+| **Shift+Up/Down** | Check every message from where you started to the next one |
+| **Shift+Home/End** and **Shift+Page Up/Page Down** | Check every message from where you started to the first, the last, or a page away |
+| **Ctrl+A** (**⌘A** on a Mac) | Select the whole list |
 | **Tab/Shift+Tab** | Move between controls |
 | **F6** | In the full workspace, move focus between the message list and reader |
+
+With the mouse, **Ctrl+click** (**⌘-click** on a Mac) checks or unchecks a
+message, and the first one also checks the message you have open. **Shift+click**
+a message or its checkbox to check every message from the one you last clicked
+or checked to it. Going back toward that message unchecks what's past it again,
+with the mouse or the keyboard.
+
+**Ctrl+A** or the checkbox above the list selects the whole list, including
+messages further down that haven't loaded yet, and the toolbar shows how many
+are selected. A search or a filter limits it to what it finds. You can then
+uncheck the messages to leave out. Mail that arrives later isn't selected. When
+the selection goes past the loaded messages, an action asks first and says how
+many it affects, and Undo takes it back where it can. Such a selection can't be
+opened in tabs, forwarded as attachments or snoozed.
 
 In the minimal layout, arrow keys highlight messages and **Enter** opens them;
 **Escape** or **F6** returns to the list.
 
-Android's back gesture or button goes back one step: from a message to the
-list, out of Settings, a drawer or a dialog, or up a folder in Files. From the
-list it leaves the app, as Android apps do. A mouse's back button does the
-same on a desktop and closes the open message, and its forward button opens
-that message again.
+Android's back gesture or button goes back one step: out of a selection, from
+a message to the list, out of Settings, a drawer or a dialog, or up a folder in
+Files. From the list it leaves the app, as Android apps do. A mouse's back
+button does the same on a desktop and closes the open message, and its forward
+button opens that message again.
+
+On an iPhone, swipe in from the left edge of the screen to go back from a
+message, a contact, a file or an event's details, or up a folder in Files. In
+the mail list the swipe brings in the folders, and in Settings its sections.
 
 Lists start with the newest mail. To read a mailbox from its oldest mail
 instead, choose **Oldest first** from the filter button next to the search
@@ -133,8 +155,8 @@ Flectar Mail.
 
 | Action | How |
 | --- | --- |
-| Open a message in a background tab | Middle-click or Ctrl/⌘-click it, or choose **Open in new tab** from its menu |
-| Open it and switch to it | Add Shift to the click |
+| Open a message in a background tab | Middle-click it, or choose **Open in new tab** from its menu |
+| Open it and switch to it | Add Shift to the middle-click |
 | New tab | **Ctrl/⌘+T** |
 | Close the current tab | **Ctrl/⌘+W**, or middle-click the tab |
 | Reopen the last closed tab | **Ctrl/⌘+Shift+T** |
@@ -183,7 +205,8 @@ Operators narrow a search, as in Gmail:
   `filename:pdf` messages with an attachment whose name has that text.
 - `in:inbox`, `in:sent`, `in:drafts`, `in:archive`, `in:spam` and `in:trash`
   search one kind of folder. Trash and Spam are left out unless a search names
-  them, and `in:anywhere` takes them in too.
+  them, and `in:anywhere` takes them in too. A search started in Trash or Spam
+  looks in that folder, and `in:anywhere` or another `in:` looks elsewhere.
 - `after:2026/01/31` and `before:2026/02/28` keep mail received from the start
   of that day, or before it, in your time zone. `newer_than:7d` and
   `older_than:1y` count back from now in days (`d`), months (`m`) or years
@@ -331,8 +354,8 @@ over HTTPS. Only servers that use TLS are filled in, and the DNS step is skipped
 while a proxy is set. A DNS record that points to a server outside the
 address's domain could have been forged, so **Connect** waits until you tick
 **I checked this server and trust it**. Google and Microsoft accounts reach
-their own calendars through their sign-in, and Google accounts their contacts
-as well, so their dialogs stay empty.
+their own calendars and contacts through their sign-in, so their CalDAV and
+CardDAV dialogs stay empty.
 
 ## Editing an account
 
@@ -354,22 +377,47 @@ school's or company's mail server presents a certificate for the provider's
 name instead of its own. Flectar Mail refuses such a server by default, as
 someone impersonating it would look the same. When connecting fails only for
 that reason, the account form shows the names the certificate is issued for,
-its organization, issuer, validity, SHA-256 fingerprint and certification
-path, with a warning. The focus starts on **Don't trust**, which leaves it
-untrusted, and **Trust this certificate** accepts it for that server and port
-alone. The other checks still apply, so the certificate has to come from an
-authority the device trusts and be within its validity period.
+its organization, issuer, validity, SHA-256 fingerprint and a certification
+path, with a warning. Flectar Mail builds that path from the roots that come
+with the app and the account's imported certificates, and says which of them it
+ends at, or that the rest of the path couldn't be shown. The system's own check
+may have used another path. The focus starts on **Don't trust**, which leaves
+it untrusted, and **Trust this certificate** accepts it for that server and
+port. The other checks still apply, so the certificate has to come from an
+authority the device trusts or from a certificate imported for the account, and
+be within its validity period.
 
 Each trusted certificate is listed in the account's form, where **Remove**
-takes it back. A trusted certificate covers one server and port. When the
-IMAP and SMTP servers present the same certificate, trusting it once covers
-both. When the server presents another certificate later, such as a renewed
-one, the account stops connecting and says the certificate changed. Providers
-renew certificates every few months, and each renewed certificate has to be
-trusted again the same way. Saving the account's form shows the new
-certificate beside the trusted one, with any difference in names,
-organization or issuer marked, and it's trusted only from there. Flectar Mail
-Sync takes trusted certificates to your other devices.
+takes it back. A trusted certificate covers one server and port. The warning
+also names the account's other server, and when that server presents the same
+certificate, trusting it once covers both. When the server presents another
+certificate later, such as a renewed one, the account stops connecting and says
+the certificate changed. Providers renew certificates every few months, and
+each renewed certificate has to be trusted again the same way. Saving the
+account's form shows the new certificate beside the trusted one, with any
+difference in names, organization or issuer marked, and it's trusted only from
+there. Flectar Mail Sync takes trusted certificates to your other devices.
+
+## Servers that offer only older encryption
+
+A few providers' servers, such as Sina's, still offer only an older kind of
+encryption, DHE key exchange, which current standards no longer allow because
+a client usually can't check the parameters a server sends. Flectar Mail
+doesn't offer it by default, so such a server can't connect at first. When
+you set up the account, or save its settings, and a server turns down all the
+encryption Flectar Mail offers, it asks the server once more, before signing
+in, whether it offers DHE with parameters Flectar Mail has checked in
+advance. If it does, the account form explains this and offers **Allow for
+this server**. **Cancel** leaves it off.
+
+An allowed server gets DHE after everything else Flectar Mail offers, so it
+moves to current encryption by itself once the server supports it. The
+server's certificate is checked as for any other server, and DHE is used only
+with the parameters checked in advance: if the server's parameters change, the
+account stops connecting and says so. Each allowed server is listed in the
+account's form, where **Remove** takes it back. It covers one server and port,
+so the incoming and SMTP servers are asked about one by one. Flectar Mail Sync
+takes allowed servers to your other devices.
 
 ## Advanced account settings
 
@@ -489,6 +537,15 @@ menu's **Choose another address…** and Settings' **Default sender identity**
 open a picker that finds an address by its name or address as you type, and
 Settings lists 50 at a time with a search for the others.
 
+Recipients see a name next to the address your mail comes from. Your sign-in
+address takes the one your provider gives, such as your Google account's name.
+To send with another, choose **Edit** next to the address on the **Signatures**
+tab and type it. Leave the field empty to use your provider's again. Flectar
+Mail Sync takes the name you choose to your other devices. The account's name in
+lists and the names of your other addresses stay as they are. Outlook, Microsoft
+365 and Exchange accounts don't offer this, since Microsoft sends their mail
+with the name on your Microsoft account or the one your organization gives you.
+
 New messages start from the account whose mailbox, folder or label you're
 viewing. In a view across accounts, such as the unified Inbox or a profile, they
 start from the account you last wrote from while the view shows it. To start
@@ -556,14 +613,61 @@ time to apply.
 A shared mailbox opens for mail only. Its calendar, Teams meetings, automatic
 replies and OneDrive storage aren't available in Flectar Mail, as Microsoft
 would reach the Outlook account's own instead. Set its automatic replies in
-Outlook on the web, after opening it with **Open another mailbox**. Rules sort
-its mail on this device, and Outlook doesn't run them.
+Outlook on the web, after opening it with **Open another mailbox**. Rules made
+for it sort its mail on this device, and Outlook doesn't run them.
+
+Others use a shared mailbox too, so what Flectar Mail does by itself in all
+your accounts leaves it alone. [Rules](#rules) for all accounts don't sort its
+mail, mail from [senders you block](#blocking-senders) stays in its inbox, and
+**Clean up** doesn't empty its Trash and Junk.
 
 When the Outlook account needs to sign in again, so do its shared mailboxes.
 **Reconnect** on either card signs in the Outlook account, and the shared
 mailboxes go on with it. Removing the Outlook account removes its shared
 mailboxes from the device too. Flectar Mail Sync takes them to your other
 devices, where they open once the Outlook account is signed in there.
+
+### JMAP shared mailboxes
+
+A JMAP server can share other mail accounts with yours, such as a team's
+address that Stalwart shares with the members of a group, or some folders of
+another person's mail. Flectar Mail adds them by itself: each time it reads the
+JMAP account's session from the server, every mailbox shared with it gets a
+card and a place in the sidebar like any other account, and one the server no
+longer shares, or deleted, goes with its mail on this device. A new share shows
+at one of the account's next checks of its mail, as Flectar Mail reads the
+session again whenever the server says it changed, and after 15 minutes
+otherwise. The mailbox opens with the JMAP account's password and keeps none of
+its own, and its mail, folders and sent mail stay apart from the account's own.
+It takes the address the server lets you send from there, or else the name the
+server gives it. Only its mail opens here, not the calendars or address books
+of its account on the server.
+
+The server decides what you can do in each folder of a shared mailbox, and
+Flectar Mail offers only that. Where a folder lets you read its mail and no
+more, you can still copy a message elsewhere, reply to it and forward it, and
+dragging it to another folder makes a copy. When you select several messages,
+an action changes the ones that allow it and a notice says that others stayed
+as they were. A shared mailbox in which you can only read shows **Read-only**
+on its card. Opening a message marks it read only where the server lets you
+mark it, and some servers keep one read state for everyone who shares the
+folder.
+
+When the server doesn't let you send from a shared mailbox, it isn't among the
+sender addresses. Replies to its mail go from the account the mail was
+addressed to, or else from the account the mailbox opens with.
+
+A shared mailbox you remove isn't added again by itself. To bring it back,
+choose **Add…** next to **Shared mailboxes** on the JMAP account's card, or
+**Add shared mailbox…** in its menu in the sidebar, and type its address or
+the name the server gives it. When the server shares no such mailbox, Flectar
+Mail lists the ones it does share.
+
+**Edit** on the shared mailbox's card edits the JMAP account it opens with: a
+new password there opens the shared mailboxes too. Removing the JMAP account
+removes its shared mailboxes from the device, and Flectar Mail Sync takes them
+to your other devices, where they open once the JMAP account has its password
+there.
 
 ## Automatic Cc and Bcc
 
@@ -800,6 +904,19 @@ and icon style stay saved and show again with **Default**, and each device
 keeps its own look. It needs Omarchy 3.3 or later, whose themes name their
 colors, and the Flatpak, which can't read them, doesn't offer it.
 
+On Windows, **Look** offers **Windows** beside **Default**. It shows the app
+in the style of Windows 11, with the system's font, its icons, its accent
+color and its material behind the window. On a Mac it offers **Apple**, in
+the style of macOS, with the system's font, its symbols and its accent color,
+and on an iPhone or iPad the same look in the style of iOS. On Android it
+offers **Material**, in the style of Android. Such a look is a second build
+of the app that comes with the download, so it starts the next time Flectar
+Mail does, and each device keeps its own choice. On Android that is once you
+have closed the app, with Back or from the recent apps, and opened it again,
+and on an iPhone or iPad once you have closed it from the app switcher. Should
+Flectar Mail not finish starting in such a look, it opens in its own look the
+next time and **Look** says so. Choosing the look again tries it again.
+
 **Message list density**, also there, makes the list's rows **Compact** to fit
 more messages on the screen, and **Message preview** shows up to three lines of
 each message's text below its subject. With **None**, a row is the sender and
@@ -880,6 +997,7 @@ New repeating events keep their local time zone across daylight-saving changes.
 The description supports fonts, sizes, bold, italic, underline, strikethrough,
 colors, lists and links, with undo and redo. These fields, including reminders,
 stay in the dialog until **Save** or **Create**; **Cancel** discards them.
+Flectar Mail asks before it closes with changes that aren't saved.
 Changing only reminders is private: it does not reschedule the meeting or
 send guests an updated invitation. Outlook calendars support one reminder
 and up to 999 counted occurrences; unsupported values show an error instead
@@ -946,12 +1064,33 @@ does, and a forward sends it with those files inside it. A reply quotes only
 the mail's own text. Search finds the message's text. One that isn't an
 Outlook message stays a file.
 
-[Contacts, CardDAV and JMAP](carddav-contacts.md) describes how contacts are
+[Contact storage and sync](carddav-contacts.md) describes how contacts are
 stored and synced. To sync an account's contacts with a CardDAV server, open its
 card in Settings → Accounts and choose **Connect** under Contacts. A Gmail
 account that signs in with Google can sync its Google Contacts instead. Choose
 **Connect Google Contacts** there and allow contacts access when Google asks in
 the browser.
+
+For Outlook.com and Microsoft 365, choose **Connect Outlook Contacts** under
+**Settings → Accounts → Contacts** and allow access when Microsoft asks. Changes
+sync both ways with your personal contact folders, even if you connected the
+account using Microsoft sign-in for IMAP. New contacts go to the default
+Outlook folder. Pause sync with the switch or choose **Disconnect** to keep
+local copies. Each account can use one contacts provider at a time.
+
+With a Microsoft 365 work or school account, open the menu next to the search
+box in Contacts and choose **Company directory…**. Select the account and
+choose **Enable directory search**. You can also set it up or turn it off
+under **Settings → Accounts → Company directory**. Each device has its own
+setting. You can use this feature independently of Outlook Contacts.
+
+Enter at least two characters of a name or email address. After a short pause,
+Flectar Mail sends the search to Microsoft for the selected account. **Write
+email** starts a message from that account. **Add to contacts** opens a local
+contact for review. Choose **Save** to keep it. In To, Cc and Bcc, results
+from the From account's [directory](carddav-contacts.md#microsoft-365-company-directory)
+appear after local matches with a **Directory** label. Local suggestions
+still work offline.
 
 A JMAP account whose server offers contacts syncs them with nothing to set up,
 and the **Contacts** switch on its card turns that off on this device.
@@ -1067,6 +1206,18 @@ the keyboard, Ctrl+Shift+L, Ctrl+Shift+E and Ctrl+Shift+R align paragraphs
 left, center and right, and Ctrl+\\ removes formatting (Command instead of
 Ctrl on a Mac).
 
+**Paragraph style** in the toolbar makes a paragraph a heading in one of three
+sizes, or body text again, and so do Ctrl+Alt+1, 2, 3 and 0. Enter at the end
+of a heading goes on in body text. **Increase indent** and **Decrease indent**
+in the same menu, or Ctrl+] and Ctrl+[, move a paragraph in or out one step,
+up to eight steps. In a list, Tab and Shift+Tab do the same: an item moved in
+becomes a list of its own under the one above, numbered from 1, and Enter on
+an empty item moves it back out one step, as the next item of the list around
+it. Where Tab or Shift+Tab would change nothing, they move the focus as
+elsewhere, and Esc followed by Tab or Shift+Tab always moves the focus out of
+the text. **Horizontal line** under **Insert** in the toolbar puts a line
+across the message on a line of its own.
+
 Text pasted from web pages, documents and other messages keeps the formatting
 the composer has: bold and the other marks, links, lists, quotes, headings,
 colors and highlights. Its usual font, size and color give way to the message's,
@@ -1075,7 +1226,7 @@ message keeps its formatting exactly. Ctrl+Shift+V (Command-Shift-V on a Mac),
 or **Paste as plain text** in the editor menu, pastes the text alone, in the
 style of the text around it. On phones, text pastes as plain text.
 
-**Insert image** in the toolbar puts pictures in the text at the cursor, and
+**Image…** under **Insert** puts pictures in the text at the cursor, and
 pasting a screenshot or a picture copied from another app does the same on the
 desktop. Files dropped on a message go in too, pictures in the text and other
 files as attachments. Dropped on the window with no message open, they start a
@@ -1185,6 +1336,8 @@ upload back, and a draft keeps its links.
 Flectar Mail underlines misspelled words as you write. On Windows, macOS, iOS
 and Android it uses the system's own spell checker, and on Linux the Hunspell
 dictionaries installed on your system, the ones other apps there use too.
+OpenHarmony has no system spell checker for apps, so there Flectar Mail checks
+with an American English (`en_US`) Hunspell dictionary it bundles.
 Right-click an underlined word for corrections, **Add to dictionary**, or
 **Ignore**, which accepts it in that message. With the keyboard, the menu key
 or Shift+F10 opens the same menu for the word at the cursor. The menu also
@@ -1196,36 +1349,42 @@ composer added aren't checked. Turn spell checking off with **Check spelling**
 in Settings → General → Composing, which also says when there's nothing to
 check with.
 
-On Windows and Linux, the **Spelling** submenu also chooses your languages.
-Flectar Mail starts with the display language you chose in Settings, if any,
-and the languages your system is set to, and a word passes when any of the
-chosen languages has it, so mail in two languages needs no switching. On iOS it
-checks in the same display language and your preferred languages, from Settings
-under General, Language & Region, the same way. On macOS, the system picks the
-language of what you write from the ones set in System Settings, under
-Keyboard, Text Input. On Android, the spell checker chosen in Android's
+On Windows, Linux and OpenHarmony, the **Spelling** submenu also chooses your
+languages. Flectar Mail starts with the display language you chose in Settings,
+if any, and the languages your system is set to, and a word passes when any of
+the chosen languages has it, so mail in two languages needs no switching. On
+iOS it checks in the same display language and your preferred languages, from
+Settings under General, Language & Region, the same way. On macOS, the system
+picks the language of what you write from the ones set in System Settings,
+under Keyboard, Text Input. On Android, the spell checker chosen in Android's
 settings checks, usually the keyboard's, in the language set there.
 
 Words you add go where the system keeps them, so other apps share them. On
 Windows that's the list in Windows Settings, and on macOS the dictionary
 **Learn Spelling** adds to. On Linux it's the lists GNOME apps use, in
-`~/.config/enchant/<language>.dic`, and the Flatpak keeps its own. On iOS the
-system learns the word. On Android, **Add to dictionary** opens Android's own
-dialog for the personal dictionary, as its text fields do. Windows checks the
+`~/.config/enchant/<language>.dic`, and the Flatpak keeps its own. On
+OpenHarmony, Flectar Mail keeps its own too, in
+`/data/storage/el2/base/files/spelling/<language>.dic`. On iOS the system
+learns the word. On Android, **Add to dictionary** opens Android's own dialog
+for the personal dictionary, as its text fields do. Windows checks the
 languages added in Windows Settings, under Time & language. On Linux, most
 distributions package dictionaries as `hunspell-` and the language. In the
 Flatpak, English comes with the runtime, and other languages come with the
 translations Flatpak installs for the languages your system uses.
 
 Checking keeps no dictionary in memory, and nothing is set up until you write.
-Windows and macOS check in a system process, and Android in the spell
-checker's own process, usually the keyboard's. On Linux, the first time a
-dictionary is used, a short-lived Flectar Mail process indexes its words into
-the app's cache, and each check reads them from that file and lets go when it's
-done. Closing the last message lets go of the rest, except where the system
-keeps its spell checker in each app that has used it: on macOS about 0.4 MiB,
-and on iOS, which checks in the app, about 3 MiB for English and 4 MiB with
-Spanish too in the iOS Simulator, until the app quits.
+Windows and macOS check in a system process, and Android in the spell checker's
+own process, usually the keyboard's. On Linux, the first time a dictionary is
+used, a short-lived Flectar Mail process indexes its words into the app's
+cache, and each check reads them from that file and lets go when it's done. On
+OpenHarmony, the first check after an install, an update or a cleared cache
+copies the bundled dictionary into the app's cache and indexes it in the app
+itself. That check takes a moment longer, and the memory the indexing used may
+stay with the app until it quits. Later checks read the index as on Linux.
+Closing the last message lets go of the rest, except where the system keeps its
+spell checker in each app that has used it: on macOS about 0.4 MiB, and on iOS,
+which checks in the app, about 3 MiB for English and 4 MiB with Spanish too in
+the iOS Simulator, until the app quits.
 
 ## Undo
 
@@ -1337,11 +1496,12 @@ unsubscribe, since answering spam tells its sender that the address is read.
 ## Blocking senders
 
 **Block sender…** in a message's menu asks first, then sends that address's
-mail to Spam in every account. What is in an inbox now moves there, with Undo,
-and Flectar Mail moves their new mail there as it receives it, without a
-notification. The list is kept in Flectar Mail, not by your mail provider, so
-other apps can show their new mail in the inbox until Flectar Mail checks for
-mail. Flectar Mail Sync keeps the list the same on all your devices.
+mail to Spam in every account but the [shared mailboxes](#shared-mailboxes).
+What is in an inbox now moves there, with Undo, and Flectar Mail moves their
+new mail there as it receives it, without a notification. The list is kept in
+Flectar Mail, not by your mail provider, so other apps can show their new mail
+in the inbox until Flectar Mail checks for mail. Flectar Mail Sync keeps the
+list the same on all your devices.
 
 **Unblock sender** in the same menu, or **Unblock** in Settings → Contacts →
 Blocked senders, stops it. Mail already in Spam stays there.
@@ -1357,7 +1517,9 @@ match a regular expression. The rule then moves, labels, stars, archives,
 trashes or junks the mail, marks it read, or shows it under Important, Other or
 another category, where the conversation stays. Accounts that keep a message in
 several folders, such as JMAP accounts, can copy it too. Moving mail out of the
-Inbox ends the rules for it, and **Stop here** ends them after any rule.
+Inbox ends the rules for it, and **Stop here** ends them after any rule. A rule
+is for one account or for all of them but the
+[shared mailboxes](#shared-mailboxes).
 
 **Run on Inbox…** in the editor runs a rule on the mail already in an Inbox. It
 first says how many messages the rule matches there, and Undo takes it back.
@@ -1406,10 +1568,10 @@ made keep running beside them.
 
 Below the rules, **Clean up** empties Trash and Junk of mail that has been
 there for a week up to three months, as you choose. The time counts from when a
-message went into the folder, not from when it arrived, and starred mail and
-scheduled messages stay. Flectar Mail deletes such mail for good while it's
-open. Gmail and Outlook.com already empty both folders after 30 days on their
-own.
+message went into the folder, not from when it arrived, and starred mail,
+scheduled messages and the mail of [shared mailboxes](#shared-mailboxes) stay.
+Flectar Mail deletes such mail for good while it's open. Gmail and Outlook.com
+already empty both folders after 30 days on their own.
 
 ## Importance
 
@@ -1453,6 +1615,39 @@ without showing it, such as with a rule. A long list shows the first two
 receipts and a button for the rest. Deleting a receipt keeps what it said on
 your message.
 
+## Remote images
+
+Loading an image from the web can tell a sender when you read their mail.
+Flectar Mail blocks these images by default. Choose **Load images** to see
+them just while that message stays open.
+
+**Always load…** adds the sender to your allowed senders across all your
+accounts, as the one address or as everyone at its exact domain. Allowing
+`shop.example` leaves `news.shop.example` blocked. At shared domains that
+Flectar Mail recognizes, such as `gmail.com`, you can allow only individual
+addresses. The same limit applies to imports and Sync. Upper and lower
+case in an address make no difference.
+
+Images from an allowed sender load only in incoming mail outside Spam, from
+a sender you haven't blocked, when the receiving server reports that the
+message passed DMARC with a DKIM signature from the sender's own domain.
+Other mail offers just **Load images**, including mail that passed only
+Microsoft's own check, which still shows as verified. This check can't tell
+which person at that domain sent the message. A mail that carries other
+messages, such as a forward sent as an attachment or a digest, keeps its
+images blocked too, since others wrote those messages.
+
+Open **Allowed senders** under Settings → General → Reading → Remote images
+to search or remove them. You can have up to 512 addresses and domains in
+all. [Flectar Mail Sync](#flectar-mail-sync) carries additions and removals
+to your other devices. **Load images from all senders** lets all mail load
+images, including tracking pixels, and turns on sender icons too.
+
+**Export…** saves the list as a plain text JSON file. Keep it private since
+it contains email addresses. **Import…** shows the new addresses and domains
+for you to review before adding them. Restoring a backup can remove allowed
+senders but never adds new ones.
+
 ## Links
 
 Links in mail open and copy without the codes senders add to track your
@@ -1464,11 +1659,11 @@ security service has wrapped and a few sites known to need them. **Remove
 tracking from links** in Settings → General → Reading keeps every link as it
 came.
 
-Pointing at a link shows its address under the message, and on a phone a long
-press on a link shows it above the link's menu. The address leaves out any
-user name and password, which can make its start look like another site, and
-a site name longer than 64 characters loses its start rather than its end,
-which says whose site it is.
+Pointing at a link, or moving to it with Tab, shows its address at the bottom
+of the message. On a phone a long press on a link shows it above the link's
+menu. The address leaves out any user name and password, which can make its
+start look like another site, and a site name longer than 64 characters loses
+its start rather than its end, which says whose site it is.
 
 Before a link opens, Flectar Mail checks where it goes. When the link's text
 is an address on another site than the one it opens, such as
@@ -1667,8 +1862,8 @@ Three more switches let agents mark messages read or flagged, move them to the
 archive, to Trash or to another folder, and add or take off your labels. They
 can change messages only in folders they can read, move them only between an
 account's own folders, never into or out of one other people may share, and
-never delete anything for good. Together they can change 100 messages a
-minute.
+never delete anything for good. A shared mailbox's folders keep from agents
+what they keep from you. Together agents can change 100 messages a minute.
 
 With Ask to send on, an agent can ask to send a draft. It opens in a window of
 its own, with a note naming the agent, and it's sent only if you send it. One
@@ -1679,6 +1874,17 @@ Cursor, Zed, LM Studio and Codex, with links that add it to VS Code and LM
 Studio, and the command any other app needs. Its activity log lists what each
 agent did, without message content, and undoes what an agent changed for a
 week after.
+
+On OpenHarmony, AI agents are offered on 2-in-1 devices, where an agent's app
+can work in a window beside Flectar Mail. Apps there can't start the
+`flectar-mail mcp` command, so Flectar Mail serves the same tools itself, over
+MCP's Streamable HTTP transport, at the address Settings → AI agents shows
+while access is on. Only apps on the device can reach it, web pages can't use
+it, and the address changes each time Flectar Mail starts or access is turned
+on. Keep Flectar Mail open while an agent works, since the system pauses apps
+in the background. And since apps can't open each other's files there, agents
+can't save attachments or attach files, and they can't ask to send a draft
+either.
 
 What a message says comes from its sender. Agents are told to treat mail as
 data, and message text reaches them between markers that say so, but no agent
@@ -1752,10 +1958,12 @@ you to sign in again.
 POP3 accounts download mail to this device and leave it on the server unless
 you choose otherwise: each account can remove mail from the server after 7, 14,
 or 30 days, once you delete it here, or as soon as it's downloaded, but never
-before it's stored on this device. Their folders exist only on this device, so
-snapshots include that mail, and removing a POP3 account or deleting all data
-offers to export it first as mbox files, one per folder, which other mail apps
-can import.
+before it's stored on this device. A server that doesn't allow leaving mail
+there gets all of it downloaded, whatever the account's mail history, as mail
+left there could keep newer mail from arriving. Their folders exist only on
+this device, so snapshots include that mail, and removing a POP3 account or
+deleting all data offers to export it first as mbox files, one per folder,
+which other mail apps can import.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="../resources/screenshots/desktop-storage-dark.png">
@@ -1851,7 +2059,28 @@ Desktop builds offer two renderers in Settings → General → System:
 
 Changing the renderer takes effect after restarting the app.
 
+When the graphics stack reports that it can't start, the app uses CPU for that
+run and tries the GPU again at the next launch. It does the same when the
+graphics device is lost while the window is open, as a driver update can cause.
+A graphics driver can also end the app or never show its window. The app then
+goes back to **CPU — Low Memory** at the next launch, or by itself after 30
+seconds without an answer from the driver, and Settings says that GPU mode
+could not start. Choose GPU again to retry, for example after a driver update.
+
 ## Smaller screens
 
 The compact interface keeps the important actions within reach while giving
 messages, events, and contacts the full screen when they need it.
+
+Swipe a message in the list to the left to archive it, or to the right to mark
+it as read or unread. The row uncovers what the swipe does, in color once it
+has moved far enough. Let go then to do it, or move the row back first to leave
+the message as it is. [Undo](#undo) works as it does for the same action chosen
+from a menu.
+
+**Swipe left** and **Swipe right** in Settings → General → Reading choose what
+each does: archive, move to trash, mark as read or unread, star, move to a
+folder, snooze, move to spam, or nothing. A swipe does nothing where its action
+has no use, such as archiving in Archive or in a folder of your own, or where a
+shared folder doesn't allow it. In Trash a swipe that moves mail there deletes
+it permanently instead, after asking.

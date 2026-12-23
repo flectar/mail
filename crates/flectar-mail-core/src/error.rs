@@ -36,6 +36,11 @@ pub enum CoreError {
     ImapParse(String),
     #[error("jmap error: {0}")]
     Jmap(String),
+    /// The server doesn't let this account make the change (RFC 8620
+    /// section 5.3, `forbidden`). Asking again mostly gets the same answer,
+    /// though Stalwart also gives it to a change that meets another one.
+    #[error("jmap error: {0}")]
+    JmapRefused(String),
     #[error("pop3 error: {0}")]
     Pop3(String),
     /// Exchange Web Services turned a request down or answered in a way
@@ -63,6 +68,10 @@ pub enum CoreError {
     /// for this server. Its owner may accept it (#891).
     #[error("tls error: {0}")]
     CertificateNameMismatch(Box<crate::net::tls::CertificateMismatch>),
+    /// A server and the app agreed on no key exchange, or the server offers
+    /// only DHE, which the app uses only for servers the user allows (#721).
+    #[error("tls error: {0}")]
+    KeyExchange(Box<crate::net::tls::KeyExchangeMismatch>),
     #[error("auth failed: {0}")]
     Auth(String),
     #[error("account needs re-authentication")]
@@ -79,6 +88,10 @@ pub enum CoreError {
     CardDav(String),
     #[error("not found: {0}")]
     NotFound(String),
+    /// The folders the mail is in, or was to go to, don't allow the action
+    /// (see [`crate::repo::rights`]). Nothing changed.
+    #[error("{}", .0.not_allowed())]
+    NotAllowed(crate::models::ActionKind),
     #[error("offline")]
     Offline,
     /// The server asked to slow down or wait: a rate limit or quota for now,
@@ -113,13 +126,15 @@ impl CoreError {
             CoreError::Io(_) => "io",
             CoreError::Network(_) | CoreError::ResponseTooLarge { .. } => "network",
             CoreError::Imap(_) | CoreError::ImapRefused(_) | CoreError::ImapParse(_) => "imap",
-            CoreError::Jmap(_) => "jmap",
+            CoreError::Jmap(_) | CoreError::JmapRefused(_) => "jmap",
             CoreError::Pop3(_) => "pop3",
             CoreError::Exchange(_) | CoreError::ExchangeRefused(_) => "exchange",
             CoreError::NeedsSendPermission(_) => "needs_send_permission",
             CoreError::SendUncertain(_) => "send_uncertain",
             CoreError::Smtp(_) | CoreError::SmtpAuthPolicy { .. } => "smtp",
-            CoreError::Tls(_) | CoreError::CertificateNameMismatch(_) => "tls",
+            CoreError::Tls(_)
+            | CoreError::CertificateNameMismatch(_)
+            | CoreError::KeyExchange(_) => "tls",
             CoreError::Auth(_) => "auth",
             CoreError::NeedsReauth => "needs_reauth",
             CoreError::CredentialStoreUnavailable(_) => "credential_store_unavailable",
@@ -128,6 +143,7 @@ impl CoreError {
             CoreError::CalDav(_) => "caldav",
             CoreError::CardDav(_) => "carddav",
             CoreError::NotFound(_) => "not_found",
+            CoreError::NotAllowed(_) => "not_allowed",
             CoreError::Offline => "offline",
             CoreError::RateLimited { .. } => "rate_limited",
             CoreError::AiNotConfigured => "ai_not_configured",

@@ -1,7 +1,7 @@
-//! Desktop credential backend: the operating system's keychain through
-//! `keyring`, under a keyring service of each profile's own (see
-//! [`profile`]), with the explicit development file fallback used in test and
-//! debug builds.
+//! Desktop credential backend: the operating system's keychain, through
+//! `keyring` or [`secret_service`], under a keyring service of each profile's
+//! own (see [`profile`]), with the explicit development file fallback used in
+//! test and debug builds.
 
 #[cfg(any(test, debug_assertions))]
 use super::DevelopmentFileCredentialStore;
@@ -11,6 +11,10 @@ use crate::error::{CoreError, Result};
 mod profile;
 #[cfg(secret_service)]
 mod secret_service;
+#[cfg(not(secret_service))]
+use keyring::Entry;
+#[cfg(secret_service)]
+use secret_service::Entry;
 
 /// The keyring service every profile named its secrets under before each got
 /// one of its own.
@@ -20,6 +24,8 @@ const SHARED_SERVICE: &str = "flectar-mail";
 #[derive(Debug)]
 pub struct SystemCredentialStore {
     service: profile::ProfileService,
+    #[cfg(secret_service)]
+    prompts: super::prompts::Prompts,
 }
 
 impl SystemCredentialStore {
@@ -27,7 +33,71 @@ impl SystemCredentialStore {
     pub fn for_profile(paths: &crate::config::Paths) -> Self {
         Self {
             service: profile::ProfileService::of(paths),
+            #[cfg(secret_service)]
+            prompts: Default::default(),
         }
+    }
+
+    /// Runs `call` with the profile's keyring service for the entry of `slot`.
+    /// A prompt the user dismissed comes back only once they need the keyring
+    /// again.
+    #[cfg(secret_service)]
+    fn call<T>(
+        &self,
+        account_id: i64,
+        slot: &Slot,
+        storing: bool,
+        call: impl FnOnce(&str) -> Result<T>,
+    ) -> Result<T> {
+        let turn = self.prompts.turn();
+        if let Some(dismissed) = turn.dismissed()
+            && self.would_prompt(account_id, slot, storing)?
+        {
+            return Err(dismissed);
+        }
+        let result = self.service.get().and_then(|service| {
+            secret_service::reveal(&service, &entry_user(account_id, slot))?;
+            call(&service)
+        });
+        // The user allowed this entry, but not all the others.
+        if let Some(error) = secret_service::denied_others() {
+            turn.dismiss(&error);
+        }
+        if let Err(error) = &result
+            && secret_service::left_closed(error)
+            && turn.answered()
+        {
+            turn.dismiss(error);
+        }
+        result
+    }
+
+    /// Whether a call would show a prompt, without showing one.
+    #[cfg(secret_service)]
+    fn would_prompt(&self, account_id: i64, slot: &Slot, storing: bool) -> Result<bool> {
+        if self.service.would_prompt()? {
+            return Ok(true);
+        }
+        let user = entry_user(account_id, slot);
+        secret_service::would_prompt(&self.service.get()?, &user, storing).map_err(Into::into)
+    }
+
+    #[cfg(not(secret_service))]
+    fn call<T>(
+        &self,
+        _account_id: i64,
+        _slot: &Slot,
+        _storing: bool,
+        call: impl FnOnce(&str) -> Result<T>,
+    ) -> Result<T> {
+        call(&self.service.get()?)
+    }
+
+    /// Whether the default keyring exists and is locked, without prompting the
+    /// user to create or unlock it.
+    #[cfg(secret_service)]
+    pub fn default_keyring_locked() -> Result<bool> {
+        secret_service::default_collection_locked().map_err(Into::into)
     }
 }
 
@@ -53,37 +123,12 @@ impl From<keyring::Error> for CoreError {
     }
 }
 
-fn entry(service: &str, account_id: i64, slot: &Slot) -> Result<keyring::Entry> {
-    let user = format!("{account_id}:{}", slot.key());
-    keyring::Entry::new(service, &user).map_err(Into::into)
+fn entry_user(account_id: i64, slot: &Slot) -> String {
+    format!("{account_id}:{}", slot.key())
 }
 
-/// Store `secret` in `entry`. A Secret Service session without a default
-/// collection gets one first, as libsecret does.
-fn set_password(entry: &keyring::Entry, secret: &str) -> Result<()> {
-    let result = entry.set_password(secret);
-    #[cfg(secret_service)]
-    if result
-        .as_ref()
-        .is_err_and(secret_service::missing_default_collection)
-    {
-        secret_service::create_default_collection()?;
-        return entry.set_password(secret).map_err(Into::into);
-    }
-    result.map_err(Into::into)
-}
-
-/// Whether `error` means nothing is stored. When no item matches, keyring also
-/// searches the default collection for entries an older keyring wrote, and that
-/// fails in a session without one; libsecret reports a missing item there. Like
-/// libsecret, this trusts the provider's search, so a provider that hides its
-/// items while it has no default collection reads as empty.
-fn is_absent(error: &keyring::Error) -> bool {
-    #[cfg(secret_service)]
-    if secret_service::missing_default_collection(error) {
-        return true;
-    }
-    matches!(error, keyring::Error::NoEntry)
+fn entry(service: &str, account_id: i64, slot: &Slot) -> Result<Entry> {
+    Entry::new(service, &entry_user(account_id, slot)).map_err(Into::into)
 }
 
 // Windows Credential Manager caps a credential blob at 2560 bytes
@@ -105,14 +150,9 @@ const GENERATION_CHUNK_MARKER: &str = "\u{0}flectar-mail-chunks:v2:";
 // Chunk sanity cap; MAX_SECRET_UTF16 * this is far beyond any real secret.
 const MAX_CHUNKS: usize = 512;
 
-fn chunk_entry(
-    service: &str,
-    account_id: i64,
-    slot: &Slot,
-    index: usize,
-) -> Result<keyring::Entry> {
+fn chunk_entry(service: &str, account_id: i64, slot: &Slot, index: usize) -> Result<Entry> {
     let user = format!("{account_id}:{}:c{index}", slot.key());
-    keyring::Entry::new(service, &user).map_err(Into::into)
+    Entry::new(service, &user).map_err(Into::into)
 }
 
 #[cfg(target_os = "windows")]
@@ -122,9 +162,9 @@ fn generation_chunk_entry(
     slot: &Slot,
     generation: u8,
     index: usize,
-) -> Result<keyring::Entry> {
+) -> Result<Entry> {
     let user = format!("{account_id}:{}:g{generation}:c{index}", slot.key());
-    keyring::Entry::new(service, &user).map_err(Into::into)
+    Entry::new(service, &user).map_err(Into::into)
 }
 
 fn parse_generation_chunk_header(head: &str) -> Result<Option<(u8, usize)>> {
@@ -171,7 +211,7 @@ fn delete_chunks_from(service: &str, account_id: i64, slot: &Slot, start: usize)
     for index in start..start + MAX_CHUNKS {
         match chunk_entry(service, account_id, slot, index)?.delete_credential() {
             Ok(()) => {}
-            Err(error) if is_absent(&error) => break,
+            Err(keyring::Error::NoEntry) => break,
             Err(error) => return Err(error.into()),
         }
     }
@@ -221,7 +261,7 @@ fn system_store(service: &str, account_id: i64, slot: Slot, secret: &str) -> Res
     if chunks.len() <= 1 {
         // Replacing the primary entry commits the new value before stale
         // Windows chunks are cleaned up.
-        let result = set_password(&entry(service, account_id, &slot)?, secret);
+        let result = entry(service, account_id, &slot)?.set_password(secret);
         #[cfg(target_os = "windows")]
         if result.is_ok() {
             for cleanup in [
@@ -234,7 +274,7 @@ fn system_store(service: &str, account_id: i64, slot: Slot, secret: &str) -> Res
                 }
             }
         }
-        return result;
+        return result.map_err(Into::into);
     }
 
     #[cfg(target_os = "windows")]
@@ -282,13 +322,12 @@ fn system_store(service: &str, account_id: i64, slot: Slot, secret: &str) -> Res
         // MAX_SECRET_UTF16 is unlimited on this platform, so this is only
         // a defensive fallback for an impossible oversized branch.
         for (index, part) in chunks.iter().enumerate() {
-            set_password(&chunk_entry(service, account_id, &slot, index)?, part)?;
+            chunk_entry(service, account_id, &slot, index)?.set_password(part)?;
         }
         delete_chunks_from(service, account_id, &slot, chunks.len())?;
-        set_password(
-            &entry(service, account_id, &slot)?,
-            &format!("{CHUNK_MARKER}{}", chunks.len()),
-        )
+        entry(service, account_id, &slot)?
+            .set_password(&format!("{CHUNK_MARKER}{}", chunks.len()))
+            .map_err(Into::into)
     }
 }
 
@@ -300,7 +339,7 @@ fn system_load(service: &str, account_id: i64, slot: Slot) -> Result<String> {
 fn load_current_secret(service: &str, account_id: i64, slot: &Slot) -> Result<Option<String>> {
     let head = match entry(service, account_id, slot)?.get_password() {
         Ok(secret) => secret,
-        Err(error) if is_absent(&error) => return Ok(None),
+        Err(keyring::Error::NoEntry) => return Ok(None),
         Err(error) => return Err(error.into()),
     };
     if let Some((generation, count)) = parse_generation_chunk_header(&head)? {
@@ -343,7 +382,7 @@ fn load_current_secret(service: &str, account_id: i64, slot: &Slot) -> Result<Op
         let chunk = chunk_entry(service, account_id, slot, index)?;
         match chunk.get_password() {
             Ok(s) => out.push_str(&s),
-            Err(e) if is_absent(&e) => {
+            Err(keyring::Error::NoEntry) => {
                 return Err(CoreError::Auth("no stored credential".into()));
             }
             Err(e) => return Err(e.into()),
@@ -352,33 +391,10 @@ fn load_current_secret(service: &str, account_id: i64, slot: &Slot) -> Result<Op
     Ok(Some(out))
 }
 
-fn system_delete_all(service: &str, account_id: i64) -> Result<()> {
-    // The keyring cannot list entries: connection passwords are deleted with
-    // their connections.
-    for slot in [
-        Slot::Password,
-        Slot::RefreshToken,
-        Slot::AccessToken,
-        Slot::OAuthClientId,
-        Slot::OAuthClientSecret,
-        Slot::OAuthBundle,
-        Slot::AiApiKey,
-        Slot::AccountCaldavPassword,
-        Slot::CarddavPassword,
-        Slot::DeviceSync,
-        Slot::SyncTrial,
-        Slot::ProxyPassword,
-        Slot::SmtpPassword,
-    ] {
-        system_delete(service, account_id, slot)?;
-    }
-    Ok(())
-}
-
 fn system_delete(service: &str, account_id: i64, slot: Slot) -> Result<()> {
     match entry(service, account_id, &slot)?.delete_credential() {
         Ok(()) => {}
-        Err(error) if is_absent(&error) => {}
+        Err(keyring::Error::NoEntry) => {}
         Err(error) => return Err(error.into()),
     }
     #[cfg(target_os = "windows")]
@@ -402,7 +418,9 @@ impl CredentialStore for SystemCredentialStore {
         if let Some(file) = development_file() {
             return file.store(account_id, slot, secret);
         }
-        system_store(&self.service.get()?, account_id, slot, secret)
+        self.call(account_id, &slot, true, |service| {
+            system_store(service, account_id, slot, secret)
+        })
     }
 
     fn load(&self, account_id: i64, slot: Slot) -> Result<String> {
@@ -410,7 +428,9 @@ impl CredentialStore for SystemCredentialStore {
         if let Some(file) = development_file() {
             return file.load(account_id, slot);
         }
-        system_load(&self.service.get()?, account_id, slot)
+        self.call(account_id, &slot, false, |service| {
+            system_load(service, account_id, slot)
+        })
     }
 
     fn delete(&self, account_id: i64, slot: Slot) -> Result<()> {
@@ -418,7 +438,9 @@ impl CredentialStore for SystemCredentialStore {
         if let Some(file) = development_file() {
             return file.delete(account_id, slot);
         }
-        system_delete(&self.service.get()?, account_id, slot)
+        self.call(account_id, &slot, false, |service| {
+            system_delete(service, account_id, slot)
+        })
     }
 
     fn delete_all(&self, account_id: i64) -> Result<()> {
@@ -426,7 +448,31 @@ impl CredentialStore for SystemCredentialStore {
         if let Some(file) = development_file() {
             return file.delete_all(account_id);
         }
-        system_delete_all(&self.service.get()?, account_id)
+        // The keyring cannot list entries: connection passwords are deleted with
+        // their connections.
+        for slot in [
+            Slot::Password,
+            Slot::RefreshToken,
+            Slot::AccessToken,
+            Slot::OAuthClientId,
+            Slot::OAuthClientSecret,
+            Slot::OAuthBundle,
+            Slot::AiApiKey,
+            Slot::AccountCaldavPassword,
+            Slot::CarddavPassword,
+            Slot::DeviceSync,
+            Slot::SyncTrial,
+            Slot::ProxyPassword,
+            Slot::SmtpPassword,
+        ] {
+            self.delete(account_id, slot)?;
+        }
+        Ok(())
+    }
+
+    #[cfg(secret_service)]
+    fn ask_again(&self) {
+        self.prompts.ask_again();
     }
 }
 
@@ -452,95 +498,6 @@ mod tests {
             CoreError::from(keyring::Error::NoEntry),
             CoreError::Keyring(_)
         ));
-    }
-
-    #[cfg(secret_service)]
-    #[test]
-    fn secret_service_failures_say_what_to_fix() {
-        use dbus_secret_service::Error;
-        let reason = |error: keyring::Error| match CoreError::from(error) {
-            CoreError::CredentialStoreUnavailable(reason) => reason,
-            other => panic!("unexpected error: {other:?}"),
-        };
-        let bus = |name: &str, message: &str| {
-            keyring::Error::PlatformFailure(Box::new(Error::Dbus(dbus::Error::new_custom(
-                name, message,
-            ))))
-        };
-        let access = |error: Error| keyring::Error::NoStorageAccess(Box::new(error));
-
-        assert_eq!(
-            reason(bus(
-                "org.freedesktop.DBus.Error.ServiceUnknown",
-                "The name org.freedesktop.secrets was not provided by any .service files"
-            )),
-            "no keyring service is running; install or start one that provides the Secret \
-             Service, such as GNOME Keyring, KWallet or KeePassXC, and try again \
-             (org.freedesktop.DBus.Error.ServiceUnknown: The name org.freedesktop.secrets was \
-             not provided by any .service files)"
-        );
-        assert_eq!(
-            reason(bus(
-                "org.freedesktop.DBus.Error.Spawn.ChildExited",
-                "Process org.freedesktop.secrets exited with status 1"
-            )),
-            "the keyring service failed to start (org.freedesktop.DBus.Error.Spawn.ChildExited: \
-             Process org.freedesktop.secrets exited with status 1)"
-        );
-        assert_eq!(
-            reason(bus(
-                "org.freedesktop.DBus.Error.NameHasNoOwner",
-                "Could not activate remote peer 'org.freedesktop.secrets': unit failed"
-            )),
-            "the keyring service failed to start (org.freedesktop.DBus.Error.NameHasNoOwner: \
-             Could not activate remote peer 'org.freedesktop.secrets': unit failed)"
-        );
-        assert_eq!(
-            reason(bus(
-                "org.freedesktop.Secret.Error.IsLocked",
-                "Cannot create an item in a locked collection"
-            )),
-            "the keyring is locked; unlock it and try again \
-             (org.freedesktop.Secret.Error.IsLocked: Cannot create an item in a locked collection)"
-        );
-        assert_eq!(
-            reason(bus(
-                "org.freedesktop.DBus.Error.NoReply",
-                "Did not receive a reply"
-            )),
-            "the keyring service failed (org.freedesktop.DBus.Error.NoReply: Did not receive a \
-             reply)"
-        );
-        assert_eq!(
-            reason(access(Error::Prompt)),
-            "the keyring prompt was dismissed or could not be shown; try again and unlock or \
-             create the keyring when asked"
-        );
-        assert_eq!(
-            reason(access(Error::NoResult)),
-            "the keyring service has no default keyring; choose one as the default in your \
-             keyring manager and try again"
-        );
-        assert_eq!(
-            reason(access(Error::Locked)),
-            "the keyring is locked; unlock it and try again"
-        );
-    }
-
-    #[cfg(secret_service)]
-    #[test]
-    fn a_session_without_a_default_collection_stores_nothing() {
-        use dbus_secret_service::Error;
-        assert!(is_absent(&keyring::Error::NoEntry));
-        assert!(is_absent(&keyring::Error::NoStorageAccess(Box::new(
-            Error::NoResult
-        ))));
-        assert!(!is_absent(&keyring::Error::NoStorageAccess(Box::new(
-            Error::Prompt
-        ))));
-        assert!(!is_absent(&keyring::Error::PlatformFailure(Box::new(
-            Error::NoResult
-        ))));
     }
 
     #[test]

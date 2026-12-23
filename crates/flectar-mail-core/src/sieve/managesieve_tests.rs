@@ -254,7 +254,7 @@ fn a_certificate_trusted_for_the_mail_servers_keeps_the_server_name() {
             not_before: None,
             not_after: None,
             path: Vec::new(),
-            completed_by_system: true,
+            anchor: net::tls::PathAnchor::NotFound,
         },
         expected: "imap.school.example".into(),
         changed: false,

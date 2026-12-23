@@ -24,6 +24,8 @@ fn graph_http_client(owner: Owner) -> Result<reqwest::Client> {
         .map_err(|error| CoreError::Network(format!("graph HTTP client: {error}")))
 }
 
+pub(crate) mod contacts;
+pub mod directory;
 pub(crate) mod mail;
 
 /// Requests always validate the destination before a test can substitute
@@ -236,6 +238,26 @@ fn graph_resource_url(segments: &[&str]) -> Result<url::Url> {
         }
     }
     Ok(url)
+}
+
+/// Graph can express a resource key as /collection/id or /collection('id').
+/// Split before decoding so encoded slashes stay part of the key.
+fn resource_key<'a>(path: &'a [&str], collection: &str) -> Option<(String, &'a [&'a str])> {
+    use percent_encoding::percent_decode_str;
+    let (segment, rest) = path.split_first()?;
+    let segment = percent_decode_str(segment).decode_utf8().ok()?;
+    if segment.eq_ignore_ascii_case(collection) {
+        let (key, rest) = rest.split_first()?;
+        return Some((
+            percent_decode_str(key).decode_utf8().ok()?.into_owned(),
+            rest,
+        ));
+    }
+    let (name, key) = segment.split_once("('")?;
+    if !name.eq_ignore_ascii_case(collection) {
+        return None;
+    }
+    Some((key.strip_suffix("')")?.replace("''", "'"), rest))
 }
 
 fn response_excerpt(body: &str) -> String {

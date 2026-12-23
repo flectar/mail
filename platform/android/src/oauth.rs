@@ -242,8 +242,16 @@ impl AndroidOAuthBroker {
     async fn authorize_google(
         &self,
         scopes: &[&str],
+        account: Option<&str>,
         interactive: bool,
     ) -> Result<PlatformAuthorization> {
+        // Without the activity nobody can pick an account, so such a request
+        // must name one.
+        if account.is_none() && !interactive {
+            return Err(CoreError::Auth(
+                "a Google token without sign-in needs the account it is for".into(),
+            ));
+        }
         let request_id = self.state.next_request.fetch_add(1, Ordering::Relaxed);
         let (sender, receiver) = oneshot::channel();
         self.state
@@ -265,14 +273,17 @@ impl AndroidOAuthBroker {
                 let value = env.new_string(scope)?;
                 env.set_object_array_element(&scope_array, index as i32, value)?;
             }
+            // An empty name lets the person pick the account.
+            let account_name = env.new_string(account.unwrap_or_default())?;
             match activity.as_ref() {
                 Some(activity) => {
                     env.call_method(
                         activity.as_obj(),
                         "authorizeGoogle",
-                        "([Ljava/lang/String;JZ)V",
+                        "([Ljava/lang/String;Ljava/lang/String;JZ)V",
                         &[
                             JValue::Object(scope_array.as_ref()),
+                            JValue::Object(account_name.as_ref()),
                             JValue::Long(request_id),
                             JValue::Bool(if interactive { JNI_TRUE } else { JNI_FALSE }),
                         ],
@@ -289,10 +300,11 @@ impl AndroidOAuthBroker {
                     env.call_static_method(
                         &class,
                         "authorize",
-                        "(Landroid/content/Context;[Ljava/lang/String;J)V",
+                        "(Landroid/content/Context;[Ljava/lang/String;Ljava/lang/String;J)V",
                         &[
                             JValue::Object(self.state.context.as_obj()),
                             JValue::Object(scope_array.as_ref()),
+                            JValue::Object(account_name.as_ref()),
                             JValue::Long(request_id),
                         ],
                     )?;
@@ -385,6 +397,7 @@ impl OAuthRedirectBroker for AndroidOAuthBroker {
         &self,
         provider: Provider,
         scopes: &[&str],
+        account: Option<&str>,
         interactive: bool,
     ) -> Option<Result<PlatformAuthorization>> {
         if provider != Provider::Gmail {
@@ -399,7 +412,7 @@ impl OAuthRedirectBroker for AndroidOAuthBroker {
                     .into(),
             )));
         }
-        Some(self.authorize_google(scopes, interactive).await)
+        Some(self.authorize_google(scopes, account, interactive).await)
     }
 }
 
@@ -488,6 +501,12 @@ fn deliver_google_result(
     let result = if !error.is_empty() {
         if error.starts_with("needs_reauth:") {
             Err(CoreError::NeedsReauth)
+        } else if error.starts_with("account_unavailable:") {
+            // Play services can't use the account the request named.
+            Err(CoreError::Auth(
+                flectar_mail::flectar_mail_core::oauth::redirect::PLATFORM_ACCOUNT_UNAVAILABLE
+                    .into(),
+            ))
         } else {
             Err(CoreError::Auth(format!(
                 "Google authorization failed: {error}"

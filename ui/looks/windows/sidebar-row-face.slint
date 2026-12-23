@@ -1,31 +1,44 @@
 import { AppTheme, LayoutMetrics, MotionSettings } from "../../design-system.slint";
+import { SelectionPill } from "selection-pill.slint";
+import { Win } from "win.slint";
 
 // What a sidebar row looks like under its icon and label in the Windows look
 // (docs/design-system.md, Looks): WinUI's NavigationViewItem. A quiet fill
 // under the pointer and on the chosen row, which also carries the accent's
-// 3 px pill at its start. The fills are the look's, not the sidebar's.
+// 3 px pill at its start. The fills are the look's, not the sidebar's. In a
+// contrast theme the chosen row stands on Highlight. A row under the pointer,
+// or one that mail would land on, keeps the colors of its icon and label and
+// has an outline in Highlight instead.
 export component SidebarRowFace inherits Rectangle {
     // The color the row asks for in the state it's in.
     in property <color> fill;
     // The state.
     in property <bool> hovered;
+    in property <bool> pressed;
+    // Where the pointer last went down.
+    in property <length> press-x;
+    in property <length> press-y;
     in property <bool> active;
-    // The chosen row is the accent's, where a look fills it so. Not in this
-    // one.
+    // The chosen row is the accent's, where a look fills it so. This one
+    // does in a contrast theme.
     in property <bool> on-accent;
 
     border-radius: LayoutMetrics.corner-radius;
-    background: root.active ? (root.hovered ? AppTheme.fill-subtle : AppTheme.fill-hover)
-        : root.hovered ? AppTheme.fill-hover : transparent;
+    background: Win.ground(root.active && root.on-accent, root.active
+        ? (root.hovered ? AppTheme.fill-subtle : AppTheme.fill-hover)
+        : root.hovered ? AppTheme.fill-hover : transparent);
     animate background { duration: 83ms; enabled: MotionSettings.enabled; }
 
-    Rectangle {
+    if Win.contrast && !root.on-accent && (root.active || root.hovered) : Rectangle {
+        border-radius: root.border-radius;
+        border-width: 2px;
+        border-color: AppTheme.accent;
+        accessible-role: none;
+    }
+    SelectionPill {
         x: 0px;
-        y: (parent.height - self.height) / 2;
-        width: 3px;
-        height: root.active ? 16px : 0px;
-        border-radius: self.width / 2;
-        background: AppTheme.accent;
-        animate height { duration: 167ms; easing: ease-out; enabled: MotionSettings.movement; }
+        height: parent.height;
+        active: root.active;
+        ink: Win.ink(root.on-accent, AppTheme.accent);
     }
 }

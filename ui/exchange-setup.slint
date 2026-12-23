@@ -13,4 +13,10 @@ export global ExchangeSetup {
     in property <string> question-domain;
     // True sends the password to the site.
     callback answer(bool);
+    // The account this computer holds a Kerberos sign-in for, such as
+    // alice@CORP.EXAMPLE.COM, which a new Exchange account can sign in as
+    // without a password. Empty when it holds none, and on phones.
+    in property <string> device-account;
+    // Looks for that sign-in again, as the Exchange type is chosen.
+    callback look-for-device-account();
 }

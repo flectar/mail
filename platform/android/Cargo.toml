@@ -14,6 +14,11 @@ i-slint-renderer-software = { path = "../../crates/i-slint-renderer-software" }
 # Slint 1.19 stops a fling when the system asks for less motion, so lists
 # stop dead where the finger lifts; see patches/slint-core/README.md.
 i-slint-core = { path = "../../crates/i-slint-core" }
+# The code Slint 1.19 generates carries 1.8 MiB of pointers that each start
+# relocates into private memory; see patches/slint-compiler/README.md.
+i-slint-compiler = { path = "../../crates/i-slint-compiler" }
+slint = { path = "../../crates/slint" }
+vtable = { path = "../../crates/vtable" }
 # Fontique 0.12 slants italics from a font's `slnt` axis the wrong way, so
 # variable fonts without an italic face, such as the bundled Google Sans Flex,
 # stay upright; see patches/fontique/README.md.
@@ -45,6 +50,12 @@ publish = false
 
 [lib]
 crate-type = ["cdylib"]
+
+[features]
+# The app in the Material look. The package holds it as a second library
+# beside the app in Flectar Mail's own look
+# (scripts/build-android-libraries.sh).
+look-material = ["flectar-mail/look-material"]
 
 [dependencies]
 flectar-mail = { path = "../..", default-features = false, features = ["remote-content"] }

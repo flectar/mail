@@ -2525,7 +2525,7 @@ fn ex_and_cap_come_from_the_glyphs_when_the_font_does_not_give_them() {
     // its "x" and "H", which match the values this font gives. They were half
     // an em and the ascent.
     let font = include_bytes!(
-        "../../../resources/fonts/google-sans-flex/GoogleSansFlex-VariableFont_GRAD,ROND,opsz,slnt,wdth,wght.ttf"
+        "../../../resources/fonts/google-sans-flex/GoogleSansFlex-VariableFont_slnt,wdth,wght.ttf"
     );
     let tables = usize::from(u16::from_be_bytes([font[4], font[5]]));
     let os2 = (0..tables)

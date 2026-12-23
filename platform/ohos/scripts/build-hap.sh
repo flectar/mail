@@ -540,6 +540,18 @@ def put(target, field, key):
 
 put(app, "labelId", "string:app_name")
 put(app, "iconId", "media:app_icon")
+# Alternate icons name their media at build time; the runtime bundle manager
+# looks up the numeric iconId, as it does for the primary app icon.
+for alternate in app.get("alternateIcons", []):
+    if not isinstance(alternate, dict):
+        continue
+    icon = alternate.get("icon")
+    if isinstance(icon, str) and icon.startswith("$media:"):
+        key = "media:" + icon[len("$media:"):]
+        # Without its id the system keeps the icon but can't switch to it.
+        if key not in ids:
+            sys.exit(f"alternate icon {alternate.get('name')!r}: {icon} is not a resource")
+        alternate["iconId"] = ids[key]
 put(module, "descriptionId", "string:module_desc")
 for ability in module.get("abilities", []):
     put(ability, "descriptionId", "string:EntryAbility_desc")
@@ -560,6 +572,10 @@ PY
 # device's resource manager reads the index straight out of the installed hap
 # and cannot load it from a deflated entry — the app then has no resources at
 # all (raw "$string:" labels, default launcher icon, 9001001 lookups).
+# ets/**/*.abc (the compiled ArkTS module) is STORED too: the isolated
+# WorkScheduler extension process mmaps its bytecode straight from the installed
+# hap. A deflated entry fails with "Entry is compressed for safe" and the
+# extension process exits before the ability loads.
 log "packing unsigned hap"
 rm -f "$UNSIGNED" "$SIGNED"
 python3 - "$UNSIGNED" "$STAGE" <<'PY'
@@ -570,7 +586,11 @@ with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as archive:
         for name in files:
             path = os.path.join(root, name)
             entry = os.path.relpath(path, stage)
-            stored = entry == "resources.index" or entry.startswith("resources/")
+            stored = (
+                entry == "resources.index"
+                or entry.startswith("resources/")
+                or (entry.startswith("ets/") and entry.endswith(".abc"))
+            )
             archive.write(
                 path,
                 entry,

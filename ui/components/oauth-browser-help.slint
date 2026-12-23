@@ -1,7 +1,7 @@
 import { VerticalBox, HorizontalBox } from "std-widgets.slint";
 import { Button } from "button.slint";
 import { LineEdit } from "controls.slint";
-import { AppTheme, LayoutMetrics } from "../design-system.slint";
+import { AppTheme, ControlMetrics, LayoutMetrics } from "../design-system.slint";
 import { FocusVisibleScope } from "focus-visible-scope.slint";
 import { TypeScale } from "../typography.slint";
 import { Icons } from "../look.slint";
@@ -64,7 +64,7 @@ export component OAuthBrowserHelp inherits VerticalBox {
         }
         header-hit := TouchArea {
             clicked => { header-focus.focus(); header-focus.pointer-activated(); root.expanded = !root.expanded; }
-            mouse-cursor: pointer;
+            mouse-cursor: ControlMetrics.press-cursor;
         }
     }
 

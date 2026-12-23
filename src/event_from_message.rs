@@ -138,8 +138,7 @@ impl Controller {
     fn show(&self, reader: &ReaderRef, found: EventFromMessage) {
         let app = reader.app();
         reader.raise_main();
-        if app.get_calendar_editor_open() && !app.global::<CalendarEditorForm>().invoke_unchanged()
-        {
+        if crate::calendar_form::unsaved(app) {
             app.set_active_view("calendar".into());
             crate::undo::tell(
                 app,
@@ -271,6 +270,7 @@ impl Controller {
                 email: contact.email.clone().into(),
                 initials: crate::compose_controller::contact_initials(contact).into(),
                 avatar_tone: crate::avatar_tone::avatar_tone(&contact.email),
+                directory: false,
             })
             .collect::<Vec<_>>();
         *self.suggestions.borrow_mut() = contacts;
@@ -375,20 +375,21 @@ fn reveal(app: &AppWindow, state: &Rc<RefCell<InboxState>>, message: LinkedMessa
     if !state.borrow().shows_account(message.account_id) {
         app.invoke_select_mail_profile("".into());
     }
-    // A search keeps to the account of the list shown.
-    if !matches!(state.borrow().scope, Scope::Unified(_)) {
-        app.invoke_select_scope(Scope::UNIFIED_INBOX.to_string().into());
-    }
-    let query = format!("rfc822msgid:{id} in:anywhere");
-    app.set_search_query(query.as_str().into());
-    app.invoke_search_changed(query.into());
-    let mut state = state.borrow_mut();
-    let row = match state.grouping {
-        MailGrouping::Conversations => message.thread_id,
-        MailGrouping::Messages => message.message_id,
+    let (scope, row) = {
+        let state = state.borrow();
+        // A search keeps to the account of the list shown.
+        let scope = match state.scope {
+            scope @ Scope::Unified(_) => scope,
+            _ => Scope::UNIFIED_INBOX,
+        };
+        let row = match state.grouping {
+            MailGrouping::Conversations => message.thread_id,
+            MailGrouping::Messages => message.message_id,
+        };
+        (scope, i32::try_from(row).ok())
     };
-    state.pending_selection = i32::try_from(row).ok();
-    state.pending_selection_opens = state.pending_selection.is_some();
+    let query = format!("rfc822msgid:{id} in:anywhere");
+    mail_view_model::go_to(app, state, scope, &query, row);
 }
 
 #[cfg(test)]

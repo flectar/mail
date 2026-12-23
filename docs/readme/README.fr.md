@@ -41,7 +41,7 @@ Flectar Mail est une application native et légère pour vos e-mails, calendrier
 
 ## 🎨 Styles
 
-Flectar Mail a son propre style, celui de l’image ci-dessus et des autres images de cette page. Sous Omarchy, il peut suivre le thème du système, depuis **Style** dans ses [paramètres d’apparence](../features.md#appearance). Il peut aussi être compilé dans le design de Windows 11, d’Android ou des systèmes d’Apple, chacun avec la police, les icônes et la fenêtre de ce système. Pour l’instant, ces trois styles sont des [options de compilation](../design-system.md#looks) et ne figurent pas encore dans les téléchargements.
+Flectar Mail a son propre style, celui de l’image ci-dessus et des autres images de cette page. Sous Omarchy, il peut suivre le thème du système, depuis **Style** dans ses [paramètres d’apparence](../features.md#appearance). À partir de la version 0.1.0-beta.2, les téléchargements pour Windows, macOS, iOS et Android contiennent aussi le style de leur propre système, dans le design de Windows 11, des systèmes d’Apple ou d’Android, chacun avec la police, les icônes et la fenêtre de ce système. **Style** permet de le choisir là aussi, et le style propre à Flectar Mail reste celui par défaut. Une compilation depuis les sources n’a qu’un style, que fixe une [option de compilation](../design-system.md#looks).
 
 <table>
   <thead>

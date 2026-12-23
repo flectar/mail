@@ -10,6 +10,7 @@
 #![cfg_attr(slint_nightly_test, warn(non_exhaustive_omitted_patterns))]
 
 mod androidwindowadapter;
+mod ime;
 mod javahelper;
 mod vsync;
 
@@ -141,6 +142,8 @@ impl i_slint_core::platform::Platform for AndroidPlatform {
             if r?.is_break() {
                 break;
             }
+            // What the event changed can have change handlers, and the next poll may sleep.
+            i_slint_core::properties::ChangeTracker::run_change_handlers();
             if self.window.pending_redraw.take() {
                 self.window.do_render()?;
             }

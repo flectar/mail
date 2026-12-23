@@ -2,13 +2,13 @@
 //!
 //! AppKit draws the native window controls, so neither the offscreen
 //! renderer nor slint-viewer can. Screenshots paint them in the standard
-//! macOS colours where the application moves the native buttons. Shared by
+//! macOS colours where AppKit has the native buttons. Shared by
 //! the frameless screenshot test and `examples/paint-screenshot-traffic-lights.rs`,
 //! so this file depends on nothing but `image`.
 
 use image::RgbImage;
 
-/// Where the application places the native buttons, in logical pixels.
+/// Where AppKit has the native buttons, in logical pixels.
 pub(crate) struct Metrics {
     /// Left edge of the first light.
     pub(crate) x: f32,

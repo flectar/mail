@@ -1643,6 +1643,7 @@ mod tests {
             is_outgoing: outgoing,
             snippet: body.chars().take(50).collect(),
             body_state: "cached".into(),
+            body_failure: None,
             text_body: Some(body.to_string()),
             html_body: None,
             automation_note: None,
@@ -1654,9 +1655,11 @@ mod tests {
             send_state: None,
             send_error: None,
             in_spam: false,
+            in_shared_mailbox: false,
             sender_blocked: false,
             receipt_request: None,
             returned_receipts: Vec::new(),
+            shows_messages_inside: false,
         }
     }
 

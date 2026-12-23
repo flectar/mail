@@ -3,6 +3,7 @@
 use crate::document_preview::{Preview, image_thumbnail, preview};
 use crate::file_kinds::{file_kind, media_essence, split_extension};
 use crate::reader_host::{ReaderKey, ReaderRef};
+use crate::ui_message::translated;
 use crate::{
     EmailReader, InboxState, ListAttachment, MailAttachment, MailAttachments, mail::MailMessage,
 };
@@ -417,6 +418,9 @@ pub(crate) fn register(
                     ui.set_is_image(true);
                 }
                 Ok(Some(Preview::Text(text))) => ui.set_text(text.into()),
+                Ok(Some(Preview::Notice(message))) => {
+                    ui.set_text(translated(reader.app(), &message))
+                }
                 Ok(None) => close(&ui, &current, session),
                 Err(error) => ui.set_status(error.into()),
             }
@@ -584,6 +588,7 @@ pub(crate) fn register(
                 watch.start(slint::TimerMode::Repeated, WATCH_EVERY, move || check());
             }
             if action != "page" {
+                core.ask_for_credentials_again();
                 ui.set_name(
                     selected
                         .filename

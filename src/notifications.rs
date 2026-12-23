@@ -80,9 +80,10 @@ pub(crate) use platform::launched_for_click;
 /// click on a notification. Only Windows passes arguments of its own.
 #[cfg(target_os = "windows")]
 pub(crate) use platform::click_argument;
-/// The app id this copy's taskbar button and shortcuts carry.
+/// The app id this copy's taskbar button and shortcuts carry, and the picture
+/// its notifications show.
 #[cfg(target_os = "windows")]
-pub(crate) use platform::{Unpackaged, unpackaged};
+pub(crate) use platform::{Unpackaged, unpackaged, write_picture};
 #[cfg(all(desktop, not(target_os = "windows")))]
 pub(crate) fn click_argument(_argument: &std::ffi::OsStr) -> bool {
     false
@@ -144,6 +145,11 @@ pub trait NotificationHost: Send + Sync + 'static {
     /// ([`Self::schedule_reminders`]).
     fn schedules_reminders(&self) -> bool {
         false
+    }
+    /// Whether the system shows the app's event reminders at all. Where it
+    /// doesn't, Settings leaves reminders out and nothing raises them.
+    fn shows_reminders(&self) -> bool {
+        true
     }
     /// Have the system show these reminders, each at its time in
     /// milliseconds, in place of the ones handed to it before. Answers with
@@ -464,6 +470,9 @@ pub(crate) enum Request {
     /// Join button joins, as the window opens links.
     #[cfg_attr(not(any(desktop, background_checks)), allow(dead_code))]
     OpenLink(String),
+    /// Open mailto links the system handed the app, as the desktop's link
+    /// handler opens them.
+    OpenMailLinks(Vec<String>),
 }
 
 type RequestHandler = Arc<dyn Fn(Request) + Send + Sync>;
@@ -726,6 +735,7 @@ fn core_opened(runtime: &tokio::runtime::Handle, core: &Arc<Core>) {
 #[cfg(background_checks)]
 pub(crate) fn app_became_active() {
     flectar_mail_core::foreground::set_in_front(true);
+    crate::system_look::came_to_front();
     FORGET_WHEN_THE_WINDOW_OPENS.store(true, Ordering::Relaxed);
     let ready = ERRANDS
         .lock()
@@ -742,6 +752,7 @@ pub(crate) fn app_became_active() {
 #[cfg(background_checks)]
 pub(crate) fn app_left_the_front() {
     flectar_mail_core::foreground::set_in_front(false);
+    crate::system_look::left_the_front();
 }
 
 /// The app came to the front before the window's store opened.
@@ -847,6 +858,12 @@ pub(crate) fn raise(activation_token: Option<String>) {
 #[cfg_attr(not(all(linux_desktop, feature = "flatpak")), allow(dead_code))]
 pub(crate) fn quit() {
     request(Request::Quit);
+}
+
+/// Open mailto links in the composer, from any thread. They wait for the
+/// window, like the click that launched the app.
+pub(crate) fn open_mail_links(links: Vec<String>) {
+    request(Request::OpenMailLinks(links));
 }
 
 /// Take the requests from now on, starting with the ones that waited.
@@ -969,7 +986,9 @@ pub(crate) fn spawn_dispatcher(
     // Android's alarm starts the app for the reminders due while it isn't
     // running, and iOS shows the ones handed to it ahead by itself.
     #[cfg(any(desktop, background_checks))]
-    if let Some(host) = &host {
+    if let Some(host) = &host
+        && host.shows_reminders()
+    {
         reminders::spawn(runtime, Arc::clone(&core), Arc::clone(host), ui::Live);
     }
     dispatch_through(runtime, core, host, ui::Live);
@@ -1029,10 +1048,10 @@ fn dispatch_through(
                     }
                 }
             }
+            let remind_while_closed = cfg!(background_checks)
+                && host.as_deref().is_some_and(|host| host.shows_reminders());
             let wanted = host.is_some()
-                && (enabled
-                    || counting
-                    || reminders_want_checks(&core, cfg!(background_checks)).await);
+                && (enabled || counting || reminders_want_checks(&core, remind_while_closed).await);
             BACKGROUND_CHECKS_WANTED.store(wanted, Ordering::Relaxed);
             if let Some(host) = host.as_deref()
                 && told_wanted != Some(wanted)
@@ -1447,11 +1466,17 @@ fn senders<'a>(mail: impl Iterator<Item = &'a NewMailNotification>) -> Vec<Strin
 fn message_alert(mail: &NewMailNotification, words: &FixedWords) -> Alert {
     let sender = mail.sender.trim();
     let subject = mail.subject.trim();
-    let delete = if mail.can_archive {
-        (Act::Archive, words.archive.clone())
-    } else {
-        (Act::Delete, words.delete.clone())
-    };
+    // What the message's folders allow. Mail that can't be archived can go
+    // to the Trash.
+    let mut actions = Vec::with_capacity(2);
+    if mail.can_mark_read {
+        actions.push((Act::MarkRead, words.mark_read.clone()));
+    }
+    if mail.can_archive {
+        actions.push((Act::Archive, words.archive.clone()));
+    } else if mail.can_delete {
+        actions.push((Act::Delete, words.delete.clone()));
+    }
     Alert {
         id: AlertId::Message {
             account_id: mail.account_id,
@@ -1479,7 +1504,7 @@ fn message_alert(mail: &NewMailNotification, words: &FixedWords) -> Alert {
             message_id: Some(mail.message_id),
             event: None,
         },
-        actions: vec![(Act::MarkRead, words.mark_read.clone()), delete],
+        actions,
     }
 }
 
@@ -1701,6 +1726,8 @@ mod tests {
             account: None,
             sound: false,
             can_archive: true,
+            can_delete: true,
+            can_mark_read: true,
         };
         let batch = [mail("Ann", 1), mail("Bo", 3), mail(" Ann ", 2), mail("", 4)];
         assert_eq!(senders(batch.iter()), vec!["Bo", "Ann"]);
@@ -2150,6 +2177,8 @@ mod tests {
             account: None,
             sound,
             can_archive: true,
+            can_delete: true,
+            can_mark_read: true,
         }
     }
 
@@ -2318,6 +2347,8 @@ mod tests {
             account: Some("me@example.com".into()),
             sound: true,
             can_archive: false,
+            can_delete: true,
+            can_mark_read: true,
         };
         let alert = message_alert(&mail, &words);
         assert_eq!(alert.title, "New message");
@@ -2329,6 +2360,22 @@ mod tests {
                 (Act::Delete, "Delete".into())
             ]
         );
+        // The buttons do only what the message's folders allow.
+        let buttons = |can_mark_read, can_archive, can_delete| {
+            let mail = NewMailNotification {
+                can_mark_read,
+                can_archive,
+                can_delete,
+                ..mail.clone()
+            };
+            let acts = message_alert(&mail, &words).actions.into_iter();
+            acts.map(|(act, _)| act).collect::<Vec<_>>()
+        };
+        assert_eq!(buttons(true, true, true), [Act::MarkRead, Act::Archive]);
+        assert_eq!(buttons(true, false, false), [Act::MarkRead]);
+        assert_eq!(buttons(false, true, false), [Act::Archive]);
+        assert_eq!(buttons(false, false, true), [Act::Delete]);
+        assert!(buttons(false, false, false).is_empty());
         assert_eq!(
             alert.open,
             Route {

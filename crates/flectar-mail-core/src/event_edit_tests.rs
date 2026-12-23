@@ -9,7 +9,7 @@ use crate::models::{
     Address, Calendar, CalendarConnectionKind, CalendarEvent, CreateEventArgs, EventAttendee,
     UpdateEventArgs,
 };
-use crate::{Core, calendar};
+use crate::{Core, caldav, calendar};
 
 const EVENT: &str = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\n\
     UID:appointment@calendar.example\r\nSUMMARY:Appointment\r\n\
@@ -3890,4 +3890,174 @@ async fn mail_a_jmap_server_refused_to_send_goes_from_here() {
             .unwrap()
     );
     assert_eq!(mailed(&core).await.len(), 3);
+}
+
+#[tokio::test]
+async fn a_meeting_link_in_the_text_follows_the_event() {
+    const ROOM: &str = "https://meet.jit.si/plan-room";
+    const OTHER: &str = "https://meet.jit.si/other-room";
+    let (_temp, core, _) = core(EVENT).await;
+    let event = core
+        .create_event(CreateEventArgs {
+            account_id: 1,
+            calendar_id: None,
+            summary: "Plan".into(),
+            description: None,
+            location: Some(ROOM.into()),
+            join_url: None,
+            starts_at: 1_800_000_000_000,
+            ends_at: 1_800_003_600_000,
+            all_day: false,
+            attendees: vec![],
+            url: None,
+        })
+        .await
+        .unwrap();
+    assert_eq!(event.join_url.as_deref(), Some(ROOM));
+    let id = event.id;
+    let copy = || async {
+        let row = core
+            .calendar_db
+            .read(move |conn| repo::calendar::sync_row_for(conn, id))
+            .await
+            .unwrap()
+            .unwrap();
+        caldav::push::build_put_body(&row, None)
+    };
+    let body = copy().await;
+    assert_eq!(body.matches(ROOM).count(), 1, "{body}");
+    core.calendar_db
+        .write({
+            let body = body.clone();
+            move |conn| repo::calendar::set_ical_raw(conn, id, &body)
+        })
+        .await
+        .unwrap();
+
+    // The form hands back the link the event had.
+    for (location, description, link) in [
+        (Some(OTHER), None, Some(OTHER)),
+        (Some("Room 4"), Some(format!("Join at {ROOM}.")), Some(ROOM)),
+        (Some("Room 4"), None, None),
+    ] {
+        let mut args = unchanged_edit(&listed(&core, id).await);
+        args.location = location.map(str::to_owned);
+        args.description = description;
+        let edited = core.update_event(args).await.unwrap();
+        assert_eq!(edited.join_url.as_deref(), link);
+        assert_eq!(listed(&core, id).await.join_url.as_deref(), link);
+        let body = copy().await;
+        assert!(
+            !body.contains("CONFERENCE") && !body.contains("URL:"),
+            "{body}"
+        );
+        assert_eq!(
+            calendar::parse_ics(&body)[0].join_url.as_deref(),
+            link,
+            "as other devices read it: {body}"
+        );
+    }
+
+    // A link of its own stays, whatever the text says.
+    let own = "https://zoom.us/j/123456789";
+    let mut args = unchanged_edit(&listed(&core, id).await);
+    args.join_url = Some(own.into());
+    core.update_event(args).await.unwrap();
+    let mut args = unchanged_edit(&listed(&core, id).await);
+    args.location = Some(ROOM.into());
+    let edited = core.update_event(args).await.unwrap();
+    assert_eq!(edited.join_url.as_deref(), Some(own));
+    assert!(copy().await.contains(own));
+}
+
+#[tokio::test]
+async fn a_meeting_link_in_the_text_of_one_occurrence_is_its_own() {
+    const ROOM: &str = "https://meet.jit.si/plan-room";
+    let raw = EVENT.replace(
+        "SUMMARY:Appointment",
+        "SUMMARY:Appointment\r\nRRULE:FREQ=DAILY;COUNT=3",
+    );
+    let (_temp, core, _) = core(&raw).await;
+    let events = core.list_events(0, 2_000_000_000_000).await.unwrap();
+    let mut args = unchanged_edit(&events[1]);
+    args.occurrence = events[1].recurrence_id;
+    args.location = Some(ROOM.into());
+    core.update_event(args).await.unwrap();
+    let links: Vec<_> = core
+        .list_events(0, 2_000_000_000_000)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|event| event.join_url)
+        .collect();
+    assert_eq!(links, [None, Some(ROOM.to_owned()), None]);
+}
+
+#[tokio::test]
+async fn a_server_keeps_its_own_lines_of_a_link_the_text_has_too() {
+    const ROOM: &str = "https://meet.google.com/abc-defg-hij";
+    const OTHER: &str = "https://meet.jit.si/other-room";
+    const NAMES: [&str; 5] = [
+        "CONFERENCE",
+        "X-GOOGLE-CONFERENCE",
+        "X-MICROSOFT-SKYPETEAMSMEETINGURL",
+        "X-MICROSOFT-ONLINEMEETINGCONFLINK",
+        "URL",
+    ];
+    let conference = format!(
+        "CONFERENCE;VALUE=URI;FEATURE=VIDEO:{ROOM}\r\nX-GOOGLE-CONFERENCE:{ROOM}\r\n\
+         X-MICROSOFT-SKYPETEAMSMEETINGURL:{ROOM}\r\n\
+         X-MICROSOFT-ONLINEMEETINGCONFLINK:conf:sip:owner@calendar.example\r\n"
+    );
+    for lines in [conference, format!("URL:{ROOM}\r\n")] {
+        for scope in ["event", "series", "occurrence"] {
+            let mut raw = EVENT.replace(
+                "SUMMARY:Appointment\r\n",
+                &format!("SUMMARY:Appointment\r\n{lines}DESCRIPTION:Join at {ROOM}\r\n"),
+            );
+            if scope != "event" {
+                raw = raw.replace(
+                    "SUMMARY:Appointment",
+                    "SUMMARY:Appointment\r\nRRULE:FREQ=DAILY;COUNT=3",
+                );
+            }
+            let (_temp, core, id) = core(&raw).await;
+            let events = core.list_events(0, 2_000_000_000_000).await.unwrap();
+            let shown = events[usize::from(scope == "occurrence")].clone();
+            let occurrence = shown.recurrence_id.filter(|_| scope == "occurrence");
+            assert_eq!(shown.join_url.as_deref(), Some(ROOM));
+
+            let mut args = unchanged_edit(&shown);
+            args.occurrence = occurrence;
+            args.description = Some("Bring the plans".into());
+            args.location = Some(OTHER.into());
+            core.update_event(args).await.unwrap();
+
+            let row = core
+                .calendar_db
+                .read(move |conn| repo::calendar::sync_row_for(conn, id))
+                .await
+                .unwrap()
+                .unwrap();
+            let body = caldav::push::build_put_body(&row, None).replace("\r\n ", "");
+            let edited = body
+                .split("BEGIN:VEVENT")
+                .find(|event| event.contains("Bring the plans"))
+                .unwrap();
+            assert!(edited.contains(OTHER), "{edited}");
+            let kept: String = edited
+                .split_inclusive("\r\n")
+                .filter(|line| NAMES.contains(&line.split([';', ':']).next().unwrap()))
+                .collect();
+            assert_eq!(kept, lines, "{scope}: {body}");
+            assert!(
+                core.list_events(0, 2_000_000_000_000)
+                    .await
+                    .unwrap()
+                    .iter()
+                    .all(|event| event.join_url.as_deref() == Some(ROOM)),
+                "{scope}"
+            );
+        }
+    }
 }

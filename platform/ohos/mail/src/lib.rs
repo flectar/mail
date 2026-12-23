@@ -13,10 +13,11 @@
 
 use core::ffi::c_void;
 use std::collections::BTreeMap;
-use std::fs;
-use std::path::PathBuf;
+use std::fs::{self, File, TryLockError};
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 use flectar_mail::flectar_mail_core::accounts::credentials::{CredentialStore, Slot};
 use flectar_mail::flectar_mail_core::error::{CoreError, Result as CoreResult};
@@ -39,6 +40,114 @@ const APP_DATA_ROOT: &str = "/data/storage/el2/base/files";
 const APP_CACHE_ROOT: &str = "/data/storage/el2/base/cache";
 
 static INITIALIZED: AtomicBool = AtomicBool::new(false);
+
+/// The window and the WorkScheduler extension run in separate processes. A
+/// lock file in the app's data directory keeps only one mail store open at a
+/// time, so two sync engines never write the same database.
+const STORE_LOCK_FILE: &str = "mail-store.lock";
+static STORE_LOCK: Mutex<Option<File>> = Mutex::new(None);
+/// The window holds this lock from before it waits for the store's until its
+/// process ends. A check doesn't start while it's held, and a running one
+/// stops once it is, so the window doesn't wait out a check's run even when
+/// the system drops the window's request to stop it, as it does while the
+/// check's process is still starting.
+const WINDOW_LOCK_FILE: &str = "mail-window.lock";
+/// The longest the window waits for a check to close its store. The system
+/// ends a check after two minutes. Past this the window opens the store
+/// anyway, as a window that never shows is worse than a check beside it.
+const STORE_WAIT_LIMIT: Duration = Duration::from_secs(150);
+/// How often a running check looks for the window.
+#[cfg(background_engine)]
+const WINDOW_LOOK_EVERY: Duration = Duration::from_millis(250);
+
+fn open_lock_file(path: &Path) -> std::io::Result<File> {
+    File::options()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(path)
+}
+
+fn try_lock_store(path: &Path) -> Result<File, String> {
+    let file = open_lock_file(path)
+        .map_err(|error| format!("could not open the mail store lock: {error}"))?;
+    match file.try_lock() {
+        Ok(()) => Ok(file),
+        Err(TryLockError::WouldBlock) => Err("another process holds the mail store lock".into()),
+        Err(TryLockError::Error(error)) => Err(format!("could not lock the mail store: {error}")),
+    }
+}
+
+/// Take the window's lock, which stops a running check. `None` when it can't
+/// be taken: the window opens all the same.
+fn hold_window_lock(path: &Path) -> Option<File> {
+    let file = match open_lock_file(path) {
+        Ok(file) => file,
+        Err(error) => {
+            tracing::warn!(%error, "mail: could not open the window lock");
+            return None;
+        }
+    };
+    // A check holds this lock only for the moment it looks at it.
+    match file.lock() {
+        Ok(()) => Some(file),
+        Err(error) => {
+            tracing::warn!(%error, "mail: could not take the window lock");
+            None
+        }
+    }
+}
+
+/// Wait for a check in the background to close its store and release the
+/// store's lock. `None` when the lock can't be had: the window opens the
+/// store anyway.
+fn wait_for_store_lock(path: &Path) -> Option<File> {
+    let file = match open_lock_file(path) {
+        Ok(file) => file,
+        Err(error) => {
+            tracing::warn!(%error, "mail: could not open the mail store lock");
+            return None;
+        }
+    };
+    let deadline = Instant::now() + STORE_WAIT_LIMIT;
+    let mut waiting = false;
+    loop {
+        match file.try_lock() {
+            Ok(()) => return Some(file),
+            Err(TryLockError::WouldBlock) if Instant::now() < deadline => {
+                if !waiting {
+                    tracing::info!("mail: waiting for the background check to close the store");
+                    waiting = true;
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            Err(TryLockError::WouldBlock) => {
+                tracing::error!("mail: the background check kept the store; opening it anyway");
+                return None;
+            }
+            Err(TryLockError::Error(error)) => {
+                tracing::warn!(%error, "mail: could not lock the mail store");
+                return None;
+            }
+        }
+    }
+}
+
+/// Whether the window holds its lock, as it does from before it waits for
+/// the store. Takes the lock for a moment. An error counts as no window,
+/// and the store's lock still keeps the two apart.
+#[cfg(background_engine)]
+fn window_holds_lock(file: &File) -> bool {
+    match file.try_lock() {
+        Ok(()) => {
+            let _ = file.unlock();
+            false
+        }
+        Err(TryLockError::WouldBlock) => true,
+        Err(TryLockError::Error(_)) => false,
+    }
+}
 
 /// Routes `tracing` (used throughout the app and its core) to hilog — mirroring
 /// the Android shell's observability setup. Application stderr is not visible
@@ -97,10 +206,20 @@ mod observability {
     pub(super) fn install() {
         static INSTALL: Once = Once::new();
         INSTALL.call_once(|| {
+            use tracing_subscriber::{
+                filter::Targets, layer::SubscriberExt, util::SubscriberInitExt,
+            };
+            // rmcp logs three lines at INFO for every request an AI agent's
+            // app makes.
+            let levels = Targets::new()
+                .with_default(tracing::Level::INFO)
+                .with_target("rmcp", tracing::Level::WARN);
             let _ = tracing_subscriber::fmt()
                 .with_ansi(false)
                 .with_max_level(tracing::Level::INFO)
                 .with_writer(HilogWriter::default)
+                .finish()
+                .with(levels)
                 .try_init();
             // Panics in the cdylib would otherwise kill the process silently
             // (application stderr is not visible on device): route them to
@@ -125,14 +244,12 @@ unsafe extern "C" fn module_init(env: napi_env, exports: napi_value) -> napi_val
     // duration of this call.
     unsafe { register_module_functions(env, exports) };
 
-    if let Err(err) = slint_ohos_backend::start(run_mail) {
-        slint_ohos_backend::ohos_error!("mail: failed to start Slint thread: {err}");
-        return exports;
-    }
-
+    // The XComponent page passes its surface to the module at load time. A
+    // headless import (the WorkScheduler extension) has none: it only uses
+    // the exported errand functions, so don't start the Slint thread for it.
     // SAFETY: `env`/`exports` are the NAPI module-init arguments; the property
     // lookup + `napi_unwrap` follow the OHOS XComponent module contract.
-    unsafe {
+    let component = unsafe {
         let mut component_obj: napi_value = core::ptr::null_mut();
         let rc = ffi::napi_get_named_property(
             env,
@@ -140,10 +257,13 @@ unsafe extern "C" fn module_init(env: napi_env, exports: napi_value) -> napi_val
             ffi::OH_NATIVE_XCOMPONENT_OBJ.as_ptr().cast(),
             &mut component_obj,
         );
-        if rc != ffi::NAPI_OK {
-            slint_ohos_backend::ohos_error!(
-                "mail: XComponent object missing on module init ({rc})"
-            );
+        // A missing property reads as `undefined`, not as an error.
+        let mut kind: ffi::napi_valuetype = 0;
+        if rc != ffi::NAPI_OK
+            || ffi::napi_typeof(env, component_obj, &mut kind) != ffi::NAPI_OK
+            || kind != ffi::NAPI_OBJECT
+        {
+            slint_ohos_backend::ohos_info!("mail: loaded without an XComponent (headless)");
             return exports;
         }
         let mut component: *mut c_void = core::ptr::null_mut();
@@ -152,13 +272,20 @@ unsafe extern "C" fn module_init(env: napi_env, exports: napi_value) -> napi_val
             slint_ohos_backend::ohos_error!("mail: XComponent pointer unavailable ({rc})");
             return exports;
         }
-        // SAFETY: `component` came from unwrapping the XComponent instance
-        // handed to this module at load time; the loader keeps it valid for
-        // the process lifetime.
-        let rc = slint_ohos_backend::register_xcomponent(component);
-        if rc != 0 {
-            slint_ohos_backend::ohos_error!("mail: RegisterCallback failed: {rc}");
-        }
+        component
+    };
+
+    if let Err(err) = slint_ohos_backend::start(run_mail) {
+        slint_ohos_backend::ohos_error!("mail: failed to start Slint thread: {err}");
+        return exports;
+    }
+
+    // SAFETY: `component` came from unwrapping the XComponent instance handed
+    // to this module at load time; the loader keeps it valid for the process
+    // lifetime.
+    let rc = unsafe { slint_ohos_backend::register_xcomponent(component) };
+    if rc != 0 {
+        slint_ohos_backend::ohos_error!("mail: RegisterCallback failed: {rc}");
     }
     exports
 }
@@ -231,6 +358,10 @@ unsafe fn register_module_functions(env: napi_env, exports: napi_value) {
                 bridge::notification_response_napi as ffi::napi_callback,
             ),
             (
+                &b"mailtoLink\0"[..],
+                bridge::mailto_link_napi as ffi::napi_callback,
+            ),
+            (
                 &b"oauthRedirect\0"[..],
                 bridge::oauth_redirect_napi as ffi::napi_callback,
             ),
@@ -238,6 +369,48 @@ unsafe fn register_module_functions(env: napi_env, exports: napi_value) {
                 &b"appSetActive\0"[..],
                 bridge::app_set_active as ffi::napi_callback,
             ),
+            (
+                &b"dragHover\0"[..],
+                bridge::drag_hover_napi as ffi::napi_callback,
+            ),
+            (
+                &b"filesDropped\0"[..],
+                bridge::files_dropped_napi as ffi::napi_callback,
+            ),
+            (
+                &b"dropFailed\0"[..],
+                bridge::drop_failed_napi as ffi::napi_callback,
+            ),
+        ] {
+            let mut function: napi_value = core::ptr::null_mut();
+            let rc = ffi::napi_create_function(
+                env,
+                name.as_ptr().cast(),
+                name.len() - 1,
+                callback,
+                core::ptr::null_mut(),
+                &mut function,
+            );
+            if rc != ffi::NAPI_OK {
+                slint_ohos_backend::ohos_error!(
+                    "mail: napi_create_function({}) failed: {rc}",
+                    String::from_utf8_lossy(&name[..name.len() - 1])
+                );
+                continue;
+            }
+            let rc = ffi::napi_set_named_property(env, exports, name.as_ptr().cast(), function);
+            if rc != ffi::NAPI_OK {
+                slint_ohos_backend::ohos_error!(
+                    "mail: napi_set_named_property({}) failed: {rc}",
+                    String::from_utf8_lossy(&name[..name.len() - 1])
+                );
+            }
+        }
+
+        #[cfg(background_engine)]
+        for (name, callback) in [
+            (&b"checkForMail\0"[..], check_for_mail as ffi::napi_callback),
+            (&b"stopCheck\0"[..], stop_check as ffi::napi_callback),
         ] {
             let mut function: napi_value = core::ptr::null_mut();
             let rc = ffi::napi_create_function(
@@ -330,6 +503,39 @@ fn run_mail() -> std::result::Result<(), Box<dyn std::error::Error + Send + Sync
     let cache = PathBuf::from(APP_CACHE_ROOT);
     fs::create_dir_all(&internal)?;
     fs::create_dir_all(&cache)?;
+    // Apps may switch to the alternate icons app.json5 declares from API 26,
+    // so Settings offers the choice only there.
+    if device::sdk_api_version() >= 26 {
+        flectar_mail::platform::configure_app_icon(|icon| {
+            if let Err(error) = bridge::set_app_icon(icon.as_str()) {
+                tracing::warn!(%error, icon = icon.as_str(), "could not switch the app icon");
+            }
+        });
+    }
+    flectar_mail::platform::configure_installed_fonts(device::lists_installed_fonts());
+    flectar_mail::platform::configure_magnifier(flectar_mail::platform::MagnifierBridge {
+        show: Box::new(|x_px, y_px| {
+            if let Err(error) = bridge::show_magnifier(true, x_px, y_px) {
+                tracing::warn!(%error, "could not move the text magnifier");
+            }
+        }),
+        dismiss: Box::new(|| {
+            if let Err(error) = bridge::show_magnifier(false, 0.0, 0.0) {
+                tracing::warn!(%error, "could not dismiss the text magnifier");
+            }
+        }),
+    });
+    flectar_mail::platform::configure_spelling(cache.join("spelling"), internal.join("spelling"));
+    // The window asks the system to stop a running WorkScheduler check before
+    // loading the page, and its lock stops the check too. Wait for the check's
+    // process to close the store and release the store's lock. The window
+    // keeps both locks for its lifetime, so while it stays in the background
+    // the system's checks find the store taken and skip.
+    let window_lock = hold_window_lock(&internal.join(WINDOW_LOCK_FILE));
+    let store_lock = wait_for_store_lock(&internal.join(STORE_LOCK_FILE));
+    // A store opened for an in-process errand closes before the window opens
+    // its own.
+    flectar_mail::window_starting();
 
     // Credentials live in the system Asset Store. Debug builds may opt into a
     // plaintext file store on devices where the asset service is unavailable;
@@ -379,6 +585,7 @@ fn run_mail() -> std::result::Result<(), Box<dyn std::error::Error + Send + Sync
     if let Some(name) = device::name() {
         flectar_mail::platform::configure_device_name(&name);
     }
+    flectar_mail::platform::configure_agents(device::serves_agents());
     // Mail content and the composer fall back to the same system faces as the
     // Slint UI the backend set up.
     flectar_mail::platform::configure_email_fonts(flectar_mail::platform::EmailFonts {
@@ -392,7 +599,11 @@ fn run_mail() -> std::result::Result<(), Box<dyn std::error::Error + Send + Sync
     // Whether the network is metered, for Pause downloads in Settings.
     metered::install();
     slint_ohos_backend::ohos_info!("mail: entering flectar_mail::run");
-    flectar_mail::run(platform).map_err(|err| err.to_string())?;
+    let result = flectar_mail::run(platform).map_err(|err| err.to_string());
+    flectar_mail::window_ended();
+    drop(store_lock);
+    drop(window_lock);
+    result?;
     Ok(())
 }
 
@@ -452,6 +663,251 @@ impl flectar_mail::NotificationHost for PageNotifications {
             tracing::warn!(%error, "notifications: could not set the app icon badge");
         }
         Box::pin(std::future::ready(()))
+    }
+
+    fn checks_wanted(&self, wanted: bool) {
+        if let Err(error) = bridge::checks_wanted(wanted) {
+            tracing::warn!(%error, "notifications: could not schedule background checks");
+        }
+    }
+
+    /// `bridge::notify` shows new mail only, so Settings leaves event
+    /// reminders out here.
+    fn shows_reminders(&self) -> bool {
+        false
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Errands without the window (WorkScheduler extension)
+// ---------------------------------------------------------------------------
+
+/// What opens the mail store for the WorkScheduler extension: the same
+/// app-private paths, Asset Store and notification host as the window, but
+/// no Slint surface.
+#[cfg(background_engine)]
+pub(crate) fn engine_services() -> Result<flectar_mail::EngineServices, String> {
+    let internal = PathBuf::from(APP_DATA_ROOT);
+    let window = open_lock_file(&internal.join(WINDOW_LOCK_FILE))
+        .map_err(|error| format!("could not open the window lock: {error}"))?;
+    if window_holds_lock(&window) {
+        return Err("the window has the mail store".into());
+    }
+    let lock = try_lock_store(&internal.join(STORE_LOCK_FILE))?;
+    {
+        let mut held = STORE_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        *held = Some(lock);
+    }
+    Ok(flectar_mail::EngineServices {
+        paths: flectar_mail::PlatformContext::app_private_paths(
+            internal,
+            PathBuf::from(APP_CACHE_ROOT),
+        ),
+        credentials: Arc::new(OhosAssetCredentialStore),
+        oauth_redirects: Arc::new(
+            flectar_mail::flectar_mail_core::oauth::redirect::LoopbackRedirectBroker::default(),
+        ),
+        host: Arc::new(PageNotifications),
+    })
+}
+
+#[cfg(background_engine)]
+unsafe fn undefined(env: napi_env) -> napi_value {
+    let mut value: napi_value = core::ptr::null_mut();
+    // SAFETY: plain NAPI call on the JS thread.
+    unsafe { ffi::napi_get_undefined(env, &mut value) };
+    value
+}
+
+/// Stop check `work_id` while the window holds its lock, until the check
+/// ends. The window may come before the check is far enough along to stop,
+/// so this keeps asking while the window waits.
+#[cfg(background_engine)]
+fn watch_for_window(work_id: i32, ended: &std::sync::mpsc::Receiver<()>) {
+    let window = match open_lock_file(&PathBuf::from(APP_DATA_ROOT).join(WINDOW_LOCK_FILE)) {
+        Ok(file) => file,
+        Err(error) => {
+            tracing::warn!(%error, "mail: could not watch for the window");
+            return;
+        }
+    };
+    while let Err(std::sync::mpsc::RecvTimeoutError::Timeout) =
+        ended.recv_timeout(WINDOW_LOOK_EVERY)
+    {
+        if window_holds_lock(&window) {
+            flectar_mail::stop_check(work_id);
+        }
+    }
+}
+
+#[cfg(background_engine)]
+struct CheckWork {
+    deferred: ffi::napi_deferred,
+    work: ffi::napi_async_work,
+    work_id: i32,
+    every: bool,
+}
+
+#[cfg(background_engine)]
+unsafe extern "C" fn check_work_execute(_env: napi_env, data: *mut c_void) {
+    let work = unsafe { &mut *data.cast::<CheckWork>() };
+    observability::install();
+    proxy::install();
+    metered::install();
+    trust::install();
+    let (check_ended, ended) = std::sync::mpsc::channel::<()>();
+    let work_id = work.work_id;
+    let watch = match std::thread::Builder::new()
+        .name("window-watch".into())
+        .spawn(move || watch_for_window(work_id, &ended))
+    {
+        Ok(watch) => Some(watch),
+        Err(error) => {
+            tracing::warn!(%error, "mail: could not watch for the window");
+            None
+        }
+    };
+    work.every = flectar_mail::check_for_mail(engine_services, work.work_id);
+    drop(check_ended);
+    if let Some(watch) = watch {
+        let _ = watch.join();
+    }
+    let held = STORE_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .take();
+    if held.is_some() {
+        // Close the errand store synchronously so the window in another
+        // process can take this lock as soon as the check ends.
+        flectar_mail::window_starting();
+        flectar_mail::window_ended();
+        drop(held);
+    }
+}
+
+#[cfg(background_engine)]
+unsafe extern "C" fn check_work_complete(
+    env: napi_env,
+    _status: ffi::napi_status,
+    data: *mut c_void,
+) {
+    let work = unsafe { Box::from_raw(data.cast::<CheckWork>()) };
+    let mut value: napi_value = core::ptr::null_mut();
+    let rc = unsafe { ffi::napi_get_boolean(env, work.every, &mut value) };
+    if rc != ffi::NAPI_OK {
+        value = unsafe { undefined(env) };
+    }
+    unsafe {
+        ffi::napi_resolve_deferred(env, work.deferred, value);
+        ffi::napi_delete_async_work(env, work.work);
+    }
+}
+
+/// `checkForMail(workId)` from the WorkScheduler extension. Runs the shared
+/// background check asynchronously so the extension's JS thread stays free
+/// to publish the notifications it raises, and resolves with whether every
+/// account answered.
+#[cfg(background_engine)]
+pub(crate) unsafe extern "C" fn check_for_mail(
+    env: napi_env,
+    info: ffi::napi_callback_info,
+) -> napi_value {
+    // SAFETY: live `env`/`info`; `argv` holds one integer.
+    unsafe {
+        let mut argc: usize = 1;
+        let mut argv: [napi_value; 1] = [core::ptr::null_mut()];
+        let rc = ffi::napi_get_cb_info(
+            env,
+            info,
+            &mut argc,
+            argv.as_mut_ptr(),
+            core::ptr::null_mut(),
+            core::ptr::null_mut(),
+        );
+        let work_id = if rc == ffi::NAPI_OK && argc >= 1 {
+            let mut value: i64 = 0;
+            let _ = ffi::napi_get_value_int64(env, argv[0], &mut value);
+            value as i32
+        } else {
+            0
+        };
+        let mut deferred: ffi::napi_deferred = core::ptr::null_mut();
+        let mut promise: napi_value = core::ptr::null_mut();
+        let rc = ffi::napi_create_promise(env, &mut deferred, &mut promise);
+        if rc != ffi::NAPI_OK {
+            slint_ohos_backend::ohos_error!("mail: napi_create_promise failed: {rc}");
+            return undefined(env);
+        }
+        let mut resource: napi_value = core::ptr::null_mut();
+        let name = c"flectarCheckForMail";
+        let _ =
+            ffi::napi_create_string_utf8(env, name.as_ptr(), name.to_bytes().len(), &mut resource);
+        let data = Box::into_raw(Box::new(CheckWork {
+            deferred,
+            work: core::ptr::null_mut(),
+            work_id,
+            every: false,
+        }));
+        let mut work: ffi::napi_async_work = core::ptr::null_mut();
+        let rc = ffi::napi_create_async_work(
+            env,
+            core::ptr::null_mut(),
+            resource,
+            check_work_execute,
+            check_work_complete,
+            data.cast(),
+            &mut work,
+        );
+        if rc != ffi::NAPI_OK {
+            slint_ohos_backend::ohos_error!("mail: napi_create_async_work failed: {rc}");
+            drop(Box::from_raw(data));
+            let mut value: napi_value = core::ptr::null_mut();
+            let _ = ffi::napi_get_boolean(env, false, &mut value);
+            let _ = ffi::napi_resolve_deferred(env, deferred, value);
+            return promise;
+        }
+        (*data).work = work;
+        let rc = ffi::napi_queue_async_work(env, work);
+        if rc != ffi::NAPI_OK {
+            slint_ohos_backend::ohos_error!("mail: napi_queue_async_work failed: {rc}");
+            let _ = ffi::napi_delete_async_work(env, work);
+            drop(Box::from_raw(data));
+            let mut value: napi_value = core::ptr::null_mut();
+            let _ = ffi::napi_get_boolean(env, false, &mut value);
+            let _ = ffi::napi_resolve_deferred(env, deferred, value);
+        }
+        promise
+    }
+}
+
+/// `stopCheck(workId)` from the WorkScheduler extension.
+#[cfg(background_engine)]
+pub(crate) unsafe extern "C" fn stop_check(
+    env: napi_env,
+    info: ffi::napi_callback_info,
+) -> napi_value {
+    // SAFETY: live `env`/`info`; `argv` holds one integer.
+    unsafe {
+        let mut argc: usize = 1;
+        let mut argv: [napi_value; 1] = [core::ptr::null_mut()];
+        let rc = ffi::napi_get_cb_info(
+            env,
+            info,
+            &mut argc,
+            argv.as_mut_ptr(),
+            core::ptr::null_mut(),
+            core::ptr::null_mut(),
+        );
+        if rc == ffi::NAPI_OK && argc >= 1 {
+            let mut value: i64 = 0;
+            let _ = ffi::napi_get_value_int64(env, argv[0], &mut value);
+            flectar_mail::stop_check(value as i32);
+        }
+        let mut undefined: napi_value = core::ptr::null_mut();
+        let _ = ffi::napi_get_undefined(env, &mut undefined);
+        undefined
     }
 }
 

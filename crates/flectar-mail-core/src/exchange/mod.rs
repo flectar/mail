@@ -4,10 +4,11 @@
 //!
 //! This part connects and signs in: SOAP requests over HTTPS on HTTP/1.1
 //! connections, which Kerberos ([`kerberos`]) or NTLM signs in one at a
-//! time ([MS-NTHT]), with Basic when the server offers nothing else, or
-//! with an OAuth token from the organization's sign-in page ([`oauth`]).
-//! [`autodiscover`] finds the address of a mailbox's web services, and
-//! [`mail`] reads the mailbox.
+//! time ([MS-NTHT]), with Basic when the server offers nothing else, with
+//! an OAuth token from the organization's sign-in page ([`oauth`]), or with
+//! the Kerberos sign-in the computer holds ([`device`]).
+//! [`autodiscover`] finds the address of a mailbox's web services,
+//! [`mail`] reads the mailbox, and [`calendar`] its calendars.
 //!
 //! [MS-NTHT]: https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-ntht/
 
@@ -15,9 +16,13 @@
 mod account_tests;
 mod auth;
 pub mod autodiscover;
+pub(crate) mod calendar;
 pub(crate) mod changes;
 mod channel_bindings;
 mod connection;
+pub mod device;
+#[cfg(test)]
+mod device_tests;
 mod kerberos;
 #[cfg(test)]
 mod kerberos_tests;
@@ -36,6 +41,7 @@ pub(crate) mod test_mailbox;
 pub(crate) mod test_server;
 #[cfg(test)]
 mod tests;
+pub(crate) mod time_zone;
 mod xml;
 
 pub(crate) use soap::Problem;
@@ -163,6 +169,8 @@ enum SignIn {
     Password(Credentials),
     /// With an OAuth access token, as a Bearer token (RFC 6750 2.1).
     Token(Arc<dyn Tokens>),
+    /// With the Kerberos sign-in the computer holds for a principal.
+    Device(device::Device),
 }
 
 /// Where requests go, from an endpoint.
@@ -420,6 +428,23 @@ impl Client {
         Self::of(Service::Ews, endpoint, SignIn::Token(tokens))
     }
 
+    /// A client that signs in as `principal`, with the Kerberos sign-in the
+    /// computer holds for it.
+    pub fn with_device_sign_in(endpoint: &Endpoint, principal: &str) -> Result<Self> {
+        Self::of(
+            Service::Ews,
+            endpoint,
+            SignIn::Device(device::Device::new(principal)),
+        )
+    }
+
+    /// [`Client::with_device_sign_in`], asking `device`'s stand-in for the
+    /// computer's Kerberos.
+    #[cfg(test)]
+    fn with_device(endpoint: &Endpoint, device: device::Device) -> Result<Self> {
+        Self::of(Service::Ews, endpoint, SignIn::Device(device))
+    }
+
     /// A client of the Autodiscover service at `endpoint`.
     fn autodiscover(endpoint: &Endpoint, credentials: Credentials) -> Result<Self> {
         Self::of(
@@ -633,6 +658,11 @@ impl Client {
                     .with_token(connection, tokens.as_ref(), envelope, read, once)
                     .await;
             }
+            SignIn::Device(device) => {
+                return self
+                    .send_with_device(connection, device, envelope, read, once)
+                    .await;
+            }
         };
         loop {
             let scheme = *lock(&self.scheme);
@@ -671,23 +701,13 @@ impl Client {
                         .map(Outcome::Answered)
                 }
                 Scheme::Kerberos | Scheme::Ntlm | Scheme::Negotiate if connection.signed_in => {
-                    let request = self.request(Some(envelope), None);
-                    let Sent::Answered(response) =
-                        self.send_body(connection, request, once).await?
-                    else {
-                        return Ok(Outcome::Closed);
-                    };
-                    if response.status() == StatusCode::UNAUTHORIZED {
-                        // The server wants the connection signed in again,
-                        // as IIS does when it signs in each request. A 401
-                        // means it didn't run the request.
-                        read_challenge_body(response).await?;
-                        connection.signed_in = false;
-                        continue;
+                    match self
+                        .send_signed_in(connection, envelope, read, once)
+                        .await?
+                    {
+                        Some(outcome) => Ok(outcome),
+                        None => continue,
                     }
-                    self.answer_once(response, read, once)
-                        .await
-                        .map(Outcome::Answered)
                 }
                 Scheme::Kerberos => {
                     match self
@@ -709,6 +729,30 @@ impl Client {
                 }
             };
         }
+    }
+
+    /// Send the request on `connection`, which is signed in already. `None`
+    /// when the server wants it signed in again, as IIS does when it signs
+    /// in each request: a 401 means it didn't run the request.
+    async fn send_signed_in(
+        &self,
+        connection: &mut Connection,
+        envelope: &Bytes,
+        read: Read,
+        once: Option<BeforeSend<'_>>,
+    ) -> Result<Option<Outcome>> {
+        let request = self.request(Some(envelope), None);
+        let Sent::Answered(response) = self.send_body(connection, request, once).await? else {
+            return Ok(Some(Outcome::Closed));
+        };
+        if response.status() == StatusCode::UNAUTHORIZED {
+            read_challenge_body(response).await?;
+            connection.signed_in = false;
+            return Ok(None);
+        }
+        self.answer_once(response, read, once)
+            .await
+            .map(|answer| Some(Outcome::Answered(answer)))
     }
 
     /// Send the request on `connection` with an access token. A token the
@@ -880,6 +924,10 @@ impl Client {
                     kerberos::failure_note(&credentials.user, &self.server)
                 ),
                 SignIn::Token(_) => format!("{} turned down the sign-in", self.server.authority),
+                SignIn::Device(device) => format!(
+                    "{} turned down the Kerberos sign-in for {}",
+                    self.server.authority, device.principal
+                ),
             }));
         }
         let mut answer = Answer::told(head.status, head.headers);
@@ -926,10 +974,20 @@ impl Client {
     }
 
     /// Take up the way of signing in the server offers, with Kerberos first
-    /// when this client can try it, and the way to fall back on.
+    /// when this client can try it, and the way to fall back on. A device
+    /// sign-in has only Kerberos, under Negotiate.
     fn adopt(&self, offered: &[auth::Challenge]) -> Option<Scheme> {
-        let scheme = auth::choose(offered, self.kerberos_eligible());
-        *lock(&self.fallback) = auth::choose(offered, false);
+        let (scheme, fallback) = match &self.access {
+            SignIn::Device(_) => (
+                auth::offered(offered, Scheme::Kerberos.name()).map(|_| Scheme::Kerberos),
+                None,
+            ),
+            _ => (
+                auth::choose(offered, self.kerberos_eligible()),
+                auth::choose(offered, false),
+            ),
+        };
+        *lock(&self.fallback) = fallback;
         *lock(&self.scheme) = scheme;
         scheme
     }
@@ -1050,9 +1108,25 @@ impl Client {
 
     fn unsupported(&self, offered: &[auth::Challenge]) -> CoreError {
         let authority = &self.server.authority;
+        if matches!(self.access, SignIn::Device(_)) && !offered.is_empty() {
+            return CoreError::Exchange(format!(
+                "{} doesn't take Kerberos sign-ins. Connect with your password instead",
+                self.server.host
+            ));
+        }
         if offered.is_empty() {
             return CoreError::Exchange(format!(
                 "{authority} refused the request without saying how to sign in"
+            ));
+        }
+        // A server that takes only sign-ins at AD FS takes the account
+        // through the organization's sign-in page.
+        if auth::offered(offered, "Bearer")
+            .and_then(|bearer| bearer.param("authorization_uri"))
+            .is_some_and(oauth::is_adfs_page)
+        {
+            return CoreError::Exchange(format!(
+                "{authority} only takes sign-ins through the organization's sign-in page, so sign in through your organization instead of with a password"
             ));
         }
         CoreError::Exchange(format!(

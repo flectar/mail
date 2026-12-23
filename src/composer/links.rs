@@ -244,7 +244,7 @@ impl ComposeSession {
             .borrow()
             .iter()
             .map(|file| {
-                let size = crate::compose_controller::format_file_size(file.size);
+                let size = crate::number_format::bytes(file.size);
                 let (detail, failed) = match &file.state {
                     LinkState::Uploading(observer) => {
                         let snapshot = observer.snapshot();
