@@ -3,6 +3,7 @@ use std::collections::{HashMap, VecDeque};
 use std::os::raw::{c_char, c_int, c_long, c_ulong};
 use std::slice;
 use std::sync::{Arc, Mutex};
+use std::time::Instant;
 
 use x11_dl::xinput2::{
     self, XIDeviceEvent, XIEnterEvent, XIFocusInEvent, XIFocusOutEvent, XIHierarchyEvent,
@@ -28,7 +29,9 @@ use crate::event_loop::ActiveEventLoop as RootAEL;
 use crate::keyboard::ModifiersState;
 use crate::platform_impl::common::xkb::{self, XkbState};
 use crate::platform_impl::platform::common::xkb::Context;
-use crate::platform_impl::platform::x11::ime::{ImeEvent, ImeEventReceiver, ImeRequest};
+use crate::platform_impl::platform::x11::ime::{
+    ImeEvent, ImeEventReceiver, ImeRequest, ImeSpots, QuietSpot,
+};
 use crate::platform_impl::platform::x11::ActiveEventLoop;
 use crate::platform_impl::platform::ActiveEventLoop as PlatformActiveEventLoop;
 use crate::platform_impl::x11::atoms::*;
@@ -72,6 +75,7 @@ pub struct EventProcessor {
     pub xfiltered_modifiers: VecDeque<u8>,
     pub xmodmap: util::ModifierKeymap,
     pub is_composing: bool,
+    pub ime_spots: ImeSpots,
 }
 
 impl EventProcessor {
@@ -79,29 +83,28 @@ impl EventProcessor {
     where
         F: FnMut(&RootAEL, Event<T>),
     {
-        self.process_xevent(xev, &mut callback);
-
-        let window_target = Self::window_target_mut(&mut self.target);
-
-        // Handle IME requests.
-        while let Ok(request) = self.ime_receiver.try_recv() {
-            if matches!(request, ImeRequest::Allow(_, true)) {
-                window_target.open_ime();
-            }
-            let ime = match window_target.ime.as_mut() {
-                Some(ime) => ime,
-                None => continue,
-            };
-            let ime = ime.get_mut();
-            match request {
-                ImeRequest::Position(window_id, x, y) => {
-                    ime.send_xim_spot(window_id, x, y);
-                },
-                ImeRequest::Allow(window_id, allowed) => {
-                    ime.set_ime_allowed(window_id, allowed);
-                },
+        // The input method gets a waiting spot before the next key press or release, so that its
+        // window follows the text.
+        if matches!(xev.get_type(), xlib::KeyPress | xlib::KeyRelease)
+            && self.ime_spots.key_may_follow(Instant::now())
+        {
+            self.handle_ime_requests();
+            if !self.poll() {
+                let spots = self.ime_spots.take_before_key(Instant::now());
+                if !spots.is_empty() {
+                    // While the spot is sent, answers to older keys can arrive. With this key out
+                    // of the queue, Xlib would queue them behind it and could take it for a key
+                    // that the input method gave back. So the key goes back first and is read
+                    // again after them.
+                    self.put_back(xev);
+                    self.send_ime_spots(spots);
+                    return;
+                }
             }
         }
+
+        self.process_xevent(xev, &mut callback);
+        self.handle_ime_requests();
 
         // Drain IME events.
         while let Ok((window, event)) = self.ime_event_receiver.try_recv() {
@@ -128,6 +131,45 @@ impl EventProcessor {
             };
 
             callback(&self.target, Event::WindowEvent { window_id, event });
+        }
+    }
+
+    fn handle_ime_requests(&mut self) {
+        let window_target = Self::window_target_mut(&mut self.target);
+
+        while let Ok(request) = self.ime_receiver.try_recv() {
+            if matches!(request, ImeRequest::Allow(_, true)) {
+                window_target.open_ime();
+            }
+            let ime = match window_target.ime.as_mut() {
+                Some(ime) => ime,
+                None => continue,
+            };
+            let ime = ime.get_mut();
+            match request {
+                ImeRequest::Position(window_id, x, y) => {
+                    self.ime_spots.request(window_id, x, y);
+                },
+                ImeRequest::Allow(window_id, allowed) => {
+                    ime.set_ime_allowed(window_id, allowed);
+                },
+            }
+        }
+    }
+
+    /// Sends the IME spots that waited for the input method to become quiet.
+    pub fn send_due_ime_spots(&mut self) {
+        if !self.ime_spots.is_empty() && !self.poll() {
+            let spots = self.ime_spots.take_due(Instant::now());
+            self.send_ime_spots(spots);
+        }
+    }
+
+    fn send_ime_spots(&mut self, spots: Vec<QuietSpot>) {
+        if let Some(ime) = Self::window_target_mut(&mut self.target).ime.as_mut() {
+            for spot in spots {
+                ime.get_mut().send_xim_spot(spot);
+            }
         }
     }
 
@@ -184,6 +226,7 @@ impl EventProcessor {
 
         // Don't process event if it was filtered.
         if filtered {
+            self.ime_spots.input_method_active(Instant::now());
             return;
         }
 
@@ -326,6 +369,12 @@ impl EventProcessor {
         let result = unsafe { (window_target.xconn.xlib.XPending)(window_target.xconn.display) };
 
         result != 0
+    }
+
+    /// Puts an event back at the front of the Xlib event queue.
+    fn put_back(&self, xev: &mut XEvent) {
+        let xconn = &Self::window_target(&self.target).xconn;
+        unsafe { (xconn.xlib.XPutBackEvent)(xconn.display, xev) };
     }
 
     pub unsafe fn poll_one_event(&mut self, event_ptr: *mut XEvent) -> bool {
