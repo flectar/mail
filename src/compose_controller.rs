@@ -1152,7 +1152,7 @@ mod tests {
             shrinkable: false,
             original: None,
         };
-        crate::number_format::set_language("en");
+        crate::number_format::set_language("en", "en");
         let report = attachment_row(&file("report.pdf"));
         assert_eq!(report.stem, "report");
         assert_eq!(report.extension, ".pdf");
@@ -1165,7 +1165,7 @@ mod tests {
         // Without an extension there's no format to show, and the chip words the file.
         assert_eq!(attachment_row(&file("README")).format, "");
         assert_eq!(attachment_row(&file("notes.")).format, "");
-        crate::number_format::set_language("fr");
+        crate::number_format::set_language("fr", "fr");
         assert_eq!(attachment_row(&file("report.pdf")).size, "1,5\u{a0}Mo");
     }
 }

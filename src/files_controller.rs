@@ -1190,7 +1190,7 @@ mod tests {
     fn sizes_follow_the_ui_language() {
         let app = headless_app();
         let ui = app.global::<FilesUi>();
-        crate::number_format::set_language("en");
+        crate::number_format::set_language("en", "en");
         let row = |bytes: &str| FileRow {
             bytes: bytes.into(),
             size: size_words(bytes),
@@ -1209,16 +1209,16 @@ mod tests {
                 .collect::<Vec<_>>()
         };
         assert_eq!(sizes(), ["1.5\u{a0}kB", "2.4\u{a0}GB", ""]);
-        crate::number_format::set_language("fr");
+        crate::number_format::set_language("fr", "fr");
         refresh_words(&app);
         assert_eq!(sizes(), ["1,5\u{a0}ko", "2,4\u{a0}Go", ""]);
-        crate::number_format::set_language("en");
+        crate::number_format::set_language("en", "en");
     }
 
     /// A transfer says how far it has come in the UI language's sizes.
     #[test]
     fn a_transfer_says_how_far_it_has_come() {
-        crate::number_format::set_language("fr");
+        crate::number_format::set_language("fr", "fr");
         let said = |phase, done, total| {
             progress_message(files::progress::Snapshot { done, total, phase }).english()
         };
@@ -1231,7 +1231,7 @@ mod tests {
         assert_eq!(said(7, 512, 0), "Working · 512\u{a0}o");
         // Before it begins.
         assert_eq!(said(0, 0, 0), "");
-        crate::number_format::set_language("en");
+        crate::number_format::set_language("en", "en");
     }
 
     /// What a finished action says, with a count in its plural form.
@@ -1264,7 +1264,7 @@ mod tests {
     fn details_are_written_out_in_the_ui_language() {
         let app = headless_app();
         slint::select_bundled_translation("en").unwrap();
-        crate::number_format::set_language("en");
+        crate::number_format::set_language("en", "en");
         let attachment = files::AttachmentFile {
             remote: None,
             id: 1,
