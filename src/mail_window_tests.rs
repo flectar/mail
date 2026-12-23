@@ -1534,3 +1534,110 @@ fn a_blocked_address_shows_as_in_the_open_message() {
     until(&|| ui.get_addresses().row_count() == 0);
     assert!(blocked().is_empty());
 }
+
+/// The people suggested for a message and for an event show their addresses
+/// as the open message does. Choosing one adds the address itself.
+#[test]
+fn a_suggested_address_shows_as_in_the_open_message() {
+    use flectar_mail_core::models::Address;
+    const DOMAIN: &str = "\u{430}\u{440}\u{440}\u{4cf}\u{435}.com";
+    let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    let (events, waiting) = mpsc::channel();
+    slint::platform::set_platform(Box::new(WithEvents(Headless(window), events))).unwrap();
+    let app = AppWindow::new().unwrap();
+    let runtime = one_thread();
+    let dir = tempfile::tempdir().unwrap();
+    let core = runtime
+        .block_on(CoreMailSource::start(
+            flectar_mail_core::config::Paths::for_tests(dir.path()),
+            Arc::new(DevelopmentFileCredentialStore::new(
+                dir.path().join("credentials.json"),
+            )),
+            Arc::new(flectar_mail_core::oauth::redirect::LoopbackRedirectBroker::default()),
+        ))
+        .unwrap();
+    seed_inbox(&runtime, &core, 1);
+    // One has a name, and the other's is the address again.
+    let people = [
+        Address {
+            name: Some("Ann".to_owned()),
+            email: format!("ann@{DOMAIN}"),
+        },
+        Address {
+            name: Some(format!("anna@{DOMAIN}")),
+            email: format!("anna@{DOMAIN}"),
+        },
+    ];
+    runtime
+        .block_on(core.file_core().db.write(move |conn| {
+            for (person, sent) in people.iter().zip([true, false]) {
+                flectar_mail_core::db::repo::contacts::harvest(conn, 1, person, sent, 100)?;
+            }
+            Ok(())
+        }))
+        .unwrap();
+    let (favicons, _) = bounded_ui_channel();
+    let (avatars, _) = bounded_ui_channel();
+    let mut state = InboxState::empty(
+        None,
+        UiSender::new(favicons, UiWake::new(app.as_weak(), |_| {})),
+        None,
+        UiSender::new(avatars, UiWake::new(app.as_weak(), |_| {})),
+        false,
+        false,
+        WarmStartCacheWriter::spawn(runtime.handle(), dir.path().join("warm.json")),
+    );
+    let accounts = runtime.block_on(core.file_core().list_accounts());
+    state.connected_accounts = accounts.unwrap();
+    state.core = Some(core);
+    state.using_core = true;
+    let state = Rc::new(RefCell::new(state));
+    let _composers = crate::composer::install(
+        &app,
+        &state,
+        runtime.handle(),
+        crate::documents::default_provider(),
+        dir.path().into(),
+        false,
+    );
+    let today = chrono::NaiveDate::from_ymd_opt(2026, 12, 10).unwrap();
+    let calendar = Rc::new(RefCell::new(LocalCalendarState::new(today)));
+    crate::event_from_message::install(&app, &state, &calendar, runtime.handle());
+    // The rows once there are two, each with its name and address.
+    let suggested = |rows: &dyn Fn() -> ModelRc<ComposeContact>| {
+        for _ in 0..1_000 {
+            runtime.block_on(async { tokio::time::sleep(Duration::from_millis(5)).await });
+            while let Ok(event) = waiting.try_recv() {
+                event();
+            }
+            if rows().row_count() == 2 {
+                let shown = |row: ComposeContact| (row.name.to_string(), row.email.to_string());
+                return rows().iter().map(shown).collect::<Vec<_>>();
+            }
+        }
+        panic!("nobody was suggested");
+    };
+    let shown = [
+        ("Ann".to_owned(), "ann@xn--80ak6aa92e.com".to_owned()),
+        (
+            "anna@xn--80ak6aa92e.com".to_owned(),
+            "anna@xn--80ak6aa92e.com".to_owned(),
+        ),
+    ];
+    let chosen = format!("Ann <ann@{DOMAIN}>, ");
+
+    // Under To, Cc and Bcc.
+    app.invoke_open_compose("".into());
+    let composer = app.global::<ComposerUi>();
+    composer.invoke_search_contacts("ann".into(), composer.get_account_id(), true);
+    assert_eq!(suggested(&|| composer.get_contact_suggestions()), shown);
+    assert_eq!(composer.invoke_select_contact(0, "ann".into()), chosen);
+
+    // For an event's guests.
+    let form = app.global::<CalendarEditorForm>();
+    form.set_attendees("ann".into());
+    form.invoke_attendees_edited("ann".into());
+    assert_eq!(suggested(&|| form.get_attendee_suggestions()), shown);
+    form.invoke_select_attendee(0);
+    assert_eq!(form.get_attendees(), chosen);
+}

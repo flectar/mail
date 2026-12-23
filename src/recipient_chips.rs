@@ -40,7 +40,7 @@ fn field_chips(field: &str) -> Vec<RecipientChip> {
 }
 
 /// A name, or an address. A name can be an address as well.
-fn shown_label(label: &str) -> String {
+pub(crate) fn shown_label(label: &str) -> String {
     if label.contains('@') {
         shown_email(label)
     } else {
