@@ -691,17 +691,29 @@ mod tests {
     #[test]
     fn shown_emails_use_ascii_for_lookalike_domains() {
         // Cyrillic letters that read as Latin show in ASCII (xn--...).
-        assert_eq!(shown_email("security@аррӏе.com"), "security@xn--80ak6aa92e.com");
-        assert_eq!(shown_email("security@xn--80ak6aa92e.com"), "security@xn--80ak6aa92e.com");
+        assert_eq!(
+            shown_email("security@аррӏе.com"),
+            "security@xn--80ak6aa92e.com"
+        );
+        assert_eq!(
+            shown_email("security@xn--80ak6aa92e.com"),
+            "security@xn--80ak6aa92e.com"
+        );
         // Mixed Latin and Cyrillic label.
-        assert_eq!(shown_email("billing@xn--pypal-4ve.com"), "billing@xn--pypal-4ve.com");
+        assert_eq!(
+            shown_email("billing@xn--pypal-4ve.com"),
+            "billing@xn--pypal-4ve.com"
+        );
         // Under a Cyrillic country's domain, or in one script, it stays readable.
         assert_eq!(shown_email("hi@xn--80ak6aa92e.ru"), "hi@аррӏе.ru");
         assert_eq!(shown_email("info@xn--bcher-kva.de"), "info@bücher.de");
         assert_eq!(shown_email("info@xn--r8jz45g.jp"), "info@例え.jp");
         assert_eq!(shown_email("info@пример.рф"), "info@пример.рф");
         // Trailing dot and surrounding whitespace are kept/trimmed properly.
-        assert_eq!(shown_email("  help@аррӏе.com. "), "help@xn--80ak6aa92e.com.");
+        assert_eq!(
+            shown_email("  help@аррӏе.com. "),
+            "help@xn--80ak6aa92e.com."
+        );
         // Local part casing is preserved; ASCII domains pass through.
         assert_eq!(shown_email("Alice@Example.com"), "Alice@example.com");
         // Non-domain forms stay as trimmed.
@@ -710,7 +722,12 @@ mod tests {
         assert_eq!(shown_email("alice@"), "alice@");
         assert_eq!(shown_email("@аррӏе.com"), "@аррӏе.com");
         // IDNA-invalid domains fall back without losing the address.
-        assert_eq!(shown_email("alice@bad host.example"), "alice@bad host.example");
-        assert_eq!(shown_email("help@аррӏе..com"), "help@аррӏе..com");
+        assert_eq!(
+            shown_email("alice@bad host.example"),
+            "alice@bad host.example"
+        );
+        // Empty labels still keep lookalike labels in ASCII.
+        let got = shown_email("help@аррӏе..com");
+        assert_eq!(got, "help@xn--80ak6aa92e..com");
     }
 }
