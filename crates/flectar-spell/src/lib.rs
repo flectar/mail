@@ -16,6 +16,8 @@ use std::fs;
 use std::io;
 use std::ops::Range;
 
+use unicode_segmentation::UnicodeSegmentation;
+
 pub use dictionaries::{Dictionary, find_dictionaries, system_dictionary_dirs};
 pub use index::IndexCache;
 pub use personal::PersonalWords;
@@ -176,33 +178,49 @@ impl Speller {
 }
 
 /// The most parts of a hyphenated compound looked up together, as many as the longest entries of
-/// the French dictionary have. It bounds the work on a long run of hyphenated words, which grows
-/// steeply with the parts of each lookup.
-const MAX_COMPOUND_PARTS: usize = 5;
+/// LibreOffice's dictionaries have. It bounds the work on a long run of hyphenated words, which
+/// grows steeply with the parts of each lookup.
+const MAX_COMPOUND_PARTS: usize = 7;
 
 /// Clear `rejected` for the `words` of `text` that belong to a hyphenated compound `accepts`
 /// takes. Dictionaries list compounds whose parts aren't words, such as the French "week-end".
 /// Every run of neighboring parts is tried, so "week-end-là" passes, and "best-seller-eror" keeps
-/// only the part that no accepted compound covers.
+/// only the part that no accepted compound covers. Parts that aren't checked on their own count
+/// too, as in the Dutch "12-daagse".
 fn accept_compounds(
     text: &str,
     words: &[Range<usize>],
     rejected: &mut [bool],
     accepts: impl Fn(&str) -> bool,
 ) {
-    let mut start = 0;
-    for compound in words.chunk_by(|a, b| &text[a.end..b.start] == "-") {
+    if !rejected.contains(&true) {
+        return;
+    }
+    let parts: Vec<Range<usize>> = text
+        .unicode_word_indices()
+        .map(|(start, part)| start..start + part.len())
+        .collect();
+    for compound in parts.chunk_by(|a, b| is_hyphen(&text[a.end..b.start])) {
         for count in 2..=compound.len().min(MAX_COMPOUND_PARTS) {
-            for (first, parts) in compound.windows(count).enumerate() {
-                let rejected = &mut rejected[start + first..][..count];
-                if rejected.contains(&true) && accepts(&text[parts[0].start..parts[count - 1].end])
+            for parts in compound.windows(count) {
+                let whole = parts[0].start..parts[count - 1].end;
+                let first = words.partition_point(|word| word.start < whole.start);
+                let end = words.partition_point(|word| word.start < whole.end);
+                let rejected = &mut rejected[first..end];
+                if rejected.contains(&true)
+                    && accepts(&text[whole].replace(['\u{2010}', '\u{2011}'], "-"))
                 {
                     rejected.fill(false);
                 }
             }
         }
-        start += compound.len();
     }
+}
+
+/// Whether `between` two words is one hyphen: the keyboard's, which dictionaries use, Unicode's
+/// own, or the one that lines don't break at.
+fn is_hyphen(between: &str) -> bool {
+    matches!(between, "-" | "\u{2010}" | "\u{2011}")
 }
 
 #[cfg(test)]
@@ -396,6 +414,11 @@ mod tests {
             "un bilan socio-économique",
             // Listed as "week-end" and "là".
             "ce week-end-là",
+            // With Unicode's own hyphen, and the one that lines don't break at.
+            "ce week\u{2010}end",
+            "ce week\u{2011}end\u{2011}là",
+            // Listed, with a part in capitals.
+            "la RNA-seq",
         ] {
             assert!(misspelled(text, only_french).is_empty(), "{text}");
         }
@@ -428,6 +451,27 @@ mod tests {
         assert_eq!((found.len(), &found[0]), (1, &(0..4)));
     }
 
+    #[test]
+    fn compounds_the_user_added_pass() {
+        let cache = tempfile::tempdir().unwrap();
+        let config = tempfile::tempdir().unwrap();
+        let en_us = vendored_en_us();
+        let speller = Speller::new(
+            IndexCache::new(cache.path()),
+            Some(PersonalWords::new(config.path())),
+        );
+        speller.cache().build(&en_us).unwrap();
+        let check = || {
+            speller.check("zorblax-quindle", std::slice::from_ref(&en_us), &[], |_| {
+                false
+            })
+        };
+        assert_eq!(check().unwrap().len(), 2);
+        // Another app that shares the list adds a compound as one word.
+        speller.add_word("zorblax-quindle", &en_us).unwrap();
+        assert!(check().unwrap().is_empty());
+    }
+
     /// The words of `text` still rejected when all were and `accepts` takes compounds.
     fn left_rejected(text: &str, accepts: impl Fn(&str) -> bool) -> Vec<&str> {
         let words = checkable_words(text);
@@ -451,8 +495,25 @@ mod tests {
     }
 
     #[test]
+    fn parts_that_are_not_checked_alone_still_count_in_a_compound() {
+        let accepts = |compound: &str| ["12-daagse", "ÁVH-val", "pre-COVID-19"].contains(&compound);
+        assert_eq!(left_rejected("een 12-daagse", accepts), ["een"]);
+        assert_eq!(left_rejected("az ÁVH-val", accepts), ["az"]);
+        assert!(left_rejected("pre-COVID-19", accepts).is_empty());
+        assert_eq!(left_rejected("12-daagze", accepts), ["daagze"]);
+    }
+
+    #[test]
     fn only_a_hyphen_on_its_own_joins_words() {
-        for text in ["aa bb", "aa - bb", "aa--bb", "aa-\nbb", "aa-, bb", "aa/bb"] {
+        for text in [
+            "aa bb",
+            "aa - bb",
+            "aa--bb",
+            "aa-\nbb",
+            "aa-, bb",
+            "aa/bb",
+            "aa\u{2013}bb",
+        ] {
             assert_eq!(left_rejected(text, |_| true), ["aa", "bb"], "{text}");
         }
     }
@@ -463,10 +524,10 @@ mod tests {
         let lookups = std::cell::Cell::new(0);
         let left = left_rejected(&text, |compound| {
             lookups.set(lookups.get() + 1);
-            assert!(compound.split('-').count() <= 5, "{compound}");
+            assert!(compound.split('-').count() <= 7, "{compound}");
             false
         });
         assert_eq!(left.len(), 1000);
-        assert!(lookups.get() < 4 * 1000, "{} lookups", lookups.get());
+        assert!(lookups.get() < 6 * 1000, "{} lookups", lookups.get());
     }
 }
