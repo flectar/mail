@@ -23842,7 +23842,24 @@ mod local_data_reset_tests {
 
     #[tokio::test]
     async fn deleting_a_message_detaches_its_calendar_before_id_reuse() {
-        let (_tmp, core, _thread_id, message_id) = core_with_message().await;
+        let temp = tempfile::tempdir().unwrap();
+        let core = Core::start_mail_ui(Paths::for_tests(temp.path()))
+            .await
+            .unwrap();
+        let message_id = core
+            .db
+            .write(|conn| {
+                db::testutil::seed_account(conn);
+                Ok(db::testutil::seed_message(
+                    conn,
+                    "sender@example.com",
+                    "Calendar invite",
+                    false,
+                )
+                .1)
+            })
+            .await
+            .unwrap();
         let ics = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\n\
                    UID:invite-reuse@example.test\r\nDTSTART:20261224T100000Z\r\n\
                    SUMMARY:Planning\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
