@@ -10,10 +10,12 @@ if [[ "${CONFIGURATION:-Debug}" != "Debug" ]]; then
   release_args=(--release)
 fi
 
-export PATH="/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:$PATH:$HOME/.cargo/bin"
+# rustup's cargo comes before one Homebrew installed, which has no iOS target.
+# On an Intel Mac, Homebrew's programs are in /usr/local/bin.
+export PATH="/usr/bin:/bin:/usr/sbin:/sbin:$HOME/.cargo/bin:$PATH:/usr/local/bin"
 # Without debug info, crash reports get the names of functions but no line
-# numbers. Even line tables make the release compile swap for hours on CI's
-# 7 GB Macs, where a job is stopped at 6 hours. A Mac with more memory can ask
+# numbers. Even line tables make the release compile swap for hours on a Mac
+# with 7 GB, and CI stops a job at 6 hours. A Mac with memory to spare can ask
 # for them with CARGO_PROFILE_RELEASE_DEBUG=line-tables-only.
 export CARGO_PROFILE_RELEASE_DEBUG="${CARGO_PROFILE_RELEASE_DEBUG:-none}"
 # scripts/split-ios-symbols.sh strips the program, once the dSYM has its names.
