@@ -1528,31 +1528,42 @@ pub fn wait_for_moves(conn: &Connection, deletion: &PendingAction) -> Result<boo
     Ok(true)
 }
 
-/// The mail that `deletion` leaves alone, each message with its JMAP id: what
+/// The mail that `deletions` leave alone, each message with its JMAP id: what
 /// was moved or copied since, or put back since by an undo or by the server's
 /// refusal, and what is on its way to another account.
 pub fn filed_since(
     conn: &Connection,
-    deletion: &PendingAction,
+    deletions: &[PendingAction],
 ) -> Result<HashMap<i64, Option<String>>> {
-    // The clean-up can queue thousands, each for one message.
-    let (of, id) = match deletion.message_id {
-        Some(message_id) => ("message_id", message_id),
-        None => ("account_id", deletion.account_id),
+    let mut filed = HashMap::new();
+    let mut note = |sql: &str, params: &[&dyn rusqlite::ToSql]| -> Result<()> {
+        let mut stmt = conn.prepare_cached(&format!(
+            "SELECT id, jmap_id FROM messages WHERE id IN ({sql})"
+        ))?;
+        for row in stmt.query_map(params, |row| Ok((row.get(0)?, row.get(1)?)))? {
+            let (id, jmap_id) = row?;
+            filed.insert(id, jmap_id);
+        }
+        Ok(())
     };
-    let mut stmt = conn.prepare_cached(&format!(
-        "SELECT m.id, m.jmap_id FROM messages m WHERE m.id IN (
-           SELECT message_id FROM pending_actions
-           WHERE {of} = ?1 AND {FILES_MAIL}
-             AND (state IN ('pending','inflight') OR (state = 'done' AND id > ?2)
-                  OR (state IN ('failed','cancelled') AND finished_at >= ?3))
-           UNION ALL SELECT source_message_id FROM mail_transfers)"
-    ))?;
-    Ok(stmt
-        .query_map(params![id, deletion.id, deletion.created_at], |row| {
-            Ok((row.get(0)?, row.get(1)?))
-        })?
-        .collect::<rusqlite::Result<_>>()?)
+    for deletion in deletions {
+        // The clean-up can queue thousands, each for one message.
+        let (of, id) = match deletion.message_id {
+            Some(message_id) => ("message_id", message_id),
+            None => ("account_id", deletion.account_id),
+        };
+        note(
+            &format!(
+                "SELECT message_id FROM pending_actions
+                 WHERE {of} = ?1 AND {FILES_MAIL}
+                   AND (state IN ('pending','inflight') OR (state = 'done' AND id > ?2)
+                        OR (state IN ('failed','cancelled') AND finished_at >= ?3))"
+            ),
+            params![id, deletion.id, deletion.created_at],
+        )?;
+    }
+    note("SELECT source_message_id FROM mail_transfers", &[])?;
+    Ok(filed)
 }
 
 /// The folders of a JMAP message that its queued moves and copies decide on:
