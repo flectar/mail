@@ -3,6 +3,7 @@ import { TypeScale } from "../typography.slint";
 import { Invitation } from "../invitation.slint";
 import { Button } from "button.slint";
 import { ToolbarIconButton } from "controls.slint";
+import { Icons } from "../look.slint";
 
 // A sentence under the event, with an icon at its first line.
 component CardNote inherits HorizontalLayout {
@@ -58,7 +59,7 @@ component JoinButton inherits Button {
     horizontal-stretch: root.compact ? 1 : 0;
     text: @tr("a button that opens an online meeting" => "Join");
     has-icon: true;
-    icon: @image-url("../icons/lucide/outline/external-link.svg");
+    icon: Icons.external-link;
     clicked => { Invitation.open-link(Invitation.join-url); }
 }
 
@@ -142,7 +143,7 @@ export component InvitationCard inherits Rectangle {
                         y: (parent.height - self.height) / 2;
                         width: 22px;
                         height: 22px;
-                        source: @image-url("../icons/lucide/outline/calendar.svg");
+                        source: Icons.calendar;
                         colorize: AppTheme.accent;
                         image-fit: contain;
                     }
@@ -209,7 +210,7 @@ export component InvitationCard inherits Rectangle {
                 alignment: start;
                 ToolbarIconButton {
                     compact: root.compact;
-                    icon: @image-url("../icons/lucide/outline/calendar.svg");
+                    icon: Icons.calendar;
                     icon-color: AppTheme.body;
                     hover-background: AppTheme.muted-control-bg;
                     tooltip-text: @tr("Show in calendar");
@@ -219,11 +220,11 @@ export component InvitationCard inherits Rectangle {
         }
 
         if Invitation.kept-out : CardNote {
-            icon: @image-url("../icons/lucide/outline/alert.svg");
+            icon: Icons.alert;
             text: @tr("Invitations in Spam or Trash, and from blocked senders, stay out of your calendar.");
         }
         if Invitation.unconfirmed : CardNote {
-            icon: @image-url("../icons/lucide/outline/alert.svg");
+            icon: Icons.alert;
             text: Invitation.kind == "cancel"
                 ? @tr("Flectar Mail couldn't confirm that {} sent this cancellation, so the event stays in your calendar.", Invitation.organizer)
                 : @tr("Flectar Mail couldn't confirm that {} sent this update, so your calendar keeps its version.", Invitation.organizer);
@@ -231,35 +232,35 @@ export component InvitationCard inherits Rectangle {
         // The card shows the first event of a calendar file, such as one
         // ticket of an order.
         if Invitation.more-events > 0 : CardNote {
-            icon: @image-url("../icons/lucide/outline/calendar.svg");
+            icon: Icons.calendar;
             text: @tr("This message has one more event." | "This message has {n} more events." % Invitation.more-events);
         }
         if !Invitation.kept-out && Invitation.out-of-date : CardNote {
-            icon: @image-url("../icons/lucide/outline/info.svg");
+            icon: Icons.info;
             text: root.answer-kind ? @tr("{} has answered again since.", Invitation.answered-by)
                 : @tr("Your calendar has a newer version of this event.");
         }
         if !Invitation.kept-out && Invitation.cancelled && Invitation.kind != "cancel" : CardNote {
-            icon: @image-url("../icons/lucide/outline/info.svg");
+            icon: Icons.info;
             tint: AppTheme.destructive;
             text: @tr("This event has since been cancelled.");
         }
         if Invitation.answerable && !Invitation.invited : CardNote {
-            icon: @image-url("../icons/lucide/outline/info.svg");
+            icon: Icons.info;
             text: @tr("You aren't on the guest list, so the organizer may not count your answer.");
         }
         if Invitation.held : CardNote {
-            icon: @image-url("../icons/lucide/outline/calendar.svg");
+            icon: Icons.calendar;
             text: @tr("Not in your calendar yet. Answering adds it.");
         }
         if Invitation.conflict != "" : CardNote {
-            icon: @image-url("../icons/lucide/outline/alert.svg");
+            icon: Icons.alert;
             tint: AppTheme.body;
             text: Invitation.more-conflicts == 0 ? @tr("At the same time as {}", Invitation.conflict)
                 : @tr("At the same time as {} and one other event" | "At the same time as {} and {n} other events" % Invitation.more-conflicts, Invitation.conflict);
         }
         if !Invitation.answerable && root.answer-text != "" && !Invitation.organized && !Invitation.cancelled : CardNote {
-            icon: @image-url("../icons/lucide/outline/check.svg");
+            icon: Icons.check;
             text: root.answer-text;
         }
 

@@ -526,6 +526,17 @@ pub async fn protect_draft(
 ) -> Result<Vec<u8>> {
     protect_queued(&Gpg::default(), db, account_id, draft_id, raw, recipients).await
 }
+/// Whether [`protect_draft`] signed or encrypted `raw`. A message built here
+/// is of neither kind before.
+pub(crate) fn is_protected(raw: &[u8]) -> bool {
+    use mail_parser::MimeHeaders;
+    let headers = mail_parser::MessageParser::default().parse_headers(raw);
+    headers.is_some_and(|headers| {
+        headers
+            .content_type()
+            .is_some_and(|kind| matches!(kind.subtype(), Some("signed" | "encrypted")))
+    })
+}
 async fn protect_queued(
     gpg: &Gpg,
     db: &Db,
@@ -876,6 +887,7 @@ fn unverified_signature(status: &str) -> Option<Unverified> {
 }
 impl Core {
     pub async fn open_openpgp_message(&self, message_id: i64) -> Result<OpenedMessage> {
+        self.credentials.ask_again();
         let (detail, path, expected) = self
             .db
             .read(move |conn| {

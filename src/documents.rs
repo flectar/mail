@@ -1,5 +1,7 @@
 //! Native document access boundary. Providers import into private staging and
 //! export completed files; content-provider URIs never reach filesystem APIs.
+#[cfg(windows)]
+use flectar_mail_core::new_file::mark_of_the_web;
 use std::{
     future::Future,
     path::{Path, PathBuf},
@@ -251,7 +253,7 @@ const SHELL_FILE_TYPES: &[&str] = &[
 /// `name`, with `.download` added when it names a shell file, as browsers
 /// save one, so Windows keeps it as an ordinary file. Windows drops trailing
 /// dots and spaces from a name, so they don't hide the type.
-fn without_shell_type(name: &str) -> String {
+pub(crate) fn without_shell_type(name: &str) -> String {
     let trimmed = name.trim_end_matches(['.', ' ']);
     let shell = trimmed.rsplit_once('.').is_some_and(|(_, extension)| {
         SHELL_FILE_TYPES
@@ -429,20 +431,6 @@ impl DocumentProvider for DesktopDocuments {
             mark_of_the_web(file.path());
             Ok(true)
         })
-    }
-}
-
-/// Marks a saved file as downloaded from the internet, the way browsers mark
-/// their downloads, so Windows warns before it runs a program from a message
-/// and Office opens its documents in Protected View. Drives without
-/// alternate data streams, such as most USB sticks, keep files unmarked.
-#[cfg(windows)]
-fn mark_of_the_web(path: &Path) {
-    let mut stream = path.as_os_str().to_owned();
-    stream.push(":Zone.Identifier");
-    // Zone 3 is the internet.
-    if let Err(error) = std::fs::write(&stream, "[ZoneTransfer]\r\nZoneId=3\r\n") {
-        tracing::debug!(%error, "saved file left without a mark of the web");
     }
 }
 

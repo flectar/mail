@@ -1,0 +1,30 @@
+import { AppTheme, MotionSettings } from "../../design-system.slint";
+
+// What a Switch looks like in the default look (docs/design-system.md,
+// Looks): a track that takes the accent while on, and a knob that slides.
+export component SwitchFace inherits Rectangle {
+    // The state.
+    in property <bool> checked;
+    in property <bool> enabled;
+    in property <bool> hovered;
+    in property <bool> pressed;
+    in property <bool> focus-visible;
+
+    // The size of a switch in this look.
+    out property <length> natural-width: 38px;
+    out property <length> natural-height: 22px;
+
+    background: root.checked ? AppTheme.accent : AppTheme.control-border;
+    opacity: root.enabled ? 1 : 0.45;
+    animate background { duration: 140ms; easing: ease-out; enabled: MotionSettings.enabled; }
+
+    Rectangle {
+        x: root.checked ? parent.width - self.width - 3px : 3px;
+        y: 3px;
+        width: 16px;
+        height: 16px;
+        border-radius: self.width / 2;
+        background: white;
+        animate x { duration: 180ms; easing: spring(0.18); enabled: MotionSettings.movement; }
+    }
+}

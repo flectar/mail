@@ -12,13 +12,14 @@
 //! kept in the calendar's `sync_token` column; a `410 Gone` restarts from a
 //! fresh window.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 use crate::caldav::route::PendingPush;
 use crate::caldav::sync::Synced;
 use crate::caldav::task::QueuedAcknowledgement;
 use crate::calendar::editor::event_copy as graph_event_copy;
-use crate::calendar::{IcsAttendee, IcsEvent, meeting_link_in};
+use crate::calendar::{IcsAttendee, IcsEvent, meeting_link_in, own_meeting_link};
 use crate::db::Db;
 use crate::db::repo;
 use crate::db::repo::calendar::{EditedFields, SyncRow};
@@ -177,6 +178,31 @@ async fn push_row(db: &Db, owner: Owner, token: &str, push: &PendingPush) -> Res
     Ok(())
 }
 
+/// Whether a new event of Outlook's can hold the event of `row` as it is.
+/// It is made without the series' changed occurrences, which would show the
+/// wrong days there, and Outlook doesn't know every rule.
+pub(crate) fn takes(row: &SyncRow) -> bool {
+    let raw = row.ical_raw.as_deref().unwrap_or_default();
+    !crate::calendar::changes_occurrences(raw)
+        && crate::calendar::editor::graph_recurrence_in(
+            row.event.rrule.as_deref(),
+            row.event.starts_at,
+            crate::calendar::editor::time_zone(raw, &row.ical_uid).as_deref(),
+        )
+        .is_ok()
+}
+
+/// The meeting link the body of `ev` has to have in Outlook. An event made
+/// here that has it in its texts alone needs no other copy of it.
+fn body_link(ev: &crate::models::CalendarEvent) -> Option<&str> {
+    let link = ev.join_url.as_deref();
+    if ev.is_local {
+        own_meeting_link(link, ev.location.as_deref(), ev.description.as_deref())
+    } else {
+        link
+    }
+}
+
 /// The `fields` of `ev` as Outlook takes them. A field emptied here empties
 /// Outlook's.
 pub(crate) fn graph_event(
@@ -189,7 +215,7 @@ pub(crate) fn graph_event(
             .then(|| ev.summary.as_deref().unwrap_or_default()),
         body: fields
             .any(EditedFields::DESCRIPTION | EditedFields::JOIN_URL)
-            .then(|| event_body(ev.description.as_deref(), ev.join_url.as_deref())),
+            .then(|| event_body(ev.description.as_deref(), body_link(ev))),
         location: fields.any(EditedFields::LOCATION).then(|| {
             ev.location
                 .as_deref()
@@ -237,7 +263,7 @@ fn editor_fields_at(
     if fields.any(EditedFields::DESCRIPTION | EditedFields::JOIN_URL)
         && let Some(mut html) = details.html
     {
-        if let Some(link) = row.event.join_url.as_deref().filter(|link| {
+        if let Some(link) = body_link(&row.event).filter(|link| {
             !html.contains(link)
                 && graph::html_meeting_link(&html).as_deref() != Some(*link)
                 && !crate::mime::html_to_text(&html).contains(*link)
@@ -328,6 +354,209 @@ fn description_from_body(body: &str, join_url: Option<&str>) -> Option<String> {
     (!text.is_empty()).then(|| text.to_owned())
 }
 
+fn meeting_link_in_text(ev: &graph::DeltaEvent) -> Option<String> {
+    let body = ev.body.as_deref().or(ev.body_preview.as_deref());
+    meeting_link_in(ev.location.as_deref(), body)
+        .or_else(|| ev.editor.html.as_deref().and_then(graph::html_meeting_link))
+}
+
+/// Fill only properties the occurrence omitted. The body, its preview
+/// and its HTML are different views of the same description.
+fn inherit_fields(ev: &mut graph::DeltaEvent, source: &graph::DeltaEvent) {
+    // Prefer a link in the occurrence's own text to a series meeting.
+    if !ev.provided.meeting && source.join_url.is_some() {
+        ev.join_url = meeting_link_in_text(ev).or_else(|| source.join_url.clone());
+    }
+    if !ev.provided.subject {
+        ev.subject = source.subject.clone();
+    }
+    if !ev.provided.body {
+        ev.body = source.body.clone();
+        ev.body_preview = source.body_preview.clone();
+        ev.editor.html = source.editor.html.clone();
+    }
+    if !ev.provided.location {
+        ev.location = source.location.clone();
+    }
+    if !ev.provided.organizer {
+        ev.organizer_email = source.organizer_email.clone();
+    }
+    if !ev.provided.attendees {
+        ev.attendees = source.attendees.clone();
+    }
+    if !ev.provided.reminder {
+        ev.reminder_minutes = source.reminder_minutes;
+    }
+    if !ev.provided.categories {
+        ev.editor.categories = source.editor.categories.clone();
+    }
+}
+
+/// A later delta can send just the fields changed on one instance.
+/// The row holds the guests' names and roles and Graph's reminder, while
+/// the iCalendar copy holds the original HTML and categories.
+fn stored_fields(row: SyncRow, reminder_minutes: Option<i64>) -> graph::DeltaEvent {
+    let event = row.event;
+    let editor = row
+        .ical_raw
+        .as_deref()
+        .map(crate::calendar::editor::graph_event_details)
+        .unwrap_or_default();
+    let attendees = event
+        .attendees
+        .into_iter()
+        .map(|guest| graph::DeltaAttendee {
+            kind: Some(graph_attendee_kind(&guest).to_owned()),
+            email: guest.email,
+            name: guest.name,
+            partstat: guest.partstat,
+        })
+        .collect();
+    let mut previous = graph::DeltaEvent {
+        subject: event.summary,
+        body: event.description,
+        location: event.location,
+        organizer_email: event.organizer,
+        attendees,
+        join_url: event.join_url,
+        reminder_minutes,
+        editor,
+        ..Default::default()
+    };
+    // Stored rows also include links discovered in text. Derive those
+    // again after applying the update, in case the text was cleared.
+    if previous.join_url.is_some() && previous.join_url == meeting_link_in_text(&previous) {
+        previous.join_url = None;
+    }
+    previous
+}
+
+fn push_new_events(target: &mut Vec<NewEventInfo>, batch: Vec<NewEventInfo>) {
+    let remaining = MAX_NEW_EVENT_NOTIFICATIONS.saturating_sub(target.len());
+    target.extend(batch.into_iter().take(remaining));
+}
+
+/// Keep delta order for lookups and notifications. Superseding a pending
+/// instance frees its payload immediately, without scanning earlier pages.
+#[derive(Default)]
+struct PendingOccurrences {
+    events: Vec<Option<graph::DeltaEvent>>,
+    by_id: HashMap<String, usize>,
+    removed_before: HashMap<String, usize>,
+}
+
+impl PendingOccurrences {
+    fn supersede(&mut self, id: &str) {
+        if let Some(index) = self.by_id.remove(id) {
+            self.events[index] = None;
+        }
+    }
+
+    fn push(&mut self, event: graph::DeltaEvent) {
+        self.by_id.insert(event.id.clone(), self.events.len());
+        self.events.push(Some(event));
+    }
+
+    fn remove(&mut self, id: &str) {
+        self.supersede(id);
+        // A tombstone can also name a series. Only its earlier instances
+        // disappear, as a later page may add it back to the window.
+        if !self.by_id.is_empty() {
+            self.removed_before.insert(id.to_owned(), self.events.len());
+        }
+    }
+
+    fn into_events(self) -> Vec<graph::DeltaEvent> {
+        self.events
+            .into_iter()
+            .enumerate()
+            .filter_map(|(index, event)| {
+                let event = event?;
+                let master = event.series_master_id.as_deref()?;
+                let cutoff = self.removed_before.get(master).copied().unwrap_or_default();
+                (index >= cutoff).then_some(event)
+            })
+            .collect()
+    }
+}
+
+async fn persist_upserts(
+    db: &Db,
+    account_id: i64,
+    calendar_id: i64,
+    upserts: Vec<graph::DeltaEvent>,
+    masters: Arc<HashMap<String, graph::DeltaEvent>>,
+) -> Result<Vec<NewEventInfo>> {
+    db.write(move |conn| {
+        let tx = conn.transaction()?;
+        let mut fresh: Vec<NewEventInfo> = Vec::new();
+        // Expand one instance at a time so a long series doesn't queue
+        // hundreds of copies of the same HTML body.
+        for mut ev in upserts {
+            if let Some(series_id) = &ev.series_master_id {
+                if let Some(series) = masters.get(series_id) {
+                    inherit_fields(&mut ev, series);
+                } else if let Some((row, reminder)) =
+                    repo::calendar::synced_graph_occurrence(&tx, calendar_id, &ev.id, series_id)?
+                {
+                    // A replay without its master already has a complete copy.
+                    if ev.etag.is_some() && ev.etag == row.etag {
+                        continue;
+                    }
+                    inherit_fields(&mut ev, &stored_fields(row, reminder));
+                }
+            }
+            let mut ics = ics_event(&ev);
+            let master = ev
+                .series_master_id
+                .as_deref()
+                .map(|id| repo::calendar::local_graph_master(&tx, calendar_id, id))
+                .transpose()?
+                .flatten();
+            if let Some(master) = &master {
+                ics.recurrence_id_ms = original_start(&ev, master);
+            }
+            ics.url = repo::calendar::message_link_of_remote(
+                &tx,
+                account_id,
+                calendar_id,
+                &ev.id,
+                &ics.uid,
+            )?;
+            let raw = graph_event_copy(&ics, &ev.editor)?;
+            let inserted = repo::calendar::upsert_remote(
+                &tx,
+                account_id,
+                calendar_id,
+                &ev.id,
+                ev.etag.as_deref().unwrap_or(""),
+                &raw,
+                &ics,
+            )?;
+            if inserted && fresh.len() < MAX_NEW_EVENT_NOTIFICATIONS {
+                fresh.push(NewEventInfo {
+                    summary: ics.summary.clone(),
+                    starts_at: ics.starts_at_ms,
+                    all_day: ics.all_day,
+                });
+            }
+            if let Some(master) = &ev.series_master_id {
+                let series = ev
+                    .ical_uid
+                    .as_deref()
+                    .map_or_else(|| master.clone(), series_uid);
+                repo::calendar::set_series_master(&tx, calendar_id, &ev.id, master, &series)?;
+            }
+            if let Some(master) = &master {
+                keep_graph_exception(&tx, master, &ev, &ics)?;
+            }
+        }
+        tx.commit()?;
+        Ok(fresh)
+    })
+    .await
+}
+
 async fn sync_calendar(
     db: &Db,
     token: &str,
@@ -353,8 +582,10 @@ async fn sync_calendar(
     let mut changed_any = false;
     let mut new_events: Vec<NewEventInfo> = Vec::new();
     let delta_link: Option<String>;
-    let mut seen_links = std::collections::HashSet::new();
+    let mut seen_links = HashSet::new();
     let mut pages = 0usize;
+    let mut masters = Arc::new(HashMap::new());
+    let mut deferred = PendingOccurrences::default();
 
     loop {
         if pages == MAX_GRAPH_DELTA_PAGES {
@@ -375,6 +606,8 @@ async fn sync_calendar(
             }
             restarted = true;
             incremental = false;
+            Arc::make_mut(&mut masters).clear();
+            deferred = PendingOccurrences::default();
             url = fresh_url()?;
             continue;
         };
@@ -382,76 +615,45 @@ async fn sync_calendar(
         let (removed, upserts): (Vec<_>, Vec<_>) = page.events.into_iter().partition(|e| e.removed);
 
         if !upserts.is_empty() {
-            changed_any = true;
-            let batch_new = db
-                .write(move |conn| {
-                    let tx = conn.transaction()?;
-                    let mut fresh: Vec<NewEventInfo> = Vec::new();
-                    for ev in &upserts {
-                        if ev.start_ms == 0 || ev.event_type.as_deref() == Some("seriesMaster") {
-                            continue;
-                        }
-                        let mut ics = ics_event(ev);
-                        let master = ev
-                            .series_master_id
-                            .as_deref()
-                            .map(|id| repo::calendar::local_graph_master(&tx, calendar_id, id))
-                            .transpose()?
-                            .flatten();
-                        if let Some(master) = &master {
-                            ics.recurrence_id_ms = original_start(ev, master);
-                        }
-                        ics.url = repo::calendar::message_link_of_remote(
-                            &tx,
-                            account_id,
-                            calendar_id,
-                            &ev.id,
-                            &ics.uid,
-                        )?;
-                        let raw = graph_event_copy(&ics, &ev.editor)?;
-                        let inserted = repo::calendar::upsert_remote(
-                            &tx,
-                            account_id,
-                            calendar_id,
-                            &ev.id,
-                            ev.etag.as_deref().unwrap_or(""),
-                            &raw,
-                            &ics,
-                        )?;
-                        if inserted && fresh.len() < MAX_NEW_EVENT_NOTIFICATIONS {
-                            fresh.push(NewEventInfo {
-                                summary: ics.summary.clone(),
-                                starts_at: ics.starts_at_ms,
-                                all_day: ics.all_day,
-                            });
-                        }
-                        if let Some(master) = &ev.series_master_id {
-                            let series = ev
-                                .ical_uid
-                                .as_deref()
-                                .map_or_else(|| master.clone(), series_uid);
-                            repo::calendar::set_series_master(
-                                &tx,
-                                calendar_id,
-                                &ev.id,
-                                master,
-                                &series,
-                            )?;
-                        }
-                        if let Some(master) = &master {
-                            keep_graph_exception(&tx, master, ev, &ics)?;
-                        }
-                    }
-                    tx.commit()?;
-                    Ok(fresh)
-                })
-                .await?;
-            let remaining = MAX_NEW_EVENT_NOTIFICATIONS.saturating_sub(new_events.len());
-            new_events.extend(batch_new.into_iter().take(remaining));
+            let mut page_events = Vec::with_capacity(upserts.len());
+            for ev in upserts {
+                if ev.event_type.as_deref() == Some("seriesMaster") {
+                    Arc::make_mut(&mut masters).insert(ev.id.clone(), ev);
+                } else if ev.start_ms != 0 {
+                    page_events.push(ev);
+                }
+            }
+
+            let mut ready = Vec::with_capacity(page_events.len());
+            for ev in page_events {
+                deferred.supersede(&ev.id);
+                if ev
+                    .series_master_id
+                    .as_ref()
+                    .is_some_and(|id| !masters.contains_key(id))
+                {
+                    deferred.push(ev);
+                } else {
+                    ready.push(ev);
+                }
+            }
+
+            if !ready.is_empty() {
+                changed_any = true;
+                push_new_events(
+                    &mut new_events,
+                    persist_upserts(db, account_id, calendar_id, ready, Arc::clone(&masters))
+                        .await?,
+                );
+            }
         }
 
         if !removed.is_empty() {
             changed_any = true;
+            for rem in &removed {
+                Arc::make_mut(&mut masters).remove(&rem.id);
+                deferred.remove(&rem.id);
+            }
             db.write(move |conn| {
                 let tx = conn.transaction()?;
                 for ev in &removed {
@@ -470,6 +672,32 @@ async fn sync_calendar(
                 break;
             }
         }
+    }
+
+    let deferred = deferred.into_events();
+    if !deferred.is_empty() {
+        let mut fetched = HashSet::new();
+        for ev in &deferred {
+            if ev.provided.subject {
+                continue;
+            }
+            let Some(master_id) = ev.series_master_id.as_deref() else {
+                continue;
+            };
+            if masters.contains_key(master_id) || !fetched.insert(master_id.to_owned()) {
+                continue;
+            }
+            if let Some(master) =
+                graph::get_event(Owner::Account(account_id), token, master_id).await?
+            {
+                Arc::make_mut(&mut masters).insert(master_id.to_owned(), master);
+            }
+        }
+        changed_any = true;
+        push_new_events(
+            &mut new_events,
+            persist_upserts(db, account_id, calendar_id, deferred, masters).await?,
+        );
     }
 
     if !incremental {
@@ -656,7 +884,7 @@ pub(crate) async fn change_occurrence(
                 .unwrap_or(baseline);
     }
     let raw = queued
-        .applied(&baseline, &master.ical_uid)
+        .applied(&baseline, &master.ical_uid, false)
         .ok_or_else(|| CoreError::Other("this occurrence cannot be written to Outlook".into()))?;
     let occurrence = crate::calendar::edit::occurrence_read(&raw, &master.ical_uid, original)
         .ok_or_else(|| CoreError::Other("this occurrence is no longer in the series".into()))?;
@@ -775,7 +1003,7 @@ fn third_party_uid(ical_uid: &str) -> Option<String> {
 /// invitation carried, or, for a meeting made in Exchange, Exchange's id for
 /// the series, which is the occurrence's with its date left out
 /// (PidLidCleanGlobalObjectId, MS-OXOCAL 2.2.1.28).
-fn series_uid(ical_uid: &str) -> String {
+pub(crate) fn series_uid(ical_uid: &str) -> String {
     if let Some(uid) = third_party_uid(ical_uid) {
         return uid;
     }
@@ -789,7 +1017,7 @@ fn series_uid(ical_uid: &str) -> String {
     format!("{}00000000{}", &ical_uid[..32], &ical_uid[40..]).to_ascii_uppercase()
 }
 
-fn hex(bytes: &[u8]) -> String {
+pub(crate) fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02X}")).collect()
 }
 
@@ -811,10 +1039,7 @@ fn ics_event(ev: &graph::DeltaEvent) -> IcsEvent {
     // The whole body, which the preview cuts short at 255 characters.
     let body = ev.body.as_deref().or(ev.body_preview.as_deref());
     // Graph gives a Teams meeting's link; another service's is in the text.
-    let join_url = ev
-        .join_url
-        .clone()
-        .or_else(|| meeting_link_in(ev.location.as_deref(), body));
+    let join_url = ev.join_url.clone().or_else(|| meeting_link_in_text(ev));
     IcsEvent {
         uid,
         method: None,
@@ -1297,6 +1522,7 @@ mod tests {
             all_day: false,
             cancelled: false,
             reminder_minutes: None,
+            provided: Default::default(),
             editor: Default::default(),
         }
     }

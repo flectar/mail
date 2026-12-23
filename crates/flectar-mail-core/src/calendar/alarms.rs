@@ -27,6 +27,17 @@ pub enum Trigger {
     At(i64),
 }
 
+impl Trigger {
+    /// When it goes off for an occurrence from `start` to `end`.
+    fn at(self, start: i64, end: i64) -> i64 {
+        match self {
+            Trigger::Start(offset) => start.saturating_add(offset),
+            Trigger::End(offset) => end.saturating_add(offset),
+            Trigger::At(at) => at,
+        }
+    }
+}
+
 /// An alarm that shows a message or plays a sound.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Alarm {
@@ -61,11 +72,7 @@ impl Alarm {
 
     /// When it first goes off for an occurrence from `start` to `end`.
     pub fn first(&self, start: i64, end: i64) -> i64 {
-        let at = match self.trigger {
-            Trigger::Start(offset) => start.saturating_add(offset),
-            Trigger::End(offset) => end.saturating_add(offset),
-            Trigger::At(at) => at,
-        };
+        let at = self.trigger.at(start, end);
         self.snoozed_until.map_or(at, |until| at.max(until))
     }
 
@@ -138,6 +145,9 @@ pub struct EventAlarms {
     /// The alarms of each occurrence whose own VEVENT has a VALARM, by its
     /// RECURRENCE-ID.
     pub occurrences: Vec<(i64, Vec<Alarm>)>,
+    /// The snoozes among the series' alarms that tell which occurrence they
+    /// bring back (see [`SeriesSnooze`]).
+    series_snoozes: Vec<SeriesSnooze>,
     /// When Thunderbird last dismissed or snoozed a reminder of the event
     /// (X-MOZ-LASTACK on the series): every alarm of every occurrence that
     /// went off by then is done, as Thunderbird reads it.
@@ -158,8 +168,11 @@ impl EventAlarms {
     /// one occurrence don't all copy the alarms over, and a missed meeting
     /// costs more than one reminder too many. The series' alarms at a set
     /// time go off once, not for every occurrence, so occurrences leave
-    /// them out. What Thunderbird did with the reminders applies to each.
-    pub fn of(&self, original: Option<i64>) -> Option<Vec<Alarm>> {
+    /// them out, but for a snooze of one of the series' reminders, given
+    /// the occurrence's start and end in `span`: it brings that reminder
+    /// back for the occurrence it was snoozed for (see [`SeriesSnooze`]).
+    /// What Thunderbird did with the reminders applies to each.
+    pub fn of(&self, original: Option<i64>, span: Option<(i64, i64)>) -> Option<Vec<Alarm>> {
         let alarms = match original {
             None => self.series.clone(),
             Some(original) => match self
@@ -169,10 +182,15 @@ impl EventAlarms {
             {
                 Some((_, alarms)) => Some(alarms.clone()),
                 None => self.series.as_ref().map(|alarms| {
+                    let snoozes = self
+                        .series_snoozes
+                        .iter()
+                        .filter(move |snooze| span.is_some_and(|span| snooze.is_for(span)));
                     alarms
                         .iter()
                         .filter(|alarm| !matches!(alarm.trigger, Trigger::At(_)))
                         .copied()
+                        .chain(snoozes.map(|snooze| snooze.alarm))
                         .collect()
                 }),
             },
@@ -202,6 +220,58 @@ impl EventAlarms {
 /// Whether two RECURRENCE-IDs name the same occurrence.
 fn same_occurrence(left: i64, right: i64) -> bool {
     (left - right).abs() < 60_000
+}
+
+/// A snooze of one of the series' reminders (RFC 9074 §7), kept with the
+/// series' alarms, as a JMAP server keeps any (JMAP Calendars §6.3): the
+/// alarm that brings the reminder back, and what tells the occurrence it
+/// brings back.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct SeriesSnooze {
+    alarm: Alarm,
+    /// When the reminder it snoozes goes off for each occurrence.
+    snoozes: Trigger,
+    /// When that reminder was snoozed: its ACKNOWLEDGED.
+    snoozed_at: i64,
+}
+
+impl SeriesSnooze {
+    /// Whether it is for the occurrence from `start` to `end`: one that the
+    /// reminder had gone off for, and that wasn't over, when it was
+    /// snoozed. A reminder far enough ahead to have gone off for several
+    /// occurrences by then comes back for each, as nothing tells which one
+    /// it was.
+    fn is_for(&self, (start, end): (i64, i64)) -> bool {
+        self.snoozes.at(start, end) <= self.snoozed_at && self.snoozed_at < end
+    }
+}
+
+/// The snoozes among a series' `alarms`, whose UIDs `ids` gives, that tell
+/// their occurrence (see [`SeriesSnooze`]): of a reminder that goes off by
+/// each occurrence's start or end, and that was dismissed.
+fn series_snoozes(alarms: &[Alarm], ids: &[AlarmIds]) -> Vec<SeriesSnooze> {
+    alarms
+        .iter()
+        .zip(ids)
+        .filter_map(|(alarm, (_, snoozed))| {
+            if !matches!(alarm.trigger, Trigger::At(_)) {
+                return None;
+            }
+            let snoozed = snoozed.as_deref()?;
+            let original = ids
+                .iter()
+                .position(|(uid, _)| uid.as_deref() == Some(snoozed))
+                .map(|index| alarms[index])?;
+            if matches!(original.trigger, Trigger::At(_)) {
+                return None;
+            }
+            Some(SeriesSnooze {
+                alarm: *alarm,
+                snoozes: original.trigger,
+                snoozed_at: original.acknowledged?,
+            })
+        })
+        .collect()
 }
 
 /// A VEVENT being read: its RECURRENCE-ID, its alarms once it has a VALARM,
@@ -259,6 +329,9 @@ impl EventDraft {
                 }
             }
             None if found.series.is_none() => {
+                if let Some(alarms) = self.alarms.as_deref() {
+                    found.series_snoozes = series_snoozes(alarms, &self.ids);
+                }
                 found.series = self.alarms;
                 found.last_ack = self.last_ack;
                 found.snoozes = self.snoozes;
@@ -493,13 +566,13 @@ mod tests {
         let none = parse(&calendar(
             "BEGIN:VEVENT\r\nUID:a\r\nDTSTART:20261210T090000Z\r\nEND:VEVENT\r\n",
         ));
-        assert_eq!(none.of(None), None);
+        assert_eq!(none.of(None, None), None);
         // What Apple's calendars write for "None".
         let silenced = parse(&calendar(
             "BEGIN:VEVENT\r\nUID:a\r\nDTSTART:20261210T090000Z\r\nBEGIN:VALARM\r\n\
              ACTION:NONE\r\nTRIGGER;VALUE=DATE-TIME:19760401T005545Z\r\nEND:VALARM\r\nEND:VEVENT\r\n",
         ));
-        assert_eq!(silenced.of(None), Some(Vec::new()));
+        assert_eq!(silenced.of(None, None), Some(Vec::new()));
     }
 
     #[test]
@@ -601,7 +674,7 @@ mod tests {
         let later = parse_dt("20261221T090000Z").unwrap().0;
         let triggers = |original| {
             found
-                .of(original)
+                .of(original, None)
                 .unwrap()
                 .into_iter()
                 .map(|alarm| alarm.trigger)
@@ -644,6 +717,47 @@ mod tests {
     }
 
     #[test]
+    fn a_snooze_kept_with_the_series_brings_back_the_occurrence_it_was_for() {
+        // The 8th's reminder snoozed, as a JMAP server keeps it: with the
+        // series' alarms. An alarm at a set time, snoozed too, isn't any
+        // occurrence's.
+        let found = parse(&calendar(
+            "BEGIN:VEVENT\r\nUID:w\r\nDTSTART:20261207T090000Z\r\nRRULE:FREQ=DAILY\r\n\
+             BEGIN:VALARM\r\nUID:first\r\nACTION:DISPLAY\r\nTRIGGER:-PT15M\r\n\
+             ACKNOWLEDGED:20261208T084600Z\r\nEND:VALARM\r\n\
+             BEGIN:VALARM\r\nUID:again\r\nACTION:DISPLAY\r\n\
+             TRIGGER;VALUE=DATE-TIME:20261208T085100Z\r\n\
+             RELATED-TO;RELTYPE=SNOOZE:first\r\nEND:VALARM\r\n\
+             BEGIN:VALARM\r\nUID:set\r\nACTION:DISPLAY\r\n\
+             TRIGGER;VALUE=DATE-TIME:20261208T080000Z\r\n\
+             ACKNOWLEDGED:20261208T084600Z\r\nEND:VALARM\r\n\
+             BEGIN:VALARM\r\nACTION:DISPLAY\r\nTRIGGER;VALUE=DATE-TIME:20261208T085200Z\r\n\
+             RELATED-TO;RELTYPE=SNOOZE:set\r\nEND:VALARM\r\n\
+             END:VEVENT\r\n",
+        ));
+        let day = |date: &str| parse_dt(&format!("{date}T090000Z")).unwrap().0;
+        let triggers = |date: &str, span: bool| {
+            let start = day(date);
+            found
+                .of(Some(start), span.then_some((start, start + HOUR)))
+                .unwrap()
+                .into_iter()
+                .map(|alarm| alarm.trigger)
+                .collect::<Vec<_>>()
+        };
+        let before = Trigger::Start(-15 * MINUTE);
+        let again = Trigger::At(parse_dt("20261208T085100Z").unwrap().0);
+        // It went off at 08:45 and was snoozed at 08:46.
+        assert_eq!(triggers("20261208", true), [before, again]);
+        // The 9th's goes off after that, and the 7th was over by then.
+        assert_eq!(triggers("20261209", true), [before]);
+        assert_eq!(triggers("20261207", true), [before]);
+        // Without the occurrence's times there is no telling.
+        assert_eq!(triggers("20261208", false), [before]);
+        assert_eq!(found.of(None, None).unwrap().len(), 4);
+    }
+
+    #[test]
     fn reads_what_thunderbird_dismissed_and_snoozed() {
         let day = |date: &str| parse_dt(&format!("{date}T090000Z")).unwrap().0;
         let found = parse(&calendar(&format!(
@@ -657,7 +771,9 @@ mod tests {
             day("20261208") * 1_000,
         )));
         let reminds = |original: i64, start: i64| {
-            let alarm = found.of(Some(original)).unwrap()[0];
+            let alarm = found
+                .of(Some(original), Some((start, start + HOUR)))
+                .unwrap()[0];
             let first = alarm.first(start, start + HOUR);
             (first, !alarm.acknowledged_after(first))
         };
@@ -684,7 +800,7 @@ mod tests {
              X-MOZ-LASTACK:20261210T084600Z\r\nX-MOZ-SNOOZE-TIME:20261210T085100Z\r\n\
              BEGIN:VALARM\r\nACTION:DISPLAY\r\nTRIGGER:-PT15M\r\nEND:VALARM\r\nEND:VEVENT\r\n",
         ));
-        let alarm = single.of(None).unwrap()[0];
+        let alarm = single.of(None, None).unwrap()[0];
         let first = alarm.first(day("20261210"), day("20261210"));
         assert_eq!(first, day("20261210") - 9 * MINUTE);
         assert!(!alarm.acknowledged_after(first));

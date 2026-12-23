@@ -15,6 +15,7 @@ use std::{
 
 slint::slint! {
     #[edition = "1.19"]
+    #[library_path(look) = "ui/looks/flectar"]
     import { SidebarItem, SidebarSectionHeader } from "../ui/components/sidebar-controls.slint";
     import { MailDragSource } from "../ui/components/mail-drag-source.slint";
     import { MailboxRole, MailDragApi, SidebarVisibility } from "../ui/models.slint";

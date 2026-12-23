@@ -1,0 +1,6 @@
+-- Saved contacts are read again from their cards. An address that uses the
+-- RFC 9554 components showed its street twice, an ADR without a value hid
+-- the address before it, and a quoted parameter value with a colon, such as
+-- GEO="geo:...", ended a line's head early. The conversion after this step
+-- rewrites the stored fields of each contact whose card now reads
+-- differently.

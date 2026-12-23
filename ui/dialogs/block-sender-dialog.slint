@@ -3,6 +3,8 @@ import { AppTheme, LayoutMetrics } from "../design-system.slint";
 import { Button } from "../components/button.slint";
 import { TypeScale } from "../typography.slint";
 import { BlockSender } from "../block-sender.slint";
+import { DialogBack } from "../dialog-back.slint";
+import { Icons } from "../look.slint";
 
 // Asks before blocking the sender of the open message: their mail goes to
 // Spam from then on, and what is in an inbox now moves there
@@ -23,6 +25,9 @@ export component BlockSenderDialog inherits Rectangle {
             BlockSender.close();
         }
     }
+    // Android's back and a mouse's back button close it as Escape does.
+    private property <int> back-presses: DialogBack.presses;
+    changed back-presses => { root.cancel(); }
 
     changed visible => {
         if self.visible {
@@ -76,7 +81,7 @@ export component BlockSenderDialog inherits Rectangle {
                             y: 11px;
                             width: 20px;
                             height: 20px;
-                            source: @image-url("../icons/lucide/outline/ban.svg");
+                            source: Icons.ban;
                             colorize: AppTheme.accent;
                             image-fit: contain;
                             accessible-role: none;
@@ -109,11 +114,12 @@ export component BlockSenderDialog inherits Rectangle {
                 Rectangle { vertical-stretch: 1; }
 
                 // Wide panels put the buttons in a row, the main one last;
-                // narrow ones stack them, the main one first.
-                GridLayout {
+                // narrow ones stack them, the main one first. Each keeps its
+                // order for Tab and screen readers too.
+                if !root.narrow : GridLayout {
                     spacing: 8px;
                     Button {
-                        row: root.narrow ? 1 : 0;
+                        row: 0;
                         col: 0;
                         height: LayoutMetrics.medium-control-height;
                         enabled: !root.working;
@@ -122,12 +128,28 @@ export component BlockSenderDialog inherits Rectangle {
                     }
                     Button {
                         row: 0;
-                        col: root.narrow ? 0 : 1;
+                        col: 1;
                         height: LayoutMetrics.medium-control-height;
                         primary: true;
                         enabled: !root.working;
                         text: root.working ? @tr("Blocking…") : @tr("Block");
                         clicked => { BlockSender.confirm(); }
+                    }
+                }
+                if root.narrow : VerticalLayout {
+                    spacing: 8px;
+                    Button {
+                        height: LayoutMetrics.medium-control-height;
+                        primary: true;
+                        enabled: !root.working;
+                        text: root.working ? @tr("Blocking…") : @tr("Block");
+                        clicked => { BlockSender.confirm(); }
+                    }
+                    Button {
+                        height: LayoutMetrics.medium-control-height;
+                        enabled: !root.working;
+                        text: @tr("Cancel");
+                        clicked => { BlockSender.close(); }
                     }
                 }
             }

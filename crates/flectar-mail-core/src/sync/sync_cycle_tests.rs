@@ -20,6 +20,39 @@ async fn read_line<S: tokio::io::AsyncRead + Unpin>(stream: &mut BufReader<S>) -
     line
 }
 
+/// The client's next command with its literals read in. A line that ends in
+/// `{N}` gets the go-ahead before its N bytes come; one that ends in `{N+}`
+/// doesn't (RFC 7888).
+async fn read_command<S>(stream: &mut BufReader<S>) -> String
+where
+    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
+{
+    use tokio::io::AsyncReadExt;
+    let mut command = read_line(stream).await;
+    loop {
+        let Some((_, size)) = command
+            .strip_suffix("}\r\n")
+            .and_then(|line| line.rsplit_once('{'))
+        else {
+            return command;
+        };
+        let (size, waits) = match size.strip_suffix('+') {
+            Some(size) => (size, false),
+            None => (size, true),
+        };
+        let Ok(size) = size.parse::<usize>() else {
+            return command;
+        };
+        if waits {
+            stream.write_all(b"+ go ahead\r\n").await.unwrap();
+        }
+        let mut literal = vec![0; size];
+        stream.read_exact(&mut literal).await.unwrap();
+        command.push_str(std::str::from_utf8(&literal).unwrap());
+        command.push_str(&read_line(stream).await);
+    }
+}
+
 fn tls_acceptor() -> tokio_rustls::TlsAcceptor {
     let config = rustls::ServerConfig::builder_with_provider(Arc::new(
         rustls::crypto::ring::default_provider(),
@@ -84,6 +117,7 @@ async fn courier_cycle_applies_move_and_downloads_sparse_new_uid_without_uidnext
             .unwrap();
         let mut selected = String::new();
         let mut inbox_selects = 0;
+        let mut copied = 0;
 
         loop {
             let command = read_line(&mut stream).await;
@@ -102,8 +136,9 @@ async fn courier_cycle_applies_move_and_downloads_sparse_new_uid_without_uidnext
                 "STATUS" => {
                     assert!(command.contains("\"Archive\""), "{command:?}");
                     format!(
-                        "* STATUS \"Archive\" (MESSAGES 1 UIDNEXT 89 UNSEEN 1 UIDVALIDITY 7)\r\n\
-                         {tag} OK status\r\n"
+                        "* STATUS \"Archive\" (MESSAGES {copied} UIDNEXT {} UNSEEN {copied} \
+                         UIDVALIDITY 7)\r\n{tag} OK status\r\n",
+                        88 + copied
                     )
                 }
                 "SELECT" => {
@@ -127,7 +162,10 @@ async fn courier_cycle_applies_move_and_downloads_sparse_new_uid_without_uidnext
                          {tag} OK [READ-WRITE] selected\r\n"
                     )
                 }
-                "UID" if fields[2] == "COPY" => format!("{tag} OK copied\r\n"),
+                "UID" if fields[2] == "COPY" => {
+                    copied = 1;
+                    format!("{tag} OK [COPYUID 7 42 88] COPY completed.\r\n")
+                }
                 "UID" if fields[2] == "STORE" => format!("{tag} OK stored\r\n"),
                 "UID" if fields[2] == "EXPUNGE" => {
                     format!("* 1 EXPUNGE\r\n{tag} OK expunged\r\n")
@@ -187,20 +225,7 @@ async fn courier_cycle_applies_move_and_downloads_sparse_new_uid_without_uidnext
     let credentials: CredentialStoreHandle = Arc::new(
         credentials::DevelopmentFileCredentialStore::new(dir.path().join("credentials.json")),
     );
-    let tokens = TokenProvider::new(
-        credentials.clone(),
-        Arc::new(crate::oauth::redirect::LoopbackRedirectBroker::default()),
-    );
-    let ctx = SyncCtx {
-        db,
-        calendar_db,
-        bus: EventBus::new(),
-        paths,
-        tokens,
-        credentials,
-        pace: Default::default(),
-        metered: Default::default(),
-    };
+    let ctx = SyncCtx::for_tests(db, calendar_db, paths, credentials);
     let (mut config, action_id, inbox_id, archived_message_id) = ctx
         .db
         .write(move |conn| {
@@ -216,6 +241,7 @@ async fn courier_cycle_applies_move_and_downloads_sparse_new_uid_without_uidnext
                     username: "reader@example.test",
                     jmap_url: "",
                     jmap_account_id: None,
+                    ews_url: "",
                     incoming_host: "127.0.0.1",
                     incoming_port: port,
                     smtp_host: "127.0.0.1",
@@ -256,6 +282,7 @@ async fn courier_cycle_applies_move_and_downloads_sparse_new_uid_without_uidnext
                     to: Vec::new(),
                     cc: Vec::new(),
                     bcc: Vec::new(),
+                    reply_to: Vec::new(),
                     date: 1,
                     internal_date: None,
                     is_read: false,
@@ -312,6 +339,8 @@ async fn courier_cycle_applies_move_and_downloads_sparse_new_uid_without_uidnext
         smtp_username: None,
         server_timeout_secs: None,
         oauth_login_email: None,
+        certificate_exceptions: Vec::new(),
+        dhe_servers: Vec::new(),
     };
     credentials::store_async(
         ctx.credentials.clone(),
@@ -520,19 +549,12 @@ async fn deleted_mail_context(port: u16) -> (tempfile::TempDir, SyncCtx, Account
     let credentials: CredentialStoreHandle = Arc::new(
         credentials::DevelopmentFileCredentialStore::new(dir.path().join("credentials.json")),
     );
-    let ctx = SyncCtx {
-        db: Db::open(&dir.path().join("mail.db")).unwrap(),
-        calendar_db: Db::open_calendar(&dir.path().join("calendar.db")).unwrap(),
-        bus: EventBus::new(),
-        paths: Arc::new(Paths::for_tests(dir.path())),
-        tokens: TokenProvider::new(
-            credentials.clone(),
-            Arc::new(crate::oauth::redirect::LoopbackRedirectBroker::default()),
-        ),
+    let ctx = SyncCtx::for_tests(
+        Db::open(&dir.path().join("mail.db")).unwrap(),
+        Db::open_calendar(&dir.path().join("calendar.db")).unwrap(),
+        Arc::new(Paths::for_tests(dir.path())),
         credentials,
-        pace: Default::default(),
-        metered: Default::default(),
-    };
+    );
     let (mut config, folder) = ctx
         .db
         .write(move |conn| {
@@ -548,6 +570,7 @@ async fn deleted_mail_context(port: u16) -> (tempfile::TempDir, SyncCtx, Account
                     username: "reader@example.test",
                     jmap_url: "",
                     jmap_account_id: None,
+                    ews_url: "",
                     incoming_host: "127.0.0.1",
                     incoming_port: port,
                     smtp_host: "127.0.0.1",
@@ -575,6 +598,8 @@ async fn deleted_mail_context(port: u16) -> (tempfile::TempDir, SyncCtx, Account
         smtp_username: None,
         server_timeout_secs: None,
         oauth_login_email: None,
+        certificate_exceptions: Vec::new(),
+        dhe_servers: Vec::new(),
     };
     credentials::store_async(
         ctx.credentials.clone(),
@@ -630,6 +655,7 @@ async fn server_copy_of_a_sent_message_lights_its_paperclip() {
                     }],
                     cc: Vec::new(),
                     bcc: Vec::new(),
+                    reply_to: Vec::new(),
                     date: 1,
                     internal_date: None,
                     is_read: true,
@@ -720,7 +746,7 @@ async fn deleted_headers_are_skipped_without_stalling_progress_or_notifying() {
     let failure_id = ctx
         .db
         .write(move |conn| {
-            repo::sync_failures::record_header(conn, folder_id, 42, None, "old parse failure")
+            repo::sync_failures::record_header(conn, folder_id, 42, None, "old parse failure", None)
         })
         .await
         .unwrap();
@@ -1324,6 +1350,1148 @@ async fn reload_removes_deleted_messages_even_outside_flag_window() {
     server.await.unwrap();
 }
 
+/// A server that turns every search down, as one whose search index broke
+/// does, and opens INBOX with three messages up to UID 44.
+async fn refusing_search_server() -> (u16, tokio::task::JoinHandle<()>) {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let server = tokio::spawn(async move {
+        let (tcp, _) = listener.accept().await.unwrap();
+        let mut stream = BufReader::new(tls_acceptor().accept(tcp).await.unwrap());
+        stream.write_all(b"* OK fixture ready\r\n").await.unwrap();
+        loop {
+            let command = read_line(&mut stream).await;
+            let fields: Vec<_> = command.split_whitespace().collect();
+            let tag = fields[0];
+            let response = match fields[1] {
+                "LOGIN" => format!("{tag} OK logged in\r\n"),
+                "CAPABILITY" => format!("* CAPABILITY IMAP4rev1\r\n{tag} OK capability\r\n"),
+                "SELECT" => format!(
+                    "* 3 EXISTS\r\n* OK [UIDVALIDITY 7] valid\r\n* OK [UIDNEXT 45] next\r\n{tag} OK selected\r\n"
+                ),
+                "UID" if fields[2] == "SEARCH" => {
+                    format!("{tag} NO [SERVERBUG] Internal error occurred\r\n")
+                }
+                "LOGOUT" => {
+                    stream
+                        .write_all(format!("* BYE closing\r\n{tag} OK logout\r\n").as_bytes())
+                        .await
+                        .unwrap();
+                    break;
+                }
+                other => panic!("unexpected command {other}: {command}"),
+            };
+            stream.write_all(response.as_bytes()).await.unwrap();
+        }
+    });
+    (port, server)
+}
+
+/// A search the server turns down says nothing of what the folder holds, so
+/// the mail kept here stays, and every search the sync runs reports the
+/// refusal (#939).
+#[tokio::test]
+async fn a_refused_search_removes_no_mail() {
+    let (port, server) = refusing_search_server().await;
+    let (_dir, ctx, config, folder) = deleted_mail_context(port).await;
+    store_headers(
+        &ctx,
+        &config,
+        &folder,
+        vec![
+            deletion_header(42, false),
+            deletion_header(43, false),
+            deletion_header(44, false),
+        ],
+        None,
+        NewHeaders::Insert,
+    )
+    .await
+    .unwrap();
+    let mut session = connect(&ctx, &config).await.unwrap();
+    imap::select(&mut session, "INBOX").await.unwrap();
+
+    let reconciled = reconcile_mailbox(&ctx, &config, &mut session, &folder).await;
+    let folder_id = folder.id;
+    let kept = ctx
+        .db
+        .read(move |conn| repo::messages::uids_in_folder(conn, folder_id))
+        .await
+        .unwrap();
+    assert_eq!(kept.len(), 3, "a refused search must not remove mail");
+    assert!(
+        matches!(reconciled, Err(CoreError::ImapRefused(_))),
+        "{reconciled:?}"
+    );
+    let since = chrono::NaiveDate::from_ymd_opt(2026, 10, 1).unwrap();
+    for result in [
+        imap::uid_search_all(&mut session).await,
+        imap::uid_search_undeleted(&mut session).await,
+        imap::uid_search_after(&mut session, 42).await,
+        imap::uid_search_since(&mut session, since).await,
+        imap::uid_search_header(&mut session, "Message-ID", "<deletion-42@example.test>").await,
+    ] {
+        assert!(
+            matches!(result, Err(CoreError::ImapRefused(_))),
+            "{result:?}"
+        );
+    }
+    imap::logout(session).await;
+    server.await.unwrap();
+}
+
+/// New mail the server won't search for isn't passed over: the UIDs past
+/// the last one seen wait for a search that answers. Taking the refusal for
+/// "nothing new" skipped them for good (#939).
+#[tokio::test]
+async fn a_refused_search_for_new_mail_skips_none() {
+    let (port, server) = refusing_search_server().await;
+    let (_dir, ctx, config, folder) = deleted_mail_context(port).await;
+    store_headers(
+        &ctx,
+        &config,
+        &folder,
+        vec![deletion_header(41, false), deletion_header(42, false)],
+        None,
+        NewHeaders::Insert,
+    )
+    .await
+    .unwrap();
+    let folder_id = folder.id;
+    let folder = ctx
+        .db
+        .write(move |conn| {
+            repo::folders::set_last_seen_uid(conn, folder_id, 42)?;
+            Ok(repo::folders::get(conn, folder_id)?.unwrap())
+        })
+        .await
+        .unwrap();
+    let mut session = connect(&ctx, &config).await.unwrap();
+    let (hist_tx, _hist_rx) = mpsc::channel(1);
+
+    let synced = sync_folder(
+        &ctx,
+        &config,
+        &mut session,
+        &folder,
+        FolderCheck {
+            flags: false,
+            removals: false,
+            reported: None,
+            known: None,
+        },
+        &hist_tx,
+        &mut None,
+    )
+    .await;
+    let last_seen = ctx
+        .db
+        .read(move |conn| Ok(repo::folders::get(conn, folder_id)?.unwrap().last_seen_uid))
+        .await
+        .unwrap();
+    assert_eq!(last_seen, 42, "UIDs no search returned must stay unseen");
+    assert!(
+        matches!(synced, Err(CoreError::ImapRefused(_))),
+        "{synced:?}"
+    );
+    imap::logout(session).await;
+    server.await.unwrap();
+}
+
+/// A FETCH reply with UID `uid`'s header, as a header fetch asks for it.
+fn header_reply(number: u32, uid: u32) -> String {
+    let header = format!(
+        "Message-ID: <cut-{uid}@example.test>\r\nFrom: sender@example.test\r\nTo: reader@example.test\r\nSubject: Message {uid}\r\n\r\n"
+    );
+    format!(
+        "* {number} FETCH (UID {uid} FLAGS () INTERNALDATE \"15-Dec-2026 10:00:00 +0000\" RFC822.SIZE 200 BODY[HEADER.FIELDS (MESSAGE-ID FROM TO SUBJECT)] {{{}}}\r\n{header})\r\n",
+        header.len()
+    )
+}
+
+/// A server whose INBOX holds the UIDs `search` lists, up to 45, and that
+/// answers a FETCH as `fetch` says for its UID set and tag.
+async fn cutting_short_server(
+    search: &'static str,
+    mut fetch: impl FnMut(&str, &str) -> String + Send + 'static,
+) -> (u16, Arc<Mutex<Vec<String>>>, tokio::task::JoinHandle<()>) {
+    cutting_short_server_with(search, move |_, set, tag| fetch(set, tag)).await
+}
+
+/// [`cutting_short_server`], whose `fetch` gets the whole command too.
+async fn cutting_short_server_with(
+    search: &'static str,
+    mut fetch: impl FnMut(&str, &str, &str) -> String + Send + 'static,
+) -> (u16, Arc<Mutex<Vec<String>>>, tokio::task::JoinHandle<()>) {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let commands = Arc::new(Mutex::new(Vec::new()));
+    let server = serve(listener, commands.clone(), move |command, fields| {
+        let tag = fields[0];
+        match (fields[1], fields.get(2).copied()) {
+            ("LOGIN", _) => format!("{tag} OK logged in\r\n"),
+            ("CAPABILITY", _) => format!("* CAPABILITY IMAP4rev1\r\n{tag} OK capability\r\n"),
+            ("SELECT", _) => format!(
+                "* 3 EXISTS\r\n* OK [UIDVALIDITY 7] valid\r\n* OK [UIDNEXT 46] next\r\n{tag} OK [READ-WRITE] selected\r\n"
+            ),
+            ("UID", Some("SEARCH")) => format!("* SEARCH {search}\r\n{tag} OK search\r\n"),
+            ("UID", Some("FETCH")) => fetch(command, fields[3], tag),
+            _ => panic!("unexpected command {command:?}"),
+        }
+    });
+    (port, commands, server)
+}
+
+/// The folder, with every UID up to `uid` seen.
+async fn seen_through(ctx: &SyncCtx, folder_id: i64, uid: i64) -> Folder {
+    ctx.db
+        .write(move |conn| {
+            repo::folders::set_last_seen_uid(conn, folder_id, uid)?;
+            Ok(repo::folders::get(conn, folder_id)?.unwrap())
+        })
+        .await
+        .unwrap()
+}
+
+/// The last UID the folder's new mail scan went through.
+async fn last_seen(ctx: &SyncCtx, folder_id: i64) -> i64 {
+    ctx.db
+        .read(move |conn| Ok(repo::folders::get(conn, folder_id)?.unwrap().last_seen_uid))
+        .await
+        .unwrap()
+}
+
+/// The UIDs of the folder's stored messages, in order.
+async fn stored_uids(ctx: &SyncCtx, folder_id: i64) -> Vec<i64> {
+    let mut uids: Vec<i64> = ctx
+        .db
+        .read(move |conn| repo::messages::uids_in_folder(conn, folder_id))
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|(_, uid)| uid)
+        .collect();
+    uids.sort_unstable();
+    uids
+}
+
+/// The folder's header failures, by UID.
+async fn header_failures(ctx: &SyncCtx, account_id: i64) -> Vec<repo::sync_failures::SyncFailure> {
+    let mut failures = ctx
+        .db
+        .read(move |conn| repo::sync_failures::due_headers(conn, account_id, i64::MAX, 100))
+        .await
+        .unwrap();
+    failures.sort_by_key(|failure| failure.uid);
+    failures
+}
+
+/// The messages that queued a new mail notification, in order.
+async fn notified_messages(ctx: &SyncCtx) -> Vec<i64> {
+    ctx.db
+        .read(|conn| {
+            Ok(conn
+                .prepare("SELECT message_id FROM notification_outbox ORDER BY message_id")?
+                .query_map([], |row| row.get(0))?
+                .collect::<rusqlite::Result<_>>()?)
+        })
+        .await
+        .unwrap()
+}
+
+const NO_CHECK: FolderCheck = FolderCheck {
+    flags: false,
+    removals: false,
+    reported: None,
+    known: None,
+};
+
+/// A header FETCH the server turns down after sending some of the messages
+/// passes over none of them: those it sent are stored, the rest wait in the
+/// failure ledger, and the folder's cursor moves on, so one message the
+/// server can't read holds up neither the rest nor the new mail after it.
+/// Taking the NO for "no more messages" skipped them for good (#968).
+#[tokio::test]
+async fn a_header_fetch_the_server_turns_down_skips_no_mail() {
+    let (port, _commands, server) = cutting_short_server("43 44 45", |set, tag| match set {
+        "43:45" => format!(
+            "{}{}{tag} NO [SERVERBUG] Internal error occurred\r\n",
+            header_reply(1, 43),
+            header_reply(3, 45)
+        ),
+        "44" => format!("{}{tag} OK fetched\r\n", header_reply(2, 44)),
+        other => panic!("unexpected UID set {other}"),
+    })
+    .await;
+    let (_dir, ctx, config, folder) = deleted_mail_context(port).await;
+    let folder = seen_through(&ctx, folder.id, 42).await;
+    let mut session = connect(&ctx, &config).await.unwrap();
+    let (hist_tx, _hist_rx) = mpsc::channel(1);
+
+    let synced = sync_folder(
+        &ctx,
+        &config,
+        &mut session,
+        &folder,
+        NO_CHECK,
+        &hist_tx,
+        &mut None,
+    )
+    .await;
+    assert!(matches!(synced, Ok(false)), "{synced:?}");
+    assert_eq!(stored_uids(&ctx, folder.id).await, [43, 45]);
+    assert_eq!(last_seen(&ctx, folder.id).await, 45);
+    let failures = header_failures(&ctx, config.id).await;
+    assert_eq!(failures.len(), 1, "{failures:?}");
+    assert_eq!(failures[0].uid, Some(44));
+    assert_eq!(
+        failures[0].last_error,
+        "NO [SERVERBUG] Internal error occurred"
+    );
+    assert!(failures[0].next_retry_at.is_some_and(|at| at > now_ms()));
+    // The scan's first live UID goes with it: everything up to UIDNEXT came
+    // before the account was followed.
+    assert_eq!(failures[0].notify_min_uid, Some(46));
+
+    // Once due, the ledger fetches it by itself.
+    ctx.db
+        .write(|conn| Ok(conn.execute("UPDATE sync_failures SET next_retry_at = 0", [])?))
+        .await
+        .unwrap();
+    let mut session = Some(session);
+    assert!(
+        retry_one_header_failure(&ctx, &config, &mut session)
+            .await
+            .unwrap()
+    );
+    assert_eq!(stored_uids(&ctx, folder.id).await, [43, 44, 45]);
+    assert!(header_failures(&ctx, config.id).await.is_empty());
+    // As launch catch-up, it stays as quiet as the two the scan stored.
+    assert!(notified_messages(&ctx).await.is_empty());
+    imap::logout(session.unwrap()).await;
+    server.await.unwrap();
+}
+
+/// Dovecot closes the session over a message it can't read rather than
+/// answer NO. The headers it sent before stay, and the messages it left out
+/// wait in the ledger as for a NO, so a message that does this every time
+/// doesn't hold the folder's new mail back (#968).
+#[tokio::test]
+async fn a_header_fetch_the_server_closes_skips_no_mail() {
+    let (port, _commands, server) = cutting_short_server("43 44 45", |set, _| match set {
+        "43:45" => format!(
+            "{}* BYE FETCH failed: Internal error occurred\r\n",
+            header_reply(1, 43)
+        ),
+        other => panic!("unexpected UID set {other}"),
+    })
+    .await;
+    let (_dir, ctx, config, folder) = deleted_mail_context(port).await;
+    let folder = seen_through(&ctx, folder.id, 42).await;
+    let mut session = connect(&ctx, &config).await.unwrap();
+    let (hist_tx, _hist_rx) = mpsc::channel(1);
+
+    let synced = sync_folder(
+        &ctx,
+        &config,
+        &mut session,
+        &folder,
+        NO_CHECK,
+        &hist_tx,
+        &mut None,
+    )
+    .await;
+    assert!(
+        matches!(&synced, Err(CoreError::Imap(error)) if error.contains("FETCH failed")),
+        "{synced:?}"
+    );
+    assert_eq!(stored_uids(&ctx, folder.id).await, [43]);
+    assert_eq!(last_seen(&ctx, folder.id).await, 45);
+    let failures = header_failures(&ctx, config.id).await;
+    assert_eq!(
+        failures
+            .iter()
+            .map(|failure| failure.uid)
+            .collect::<Vec<_>>(),
+        [Some(44), Some(45)]
+    );
+    imap::logout(session).await;
+    server.await.unwrap();
+}
+
+/// The ledger lets go of a message the server completes a FETCH without, as
+/// it was expunged, and puts one whose FETCH closes the session back in line
+/// instead of first again, where it held up everything after it (#968).
+#[tokio::test]
+async fn the_header_ledger_lets_go_of_gone_mail_and_requeues_what_fails() {
+    let (port, _commands, server) = cutting_short_server("", |set, tag| match set {
+        "44" => format!("{tag} OK fetched\r\n"),
+        "45" => "* BYE FETCH failed: Internal error occurred\r\n".to_owned(),
+        other => panic!("unexpected UID set {other}"),
+    })
+    .await;
+    let (_dir, ctx, config, folder) = deleted_mail_context(port).await;
+    let folder_id = folder.id;
+    ctx.db
+        .write(move |conn| {
+            repo::sync_failures::record_header_at(conn, folder_id, 44, Some(0), "parse", None, 1)?;
+            repo::sync_failures::record_header_at(conn, folder_id, 45, Some(0), "parse", None, 2)
+        })
+        .await
+        .unwrap();
+    let mut session = Some(connect(&ctx, &config).await.unwrap());
+
+    assert!(
+        retry_one_header_failure(&ctx, &config, &mut session)
+            .await
+            .unwrap()
+    );
+    let failures = header_failures(&ctx, config.id).await;
+    assert_eq!(failures.len(), 1, "{failures:?}");
+    assert_eq!(failures[0].uid, Some(45));
+
+    let retried = retry_one_header_failure(&ctx, &config, &mut session).await;
+    assert!(
+        matches!(&retried, Err(CoreError::Imap(error)) if error.contains("FETCH failed")),
+        "{retried:?}"
+    );
+    let failures = header_failures(&ctx, config.id).await;
+    assert_eq!(failures.len(), 1, "{failures:?}");
+    assert_eq!(failures[0].attempts, 2);
+    assert!(failures[0].next_retry_at.is_some_and(|at| at > now_ms()));
+    assert!(
+        !retry_one_header_failure(&ctx, &config, &mut session)
+            .await
+            .unwrap(),
+        "nothing is due until then"
+    );
+    imap::logout(session.unwrap()).await;
+    server.await.unwrap();
+}
+
+/// A FETCH reply with UID `uid`'s header and the `extra` header lines, for
+/// mail that arrived just now.
+fn arriving_header_reply(number: u32, uid: u32, extra: &str) -> String {
+    let header = format!(
+        "Message-ID: <arriving-{uid}@example.test>\r\nFrom: sender@example.test\r\nTo: reader@example.test\r\nSubject: Message {uid}\r\n{extra}\r\n"
+    );
+    let arrived = chrono::Utc::now().format("%d-%b-%Y %H:%M:%S +0000");
+    format!(
+        "* {number} FETCH (UID {uid} FLAGS () INTERNALDATE \"{arrived}\" RFC822.SIZE 200 BODY[HEADER.FIELDS (MESSAGE-ID FROM TO SUBJECT)] {{{}}}\r\n{header})\r\n",
+        header.len()
+    )
+}
+
+/// New Inbox mail a cut-short FETCH left to the ledger goes through the
+/// rules and notifies once the ledger fetches it, as it would have from the
+/// scan. The ledger asks for the headers the rules test too. It stored such
+/// mail unsorted and without a word (#995).
+#[tokio::test]
+async fn new_inbox_mail_the_ledger_fetches_again_is_sorted_and_notifies() {
+    use crate::models::{MailRule, RuleAction, RuleCondition, RuleField, RuleOp};
+    let (port, commands, server) = cutting_short_server_with("43 44 45", |command, set, tag| {
+        // A server sends only the header fields a FETCH asks for.
+        let spam = if command.contains("X-SPAM-FLAG") {
+            "X-Spam-Flag: YES\r\n"
+        } else {
+            ""
+        };
+        match set {
+            "43:45" => format!(
+                "{}{tag} NO [SERVERBUG] Internal error occurred\r\n",
+                arriving_header_reply(1, 43, "")
+            ),
+            "44" => format!("{}{tag} OK fetched\r\n", arriving_header_reply(2, 44, "")),
+            "45" => format!("{}{tag} OK fetched\r\n", arriving_header_reply(3, 45, spam)),
+            other => panic!("unexpected UID set {other}"),
+        }
+    })
+    .await;
+    let (_dir, ctx, config, folder) = deleted_mail_context(port).await;
+    let (account_id, inbox) = (config.id, folder.id);
+    let spam = ctx
+        .db
+        .write(move |conn| {
+            let spam = repo::folders::upsert(conn, account_id, "Spam", Some("/"), None)?;
+            repo::rules::save(
+                conn,
+                &MailRule {
+                    id: 0,
+                    account_id: Some(account_id),
+                    name: "Spam".into(),
+                    enabled: true,
+                    match_all: true,
+                    conditions: vec![RuleCondition {
+                        field: RuleField::Header,
+                        header: "X-Spam-Flag".into(),
+                        op: RuleOp::Is,
+                        value: "YES".into(),
+                        negate: false,
+                    }],
+                    actions: vec![RuleAction::Move { folder: spam }],
+                    stop: false,
+                },
+                0,
+            )?;
+            Ok(spam)
+        })
+        .await
+        .unwrap();
+    let folder = seen_through(&ctx, inbox, 42).await;
+    let mut session = connect(&ctx, &config).await.unwrap();
+    let (hist_tx, _hist_rx) = mpsc::channel(1);
+    // The account was followed from before UID 43 arrived.
+    let mut baseline = Some(InboxBaseline {
+        uid_validity: Some(7),
+        first_live_uid: 43,
+    });
+
+    let synced = sync_folder(
+        &ctx,
+        &config,
+        &mut session,
+        &folder,
+        NO_CHECK,
+        &hist_tx,
+        &mut baseline,
+    )
+    .await;
+    assert!(matches!(synced, Ok(false)), "{synced:?}");
+    let failures = header_failures(&ctx, account_id).await;
+    assert_eq!(
+        failures
+            .iter()
+            .map(|failure| (failure.uid, failure.notify_min_uid))
+            .collect::<Vec<_>>(),
+        [(Some(44), Some(43)), (Some(45), Some(43))]
+    );
+
+    ctx.db
+        .write(|conn| Ok(conn.execute("UPDATE sync_failures SET next_retry_at = 0", [])?))
+        .await
+        .unwrap();
+    let mut events = ctx.bus.subscribe();
+    let mut session = Some(session);
+    for _ in 0..2 {
+        assert!(
+            retry_one_header_failure(&ctx, &config, &mut session)
+                .await
+                .unwrap()
+        );
+    }
+    assert!(header_failures(&ctx, account_id).await.is_empty());
+    assert!(
+        commands
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|command| command.contains("UID FETCH 45 ") && command.contains("X-SPAM-FLAG")),
+        "{:?}",
+        commands.lock().unwrap()
+    );
+
+    // The spam the rule filed away stays silent; the other notifies, like
+    // the message the scan stored.
+    let (first, kept, filed) = ctx
+        .db
+        .read(move |conn| {
+            let row = |uid| repo::messages::by_folder_uid(conn, inbox, uid);
+            let filed = conn.query_row(
+                "SELECT id FROM messages WHERE message_id = 'arriving-45@example.test'",
+                [],
+                |row| row.get::<_, i64>(0),
+            )?;
+            Ok((row(43)?.unwrap(), row(44)?.unwrap(), filed))
+        })
+        .await
+        .unwrap();
+    let (filed_folder, filed_action) = ctx
+        .db
+        .read(move |conn| {
+            let folder = conn.query_row(
+                "SELECT folder_id FROM messages WHERE id = ?1",
+                [filed],
+                |row| row.get::<_, Option<i64>>(0),
+            )?;
+            let action = conn.query_row(
+                "SELECT kind FROM pending_actions WHERE message_id = ?1",
+                [filed],
+                |row| row.get::<_, String>(0),
+            )?;
+            Ok((folder, action))
+        })
+        .await
+        .unwrap();
+    assert_eq!((filed_folder, filed_action.as_str()), (Some(spam), "move"));
+    assert_eq!(notified_messages(&ctx).await, [first.id, kept.id]);
+    let new_mail: Vec<_> = std::iter::from_fn(|| events.try_recv().ok())
+        .filter_map(|event| match event {
+            CoreEvent::MailNew { thread_ids, .. } => Some(thread_ids),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(new_mail, [kept.thread_id.into_iter().collect::<Vec<_>>()]);
+    imap::logout(session.unwrap()).await;
+    server.await.unwrap();
+}
+
+/// A check of the account fetches the new mail its Inbox scan left to the
+/// ledger, once it is due, on the connection new mail comes on. Only the
+/// history worker fetched it, which waits for the account's turn at older
+/// mail and, as here, for an unmetered network (#1080).
+#[tokio::test]
+async fn new_inbox_mail_in_the_ledger_comes_with_the_next_check() {
+    let (port, commands, server) = cutting_short_server("43 44 45", |set, tag| match set {
+        "43:45" => format!(
+            "{}{}{tag} NO [SERVERBUG] Internal error occurred\r\n",
+            arriving_header_reply(1, 43, ""),
+            arriving_header_reply(3, 45, "")
+        ),
+        "44" => format!("{}{tag} OK fetched\r\n", arriving_header_reply(2, 44, "")),
+        other => panic!("unexpected UID set {other}"),
+    })
+    .await;
+    let (_dir, ctx, config, folder) = deleted_mail_context(port).await;
+    ctx.metered.set_probe(Arc::new(|| true));
+    ctx.metered.set_pause(true);
+    assert!(ctx.metered.downloads_wait());
+    let inbox = seen_through(&ctx, folder.id, 42).await.id;
+    let mut session = connect(&ctx, &config).await.unwrap();
+    let (hist_tx, _hist_rx) = mpsc::channel(1);
+    // The account was followed from before UID 43 arrived.
+    let mut baseline = Some(InboxBaseline {
+        uid_validity: Some(7),
+        first_live_uid: 43,
+    });
+    let mode = |cycle| CycleMode {
+        cycle,
+        foreground_only: false,
+        immediate_follow_up: false,
+        list_status: false,
+        inbox_pushed: PushedChanges::default(),
+        folders: FolderSync::default(),
+    };
+
+    let remaining = run_cycle(
+        &ctx,
+        &config,
+        &mut session,
+        &hist_tx,
+        &mut baseline,
+        &mut listed_now(),
+        mode(1),
+    )
+    .await
+    .unwrap();
+    assert!(!remaining);
+    assert_eq!(stored_uids(&ctx, inbox).await, [43, 45]);
+    // It waits its minute, as the ledger had it wait before.
+    assert!(
+        !commands
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|command| command.contains("UID FETCH 44 ")),
+        "{:?}",
+        commands.lock().unwrap()
+    );
+
+    ctx.db
+        .write(|conn| Ok(conn.execute("UPDATE sync_failures SET next_retry_at = 0", [])?))
+        .await
+        .unwrap();
+    let mut events = ctx.bus.subscribe();
+    let remaining = run_cycle(
+        &ctx,
+        &config,
+        &mut session,
+        &hist_tx,
+        &mut baseline,
+        &mut listed_now(),
+        mode(2),
+    )
+    .await
+    .unwrap();
+    assert!(!remaining);
+    assert_eq!(stored_uids(&ctx, inbox).await, [43, 44, 45]);
+    assert!(header_failures(&ctx, config.id).await.is_empty());
+    // It notifies, as it would have from the scan.
+    let arrived = ctx
+        .db
+        .read(move |conn| Ok(repo::messages::by_folder_uid(conn, inbox, 44)?.unwrap()))
+        .await
+        .unwrap();
+    assert!(notified_messages(&ctx).await.contains(&arrived.id));
+    let new_mail: Vec<_> = std::iter::from_fn(|| events.try_recv().ok())
+        .filter_map(|event| match event {
+            CoreEvent::MailNew { thread_ids, .. } => Some(thread_ids),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        new_mail,
+        [arrived.thread_id.into_iter().collect::<Vec<_>>()]
+    );
+    imap::logout(session).await;
+    server.await.unwrap();
+}
+
+/// The UIDs a UID set such as `44:45` or `44,46` names.
+fn uids_in(set: &str) -> Vec<u32> {
+    set.split(',')
+        .flat_map(|range| match range.split_once(':') {
+            Some((first, last)) => first.parse().unwrap()..=last.parse().unwrap(),
+            None => {
+                let uid = range.parse().unwrap();
+                uid..=uid
+            }
+        })
+        .collect()
+}
+
+/// Which of the ledger's fetches takes new Inbox mail again.
+#[derive(Clone, Copy)]
+enum Retry {
+    /// A check, on the connection new mail comes on (#1080).
+    Live,
+    /// The history worker.
+    History,
+}
+
+/// New Inbox mail the ledger fetches again, held by a rule on the body,
+/// gets its body on the same connection straight after, as from the scan,
+/// so the rule sorts it now rather than without the body 5 minutes later.
+async fn a_rule_on_the_body_holds_mail_the_ledger_fetches_again(retry: Retry) {
+    use crate::models::{MailRule, RuleAction, RuleCondition, RuleField, RuleOp};
+    let text = |uid| {
+        if uid == 44 {
+            "Unsubscribe here"
+        } else {
+            "Hello"
+        }
+    };
+    let (port, commands, server) = cutting_short_server_with("", move |command, set, tag| {
+        let mut reply = String::new();
+        for uid in uids_in(set) {
+            reply.push_str(&if command.contains("BODYSTRUCTURE") {
+                format!(
+                    "* {uid} FETCH (UID {uid} BODYSTRUCTURE (\"TEXT\" \"PLAIN\" (\"CHARSET\" \"UTF-8\") NIL NIL \"7BIT\" {} 1))\r\n",
+                    text(uid).len()
+                )
+            } else if command.contains("BODY.PEEK[TEXT]") {
+                // A message of one part comes whole, with its content headers.
+                let header = "Content-Type: text/plain; charset=utf-8\r\n\r\n";
+                format!(
+                    "* {uid} FETCH (UID {uid} BODY[HEADER.FIELDS (CONTENT-TYPE CONTENT-TRANSFER-ENCODING)] {{{}}}\r\n{header} BODY[TEXT] {{{}}}\r\n{})\r\n",
+                    header.len(),
+                    text(uid).len(),
+                    text(uid)
+                )
+            } else {
+                assert!(command.contains("HEADER.FIELDS (MESSAGE-ID"), "{command:?}");
+                arriving_header_reply(uid, uid, "")
+            });
+        }
+        format!("{reply}{tag} OK fetched\r\n")
+    })
+    .await;
+    let (_dir, ctx, config, folder) = deleted_mail_context(port).await;
+    let (account_id, inbox) = (config.id, folder.id);
+    let news = ctx
+        .db
+        .write(move |conn| {
+            let news = repo::folders::upsert(conn, account_id, "News", Some("/"), None)?;
+            repo::rules::save(
+                conn,
+                &MailRule {
+                    id: 0,
+                    account_id: Some(account_id),
+                    name: "Lists".into(),
+                    enabled: true,
+                    match_all: true,
+                    conditions: vec![RuleCondition {
+                        field: RuleField::Body,
+                        header: String::new(),
+                        op: RuleOp::Contains,
+                        value: "unsubscribe".into(),
+                        negate: false,
+                    }],
+                    actions: vec![RuleAction::Move { folder: news }],
+                    stop: false,
+                },
+                0,
+            )?;
+            // The scan synced the Inbox and left both, which arrived while
+            // the account was followed.
+            repo::folders::set_uid_state(conn, inbox, Some(7), Some(46), None)?;
+            for uid in [44, 45] {
+                repo::sync_failures::record_header(conn, inbox, uid, Some(0), "NO", Some(43))?;
+            }
+            Ok(news)
+        })
+        .await
+        .unwrap();
+    let folder = seen_through(&ctx, inbox, 45).await;
+    let mut session = connect(&ctx, &config).await.unwrap();
+
+    match retry {
+        Retry::Live => {
+            assert!(
+                !retry_new_mail(&ctx, &config, &mut session, &folder)
+                    .await
+                    .unwrap()
+            );
+        }
+        Retry::History => {
+            let mut retried = Some(session);
+            for _ in 0..2 {
+                assert!(
+                    retry_one_header_failure(&ctx, &config, &mut retried)
+                        .await
+                        .unwrap()
+                );
+            }
+            session = retried.unwrap();
+        }
+    }
+    assert!(header_failures(&ctx, account_id).await.is_empty());
+    assert!(
+        commands
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|command| command.contains("BODY.PEEK[TEXT]")),
+        "{:?}",
+        commands.lock().unwrap()
+    );
+    // The one that asks to unsubscribe moved without a word; the other
+    // notifies.
+    let (moved, kept) = ctx
+        .db
+        .read(move |conn| {
+            let id = |uid: i64| -> rusqlite::Result<i64> {
+                conn.query_row(
+                    "SELECT id FROM messages WHERE message_id = ?1",
+                    [format!("arriving-{uid}@example.test")],
+                    |row| row.get(0),
+                )
+            };
+            let (moved, kept) = (id(44)?, id(45)?);
+            let folder_of = |id| -> rusqlite::Result<Option<i64>> {
+                conn.query_row(
+                    "SELECT folder_id FROM messages WHERE id = ?1",
+                    [id],
+                    |row| row.get(0),
+                )
+            };
+            assert_eq!(folder_of(moved)?, Some(news));
+            assert_eq!(folder_of(kept)?, Some(inbox));
+            assert!(repo::messages::rules_waiting_in(conn, inbox)?.is_empty());
+            Ok((moved, kept))
+        })
+        .await
+        .unwrap();
+    let notified = notified_messages(&ctx).await;
+    assert_eq!(notified, [kept], "{moved} moved without a word");
+    imap::logout(session).await;
+    server.await.unwrap();
+}
+
+#[tokio::test]
+async fn a_rule_on_the_body_holds_mail_a_check_fetches_again_until_its_body_comes() {
+    a_rule_on_the_body_holds_mail_the_ledger_fetches_again(Retry::Live).await;
+}
+
+#[tokio::test]
+async fn a_rule_on_the_body_holds_mail_the_history_worker_fetches_again_until_its_body_comes() {
+    a_rule_on_the_body_holds_mail_the_ledger_fetches_again(Retry::History).await;
+}
+
+/// A check fetches 20 of the ledger's new mail again, each alone, and says
+/// more is due so the rest comes straight after. One the server turns down
+/// waits its 5 minutes while the rest come. Mail that failed 3 times, older
+/// mail, and mail that isn't due yet are the history worker's (#1080).
+#[tokio::test]
+async fn a_check_fetches_the_ledgers_new_mail_twenty_at_a_time() {
+    let (port, commands, server) = cutting_short_server("", |set, tag| match set {
+        "101" => format!("{tag} NO [SERVERBUG] Internal error occurred\r\n"),
+        set => {
+            let uid: u32 = set.parse().unwrap();
+            assert!((102..=121).contains(&uid), "UID {uid} isn't the check's");
+            format!("{}{tag} OK fetched\r\n", arriving_header_reply(1, uid, ""))
+        }
+    })
+    .await;
+    let (_dir, ctx, config, folder) = deleted_mail_context(port).await;
+    let inbox = folder.id;
+    ctx.db
+        .write(move |conn| {
+            for uid in 101..=121 {
+                repo::sync_failures::record_header_at(
+                    conn,
+                    inbox,
+                    uid,
+                    Some(0),
+                    "NO",
+                    Some(100),
+                    uid,
+                )?;
+            }
+            // It failed 3 times already.
+            for now in [1, 2, 3] {
+                repo::sync_failures::record_header_at(
+                    conn,
+                    inbox,
+                    90,
+                    Some(0),
+                    "NO",
+                    Some(80),
+                    now,
+                )?;
+            }
+            // Older mail, and mail not due for a while.
+            repo::sync_failures::record_header_at(conn, inbox, 30, Some(0), "NO", None, 1)?;
+            repo::sync_failures::record_header_at(
+                conn,
+                inbox,
+                122,
+                Some(i64::MAX),
+                "NO",
+                Some(100),
+                1,
+            )?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    let folder = seen_through(&ctx, inbox, 122).await;
+    let mut session = connect(&ctx, &config).await.unwrap();
+
+    assert!(
+        retry_new_mail(&ctx, &config, &mut session, &folder)
+            .await
+            .unwrap(),
+        "one is left for the follow-up"
+    );
+    assert_eq!(
+        stored_uids(&ctx, inbox).await,
+        (102..=120).collect::<Vec<i64>>()
+    );
+    assert!(
+        !retry_new_mail(&ctx, &config, &mut session, &folder)
+            .await
+            .unwrap()
+    );
+    assert_eq!(
+        stored_uids(&ctx, inbox).await,
+        (102..=121).collect::<Vec<i64>>()
+    );
+    let fetched = commands.lock().unwrap().len();
+    assert!(
+        !retry_new_mail(&ctx, &config, &mut session, &folder)
+            .await
+            .unwrap()
+    );
+    assert_eq!(commands.lock().unwrap().len(), fetched, "nothing is due");
+
+    let failures = header_failures(&ctx, config.id).await;
+    assert_eq!(
+        failures
+            .iter()
+            .map(|failure| (failure.uid, failure.attempts))
+            .collect::<Vec<_>>(),
+        [(Some(30), 1), (Some(90), 3), (Some(101), 2), (Some(122), 1)]
+    );
+    let refused = &failures[2];
+    assert!(refused.next_retry_at.is_some_and(|at| at > now_ms()));
+    assert_eq!(refused.notify_min_uid, Some(100));
+    imap::logout(session).await;
+    server.await.unwrap();
+}
+
+/// The ledger takes only the message it asked for from a FETCH. Another's
+/// change the server sends along is neither stored nor kept to fetch again,
+/// and a FETCH with only that in it means the message is gone (#1080).
+#[tokio::test]
+async fn the_ledger_takes_only_the_message_it_asked_for() {
+    let stray = "* 7 FETCH (UID 99 FLAGS (\\Seen))\r\n";
+    let (port, _commands, server) = cutting_short_server("", move |set, tag| match set {
+        "44" => format!(
+            "{stray}{}{tag} OK fetched\r\n",
+            arriving_header_reply(2, 44, "")
+        ),
+        "45" => format!("{stray}{tag} OK fetched\r\n"),
+        other => panic!("unexpected UID set {other}"),
+    })
+    .await;
+    let (_dir, ctx, config, folder) = deleted_mail_context(port).await;
+    let inbox = folder.id;
+    ctx.db
+        .write(move |conn| {
+            for uid in [44, 45] {
+                repo::sync_failures::record_header(conn, inbox, uid, Some(0), "NO", Some(43))?;
+            }
+            Ok(())
+        })
+        .await
+        .unwrap();
+    let folder = seen_through(&ctx, inbox, 45).await;
+    let mut session = connect(&ctx, &config).await.unwrap();
+
+    assert!(
+        !retry_new_mail(&ctx, &config, &mut session, &folder)
+            .await
+            .unwrap()
+    );
+    assert_eq!(stored_uids(&ctx, inbox).await, [44]);
+    assert!(header_failures(&ctx, config.id).await.is_empty());
+    imap::logout(session).await;
+    server.await.unwrap();
+}
+
+/// A header from the Inbox's scan that fails to parse waits in the ledger
+/// with the scan's first live UID, and one from older mail without, so the
+/// retry sorts and notifies only new mail (#995).
+#[tokio::test]
+async fn a_header_that_fails_to_parse_keeps_the_scans_notify_point() {
+    let (_dir, ctx, config, folder) = deleted_mail_context(1).await;
+    let unreadable = |uid| FetchedHeader {
+        header_bytes: Vec::new(),
+        ..deletion_header(uid, false)
+    };
+    for (uid, notify_min_uid) in [(50, Some(43)), (30, None)] {
+        store_headers(
+            &ctx,
+            &config,
+            &folder,
+            vec![unreadable(uid)],
+            notify_min_uid,
+            NewHeaders::Insert,
+        )
+        .await
+        .unwrap();
+    }
+    let failures = header_failures(&ctx, config.id).await;
+    assert_eq!(
+        failures
+            .iter()
+            .map(|failure| (failure.uid, failure.notify_min_uid))
+            .collect::<Vec<_>>(),
+        [(Some(30), None), (Some(50), Some(43))]
+    );
+}
+
+/// Older mail is fetched by the UIDs a search lists in each range, so a
+/// FETCH the server cuts short leaves the ledger exactly the messages it
+/// left out, rather than every number of the range, and history goes on
+/// below them (#968).
+#[tokio::test]
+async fn history_goes_on_past_a_header_fetch_the_server_turns_down() {
+    let (port, commands, server) = cutting_short_server("7 9 11", |set, tag| match set {
+        "7,9,11" => format!(
+            "{}{tag} NO [SERVERBUG] Internal error occurred\r\n",
+            header_reply(1, 7)
+        ),
+        other => panic!("unexpected UID set {other}"),
+    })
+    .await;
+    let (_dir, ctx, config, folder) = deleted_mail_context(port).await;
+    let folder_id = folder.id;
+    let folder = ctx
+        .db
+        .write(move |conn| {
+            repo::folders::set_backfill(conn, folder_id, Some(501), false)?;
+            Ok(repo::folders::get(conn, folder_id)?.unwrap())
+        })
+        .await
+        .unwrap();
+    let mut session = connect(&ctx, &config).await.unwrap();
+    imap::select(&mut session, "INBOX").await.unwrap();
+
+    extend_history(&ctx, &config, &mut session, &folder)
+        .await
+        .unwrap();
+    assert!(
+        commands
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|command| command.contains("UID SEARCH UID 1:500 UNDELETED")),
+        "{:?}",
+        commands.lock().unwrap()
+    );
+    assert_eq!(stored_uids(&ctx, folder_id).await, [7]);
+    let failures = header_failures(&ctx, config.id).await;
+    // Older mail neither notifies nor goes through the rules when the ledger
+    // fetches it again (#995).
+    assert_eq!(
+        failures
+            .iter()
+            .map(|failure| (failure.uid, failure.notify_min_uid))
+            .collect::<Vec<_>>(),
+        [(Some(9), None), (Some(11), None)]
+    );
+    let folder = ctx
+        .db
+        .read(move |conn| Ok(repo::folders::get(conn, folder_id)?.unwrap()))
+        .await
+        .unwrap();
+    assert_eq!(folder.backfill_cursor, Some(1));
+    assert!(folder.backfill_done);
+    imap::logout(session).await;
+    server.await.unwrap();
+}
+
+/// A bounded history download leaves the messages the ledger retries to it,
+/// rather than asking for them in every chunk, which kept a chunk the
+/// server wouldn't send from ever finishing (#968).
+#[tokio::test]
+async fn bounded_history_leaves_ledger_messages_to_the_ledger() {
+    let (port, commands, server) = cutting_short_server("7 9 11", |set, tag| match set {
+        "7,11" => format!(
+            "{}{}{tag} OK fetched\r\n",
+            header_reply(1, 7),
+            header_reply(3, 11)
+        ),
+        other => panic!("unexpected UID set {other}"),
+    })
+    .await;
+    let (_dir, ctx, config, folder) = deleted_mail_context(port).await;
+    let folder_id = folder.id;
+    let folder = ctx
+        .db
+        .write(move |conn| {
+            repo::folders::set_backfill(conn, folder_id, None, false)?;
+            repo::sync_failures::record_header(conn, folder_id, 9, None, "parse", None)?;
+            Ok(repo::folders::get(conn, folder_id)?.unwrap())
+        })
+        .await
+        .unwrap();
+    let mut session = connect(&ctx, &config).await.unwrap();
+    imap::select(&mut session, "INBOX").await.unwrap();
+
+    bounded_history_backfill(&ctx, &config, &mut session, &folder, MailHistory::OneMonth)
+        .await
+        .unwrap();
+    assert_eq!(stored_uids(&ctx, folder_id).await, [7, 11]);
+    let fetched: Vec<String> = commands
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|command| command.split_whitespace().nth(2) == Some("FETCH"))
+        .filter_map(|command| command.split_whitespace().nth(3).map(str::to_owned))
+        .collect();
+    assert_eq!(fetched, ["7,11"]);
+    let folder = ctx
+        .db
+        .read(move |conn| Ok(repo::folders::get(conn, folder_id)?.unwrap()))
+        .await
+        .unwrap();
+    assert!(folder.backfill_done);
+    imap::logout(session).await;
+    server.await.unwrap();
+}
+
 /// A message of the account that waits to be matched with its copy on the
 /// server, as a server change or a recreated mailbox leaves it.
 fn seed_waiting(
@@ -1821,6 +2989,7 @@ fn seed_unread(
             to: Vec::new(),
             cc: Vec::new(),
             bcc: Vec::new(),
+            reply_to: Vec::new(),
             date: 1,
             internal_date: None,
             is_read: false,
@@ -1860,7 +3029,7 @@ fn serve(
         let mut stream = BufReader::new(tls_acceptor().accept(tcp).await.unwrap());
         stream.write_all(b"* OK fixture ready\r\n").await.unwrap();
         loop {
-            let command = read_line(&mut stream).await;
+            let command = read_command(&mut stream).await;
             if command.is_empty() {
                 break;
             }
@@ -2022,6 +3191,11 @@ async fn a_folder_the_server_no_longer_has_does_not_stop_the_cycle() {
                 listed.iter().any(|(_, path)| path == "Renamed"),
                 "{listed:?}"
             );
+            // Gone, not refused: nothing to show on a folder that went.
+            assert_eq!(
+                repo::folders::sync_refusals(conn, Some(account_id))?,
+                HashMap::new()
+            );
             Ok(())
         })
         .await
@@ -2113,16 +3287,153 @@ async fn a_refused_folder_the_server_still_lists_is_not_listed_again() {
         .filter(|command| command.contains(" LIST "))
         .count();
     assert_eq!(lists, 1, "{commands:?}");
-    let locked_listed = ctx
+    let (locked_listed, refusals) = ctx
         .db
         .read(move |conn| {
-            Ok(repo::folders::list(conn, Some(account_id))?
-                .iter()
-                .any(|folder| folder.id == locked_id))
+            Ok((
+                repo::folders::list(conn, Some(account_id))?
+                    .iter()
+                    .any(|folder| folder.id == locked_id),
+                repo::folders::sync_refusals(conn, Some(account_id))?,
+            ))
         })
         .await
         .unwrap();
     assert!(locked_listed);
+    // The folder shows what the server said (#979).
+    assert_eq!(
+        refusals,
+        HashMap::from([(locked_id, "NO [NOPERM] Permission denied".to_owned())])
+    );
+}
+
+/// The reply a folder shows of the server's refusal goes once a sync of it
+/// goes through, here as the user opens it (#979). The app hears of both.
+#[tokio::test]
+async fn a_refused_folder_shows_the_reply_until_a_sync_goes_through() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let commands = Arc::new(Mutex::new(Vec::<String>::new()));
+    let mut refusing = true;
+    let server = serve(listener, commands.clone(), move |command, fields| {
+        let tag = fields[0];
+        match fields[1] {
+            "LOGIN" => format!("{tag} OK logged in\r\n"),
+            "CAPABILITY" => format!("* CAPABILITY IMAP4rev1 IDLE\r\n{tag} OK capability\r\n"),
+            "STATUS" | "SELECT" if refusing && command.contains("\"Locked\"") => {
+                refusing = fields[1] == "STATUS";
+                format!("{tag} NO [NOPERM] Permission denied\r\n")
+            }
+            "STATUS" if command.contains("\"Locked\"") => format!(
+                "* STATUS Locked (MESSAGES 20 UIDNEXT 21 UNSEEN 0 UIDVALIDITY 7)\r\n\
+                 {tag} OK status\r\n"
+            ),
+            "STATUS" => format!(
+                "* STATUS INBOX (MESSAGES 3 UIDNEXT 10 UNSEEN 0 UIDVALIDITY 7)\r\n\
+                 {tag} OK status\r\n"
+            ),
+            "SELECT" if command.contains("\"Locked\"") => format!(
+                "* 20 EXISTS\r\n* OK [UIDVALIDITY 7] valid\r\n\
+                 * OK [UIDNEXT 21] next\r\n{tag} OK [READ-WRITE] selected\r\n"
+            ),
+            "SELECT" => format!(
+                "* 3 EXISTS\r\n* OK [UIDVALIDITY 7] valid\r\n\
+                 * OK [UIDNEXT 10] next\r\n{tag} OK [READ-WRITE] selected\r\n"
+            ),
+            "UID" if fields[2] == "FETCH" => format!("{tag} OK fetched\r\n"),
+            "UID" if fields[2] == "SEARCH" => format!("* SEARCH\r\n{tag} OK searched\r\n"),
+            "LIST" => format!(
+                "* LIST (\\HasNoChildren) \"/\" INBOX\r\n\
+                 * LIST (\\HasNoChildren) \"/\" Locked\r\n\
+                 {tag} OK list completed\r\n"
+            ),
+            other => panic!("unexpected command {other}: {command:?}"),
+        }
+    });
+
+    let (_dir, ctx, config, inbox) = deleted_mail_context(port).await;
+    let account_id = config.id;
+    let inbox_id = inbox.id;
+    let locked_id = ctx
+        .db
+        .write(move |conn| {
+            repo::folders::set_uid_state(conn, inbox_id, Some(7), Some(10), None)?;
+            repo::folders::set_last_seen_uid(conn, inbox_id, 9)?;
+            synced_folder(conn, account_id, "Locked", 21, 20, 0)
+        })
+        .await
+        .unwrap();
+    let mut events = ctx.bus.subscribe();
+    let mut told = move || {
+        std::iter::from_fn(|| events.try_recv().ok())
+            .filter(|event| {
+                matches!(event, CoreEvent::FolderRefusalsChanged { account_id: id } if *id == account_id)
+            })
+            .count()
+    };
+    let refusals = || {
+        ctx.db
+            .read(move |conn| repo::folders::sync_refusals(conn, Some(account_id)))
+    };
+
+    let mut session = connect(&ctx, &config).await.unwrap();
+    let offered = imap::capabilities(&mut session).await.unwrap();
+    let (hist_tx, _hist_rx) = mpsc::channel(1);
+    let mut listing = listed_now();
+    let refused = run_cycle(
+        &ctx,
+        &config,
+        &mut session,
+        &hist_tx,
+        &mut None,
+        &mut listing,
+        CycleMode {
+            cycle: 1,
+            foreground_only: false,
+            immediate_follow_up: false,
+            list_status: offered.list_status,
+            inbox_pushed: PushedChanges::default(),
+            folders: FolderSync::default(),
+        },
+    )
+    .await;
+    assert!(matches!(refused, Ok(false)), "{refused:?}");
+    assert_eq!(
+        refusals().await.unwrap(),
+        HashMap::from([(locked_id, "NO [NOPERM] Permission denied".to_owned())])
+    );
+    assert_eq!(told(), 1);
+
+    let opened = run_cycle(
+        &ctx,
+        &config,
+        &mut session,
+        &hist_tx,
+        &mut None,
+        &mut listing,
+        CycleMode {
+            cycle: 2,
+            foreground_only: false,
+            immediate_follow_up: false,
+            list_status: offered.list_status,
+            inbox_pushed: PushedChanges::default(),
+            folders: FolderSync {
+                checks: HashSet::from([locked_id]),
+                ..FolderSync::default()
+            },
+        },
+    )
+    .await;
+    assert!(matches!(opened, Ok(false)), "{opened:?}");
+    imap::logout(session).await;
+    server.await.unwrap();
+    assert_eq!(refusals().await.unwrap(), HashMap::new());
+    assert_eq!(told(), 1);
+    let commands = commands.lock().unwrap().clone();
+    assert_eq!(
+        selected_folders(&commands),
+        ["INBOX", "Locked", "INBOX", "Locked"]
+    );
 }
 
 #[test]
@@ -2292,6 +3603,134 @@ async fn history_backfill_goes_on_past_a_refused_folder() {
         .filter(|command| command.contains(" LOGIN "))
         .count();
     assert_eq!(sign_ins, 1, "{commands:?}");
+}
+
+/// Text outside ASCII goes to the server as a literal, as quoted strings
+/// hold ASCII only (RFC 3501 section 4.3, #768). A server without LITERAL+
+/// asks for each literal, and one with it takes them without asking. Only a
+/// search with a literal asks the server what it takes.
+#[tokio::test]
+async fn a_server_search_sends_text_outside_ascii_as_literals() {
+    for (offered, sent) in [
+        (
+            "IMAP4rev1 IDLE",
+            "UID SEARCH CHARSET UTF-8 (TEXT {6}\r\n仕事 FROM \"ana\")\r\n",
+        ),
+        (
+            "IMAP4rev1 IDLE LITERAL+",
+            "UID SEARCH CHARSET UTF-8 (TEXT {6+}\r\n仕事 FROM \"ana\")\r\n",
+        ),
+    ] {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let commands = Arc::new(Mutex::new(Vec::<String>::new()));
+        let server = serve(listener, commands.clone(), move |command, fields| {
+            let tag = fields[0];
+            match fields[1] {
+                "LOGIN" => format!("{tag} OK logged in\r\n"),
+                "CAPABILITY" => format!("* CAPABILITY {offered}\r\n{tag} OK capability\r\n"),
+                "SELECT" => format!(
+                    "* 1 EXISTS\r\n* OK [UIDVALIDITY 7] valid\r\n{tag} OK [READ-WRITE] selected\r\n"
+                ),
+                "UID" if fields[2] == "SEARCH" => format!("* SEARCH\r\n{tag} OK searched\r\n"),
+                other => panic!("unexpected command {other}: {command:?}"),
+            }
+        });
+        let (_dir, ctx, config, _) = deleted_mail_context(port).await;
+        let mut session = connect(&ctx, &config).await.unwrap();
+        let asked = |commands: &[String]| {
+            commands
+                .iter()
+                .filter(|command| command.split_whitespace().nth(1) == Some("CAPABILITY"))
+                .count()
+        };
+        let before = asked(&commands.lock().unwrap());
+        for query in ["仕事 from:ana", "invoice"] {
+            let tree = crate::search::parse(query).tree.unwrap();
+            let hits = search_server(
+                &ctx,
+                &config,
+                &mut session,
+                &tree,
+                &ServerSearchCursor::default(),
+                3,
+            )
+            .await
+            .unwrap();
+            assert!(hits.message_ids.is_empty());
+        }
+        imap::logout(session).await;
+        server.await.unwrap();
+
+        let commands = commands.lock().unwrap().clone();
+        let searches = commands
+            .iter()
+            .filter_map(|command| command.split_once(' '))
+            .filter(|(_, command)| command.starts_with("UID SEARCH"))
+            .map(|(_, command)| command)
+            .collect::<Vec<_>>();
+        assert_eq!(searches, [sent, "UID SEARCH TEXT \"invoice\"\r\n"]);
+        assert_eq!(asked(&commands), before + 1, "{commands:?}");
+    }
+}
+
+/// A server that can't search in UTF-8 says so with BADCHARSET (RFC 3501
+/// section 6.4.4). The account's search stops there with the server's
+/// reply. Searching again without the charset, or for the text cut down to
+/// ASCII, would find mail the query doesn't match.
+#[tokio::test]
+async fn a_server_search_stops_where_the_server_cant_search_in_utf8() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let commands = Arc::new(Mutex::new(Vec::<String>::new()));
+    let server = serve(listener, commands.clone(), move |command, fields| {
+        let tag = fields[0];
+        match fields[1] {
+            "LOGIN" => format!("{tag} OK logged in\r\n"),
+            "CAPABILITY" => format!("* CAPABILITY IMAP4rev1 LITERAL+\r\n{tag} OK capability\r\n"),
+            "SELECT" => format!(
+                "* 1 EXISTS\r\n* OK [UIDVALIDITY 7] valid\r\n{tag} OK [READ-WRITE] selected\r\n"
+            ),
+            "UID" if fields[2] == "SEARCH" => {
+                format!("{tag} NO [BADCHARSET (US-ASCII)] Unknown charset\r\n")
+            }
+            other => panic!("unexpected command {other}: {command:?}"),
+        }
+    });
+    let (_dir, ctx, config, _) = deleted_mail_context(port).await;
+    let account_id = config.id;
+    ctx.db
+        .write(move |conn| {
+            repo::folders::upsert(conn, account_id, "Archive", Some("/"), Some(roles::ARCHIVE))?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    let mut session = connect(&ctx, &config).await.unwrap();
+    let tree = crate::search::parse("仕事").tree.unwrap();
+    let error = search_server(
+        &ctx,
+        &config,
+        &mut session,
+        &tree,
+        &ServerSearchCursor::default(),
+        3,
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        matches!(&error, CoreError::ImapRefused(reply) if reply.contains("[BADCHARSET]")),
+        "{error:?}"
+    );
+    imap::logout(session).await;
+    server.await.unwrap();
+
+    let commands = commands.lock().unwrap().clone();
+    let searches = commands
+        .iter()
+        .filter(|command| command.split_whitespace().nth(2) == Some("SEARCH"))
+        .count();
+    assert_eq!(searches, 1, "{commands:?}");
 }
 
 /// A server search brings a page of mail not kept here at a time, newest

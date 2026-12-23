@@ -1,0 +1,88 @@
+name: macOS signing
+
+on:
+  # Checks the Developer ID signing scripts with a throwaway identity when a
+  # pull request changes them. It builds no Rust, so it takes a few minutes
+  # of one macOS machine. native-platforms.yml runs the same check on the
+  # real app whenever it packages macOS. Started by hand on main, it also
+  # tries the real certificate and notary key on a tiny test app.
+  pull_request:
+    paths:
+      - ".github/workflows/macos-signing.yml"
+      - "platform/macos/developer-id-g2-ca.pem"
+      - "platform/macos/flectar-mail.entitlements"
+      - "platform/ios/apple-wwdr-intermediates.pem"
+      - "scripts/apple_signing_setup.py"
+      - "scripts/check-ios-export-options.sh"
+      - "scripts/configure-app-store-signing.py"
+      - "scripts/configure-macos-signing.py"
+      - "scripts/ios-app-store.py"
+      - "scripts/macos-disk-image.sh"
+      - "scripts/macos-signing-keychain.sh"
+      - "scripts/macos-signing-test-app.sh"
+      - "scripts/sign-macos-app.sh"
+      - "scripts/sign-macos-release.sh"
+      - "scripts/test-macos-signing.sh"
+      - "scripts/upload-ios-app-store.sh"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: macos-signing-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  throwaway-identity:
+    name: Sign a test app with a throwaway identity
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - name: Import, sign nested code first, verify and remove the keychain
+        run: bash scripts/test-macos-signing.sh
+
+  app-store-export-options:
+    name: App Store export options against xcodebuild
+    # The macOS image and Xcode the ios-app-store job uses.
+    runs-on: macos-26
+    timeout-minutes: 15
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - name: Check the options with xcodebuild -help
+        run: bash scripts/check-ios-export-options.sh
+
+  real-identity:
+    name: Sign and notarize a test app with the Developer ID
+    # Started by hand on the default branch only, as the environment demands
+    # too. The first thing to run after the setup or a new certificate
+    # (docs/macos-signing.md). It uploads and publishes nothing.
+    if: >-
+      github.event_name == 'workflow_dispatch' &&
+      github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    # A GitHub-hosted runner only, as for macos-release in native-platforms.yml:
+    # a self-hosted machine would keep what a signing job leaves behind. Signing
+    # and notarizing are the same on both kinds of Mac, and GitHub has an Intel
+    # one free sooner. A job that gets no machine needs a new approval.
+    runs-on: macos-15-intel
+    # Holds the certificate and the notary key, and waits for an approval.
+    environment: macos-release
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - name: Build the test app
+        run: bash scripts/macos-signing-test-app.sh "$RUNNER_TEMP/test-app.zip"
+      - name: Sign with the Developer ID, notarize, staple and ask Gatekeeper
+        env:
+          FLECTAR_MACOS_CERTIFICATE_BASE64: ${{ secrets.FLECTAR_MACOS_CERTIFICATE_BASE64 }}
+          FLECTAR_MACOS_CERTIFICATE_PASSWORD: ${{ secrets.FLECTAR_MACOS_CERTIFICATE_PASSWORD }}
+          FLECTAR_MACOS_NOTARY_KEY_ID: ${{ secrets.FLECTAR_MACOS_NOTARY_KEY_ID }}
+          FLECTAR_MACOS_NOTARY_ISSUER_ID: ${{ secrets.FLECTAR_MACOS_NOTARY_ISSUER_ID }}
+          FLECTAR_MACOS_NOTARY_KEY_BASE64: ${{ secrets.FLECTAR_MACOS_NOTARY_KEY_BASE64 }}
+          FLECTAR_MACOS_TEAM_ID: ${{ vars.FLECTAR_MACOS_TEAM_ID }}
+        run: bash scripts/sign-macos-release.sh "$RUNNER_TEMP/test-app.zip" "$RUNNER_TEMP/signed" x64

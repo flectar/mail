@@ -37,6 +37,9 @@ blitz-paint = { path = "../../crates/blitz-paint" }
 # through the clipboard's data device, as patches/slint-winit/README.md and
 # patches/smithay-clipboard/README.md explain.
 i-slint-backend-winit = { path = "../../crates/i-slint-backend-winit" }
+# winit 0.30 on macOS keeps the accent menu of a held key closed; see
+# patches/winit/README.md.
+winit = { path = "../../crates/winit" }
 smithay-clipboard = { path = "../../crates/smithay-clipboard" }
 # Slint 1.19's software renderer cuts the edges of scaled pictures; see
 # patches/slint-renderer-software/README.md.
@@ -44,6 +47,11 @@ i-slint-renderer-software = { path = "../../crates/i-slint-renderer-software" }
 # Slint 1.19 stops a fling when the system asks for less motion, so lists
 # stop dead where the finger lifts; see patches/slint-core/README.md.
 i-slint-core = { path = "../../crates/i-slint-core" }
+# The code Slint 1.19 generates carries 1.8 MiB of pointers that each start
+# relocates into private memory; see patches/slint-compiler/README.md.
+i-slint-compiler = { path = "../../crates/i-slint-compiler" }
+slint = { path = "../../crates/slint" }
+vtable = { path = "../../crates/vtable" }
 # Fontique 0.12 slants italics from a font's `slnt` axis the wrong way, so
 # variable fonts without an italic face, such as the bundled Google Sans Flex,
 # stay upright; see patches/fontique/README.md.

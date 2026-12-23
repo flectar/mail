@@ -37,6 +37,14 @@ OutputDir=..\..\target
 OutputBaseFilename=flectar-mail-windows-{#Arch}-setup
 Compression=lzma2
 SolidCompression=yes
+; The library of the Windows-style look is the app built again, and most of
+; its bytes are the program's. The compressor finds them only while the
+; program's start is still in its dictionary, so the dictionary is larger
+; than either file. The Windows job checks that it still is. Setup then
+; takes this much memory while it installs, and the compiler, a 32-bit
+; program, compresses in a process of its own to have the memory.
+LZMADictionarySize=262144
+LZMAUseSeparateProcess=yes
 WizardStyle=modern
 CloseApplications=yes
 ; Tell Windows about the mail link handler below on install and uninstall.
@@ -71,6 +79,14 @@ Root: HKA; Subkey: "Software\Classes\FlectarMail.Url.mailto"; ValueType: string;
 ; Both are in src/notifications/windows.rs.
 Root: HKA; Subkey: "Software\Classes\CLSID\{{ED445996-CA23-4190-9817-4AABA2693036}"; Flags: uninsdeletekey
 Root: HKA; Subkey: "Software\Classes\CLSID\{{ED445996-CA23-4190-9817-4AABA2693036}\LocalServer32"; ValueType: string; ValueName: ""; ValueData: """{app}\flectar-mail.exe"" --toast-activated"
+; The app registers its app id for notifications itself, at every start, with
+; a picture of the chosen icon. Setup only removes both with the app. The
+; picture's folder also holds the app's cache and a portable copy's picture, so
+; the rest of it stays.
+Root: HKCU; Subkey: "Software\Classes\AppUserModelId\Flectar.FlectarMail"; Flags: dontcreatekey uninsdeletekey
+
+[UninstallDelete]
+Type: files; Name: "{localappdata}\flectar-mail\notification-icon-Flectar.FlectarMail.png"
 
 [Icons]
 Name: "{userprograms}\Flectar Mail"; Filename: "{app}\flectar-mail.exe"; AppUserModelID: "Flectar.FlectarMail"; AppUserModelToastActivatorCLSID: "ED445996-CA23-4190-9817-4AABA2693036"

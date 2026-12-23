@@ -7,11 +7,38 @@ use std::path::{Path, PathBuf};
 type Result<T> = std::result::Result<T, String>;
 pub enum Output {
     Operations(Vec<super::store::Operation>),
-    Status(String),
+    Status(Status),
     Preview(Preview),
 }
+/// What a finished action says. The host words it in the UI language.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Status {
+    /// Nothing, which clears what was said before.
+    Quiet,
+    /// How many mail attachments are listed.
+    Attachments(usize),
+    /// How many items a WebDAV folder lists. Its search covers that folder
+    /// alone.
+    FolderItems(usize),
+    /// How many items are listed.
+    Items(usize),
+    /// A change made offline waits as this operation, in Transfers.
+    Queued(i64),
+    /// How many cached text attachments search now covers.
+    Indexed(usize),
+    /// A file kept offline may leave the cache again.
+    OfflineCopyReleased,
+    AvailableOffline,
+    Downloaded,
+    FolderCreated,
+    Uploaded,
+    /// A file was copied to another storage space.
+    CopiedToSpace,
+    Updated,
+}
 pub enum Preview {
-    Text(String),
+    /// What the host writes out in its own language.
+    Described(Description),
     /// A file's bytes, its declared media type and its name. The host decides
     /// from the type and name, never from the bytes alone, how to show it.
     Data {
@@ -19,6 +46,30 @@ pub enum Preview {
         media: String,
         name: String,
     },
+}
+/// A preview the host writes out in its own language.
+pub enum Description {
+    /// What the storage says about a file or an attachment, and a WebDAV
+    /// file's own properties as its server described them.
+    Details {
+        entry: Box<Entry>,
+        properties: Option<String>,
+    },
+    /// Changes to who may use which files, as the server reported them.
+    Notifications(Vec<SharingChange>),
+    /// The file is too large to preview.
+    TooLarge,
+}
+/// A change to who may use a file.
+pub struct SharingChange {
+    /// The file's name, where the server gives it.
+    pub name: Option<String>,
+    /// Who changed it.
+    pub changed_by: String,
+    /// When, as the server wrote it.
+    pub created: String,
+    /// Access was taken away rather than changed.
+    pub access_removed: bool,
 }
 #[derive(Clone)]
 pub enum Entry {
@@ -183,6 +234,10 @@ impl FilesService {
                     | "attachment-source"
             ))
             || (matches!(action, "account" | "account-id") && b == "attachments");
+        // The Files view loads and polls by itself.
+        if !metadata_only && !matches!(action, "load" | "poll") {
+            core.credentials.ask_again();
+        }
         let _files_guard = if metadata_only {
             None
         } else {
@@ -453,9 +508,7 @@ impl FilesService {
                     .map_err(|e| e.to_string())?;
             }
             if self.offline {
-                return Ok(Output::Status(format!(
-                    "Queued operation #{id}. Reconnect and review it in Transfers."
-                )));
+                return Ok(Output::Status(Status::Queued(id)));
             }
             super::store::finish(&core.files_db, id, "running", None)
                 .await
@@ -805,7 +858,7 @@ async fn perform(
     {
         return Err("The selected account was removed. Select another account.".into());
     }
-    let mut status = String::new();
+    let mut status = None;
     match action {
         "load" => {
             dir.init(core).await?;
@@ -909,9 +962,7 @@ async fn perform(
                 .index_cached_attachment_text(dir.account_id())
                 .await
                 .map_err(|e| e.to_string())?;
-            status = format!(
-                "Indexed {count} cached text attachments. Text, JSON and XML up to 1 MiB are supported; other formats remain searchable by metadata."
-            );
+            status = Some(Status::Indexed(count));
         }
         "filter" => {
             let mut options: super::jmap::BrowseOptions =
@@ -988,33 +1039,24 @@ async fn perform(
                 .iter()
                 .filter_map(|n| n["id"].as_str().map(str::to_owned))
                 .collect();
-            let messages = result["list"]
+            let changes = result["list"]
                 .as_array()
                 .ok_or("Invalid sharing notifications.")?
                 .iter()
-                .map(|n| {
-                    format!(
-                        "{}\n{} · {}\n{}",
-                        n["name"].as_str().unwrap_or("File"),
-                        n["changedBy"]["name"].as_str().unwrap_or(""),
-                        n["created"].as_str().unwrap_or(""),
-                        if n["newRights"].is_null() {
-                            "Access removed"
-                        } else {
-                            "Permissions updated"
-                        }
-                    )
+                .map(|n| SharingChange {
+                    name: n["name"].as_str().map(str::to_owned),
+                    changed_by: n["changedBy"]["name"].as_str().unwrap_or("").to_owned(),
+                    created: n["created"].as_str().unwrap_or("").to_owned(),
+                    access_removed: n["newRights"].is_null(),
                 })
-                .collect::<Vec<_>>();
-            return Ok(Output::Preview(Preview::Text(if messages.is_empty() {
-                "No sharing notifications.".into()
-            } else {
-                messages.join("\n\n")
-            })));
+                .collect();
+            return Ok(Output::Preview(Preview::Described(
+                Description::Notifications(changes),
+            )));
         }
         "poll" => {
             if dir.attachments {
-                return Ok(Output::Status(String::new()));
+                return Ok(Output::Status(Status::Quiet));
             }
             if let Some(FileClient::Jmap(client)) = dir.client.as_ref()
                 && let Some(state) = client.state.as_deref()
@@ -1023,25 +1065,27 @@ async fn perform(
                     .iter()
                     .all(|k| changes[*k].as_array().is_some_and(Vec::is_empty))
             {
-                return Ok(Output::Status(format!("{} items", dir.entries.len())));
+                return Ok(Output::Status(Status::Items(dir.entries.len())));
             }
         }
         "preview" | "download" | "details" | "keep-offline" | "release-offline" => {
             let entry = dir.selected(selected)?;
             if action == "details" {
-                let mut text = details(&entry);
+                let mut properties = None;
                 if let (Entry::Remote(node), Some(FileClient::Dav(c))) = (&entry, &dir.client)
                     && !dir.offline
                 {
-                    text.push_str("\n\nWebDAV properties:\n");
-                    text.push_str(
-                        &c.properties(&node.id)
+                    properties = Some(
+                        c.properties(&node.id)
                             .await
                             .map_err(|e| e.to_string())?
                             .describe(),
                     );
                 }
-                return Ok(Output::Preview(Preview::Text(text)));
+                return Ok(Output::Preview(Preview::Described(Description::Details {
+                    entry: Box::new(entry),
+                    properties,
+                })));
             }
             if action == "release-offline" {
                 let Entry::Remote(node) = &entry else {
@@ -1055,9 +1099,7 @@ async fn perform(
                 )
                 .await
                 .map_err(|e| e.to_string())?;
-                return Ok(Output::Status(
-                    "Offline copy may now be removed when cache space is needed.".into(),
-                ));
+                return Ok(Output::Status(Status::OfflineCopyReleased));
             }
             if action == "keep-offline" {
                 match &entry {
@@ -1089,7 +1131,7 @@ async fn perform(
                     .await
                     .map_err(|e| e.to_string())?;
                 }
-                return Ok(Output::Status("File is available offline.".into()));
+                return Ok(Output::Status(Status::AvailableOffline));
             }
             let destination = if action == "download" {
                 Some(local_path.ok_or("Choose a download destination.")?)
@@ -1123,7 +1165,7 @@ async fn perform(
                             .map_err(|e| e.to_string())?
                     }
                 }
-                return Ok(Output::Status("File downloaded.".into()));
+                return Ok(Output::Status(Status::Downloaded));
             }
             let data = match &entry {
                 Entry::Attachment(a) => {
@@ -1135,10 +1177,7 @@ async fn perform(
                 }
                 Entry::Remote(n) => {
                     if n.size.is_some_and(|n| n > 16 * 1024 * 1024) {
-                        return Ok(Output::Preview(Preview::Text(
-                            "This file is too large to preview. Download it to view locally."
-                                .into(),
-                        )));
+                        return Ok(Output::Preview(Preview::Described(Description::TooLarge)));
                     }
                     let path = super::cache::content(
                         core,
@@ -1176,7 +1215,7 @@ async fn perform(
                         .map_err(|e| e.to_string())?;
                 }
             }
-            status = "Folder created.".into();
+            status = Some(Status::FolderCreated);
         }
         "upload" | "replace" => {
             let node = if action == "replace" {
@@ -1216,7 +1255,7 @@ async fn perform(
                     .await
                     .map_err(|e| e.to_string())?,
             }
-            status = "File uploaded.".into();
+            status = Some(Status::Uploaded);
         }
         "copy-space" => {
             let Entry::Remote(node) = dir.selected(selected)? else {
@@ -1275,7 +1314,7 @@ async fn perform(
                     .await
                     .map_err(|e| e.to_string())?;
             }
-            status = "File copied to the selected storage space.".into();
+            status = Some(Status::CopiedToSpace);
         }
         "rename" | "move" | "copy" | "delete" | "share" | "unshare" | "lock" | "unlock"
         | "metadata" | "remove-property" => {
@@ -1397,22 +1436,20 @@ async fn perform(
                 }
                 .map_err(|e| e.to_string())?,
             }
-            status = "File updated.".into();
+            status = Some(Status::Updated);
         }
         "refresh" | "more" => {}
         _ => return Err("Unknown file action.".into()),
     }
     dir.refresh(core, action == "more").await?;
-    if status.is_empty() {
-        status = if dir.attachments {
-            format!("{} attachments · synchronized mail", dir.entries.len())
-        } else if dir.settings.webdav {
-            format!("{} items · search covers this folder", dir.entries.len())
-        } else {
-            format!("{} items", dir.entries.len())
-        };
-    }
-    Ok(Output::Status(status))
+    let listed = dir.entries.len();
+    Ok(Output::Status(status.unwrap_or(if dir.attachments {
+        Status::Attachments(listed)
+    } else if dir.settings.webdav {
+        Status::FolderItems(listed)
+    } else {
+        Status::Items(listed)
+    })))
 }
 async fn read_bounded(path: &Path, limit: usize) -> Result<Vec<u8>> {
     use tokio::io::AsyncReadExt;
@@ -1428,15 +1465,6 @@ async fn read_bounded(path: &Path, limit: usize) -> Result<Vec<u8>> {
         return Err("File exceeds the transfer limit.".into());
     }
     Ok(data)
-}
-fn size(bytes: u64) -> String {
-    if bytes < 1024 {
-        format!("{bytes} B")
-    } else if bytes < 1024 * 1024 {
-        format!("{:.1} KB", bytes as f64 / 1024.)
-    } else {
-        format!("{:.1} MB", bytes as f64 / (1024. * 1024.))
-    }
 }
 fn safe_name(name: &str) -> String {
     if files::validate_name(name).is_ok() {
@@ -1456,39 +1484,6 @@ fn upload_name<'a>(source: &'a Path, picked: Option<&'a str>) -> Result<&'a std:
         None => source
             .file_name()
             .ok_or_else(|| "Invalid file name.".into()),
-    }
-}
-fn details(entry: &Entry) -> String {
-    match entry {
-        Entry::Attachment(a) => format!(
-            "{}\n{} · {}\n\nFrom: {}\nSubject: {}\n\n{}",
-            a.filename,
-            a.media_type,
-            size(a.size),
-            a.sender,
-            a.subject,
-            if a.cached {
-                "Available offline"
-            } else {
-                "Downloads on demand"
-            }
-        ),
-        Entry::Remote(n) => format!(
-            "{}\n{} · {}\n\nCreated: {}\nModified: {}\nAccessed: {}\nRole: {}\nExecutable: {}\nSubscribed: {}\n\nSharing:\n{}",
-            n.name,
-            n.media_type.as_deref().unwrap_or("Folder"),
-            n.size.map(size).unwrap_or_default(),
-            n.created.as_deref().unwrap_or("—"),
-            n.modified.as_deref().unwrap_or("—"),
-            n.accessed.as_deref().unwrap_or("—"),
-            n.role.as_deref().unwrap_or("—"),
-            n.executable,
-            n.is_subscribed.unwrap_or(true),
-            n.share_with
-                .as_ref()
-                .map(|v| serde_json::to_string_pretty(v).unwrap_or_default())
-                .unwrap_or_else(|| "No sharing details returned".into())
-        ),
     }
 }
 

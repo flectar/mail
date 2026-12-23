@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # Cross-compile the Windows x64 executable from Linux for local testing.
-# Produces the same layout as the release workflow's portable ZIP:
+# Produces the layout of the release workflow's portable ZIP, without the
+# library of the Windows-style look (FLECTAR_APP_FEATURES=look-windows builds
+# the program in that look instead):
 #   target/windows/flectar-mail/          (run flectar-mail.exe from here)
 #   target/windows/flectar-mail-windows-x64.zip
 #

@@ -5,6 +5,7 @@
 use flectar_mail::{AccountRow, AppWindow, MotionSettings};
 use i_slint_core::accessibility::{AccessibilityAction, AccessibleStringProperty};
 use i_slint_core::item_tree::ItemRc;
+use i_slint_core::items::ScrollBehavior;
 use i_slint_core::window::WindowInner;
 use slint::platform::{
     Platform, WindowAdapter,
@@ -38,10 +39,35 @@ fn shown(app: &AppWindow, label: &str) -> Option<ItemRc> {
     })
 }
 
+/// The element whose accessible label is exactly `label`, shown or not.
+fn labelled(app: &AppWindow, label: &str) -> Option<ItemRc> {
+    let inner = WindowInner::from_pub(app.window());
+    ItemRc::new_root(inner.component()).visit_descendants(|item| {
+        if item
+            .accessible_string_property(AccessibleStringProperty::Label)
+            .as_deref()
+            == Some(label)
+        {
+            ControlFlow::Break(item.clone())
+        } else {
+            ControlFlow::Continue(())
+        }
+    })
+}
+
+/// The element labelled `label`, scrolled into view as a person would. The
+/// About page scrolls, and the Privacy card is below the Credits card.
+fn reveal(app: &AppWindow, label: &str) -> ItemRc {
+    let item = shown(app, label)
+        .or_else(|| labelled(app, label))
+        .unwrap_or_else(|| panic!("no element labelled {label:?}"));
+    item.try_scroll_into_visible(ScrollBehavior::Instant);
+    assert!(item.is_visible(), "{label:?} stays hidden after scrolling");
+    item
+}
+
 fn press(app: &AppWindow, label: &str) {
-    shown(app, label)
-        .unwrap_or_else(|| panic!("no shown element labelled {label:?}"))
-        .accessible_action(&AccessibilityAction::Default);
+    reveal(app, label).accessible_action(&AccessibilityAction::Default);
 }
 
 #[test]
@@ -76,9 +102,9 @@ fn only_hosts_with_a_consent_offer_withdrawal_and_it_needs_confirmation() {
     app.invoke_open_settings();
     app.set_settings_tab("About".into());
     draw();
-    assert!(shown(&app, "Privacy policy").is_some());
+    reveal(&app, "Privacy policy");
     assert!(
-        shown(&app, "Withdraw consent…").is_none(),
+        labelled(&app, "Withdraw consent…").is_none(),
         "a host without a stored consent offers no withdrawal"
     );
 

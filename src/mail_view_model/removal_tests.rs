@@ -14,6 +14,63 @@ impl Platform for Headless {
     }
 }
 
+#[test]
+fn label_rows_that_stay_keep_the_lists_the_reader_shows() {
+    let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    slint::platform::set_platform(Box::new(Headless(window))).unwrap();
+    let app = AppWindow::new().unwrap();
+    let reader = ReaderRef::main(&app);
+    let label = |id: i64, name: &str| flectar_mail_core::models::Label {
+        id,
+        name: name.into(),
+        color: "#6b7280".into(),
+        keyword: format!("label{id}"),
+        position: id,
+        owner_account_id: None,
+        is_auto: false,
+        list_visibility: Default::default(),
+    };
+    let labels = [label(1, "News"), label(2, "Work")];
+    let mut message = super::tests::message(7);
+    message.labels = vec![1];
+    let ids = |rows: &ModelRc<MailLabelRow>, applied: bool| {
+        rows.iter()
+            .filter(|row| row.applied == applied)
+            .map(|row| row.id)
+            .collect::<Vec<_>>()
+    };
+
+    apply_label_rows(&reader, &labels, Some(&message), "");
+    let ui = app.global::<ReaderUi>();
+    let (chips, picker) = (ui.get_mail_labels(), ui.get_mail_label_results());
+    assert_eq!(ids(&chips, true), [1]);
+    assert_eq!(
+        (ids(&picker, true), ids(&picker, false)),
+        (vec![1], vec![2])
+    );
+
+    // A refresh of the mail list projects the same rows again. The window
+    // keeps its lists, so nothing in the reader is built or painted again.
+    apply_label_rows(&reader, &labels, Some(&message), "");
+    assert!(ui.get_mail_labels() == chips);
+    assert!(ui.get_mail_label_results() == picker);
+
+    // A label the message gets shows in the same lists.
+    message.labels = vec![1, 2];
+    apply_label_rows(&reader, &labels, Some(&message), "");
+    assert!(ui.get_mail_labels() == chips);
+    assert!(ui.get_mail_label_results() == picker);
+    assert_eq!(ui.get_selected_mail_label_count(), 2);
+    assert_eq!(ids(&chips, true), [1, 2]);
+    assert_eq!(ids(&picker, true), [1, 2]);
+
+    // So does a closed reader, which has no chips.
+    apply_label_rows(&reader, &labels, None, "");
+    assert!(ui.get_mail_labels() == chips);
+    assert_eq!(chips.row_count(), 0);
+    assert_eq!(ids(&picker, false), [1, 2]);
+}
+
 #[derive(Default)]
 struct Case {
     name: &'static str,
@@ -30,6 +87,18 @@ struct Case {
     /// The loaded rows afterwards, for a paginated case.
     listed: Vec<i32>,
     clear_selection: bool,
+    /// The last loaded row is the open message's, listed on its own.
+    old_apart: bool,
+    /// What the refresh found of the open message past its rows: its row,
+    /// or that the list no longer has it. None when it did not look.
+    looked: Option<bool>,
+    /// The refreshed rows replace the loaded ones, so the list goes on
+    /// after them.
+    replaced: bool,
+    /// The open message ends up listed on its own.
+    apart: bool,
+    /// The list shows a search.
+    searching: bool,
 }
 
 #[test]
@@ -176,6 +245,115 @@ fn background_removal_keeps_the_reader_and_visible_selection_in_sync() {
             ..Default::default()
         },
         Case {
+            name: "mail past one read keeps the open message, listed on its own",
+            old: (1..=PAGE_SIZE as i32).collect(),
+            refreshed: (101..=300).collect(),
+            opened: Some(20),
+            expected: Some(20),
+            paginated: true,
+            looked: Some(true),
+            replaced: true,
+            apart: true,
+            listed: (101..=300).chain([20]).collect(),
+            ..Default::default()
+        },
+        Case {
+            name: "an open message that left while mail arrived closes the reader",
+            old: (1..=PAGE_SIZE as i32).collect(),
+            refreshed: (101..=300).collect(),
+            opened: Some(20),
+            paginated: true,
+            looked: Some(false),
+            replaced: true,
+            listed: (101..=300).collect(),
+            ..Default::default()
+        },
+        Case {
+            // A refresh that looks for it follows. It needs the mail workers
+            // this test runs without, so the list and reader stay as they
+            // were.
+            name: "a refresh begun before the message opened waits for one that looks",
+            old: (1..=PAGE_SIZE as i32).collect(),
+            refreshed: (101..=300).collect(),
+            opened: Some(20),
+            expected: Some(20),
+            paginated: true,
+            listed: (1..=PAGE_SIZE as i32).collect(),
+            ..Default::default()
+        },
+        Case {
+            name: "a search keeps the open message it still finds",
+            old: (1..=PAGE_SIZE as i32).collect(),
+            refreshed: (101..=300).collect(),
+            opened: Some(20),
+            expected: Some(20),
+            paginated: true,
+            looked: Some(true),
+            replaced: true,
+            apart: true,
+            searching: true,
+            listed: (101..=300).chain([20]).collect(),
+            ..Default::default()
+        },
+        Case {
+            name: "a search begun before the message opened waits for one that looks",
+            old: (1..=PAGE_SIZE as i32).collect(),
+            refreshed: (101..=300).collect(),
+            opened: Some(20),
+            expected: Some(20),
+            paginated: true,
+            searching: true,
+            listed: (1..=PAGE_SIZE as i32).collect(),
+            ..Default::default()
+        },
+        Case {
+            name: "an open message the user moved goes, wherever the store has it",
+            old: (1..=PAGE_SIZE as i32).collect(),
+            refreshed: (101..=300).collect(),
+            opened: Some(20),
+            dropped: vec![20],
+            paginated: true,
+            looked: Some(true),
+            replaced: true,
+            listed: (101..=300).collect(),
+            ..Default::default()
+        },
+        Case {
+            name: "a message listed on its own stays while the store has it",
+            old: (101..=125).chain([20]).collect(),
+            old_apart: true,
+            refreshed: [130].into_iter().chain(101..=124).collect(),
+            opened: Some(20),
+            expected: Some(20),
+            paginated: true,
+            looked: Some(true),
+            apart: true,
+            listed: [130].into_iter().chain(101..=125).chain([20]).collect(),
+            ..Default::default()
+        },
+        Case {
+            name: "a message listed on its own returns to its place with the rows",
+            old: (101..=125).chain([20]).collect(),
+            old_apart: true,
+            refreshed: (101..=120).chain([20]).chain(121..=124).collect(),
+            opened: Some(20),
+            expected: Some(20),
+            paginated: true,
+            listed: (101..=120).chain([20]).chain(121..=125).collect(),
+            ..Default::default()
+        },
+        Case {
+            name: "a message listed on its own that left has no neighbor to open",
+            old: (101..=125).chain([20]).collect(),
+            old_apart: true,
+            refreshed: [130].into_iter().chain(101..=124).collect(),
+            opened: Some(20),
+            paginated: true,
+            looked: Some(false),
+            listed: [130].into_iter().chain(101..=125).collect(),
+            ..Default::default()
+        },
+        Case {
             name: "unrelated removal preserves the open message",
             old: vec![1, 2, 3],
             refreshed: vec![1, 2],
@@ -205,10 +383,16 @@ fn background_removal_keeps_the_reader_and_visible_selection_in_sync() {
         state.core = Some(core.clone());
         state.using_core = true;
         state.messages = case.old.iter().copied().map(make_message).collect();
+        if case.old_apart {
+            state.messages.last_mut().unwrap().detached = true;
+        }
         state.selected_id = case.opened;
         state.preview_closed = case.opened.is_none();
         if case.starred_only {
             state.search_filter = "Starred".into();
+        }
+        if case.searching {
+            state.query = "message".into();
         }
         if case.paginated {
             state.next_cursor = cursor(50);
@@ -258,6 +442,20 @@ fn background_removal_keeps_the_reader_and_visible_selection_in_sync() {
                 next_cursor: case.paginated.then(|| cursor(PAGE_SIZE as i32)).flatten(),
                 account_count: 0,
                 unified_mailboxes: Vec::new(),
+                open_row: case.looked.zip(case.opened).map(|(found, id)| {
+                    Box::new(mail::OpenRow {
+                        id,
+                        row: found.then(|| {
+                            // The store has the row without the body the
+                            // reader loaded.
+                            let mut row = make_message(id);
+                            row.html = None;
+                            row.text = None;
+                            row.body_pending = true;
+                            row
+                        }),
+                    })
+                }),
             },
             &case.dropped,
         );
@@ -292,7 +490,8 @@ fn background_removal_keeps_the_reader_and_visible_selection_in_sync() {
             );
         }
         if case.paginated {
-            assert_eq!(state.next_cursor, cursor(50), "{}", case.name);
+            let goes_on_after = if case.replaced { PAGE_SIZE as i32 } else { 50 };
+            assert_eq!(state.next_cursor, cursor(goes_on_after), "{}", case.name);
             assert_eq!(
                 state
                     .messages
@@ -303,6 +502,28 @@ fn background_removal_keeps_the_reader_and_visible_selection_in_sync() {
                 "{}",
                 case.name
             );
+        }
+        assert_eq!(
+            state
+                .messages
+                .iter()
+                .filter(|message| message.detached)
+                .map(|message| message.id)
+                .collect::<Vec<_>>(),
+            case.opened
+                .filter(|_| case.apart)
+                .into_iter()
+                .collect::<Vec<_>>(),
+            "{}",
+            case.name
+        );
+        if case.apart {
+            let row = state.messages.last().unwrap();
+            assert!(row.detached, "{}", case.name);
+            // The reader's body stays with the row, and no row is next to it.
+            assert!(row.html.is_some() && !row.body_pending, "{}", case.name);
+            assert_eq!(app.get_previous_email_id(), -1, "{}", case.name);
+            assert_eq!(app.get_next_email_id(), -1, "{}", case.name);
         }
         if case.clear_selection
             && let Some(path) = std::env::var_os("FLECTAR_SELECTION_SCREENSHOT")

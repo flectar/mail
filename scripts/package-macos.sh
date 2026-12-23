@@ -1,11 +1,16 @@
 #!/usr/bin/env bash
 set -euo pipefail
-trap 'status=$?; printf "macOS packaging failed at line %s: %s\n" "$LINENO" "$BASH_COMMAND" >&2; exit "$status"' ERR
+# set -e then exits with the failed command's status.
+trap 'printf "macOS packaging failed at line %s: %s\n" "$LINENO" "$BASH_COMMAND" >&2' ERR
 
-project_dir="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
+project_dir="$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)"
 binary_path="${1:-$project_dir/target/release/flectar-mail}"
 output_dir="${2:-$project_dir/target/macos}"
 architecture="${3:-$(uname -m)}"
+# The app built again in the Apple-style look, as a library that the program
+# loads when Settings chose that look (src/system_look.rs). Releases give it.
+# Without it the app has its own look alone.
+look_library="${4:-}"
 case "$architecture" in
   arm64|aarch64)
     asset_architecture="arm64"
@@ -25,6 +30,10 @@ archive_path="$output_dir/flectar-mail-macos-$asset_architecture"
 
 if [[ ! -x "$binary_path" ]]; then
   printf 'Missing release binary: %s\n' "$binary_path" >&2
+  exit 1
+fi
+if [[ -n "$look_library" && ! -f "$look_library" ]]; then
+  printf 'Missing library of the Apple-style look: %s\n' "$look_library" >&2
   exit 1
 fi
 
@@ -47,6 +56,19 @@ python3 "$project_dir/scripts/stage-pdfium.py" \
   "$pdfium_target" "$app_dir/Contents/Frameworks" \
   --licenses-destination "$app_dir/Contents/Resources/Licenses/PDFium"
 chmod 0755 "$app_dir/Contents/Frameworks/libpdfium.dylib"
+packaged_look="$app_dir/Contents/Frameworks/libflectar-mail-look.dylib"
+if [[ -n "$look_library" ]]; then
+  cp "$look_library" "$packaged_look"
+  chmod 0755 "$packaged_look"
+  # A library is named by the path it was built at unless its build names it
+  # by its place in the app, as the macOS job's does.
+  look_name='@executable_path/../Frameworks/libflectar-mail-look.dylib'
+  if [[ "$(otool -D "$packaged_look" | tail -n 1)" != "$look_name" ]]; then
+    printf 'The library of the Apple-style look is not named %s:\n' "$look_name" >&2
+    otool -D "$packaged_look" >&2
+    exit 1
+  fi
+fi
 
 # Every size follows Apple's macOS icon grid (resources/app-icon/generate.py),
 # so the Dock shows the icon at the size of other apps' icons.
@@ -72,16 +94,22 @@ sed \
   -e "s/@VERSION@/$native_version/g" \
   "$project_dir/platform/macos/Info.plist.in" > "$app_dir/Contents/Info.plist"
 
-# Sign nested code before the containing app. Distribution signing and
-# notarization replace these ad-hoc identities when Apple credentials exist.
+# Sign nested code before the containing app. These ad-hoc signatures are for
+# builds without Apple credentials; sign-macos-release.sh replaces them with
+# the Developer ID and notarizes the app when the credentials exist.
 codesign --force --sign - "$app_dir/Contents/Frameworks/libpdfium.dylib"
+if [[ -n "$look_library" ]]; then
+  codesign --force --sign - "$packaged_look"
+fi
 # The hardened runtime ignores DYLD_ variables, so other programs can't load
 # code into the app to read its keychain items. Its library validation would
-# refuse the PDFium library that the PDF worker loads with dlopen()
-# (src/pdf_preview.rs), because ad-hoc signatures have no Team ID, so the
-# entitlements turn that one check off. Drop them once one Developer ID signs
-# both. With library validation off, Gatekeeper rejects any library or rpath
-# load command that points outside the app and the system.
+# refuse the libraries the app loads with dlopen(), PDFium in the PDF worker
+# (src/pdf_preview.rs) and the Apple-style look (src/system_look.rs), because
+# ad-hoc signatures have no Team ID, so the entitlements turn that one check
+# off. The Developer ID signing leaves them out: one team signs everything
+# there, which library validation accepts. With library validation off,
+# Gatekeeper rejects any library or rpath load command that points outside
+# the app and the system.
 entitlements="$project_dir/platform/macos/flectar-mail.entitlements"
 plutil -lint "$entitlements"
 codesign --force --options runtime --entitlements "$entitlements" --sign - "$app_dir"
@@ -94,21 +122,18 @@ fi
 # The PDF preview test runs the signed app, so it also shows that the
 # hardened runtime still lets the worker load PDFium.
 python3 "$project_dir/scripts/test-pdf-preview.py" "$app_dir/Contents/MacOS/flectar-mail"
+if [[ -n "$look_library" ]]; then
+  # Each look starts from its own code, and the hardened runtime lets the
+  # program load the library.
+  python3 "$project_dir/scripts/test-macos-look.py" "$app_dir"
+  # A start in the look that doesn't finish goes back to Flectar Mail's own.
+  python3 "$project_dir/scripts/test-look-start-guard.py" "$app_dir"
+fi
 
 mkdir -p "$output_dir"
 ditto -c -k --sequesterRsrc --keepParent "$app_dir" "$archive_path.zip"
 printf 'Built %s\n' "$archive_path.zip"
 
-# Use a separate source folder so the disk image contains only the app and the
-# usual Applications shortcut, not the ZIP or a previous disk image.
-staging="$output_dir/dmg-staging"
-rm -rf "$staging"
-mkdir -p "$staging"
-ditto "$app_dir" "$staging/Flectar Mail.app"
-ln -s /Applications "$staging/Applications"
-hdiutil create -volname "Flectar Mail" -srcfolder "$staging" -ov -format UDZO \
-  "$archive_path.dmg"
-hdiutil verify "$archive_path.dmg"
+bash "$project_dir/scripts/macos-disk-image.sh" "$app_dir" "$archive_path.dmg"
 codesign --verify --deep --strict "$app_dir"
-rm -rf "$staging"
 printf 'Built %s\n' "$archive_path.dmg"

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Reconstruct the pinned fontique with its synthesized slant fix."""
+"""Reconstruct the pinned fontique with the local patches."""
 
 import hashlib
 import io
@@ -69,7 +69,7 @@ def main():
         fontique = [p for p in packages if p["name"] == CRATE]
         if len(fontique) != 1 or fontique[0]["version"] != version or "source" in fontique[0]:
             raise RuntimeError(f"{lockfile}: {CRATE} must resolve to the local patched crate")
-    print("fontique source checksum, slant fix, manifests, and lockfiles verified.")
+    print("fontique source checksum, patches, manifests, and lockfiles verified.")
 
 
 if __name__ == "__main__":

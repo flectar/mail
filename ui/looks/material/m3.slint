@@ -1,0 +1,83 @@
+// Material 3's own values for the Material look: the color roles of its
+// baseline scheme, its shapes, the shadows of its elevation levels and its
+// state layers. tokens.slint maps the app's colors onto the roles, and the
+// faces of this look draw with them; nothing else imports this file.
+import { Palette } from "std-widgets.slint";
+
+export global M3 {
+    // "System" sets Palette.color-scheme to unknown, and Slint's style then
+    // follows the OS. Slint gives app code no other view of the scheme it
+    // picks than the palette it paints with, so read it from the background.
+    // AppTheme.dark hands this on.
+    out property <bool> dark: Palette.color-scheme == ColorScheme.unknown
+        ? Palette.background.to-oklch().lightness < 0.5
+        : Palette.color-scheme == ColorScheme.dark;
+
+    // The roles of the baseline scheme (ColorLightTokens and ColorDarkTokens).
+    // The scheme is fixed: this look doesn't follow the system's accent.
+    out property <color> primary: dark ? #d0bcff : #6750a4;
+    out property <color> on-primary: dark ? #381e72 : #ffffff;
+    out property <color> primary-container: dark ? #4f378b : #eaddff;
+    out property <color> on-primary-container: dark ? #eaddff : #21005d;
+    out property <color> secondary: dark ? #ccc2dc : #625b71;
+    out property <color> on-secondary: dark ? #332d41 : #ffffff;
+    out property <color> secondary-container: dark ? #4a4458 : #e8def8;
+    out property <color> on-secondary-container: dark ? #e8def8 : #1d192b;
+    out property <color> tertiary: dark ? #efb8c8 : #7d5260;
+    out property <color> on-tertiary: dark ? #492532 : #ffffff;
+    out property <color> tertiary-container: dark ? #633b48 : #ffd8e4;
+    out property <color> on-tertiary-container: dark ? #ffd8e4 : #31111d;
+    out property <color> error: dark ? #f2b8b5 : #b3261e;
+    out property <color> on-error: dark ? #601410 : #ffffff;
+    out property <color> error-container: dark ? #8c1d18 : #f9dedc;
+    out property <color> on-error-container: dark ? #f9dedc : #410e0b;
+    out property <color> surface: dark ? #141218 : #fef7ff;
+    out property <color> surface-dim: dark ? #141218 : #ded8e1;
+    out property <color> surface-bright: dark ? #3b383e : #fef7ff;
+    out property <color> surface-container-lowest: dark ? #0f0d13 : #ffffff;
+    out property <color> surface-container-low: dark ? #1d1b20 : #f7f2fa;
+    out property <color> surface-container: dark ? #211f26 : #f3edf7;
+    out property <color> surface-container-high: dark ? #2b2930 : #ece6f0;
+    out property <color> surface-container-highest: dark ? #36343b : #e6e0e9;
+    out property <color> surface-variant: dark ? #49454f : #e7e0ec;
+    out property <color> on-surface: dark ? #e6e0e9 : #1d1b20;
+    out property <color> on-surface-variant: dark ? #cac4d0 : #49454f;
+    out property <color> outline: dark ? #938f99 : #79747e;
+    out property <color> outline-variant: dark ? #49454f : #cac4d0;
+    out property <color> inverse-surface: dark ? #e6e0e9 : #322f35;
+    out property <color> inverse-on-surface: dark ? #322f35 : #f5eff7;
+    out property <color> inverse-primary: dark ? #6750a4 : #d0bcff;
+
+    // What a disabled control stands on and is drawn in: OnSurface at 10 %
+    // and at 38 % (DisabledContainerOpacity, DisabledLabelTextOpacity).
+    out property <color> disabled-container: root.on-surface.with-alpha(0.1);
+    out property <color> disabled-content: root.on-surface.with-alpha(0.38);
+
+    // ShapeTokens: CornerExtraSmall, CornerSmall, CornerMedium, CornerLarge
+    // and CornerExtraLarge. CornerFull is half of a control's height, which
+    // each face works out for itself.
+    out property <length> corner-extra-small: 4px;
+    out property <length> corner-small: 8px;
+    out property <length> corner-medium: 12px;
+    out property <length> corner-large: 16px;
+    out property <length> corner-extra-large: 28px;
+    // CheckboxTokens.ContainerShape.
+    out property <length> corner-check-box: 2px;
+
+    // The shadow under ElevationTokens' Level1, Level2 and Level3.
+    out property <color> shadow-1: dark ? #00000066 : #0000003d;
+    out property <color> shadow-2: dark ? #00000080 : #00000047;
+    out property <color> shadow-3: dark ? #00000099 : #00000052;
+
+    // This look draws no ripple. A control shows the pointer, a press and the
+    // keyboard's focus with Material's state layer instead: its content color
+    // over its container, at 8 % under the pointer and at 10 % while pressed
+    // or focused (StateTokens). `with-layer` is a container under its layer,
+    // and `layer` the layer alone, for what has no container of its own.
+    public pure function with-layer(container: color, content: color, hovered: bool, held: bool) -> color {
+        return container.mix(content, held ? 0.9 : hovered ? 0.92 : 1);
+    }
+    public pure function layer(content: color, hovered: bool, held: bool) -> color {
+        return content.with-alpha(held ? 0.1 : hovered ? 0.08 : 0);
+    }
+}

@@ -26,7 +26,7 @@
     <a href="https://discord.gg/Jk5TUhwdUx"><img src="https://img.shields.io/badge/chat-Discord-5865f2?style=flat&logo=discord&labelColor=white" alt="Chat on Discord"></a>
   </p>
   <p>
-    <a href="https://www.rust-lang.org/"><img src="https://img.shields.io/badge/language-Rust%201.95%2B-dea584?style=flat" alt="Language: Rust 1.95+"></a>
+    <a href="https://www.rust-lang.org/"><img src="https://img.shields.io/badge/language-Rust%201.97%2B-dea584?style=flat" alt="Language: Rust 1.97+"></a>
     <img src="https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux%20%7C%20Android%20%7C%20iOS-475569?style=flat" alt="Platforms: Windows, macOS, Linux, Android, iOS">
   </p>
 </div>
@@ -40,6 +40,106 @@
 Flectar Mail is a lightweight, native home for your email, calendars, and
 contacts. It is engineered to open instantly, stay responsive, and use a
 fraction of the memory of a typical web-based mail client.
+
+## 🎨 Looks
+
+Flectar Mail has a look of its own, the one above and in the other pictures
+on this page. On Omarchy it can follow the system's theme, from **Look** in
+its [appearance settings](docs/features.md#appearance). From 0.1.0-beta.2 on,
+the downloads for Windows, macOS, iOS and Android also carry the look of their
+own system, in the design of Windows 11, of Apple's systems or of Android,
+each with that system's font, icons and window. **Look** chooses it there
+too, and Flectar Mail's own look stays the default. A build from source has
+one look, set by a [build option](docs/design-system.md#looks).
+
+<table>
+  <thead>
+    <tr>
+      <th width="50%">Windows-style</th>
+      <th width="50%">Material-style</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td width="50%">
+        <picture>
+          <source media="(prefers-color-scheme: dark)" srcset="resources/screenshots/looks/windows-dark.png">
+          <source media="(prefers-color-scheme: light)" srcset="resources/screenshots/looks/windows-light.png">
+          <img src="resources/screenshots/looks/windows-light.png" alt="Flectar Mail in the Windows-style look, on Windows 11's Mica" width="100%">
+        </picture>
+      </td>
+      <td width="50%">
+        <picture>
+          <source media="(prefers-color-scheme: dark)" srcset="resources/screenshots/looks/material-dark.png">
+          <source media="(prefers-color-scheme: light)" srcset="resources/screenshots/looks/material-light.png">
+          <img src="resources/screenshots/looks/material-light.png" alt="Flectar Mail in the Material-style look" width="100%">
+        </picture>
+      </td>
+    </tr>
+  </tbody>
+</table>
+
+<table>
+  <thead>
+    <tr>
+      <th width="50%">Apple-style</th>
+      <th width="50%">Omarchy</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td width="50%">
+        <picture>
+          <source media="(prefers-color-scheme: dark)" srcset="resources/screenshots/looks/apple-dark.png">
+          <source media="(prefers-color-scheme: light)" srcset="resources/screenshots/looks/apple-light.png">
+          <img src="resources/screenshots/looks/apple-light.png" alt="Flectar Mail in the Apple-style look on macOS" width="100%">
+        </picture>
+      </td>
+      <td width="50%">
+        <picture>
+          <source media="(prefers-color-scheme: dark)" srcset="resources/screenshots/looks/omarchy-dark.png">
+          <source media="(prefers-color-scheme: light)" srcset="resources/screenshots/looks/omarchy-light.png">
+          <img src="resources/screenshots/looks/omarchy-light.png" alt="Flectar Mail in the colors of an Omarchy theme" width="100%">
+        </picture>
+      </td>
+    </tr>
+  </tbody>
+</table>
+
+<table>
+  <thead>
+    <tr>
+      <th width="33.33%">Flectar Mail's own, on a phone</th>
+      <th width="33.33%">Material-style, on a phone</th>
+      <th width="33.33%">Apple-style, on a phone</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td width="33.33%">
+        <picture>
+          <source media="(prefers-color-scheme: dark)" srcset="resources/screenshots/mobile-dark.png">
+          <source media="(prefers-color-scheme: light)" srcset="resources/screenshots/mobile-light.png">
+          <img src="resources/screenshots/mobile-light.png" alt="Flectar Mail on a phone in its own look" width="100%">
+        </picture>
+      </td>
+      <td width="33.33%">
+        <picture>
+          <source media="(prefers-color-scheme: dark)" srcset="resources/screenshots/looks/material-mobile-dark.png">
+          <source media="(prefers-color-scheme: light)" srcset="resources/screenshots/looks/material-mobile-light.png">
+          <img src="resources/screenshots/looks/material-mobile-light.png" alt="Flectar Mail on a phone in the Material-style look" width="100%">
+        </picture>
+      </td>
+      <td width="33.33%">
+        <picture>
+          <source media="(prefers-color-scheme: dark)" srcset="resources/screenshots/looks/apple-mobile-dark.png">
+          <source media="(prefers-color-scheme: light)" srcset="resources/screenshots/looks/apple-mobile-light.png">
+          <img src="resources/screenshots/looks/apple-mobile-light.png" alt="Flectar Mail on a phone in the Apple-style look" width="100%">
+        </picture>
+      </td>
+    </tr>
+  </tbody>
+</table>
 
 ## ❓ Why Flectar Mail?
 
@@ -101,7 +201,7 @@ it was closed to the tray. See
 | [Calendar, contacts, and files](docs/features.md#calendar-contacts-and-files) | CalDAV and CardDAV sync, JMAP and WebDAV files, attachment search, offline files and previews. |
 | [Signatures and OpenPGP](docs/features.md#signatures-and-openpgp) | Named signatures, and OpenPGP/MIME signing and encryption on desktop through GnuPG. |
 | [Storage and backups](docs/features.md#storage-and-backups) | Space used per type, database snapshots, account backups and POP3 server rules. |
-| [Importing accounts and mail](docs/features.md#importing-accounts-and-mail) | Thunderbird, K-9 Mail, mbox, `.eml`, maildir, Apple Mail and ZIP archives. |
+| [Importing accounts and mail](docs/features.md#importing-accounts-and-mail) | Thunderbird, K-9 Mail, mbox, `.eml`, Outlook `.msg`, maildir, Apple Mail and ZIP archives. |
 | [HTML rendering](docs/features.md#html-rendering) | Email HTML rendered in Rust with Blitz, on the CPU or the GPU. |
 
 ### Full and minimal workspaces
@@ -352,11 +452,13 @@ sign-in page marks the app as unverified, and a work or school account may need
 an administrator to approve the app first, as the
 [installation guide](docs/install.md#signing-in-to-gmail-and-outlook) explains.
 
-Gmail, and Outlook in builds without Flectar Mail's registration, need app
-keys of your own. Use the **Sign-in settings** cog on the welcome screen to add
-your own Google or Microsoft app registration, or connect an IMAP, POP3, or
-JMAP account. On Android, Gmail sign-in through your own Google project needs a
-copy of the app signed with your own key, as the
+The welcome screen offers **Use a Gmail app password** when Google sign-in
+isn't configured. Google requires 2-Step Verification for
+[app passwords](https://support.google.com/accounts/answer/185833).
+Use the **Sign-in settings** cog to add your own Google or Microsoft app
+registration, or **Connect another provider** for IMAP, POP3 or JMAP.
+On Android, Gmail sign-in through your own Google project needs a copy of
+the app signed with your own key, as the
 [installation guide](docs/install.md#using-your-own-google-cloud-project) describes.
 
 The [installation guide](docs/install.md) covers install commands, the Linux
@@ -371,7 +473,7 @@ signing, iOS sideloading, and building from source with
 | 🌍 **Translate** | Translate the app, improve a translation, or review strings on [Weblate](https://translate.flectar.com/), with no programming or GitHub experience required. Translations reach this repository as pull requests, with GitHub attribution for contributors. README translations live here; see [Contributing translations](CONTRIBUTING.md#translations). |
 | ♿ **Accessibility** | Keyboard navigation, light and dark themes, and flexible layouts, with work ongoing. [ACCESSIBILITY.md](ACCESSIBILITY.md) covers current features, testing limitations, and how to report a barrier. |
 | 🔒 **Security** | Report vulnerabilities privately as described in [SECURITY.md](SECURITY.md), and keep their details out of public issues. |
-| 🌐 **Open source** | One open-source application with no separate community edition, licensed under the [GNU Affero General Public License v3](LICENSE). The [licensing overview](LICENSING.md) has the practical details. |
+| 🌐 **Open source** | One open-source application with no separate community edition, licensed under the [GNU Affero General Public License v3](LICENSE), with [additional permissions](LICENSING.md#additional-permissions) for Apple's App Store and Slint. The [licensing overview](LICENSING.md) has the practical details. |
 | 🛠️ **Contribute** | [CONTRIBUTING.md](CONTRIBUTING.md) explains how to help shape the project. |
 | 💬 **Chat** | Ask questions, share ideas, and talk with the developers and the community on [Discord](https://discord.gg/Jk5TUhwdUx). |
 

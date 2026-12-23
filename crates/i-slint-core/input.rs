@@ -377,6 +377,10 @@ pub enum InputEventFilterResult {
     /// Like `ForwardAndIgnore`, but the item still receives a [`MouseEvent::Exit`]
     /// when the pointer leaves, even if a sibling handles the event in between.
     ForwardAndObserve,
+    /// Like `Intercept`, unless a `Flickable` or `SwipeGestureHandler` further in returns `Intercept`
+    /// for the same event. A `Flickable` returns this for a drag it can follow
+    /// that goes mostly across the axis it pans.
+    InterceptUnlessChildDoes,
 }
 
 /// This module contains the constant character code used to represent the keys.
@@ -1374,6 +1378,7 @@ pub struct ClickState {
     click_count: Cell<u8>,
     click_position: Cell<LogicalPoint>,
     click_button: Cell<PointerEventButton>,
+    pressed: Cell<bool>,
 }
 
 impl ClickState {
@@ -1402,6 +1407,7 @@ impl ClickState {
     pub fn check_repeat(&self, mouse_event: MouseEvent, ctx: &crate::SlintContext) -> MouseEvent {
         match mouse_event {
             MouseEvent::Pressed { position, button, touch_finger_id, event_time, .. } => {
+                self.pressed.set(true);
                 let instant_now = crate::animations::Instant::now(ctx);
                 let click_interval = ctx.platform().click_interval();
 
@@ -1428,6 +1434,7 @@ impl ClickState {
                 };
             }
             MouseEvent::Released { position, button, touch_finger_id, event_time, .. } => {
+                self.pressed.set(false);
                 return MouseEvent::Released {
                     position,
                     button,
@@ -1435,6 +1442,11 @@ impl ClickState {
                     touch_finger_id,
                     event_time,
                 };
+            }
+            // A cancelled press doesn't count towards a double click.
+            // A finished touch also ends with an Exit, so only reset if there was no release.
+            MouseEvent::Exit if self.pressed.replace(false) => {
+                self.click_count_time_stamp.set(None);
             }
             _ => {}
         };
@@ -1463,6 +1475,8 @@ struct DelayedPress {
     event_for_children: MouseEvent,
     /// The press in the root item's frame, replayed from the root on release.
     original_event: MouseEvent,
+    /// When the item started to hold the press back.
+    time: crate::animations::Instant,
 }
 
 /// The state which a window should hold for the mouse input
@@ -1609,30 +1623,17 @@ pub(crate) fn handle_mouse_grab(
     };
 
     let mut event = mouse_event.clone();
-    let mut intercept = false;
-    let mut invalid = false;
-
     event.translate(-mouse_input_state.offset.to_vector());
 
-    mouse_input_state.item_stack.retain(|it| {
-        if invalid {
-            return false;
-        }
-        let item = if let Some(item) = it.0.upgrade() {
-            item
-        } else {
-            invalid = true;
-            return false;
+    // The item that takes the pointer from the grabber, and the event in that item's coordinates
+    let mut interceptor = None;
+    for index in 0..mouse_input_state.item_stack.len() {
+        let (item, filter_result) = &mouse_input_state.item_stack[index];
+        let Some(item) = item.upgrade() else {
+            // An item that is gone takes everything below it along
+            mouse_input_state.item_stack.truncate(index);
+            return MouseGrabResult { event: Some(mouse_event.clone()), accepted: false };
         };
-        if intercept {
-            item.borrow().as_ref().input_event(
-                &MouseEvent::Exit,
-                window_adapter,
-                &item,
-                &mut mouse_input_state.cursor,
-            );
-            return false;
-        }
         let g = item.geometry();
         event.translate(-g.origin.to_vector());
         if window_adapter.renderer().supports_transformations()
@@ -1642,28 +1643,49 @@ pub(crate) fn handle_mouse_grab(
         }
 
         let interested = matches!(
-            it.1,
+            filter_result,
             InputEventFilterResult::ForwardAndInterceptGrab
                 | InputEventFilterResult::DelayForwarding(_)
         );
-
-        if interested
-            && item.borrow().as_ref().input_event_filter_before_children(
-                &event,
+        if !interested {
+            continue;
+        }
+        match item.borrow().as_ref().input_event_filter_before_children(
+            &event,
+            window_adapter,
+            &item,
+            &mut mouse_input_state.cursor,
+        ) {
+            InputEventFilterResult::Intercept
+                if interceptor.is_none()
+                    || item.downcast::<crate::items::Flickable>().is_some()
+                    || item.downcast::<crate::items::SwipeGestureHandler>().is_some() =>
+            {
+                interceptor = Some((index, event.clone()));
+                break;
+            }
+            InputEventFilterResult::InterceptUnlessChildDoes if interceptor.is_none() => {
+                interceptor = Some((index, event.clone()));
+            }
+            _ => {}
+        }
+    }
+    if let Some((index, event_for_interceptor)) = interceptor {
+        event = event_for_interceptor;
+        for (item, _) in mouse_input_state.item_stack.split_off(index + 1) {
+            let Some(item) = item.upgrade() else { continue };
+            item.borrow().as_ref().input_event(
+                &MouseEvent::Exit,
                 window_adapter,
                 &item,
                 &mut mouse_input_state.cursor,
-            ) == InputEventFilterResult::Intercept
-        {
-            intercept = true;
+            );
         }
-        true
-    });
-    if invalid {
-        return MouseGrabResult { event: Some(mouse_event.clone()), accepted: false };
     }
 
-    let grabber = mouse_input_state.top_item().unwrap();
+    let Some(grabber) = mouse_input_state.top_item() else {
+        return MouseGrabResult { event: Some(mouse_event.clone()), accepted: false };
+    };
     let input_result = grabber.borrow().as_ref().input_event(
         &event,
         window_adapter,
@@ -1829,6 +1851,7 @@ pub fn process_mouse_input(
         .is_none_or(|((accepting_item, _), delaying_item)| accepting_item != delaying_item);
     let delaying_item_still_undecided = is_move && !result.grabbed;
     if mouse_input_state.delayed.is_some()
+        && !matches!(mouse_event, MouseEvent::Exit)
         && !moved_outside_delaying_item
         && (!accepted || accepted_by_other_item || delaying_item_still_undecided)
     {
@@ -1877,10 +1900,21 @@ pub fn process_mouse_input(
 
 pub(crate) fn process_delayed_event(
     window_adapter: &Rc<dyn WindowAdapter>,
+    mouse_input_state: MouseInputState,
+) -> MouseInputState {
+    send_delayed_event_on(window_adapter, mouse_input_state, Some(false))
+}
+
+/// Send a held press on to the children of the item that holds it. With `replaying`
+/// it goes through to the item that is pressed, without it the next item that holds presses
+/// back does so again.
+fn send_delayed_event_on(
+    window_adapter: &Rc<dyn WindowAdapter>,
     mut mouse_input_state: MouseInputState,
+    replaying: Option<bool>,
 ) -> MouseInputState {
     // the take bellow will also destroy the Timer
-    let Some(DelayedPress { event_for_children: event, original_event, .. }) =
+    let Some(DelayedPress { event_for_children: event, original_event, time, .. }) =
         mouse_input_state.delayed.take()
     else {
         return mouse_input_state;
@@ -1906,7 +1940,7 @@ pub(crate) fn process_delayed_event(
                 window_adapter,
                 &mut mouse_input_state,
                 Some(last_top_item),
-                Some(false),
+                replaying,
                 &original_event,
                 &[],
             )
@@ -1919,10 +1953,155 @@ pub(crate) fn process_delayed_event(
     );
     if !r.has_aborted() {
         mouse_input_state.delayed =
-            Some(DelayedPress { _timer: None, event_for_children: event, original_event });
+            Some(DelayedPress { _timer: None, event_for_children: event, original_event, time });
     }
     mouse_input_state.send_delayed_exit_events(window_adapter);
     mouse_input_state
+}
+
+/// Give a held press to the item further in that takes the drag the pointer makes, if there is one
+/// and the item that holds the press doesn't take it. A quick drag is over before the delay is.
+/// No other item is pressed early, and the one that held the press can still claim a later move.
+pub(crate) fn resolve_delayed_event_on_move(
+    window_adapter: &Rc<dyn WindowAdapter>,
+    mut mouse_input_state: MouseInputState,
+    current_event: &MouseEvent,
+) -> MouseInputState {
+    // Without the timer, the items further in had the press already.
+    let Some(DelayedPress { _timer: Some(_), event_for_children: press, .. }) =
+        &mouse_input_state.delayed
+    else {
+        return mouse_input_state;
+    };
+    // Android and HarmonyOS report the button of a mouse as a finger too
+    if press.is_from_touch() && press.touch_finger_id() != current_event.touch_finger_id() {
+        return mouse_input_state;
+    }
+
+    // Bring the event into the coordinates of `press`
+    let mut event = current_event.clone();
+    event.translate(-mouse_input_state.offset.to_vector());
+    let mut holder = None;
+    for (item, _) in &mouse_input_state.item_stack {
+        let Some(item) = item.upgrade() else { return mouse_input_state };
+        event.translate(-item.geometry().origin.to_vector());
+        if window_adapter.renderer().supports_transformations()
+            && let Some(inverse_transform) = item.inverse_children_transform()
+        {
+            event.transform(inverse_transform);
+        }
+        holder = Some(item);
+    }
+    let Some(((holder, from), to)) = holder.zip(press.position()).zip(event.position()) else {
+        return mouse_input_state;
+    };
+
+    let mut taker = match holder.borrow().as_ref().input_event_filter_before_children(
+        &event,
+        window_adapter,
+        &holder,
+        &mut mouse_input_state.cursor,
+    ) {
+        InputEventFilterResult::Intercept => return mouse_input_state,
+        InputEventFilterResult::InterceptUnlessChildDoes => Some(holder.clone()),
+        _ => None,
+    };
+    visit_children_front_to_back(&holder, &mut |child| {
+        find_drag_taker(child, press, from, to, window_adapter, &mut taker)
+    });
+    let Some(taker) = taker.filter(|taker| *taker != holder) else {
+        return mouse_input_state;
+    };
+
+    // A Flickable needs the time of the press to tell how fast the drag is
+    if let Some(DelayedPress { event_for_children, time, .. }) = &mut mouse_input_state.delayed
+        && let MouseEvent::Pressed { event_time, .. } = event_for_children
+    {
+        event_time.get_or_insert(*time);
+    }
+    // Items on the way there hold the press back as well
+    while matches!(mouse_input_state.delayed, Some(DelayedPress { _timer: Some(_), .. })) {
+        if mouse_input_state.top_item().is_none_or(|holder| holder == taker) {
+            mouse_input_state.delayed = None;
+            mouse_input_state.grabbed = true;
+        } else {
+            mouse_input_state = send_delayed_event_on(window_adapter, mouse_input_state, None);
+        }
+    }
+    mouse_input_state
+}
+
+/// Find the item that would take a drag between two points if all items at the first one
+/// had the `press`, by the rules of [`handle_mouse_grab`]. This leaves the items as they are.
+fn find_drag_taker(
+    item_rc: ItemRc,
+    press: &MouseEvent,
+    mut from: LogicalPoint,
+    mut to: LogicalPoint,
+    window_adapter: &Rc<dyn WindowAdapter>,
+    taker: &mut Option<ItemRc>,
+) -> VisitChildrenResult {
+    let geometry = item_rc.geometry();
+    let contains = geometry.contains(from);
+    if !contains && item_rc.borrow().as_ref().clips_children() {
+        return VisitChildrenResult::CONTINUE;
+    }
+    from -= geometry.origin.to_vector();
+    to -= geometry.origin.to_vector();
+    if window_adapter.renderer().supports_transformations()
+        && let Some(inverse_transform) = item_rc.inverse_children_transform()
+    {
+        from = inverse_transform.transform_point(from.cast()).cast();
+        to = inverse_transform.transform_point(to.cast()).cast();
+    }
+
+    let claim = if !contains {
+        InputEventFilterResult::ForwardAndIgnore
+    } else if let Some(flickable) = item_rc.downcast::<crate::items::Flickable>() {
+        flickable.as_pin_ref().filter_drag(press, to - from, &item_rc)
+    } else if let Some(handler) = item_rc.downcast::<crate::items::SwipeGestureHandler>() {
+        handler.as_pin_ref().filter_drag(to - from)
+    } else {
+        InputEventFilterResult::ForwardAndIgnore
+    };
+    match claim {
+        InputEventFilterResult::Intercept => {
+            *taker = Some(item_rc.clone());
+            return VisitChildrenResult::abort(item_rc.index(), 0);
+        }
+        InputEventFilterResult::InterceptUnlessChildDoes if taker.is_none() => {
+            *taker = Some(item_rc.clone());
+        }
+        _ => {}
+    }
+    let result = visit_children_front_to_back(&item_rc, &mut |child| {
+        find_drag_taker(child, press, from, to, window_adapter, taker)
+    });
+    // What is behind an area that takes the press doesn't get it
+    let takes_press = contains
+        && item_rc
+            .downcast::<crate::items::TouchArea>()
+            .is_some_and(|area| area.as_pin_ref().enabled());
+    if takes_press && !result.has_aborted() {
+        return VisitChildrenResult::abort(item_rc.index(), 0);
+    }
+    result
+}
+
+fn visit_children_front_to_back(
+    item_rc: &ItemRc,
+    visitor: &mut dyn FnMut(ItemRc) -> VisitChildrenResult,
+) -> VisitChildrenResult {
+    let mut actual_visitor =
+        |component: &ItemTreeRc, index: u32, _: Pin<ItemRef>| -> VisitChildrenResult {
+            visitor(ItemRc::new(component.clone(), index))
+        };
+    vtable::new_vref!(let mut actual_visitor : VRefMut<crate::item_tree::ItemVisitorVTable> for crate::item_tree::ItemVisitor = &mut actual_visitor);
+    vtable::VRc::borrow_pin(item_rc.item_tree()).as_ref().visit_children_item(
+        item_rc.index() as isize,
+        crate::item_tree::TraversalOrder::FrontToBack,
+        actual_visitor,
+    )
 }
 
 // #13118
@@ -2036,6 +2215,8 @@ fn send_mouse_event_to_item(
         InputEventFilterResult::ForwardAndIgnore => (true, true),
         InputEventFilterResult::ForwardAndInterceptGrab => (true, false),
         InputEventFilterResult::Intercept => (false, false),
+        // An item further in that had the press would have the grab.
+        InputEventFilterResult::InterceptUnlessChildDoes => (false, false),
         InputEventFilterResult::DelayForwarding(_) if replaying.is_some() => {
             (true, replaying.unwrap())
         }
@@ -2055,6 +2236,7 @@ fn send_mouse_event_to_item(
                 _timer: Some(timer),
                 event_for_children: event_for_children.clone(),
                 original_event: original_event.clone(),
+                time: crate::animations::current_tick(),
             });
             result
                 .item_stack
@@ -2187,7 +2369,13 @@ fn send_mouse_event_to_item(
 pub(crate) struct TextCursorBlinker {
     cursor_visible: Property<bool>,
     cursor_blink_timer: crate::timers::Timer,
+    /// How many more times the cursor toggles before it stays visible until the next `show`.
+    toggles_left: core::cell::Cell<u32>,
 }
+
+/// How long the cursor blinks without being moved or typed with, as in GTK's
+/// `gtk-cursor-blink-timeout`, after which it stays visible.
+const BLINK_TIMEOUT: Duration = Duration::from_secs(10);
 
 impl TextCursorBlinker {
     /// Creates a new instance, wrapped in a Pin<Rc<_>> because the boolean property
@@ -2196,6 +2384,7 @@ impl TextCursorBlinker {
         Rc::pin(Self {
             cursor_visible: Property::new(true),
             cursor_blink_timer: Default::default(),
+            toggles_left: Default::default(),
         })
     }
 
@@ -2207,17 +2396,23 @@ impl TextCursorBlinker {
         ctx: &crate::SlintContext,
         cycle_duration: Duration,
     ) {
-        instance.as_ref().cursor_visible.set(true);
-        // Re-start timer, in case.
-        Self::start(&instance, ctx, cycle_duration);
+        instance.show(ctx, cycle_duration);
         prop.set_binding(move || {
             TextCursorBlinker::FIELD_OFFSETS.cursor_visible().apply_pin(instance.as_ref()).get()
         });
     }
 
-    /// Starts the blinking cursor timer that will toggle the cursor and update all bindings that
-    /// were installed on properties with set_binding call.
-    pub fn start(self: &Pin<Rc<Self>>, ctx: &crate::SlintContext, cycle_duration: Duration) {
+    /// Shows the cursor and starts the blinking cursor timer over, which toggles the cursor and
+    /// updates all bindings that were installed with set_binding. A zero `cycle_duration` keeps
+    /// the cursor steady.
+    pub fn show(self: &Pin<Rc<Self>>, ctx: &crate::SlintContext, cycle_duration: Duration) {
+        self.cursor_visible.set(true);
+        if cycle_duration.is_zero() {
+            self.stop();
+            return;
+        }
+        let half_cycle = (cycle_duration / 2).max(Duration::from_millis(1));
+        self.toggles_left.set((BLINK_TIMEOUT.div_duration_f32(half_cycle) as u32).max(1));
         if self.cursor_blink_timer.running() {
             self.cursor_blink_timer.restart();
         } else {
@@ -2229,18 +2424,23 @@ impl TextCursorBlinker {
                             .cursor_visible()
                             .apply_pin(blinker.as_ref())
                             .get();
-                        blinker.cursor_visible.set(!visible);
+                        let left = blinker.toggles_left.get().saturating_sub(1);
+                        blinker.toggles_left.set(left);
+                        if left == 0 {
+                            blinker.cursor_visible.set(true);
+                            blinker.cursor_blink_timer.stop();
+                        } else {
+                            blinker.cursor_visible.set(!visible);
+                        }
                     }
                 }
             };
-            if !cycle_duration.is_zero() {
-                self.cursor_blink_timer.start_on(
-                    ctx,
-                    crate::timers::TimerMode::Repeated,
-                    cycle_duration / 2,
-                    toggle_cursor,
-                );
-            }
+            self.cursor_blink_timer.start_on(
+                ctx,
+                crate::timers::TimerMode::Repeated,
+                cycle_duration / 2,
+                toggle_cursor,
+            );
         }
     }
 
@@ -2396,6 +2596,11 @@ impl TouchState {
 
     /// Minimum angular change (in degrees) before two fingers are recognized as a rotation.
     const ROTATION_THRESHOLD: f32 = 5.0;
+
+    /// Returns true while a finger is down.
+    pub(crate) fn has_active_touches(&self) -> bool {
+        self.active_touches.len() > 0
+    }
 
     /// Returns the finger IDs from the current gesture state, if any.
     fn gesture_finger_ids(&self) -> Option<(i32, i32)> {
@@ -2638,13 +2843,15 @@ impl TouchState {
             GestureRecognitionState::Idle => {
                 if self.primary_touch_id == Some(id) {
                     self.primary_touch_id = None;
-                    events.push(MouseEvent::Released {
-                        position,
-                        button: PointerEventButton::Left,
-                        click_count: 0,
-                        touch_finger_id: id + 1,
-                        event_time: None,
-                    });
+                    if !is_cancelled {
+                        events.push(MouseEvent::Released {
+                            position,
+                            button: PointerEventButton::Left,
+                            click_count: 0,
+                            touch_finger_id: id + 1,
+                            event_time: None,
+                        });
+                    }
                     events.push(MouseEvent::Exit);
                 }
             }
@@ -2921,7 +3128,7 @@ mod touch_tests {
 
         let evs =
             state.process(1, pt(100.0, 200.0), TouchPhase::Cancelled, None, Default::default());
-        assert_eq!(classify(&evs), vec![Ev::Released(100.0, 200.0), Ev::Exit]);
+        assert_eq!(classify(&evs), vec![Ev::Exit]);
     }
 
     #[test]

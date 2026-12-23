@@ -3,12 +3,12 @@ import { Button } from "../components/button.slint";
 import { AppTheme, LayoutMetrics } from "../design-system.slint";
 import { TypeScale } from "../typography.slint";
 import { Badge } from "../components/badge.slint";
-import { FocusRing } from "../components/focus-ring.slint";
 import { FocusVisibleScope } from "../components/focus-visible-scope.slint";
 import { ReminderRow } from "../components/reminder-row.slint";
 import { EventReminderChoice } from "../event-reminders.slint";
 import { TextLinks } from "../text-links.slint";
 import { MessageEvent } from "../message-event.slint";
+import { FocusRing, Icons } from "../look.slint";
 
 component DetailField inherits Rectangle {
     in property <string> label;
@@ -220,7 +220,7 @@ component ReminderRows inherits VerticalLayout {
             height: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.medium-control-height;
             text: @tr("Add reminder");
             has-icon: true;
-            icon: @image-url("../icons/lucide/outline/plus.svg");
+            icon: Icons.plus;
             clicked => { EventReminderChoice.add(); }
         }
     }
@@ -470,7 +470,7 @@ export component CalendarDetailsDialog inherits Rectangle {
                 height: 36px;
                 source: root.provider == "gmail" ? @image-url("../icons/brand/gmail.svg")
                     : root.provider == "microsoft" ? @image-url("../icons/brand/outlook.svg")
-                    : @image-url("../icons/lucide/outline/calendar.svg");
+                    : Icons.calendar;
                 // The brand marks keep their own colors.
                 colorize: root.provider == "gmail" || root.provider == "microsoft" ? transparent : root.accent;
                 image-fit: contain;
@@ -505,7 +505,9 @@ export component CalendarDetailsDialog inherits Rectangle {
                 width: self.preferred-width;
                 text: root.provider == "gmail" ? @tr("Gmail")
                     : root.provider == "microsoft" ? @tr("Outlook")
-                    : root.provider == "local" ? @tr("Local") : @tr("CalDAV");
+                    : root.provider == "local" ? @tr("Local")
+                    : root.provider == "jmap" ? @tr("JMAP")
+                    : root.provider == "exchange" ? @tr("Exchange") : @tr("CalDAV");
                 tone: "solid";
             }
         }

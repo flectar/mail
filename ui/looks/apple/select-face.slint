@@ -1,0 +1,104 @@
+import { AppTheme, LayoutMetrics, MotionSettings } from "../../design-system.slint";
+import { TypeScale } from "../../typography.slint";
+import { Apple, CheckMark, PopUpChevrons } from "apple.slint";
+import { FocusRing } from "focus-ring.slint";
+
+// What a Select's field looks like in the Apple-style look
+// (docs/design-system.md, Looks): AppKit's pop-up button, a push button's
+// face with the chosen value and the two chevrons that say it opens a list.
+export component SelectFace inherits Rectangle {
+    // The content: the chosen value, or the placeholder while there is none.
+    in property <string> text;
+    in property <bool> has-value;
+    // The state.
+    in property <bool> enabled;
+    in property <bool> hovered;
+    in property <bool> pressed;
+    in property <bool> focus-visible;
+    in property <bool> open;
+
+    private property <bool> held: root.pressed || root.open;
+
+    opacity: root.enabled ? 1 : 0.4;
+
+    // The face, with a push button's corners (button-face.slint).
+    Rectangle {
+        border-radius: Apple.grown(root.border-radius, root.height);
+        background: root.held ? Apple.control-pressed : root.hovered ? Apple.control-hover : Apple.control;
+        animate background { duration: 100ms; easing: ease-out; enabled: MotionSettings.enabled; }
+    }
+
+    // The focus ring, around the same corners.
+    if root.focus-visible : FocusRing {
+        radius: Apple.grown(root.border-radius, root.height);
+        around-width: root.width;
+        around-height: root.height;
+    }
+
+    HorizontalLayout {
+        padding-left: 9px;
+        padding-right: 6px;
+        spacing: 6px;
+
+        Text {
+            horizontal-stretch: 1;
+            text: root.text;
+            color: root.has-value ? AppTheme.heading : AppTheme.placeholder;
+            font-size: TypeScale.body;
+            vertical-alignment: center;
+            overflow: elide;
+            accessible-role: none;
+        }
+
+        VerticalLayout {
+            alignment: center;
+
+            PopUpChevrons {
+                width: 12px;
+                height: 12px;
+                ink: AppTheme.secondary;
+            }
+        }
+    }
+}
+
+// What one value in a Select's list looks like in the Apple-style look: a
+// menu's item, white on the accent while the menu points at it, with a check
+// before the chosen one. The select puts the row's touch area in it.
+export component SelectOptionFace inherits Rectangle {
+    // The content.
+    in property <string> text;
+    // The state.
+    in property <bool> current;
+    in property <bool> highlighted;
+    in property <bool> pressed;
+
+    private property <bool> lit: root.highlighted || root.pressed;
+    private property <color> ink: root.lit ? Apple.on-accent : AppTheme.heading;
+
+    border-radius: LayoutMetrics.small-radius;
+    background: root.lit ? AppTheme.accent : transparent;
+
+    CheckMark {
+        visible: root.current;
+        x: 5px;
+        y: (parent.height - self.height) / 2;
+        width: 14px;
+        height: 14px;
+        ink: root.ink;
+    }
+
+    // Every row leaves the check's room, so the values line up.
+    Text {
+        x: 24px;
+        width: parent.width - 32px;
+        height: parent.height;
+        text: root.text;
+        color: root.ink;
+        font-size: TypeScale.body;
+        vertical-alignment: center;
+        overflow: elide;
+        accessible-role: none;
+    }
+    @children
+}

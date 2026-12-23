@@ -1,0 +1,56 @@
+import { AppTheme } from "../../design-system.slint";
+import { EdgeLine, Win } from "win.slint";
+
+// What a text field looks like in the Windows look (docs/design-system.md,
+// Looks): WinUI's TextBox. A box with a strong line along its last row,
+// which turns into the accent, two rows thick, while the field has the focus.
+// LineEdit, TextEdit and AddressField put their text, placeholder and buttons
+// on it.
+export component FieldFace inherits Rectangle {
+    // The variant. A search field is a box like any other here; `flat` is no
+    // field at all, for text read like a document.
+    in property <bool> outlined;
+    in property <bool> filled;
+    in property <bool> flat;
+    // What fills the box at rest.
+    in property <color> fill;
+    // The state.
+    in property <bool> invalid;
+    in property <bool> enabled;
+    in property <bool> focused;
+
+    // Where a field puts what is on it in this look: the room before its
+    // text and after it (TextControlThemePadding), and its icon, a search
+    // field's magnifying glass, after the text as an AutoSuggestBox has it,
+    // in room of its own with its center this far from the field's edge.
+    out property <length> text-inset: 10px;
+    out property <length> text-end-inset: 6px;
+    out property <bool> icon-at-end: true;
+    out property <length> icon-room: 28px;
+    out property <length> icon-center: 17px;
+
+    private property <bool> boxed: !root.flat && (root.outlined || root.filled || root.invalid || root.focused);
+
+    border-width: root.boxed ? 1px : 0px;
+    border-color: root.invalid ? AppTheme.destructive : AppTheme.input-border;
+    background: !root.boxed ? transparent
+        : root.focused ? Win.input-active : root.fill;
+    opacity: root.enabled ? 1 : 0.5;
+
+    // TextControlElevationBorderBrush: the strong stroke over the last row,
+    // and back at the box's own stroke a row further in. Its focused one has
+    // the accent over the last two rows, which are the outline's own there
+    // (TextControlBorderThemeThicknessFocused), and ends at once.
+    EdgeLine {
+        radius: root.border-radius;
+        around-width: root.width;
+        around-height: root.height;
+        thickness: root.focused ? 2px : 1px;
+        solid: root.focused ? 2px : 1px;
+        fade: root.focused ? 0px : 1px;
+        edge: !root.boxed || root.invalid || !root.enabled ? transparent
+            : root.focused ? AppTheme.accent : Win.strong-stroke;
+    }
+
+    @children
+}

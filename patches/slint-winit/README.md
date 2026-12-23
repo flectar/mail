@@ -97,6 +97,12 @@ logical pixels for winit, and X11 window switchers show the icon at up to 256
 pixels. Drawn from its SVG at 256 pixels, the icon has the same pixels as the
 PNG, which the same resvg drew from the same SVG.
 
+## A window icon drawn once
+
+Drawing the SVG icon at that size takes a few milliseconds. Slint drew it for
+the attributes of a window shown before the event loop runs, as an
+application's first window is, and drew it again to make the window from them.
+
 ## Maximized windows across scale changes
 
 When the display scale changed while Flectar Mail was maximized on Windows, the
@@ -112,13 +118,58 @@ window to it, which un-maximized it.
 same gap after a size set before showing. Its fix, in Slint 1.19.1, left this
 case open.
 
+## The accent menu of a held key
+
+On macOS, the letter picked from a held key's accent menu replaces the letter
+typed before the cursor. AppKit gives the range to replace in the text input's
+text, so the patched winit (see `patches/winit/README.md`) takes the text
+around the cursor from the application and reports the range as
+`Ime::DeleteSurrounding`, as winit 0.31 does.
+
+## The material behind a window on Windows
+
+Windows 11 draws a material behind a window that asks for one, Mica for a
+window that stays open, and shows it where the window's own pixels are clear.
+The Windows-style look stands on it (`docs/design-system.md`, Choosing a
+look). Slint makes its windows on Windows transparent, and a GPU renderer
+presents their frames with their alpha, through a swap chain made for
+composition. In CPU mode a frame's clear pixels came out black: the window's
+own swap chain has no alpha, and neither have GDI's blits.
+
+## Dictation on macOS
+
+On macOS, Dictation's shortcut did nothing in Flectar Mail (Mail #899). AppKit
+starts Dictation from its shortcut only through the Start Dictation item, which
+it adds, with Emoji & Symbols, only to a menu that holds the standard editing
+actions. Slint's default menu bar has only the application menu. Dictation
+also needs winit to report where the cursor is, which the patched winit does
+(Mail #761).
+
+## Line ends on the Windows clipboard
+
+Text on the Windows clipboard ends its lines with CRLF, as the system's
+standard clipboard formats have it, and Slint took it as it was. Text pasted
+into a text input kept a CR at the end of each line. Flectar Mail's composer
+laid out each CR as a line end of its own, so the caret and clicks landed on
+the wrong lines. Text copied from a text input had only LF line ends, without
+the CRs Windows apps expect. Qt's Windows clipboard support converts the line
+ends in both directions.
+
+## Translucent areas of a window
+
+A page that fades in, the veil behind a dialog and the inside of a rounded
+rectangle blend one color into whole rows of the window's pixels. Slint 1.19
+takes each pixel apart and puts it together again, which the compiler vectorizes
+only with many extra steps. That took a fifth of the UI thread's time while
+switching between mail and Settings in CPU mode.
+
 ## Sources and adaptation
 
 `crates/i-slint-backend-winit` is the published 1.19.1 archive, revision
-`5d235f5fbf237c74d18c1c6af4dd1821fe46acd0`, plus eleven patches.
+`5d235f5fbf237c74d18c1c6af4dd1821fe46acd0`, plus eighteen patches.
 `0001-dependency-scanner.patch` lists five dependencies that the release
 declares but does not import, so `cargo machete` can scan the crate. The other
-ten are ours.
+seventeen are ours.
 
 `0002-wayland-file-drops.patch` gives the clipboard a drop handler that sends
 each drag to the event loop, which finds the window by its Wayland surface and
@@ -224,6 +275,66 @@ wheel events for 12 seconds, two runs each. Frames per second are Slint's
 Softbuffer took about 33 ms a frame. The IOSurfaces don't raise the footprint,
 since softbuffer's per-frame buffers and the window server's copies of them go.
 
+`0012-macos-surrounding-text-for-the-input-method.patch` gives winit on macOS
+up to 4000 bytes of the focused text input's text around the cursor, with the
+cursor and selection, and turns `Ime::DeleteSurrounding` into an empty
+composition commit whose replacement range covers those bytes and the
+selection.
+
+`0013-windows-software-frames-with-their-alpha.patch` adds the Cargo feature
+`renderer-software-transparency`, which a build with the Windows-style look
+turns on and no other. With it a window whose background isn't opaque as the
+window is made presents its software frames through a swap chain made for
+composition, with premultiplied alpha, and DirectComposition shows that swap
+chain over the window. The background decides, as it does on macOS, because
+every Slint window on Windows is made a transparent one and the window's
+attributes can't. Qt's Direct3D backend and Chromium's software output
+present this way, as does wgpu for Slint's GPU renderers. The presenter is
+patch 0004's, with its staging texture, its damage and its pacing. It
+presents a clear frame as it is made, so a swap chain that can't present is
+found out while the window's own swap chain can still take its place. The
+window counts on the alpha from then on, so a present that fails later gets a
+new swap chain of the same kind.
+`WinitWindowAccessor::presentation_may_use_transparency()` tells the
+application whether a window presents this way. A window whose background is
+opaque is presented as before, as is every window where DirectComposition
+isn't available and when `SLINT_SOFTWARE_GDI` is set. Every line the patch
+adds is behind the feature, so a build without it compiles the crate it
+compiled before.
+
+`0014-macos-edit-menu.patch` appends an Edit menu to the default menu bar
+before it becomes the main menu. Its `cut:`, `copy:`, `paste:` and `selectAll:`
+items are hidden and have no key equivalents, which leaves the editing
+shortcuts to the window. Its title is English, like the rest of the default
+menu bar. The backend shares one default menu bar and only installs it if
+it isn't already the main menu. Otherwise AppKit can add hidden shortcuts
+every time the user switches windows
+([Mozilla bug 1808223](https://bugzilla.mozilla.org/show_bug.cgi?id=1808223#c28)).
+A window with a `MenuBar` of its own still gets its own menu.
+
+`0015-macos-password-input.patch` keeps passwords out of Dictation. On macOS
+winit ignores `ImePurpose::Password`, so the backend disables the input method
+for passwords, withholds the text around the cursor and drops queued input
+method events. This also turns off text composition in those fields. Show
+password changes the input type to text, so `LineEdit` keeps correction and
+completion off. The backend treats single-line text fields that opt out of
+both as private.
+
+`0016-windows-clipboard-line-ends.patch` turns each CRLF, and each CR on its
+own, into an LF in text read from the Windows clipboard, and each line end
+into a CRLF in text written to it. The macOS clipboard is left as it was.
+
+`0017-draw-the-window-icon-once.patch` keeps the icon that a window's
+attributes already hold when the window is made, unless the `icon` property
+changed since it was drawn. A window made again after hiding starts from new
+attributes, so its icon is drawn again.
+
+`0018-blend-opaque-rows-byte-by-byte.patch` gives the window's pixel type its
+own `blend_slice()`, which blends a row of opaque pixels as one row of bytes.
+That is about 2.5 times as fast with the SSE2 instructions that every x86-64
+processor has, and the pixels stay the same. A row with a translucent pixel, as
+only a transparent window has, is blended as before.
+
 `Cargo.toml.orig` is kept unchanged for provenance. The standalone lockfile is
 omitted, and the application lockfiles resolve the patched manifest.
 
@@ -235,13 +346,17 @@ pinned to 0.7.2, which uses SCTK 0.19 like winit 0.30. Version 0.7.3 moved to
 SCTK 0.20 and would build a second copy.
 
 The reader's rich-text copy and primary selection still go through arboard
-(`src/reader_clipboard.rs`). Where arboard has no backend, rich copy falls back
+(`src/reader_clipboard.rs`), which gives the copied text CRLF line ends on
+Windows as patch 0016 does. Where arboard has no backend, rich copy falls back
 to plain text through Slint.
 
 ## Verification and removal
 
 ```sh
 python3 scripts/verify-slint-winit.py
+cargo test --locked --test password_field
+cargo test --locked --test windows_clipboard
+cargo test --locked --test fades
 ```
 
 The verifier downloads the checksum-pinned archive, checks its revision,
@@ -250,13 +365,35 @@ checks that the root, Android and OpenHarmony workspaces patch the crate, that
 their lockfiles resolve it locally for Slint 1.19.1, and the smithay-clipboard
 pin.
 
+On macOS, run the app bundle with Dictation enabled. Switch repeatedly
+between a search field in the main window and a separate composer. The main
+menu should keep the same identity and the Edit menu's item count, including
+hidden items, should stay constant. Check that the Dictation shortcut inserts
+text at each cursor and that Cmd-X, Cmd-C, Cmd-V and Cmd-A still work.
+Try the shortcut in a password field before and after choosing Show password.
+Neither should insert text. Typing and paste should still work, and Dictation
+should work again on returning to search.
+
 When Flectar Mail moves to a Slint release on winit 0.31, the file drop patch
 goes together with smithay-clipboard, as `patches/smithay-clipboard/README.md`
 lists. The frame patches, the macOS one included, stay until a Slint release
 paces and presents software frames the same way, and the window patches until
 it places windows in the work area, keeps their size and place across hiding
 and gives a size set before showing to the client area. The icon patches stay
-until a Slint release leaves the icon alone where it is not shown and draws an
-SVG icon at the size window switchers show. The scale change patch stays until
+until a Slint release leaves the icon alone where it is not shown, draws an SVG
+icon at the size window switchers show and draws it once. The scale change patch stays until
 a Slint release announces the size of a window that keeps its size in pixels
-through a scale change. Remove the vendored crate when none is left.
+through a scale change.
+Patch 0012 goes together with the patched winit, as
+`patches/winit/README.md` lists. Patch 0013 stays until a Slint release
+presents a transparent window's software frames with their alpha on Windows.
+Patch 0014 stays until Slint's default menu bar has an Edit menu.
+Patch 0015 stays until the backend protects both masked and revealed passwords
+on macOS. Its input method tests in `tests/password_field.rs` use the patched
+module directly. Patch 0016 stays until a Slint release converts line ends on
+the Windows clipboard, and its tests in `tests/windows_clipboard.rs` use the
+patched module directly too. Patch 0018 goes with Slint 1.20, whose
+`Argb8888Pixel` blends with SIMD instructions
+([Slint #15034](https://github.com/slint-ui/slint/pull/15034)). Its test in
+`tests/fades.rs` uses the patched module as well.
+Remove the vendored crate when none is left.

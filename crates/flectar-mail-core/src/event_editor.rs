@@ -27,13 +27,25 @@ impl Core {
                     Some(original) => occurrence_copy(conn, &row, original)?,
                     None => caldav::push::build_put_body(&row, None),
                 };
-                let mut details = calendar::editor::read(&raw, &row.ical_uid, occurrence);
+                let mut details =
+                    calendar::editor::read_on(&raw, &row.ical_uid, occurrence, row.on_google);
                 details.has_overrides = has_overrides;
                 details.rrule = row.event.rrule;
                 Ok(details)
             })
             .await
     }
+}
+
+/// Whether the calendar `calendar_id` is on Google, whose copies keep a
+/// formatted description as HTML in DESCRIPTION (see
+/// [`calendar::editor::apply_edited`]).
+pub(crate) fn on_google(conn: &rusqlite::Connection, calendar_id: Option<i64>) -> Result<bool> {
+    Ok(calendar_id
+        .map(|id| repo::caldav::get_calendar(conn, id))
+        .transpose()?
+        .flatten()
+        .is_some_and(|calendar| caldav::google_calendar_id(&calendar.url).is_some()))
 }
 
 /// The real displayed instance plus its still-pending local changes. Reading
@@ -81,7 +93,9 @@ pub(crate) fn occurrence_copy(
             continue;
         }
         let queued: caldav::task::QueuedOccurrence = serde_json::from_value(payload)?;
-        if let Some(copy) = queued.applied(&raw, &master.ical_uid) {
+        // Only Microsoft calendars get here, never Google, so the standard
+        // form is the one to write.
+        if let Some(copy) = queued.applied(&raw, &master.ical_uid, false) {
             raw = copy;
         }
     }
@@ -120,7 +134,7 @@ pub(crate) fn apply_in(
     // A series given a time of day goes on this device's time zone (see
     // `calendar::edit::edited`), where it keeps that time when clocks
     // change. Without one the series stays all day, as a timed event can't
-    // be made to repeat then (see `calendar::editor::apply`).
+    // be made to repeat then (see `calendar::editor::apply_edited`).
     if mode_changed
         && !row.event.all_day
         && patch
@@ -183,7 +197,22 @@ pub(crate) fn apply_in(
         });
     }
     let patch = &checked;
-    let copy = calendar::editor::apply(&raw, &row.ical_uid, occurrence, &checked)?;
+    let calendar = row
+        .event
+        .calendar_id
+        .map(|id| repo::caldav::get_calendar(conn, id))
+        .transpose()?
+        .flatten();
+    let copy = calendar::editor::apply_edited(
+        row.ical_raw.as_deref().unwrap_or(&raw),
+        &raw,
+        &row.ical_uid,
+        occurrence,
+        &checked,
+        calendar
+            .as_ref()
+            .is_some_and(|calendar| caldav::google_calendar_id(&calendar.url).is_some()),
+    )?;
     // Imported rules need not include DTSTART. Retiming on the same
     // civil day (including an automatic UNTIL conversion) keeps them valid.
     if (rule_changed || old_start.is_some())
@@ -198,12 +227,6 @@ pub(crate) fn apply_in(
     {
         return Err(CoreError::Other(calendar::editor::START_DAY_ERROR.into()));
     }
-    let calendar = row
-        .event
-        .calendar_id
-        .map(|id| repo::caldav::get_calendar(conn, id))
-        .transpose()?
-        .flatten();
     validate_provider(
         patch,
         calendar.as_ref().map(|c| c.kind),

@@ -194,20 +194,16 @@ pub fn classify(f: &MessageFacts) -> Option<Category> {
 fn label_id_for(conn: &Connection, category: Category) -> Result<Option<i64>> {
     use rusqlite::OptionalExtension;
     Ok(conn
-        .query_row(
-            "SELECT id FROM labels WHERE keyword = ?1 AND is_auto = 1",
-            params![category.keyword()],
-            |r| r.get(0),
-        )
+        .prepare_cached("SELECT id FROM labels WHERE keyword = ?1 AND is_auto = 1")?
+        .query_row(params![category.keyword()], |r| r.get(0))
         .optional()?)
 }
 
 pub fn sender_known(conn: &Connection, from_addr: &str) -> bool {
-    conn.query_row(
+    conn.prepare_cached(
         "SELECT 1 FROM contacts WHERE email = ?1 COLLATE NOCASE UNION ALL SELECT 1 FROM contact_values WHERE kind='EMAIL' AND value=?1 COLLATE NOCASE LIMIT 1",
-        params![from_addr],
-        |_| Ok(()),
     )
+    .and_then(|mut statement| statement.query_row(params![from_addr], |_| Ok(())))
     .is_ok()
 }
 

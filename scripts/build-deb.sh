@@ -25,7 +25,7 @@ if [[ "${FLECTAR_SKIP_BUILD:-0}" == "1" ]]; then
     exit 1
   fi
 else
-  cargo build "${build_args[@]}"
+  cargo rustc "${build_args[@]}" -- -C linker="$project_dir/scripts/link-in-order.py"
 fi
 architecture="$(python3 "$project_dir/scripts/linux-elf.py" arch "$executable")"
 read -r machine deb_architecture pdfium_target <<<"$architecture"
@@ -70,7 +70,7 @@ shlib_substitution="$(
   dpkg-shlibdeps -O -edebian/flectar-mail/usr/bin/flectar-mail -edebian/flectar-mail/usr/lib/flectar-mail/libpdfium.so
 )"
 runtime_dependencies="${shlib_substitution#shlibs:Depends=}"
-runtime_dependencies+=", libfontconfig1, libwayland-client0, libx11-6, libx11-xcb1, libxkbcommon0, libxkbcommon-x11-0, hicolor-icon-theme, xdg-utils"
+runtime_dependencies+=", libfontconfig1, libwayland-client0, libx11-6, libx11-xcb1, libxcursor1, libxi6, libxkbcommon0, libxkbcommon-x11-0, hicolor-icon-theme, xdg-utils"
 sed \
   -e "s/@VERSION@/$version/g" \
   -e "s/@ARCHITECTURE@/$deb_architecture/g" \

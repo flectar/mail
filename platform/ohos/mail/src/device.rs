@@ -12,6 +12,8 @@ unsafe extern "C" {
     fn OH_GetProductModel() -> *const c_char;
     /// The kind of device, such as "phone", "tablet" or "2in1".
     fn OH_GetDeviceType() -> *const c_char;
+    /// The SDK API level the device runs.
+    fn OH_GetSdkApiVersion() -> i32;
 }
 
 /// The device's market name, or its product model when it has none. Android
@@ -24,13 +26,38 @@ pub(super) fn name() -> Option<String> {
     market.or_else(|| unsafe { text(OH_GetProductModel()) })
 }
 
+/// The SDK API level the device runs.
+pub(super) fn sdk_api_version() -> i32 {
+    // SAFETY: the call takes nothing and returns an API level.
+    unsafe { OH_GetSdkApiVersion() }
+}
+
 /// Whether Scan Kit's scanner runs here: on phones and tablets, not on
 /// computers.
 pub(super) fn scans_qr() -> bool {
+    matches!(kind().as_deref(), Some("phone" | "tablet"))
+}
+
+/// Whether Flectar Mail serves AI agents here: on 2-in-1 devices, where an
+/// agent's app can work in a window beside it. The system suspends an app
+/// in the background, and its endpoint with it, so elsewhere an agent's
+/// calls would hang as soon as the user switched to the agent's app.
+pub(super) fn serves_agents() -> bool {
+    kind().as_deref() == Some("2in1")
+}
+
+/// The kind of device, such as "phone", "tablet" or "2in1".
+fn kind() -> Option<String> {
     // SAFETY: the call takes nothing and returns null or a NUL-terminated
     // string that the system keeps.
-    let kind = unsafe { text(OH_GetDeviceType()) };
-    matches!(kind.as_deref(), Some("phone" | "tablet"))
+    unsafe { text(OH_GetDeviceType()) }
+}
+
+/// Whether this device lists its installed system fonts in Settings and the
+/// composer by family name: the 2in1 desktop form factor reads them from
+/// `/system/fonts` like a desktop.
+pub(super) fn lists_installed_fonts() -> bool {
+    kind().as_deref() == Some("2in1")
 }
 
 /// A system string without surrounding space, if it says anything.

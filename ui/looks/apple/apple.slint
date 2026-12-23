@@ -1,0 +1,210 @@
+// The Apple-style look's own colors, corners and marks: Apple's system colors
+// for the light and the dark appearance, and the two glyphs AppKit draws on
+// its controls. The tokens and the faces of this look read them; nothing else
+// imports this file.
+import { Palette } from "std-widgets.slint";
+
+// Apple's system colors, by their names in AppKit and UIKit. The materials
+// are the opaque ones the system shows with Reduce Transparency on: the
+// default renderer draws on the CPU and can't blur what is behind a pane.
+export global Apple {
+    // "System" sets Palette.color-scheme to unknown, and Slint's style then
+    // follows the OS. Slint gives app code no other view of the scheme it
+    // picks than the palette it paints with, so read it from the background.
+    out property <bool> dark: Palette.color-scheme == ColorScheme.unknown
+        ? Palette.background.to-oklch().lightness < 0.5
+        : Palette.color-scheme == ColorScheme.dark;
+
+    // textBackgroundColor and controlBackgroundColor: what content is on, a
+    // list, a message or a form.
+    out property <color> content: dark ? #1e1e1e : #ffffff;
+    // windowBackgroundColor: a sidebar without its material.
+    out property <color> window: dark ? #323232 : #ececec;
+    // tertiarySystemBackground: what floats over the window, a menu or a
+    // popover, without its material.
+    out property <color> floating: dark ? #2c2c2e : #ffffff;
+
+    // A color the system gives an alpha, as it shows on a ground. AppTheme
+    // takes its colors opaque, since views mix them into colors of their own.
+    pure function over(wash: color, ground: color) -> color {
+        return wash.with-alpha(1).mix(ground, wash.alpha / 255);
+    }
+
+    // systemBlue, the accent where the system names none.
+    private property <color> blue: dark ? #0a84ff : #007aff;
+    // What Slint's style paints its own controls with. Where the system
+    // reports no accent, as iOS does, it is the style's default, #005fb8 or
+    // #60cdff. On a Mac it is that default's lightness with the chroma and
+    // the hue of the accent chosen in System Settings.
+    private property <color> style-accent: Palette.accent-background;
+    private property <bool> system-accent: root.style-accent != (dark ? #60cdff : #005fb8);
+    // A color that goes with systemBlue, turned to the system's accent: as far
+    // around the color wheel as that accent is from systemBlue, no more
+    // colorful than it, and at its own lightness, so text on it keeps its
+    // contrast. Without a system accent it is the color itself.
+    pure function tint(of-blue: color) -> color {
+        if (!root.system-accent) {
+            return of-blue;
+        }
+        let base = of-blue.to-oklch();
+        let from = root.blue.to-oklch();
+        let to = root.style-accent.to-oklch();
+        return oklch(base.lightness, base.chroma * min(1, to.chroma / from.chroma), base.hue + to.hue - from.hue);
+    }
+
+    // controlAccentColor, and a shade lighter under the pointer and darker
+    // while pressed.
+    out property <color> accent: tint(root.blue);
+    out property <color> accent-hover: root.accent.mix(#ffffff, 0.92);
+    out property <color> accent-pressed: root.accent.mix(#000000, 0.88);
+    // The accent as a wash over the content: a mark that doesn't shout.
+    out property <color> accent-soft: over(root.accent.with-alpha(dark ? 0.24 : 0.16), root.content);
+    out property <color> accent-pale: over(root.accent.with-alpha(dark ? 0.14 : 0.08), root.content);
+    // keyboardFocusIndicatorColor: the accent at half strength, and a little
+    // more of it on the dark appearance, where it has less to stand out from.
+    out property <color> focus: root.accent.with-alpha(dark ? 0.6 : 0.5);
+    // alternateSelectedControlTextColor: text and glyphs on the accent.
+    out property <color> on-accent: #ffffff;
+    // linkColor.
+    out property <color> link-on-light: #0068da;
+    out property <color> link-on-dark: #419cff;
+
+    // labelColor, secondaryLabelColor and tertiaryLabelColor: black at 85, 50
+    // and 26 percent, or white at 85, 55 and 25.
+    out property <color> label: over(dark ? #ffffffd9 : #000000d9, root.content);
+    out property <color> secondary-label: over(dark ? #ffffff8c : #00000080, root.content);
+    out property <color> tertiary-label: over(dark ? #ffffff40 : #00000042, root.content);
+    // labelColor on the other appearance's content, for a message that keeps
+    // its own colors.
+    out property <color> label-on-light: #262626;
+    out property <color> label-on-dark: #dddddd;
+
+    // systemGray, and systemGray2 to systemGray5.
+    out property <color> gray: #8e8e93;
+    out property <color> gray2: dark ? #636366 : #aeaeb2;
+    out property <color> gray3: dark ? #48484a : #c7c7cc;
+    out property <color> gray4: dark ? #3a3a3c : #d1d1d6;
+    out property <color> gray5: dark ? #2c2c2e : #e5e5ea;
+
+    // systemFill, secondarySystemFill, tertiarySystemFill and
+    // quaternarySystemFill, with the alpha the system gives them, so they
+    // darken whatever they are on: a sidebar, a card or the content.
+    out property <color> fill: dark ? #7878805c : #78788033;
+    out property <color> secondary-fill: dark ? #78788052 : #78788029;
+    out property <color> tertiary-fill: dark ? #7676803d : #7676801f;
+    out property <color> quaternary-fill: dark ? #7676802e : #74748014;
+    // The same fills as they show on the content.
+    out property <color> fill-on-content: over(root.fill, root.content);
+    out property <color> secondary-fill-on-content: over(root.secondary-fill, root.content);
+    out property <color> tertiary-fill-on-content: over(root.tertiary-fill, root.content);
+    out property <color> quaternary-fill-on-content: over(root.quaternary-fill, root.content);
+    // tertiarySystemFill on what floats: a menu's row under the pointer.
+    out property <color> fill-on-floating: over(root.tertiary-fill, root.floating);
+
+    // A push button's face is secondarySystemFill. AppKit's doesn't change
+    // under the pointer; this one turns a shade stronger, to systemFill, as
+    // the rest of the app answers the pointer, and stronger again while it's
+    // pressed or on. The faces of this look paint them as they are, and
+    // AppTheme takes them as they show on the content.
+    out property <color> control: root.secondary-fill;
+    out property <color> control-hover: root.fill;
+    out property <color> control-pressed: dark ? #78788085 : #7878804d;
+    out property <color> control-on-content: over(root.control, root.content);
+    out property <color> control-hover-on-content: over(root.control-hover, root.content);
+    out property <color> control-pressed-on-content: over(root.control-pressed, root.content);
+    // The track of a switch that's off, and an empty check box or radio
+    // button: systemFill, a shade stronger, so they show on a card.
+    out property <color> track: dark ? #78788075 : #7878803d;
+
+    // separatorColor: black or white at 10 percent, and at half of that.
+    out property <color> separator: over(root.separator-wash, root.content);
+    out property <color> faint-separator: over(dark ? #ffffff0d : #0000000d, root.content);
+    // separatorColor with its alpha, for a line on something else than the
+    // content: it darkens what it is on.
+    out property <color> separator-wash: dark ? #ffffff1a : #0000001a;
+
+    // Glass, the material of what floats over the content: a toolbar's
+    // capsules and round buttons, and a sidebar's panel. This is the opaque
+    // material the system shows where nothing shows through it, which is
+    // what a renderer that can't blur what is behind can draw: a raised
+    // fill, a dark hairline around it, a bright rim inside that, and a soft
+    // shadow under it (glass.slint).
+    out property <brush> glass: dark
+        ? @linear-gradient(180deg, #323234 0%, #2c2c2e 100%)
+        : @linear-gradient(180deg, #ffffff 0%, #f7f7f8 100%);
+    out property <brush> panel-glass: dark
+        ? @linear-gradient(180deg, #2a2a2c 0%, #262628 100%)
+        : @linear-gradient(180deg, #f0f0f1 0%, #ebebed 100%);
+    out property <color> glass-edge: dark ? #00000066 : #00000014;
+    // The rim is brightest where light catches the glass, at its top and at
+    // its bottom.
+    out property <brush> glass-rim: dark
+        ? @linear-gradient(180deg, #ffffff24 0%, #ffffff09 38%, #ffffff05 62%, #ffffff1f 100%)
+        : @linear-gradient(180deg, #ffffff 0%, #ffffff40 38%, #ffffff26 62%, #ffffffd9 100%);
+    // Light, as the system's are: the edge and the rim tell the shape, the
+    // shadow only lifts it.
+    out property <color> glass-shadow: dark ? #00000066 : #00000014;
+    out property <color> panel-shadow: dark ? #00000040 : #00000014;
+
+    // A window's tabs, as macOS 26 draws the tab bar of a window. The track
+    // the tabs stand in is black at 13 percent, or white at 9, over what the
+    // bar is on. The active tab is a pill in it: nearly white, with a white
+    // rim and a soft shadow. On the dark appearance the pill is the track with
+    // white at 14 percent over it, its rim is the pill with white at 16
+    // percent over that, and it casts no shadow.
+    out property <color> tab-track: over(dark ? #ffffff16 : #00000021, root.content);
+    out property <color> tab-pill: dark ? over(#ffffff24, root.tab-track) : #f9f9f9;
+    out property <color> tab-pill-rim: dark ? over(#ffffff28, root.tab-pill) : #ffffff;
+    out property <color> tab-pill-shadow: dark ? transparent : #00000014;
+
+    // Whether the open workspace's sidebar shows its panel, said by the panel
+    // (sidebar-surface.slint) for the destinations' slot (switcher.slint),
+    // which is told so for every workspace but one.
+    in-out property <bool> panel-shows: true;
+    // unemphasizedSelectedContentBackgroundColor: the chosen row of a list,
+    // under text in its own colors.
+    out property <color> selection: dark ? #464646 : #dcdcdc;
+
+    // systemRed, and the darker red the system gives it with Increase
+    // Contrast, for red text on a light ground.
+    out property <color> red: dark ? #ff453a : #ff3b30;
+    out property <color> red-text: dark ? #ff453a : #d70015;
+
+    // The corners of a sidebar's row, as AppKit rounds a source list's
+    // selection.
+    out property <length> row-radius: 8px;
+    // AppKit's regular control is 24 px tall. A push button's corners grow
+    // with it, up to twice: 6 px on a Mac's button and 12 px on a phone's,
+    // which is 44 px tall.
+    public pure function grown(radius: length, height: length) -> length {
+        return radius * clamp(height / 24px, 1, 2);
+    }
+}
+
+// The check of a checked box, heavier than an icon's line, as AppKit draws
+// it.
+export component CheckMark inherits Path {
+    in property <color> ink;
+    viewbox-width: 16;
+    viewbox-height: 16;
+    commands: "M 4 8.5 L 7 11.5 L 12 5";
+    stroke: root.ink;
+    stroke-width: 1.75px;
+    stroke-line-cap: round;
+    stroke-line-join: round;
+    accessible-role: none;
+}
+
+// The two chevrons at the end of a pop-up button, which say that it opens a
+// list.
+export component PopUpChevrons inherits Path {
+    in property <color> ink;
+    viewbox-width: 12;
+    viewbox-height: 12;
+    commands: "M 3.5 4.75 L 6 2.25 L 8.5 4.75 M 3.5 7.25 L 6 9.75 L 8.5 7.25";
+    stroke: root.ink;
+    stroke-width: 1.25px;
+    stroke-line-cap: round;
+    stroke-line-join: round;
+    accessible-role: none;
+}

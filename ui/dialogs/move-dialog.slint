@@ -1,10 +1,12 @@
 import { ScrollView } from "std-widgets.slint";
-import { AppTheme, LayoutMetrics, MailIconPalette } from "../design-system.slint";
+import { AppTheme, LayoutMetrics, MailIconPalette, SidebarMetrics } from "../design-system.slint";
 import { TypeScale } from "../typography.slint";
 import { MailboxWords } from "../mailbox-words.slint";
 import { MailboxRole } from "../models.slint";
 import { LineEdit, ToolbarIconButton } from "../components/controls.slint";
 import { FolderDialog } from "folder-dialog.slint";
+import { DialogBack } from "../dialog-back.slint";
+import { Icons } from "../look.slint";
 
 // One destination in the Move to picker, or a heading above a group of them.
 export struct MoveTargetRow {
@@ -153,6 +155,22 @@ export component MoveDialog inherits Rectangle {
         search-field.focus();
     }
 
+    function stop-naming() {
+        root.naming = false;
+        MovePickerUi.folder-error = "";
+        search-field.focus();
+    }
+    // Android's back and a mouse's back button close the picker as Escape
+    // does, and the new folder's name before it.
+    private property <int> back-presses: DialogBack.presses;
+    changed back-presses => {
+        if !root.naming {
+            MovePickerUi.open = false;
+        } else if !MovePickerUi.creating {
+            root.stop-naming();
+        }
+    }
+
     // A click outside the card closes the picker.
     TouchArea {
         clicked => { MovePickerUi.open = false; }
@@ -229,7 +247,7 @@ export component MoveDialog inherits Rectangle {
                     }
                     ToolbarIconButton {
                         compact: root.compact;
-                        icon: @image-url("../icons/lucide/outline/x.svg");
+                        icon: Icons.x;
                         icon-color: AppTheme.secondary;
                         hover-background: AppTheme.muted-control-bg;
                         tooltip-text: @tr("Close");
@@ -243,7 +261,7 @@ export component MoveDialog inherits Rectangle {
                     placeholder-text: @tr("Search folders");
                     input-label: @tr("Search folders");
                     show-leading-icon: true;
-                    leading-icon: @image-url("../icons/lucide/outline/search.svg");
+                    leading-icon: Icons.search;
                     leading-icon-color: AppTheme.muted;
                     edited(value) => { MovePickerUi.search(value); }
                 }
@@ -294,13 +312,16 @@ export component MoveDialog inherits Rectangle {
                                     y: (parent.height - self.height) / 2;
                                     width: LayoutMetrics.icon-size;
                                     height: LayoutMetrics.icon-size;
-                                    source: row.kind == "inbox" ? @image-url("../icons/lucide/filled/inbox-flectar.svg")
-                                        : row.kind == "archive" ? @image-url("../icons/lucide/filled/archive.svg")
-                                        : row.kind == "spam" ? @image-url("../icons/lucide/filled/alert.svg")
-                                        : row.kind == "trash" ? @image-url("../icons/lucide/filled/trash.svg")
-                                        : row.kind == "new-folder" ? @image-url("../icons/lucide/outline/folder-add.svg")
-                                        : @image-url("../icons/lucide/filled/file-directory.svg");
-                                    colorize: row.kind == "inbox" ? MailIconPalette.inbox
+                                    source: row.kind == "inbox" ? Icons.inbox-flectar-filled
+                                        : row.kind == "archive" ? Icons.archive-filled
+                                        : row.kind == "spam" ? Icons.alert-filled
+                                        : row.kind == "trash" ? Icons.trash-filled
+                                        : row.kind == "new-folder" ? Icons.folder-add
+                                        : Icons.file-directory-filled;
+                                    // One color where the look's sidebars show their
+                                    // mailboxes so.
+                                    colorize: SidebarMetrics.plain-icons ? AppTheme.heading
+                                        : row.kind == "inbox" ? MailIconPalette.inbox
                                         : row.kind == "archive" ? MailIconPalette.archive
                                         : row.kind == "spam" ? MailIconPalette.spam
                                         : row.kind == "trash" ? MailIconPalette.trash
@@ -316,7 +337,7 @@ export component MoveDialog inherits Rectangle {
                                     text: parent.shown-name;
                                     color: AppTheme.heading;
                                     font-size: TypeScale.body;
-                                    font-weight: 500;
+                                    font-weight: SidebarMetrics.label-weight;
                                     font-family: row.label_has_emoji ? "Noto Emoji" : "";
                                     vertical-alignment: center;
                                     overflow: elide;
@@ -380,11 +401,7 @@ export component MoveDialog inherits Rectangle {
         ui-border-color: AppTheme.border;
         title-color: AppTheme.title;
         muted-color: AppTheme.muted;
-        cancel => {
-            root.naming = false;
-            MovePickerUi.folder-error = "";
-            search-field.focus();
-        }
+        cancel => { root.stop-naming(); }
         submit(name) => { MovePickerUi.create-folder(name); }
     }
 }

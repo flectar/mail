@@ -1,6 +1,7 @@
 //! Saved contacts. Each entry's vCard document is authoritative; its columns
 //! and contact_values are a projection rewritten whenever the document is.
-//! A synced entry is one that a CardDAV object refers to (see repo::carddav).
+//! A synced entry is one that a CardDAV object or a JMAP card refers to (see
+//! repo::carddav and repo::jmap_contacts).
 
 use crate::{
     carddav::vcard::{self, Card},
@@ -133,22 +134,41 @@ pub fn load_details(conn: &Connection, records: &mut [ContactRecord]) -> Result<
         read_only: bool,
         sync: ContactSync,
     }
+    // A JMAP card is read-only when no address book holding it takes
+    // changes, but a contact made here that the server has no card of yet
+    // is only on this device. A change the server refused stays editable.
     let mut states = conn
         .prepare(&format!(
             "SELECT e.id, e.revision, e.photo_hash, e.detached_unsynced,
-                    o.id IS NOT NULL, COALESCE(b.display_name, b.url), a.email,
-                    COALESCE(b.read_only, 0), COALESCE(b.available, 1), COALESCE(o.dirty, 0),
-                    o.conflict_vcard IS NOT NULL OR COALESCE(o.conflict_deleted, 0), o.last_error
+                    o.id IS NOT NULL OR j.id IS NOT NULL,
+                    COALESCE(b.display_name, b.url,
+                      (SELECT group_concat(jb.name, ', ' ORDER BY jb.sort_order,
+                                           jb.name COLLATE NOCASE)
+                       FROM jmap_card_books l JOIN jmap_address_books jb ON jb.id = l.book_id
+                       WHERE l.card_id = j.id)),
+                    a.email,
+                    COALESCE(b.read_only, j.remote_id IS NOT NULL AND NOT EXISTS (
+                      SELECT 1 FROM jmap_card_books l
+                      JOIN jmap_address_books jb ON jb.id = l.book_id
+                      WHERE l.card_id = j.id AND jb.may_write = 1)),
+                    COALESCE(b.available, ja.available, 1),
+                    COALESCE(o.dirty, j.dirty, 0),
+                    o.conflict_vcard IS NOT NULL OR COALESCE(o.conflict_deleted, 0)
+                      OR j.conflict_card IS NOT NULL OR COALESCE(j.conflict_deleted, 0),
+                    COALESCE(o.last_error, j.last_error), COALESCE(j.refused, o.graph_refused)
              FROM contact_entries e
              LEFT JOIN carddav_objects o ON o.entry_id = e.id
              LEFT JOIN carddav_addressbooks b ON b.id = o.addressbook_id
-             LEFT JOIN accounts a ON a.id = b.account_id
+             LEFT JOIN jmap_cards j ON j.entry_id = e.id
+             LEFT JOIN jmap_contact_accounts ja ON ja.account_id = j.account_id
+             LEFT JOIN accounts a ON a.id = COALESCE(b.account_id, j.account_id)
              WHERE e.id IN ({placeholders})"
         ))?
         .query_map(params_from_iter(&ids), |row| {
             let synced: bool = row.get(4)?;
             let available: bool = row.get(8)?;
             let error: Option<String> = row.get(11)?;
+            let refused: Option<String> = row.get(12)?;
             let sync = if !synced {
                 if row.get(3)? {
                     ContactSync::Detached
@@ -159,19 +179,20 @@ pub fn load_details(conn: &Connection, records: &mut [ContactRecord]) -> Result<
                 ContactSync::Conflict
             } else if !available {
                 ContactSync::Unavailable
-            } else if let Some(error) = error.clone() {
+            } else if let Some(error) = error.clone().or(refused) {
                 ContactSync::Failed(error)
             } else if row.get(9)? {
                 ContactSync::Pending
             } else {
                 ContactSync::Synced
             };
+            // A JMAP card's address books may not be known yet.
             let source = match (
                 row.get::<_, Option<String>>(5)?,
                 row.get::<_, Option<String>>(6)?,
             ) {
                 (Some(book), Some(account)) => Some(format!("{book} · {account}")),
-                (book, _) => book,
+                (book, account) => book.or(account),
             };
             Ok((
                 row.get::<_, i64>(0)?,
@@ -226,7 +247,7 @@ pub fn load_details(conn: &Connection, records: &mut [ContactRecord]) -> Result<
 }
 
 /// Whether an edit leaves every field stored in the vCard unchanged.
-fn same_fields(current: &ContactRecord, edited: &ContactRecord) -> bool {
+pub(super) fn same_fields(current: &ContactRecord, edited: &ContactRecord) -> bool {
     let values = |values: &[ContactValue]| {
         values
             .iter()
@@ -273,6 +294,15 @@ fn validate(record: &ContactRecord) -> Result<()> {
         ));
     }
     Ok(())
+}
+
+/// The name of the address book a new contact of this account goes to. As
+/// saving does, CardDAV comes before JMAP. None keeps it on this device.
+pub fn destination(conn: &Connection, account_id: i64) -> Result<Option<String>> {
+    if let Some((_, url, name)) = super::carddav::new_contact_book(conn, account_id)? {
+        return Ok(Some(name.unwrap_or(url)));
+    }
+    Ok(super::jmap_contacts::new_contact_book(conn, account_id)?.map(|(_, name)| name))
 }
 
 /// Save an edited or new contact and return its id. Email addresses and phone
@@ -373,7 +403,12 @@ pub fn save(conn: &Connection, record: &ContactRecord) -> Result<i64> {
         .is_some_and(|(_, previous)| !vcard::equivalent(previous, card.document()))
     {
         conn.execute(
-            "UPDATE carddav_objects SET dirty = 1, revision = revision + 1
+            "UPDATE carddav_objects SET dirty = 1, revision = revision + 1, graph_refused = NULL
+             WHERE entry_id = ?1 AND deleted = 0",
+            [id],
+        )?;
+        conn.execute(
+            "UPDATE jmap_cards SET dirty = 1, revision = revision + 1, refused = NULL
              WHERE entry_id = ?1 AND deleted = 0",
             [id],
         )?;
@@ -381,9 +416,6 @@ pub fn save(conn: &Connection, record: &ContactRecord) -> Result<i64> {
     Ok(id)
 }
 
-/// Delete a saved contact, or forget a mail-derived suggestion. A synced
-/// contact stays hidden until the server confirms its deletion. Like an
-/// edit, deleting a saved contact must be based on its current revision.
 /// The saved contact an imported card is already: the one with its UID,
 /// else one with any of its email addresses.
 pub fn duplicate_of(conn: &Connection, card: &Card) -> Result<Option<i64>> {
@@ -500,6 +532,9 @@ pub fn export(conn: &Connection) -> Result<(String, usize)> {
     Ok((documents.concat(), count))
 }
 
+/// Delete a saved contact, or forget a mail-derived suggestion. A synced
+/// contact stays hidden until the server confirms its deletion. Like an
+/// edit, deleting a saved contact must be based on its current revision.
 pub fn delete(conn: &Connection, id: i64, revision: i64) -> Result<()> {
     if id < 0 {
         conn.execute("DELETE FROM contacts WHERE id = ?1", [-id])?;
@@ -523,9 +558,15 @@ pub fn delete(conn: &Connection, id: i64, revision: i64) -> Result<()> {
             "This address book is read-only or unavailable".into(),
         ));
     }
+    // A contact made here whose JMAP card the server hasn't created is
+    // only on this device.
     let pending = conn.execute(
-        "UPDATE carddav_objects SET dirty = 1, deleted = 1, revision = revision + 1
+        "UPDATE carddav_objects SET dirty = 1, deleted = 1, revision = revision + 1, graph_refused = NULL
          WHERE entry_id = ?1",
+        [id],
+    )? + conn.execute(
+        "UPDATE jmap_cards SET dirty = 1, deleted = 1, revision = revision + 1, refused = NULL
+         WHERE entry_id = ?1 AND remote_id IS NOT NULL",
         [id],
     )?;
     if pending == 0 {
@@ -816,6 +857,89 @@ pub fn migrate(conn: &Connection) -> Result<()> {
     Ok(())
 }
 
+/// Rewrite the fields of each entry whose card reads differently now that
+/// cards are read another way (migrations 94 and 95). An editor saves the
+/// fields it was shown, so a field that no longer matches its card would look
+/// edited and replace the card's value, and a stale UID would miss the card's
+/// duplicates and the server's copy of a kept contact. A card that no longer
+/// reads keeps its fields.
+pub fn read_again(conn: &Connection) -> Result<()> {
+    type Value = (i64, String, String, String, u8);
+    let entries = conn
+        .prepare(
+            "SELECT id, document, name, email, phone, company, job_title, website, birthday,
+                    postal_address, notes, tags, uid
+             FROM contact_entries",
+        )?
+        .query_map([], |row| {
+            let mut fields = Vec::with_capacity(10);
+            for column in 2..12 {
+                fields.push(row.get::<_, String>(column)?);
+            }
+            Ok((
+                row.get::<_, i64>(0)?,
+                row.get::<_, String>(1)?,
+                fields,
+                row.get::<_, Option<String>>(12)?,
+            ))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let mut stored_values = conn.prepare(
+        "SELECT line, kind, value, label, preference FROM contact_values
+         WHERE contact_id = ?1 ORDER BY line, kind",
+    )?;
+    for (id, document, fields, uid) in entries {
+        let Ok(card) = Card::parse(document) else {
+            continue;
+        };
+        let record = card.record();
+        let read = [
+            &record.name,
+            &record.email,
+            &record.phone,
+            &record.company,
+            &record.job_title,
+            &record.website,
+            &record.birthday,
+            &record.postal_address,
+            &record.notes,
+            &record.tags,
+        ];
+        let mut values = Vec::<Value>::new();
+        for (kind, list) in [
+            ("EMAIL", &record.details.emails),
+            ("TEL", &record.details.phones),
+        ] {
+            for value in list {
+                values.push((
+                    value.key.parse().unwrap_or(-1),
+                    kind.to_owned(),
+                    value.value.clone(),
+                    value.label.clone(),
+                    value.preference,
+                ));
+            }
+        }
+        values.sort();
+        let stored = stored_values
+            .query_map([id], |row| {
+                Ok((
+                    row.get(0)?,
+                    row.get(1)?,
+                    row.get(2)?,
+                    row.get(3)?,
+                    row.get(4)?,
+                ))
+            })?
+            .collect::<rusqlite::Result<Vec<Value>>>()?;
+        if fields.iter().eq(read) && stored == values && uid == vcard::uid(card.document()) {
+            continue;
+        }
+        store(conn, Some(id), &card)?;
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -836,6 +960,34 @@ mod tests {
         )
         .unwrap();
         (conn, book)
+    }
+
+    #[test]
+    fn a_new_contacts_destination_is_the_book_it_is_saved_to() {
+        let (conn, personal) = setup();
+        // First by name, but saving goes by the order they were found in.
+        carddav::upsert_addressbook(
+            &conn,
+            1,
+            "https://dav.example/archive/",
+            Some("Archive"),
+            false,
+        )
+        .unwrap();
+        assert_eq!(destination(&conn, 1).unwrap().as_deref(), Some("Personal"));
+        let ada = Card::parse(card("ada", "")).unwrap();
+        let ada = store(&conn, None, &ada).unwrap();
+        assert!(carddav::attach_new_contact(&conn, 1, ada).unwrap());
+        let book: i64 = conn
+            .query_row(
+                "SELECT addressbook_id FROM carddav_objects WHERE entry_id=?1",
+                [ada],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(book, personal);
+        // An account with no address book keeps it on this device.
+        assert_eq!(destination(&conn, 2).unwrap(), None);
     }
 
     fn card(uid: &str, extra: &str) -> String {
@@ -1413,5 +1565,39 @@ mod tests {
             .unwrap();
         assert_eq!(detached_from, None);
         assert_eq!(contacts::list_records(&conn, "", 20).unwrap().len(), 3);
+    }
+
+    #[test]
+    fn cards_read_again_rewrite_only_the_entries_that_read_differently() {
+        let (conn, book) = setup();
+        let components = import(
+            &conn,
+            book,
+            "components",
+            "ADR:;;123 Main Street;Town;;;;;;;123;Main Street;;;;;;\r\n",
+        );
+        let plain = import(&conn, book, "plain", "ADR:;;1 Main St;Town;;;\r\n");
+        // The fields an older version stored, which an editor would save.
+        conn.execute(
+            "UPDATE contact_entries SET postal_address = ?2, folded = 'stale' WHERE id = ?1",
+            params![components.id, "123 Main Street, Town, 123, Main Street"],
+        )
+        .unwrap();
+
+        read_again(&conn).unwrap();
+        let reread = contacts::get_record(&conn, components.id).unwrap().unwrap();
+        assert_eq!(reread.postal_address, "123 Main Street, Town");
+        assert_eq!(reread.details.revision, components.details.revision + 1);
+        let folded: String = conn
+            .query_row(
+                "SELECT folded FROM contact_entries WHERE id = ?1",
+                [components.id],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_ne!(folded, "stale");
+        let untouched = contacts::get_record(&conn, plain.id).unwrap().unwrap();
+        assert_eq!(untouched.details.revision, plain.details.revision);
+        assert_eq!(untouched.postal_address, "1 Main St, Town");
     }
 }

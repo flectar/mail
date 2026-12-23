@@ -1,15 +1,18 @@
 import { AccountMailPreferences } from "account-mail-preferences.slint";
-import { SenderPicker } from "sender-picker.slint";
+import { SenderPicker } from "search-picker.slint";
+import { FontPicker, InstalledFonts } from "font-picker.slint";
 import { ScrollView } from "std-widgets.slint";
 import { AccountRow, ComposeAttachment, ComposeLink, ComposeContact, ComposeEditorTile, EmailTemplateRow } from "../models.slint";
+import { ComposerContactMenu } from "composer-contact-menu.slint";
 import { ComposerFromRow, ComposerHeader, ComposerRecipients, ComposerSubject } from "composer-fields.slint";
-import { ComposerAttachments, ComposerFooter, ComposerNotice, ComposerPhotos, ComposerToolbar, DiscardConfirmation, ImageAltEditor, ImageBar, ImageResizeFrame, LayoutBar, LayoutHtmlEditor, LinkEditor, TranslateEditor } from "composer-actions.slint";
+import { ComposerAttachments, ComposerLimits, ComposerFooter, ComposerNotice, ComposerPhotos, ComposerToolbar, DiscardConfirmation, ImageAltEditor, ImageBar, ImageResizeFrame, LayoutBar, LayoutHtmlEditor, LinkEditor, TranslateEditor } from "composer-actions.slint";
 import { EmailTemplates } from "email-templates.slint";
 import { TypeScale } from "../typography.slint";
 import { ConfirmationDialog } from "confirmation-dialog.slint";
 import { IconButton } from "controls.slint";
-import { LayoutMetrics } from "../design-system.slint";
+import { LayoutMetrics, MotionSettings } from "../design-system.slint";
 import { PopupMenu, PopupMenuEntry } from "popup-menu.slint";
+import { Icons } from "../look.slint";
 
 
 // cosmic-text owns visible layout, selection, hit-testing, and caret geometry.
@@ -22,6 +25,9 @@ export component EmailComposer inherits Rectangle {
     in property <bool> windowed: false;
     in property <bool> attachment-picker-supported: true;
     in property <bool> open: false;
+    // Goes up as each message opens, even one that replaces another
+    // without `open` changing.
+    in property <int> openings: 0;
     in property <string> mode: "new";
     in-out property <string> to;
     in-out property <string> cc;
@@ -44,7 +50,9 @@ export component EmailComposer inherits Rectangle {
     in property <[ComposeLink]> links: [];
     in property <bool> link-sharing: false;
     in property <[EmailTemplateRow]> templates: [];
-    in property <string> attachment-summary: "";
+    // How many files are attached, and their size in all.
+    in property <int> attachment-count: 0;
+    in property <string> attachment-size: "";
     // JPEG photos large enough to go out shrunk, in the text and attached: how many, their
     // size as they go out and at full size, whether they go out shrunk, and whether they're
     // being shrunk.
@@ -85,6 +93,11 @@ export component EmailComposer inherits Rectangle {
     in property <string> active-size: "normal";
     in property <string> active-family: "default";
     in property <string> active-align: "left";
+    // Whether the caret is in a list item, how far its paragraph is indented,
+    // and its heading level (0 for body text).
+    in property <bool> active-list: false;
+    in property <int> active-indent: 0;
+    in property <int> active-heading: 0;
     in property <string> active-image-size: "";
     in property <string> active-image-alt: "";
     in property <int> active-image-width: 0;
@@ -193,10 +206,10 @@ export component EmailComposer inherits Rectangle {
     callback body-edited(string, int, int, string);
     callback selection-changed(string, int, int);
     callback history-requested(string);
-    callback editor-pointer-event(float, float, string, bool, bool, bool, bool);
+    callback editor-pointer-event(float, float, string, bool, bool, bool, bool, bool, float, float);
     callback editor-key-event(string, bool, bool, bool, bool) -> bool;
     callback editor-layout-changed;
-    callback search-contacts(string, int);
+    callback search-contacts(string, int, bool);
     callback select-contact(int, string) -> string;
     callback refresh-templates;
     callback use-template(int) -> bool;
@@ -216,6 +229,9 @@ export component EmailComposer inherits Rectangle {
     callback spelling-toggle-language(int);
 
     private property <bool> confirm-discard: false;
+    // Escape was the last key pressed in the text, so Tab or Shift+Tab next moves the focus
+    // out of it, even in a list item, where they indent.
+    private property <bool> tab-leaves-text: false;
     private property <bool> link-editor-open: false;
     private property <int> translate-selection-start: 0;
     private property <int> translate-selection-end: 0;
@@ -231,7 +247,16 @@ export component EmailComposer inherits Rectangle {
     private property <string> image-alt: "";
     private property <int> image-selection-start: 0;
     private property <int> image-selection-end: 0;
+    // The installed font picker, and the text it sets the font of.
+    private property <bool> font-picker-open: false;
+    private property <int> font-selection-start: 0;
+    private property <int> font-selection-end: 0;
     private property <bool> caret-visible: true;
+    // As with Slint's text cursor, the caret shows while the user types, then
+    // blinks for ten seconds and stays. It never blinks for people who have
+    // turned that off in their system.
+    private property <duration> caret-blink-time;
+    private property <int> caret-blinks-left;
     private property <string> pending-key-text: "";
     private property <bool> ime-edit-pending: false;
     private property <length> input-caret-x: 0px;
@@ -275,6 +300,13 @@ export component EmailComposer inherits Rectangle {
         ? root.signature-edited || root.subject != root.signature-saved-name
         : root.to != "" || root.cc != "" || root.bcc != ""
             || root.subject != "" || root.body != "" || root.attachments.length > 0 || root.quote != "";
+    private property <bool> has-selection: root.selection-start != root.selection-end;
+    // Copied for the footer and the toolbar rather than bound, as a binding to
+    // the text or its selection would repaint them with every letter.
+    private property <bool> footer-has-content;
+    private property <bool> toolbar-has-selection;
+    changed has-content => { root.footer-has-content = root.has-content; }
+    changed has-selection => { root.toolbar-has-selection = root.has-selection; }
     // Photos going out shrunk are sent once they are. A message needs someone to go to, not
     // text: a file or a subject alone is a message too, and sending asks about a missing subject.
     private property <bool> can-send: !root.sending && !root.shrinking-photos && !root.attaching-files && root.selected-account-id > 0
@@ -289,6 +321,26 @@ export component EmailComposer inherits Rectangle {
             body-input.paste();
         }
     }
+
+    private property <bool> contact-menu-open: false;
+    private property <int> recipient-field: 0;
+    function complete-recipient(index: int) {
+        if root.recipient-field == 1 {
+            root.cc = root.select-contact(index, root.cc);
+        } else if root.recipient-field == 2 {
+            root.bcc = root.select-contact(index, root.bcc);
+        } else {
+            root.to = root.select-contact(index, root.to);
+        }
+    }
+    // Whether the active field's suggestions are on screen.
+    private property <bool> contact-menu-shown: !root.signature-mode && root.contact-menu-open
+        && root.contact-suggestions.length > 0;
+    private property <int> contact-highlighted: 0;
+    private property <bool> contact-suggestions-dismissed: false;
+    private property <int> contact-accept-revision: 0;
+    private property <length> contact-menu-y: 0px;
+    private property <length> contact-suggestion-pitch: 46px;
 
     // Copies or cuts the selection with its formatting, or as plain text where the clipboard
     // takes only that.
@@ -357,6 +409,46 @@ export component EmailComposer inherits Rectangle {
 
     back-requested => { root.request-close(); }
 
+    // The app's Back while the composer fills a phone or a narrowed window,
+    // from Android's back, a mouse's back button or the window's close
+    // button. What is open over the message closes first, the topmost first,
+    // as its Escape or Cancel closes it, and then Back asks about the message
+    // as closing it does. Back on that question keeps the message.
+    public function step-back() {
+        if root.confirm-discard {
+            root.confirm-discard = false;
+        } else if root.templates-open {
+            templates-dialog.step-back();
+        } else if root.link-editor-open {
+            link-editor.cancel();
+        } else if root.translate-open {
+            translate-editor.cancel();
+        } else if root.image-alt-open {
+            image-alt-editor.cancel();
+        } else if root.layout-html-open {
+            layout-html-editor.cancel();
+        } else if root.font-picker-open {
+            root.close-font-picker();
+        } else if AccountMailPreferences.composer-sender-picker-open {
+            AccountMailPreferences.composer-sender-picker-open = false;
+        } else if root.send-check-open {
+            root.send-check-open = false;
+            send-check-dialog.cancelled();
+        } else if root.contact-menu-shown {
+            root.contact-suggestions-dismissed = true;
+            root.contact-menu-open = false;
+        } else {
+            root.request-close();
+        }
+    }
+
+    // Leaves the font picker without a font, back at the text it was for.
+    function close-font-picker() {
+        root.font-picker-open = false;
+        body-input.set-selection-offsets(root.font-selection-start, root.font-selection-end);
+        body-input.focus();
+    }
+
     function reveal-editor-caret() {
         if (root.editor-caret-y * 1px + body-scroll.content-y < 8px) {
             body-scroll.content-y = min(
@@ -378,28 +470,43 @@ export component EmailComposer inherits Rectangle {
         }
     }
 
+    function take-opening-focus() {
+        // The recipients' row takes focus only while it is empty. A signature has none.
+        if root.to != "" || root.signature-mode {
+            body-input.focus();
+        }
+    }
+
+    // The main window's composer is created open, as `if` makes it, and
+    // `changed` is not called for a starting value. BoundComposer publishes
+    // its first layout once it has one.
+    init => {
+        root.footer-has-content = root.has-content;
+        root.toolbar-has-selection = root.has-selection;
+        if root.open {
+            body-input.set-selection-offsets(root.selection-start, root.selection-end);
+            root.take-opening-focus();
+        }
+    }
     changed open => {
         if (!root.open) {
             root.confirm-discard = false;
             root.templates-open = false;
-        } else {
+        }
+    }
+    // Each message that opens, also one opened in place of a minimized one
+    // with `open` true all along.
+    changed openings => {
+        if root.open {
             // The typing proxy starts where the visible caret is.
             body-input.set-selection-offsets(root.selection-start, root.selection-end);
             root.editor-layout-changed();
-            // The recipients' row takes focus only while it is empty. A signature has none.
-            if root.to != "" || root.signature-mode {
-                body-input.focus();
-            }
+            root.take-opening-focus();
         }
     }
     changed editor-width => { root.editor-layout-changed(); }
     changed editor-viewport-height => { root.editor-layout-changed(); }
-    // `restart` alone only re-arms a timer that has run before, so without
-    // `start` nothing drew the text scrolled into view.
-    changed editor-scroll-y => {
-        editor-scroll-layout-timer.start();
-        editor-scroll-layout-timer.restart();
-    }
+    changed editor-scroll-y => { root.editor-layout-changed(); }
     changed quote-expanded => { root.editor-layout-changed(); }
     changed quote-top => { root.editor-layout-changed(); }
     changed quote => { root.editor-layout-changed(); }
@@ -421,19 +528,23 @@ export component EmailComposer inherits Rectangle {
     changed editor-caret-y => { root.reveal-editor-caret(); }
     changed editor-caret-height => { root.reveal-editor-caret(); }
 
-    editor-scroll-layout-timer := Timer {
-        interval: 1ms;
-        running: false;
+    caret-timer := Timer {
+        interval: root.caret-blink-time;
+        running: root.open && body-input.has-focus && root.caret-blinks-left > 0;
         triggered => {
-            self.stop();
-            root.editor-layout-changed();
+            root.caret-blinks-left -= 1;
+            root.caret-visible = root.caret-blinks-left == 0 || !root.caret-visible;
         }
     }
 
-    caret-timer := Timer {
-        interval: 520ms;
-        running: root.open && body-input.has-focus;
-        triggered => { root.caret-visible = !root.caret-visible; }
+    function show-caret() {
+        root.caret-visible = true;
+        root.caret-blink-time = MotionSettings.cursor-blink-time();
+        root.caret-blinks-left = root.caret-blink-time > 0ms ? 2 * floor(5s / root.caret-blink-time) : 0;
+        // A restart would also start a timer that isn't to run.
+        if (caret-timer.running) {
+            caret-timer.restart();
+        }
     }
 
     private property <bool> framed: !root.compact && !root.windowed;
@@ -483,7 +594,7 @@ export component EmailComposer inherits Rectangle {
                     y: (parent.height - self.height) / 2;
                     width: 18px;
                     height: 18px;
-                    source: @image-url("../icons/lucide/filled/bot.svg");
+                    source: Icons.bot-filled;
                     colorize: root.accent-color;
                 }
                 Text {
@@ -516,7 +627,9 @@ export component EmailComposer inherits Rectangle {
             title-color: root.title-color;
             changed(account-id) => {
                 AccountMailPreferences.composer-sender-email = "";
-                root.search-contacts(root.to, account-id);
+                // Changing From must never send an existing draft to another tenant.
+                let value = root.recipient-field == 1 ? root.cc : root.recipient-field == 2 ? root.bcc : root.to;
+                root.search-contacts(value, account-id, false);
                 AccountMailPreferences.composer-account-changed(account-id);
             }
             sender-chosen(index) => {
@@ -540,11 +653,19 @@ export component EmailComposer inherits Rectangle {
             background: root.subtle-border-color;
         }
         if !root.signature-mode : ComposerRecipients {
-            open: root.open;
+            // A window switches to a signature as it opens, and these rows are
+            // still there until it redraws. They would take the focus the
+            // signature's text took.
+            open: root.open && !root.signature-mode;
+            openings: root.openings;
             to <=> root.to;
             cc <=> root.cc;
             bcc <=> root.bcc;
             contacts: root.contact-suggestions;
+            active-recipient <=> root.recipient-field;
+            highlighted-contact <=> root.contact-highlighted;
+            suggestions-dismissed <=> root.contact-suggestions-dismissed;
+            accept-revision: root.contact-accept-revision;
             accent-background: root.accent-background;
             accent-color: root.accent-color;
             background-color: root.background-color;
@@ -554,11 +675,26 @@ export component EmailComposer inherits Rectangle {
             raised-color: root.raised-color;
             subtle-border-color: root.subtle-border-color;
             title-color: root.title-color;
+            // The menu is drawn outside this `if` from copies of these. A new
+            // row starts the copy of its open state, and the menu reads its
+            // place and row height again whenever it opens, since suggestions
+            // found for a new From account can open it without a search from To.
+            init => { root.contact-menu-open = self.contact-menu-open; }
+            changed contact-menu-open => {
+                root.contact-menu-open = self.contact-menu-open;
+                root.contact-menu-y = self.menu-y;
+                root.contact-suggestion-pitch = self.suggestion-pitch;
+            }
+            changed menu-y => { root.contact-menu-y = self.menu-y; }
+            changed suggestion-pitch => { root.contact-suggestion-pitch = self.suggestion-pitch; }
             search-contacts(value) => {
-                root.search-contacts(value, root.selected-account-id);
+                root.search-contacts(value, root.selected-account-id, true);
+                root.contact-menu-open = self.contact-menu-open;
+                root.contact-menu-y = self.menu-y;
+                root.contact-suggestion-pitch = self.suggestion-pitch;
             }
             contact-selected(index) => {
-                root.to = root.select-contact(index, root.to);
+                root.complete-recipient(index);
             }
         }
 
@@ -579,7 +715,6 @@ export component EmailComposer inherits Rectangle {
         ComposerToolbar {
             compact: root.compact;
             templates-shown: !root.signature-mode;
-            reminder-shown: !root.signature-mode;
             plain-text: root.plain-text;
             format-switch-shown: !root.signature-mode;
             plain-text-chosen(plain) => { root.plain-text-chosen(plain); }
@@ -601,13 +736,21 @@ export component EmailComposer inherits Rectangle {
             active-size: root.active-size;
             active-family: root.active-family;
             active-align: root.active-align;
+            active-indent: root.active-indent;
+            active-heading: root.active-heading;
             link-active: root.active-link-url != "";
-            can-link: root.selection-start != root.selection-end && !root.active-layout;
+            can-link: root.toolbar-has-selection && !root.active-layout;
             apply-format(kind) => { root.apply-format(kind); }
             insert-image => { root.insert-images(); }
             open-templates => { root.templates-open = true; }
-            remind-time: root.remind-time;
-            remind => { root.remind(); }
+            choose-installed-font => {
+                root.font-selection-start = root.selection-start;
+                root.font-selection-end = root.selection-end;
+                InstalledFonts.query = "";
+                InstalledFonts.current = root.active-family;
+                InstalledFonts.search("");
+                root.font-picker-open = true;
+            }
             translate-shown: root.translate-shown && !root.signature-mode;
             improve-shown: root.improve-shown && !root.signature-mode;
             ai-prompts: root.ai-prompts;
@@ -650,12 +793,16 @@ export component EmailComposer inherits Rectangle {
                 horizontal-scrollbar-policy: always-off;
                 mouse-drag-pan-enabled: root.compact;
 
-                Text {
+                property <string> body-hint: @tr("Write your message…");
+                // Also the name of the text for screen readers, which would
+                // read it twice. A condition rather than `visible`, which
+                // would repaint the hint's place with every letter.
+                if root.body == "" && root.editor-preedit-text == "" : Text {
+                    accessible-role: none;
                     x: 18px;
                     y: 16px;
                     width: body-scroll.visible-width - 36px;
-                    visible: root.body == "" && root.editor-preedit-text == "";
-                    text: @tr("Write your message…");
+                    text: body-scroll.body-hint;
                     color: root.muted-color;
                     font-size: TypeScale.body-large;
                     wrap: word-wrap;
@@ -667,6 +814,9 @@ export component EmailComposer inherits Rectangle {
                     width: root.editor-width;
                     height: tile.height * 1px;
                     source: tile.image;
+                    // Rows out of view aren't drawn, and would hold on to the
+                    // pixels of the tile before.
+                    changed source => { }
                     image-fit: fill;
                     image-rendering: smooth;
                     // The transparent TextInput below exposes the editable
@@ -682,6 +832,7 @@ export component EmailComposer inherits Rectangle {
                     width: root.editor-width;
                     height: root.editor-area-height;
                     text <=> root.body;
+                    accessible-label: body-scroll.body-hint;
                     color: transparent;
                     selection-background-color: transparent;
                     selection-foreground-color: transparent;
@@ -691,6 +842,7 @@ export component EmailComposer inherits Rectangle {
                     enabled: !root.sending;
                     wrap: word-wrap;
                     page-height: body-scroll.visible-height;
+                    changed has-focus => { root.show-caret(); }
                     edited => {
                         root.body = self.text;
                         root.body-edited(
@@ -705,6 +857,18 @@ export component EmailComposer inherits Rectangle {
                     }
                     key-pressed(event) => {
                         root.pending-key-text = "";
+                        if (event.text == Key.Escape) {
+                            root.tab-leaves-text = true;
+                            return reject;
+                        }
+                        if (event.text == Key.Tab || event.text == Key.Backtab) {
+                            if (root.tab-leaves-text) {
+                                root.tab-leaves-text = false;
+                                return reject;
+                            }
+                        } else if (event.text != Key.Shift && event.text != Key.ShiftR) {
+                            root.tab-leaves-text = false;
+                        }
                         // The menu key and Shift+F10 open the editor menu at the caret.
                         if (event.text == Key.Menu || (event.modifiers.shift && event.text == Key.F10)) {
                             root.editor-menu-keys = true;
@@ -777,6 +941,35 @@ export component EmailComposer inherits Rectangle {
                             root.submit(true);
                             return accept;
                         }
+                        // Tab and Shift+Tab move a list item in and out, as in
+                        // other composers; elsewhere, where they would change nothing, and after
+                        // Escape, they move the focus. Ctrl+] and Ctrl+[ move any paragraph, as
+                        // in Gmail.
+                        if (root.active-list && !event.modifiers.control && !event.modifiers.alt && !event.modifiers.meta
+                            && (event.text == Key.Tab || event.text == Key.Backtab)) {
+                            if (event.text == Key.Backtab || event.modifiers.shift) {
+                                if (root.plain-text || root.active-indent == 0) {
+                                    return reject;
+                                }
+                                root.apply-format("outdent");
+                            } else {
+                                if (root.plain-text || root.active-indent >= ComposerLimits.max-indent) {
+                                    return reject;
+                                }
+                                root.apply-format("indent");
+                            }
+                            return accept;
+                        }
+                        // Headings with the keys Google Docs uses.
+                        if ((event.modifiers.control || event.modifiers.meta) && event.modifiers.alt
+                            && (event.text == "0" || event.text == "1" || event.text == "2" || event.text == "3")) {
+                            root.apply-format("heading:" + event.text);
+                            return accept;
+                        }
+                        if ((event.modifiers.control || event.modifiers.meta) && (event.text == "]" || event.text == "[")) {
+                            root.apply-format(event.text == "]" ? "indent" : "outdent");
+                            return accept;
+                        }
                         if (root.editor-key-event(
                             event.text,
                             event.modifiers.control,
@@ -796,7 +989,7 @@ export component EmailComposer inherits Rectangle {
                     cursor-position-changed(position) => {
                         root.input-caret-x = position.x;
                         root.input-caret-y = position.y;
-                        root.caret-visible = true;
+                        root.show-caret();
                         // Only a focused proxy moves the caret for the user.
                         // Unfocused it follows the document, and a new window's
                         // would report the start as where the user is typing.
@@ -955,6 +1148,9 @@ export component EmailComposer inherits Rectangle {
                                     event.modifiers.shift,
                                     event.modifiers.alt,
                                     event.modifiers.meta,
+                                    event.touch-finger-id != 0,
+                                    (editor-hit.absolute-position.x + self.mouse-x) / 1px,
+                                    (editor-hit.absolute-position.y + self.mouse-y) / 1px,
                                 );
                                 body-input.set-selection-offsets(root.selection-start, root.selection-end);
                             }
@@ -999,8 +1195,8 @@ export component EmailComposer inherits Rectangle {
                         width: 16px;
                         height: 16px;
                         source: root.quote-expanded
-                            ? @image-url("../icons/lucide/outline/chevron-down.svg")
-                            : @image-url("../icons/lucide/outline/chevron-right.svg");
+                            ? Icons.chevron-down
+                            : Icons.chevron-right;
                         colorize: root.secondary-color;
                     }
 
@@ -1022,7 +1218,7 @@ export component EmailComposer inherits Rectangle {
                         x: parent.width - 72px;
                         width: LayoutMetrics.small-control-height;
                         height: LayoutMetrics.small-control-height;
-                        icon: @image-url("../icons/lucide/outline/pencil.svg");
+                        icon: Icons.pencil;
                         icon-color: root.secondary-color;
                         hover-background: root.control-hover-color;
                         tooltip-text: @tr("Edit the quoted message as text");
@@ -1033,7 +1229,7 @@ export component EmailComposer inherits Rectangle {
                         x: parent.width - 36px;
                         width: LayoutMetrics.small-control-height;
                         height: LayoutMetrics.small-control-height;
-                        icon: @image-url("../icons/lucide/outline/x.svg");
+                        icon: Icons.x;
                         icon-color: root.secondary-color;
                         hover-background: root.control-hover-color;
                         tooltip-text: root.quote == "forward" ? @tr("Remove the forwarded message") : @tr("Remove the quoted message");
@@ -1059,7 +1255,7 @@ export component EmailComposer inherits Rectangle {
                         y: (parent.height - 16px) / 2;
                         width: 16px;
                         height: 16px;
-                        source: @image-url("../icons/lucide/outline/undo.svg");
+                        source: Icons.undo;
                         colorize: restore-touch.has-hover ? root.body-color : root.secondary-color;
                     }
 
@@ -1084,6 +1280,8 @@ export component EmailComposer inherits Rectangle {
                     width: root.editor-width;
                     height: tile.height * 1px;
                     source: tile.image;
+                    // Lets go of the last tile's pixels while out of view, too.
+                    changed source => { }
                     image-fit: fill;
                     image-rendering: smooth;
                     visible: root.quote-expanded;
@@ -1225,12 +1423,15 @@ export component EmailComposer inherits Rectangle {
         ComposerFooter {
             compact: root.compact;
             attachment-picker-supported: root.attachment-picker-supported;
-            attachment-summary: root.attachment-summary;
+            attachment-count: root.attachment-count;
+            attachment-size: root.attachment-size;
             can-send: root.can-send;
-            has-content: root.has-content;
+            has-content: root.footer-has-content;
             sending: root.sending;
             shrinking-photos: root.shrinking-photos;
             attaching-files: root.attaching-files;
+            accent-background: root.accent-background;
+            accent-color: root.accent-color;
             control-hover-color: root.control-hover-color;
             muted-color: root.muted-color;
             raised-color: root.raised-color;
@@ -1239,6 +1440,8 @@ export component EmailComposer inherits Rectangle {
             signature: root.signature-mode;
             submit(send-now) => { root.submit(send-now); }
             schedule-send => { root.schedule-send(); }
+            remind-time: root.remind-time;
+            remind => { root.remind(); }
             save-signature => { root.save-signature(); }
             pick-attachments => { root.pick-attachments(); }
             link-sharing: root.link-sharing;
@@ -1251,7 +1454,8 @@ export component EmailComposer inherits Rectangle {
 
     // What sending asks first (#236): to send without a subject, or without
     // the file the message mentions.
-    ConfirmationDialog {
+    send-check-dialog := ConfirmationDialog {
+        z: 1000;
         x: 0px;
         y: 0px;
         width: parent.width;
@@ -1267,8 +1471,8 @@ export component EmailComposer inherits Rectangle {
         action-label: root.send-check == "attachment" ? @tr("Attach files…") : "";
         destructive: false;
         icon: root.send-check == "subject"
-            ? @image-url("../icons/lucide/outline/alert-circle.svg")
-            : @image-url("../icons/lucide/outline/paperclip.svg");
+            ? Icons.alert-circle
+            : Icons.paperclip;
         surface: root.background-color;
         dialog-border-color: root.frame-border-color;
         title-color: root.title-color;
@@ -1327,6 +1531,22 @@ export component EmailComposer inherits Rectangle {
         close => { AccountMailPreferences.composer-sender-picker-open = false; }
     }
 
+    if root.font-picker-open : FontPicker {
+        x: 0px;
+        y: 0px;
+        width: parent.width;
+        height: parent.height;
+        z: 4000;
+        compact: root.compact;
+        choose(index) => {
+            root.font-picker-open = false;
+            root.format-requested("family:" + InstalledFonts.families[index], root.body, root.font-selection-start, root.font-selection-end);
+            body-input.set-selection-offsets(root.selection-start, root.selection-end);
+            body-input.focus();
+        }
+        close => { root.close-font-picker(); }
+    }
+
     // Where files dragged from elsewhere go: pictures in the text, other files attached.
     if root.drop-hint : Rectangle {
         x: 8px;
@@ -1346,7 +1566,7 @@ export component EmailComposer inherits Rectangle {
 
             Image {
                 height: 32px;
-                source: @image-url("../icons/lucide/outline/paperclip.svg");
+                source: Icons.paperclip;
                 colorize: root.accent-color;
                 image-fit: contain;
                 accessible-role: none;
@@ -1369,7 +1589,7 @@ export component EmailComposer inherits Rectangle {
         }
     }
 
-    LayoutHtmlEditor {
+    layout-html-editor := LayoutHtmlEditor {
         x: 0px;
         y: 0px;
         width: parent.width;
@@ -1397,7 +1617,34 @@ export component EmailComposer inherits Rectangle {
         }
     }
 
-    ImageAltEditor {
+    // Drawn as an inline overlay instead of a PopupWindow so showing or
+    // updating contact suggestions never steals focus from the To field or
+    // dismisses the virtual keyboard on Android.
+    if root.contact-menu-shown : ComposerContactMenu {
+        x: 44px;
+        y: root.contact-menu-y;
+        width: min(430px, parent.width - 56px);
+        height: min(max(0px, parent.height - self.y - 4px),
+            min(6, root.contact-suggestions.length) * root.contact-suggestion-pitch + 8px);
+        row-pitch: root.contact-suggestion-pitch;
+        contacts: root.contact-suggestions;
+        highlighted-contact: root.contact-highlighted;
+        accent-background: root.accent-background;
+        accent-color: root.accent-color;
+        background-color: root.background-color;
+        frame-border-color: root.subtle-border-color;
+        hover-color: root.raised-color;
+        muted-color: root.muted-color;
+        title-color: root.title-color;
+        selected(index) => {
+            root.complete-recipient(index);
+            root.contact-suggestions-dismissed = true;
+            root.contact-menu-open = false;
+            root.contact-accept-revision += 1;
+        }
+    }
+
+    image-alt-editor := ImageAltEditor {
         x: 0px;
         y: 0px;
         width: parent.width;
@@ -1422,7 +1669,7 @@ export component EmailComposer inherits Rectangle {
         }
     }
 
-    TranslateEditor {
+    translate-editor := TranslateEditor {
         x: 0px;
         y: 0px;
         width: parent.width;
@@ -1450,7 +1697,7 @@ export component EmailComposer inherits Rectangle {
         }
     }
 
-    LinkEditor {
+    link-editor := LinkEditor {
         x: 0px;
         y: 0px;
         width: parent.width;
@@ -1482,7 +1729,7 @@ export component EmailComposer inherits Rectangle {
         }
     }
 
-    EmailTemplates {
+    templates-dialog := EmailTemplates {
         x: 0px;
         y: 0px;
         width: parent.width;

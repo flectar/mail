@@ -21,6 +21,18 @@ pub struct PlatformAuthorization {
     pub expires_in: Option<i64>,
 }
 
+/// What a platform authorization fails with when the platform can't use
+/// the account it named: one that isn't on the device, is spelled otherwise
+/// there, or isn't signed in. An interactive request then lets the person
+/// pick.
+pub const PLATFORM_ACCOUNT_UNAVAILABLE: &str = "this device can't use this Google account; check that it's signed in on the device, or sign in again";
+
+/// Whether `error` says the account a platform authorization named can't
+/// be used there.
+pub fn is_platform_account_unavailable(error: &CoreError) -> bool {
+    matches!(error, CoreError::Auth(message) if message == PLATFORM_ACCOUNT_UNAVAILABLE)
+}
+
 #[async_trait]
 pub trait OAuthRedirectSession: Send {
     fn redirect_uri(&self) -> &str;
@@ -35,13 +47,33 @@ pub trait OAuthRedirectBroker: Send + Sync {
         expected_state: &str,
     ) -> Result<Box<dyn OAuthRedirectSession>>;
 
+    /// Begin a browser sign-in that comes back to `http://127.0.0.1:PORT/`
+    /// at the first of `ports` that's free, for an identity server that
+    /// matches redirect addresses whole, port included, as AD FS does.
+    async fn begin_loopback(
+        &self,
+        _ports: &[u16],
+        _expected_state: &str,
+    ) -> Result<Box<dyn OAuthRedirectSession>> {
+        Err(CoreError::Auth(
+            "this device can't sign in through an organization's sign-in page yet".into(),
+        ))
+    }
+
     /// Use a platform-native authorization API when one exists. `None` means
     /// this broker only supports browser redirects. A non-interactive request
     /// must return `NeedsReauth` rather than opening account or consent UI.
+    ///
+    /// `account` is the address of the account the token is for. With one,
+    /// the platform must authorize that account and no other. Without one,
+    /// which only an interactive request for a new account may send, the
+    /// person picks the account, even when the app already holds a grant
+    /// from another one.
     async fn authorize_platform(
         &self,
         _provider: Provider,
         _scopes: &[&str],
+        _account: Option<&str>,
         _interactive: bool,
     ) -> Option<Result<PlatformAuthorization>> {
         None
@@ -139,19 +171,15 @@ struct LoopbackRedirectSession {
     pending: Arc<Mutex<Option<PendingRedirect>>>,
 }
 
-#[async_trait]
-impl OAuthRedirectBroker for LoopbackRedirectBroker {
-    async fn begin(
+impl LoopbackRedirectBroker {
+    /// Wait for the redirect to `redirect_uri` on `server`, or for one
+    /// pasted from the browser.
+    fn listen(
         &self,
-        provider: Provider,
+        server: LoopbackServer,
+        redirect_uri: String,
         expected_state: &str,
     ) -> Result<Box<dyn OAuthRedirectSession>> {
-        let server = LoopbackServer::bind().await?;
-        let redirect_uri = match provider {
-            Provider::Gmail => server.ipv4_redirect_uri(),
-            Provider::Microsoft => server.localhost_redirect_uri(),
-            Provider::Generic => return Err(CoreError::Auth("provider does not use oauth".into())),
-        };
         let (sender, manual_redirect) = tokio::sync::oneshot::channel();
         let mut pending = self
             .pending
@@ -175,6 +203,49 @@ impl OAuthRedirectBroker for LoopbackRedirectBroker {
             expected_state: expected_state.to_owned(),
             pending: self.pending.clone(),
         }))
+    }
+}
+
+#[async_trait]
+impl OAuthRedirectBroker for LoopbackRedirectBroker {
+    async fn begin(
+        &self,
+        provider: Provider,
+        expected_state: &str,
+    ) -> Result<Box<dyn OAuthRedirectSession>> {
+        let server = LoopbackServer::bind().await?;
+        let redirect_uri = match provider {
+            Provider::Gmail => server.ipv4_redirect_uri(),
+            Provider::Microsoft => server.localhost_redirect_uri(),
+            Provider::Generic => return Err(CoreError::Auth("provider does not use oauth".into())),
+        };
+        self.listen(server, redirect_uri, expected_state)
+    }
+
+    async fn begin_loopback(
+        &self,
+        ports: &[u16],
+        expected_state: &str,
+    ) -> Result<Box<dyn OAuthRedirectSession>> {
+        for &port in ports {
+            match LoopbackServer::bind_ipv4(port).await {
+                Ok(server) => {
+                    let redirect_uri = server.ipv4_redirect_uri();
+                    return self.listen(server, redirect_uri, expected_state);
+                }
+                Err(error) => {
+                    tracing::debug!(port, %error, "oauth: loopback port unavailable");
+                }
+            }
+        }
+        let ports = ports
+            .iter()
+            .map(u16::to_string)
+            .collect::<Vec<_>>()
+            .join(" or ");
+        Err(CoreError::Auth(format!(
+            "the sign-in page can only come back to Flectar Mail at port {ports} of this device, and other programs are using it. Close them and try again"
+        )))
     }
 
     fn submit_redirect(&self, uri: &str) -> Result<()> {

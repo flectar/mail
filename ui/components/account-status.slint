@@ -2,6 +2,7 @@ import { Button } from "button.slint";
 import { AccountProblem, AccountStatus } from "../models.slint";
 import { AppTheme, LayoutMetrics } from "../design-system.slint";
 import { TypeScale } from "../typography.slint";
+import { Icons } from "../look.slint";
 
 export global AccountStatusText {
     // The name of what stops an account's checks; empty when nothing does.
@@ -73,8 +74,8 @@ export component AccountStatusPanel inherits Rectangle {
                     width: 18px;
                     height: 18px;
                     source: root.waiting
-                        ? @image-url("../icons/lucide/outline/history.svg")
-                        : @image-url("../icons/lucide/outline/alert-circle.svg");
+                        ? Icons.history
+                        : Icons.alert-circle;
                     colorize: root.waiting ? AppTheme.secondary : AppTheme.destructive;
                     image-fit: contain;
                     accessible-role: none;

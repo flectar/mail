@@ -68,6 +68,9 @@ run only in such a build.
 | 0042 x-height and cap height from glyphs | A font whose OS/2 table predates the x-height and cap height, as DejaVu's version 1 table does, gives neither, and `ex` was then half an em and `cap` the font's ascent. Browsers measure the top of the font's "x" and "H" instead, as Skia does with FreeType, so these units, and font sizes given in them, now do too. DejaVu is the usual default font on Linux. |
 | 0043 no warning without SVG | Without its `svg` feature, blitz-paint never builds the background size it keeps for images with no size of their own, and the compiler warns of the unused variant. The app builds Blitz that way, and its Android lint turns warnings in the vendored crates into errors. |
 | 0044 style text as written | A `<style>` element's text reaches the CSS parser as written, since a style element holds raw text, whose character references the HTML parser and browsers leave alone. Blitz decoded them, so `div &gt; p` became a child combinator and `&amp;` an ampersand, where browsers drop or miss those rules. Decoding also linked html-escape's table of 2,125 entity names into the app, 68 KB of string pointers that the dynamic loader relocates at every start. |
+| 0045 hit testing boxes in padded lines | A box in a line, such as an inline block or an inline table, is hit where it is painted when the block around the line has padding or a border. Hit testing took that padding off twice, so a button in a padded table cell took clicks one padding right of and below itself. Backports upstream #850. |
+| 0046 layout parents of freed boxes | A box that an anonymous block laid out no longer points at that block once it is freed. Reconstructing a container frees its anonymous blocks and points the boxes it collects again at their new container, but a box that is no longer laid out, such as the content of a `<details>` closed again, kept the freed block as its `layout_parent`, and the next walk up its containing blocks, as `absolute_position` does, panicked. Removing a node from the tree now clears the `layout_parent` of each child or layout child that points at it. Backports open upstream #1668. 0030's details slot depends on it, so drop it only once the probe test `a_details_closed_again_leaves_no_box_pointing_at_a_freed_block` passes without it. |
+| 0047 layout parents below freed inline roots | An anonymous inline root lays out the children of a `display: contents` element, and the content of an element that 0026 splits around a block and their `::before` and `::after`, directly, though they aren't its children. Removing it now also clears the `layout_parent` of those, looking through the elements without boxes of their own that it holds. 0030's details slot is such a root, so a `<details>` closed again left them pointing at the freed slot. Local, tied to 0026 and 0030. |
 | 0090 SVG images load nothing | An `<image>` inside an SVG loads nothing. usvg's default resolver reads any `href` as a file path, which reached local files, devices and network shares outside the reader's resource loader. |
 
 0002–0006 are not upstream yet, except 0004's float slot clamp and shrink-to-fit
@@ -76,7 +79,7 @@ which backports #1276's `table_needs_rebuild`, and 0005's clamped `<img>` edges,
 backport open upstream #1201. Upstream main adds `cellspacing` and
 `cellpadding` hints (#1366), which overlap 0003. 0007 backports upstream #1374
 and the `<link>` part of #1318; its `@import` change is local. 0008 backports
-upstream #1342, keeping beta.4's element transform, and open upstream #1372. 0009 to 0033, 0035 to 0044 and 0090 are local, and upstream main collects selection ranges as beta.4 does. 0034 backports upstream #1375 and #1449. Upstream main paints text shadows too (#984), which overlaps 0019. Drop the backported parts
+upstream #1342, keeping beta.4's element transform, and open upstream #1372. 0009 to 0033, 0035 to 0044, 0047 and 0090 are local, and upstream main collects selection ranges as beta.4 does. 0034 backports upstream #1375 and #1449, 0045 backports #850, and 0046 backports open upstream #1668. Upstream main paints text shadows too (#984), which overlaps 0019. Drop the backported parts
 when a release contains them.
 
 Copied text, find in the reader and accessible names leave out 0011's edge
@@ -154,7 +157,8 @@ captions, 0030's details and summary, 0031's line box content, 0032's
 baselines, 0037's compressible block-level images, 0038's percentage
 columns that fill their table, 0039's last baselines of block containers,
 0040's tab stops, 0041's canvas backgrounds, 0042's x-height and cap
-height from glyphs and 0044's style text as written.
+height from glyphs, 0044's style text as written, 0045's hit testing of
+boxes in padded lines, and 0046's and 0047's layout parents of freed boxes.
 Application renderer tests cover float
 wrapping, selection, image invalidation, caching, backgrounds, and emoji.
 Refresh Flatpak's `cargo-sources.json` whenever the root lockfile changes.

@@ -6,7 +6,7 @@
 //! from accumulating one closure per setting.
 
 use super::*;
-use flectar_mail_core::models::CustomTheme;
+use flectar_mail_core::models::{CustomTheme, SwipeAction};
 
 /// Account colors, short names, profiles and mail-list markers.
 pub(super) fn apply_account_presentation_settings(
@@ -188,6 +188,7 @@ pub(super) fn register_settings_preference_callbacks(
                 )),
             }
         });
+    crate::shortcuts::install(app, state, runtime);
 
     let app_weak = app.as_weak();
     let state_for_badge = Rc::clone(state);
@@ -203,6 +204,31 @@ pub(super) fn register_settings_preference_callbacks(
             return;
         };
         match runtime_for_badge.block_on(core.set_unread_badge(enabled)) {
+            Ok(()) => {
+                crate::notifications::preferences_changed();
+                app.set_sync_status(UiMessage::plain("Notification preferences saved."));
+            }
+            Err(error) => {
+                app.set_sync_status(UiMessage::detail("Could not save notifications: {}", error))
+            }
+        }
+    });
+
+    let app_weak = app.as_weak();
+    let state_for_notification_window = Rc::clone(state);
+    let runtime_for_notification_window = runtime.clone();
+    app.on_save_notification_open_in_window(move |enabled| {
+        let Some(app) = app_weak.upgrade() else {
+            return;
+        };
+        let Some(core) = state_for_notification_window.borrow().core.clone() else {
+            app.set_sync_status(UiMessage::plain(
+                "Notification preferences are active for this session.",
+            ));
+            return;
+        };
+        match runtime_for_notification_window.block_on(core.set_notification_open_in_window(enabled))
+        {
             Ok(()) => {
                 crate::notifications::preferences_changed();
                 app.set_sync_status(UiMessage::plain("Notification preferences saved."));
@@ -716,6 +742,37 @@ pub(super) fn register_settings_preference_callbacks(
         });
 
     let app_weak = app.as_weak();
+    let state_for_look = Rc::clone(state);
+    let runtime_for_look = runtime.clone();
+    app.global::<crate::LookSettings>()
+        .on_choose(move |choice| {
+            let Some(app) = app_weak.upgrade() else {
+                return;
+            };
+            let Some(look) = flectar_mail_core::models::Look::parse(&choice) else {
+                return;
+            };
+            // Leaving a look shows the saved theme, corners and sidebar icons
+            // again, so the look shows from the settings it was saved in.
+            let Some(core) = state_for_look.borrow().core.clone() else {
+                return;
+            };
+            let saved = runtime_for_look.block_on(async {
+                core.set_look(look).await?;
+                core.load_settings().await
+            });
+            match saved {
+                Ok(settings) => {
+                    crate::startup::apply_look(&app, &settings, SettingsChange::LookChanged)
+                }
+                Err(error) => crate::undo::tell(
+                    &app,
+                    UiMessage::detail("Could not save the look: {}", error),
+                ),
+            }
+        });
+
+    let app_weak = app.as_weak();
     let state_for_receipts = Rc::clone(state);
     let runtime_for_receipts = runtime.clone();
     app.global::<crate::ReadReceipts>()
@@ -987,6 +1044,41 @@ pub(super) fn register_settings_preference_callbacks(
                 "Could not save message list preference: {}",
                 error,
             )),
+        }
+    });
+
+    let app_weak = app.as_weak();
+    let state_for_swipes = Rc::clone(state);
+    let runtime_for_swipes = runtime.clone();
+    app.global::<SwipeSettings>().on_choose(move |left, right| {
+        let Some(app) = app_weak.upgrade() else {
+            return;
+        };
+        let (Some(left_action), Some(right_action)) =
+            (SwipeAction::parse(&left), SwipeAction::parse(&right))
+        else {
+            return;
+        };
+        let swipes = app.global::<SwipeSettings>();
+        let previous = (swipes.get_left(), swipes.get_right());
+        swipes.set_left(left);
+        swipes.set_right(right);
+        let Some(core) = state_for_swipes.borrow().core.clone() else {
+            app.set_sync_status(UiMessage::plain(
+                "Message list preference updated for this session.",
+            ));
+            return;
+        };
+        match runtime_for_swipes.block_on(core.set_swipe_actions(left_action, right_action)) {
+            Ok(()) => app.set_sync_status(UiMessage::plain("Message list preference saved.")),
+            Err(error) => {
+                swipes.set_left(previous.0);
+                swipes.set_right(previous.1);
+                app.set_sync_status(UiMessage::detail(
+                    "Could not save message list preference: {}",
+                    error,
+                ));
+            }
         }
     });
 

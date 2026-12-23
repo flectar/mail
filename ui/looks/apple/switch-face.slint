@@ -1,0 +1,37 @@
+import { AppTheme, MotionSettings } from "../../design-system.slint";
+import { Apple } from "apple.slint";
+
+// What a Switch looks like in the Apple-style look (docs/design-system.md,
+// Looks): the switch of a Mac's System Settings. A 36 by 16 px capsule, gray
+// while off and the accent while on, with a white knob that is a capsule
+// too and stretches while pressed. A disabled switch fades.
+export component SwitchFace inherits Rectangle {
+    // The state.
+    in property <bool> checked;
+    in property <bool> enabled;
+    in property <bool> hovered;
+    in property <bool> pressed;
+    in property <bool> focus-visible;
+
+    // The size of a switch in this look.
+    out property <length> natural-width: 36px;
+    out property <length> natural-height: 16px;
+
+    background: root.checked ? AppTheme.accent : Apple.track;
+    opacity: root.enabled ? 1 : 0.4;
+    animate background { duration: 160ms; easing: ease-out; enabled: MotionSettings.enabled; }
+
+    Rectangle {
+        // The knob keeps 2 px from the track's edge.
+        width: root.enabled && root.pressed ? 23px : 20px;
+        height: parent.height - 4px;
+        x: root.checked ? parent.width - self.width - 2px : 2px;
+        y: 2px;
+        border-radius: self.height / 2;
+        background: #ffffff;
+        drop-shadow-blur: 3px;
+        drop-shadow-offset-y: 1px;
+        drop-shadow-color: #00000029;
+        animate x, width { duration: 200ms; easing: ease-out; enabled: MotionSettings.movement; }
+    }
+}

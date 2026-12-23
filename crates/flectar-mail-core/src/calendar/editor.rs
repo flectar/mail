@@ -145,6 +145,160 @@ fn sanitize_html(html: &str) -> String {
         .to_string()
 }
 
+/// Sanitized `html` for Google Calendar's DESCRIPTION, using only bold,
+/// italic, underline, links to web and mail addresses, lists and line
+/// breaks. Any other element keeps only its text, and a block such as a
+/// paragraph ends its line with a break, so the text reads the same.
+fn google_html(html: &str) -> String {
+    use html5ever::local_name;
+    use html5ever::tokenizer::{
+        BufferQueue, TagKind, Token, TokenSink, TokenSinkResult, Tokenizer,
+    };
+    use std::cell::RefCell;
+
+    #[derive(Default)]
+    struct Out {
+        html: String,
+        /// Whether the line being written has text.
+        in_line: bool,
+        /// For each open link, whether it was written.
+        links: Vec<bool>,
+    }
+
+    impl Out {
+        fn text(&mut self, text: &str) {
+            for c in text.chars() {
+                match c {
+                    '&' => self.html.push_str("&amp;"),
+                    '<' => self.html.push_str("&lt;"),
+                    '>' => self.html.push_str("&gt;"),
+                    // HTML reads a line break in text as a space, and one
+                    // written as is would show as a break in Google Calendar.
+                    '\n' | '\r' => self.html.push(' '),
+                    c => self.html.push(c),
+                }
+            }
+            // HTML's white space; a no-break space is text.
+            self.in_line |= text
+                .chars()
+                .any(|c| !matches!(c, ' ' | '\t' | '\n' | '\u{c}' | '\r'));
+        }
+
+        fn end_line(&mut self) {
+            if std::mem::take(&mut self.in_line) {
+                self.html.push_str("<br>");
+            }
+        }
+    }
+
+    struct Sink(RefCell<Out>);
+
+    impl TokenSink for Sink {
+        type Handle = ();
+
+        fn process_token(&self, token: Token, _: u64) -> TokenSinkResult<()> {
+            let mut out = self.0.borrow_mut();
+            let tag = match token {
+                Token::CharacterTokens(text) => {
+                    out.text(&text);
+                    return TokenSinkResult::Continue;
+                }
+                Token::TagToken(tag) => tag,
+                _ => return TokenSinkResult::Continue,
+            };
+            let start = tag.kind == TagKind::StartTag;
+            let close = if start { "" } else { "/" };
+            match tag.name {
+                local_name!("b") | local_name!("strong") => {
+                    out.html.push_str(&format!("<{close}b>"));
+                }
+                local_name!("i") | local_name!("em") => {
+                    out.html.push_str(&format!("<{close}i>"));
+                }
+                local_name!("u") => out.html.push_str(&format!("<{close}u>")),
+                local_name!("a") if start => {
+                    let href = tag
+                        .attrs
+                        .iter()
+                        .find(|a| a.name.local == local_name!("href"))
+                        .map(|a| a.value.trim().to_owned())
+                        .filter(|url| {
+                            ["http://", "https://", "mailto:"].iter().any(|scheme| {
+                                url.get(..scheme.len())
+                                    .is_some_and(|s| s.eq_ignore_ascii_case(scheme))
+                            })
+                        });
+                    out.links.push(href.is_some());
+                    if let Some(href) = href {
+                        let href = href
+                            .replace('&', "&amp;")
+                            .replace('"', "&quot;")
+                            .replace('<', "&lt;");
+                        out.html.push_str(&format!("<a href=\"{href}\">"));
+                    }
+                }
+                local_name!("a") => {
+                    if out.links.pop() == Some(true) {
+                        out.html.push_str("</a>");
+                    }
+                }
+                local_name!("ul") | local_name!("li") => {
+                    out.in_line = false;
+                    out.html.push_str(&format!("<{close}{}>", &*tag.name));
+                }
+                local_name!("ol") => {
+                    out.in_line = false;
+                    let first = tag
+                        .attrs
+                        .iter()
+                        .find(|a| a.name.local == local_name!("start"))
+                        .and_then(|a| a.value.parse::<u32>().ok())
+                        .filter(|first| start && *first != 1);
+                    match first {
+                        Some(first) => out.html.push_str(&format!("<ol start=\"{first}\">")),
+                        None => out.html.push_str(&format!("<{close}ol>")),
+                    }
+                }
+                local_name!("br") => {
+                    out.in_line = false;
+                    out.html.push_str("<br>");
+                }
+                local_name!("address")
+                | local_name!("blockquote")
+                | local_name!("center")
+                | local_name!("dd")
+                | local_name!("div")
+                | local_name!("dl")
+                | local_name!("dt")
+                | local_name!("h1")
+                | local_name!("h2")
+                | local_name!("h3")
+                | local_name!("h4")
+                | local_name!("h5")
+                | local_name!("h6")
+                | local_name!("hr")
+                | local_name!("p")
+                | local_name!("pre")
+                | local_name!("table")
+                | local_name!("tr") => out.end_line(),
+                _ => {}
+            }
+            TokenSinkResult::Continue
+        }
+    }
+
+    let tokenizer = Tokenizer::new(Sink(RefCell::new(Out::default())), Default::default());
+    let input = BufferQueue::default();
+    input.push_back(html.into());
+    let _ = tokenizer.feed(&input);
+    tokenizer.end();
+    let mut html = tokenizer.sink.0.into_inner().html;
+    while let Some(rest) = html.strip_suffix("<br>") {
+        html.truncate(rest.len());
+    }
+    html
+}
+
 /// Validate the same recurrence subset the local expander understands.
 pub fn validate_rule(rule: &str) -> Result<()> {
     if rule.is_empty() {
@@ -357,23 +511,13 @@ pub fn rule_end(value: &str) -> Option<(i64, bool)> {
     super::parse_dt(value)
 }
 
-/// Reuse the expander to check the civil DTSTART, without exceptions or UNTIL.
+/// Whether the rule `rule` itself makes a start on the civil date `date`.
+/// A rule this doesn't read passes.
 pub fn rule_includes_date(rule: &str, date: &str) -> bool {
-    let Some((start, _)) = super::parse_dt(&date.replace('-', "")) else {
+    let Ok(date) = chrono::NaiveDate::parse_from_str(&date.replace('-', ""), "%Y%m%d") else {
         return false;
     };
-    let rule = rule
-        .split(';')
-        .filter(|part| !part.starts_with("UNTIL="))
-        .collect::<Vec<_>>()
-        .join(";");
-    crate::caldav::rrule::expand(&rule, start, 1, true, None, start, start + 86_400_000).is_none_or(
-        |occurrences| {
-            occurrences
-                .iter()
-                .any(|occurrence| occurrence.original == start)
-        },
-    )
+    crate::caldav::rrule::makes_date(rule, date).unwrap_or(true)
 }
 
 pub(crate) fn time_zone(raw: &str, uid: &str) -> Option<String> {
@@ -467,6 +611,20 @@ pub(crate) fn event_copy(event: &super::IcsEvent, details: &EventEditorDetails) 
     Ok(raw)
 }
 
+/// Recover metadata from the single VEVENT written by `event_copy`.
+/// Sync must round-trip the original HTML. The editor sanitizes its
+/// own copy when it opens the event in `read`.
+pub(crate) fn graph_event_details(raw: &str) -> EventEditorDetails {
+    let parts = CalendarParts::parse(raw);
+    let google = parts.written_by_google();
+    parts
+        .components
+        .iter()
+        .find(|component| component.kind == "VEVENT")
+        .map(|component| values(component, google))
+        .unwrap_or_default()
+}
+
 fn index(parts: &CalendarParts, uid: &str, occurrence: Option<i64>) -> Option<usize> {
     let zones = parts.zones();
     parts.components.iter().position(|c| {
@@ -475,11 +633,53 @@ fn index(parts: &CalendarParts, uid: &str, occurrence: Option<i64>) -> Option<us
     })
 }
 
-fn description(component: &Component) -> Option<String> {
+/// The event's DESCRIPTION as it reads, as [`super::parse_ics`] reads it
+/// in a calendar Google wrote (`google`) or another.
+fn description(component: &Component, google: bool) -> Option<String> {
+    let alternative = has_alternative(component);
     component.own_lines().find_map(|line| {
         let (key, _, value) = split_prop(line)?;
-        (key == "DESCRIPTION").then(|| unescape(value).trim().to_owned())
+        (key == "DESCRIPTION").then(|| {
+            let value = unescape(value).trim().to_owned();
+            if alternative {
+                value
+            } else {
+                super::description_text(value, google)
+            }
+        })
     })
+}
+
+/// Whether the event gives its description in another, formatted form too,
+/// which makes DESCRIPTION plain text (RFC 5545 section 3.2.1, RFC 9073
+/// section 6.5).
+fn has_alternative(component: &Component) -> bool {
+    component.own_lines().any(|line| {
+        property_is(line, &["X-ALT-DESC", "STYLED-DESCRIPTION"])
+            || split_prop(line).is_some_and(|(key, params, _)| {
+                key == "DESCRIPTION" && super::param(&params, "ALTREP").is_some()
+            })
+    })
+}
+
+/// Whether the event in `raw`, a copy from a calendar on Google (`google`)
+/// or another, keeps its formatted description as HTML in DESCRIPTION, as
+/// Google Calendar does, rather than beside plain text.
+fn html_in_description(raw: &str, uid: &str, occurrence: Option<i64>, google: bool) -> bool {
+    let parts = CalendarParts::parse(raw);
+    if !parts.holds_google_html(google) {
+        return false;
+    }
+    let Some(index) = index(&parts, uid, occurrence).or_else(|| index(&parts, uid, None)) else {
+        return false;
+    };
+    let component = &parts.components[index];
+    !has_alternative(component)
+        && component.own_lines().any(|line| {
+            split_prop(line).is_some_and(|(key, _, value)| {
+                key == "DESCRIPTION" && crate::mime::description_is_html(&unescape(value))
+            })
+        })
 }
 
 fn recurrence_rule(component: &Component) -> Option<&str> {
@@ -489,8 +689,12 @@ fn recurrence_rule(component: &Component) -> Option<&str> {
     })
 }
 
-fn values(component: &Component) -> EventEditorDetails {
+/// The editor's details of the event `component`, in a calendar Google
+/// wrote (`google`) or another.
+fn values(component: &Component, google: bool) -> EventEditorDetails {
     let mut result = EventEditorDetails::default();
+    let alternative = has_alternative(component);
+    let mut html_description = None;
     for line in component.own_lines() {
         let Some((key, params, value)) = split_prop(line) else {
             continue;
@@ -508,7 +712,27 @@ fn values(component: &Component) -> EventEditorDetails {
                 }
                 result.categories.push(unescape(&value[start..]));
             }
-            "X-ALT-DESC" | "STYLED-DESCRIPTION" => result.html = Some(unescape(value)),
+            // Only an HTML alternative opens formatted; another type, such
+            // as the plain text a JSCalendar description may say it is
+            // (RFC 8984 section 4.2.3), opens as the text DESCRIPTION has.
+            "X-ALT-DESC" | "STYLED-DESCRIPTION"
+                if super::param(&params, "FMTTYPE").is_none_or(|format| {
+                    format
+                        .split(';')
+                        .next()
+                        .unwrap_or_default()
+                        .trim()
+                        .eq_ignore_ascii_case("text/html")
+                }) =>
+            {
+                result.html = Some(unescape(value))
+            }
+            "DESCRIPTION" if !alternative && google => {
+                let value = unescape(value);
+                if crate::mime::description_is_html(&value) {
+                    html_description = Some(super::raw_breaks_as_html(&value));
+                }
+            }
             "RRULE" => result.rrule = Some(value.to_owned()),
             "DTSTART" => {
                 result.floating = value.contains('T')
@@ -518,13 +742,14 @@ fn values(component: &Component) -> EventEditorDetails {
             _ => {}
         }
     }
+    result.html = result.html.or(html_description);
     result
 }
 
 /// A stale alternate body must never replace a newer plain DESCRIPTION.
 /// Only insignificant line-ending/outer whitespace differences are ignored.
-fn consistent_html(component: &Component, html: &str) -> bool {
-    let plain = description(component).unwrap_or_default();
+fn consistent_html(component: &Component, html: &str, google: bool) -> bool {
+    let plain = description(component, google).unwrap_or_default();
     html_plain_text(html).replace("\r\n", "\n").trim() == plain.replace("\r\n", "\n").trim()
 }
 
@@ -540,7 +765,7 @@ pub fn html_plain_text(html: &str) -> String {
 pub(crate) fn category_names(raw: &str, uid: &str) -> Vec<String> {
     let parts = CalendarParts::parse(raw);
     index(&parts, uid, None)
-        .map(|index| values(&parts.components[index]).categories)
+        .map(|index| values(&parts.components[index], false).categories)
         .unwrap_or_default()
 }
 
@@ -615,15 +840,22 @@ pub(crate) fn with_occurrence_copy(
 }
 
 pub fn read(raw: &str, uid: &str, occurrence: Option<i64>) -> EventEditorDetails {
+    read_on(raw, uid, occurrence, false)
+}
+
+/// [`read`] for a copy from a calendar on Google (`google`), whose
+/// DESCRIPTION may hold HTML whatever its PRODID says, or another.
+pub fn read_on(raw: &str, uid: &str, occurrence: Option<i64>, google: bool) -> EventEditorDetails {
     let parts = CalendarParts::parse(raw);
+    let google = parts.holds_google_html(google);
     let mut result = index(&parts, uid, occurrence)
         .or_else(|| index(&parts, uid, None))
         .map(|i| {
             let component = &parts.components[i];
-            let mut details = values(component);
+            let mut details = values(component, google);
             details.html = details
                 .html
-                .filter(|html| consistent_html(component, html))
+                .filter(|html| consistent_html(component, html, google))
                 .map(|html| sanitize_html(&html));
             details
         })
@@ -663,7 +895,26 @@ pub(crate) fn detached_copy(raw: &str, uid: &str, new_uid: &str) -> String {
 }
 
 /// Write only the requested properties, preserving other events, overrides,
-/// unknown properties, time zones and nested alarms.
+/// unknown properties, time zones and nested alarms. `raw` is the event
+/// `original` with the basic fields of the same edit written into it, which
+/// may have made its DESCRIPTION plain text. On a Google calendar
+/// (`google`), a description that `original` kept as HTML in DESCRIPTION
+/// goes back there. Every other server gets the standard form.
+pub(crate) fn apply_edited(
+    original: &str,
+    raw: &str,
+    uid: &str,
+    occurrence: Option<i64>,
+    patch: &EventEditorPatch,
+    google: bool,
+) -> Result<String> {
+    let keep_html = google && html_in_description(original, uid, occurrence, google);
+    apply_in_form(raw, uid, occurrence, patch, None, keep_html, google)
+}
+
+/// [`apply_edited`] to a copy whose basic fields the edit left as they were,
+/// on a calendar other than Google's.
+#[cfg(test)]
 pub(crate) fn apply(
     raw: &str,
     uid: &str,
@@ -673,6 +924,7 @@ pub(crate) fn apply(
     apply_with_local_zone(raw, uid, occurrence, patch, None)
 }
 
+#[cfg(test)]
 fn apply_with_local_zone(
     raw: &str,
     uid: &str,
@@ -680,12 +932,29 @@ fn apply_with_local_zone(
     patch: &EventEditorPatch,
     local_zone: Option<&str>,
 ) -> Result<String> {
+    apply_in_form(raw, uid, occurrence, patch, local_zone, false, false)
+}
+
+/// `on_google`: the copy is from a calendar on Google, whose DESCRIPTION
+/// may hold HTML whatever its PRODID says.
+/// `keep_html`: the edited description goes into DESCRIPTION as HTML,
+/// where the event kept it, rather than in X-ALT-DESC.
+fn apply_in_form(
+    raw: &str,
+    uid: &str,
+    occurrence: Option<i64>,
+    patch: &EventEditorPatch,
+    local_zone: Option<&str>,
+    keep_html: bool,
+    on_google: bool,
+) -> Result<String> {
     if occurrence.is_some() && patch.rrule.is_some() {
         return Err(CoreError::Other(
             "change the repeating pattern for all events, not one occurrence".into(),
         ));
     }
     let mut parts = CalendarParts::parse(raw);
+    let google = parts.holds_google_html(on_google);
     let master = index(&parts, uid, None)
         .ok_or_else(|| CoreError::NotFound("event's calendar copy".into()))?;
     let existing_rule = recurrence_rule(&parts.components[master]);
@@ -751,15 +1020,15 @@ fn apply_with_local_zone(
             parts.components.len() - 1
         }
     };
-    let before = values(&parts.components[selected]);
+    let before = values(&parts.components[selected], google);
     if let Some(html) = patch.html.as_deref().filter(|html| !html.is_empty())
-        && !consistent_html(&parts.components[selected], html)
+        && !consistent_html(&parts.components[selected], html, google)
     {
         return Err(CoreError::Other(
             "the formatted description does not match the event text".into(),
         ));
     }
-    let before_description = description(&parts.components[selected]);
+    let before_description = description(&parts.components[selected], google);
     let inherited = if occurrence.is_none() {
         parts
             .components
@@ -767,7 +1036,7 @@ fn apply_with_local_zone(
             .filter_map(|component| {
                 let key = CalendarParts::event_key(component, &zones)?;
                 let original = key.recurrence_id_ms.filter(|_| key.uid == uid)?;
-                let own = values(component);
+                let own = values(component, google);
                 Some((
                     original,
                     EventEditorPatch {
@@ -776,7 +1045,8 @@ fn apply_with_local_zone(
                             .clone()
                             .filter(|_| own.categories == before.categories),
                         html: patch.html.clone().filter(|_| {
-                            own.html == before.html && description(component) == before_description
+                            own.html == before.html
+                                && description(component, google) == before_description
                         }),
                         ..Default::default()
                     },
@@ -799,10 +1069,51 @@ fn apply_with_local_zone(
                 .join(",")
         ));
     }
+    // Google Calendar's event description is one field that can hold HTML,
+    // and its copies carry a formatted description as HTML in DESCRIPTION,
+    // so one edited there goes back the same way. That HTML must read as the
+    // same text, or the description would be written again as plain text on
+    // the next save.
+    let mut html_line = patch
+        .html
+        .as_deref()
+        .filter(|html| keep_html && !html.is_empty())
+        .map(google_html)
+        .filter(|written| {
+            super::description_text(written.trim().to_owned(), true)
+                == html_plain_text(patch.html.as_deref().unwrap_or_default()).trim()
+        })
+        .map(|written| format!("DESCRIPTION:{}", escape(&written)));
     if let Some(html) = &patch.html
         && !html.is_empty()
+        && html_line.is_none()
     {
         additions.push(format!("X-ALT-DESC;FMTTYPE=text/html:{}", escape(html)));
+    }
+    // The standard form over a DESCRIPTION that holds HTML, as when only the
+    // formatting changed. With a formatted copy beside it DESCRIPTION reads
+    // as plain text, so it becomes the text the formatted copy reads as.
+    if html_line.is_none()
+        && google
+        && let Some(html) = patch.html.as_deref().filter(|html| !html.is_empty())
+        && parts.components[selected].own_lines().any(|line| {
+            split_prop(line).is_some_and(|(key, _, value)| {
+                key == "DESCRIPTION" && crate::mime::description_is_html(&unescape(value))
+            })
+        })
+    {
+        html_line = Some(format!(
+            "DESCRIPTION:{}",
+            escape(html_plain_text(html).trim())
+        ));
+    }
+    let replace_description = html_line.is_some();
+    if let Some(line) = &html_line
+        && !parts.components[selected]
+            .own_lines()
+            .any(|line| property_is(line, &["DESCRIPTION"]))
+    {
+        additions.push(line.clone());
     }
     if let Some(rule) = &patch.rrule
         && !rule.is_empty()
@@ -849,6 +1160,10 @@ fn apply_with_local_zone(
             depth += 1;
         }
         let own = depth == 1;
+        if own && replace_description && property_is(line, &["DESCRIPTION"]) {
+            lines.extend(html_line.take());
+            continue;
+        }
         if own
             && ((patch.categories.is_some() && property_is(line, &["CATEGORIES"]))
                 || (patch.html.is_some()
@@ -895,7 +1210,15 @@ fn apply_with_local_zone(
     let mut result = parts.render();
     for (original, patch) in inherited {
         if !patch.is_empty() {
-            result = apply(&result, uid, Some(original), &patch)?;
+            result = apply_in_form(
+                &result,
+                uid,
+                Some(original),
+                &patch,
+                None,
+                keep_html,
+                on_google,
+            )?;
         }
     }
     Ok(result)
@@ -927,6 +1250,19 @@ fn validate_until(component: &Component, rule: Option<&str>) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn google_html_keeps_web_and_mail_links_and_no_raw_line_breaks() {
+        assert_eq!(
+            google_html(
+                "<div><a href=\"javascript:alert(1)\">one</a> <a href=\"data:text/html,x\">two</a> \
+                 <a href=\"file:///etc/hosts\">three</a> <a href=\"HTTPS://example.com/?a=1&amp;b=&quot;\">four</a> \
+                 <a href=\"mailto:ana@example.com\">five</a></div><div>six\nseven</div>"
+            ),
+            "one two three <a href=\"HTTPS://example.com/?a=1&amp;b=&quot;\">four</a> \
+             <a href=\"mailto:ana@example.com\">five</a><br>six seven"
+        );
+    }
     const RAW: &str = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:test\r\nDTSTART:20261210T090000Z\r\nDTEND:20261210T100000Z\r\nSUMMARY:Plan\r\nCATEGORIES:Old\r\nX-OTHER:keep\r\nBEGIN:VALARM\r\nACTION:DISPLAY\r\nTRIGGER:-PT15M\r\nEND:VALARM\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
 
     #[test]
@@ -1224,7 +1560,7 @@ mod tests {
         };
         let raw = event_copy(&event, &details).unwrap();
         let parts = CalendarParts::parse(&raw);
-        let imported = values(&parts.components[0]);
+        let imported = values(&parts.components[0], parts.written_by_google());
         assert_eq!(imported.categories, details.categories);
         assert_eq!(imported.html.as_deref(), Some(html.as_str()));
         assert_eq!(parse_ics(&raw)[0].description, event.description);
@@ -1348,9 +1684,12 @@ mod tests {
         );
         let parts = CalendarParts::parse(&formatted);
         assert_eq!(
-            values(&parts.components[index(&parts, "test", Some(own)).unwrap()])
-                .html
-                .as_deref(),
+            values(
+                &parts.components[index(&parts, "test", Some(own)).unwrap()],
+                false
+            )
+            .html
+            .as_deref(),
             Some("<b>Agenda</b>")
         );
         assert_eq!(
@@ -1380,9 +1719,12 @@ mod tests {
         );
         let parts = CalendarParts::parse(&cleared);
         assert_eq!(
-            values(&parts.components[index(&parts, "test", Some(own)).unwrap()])
-                .html
-                .as_deref(),
+            values(
+                &parts.components[index(&parts, "test", Some(own)).unwrap()],
+                false
+            )
+            .html
+            .as_deref(),
             Some("<b>Agenda</b>")
         );
         let external = master.replace(
@@ -1609,6 +1951,18 @@ mod tests {
         }
         assert!(rule_includes_date("FREQ=WEEKLY;BYDAY=TH", "2026-12-10"));
         assert!(rule_includes_date("FREQ=MONTHLY;BYDAY=2TH", "2026-12-10"));
+        assert!(rule_includes_date(
+            "FREQ=WEEKLY;BYDAY=TH;BYHOUR=9",
+            "2026-12-10"
+        ));
+        assert!(rule_includes_date(
+            "FREQ=HOURLY;BYDAY=TH;BYHOUR=9",
+            "2026-12-10"
+        ));
+        assert!(!rule_includes_date(
+            "FREQ=HOURLY;BYDAY=FR;BYHOUR=9",
+            "2026-12-10"
+        ));
     }
 
     fn move_series(raw: &str, by: i64) -> String {
@@ -1635,6 +1989,7 @@ mod tests {
                 organizer: None,
                 client_schedules: false,
                 attendees: vec![],
+                google: false,
             },
         )
         .unwrap()

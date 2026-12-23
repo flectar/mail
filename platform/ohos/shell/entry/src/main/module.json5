@@ -21,7 +21,34 @@
         startWindowIcon: '$media:app_icon',
         startWindowBackground: '$color:start_window_background',
         exported: true,
-        skills: [{ entities: ['entity.system.home'], actions: ['ohos.want.action.home'] }],
+        // Keep one instance so a browser sign-in returns to the flow that
+        // started it.
+        launchType: 'singleton',
+        skills: [
+          { entities: ['entity.system.home'], actions: ['ohos.want.action.home'] },
+          {
+            entities: ['entity.system.browsable'],
+            actions: ['ohos.want.action.viewData', 'ohos.want.action.sendToData'],
+            uris: [{ scheme: 'mailto' }],
+          },
+          // Microsoft sign-in returns to the app registration's iOS redirect.
+          // The broker checks the state before accepting the code.
+          {
+            entities: ['entity.system.browsable'],
+            actions: ['ohos.want.action.viewData'],
+            uris: [{ scheme: 'msauth.com.flectar.mail', host: 'auth' }],
+          },
+        ],
+      },
+    ],
+    // The periodic new-mail check the host schedules while the app is not
+    // running. Only the system starts it.
+    extensionAbilities: [
+      {
+        name: 'WorkSchedulerAbility',
+        srcEntry: './ets/workscheduler/WorkSchedulerAbility.ets',
+        type: 'workScheduler',
+        exported: false,
       },
     ],
     // Socket access for IMAP/SMTP/OAuth, whether the network is metered,

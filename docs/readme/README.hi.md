@@ -26,7 +26,7 @@
     <a href="https://discord.gg/Jk5TUhwdUx"><img src="https://img.shields.io/badge/chat-Discord-5865f2?style=flat&logo=discord&labelColor=white" alt="Discord पर चैट"></a>
   </p>
   <p>
-    <a href="https://www.rust-lang.org/"><img src="https://img.shields.io/badge/language-Rust%201.95%2B-dea584?style=flat" alt="भाषा: Rust 1.95+"></a>
+    <a href="https://www.rust-lang.org/"><img src="https://img.shields.io/badge/language-Rust%201.97%2B-dea584?style=flat" alt="भाषा: Rust 1.97+"></a>
     <img src="https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux%20%7C%20Android%20%7C%20iOS-475569?style=flat" alt="प्लेटफ़ॉर्म: Windows, macOS, Linux, Android, iOS">
   </p>
 </div>
@@ -38,6 +38,99 @@
 </picture>
 
 Flectar Mail आपके ईमेल, कैलेंडर और संपर्कों के लिए एक हल्का, नेटिव ऐप है। इसे तुरंत खुलने, तेज़ी से प्रतिक्रिया देने और आम वेब-आधारित मेल क्लाइंट की तुलना में बहुत कम मेमोरी इस्तेमाल करने के लिए बनाया गया है।
+
+## 🎨 लुक
+
+Flectar Mail का अपना एक लुक है, जो ऊपर की तस्वीर में और इस पेज की बाकी तस्वीरों में दिखता है। Omarchy पर यह सिस्टम की थीम के साथ चल सकता है, जिसके लिए [रूप-रंग सेटिंग](../features.md#appearance) में **लुक** चुनें। 0.1.0-beta.2 से Windows, macOS, iOS और Android के डाउनलोड में उनके अपने सिस्टम का लुक भी शामिल है, यानी Windows 11, Apple के सिस्टम या Android का डिज़ाइन, और हर एक में उसी सिस्टम का फ़ॉन्ट, आइकन और विंडो होती है। वहाँ भी इसे **लुक** से चुना जाता है, और Flectar Mail का अपना लुक डिफ़ॉल्ट बना रहता है। सोर्स कोड से बनाए गए बिल्ड में एक ही लुक होता है, जिसे [बिल्ड विकल्प](../design-system.md#looks) तय करता है।
+
+<table>
+  <thead>
+    <tr>
+      <th width="50%">Windows जैसा लुक</th>
+      <th width="50%">Material जैसा लुक</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td width="50%">
+        <picture>
+          <source media="(prefers-color-scheme: dark)" srcset="../../resources/screenshots/looks/windows-dark.png">
+          <source media="(prefers-color-scheme: light)" srcset="../../resources/screenshots/looks/windows-light.png">
+          <img src="../../resources/screenshots/looks/windows-light.png" alt="Windows जैसे लुक में Flectar Mail, Windows 11 के Mica पर" width="100%">
+        </picture>
+      </td>
+      <td width="50%">
+        <picture>
+          <source media="(prefers-color-scheme: dark)" srcset="../../resources/screenshots/looks/material-dark.png">
+          <source media="(prefers-color-scheme: light)" srcset="../../resources/screenshots/looks/material-light.png">
+          <img src="../../resources/screenshots/looks/material-light.png" alt="Material जैसे लुक में Flectar Mail" width="100%">
+        </picture>
+      </td>
+    </tr>
+  </tbody>
+</table>
+
+<table>
+  <thead>
+    <tr>
+      <th width="50%">Apple जैसा लुक</th>
+      <th width="50%">Omarchy</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td width="50%">
+        <picture>
+          <source media="(prefers-color-scheme: dark)" srcset="../../resources/screenshots/looks/apple-dark.png">
+          <source media="(prefers-color-scheme: light)" srcset="../../resources/screenshots/looks/apple-light.png">
+          <img src="../../resources/screenshots/looks/apple-light.png" alt="macOS पर Apple जैसे लुक में Flectar Mail" width="100%">
+        </picture>
+      </td>
+      <td width="50%">
+        <picture>
+          <source media="(prefers-color-scheme: dark)" srcset="../../resources/screenshots/looks/omarchy-dark.png">
+          <source media="(prefers-color-scheme: light)" srcset="../../resources/screenshots/looks/omarchy-light.png">
+          <img src="../../resources/screenshots/looks/omarchy-light.png" alt="Omarchy थीम के रंगों में Flectar Mail" width="100%">
+        </picture>
+      </td>
+    </tr>
+  </tbody>
+</table>
+
+<table>
+  <thead>
+    <tr>
+      <th width="33.33%">Flectar Mail का अपना लुक, फ़ोन पर</th>
+      <th width="33.33%">Material जैसा लुक, फ़ोन पर</th>
+      <th width="33.33%">Apple जैसा लुक, फ़ोन पर</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td width="33.33%">
+        <picture>
+          <source media="(prefers-color-scheme: dark)" srcset="../../resources/screenshots/mobile-dark.png">
+          <source media="(prefers-color-scheme: light)" srcset="../../resources/screenshots/mobile-light.png">
+          <img src="../../resources/screenshots/mobile-light.png" alt="फ़ोन पर अपने लुक में Flectar Mail" width="100%">
+        </picture>
+      </td>
+      <td width="33.33%">
+        <picture>
+          <source media="(prefers-color-scheme: dark)" srcset="../../resources/screenshots/looks/material-mobile-dark.png">
+          <source media="(prefers-color-scheme: light)" srcset="../../resources/screenshots/looks/material-mobile-light.png">
+          <img src="../../resources/screenshots/looks/material-mobile-light.png" alt="फ़ोन पर Material जैसे लुक में Flectar Mail" width="100%">
+        </picture>
+      </td>
+      <td width="33.33%">
+        <picture>
+          <source media="(prefers-color-scheme: dark)" srcset="../../resources/screenshots/looks/apple-mobile-dark.png">
+          <source media="(prefers-color-scheme: light)" srcset="../../resources/screenshots/looks/apple-mobile-light.png">
+          <img src="../../resources/screenshots/looks/apple-mobile-light.png" alt="फ़ोन पर Apple जैसे लुक में Flectar Mail" width="100%">
+        </picture>
+      </td>
+    </tr>
+  </tbody>
+</table>
 
 ## ❓ Flectar Mail क्यों?
 
@@ -91,7 +184,7 @@ Flectar Mail आपके ईमेल, कैलेंडर और संप�
 | [कैलेंडर, संपर्क और फ़ाइलें](../features.md#calendar-contacts-and-files) | CalDAV और CardDAV सिंक, JMAP और WebDAV फ़ाइलें, अटैचमेंट खोज, ऑफ़लाइन फ़ाइलें और पूर्वावलोकन। |
 | [हस्ताक्षर और OpenPGP](../features.md#signatures-and-openpgp) | नाम वाले हस्ताक्षर, और डेस्कटॉप पर GnuPG के ज़रिए OpenPGP/MIME हस्ताक्षर व एन्क्रिप्शन। |
 | [स्टोरेज और बैकअप](../features.md#storage-and-backups) | डेटा के प्रकार के अनुसार इस्तेमाल हुई जगह, डेटाबेस स्नैपशॉट, खाता बैकअप और POP3 के लिए सर्वर से मेल हटाने के नियम। |
-| [खातों और मेल का आयात](../features.md#importing-accounts-and-mail) | Thunderbird, K-9 Mail, mbox, `.eml`, maildir, Apple Mail और ZIP आर्काइव। |
+| [खातों और मेल का आयात](../features.md#importing-accounts-and-mail) | Thunderbird, K-9 Mail, mbox, `.eml`, Outlook `.msg`, maildir, Apple Mail और ZIP आर्काइव। |
 | [HTML रेंडरिंग](../features.md#html-rendering) | ईमेल HTML को Rust में Blitz से रेंडर किया जाता है, CPU या GPU पर। |
 
 ### पूर्ण और मिनिमल कार्यक्षेत्र
@@ -335,7 +428,7 @@ Gmail के लिए, और Flectar Mail के पंजीकरण के 
 | 🌍 **अनुवाद करें** | [Weblate](https://translate.flectar.com/) पर ऐप का अनुवाद करें, मौजूदा अनुवाद सुधारें या अनूदित टेक्स्ट की समीक्षा करें; प्रोग्रामिंग या GitHub के अनुभव की ज़रूरत नहीं है। अनुवाद पुल अनुरोध के रूप में इस रिपॉज़िटरी तक पहुँचते हैं और योगदानकर्ताओं को GitHub पर उनके काम का श्रेय मिलता है। README के अनुवाद यहीं रखे जाते हैं; [अनुवाद में योगदान](../../CONTRIBUTING.md#translations) देखें। |
 | ♿ **सुगम्यता** | कीबोर्ड नेविगेशन, हल्की और गहरी थीम तथा लचीले लेआउट; सुगम्यता पर काम जारी है। वर्तमान सुविधाओं, परीक्षण की सीमाओं और बाधा की रिपोर्ट करने के तरीके के लिए [ACCESSIBILITY.md](../../ACCESSIBILITY.md) देखें। |
 | 🔒 **सुरक्षा** | सुरक्षा कमज़ोरियों की रिपोर्ट [SECURITY.md](../../SECURITY.md) में बताए गए तरीके से निजी रूप से करें, और उनका विवरण सार्वजनिक इश्यू में न दें। |
-| 🌐 **ओपन सोर्स** | Flectar Mail एक ही ओपन-सोर्स ऐप है, जिसका कोई अलग कम्युनिटी संस्करण नहीं है, और यह [GNU Affero General Public License v3](../../LICENSE) के अंतर्गत है। व्यावहारिक जानकारी के लिए [लाइसेंस का अवलोकन](../../LICENSING.md) पढ़ें। |
+| 🌐 **ओपन सोर्स** | Flectar Mail एक ही ओपन-सोर्स ऐप है, जिसका कोई अलग कम्युनिटी संस्करण नहीं है, और यह [GNU Affero General Public License v3](../../LICENSE) के अंतर्गत है, जिसमें Apple के App Store और Slint के लिए [अतिरिक्त अनुमतियाँ](../../LICENSING.md#additional-permissions) शामिल हैं। व्यावहारिक जानकारी के लिए [लाइसेंस का अवलोकन](../../LICENSING.md) पढ़ें। |
 | 🛠️ **योगदान दें** | परियोजना को आकार देने में कैसे मदद करें, यह [CONTRIBUTING.md](../../CONTRIBUTING.md) में बताया गया है। |
 | 💬 **बातचीत करें** | [Discord](https://discord.gg/Jk5TUhwdUx) पर सवाल पूछें, अपने विचार साझा करें और डेवलपर टीम तथा समुदाय से जुड़ें। |
 

@@ -23,6 +23,10 @@ enum Behavior {
     /// with the part's content rather than the message's header. UIDs 1 and
     /// 2 are quoted-printable HTML, and UID 3 is a file alone.
     WholeBodyMimeIsText,
+    /// The server turns down every FETCH of a body or BODYSTRUCTURE that
+    /// asks for UID 2 with a NO, after sending the other messages, as
+    /// Dovecot can for one it can't read. Its header comes.
+    Refused,
 }
 
 /// The quoted-printable HTML a message of one part is. A header read from
@@ -131,6 +135,7 @@ async fn fixture(behavior: Behavior) -> (Fixture, Option<Session>) {
                 let parts: Vec<_> = line.split_whitespace().collect();
                 let tag = parts[0];
                 let mut response = String::new();
+                let mut refused = false;
                 match parts[1] {
                     "LOGIN" if connection > 0 && matches!(behavior, Behavior::Reauth) => {
                         stream
@@ -165,6 +170,13 @@ async fn fixture(behavior: Behavior) -> (Fixture, Option<Session>) {
                             continue;
                         }
                         for uid in requested {
+                            if uid == 2
+                                && matches!(behavior, Behavior::Refused)
+                                && !line.contains("INTERNALDATE")
+                            {
+                                refused = true;
+                                continue;
+                            }
                             if line.contains("BODYSTRUCTURE") {
                                 if uid == 2
                                     && matches!(
@@ -253,7 +265,11 @@ async fn fixture(behavior: Behavior) -> (Fixture, Option<Session>) {
                     }
                     other => panic!("unexpected command: {other}"),
                 }
-                response.push_str(&format!("{tag} OK complete\r\n"));
+                if refused {
+                    response.push_str(&format!("{tag} NO [SERVERBUG] Internal error occurred\r\n"));
+                } else {
+                    response.push_str(&format!("{tag} OK complete\r\n"));
+                }
                 stream.write_all(response.as_bytes()).await.unwrap();
                 if parts[1] == "LOGOUT" {
                     break;
@@ -268,20 +284,7 @@ async fn fixture(behavior: Behavior) -> (Fixture, Option<Session>) {
     let credentials: CredentialStoreHandle = Arc::new(
         credentials::DevelopmentFileCredentialStore::new(dir.path().join("credentials.json")),
     );
-    let tokens = TokenProvider::new(
-        credentials.clone(),
-        Arc::new(crate::oauth::redirect::LoopbackRedirectBroker::default()),
-    );
-    let ctx = SyncCtx {
-        db,
-        calendar_db,
-        bus: EventBus::new(),
-        paths,
-        tokens,
-        credentials,
-        pace: Default::default(),
-        metered: Default::default(),
-    };
+    let ctx = SyncCtx::for_tests(db, calendar_db, paths, credentials);
     let (mut config, folder) = ctx
         .db
         .write(move |conn| {
@@ -297,6 +300,7 @@ async fn fixture(behavior: Behavior) -> (Fixture, Option<Session>) {
                     username: "reader@example.test",
                     jmap_url: "",
                     jmap_account_id: None,
+                    ews_url: "",
                     incoming_host: "127.0.0.1",
                     incoming_port: port,
                     smtp_host: "127.0.0.1",
@@ -324,6 +328,8 @@ async fn fixture(behavior: Behavior) -> (Fixture, Option<Session>) {
         smtp_username: None,
         server_timeout_secs: None,
         oauth_login_email: None,
+        certificate_exceptions: Vec::new(),
+        dhe_servers: Vec::new(),
     };
     credentials::store_async(
         ctx.credentials.clone(),
@@ -489,6 +495,73 @@ async fn priority_fetch_bypasses_daily_backoff_and_clears_failures() {
         .unwrap();
 }
 
+/// A message the server won't send is set aside to wait longer each time,
+/// rather than going back first in line, where it stopped every body after
+/// it (#968). The connection that met it stops, and the messages beside it
+/// come on the next.
+#[tokio::test]
+async fn background_sets_aside_a_refused_uid_and_caches_both_siblings() {
+    let (f, session) = fixture(Behavior::Refused).await;
+    drop(session);
+    let items = f
+        .ids
+        .iter()
+        .enumerate()
+        .map(|(i, id)| (*id, i as i64 + 1))
+        .collect();
+    let queue = Arc::new(tokio::sync::Mutex::new(std::collections::VecDeque::from([
+        BodyChunk {
+            folder_id: f.folder.id,
+            folder_name: "INBOX".into(),
+            uid_validity: Some(7),
+            items,
+        },
+    ])));
+    let persisted = Arc::new(std::sync::atomic::AtomicU64::new(0));
+    let (_settings, rx) = watch::channel(f.config.settings.clone());
+    let drain = || {
+        tokio::time::timeout(
+            std::time::Duration::from_secs(10),
+            body_worker(
+                f.ctx.clone(),
+                f.config.clone(),
+                queue.clone(),
+                persisted.clone(),
+                rx.clone(),
+            ),
+        )
+    };
+    let first = drain().await.unwrap();
+    assert!(matches!(first, Err(CoreError::ImapRefused(_))), "{first:?}");
+    drain().await.unwrap().unwrap();
+    assert_eq!(persisted.load(std::sync::atomic::Ordering::Relaxed), 2);
+    assert!(queue.lock().await.is_empty());
+    let ids = f.ids.clone();
+    let account_id = f.config.id;
+    f.ctx
+        .db
+        .read(move |conn| {
+            for i in [0, 2] {
+                assert_eq!(
+                    repo::messages::get_row(conn, ids[i])?.unwrap().body_state,
+                    "cached"
+                );
+            }
+            assert_eq!(
+                repo::messages::get_row(conn, ids[1])?.unwrap().body_state,
+                "none"
+            );
+            let failures = repo::sync_failures::due_content(conn, account_id, i64::MAX, 10)?;
+            assert_eq!(failures.len(), 1, "{failures:?}");
+            assert_eq!(failures[0].message_id, Some(ids[1]));
+            assert!(failures[0].last_error.contains("SERVERBUG"), "{failures:?}");
+            assert!(failures[0].next_retry_at.is_some_and(|at| at > now_ms()));
+            Ok(())
+        })
+        .await
+        .unwrap();
+}
+
 #[tokio::test]
 async fn background_isolates_bad_uid_and_caches_both_siblings() {
     let (f, session) = fixture(Behavior::Broken).await;
@@ -623,6 +696,35 @@ async fn changed_uidvalidity_prevents_full_message_fetch() {
             .iter()
             .any(|(_, line)| line.contains("BODY.PEEK[]"))
     );
+}
+
+/// A message the reader waits for whose folder's UIDVALIDITY changed says
+/// it couldn't be downloaded, rather than loading until sync finds its
+/// new UID (#1116).
+#[tokio::test]
+async fn changed_uidvalidity_says_the_body_failed() {
+    let (f, mut session) = fixture(Behavior::Reset).await;
+    let mut events = f.ctx.bus.subscribe();
+    let id = f.ids[1];
+    crate::sync::body_failures::testing::reader_asked(&f.ctx, f.config.id, vec![id]).await;
+    assert!(open_second(&f, &mut session).await.is_err());
+
+    let state = f
+        .ctx
+        .db
+        .read(move |conn| Ok(repo::messages::get_row(conn, id)?.unwrap().body_state))
+        .await
+        .unwrap();
+    assert_eq!(state, "none");
+    assert_eq!(
+        f.ctx.body_failures.recorded(id),
+        Some(crate::sync::body_failures::BodyFailure::Failed)
+    );
+    let mut told = false;
+    while let Ok(event) = events.try_recv() {
+        told |= matches!(event, CoreEvent::MailUpdated { .. });
+    }
+    assert!(told, "the reader is told");
 }
 
 /// A message the server says is larger than this app keeps isn't fetched

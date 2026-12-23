@@ -1,58 +1,34 @@
-import { AppTheme, LayoutMetrics } from "../design-system.slint";
+import { LayoutMetrics } from "../design-system.slint";
 import { TypeScale } from "../typography.slint";
 import { FocusVisibleScope } from "focus-visible-scope.slint";
-import { FocusRing } from "focus-ring.slint";
+import { FocusRing, TabFace, TabTrackFace } from "../look.slint";
 
-// A tab's label, raised on the track while it's the chosen tab.
-component TabTrigger inherits Rectangle {
-    in property <string> label;
+// One tab: the look's face with the tab's size, its place in the
+// accessibility tree and its click.
+component TabTrigger inherits TabFace {
     in property <int> index;
-    in property <bool> current;
-    in property <bool> stacked;
-    in property <bool> focus-ring;
-    in property <length> padding-x;
     in property <length> min-row-height;
     callback activate();
 
+    hovered: touch.has-hover;
+    pressed: touch.pressed;
     // A row keeps each label whole. A stacked tab takes the whole width and
     // wraps a label that is longer still.
-    min-width: root.stacked ? 0px : label.preferred-width + 2 * root.padding-x;
-    preferred-width: label.preferred-width + 2 * root.padding-x;
-    min-height: max(root.min-row-height, label.preferred-height + 8px);
+    min-width: root.stacked ? 0px : root.content-width + 2 * root.padding-x;
+    preferred-width: root.content-width + 2 * root.padding-x;
+    min-height: max(root.min-row-height, root.content-height + 8px);
     horizontal-stretch: 1;
-    border-radius: LayoutMetrics.corner-radius;
-    border-width: 1px;
-    border-color: root.focus-ring ? AppTheme.focus-ring : root.current && AppTheme.dark ? AppTheme.control-border : transparent;
-    background: !root.current ? transparent : AppTheme.dark ? AppTheme.muted-control-bg.mix(white, 0.95) : AppTheme.surface;
-    drop-shadow-blur: 3px;
-    drop-shadow-offset-y: 1px;
-    drop-shadow-color: root.current ? AppTheme.raised-shadow : transparent;
-    animate background, border-color, drop-shadow-color { duration: 150ms; easing: ease-out; }
     accessible-role: tab;
-    accessible-label: root.label;
+    accessible-label: root.text;
     accessible-item-index: root.index;
     accessible-item-selectable: true;
     accessible-item-selected: root.current;
     accessible-action-default => { root.activate(); }
 
-    if root.focus-ring : FocusRing {
+    if root.focus-visible : FocusRing {
         radius: root.border-radius;
         around-width: root.width;
         around-height: root.height;
-    }
-
-    label := Text {
-        x: root.padding-x;
-        width: parent.width - 2 * root.padding-x;
-        text: root.label;
-        color: root.current || touch.has-hover ? AppTheme.heading : AppTheme.secondary;
-        font-size: TypeScale.body;
-        font-weight: 500;
-        horizontal-alignment: root.stacked ? left : center;
-        vertical-alignment: center;
-        wrap: root.stacked ? word-wrap : no-wrap;
-        accessible-role: none;
-        animate color { duration: 150ms; easing: ease-out; }
     }
 
     touch := TouchArea {
@@ -61,11 +37,14 @@ component TabTrigger inherits Rectangle {
     }
 }
 
-// Tabs on a muted track, the chosen one raised on it. Arrow keys move to the
-// tab before or after and choose it, and Home and End to the first and last,
-// as the WAI-ARIA tabs pattern has it. The tabs stack when their labels don't
-// fit side by side, unless `stack-when-narrow` is off.
-export component Tabs inherits Rectangle {
+// Tabs on the look's track, which also says how much room it leaves around
+// them. Arrow keys move to the tab before or after and choose it, and Home and
+// End to the first and last, as the WAI-ARIA tabs pattern has it. The tabs
+// stack when their labels don't fit side by side, unless `stack-when-narrow`
+// is off. With `view-switch`, which the track's face takes, they choose how
+// the view beside them is shown, as a calendar's do, and a look may draw them
+// as its own control for that.
+export component Tabs inherits TabTrackFace {
     in property <[string]> labels;
     // The chosen tab. Choosing another one only reports it through `chosen`.
     in property <int> current;
@@ -75,9 +54,6 @@ export component Tabs inherits Rectangle {
     out property <bool> stacked: root.stack-when-narrow && root.width < row-measure.preferred-width - 0.5px;
     out property <bool> focus-visible: scope.focus-visible;
     callback chosen(index: int);
-
-    private property <length> inset: 3px;
-    private property <length> padding-x: LayoutMetrics.button-padding;
 
     function choose(index: int) {
         if index != root.current {
@@ -92,9 +68,10 @@ export component Tabs inherits Rectangle {
     max-height: body.preferred-height;
     horizontal-stretch: 0;
     vertical-stretch: 0;
-    background: AppTheme.muted-control-bg;
-    border-radius: LayoutMetrics.container-radius;
     accessible-role: tab-list;
+    // Stacked tabs change with Up and Down, as the WAI-ARIA tabs pattern has
+    // it for a vertical tab list.
+    accessible-orientation: root.stacked ? Orientation.vertical : Orientation.horizontal;
     accessible-item-count: root.labels.length;
     accessible-delegate-focus: root.current;
 
@@ -105,7 +82,7 @@ export component Tabs inherits Rectangle {
         for label in root.labels : HorizontalLayout {
             padding-left: root.padding-x;
             padding-right: root.padding-x;
-            Text { text: label; font-size: TypeScale.body; font-weight: 500; accessible-role: none; }
+            Text { text: label; font-size: TypeScale.body; font-weight: root.label-weight; accessible-role: none; }
         }
     }
 
@@ -147,11 +124,12 @@ export component Tabs inherits Rectangle {
             if !root.stacked : HorizontalLayout {
                 min-height: root.row-height - 2 * root.inset;
                 for label[index] in root.labels : TabTrigger {
-                    label: label;
+                    text: label;
                     index: index;
                     current: index == root.current;
+                    view-switch: root.view-switch;
                     padding-x: root.padding-x;
-                    focus-ring: self.current && scope.focus-visible;
+                    focus-visible: self.current && scope.focus-visible;
                     activate => {
                         scope.focus();
                         scope.pointer-activated();
@@ -163,12 +141,12 @@ export component Tabs inherits Rectangle {
                 spacing: 2px;
                 for label[index] in root.labels : TabTrigger {
                     min-row-height: root.row-height - 2 * root.inset;
-                    label: label;
+                    text: label;
                     index: index;
                     current: index == root.current;
                     stacked: true;
                     padding-x: root.padding-x;
-                    focus-ring: self.current && scope.focus-visible;
+                    focus-visible: self.current && scope.focus-visible;
                     activate => {
                         scope.focus();
                         scope.pointer-activated();

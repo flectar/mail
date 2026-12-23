@@ -1,6 +1,7 @@
 // Shared UI-facing data types live outside app.slint so feature components can
 // consume the same models without depending on the application window.
 import "../resources/fonts/noto-emoji/NotoEmoji[wght].ttf";
+import { MailLimits } from "mail-limits.slint";
 
 export struct LocalizedMessage {
     key: string,
@@ -27,6 +28,8 @@ export global MailDragApi {
     pure callback make-transfer(int, int) -> data-transfer;
     // The drag holds mail from the list, which can open closed sidebar rows.
     pure callback carries-mail(data-transfer) -> bool;
+    // The mail stays in its folder, so a copy of it lands where it's dropped.
+    pure callback copies-mail(data-transfer) -> bool;
     // Mail from the list starts being dragged, then the drag finishes,
     // dropped or not.
     callback drag-started();
@@ -94,6 +97,11 @@ export struct MailboxRow {
     // The standard mailbox this row is, or none for a folder.
     role: MailboxRole,
     is_selectable: bool,
+    // What its server doesn't let the user do with the folder's mail: put
+    // some in it, take some out of it, or mark it read.
+    no_adding: bool,
+    no_removing: bool,
+    no_marking: bool,
     can_create_children: bool,
     can_rename: bool,
     can_delete: bool,
@@ -116,8 +124,11 @@ export struct MailboxRow {
     has_custom_color: bool,
     // Account rows only.
     status: AccountStatus,
-    // Account rows only: a work or school Outlook account, whose menu adds
-    // shared mailboxes.
+    // Folder rows only: the server turned down the folder's sync, and no
+    // sync of it went through since (#979).
+    refused: bool,
+    // Account rows only: a work or school Outlook account or a JMAP account,
+    // whose menu adds shared mailboxes.
     opens_shared_mailboxes: bool,
 }
 
@@ -251,6 +262,7 @@ export struct EmailRow {
     // The conversation's first file, and how many files it holds.
     attachment: ListAttachment,
     attachment_total: int,
+    limits: MailLimits,
     selected: bool,
     checked: bool,
 }
@@ -273,8 +285,6 @@ export struct MailListEntry {
 export struct MailNavigationTarget {
     id: int,
     entry_index: int,
-    preceding_headers: int,
-    preceding_messages: int,
     checked: bool,
 }
 
@@ -315,6 +325,13 @@ export struct MessageDetails {
     to: [string],
     cc: [string],
     date: string,
+    // Where Reply sends an answer, when the header shows it (#1111): each
+    // address as the details list it, and the addresses on one line.
+    reply_to: [string],
+    reply_to_addresses: string,
+    // Replies leave the sender's organization and nothing verifies the
+    // sender, so the line warns.
+    reply_to_warning: bool,
 }
 
 // Email HTML is rasterized into bounded vertical tiles. Coordinates are
@@ -371,7 +388,7 @@ export global OpenMessages {
 // flectar_mail_core::models::CalendarConnection.
 export struct CalendarConnectionRow {
     id: int,
-    // google | generic | microsoft
+    // google | generic | microsoft | jmap | exchange
     kind: string,
     base_url: string,
     host: string,
@@ -382,6 +399,33 @@ export struct CalendarConnectionRow {
     enabled: bool,
     // "needs_reauth", "offline" or an error message; empty while it syncs.
     error: string,
+    // A CalDAV server syncing the calendars the account's JMAP server offers,
+    // which Settings offers to switch from.
+    switches_to_jmap: bool,
+}
+
+// A server an account allows older encryption, DHE key exchange (#721).
+export struct OlderEncryptionRow {
+    host: string,
+    port: int,
+}
+
+// A server certificate an account accepts although it is issued for other
+// names (#891), as the account's form shows and saves it.
+export struct CertificateExceptionRow {
+    host: string,
+    port: int,
+    // SHA-256 of the certificate, lowercase hex.
+    sha256: string,
+    // What the certificate says, as the core stores it: its DNS names
+    // joined by ", ", its organization and its issuer.
+    names: string,
+    organization: string,
+    issuer: string,
+    // When it expires, in seconds since 1970 as the core stores it, and as
+    // a date to show.
+    not-after: string,
+    expires: string,
 }
 
 export struct AccountRow {
@@ -421,15 +465,32 @@ export struct AccountRow {
     has_account_color: bool,
     username: string,
     jmap_url: string,
+    // An Exchange account's Exchange Web Services address.
+    ews_url: string,
+    // An Exchange account that signs in through its organization's sign-in
+    // page (#809), which Reconnect opens again, rather than with a password.
+    organization_sign_in: bool,
+    // An Exchange account that signs in with the Kerberos sign-in its
+    // computer holds (#809), as the account `username` names.
+    device_account: bool,
+    // One that does on this computer, which holds that sign-in, so Reconnect
+    // signs in with it again. Elsewhere, Edit takes the account's password.
+    device_sign_in: bool,
     incoming_security: string,
     smtp_security: string,
     trusted_certificate_pem: string,
+    certificate_exceptions: [CertificateExceptionRow],
+    // The servers the account allows older encryption (#721).
+    dhe_servers: [OlderEncryptionRow],
     incoming_host: string,
     incoming_port: string,
     smtp_host: string,
     smtp_port: string,
-    // An IMAP or POP3 account with no SMTP server, which only receives mail.
+    // An account that only receives mail: IMAP or POP3 with no SMTP server,
+    // or a shared mailbox its server doesn't let this account send from.
     receive_only: bool,
+    // A shared mailbox whose folders its server lets this account only read.
+    read_only: bool,
     // How the incoming and SMTP servers are signed in to, as "automatic",
     // "plain" or "login", and for SMTP also "none".
     incoming_login: string,
@@ -445,7 +506,8 @@ export struct AccountRow {
     // every account check, "1", "5", "15", "30" or "60" minutes, or
     // "manual" only when asked.
     check_interval: string,
-    // IMAP and JMAP: the server tells of new mail as it arrives.
+    // IMAP, JMAP, Gmail and Exchange: the server tells of new mail as it
+    // arrives.
     push: bool,
     // IMAP, POP3 and JMAP: how long to wait for the account's servers, in
     // seconds, as "30", "60", "120" or "300".
@@ -466,14 +528,27 @@ export struct AccountRow {
     // The connection is the Gmail account's Google Contacts, signed in with
     // its Google sign-in rather than a CardDAV app password.
     carddav_google: bool,
+    // This account can connect, or has already connected, Outlook contacts.
+    outlook_contacts: bool,
+    directory_available: bool,
+    directory_enabled: bool,
     carddav_enabled: bool,
     carddav_status: string,
     carddav_url: string,
     carddav_username: string,
-    // A Microsoft 365 shared mailbox: the address of the Outlook account it
-    // was added from, whose sign-in opens it. Empty for other accounts.
+    // The account's JMAP server offers contacts (RFC 9610). They sync over
+    // JMAP unless CardDAV syncs them, or the switch is off on this device.
+    jmap_contacts: bool,
+    jmap_contacts_enabled: bool,
+    jmap_contacts_status: string,
+    // A shared mailbox: the address of the account it was added from, whose
+    // sign-in opens it. Empty for other accounts.
     opened_with: string,
-    // A work or school Outlook account, which can add shared mailboxes.
+    // That account's id, which a JMAP shared mailbox's Edit opens, or -1
+    // when it isn't on this device.
+    opened_with_id: int,
+    // A work or school Outlook account or a JMAP account, which can add
+    // shared mailboxes.
     opens_shared_mailboxes: bool,
     // The shared mailboxes that open with this account's sign-in, which go
     // when it's removed.
@@ -659,10 +734,13 @@ export struct CalendarSourceRow {
 
 // Compose attachments intentionally expose display metadata only. Absolute
 // paths stay in Rust so the UI cannot accidentally render or persist local
-// filesystem details in a message.
+// filesystem details in a message. `format` is the name's extension in
+// capitals, such as "PDF", or empty without one, and `size` is written the
+// way the UI's language writes sizes.
 export struct ComposeAttachment {
     name: string,
-    detail: string,
+    format: string,
+    size: string,
 }
 
 // A file the message sends by link: its name, and how its upload went.
@@ -675,12 +753,39 @@ export struct ComposeLink {
 // A deliberately small contact shape for compose autocomplete. The core
 // keeps affinity/account scoping private and only exposes what the menu needs.
 export struct ComposeContact {
+    directory: bool,
     name: string,
     email: string,
     initials: string,
     // The color of the avatar without a picture: Avatar's color-tone,
     // from the address (src/avatar_tone.rs).
     avatar_tone: int,
+}
+
+// One entry of a recipient row: its name, or its address when it has none,
+// the entry as typed, and whether sending can't read it as an address.
+export struct RecipientChip {
+    label: string,
+    raw: string,
+    invalid: bool,
+}
+
+// The recipient rows' text stays the list of addresses sending reads. Rust
+// answers these from it (src/recipient_chips.rs), so each chip is one of its
+// entries.
+export global RecipientChips {
+    // A chip for each entry of a row's text.
+    pure callback parse(string) -> [RecipientChip];
+    // The entries before the text's last separator.
+    pure callback committed(string) -> string;
+    // The entry after the last separator, still being typed.
+    pure callback trailing(string) -> string;
+    // The first list with the second one's entries after it, each address once.
+    pure callback commit(string, string) -> string;
+    // The list without its entry at an index.
+    pure callback remove(string, int) -> string;
+    // The list with the entry being typed after it.
+    pure callback join(string, string) -> string;
 }
 
 // Mirrors flectar_mail_core::models::ContactSync.
@@ -745,6 +850,10 @@ export struct ReaderRect { x: float, y: float, width: float, height: float }
 export global EmailReader {
     in-out property <bool> available: false;
     in-out property <bool> body-pending: false;
+    // Why the open message's body couldn't be downloaded while it's
+    // pending: "unreachable" when the server couldn't be reached, "failed"
+    // otherwise, or empty while it loads (#1116).
+    in-out property <string> body-failure;
     in-out property <ReaderCaret> selection-start;
     in-out property <ReaderCaret> selection-end;
     in-out property <[ReaderRect]> selection-rects;
@@ -752,11 +861,15 @@ export global EmailReader {
     in-out property <int> revision: -1;
     in-out property <int> message-id: -1;
     callback ensure-body(int);
+    // Ask again for the body of the message with this id.
+    callback retry-body(int);
     callback retry-images();
     in-out property <int> failed-images;
     pure callback link-at(float, float) -> string;
     // What the link at a point shows.
     pure callback link-text-at(float, float) -> string;
+    // Whether text is drawn at a point, rather than an image or empty space.
+    pure callback text-at(float, float) -> bool;
     // A link's address as its tooltip and menus show it, which is how to
     // read it: its site last whole, a site's name that could pass for
     // another in ASCII, and no user name or password (#257).
@@ -776,6 +889,9 @@ export global EmailReader {
     callback find-closed();
     // Opens or closes the section that a "section" row of `items` stands for.
     callback toggle-section(int);
+    // Native touch selection magnifier (Android API 28+), in window logical pixels.
+    callback show-magnifier(float, float);
+    callback dismiss-magnifier();
     in-out property <bool> auto-fit: true;
     in-out property <float> zoom: 1;
     in-out property <int> zoom-revision: 0;
@@ -815,6 +931,9 @@ export struct MailAttachment {
     kind: string,
     thumbnail: image,
     has_thumbnail: bool,
+    // A winmail.dat whose files, or an Outlook message file whose message,
+    // show in its place once it's opened (#257).
+    holds_files: bool,
 }
 export global MailAttachments {
     callback deliver();

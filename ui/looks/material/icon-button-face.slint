@@ -1,0 +1,131 @@
+import { MotionSettings } from "../../design-system.slint";
+import { TypeScale } from "../../typography.slint";
+import { FocusRing } from "focus-ring.slint";
+import { M3 } from "m3.slint";
+
+// What an IconButton looks like in the Material look (docs/design-system.md,
+// Looks): Material 3's icon button, a full shape around the icon
+// (IconButtonTokens). A quiet button is the standard one, which only shows
+// its state layer; one that is given a fill stands on it, as a tonal one
+// does; the main action is the filled one. A button that floats is the
+// floating action button, and with a name the extended one
+// (FabBaselineTokens, ExtendedFabPrimaryTokens). Any other button with a name
+// is a destination: the pill of the active indicator around the icon and the
+// name under it (NavigationRailVerticalItemTokens).
+export component IconButtonFace inherits Rectangle {
+    // The content.
+    in property <image> icon;
+    in property <color> icon-color;
+    in property <length> icon-size;
+    // The button's name, shown under a destination's icon and beside a
+    // floating button's.
+    in property <string> label;
+    // The fill the button asks for in the state it's in. Each use can give
+    // its own fills.
+    in property <color> fill;
+    // The variant.
+    in property <bool> ghost;
+    in property <bool> primary;
+    // The state.
+    in property <bool> active;
+    in property <bool> enabled;
+    in property <bool> hovered;
+    in property <bool> pressed;
+    in property <bool> focus-visible;
+    // A floating button lifts off the page with a shadow under its face.
+    in property <length> shadow-blur;
+    in property <length> shadow-offset-y;
+    in property <color> shadow-color;
+    // Where the button stands in a toolbar's group, which this look doesn't
+    // show: it draws each button alone.
+    in property <bool> grouped;
+    in property <bool> joined-before;
+    in property <bool> joined-after;
+    in property <length> group-spacing;
+    // How wide the button is with its name beside the icon: 16 px, the icon,
+    // 8 px, the name and 20 px (ExtendedFabPrimaryTokens).
+    out property <length> natural-width: root.extended ? 24px + 24px + name.preferred-width + 20px : root.height;
+
+    private property <bool> floating: root.shadow-blur > 0px;
+    private property <bool> extended: root.floating && root.label != "";
+    private property <bool> destination: !root.floating && root.label != "";
+    // ItemActiveIcon and ItemInactiveIcon for a destination.
+    private property <color> content: root.floating ? M3.on-primary-container
+        : root.destination ? (root.active ? M3.on-secondary-container : M3.on-surface-variant)
+        : root.primary ? M3.on-primary : root.icon-color;
+    private property <bool> held: root.pressed || root.focus-visible;
+    // A destination's pill is 56 by 32 px, with its name 4 px under it, and
+    // the two are centered in the item.
+    private property <length> shape-width: root.destination ? 56px : root.width;
+    private property <length> shape-height: root.destination ? 32px : root.height;
+    private property <length> shape-y: root.destination ? (root.height - 52px) / 2 : 0px;
+
+    // The button hands its own corners to this box, which draws nothing: the
+    // shape is in it. Filling the control by percentage is what makes Slint
+    // build the face into its control.
+    width: 100%;
+    height: 100%;
+
+    shape := Rectangle {
+        x: (parent.width - self.width) / 2;
+        y: root.shape-y;
+        width: root.shape-width;
+        height: root.shape-height;
+        // ContainerShapeRound: CornerFull. A floating action button's is
+        // CornerLarge.
+        border-radius: root.floating ? M3.corner-large : min(self.width, self.height) / 2;
+        // Where the button asks for no fill, the state layer of its icon. The
+        // current destination stands on ActiveIndicatorColor.
+        background: !root.enabled ? (root.primary ? M3.disabled-container : root.fill)
+            : root.floating ? M3.with-layer(M3.primary-container, M3.on-primary-container, root.hovered, root.held)
+            : root.destination ? (root.active ? M3.with-layer(M3.secondary-container, M3.on-secondary-container, root.hovered, root.held)
+                : M3.layer(M3.on-surface, root.hovered, root.held))
+            : root.fill.alpha == 0 ? M3.layer(root.content, root.hovered, root.held)
+            : root.fill;
+        drop-shadow-blur: root.shadow-blur;
+        drop-shadow-offset-y: root.shadow-offset-y;
+        drop-shadow-color: root.shadow-color;
+        animate background { duration: 100ms; enabled: MotionSettings.enabled; }
+
+        // The focus indicator follows the shape: the circle, a floating
+        // button's corners or a destination's pill.
+        if root.focus-visible : FocusRing {
+            radius: parent.border-radius;
+            around-width: parent.width;
+            around-height: parent.height;
+        }
+    }
+
+    Image {
+        // An extended button's icon starts 16 px in.
+        x: root.extended ? 16px : (parent.width - self.width) / 2;
+        y: shape.y + (shape.height - self.height) / 2;
+        // IconSize: 24 px in a 40 px container, and 20 px in a 32 px one.
+        width: root.destination || root.extended ? 24px : min(root.icon-size, max(parent.width, parent.height) - 12px);
+        height: self.width;
+        source: root.icon;
+        colorize: root.enabled ? root.content : M3.disabled-content;
+        image-fit: contain;
+        accessible-role: none;
+    }
+
+    name := Text {
+        x: root.extended ? 48px : 4px;
+        y: root.extended ? 0px : shape.y + shape.height + 4px;
+        width: root.extended ? self.preferred-width : parent.width - 8px;
+        height: root.extended ? parent.height : 16px;
+        text: root.label;
+        // LabelLarge beside the icon, LabelMedium under it.
+        font-size: root.extended ? TypeScale.body : TypeScale.caption;
+        font-weight: root.destination && root.active ? 700 : 500;
+        letter-spacing: root.extended ? 0.1px : 0.5px;
+        // ItemActiveLabelText and ItemInactiveLabelText.
+        color: !root.enabled ? M3.disabled-content
+            : root.extended ? M3.on-primary-container
+            : root.active ? M3.secondary : M3.on-surface-variant;
+        horizontal-alignment: root.extended ? left : center;
+        vertical-alignment: center;
+        overflow: elide;
+        accessible-role: none;
+    }
+}

@@ -2,7 +2,7 @@
 //! Gmail-style names, then common-name heuristics.
 
 use crate::imap::RemoteFolder;
-use crate::models::roles;
+use crate::models::{MailRights, roles};
 use crate::repo::folders::FolderPermissions;
 use std::collections::{HashMap, HashSet};
 
@@ -105,6 +105,7 @@ pub fn permissions(folder: &RemoteFolder, role: Option<&str>) -> FolderPermissio
         can_create_children: has_delimiter && !no_inferiors,
         can_rename: selectable && role.is_none(),
         can_delete: selectable && role.is_none(),
+        mail: MailRights::ALL,
     }
 }
 

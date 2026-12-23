@@ -2,10 +2,11 @@ import { VerticalBox } from "std-widgets.slint";
 import { Button } from "components/button.slint";
 import { LineEdit, ToolbarIconButton } from "components/controls.slint";
 import { SettingsSelectRow, SettingsSwitchRow } from "components/settings-components.slint";
-import { LayoutMetrics } from "design-system.slint";
+import { LayoutMetrics, SettingsMetrics } from "design-system.slint";
 import { TypeScale } from "typography.slint";
 import { Ai } from "ai.slint";
 import { PopupMenu } from "components/popup-menu.slint";
+import { CardSurface, Icons } from "look.slint";
 
 // A language on the Always or Never list, or one to translate into.
 export struct TranslationLanguage {
@@ -127,7 +128,7 @@ export component TranslationBar {
         y: root.inline ? (parent.height - self.height) / 2 : 4px + (min(label.preferred-height, 20px) - self.height) / 2;
         width: LayoutMetrics.icon-size;
         height: LayoutMetrics.icon-size;
-        source: Translation.state == "failed" ? @image-url("icons/lucide/outline/alert.svg") : @image-url("icons/lucide/outline/languages.svg");
+        source: Translation.state == "failed" ? Icons.alert : Icons.languages;
         colorize: Translation.state == "failed" ? root.error-color : root.text-color;
         image-fit: contain;
         accessible-role: none;
@@ -178,7 +179,7 @@ export component TranslationBar {
             width: parent.width;
             height: parent.height;
             compact: root.compact;
-            icon: @image-url("icons/lucide/outline/kebab-horizontal.svg");
+            icon: Icons.kebab-horizontal;
             icon-color: root.text-color;
             tooltip-text: @tr("Translation options");
             clicked => { more.open-below(self.absolute-position.x, self.absolute-position.y, self.width, self.height, self.focus-visible); }
@@ -302,12 +303,10 @@ export component TranslationPage inherits VerticalLayout {
         wrap: word-wrap;
     }
 
-    Rectangle {
+    CardSurface {
         height: max(120px, service-box.preferred-height);
-        background: root.surface;
-        border-radius: LayoutMetrics.corner-radius;
-        border-width: 1px;
-        border-color: root.border-subtle;
+        fill: root.surface;
+        edge: root.border-subtle;
         service-box := VerticalBox {
             padding-top: 15px;
             padding-right: 20px;
@@ -416,12 +415,10 @@ export component TranslationPage inherits VerticalLayout {
         }
     }
 
-    if Translation.service-index > 0 : Rectangle {
+    if Translation.service-index > 0 : CardSurface {
         height: max(120px, messages-box.preferred-height);
-        background: root.surface;
-        border-radius: LayoutMetrics.corner-radius;
-        border-width: 1px;
-        border-color: root.border-subtle;
+        fill: root.surface;
+        edge: root.border-subtle;
         messages-box := VerticalBox {
             padding-top: 15px;
             padding-right: 20px;
@@ -440,7 +437,7 @@ export component TranslationPage inherits VerticalLayout {
                 description-color: root.faint-text;
                 selected(index, value) => { Translation.choose-target(index); }
             }
-            Rectangle { height: 1px; background: root.border-subtle; }
+            Rectangle { height: SettingsMetrics.row-line-width; background: root.border-subtle; }
             SettingsSwitchRow {
                 compact: root.compact;
                 title: @tr("Offer to translate");
@@ -450,14 +447,14 @@ export component TranslationPage inherits VerticalLayout {
                 description-color: root.faint-text;
                 toggled(checked) => { Translation.offer-toggled(checked); }
             }
-            if Translation.always-languages.length > 0 : Rectangle { height: 1px; background: root.border-subtle; }
+            if Translation.always-languages.length > 0 : Rectangle { height: SettingsMetrics.row-line-width; background: root.border-subtle; }
             if Translation.always-languages.length > 0 : LanguageList {
                 heading: @tr("Always translated");
                 languages: Translation.always-languages;
                 heading-color: root.body-text;
                 text-color: root.secondary-text;
             }
-            if Translation.never-languages.length > 0 : Rectangle { height: 1px; background: root.border-subtle; }
+            if Translation.never-languages.length > 0 : Rectangle { height: SettingsMetrics.row-line-width; background: root.border-subtle; }
             if Translation.never-languages.length > 0 : LanguageList {
                 heading: @tr("Never translated");
                 languages: Translation.never-languages;

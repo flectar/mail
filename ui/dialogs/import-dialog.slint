@@ -7,6 +7,7 @@ import { FocusVisibleScope } from "../components/focus-visible-scope.slint";
 import { ToolbarIconButton } from "../components/controls.slint";
 import { Numbers } from "../numbers.slint";
 import { TypeScale } from "../typography.slint";
+import { Icons } from "../look.slint";
 
 export struct ImportFindingRow {
     code: string,
@@ -167,7 +168,7 @@ global ImportText {
     public pure function error(code: string, detail: string) -> string {
         if code == "unreadable" { return @tr("The file could not be read: {}", detail); }
         if code == "too-large" { return @tr("The settings file is too large."); }
-        if code == "unknown-format" { return @tr("This is not a supported settings export or mail file. Choose a .k9s file, a Thunderbird profile export or prefs.js, a Flectar Mail backup, or mail saved as .mbox or .eml files."); }
+        if code == "unknown-format" { return @tr("This is not a supported settings export or mail file. Choose a .k9s file, a Thunderbird profile export or prefs.js, a Flectar Mail backup, or mail saved as .mbox, .eml or .msg files."); }
         if code == "malformed" { return @tr("The file is damaged: {}", detail); }
         if code == "unsupported-version" { return @tr("This settings format (version {}) is not supported.", detail); }
         if code == "no-accounts" { return @tr("The settings contain no mail accounts."); }
@@ -207,7 +208,7 @@ component FindingLine inherits HorizontalLayout {
         y: 1px;
         width: 14px;
         height: 14px;
-        source: root.finding.blocking ? @image-url("../icons/lucide/outline/alert.svg") : @image-url("../icons/lucide/outline/info.svg");
+        source: root.finding.blocking ? Icons.alert : Icons.info;
         colorize: root.finding.blocking ? AppTheme.destructive : AppTheme.secondary;
         image-fit: contain;
         accessible-role: none;
@@ -336,7 +337,7 @@ component SecondaryActions inherits HorizontalLayout {
     if AccountImport.stage == "choose" && AccountImport.folder-supported : Button {
         min-width: max(64px, self.content-width);
         text: @tr("Choose folder…");
-        icon: @image-url("../icons/lucide/outline/file-directory.svg");
+        icon: Icons.file-directory;
         has-icon: true;
         clicked => { AccountImport.choose-folder(); }
     }
@@ -349,7 +350,7 @@ component PrimaryAction inherits HorizontalLayout {
     if AccountImport.stage == "choose" : Button {
         min-width: max(64px, self.content-width);
         text: @tr("Choose file…");
-        icon: @image-url("../icons/lucide/outline/file.svg");
+        icon: Icons.file;
         has-icon: true;
         primary: true;
         clicked => { AccountImport.choose-file(); }
@@ -529,7 +530,7 @@ export component ImportDialog inherits Rectangle {
                                         spacing: 12px;
                                         Image {
                                             width: 18px;
-                                            source: @image-url("../icons/lucide/outline/file-directory.svg");
+                                            source: Icons.file-directory;
                                             colorize: AppTheme.accent;
                                             image-fit: contain;
                                             accessible-role: none;
@@ -551,7 +552,7 @@ export component ImportDialog inherits Rectangle {
                                         }
                                         Image {
                                             width: 16px;
-                                            source: @image-url("../icons/lucide/outline/chevron-right.svg");
+                                            source: Icons.chevron-right;
                                             colorize: AppTheme.muted;
                                             image-fit: contain;
                                             accessible-role: none;
@@ -572,8 +573,8 @@ export component ImportDialog inherits Rectangle {
                     Text {
                         // Only desktops can choose a profile folder.
                         text: AccountImport.folder-supported
-                            ? @tr("Supported: Thunderbird for Android and K-9 Mail settings (.k9s), Thunderbird profile exports (.zip), profile folders and prefs.js, Flectar Mail backups (.json), and mail saved as .mbox or .eml files, in maildir folders, or in ZIP archives of them.")
-                            : @tr("Supported: Thunderbird for Android and K-9 Mail settings (.k9s), Thunderbird profile exports (.zip) and prefs.js, Flectar Mail backups (.json), and mail saved as .mbox or .eml files or in ZIP archives of them.");
+                            ? @tr("Supported: Thunderbird for Android and K-9 Mail settings (.k9s), Thunderbird profile exports (.zip), profile folders and prefs.js, Flectar Mail backups (.json), and mail saved as .mbox, .eml or .msg files, in maildir folders, or in ZIP archives of them.")
+                            : @tr("Supported: Thunderbird for Android and K-9 Mail settings (.k9s), Thunderbird profile exports (.zip) and prefs.js, Flectar Mail backups (.json), and mail saved as .mbox, .eml or .msg files or in ZIP archives of them.");
                         color: AppTheme.faint;
                         font-size: TypeScale.caption;
                         wrap: word-wrap;
@@ -907,9 +908,9 @@ export component ImportActivity inherits Rectangle {
         spacing: 10px;
         Image {
             width: 16px;
-            source: root.running ? @image-url("../icons/lucide/outline/download.svg")
-                : AccountImport.stage == "error" ? @image-url("../icons/lucide/outline/alert.svg")
-                : @image-url("../icons/lucide/outline/check-circle.svg");
+            source: root.running ? Icons.download
+                : AccountImport.stage == "error" ? Icons.alert
+                : Icons.check-circle;
             colorize: AccountImport.stage == "error" ? AppTheme.destructive : AppTheme.accent;
             image-fit: contain;
             accessible-role: none;
@@ -955,7 +956,7 @@ export component ImportActivity inherits Rectangle {
             horizontal-stretch: 0;
             alignment: center;
             ToolbarIconButton {
-                icon: @image-url("../icons/lucide/outline/x.svg");
+                icon: Icons.x;
                 icon-color: AppTheme.secondary;
                 tooltip-text: @tr("Dismiss");
                 clicked => { AccountImport.close(); }

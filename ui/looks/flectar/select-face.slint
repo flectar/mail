@@ -1,0 +1,90 @@
+import { AppTheme, LayoutMetrics, MotionSettings } from "../../design-system.slint";
+import { TypeScale } from "../../typography.slint";
+import { Icons } from "icons.slint";
+
+// What a Select's field looks like in the default look
+// (docs/design-system.md, Looks): the outlined box of a text field, with the
+// chosen value and a chevron.
+export component SelectFace inherits Rectangle {
+    // The content: the chosen value, or the placeholder while there is none.
+    in property <string> text;
+    in property <bool> has-value;
+    // The state.
+    in property <bool> enabled;
+    in property <bool> hovered;
+    in property <bool> pressed;
+    in property <bool> focus-visible;
+    in property <bool> open;
+
+    border-width: 1px;
+    border-color: root.focus-visible ? AppTheme.focus-ring : AppTheme.input-border;
+    background: !root.enabled ? AppTheme.disabled-bg
+        : root.hovered || root.open ? AppTheme.control-bg : AppTheme.input-bg;
+    drop-shadow-blur: 2px;
+    drop-shadow-offset-y: 1px;
+    drop-shadow-color: root.enabled ? AppTheme.control-shadow : transparent;
+    opacity: root.enabled ? 1 : 0.5;
+    animate background { duration: 120ms; easing: ease-out; enabled: MotionSettings.enabled; }
+
+    HorizontalLayout {
+        padding-left: LayoutMetrics.field-padding;
+        padding-right: 10px;
+        spacing: 8px;
+        Text {
+            horizontal-stretch: 1;
+            text: root.text;
+            color: root.has-value ? AppTheme.heading : AppTheme.placeholder;
+            font-size: TypeScale.body;
+            vertical-alignment: center;
+            overflow: elide;
+            accessible-role: none;
+        }
+        Image {
+            width: 16px;
+            height: 16px;
+            y: (parent.height - self.height) / 2;
+            source: Icons.chevron-down;
+            colorize: AppTheme.secondary;
+            image-fit: contain;
+            accessible-role: none;
+        }
+    }
+}
+
+// What one value in a Select's list looks like in the default look: its text
+// on the menu's highlight, with a check beside the chosen one. The select puts
+// the row's touch area in it.
+export component SelectOptionFace inherits Rectangle {
+    // The content.
+    in property <string> text;
+    // The state.
+    in property <bool> current;
+    in property <bool> highlighted;
+    in property <bool> pressed;
+
+    border-radius: LayoutMetrics.small-radius;
+    background: root.highlighted ? AppTheme.popover-hover : transparent;
+
+    Text {
+        x: 8px;
+        width: parent.width - 40px;
+        height: parent.height;
+        text: root.text;
+        color: AppTheme.heading;
+        font-size: TypeScale.body;
+        vertical-alignment: center;
+        overflow: elide;
+        accessible-role: none;
+    }
+    if root.current : Image {
+        x: parent.width - self.width - 10px;
+        y: (parent.height - self.height) / 2;
+        width: 16px;
+        height: 16px;
+        source: Icons.check;
+        colorize: AppTheme.accent;
+        image-fit: contain;
+        accessible-role: none;
+    }
+    @children
+}

@@ -12,6 +12,7 @@ use std::{cell::Cell, ops::ControlFlow, rc::Rc, time::Duration};
 
 slint::slint! {
     #[edition = "1.19"]
+    #[library_path(look) = "ui/looks/flectar"]
     import { ComposerFromRow } from "../ui/components/composer-fields.slint";
     import { AppTheme } from "../ui/design-system.slint";
     export { MotionSettings } from "../ui/design-system.slint";

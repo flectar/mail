@@ -283,6 +283,8 @@ pub(crate) fn calendar_sources(calendars: Vec<Calendar>) -> Vec<LocalCalendarSou
                 CalendarConnectionKind::Google => "gmail",
                 CalendarConnectionKind::Microsoft => "microsoft",
                 CalendarConnectionKind::Generic => "generic",
+                CalendarConnectionKind::Jmap => "jmap",
+                CalendarConnectionKind::Exchange => "exchange",
             },
             name: calendar.display_name.unwrap_or_default(),
             color: calendar.color.unwrap_or_default(),
@@ -447,7 +449,7 @@ pub(crate) fn choose_editor_account(app: &AppWindow, account_id: i64) {
 /// Map arbitrary provider colors onto the four event palettes currently used
 /// by the Slint calendar. This keeps Google's Birthdays/holiday colors
 /// visually consistent instead of assigning colors from database row ids.
-fn calendar_color_index(color: &str, fallback_id: i64) -> i32 {
+pub(crate) fn calendar_color_index(color: &str, fallback_id: i64) -> i32 {
     let parsed = color
         .strip_prefix('#')
         .filter(|hex| hex.len() >= 6)

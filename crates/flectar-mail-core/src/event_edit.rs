@@ -13,11 +13,12 @@ use crate::models::{Address, Calendar, CalendarConnectionKind, CalendarEvent};
 ///
 /// That is an appointment no one else is invited to, or a meeting the user
 /// organizes, in the user's own calendar on a CalDAV server whose
-/// scheduling is known, so that its guests hear of the change from the
-/// server or from this app (see [`crate::Core::update_event`]). The user's
-/// meetings in another's calendar are that person's copies of them, which
-/// only they change. A cancelled event is only taken off the calendar, and
-/// one occurrence of a series whose rule isn't here can't be edited apart.
+/// scheduling is known, or on a JMAP server, so that its guests hear of the
+/// change from the server or from this app (see
+/// [`crate::Core::update_event`]). The user's meetings in another's
+/// calendar are that person's copies of them, which only they change. A
+/// cancelled event is only taken off the calendar, and one occurrence of a
+/// series whose rule isn't here can't be edited apart.
 ///
 /// `own` are the account's addresses and `scheduling` what the calendar's
 /// server said of its scheduling, with the addresses it schedules for. The
@@ -41,7 +42,9 @@ pub(crate) fn allowed(
     let Some(calendar) = calendar.filter(|calendar| {
         matches!(
             calendar.kind,
-            CalendarConnectionKind::Generic | CalendarConnectionKind::Google
+            CalendarConnectionKind::Generic
+                | CalendarConnectionKind::Google
+                | CalendarConnectionKind::Jmap
         )
     }) else {
         return false;
@@ -76,24 +79,81 @@ pub(crate) fn allowed(
         .attendees
         .iter()
         .any(|attendee| !is_own(&attendee.email));
+    // A JMAP server tells the guests when it schedules for the organizer,
+    // and this app does otherwise (see [`server_schedules`]), and the
+    // calendars of the account it syncs are the user's own.
     !invites
         || (organizer.is_some()
-            && calendar.kind == CalendarConnectionKind::Generic
-            && !calendar.shared_in
-            && scheduling.is_some())
+            && match calendar.kind {
+                CalendarConnectionKind::Generic => !calendar.shared_in && scheduling.is_some(),
+                CalendarConnectionKind::Jmap => true,
+                _ => false,
+            })
 }
 
-/// The guests that this app tells of a change to the meeting `organizer`
-/// organizes, whose copy here reads `copy`, by mail: those the copy marks
-/// for the organizer's app to tell (SCHEDULE-AGENT=CLIENT, RFC 6638 §7.1),
-/// and all but those marked for no one when no calendar server tells them.
-/// That is when the meeting isn't on one (`on_server`), or the server
-/// doesn't schedule for its organizer (RFC 6638 §3.1), as `scheduling`
-/// says. Never the user's own addresses, `own` and those the server knows.
+/// Whether the JMAP server of `calendar` is to tell the people of the
+/// meeting `event` of a change made to it here, rather than this app's
+/// mail (sendSchedulingMessages, draft-ietf-jmap-calendars section 5.9.2):
+/// the guests when it schedules for the organizer, as `scheduling` says,
+/// and, for a deletion, the organizer when it schedules for a guest, who
+/// declines (as a CalDAV server does, RFC 6638 §3.2.2.3). A CalDAV server
+/// schedules without being asked. It is decided as the change is made and
+/// kept with it, so that the guests hear of it once (see
+/// [`guests_to_tell`]), whatever the server says of its scheduling by the
+/// time the change goes up.
+pub(crate) fn server_schedules(
+    event: &CalendarEvent,
+    calendar: Option<&Calendar>,
+    scheduling: Option<&Scheduling>,
+    deleting: bool,
+) -> bool {
+    let (Some(calendar), Some(scheduling)) = (calendar, scheduling) else {
+        return false;
+    };
+    if calendar.kind != CalendarConnectionKind::Jmap {
+        return false;
+    }
+    let organizer = event
+        .organizer
+        .as_deref()
+        .map(str::trim)
+        .filter(|organizer| !organizer.is_empty());
+    organizer.is_some_and(|organizer| scheduling.answers_for(organizer))
+        || (deleting
+            && organizer.is_some()
+            && event
+                .attendees
+                .iter()
+                .any(|attendee| scheduling.answers_for(&attendee.email)))
+}
+
+/// Whether the server of `calendar` tells the guests of the meeting that
+/// `organizer` organizes of a change to it: a CalDAV server that schedules
+/// for the organizer (RFC 6638 §3.1), as `scheduling` says, and a JMAP
+/// server as was decided when the change was made, `jmap_schedules` (see
+/// [`server_schedules`]). No server tells of a meeting that isn't on one.
+pub(crate) fn server_tells_guests(
+    calendar: Option<&Calendar>,
+    organizer: &str,
+    scheduling: Option<&Scheduling>,
+    jmap_schedules: bool,
+) -> bool {
+    match calendar.map(|calendar| calendar.kind) {
+        None => false,
+        Some(CalendarConnectionKind::Jmap) => jmap_schedules,
+        Some(_) => scheduling.is_some_and(|scheduling| scheduling.answers_for(organizer)),
+    }
+}
+
+/// The guests that this app tells of a change to a meeting, whose copy here
+/// reads `copy`, by mail: those the copy marks for the organizer's app to
+/// tell (SCHEDULE-AGENT=CLIENT, RFC 6638 §7.1), and all but those marked
+/// for no one when no calendar server tells them, `server_tells` (see
+/// [`server_tells_guests`]). Never the user's own addresses, `own` and
+/// those the server knows as theirs, as `scheduling` says.
 pub(crate) fn guests_to_tell(
     copy: &str,
-    organizer: &str,
-    on_server: bool,
+    server_tells: bool,
     scheduling: Option<&Scheduling>,
     own: &OwnAddresses,
 ) -> Vec<Address> {
@@ -105,9 +165,6 @@ pub(crate) fn guests_to_tell(
                 .any(|own| own.eq_ignore_ascii_case(address.trim()))
         })
     };
-    let server_tells = on_server
-        && scheduling.is_some_and(|scheduling| scheduling.auto_schedule)
-        && server_has(organizer);
     invitees(copy)
         .into_iter()
         .filter(|invitee| match invitee.agent {

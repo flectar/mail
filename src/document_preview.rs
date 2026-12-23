@@ -1,4 +1,6 @@
 //! Shared bounded file decoding used by Mail attachment dialogs and Files.
+use crate::ui_message::UiMessage;
+use image::{ImageDecoder, metadata::Orientation};
 use std::sync::Arc;
 // Cancelling spawn_blocking does not stop an active decoder. Keep admission
 // inside the worker until decoding really ends, and never queue more images.
@@ -7,6 +9,8 @@ static THUMBNAIL_SLOT: tokio::sync::Semaphore = tokio::sync::Semaphore::const_ne
 type Result<T> = std::result::Result<T, String>;
 pub(crate) enum Preview {
     Text(String),
+    /// What is shown instead of a preview, written out on the UI thread.
+    Notice(UiMessage),
     Image(Vec<u8>, u32, u32),
     Pdf(Arc<Vec<u8>>, crate::pdf_preview::Page),
 }
@@ -54,9 +58,9 @@ pub(crate) async fn preview(data: Vec<u8>, media: &str, name: &str) -> Result<Pr
     }
     if media.starts_with("image/") && media != "image/svg+xml" {
         if data.len() > 16 * 1024 * 1024 {
-            return Ok(Preview::Text(
-                "This image is too large to preview. Download it to view locally.".into(),
-            ));
+            return Ok(Preview::Notice(UiMessage::plain(
+                "This image is too large to preview. Download it to view locally.",
+            )));
         }
         return decode_image(move || {
             let image = decode_within(
@@ -79,7 +83,9 @@ pub(crate) async fn preview(data: Vec<u8>, media: &str, name: &str) -> Result<Pr
     {
         return Ok(Preview::Text(String::from_utf8_lossy(&data).into_owned()));
     }
-    Ok(Preview::Text("Preview is available for PDF, images and text files. Download this file to view it in a local application.".into()))
+    Ok(Preview::Notice(UiMessage::plain(
+        "Preview is available for PDF, images and text files. Download this file to view it in a local application.",
+    )))
 }
 
 /// A picture preview holds at most as many pixels as one of 1800 by 1400, about
@@ -115,8 +121,35 @@ fn decode_within(data: Vec<u8>, max_side: u32, refused: &str) -> Result<image::D
     limits.max_image_width = Some(max_side);
     limits.max_image_height = Some(max_side);
     limits.max_alloc = Some(64 * 1024 * 1024);
-    reader.limits(limits);
-    reader.decode().map_err(|_| refused.to_string())
+    reader.limits(limits.clone());
+    let is_webp = reader.format() == Some(image::ImageFormat::WebP);
+    let refused = |_| refused.to_string();
+    let mut decoder = reader.into_decoder().map_err(refused)?;
+    // Keep the decoded buffer in the allocation budget, as ImageReader::decode does.
+    limits.reserve(decoder.total_bytes()).map_err(refused)?;
+    decoder.set_limits(limits).map_err(refused)?;
+    let orientation = if is_webp {
+        webp_orientation(&data).ok()
+    } else {
+        decoder.orientation().ok()
+    };
+    let mut image = image::DynamicImage::from_decoder(decoder).map_err(refused)?;
+    if let Some(orientation) = orientation {
+        image.apply_orientation(orientation);
+    }
+    Ok(image)
+}
+
+// The image crate doesn't pass its allocation limit to WebP metadata reads.
+// A chunk can't be larger than the file, so cap the buffer at the file size.
+fn webp_orientation(data: &[u8]) -> std::result::Result<Orientation, image_webp::DecodingError> {
+    let mut decoder = image_webp::WebPDecoder::new(std::io::Cursor::new(data))?;
+    decoder.set_memory_limit(data.len());
+    Ok(decoder
+        .exif_metadata()?
+        .as_deref()
+        .and_then(Orientation::from_exif_chunk)
+        .unwrap_or(Orientation::NoTransforms))
 }
 
 async fn decode_image(work: impl FnOnce() -> Result<Preview> + Send + 'static) -> Result<Preview> {
@@ -197,6 +230,10 @@ mod tests {
             Ok(Preview::Text(text)) => text,
             _ => String::new(),
         };
+        let notice = |result: Result<Preview>| match result {
+            Ok(Preview::Notice(message)) => message.key(),
+            _ => "",
+        };
         runtime.block_on(async {
             // An image decoder, not PDFium, rejects it.
             let image = preview(pdf.clone(), "image/png", "photo.png").await;
@@ -213,7 +250,7 @@ mod tests {
                 ("application/octet-stream", "report.bin"),
                 ("application/octet-stream", ""),
             ] {
-                let shown = text(preview(pdf.clone(), media, name).await);
+                let shown = notice(preview(pdf.clone(), media, name).await);
                 assert!(
                     shown.starts_with("Preview is available for PDF"),
                     "{media} {name}"
@@ -285,6 +322,112 @@ mod tests {
                 "{width}x{height}"
             );
         }
+    }
+
+    fn orientation_exif(orientation: u8) -> Vec<u8> {
+        // A little-endian TIFF header and one IFD entry, for tag 0x0112 (Orientation).
+        let mut exif = b"II*\0\x08\0\0\0\x01\0\x12\x01\x03\0\x01\0\0\0\0\0\0\0\0\0\0\0".to_vec();
+        exif[18] = orientation;
+        exif
+    }
+
+    #[test]
+    fn jpeg_previews_and_thumbnails_follow_exif_orientation() {
+        use image::{ImageEncoder, codecs::jpeg::JpegEncoder};
+
+        let _turn = IMAGE_TESTS
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let source = image::RgbImage::from_fn(200, 100, |x, y| {
+            image::Rgb([
+                if x < 100 { 30 } else { 210 },
+                if y < 50 { 50 } else { 190 },
+                110,
+            ])
+        });
+        for (orientation, corner) in [
+            (1, (0, 0)),
+            (2, (199, 0)),
+            (3, (199, 99)),
+            (4, (0, 99)),
+            (5, (0, 0)),
+            (6, (0, 99)),
+            (7, (199, 99)),
+            (8, (199, 0)),
+        ] {
+            let mut encoded = Vec::new();
+            let mut encoder = JpegEncoder::new_with_quality(&mut encoded, 100);
+            encoder
+                .set_exif_metadata(orientation_exif(orientation))
+                .unwrap();
+            encoder
+                .write_image(source.as_raw(), 200, 100, image::ExtendedColorType::Rgb8)
+                .unwrap();
+            let stored = image::load_from_memory(&encoded).unwrap().into_rgba8();
+            let result = runtime
+                .block_on(preview(encoded.clone(), "image/jpeg", "fixture.jpg"))
+                .unwrap();
+            let Preview::Image(pixels, width, height) = result else {
+                panic!("expected an image preview");
+            };
+            let (thumbnail, thumb_width, thumb_height) =
+                runtime.block_on(image_thumbnail(encoded)).unwrap();
+            let (expected_size, expected_thumbnail) = if orientation < 5 {
+                ((200, 100), (96, 48))
+            } else {
+                ((100, 200), (48, 96))
+            };
+            assert_eq!((width, height), expected_size, "orientation {orientation}");
+            assert_eq!(
+                &pixels[..4],
+                &stored.get_pixel(corner.0, corner.1).0,
+                "orientation {orientation}"
+            );
+            assert_eq!(
+                (thumb_width, thumb_height),
+                expected_thumbnail,
+                "orientation {orientation}"
+            );
+            assert_eq!(
+                &thumbnail[..4],
+                &stored.get_pixel(corner.0, corner.1).0,
+                "thumbnail orientation {orientation}"
+            );
+        }
+    }
+
+    #[test]
+    fn webp_exif_is_limited_to_the_file_size() {
+        use image::{ImageEncoder, codecs::webp::WebPEncoder};
+
+        let pixels = [255, 0, 0, 0, 0, 255];
+        let mut encoded = Vec::new();
+        let mut encoder = WebPEncoder::new_lossless(&mut encoded);
+        encoder.set_exif_metadata(orientation_exif(8)).unwrap();
+        encoder
+            .write_image(&pixels, 2, 1, image::ExtendedColorType::Rgb8)
+            .unwrap();
+        let decode = |data| decode_within(data, 4096, "WebP").unwrap().into_rgb8();
+        let upright = decode(encoded.clone());
+        assert_eq!(upright.dimensions(), (1, 2));
+        assert_eq!(upright.into_raw(), [0, 0, 255, 255, 0, 0]);
+
+        // Claim one byte more than the whole file. The decoder must reject
+        // the size before reading the chunk, and the pixels must still load.
+        let size_offset = encoded.windows(4).rposition(|tag| tag == b"EXIF").unwrap() + 4;
+        let claimed = encoded.len() as u32 + 1;
+        encoded[size_offset..size_offset + 4].copy_from_slice(&claimed.to_le_bytes());
+        assert!(matches!(
+            webp_orientation(&encoded),
+            Err(image_webp::DecodingError::MemoryLimitExceeded)
+        ));
+        let stored = decode(encoded);
+        assert_eq!(stored.dimensions(), (2, 1));
+        assert_eq!(stored.into_raw(), pixels);
     }
 
     #[test]

@@ -1,4 +1,7 @@
+pub mod body_failures;
 pub mod engine;
+pub(crate) mod exchange;
+pub(crate) mod exchange_actions;
 pub mod folder_map;
 pub mod gmail;
 pub(crate) mod ingest;
@@ -16,19 +19,14 @@ use crate::{
 use engine::SyncCtx;
 use rusqlite::{OptionalExtension, params};
 
-/// Finished actions are kept this long for undo history.
-const ACTION_HISTORY_MS: i64 = 7 * 24 * 60 * 60 * 1000;
-
 /// Complete every due action of an account whose mail exists only on this
-/// device, then forget finished actions past their undo history.
+/// device.
 pub(crate) async fn complete_device_actions(ctx: &SyncCtx, account_id: i64) -> Result<()> {
     while crate::queue::execute_due_on_device(ctx, account_id)
         .await?
         .due_remaining
     {}
-    ctx.db
-        .write(|conn| repo::actions::gc(conn, now_ms() - ACTION_HISTORY_MS))
-        .await
+    Ok(())
 }
 
 /// Only a draft made here (`drafts_meta`), by the composer or kept from
@@ -43,7 +41,7 @@ pub(crate) async fn is_local_only_draft(ctx: &SyncCtx, message_id: i64) -> Resul
             let identity = conn
                 .query_row(
                     "SELECT m.is_draft, m.uid, m.gm_msgid, m.gmail_draft_id,
-                            m.jmap_id, a.mail_protocol
+                            m.jmap_id, a.mail_protocol, m.ews_id
                      FROM messages m JOIN accounts a ON a.id = m.account_id
                      WHERE m.id = ?1",
                     params![message_id],
@@ -55,11 +53,13 @@ pub(crate) async fn is_local_only_draft(ctx: &SyncCtx, message_id: i64) -> Resul
                             row.get::<_, Option<String>>(3)?,
                             row.get::<_, Option<String>>(4)?,
                             row.get::<_, MailProtocol>(5)?,
+                            row.get::<_, Option<String>>(6)?,
                         ))
                     },
                 )
                 .optional()?;
-            let Some((is_draft, uid, gm_msgid, gmail_draft_id, jmap_id, protocol)) = identity
+            let Some((is_draft, uid, gm_msgid, gmail_draft_id, jmap_id, protocol, ews_id)) =
+                identity
             else {
                 return Ok(false);
             };
@@ -95,6 +95,11 @@ pub(crate) async fn is_local_only_draft(ctx: &SyncCtx, message_id: i64) -> Resul
                 }
                 // Drafts never leave the device.
                 MailProtocol::Pop3 | MailProtocol::Local => Ok(!creating()?),
+                // Nor do those written for an Exchange account, as for IMAP,
+                // but one from the server is there.
+                MailProtocol::Exchange | MailProtocol::Graph => {
+                    Ok(ews_id.is_none() && !creating()?)
+                }
             }
         })
         .await
@@ -115,9 +120,12 @@ pub(crate) async fn drop_agent_save(ctx: &SyncCtx, draft_id: i64) -> Result<bool
             )?;
             if agents {
                 repo::agent_drafts::forget(&tx, draft_id)?;
+                // The upload that drops the save is one of them, so storing
+                // the draft as Gmail has it doesn't skip it.
                 tx.execute(
                     "UPDATE pending_actions SET state = 'cancelled', finished_at = ?2
-                     WHERE message_id = ?1 AND kind = 'save_draft' AND state = 'pending'",
+                     WHERE message_id = ?1 AND kind = 'save_draft'
+                       AND state IN ('pending', 'inflight')",
                     params![draft_id, now_ms()],
                 )?;
                 tx.execute(
@@ -139,43 +147,56 @@ pub(crate) async fn drop_agent_save(ctx: &SyncCtx, draft_id: i64) -> Result<bool
 /// Remove the cache entry only after the provider confirms permanent deletion.
 /// Keeping it until then lets a failed queued action be retried safely.
 pub(crate) async fn finish_permanent_delete(ctx: &SyncCtx, message_id: Option<i64>) -> Result<()> {
-    let Some(message_id) = message_id else {
-        return Ok(());
-    };
-    let (changed, raw_path, staged_paths) = ctx
-        .db
-        .write(move |conn| {
-            let tx = conn.transaction()?;
-            let Some(row) = repo::messages::get_row(&tx, message_id)? else {
-                return Ok((None, None, Vec::new()));
-            };
-            let raw_path = row.raw_path;
-            let staged_paths = repo::messages::take_draft_attachment_paths(&tx, message_id)?;
-            repo::messages::delete(&tx, message_id)?;
-            if let Some(thread_id) = row.thread_id {
-                repo::threads::recompute(&tx, thread_id)?;
-            }
-            tx.commit()?;
-            Ok((row.thread_id, raw_path, staged_paths))
-        })
-        .await?;
-    if let Some(path) = raw_path {
-        let _ = tokio::fs::remove_file(path).await;
-    }
-    for path in staged_paths {
-        crate::remove_staged_attachment(&ctx.paths.draft_attachments_dir(), &path).await;
-    }
-    if let Some(thread_id) = changed {
-        ctx.bus.emit(CoreEvent::MailUpdated {
-            thread_ids: vec![thread_id],
-        });
+    finish_permanent_deletes(ctx, Vec::from_iter(message_id)).await
+}
+
+/// [`finish_permanent_delete`] for each of `message_ids`.
+pub(crate) async fn finish_permanent_deletes(ctx: &SyncCtx, message_ids: Vec<i64>) -> Result<()> {
+    for some in message_ids.chunks(crate::CHANGES_AT_ONCE) {
+        let some = some.to_vec();
+        let (changed, raw_paths, staged_paths) = ctx
+            .db
+            .write(move |conn| {
+                let tx = conn.transaction()?;
+                let mut changed = std::collections::BTreeSet::new();
+                let (mut raw_paths, mut staged_paths) = (Vec::new(), Vec::new());
+                for message_id in some {
+                    let Some(row) = repo::messages::get_row(&tx, message_id)? else {
+                        continue;
+                    };
+                    raw_paths.extend(row.raw_path);
+                    staged_paths.extend(repo::messages::take_draft_attachment_paths(
+                        &tx, message_id,
+                    )?);
+                    repo::messages::delete(&tx, message_id)?;
+                    changed.extend(row.thread_id);
+                }
+                for thread_id in &changed {
+                    repo::threads::recompute(&tx, *thread_id)?;
+                }
+                tx.commit()?;
+                Ok((changed, raw_paths, staged_paths))
+            })
+            .await?;
+        for path in raw_paths {
+            let _ = tokio::fs::remove_file(path).await;
+        }
+        for path in staged_paths {
+            crate::remove_staged_attachment(&ctx.paths.draft_attachments_dir(), &path).await;
+        }
+        if !changed.is_empty() {
+            ctx.bus.emit(CoreEvent::MailUpdated {
+                thread_ids: Vec::from_iter(changed),
+            });
+        }
     }
     Ok(())
 }
 
 /// Capture local Trash rows before provider I/O. A sync may insert new mail
 /// while the purge is running, and that mail was not necessarily deleted by
-/// the provider-side operation.
+/// the provider-side operation. Mail whose move into Trash still waits isn't
+/// there on the server yet, so it stays for that move.
 pub(crate) async fn snapshot_trash_ids(
     ctx: &SyncCtx,
     account_id: i64,
@@ -187,6 +208,12 @@ pub(crate) async fn snapshot_trash_ids(
                    EXISTS (SELECT 1 FROM folders f WHERE f.id = m.folder_id AND f.role = 'trash')
                    OR EXISTS (SELECT 1 FROM message_folders mf JOIN folders f ON f.id = mf.folder_id
                               WHERE mf.message_id = m.id AND f.role = 'trash')
+                 ) AND NOT EXISTS (
+                   SELECT 1 FROM pending_actions pa
+                   JOIN folders f ON f.id = json_extract(pa.payload, '$.targetFolderId')
+                   WHERE pa.message_id = m.id AND pa.state = 'pending' AND f.role = 'trash'
+                     AND pa.kind IN ('archive', 'unarchive', 'trash', 'spam', 'not_spam', 'move',
+                                     'copy')
                  )",
             )?;
             Ok(stmt

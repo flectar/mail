@@ -49,6 +49,37 @@ fn list_sent_bodies_returns_only_sent_nondraft() {
     );
 }
 
+/// A forward of the user's that carried a message shows it below what they
+/// wrote, and only what they wrote is their voice (#257).
+#[test]
+fn list_sent_bodies_takes_what_was_written() {
+    let conn = seed();
+    conn.execute_batch(
+        "INSERT INTO messages (id,account_id,thread_id,folder_id,uid,subject,from_addr,date,is_read,is_draft,body_state)
+           VALUES (203,1,30,2,2,'Fwd: lunch','me@example.com',400,1,0,'cached'),
+                  (204,1,30,2,3,'Fwd: menu','me@example.com',500,1,0,'cached');
+         INSERT INTO message_bodies (message_id,text_body) VALUES
+                  (203,'See the menu below.\n\n---------- Forwarded message ----------\nToday: soup'),
+                  (204,'---------- Forwarded message ----------\nToday: salad');
+         INSERT INTO written_bodies (message_id,text_body) VALUES
+                  (203,'See the menu below.'),
+                  (204,'');",
+    )
+    .unwrap();
+    let rows = repo::messages::list_sent_bodies(&conn, None, 10).unwrap();
+    let texts: Vec<_> = rows
+        .iter()
+        .map(|(id, _, text)| (*id, text.as_str()))
+        .collect();
+    assert_eq!(
+        texts,
+        [
+            (203, "See the menu below."),
+            (201, "Sure - Tuesday at noon works. Cheers, Me")
+        ]
+    );
+}
+
 #[test]
 fn filter_sent_keeps_only_self_authored_sent() {
     let conn = seed();

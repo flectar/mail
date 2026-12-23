@@ -1,0 +1,15 @@
+import { M3 } from "m3.slint";
+
+// What a card looks like in the Material look (docs/design-system.md, Looks):
+// Material 3's filled card, the box that groups a few settings, with medium
+// corners and no outline (FilledCardTokens), in the color its page gives it.
+// Whoever uses it puts the contents in.
+export component CardSurface inherits Rectangle {
+    // The colors the page asks for. A filled card has no edge.
+    in property <color> fill;
+    in property <color> edge;
+
+    border-radius: M3.corner-medium;
+    background: root.fill;
+    @children
+}

@@ -1,94 +1,63 @@
-import { Palette } from "std-widgets.slint";
+// The values every control and view is drawn from. A look gives the two that
+// differ from one look to the next: the sizes of things in `LayoutMetrics` and
+// the colors in `AppTheme` (docs/design-system.md, Looks). The rest is the same
+// in every look.
+export { AppTheme, AvatarTones, ControlMetrics, LayoutMetrics, MailListMetrics, RailMetrics, ReaderMetrics, SettingsMetrics, SidebarMetrics, TabStripMetrics } from "@look/tokens.slint";
+import { AppTheme } from "@look/tokens.slint";
 
-// One geometry contract for every workspace. Feature views may choose their
-// content, but they must not invent their own rail, sidebar, toolbar, or touch
-// target dimensions.
-export global LayoutMetrics {
-    out property <length> product-rail-width: 56px;
-    out property <length> sidebar-width: 230px;
-    out property <length> list-pane-width: 390px;
-    out property <length> divider-width: 1px;
-    // Resizable list panes retain the established 390px default/minimum and
-    // leave enough room for the adjacent message, contact, or file detail.
-    out property <length> detail-pane-min-width: 300px;
-    out property <length> pane-resize-hit-width: 9px;
-    out property <length> pane-resize-keyboard-step: 16px;
-    out property <length> compact-navigation-height: 80px;
-    out property <length> compact-header-height: 60px;
-    out property <length> touch-target: 44px;
-    // Icon buttons are as tall as a medium control, so a toolbar's buttons
-    // and fields line up (shadcn's `icon` size).
-    out property <length> desktop-icon-button-size: medium-control-height;
-    out property <length> icon-size: 18px;
-    // A small icon button, as in a dense row, holds a smaller glyph
-    // (shadcn's `icon-sm`).
-    out property <length> small-icon-size: 16px;
-    out property <length> desktop-toolbar-icon-size: icon-size;
-    out property <length> compact-toolbar-icon-size: icon-size;
-    // Feature sidebars keep a full 12px content gutter. Scrollable trees add
-    // their own scrollbar breathing room inside this boundary.
-    out property <length> sidebar-inset: 12px;
-    out property <length> sidebar-scrollbar-gutter: 12px;
-    // The rail starts at 8px and its 48px destination row is centered at
-    // 32px. A 34px feature action therefore begins at 15px.
-    out property <length> sidebar-action-top: 15px;
-    out property <length> sidebar-action-height: medium-control-height;
-    out property <length> workspace-action-center-y: 32px;
-    out property <length> desktop-mail-toolbar-height: 64px;
-    out property <length> content-inset: 12px;
-    out property <length> list-row-inset: 12px;
-    // Rows stop short of the overlaid scrollbar so selection and focus
-    // outlines never paint over it.
-    out property <length> list-scrollbar-gutter: 12px;
-    out property <length> compact-inset: 10px;
-    // Controls: buttons, text fields, selects and tabs are one system, with
-    // the sizes, corners and edges below (docs/design-system.md). A button,
-    // field, select, icon button or row of tabs is medium unless a dense row
-    // calls for small, and phones use the touch target. The large
-    // `control-height` is the row that holds a toolbar's controls.
-    out property <length> small-control-height: 32px;
-    out property <length> medium-control-height: 36px;
-    out property <length> control-height: 40px;
-    // Every corner follows one value, so that Settings' Corners makes the
-    // whole app squarer or rounder at once (src/corners.rs). Corners of a
-    // control, such as a button or a field, are four fifths of it; corners of
-    // what holds controls, such as a card or the track of tabs, are all of
-    // it; small ones, such as a checkbox or a menu row, three fifths.
-    // "square", "small", "default", "large" or "larger".
-    in-out property <string> corners: "default";
-    callback choose-corners(string);
-    in-out property <length> corner-base: root.corners == "square" ? 0px
-        : root.corners == "small" ? 5px
-        : root.corners == "large" ? 15px
-        : root.corners == "larger" ? 20px
-        : 10px;
-    out property <length> corner-radius: root.corner-base * 0.8;
-    out property <length> container-radius: root.corner-base;
-    out property <length> small-radius: root.corner-base * 0.6;
-    // Room on either side of a button's label, and of a field's or select's
-    // text.
-    out property <length> button-padding: 12px;
-    out property <length> field-padding: 12px;
-    // The keyboard focus ring of every control: a soft halo this wide around
-    // its edge.
-    out property <length> focus-ring-width: 3px;
+// The look the interface is drawn in (docs/design-system.md). Flectar Mail's
+// own takes its theme, corners and sidebar icons from their settings. A look
+// that follows the system sets them itself (src/look.rs), and Settings
+// leaves them out while it shows.
+export global LookSettings {
+    // "flectar", or "omarchy" for the theme Omarchy shows.
+    in property <string> name: "flectar";
+    // This system runs Omarchy, so its look can be chosen.
+    in property <bool> omarchy-available: false;
+    out property <bool> follows-system-theme: root.name == "omarchy";
+    callback choose(string);
+    // The look of the system the app runs on, which this copy carries
+    // beside its own as a second build (src/system_look.rs): "windows",
+    // "material" or "apple". "" when it carries none.
+    in property <string> system-look: "";
+    // Its name, which is the system's and stays untranslated.
+    out property <string> system-look-name: root.system-look == "windows" ? "Windows"
+        : root.system-look == "material" ? "Material"
+        : root.system-look == "apple" ? "Apple" : "";
+    // The look the app starts in: "flectar" or the system's.
+    in property <string> start-look: "flectar";
+    // The look this start is drawn in.
+    in property <string> shown-look: "flectar";
+    // This start asked for the system's look, which couldn't start.
+    in property <bool> system-look-failed: false;
+    // The last start in the system's look didn't finish, so the app went
+    // back to its own (src/system_look/guard.rs).
+    in property <bool> system-look-stopped: false;
+    callback choose-start(string);
 }
 
 // Runtime motion stays enabled by default. Deterministic renderers such as the
 // README screenshot generator can opt out so they capture the settled state
 // without changing the motion users see in the application.
 // Animations. `enabled` turns every animation off, for deterministic tests
-// and screenshots. Reduce motion keeps fades and color changes but drops
-// movement, so slides, growing panels, bounce and reveals happen at once.
+// and screenshots, and for the No animations choice of Reduce motion. Reduce
+// motion keeps fades and color changes but drops movement, so slides, growing
+// panels, bounce and reveals happen at once.
 export global MotionSettings {
-    in-out property <bool> enabled: true;
-    // The Reduce motion setting, "system", "on" or "off".
+    in-out property <bool> enabled: root.preference != "none";
+    // The Reduce motion setting, "system", "on", "off" or "none", which is No
+    // animations.
     in-out property <string> preference: "system";
     // The operating system asks apps to reduce motion.
     in-out property <bool> system-reduced: false;
-    out property <bool> reduced: root.preference == "on" || (root.preference == "system" && root.system-reduced);
+    out property <bool> reduced: root.preference == "on" || root.preference == "none"
+        || (root.preference == "system" && root.system-reduced);
     // Whether things may move as they change.
     out property <bool> movement: root.enabled && !root.reduced;
+    // How long a blinking text cursor shows and then hides, as the operating
+    // system has it. Zero when it isn't to blink.
+    pure callback cursor-blink-time() -> duration;
+    cursor-blink-time => { 500ms }
     callback choose(string);
 }
 
@@ -148,174 +117,6 @@ export global SettingsIconPalette {
 export global ServiceIconPalette {
     out property <color> sync: AppTheme.dark ? #60a5fa : #2563eb;
     out property <color> business: AppTheme.dark ? #2dd4bf : #0f766e;
-}
-
-// Application colors live here instead of being re-declared by every custom
-// button and view. Palette.color-scheme is set by each window's theme setting,
-// so all consumers update together when the user changes appearance.
-export global AppTheme {
-    // Color scheme and palette are separate preferences. This lets every
-    // preset follow the OS while a custom palette keeps independent light and
-    // dark values. The default branch below is the original Flectar palette.
-    in-out property <string> preset: "default";
-    in-out property <color> custom-light-primary: #0969da;
-    in-out property <color> custom-light-page-bg: #f2f2f0;
-    in-out property <color> custom-light-surface: #ffffff;
-    in-out property <color> custom-light-text: #202120;
-    in-out property <color> custom-light-border: #d9d9d6;
-    in-out property <color> custom-dark-primary: #0969da;
-    in-out property <color> custom-dark-page-bg: #111213;
-    in-out property <color> custom-dark-surface: #18191a;
-    in-out property <color> custom-dark-text: #f3f3f2;
-    in-out property <color> custom-dark-border: #3a3b3c;
-    // Set with WindowChrome.top-bar, while the tab strip spans the window.
-    in property <bool> top-bar: false;
-
-    // "System" sets Palette.color-scheme to unknown, and Slint's style then
-    // follows the OS. Slint gives app code no other view of the scheme it
-    // picks than the palette it paints with, so read it from the background.
-    out property <bool> dark: Palette.color-scheme == ColorScheme.unknown
-        ? Palette.background.to-oklch().lightness < 0.5
-        : Palette.color-scheme == ColorScheme.dark;
-
-    // Each non-default preset starts from five user-facing foundation colors.
-    // The rest of the semantic tokens are derived consistently, so adding a
-    // component never expands the persisted theme schema.
-    out property <color> light-primary: preset == "default" ? #0969da
-        : preset == "teal" ? #006b7a : preset == "green" ? #2f6f44
-        : preset == "purple" ? #78418a : custom-light-primary;
-    out property <color> dark-primary: preset == "default" ? #0969da
-        : preset == "teal" ? #006b7a : preset == "green" ? #2f6f44
-        : preset == "purple" ? #78418a : custom-dark-primary;
-    private property <color> themed-primary: dark ? dark-primary : light-primary;
-    private property <color> themed-page-bg: preset == "teal" ? (dark ? #0b1519 : #edf5f7)
-        : preset == "green" ? (dark ? #101711 : #f1f5ef)
-        : preset == "purple" ? (dark ? #171119 : #f6f1f7)
-        : dark ? custom-dark-page-bg : custom-light-page-bg;
-    // Both schemes are exposed for message appearance independent of the UI.
-    out property <color> light-surface: preset == "default" ? #ffffff
-        : preset == "teal" ? #fbfefe : preset == "green" ? #fcfdfb
-        : preset == "purple" ? #fdfbfe : custom-light-surface;
-    out property <color> dark-surface: preset == "default" ? #18191a
-        : preset == "teal" ? #122026 : preset == "green" ? #182019
-        : preset == "purple" ? #201722 : custom-dark-surface;
-    out property <color> light-text: preset == "default" ? #202120
-        : preset == "teal" ? #173039 : preset == "green" ? #213026
-        : preset == "purple" ? #332537 : custom-light-text;
-    out property <color> dark-text: preset == "default" ? #f3f3f2
-        : preset == "teal" ? #e5f0f2 : preset == "green" ? #e9f0e6
-        : preset == "purple" ? #f1e8f3 : custom-dark-text;
-    private property <color> themed-surface: dark ? dark-surface : light-surface;
-    private property <color> themed-text: dark ? dark-text : light-text;
-    private property <color> themed-border: preset == "teal" ? (dark ? #294047 : #c8dadd)
-        : preset == "green" ? (dark ? #344039 : #ccd8c8)
-        : preset == "purple" ? (dark ? #46354a : #dfd0e2)
-        : dark ? custom-dark-border : custom-light-border;
-    private property <color> themed-accent: dark
-        ? themed-primary.mix(white, 0.62)
-        : themed-primary;
-
-    out property <color> page-bg: preset == "default" ? (dark ? #111213 : #f2f2f0) : themed-page-bg;
-    out property <color> surface: preset == "default" ? (dark ? #18191a : #ffffff) : themed-surface;
-    out property <color> surface-raised: preset == "default" ? (dark ? #131415 : #fafaf8)
-        : themed-surface.mix(themed-page-bg, 0.72);
-    // The sidebars' own tint, also a soft fill on the content.
-    out property <color> sidebar-tint: preset == "default" ? (dark ? #151617 : #f0f0ee)
-        : themed-page-bg.mix(themed-surface, 0.72);
-    // Under the tab strip, sidebars share the content's surface, so the
-    // active tab opens into one color wherever it sits; dividers alone
-    // separate the panes there.
-    out property <color> sidebar-bg: root.top-bar ? root.surface : root.sidebar-tint;
-    // The neutral fills, faint to strong, which every control and row shares:
-    // a filled field at rest, then anything under the pointer, then something
-    // pressed in or chosen. Each is the text color over the surface, so it
-    // suits every palette and both themes (docs/design-system.md).
-    out property <color> fill-subtle: root.surface.mix(root.title, dark ? 0.95 : 0.955);
-    out property <color> fill-hover: root.surface.mix(root.title, dark ? 0.92 : 0.925);
-    out property <color> fill-pressed: root.surface.mix(root.title, dark ? 0.89 : 0.895);
-    out property <color> control-bg: root.fill-subtle;
-    // The hover of rows and ghost buttons, and the track of tabs.
-    out property <color> muted-control-bg: root.fill-hover;
-    // Product actions deliberately keep the established Flectar blue in both
-    // themes. The lighter dark-theme accent remains available for selection,
-    // focus, and small icons where extra contrast is useful.
-    out property <color> primary: preset == "default" ? #0969da : themed-primary;
-    out property <color> primary-hover: preset == "default" ? #1675df : themed-primary.mix(white, 0.90);
-    out property <color> primary-pressed: preset == "default" ? #0757b5 : themed-primary.mix(black, 0.82);
-    out property <color> accent: preset == "default" ? (dark ? #5ca3ff : #0969da) : themed-accent;
-    out property <color> accent-hover: preset == "default" ? (dark ? #74b1ff : #1675df) : themed-accent.mix(white, 0.88);
-    out property <color> accent-pressed: preset == "default" ? (dark ? #428de8 : #0757b5) : themed-accent.mix(black, 0.84);
-    out property <color> accent-soft: preset == "default" ? (dark ? #26364a : #dcecff)
-        : themed-accent.mix(themed-surface, dark ? 0.20 : 0.14);
-    out property <color> accent-pale: preset == "default" ? (dark ? #1c2a3a : #edf6ff)
-        : themed-accent.mix(themed-surface, dark ? 0.11 : 0.07);
-    out property <color> selected-row: root.fill-pressed;
-    out property <color> avatar-bg: root.fill-pressed;
-    out property <color> avatar-selected-bg: preset == "default" ? (dark ? #354860 : #d5e8ff)
-        : themed-accent.mix(themed-surface, dark ? 0.28 : 0.18);
-    out property <color> border: preset == "default" ? (dark ? #292a2b : #d9d9d6) : themed-border;
-    out property <color> border-subtle: preset == "default" ? (dark ? #232425 : #e6e6e2)
-        : themed-border.mix(themed-surface, 0.58);
-    out property <color> control-border: preset == "default" ? (dark ? #3a3b3c : #d2d3d0)
-        : themed-border.mix(themed-text, dark ? 0.76 : 0.88);
-    out property <color> input-border: preset == "default" ? (dark ? #383a3b : #cccdca)
-        : themed-border.mix(themed-text, dark ? 0.80 : 0.86);
-    out property <color> title: preset == "default" ? (dark ? #f3f3f2 : #202120) : themed-text;
-    out property <color> heading: preset == "default" ? (dark ? #e4e4e2 : #30312f)
-        : themed-text.mix(themed-page-bg, 0.94);
-    out property <color> body: preset == "default" ? (dark ? #c5c6c3 : #4b4c49)
-        : themed-text.mix(themed-page-bg, 0.88);
-    out property <color> secondary: preset == "default" ? (dark ? #a0a19e : #72736f)
-        : themed-text.mix(themed-page-bg, 0.80);
-    out property <color> muted: preset == "default" ? (dark ? #80817e : #888985)
-        : themed-text.mix(themed-page-bg, 0.72);
-    out property <color> faint: preset == "default" ? (dark ? #737471 : #949591)
-        : themed-text.mix(themed-page-bg, 0.68);
-    out property <color> disabled-bg: preset == "default" ? (dark ? #202122 : #ededeb)
-        : themed-surface.mix(themed-text, dark ? 0.92 : 0.94);
-    out property <color> input-bg: preset == "default" ? (dark ? #1c1d1e : #ffffff) : themed-surface;
-    out property <color> placeholder: preset == "default" ? (dark ? #747572 : #90918d)
-        : themed-text.mix(themed-surface, 0.68);
-    // The edge of a button: the text color, faint, so that it sits on any
-    // surface; white in dark mode, as a solid gray reads as a wireframe.
-    out property <color> control-edge: dark ? #ffffff1f : root.title.with-alpha(0.13);
-    // A button's face, lit from above: a sheen too faint to see as a
-    // gradient, and the same when the pointer is on it, a step darker.
-    out property <color> control-face-top: dark ? root.surface.mix(white, 0.92) : root.surface;
-    out property <color> control-face-bottom: dark ? root.surface.mix(white, 0.95) : root.surface.mix(root.page-bg, 0.55);
-    out property <color> control-hover-top: dark ? root.surface.mix(white, 0.88) : root.surface.mix(root.page-bg, 0.45);
-    out property <color> control-hover-bottom: dark ? root.surface.mix(white, 0.91) : root.page-bg;
-    // A toggle that is on looks pressed in: a neutral fill, as the chosen
-    // option among a few.
-    out property <color> control-on: dark ? root.surface.mix(white, 0.84) : root.fill-pressed;
-    // Outlined controls rest on a faint shadow in light mode. In dark mode
-    // shadows don't read, and their edge marks it alone.
-    out property <color> control-shadow: dark ? transparent : #0000000f;
-    // Under a control raised above the others, such as the chosen tab.
-    out property <color> raised-shadow: dark ? transparent : #0000001f;
-    // A menu floats over the page: in dark mode a step lighter than the
-    // surface, as raised things are, with a shadow in both themes.
-    out property <color> popover-bg: dark ? root.surface.mix(white, 0.93) : root.surface;
-    out property <color> popover-shadow: dark ? #00000073 : #0000001c;
-    // A menu's highlighted row, `fill-hover` over the menu's own color.
-    out property <color> popover-hover: root.popover-bg.mix(root.title, dark ? 0.92 : 0.925);
-    // Under a primary or destructive button, a glow of its own color.
-    out property <color> primary-shadow: dark ? transparent : root.primary.with-alpha(0.28);
-    out property <color> destructive-shadow: dark ? transparent : root.destructive.with-alpha(0.28);
-    // The keyboard focus ring of every control: its edge turns this color,
-    // with a soft halo of it around.
-    out property <color> focus-ring: accent;
-    out property <color> focus-halo: root.focus-ring.with-alpha(dark ? 0.45 : 0.32);
-    out property <color> destructive: #b73731;
-    // Destructive text, such as a menu's Delete, which in dark mode needs a
-    // lighter red to reach 4.5:1.
-    out property <color> destructive-text: dark ? #f87171 : root.destructive;
-    out property <color> destructive-hover: #c8443d;
-    out property <color> destructive-pressed: #922d28;
-    // Dims the window behind a modal dialog, alike in both themes. Every
-    // dialog's own scrim and the window backdrop share it, so they meet
-    // without a seam.
-    out property <color> scrim: #00000066;
 }
 
 export global ThemeUtilities {

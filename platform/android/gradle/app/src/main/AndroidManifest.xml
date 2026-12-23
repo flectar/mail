@@ -15,8 +15,12 @@
         android:name="android.permission.SCHEDULE_EXACT_ALARM"
         android:maxSdkVersion="32" />
 
+    <!-- FlectarApplication loads the app's library, in the look Settings
+         chose, before anything else of the app runs. -->
     <application
+        android:name=".FlectarApplication"
         android:allowBackup="false"
+        android:dataExtractionRules="@xml/data_extraction_rules"
         android:fullBackupContent="false"
         android:icon="@mipmap/ic_launcher"
         android:label="Flectar Mail"
@@ -24,16 +28,22 @@
         android:supportsRtl="true"
         android:theme="@android:style/Theme.Material.Light.NoActionBar"
         android:networkSecurityConfig="@xml/network_security_config">
+        <!-- Back comes as a key on every version, which the Android backend
+             takes once. With OnBackInvokedCallback on, Android 16 hands Back
+             to the callback and then the key to the backend as well, so one
+             press went back twice, and Back that hid the keyboard also closed
+             the app (patches/slint-android-activity/README.md). -->
         <activity
             android:name=".FlectarActivity"
             android:alwaysRetainTaskState="true"
             android:configChanges="orientation|keyboardHidden|screenSize|screenLayout|smallestScreenSize|density|uiMode|locale|layoutDirection|fontScale|keyboard|navigation|touchscreen"
+            android:enableOnBackInvokedCallback="false"
             android:exported="true"
             android:launchMode="singleTask"
             android:screenOrientation="unspecified">
             <meta-data
                 android:name="android.app.lib_name"
-                android:value="flectar_mail_android" />
+                android:value="flectar_mail_entry" />
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
@@ -80,7 +90,8 @@
              enables the chosen one; resources/app-icon/generate.py checks
              that every icon has an entry. -->
         <!-- NativeActivity reads the library name from the component that
-             started it, which is the alias when the launcher opens the app. -->
+             started it, which is the alias when the launcher opens the app.
+             That library passes the start on to the app's (entry.c). -->
         <activity-alias
             android:name=".IconOrange"
             android:enabled="true"
@@ -90,7 +101,7 @@
             android:targetActivity=".FlectarActivity">
             <meta-data
                 android:name="android.app.lib_name"
-                android:value="flectar_mail_android" />
+                android:value="flectar_mail_entry" />
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
@@ -105,7 +116,7 @@
             android:targetActivity=".FlectarActivity">
             <meta-data
                 android:name="android.app.lib_name"
-                android:value="flectar_mail_android" />
+                android:value="flectar_mail_entry" />
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
@@ -120,7 +131,7 @@
             android:targetActivity=".FlectarActivity">
             <meta-data
                 android:name="android.app.lib_name"
-                android:value="flectar_mail_android" />
+                android:value="flectar_mail_entry" />
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
@@ -135,7 +146,7 @@
             android:targetActivity=".FlectarActivity">
             <meta-data
                 android:name="android.app.lib_name"
-                android:value="flectar_mail_android" />
+                android:value="flectar_mail_entry" />
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
@@ -150,7 +161,7 @@
             android:targetActivity=".FlectarActivity">
             <meta-data
                 android:name="android.app.lib_name"
-                android:value="flectar_mail_android" />
+                android:value="flectar_mail_entry" />
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
@@ -165,7 +176,7 @@
             android:targetActivity=".FlectarActivity">
             <meta-data
                 android:name="android.app.lib_name"
-                android:value="flectar_mail_android" />
+                android:value="flectar_mail_entry" />
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />

@@ -1,0 +1,64 @@
+import { AppTheme, LayoutMetrics, MotionSettings } from "../../design-system.slint";
+import { TypeScale } from "../../typography.slint";
+
+// What one tab of a Tabs looks like in the default look
+// (docs/design-system.md, Looks): its label, raised on the track while it's
+// the chosen tab.
+export component TabFace inherits Rectangle {
+    // The content.
+    in property <string> text;
+    // The room the tab leaves each side of the label.
+    in property <length> padding-x;
+    // The state.
+    in property <bool> current;
+    in property <bool> stacked;
+    // The row switches a view. This look draws such a row as any other.
+    in property <bool> view-switch;
+    in property <bool> hovered;
+    in property <bool> pressed;
+    in property <bool> focus-visible;
+
+    // The size of the whole label.
+    out property <length> content-width: label.preferred-width;
+    out property <length> content-height: label.preferred-height;
+
+    border-radius: LayoutMetrics.corner-radius;
+    border-width: 1px;
+    border-color: root.focus-visible ? AppTheme.focus-ring : root.current && AppTheme.dark ? AppTheme.control-border : transparent;
+    background: !root.current ? transparent : AppTheme.dark ? AppTheme.muted-control-bg.mix(white, 0.95) : AppTheme.surface;
+    drop-shadow-blur: 3px;
+    drop-shadow-offset-y: 1px;
+    drop-shadow-color: root.current ? AppTheme.raised-shadow : transparent;
+    animate background, border-color, drop-shadow-color { duration: 150ms; easing: ease-out; enabled: MotionSettings.enabled; }
+
+    label := Text {
+        x: root.padding-x;
+        width: parent.width - 2 * root.padding-x;
+        text: root.text;
+        color: root.current || root.hovered ? AppTheme.heading : AppTheme.secondary;
+        font-size: TypeScale.body;
+        font-weight: 500;
+        horizontal-alignment: root.stacked ? left : center;
+        vertical-alignment: center;
+        wrap: root.stacked ? word-wrap : no-wrap;
+        accessible-role: none;
+        animate color { duration: 150ms; easing: ease-out; enabled: MotionSettings.enabled; }
+    }
+}
+
+// What the track of a Tabs looks like in the default look: a muted box that
+// the tabs sit on. Tabs is this track with its tabs put in.
+export component TabTrackFace inherits Rectangle {
+    // The row switches a view. This look draws such a row as any other.
+    in property <bool> view-switch;
+    // The room the track leaves around its tabs, the room each tab leaves
+    // each side of its label, and the weight of the labels, for whoever
+    // measures them.
+    out property <length> inset: 3px;
+    out property <length> padding-x: LayoutMetrics.button-padding;
+    out property <int> label-weight: 500;
+
+    background: AppTheme.muted-control-bg;
+    border-radius: LayoutMetrics.container-radius;
+    @children
+}

@@ -1,0 +1,25 @@
+// The slot around a list's toolbar in the Material-style look
+// (docs/design-system.md, Looks): nothing of its own. A look that titles a
+// list draws its head here, around the toolbar, from what the view says: the
+// list's name and a line about it, the toolbar's leading button and the
+// view's main action. This look draws none, so the slot is gone from what
+// it builds and the toolbar stands where it always did.
+export component ListHeadSlot inherits Rectangle {
+    // The view's layout is one that gives a head its room, a pointer layout.
+    in property <bool> titled;
+    in property <string> title;
+    in property <string> detail;
+    in property <image> leading-icon;
+    in property <string> leading-tooltip;
+    in property <string> leading-accessible-id;
+    in property <bool> leading-badge;
+    in property <string> leading-badge-description;
+    in property <bool> show-action;
+    in property <image> action-icon;
+    in property <string> action-tooltip;
+    in property <string> action-accessible-id;
+    callback leading-clicked();
+    callback action-clicked();
+
+    @children
+}

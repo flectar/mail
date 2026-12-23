@@ -58,6 +58,7 @@ default = [
     "unicode",
     "shared-parley",
 ]
+drawn-images = ["svg"]
 ffi = [
     "dep:static_assertions",
     "i-slint-core-macros/ffi",

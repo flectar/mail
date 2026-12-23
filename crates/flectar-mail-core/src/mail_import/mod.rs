@@ -17,6 +17,7 @@ mod write;
 
 pub use scan::{ChosenFile, scan_files, scan_folder};
 pub(crate) use upload::{Uploaded, Uploads};
+pub(crate) use write::folder_name;
 pub use write::{Destination, MailImportProgress, MailImportReport, MailImportRequest};
 
 use std::path::PathBuf;

@@ -242,3 +242,36 @@ fn names_are_quoted_and_never_carry_control_characters() {
     assert_eq!(quoted("a \"b\" \\c").unwrap(), "\"a \\\"b\\\" \\\\c\"");
     assert!(quoted("a\r\nLOGOUT").is_err());
 }
+
+#[test]
+fn a_certificate_trusted_for_the_mail_servers_keeps_the_server_name() {
+    let mismatch = net::tls::NameMismatch {
+        certificate: net::tls::PresentedCertificate {
+            sha256: "a".repeat(64),
+            names: vec!["*.provider.example".into()],
+            organization: None,
+            issuer: "Provider CA".into(),
+            not_before: None,
+            not_after: None,
+            path: Vec::new(),
+            anchor: net::tls::PathAnchor::NotFound,
+        },
+        expected: "imap.school.example".into(),
+        changed: false,
+    };
+    let error = std::io::Error::new(
+        std::io::ErrorKind::InvalidData,
+        rustls::Error::InvalidCertificate(rustls::CertificateError::Other(rustls::OtherError(
+            std::sync::Arc::new(mismatch),
+        ))),
+    );
+    let trusting = Server {
+        host_has_exception: true,
+        ..server_at(4190)
+    };
+    assert!(advice(&error, &trusting).contains("ManageSieve"));
+    assert_eq!(
+        advice(&error, &server_at(4190)),
+        net::tls::handshake_advice(&error)
+    );
+}

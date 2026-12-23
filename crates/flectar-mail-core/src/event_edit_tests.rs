@@ -1,12 +1,15 @@
-use super::{answers_to_send_up, guests_to_tell};
+use super::{answers_to_send_up, guests_to_tell, server_schedules, server_tells_guests};
 use crate::caldav::discovery::Scheduling;
 use crate::caldav::{DavResponse, Transport};
 use crate::config::Paths;
 use crate::db::repo;
 use crate::db::repo::sender_identities::OwnAddresses;
 use crate::error::Result;
-use crate::models::{Address, CalendarEvent, CreateEventArgs, UpdateEventArgs};
-use crate::{Core, calendar};
+use crate::models::{
+    Address, Calendar, CalendarConnectionKind, CalendarEvent, CreateEventArgs, EventAttendee,
+    UpdateEventArgs,
+};
+use crate::{Core, caldav, calendar};
 
 const EVENT: &str = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\n\
     UID:appointment@calendar.example\r\nSUMMARY:Appointment\r\n\
@@ -2566,6 +2569,7 @@ async fn existing_own_caldav_event_edits_and_puts_the_same_resource() {
         )
         .await
         .unwrap()
+        .changed
     );
     core.calendar_db
         .read(move |conn| {
@@ -2778,6 +2782,13 @@ async fn guests_hear_of_an_edit_from_the_server_or_from_here() {
         ),
         (
             "UPDATE calendar_connections SET schedule_addresses = '[\"other@calendar.example\"]'",
+            &["guest@calendar.example", "client@elsewhere.example"],
+        ),
+        // A JMAP server that hasn't said whom it schedules for is asked to
+        // send nothing of this app's changes.
+        (
+            "UPDATE calendar_connections \
+             SET kind = 'jmap', remote_account_id = 'a1', schedule_checked_at = NULL",
             &["guest@calendar.example", "client@elsewhere.example"],
         ),
     ] {
@@ -3199,6 +3210,7 @@ async fn chosen_calendar_on_another_account_receives_creation_and_edits_but_not_
             )
             .await
             .unwrap()
+            .changed
         );
     }
     assert_eq!(server.0.lock().unwrap().len(), 2);
@@ -3385,8 +3397,15 @@ fn guests_are_told_from_here_only_when_no_server_tells_them() {
             "room@calendar.example".into(),
         ],
     };
+    let dav = calendar_of(CalendarConnectionKind::Generic);
     let told = |on_server: bool, scheduling: Option<&Scheduling>| {
-        guests_to_tell(COPY, "owner@calendar.example", on_server, scheduling, &own)
+        let server_tells = server_tells_guests(
+            on_server.then_some(&dav),
+            "owner@calendar.example",
+            scheduling,
+            false,
+        );
+        guests_to_tell(COPY, server_tells, scheduling, &own)
             .into_iter()
             .map(|guest| guest.email)
             .collect::<Vec<_>>()
@@ -3553,4 +3572,492 @@ async fn answers_heard_here_go_up_for_guests_the_server_leaves_to_the_organizer(
         .await
         .unwrap();
     assert!(sent_up("", own).await.is_empty());
+}
+
+fn calendar_of(kind: CalendarConnectionKind) -> Calendar {
+    Calendar {
+        id: 10,
+        account_id: 1,
+        connection_id: 1,
+        kind,
+        url: "https://calendar.example/cal/owner/work/".into(),
+        display_name: None,
+        color: None,
+        read_only: false,
+        shared_in: false,
+        enabled: true,
+        is_default: true,
+        last_synced_at: None,
+    }
+}
+
+#[test]
+fn a_jmap_server_tells_the_guests_as_decided_when_the_change_was_made() {
+    let guest = |email: &str| EventAttendee {
+        email: email.into(),
+        name: None,
+        partstat: Some("NEEDS-ACTION".into()),
+        answered_at: None,
+        role: None,
+        cutype: None,
+    };
+    let meeting = CalendarEvent {
+        id: 1,
+        account_id: 1,
+        message_id: None,
+        summary: Some("Appointment".into()),
+        location: None,
+        organizer: Some(" Owner@Calendar.example ".into()),
+        description: None,
+        attendees: vec![
+            guest("owner@calendar.example"),
+            guest("guest@elsewhere.example"),
+        ],
+        join_url: None,
+        url: None,
+        rsvp_status: None,
+        is_local: false,
+        editable: false,
+        calendar_id: Some(10),
+        rrule: None,
+        starts_at: 1_796_893_200_000,
+        ends_at: None,
+        all_day: false,
+        status: None,
+        method: None,
+        invited: false,
+        recurrence_id: None,
+    };
+    let jmap = calendar_of(CalendarConnectionKind::Jmap);
+    let scheduling = |addresses: &[&str]| Scheduling {
+        auto_schedule: !addresses.is_empty(),
+        addresses: addresses
+            .iter()
+            .map(|address| address.to_string())
+            .collect(),
+    };
+    let owner = scheduling(&["owner@calendar.example"]);
+    let decide =
+        |event: &CalendarEvent, calendar: &Calendar, scheduling: Option<&Scheduling>, deleting| {
+            server_schedules(event, Some(calendar), scheduling, deleting)
+        };
+    // The organizer's server tells the guests of every change to the
+    // meeting; any other server, or one that doesn't say, leaves it here.
+    assert!(decide(&meeting, &jmap, Some(&owner), false));
+    assert!(decide(&meeting, &jmap, Some(&owner), true));
+    assert!(!decide(&meeting, &jmap, None, false));
+    assert!(!decide(&meeting, &jmap, Some(&scheduling(&[])), false));
+    for kind in [
+        CalendarConnectionKind::Generic,
+        CalendarConnectionKind::Google,
+        CalendarConnectionKind::Microsoft,
+    ] {
+        assert!(!decide(&meeting, &calendar_of(kind), Some(&owner), true));
+    }
+    assert!(!server_schedules(&meeting, None, Some(&owner), false));
+    // A guest's server declines for them when they delete the meeting, and
+    // tells no one of a change they make only to their own copy.
+    let invited = scheduling(&["guest@elsewhere.example"]);
+    assert!(!decide(&meeting, &jmap, Some(&invited), false));
+    assert!(decide(&meeting, &jmap, Some(&invited), true));
+    let no_meeting = CalendarEvent {
+        organizer: None,
+        ..meeting.clone()
+    };
+    assert!(!decide(&no_meeting, &jmap, Some(&invited), true));
+    assert!(!decide(&no_meeting, &jmap, Some(&owner), false));
+
+    // Who mails the guests follows: the JMAP server as decided, and a CalDAV
+    // server as it says it schedules.
+    let organizer = "owner@calendar.example";
+    assert!(server_tells_guests(Some(&jmap), organizer, None, true));
+    assert!(!server_tells_guests(
+        Some(&jmap),
+        organizer,
+        Some(&owner),
+        false
+    ));
+    let dav = calendar_of(CalendarConnectionKind::Generic);
+    assert!(server_tells_guests(
+        Some(&dav),
+        organizer,
+        Some(&owner),
+        false
+    ));
+    assert!(!server_tells_guests(
+        Some(&dav),
+        organizer,
+        Some(&invited),
+        true
+    ));
+    assert!(!server_tells_guests(None, organizer, Some(&owner), true));
+}
+
+/// [`core`] with its calendars on a JMAP server, which schedules for the
+/// organizer, the account's address.
+async fn core_on_jmap() -> (tempfile::TempDir, Core, i64) {
+    let (temp, core, id) = core(EVENT).await;
+    core.calendar_db
+        .write(|conn| {
+            conn.execute(
+                "UPDATE calendar_connections SET kind = 'jmap', remote_account_id = 'a1'",
+                [],
+            )?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    (temp, core, id)
+}
+
+/// Whether the JMAP server is to tell the people of the meeting `id` of
+/// the change waiting to go up (see [`server_schedules`]).
+async fn server_schedules_of(core: &Core, id: i64) -> bool {
+    core.calendar_db
+        .read(move |conn| {
+            Ok(repo::calendar::sync_row_for(conn, id)?
+                .unwrap()
+                .server_schedules)
+        })
+        .await
+        .unwrap()
+}
+
+/// The mail sent, once there are `count`, which the app sends in the
+/// background.
+async fn mailed_meanwhile(core: &Core, count: usize) -> Vec<(String, String, String)> {
+    for _ in 0..200 {
+        let mailed = mailed(core).await;
+        if mailed.len() >= count {
+            return mailed;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    panic!("{count} mails weren't sent: {:?}", mailed(core).await);
+}
+
+#[tokio::test]
+async fn a_jmap_server_tells_a_meetings_guests_of_what_they_are_to_hear_of() {
+    // One that schedules for the organizer is asked to as the changes go
+    // up, and this app doesn't mail them.
+    let (_temp, core, _) = core_on_jmap().await;
+    let event = core.create_event(planning(Some(1))).await.unwrap();
+    assert!(server_schedules_of(&core, event.id).await);
+    // As though it went up.
+    let id = event.id;
+    core.calendar_db
+        .write(move |conn| {
+            conn.execute(
+                "UPDATE calendar_events SET dirty = 0, server_schedules = 0 WHERE id = ?1",
+                [id],
+            )?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    // An edit kept from them goes up without, unless one they are to hear
+    // of goes with it.
+    let event = listed(&core, id).await;
+    core.update_event(edit(&event)).await.unwrap();
+    assert!(!server_schedules_of(&core, id).await);
+    let event = listed(&core, id).await;
+    core.update_event(UpdateEventArgs {
+        notify: true,
+        summary: "Planning again".into(),
+        ..edit(&event)
+    })
+    .await
+    .unwrap();
+    assert!(server_schedules_of(&core, id).await);
+    // A deletion goes as it says alone, and the server cancels it.
+    core.delete_event(id, false).await.unwrap();
+    assert!(!server_schedules_of(&core, id).await);
+    let event = core.create_event(planning(Some(1))).await.unwrap();
+    core.delete_event(event.id, true).await.unwrap();
+    assert!(server_schedules_of(&core, event.id).await);
+    assert!(mailed(&core).await.is_empty());
+
+    // One that doesn't leaves the guests to this app.
+    core.calendar_db
+        .write(|conn| {
+            conn.execute("UPDATE calendar_connections SET auto_schedule = 0", [])?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    let event = core.create_event(planning(Some(1))).await.unwrap();
+    assert!(!server_schedules_of(&core, event.id).await);
+    core.delete_event(event.id, true).await.unwrap();
+    assert!(!server_schedules_of(&core, event.id).await);
+    let mailed = mailed(&core).await;
+    let subjects = mailed
+        .iter()
+        .map(|(_, subject, _)| subject.as_str())
+        .collect::<Vec<_>>();
+    assert_eq!(subjects, ["Invitation: Planning", "Cancelled: Planning"]);
+}
+
+#[tokio::test]
+async fn mail_a_jmap_server_refused_to_send_goes_from_here() {
+    use crate::calendar_mail::{Cancelled, OwedMail, owe};
+    let (_temp, core, _) = core_on_jmap().await;
+    let event = core.create_event(planning(Some(1))).await.unwrap();
+    let id = event.id;
+    // The server took the meeting, an edit of it and the deletion of
+    // another without telling the guests, as it refused to.
+    let deleted = Cancelled {
+        summary: Some("Retro".into()),
+        ..Cancelled::of(&event, "retro@this.device", 3)
+    };
+    core.calendar_db
+        .write(move |conn| {
+            owe(conn, 1, &OwedMail::Invitation { event_id: id })?;
+            owe(
+                conn,
+                1,
+                &OwedMail::Update {
+                    event_id: id,
+                    occurrence: None,
+                },
+            )?;
+            owe(conn, 1, &OwedMail::Cancellation(deleted))
+        })
+        .await
+        .unwrap();
+    core.bus.emit(crate::events::CoreEvent::CalendarMailOwed);
+    let sent = mailed_meanwhile(&core, 3).await;
+    let subjects = sent
+        .iter()
+        .map(|(_, subject, _)| subject.as_str())
+        .collect::<Vec<_>>();
+    assert_eq!(
+        subjects,
+        [
+            "Invitation: Planning",
+            "Updated invitation: Planning",
+            "Cancelled: Retro"
+        ]
+    );
+    for (to, _, calendar) in &sent[..2] {
+        assert!(to.contains("guest@elsewhere.example"), "{to}");
+        assert!(!to.contains("owner@calendar.example"), "{to}");
+        assert!(calendar.contains("METHOD:REQUEST"), "{calendar}");
+    }
+    let (to, _, cancellation) = &sent[2];
+    assert!(to.contains("guest@elsewhere.example"), "{to}");
+    assert!(cancellation.contains("METHOD:CANCEL"), "{cancellation}");
+    assert!(
+        cancellation.contains("UID:retro@this.device"),
+        "{cancellation}"
+    );
+    assert!(cancellation.contains("SEQUENCE:4"), "{cancellation}");
+    // Each once.
+    let states = core
+        .calendar_db
+        .read(|conn| {
+            let states = conn
+                .prepare("SELECT state FROM pending_actions WHERE kind = 'calendar_mail'")?
+                .query_map([], |row| row.get::<_, String>(0))?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            Ok(states)
+        })
+        .await
+        .unwrap();
+    assert_eq!(states, ["done", "done", "done"]);
+    // Nothing is owed of a meeting deleted since.
+    core.delete_event(id, false).await.unwrap();
+    core.calendar_db
+        .write(move |conn| owe(conn, 1, &OwedMail::Invitation { event_id: id }))
+        .await
+        .unwrap();
+    core.bus.emit(crate::events::CoreEvent::CalendarMailOwed);
+    for _ in 0..200 {
+        let done = core
+            .calendar_db
+            .read(|conn| crate::calendar_mail::due(conn, 1))
+            .await
+            .unwrap();
+        if !done {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    assert!(
+        !core
+            .calendar_db
+            .read(|conn| crate::calendar_mail::due(conn, 1))
+            .await
+            .unwrap()
+    );
+    assert_eq!(mailed(&core).await.len(), 3);
+}
+
+#[tokio::test]
+async fn a_meeting_link_in_the_text_follows_the_event() {
+    const ROOM: &str = "https://meet.jit.si/plan-room";
+    const OTHER: &str = "https://meet.jit.si/other-room";
+    let (_temp, core, _) = core(EVENT).await;
+    let event = core
+        .create_event(CreateEventArgs {
+            account_id: 1,
+            calendar_id: None,
+            summary: "Plan".into(),
+            description: None,
+            location: Some(ROOM.into()),
+            join_url: None,
+            starts_at: 1_800_000_000_000,
+            ends_at: 1_800_003_600_000,
+            all_day: false,
+            attendees: vec![],
+            url: None,
+        })
+        .await
+        .unwrap();
+    assert_eq!(event.join_url.as_deref(), Some(ROOM));
+    let id = event.id;
+    let copy = || async {
+        let row = core
+            .calendar_db
+            .read(move |conn| repo::calendar::sync_row_for(conn, id))
+            .await
+            .unwrap()
+            .unwrap();
+        caldav::push::build_put_body(&row, None)
+    };
+    let body = copy().await;
+    assert_eq!(body.matches(ROOM).count(), 1, "{body}");
+    core.calendar_db
+        .write({
+            let body = body.clone();
+            move |conn| repo::calendar::set_ical_raw(conn, id, &body)
+        })
+        .await
+        .unwrap();
+
+    // The form hands back the link the event had.
+    for (location, description, link) in [
+        (Some(OTHER), None, Some(OTHER)),
+        (Some("Room 4"), Some(format!("Join at {ROOM}.")), Some(ROOM)),
+        (Some("Room 4"), None, None),
+    ] {
+        let mut args = unchanged_edit(&listed(&core, id).await);
+        args.location = location.map(str::to_owned);
+        args.description = description;
+        let edited = core.update_event(args).await.unwrap();
+        assert_eq!(edited.join_url.as_deref(), link);
+        assert_eq!(listed(&core, id).await.join_url.as_deref(), link);
+        let body = copy().await;
+        assert!(
+            !body.contains("CONFERENCE") && !body.contains("URL:"),
+            "{body}"
+        );
+        assert_eq!(
+            calendar::parse_ics(&body)[0].join_url.as_deref(),
+            link,
+            "as other devices read it: {body}"
+        );
+    }
+
+    // A link of its own stays, whatever the text says.
+    let own = "https://zoom.us/j/123456789";
+    let mut args = unchanged_edit(&listed(&core, id).await);
+    args.join_url = Some(own.into());
+    core.update_event(args).await.unwrap();
+    let mut args = unchanged_edit(&listed(&core, id).await);
+    args.location = Some(ROOM.into());
+    let edited = core.update_event(args).await.unwrap();
+    assert_eq!(edited.join_url.as_deref(), Some(own));
+    assert!(copy().await.contains(own));
+}
+
+#[tokio::test]
+async fn a_meeting_link_in_the_text_of_one_occurrence_is_its_own() {
+    const ROOM: &str = "https://meet.jit.si/plan-room";
+    let raw = EVENT.replace(
+        "SUMMARY:Appointment",
+        "SUMMARY:Appointment\r\nRRULE:FREQ=DAILY;COUNT=3",
+    );
+    let (_temp, core, _) = core(&raw).await;
+    let events = core.list_events(0, 2_000_000_000_000).await.unwrap();
+    let mut args = unchanged_edit(&events[1]);
+    args.occurrence = events[1].recurrence_id;
+    args.location = Some(ROOM.into());
+    core.update_event(args).await.unwrap();
+    let links: Vec<_> = core
+        .list_events(0, 2_000_000_000_000)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|event| event.join_url)
+        .collect();
+    assert_eq!(links, [None, Some(ROOM.to_owned()), None]);
+}
+
+#[tokio::test]
+async fn a_server_keeps_its_own_lines_of_a_link_the_text_has_too() {
+    const ROOM: &str = "https://meet.google.com/abc-defg-hij";
+    const OTHER: &str = "https://meet.jit.si/other-room";
+    const NAMES: [&str; 5] = [
+        "CONFERENCE",
+        "X-GOOGLE-CONFERENCE",
+        "X-MICROSOFT-SKYPETEAMSMEETINGURL",
+        "X-MICROSOFT-ONLINEMEETINGCONFLINK",
+        "URL",
+    ];
+    let conference = format!(
+        "CONFERENCE;VALUE=URI;FEATURE=VIDEO:{ROOM}\r\nX-GOOGLE-CONFERENCE:{ROOM}\r\n\
+         X-MICROSOFT-SKYPETEAMSMEETINGURL:{ROOM}\r\n\
+         X-MICROSOFT-ONLINEMEETINGCONFLINK:conf:sip:owner@calendar.example\r\n"
+    );
+    for lines in [conference, format!("URL:{ROOM}\r\n")] {
+        for scope in ["event", "series", "occurrence"] {
+            let mut raw = EVENT.replace(
+                "SUMMARY:Appointment\r\n",
+                &format!("SUMMARY:Appointment\r\n{lines}DESCRIPTION:Join at {ROOM}\r\n"),
+            );
+            if scope != "event" {
+                raw = raw.replace(
+                    "SUMMARY:Appointment",
+                    "SUMMARY:Appointment\r\nRRULE:FREQ=DAILY;COUNT=3",
+                );
+            }
+            let (_temp, core, id) = core(&raw).await;
+            let events = core.list_events(0, 2_000_000_000_000).await.unwrap();
+            let shown = events[usize::from(scope == "occurrence")].clone();
+            let occurrence = shown.recurrence_id.filter(|_| scope == "occurrence");
+            assert_eq!(shown.join_url.as_deref(), Some(ROOM));
+
+            let mut args = unchanged_edit(&shown);
+            args.occurrence = occurrence;
+            args.description = Some("Bring the plans".into());
+            args.location = Some(OTHER.into());
+            core.update_event(args).await.unwrap();
+
+            let row = core
+                .calendar_db
+                .read(move |conn| repo::calendar::sync_row_for(conn, id))
+                .await
+                .unwrap()
+                .unwrap();
+            let body = caldav::push::build_put_body(&row, None).replace("\r\n ", "");
+            let edited = body
+                .split("BEGIN:VEVENT")
+                .find(|event| event.contains("Bring the plans"))
+                .unwrap();
+            assert!(edited.contains(OTHER), "{edited}");
+            let kept: String = edited
+                .split_inclusive("\r\n")
+                .filter(|line| NAMES.contains(&line.split([';', ':']).next().unwrap()))
+                .collect();
+            assert_eq!(kept, lines, "{scope}: {body}");
+            assert!(
+                core.list_events(0, 2_000_000_000_000)
+                    .await
+                    .unwrap()
+                    .iter()
+                    .all(|event| event.join_url.as_deref() == Some(ROOM)),
+                "{scope}"
+            );
+        }
+    }
 }

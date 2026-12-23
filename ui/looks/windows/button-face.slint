@@ -1,0 +1,98 @@
+import { HorizontalBox } from "std-widgets.slint";
+import { AppTheme, LayoutMetrics, MotionSettings } from "../../design-system.slint";
+import { TypeScale } from "../../typography.slint";
+import { EdgeLine, Win } from "win.slint";
+
+// What a Button looks like in the Windows look (docs/design-system.md,
+// Looks): WinUI's Button. A flat face inside a faint outline with one
+// stronger line, and the accent for the main action. A toggle that's on takes
+// the accent too, as a checked ToggleButton does. The chosen button of a dialog
+// stays plain, since a ContentDialog gives the accent to one button at most. A
+// disabled button turns gray, whatever fills it.
+export component ButtonFace inherits Rectangle {
+    // The content.
+    in property <string> text;
+    in property <image> icon;
+    in property <length> trailing-space;
+    in property <bool> has-icon;
+    in property <bool> colorize-icon;
+    in property <length> icon-size;
+    in property <TextOverflow> label-overflow;
+    in property <bool> wrap-label;
+    // The variant.
+    in property <bool> primary;
+    in property <bool> destructive;
+    // The state.
+    in property <bool> selected;
+    in property <bool> chosen;
+    in property <bool> enabled;
+    in property <bool> hovered;
+    in property <bool> pressed;
+    in property <bool> focus-visible;
+    // The width that shows the whole label, and the height the label needs at
+    // the face's width.
+    public pure function content-width() -> length { label-row.preferred-width }
+    public pure function label-height() -> length { label-row.preferred-height }
+
+    private property <bool> accented: root.primary || (root.selected && !root.destructive);
+    private property <bool> filled: root.accented || root.destructive;
+    // ButtonBackground and AccentButtonBackground, at rest, under the
+    // pointer, pressed and disabled.
+    private property <color> fill-color: !root.enabled ? (root.filled ? Win.accent-disabled : AppTheme.disabled-bg)
+        : root.destructive
+        ? (root.pressed ? AppTheme.destructive-pressed : root.hovered ? AppTheme.destructive-hover : AppTheme.destructive)
+        : root.accented ? (root.pressed ? AppTheme.primary-pressed : root.hovered ? AppTheme.primary-hover : AppTheme.primary)
+        : root.pressed ? AppTheme.control-on
+        : root.hovered ? AppTheme.control-hover-bottom : AppTheme.control-face-bottom;
+    private property <color> foreground: !root.enabled ? (root.filled ? Win.on-accent-disabled : Win.text-disabled)
+        : root.filled ? (root.pressed ? Win.on-accent-pressed : Win.on-accent)
+        : root.pressed ? AppTheme.secondary : AppTheme.heading;
+    // The stronger line of the outline goes while the button is pressed or
+    // disabled, and so does the whole outline of a filled one.
+    private property <bool> raised: root.enabled && !root.pressed;
+
+    background: root.fill-color;
+    border-width: 1px;
+    border-color: !root.filled ? AppTheme.control-edge : root.raised ? Win.accent-stroke : transparent;
+    animate background { duration: 83ms; enabled: MotionSettings.enabled; }
+
+    // ControlElevationBorderBrush and AccentControlElevationBorderBrush.
+    EdgeLine {
+        radius: root.border-radius;
+        around-width: root.width;
+        around-height: root.height;
+        top: !root.filled && AppTheme.dark;
+        edge: !root.raised ? transparent : root.filled ? Win.accent-bottom : Win.button-edge;
+    }
+
+    label-row := HorizontalBox {
+        padding-left: LayoutMetrics.button-padding;
+        padding-right: LayoutMetrics.button-padding + root.trailing-space;
+        padding-top: 0px;
+        padding-bottom: 1px;
+        spacing: 8px;
+        alignment: root.trailing-space > 0px ? start : center;
+        cross-axis-alignment: center;
+
+        if root.has-icon : Image {
+            width: root.icon-size;
+            height: root.icon-size;
+            source: root.icon;
+            colorize: root.colorize-icon ? root.foreground : transparent;
+            opacity: root.enabled || root.colorize-icon ? 1 : 0.4;
+            image-fit: contain;
+            accessible-role: none;
+        }
+
+        Text {
+            text: root.text;
+            color: root.foreground;
+            font-size: TypeScale.body;
+            font-weight: 400;
+            horizontal-alignment: root.trailing-space > 0px ? left : center;
+            vertical-alignment: center;
+            overflow: root.label-overflow;
+            wrap: root.wrap-label ? word-wrap : no-wrap;
+        }
+    }
+}

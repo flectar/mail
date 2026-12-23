@@ -6,11 +6,11 @@
 //! No live server needed - an immediately-refused localhost port stands in
 //! for "no network". The replay-on-reconnect half is covered by the gated
 //! send_e2e/dovecot_e2e tests.
+#[path = "support/core.rs"]
+mod test_core;
 
 use flectar_mail_core::Core;
-use flectar_mail_core::accounts::credentials::{
-    self, DevelopmentFileCredentialStore, Slot, SystemCredentialStore,
-};
+use flectar_mail_core::accounts::credentials::{self, DevelopmentFileCredentialStore, Slot};
 use flectar_mail_core::config::Paths;
 use flectar_mail_core::db::{Db, repo};
 use flectar_mail_core::models::*;
@@ -62,6 +62,7 @@ async fn seed(db: &Db, port: u16) -> (i64, i64) {
                 username: "offline",
                 jmap_url: "",
                 jmap_account_id: None,
+                ews_url: "",
                 incoming_host: "127.0.0.1",
                 incoming_port: port,
                 smtp_host: "127.0.0.1",
@@ -97,6 +98,7 @@ async fn seed(db: &Db, port: u16) -> (i64, i64) {
             }],
             cc: vec![],
             bcc: vec![],
+            reply_to: vec![],
             date: now_ms(),
             internal_date: None,
             is_read: false,
@@ -142,13 +144,6 @@ async fn actions(db: &Db) -> Vec<(String, String, i64)> {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn offline_actions_queue_locally_and_survive_restart() {
-    let creds_file = std::env::temp_dir().join(format!(
-        "flectar-mail-offline-creds-{}.json",
-        std::process::id()
-    ));
-    // SAFETY: single-threaded test setup, before any threads read the env.
-    unsafe { std::env::set_var("FLECTAR_MAIL_CREDENTIALS_INSECURE_FILE", &creds_file) };
-
     let tmp = tempfile::tempdir().unwrap();
     let paths = Paths::for_tests(tmp.path());
     paths.ensure().unwrap();
@@ -156,16 +151,14 @@ async fn offline_actions_queue_locally_and_survive_restart() {
 
     let db = Db::open(&paths.db_file()).unwrap();
     let (account_id, thread_id) = seed(&db, port).await;
-    credentials::store_async(
-        Arc::new(SystemCredentialStore::for_profile(&paths)),
-        account_id,
-        Slot::Password,
-        "pass".into(),
-    )
-    .await
-    .unwrap();
+    let store = Arc::new(DevelopmentFileCredentialStore::for_profile(&paths));
+    credentials::store_async(store, account_id, Slot::Password, "pass".into())
+        .await
+        .unwrap();
 
-    let core = Core::start(Paths::for_tests(tmp.path())).await.unwrap();
+    let core = test_core::start(Paths::for_tests(tmp.path()))
+        .await
+        .unwrap();
     core.notify_ui_ready();
 
     // The sync actor detects the dead server and marks the account offline.
@@ -249,7 +242,9 @@ async fn offline_actions_queue_locally_and_survive_restart() {
 
     // Restart: the queue and the optimistic local state are durable.
     drop(core);
-    let core = Core::start(Paths::for_tests(tmp.path())).await.unwrap();
+    let core = test_core::start(Paths::for_tests(tmp.path()))
+        .await
+        .unwrap();
     core.notify_ui_ready();
     let rows = actions(&db).await;
     assert_eq!(rows.len(), 3, "queue survives restart");
@@ -262,8 +257,6 @@ async fn offline_actions_queue_locally_and_survive_restart() {
         .await
         .unwrap();
     assert!(inbox.threads.is_empty(), "archived state survives restart");
-
-    let _ = std::fs::remove_file(&creds_file);
 }
 
 /// An Outlook account this device has no sign-in for, as one that arrives
@@ -282,6 +275,7 @@ async fn seed_unsigned_outlook(db: &Db, port: u16) -> i64 {
                 username: "outlook@example.com",
                 jmap_url: "",
                 jmap_account_id: None,
+                ews_url: "",
                 incoming_host: "127.0.0.1",
                 incoming_port: port,
                 smtp_host: "127.0.0.1",

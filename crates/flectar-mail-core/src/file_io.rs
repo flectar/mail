@@ -1,38 +1,70 @@
 //! Bounded reads for app-managed and user-selected files.
 
 use crate::error::{CoreError, Result};
+use std::fs::File;
+use std::io::Read;
 use std::path::Path;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::AsyncWriteExt;
+
+/// What a read takes from a file at a time.
+const CHUNK: usize = 16 * 1024;
+
+/// Runs `work` on Tokio's blocking pool, all of it in one go. Tokio's own
+/// files go there for every single read and write, and what is needed from one
+/// to the next, above all the buffer, takes up memory in the task that waits
+/// for them, for as long as that task exists.
+async fn in_one_go<T: Send + 'static>(
+    context: &'static str,
+    work: impl FnOnce() -> Result<T> + Send + 'static,
+) -> Result<T> {
+    tokio::task::spawn_blocking(work)
+        .await
+        .map_err(|error| CoreError::Other(format!("{context}: {error}")))?
+}
+
+fn failed(context: &'static str) -> impl Fn(std::io::Error) -> CoreError {
+    move |error| CoreError::Other(format!("{context}: {error}"))
+}
+
+/// The file and its size, unless that is over the limit.
+fn open_bounded(path: &Path, max_bytes: usize, context: &'static str) -> Result<(File, usize)> {
+    let file = File::open(path).map_err(failed(context))?;
+    let size = file.metadata().map_err(failed(context))?.len();
+    match usize::try_from(size) {
+        Ok(size) if size <= max_bytes => Ok((file, size)),
+        _ => Err(too_large(context, max_bytes)),
+    }
+}
+
+/// [`Read::read`], again after a signal interrupted it.
+fn read_some(file: &mut File, chunk: &mut [u8]) -> std::io::Result<usize> {
+    loop {
+        match file.read(chunk) {
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+            read => return read,
+        }
+    }
+}
 
 pub(crate) async fn read(
     path: impl AsRef<Path>,
     max_bytes: usize,
     context: &'static str,
 ) -> Result<Vec<u8>> {
-    let mut file = tokio::fs::File::open(path.as_ref())
-        .await
-        .map_err(|error| CoreError::Other(format!("{context}: {error}")))?;
-    let size = file
-        .metadata()
-        .await
-        .map_err(|error| CoreError::Other(format!("{context}: {error}")))?
-        .len();
-    if size > max_bytes as u64 {
-        return Err(too_large(context, max_bytes));
-    }
-
-    let mut bytes = Vec::with_capacity(usize::try_from(size).unwrap_or(max_bytes).min(max_bytes));
-    let mut chunk = [0_u8; 16 * 1024];
-    loop {
-        let read = file
-            .read(&mut chunk)
-            .await
-            .map_err(|error| CoreError::Other(format!("{context}: {error}")))?;
-        if read == 0 {
-            return Ok(bytes);
+    let path = path.as_ref().to_owned();
+    in_one_go(context, move || {
+        let (mut file, size) = open_bounded(&path, max_bytes, context)?;
+        let mut bytes = Vec::with_capacity(size);
+        let mut chunk = vec![0; CHUNK];
+        loop {
+            let read = read_some(&mut file, &mut chunk).map_err(failed(context))?;
+            if read == 0 {
+                return Ok(bytes);
+            }
+            append_bounded(&mut bytes, &chunk[..read], max_bytes, context)?;
         }
-        append_bounded(&mut bytes, &chunk[..read], max_bytes, context)?;
-    }
+    })
+    .await
 }
 
 pub(crate) async fn copy(
@@ -41,56 +73,31 @@ pub(crate) async fn copy(
     max_bytes: usize,
     context: &'static str,
 ) -> Result<usize> {
-    let mut source = tokio::fs::File::open(source.as_ref())
-        .await
-        .map_err(|error| CoreError::Other(format!("{context}: {error}")))?;
-    let size = source
-        .metadata()
-        .await
-        .map_err(|error| CoreError::Other(format!("{context}: {error}")))?
-        .len();
-    if size > max_bytes as u64 {
-        return Err(too_large(context, max_bytes));
-    }
-    let destination_path = destination.as_ref();
-    let mut destination = tokio::fs::OpenOptions::new()
-        .create_new(true)
-        .write(true)
-        .open(destination_path)
-        .await
-        .map_err(|error| CoreError::Other(format!("{context}: {error}")))?;
-
-    let result = async {
-        let mut written = 0usize;
-        let mut chunk = [0_u8; 16 * 1024];
-        loop {
-            let read = source
-                .read(&mut chunk)
-                .await
-                .map_err(|error| CoreError::Other(format!("{context}: {error}")))?;
-            if read == 0 {
-                destination
-                    .flush()
-                    .await
-                    .map_err(|error| CoreError::Other(format!("{context}: {error}")))?;
-                return Ok(written);
-            }
-            if read > max_bytes.saturating_sub(written) {
-                return Err(too_large(context, max_bytes));
-            }
-            destination
-                .write_all(&chunk[..read])
-                .await
-                .map_err(|error| CoreError::Other(format!("{context}: {error}")))?;
-            written += read;
+    let source = source.as_ref().to_owned();
+    let destination_path = destination.as_ref().to_owned();
+    in_one_go(context, move || {
+        let (source, _) = open_bounded(&source, max_bytes, context)?;
+        let mut destination = std::fs::OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .open(&destination_path)
+            .map_err(failed(context))?;
+        // One byte more than allowed tells of a source that grew meanwhile.
+        let mut source = source.take((max_bytes as u64).saturating_add(1));
+        let result = match std::io::copy(&mut source, &mut destination) {
+            Ok(written) => usize::try_from(written)
+                .ok()
+                .filter(|written| *written <= max_bytes)
+                .ok_or_else(|| too_large(context, max_bytes)),
+            Err(error) => Err(failed(context)(error)),
+        };
+        if result.is_err() {
+            drop(destination);
+            let _ = std::fs::remove_file(destination_path);
         }
-    }
-    .await;
-    if result.is_err() {
-        drop(destination);
-        let _ = tokio::fs::remove_file(destination_path).await;
-    }
-    result
+        result
+    })
+    .await
 }
 
 /// Write a complete app-managed file beside its destination and publish it
@@ -101,7 +108,19 @@ pub(crate) async fn write_atomic(
     bytes: &[u8],
     context: &'static str,
 ) -> Result<()> {
-    write_replacing(path.as_ref(), bytes, context, false).await
+    write_replacing(path.as_ref(), bytes, context, false, None).await
+}
+
+/// [`write_atomic`] with the temporary file in `scratch`, a directory on the
+/// destination's file system. What an interrupted write leaves is then found
+/// there, without reading the destination's directory.
+pub(crate) async fn write_atomic_via(
+    scratch: &Path,
+    path: impl AsRef<Path>,
+    bytes: &[u8],
+    context: &'static str,
+) -> Result<()> {
+    write_replacing(path.as_ref(), bytes, context, false, Some(scratch)).await
 }
 
 /// [`write_atomic`] for data that exists nowhere else: the file and its
@@ -112,7 +131,62 @@ pub(crate) async fn write_durable(
     bytes: &[u8],
     context: &'static str,
 ) -> Result<()> {
-    write_replacing(path.as_ref(), bytes, context, true).await
+    write_replacing(path.as_ref(), bytes, context, true, None).await
+}
+
+/// [`write_durable`] with the temporary file in `scratch`, as
+/// [`write_atomic_via`] keeps it.
+pub(crate) async fn write_durable_via(
+    scratch: &Path,
+    path: impl AsRef<Path>,
+    bytes: &[u8],
+    context: &'static str,
+) -> Result<()> {
+    write_replacing(path.as_ref(), bytes, context, true, Some(scratch)).await
+}
+
+/// [`write_durable_via`] for a caller that has no runtime to wait on: a
+/// start over of the mail store (`crate::start_over`), which runs before the
+/// app has one for it.
+pub(crate) fn write_durable_via_blocking(
+    scratch: &Path,
+    path: &Path,
+    bytes: &[u8],
+) -> std::io::Result<()> {
+    let parent = path
+        .parent()
+        .ok_or_else(|| std::io::Error::other("the destination has no parent"))?;
+    for directory in [parent, scratch] {
+        std::fs::create_dir_all(directory)?;
+    }
+    let name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("file");
+    let temporary = scratch.join(format!(".{name}.{:016x}.partial", rand::random::<u64>()));
+    let written = (|| -> std::io::Result<()> {
+        use std::io::Write;
+        let mut file = std::fs::OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .open(&temporary)?;
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        drop(file);
+        #[cfg(windows)]
+        if std::fs::symlink_metadata(path).is_ok() {
+            std::fs::remove_file(path)?;
+        }
+        std::fs::rename(&temporary, path)?;
+        // As in `write_replacing`.
+        #[cfg(unix)]
+        std::fs::File::open(parent)?.sync_all()?;
+        Ok(())
+    })();
+    if written.is_err() {
+        let _ = std::fs::remove_file(&temporary);
+    }
+    written
 }
 
 /// Temporary files of interrupted [`write_atomic`] and [`write_durable`]
@@ -155,18 +229,24 @@ async fn write_replacing(
     bytes: &[u8],
     context: &'static str,
     durable: bool,
+    scratch: Option<&Path>,
 ) -> Result<()> {
     let parent = path
         .parent()
         .ok_or_else(|| CoreError::Other(format!("{context}: destination has no parent")))?;
-    tokio::fs::create_dir_all(parent)
-        .await
-        .map_err(|error| CoreError::Other(format!("{context}: {error}")))?;
+    // The temporary file goes beside the destination unless the caller keeps
+    // such files apart.
+    let scratch = scratch.unwrap_or(parent);
+    for directory in [parent, scratch] {
+        tokio::fs::create_dir_all(directory)
+            .await
+            .map_err(|error| CoreError::Other(format!("{context}: {error}")))?;
+    }
     let name = path
         .file_name()
         .and_then(|name| name.to_str())
         .unwrap_or("file");
-    let temporary = parent.join(format!(".{name}.{:016x}.partial", rand::random::<u64>()));
+    let temporary = scratch.join(format!(".{name}.{:016x}.partial", rand::random::<u64>()));
     let mut file = tokio::fs::OpenOptions::new()
         .create_new(true)
         .write(true)
@@ -281,28 +361,27 @@ pub(crate) async fn read_headers(
     max_bytes: usize,
     context: &'static str,
 ) -> Result<Vec<u8>> {
-    let mut file = tokio::fs::File::open(path.as_ref())
-        .await
-        .map_err(|error| CoreError::Other(format!("{context}: {error}")))?;
-    let mut bytes = Vec::with_capacity((16 * 1024).min(max_bytes));
-    let mut chunk = [0_u8; 16 * 1024];
-    while bytes.len() < max_bytes {
-        let remaining = max_bytes - bytes.len();
-        let read_capacity = remaining.min(chunk.len());
-        let read = file
-            .read(&mut chunk[..read_capacity])
-            .await
-            .map_err(|error| CoreError::Other(format!("{context}: {error}")))?;
-        if read == 0 {
-            break;
+    let path = path.as_ref().to_owned();
+    in_one_go(context, move || {
+        let mut file = File::open(path).map_err(failed(context))?;
+        let mut bytes = Vec::with_capacity(CHUNK.min(max_bytes));
+        let mut chunk = vec![0; CHUNK];
+        while bytes.len() < max_bytes {
+            let read_capacity = (max_bytes - bytes.len()).min(chunk.len());
+            let read =
+                read_some(&mut file, &mut chunk[..read_capacity]).map_err(failed(context))?;
+            if read == 0 {
+                break;
+            }
+            append_bounded(&mut bytes, &chunk[..read], max_bytes, context)?;
+            if let Some(end) = header_end(&bytes) {
+                bytes.truncate(end);
+                break;
+            }
         }
-        append_bounded(&mut bytes, &chunk[..read], max_bytes, context)?;
-        if let Some(end) = header_end(&bytes) {
-            bytes.truncate(end);
-            break;
-        }
-    }
-    Ok(bytes)
+        Ok(bytes)
+    })
+    .await
 }
 
 // A file may grow after metadata is sampled. Keep buffer growth within the
@@ -400,6 +479,38 @@ mod tests {
             names.push(entry.file_name().into_string().unwrap());
         }
         assert_eq!(names, ["message.eml"]);
+    }
+
+    #[tokio::test]
+    async fn writes_through_a_scratch_directory_leave_their_partials_there() {
+        let dir = tempfile::tempdir().unwrap();
+        let scratch = dir.path().join("mail").join("tmp");
+        let path = dir.path().join("mail").join("message.eml");
+        write_durable_via(&scratch, &path, b"first", "test write")
+            .await
+            .unwrap();
+        write_atomic_via(&scratch, &path, b"second", "test write")
+            .await
+            .unwrap();
+        assert_eq!(tokio::fs::read(&path).await.unwrap(), b"second");
+        assert_eq!(std::fs::read_dir(&scratch).unwrap().count(), 0);
+        assert_eq!(
+            std::fs::read_dir(path.parent().unwrap()).unwrap().count(),
+            2
+        );
+
+        // A write that can't finish leaves nothing behind either. Its
+        // destination is a directory here.
+        let taken = dir.path().join("mail").join("folder");
+        tokio::fs::create_dir(&taken).await.unwrap();
+        tokio::fs::write(taken.join("kept"), b"x").await.unwrap();
+        assert!(
+            write_durable_via(&scratch, &taken, b"third", "test write")
+                .await
+                .is_err()
+        );
+        assert_eq!(std::fs::read_dir(&scratch).unwrap().count(), 0);
+        assert!(taken.join("kept").exists());
     }
 
     #[tokio::test]

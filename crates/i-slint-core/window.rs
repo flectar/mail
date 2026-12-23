@@ -393,6 +393,10 @@ pub struct InputMethodProperties {
     pub single_line: bool,
     /// The clip rect in window coordinates
     pub clip_rect: Option<LogicalRect>,
+    /// Whether the text can only be selected and copied, as in a read-only `TextInput`.
+    /// Such text never enables the input method. On Android it still sends updates, from
+    /// which the backend places the selection handles and the text menu.
+    pub read_only: bool,
 }
 
 /// This struct describes layout constraints of a resizable element, such as a window.
@@ -1047,6 +1051,12 @@ impl WindowInner {
                 mouse_input_state,
                 &event,
             );
+        } else if matches!(event, MouseEvent::Moved { .. }) {
+            mouse_input_state = crate::input::resolve_delayed_event_on_move(
+                &window_adapter,
+                mouse_input_state,
+                &event,
+            );
         }
 
         let parent_adapter = self.parent_window_adapter().unwrap_or_else(|| window_adapter.clone());
@@ -1358,6 +1368,13 @@ impl WindowInner {
         self.set_image_overlay(&self.drag_image_overlay, self.drag_image_at_pointer());
     }
 
+    /// The mouse pointer left the window. A finger on it goes on with what it does.
+    pub(crate) fn process_mouse_left(&self) {
+        if !self.touch_state.borrow().has_active_touches() {
+            self.process_mouse_input(MouseEvent::Exit);
+        }
+    }
+
     /// Receive a raw touch event from a backend and either forward it as a mouse
     /// event (single finger) or synthesize `PinchGesture`/`RotationGesture` events
     /// (two fingers), producing the same events as platform gesture recognition.
@@ -1593,6 +1610,14 @@ impl WindowInner {
 
         let ctx = self.context();
         TextCursorBlinker::set_binding(blinker, prop, ctx, ctx.platform().cursor_flash_cycle());
+    }
+
+    /// Shows the text cursor and starts its blinking over, as after an edit or a cursor move.
+    pub(crate) fn restart_cursor_blink(&self) {
+        if let Some(blinker) = self.cursor_blinker.borrow().upgrade() {
+            let ctx = self.context();
+            blinker.show(ctx, ctx.platform().cursor_flash_cycle());
+        }
     }
 
     /// Sets the focus to the item pointed to by item_ptr. This will remove the focus from any

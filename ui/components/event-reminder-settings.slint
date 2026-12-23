@@ -1,5 +1,5 @@
 import { HorizontalBox, VerticalBox } from "std-widgets.slint";
-import { AppTheme, LayoutMetrics } from "../design-system.slint";
+import { AppTheme, LayoutMetrics, SettingsMetrics } from "../design-system.slint";
 import { TypeScale } from "../typography.slint";
 import { Button } from "button.slint";
 import { ReminderRow } from "reminder-row.slint";
@@ -7,6 +7,7 @@ import { SettingsSelectRow, SettingsSwitchRow } from "settings-components.slint"
 import { AppIcon } from "../app-icon.slint";
 import { EventReminders } from "../event-reminders.slint";
 import { SystemNotifications } from "../system-notifications.slint";
+import { Icons } from "../look.slint";
 
 // The default reminders, each in its row, and a button that adds one. The
 // selects take the width the column leaves beside their buttons.
@@ -26,7 +27,7 @@ component DefaultReminders inherits VerticalLayout {
             height: LayoutMetrics.small-control-height;
             text: @tr("Add reminder");
             has-icon: true;
-            icon: @image-url("../icons/lucide/outline/plus.svg");
+            icon: Icons.plus;
             clicked => { EventReminders.add-default(); }
         }
     }
@@ -69,7 +70,7 @@ export component EventReminderSettings inherits Rectangle {
             description-color: root.faint-text;
             toggled(checked) => { EventReminders.save(); }
         }
-        if EventReminders.enabled : Rectangle { height: 1px; background: root.border-subtle; }
+        if EventReminders.enabled : Rectangle { height: SettingsMetrics.row-line-width; background: root.border-subtle; }
         // The texts beside the reminders, as a select row has them.
         if EventReminders.enabled && !root.compact : HorizontalBox {
             spacing: 20px;
@@ -118,7 +119,7 @@ export component EventReminderSettings inherits Rectangle {
             }
             DefaultReminders { }
         }
-        if EventReminders.enabled : Rectangle { height: 1px; background: root.border-subtle; }
+        if EventReminders.enabled : Rectangle { height: SettingsMetrics.row-line-width; background: root.border-subtle; }
         if EventReminders.enabled : SettingsSelectRow {
             compact: root.compact;
             title: @tr("Snooze for");
@@ -129,7 +130,7 @@ export component EventReminderSettings inherits Rectangle {
             description-color: root.faint-text;
             selected(index, value) => { EventReminders.save(); }
         }
-        if EventReminders.enabled : Rectangle { height: 1px; background: root.border-subtle; }
+        if EventReminders.enabled : Rectangle { height: SettingsMetrics.row-line-width; background: root.border-subtle; }
         if EventReminders.enabled : SettingsSwitchRow {
             compact: root.compact;
             title: @tr("Reminder sound");

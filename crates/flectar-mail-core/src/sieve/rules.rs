@@ -102,7 +102,7 @@ pub(crate) enum Why {
     Name,
     /// The server can't name one of its folders, or the folder is gone.
     Folder,
-    /// One of its labels isn't ASCII, which IMAP keywords must be.
+    /// One of its labels is gone, or has a keyword IMAP doesn't take.
     Label,
     /// The server lacks a Sieve extension it needs.
     Extension(&'static str),

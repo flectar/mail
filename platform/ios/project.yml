@@ -24,16 +24,43 @@ targets:
         # Background checks for new mail (platform/ios/BackgroundChecks.m).
         BGTaskSchedulerPermittedIdentifiers: [com.flectar.mail.check]
         CFBundleDisplayName: Flectar Mail
+        # The languages the UI is in (UI_LANGUAGES in src/ui_language.rs), which
+        # the App Store lists and iOS shows its own parts of the app in.
+        CFBundleLocalizations: [en, cs, da, de, es, fr, it, ja, ko, nl, pt-BR, ru, tr, zh-Hans]
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        # The TLS connections and Flectar Mail Sync's encryption use standard
+        # algorithms the app brings itself, which need no export documents
+        # outside France. France takes an encryption declaration first
+        # (platform/ios/README.md).
+        ITSAppUsesNonExemptEncryption: false
         # Scanning another device's QR code (platform/ios/QrScanner.m).
         NSCameraUsageDescription: Flectar Mail uses the camera only to scan the QR code another of your devices shows, when you add a device to Flectar Mail Sync.
         NSLocalNetworkUsageDescription: Flectar Mail connects to mail servers on your local network.
         UIBackgroundModes: [fetch]
         UILaunchScreen: {}
-        UIRequiresFullScreen: false
+        # The orientations the app already turned to, named because the App
+        # Store wants them: all four on iPad, whose windows take any size.
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+        UISupportedInterfaceOrientations~ipad:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationPortraitUpsideDown
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
     sources:
       - path: Assets.xcassets
+        buildPhase: resources
+      # The reasons the app uses APIs the App Store asks about; the build
+      # checks them against the binary (scripts/check-ios-privacy-manifest.py).
+      - path: PrivacyInfo.xcprivacy
+        buildPhase: resources
+      # Draws Chinese, whose system font the app can't read
+      # (src/platform/ios/fonts.rs). A file, because the app's two looks would
+      # each compile it in.
+      - path: ../../resources/fonts/noto-sans-sc/NotoSansSC-Regular.otf
         buildPhase: resources
     postCompileScripts:
       - name: Build Rust application
@@ -47,12 +74,16 @@ targets:
           app_license_dir="$license_root/Flectar Mail"
           google_font_license_dir="$license_root/Google Sans Flex"
           emoji_font_license_dir="$license_root/Noto Emoji"
-          mkdir -p "$app_license_dir" "$google_font_license_dir" "$emoji_font_license_dir"
+          chinese_font_license_dir="$license_root/Noto Sans SC"
+          mkdir -p "$app_license_dir" "$google_font_license_dir" "$emoji_font_license_dir" "$chinese_font_license_dir"
           cp "$SRCROOT/../../LICENSE" "$app_license_dir/LICENSE"
           cp -R "$SRCROOT/../../LICENSES" "$app_license_dir/LICENSES"
           cp "$SRCROOT/../../THIRD_PARTY_NOTICES.md" "$app_license_dir/THIRD_PARTY_NOTICES.md"
+          cp "$SRCROOT/../../LICENSING.md" "$app_license_dir/LICENSING.md"
           cp "$SRCROOT/../../resources/fonts/google-sans-flex/OFL.txt" "$google_font_license_dir/OFL.txt"
           cp "$SRCROOT/../../resources/fonts/google-sans-flex/README.md" "$google_font_license_dir/README.md"
           cp "$SRCROOT/../../resources/fonts/noto-emoji/OFL.txt" "$emoji_font_license_dir/OFL.txt"
           cp "$SRCROOT/../../resources/fonts/noto-emoji/README.md" "$emoji_font_license_dir/README.md"
+          cp "$SRCROOT/../../resources/fonts/noto-sans-sc/OFL.txt" "$chinese_font_license_dir/OFL.txt"
+          cp "$SRCROOT/../../resources/fonts/noto-sans-sc/README.md" "$chinese_font_license_dir/README.md"
         basedOnDependencyAnalysis: false

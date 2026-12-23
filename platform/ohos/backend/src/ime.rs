@@ -16,7 +16,7 @@ use crate::{ffi, xcomponent};
 /// ArkTS hooks installed by the shell (`show` attaches the controller and
 /// raises the keyboard, `hide` lowers it).
 struct Hooks {
-    show: fn(bool),
+    show: fn(bool, i32),
     hide: fn(),
     update_cursor: fn(f32, f32, f32, f32),
 }
@@ -25,7 +25,7 @@ static HOOKS: OnceLock<Hooks> = OnceLock::new();
 
 /// Install the platform hooks. First registration wins; the shell calls this
 /// once during startup, before any text field can gain focus.
-pub fn set_hooks(show: fn(bool), hide: fn(), update_cursor: fn(f32, f32, f32, f32)) {
+pub fn set_hooks(show: fn(bool, i32), hide: fn(), update_cursor: fn(f32, f32, f32, f32)) {
     let _ = HOOKS.set(Hooks {
         show,
         hide,
@@ -34,13 +34,15 @@ pub fn set_hooks(show: fn(bool), hide: fn(), update_cursor: fn(f32, f32, f32, f3
 }
 
 /// Called by the window adapter when Slint enables or disables the input
-/// method (i.e. a text field gained or lost focus).
+/// method (i.e. a text field gained or lost focus). The focus event's input
+/// source goes with the request so the input method decides whether to raise
+/// the soft keyboard, as it does for ArkUI's own text fields.
 pub(crate) fn request(enable: bool, password: bool) {
     let Some(hooks) = HOOKS.get() else {
         return;
     };
     if enable {
-        (hooks.show)(password);
+        (hooks.show)(password, xcomponent::input_reason());
     } else {
         (hooks.hide)();
     }

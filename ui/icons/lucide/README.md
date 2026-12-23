@@ -54,6 +54,11 @@ python3 ui/icons/lucide/generate.py
 python3 ui/icons/lucide/generate.py --check
 ```
 
+The app names an icon by its role, such as `Icons.calendar` and
+`Icons.calendar-filled`, from the list in `ui/looks/flectar/icons.slint`
+(docs/design-system.md, Looks). After adding or removing an icon, write that
+list again with `python3 scripts/check-looks.py --fix`.
+
 Generation writes changed assets only. `--check` verifies source hashes,
 generated outputs and UI references without writing files. Unmanaged SVGs are
 reported rather than deleted. `--parts SOURCE` lists upstream elements for recipe

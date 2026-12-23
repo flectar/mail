@@ -9,6 +9,7 @@ use std::{cell::RefCell, rc::Rc};
 
 slint::slint! {
     #[edition = "1.19"]
+    #[library_path(look) = "ui/looks/flectar"]
     import { MoveDialog, MovePickerUi } from "../ui/dialogs/move-dialog.slint";
     export { MovePickerUi, MoveTargetRow } from "../ui/dialogs/move-dialog.slint";
 

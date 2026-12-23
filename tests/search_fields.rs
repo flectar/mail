@@ -3,6 +3,7 @@
 //! search's clear button and Escape empty it and tell the list, and the
 //! field keeps the focus for the next search.
 
+use i_slint_common::unicode_utils::byte_offset_to_utf16_offset;
 use i_slint_core::accessibility::{
     AccessibilityAction, AccessibleStringProperty, SupportedAccessibilityAction,
 };
@@ -16,8 +17,13 @@ use slint::platform::{
 use slint::{ComponentHandle, LogicalPosition, SharedString};
 use std::{ops::ControlFlow, rc::Rc};
 
+#[path = "../crates/i-slint-backend-android-activity/ime.rs"]
+mod android_ime;
+use android_ime::ImeEditState;
+
 slint::slint! {
     #[edition = "1.19"]
+    #[library_path(look) = "ui/looks/flectar"]
     import { WorkspaceSearchToolbar } from "../ui/components/workspace-layout.slint";
     import { SidebarSearch } from "../ui/components/sidebar-controls.slint";
     import { TextEdit } from "../ui/components/controls.slint";
@@ -165,6 +171,64 @@ fn type_keys(ui: &SearchFieldsHarness, text: &str) {
     for character in text.chars() {
         press(ui, character.to_string());
     }
+}
+
+#[test]
+fn android_keys_edit_the_word_still_being_composed() {
+    let ui = shown_harness(900);
+    click(&ui, &field(&ui, "Search mail"));
+    let word = ImeEditState::new("hello".into(), 5, 5, 0, 5);
+    let finished = ImeEditState::new("hello".into(), 5, 5, -1, -1);
+    word.apply(ui.window(), true);
+    press(&ui, ".");
+    // The IME ended the composition before the key reached its copy of the text.
+    finished.apply(ui.window(), false);
+    assert_eq!(ui.get_query(), "hello.");
+    assert_eq!(ui.get_searched(), "hello.");
+
+    word.apply(ui.window(), true);
+    assert_eq!(ui.get_searched(), "hello");
+    press(&ui, Key::Backspace);
+    finished.apply(ui.window(), false);
+    assert_eq!(ui.get_query(), "hell");
+    press(&ui, Key::Backspace);
+    assert_eq!(ui.get_searched(), "hel");
+}
+
+#[test]
+fn android_composition_and_selection_can_move_independently() {
+    let ui = shown_harness(900);
+    click(&ui, &field(&ui, "Search mail"));
+    // The IME itself inserted the period. Its cursor is past the composing word.
+    ImeEditState::new("hello.".into(), 6, 6, 0, 5).apply(ui.window(), true);
+    assert_eq!(ui.get_query(), "hello.");
+
+    // Finishing composition and selecting backwards mustn't run another search.
+    ui.set_searched("".into());
+    ImeEditState::new("hello.".into(), 0, 5, -1, -1).apply(ui.window(), false);
+    assert_eq!(ui.get_searched(), "");
+    press(&ui, Key::Backspace);
+    assert_eq!(ui.get_query(), ".");
+}
+
+#[test]
+fn android_corrections_and_deletions_keep_the_caret_in_the_word() {
+    let ui = shown_harness(900);
+    click(&ui, &field(&ui, "Notes about this contact"));
+    // The emoji occupies two UTF-16 units. The correction changes just the
+    // last byte of a multibyte character, with unchanged text on both sides.
+    for word in ["café", "cafè"] {
+        let text = format!("😀 {word} later");
+        let start = byte_offset_to_utf16_offset(&text, "😀 ".len()) as i32;
+        let end = byte_offset_to_utf16_offset(&text, "😀 ".len() + word.len()) as i32;
+        ImeEditState::new(text, end, end, start, end).apply(ui.window(), true);
+    }
+    press(&ui, ".");
+    assert_eq!(ui.get_notes(), "😀 cafè. later");
+    ImeEditState::new("😀 caf later".into(), 6, 6, -1, -1).apply(ui.window(), true);
+    assert_eq!(ui.get_notes(), "😀 caf later");
+    press(&ui, Key::Backspace);
+    assert_eq!(ui.get_notes(), "😀 ca later");
 }
 
 /// Whether the keyboard focus is on `item` or inside it.

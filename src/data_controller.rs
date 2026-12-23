@@ -275,25 +275,8 @@ fn scan_storage(paths: &Paths, generation: &AtomicU64, ticket: u64) -> Option<St
     Some(scan)
 }
 
-pub(super) fn format_storage_size(bytes: u64) -> String {
-    const KB: f64 = 1024.0;
-    const MB: f64 = KB * 1024.0;
-    const GB: f64 = MB * 1024.0;
-    const TB: f64 = GB * 1024.0;
-    let bytes = bytes as f64;
-    if bytes < KB {
-        format!("{} B", bytes as u64)
-    } else if bytes < MB {
-        format!("{:.1} KB", bytes / KB)
-    } else if bytes < GB {
-        format!("{:.1} MB", bytes / MB)
-    } else if bytes < TB {
-        format!("{:.2} GB", bytes / GB)
-    } else {
-        format!("{:.2} TB", bytes / TB)
-    }
-}
-
+/// The rows of Settings' storage card. Their sizes are written in the UI
+/// language, which only the UI thread knows.
 fn storage_rows(scan: &StorageScan) -> Vec<StorageUsageRow> {
     let total = scan.bytes.iter().copied().sum::<u64>();
     let colors = [
@@ -316,7 +299,7 @@ fn storage_rows(scan: &StorageScan) -> Vec<StorageUsageRow> {
             };
             let row = StorageUsageRow {
                 kind: kinds[index].into(),
-                size: format_storage_size(*bytes).into(),
+                size: crate::number_format::bytes(*bytes).into(),
                 fraction,
                 offset,
                 color: colors[index],
@@ -486,6 +469,17 @@ fn restore_preferences(
     if turns_off("loadRemoteImages") {
         settings.load_remote_images = false;
     }
+    // Nor does it start loading images automatically from addresses the
+    // backup allowed: a restore may only take allowed senders away.
+    if let Some(exported) = preferences
+        .get("remoteImageSenders")
+        .and_then(|value| value.as_array())
+    {
+        let allowed: HashSet<_> = exported.iter().filter_map(|value| value.as_str()).collect();
+        settings
+            .remote_image_senders
+            .retain(|entry| allowed.contains(entry.as_str()));
+    }
     // Nor does it keep tracking in links that this device takes out.
     if preferences
         .get("removeLinkTracking")
@@ -523,6 +517,13 @@ fn restore_preferences(
         .and_then(|value| value.as_bool())
     {
         settings.single_key_shortcuts = enabled;
+    }
+    // Keys the app refuses, such as Tab, stay unused when it applies them.
+    if let Some(shortcuts) = preferences
+        .get("keyboardShortcuts")
+        .and_then(|value| serde_json::from_value(value.clone()).ok())
+    {
+        settings.keyboard_shortcuts = shortcuts;
     }
     if let Some(languages) = preferences.get("spellingLanguages") {
         settings.spelling_languages = languages.as_array().map(|languages| {
@@ -566,6 +567,12 @@ fn restore_preferences(
         settings.notification_scope = scope.to_owned();
     }
     if let Some(enabled) = preferences
+        .get("notificationOpenInWindow")
+        .and_then(|value| value.as_bool())
+    {
+        settings.notification_open_in_window = enabled;
+    }
+    if let Some(enabled) = preferences
         .get("soundEnabled")
         .and_then(|value| value.as_bool())
     {
@@ -578,29 +585,18 @@ fn restore_preferences(
     {
         settings.sync_interval_minutes = minutes;
     }
-    if let Some(enabled) = preferences
-        .get("closeToTray")
-        .and_then(|value| value.as_bool())
-    {
-        settings.close_to_tray = enabled;
-    }
-    if let Some(enabled) = preferences
-        .get("showTrayIcon")
-        .and_then(|value| value.as_bool())
-    {
-        settings.show_tray_icon = enabled;
-    }
-    if let Some(enabled) = preferences
-        .get("startMinimized")
-        .and_then(|value| value.as_bool())
-    {
-        settings.start_minimized = Some(enabled);
-    }
+    settings.background.restore(preferences);
     if let Some(enabled) = preferences
         .get("showAccountMarkers")
         .and_then(|value| value.as_bool())
     {
         settings.show_account_badges = enabled;
+    }
+    if let Some(enabled) = preferences
+        .get("excludeSpamTrashFromAccountUnread")
+        .and_then(|value| value.as_bool())
+    {
+        settings.exclude_spam_trash_from_account_unread = enabled;
     }
 }
 
@@ -750,7 +746,7 @@ pub(super) fn restore_account_backup(
     app.invoke_mail_profile_changed();
     update_connected_accounts(app, state, runtime, accounts, configs);
     refresh_rows_only(app, state, runtime);
-    apply_settings(app, state, runtime, &settings, SettingsChange::Replaced);
+    apply_settings(app, state, runtime, &settings, SettingsChange::Restored);
     Ok(restore)
 }
 
@@ -861,6 +857,29 @@ async fn stage_database_snapshot(
     }
 }
 
+/// A size in English, for the English detail of an export too large to
+/// archive. The sizes the UI shows are written in its language by
+/// `number_format::bytes`.
+#[cfg(any(mobile, test))]
+fn english_size(bytes: u64) -> String {
+    const KB: f64 = 1024.0;
+    const MB: f64 = KB * 1024.0;
+    const GB: f64 = MB * 1024.0;
+    const TB: f64 = GB * 1024.0;
+    let bytes = bytes as f64;
+    if bytes < KB {
+        format!("{} B", bytes as u64)
+    } else if bytes < MB {
+        format!("{:.1} KB", bytes / KB)
+    } else if bytes < GB {
+        format!("{:.1} MB", bytes / MB)
+    } else if bytes < TB {
+        format!("{:.2} GB", bytes / GB)
+    } else {
+        format!("{:.2} TB", bytes / TB)
+    }
+}
+
 /// Archives an export directory without compression: snapshots hold dense
 /// SQLite files plus already-compressed attachments, and mail travels as is.
 /// Symlinks are skipped so nothing outside the export enters the archive.
@@ -905,8 +924,8 @@ fn archive_directory(
     let too_large = |size| {
         format!(
             "the export is {}, more than the {} this device can export",
-            format_storage_size(size),
-            format_storage_size(limit)
+            english_size(size),
+            english_size(limit)
         )
     };
     let mut entries = Vec::new();
@@ -1296,16 +1315,14 @@ pub(super) fn register_data_management_callbacks(
                 let Some(scan) = scan_storage(&paths, &worker_generation, ticket) else {
                     return;
                 };
-                let total = scan.bytes.iter().copied().sum::<u64>();
-                let rows = storage_rows(&scan);
-                let incomplete = scan.unreadable_entries > 0;
                 let _ = weak.upgrade_in_event_loop(move |app| {
                     if result_generation.load(Ordering::Acquire) != ticket {
                         return;
                     }
-                    app.set_storage_total(format_storage_size(total).into());
-                    app.set_storage_usage(ModelRc::new(VecModel::from(rows)));
-                    app.set_storage_error(if incomplete {
+                    let total = scan.bytes.iter().copied().sum::<u64>();
+                    app.set_storage_total(crate::number_format::bytes(total).into());
+                    app.set_storage_usage(ModelRc::new(VecModel::from(storage_rows(&scan))));
+                    app.set_storage_error(if scan.unreadable_entries > 0 {
                         "incomplete".into()
                     } else {
                         "".into()
@@ -1392,9 +1409,11 @@ pub(super) fn register_data_management_callbacks(
                     "timeFormat": settings.time_format,
                     "firstWeekday": settings.first_weekday,
                     "loadRemoteImages": settings.load_remote_images,
+                    "remoteImageSenders": settings.remote_image_senders.iter().collect::<Vec<_>>(),
                     "removeLinkTracking": settings.remove_link_tracking,
                     "markRead": settings.mark_read.as_str(),
                     "singleKeyShortcuts": settings.single_key_shortcuts,
+                    "keyboardShortcuts": settings.keyboard_shortcuts,
                     "collectOutgoingContacts": settings.collect_outgoing_contacts,
                     "collectIncomingContacts": settings.collect_incoming_contacts,
                     "contactSuggestAllAccounts": settings.contact_suggest_all_accounts,
@@ -1406,13 +1425,16 @@ pub(super) fn register_data_management_callbacks(
                     "ai": settings.ai,
                     "notificationsEnabled": settings.notifications_enabled,
                     "notificationScope": settings.notification_scope,
+                    "notificationOpenInWindow": settings.notification_open_in_window,
                     "soundEnabled": settings.sound_enabled,
                     "syncIntervalMinutes": settings.sync_interval_minutes,
-                    "closeToTray": settings.close_to_tray,
-                    "showTrayIcon": settings.show_tray_icon,
-                    "startMinimized": settings.starts_minimized(),
+                    "showTrayIcon": settings.background.show_tray_icon,
+                    "keepRunningOnClose": settings.background.keep_running_on_close,
+                    "startInBackground": settings.background.start_in_background,
                     "windowFrame": settings.window_frame,
                     "showAccountMarkers": settings.show_account_badges,
+                    "excludeSpamTrashFromAccountUnread": settings
+                        .exclude_spam_trash_from_account_unread,
                     "accountColors": account_colors,
                     "mailProfiles": mail_profiles
                 })
@@ -1711,7 +1733,7 @@ pub(super) fn register_data_management_callbacks(
                         &data_reset_state,
                         &data_reset_runtime,
                         &Settings::default(),
-                        SettingsChange::Replaced,
+                        SettingsChange::Reset,
                     );
                     app.global::<TabsUi>().invoke_reset();
                     app.invoke_cancel_storage_usage();
@@ -1781,6 +1803,7 @@ mod tests {
     #[test]
     fn a_backup_never_weakens_privacy() {
         use flectar_mail_core::models::{ReadReceiptPolicy, Settings};
+        use flectar_mail_core::remote_images::RemoteImageRule;
         let mut settings = Settings {
             read_receipts: ReadReceiptPolicy::Ask,
             empty_junk_after_days: 30,
@@ -1789,9 +1812,14 @@ mod tests {
         settings.translation.service = "deepl".into();
         settings.ai.url = "http://localhost:11434/v1".into();
         settings.ai.model = "local".into();
+        assert!(settings.remote_image_senders.extend(&[
+            RemoteImageRule::parse("kept@example.com").unwrap(),
+            RemoteImageRule::parse("new@example.com").unwrap(),
+        ]));
         let crafted = serde_json::json!({
             "readReceipts": "always",
             "loadRemoteImages": true,
+            "remoteImageSenders": ["attacker@example.com", "kept@example.com", "NEW@example.com"],
             "removeLinkTracking": false,
             "emptyTrashAfterDays": 1,
             "emptyJunkAfterDays": 1,
@@ -1806,6 +1834,15 @@ mod tests {
         restore_preferences(&mut settings, &crafted);
         assert_eq!(settings.read_receipts, ReadReceiptPolicy::Ask);
         assert!(!settings.load_remote_images);
+        assert_eq!(
+            settings
+                .remote_image_senders
+                .iter()
+                .map(RemoteImageRule::as_str)
+                .collect::<Vec<_>>(),
+            ["kept@example.com"],
+            "a backup may take an allowed sender away, never add one"
+        );
         assert!(settings.remove_link_tracking);
         assert_eq!(settings.empty_trash_after_days, 0);
         assert_eq!(settings.empty_junk_after_days, 30);
@@ -1831,6 +1868,36 @@ mod tests {
         assert!(settings.remove_link_tracking);
         assert_eq!(settings.empty_junk_after_days, 60);
         assert_eq!(settings.ai.model, "bigger");
+    }
+
+    /// Keys people changed come back with a backup, for every operating
+    /// system; a value this version can't read leaves the current keys.
+    #[test]
+    fn a_backup_brings_back_keyboard_shortcuts() {
+        use flectar_mail_core::models::Settings;
+        let mut settings = Settings::default();
+        restore_preferences(
+            &mut settings,
+            &serde_json::json!({
+                "keyboardShortcuts": {
+                    "linux": {"archive": [["Control", "e"]], "spam": []},
+                    "macos": {"reply": [["Control", "Shift", "y"]]}
+                }
+            }),
+        );
+        let restored = settings.keyboard_shortcuts.clone();
+        assert_eq!(
+            restored["linux"]["archive"],
+            vec![vec!["Control".to_owned(), "e".to_owned()]]
+        );
+        assert!(restored["linux"]["spam"].is_empty());
+        assert_eq!(restored["macos"].len(), 1);
+
+        restore_preferences(
+            &mut settings,
+            &serde_json::json!({"keyboardShortcuts": {"linux": "archive"}}),
+        );
+        assert_eq!(settings.keyboard_shortcuts, restored);
     }
 
     /// A backup can stop the app remembering and suggesting people, each
@@ -1883,6 +1950,55 @@ mod tests {
             .collect::<serde_json::Map<_, _>>();
         restore_preferences(&mut settings, &everything_on.into());
         assert_eq!(switches(&settings), switches(&Settings::default()));
+    }
+
+    #[test]
+    fn a_backup_restores_leaving_spam_and_trash_out_of_account_unread_counts() {
+        use flectar_mail_core::models::Settings;
+        use serde_json::json;
+
+        let mut settings = Settings::default();
+        assert!(!settings.exclude_spam_trash_from_account_unread);
+        restore_preferences(
+            &mut settings,
+            &json!({"excludeSpamTrashFromAccountUnread": true}),
+        );
+        assert!(settings.exclude_spam_trash_from_account_unread);
+        restore_preferences(
+            &mut settings,
+            &json!({"excludeSpamTrashFromAccountUnread": false}),
+        );
+        assert!(!settings.exclude_spam_trash_from_account_unread);
+    }
+
+    #[test]
+    fn restoring_background_choices_replaces_legacy_defaults_and_keeps_unrelated_choices() {
+        use flectar_mail_core::models::{BackgroundSettings, Settings};
+        use serde_json::json;
+
+        let mut settings = Settings::default();
+        restore_preferences(
+            &mut settings,
+            &json!({"closeToTray": true, "showTrayIcon": false}),
+        );
+        assert!(settings.background.show_tray_icon);
+        assert!(settings.background.start_in_background);
+        restore_preferences(&mut settings, &json!({"showTrayIcon": false}));
+        let hidden = BackgroundSettings {
+            show_tray_icon: false,
+            keep_running_on_close: true,
+            start_in_background: true,
+        };
+        assert_eq!(settings.background, hidden);
+        restore_preferences(&mut settings, &json!({"theme": "light"}));
+        assert_eq!(settings.background, hidden);
+        restore_preferences(
+            &mut settings,
+            &json!({"showTrayIcon": true, "closeToTray": false}),
+        );
+        assert!(settings.background.show_tray_icon);
+        assert!(!settings.background.keep_running_on_close);
+        assert!(!settings.background.start_in_background);
     }
 
     #[test]
@@ -2062,11 +2178,39 @@ mod tests {
     }
 
     #[test]
-    fn storage_size_uses_binary_units() {
-        assert_eq!(format_storage_size(0), "0 B");
-        assert_eq!(format_storage_size(1536), "1.5 KB");
-        assert_eq!(format_storage_size(3 * 1024 * 1024), "3.0 MB");
-        assert_eq!(format_storage_size(5 * 1024 * 1024 * 1024), "5.00 GB");
+    fn storage_rows_write_sizes_in_the_ui_language() {
+        let scan = StorageScan {
+            bytes: [2_576_980_378, 150 * 1024 * 1024, 1536, 512, 0],
+            unreadable_entries: 0,
+        };
+        let sizes = || {
+            storage_rows(&scan)
+                .iter()
+                .map(|row| row.size.to_string())
+                .collect::<Vec<_>>()
+                .join(" ")
+        };
+        crate::number_format::set_language("fr");
+        assert_eq!(
+            sizes(),
+            "2,4\u{a0}Go 150\u{a0}Mo 1,5\u{a0}ko 512\u{a0}o 0\u{a0}o"
+        );
+        crate::number_format::set_language("en");
+        assert_eq!(
+            sizes(),
+            "2.4\u{a0}GB 150\u{a0}MB 1.5\u{a0}kB 512\u{a0}B 0\u{a0}B"
+        );
+    }
+
+    #[test]
+    fn export_limit_sizes_stay_english() {
+        // The detail they go in is English whatever the UI language.
+        crate::number_format::set_language("fr");
+        assert_eq!(english_size(0), "0 B");
+        assert_eq!(english_size(1536), "1.5 KB");
+        assert_eq!(english_size(3 * 1024 * 1024), "3.0 MB");
+        assert_eq!(english_size(5 * 1024 * 1024 * 1024), "5.00 GB");
+        crate::number_format::set_language("en");
     }
 
     #[test]

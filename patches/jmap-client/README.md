@@ -1,4 +1,4 @@
-# A proxy, TLS settings, uncompressed responses, null removals and one crypto library for jmap-client
+# A proxy, TLS settings, uncompressed responses, null removals, one crypto library and capability fields for jmap-client
 
 Flectar Mail sends its JMAP requests through its own HTTP client, which goes
 through the proxy chosen in Settings (Mail #250). jmap-client 0.4.2 builds a
@@ -33,10 +33,16 @@ rustls. Every HTTP client of Flectar Mail gets the app's rustls
 configuration, which uses ring, so aws-lc would be compiled and linked into
 the app without ever running.
 
+The crate reads each capability of a session into an untagged enum. One it
+doesn't model, such as the contacts capability of RFC 9610, matches the
+variant for a capability with no fields and loses its own. Flectar Mail reads
+that capability's `mayCreateAddressBook` to offer a new address book only
+where the server allows one.
+
 ## Sources and adaptation
 
 `crates/jmap-client` is the published 0.4.2 archive, revision
-`aaed913153c4eb1b9a47a0a65311d4203b147109`, plus five patches, which are ours.
+`aaed913153c4eb1b9a47a0a65311d4203b147109`, plus six patches, which are ours.
 `0001-proxy.patch` adds `ClientBuilder::proxy`, keeps the proxy in the
 `Client`, and gives it to every HTTP client the crate builds: the session
 request, `send`, `refresh_session`, blob upload and download, and the event
@@ -50,7 +56,10 @@ patch removes, and true, as before, for one it adds.
 `0005-crypto-provider.patch` builds reqwest with `rustls-no-provider`, and
 moves reqwest's `rustls` feature to the crate's `aws_lc_rs` feature, so the
 default features build what they did and a build with `ring` has one crypto
-library. The latest release, 0.4.5, still needs all five.
+library. `0006-unknown-capabilities.patch` lets the variant for a
+capability with no fields take only an empty object, so a capability with
+fields the crate doesn't model comes through as `Capabilities::Other`, with
+them. The latest release, 0.4.5, still needs all six.
 
 The standalone lockfile is omitted, and the application lockfiles resolve the
 patched crate.
@@ -68,7 +77,8 @@ the crate and that their lockfiles resolve it locally.
 
 When a jmap-client release lets callers choose the proxy, the TLS
 configuration and whether responses come compressed, removes keywords and
-mailboxes with null, and builds without aws-lc when ring is chosen, remove
+mailboxes with null, builds without aws-lc when ring is chosen, and keeps
+the fields of capabilities it doesn't model, remove
 the vendored crate, this directory, the three manifest
 patches, the root workspace exclusion, the `.gitignore` and `.gitattributes`
 entries, the verifier, its CI step, and its paragraph in

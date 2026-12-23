@@ -108,6 +108,8 @@ impl crate::Core {
     /// Files one message in a folder kept only on this device, local mail's
     /// or a POP3 account's, with its date and its read and starred states,
     /// unless the folder has it already. Returns whether it was filed.
+    /// `originals` keeps each account's note of the originals written, for
+    /// the caller to settle once it is done.
     pub(crate) async fn store_in_folder(
         &self,
         folder_id: i64,
@@ -115,6 +117,7 @@ impl crate::Core {
         seen: bool,
         flagged: bool,
         date_ms: Option<i64>,
+        originals: &mut HashMap<i64, crate::mail_files::Originals>,
     ) -> Result<bool> {
         let (folder, protocol, own) = self
             .db
@@ -138,10 +141,16 @@ impl crate::Core {
         {
             return Ok(false);
         }
-        let directory = self.paths.mail_dir(account_id);
-        tokio::fs::create_dir_all(&directory).await?;
-        let path = directory.join(format!("{:032x}{ORIGINAL_SUFFIX}", rand::random::<u128>()));
-        crate::file_io::write_durable(&path, &raw, "transferred message").await?;
+        let originals = &*originals
+            .entry(account_id)
+            .or_insert_with(|| crate::mail_files::Originals::of(&self.paths, account_id));
+        let path = originals
+            .write(
+                &format!("{:032x}{ORIGINAL_SUFFIX}", rand::random::<u128>()),
+                &raw,
+                "transferred message",
+            )
+            .await?;
         let stored_path = path.to_string_lossy().into_owned();
         let role = folder.role;
         let size = i64::try_from(raw.len()).ok();
@@ -190,11 +199,11 @@ impl crate::Core {
                 Ok(true)
             }
             Ok(None) => {
-                let _ = tokio::fs::remove_file(&path).await;
+                originals.discard(&path).await;
                 Ok(false)
             }
             Err(error) => {
-                let _ = tokio::fs::remove_file(&path).await;
+                originals.discard(&path).await;
                 Err(error)
             }
         }
@@ -209,6 +218,7 @@ impl crate::Core {
         progress: watch::Sender<MailImportProgress>,
         stop: Arc<AtomicBool>,
     ) -> Result<MailImportReport> {
+        self.credentials.ask_again();
         let MailImportRequest {
             source,
             folders: mut chosen,
@@ -227,7 +237,11 @@ impl crate::Core {
         let protocol = self.account_protocol(account_id).await?;
         match protocol {
             MailProtocol::Pop3 | MailProtocol::Local => {}
-            MailProtocol::Gmail | MailProtocol::Imap | MailProtocol::Jmap => {
+            MailProtocol::Gmail
+            | MailProtocol::Imap
+            | MailProtocol::Jmap
+            | MailProtocol::Exchange
+            | MailProtocol::Graph => {
                 return self
                     .upload_mail(
                         super::upload::Upload {
@@ -304,6 +318,7 @@ impl crate::Core {
         let mut writer = Writer {
             core: self,
             account_id,
+            originals: crate::mail_files::Originals::of(&self.paths, account_id),
             // Mail a POP3 account gets this way is its own, like the mail it
             // downloads: it teaches contacts, invitations, and inbox tabs.
             downloaded: protocol == MailProtocol::Pop3,
@@ -343,10 +358,16 @@ impl crate::Core {
         // The reader stops once nothing receives its messages.
         drop(receiver);
         let read = reader.await;
+        let Writer {
+            originals,
+            mut report,
+            ..
+        } = writer;
+        originals.settle().await;
         result?;
         read.map_err(|error| CoreError::Other(format!("reading the mail failed: {error}")))?;
-        writer.report.stopped = stop.load(Ordering::Relaxed);
-        Ok(writer.report)
+        report.stopped = stop.load(Ordering::Relaxed);
+        Ok(report)
     }
 
     /// Local mail's account, created the first time with its worker.
@@ -459,7 +480,7 @@ fn role_for(protocol: MailProtocol, kind: FolderKind) -> Option<&'static str> {
 
 /// A folder name a path level can hold: the separator and control
 /// characters become `_`, and it has a length a folder name may have.
-pub(super) fn folder_name(name: &str) -> String {
+pub(crate) fn folder_name(name: &str) -> String {
     let name = name
         .trim()
         .chars()
@@ -634,6 +655,11 @@ fn read_file(
         })
         .map_err(|error| Halt::Failed(error.to_string()))?;
     *read += raw.len() as u64;
+    // An Outlook message is read as the message it stands for (#257).
+    if raw.len() <= MAX_MESSAGE_BYTES && crate::mime::msg::is_compound_file(&raw) {
+        raw = crate::mime::msg::to_eml(&raw)
+            .ok_or_else(|| Halt::Failed("An Outlook message file could not be read".into()))?;
+    }
     let item = if raw.len() > MAX_MESSAGE_BYTES {
         Item::TooLarge {
             folder,
@@ -737,6 +763,8 @@ impl Key {
 struct Writer<'a> {
     core: &'a crate::Core,
     account_id: i64,
+    /// The originals written ahead of their batch's transaction.
+    originals: crate::mail_files::Originals,
     downloaded: bool,
     targets: HashMap<usize, Target>,
     paths: HashMap<usize, Vec<String>>,
@@ -828,19 +856,19 @@ impl Writer<'_> {
             }
         }
 
-        let directory = self.core.paths.mail_dir(account_id);
+        let originals = &self.originals;
         let written = futures::stream::iter(new.into_iter().map(|(message, target, key)| {
-            let path = directory.join(format!("{:032x}{ORIGINAL_SUFFIX}", rand::random::<u128>()));
+            let name = format!("{:032x}{ORIGINAL_SUFFIX}", rand::random::<u128>());
             async move {
-                match crate::file_io::write_durable(&path, &message.raw, "imported message").await {
-                    Ok(()) => Ok(Written {
-                        message,
-                        target,
-                        key,
-                        path,
-                    }),
-                    Err(error) => Err((error, path)),
-                }
+                let path = originals
+                    .write(&name, &message.raw, "imported message")
+                    .await?;
+                Ok::<_, CoreError>(Written {
+                    message,
+                    target,
+                    key,
+                    path,
+                })
             }
         }))
         .buffered(PARALLEL_WRITES)
@@ -851,20 +879,19 @@ impl Writer<'_> {
         for outcome in written {
             match outcome {
                 Ok(written) => stored.push(written),
-                Err((error, path)) => {
-                    let _ = tokio::fs::remove_file(&path).await;
+                Err(error) => {
                     failure.get_or_insert(error);
                 }
             }
         }
         if let Some(error) = failure {
             for written in &stored {
-                let _ = tokio::fs::remove_file(&written.path).await;
+                originals.discard(&written.path).await;
             }
             return Err(error);
         }
 
-        let originals = stored
+        let written = stored
             .iter()
             .map(|written| written.path.clone())
             .collect::<Vec<_>>();
@@ -935,14 +962,14 @@ impl Writer<'_> {
         let (inserted, duplicates, thread_ids) = match committed {
             Ok(committed) => committed,
             Err(error) => {
-                for path in &originals {
-                    let _ = tokio::fs::remove_file(path).await;
+                for path in &written {
+                    originals.discard(path).await;
                 }
                 return Err(error);
             }
         };
         for path in &duplicates {
-            let _ = tokio::fs::remove_file(path).await;
+            originals.discard(path).await;
         }
         self.report.already_present += duplicates.len() as u64;
         self.report.imported += inserted.len() as u64;

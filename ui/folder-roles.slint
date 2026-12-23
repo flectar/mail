@@ -5,6 +5,7 @@ import { TypeScale } from "typography.slint";
 import { IconButton } from "components/controls.slint";
 import { SettingsSelect } from "components/settings-components.slint";
 import { MailboxWords } from "mailbox-words.slint";
+import { Icons } from "look.slint";
 
 // One role an IMAP account's folders can be chosen for (#252).
 export struct FolderRoleRow {
@@ -145,7 +146,7 @@ export component FolderRolesDialog inherits Rectangle {
                     IconButton {
                         width: LayoutMetrics.desktop-icon-button-size;
                         height: LayoutMetrics.desktop-icon-button-size;
-                        icon: @image-url("icons/lucide/outline/x.svg");
+                        icon: Icons.x;
                         icon-color: AppTheme.secondary;
                         ghost: true;
                         hover-background: AppTheme.accent-soft;

@@ -312,6 +312,23 @@ pub fn render_component_items(
     renderer.restore_state();
 }
 
+/// The bounding rect to render an item with. Rendering the item tracks what the rect depends on.
+/// An item of which nothing shows isn't rendered, so for one that is tracked here.
+pub(crate) fn rendered_bounding_rect(
+    item_rc: &ItemRc,
+    geometry: &LogicalRect,
+    window_adapter: &WindowAdapterRc,
+) -> LogicalRect {
+    let bounding_rect = crate::properties::evaluate_no_tracking(|| {
+        item_rc.bounding_rect(geometry, window_adapter)
+    });
+    if bounding_rect.is_empty() && !geometry.is_empty() {
+        item_rc.bounding_rect(geometry, window_adapter)
+    } else {
+        bounding_rect
+    }
+}
+
 /// Compute the bounding rect of all children. This does /not/ include item's own bounding rect. Remember to run this
 /// via `evaluate_no_tracking`.
 pub fn item_children_bounding_rect(
@@ -853,11 +870,7 @@ pub trait ItemRenderer {
         window_adapter: &WindowAdapterRc,
     ) -> (bool, LogicalPoint, Option<LogicalSize>) {
         let item_geometry = item.geometry();
-        // Query bounding rect untracked, as properties that affect the bounding rect are already tracked
-        // when rendering the item.
-        let bounding_rect = crate::properties::evaluate_no_tracking(|| {
-            item.bounding_rect(&item_geometry, window_adapter)
-        });
+        let bounding_rect = rendered_bounding_rect(item, &item_geometry, window_adapter);
         (
             self.get_current_clip().intersects(&bounding_rect),
             item_geometry.origin,

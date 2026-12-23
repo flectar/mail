@@ -7,6 +7,8 @@ import { IconButton, ToolbarIconButton } from "controls.slint";
 import { FocusVisibleScope } from "focus-visible-scope.slint";
 import { TabRow, TabsUi, WorkspaceIcon } from "tabs-ui.slint";
 import { MailboxWords } from "../mailbox-words.slint";
+import { Icons } from "../look.slint";
+import { WindowControlsClearance } from "../window-chrome.slint";
 
 // Opens the tab overview. The number of open tabs sits in a rounded square,
 // as in mobile browsers.
@@ -136,7 +138,7 @@ component TabCard inherits Rectangle {
                 y: (TabCardMetrics.header - self.height) / 2;
                 width: LayoutMetrics.desktop-icon-button-size;
                 height: LayoutMetrics.desktop-icon-button-size;
-                icon: @image-url("../icons/lucide/outline/x.svg");
+                icon: Icons.x;
                 icon-size: 14px;
                 icon-color: AppTheme.secondary;
                 ghost: true;
@@ -250,12 +252,13 @@ export component TabOverview inherits Rectangle {
         height: LayoutMetrics.compact-header-height;
         background: AppTheme.surface;
 
-        IconButton {
-            x: LayoutMetrics.compact-inset;
+        clearance := WindowControlsClearance { width: parent.width; height: parent.height; }
+        back := IconButton {
+            x: max(LayoutMetrics.compact-inset, clearance.leading);
             y: (parent.height - self.height) / 2;
             width: LayoutMetrics.touch-target;
             height: LayoutMetrics.touch-target;
-            icon: @image-url("../icons/lucide/outline/arrow-left.svg");
+            icon: Icons.arrow-left;
             icon-color: AppTheme.secondary;
             ghost: true;
             hover-background: AppTheme.muted-control-bg;
@@ -266,9 +269,9 @@ export component TabOverview inherits Rectangle {
             clicked => { root.close(); }
         }
         Text {
-            x: LayoutMetrics.compact-inset + LayoutMetrics.touch-target + 8px;
+            x: back.x + back.width + 8px;
             y: 0px;
-            width: actions.x - self.x - 8px;
+            width: max(0px, actions.x - self.x - 8px);
             height: parent.height;
             text: @tr("{n} tab" | "{n} tabs" % root.count);
             color: AppTheme.title;
@@ -278,7 +281,7 @@ export component TabOverview inherits Rectangle {
             overflow: elide;
         }
         actions := HorizontalLayout {
-            x: parent.width - self.width - LayoutMetrics.compact-inset;
+            x: parent.width - self.width - max(LayoutMetrics.compact-inset, clearance.trailing);
             y: (parent.height - self.height) / 2;
             width: self.preferred-width;
             height: LayoutMetrics.touch-target;
@@ -287,7 +290,7 @@ export component TabOverview inherits Rectangle {
             if TabsUi.can-reopen : IconButton {
                 width: LayoutMetrics.touch-target;
                 height: LayoutMetrics.touch-target;
-                icon: @image-url("../icons/lucide/outline/history.svg");
+                icon: Icons.history;
                 icon-color: AppTheme.secondary;
                 ghost: true;
                 hover-background: AppTheme.muted-control-bg;
@@ -299,7 +302,7 @@ export component TabOverview inherits Rectangle {
             IconButton {
                 width: LayoutMetrics.touch-target;
                 height: LayoutMetrics.touch-target;
-                icon: @image-url("../icons/lucide/outline/plus.svg");
+                icon: Icons.plus;
                 primary: true;
                 tooltip-text: @tr("New tab");
                 accessible-id: "tab-overview-new";

@@ -1,4 +1,5 @@
 import { TypeScale } from "../typography.slint";
+import { AvatarTones } from "../design-system.slint";
 
 // A single avatar primitive for people, accounts, and sender brands. The
 // caller owns the image data; this component owns circular clipping, fallback
@@ -17,16 +18,20 @@ export component Avatar inherits Rectangle {
     in property <color> avatar-border-color: transparent;
     in property <length> avatar-border-width: 0px;
     in property <ImageFit> image-fit: cover;
-    // Six gradients, a lighter hue at the top left deepening to the bottom
-    // right. White initials pass 4.5:1 from 30% of the way on, in both
-    // themes.
-    private property <brush> tone-background: root.color-tone == 0 ? @linear-gradient(135deg, #3b82f6 0%, #4338ca 100%)
-        : root.color-tone == 1 ? @linear-gradient(135deg, #8b5cf6 0%, #a21caf 100%)
-        : root.color-tone == 2 ? @linear-gradient(135deg, #e1540c 0%, #be123c 100%)
-        : root.color-tone == 3 ? @linear-gradient(135deg, #e74796 0%, #9d174d 100%)
-        : root.color-tone == 4 ? @linear-gradient(135deg, #c86d06 0%, #b91c1c 100%)
-        : @linear-gradient(135deg, #058e64 0%, #0f766e 100%);
-    private property <color> tone-foreground: #ffffff;
+    // The look's six tones and the ink on them (`AvatarTones`).
+    private property <brush> tone-background: root.color-tone == 0 ? AvatarTones.fill-0
+        : root.color-tone == 1 ? AvatarTones.fill-1
+        : root.color-tone == 2 ? AvatarTones.fill-2
+        : root.color-tone == 3 ? AvatarTones.fill-3
+        : root.color-tone == 4 ? AvatarTones.fill-4
+        : AvatarTones.fill-5;
+    private property <color> tone-foreground: !AvatarTones.ink-per-tone ? AvatarTones.ink-0
+        : root.color-tone == 0 ? AvatarTones.ink-0
+        : root.color-tone == 1 ? AvatarTones.ink-1
+        : root.color-tone == 2 ? AvatarTones.ink-2
+        : root.color-tone == 3 ? AvatarTones.ink-3
+        : root.color-tone == 4 ? AvatarTones.ink-4
+        : AvatarTones.ink-5;
     // Initials keep at least the caption size, but shrink to fit the circle
     // where the platform font makes them wider than a small avatar.
     private property <length> initials-size: max(TypeScale.caption, root.size * 0.29);
@@ -58,7 +63,7 @@ export component Avatar inherits Rectangle {
             visible: false;
             text: root.fallback;
             font-size: root.initials-size;
-            font-weight: 700;
+            font-weight: AvatarTones.initials-weight;
         }
         Text {
             width: parent.width;
@@ -66,7 +71,7 @@ export component Avatar inherits Rectangle {
             text: root.fallback;
             color: root.color-tone >= 0 ? root.tone-foreground : root.foreground-color;
             font-size: root.initials-size * min(1, (root.size - 1px) / max(1px, initials-measure.preferred-width));
-            font-weight: 700;
+            font-weight: AvatarTones.initials-weight;
             horizontal-alignment: center;
             vertical-alignment: center;
             overflow: elide;

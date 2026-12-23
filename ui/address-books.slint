@@ -1,0 +1,338 @@
+import { ScrollView } from "std-widgets.slint";
+import { AccountRow } from "models.slint";
+import { AppTheme, LayoutMetrics } from "design-system.slint";
+import { TypeScale } from "typography.slint";
+import { Badge } from "components/badge.slint";
+import { Button } from "components/button.slint";
+import { IconButton, Switch } from "components/controls.slint";
+import { PopupMenu } from "components/popup-menu.slint";
+import { Icons } from "look.slint";
+
+// One address book of a JMAP account's contacts (#909).
+export struct AddressBookRow {
+    // The server's id of it.
+    id: string,
+    name: string,
+    // New contacts go to it.
+    is-default: bool,
+    // Its contacts sync to this device. Those only in address books that
+    // don't sync stay on the server.
+    subscribed: bool,
+    // The user may add and change its contacts.
+    writable: bool,
+    // The user may delete it.
+    deletable: bool,
+    // Others have access to it.
+    shared: bool,
+}
+
+// Address books (src/address_books.rs): those of a JMAP account's contacts,
+// as its server has them. Each change goes to the server, and `rows` then
+// shows what it answered.
+export global AddressBooksUi {
+    // The account whose address books `rows` lists, or -1.
+    in property <int> account-id: -1;
+    in property <bool> loading;
+    // A change is on its way to the server.
+    in property <bool> busy;
+    // Why the address books couldn't be read or changed, or "".
+    in property <string> error;
+    in property <[AddressBookRow]> rows;
+    // The user may create address books there.
+    in property <bool> may-create;
+    // The server keeps a default address book, which the user may choose.
+    in property <bool> has-default;
+    // The step shown in the list's place: "create", "rename", "delete", or
+    // "" while there's none. The address book it's for, by id and name, and
+    // whether others have access to it. Why its change failed, while it
+    // stays open.
+    in-out property <string> step;
+    in-out property <string> step-id;
+    in-out property <string> step-name;
+    in-out property <bool> step-shared;
+    in property <string> step-error;
+    // Read an account's address books into `rows`.
+    callback load(/* account */ int);
+    // Make the change `step` names, with the name given.
+    callback submit-step(/* account */ int, /* name */ string);
+    callback set-subscribed(/* account */ int, /* id */ string, bool);
+    callback make-default(/* account */ int, /* id */ string);
+}
+
+export component AddressBooksDialog inherits Rectangle {
+    in property <bool> compact;
+    in property <AccountRow> account;
+    callback close();
+
+    private property <bool> loaded: AddressBooksUi.account-id == root.account.id && !AddressBooksUi.loading;
+    // The switches' column and the menus', clear of the scroll bar.
+    private property <length> column-width: 52px;
+    private property <length> menu-size: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.desktop-icon-button-size;
+    private property <length> columns-width: root.column-width + root.menu-size + 6px;
+    private property <length> row-height: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.control-height;
+    private property <length> list-height: max(root.row-height, min(root.compact ? 7 : 9, max(1, AddressBooksUi.rows.length)) * root.row-height);
+    // The address book whose menu is open.
+    private property <int> menu-index: -1;
+    private property <AddressBookRow> menu-book: AddressBooksUi.rows[root.menu-index];
+
+    // Up to the content's height; taller content scrolls.
+    out property <length> content-height: content.preferred-height;
+
+    // A step names a book or confirms its deletion in a dialog of its own,
+    // and the keyboard comes back from it, for Escape.
+    private property <bool> step-open: AddressBooksUi.step != "";
+    changed step-open => {
+        if !self.step-open {
+            keys.focus();
+        }
+    }
+
+    function open-step(step: string, book: AddressBookRow) {
+        AddressBooksUi.step-id = book.id;
+        AddressBooksUi.step-name = book.name;
+        AddressBooksUi.step-shared = book.shared;
+        AddressBooksUi.step = step;
+    }
+
+    face := Rectangle {
+        // Hidden, not removed, while a step is open, as the Move dialog's
+        // list is: Cancel comes back to the list as it was.
+        visible: !root.step-open;
+        background: AppTheme.surface;
+        border-radius: LayoutMetrics.corner-base * 1.2;
+        border-width: 1px;
+        border-color: AppTheme.border-subtle;
+        drop-shadow-blur: 24px;
+        drop-shadow-offset-y: 8px;
+        drop-shadow-color: #00000055;
+        clip: true;
+
+        // Takes the keyboard when it opens, so Escape closes it.
+        keys := FocusScope {
+            init => { self.focus(); }
+            key-pressed(event) => {
+                if event.text == Key.Escape {
+                    root.close();
+                    return accept;
+                }
+                reject
+            }
+
+            content := VerticalLayout {
+                width: root.width;
+                padding-top: 20px;
+                padding-right: 18px;
+                padding-bottom: 20px;
+                padding-left: 18px;
+                spacing: 14px;
+
+                HorizontalLayout {
+                    spacing: 12px;
+                    VerticalLayout {
+                        alignment: center;
+                        spacing: 1px;
+                        Text {
+                            text: @tr("Address books");
+                            color: AppTheme.title;
+                            font-size: TypeScale.heading;
+                            font-weight: 700;
+                            overflow: elide;
+                        }
+                        Text {
+                            text: root.account.email;
+                            color: AppTheme.secondary;
+                            font-size: TypeScale.secondary;
+                            overflow: elide;
+                        }
+                    }
+                    IconButton {
+                        width: LayoutMetrics.desktop-icon-button-size;
+                        height: LayoutMetrics.desktop-icon-button-size;
+                        icon: Icons.x;
+                        icon-color: AppTheme.secondary;
+                        ghost: true;
+                        hover-background: AppTheme.accent-soft;
+                        tooltip-text: @tr("Close");
+                        clicked => { root.close(); }
+                    }
+                }
+
+                Text {
+                    text: @tr("The address books on this account's server. New contacts go to the default one, and contacts only in address books that don't sync stay on the server.");
+                    color: AppTheme.muted;
+                    font-size: TypeScale.caption;
+                    wrap: word-wrap;
+                }
+
+                if !root.loaded : Text {
+                    text: @tr("Reading the address books…");
+                    color: AppTheme.secondary;
+                    font-size: TypeScale.caption;
+                }
+
+                if root.loaded : VerticalLayout {
+                    spacing: 4px;
+
+                    // The switches' column.
+                    HorizontalLayout {
+                        alignment: end;
+                        padding-right: root.menu-size + 6px;
+                        Text {
+                            width: root.column-width;
+                            text: @tr("Sync");
+                            color: AppTheme.muted;
+                            font-size: TypeScale.caption;
+                            font-weight: 600;
+                            horizontal-alignment: center;
+                            accessible-role: none;
+                        }
+                    }
+
+                    Rectangle {
+                        height: root.list-height;
+
+                        book-list := ScrollView {
+                            accessible-role: list;
+                            accessible-label: @tr("Address books");
+                            accessible-item-count: AddressBooksUi.rows.length;
+                            content-height: max(self.visible-height, AddressBooksUi.rows.length * root.row-height);
+                            horizontal-scrollbar-policy: always-off;
+                            mouse-drag-pan-enabled: root.compact;
+
+                            for book[index] in AddressBooksUi.rows : Rectangle {
+                                x: 0px;
+                                y: index * root.row-height;
+                                width: book-list.visible-width;
+                                height: root.row-height;
+                                // What the menu offers for it.
+                                private property <bool> renamable: book.writable;
+                                private property <bool> can-be-default: AddressBooksUi.has-default && !book.is-default && book.writable && book.subscribed;
+                                private property <bool> has-menu: self.renamable || self.can-be-default || book.deletable;
+
+                                HorizontalLayout {
+                                    x: 0px;
+                                    width: parent.width - root.columns-width - 8px;
+                                    height: parent.height;
+                                    spacing: 8px;
+                                    alignment: start;
+                                    Text {
+                                        min-width: 0px;
+                                        horizontal-stretch: 1;
+                                        text: book.name;
+                                        color: book.subscribed ? AppTheme.heading : AppTheme.muted;
+                                        font-size: TypeScale.body;
+                                        vertical-alignment: center;
+                                        overflow: elide;
+                                        accessible-role: none;
+                                    }
+                                    if book.is-default : VerticalLayout {
+                                        alignment: center;
+                                        Badge {
+                                            text: @tr("address book" => "Default");
+                                            tone: "accent";
+                                        }
+                                    }
+                                    if book.shared : VerticalLayout {
+                                        alignment: center;
+                                        Badge { text: @tr("Shared"); }
+                                    }
+                                    if !book.writable : VerticalLayout {
+                                        alignment: center;
+                                        Badge { text: @tr("Read-only"); }
+                                    }
+                                }
+                                Switch {
+                                    x: parent.width - root.columns-width + (root.column-width - self.width) / 2;
+                                    y: (parent.height - self.height) / 2;
+                                    checked: book.subscribed;
+                                    enabled: !AddressBooksUi.busy;
+                                    control-label: @tr("Sync {}", book.name);
+                                    toggled => { AddressBooksUi.set-subscribed(root.account.id, book.id, self.checked); }
+                                }
+                                if has-menu : IconButton {
+                                    x: parent.width - root.menu-size - 2px;
+                                    y: (parent.height - self.height) / 2;
+                                    width: root.menu-size;
+                                    height: root.menu-size;
+                                    icon: Icons.kebab-horizontal;
+                                    icon-color: AppTheme.secondary;
+                                    ghost: true;
+                                    hover-background: AppTheme.muted-control-bg;
+                                    active-background: AppTheme.muted-control-bg;
+                                    active: book-menu.is-open && root.menu-index == index;
+                                    interactive: !AddressBooksUi.busy;
+                                    tooltip-text: @tr("Actions for {}", book.name);
+                                    accessible-expandable: true;
+                                    accessible-expanded: book-menu.is-open && root.menu-index == index;
+                                    clicked => {
+                                        root.menu-index = index;
+                                        book-menu.open-below(self.absolute-position.x, self.absolute-position.y, self.width, self.height, self.focus-visible);
+                                    }
+                                }
+                            }
+                        }
+
+                        if AddressBooksUi.rows.length == 0 : Text {
+                            width: parent.width;
+                            height: parent.height;
+                            text: @tr("No address books");
+                            color: AppTheme.muted;
+                            font-size: TypeScale.body;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
+                    }
+                }
+
+                if AddressBooksUi.error != "" && AddressBooksUi.account-id == root.account.id : Text {
+                    text: AddressBooksUi.error;
+                    color: AppTheme.destructive;
+                    font-size: TypeScale.caption;
+                    wrap: word-wrap;
+                }
+
+                if root.loaded && AddressBooksUi.may-create : HorizontalLayout {
+                    alignment: root.compact ? stretch : start;
+                    Button {
+                        min-width: max(64px, self.content-width);
+                        height: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.medium-control-height;
+                        text: @tr("New address book");
+                        has-icon: true;
+                        icon: Icons.plus;
+                        enabled: !AddressBooksUi.busy;
+                        clicked => {
+                            AddressBooksUi.step-id = "";
+                            AddressBooksUi.step-name = "";
+                            AddressBooksUi.step-shared = false;
+                            AddressBooksUi.step = "create";
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    book-menu := PopupMenu {
+        align-end: true;
+        compact: root.compact;
+        label: @tr("Actions for {}", root.menu-book.name);
+        entries: [
+            { id: "rename", title: @tr("Rename…"), hidden: !root.menu-book.writable },
+            {
+                id: "default",
+                title: @tr("address book" => "Make default"),
+                hidden: !AddressBooksUi.has-default || root.menu-book.is-default || !root.menu-book.writable || !root.menu-book.subscribed,
+            },
+            { id: "delete", title: @tr("Delete…"), group: 1, destructive: true, hidden: !root.menu-book.deletable },
+        ];
+        activated(id, index) => {
+            if id == "rename" {
+                root.open-step("rename", root.menu-book);
+            } else if id == "default" {
+                AddressBooksUi.make-default(root.account.id, root.menu-book.id);
+            } else if id == "delete" {
+                root.open-step("delete", root.menu-book);
+            }
+        }
+    }
+}

@@ -48,6 +48,8 @@ struct Stored {
 struct Mailboxes {
     boxes: BTreeMap<String, (u32, Vec<Stored>)>,
     appends: usize,
+    /// Whether searches are turned down.
+    searches_refused: bool,
 }
 
 /// A small IMAP server that keeps what is appended to it.
@@ -148,6 +150,10 @@ impl ImapServer {
                                 ),
                                 None => format!("{tag} NO no such mailbox\r\n"),
                             }
+                        } else if upper.starts_with("UID SEARCH ")
+                            && shared.lock().unwrap().searches_refused
+                        {
+                            format!("{tag} NO [SERVERBUG] Internal error occurred\r\n")
                         } else if upper.starts_with("UID SEARCH HEADER ") {
                             let wanted = quoted(command).to_ascii_lowercase();
                             let state = shared.lock().unwrap();
@@ -271,6 +277,12 @@ impl ImapServer {
             .boxes
             .insert(name.into(), (1, Vec::new()));
     }
+
+    /// Turn every search down from now on, as a server whose search index
+    /// broke does.
+    fn refuse_searches(&self) {
+        self.state.lock().unwrap().searches_refused = true;
+    }
 }
 
 impl Drop for ImapServer {
@@ -314,6 +326,8 @@ async fn account(
                 smtp_username: None,
                 server_timeout_secs: None,
                 oauth_login_email: None,
+                certificate_exceptions: Vec::new(),
+                dhe_servers: Vec::new(),
             };
             let (provider, auth_kind) = match protocol {
                 MailProtocol::Gmail => (Provider::Gmail, AuthKind::Oauth2),
@@ -331,6 +345,7 @@ async fn account(
                     username: "me@example.com",
                     jmap_url: &address,
                     jmap_account_id: None,
+                    ews_url: "",
                     incoming_host: "127.0.0.1",
                     incoming_port: port,
                     smtp_host: "127.0.0.1",
@@ -457,6 +472,23 @@ async fn mail_is_uploaded_to_an_imap_account_once() {
     let again = import_into(&core, &source, account_id).await;
     assert_eq!(again.imported, 0);
     assert_eq!(again.already_present, 3);
+    assert_eq!(server.appends(), 3);
+}
+
+/// A server that won't search can't show the mail is there already, so the
+/// import uploads it rather than stopping (#939).
+#[tokio::test]
+async fn mail_is_uploaded_where_the_server_refuses_to_search() {
+    let server = ImapServer::start(false, None).await;
+    let (_directory, core, account_id) = imap_account(server.port).await;
+    let (_store, source) = thunderbird_store();
+    server.refuse_searches();
+
+    let report = import_into(&core, &source, account_id).await;
+
+    assert_eq!(report.imported, 3);
+    assert_eq!(report.already_present, 0);
+    assert_eq!(report.refused, 0);
     assert_eq!(server.appends(), 3);
 }
 
@@ -684,6 +716,7 @@ async fn mail_is_imported_into_gmail_with_its_labels() {
         folder_id: 1,
         path: "Local Folders/Inbox".into(),
         jmap_id: None,
+        ews_id: None,
         gmail_labels: Some(vec!["Label_7".into()]),
     };
     let upload = |id: &str, subject: &str, seen: bool, flagged: bool| {
@@ -793,6 +826,7 @@ async fn transfers_insert_into_gmail_and_fetch_originals_from_it() {
         folder_id: 1,
         path: "Archive".into(),
         jmap_id: None,
+        ews_id: None,
         gmail_labels: Some(Vec::new()),
     };
     let moved = incoming(0, original.clone().into_bytes(), None, None, 0).unwrap();

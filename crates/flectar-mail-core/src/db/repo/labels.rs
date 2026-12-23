@@ -2,6 +2,8 @@ use crate::autolabel::Category;
 use crate::error::{CoreError, Result};
 use crate::models::{Label, LabelListVisibility};
 use rusqlite::{Connection, OptionalExtension, Row, params};
+use sha2::{Digest, Sha256};
+use std::fmt::Write as _;
 
 const DEFAULT_AUTO_LABELS: [(&str, &str, &str, i64); 4] = [
     (
@@ -59,30 +61,100 @@ macro_rules! label_select {
     };
 }
 
-/// Derive a valid IMAP keyword atom from a label name. IMAP flag-keywords are
-/// atoms, so strip the characters an atom may not contain (RFC 3501) and fall
-/// back to a stable placeholder when nothing usable remains.
+/// The longest keyword a label gets. Dovecot refuses longer ones unless set
+/// otherwise (`mail_max_keyword_length`), and Thunderbird keeps its tags'
+/// keywords to it.
+const MAX_KEYWORD_LEN: usize = 50;
+
+/// The keyword that marks mail with a label named `name` on an IMAP server,
+/// and on a JMAP one, which shares IMAP's keywords. A keyword is an atom, so
+/// ASCII without the characters atoms leave out (RFC 3501 section 9, RFC 8621
+/// section 4.1.1), and servers tell keywords apart without case. This is the
+/// keyword Thunderbird gives a tag of the same name, so the two mark the same
+/// mail: the name with its ASCII letters in lower case, and each byte of its
+/// UTF-8 that isn't printable ASCII, or is one of the few characters
+/// Thunderbird leaves out, `=` among them, as `=` and its hex. A name that runs
+/// past [`MAX_KEYWORD_LEN`] that way is hashed instead. Unlike Thunderbird's,
+/// it has no `/` or `~` either: a JMAP change names the keyword in a JSON
+/// Pointer (RFC 8620 section 5.3), which the JMAP client doesn't escape, and
+/// Cyrus refuses `/` in JMAP keywords.
 pub fn keyword_for(name: &str) -> String {
-    let mut out: String = name
-        .chars()
-        .map(|c| match c {
-            '(' | ')' | '{' | ' ' | '%' | '*' | '"' | '\\' | ']' => '_',
-            c if c.is_control() => '_',
-            c => c,
-        })
-        .collect();
-    out.truncate(out.trim_end_matches('_').len());
-    let start = out.len() - out.trim_start_matches('_').len();
-    if start > 0 {
-        out.drain(..start);
+    let mut keyword = String::with_capacity(name.len());
+    for byte in name.bytes() {
+        match byte {
+            b'=' | b'(' | b')' | b'[' | b']' | b'{' | b'}' | b'%' | b'*' | b'"' | b'\\' | b'<'
+            | b'>' | b';' | b'&' | b'/' | b'~' => escape_byte(&mut keyword, byte),
+            b'!'..=b'~' => keyword.push(char::from(byte.to_ascii_lowercase())),
+            _ => escape_byte(&mut keyword, byte),
+        }
     }
-    if out.capacity() > out.len().saturating_mul(2).max(64) {
-        out.shrink_to_fit();
-    }
-    if out.is_empty() {
-        "Label".to_string()
+    if keyword.is_empty() {
+        "tag".to_owned()
+    } else if keyword.len() > MAX_KEYWORD_LEN {
+        hashed_keyword(name)
     } else {
-        out
+        keyword
+    }
+}
+
+/// Whether IMAP allows `keyword` as one: an atom, so printable ASCII without
+/// the characters atoms leave out (RFC 3501 section 9).
+pub(crate) fn is_atom(keyword: &str) -> bool {
+    !keyword.is_empty()
+        && keyword
+            .bytes()
+            .all(|byte| byte.is_ascii_graphic() && !b"(){%*\"\\]".contains(&byte))
+}
+
+fn escape_byte(keyword: &mut String, byte: u8) {
+    let _ = write!(keyword, "={byte:02x}");
+}
+
+/// Thunderbird's keyword for a tag whose name is too long to spell out: the
+/// first half of the name's SHA-256 in hex, after a prefix no spelled-out
+/// keyword starts with, as those escape `&`.
+fn hashed_keyword(name: &str) -> String {
+    let mut keyword = String::with_capacity(39);
+    keyword.push_str("&x-moz-");
+    for byte in &Sha256::digest(name.as_bytes())[..16] {
+        let _ = write!(keyword, "{byte:02x}");
+    }
+    keyword
+}
+
+/// A keyword for a new label named `name` that no other label beside it has,
+/// told apart without case as servers tell them apart, so the two never mark
+/// the same mail: [`keyword_for`], then `_1`, `_2` and on after it while that
+/// is taken, as Thunderbird numbers its tags' keywords, hashed once it runs
+/// past [`MAX_KEYWORD_LEN`].
+pub(crate) fn unused_keyword(
+    conn: &Connection,
+    name: &str,
+    owner_account_id: Option<i64>,
+) -> Result<String> {
+    let mut stem = keyword_for(name);
+    let mut keyword = stem.clone();
+    let mut number = 0u32;
+    loop {
+        if keyword.len() > MAX_KEYWORD_LEN {
+            stem = hashed_keyword(name);
+            keyword = stem.clone();
+            number = 0;
+        }
+        let taken: bool = conn.query_row(
+            "SELECT EXISTS(
+               SELECT 1 FROM labels
+                WHERE keyword = ?1 COLLATE NOCASE
+                  AND owner_account_id IS ?2 AND is_auto = 0
+             )",
+            params![keyword, owner_account_id],
+            |row| row.get(0),
+        )?;
+        if !taken {
+            return Ok(keyword);
+        }
+        number += 1;
+        keyword = format!("{stem}_{number}");
     }
 }
 
@@ -162,7 +234,7 @@ pub fn save(
                 params![
                     name,
                     color,
-                    keyword_for(name),
+                    unused_keyword(conn, name, owner_account_id)?,
                     position,
                     if owner_account_id.is_some() {
                         "account"
@@ -334,59 +406,64 @@ pub fn for_thread(conn: &Connection, thread_id: i64) -> Result<Vec<i64>> {
     Ok(rows)
 }
 
-pub fn add_to_message(conn: &Connection, message_id: i64, label_id: i64) -> Result<()> {
-    conn.execute(
-        "INSERT OR IGNORE INTO message_labels (message_id, label_id) VALUES (?1, ?2)",
+pub fn is_on_message(conn: &Connection, message_id: i64, label_id: i64) -> Result<bool> {
+    Ok(conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM message_labels WHERE message_id = ?1 AND label_id = ?2)",
         params![message_id, label_id],
-    )?;
+        |row| row.get(0),
+    )?)
+}
+
+pub fn add_to_message(conn: &Connection, message_id: i64, label_id: i64) -> Result<()> {
+    conn.prepare_cached(
+        "INSERT OR IGNORE INTO message_labels (message_id, label_id) VALUES (?1, ?2)",
+    )?
+    .execute(params![message_id, label_id])?;
     Ok(())
 }
 
 pub fn remove_from_message(conn: &Connection, message_id: i64, label_id: i64) -> Result<()> {
-    conn.execute(
-        "DELETE FROM message_labels WHERE message_id = ?1 AND label_id = ?2",
-        params![message_id, label_id],
-    )?;
+    conn.prepare_cached("DELETE FROM message_labels WHERE message_id = ?1 AND label_id = ?2")?
+        .execute(params![message_id, label_id])?;
     Ok(())
 }
 
 /// Reconcile a message's label memberships against the IMAP keywords the server
 /// reports. Only labels we know about are touched - unknown server keywords are
-/// left alone so foreign keywords never masquerade as labels. Returns true if
-/// anything changed.
+/// left alone so foreign keywords never masquerade as labels. Servers tell
+/// keywords apart without case and needn't report one as it was set: JMAP
+/// servers report them in lower case (RFC 8621 section 4.1.1), and Dovecot as
+/// the mailbox first stored them. Returns true if anything changed. IMAP sync
+/// asks for each of a folder's newest messages at every flag check, so the
+/// statement stays prepared.
 pub fn reconcile_keywords(conn: &Connection, message_id: i64, keywords: &[String]) -> Result<bool> {
-    let account_id: i64 = conn.query_row(
-        "SELECT account_id FROM messages WHERE id = ?1",
-        params![message_id],
-        |row| row.get(0),
-    )?;
-    let labels = list(conn)?;
-    if labels.is_empty() {
-        return Ok(false);
-    }
-    let mut changed = false;
     // Auto labels are local-only (classified at sync, never pushed to IMAP):
     // reconciling them against server keywords would strip their memberships
-    // on every flag pass, so they are excluded here.
-    for label in labels
-        .into_iter()
-        .filter(|label| label.owner_account_id == Some(account_id))
-    {
-        let present = keywords.iter().any(|k| k == &label.keyword);
-        let has: bool = conn.query_row(
-            "SELECT COUNT(*) FROM message_labels WHERE message_id = ?1 AND label_id = ?2",
-            params![message_id, label.id],
-            |r| r.get::<_, i64>(0),
-        )? > 0;
-        if present && !has {
-            add_to_message(conn, message_id, label.id)?;
-            changed = true;
-        } else if !present && has {
-            remove_from_message(conn, message_id, label.id)?;
-            changed = true;
+    // on every flag pass. They have no owner, so the join leaves them out.
+    let mut stmt = conn.prepare_cached(
+        "SELECT l.id, l.keyword,
+                EXISTS (SELECT 1 FROM message_labels ml
+                         WHERE ml.message_id = m.id AND ml.label_id = l.id)
+         FROM messages m JOIN labels l ON l.owner_account_id = m.account_id
+         WHERE m.id = ?1",
+    )?;
+    let changes = stmt
+        .query_map(params![message_id], |row| {
+            let keyword = row.get_ref(1)?.as_str()?;
+            let present = keywords.iter().any(|k| k.eq_ignore_ascii_case(keyword));
+            let has: bool = row.get(2)?;
+            Ok((present != has).then_some((row.get::<_, i64>(0)?, present)))
+        })?
+        .filter_map(|change| change.transpose())
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    for &(label_id, present) in &changes {
+        if present {
+            add_to_message(conn, message_id, label_id)?;
+        } else {
+            remove_from_message(conn, message_id, label_id)?;
         }
     }
-    Ok(changed)
+    Ok(!changes.is_empty())
 }
 
 #[cfg(test)]
@@ -394,21 +471,71 @@ mod tests {
     use super::*;
     use crate::db::testutil;
 
+    /// Thunderbird's keys for tags of these names, from its own tests
+    /// (mailnews/base/test/unit/test_nsIMsgTagService.js at 9d11b97d36e3).
     #[test]
-    fn short_keywords_do_not_retain_discarded_padding() {
-        let name = format!("{}é{}", "_".repeat(100_000), "_".repeat(100_000));
-        let keyword = keyword_for(&name);
-        assert_eq!(keyword, "é");
-        assert_eq!(keyword.capacity(), "é".len());
+    fn keywords_are_the_keys_thunderbird_gives_tags() {
+        for (name, keyword) in [
+            ("Short Tag", "short=20tag"),
+            ("Привет", "=d0=9f=d1=80=d0=b8=d0=b2=d0=b5=d1=82"),
+            ("&x-moz- literal", "=26x-moz-=20literal"),
+            ("A".repeat(49).as_str(), "a".repeat(49).as_str()),
+            ("a".repeat(50).as_str(), "a".repeat(50).as_str()),
+            (
+                "A".repeat(51).as_str(),
+                "&x-moz-1d31616e307323bd80775ae7483fce65",
+            ),
+            (
+                "a".repeat(51).as_str(),
+                "&x-moz-bfc5fe0e360152ca98c50fab4ed7e307",
+            ),
+            (
+                "This is a sufficiently long tag whose encoded key exceeds fifty characters.",
+                "&x-moz-79f650b223d8665b0bd06b965c7ce9e0",
+            ),
+            ("ああああああ", "&x-moz-69955d16ec9b7ca468fb4b17a7bb6353"),
+            ("ПриветПривет", "&x-moz-07f0a316b0335e9a82afc8c75c565dd1"),
+            (
+                "tütütütütütütütüt",
+                "&x-moz-b7b208eb278fdab9683804dfce4354bd",
+            ),
+            (
+                "é".repeat(9).as_str(),
+                "&x-moz-322feef3144cd0e5187e89584c64eb82",
+            ),
+            (
+                "e\u{301}".repeat(9).as_str(),
+                "&x-moz-7b280c26142fad0006977c3a60dff33b",
+            ),
+        ] {
+            assert_eq!(keyword_for(name), keyword, "{name}");
+        }
     }
 
     #[test]
-    fn keyword_for_strips_forbidden_atom_chars() {
-        assert_eq!(keyword_for("Follow up"), "Follow_up");
-        // "{" is an atom-special and is stripped; "}" is a legal atom char.
-        assert_eq!(keyword_for("(a) {b} \"c\""), "a___b}__c");
-        assert_eq!(keyword_for("   "), "Label");
-        assert_eq!(keyword_for("Déjà"), "Déjà"); // non-ASCII survives
+    fn keywords_spell_out_what_servers_refuse() {
+        assert_eq!(keyword_for("Work"), "work");
+        assert_eq!(keyword_for("仕事"), "=e4=bb=95=e4=ba=8b");
+        assert_eq!(keyword_for("Déjà"), "d=c3=a9j=c3=a0");
+        assert_eq!(keyword_for("(a) {b} \"c\""), "=28a=29=20=7bb=7d=20=22c=22");
+        assert_eq!(keyword_for("R&D"), "r=26d");
+        assert_eq!(keyword_for("a=b"), "a=3db");
+        assert_eq!(keyword_for("x<y>;z"), "x=3cy=3e=3bz");
+        assert_eq!(keyword_for(""), "tag");
+        // Kept by Thunderbird, but not by JMAP's paths or Cyrus.
+        assert_eq!(keyword_for("Work/Home"), "work=2fhome");
+        assert_eq!(keyword_for("a~b"), "a=7eb");
+        // Each character is three bytes, and each byte three letters.
+        assert_eq!(keyword_for("仕事仕事仕事"), hashed_keyword("仕事仕事仕事"));
+    }
+
+    #[test]
+    fn keywords_are_atoms_servers_take() {
+        for name in ["仕事", "Déjà", "a]b", "tab\there", "x".repeat(400).as_str()] {
+            let keyword = keyword_for(name);
+            assert!(keyword.len() <= MAX_KEYWORD_LEN, "{keyword}");
+            assert!(is_atom(&keyword), "{keyword}");
+        }
     }
 
     #[test]
@@ -435,10 +562,69 @@ mod tests {
     fn save_keeps_keyword_on_rename() {
         let c = testutil::conn();
         let l = save(&c, None, "Follow up", "#fff", 0, None).unwrap();
-        assert_eq!(l.keyword, "Follow_up");
+        assert_eq!(l.keyword, "follow=20up");
         let renamed = save(&c, Some(l.id), "Chase later", "#000", 1, None).unwrap();
-        assert_eq!(renamed.keyword, "Follow_up");
+        assert_eq!(renamed.keyword, "follow=20up");
         assert_eq!(renamed.name, "Chase later");
+    }
+
+    #[test]
+    fn a_new_label_takes_no_keyword_another_label_beside_it_has() {
+        let c = testutil::conn();
+        testutil::seed_account(&c);
+        let occupy = |name: &str, keyword: &str| {
+            c.execute(
+                "INSERT INTO labels (name, keyword, scope, owner_account_id)
+                 VALUES (?1, ?2, 'account', 1)",
+                params![name, keyword],
+            )
+            .unwrap();
+        };
+        let keyword = |name: &str, owner: Option<i64>| {
+            save(&c, None, name, "#fff", 0, owner).unwrap().keyword
+        };
+        // As Thunderbird numbers a tag's key that a renamed tag kept.
+        let first = save(&c, None, "Auto Tag", "#fff", 0, Some(1)).unwrap();
+        assert_eq!(first.keyword, "auto=20tag");
+        save(&c, Some(first.id), "Renamed Auto Tag", "#fff", 0, None).unwrap();
+        assert_eq!(keyword("Auto Tag", Some(1)), "auto=20tag_1");
+        // A global label may have it.
+        assert_eq!(keyword("Auto Tag", None), "auto=20tag");
+        // One labelled before keywords were Thunderbird's, which a server
+        // tells from follow_up no more than FOLLOW_UP.
+        occupy("Follow up", "Follow_up");
+        assert_eq!(keyword("follow_up", Some(1)), "follow_up_1");
+        assert_eq!(keyword("FOLLOW_UP_1", Some(1)), "follow_up_1_1");
+        // A number that fits, and one past the limit, which is hashed.
+        occupy("Occupier", &"d".repeat(48));
+        assert_eq!(
+            keyword(&"D".repeat(48), Some(1)),
+            format!("{}_1", "d".repeat(48))
+        );
+        let spaced = format!("{}x", " ".repeat(16));
+        occupy("Other occupier", &format!("{}x", "=20".repeat(16)));
+        assert_eq!(keyword(&spaced, Some(1)), hashed_keyword(&spaced));
+    }
+
+    #[test]
+    fn reconcile_matches_keywords_in_any_case_the_server_reports() {
+        let c = testutil::conn();
+        testutil::seed_account(&c);
+        let (_t, msg) = testutil::seed_message(&c, "a@b.c", "hello", false);
+        c.execute(
+            "INSERT INTO labels (name, keyword, scope, owner_account_id)
+             VALUES ('Follow up', 'Follow_up', 'account', 1)",
+            [],
+        )
+        .unwrap();
+        let label: i64 = c.last_insert_rowid();
+        add_to_message(&c, msg, label).unwrap();
+        // As a JMAP server reports it, in lower case.
+        assert!(!reconcile_keywords(&c, msg, &["follow_up".to_string()]).unwrap());
+        assert!(for_thread(&c, 1).unwrap().contains(&label));
+        remove_from_message(&c, msg, label).unwrap();
+        assert!(reconcile_keywords(&c, msg, &["FOLLOW_UP".to_string()]).unwrap());
+        assert!(for_thread(&c, 1).unwrap().contains(&label));
     }
 
     #[test]
@@ -618,5 +804,37 @@ mod tests {
         // Server later reports the manual keyword: membership comes back.
         reconcile_keywords(&c, msg, &["Work".to_string()]).unwrap();
         assert!(for_thread(&c, 1).unwrap().contains(&manual.id));
+    }
+
+    #[test]
+    fn reconcile_leaves_other_accounts_labels_alone() {
+        let c = testutil::conn();
+        testutil::seed_account(&c);
+        let (_t, msg) = testutil::seed_message(&c, "a@b.c", "hello", false);
+        c.execute(
+            "INSERT INTO accounts (id, email, provider, auth_kind, username, incoming_host,
+                                   incoming_port, smtp_host, smtp_port, created_at,
+                                   mail_protocol, settings_json)
+             SELECT 2, 'other@test.dev', provider, auth_kind, 'other', incoming_host,
+                    incoming_port, smtp_host, smtp_port, created_at, mail_protocol, settings_json
+             FROM accounts WHERE id = 1",
+            [],
+        )
+        .unwrap();
+        let label =
+            |name: &str, account: i64| save(&c, None, name, "#fff", 0, Some(account)).unwrap();
+        let (added, kept, removed) = (label("Work", 1), label("Home", 1), label("Later", 1));
+        let theirs = [label("Work", 2), label("Later", 2)];
+        assert_eq!(theirs[0].keyword, added.keyword);
+        for id in [kept.id, removed.id, theirs[1].id] {
+            add_to_message(&c, msg, id).unwrap();
+        }
+
+        let reported = [added.keyword, kept.keyword, "$Forwarded".to_string()];
+        assert!(reconcile_keywords(&c, msg, &reported).unwrap());
+        let mut expected = [added.id, kept.id, theirs[1].id];
+        expected.sort_unstable();
+        assert_eq!(for_thread(&c, 1).unwrap(), expected);
+        assert!(!reconcile_keywords(&c, msg, &reported).unwrap());
     }
 }
