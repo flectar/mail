@@ -2578,6 +2578,11 @@ impl TouchState {
     /// Minimum angular change (in degrees) before two fingers are recognized as a rotation.
     const ROTATION_THRESHOLD: f32 = 5.0;
 
+    /// Returns true while a finger is down.
+    pub(crate) fn has_active_touches(&self) -> bool {
+        self.active_touches.len() > 0
+    }
+
     /// Returns the finger IDs from the current gesture state, if any.
     fn gesture_finger_ids(&self) -> Option<(i32, i32)> {
         match self.gesture_state {

@@ -1368,6 +1368,13 @@ impl WindowInner {
         self.set_image_overlay(&self.drag_image_overlay, self.drag_image_at_pointer());
     }
 
+    /// The mouse pointer left the window. A finger on it goes on with what it does.
+    pub(crate) fn process_mouse_left(&self) {
+        if !self.touch_state.borrow().has_active_touches() {
+            self.process_mouse_input(MouseEvent::Exit);
+        }
+    }
+
     /// Receive a raw touch event from a backend and either forward it as a mouse
     /// event (single finger) or synthesize `PinchGesture`/`RotationGesture` events
     /// (two fingers), producing the same events as platform gesture recognition.
