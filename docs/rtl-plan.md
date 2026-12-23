@@ -258,9 +258,10 @@ automatic paragraph direction for `plaintext`.
   [Hit testing](../patches/cosmic-text/README.md), drag selection and
   spelling underlines agree on which half of a lam-alef ligature belongs
   to each letter. The [native input](../ui/components/email-composer.slint)
-  keeps UTF-8 offsets and handles IME composition. Backspace and Delete
-  follow logical [grapheme boundaries](https://www.unicode.org/reports/tr29/#Grapheme_Cluster_Boundaries)
-  so one undo restores the entire character and its formatting.
+  keeps UTF-8 offsets and handles IME composition. Delete removes a whole
+  [grapheme](https://www.unicode.org/reports/tr29/#Grapheme_Cluster_Boundaries),
+  and Backspace takes back what was typed last, such as a vowel mark. One
+  undo restores either with its formatting.
 
   **Verification for C4.** All 25 direction tests and 175 document tests
   passed. Clippy passed for both suites and the [toolbar test](../tests/composer_formatting.rs).
@@ -529,6 +530,29 @@ in each review.
   runner's memory limit, so the Rust tests still need execution in CI.
   Native file pickers, touch input and a translated RTL catalog need
   device checks.
+
+### Open points
+
+In every language:
+
+- A notification about several messages puts direction marks around each
+  sender ([`summary_body`](../src/notifications.rs)). Some Windows text
+  draws them as boxes. Add them only when a name has right-to-left letters.
+- The path in [Files](../ui/views/files-view.slint) cuts off the current
+  folder first when it's too long.
+
+From right to left:
+
+- [Text fields](../ui/components/controls.slint) show their hint on the
+  right, but the caret and the typed text start on the left.
+- The headings and notes of the [composer's dialogs](../ui/components/composer-actions.slint)
+  stay on the left. In Edit link, Apply and Cancel cover Remove link.
+- The scroll bar of the phone's [mail list](../ui/views/mail-list-pane.slint)
+  moves to the left while its gutter stays on the right, so it covers the
+  rows. The [calendar's](../ui/components/calendar.slint) covers the hours.
+- The older encryption, remote image, company directory and AI summary
+  texts stay on the left. The icons for lists and indents still point the
+  left-to-right way.
 
 ## Arabic localization
 
