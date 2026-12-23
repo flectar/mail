@@ -168,6 +168,7 @@ async fn onedrive(core: &Core, account: i64, settings: &super::ConnectionSetting
         state = stage_onedrive(core, &client, space, None).await?;
     }
     let state = state.ok_or_else(|| super::err("OneDrive changed while it was read."))?;
+    tag_kept_files(core, &client, space).await?;
     let _guard = core.file_work_lock.lock().await;
     publish_onedrive(core, space, full, state).await?;
     super::cache::sweep(core, account).await
@@ -215,6 +216,44 @@ async fn stage_onedrive(
             }
         };
     }
+}
+
+/// Gives the staged files that have a copy on this device the tag of their
+/// content where the changes leave it out, as a OneDrive for work does. Else a
+/// copy that is still right couldn't be told from an old one.
+async fn tag_kept_files(
+    core: &Core,
+    client: &super::onedrive::OneDriveClient,
+    space: i64,
+) -> Result<()> {
+    let untagged = core
+        .files_db
+        .write(move |db| {
+            let same = "FROM nodes n WHERE n.space_id=s.space_id AND n.remote_id=s.remote_id
+                AND json_extract(n.node_json,'$.etag')=json_extract(s.node_json,'$.etag')
+                AND json_extract(n.node_json,'$.blobId') IS NOT NULL";
+            let kept = "space_id=?1 AND json_extract(node_json,'$.blobId')=json_extract(node_json,'$.etag')
+                AND EXISTS(SELECT 1 FROM content_cache c WHERE c.space_id=s.space_id AND c.remote_id=s.remote_id)";
+            let tx = db.transaction()?;
+            tx.execute(&format!("UPDATE scan_nodes AS s SET node_json=json_set(node_json,'$.blobId',(SELECT json_extract(n.node_json,'$.blobId') {same})) WHERE {kept} AND EXISTS(SELECT 1 {same})"), [space])?;
+            let rows = tx
+                .prepare(&format!("SELECT node_json FROM scan_nodes s WHERE {kept} AND NOT EXISTS(SELECT 1 {same})"))?
+                .query_map([space], |r| r.get::<_, String>(0))?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            tx.commit()?;
+            rows.iter()
+                .map(|row| Ok(serde_json::from_str(row)?))
+                .collect::<Result<Vec<FileNode>>>()
+        })
+        .await?;
+    let mut tagged = Vec::new();
+    for node in untagged {
+        // Without an answer it stays as the changes told it.
+        if let Ok(now) = client.item(&node).await {
+            tagged.push(now);
+        }
+    }
+    stage(core, space, tagged).await
 }
 
 /// What a deleted item is staged as.
