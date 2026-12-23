@@ -46,8 +46,10 @@ slint::slint! {
         out property <string> send-check-answer;
         in-out property <bool> translate-open;
         out property <int> closings;
+        in property <int> openings;
 
         composer := EmailComposer {
+            openings: root.openings;
             width: parent.width;
             height: parent.height;
             open: true;
@@ -305,6 +307,23 @@ fn back_on_the_question_keeps_the_message() {
     assert!(shown(&ui, ASKED).is_none(), "Back closes the question");
     assert_eq!(ui.get_closings(), 0, "and keeps the message");
     assert_eq!(ui.get_to(), "ann@example.com");
+}
+
+/// An email link saves the message that is open and puts another one in its
+/// place, with `open` true all along.
+#[test]
+fn a_question_goes_with_the_message_it_is_about() {
+    let (ui, draw) = composer();
+    ui.set_to("ann@example.com".into());
+    draw();
+    ui.invoke_back();
+    draw();
+    assert!(shown(&ui, ASKED).is_some());
+
+    ui.set_openings(1);
+    draw();
+    assert!(shown(&ui, ASKED).is_none());
+    assert_eq!(ui.get_closings(), 0, "the new message stays");
 }
 
 /// Back closes the link editor and leaves the message as it was.

@@ -532,9 +532,11 @@ export component EmailComposer inherits Rectangle {
             root.templates-open = false;
         }
     }
-    // Each message that opens, also one opened in place of a minimized one
-    // with `open` true all along.
+    // Each message that opens, also one opened in place of another with
+    // `open` true all along. A question about that one is over.
     changed openings => {
+        root.confirm-discard = false;
+        root.templates-open = false;
         if root.open {
             // The typing proxy starts where the visible caret is.
             body-input.set-selection-offsets(root.selection-start, root.selection-end);
