@@ -1524,7 +1524,13 @@ async fn apply_page(
             }
             repo::ews::set_item_state(&tx, folder.id, &state)?;
             tx.commit()?;
-            Ok((thread_ids, notified, removed.paths, removed.message_ids, waiting))
+            Ok((
+                thread_ids,
+                notified,
+                removed.paths,
+                removed.message_ids,
+                waiting,
+            ))
         })
         .await?;
     if let Err(error) = ctx.detach_calendar_message_links(deleted_ids).await {

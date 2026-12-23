@@ -2244,10 +2244,7 @@ pub fn keep_message_calendar(
 }
 
 /// The calendar a message carries together with its owning account.
-pub fn message_calendar_entry(
-    conn: &Connection,
-    message_id: i64,
-) -> Result<Option<(i64, String)>> {
+pub fn message_calendar_entry(conn: &Connection, message_id: i64) -> Result<Option<(i64, String)>> {
     Ok(conn
         .query_row(
             "SELECT account_id, calendar FROM message_calendars WHERE message_id = ?1",

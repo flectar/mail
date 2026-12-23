@@ -4732,10 +4732,7 @@ impl Core {
     /// rows remain useful after their source message is deleted, so detach the
     /// optional reference rather than deleting the event. The calendar a
     /// deleted message carried goes with it.
-    pub(crate) async fn detach_calendar_message_links(
-        &self,
-        message_ids: Vec<i64>,
-    ) -> Result<()> {
+    pub(crate) async fn detach_calendar_message_links(&self, message_ids: Vec<i64>) -> Result<()> {
         if message_ids.is_empty() {
             return Ok(());
         }

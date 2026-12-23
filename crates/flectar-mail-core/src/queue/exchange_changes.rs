@@ -438,7 +438,7 @@ impl OnExchange<'_> {
                         )?;
                         removed.extend(Removed {
                             thread_ids: Vec::from_iter(thread),
-                            paths: Vec::new(),
+                            ..Removed::default()
                         });
                     }
                     _ => {}
@@ -454,6 +454,14 @@ impl OnExchange<'_> {
             Ok(removed)
         });
         let removed = removed.await?;
+        if let Err(error) = self
+            .turn
+            .ctx
+            .detach_calendar_message_links(removed.message_ids)
+            .await
+        {
+            tracing::warn!(%error, "could not detach calendar links for deleted mail");
+        }
         publish(self.turn.ctx, removed.thread_ids, removed.paths).await;
         Ok(())
     }

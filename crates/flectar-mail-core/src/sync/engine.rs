@@ -524,10 +524,7 @@ pub struct SyncCtx {
 }
 
 impl SyncCtx {
-    pub(crate) async fn detach_calendar_message_links(
-        &self,
-        message_ids: Vec<i64>,
-    ) -> Result<()> {
+    pub(crate) async fn detach_calendar_message_links(&self, message_ids: Vec<i64>) -> Result<()> {
         if message_ids.is_empty() {
             return Ok(());
         }
