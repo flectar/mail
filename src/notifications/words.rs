@@ -82,8 +82,8 @@ impl Speech {
             .to_owned()
     }
 
-    /// Slint's `translate_from_bundle_with_plural`: the catalog's forms by
-    /// its rule, else the source forms by English's.
+    /// Match Slint's bundled plurals. Use the catalog's rule for a translation
+    /// and the English rule for the source forms.
     fn plural(&self, index: usize, n: i32, first: Option<&str>) -> String {
         let english = usize::from(n != 1);
         let (forms, form) = match self.catalog.and_then(|catalog| catalog.plurals[index]) {
@@ -647,6 +647,20 @@ mod tests {
         let context = i_slint_core::SlintContext::new(headless_platform());
         context.set_bundled_languages([("".into(), '.'), ("ar".into(), '٫')]);
         context.select_bundled_translation("ar").unwrap();
+        let mut text = String::new();
+        let mut forms = Vec::new();
+        for form in PLURALS[MORE_SENDERS].iter().chain(FORMS) {
+            let start = text.len() as u32;
+            text.push_str(form);
+            forms.push(start..text.len() as u32);
+        }
+        let split = PLURALS[MORE_SENDERS].len() as u32;
+        let plurals = i_slint_core::translations::BundledPlurals {
+            text: &text,
+            forms: &forms,
+            ranges: &[0..split, split..forms.len() as u32],
+            count: 1,
+        };
         let senders = "ليلى، Ada";
         for (n, category) in [
             (0, "zero"),
@@ -665,8 +679,9 @@ mod tests {
         ] {
             let expected = format!("{category} {n} {senders}");
             assert_eq!(speech.more_senders(senders, n), expected);
-            let shown = context.translate_from_bundle_with_plural(
-                &[Some(&PLURALS[MORE_SENDERS]), Some(FORMS)],
+            let shown = context.translate_from_bundled_plurals(
+                &plurals,
+                0,
                 &[
                     None,
                     Some(|count| match count {

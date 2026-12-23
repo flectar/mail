@@ -2526,9 +2526,16 @@ mod warm_start_tests {
         // Its first component keeps this bundle and the system's selection.
         let context = i_slint_core::SlintContext::current().unwrap();
         context.set_bundled_languages([("".into(), '.'), ("ar".into(), '٫')]);
-        let labels = [Some("System language"), Some("لغة النظام")];
+        let source = "System language";
+        let text = format!("{source}لغة النظام");
+        let split = source.len() as u32;
+        let labels = i_slint_core::translations::BundledStrings {
+            text: &text,
+            ranges: &[0..split, split..text.len() as u32],
+            count: 1,
+        };
         let no_args: &[slint::SharedString] = &[];
-        let label = || context.translate_from_bundle(&labels, no_args);
+        let label = || context.translate_from_bundled_strings(&labels, 0, no_args);
         assert_eq!(label(), "لغة النظام");
         let app = AppWindow::new().unwrap();
         app.global::<crate::UiDirection>().set_rtl(true);
