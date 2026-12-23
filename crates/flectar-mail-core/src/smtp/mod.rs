@@ -48,45 +48,6 @@ pub(crate) const MESSAGE_REPLY_TIMEOUT: Duration = Duration::from_secs(10 * 60);
 /// The message goes out in parts of this size, so the end of each part is a
 /// point where the send can still stop without delivering anything.
 const PART_BYTES: usize = 64 * 1024;
-/// Short backoff delays for transient OS DNS lookup failures (e.g. post-wake
-/// or short-TTL GeoDNS hiccups on `smtp.office365.com`) before TCP connects.
-const DNS_RETRY_DELAYS: [Duration; 2] = [Duration::from_millis(300), Duration::from_secs(1)];
-
-fn is_transient_dns_error(error: &std::io::Error) -> bool {
-    if error
-        .get_ref()
-        .is_some_and(|inner| inner.is::<net::proxy::ProxyError>())
-    {
-        return false;
-    }
-    let message = error.to_string().to_ascii_lowercase();
-    message.contains("failed to lookup address information")
-        || message.contains("temporary failure in name resolution")
-        || message.contains("no such host is known")
-}
-
-async fn connect_with_dns_retry<T, F, Fut>(
-    delays: &[Duration],
-    mut attempt: F,
-) -> std::io::Result<T>
-where
-    F: FnMut() -> Fut,
-    Fut: std::future::Future<Output = std::io::Result<T>>,
-{
-    let mut delays = delays.iter().copied();
-    loop {
-        match attempt().await {
-            Ok(value) => return Ok(value),
-            Err(error) if is_transient_dns_error(&error) => {
-                let Some(delay) = delays.next() else {
-                    return Err(error);
-                };
-                tokio::time::sleep(delay).await;
-            }
-            Err(error) => return Err(error),
-        }
-    }
-}
 
 /// What a send does just before the end of its message goes out, such as
 /// noting that from there the server may take it (see [`send_raw_before`]).
@@ -571,16 +532,14 @@ async fn connect(
         } else {
             "smtp"
         };
-        let tcp = connect_with_dns_retry(&DNS_RETRY_DELAYS, || {
-            net::proxy::connect_for(cfg.proxy_owner(), scheme, &cfg.smtp_host, cfg.smtp_port)
-        })
-        .await
-        .map_err(|error| {
-            CoreError::Smtp(format!(
-                "could not connect to {}:{}: {error}",
-                cfg.smtp_host, cfg.smtp_port
-            ))
-        })?;
+        let tcp = net::proxy::connect_for(cfg.proxy_owner(), scheme, &cfg.smtp_host, cfg.smtp_port)
+            .await
+            .map_err(|error| {
+                CoreError::Smtp(format!(
+                    "could not connect to {}:{}: {error}",
+                    cfg.smtp_host, cfg.smtp_port
+                ))
+            })?;
         let (stream, greeting) = match security {
             ConnectionSecurity::Tls => (tls_handshake(cfg, tcp).await?, b"".as_slice()),
             ConnectionSecurity::Starttls => (
