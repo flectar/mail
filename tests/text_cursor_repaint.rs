@@ -144,7 +144,7 @@ impl Screen {
 #[test]
 fn a_letter_in_the_composer_repaints_its_line_and_a_blink_the_caret() {
     // Half of the time between two blinks of the caret.
-    const STEP: u64 = 260;
+    const STEP: u64 = 250;
     let screen = Screen::new();
     let ui = Composer::new().unwrap();
     ui.global::<MotionSettings>().set_enabled(false);
@@ -192,6 +192,34 @@ fn a_letter_in_the_composer_repaints_its_line_and_a_blink_the_caret() {
     screen.wait(1);
     assert_eq!(screen.wait(STEP), None);
     assert!(screen.wait(STEP).is_some(), "the caret didn't blink again");
+}
+
+/// People can turn the blinking off in their system, also while they write.
+#[test]
+fn a_caret_that_is_not_to_blink_stays() {
+    let screen = Screen::new();
+    let ui = Composer::new().unwrap();
+    let motion = ui.global::<MotionSettings>();
+    motion.set_enabled(false);
+    let blink_time = Rc::new(Cell::new(500));
+    motion.on_cursor_blink_time({
+        let blink_time = blink_time.clone();
+        move || blink_time.get()
+    });
+    ui.show().unwrap();
+    ui.invoke_write();
+    screen.settle();
+    screen.key("a");
+    screen.settle();
+
+    blink_time.set(0);
+    screen.key("b");
+    screen.settle();
+    screen.key("c");
+    assert!(screen.wait(1).is_some(), "the caret shows");
+    for _ in 0..60 {
+        assert_eq!(screen.wait(250), None, "the caret blinks");
+    }
 }
 
 #[test]
