@@ -1118,7 +1118,8 @@ jobs:
     # GitHub-hosted runners only: a self-hosted machine would keep what a
     # signing job leaves behind. An Intel Mac signs, notarizes and checks the
     # Apple silicon app as well, since nothing here runs it, and GitHub has one
-    # free sooner. A job that gets no machine needs a new approval.
+    # free sooner. A job that gets no machine needs a new approval. GitHub
+    # keeps this Intel image until August 2027 (actions/runner-images#13045).
     runs-on: macos-15-intel
     # The certificate and notary key are secrets of this environment alone,
     # which admits only the default branch and release tags. No job that can
