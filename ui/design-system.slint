@@ -64,7 +64,8 @@ export global MotionSettings {
 
 // Mail actions and their matching sidebar destinations share one semantic
 // icon palette. These colors stay stable across themes so the same action is
-// recognizable wherever it appears.
+// recognizable wherever it appears. In a contrast theme every icon has the
+// color of text, as the theme's few colors are the only ones there.
 export global MailIconPalette {
     out property <color> inbox: ControlMetrics.contrast ? AppTheme.title : #2f9cf4;
     out property <color> starred: ControlMetrics.contrast ? AppTheme.title : #f5b301;

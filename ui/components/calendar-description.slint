@@ -35,9 +35,11 @@ export global CalendarDescription {
     in-out property <int> link-anchor;
     in-out property <int> link-cursor;
     out property <color> text-color: AppTheme.heading;
-    out property <color> link-color: AppTheme.accent;
-    out property <color> selection-color: AppTheme.accent;
-    out property <color> selected-text-color: ThemeUtilities.contrasting-foreground(AppTheme.accent);
+    out property <color> link-color: AppTheme.accent-text;
+    out property <color> selection-color: AppTheme.text-selection;
+    // A wash leaves the text its own color.
+    out property <color> selected-text-color: AppTheme.text-selection.alpha < 255 ? AppTheme.on-text-selection
+        : ThemeUtilities.contrasting-foreground(AppTheme.text-selection);
     callback edited(string, int, int);
     callback selection(string, int, int);
     callback format(string);

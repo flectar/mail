@@ -6,7 +6,8 @@ import { Win } from "win.slint";
 // Looks): a plain number in the accent at the row's end, where WinUI's
 // NavigationViewItem keeps its InfoBadge. It takes what a Badge takes.
 export component SidebarCount inherits Text {
-    // `neutral`, or `accent` on the selected row. This look draws both alike.
+    // `neutral`, or `accent` on the selected row. This look draws both alike
+    // but in a contrast theme, which fills that row.
     in property <string> tone;
 
     color: Win.ink(root.tone == "accent", AppTheme.accent-text);

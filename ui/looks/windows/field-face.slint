@@ -4,6 +4,7 @@ import { EdgeLine, Win } from "win.slint";
 // What a text field looks like in the Windows look (docs/design-system.md,
 // Looks): WinUI's TextBox. A box with a strong line along its last row,
 // which turns into the accent, two rows thick, while the field has the focus.
+// One that can't be used is a flat box.
 // LineEdit, TextEdit and AddressField put their text, placeholder and buttons
 // on it.
 export component FieldFace inherits Rectangle {
@@ -34,10 +35,11 @@ export component FieldFace inherits Rectangle {
     private property <bool> boxed: !root.flat && (root.outlined || root.filled || root.invalid || root.focused);
 
     border-width: root.boxed ? 1px : 0px;
-    border-color: root.invalid ? AppTheme.destructive : AppTheme.input-border;
+    border-color: root.invalid ? AppTheme.destructive
+        : Win.contrast && !root.enabled ? Win.text-disabled : AppTheme.input-border;
     background: !root.boxed ? transparent
+        : !root.enabled ? AppTheme.disabled-bg
         : root.focused ? Win.input-active : root.fill;
-    opacity: root.enabled ? 1 : 0.5;
 
     // TextControlElevationBorderBrush: the strong stroke over the last row,
     // and back at the box's own stroke a row further in. Its focused one has

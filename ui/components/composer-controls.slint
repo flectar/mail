@@ -28,7 +28,7 @@ component RecipientChipView inherits Rectangle {
     // destructive color when it isn't an address, under text that keeps 4.5:1.
     private property <bool> lit: root.selected || root.menu-open;
     private property <color> lit-fill: root.invalid ? AppTheme.destructive : root.focus-color;
-    private property <color> lit-ink: ThemeUtilities.contrasting-foreground(root.lit-fill);
+    private property <color> lit-ink: root.invalid ? ThemeUtilities.contrasting-foreground(AppTheme.destructive) : AppTheme.on-accent;
 
     // As wide as its name, up to 20 times the text size.
     preferred-width: min(20rem, chip-text.preferred-width + 10px + root.remove-width);

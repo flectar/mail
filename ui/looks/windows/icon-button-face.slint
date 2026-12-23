@@ -1,4 +1,4 @@
-import { ThemeUtilities, MotionSettings } from "../../design-system.slint";
+import { MotionSettings } from "../../design-system.slint";
 import { Win } from "win.slint";
 
 // What an IconButton looks like in the Windows look (docs/design-system.md,
@@ -47,7 +47,7 @@ export component IconButtonFace inherits Rectangle {
     drop-shadow-blur: root.shadow-blur;
     drop-shadow-offset-y: root.shadow-offset-y;
     drop-shadow-color: root.shadow-color;
-    opacity: root.enabled ? 1 : 0.42;
+    opacity: root.enabled || Win.contrast ? 1 : 0.42;
     animate background { duration: 83ms; enabled: MotionSettings.enabled; }
 
     Image {
@@ -56,7 +56,9 @@ export component IconButtonFace inherits Rectangle {
         width: root.icon-size;
         height: root.icon-size;
         source: root.icon;
-        colorize: root.primary ? ThemeUtilities.contrasting-foreground(root.fill) : root.icon-color;
+        colorize: Win.contrast && !root.enabled ? Win.text-disabled
+            : root.primary ? (root.pressed ? Win.on-accent-pressed : root.hovered ? Win.on-accent-hover : Win.on-accent)
+            : Win.ink(root.lit, root.icon-color);
         image-fit: contain;
         accessible-role: none;
     }

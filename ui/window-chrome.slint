@@ -1,4 +1,4 @@
-import { AppTheme, MotionSettings, LayoutMetrics, TabStripMetrics } from "design-system.slint";
+import { AppTheme, ControlMetrics, MotionSettings, LayoutMetrics, TabStripMetrics } from "design-system.slint";
 import { TypeScale } from "typography.slint";
 
 // Window frame state shared by the window controls, the toolbars that make
@@ -187,7 +187,8 @@ component FluentCaptionButton inherits Rectangle {
     private property <bool> close: root.kind == "close";
 
     width: WindowChrome.caption-button-width;
-    background: root.close
+    background: ControlMetrics.contrast && (root.hovered || root.pressed) ? ControlMetrics.contrast-fill
+        : root.close
         ? (root.pressed ? #c42b1ce6 : root.hovered ? #c42b1c : #c42b1c00)
         // Fluent SubtleFillColorTertiary and SubtleFillColorSecondary.
         : root.pressed ? (AppTheme.dark ? #ffffff0a : #00000006)
@@ -215,7 +216,8 @@ component FluentCaptionButton inherits Rectangle {
         fluent: true;
         kind: root.kind;
         maximized: root.maximized;
-        stroke: root.close && (root.hovered || root.pressed)
+        stroke: ControlMetrics.contrast && (root.hovered || root.pressed) ? ControlMetrics.contrast-ink
+            : root.close && (root.hovered || root.pressed)
             ? (root.pressed ? #ffffffb3 : white)
             : root.foreground;
     }
@@ -292,7 +294,8 @@ export component WindowControls inherits Rectangle {
     in property <color> background-color;
     // Native controls dim while the window is inactive.
     private property <float> content-opacity: WindowChrome.active ? 1 : 0.5;
-    private property <color> glyph-color: root.foreground.with-alpha(root.content-opacity);
+    private property <color> glyph-color: ControlMetrics.contrast && !WindowChrome.active ? ControlMetrics.contrast-disabled
+        : root.foreground.with-alpha(root.content-opacity);
 
     // Inactive windows dim the glyphs; hover and press stay at full strength.
     if WindowChrome.platform == "windows" : HorizontalLayout {

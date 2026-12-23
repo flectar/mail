@@ -49,7 +49,7 @@ export component TextEdit inherits Rectangle {
             width: parent.width - (root.flat ? 0px : 2 * face.text-inset);
             visible: root.text == "";
             text: root.placeholder-text;
-            color: AppTheme.placeholder;
+            color: ControlMetrics.inks-disabled && !root.enabled ? ControlMetrics.disabled-hint : AppTheme.placeholder;
             font-size: root.font-size;
             wrap: word-wrap;
             // A hint, such as person@example.org=FULL_FINGERPRINT, is cut short
@@ -619,7 +619,7 @@ export component LineEdit inherits Rectangle {
             height: parent.height;
             visible: root.text == "";
             text: root.placeholder-text;
-            color: AppTheme.placeholder;
+            color: ControlMetrics.inks-disabled && !root.enabled ? ControlMetrics.disabled-hint : AppTheme.placeholder;
             font-size: TypeScale.body;
             vertical-alignment: center;
             overflow: elide;
@@ -674,7 +674,7 @@ export component LineEdit inherits Rectangle {
             width: LayoutMetrics.icon-size;
             height: LayoutMetrics.icon-size;
             source: root.leading-icon;
-            colorize: root.leading-icon-color;
+            colorize: ControlMetrics.inks-disabled && !root.enabled ? ControlMetrics.disabled-ink : root.leading-icon-color;
             image-fit: contain;
             accessible-role: none;
         }
@@ -800,7 +800,7 @@ export component AddressField inherits Rectangle {
             height: root.line-height;
             visible: root.text == "";
             text: root.placeholder-text;
-            color: AppTheme.placeholder;
+            color: ControlMetrics.inks-disabled && !root.enabled ? ControlMetrics.disabled-hint : AppTheme.placeholder;
             font-size: TypeScale.body;
             overflow: elide;
         }

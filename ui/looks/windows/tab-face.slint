@@ -1,5 +1,6 @@
 import { AppTheme, LayoutMetrics, MotionSettings } from "../../design-system.slint";
 import { TypeScale } from "../../typography.slint";
+import { Win } from "win.slint";
 
 // What one tab of a Tabs looks like in the Windows look
 // (docs/design-system.md, Looks): WinUI's SelectorBar item, its label with
@@ -34,9 +35,9 @@ export component TabFace inherits Rectangle {
     border-radius: LayoutMetrics.corner-radius;
     // A row's fills: stronger on the chosen one and under the pointer,
     // lighter where both are true and while pressed.
-    background: !root.stacked ? transparent
+    background: Win.ground(root.lit, !root.stacked ? transparent
         : root.current ? (root.hovered && !root.pressed ? AppTheme.fill-subtle : AppTheme.fill-hover)
-        : root.pressed ? AppTheme.fill-subtle : root.hovered ? AppTheme.fill-hover : transparent;
+        : root.pressed ? AppTheme.fill-subtle : root.hovered ? AppTheme.fill-hover : transparent);
     animate background { duration: 83ms; enabled: MotionSettings.enabled; }
 
     label := Text {
@@ -46,9 +47,9 @@ export component TabFace inherits Rectangle {
         // SelectorBarItemForeground: fainter under the pointer, and fainter
         // still while another tab than the chosen one is pressed. A row's
         // label only changes while it's pressed.
-        color: root.stacked ? (root.pressed ? AppTheme.secondary : AppTheme.heading)
+        color: Win.ink(root.lit, root.stacked ? (root.pressed ? AppTheme.secondary : AppTheme.heading)
             : root.pressed && !root.current ? AppTheme.faint
-            : root.pressed || root.hovered ? AppTheme.secondary : AppTheme.heading;
+            : root.pressed || root.hovered ? AppTheme.secondary : AppTheme.heading);
         font-size: TypeScale.body;
         font-weight: 400;
         horizontal-alignment: root.stacked ? left : center;
@@ -64,7 +65,7 @@ export component TabFace inherits Rectangle {
         width: root.stacked ? 3px : 16px;
         height: root.stacked ? 16px : 3px;
         border-radius: min(self.width, self.height) / 2;
-        background: root.current ? AppTheme.accent : transparent;
+        background: root.current ? Win.ink(root.lit, AppTheme.accent) : transparent;
         accessible-role: none;
     }
 }

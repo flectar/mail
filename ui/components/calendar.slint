@@ -80,7 +80,8 @@ export component CalendarEvent inherits Rectangle {
     border-radius: LayoutMetrics.corner-base * 0.7;
     border-width: root.pending ? 1.5px : 1px;
     border-color: root.event-border-color;
-    background: event-hit.has-hover ? root.fill-color.brighter(8%) : root.fill-color;
+    background: ControlMetrics.contrast && event-hit.has-hover ? ControlMetrics.contrast-fill
+        : event-hit.has-hover ? root.fill-color.brighter(8%) : root.fill-color;
     opacity: root.faded ? 0.55 : 1;
     clip: true;
 
@@ -96,7 +97,7 @@ export component CalendarEvent inherits Rectangle {
         width: parent.width - 15px - root.inset-left;
         height: root.compact ? parent.height - 6px - root.inset-top : max(18px, self.preferred-height);
         text: root.time-label == "" ? root.title : root.time-label + "  " + root.title;
-        color: root.title-color;
+        color: ControlMetrics.contrast && event-hit.has-hover ? ControlMetrics.contrast-ink : root.title-color;
         font-size: root.compact ? TypeScale.caption : TypeScale.secondary;
         font-weight: 700;
         overflow: elide;
@@ -117,7 +118,7 @@ export component CalendarEvent inherits Rectangle {
         width: event-title.width;
         height: max(15px, self.preferred-height);
         text: root.detail;
-        color: root.detail-color;
+        color: ControlMetrics.contrast && event-hit.has-hover ? ControlMetrics.contrast-ink : root.detail-color;
         font-size: TypeScale.caption;
         overflow: elide;
     }
@@ -264,10 +265,13 @@ export component FunctionalCalendarSidebar inherits CollapsibleWorkspaceSidebar 
                 width: 26px;
                 height: 26px;
                 border-radius: self.height / 2;
-                background: day.is-selected ? root.accent-color : mini-day-hit.has-hover ? root.accent-background : transparent;
+                background: day.is-selected ? root.accent-color
+                    : ControlMetrics.contrast && mini-day-hit.has-hover ? ControlMetrics.contrast-fill
+                    : mini-day-hit.has-hover ? root.accent-background : transparent;
                 Text {
                     text: day.day;
-                    color: day.is-selected ? white : day.outside-month ? root.muted-color : root.body-color;
+                    color: day.is-selected || (ControlMetrics.contrast && mini-day-hit.has-hover) ? AppTheme.on-accent
+                        : day.outside-month ? root.muted-color : root.body-color;
                     font-size: TypeScale.caption;
                     font-weight: day.is-today || day.is-selected ? 700 : 500;
                     horizontal-alignment: center;
@@ -768,7 +772,7 @@ export component FunctionalCalendarView inherits Rectangle {
     }
 
     pure function event-fill(event: CalendarEventRow) -> color {
-        return root.pending(event) ? root.surface-color
+        return ControlMetrics.contrast || root.pending(event) ? root.surface-color
             : event.color-index == 0 ? (root.dark-mode ? #1b2e46 : #e9f3ff)
             : event.color-index == 1 ? (root.dark-mode ? #31234b : #f2eaff)
             : event.color-index == 2 ? (root.dark-mode ? #352518 : #fff1df)
@@ -1047,16 +1051,17 @@ export component FunctionalCalendarView inherits Rectangle {
                 y: 34px + bar.row * root.month-cell-height + 34px + bar.lane * root.month-pitch;
                 height: root.month-bar-height;
                 border-radius: LayoutMetrics.corner-base * 0.4;
-                border-width: root.pending(bar.event) ? 1px : 0px;
+                border-width: ControlMetrics.contrast || root.pending(bar.event) ? 1px : 0px;
                 border-color: root.event-color(bar.event);
                 opacity: root.faded(bar.event) ? 0.55 : 1;
-                background: bar-hit.has-hover ? root.event-fill(bar.event).brighter(8%) : root.event-fill(bar.event);
+                background: ControlMetrics.contrast && bar-hit.has-hover ? ControlMetrics.contrast-fill
+                    : bar-hit.has-hover ? root.event-fill(bar.event).brighter(8%) : root.event-fill(bar.event);
                 chip-title := Text {
                     x: 6px + (bar.continues-before ? root.overhang + 4px : 0px);
                     width: parent.width - self.x - 4px - (bar.continues-after ? root.overhang : 0px);
                     height: parent.height;
                     text: bar.time-label == "" ? bar.event.title : bar.time-label + "  " + bar.event.title;
-                    color: root.body-color;
+                    color: ControlMetrics.contrast && bar-hit.has-hover ? ControlMetrics.contrast-ink : root.body-color;
                     font-size: TypeScale.caption;
                     font-weight: 600;
                     overflow: elide;
@@ -1211,8 +1216,10 @@ export component FunctionalCalendarView inherits Rectangle {
                     width: 36px;
                     height: 36px;
                     border-radius: self.height / 2;
-                    background: day.is-selected ? root.accent-color : day-hit.has-hover ? root.accent-background : transparent;
-                    Text { text: day.day; color: day.is-selected ? white : day.outside-month ? root.muted-color : day.is-today ? root.accent-color : root.body-color; font-size: TypeScale.body; font-weight: day.is-selected || day.is-today ? 700 : 500; horizontal-alignment: center; vertical-alignment: center; }
+                    background: day.is-selected ? root.accent-color
+                        : ControlMetrics.contrast && day-hit.has-hover ? ControlMetrics.contrast-fill
+                        : day-hit.has-hover ? root.accent-background : transparent;
+                    Text { text: day.day; color: day.is-selected || (ControlMetrics.contrast && day-hit.has-hover) ? AppTheme.on-accent : day.outside-month ? root.muted-color : day.is-today ? AppTheme.accent-text : root.body-color; font-size: TypeScale.body; font-weight: day.is-selected || day.is-today ? 700 : 500; horizontal-alignment: center; vertical-alignment: center; }
                     Rectangle { visible: day.has-events && !day.is-selected; x: 16px; y: 31px; width: 4px; height: 4px; border-radius: self.height / 2; background: root.accent-color; }
                     day-hit := TouchArea {
                         mouse-cursor: ControlMetrics.press-cursor;
@@ -1376,9 +1383,9 @@ export component FunctionalCalendarView inherits Rectangle {
                         background: day-list-hit.has-hover ? root.control-hover-color : transparent;
                         opacity: root.faded(event) ? 0.55 : 1;
                         Rectangle { x: 8px; y: 10px; width: 4px; height: parent.height - 20px; border-radius: self.width / 2; background: root.event-color(event); }
-                        day-list-name := Text { x: 20px; y: 8px; width: parent.width - 28px; height: max(20px, self.preferred-height); text: event.title; color: root.title-color; font-size: TypeScale.secondary; font-weight: 700; overflow: elide; vertical-alignment: center; }
-                        if root.faded(event) : Rectangle { x: day-list-name.x; y: day-list-name.y + day-list-name.height / 2; width: min(day-list-name.width, day-list-name.preferred-width); height: 1px; background: root.title-color; }
-                        day-list-detail := Text { x: 20px; y: day-list-name.y + day-list-name.height + 2px; width: parent.width - 28px; height: max(16px, self.preferred-height); text: root.state(event) != "" ? root.state(event) + " · " + event.detail : event.detail; color: root.secondary-color; font-size: TypeScale.caption; overflow: elide; vertical-alignment: center; }
+                        day-list-name := Text { x: 20px; y: 8px; width: parent.width - 28px; height: max(20px, self.preferred-height); text: event.title; color: ControlMetrics.contrast && day-list-hit.has-hover ? ControlMetrics.contrast-ink : root.title-color; font-size: TypeScale.secondary; font-weight: 700; overflow: elide; vertical-alignment: center; }
+                        if root.faded(event) : Rectangle { x: day-list-name.x; y: day-list-name.y + day-list-name.height / 2; width: min(day-list-name.width, day-list-name.preferred-width); height: 1px; background: day-list-name.color; }
+                        day-list-detail := Text { x: 20px; y: day-list-name.y + day-list-name.height + 2px; width: parent.width - 28px; height: max(16px, self.preferred-height); text: root.state(event) != "" ? root.state(event) + " · " + event.detail : event.detail; color: ControlMetrics.contrast && day-list-hit.has-hover ? ControlMetrics.contrast-ink : root.secondary-color; font-size: TypeScale.caption; overflow: elide; vertical-alignment: center; }
                         day-list-hit := TouchArea {
                             accessible-role: button;
                             accessible-label: @tr("View details for {}", event.title);

@@ -227,6 +227,9 @@ export component SidebarItem inherits SidebarRowSurface {
     press-x: row-hit.pressed-x;
     press-y: row-hit.pressed-y;
     active: root.selected || mail-drop-target.targeted;
+    // In a contrast theme the chosen row is filled, and what is on it takes
+    // the ink that goes with the fill.
+    on-accent: ControlMetrics.contrast && root.selected;
     face-border-width: mail-drop-target.targeted ? 2px : 0px;
     face-border-color: root.accent-color;
 
@@ -235,9 +238,10 @@ export component SidebarItem inherits SidebarRowSurface {
         y: 0px;
         height: root.row-height;
         icon: root.icon;
-        // In a look with plain icons, an icon takes its label's color, or the
-        // accent in every row.
-        color: SidebarMetrics.icons-in-accent ? root.accent-color
+        // In a look with plain icons, an icon takes its label's color, or one
+        // tint in every row.
+        color: ControlMetrics.contrast && root.selected ? ControlMetrics.contrast-ink
+            : SidebarMetrics.icons-tinted ? SidebarMetrics.icon-tint
             : SidebarMetrics.plain-icons ? (root.selected ? root.accent-color : root.body-color) : root.icon-color;
     }
 
@@ -254,7 +258,7 @@ export component SidebarItem inherits SidebarRowSurface {
             : root.expanded
             ? Icons.chevron-down
             : Icons.chevron-right;
-        colorize: root.muted-color;
+        colorize: ControlMetrics.contrast && root.selected ? ControlMetrics.contrast-ink : root.muted-color;
         image-fit: contain;
         accessible-role: none;
     }
@@ -268,7 +272,7 @@ export component SidebarItem inherits SidebarRowSurface {
             - (root.refused ? 22px : 0px));
         height: root.row-height;
         text: root.label;
-        color: root.body-color;
+        color: ControlMetrics.contrast && root.selected ? ControlMetrics.contrast-ink : root.body-color;
         font-size: SidebarStyle.label-size;
         font-weight: root.selected ? SidebarMetrics.selected-label-weight : SidebarStyle.normal-weight;
         font-family: root.label-has-emoji ? "Noto Emoji" : "";
@@ -298,7 +302,7 @@ export component SidebarItem inherits SidebarRowSurface {
         width: 16px;
         height: 16px;
         source: Icons.alert-circle;
-        colorize: AppTheme.destructive;
+        colorize: ControlMetrics.contrast && root.selected ? ControlMetrics.contrast-ink : AppTheme.destructive;
         image-fit: contain;
         accessible-role: none;
     }

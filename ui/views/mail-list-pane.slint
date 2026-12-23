@@ -128,7 +128,8 @@ component MailListCodeChip inherits MailListChip {
         source: root.copied
             ? Icons.check
             : Icons.key-filled;
-        colorize: root.copied ? root.copied-color : MailIconPalette.verification-code;
+        colorize: root.copied ? root.copied-color
+            : ControlMetrics.contrast ? root.text-color : MailIconPalette.verification-code;
         image-fit: contain;
         accessible-role: none;
     }
@@ -174,6 +175,7 @@ component MailListAttachmentChip inherits MailListChip {
         width: 12px;
         height: 12px;
         kind: root.file.kind;
+        contrast-ink: root.text-color;
     }
     name-row := HorizontalLayout {
         x: 21px;
@@ -1671,7 +1673,10 @@ export component MailListPane inherits FocusScope {
                                 clip: true;
                                 opacity: !entry.is_header && row-drag.dragging ? 0.55 : 1;
                                 background: entry.is_header ? (TabStripMetrics.layered ? transparent : root.surface) : mail-row.fill;
-                                border-width: !entry.is_header && list-keyboard.focus-visible && root.keyboard-email-id == mail-data.id ? 2px : 0px;
+                                // A contrast theme has no fill of its own for the row the
+                                // pointer is on, so that has an outline too.
+                                border-width: !entry.is_header && ((ControlMetrics.contrast && self.hovered)
+                                    || (list-keyboard.focus-visible && root.keyboard-email-id == mail-data.id)) ? 2px : 0px;
                                 border-color: MailListMetrics.accent-selection && !root.compact && mail-data.selected && !mail-data.checked
                                     ? MailListMetrics.selected-soft-ink : root.accent;
                                 animate opacity { duration: 120ms; enabled: MotionSettings.enabled; }
@@ -2304,7 +2309,7 @@ export component MailListPane inherits FocusScope {
                                                             icon: mail-data.starred
                                                                 ? Icons.star-filled
                                                                 : Icons.star;
-                                                            icon-color: MailListMetrics.accent-selection && !root.compact && mail-data.selected && !mail-data.checked && !mail-data.starred
+                                                            icon-color: MailListMetrics.accent-selection && !root.compact && mail-data.selected && !mail-data.checked && (ControlMetrics.contrast || !mail-data.starred)
                                                                 ? MailListMetrics.selected-ink
                                                                 : mail-data.starred ? (MailListMetrics.accent-star ? AppTheme.accent : MailIconPalette.starred) : root.secondary-text;
                                                             // The text color at the hover step, over the row's own fill.

@@ -8,7 +8,8 @@ import { EdgeLine, Win } from "win.slint";
 // stronger line, and the accent for the main action. A toggle that's on takes
 // the accent too, as a checked ToggleButton does. The chosen button of a dialog
 // stays plain, since a ContentDialog gives the accent to one button at most. A
-// disabled button turns gray, whatever fills it.
+// disabled button turns gray, whatever fills it, and in a contrast theme it is
+// one button like another.
 export component ButtonFace inherits Rectangle {
     // The content.
     in property <string> text;
@@ -47,10 +48,11 @@ export component ButtonFace inherits Rectangle {
     private property <bool> lit: root.enabled && !root.filled && (root.hovered || root.pressed);
     // ButtonBackground and AccentButtonBackground, at rest, under the
     // pointer, pressed and disabled.
+    // In a contrast theme a destructive one is the accent's as well.
     private property <color> fill-color: !root.enabled ? (root.filled ? Win.accent-disabled : AppTheme.disabled-bg)
-        : root.destructive
+        : root.destructive && !Win.contrast
         ? (root.pressed ? AppTheme.destructive-pressed : root.hovered ? AppTheme.destructive-hover : AppTheme.destructive)
-        : root.accented ? (root.pressed ? AppTheme.primary-pressed : root.hovered ? AppTheme.primary-hover : AppTheme.primary)
+        : root.filled ? (root.pressed ? AppTheme.primary-pressed : root.hovered ? AppTheme.primary-hover : AppTheme.primary)
         : root.pressed ? AppTheme.control-on
         : root.hovered ? AppTheme.control-hover-bottom : AppTheme.control-face-bottom;
     private property <color> foreground: !root.enabled ? (root.filled ? Win.on-accent-disabled : Win.text-disabled)
@@ -61,9 +63,9 @@ export component ButtonFace inherits Rectangle {
     // disabled, and so does the whole outline of a filled one.
     private property <bool> raised: root.enabled && !root.pressed;
 
-    background: root.fill-color;
+    background: Win.ground(root.lit, root.fill-color);
     border-width: 1px;
-    border-color: !root.filled ? AppTheme.control-edge : root.raised ? Win.accent-stroke : transparent;
+    border-color: !root.filled ? Win.outline(root.enabled) : root.raised ? Win.accent-stroke : transparent;
     animate background { duration: 83ms; enabled: MotionSettings.enabled; }
 
     // ControlElevationBorderBrush and AccentControlElevationBorderBrush.

@@ -1939,7 +1939,7 @@ export component MailReadingPane inherits FocusScope {
                                                             y: label-detail.text == "" ? (parent.height - self.height) / 2 : 3px;
                                                             height: max(20px, self.preferred-height);
                                                             text: MailboxWords.label-name(label);
-                                                            color: root.heading;
+                                                            color: ControlMetrics.contrast && label-hit.has-hover ? ControlMetrics.contrast-ink : root.heading;
                                                             font-size: TypeScale.body;
                                                             font-weight: label.applied ? 600 : 500;
                                                             font-family: label.name_has_emoji ? "Noto Emoji" : "";
@@ -1952,7 +1952,7 @@ export component MailReadingPane inherits FocusScope {
                                                             width: parent.width - 88px;
                                                             height: max(16px, self.preferred-height);
                                                             text: label.is_auto ? @tr("Smart category") : label.account_name;
-                                                            color: root.muted-text;
+                                                            color: ControlMetrics.contrast && label-hit.has-hover ? ControlMetrics.contrast-ink : root.muted-text;
                                                             font-size: TypeScale.caption;
                                                             overflow: elide;
                                                             vertical-alignment: center;
@@ -1964,7 +1964,7 @@ export component MailReadingPane inherits FocusScope {
                                                             height: 22px;
                                                             visible: label.applied;
                                                             source: Icons.check;
-                                                            colorize: root.accent;
+                                                            colorize: ControlMetrics.contrast && label-hit.has-hover ? ControlMetrics.contrast-ink : root.accent;
                                                             accessible-role: none;
                                                         }
                                                         label-hit := TouchArea {
@@ -1990,7 +1990,7 @@ export component MailReadingPane inherits FocusScope {
                                                             height: 28px;
                                                             icon-size: 15px;
                                                             icon: Icons.pencil;
-                                                            icon-color: root.muted-text;
+                                                            icon-color: ControlMetrics.contrast && label-hit.has-hover ? ControlMetrics.contrast-ink : root.muted-text;
                                                             ghost: true;
                                                             hover-background: root.muted-control-bg;
                                                             tooltip-text: @tr("Edit label");
