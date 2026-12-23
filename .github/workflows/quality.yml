@@ -92,6 +92,7 @@ jobs:
           python3 ui/icons/lucide/generate.py --check
           python3 resources/app-icon/generate.py --check
           python3 scripts/embed-email-pictures.py --check
+          python3 scripts/generate-performance-charts.py --check
       - name: Keep operating-system names in the platform layer
         run: python3 scripts/check-platform-gates.py
       - name: Keep corners on the design system's values
