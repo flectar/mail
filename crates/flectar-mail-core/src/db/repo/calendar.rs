@@ -1,7 +1,7 @@
 use crate::calendar::IcsEvent;
 use crate::db::repo::sender_identities::OwnAddresses;
 use crate::error::Result;
-use crate::models::{CalendarEvent, EventAttendee, UpdateEventArgs};
+use crate::models::{CalendarConnectionKind, CalendarEvent, EventAttendee, UpdateEventArgs};
 use rusqlite::{Connection, OptionalExtension, Row, params};
 
 use super::parse_json_column;
@@ -567,6 +567,103 @@ fn may_change(
         && organizer.as_deref().is_some_and(|organizer| {
             !own.contains(organizer) && organizer.eq_ignore_ascii_case(originator.email)
         }))
+}
+
+/// Make the events `uids` that the user just added from the message
+/// `message_id` their own, as events made here are, in the account's default
+/// calendar. Those to go up to its server are returned.
+///
+/// They have no organizer, unlike one made here, as the user didn't make
+/// them. A message about occurrences alone stays as it is, as it has no
+/// whole event for a server to keep.
+pub fn keep_added(
+    conn: &Connection,
+    account_id: i64,
+    message_id: i64,
+    uids: &[String],
+) -> Result<Vec<i64>> {
+    let calendar = super::caldav::default_calendar(conn, account_id)?;
+    let microsoft = calendar
+        .as_ref()
+        .is_some_and(|calendar| calendar.kind == CalendarConnectionKind::Microsoft);
+    let mut added = Vec::new();
+    // The events of one file all have it as their copy.
+    let mut file = String::new();
+    let mut copies = std::collections::HashMap::new();
+    for uid in uids {
+        let Some(mut row) = preferred_mail_row(conn, account_id, uid)?
+            .map(|id| sync_row_for(conn, id))
+            .transpose()?
+            .flatten()
+        else {
+            continue;
+        };
+        let event = &row.event;
+        if row.deleted
+            || event.is_local
+            || event.message_id != Some(message_id)
+            || event.calendar_id.is_some()
+            || event.rsvp_status.is_some()
+            || event.status.as_deref() == Some("CANCELLED")
+        {
+            continue;
+        }
+        let raw = row.ical_raw.take().unwrap_or_default();
+        if raw != file {
+            copies = crate::calendar::own_copies(&raw);
+            file = raw;
+        }
+        let Some(copy) = copies
+            .remove(uid)
+            .filter(|copy| crate::calendar::edit::has_series(copy, uid))
+        else {
+            continue;
+        };
+        row.ical_raw = Some(copy);
+        let goes_up = !microsoft || crate::graphcal::takes(&row);
+        conn.execute(
+            "UPDATE calendar_events SET organizer = NULL, attendees_json = NULL,
+                ical_raw = ?2, calendar_id = ?3, is_local = 1
+             WHERE id = ?1",
+            params![
+                row.event.id,
+                row.ical_raw,
+                calendar
+                    .as_ref()
+                    .filter(|_| goes_up)
+                    .map(|calendar| calendar.id),
+            ],
+        )?;
+        if goes_up {
+            added.push(row.event.id);
+        }
+    }
+    Ok(added)
+}
+
+/// Bring back the event `event_id`, added from a message, that the user
+/// removed here while its server still has it, with the status it has there.
+pub fn restore_added(conn: &Connection, event_id: i64) -> Result<()> {
+    let status = sync_row_for(conn, event_id)?.and_then(|row| {
+        crate::calendar::parse_ics(row.ical_raw.as_deref()?)
+            .into_iter()
+            .find(|event| event.uid == row.ical_uid && event.recurrence_id_ms.is_none())?
+            .status
+    });
+    conn.execute(
+        "UPDATE calendar_events SET deleted = 0, status = ?2 WHERE id = ?1",
+        params![event_id, status],
+    )?;
+    Ok(())
+}
+
+/// Whether `event` was added from a message (see [`keep_added`]). It keeps
+/// its organizer's SEQUENCE through edits made here, which that person never
+/// hears of, so that their next message isn't taken for an old one.
+pub fn keeps_sequence(event: &CalendarEvent) -> bool {
+    event.message_id.is_some()
+        && event.attendees.is_empty()
+        && event.organizer.as_deref().is_none_or(str::is_empty)
 }
 
 /// Whether an event the calendar doesn't have yet joins it.
@@ -1268,7 +1365,7 @@ pub fn update_local_fields(
             args.all_day as i64,
             attendees_to_json(attendees)?,
             edited.bits(),
-            edited.reschedules() as i64,
+            (edited.reschedules() && !keeps_sequence(&event)) as i64,
         ],
     )?;
     Ok(())

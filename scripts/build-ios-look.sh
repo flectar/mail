@@ -39,13 +39,13 @@ short_version="${version%%-*}"
 build_version="$(python3 scripts/android-version-code.py "$version")"
 
 # What the app's own build gets from Xcode and platform/ios/build-with-cargo.sh:
-# the iOS version the project is for, and line tables for crash reports.
+# the iOS version the project is for, no debug info unless the caller asks for
+# it, and the names of functions left for scripts/split-ios-symbols.sh.
 IPHONEOS_DEPLOYMENT_TARGET="$(python3 scripts/ios-look-framework.py deployment-target)"
 export IPHONEOS_DEPLOYMENT_TARGET
-export CARGO_PROFILE_RELEASE_DEBUG="${CARGO_PROFILE_RELEASE_DEBUG:-line-tables-only}"
-# The release profile strips what it links. Packed, rustc writes the dSYM
-# first, from the same link.
-export CARGO_PROFILE_RELEASE_SPLIT_DEBUGINFO=packed
+export CARGO_PROFILE_RELEASE_DEBUG="${CARGO_PROFILE_RELEASE_DEBUG:-none}"
+export CARGO_PROFILE_RELEASE_STRIP=none
+scripts/split-ios-symbols.sh check
 
 # No crate of its own builds the look: the workspace's checks and tests would
 # then build the app in that look too. The library is named by its place in
@@ -60,16 +60,5 @@ framework="$output_dir/FlectarMailLook.framework"
 python3 scripts/ios-look-framework.py assemble "$library" "$framework" \
   --short-version "$short_version" --build-version "$build_version" $simulator
 
-# Crash reports find the library's names and lines by the build's UUID, which
-# its dSYM must therefore share.
-dsym="$framework.dSYM"
-rm -rf "$dsym"
-cp -RL "$library.dSYM" "$dsym"
-built="$(dwarfdump --uuid "$framework/FlectarMailLook" | awk '{print $2}' | sort)"
-described="$(dwarfdump --uuid "$dsym" | awk '{print $2}' | sort)"
-if [[ -z "$built" || "$built" != "$described" ]]; then
-  printf 'The dSYM describes another build than the library (%s, not %s).\n' \
-    "${described:-nothing}" "${built:-nothing}" >&2
-  exit 1
-fi
+scripts/split-ios-symbols.sh library "$framework/FlectarMailLook" "$framework.dSYM"
 printf 'Built %s (%s, build %s) for %s\n' "$framework" "$version" "$build_version" "$target"

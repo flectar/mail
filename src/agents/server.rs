@@ -6,8 +6,9 @@
 mod attachments;
 mod save_attachment;
 
+#[cfg(desktop)]
+use super::endpoint;
 use super::{
-    endpoint,
     protocol::{self, Request, Response},
     tools::{
         MAX_DRAFT_CHARS, MAX_PATH_CHARS, MAX_RECIPIENT_CHARS, MAX_RECIPIENTS, MAX_SUBJECT_CHARS,
@@ -29,16 +30,18 @@ use serde_json::{Map, Value, json};
 use std::{
     collections::{HashSet, VecDeque},
     hash::{BuildHasher, Hasher},
-    io,
-    path::Path,
-    sync::{Arc, Mutex},
+    sync::Mutex,
     time::{Duration, Instant},
 };
+#[cfg(desktop)]
+use std::{io, path::Path, sync::Arc};
+#[cfg(desktop)]
 use tokio::{runtime::Handle, task::JoinHandle};
 
 pub(crate) use attachments::remove_left_copies;
 
 /// How long a connected bridge gets to send its request.
+#[cfg(desktop)]
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
 /// Calls all agents together may make in a minute.
 const CALLS_PER_MINUTE: usize = 120;
@@ -66,16 +69,42 @@ fn turned_off(what: &str) -> String {
 }
 const ON_DEVICE_CANT_SEND: &str = "Mail on this device is answered from an email account. \
 Pass the account_id of one agents can read.";
+const ACCOUNT_CANT_SEND: &str = "This account can't send mail. Pass the account_id of one that \
+can, which list_accounts tells.";
 const NOT_AGENTS_DRAFT: &str = "Agents can change only their own drafts, and only until the \
 user changes them or moves them to Trash or Spam. Write a new draft instead.";
 const NOT_SHARED: &str = "That isn't available to agents. The user chooses what agents can read in Flectar Mail's \
      Settings.";
 
+/// Refuses what [`super::tools::for_sandboxed_apps`] leaves out, should an
+/// app call it anyway.
+#[cfg(any(http_agents, test))]
+fn not_for_sandboxed_apps(tool: &str, arguments: Arguments<'_>) -> Result<(), Failure> {
+    let refusal = match tool {
+        "save_attachment" => {
+            "Saving attachments isn't available on this device, where apps can't open each \
+             other's files."
+        }
+        "create_draft" | "update_draft" if !arguments.files("attach")?.is_empty() => {
+            "Attaching files isn't available on this device, where apps can't open each other's \
+             files. Leave out attach."
+        }
+        "send_draft" => {
+            "Asking to send isn't available on this device. The user can send the draft from \
+             Drafts in Flectar Mail."
+        }
+        _ => return Ok(()),
+    };
+    Err(Failure::Refused(refusal.to_owned()))
+}
+
 /// Answers agents on the endpoint for `data_dir` until dropped.
+#[cfg(desktop)]
 pub(crate) struct AgentServer {
     task: JoinHandle<()>,
 }
 
+#[cfg(desktop)]
 impl AgentServer {
     pub(crate) fn start(runtime: &Handle, data_dir: &Path, core: Arc<Core>) -> io::Result<Self> {
         let _context = runtime.enter();
@@ -112,6 +141,7 @@ impl AgentServer {
     }
 }
 
+#[cfg(desktop)]
 impl Drop for AgentServer {
     fn drop(&mut self) {
         // The listener, and with it the socket file, goes with the task.
@@ -122,7 +152,7 @@ impl Drop for AgentServer {
 /// Calls and changed messages in the last minute, to keep a runaway agent
 /// from flooding the app or turning the user's mail over.
 #[derive(Default)]
-struct RateLimiter {
+pub(super) struct RateLimiter {
     calls: VecDeque<Instant>,
     changes: VecDeque<(Instant, usize)>,
 }
@@ -198,7 +228,11 @@ impl From<CoreError> for Failure {
 }
 
 /// Carries out one request and logs it.
-async fn answer(core: &Core, limiter: &Mutex<RateLimiter>, request: Request) -> Response {
+pub(super) async fn answer(
+    core: &Core,
+    limiter: &Mutex<RateLimiter>,
+    request: Request,
+) -> Response {
     if request.protocol != protocol::PROTOCOL {
         return Response::error(format!(
             "The agent's connection comes from Flectar Mail {}, but the app that's running is \
@@ -302,6 +336,8 @@ async fn call(
     agent: &str,
 ) -> Result<Answer, Failure> {
     let arguments = Arguments(arguments);
+    #[cfg(http_agents)]
+    not_for_sandboxed_apps(tool, arguments)?;
     let scope = Scope::load(core, access).await?;
     match tool {
         "list_accounts" => list_accounts(&scope),
@@ -346,6 +382,11 @@ struct ScopeAccount {
     name: Option<String>,
     provider: &'static str,
     protocol: MailProtocol,
+    /// Whether mail goes out from it, unlike an account that only receives
+    /// or a shared mailbox the user can't send from.
+    sends: bool,
+    /// The account whose sign-in opens it, for a shared mailbox.
+    opener: Option<i64>,
 }
 
 impl Scope {
@@ -359,18 +400,30 @@ impl Scope {
             .map(|account| account.id)
             .chain(local)
             .all(|account_id| access.shows_account(account_id));
+        let configs = core.list_account_configs().await?;
         let mut accounts = all_accounts
             .iter()
             .filter(|account| access.shows_account(account.id))
-            .map(|account| ScopeAccount {
-                id: account.id,
-                address: Some(account.email.clone()),
-                name: account
-                    .name
-                    .clone()
-                    .or_else(|| account.display_name.clone()),
-                provider: account.provider.as_str(),
-                protocol: account.mail_protocol,
+            .map(|account| {
+                let config = configs.iter().find(|config| config.id == account.id);
+                ScopeAccount {
+                    id: account.id,
+                    address: Some(account.email.clone()),
+                    name: account
+                        .name
+                        .clone()
+                        .or_else(|| account.display_name.clone()),
+                    provider: account.provider.as_str(),
+                    protocol: account.mail_protocol,
+                    sends: config.is_some_and(|config| config.sends_mail()),
+                    opener: config
+                        .and_then(|shared| {
+                            configs
+                                .iter()
+                                .find(|owner| owner.opens_shared_mailbox(shared))
+                        })
+                        .map(|owner| owner.id),
+                }
             })
             .collect::<Vec<_>>();
         if let Some(account_id) = local.filter(|account_id| access.shows_account(*account_id)) {
@@ -380,6 +433,8 @@ impl Scope {
                 name: Some("Mail on this device".into()),
                 provider: "local",
                 protocol: MailProtocol::Local,
+                sends: false,
+                opener: None,
             });
         }
         let all_folders = core.list_folders(None).await?;
@@ -415,6 +470,12 @@ impl Scope {
         self.accounts
             .iter()
             .find(|account| account.id == account_id)
+    }
+
+    /// Whether agents may see the calendar events of the account: one's own
+    /// events on this device alone, account 0, always.
+    fn shows_events_of(&self, account_id: i64) -> bool {
+        account_id == 0 || self.account(account_id).is_some()
     }
 
     fn folder(&self, folder_id: i64) -> Option<&FolderInfo> {
@@ -593,6 +654,7 @@ fn list_accounts(scope: &Scope) -> Result<Answer, Failure> {
                 "address": account.address,
                 "name": account.name,
                 "provider": account.provider,
+                "can_send": account.sends,
             })
         })
         .collect::<Vec<_>>();
@@ -602,13 +664,20 @@ fn list_accounts(scope: &Scope) -> Result<Answer, Failure> {
         scope
             .accounts
             .iter()
-            .map(|account| match (&account.name, &account.address) {
-                (Some(name), Some(address)) => {
-                    format!("Account {}: {name} <{address}>", account.id)
+            .map(|account| {
+                let named = match (&account.name, &account.address) {
+                    (Some(name), Some(address)) => {
+                        format!("Account {}: {name} <{address}>", account.id)
+                    }
+                    (Some(name), None) => format!("Account {}: {name}", account.id),
+                    (None, Some(address)) => format!("Account {}: {address}", account.id),
+                    (None, None) => format!("Account {}", account.id),
+                };
+                if account.sends || account.address.is_none() {
+                    named
+                } else {
+                    format!("{named}, which can't send mail")
                 }
-                (Some(name), None) => format!("Account {}: {name}", account.id),
-                (None, Some(address)) => format!("Account {}: {address}", account.id),
-                (None, None) => format!("Account {}", account.id),
             })
             .collect::<Vec<_>>()
             .join("\n")
@@ -1157,17 +1226,18 @@ async fn create_draft(
     }
     let started = Instant::now();
     // A reply goes in its message's conversation, from its account. Mail on
-    // this device is answered from an email account, as in the composer.
+    // this device, and mail of an account that can't send, is answered from
+    // one that can, as in the composer.
     let (account_id, reply_to) = match arguments.integer("reply_to_message_id")? {
         Some(message_id) => {
             let (message, _) = readable_message(core, scope, message_id).await?;
-            let on_device = scope
+            let answers = scope
                 .account(message.account_id)
-                .is_some_and(|account| account.address.is_none());
+                .is_some_and(|account| account.sends);
             let account_id = match arguments.integer("account_id")? {
-                Some(account_id) if on_device => account_id,
-                None if on_device => reply_account(core, scope, &message).await?,
-                _ => message.account_id,
+                _ if answers => message.account_id,
+                Some(account_id) => account_id,
+                None => reply_account(core, scope, &message).await?,
             };
             (account_id, Some(message_id))
         }
@@ -1180,11 +1250,16 @@ async fn create_draft(
     };
     let from = match scope.account(account_id) {
         None => return Err(Failure::Refused(NOT_SHARED.to_owned())),
+        Some(ScopeAccount { address: None, .. }) => {
+            return Err(Failure::Failed(ON_DEVICE_CANT_SEND.to_owned()));
+        }
+        Some(ScopeAccount { sends: false, .. }) => {
+            return Err(Failure::Failed(ACCOUNT_CANT_SEND.to_owned()));
+        }
         Some(ScopeAccount {
             address: Some(address),
             ..
         }) => address.clone(),
-        Some(_) => return Err(Failure::Failed(ON_DEVICE_CANT_SEND.to_owned())),
     };
     let to = arguments.addresses("to")?.unwrap_or_default();
     let cc = arguments.addresses("cc")?.unwrap_or_default();
@@ -1237,21 +1312,17 @@ async fn create_draft(
     })
 }
 
-/// The account a reply to mail on this device goes from: the first one agents
-/// can read that the message reached, as in the composer, or else the first
-/// one agents can read.
+/// The account a reply goes from when the message's own can't send, as with
+/// mail on this device. Of those that send and agents can read, it's the
+/// first the message reached, as in the composer, or else the one that opens
+/// the shared mailbox the message is in, or else the first.
 async fn reply_account(
     core: &Core,
     scope: &Scope,
     message: &MessageDetail,
 ) -> Result<i64, Failure> {
-    let mut first = None;
-    for account in scope
-        .accounts
-        .iter()
-        .filter(|account| account.address.is_some())
-    {
-        first.get_or_insert(account.id);
+    let sending = || scope.accounts.iter().filter(|account| account.sends);
+    for account in sending() {
         let identities = core.list_sender_identities(account.id).await?;
         let reached = message
             .to
@@ -1267,7 +1338,23 @@ async fn reply_account(
             return Ok(account.id);
         }
     }
-    first.ok_or_else(|| Failure::Failed(ON_DEVICE_CANT_SEND.to_owned()))
+    let own = scope.account(message.account_id);
+    let opener = own.and_then(|own| own.opener);
+    sending()
+        .find(|account| Some(account.id) == opener)
+        .or_else(|| sending().next())
+        .map(|account| account.id)
+        .ok_or_else(|| {
+            let on_device = own.is_none_or(|own| own.address.is_none());
+            Failure::Failed(
+                if on_device {
+                    ON_DEVICE_CANT_SEND
+                } else {
+                    ACCOUNT_CANT_SEND
+                }
+                .to_owned(),
+            )
+        })
 }
 
 async fn update_draft(
@@ -1460,6 +1547,105 @@ fn one_account(messages: &[MessageDetail]) -> Option<i64> {
         .then_some(first)
 }
 
+/// What a call did to its messages, and what the folders of some of them
+/// don't allow, as in a mailbox someone shares to be read.
+#[derive(Default)]
+struct Done {
+    action_ids: Vec<i64>,
+    changed: HashSet<i64>,
+    refusals: Vec<(ActionKind, Vec<i64>)>,
+}
+
+impl Done {
+    /// Do `kind` to the messages `ids`, and return the ones it changed.
+    async fn change(
+        &mut self,
+        core: &Core,
+        kind: ActionKind,
+        ids: &[i64],
+        params: Option<ActionParams>,
+    ) -> Result<Vec<i64>, Failure> {
+        let done = core
+            .perform_action(PerformActionArgs {
+                kind,
+                target: ActionTarget::Messages(ids.to_vec()),
+                params,
+            })
+            .await;
+        let refused = match done {
+            Ok(done) => {
+                self.action_ids.extend(done.action_ids);
+                done.refused
+            }
+            Err(CoreError::NotAllowed(_)) => ids.to_vec(),
+            Err(error) => return Err(error.into()),
+        };
+        let changed = ids
+            .iter()
+            .copied()
+            .filter(|id| !refused.contains(id))
+            .collect::<Vec<_>>();
+        self.changed.extend(&changed);
+        if !refused.is_empty() {
+            self.refusals.push((kind, refused));
+        }
+        Ok(changed)
+    }
+
+    /// The answer to the call about `messages`: `says` tells what was done to
+    /// how many of them, and a line for each change that was refused follows.
+    /// It fails when none of them changed.
+    fn answer(
+        self,
+        messages: &[MessageDetail],
+        says: impl FnOnce(&str) -> String,
+        folder_id: Option<i64>,
+        changes: Changes,
+    ) -> Result<Answer, Failure> {
+        let refused = self
+            .refusals
+            .iter()
+            .flat_map(|(_, ids)| ids)
+            .copied()
+            .collect::<HashSet<_>>();
+        let left = |id: &i64| refused.contains(id) && !self.changed.contains(id);
+        let ids = messages
+            .iter()
+            .map(|message| message.id)
+            .filter(|id| !left(id))
+            .collect::<Vec<_>>();
+        if ids.is_empty()
+            && let Some((kind, _)) = self.refusals.first()
+        {
+            return Err(CoreError::NotAllowed(*kind).into());
+        }
+        let mut text = says(&message_count(ids.len()));
+        for (kind, refused) in &self.refusals {
+            text.push_str(&format!(
+                " This did not work for {}, since {}.",
+                message_count(refused.len()),
+                kind.not_allowed()
+            ));
+        }
+        let mut structured = json!({ "message_ids": ids });
+        if !refused.is_empty() {
+            structured["refused_message_ids"] = messages
+                .iter()
+                .map(|message| message.id)
+                .filter(|id| refused.contains(id))
+                .collect();
+        }
+        Ok(Answer {
+            text,
+            structured,
+            account_id: one_account(messages),
+            folder_id,
+            items: ids.len(),
+            changes,
+        })
+    }
+}
+
 /// "1 message", "3 messages".
 fn message_count(count: usize) -> String {
     match count {
@@ -1505,28 +1691,15 @@ async fn mark_messages(
             }
         }),
     ];
-    let mut action_ids = Vec::new();
+    let mut done = Done::default();
     for kind in kinds.into_iter().flatten() {
-        let done = core
-            .perform_action(PerformActionArgs {
-                kind,
-                target: ActionTarget::Messages(ids.clone()),
-                params: None,
-            })
-            .await?;
-        action_ids.extend(done.action_ids);
+        done.change(core, kind, &ids, None).await?;
     }
-    Ok(Answer {
-        text: format!("Marked {}.", message_count(ids.len())),
-        structured: json!({ "message_ids": ids }),
-        account_id: one_account(&messages),
-        folder_id: None,
-        items: ids.len(),
-        changes: Changes {
-            action_ids,
-            label_changes: Vec::new(),
-        },
-    })
+    let changes = Changes {
+        action_ids: std::mem::take(&mut done.action_ids),
+        label_changes: Vec::new(),
+    };
+    done.answer(&messages, |count| format!("Marked {count}."), None, changes)
 }
 
 async fn move_messages(
@@ -1584,33 +1757,27 @@ async fn move_messages(
         .iter()
         .map(|message| message.id)
         .collect::<Vec<_>>();
-    let done = core
-        .perform_action(PerformActionArgs {
-            kind,
-            target: ActionTarget::Messages(ids.clone()),
-            params: folder.map(|folder| ActionParams {
-                wake_at: None,
-                target_folder_id: Some(folder.id),
-                label_id: None,
-            }),
-        })
-        .await?;
+    let mut done = Done::default();
+    let params = folder.map(|folder| ActionParams {
+        target_folder_id: Some(folder.id),
+        ..Default::default()
+    });
+    done.change(core, kind, &ids, params).await?;
     let place = match (kind, folder) {
         (_, Some(folder)) => folder.display_name.clone(),
         (ActionKind::Archive, _) => "the archive".to_owned(),
         _ => "Trash".to_owned(),
     };
-    Ok(Answer {
-        text: format!("Moved {} to {place}.", message_count(ids.len())),
-        structured: json!({ "message_ids": ids }),
-        account_id: one_account(&messages),
-        folder_id: folder.map(|folder| folder.id),
-        items: ids.len(),
-        changes: Changes {
-            action_ids: done.action_ids,
-            label_changes: Vec::new(),
-        },
-    })
+    let changes = Changes {
+        action_ids: std::mem::take(&mut done.action_ids),
+        label_changes: Vec::new(),
+    };
+    done.answer(
+        &messages,
+        |count| format!("Moved {count} to {place}."),
+        folder.map(|folder| folder.id),
+        changes,
+    )
 }
 
 async fn label_messages(
@@ -1659,6 +1826,7 @@ async fn label_messages(
         .map(|message| message.id)
         .collect::<Vec<_>>();
     // Only messages whose labels change are changed and remembered for undo.
+    let mut done = Done::default();
     let mut label_changes = Vec::new();
     for (label_ids, added) in [(&add, true), (&remove, false)] {
         for &label_id in label_ids {
@@ -1671,38 +1839,33 @@ async fn label_messages(
             if changing.is_empty() {
                 continue;
             }
-            core.perform_action(PerformActionArgs {
-                kind: if added {
-                    ActionKind::AddLabel
-                } else {
-                    ActionKind::RemoveLabel
-                },
-                target: ActionTarget::Messages(changing.clone()),
-                params: Some(ActionParams {
-                    wake_at: None,
-                    target_folder_id: None,
-                    label_id: Some(label_id),
-                }),
-            })
-            .await?;
-            label_changes.extend(changing.into_iter().map(|message_id| LabelChange {
+            let kind = if added {
+                ActionKind::AddLabel
+            } else {
+                ActionKind::RemoveLabel
+            };
+            let params = ActionParams {
+                label_id: Some(label_id),
+                ..Default::default()
+            };
+            let changed = done.change(core, kind, &changing, Some(params)).await?;
+            label_changes.extend(changed.into_iter().map(|message_id| LabelChange {
                 message_id,
                 label_id,
                 added,
             }));
         }
     }
-    Ok(Answer {
-        text: format!("Labeled {}.", message_count(ids.len())),
-        structured: json!({ "message_ids": ids }),
-        account_id: one_account(&messages),
-        folder_id: None,
-        items: ids.len(),
-        changes: Changes {
-            action_ids: Vec::new(),
-            label_changes,
-        },
-    })
+    let changes = Changes {
+        action_ids: Vec::new(),
+        label_changes,
+    };
+    done.answer(
+        &messages,
+        |count| format!("Labeled {count}."),
+        None,
+        changes,
+    )
 }
 
 async fn search_contacts(
@@ -1759,7 +1922,7 @@ async fn list_events(
         .list_events(start, end)
         .await?
         .into_iter()
-        .filter(|event| event.is_local || scope.account(event.account_id).is_some())
+        .filter(|event| scope.shows_events_of(event.account_id))
         .collect::<Vec<_>>();
     events.sort_by_key(|event| (event.starts_at, event.id));
     let more = events.len().saturating_sub(limit);
@@ -2066,6 +2229,7 @@ mod tests {
         );
     }
 
+    #[cfg(desktop)]
     #[tokio::test]
     async fn the_longest_draft_an_agent_may_write_fits_in_one_request() {
         // Every limit the tools advertise at its most, in the characters JSON
@@ -2149,6 +2313,30 @@ mod tests {
     }
 
     #[test]
+    fn sandboxed_apps_are_refused_the_tools_they_are_not_offered() {
+        let nothing = Map::new();
+        for tool in super::super::tools::TOOLS {
+            let offered = super::super::tools::for_sandboxed_apps(tool).is_some();
+            let refused = matches!(
+                not_for_sandboxed_apps(tool.name, Arguments(&nothing)),
+                Err(Failure::Refused(_))
+            );
+            assert_eq!(refused, !offered, "{}", tool.name);
+        }
+        let attach = json!({ "attach": ["/data/storage/el2/base/files/x.pdf"] });
+        for tool in ["create_draft", "update_draft"] {
+            assert!(matches!(
+                not_for_sandboxed_apps(tool, Arguments(attach.as_object().unwrap())),
+                Err(Failure::Refused(text)) if text.starts_with("Attaching files isn't available")
+            ));
+        }
+        let empty = json!({ "attach": [] });
+        assert!(
+            not_for_sandboxed_apps("create_draft", Arguments(empty.as_object().unwrap())).is_ok()
+        );
+    }
+
+    #[test]
     fn agent_names_are_cleaned_for_the_log() {
         assert_eq!(agent_name("  Claude\n"), "Claude");
         assert_eq!(agent_name("\u{7}"), "Unnamed agent");
@@ -2228,9 +2416,11 @@ mod tests {
             send_state: None,
             send_error: None,
             in_spam: false,
+            in_shared_mailbox: false,
             sender_blocked: false,
             receipt_request: None,
             returned_receipts: Vec::new(),
+            shows_messages_inside: false,
         }
     }
 
@@ -2248,6 +2438,7 @@ mod tests {
             can_create_children: true,
             can_rename: true,
             can_delete: true,
+            mail_rights: Default::default(),
         }
     }
 
@@ -2263,6 +2454,8 @@ mod tests {
                 name: None,
                 provider: "gmail",
                 protocol: MailProtocol::Gmail,
+                sends: true,
+                opener: None,
             }],
             folders: vec![
                 folder(1, Some("inbox")),
@@ -2271,6 +2464,8 @@ mod tests {
             ],
             own_folders: HashSet::from([1, 2, 3, 4, 5, 6]),
         };
+        assert!(scope.shows_events_of(1) && scope.shows_events_of(0));
+        assert!(!scope.shows_events_of(2), "whoever made the event");
         let mail = message("");
         assert!(scope.shows_message(&mail, &[1]));
         assert!(scope.shows_message(&mail, &[2]));
@@ -2285,6 +2480,55 @@ mod tests {
             ..message("")
         };
         assert!(!scope.shows_message(&elsewhere, &[1]));
+    }
+
+    #[test]
+    fn an_answer_tells_what_the_folders_of_some_messages_kept() {
+        let messages = [1, 2, 3].map(|id| MessageDetail { id, ..message("") });
+        let answer = |changed: &[i64], refusals| {
+            let done = Done {
+                changed: changed.iter().copied().collect(),
+                refusals,
+                ..Done::default()
+            };
+            done.answer(
+                &messages,
+                |count| format!("Marked {count}."),
+                None,
+                Changes::NONE,
+            )
+        };
+        let all = answer(&[1, 2, 3], Vec::new()).ok().unwrap();
+        assert_eq!(all.text, "Marked 3 messages.");
+        assert_eq!(all.structured, json!({ "message_ids": [1, 2, 3] }));
+
+        // The second was marked read but not flagged, and the third neither.
+        let some = answer(
+            &[1, 2],
+            vec![
+                (ActionKind::MarkRead, vec![3]),
+                (ActionKind::Star, vec![2, 3]),
+            ],
+        )
+        .ok()
+        .unwrap();
+        assert_eq!(
+            some.text,
+            "Marked 2 messages. This did not work for 1 message, since the folder does not \
+             allow marking its mail as read or unread. This did not work for 2 messages, since \
+             the folder does not allow starring its mail."
+        );
+        assert_eq!(
+            some.structured,
+            json!({ "message_ids": [1, 2], "refused_message_ids": [2, 3] })
+        );
+        assert_eq!(some.items, 2);
+
+        let none = answer(&[], vec![(ActionKind::Star, vec![1, 2, 3])]);
+        assert!(matches!(
+            none,
+            Err(Failure::Failed(text)) if text.ends_with("the folder does not allow starring its mail")
+        ));
     }
 
     #[test]

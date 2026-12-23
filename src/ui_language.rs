@@ -19,7 +19,7 @@ pub(crate) const UI_LANGUAGES: [&str; 14] = [
 /// moves to [`UI_LANGUAGES`] once Weblate has it nearly complete. A code can
 /// be listed before Weblate's pull request brings its catalog.
 #[cfg(test)]
-const CATALOGS_IN_PROGRESS: [&str; 2] = ["pt", "zh_Hant"];
+const CATALOGS_IN_PROGRESS: [&str; 3] = ["ar", "pt", "zh_Hant"];
 
 /// A stored or synced preference as one of [`UI_LANGUAGES`], or "system".
 pub(crate) fn normalized_language_preference(language: &str) -> &'static str {

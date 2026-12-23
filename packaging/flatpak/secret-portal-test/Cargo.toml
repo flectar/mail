@@ -8,13 +8,14 @@ publish = false
 flectar-mail-core = { path = "../../../crates/flectar-mail-core" }
 ashpd = { version = "0.11", default-features = false, features = ["async-std"] }
 zbus = { version = "5", default-features = false, features = ["async-io", "blocking-api"] }
-tokio = { version = "1", features = ["io-util", "net", "rt", "time"] }
+futures-util = { version = "0.3", default-features = false }
+tokio = { version = "1", features = ["io-util", "net", "rt"] }
 tracing = "0.1"
 
 # The store comes in through a #[path] module from src/, which cargo-machete
 # doesn't read, so it can't see these used.
 [package.metadata.cargo-machete]
-ignored = ["ashpd", "tokio", "tracing", "zbus"]
+ignored = ["ashpd", "futures-util", "tokio", "tracing", "zbus"]
 
 # Built on its own; quality.yml copies the app's Cargo.lock in first, so it
 # resolves the same versions and patched crates as the app.

@@ -1,7 +1,42 @@
 //! Three-way merges of record bodies: a field changed on one side only keeps
 //! that change; a field both sides changed goes to the newer change.
 
+use super::collections::{PREF, SCHEDULED};
+use crate::remote_images::MAX_RULES;
+use flectar_mail_sync_client::Entry;
 use serde_json::{Map, Value};
+
+/// Apply the same collection rules to a merge before upload and to edits
+/// made locally while that upload was in flight.
+pub(super) fn body(
+    base: Option<&Value>,
+    local: &Entry,
+    remote: &Entry,
+    remote_newer: bool,
+) -> Value {
+    let mut body = merge(base, &local.body, &remote.body, remote_newer);
+    if remote.collection == SCHEDULED {
+        super::scheduled::settle(base, &local.body, &remote.body, &mut body);
+    } else if remote.collection == PREF
+        && body["key"] == "remoteImageSenders"
+        && let Some(entries) = body.get_mut("value").and_then(Value::as_object_mut)
+        && entries.len() > MAX_RULES
+    {
+        // Two full devices can independently add more than one record can
+        // hold. Keep surviving grants first, then new ones in stable order.
+        let mut keys: Vec<_> = entries.keys().cloned().collect();
+        keys.sort_by_key(|key| {
+            (
+                base.and_then(|b| b["value"].get(key)).is_none(),
+                key.clone(),
+            )
+        });
+        for key in &keys[MAX_RULES..] {
+            entries.remove(key);
+        }
+    }
+    body
+}
 
 /// Merge `local` and `remote`, both changed from `base`. Objects merge field
 /// by field, recursively; anything else is taken whole from the side that

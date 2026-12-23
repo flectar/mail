@@ -6,8 +6,8 @@ msgid ""
 msgstr ""
 "Project-Id-Version: flectar-mail 0.1.0\n"
 "POT-Creation-Date: 2026-10-16 12:17+0000\n"
-"PO-Revision-Date: 2026-12-21 22:15+0000\n"
-"Last-Translator: Admin <admin@flectar.com>\n"
+"PO-Revision-Date: 2026-12-22 07:59+0000\n"
+"Last-Translator: MoeShinX <lajimao520@gmail.com>\n"
 "Language-Team: Russian <https://translate.flectar.com/projects/flectar-mail/"
 "mail/ru/>\n"
 "Language: ru\n"
@@ -251,6 +251,7 @@ msgstr "Настройки ИИ"
 #: ui/ai-summary.slint ui/components/account-status.slint
 #: ui/dialogs/settings-dialog.slint ui/folder-refusals.slint
 #: ui/translation.slint ui/views/mail-list-pane.slint
+#: ui/views/mail-reading-pane.slint
 msgid "Try again"
 msgstr "Повторить попытку"
 
@@ -433,13 +434,14 @@ msgstr "Сделать короче, сохранив главное."
 #: ui/components/account-mail-preferences.slint
 #: ui/components/composer-actions.slint ui/components/composer-controls.slint
 #: ui/device-sync.slint ui/dialogs/settings-dialog.slint
-#: ui/dialogs/shortcut-editor.slint ui/link-services.slint ui/translation.slint
+#: ui/dialogs/shortcut-editor.slint ui/link-services.slint
+#: ui/older-encryption.slint ui/remote-images.slint ui/translation.slint
 #: ui/views/contacts-view.slint
 msgid "Remove"
 msgstr "Убрать"
 
 #: ui/ai.slint ui/certificate-trust.slint ui/components/composer-controls.slint
-#: ui/translation.slint
+#: ui/older-encryption.slint ui/remote-images.slint ui/translation.slint
 msgid "Remove {}"
 msgstr "Убрать {}"
 
@@ -474,11 +476,11 @@ msgstr ""
 
 #: ui/app-icon.slint ui/calendars.slint ui/components/composer-actions.slint
 msgid "Orange"
-msgstr "Оранжевая"
+msgstr "Оранжевый"
 
 #: ui/app-icon.slint
 msgid "Graphite"
-msgstr "Графитовая"
+msgstr "Графитовый"
 
 #: ui/app-icon.slint ui/components/theme-editor.slint
 #: ui/dialogs/settings-dialog.slint
@@ -493,12 +495,12 @@ msgstr "Синий"
 #: ui/app-icon.slint ui/calendars.slint ui/components/composer-actions.slint
 #: ui/components/theme-editor.slint ui/views/mail-reading-pane.slint
 msgid "Green"
-msgstr "Зелёная"
+msgstr "Зелёный"
 
 #: ui/app-icon.slint ui/calendars.slint ui/components/composer-actions.slint
 #: ui/components/theme-editor.slint ui/views/mail-reading-pane.slint
 msgid "Purple"
-msgstr "Фиолетовая"
+msgstr "Фиолетовый"
 
 #: ui/app.slint
 msgctxt "abbreviated month in a date"
@@ -905,7 +907,7 @@ msgstr "Ни один аккаунт не отправляет почту"
 
 #: ui/app.slint
 msgid "Account you're viewing"
-msgstr "Просматриваемая учётная запись"
+msgstr "Текущая учётная запись"
 
 #: ui/app.slint
 msgid "{n} interaction"
@@ -2970,6 +2972,12 @@ msgstr ""
 "Загрузка внешних изображений в письмах и значков отправителей включена."
 
 #: ui/app.slint
+msgid "Remote images blocked except for allowed senders."
+msgstr ""
+"Внешние изображения заблокированы, кроме изображений от разрешённых "
+"отправителей."
+
+#: ui/app.slint
 msgid "Remote images blocked."
 msgstr "Внешние изображения заблокированы."
 
@@ -3323,6 +3331,52 @@ msgstr "Не удалось заблокировать: {}"
 #: ui/app.slint
 msgid "Could not unblock: {}"
 msgstr "Не удалось разблокировать: {}"
+
+#: ui/app.slint
+msgid "You can allow up to {} senders and domains."
+msgstr "Вы можете разрешить до {} отправителей и доменов."
+
+#: ui/app.slint
+msgid "Import allowed senders"
+msgstr "Импорт разрешённых отправителей"
+
+#: ui/app.slint
+msgid "Export allowed senders"
+msgstr "Экспорт разрешённых отправителей"
+
+#: ui/app.slint ui/remote-images.slint
+msgid "Allowed senders and domains"
+msgstr "Разрешённые отправители и домены"
+
+#: ui/app.slint
+msgid "Could not import allowed senders: {}"
+msgstr "Не удалось импортировать разрешённых отправителей: {}"
+
+#: ui/app.slint
+msgid "This file is too large for a list of allowed senders."
+msgstr "Этот файл слишком большой для списка разрешённых отправителей."
+
+#: ui/app.slint
+msgid "Choose a valid JSON list of allowed senders exported from Flectar Mail."
+msgstr ""
+"Выберите корректный JSON-список разрешённых отправителей, экспортированный "
+"из Flectar Mail."
+
+#: ui/app.slint
+msgid "No new senders or domains to add."
+msgstr "Нет новых отправителей или доменов для добавления."
+
+#: ui/app.slint
+msgid "Allowed senders exported."
+msgstr "Разрешённые отправители экспортированы."
+
+#: ui/app.slint
+msgid "Could not export allowed senders: {}"
+msgstr "Не удалось экспортировать разрешённых отправителей: {}"
+
+#: ui/app.slint
+msgid "Could not save allowed senders: {}"
+msgstr "Не удалось сохранить разрешённых отправителей: {}"
 
 #: ui/app.slint
 msgid "Moved one message to the other account."
@@ -3901,10 +3955,8 @@ msgid "Finding your organization's sign-in page…"
 msgstr "Поиск страницы входа вашей организации…"
 
 #: ui/app.slint
-#, fuzzy
-#| msgid "Signing in to Exchange…"
 msgid "Signing in as {}…"
-msgstr "Вход в Exchange…"
+msgstr "Вход как {}…"
 
 #: ui/app.slint
 msgid ""
@@ -4567,109 +4619,83 @@ msgstr[2] "Ещё {n} можно проверить только после за
 
 #: ui/app.slint
 msgid "Undo takes it back."
-msgstr "Отмена вернёт его."
+msgstr "Это можно отменить."
 
 #: ui/app.slint
 msgid "Run rule"
 msgstr "Применить правило"
 
 #: ui/app.slint
-#, fuzzy
-#| msgid "Archive selected message"
 msgid "Archive selected mail?"
-msgstr "Архивировать выбранное письмо"
+msgstr "Архивировать выбранные письма?"
 
 #: ui/app.slint
-#, fuzzy
-#| msgid "Move to Trash?"
 msgid "Move selected mail to Trash?"
-msgstr "Переместить в корзину?"
+msgstr "Переместить выбранные письма в Корзину?"
 
 #: ui/app.slint
-#, fuzzy
-#| msgid "Delete email template?"
 msgid "Move selected mail to Spam?"
-msgstr "Удалить шаблон письма?"
+msgstr "Переместить выбранные письма в спам?"
 
 #: ui/app.slint
-#, fuzzy
-#| msgid "Permanently delete the selected conversations from Trash?"
 msgid "Permanently delete selected mail?"
-msgstr "Безвозвратно удалить выбранные переписки из корзины?"
+msgstr "Безвозвратно удалить выбранные письма?"
 
 #: ui/app.slint
-#, fuzzy
-#| msgid "Mark all as read?"
 msgid "Mark selected mail as read?"
-msgstr "Пометить все как прочитанные?"
+msgstr "Пометить выбранные письма как прочитанные?"
 
 #: ui/app.slint
-#, fuzzy
-#| msgid "Mark all as read?"
 msgid "Mark selected mail as unread?"
-msgstr "Пометить все как прочитанные?"
+msgstr "Пометить выбранные письма как непрочитанные?"
 
 #: ui/app.slint
-#, fuzzy
-#| msgid "Delete mail"
 msgid "Star selected mail?"
-msgstr "Удалить почту"
+msgstr "Пометить выбранные письма звёздочкой?"
 
 #: ui/app.slint
-#, fuzzy
-#| msgid "Remove from calendar"
 msgid "Remove stars from selected mail?"
-msgstr "Удалить из календаря"
+msgstr "Убрать звёздочки с выбранных писем?"
 
 #: ui/app.slint
-#, fuzzy
-#| msgid "Copy selected text"
 msgid "Copy selected mail to {}?"
-msgstr "Копировать выделенный текст"
+msgstr "Копировать выбранные письма в папку «{}»?"
 
 #: ui/app.slint
 msgid "Add the label {} to selected mail?"
-msgstr ""
+msgstr "Добавить метку {} к выбранным письмам?"
 
 #: ui/app.slint
 msgid "Move selected mail to {}?"
-msgstr ""
+msgstr "Переместить выбранные письма в папку «{}»?"
 
 #: ui/app.slint
-#, fuzzy
-#| msgid "No conversations in this folder"
 msgid "This affects one conversation in this list."
 msgid_plural "This affects {} conversations in this list."
-msgstr[0] "В этой папке нет переписок"
-msgstr[1] "В этой папке нет переписок"
-msgstr[2] "В этой папке нет переписок"
+msgstr[0] "Это затронет {} переписку в этом списке."
+msgstr[1] "Это затронет {} переписки в этом списке."
+msgstr[2] "Это затронет {} переписок в этом списке."
 
 #: ui/app.slint
-#, fuzzy
-#| msgid "This message is in {}."
 msgid "This affects one message in this list."
 msgid_plural "This affects {} messages in this list."
-msgstr[0] "Это сообщение на языке {}."
-msgstr[1] "Это сообщение на языке {}."
-msgstr[2] "Это сообщение на языке {}."
+msgstr[0] "Это затронет {} письмо в этом списке."
+msgstr[1] "Это затронет {} письма в этом списке."
+msgstr[2] "Это затронет {} писем в этом списке."
 
 #: ui/app.slint
-#, fuzzy
-#| msgid "Could not open the conversation's window: {}"
 msgid "This affects one conversation in {1}."
 msgid_plural "This affects {0} conversations in {1}."
-msgstr[0] "Не удалось открыть окно переписки: {}"
-msgstr[1] "Не удалось открыть окно переписки: {}"
-msgstr[2] "Не удалось открыть окно переписки: {}"
+msgstr[0] "Это затронет {0} переписку в списке «{1}»."
+msgstr[1] "Это затронет {0} переписки в списке «{1}»."
+msgstr[2] "Это затронет {0} переписок в списке «{1}»."
 
 #: ui/app.slint
-#, fuzzy
-#| msgid "This message is in {}."
 msgid "This affects one message in {1}."
 msgid_plural "This affects {0} messages in {1}."
-msgstr[0] "Это сообщение на языке {}."
-msgstr[1] "Это сообщение на языке {}."
-msgstr[2] "Это сообщение на языке {}."
+msgstr[0] "Это затронет {0} письмо в списке «{1}»."
+msgstr[1] "Это затронет {0} письма в списке «{1}»."
+msgstr[2] "Это затронет {0} писем в списке «{1}»."
 
 #: ui/app.slint ui/components/rule-editor.slint
 #: ui/dialogs/unsubscribe-dialog.slint ui/shortcuts.slint
@@ -4688,16 +4714,12 @@ msgid "Mark as unread"
 msgstr "Отметить как непрочитанное"
 
 #: ui/app.slint
-#, fuzzy
-#| msgid "Starred"
 msgid "Star"
-msgstr "Со звёздочкой"
+msgstr "Поставить звёздочку"
 
 #: ui/app.slint
-#, fuzzy
-#| msgid "Remove star"
 msgid "Remove stars"
-msgstr "Убрать звёздочку"
+msgstr "Убрать звёздочки"
 
 #: ui/app.slint ui/components/agent-access-page.slint
 #: ui/components/email-composer.slint ui/components/selectable-text.slint
@@ -4711,11 +4733,8 @@ msgid "Add label"
 msgstr "Добавить метку"
 
 #: ui/app.slint
-#, fuzzy
-#| msgctxt "a change to stored files, in the list of transfers"
-#| msgid "Move"
 msgid "Move"
-msgstr "Перемещение"
+msgstr "Переместить"
 
 #: ui/app.slint
 msgid "Replace changes made elsewhere?"
@@ -4980,8 +4999,9 @@ msgstr "Выберите цвет, которым отображается «{}�
 #: ui/dialogs/saved-search-dialog.slint ui/dialogs/settings-dialog.slint
 #: ui/dialogs/shortcut-editor.slint ui/dialogs/store-damage-dialog.slint
 #: ui/dialogs/unsubscribe-dialog.slint ui/link-services.slint ui/network.slint
-#: ui/shared-mailboxes.slint ui/views/contacts-view.slint
-#: ui/views/files-view.slint ui/views/mail-reading-pane.slint
+#: ui/older-encryption.slint ui/remote-images.slint ui/shared-mailboxes.slint
+#: ui/views/contacts-view.slint ui/views/files-view.slint
+#: ui/views/mail-reading-pane.slint
 msgid "Cancel"
 msgstr "Отмена"
 
@@ -5062,27 +5082,39 @@ msgid "Certification path"
 msgstr "Путь сертификации"
 
 #: ui/certificate-trust.slint
-msgid "{}, a root this device trusts"
-msgstr "{}, корневой сертификат, которому доверяет это устройство"
-
-#: ui/certificate-trust.slint
 msgid "{0}, issued by {1}"
 msgstr "{0}, выдан {1}"
 
+#. A path's root, from the list of roots built into the app.
+#: ui/certificate-trust.slint
+msgid "{}, a root built into the app"
+msgstr "{}, корневой сертификат, встроенный в приложение"
+
+#. A path's root that the user imported in the account's settings.
+#: ui/certificate-trust.slint
+msgid "{}, a certificate imported for this account"
+msgstr "{}, сертификат, импортированный для этого аккаунта"
+
+#. Below the server's certificate when no path above it was found.
+#: ui/certificate-trust.slint
+msgid "The rest of the path couldn't be shown."
+msgstr "Остальную часть цепочки показать не удалось."
+
+#. {} is the account's other server, as "SMTP smtp.example.com:465".
 #: ui/certificate-trust.slint
 msgid ""
-"The system completed the rest of the path, up to a root this device trusts."
+"Trusting it also covers {}, if that server presents this same certificate."
 msgstr ""
-"Остальную часть пути достроила система — до корневого сертификата, которому "
-"доверяет это устройство."
-
-#: ui/certificate-trust.slint
-msgid "Trust this certificate"
-msgstr "Доверять сертификату"
+"Доверие к нему также распространяется на {}, если тот сервер предъявляет "
+"этот же сертификат."
 
 #: ui/certificate-trust.slint
 msgid "Don't trust"
 msgstr "Не доверять"
+
+#: ui/certificate-trust.slint
+msgid "Trust this certificate"
+msgstr "Доверять сертификату"
 
 #: ui/certificate-trust.slint
 msgid "Trusted certificates for other names"
@@ -5347,8 +5379,9 @@ msgstr ""
 "принял ли он последнее сообщение."
 
 #: ui/components/account-mail-preferences.slint
-#: ui/dialogs/settings-dialog.slint ui/shared-mailboxes.slint
-#: ui/views/contacts-view.slint ui/views/onboarding-view.slint
+#: ui/dialogs/settings-dialog.slint ui/remote-images.slint
+#: ui/shared-mailboxes.slint ui/views/contacts-view.slint
+#: ui/views/onboarding-view.slint
 msgid "Email address"
 msgstr "Адрес электронной почты"
 
@@ -5767,13 +5800,23 @@ msgstr "Проверить сейчас"
 
 #: ui/components/agent-access-page.slint
 msgid ""
+"Let AI apps on this device, such as an assistant or a local model, read your "
+"mail through the Model Context Protocol (MCP). Flectar Mail runs no AI "
+"itself."
+msgstr ""
+"Позвольте ИИ-приложениям на этом устройстве, например ассистенту или "
+"локальной модели, читать вашу почту через Model Context Protocol (MCP). Сам "
+"Flectar Mail не запускает ИИ."
+
+#: ui/components/agent-access-page.slint
+msgid ""
 "Let AI apps on this computer, such as a desktop assistant or a local model, "
 "read your mail through the Model Context Protocol (MCP). Flectar Mail runs "
 "no AI itself."
 msgstr ""
 "Позвольте ИИ-приложениям на этом компьютере, например настольному ассистенту "
 "или локальной модели, читать вашу почту через Model Context Protocol (MCP). "
-"Сам Flectar Mail не использует ИИ."
+"Сам Flectar Mail не запускает ИИ."
 
 #: ui/components/agent-access-page.slint
 msgid "Let AI agents read your mail"
@@ -5904,6 +5947,33 @@ msgstr "Приложение"
 #: ui/components/agent-access-page.slint
 msgid "The app that runs your agent."
 msgstr "Приложение, в котором работает ваш агент."
+
+#: ui/components/agent-access-page.slint
+msgid "MCP app (Streamable HTTP)"
+msgstr "Приложение MCP (Streamable HTTP)"
+
+#: ui/components/agent-access-page.slint
+msgid ""
+"Use this address in an MCP app on this device that supports Streamable HTTP. "
+"Keep Flectar Mail open while an agent works. The address changes each time "
+"Flectar Mail starts or AI agents are turned on, and only apps on this device "
+"can use it."
+msgstr ""
+"Укажите этот адрес в приложении MCP с поддержкой Streamable HTTP на этом "
+"устройстве. Не закрывайте Flectar Mail, пока работает агент. Адрес меняется "
+"при каждом запуске Flectar Mail и при каждом включении ИИ-агентов, и "
+"использовать его могут только приложения на этом устройстве."
+
+#: ui/components/agent-access-page.slint
+msgid ""
+"The local MCP server couldn't start. Turn AI agents off and on to try again."
+msgstr ""
+"Не удалось запустить локальный сервер MCP. Выключите и снова включите ИИ-"
+"агентов, чтобы повторить попытку."
+
+#: ui/components/agent-access-page.slint
+msgid "Address for MCP apps"
+msgstr "Адрес для приложений MCP"
 
 #: ui/components/agent-access-page.slint
 msgid "Setup for the chosen app"
@@ -8108,6 +8178,7 @@ msgid "Open draft"
 msgstr "Открыть черновик"
 
 #: ui/components/notice-toast.slint ui/dialogs/settings-dialog.slint
+#: ui/remote-images.slint
 msgid "Allow"
 msgstr "Разрешить"
 
@@ -9091,11 +9162,11 @@ msgstr "По умолчанию"
 
 #: ui/components/theme-editor.slint ui/views/mail-reading-pane.slint
 msgid "Teal"
-msgstr "Бирюзовая"
+msgstr "Бирюзовый"
 
 #: ui/components/theme-editor.slint
 msgid "Custom"
-msgstr "Своя"
+msgstr "Своя палитра"
 
 #: ui/components/theme-editor.slint
 msgid "Custom palette"
@@ -11623,8 +11694,8 @@ msgid ""
 "Your mail stays with your mail provider. Flectar Mail Sync carries your "
 "setup and sign-ins, and a scheduled message until it goes out."
 msgstr ""
-"Ваша почта остаётся у почтового провайдера. Flectar Mail Sync передаёт вашу "
-"настройку, данные для входа и запланированное сообщение до его отправки."
+"Почта — у провайдера. В Flectar Mail Sync — настройки, данные входа и "
+"запланированные письма до отправки."
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Set up"
@@ -11794,7 +11865,7 @@ msgstr "3 месяца"
 
 #: ui/dialogs/settings-dialog.slint
 msgid "6 months · Recommended"
-msgstr "6 месяцев · Рекомендуется"
+msgstr "6 мес. · Рекомендуется"
 
 #: ui/dialogs/settings-dialog.slint
 msgid "1 year"
@@ -11945,16 +12016,12 @@ msgstr ""
 "когда телефон неактивен."
 
 #: ui/dialogs/settings-dialog.slint
-#, fuzzy
-#| msgid ""
-#| "iOS decides how often Flectar Mail checks for new mail in the background, "
-#| "so notifications can arrive late."
 msgid ""
 "The system decides how often Flectar Mail checks for new mail in the "
 "background, depending on how much you use it."
 msgstr ""
-"iOS сама решает, как часто Flectar Mail проверяет новую почту в фоне, "
-"поэтому уведомления могут приходить с опозданием."
+"Система сама решает, как часто Flectar Mail проверяет новую почту в фоне, в "
+"зависимости от того, как часто вы им пользуетесь."
 
 #: ui/dialogs/settings-dialog.slint
 msgid ""
@@ -12105,6 +12172,14 @@ msgid "Remote images"
 msgstr "Внешние изображения"
 
 #: ui/dialogs/settings-dialog.slint
+msgid "Load images from all senders"
+msgstr "Загружать изображения от всех отправителей"
+
+#: ui/dialogs/settings-dialog.slint
+msgid "allowed senders domains exceptions tracking pixels"
+msgstr "разрешённые отправители домены исключения отслеживающие пиксели"
+
+#: ui/dialogs/settings-dialog.slint
 msgid "Links"
 msgstr "Ссылки"
 
@@ -12237,18 +12312,18 @@ msgstr "Папка для загрузок"
 msgid ""
 "general theme appearance palette app icon dock taskbar launcher language "
 "time clock 12-hour 24-hour workspace layout window frameless title bar "
-"renderer privacy remote images sync group messages date inbox tray "
-"background startup sign in login download location folder attachments save "
-"tabs conversations threads reduce motion animation accessibility text size "
-"font"
+"renderer privacy remote images allowed senders domains exceptions sync group "
+"messages date inbox tray background startup sign in login download location "
+"folder attachments save tabs conversations threads reduce motion animation "
+"accessibility text size font"
 msgstr ""
-"общие тема оформление палитра значок приложения панель задач меню приложений "
-"язык время часы 12-часовой 24-часовой рабочая область расположение окно без "
-"рамки заголовок отрисовка конфиденциальность внешние изображения "
-"синхронизация группировка письма дата входящие трей фоновый режим автозапуск "
-"вход в систему загрузка скачивание расположение папка вложения сохранение "
-"вкладки переписки цепочки уменьшение анимации специальные возможности размер "
-"текста шрифт"
+"общие тема оформление палитра значок приложения Dock панель задач лаунчер "
+"язык время часы 12-часовой 24-часовой рабочая область макет окно без рамки "
+"строка заголовка рендерер конфиденциальность внешние изображения разрешённые "
+"отправители домены исключения синхронизация группировка сообщений дата "
+"Входящие трей фон автозапуск вход вход в систему загрузка скачивание "
+"расположение папка вложения сохранение вкладки переписки цепочки уменьшение "
+"движения анимация доступность размер текста шрифт"
 
 #: ui/dialogs/settings-dialog.slint
 msgid ""
@@ -12634,14 +12709,20 @@ msgstr ""
 #: ui/dialogs/settings-dialog.slint
 msgid ""
 "When a sender asks to be notified that you read their message. Always send "
-"still asks when a request looks unusual."
+"still asks when a request looks unusual or the sender can't be confirmed."
 msgstr ""
-"Когда отправитель просит уведомить о прочтении его сообщения. Даже при "
-"варианте «Всегда отправлять» запрос показывается, если он выглядит необычно."
+"Когда отправитель просит уведомить его о прочтении письма. При варианте «"
+"Всегда отправлять» приложение всё равно спросит, если запрос выглядит "
+"необычно или отправителя не удаётся подтвердить."
 
 #: ui/dialogs/settings-dialog.slint
-msgid "People you know are those you've emailed or saved as contacts."
-msgstr "Знакомые — те, кому вы писали или кого сохранили как контакты."
+msgid ""
+"People you know are those you've emailed or saved as contacts, if Flectar "
+"Mail can confirm the sender. That isn't possible in every account."
+msgstr ""
+"Знакомые — это те, кому вы писали или кого сохранили в контактах, если "
+"Flectar Mail может подтвердить отправителя. Это возможно не во всех "
+"аккаунтах."
 
 #: ui/dialogs/settings-dialog.slint
 msgid "From everyone"
@@ -12656,17 +12737,17 @@ msgid "Only when I answer"
 msgstr "Только когда я отвечаю"
 
 #: ui/dialogs/settings-dialog.slint
-msgid "Load sender favicons and images embedded in message bodies."
-msgstr "Загружать значки отправителей и изображения из тел сообщений."
-
-#: ui/dialogs/settings-dialog.slint
 msgid "Unavailable in this minimal build."
 msgstr "Недоступно в этой минимальной сборке."
 
 #: ui/dialogs/settings-dialog.slint
-msgid "Off by default to block tracking pixels and minimize memory use."
+msgid ""
+"Includes sender icons and tracking pixels. When off, images load "
+"automatically only in mail from your allowed senders."
 msgstr ""
-"Отключено по умолчанию для блокировки следящих пикселей и экономии памяти."
+"Включает значки отправителей и отслеживающие пиксели. Если выключено, "
+"изображения автоматически загружаются только в письмах от разрешённых "
+"отправителей."
 
 #. "utm_source" is part of web addresses; it stays as it is.
 #: ui/dialogs/settings-dialog.slint
@@ -12941,8 +13022,8 @@ msgid ""
 "Saving an attachment asks where to put it, starting in the folder your "
 "system suggests."
 msgstr ""
-"При сохранении вложения приложение спрашивает, куда его поместить, и "
-"открывает папку, предложенную системой."
+"Приложение спросит, куда сохранить вложение, и откроет папку, предложенную "
+"системой."
 
 #: ui/dialogs/settings-dialog.slint
 msgid ""
@@ -13501,7 +13582,7 @@ msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Provider default"
-msgstr "По умолчанию для провайдера"
+msgstr "Зависит от провайдера"
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Server saves a copy"
@@ -13792,17 +13873,14 @@ msgid_plural ""
 "Import accounts and mail from Thunderbird, K-9 Mail, mail files, or a "
 "backup, or export {n} connected accounts and your preferences."
 msgstr[0] ""
-"Импортируйте учётные записи и почту из Thunderbird, K-9 Mail, файлов почты "
-"или резервной копии либо экспортируйте {n} подключённую учётную запись и "
-"настройки."
+"Импорт учётных записей и почты из Thunderbird, K-9 Mail, файлов почты или "
+"резервной копии, экспорт {n} учётной записи и настроек."
 msgstr[1] ""
-"Импортируйте учётные записи и почту из Thunderbird, K-9 Mail, файлов почты "
-"или резервной копии либо экспортируйте {n} подключённые учётные записи и "
-"настройки."
+"Импорт учётных записей и почты из Thunderbird, K-9 Mail, файлов почты или "
+"резервной копии, экспорт {n} учётных записей и настроек."
 msgstr[2] ""
-"Импортируйте учётные записи и почту из Thunderbird, K-9 Mail, файлов почты "
-"или резервной копии либо экспортируйте {n} подключённых учётных записей и "
-"настройки."
+"Импорт учётных записей и почты из Thunderbird, K-9 Mail, файлов почты или "
+"резервной копии, экспорт {n} учётных записей и настроек."
 
 #: ui/dialogs/settings-dialog.slint
 msgid ""
@@ -14240,10 +14318,8 @@ msgstr ""
 "Bridge, и соответствующие им настройки шифрования."
 
 #: ui/dialogs/settings-dialog.slint ui/views/onboarding-view.slint
-#, fuzzy
-#| msgid "Sign in"
 msgid "Sign in as {}"
-msgstr "Войти"
+msgstr "Войти как {}"
 
 #: ui/dialogs/settings-dialog.slint ui/views/onboarding-view.slint
 msgid "Sign in through your organization"
@@ -14526,6 +14602,20 @@ msgstr ""
 "На нём может сохраняться вход в {}. Если оно потеряно или не ваше, смените "
 "эти пароли и отзовите доступ Flectar Mail в настройках безопасности каждой "
 "учётной записи."
+
+#: ui/dialogs/settings-dialog.slint
+msgid "Remove all allowed senders?"
+msgstr "Удалить всех разрешённых отправителей?"
+
+#: ui/dialogs/settings-dialog.slint
+msgid "Images in their mail are blocked again on every device you sync."
+msgstr ""
+"Изображения в их письмах снова блокируются на всех синхронизируемых "
+"устройствах."
+
+#: ui/dialogs/settings-dialog.slint
+msgid "Remove all"
+msgstr "Удалить всех"
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Reset all shortcuts?"
@@ -15992,6 +16082,49 @@ msgstr "Это подключение лимитное, поэтому загр�
 msgid "This connection is metered."
 msgstr "Это подключение лимитное."
 
+#: ui/older-encryption.slint
+msgid "{} offers only older encryption"
+msgstr "{} предлагает только устаревшее шифрование"
+
+#: ui/older-encryption.slint
+msgid ""
+"This server doesn't support the encryption Flectar Mail normally requires. "
+"It offers an older kind, DHE key exchange, which current standards no longer "
+"allow because a client usually can't check its parameters. Flectar Mail has "
+"checked this server's parameters in advance. Your mail and password stay "
+"encrypted, also against someone who later obtains the server's private key, "
+"but the connection lacks some protections of current encryption. Allow it "
+"only for this server. Flectar Mail switches back to current encryption by "
+"itself once the server supports it."
+msgstr ""
+"Этот сервер не поддерживает шифрование, которое Flectar Mail обычно требует. "
+"Он предлагает устаревший тип — обмен ключами DHE, который современные "
+"стандарты больше не допускают, поскольку клиент обычно не может проверить "
+"его параметры. Flectar Mail заранее проверил параметры этого сервера. Ваша "
+"почта и пароль остаются защищёнными шифрованием, в том числе от того, кто "
+"позже получит закрытый ключ сервера, но соединению не хватает некоторых "
+"средств защиты современного шифрования. Разрешите это только для этого "
+"сервера. Flectar Mail сам вернётся к современному шифрованию, как только "
+"сервер его поддержит."
+
+#: ui/older-encryption.slint
+msgid "Allow for this server"
+msgstr "Разрешить для этого сервера"
+
+#: ui/older-encryption.slint
+msgid "Servers allowed older encryption"
+msgstr "Серверы с разрешённым устаревшим шифрованием"
+
+#: ui/older-encryption.slint
+msgid ""
+"These servers support only older encryption (DHE key exchange), which you "
+"allowed for them. Connections stay encrypted, without some protections of "
+"current encryption."
+msgstr ""
+"Эти серверы поддерживают только устаревшее шифрование (обмен ключами DHE), "
+"которое вы для них разрешили. Соединения остаются зашифрованными, но без "
+"некоторых защит современного шифрования."
+
 #: ui/read-receipts.slint
 msgid "{} asked to be notified when you read this message."
 msgstr "{} попросил(а) уведомить о прочтении этого сообщения."
@@ -16023,6 +16156,126 @@ msgstr[0] "Показать ещё {n} уведомление"
 msgstr[1] "Показать ещё {n} уведомления"
 msgstr[2] "Показать ещё {n} уведомлений"
 
+#: ui/remote-images.slint
+msgid "Always load images?"
+msgstr "Всегда загружать изображения?"
+
+#: ui/remote-images.slint
+msgid "Allow images from this address across all your accounts."
+msgstr "Разрешить изображения с этого адреса во всех ваших аккаунтах."
+
+#: ui/remote-images.slint
+msgid ""
+"Allow just this address or everyone at {} across all your accounts. "
+"Subdomains stay blocked."
+msgstr ""
+"Разрешить только этот адрес или всех в домене {} во всех ваших аккаунтах. "
+"Поддомены останутся заблокированными."
+
+#: ui/remote-images.slint
+msgid "Loading images can tell senders when you read their mail."
+msgstr ""
+"Загрузка изображений может сообщить отправителям, когда вы прочитали их "
+"письмо."
+
+#: ui/remote-images.slint
+msgid ""
+"Loading images can tell senders when you read their mail. Anyone can have an "
+"address at a shared domain."
+msgstr ""
+"Загрузка изображений может сообщить отправителям, когда вы прочитали их "
+"письмо. На общем домене адрес может иметь кто угодно."
+
+#: ui/remote-images.slint
+msgid "Only this address"
+msgstr "Только этот адрес"
+
+#: ui/remote-images.slint
+msgid "Everyone at this domain"
+msgstr "Все в этом домене"
+
+#: ui/remote-images.slint
+msgid "Senders and domains to add"
+msgstr "Отправители и домены для добавления"
+
+#: ui/remote-images.slint
+msgid "Exact domain"
+msgstr "Точный домен"
+
+#: ui/remote-images.slint
+msgid "Also allowed by domain"
+msgstr "Также разрешено по домену"
+
+#: ui/remote-images.slint
+msgid "Allowed senders ({})"
+msgstr "Разрешённые отправители ({})"
+
+#: ui/remote-images.slint
+msgid "Add this to your allowed senders?"
+msgid_plural "Add these {n} to your allowed senders?"
+msgstr[0] "Добавить {n} запись в список разрешённых отправителей?"
+msgstr[1] "Добавить {n} записи в список разрешённых отправителей?"
+msgstr[2] "Добавить {n} записей в список разрешённых отправителей?"
+
+#: ui/remote-images.slint
+msgid ""
+"Allowed senders apply across all your accounts, and a domain allows every "
+"address there."
+msgstr ""
+"Разрешённые отправители действуют во всех ваших аккаунтах, а домен разрешает "
+"все адреса в нём."
+
+#: ui/remote-images.slint ui/shared-mailboxes.slint
+msgid "Add"
+msgstr "Добавить"
+
+#: ui/remote-images.slint
+msgid ""
+"Allowed senders take effect when you turn off loading images from all "
+"senders."
+msgstr ""
+"Разрешённые отправители действуют, когда вы отключаете загрузку изображений "
+"от всех отправителей."
+
+#: ui/remote-images.slint
+msgid ""
+"Images load only when Flectar Mail can confirm who sent the message, which "
+"isn’t possible in every account. Mail in Spam and from blocked senders stays "
+"blocked."
+msgstr ""
+"Изображения загружаются, только когда Flectar Mail может подтвердить, кто "
+"отправил сообщение, что возможно не во всех аккаунтах. Письма в спаме и от "
+"заблокированных отправителей остаются заблокированными."
+
+#: ui/remote-images.slint
+msgid ""
+"No allowed senders yet. Messages offer “Always load…” when Flectar Mail can "
+"confirm their sender, which isn’t possible in every account."
+msgstr ""
+"Разрешённых отправителей пока нет. В письмах появляется «Всегда загружать…», "
+"когда Flectar Mail может подтвердить отправителя, что возможно не во всех "
+"аккаунтах."
+
+#: ui/remote-images.slint
+msgid "Search senders"
+msgstr "Поиск отправителей"
+
+#: ui/remote-images.slint
+msgid "No matching senders or domains."
+msgstr "Подходящих отправителей или доменов нет."
+
+#: ui/remote-images.slint
+msgid "Import…"
+msgstr "Импортировать…"
+
+#: ui/remote-images.slint
+msgid "Export…"
+msgstr "Экспорт…"
+
+#: ui/remote-images.slint
+msgid "Remove all…"
+msgstr "Удалить всех…"
+
 #: ui/shared-mailboxes.slint
 msgid ""
 "Open a mailbox your organization shares with you, such as a team's address. "
@@ -16052,10 +16305,6 @@ msgstr ""
 #: ui/shared-mailboxes.slint
 msgid "Adding…"
 msgstr "Добавление…"
-
-#: ui/shared-mailboxes.slint
-msgid "Add"
-msgstr "Добавить"
 
 #: ui/shortcuts.slint
 msgid "Compose a new message"
@@ -17121,13 +17370,11 @@ msgid "Synchronizing mail"
 msgstr "Синхронизация почты"
 
 #: ui/views/mail-list-pane.slint
-#, fuzzy
-#| msgid "Copy selected text"
 msgid "{} selected"
 msgid_plural "{} selected"
-msgstr[0] "Копировать выделенный текст"
-msgstr[1] "Копировать выделенный текст"
-msgstr[2] "Копировать выделенный текст"
+msgstr[0] "Выбрано: {}"
+msgstr[1] "Выбрано: {}"
+msgstr[2] "Выбрано: {}"
 
 #: ui/views/mail-list-pane.slint
 msgid "Archive selected message"
@@ -17484,12 +17731,30 @@ msgid "Reload message"
 msgstr "Обновить письмо"
 
 #: ui/views/mail-reading-pane.slint
+msgid ""
+"This message couldn't be downloaded. Check the connection and try again."
+msgstr ""
+"Не удалось скачать это сообщение. Проверьте соединение и попробуйте снова."
+
+#: ui/views/mail-reading-pane.slint
+msgid "This message couldn't be downloaded."
+msgstr "Не удалось скачать это сообщение."
+
+#: ui/views/mail-reading-pane.slint
 msgid "Remote images were blocked to protect your privacy."
 msgstr "Внешние изображения заблокированы для защиты вашей конфиденциальности."
 
 #: ui/views/mail-reading-pane.slint
 msgid "Load images"
 msgstr "Загрузить изображения"
+
+#: ui/views/mail-reading-pane.slint
+msgid "Always load…"
+msgstr "Всегда загружать…"
+
+#: ui/views/mail-reading-pane.slint
+msgid "Always load images…"
+msgstr "Всегда загружать изображения…"
 
 #: ui/views/mail-reading-pane.slint
 msgid "Loading image…"
@@ -17740,6 +18005,23 @@ msgstr ""
 #: ui/window-chrome.slint
 msgid "Restore"
 msgstr "Восстановить"
+
+#~ msgid "Load sender favicons and images embedded in message bodies."
+#~ msgstr "Загружать значки отправителей и изображения из тел сообщений."
+
+#~ msgid "Off by default to block tracking pixels and minimize memory use."
+#~ msgstr ""
+#~ "Отключено по умолчанию для блокировки следящих пикселей и экономии памяти."
+
+#~ msgid "{}, a root this device trusts"
+#~ msgstr "{}, корневой сертификат, которому доверяет это устройство"
+
+#~ msgid ""
+#~ "The system completed the rest of the path, up to a root this device "
+#~ "trusts."
+#~ msgstr ""
+#~ "Остальную часть пути достроила система — до корневого сертификата, "
+#~ "которому доверяет это устройство."
 
 #~ msgid "Select all messages on this page"
 #~ msgstr "Выбрать все письма на этой странице"

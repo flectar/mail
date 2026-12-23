@@ -35,6 +35,14 @@ The locally patched `i-slint-core` 1.19.1 crate retains its upstream license
 texts in [`crates/i-slint-core/LICENSES`](crates/i-slint-core/LICENSES), and its
 local patches are documented in
 [`patches/slint-core/README.md`](patches/slint-core/README.md).
+The locally patched `i-slint-compiler` and `slint` 1.19.1 crates retain their
+upstream license texts in
+[`crates/i-slint-compiler/LICENSES`](crates/i-slint-compiler/LICENSES) and
+[`crates/slint/LICENSES`](crates/slint/LICENSES). The locally patched `vtable`
+0.5.1 crate, used under its `MIT` option, retains its license texts in
+[`crates/vtable/LICENSES`](crates/vtable/LICENSES). The patches of all three
+are documented in
+[`patches/slint-compiler/README.md`](patches/slint-compiler/README.md).
 
 ## Vello
 
@@ -53,8 +61,8 @@ Slint's winit backend opens and drives windows through the locally patched
 `winit` 0.30.13 crate, copyright © the winit contributors and used under the
 Apache-2.0 license, whose text it retains in
 [`crates/winit/LICENSE`](crates/winit/LICENSE). The upstream source is
-<https://github.com/rust-windowing/winit>. Its macOS accent menu fix, source
-checksum, and removal condition are documented in
+<https://github.com/rust-windowing/winit>. The source checksum, the patches, and
+their removal conditions are documented in
 [`patches/winit/README.md`](patches/winit/README.md).
 
 ## smithay-clipboard
@@ -151,6 +159,18 @@ notices and license texts; the Apache-2.0 license is also included in
 | percent-encoding | 2.3.2 | [servo/rust-url](https://github.com/servo/rust-url/) | Fragment and mailto decoding |
 | base64 | 0.22.1 | [marshallpierce/rust-base64](https://github.com/marshallpierce/rust-base64) | Export CSP hash encoding |
 | jpeg-decoder | 0.3.2 | [image-rs/jpeg-decoder](https://github.com/image-rs/jpeg-decoder) | Bounded native JPEG downsampling for email images |
+
+## OpenHarmony local agent dependencies
+
+On OpenHarmony, Flectar Mail serves the local AI agent endpoint over MCP's
+Streamable HTTP transport with the published `rmcp` 3.10.0 crate
+(Apache-2.0) and its dependencies (MIT, Apache-2.0 or dual MIT/Apache-2.0),
+including `async-trait`, `bytes`, `http`, `http-body-util`, `hyper`,
+`hyper-util`, `httpdate`, `rand`, `sse-stream`, `tokio-stream`, `tokio-util`
+and `tower`. The resolved versions are pinned in `Cargo.lock`,
+`platform/ohos/Cargo.lock`, `platform/android/Cargo.lock` and
+`packaging/flatpak/cargo-sources.json`. Their source distributions retain the
+authors' copyright notices and license texts.
 
 ## Spell checking
 
@@ -280,6 +300,12 @@ The bundled Noto Emoji font is distributed under the SIL Open Font License
 Renderer regression tests also use a subset of Noto Color Emoji under SIL OFL
 1.1. Its license and reproduction instructions are retained in
 [`resources/test-fonts`](resources/test-fonts).
+
+## Noto Sans SC
+
+The iPhone and iPad app includes the Noto Sans SC font, which is distributed
+under the SIL Open Font License 1.1. Its license, provenance, and checksum are
+retained in [`resources/fonts/noto-sans-sc`](resources/fonts/noto-sans-sc).
 
 ## Android instrumentation tests
 

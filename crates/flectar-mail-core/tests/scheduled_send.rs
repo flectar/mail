@@ -197,9 +197,8 @@ async fn a_scheduled_draft_stays_out_of_moves_until_its_send_is_cancelled() {
             kind,
             target,
             params: folder.map(|id| ActionParams {
-                wake_at: None,
                 target_folder_id: Some(id),
-                label_id: None,
+                ..Default::default()
             }),
         })
         .await

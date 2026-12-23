@@ -57,6 +57,7 @@ pub struct Context {
     pub core_keyboard_id: i32,
     state: Option<XkbState>,
     keymap: Option<XkbKeymap>,
+    compose_loaded: bool,
     compose_state1: Option<XkbComposeState>,
     compose_state2: Option<XkbComposeState>,
     _compose_table: Option<XkbComposeTable>,
@@ -71,28 +72,38 @@ impl Context {
         }
 
         let context = XkbContext::new()?;
-        let mut compose_table = XkbComposeTable::new(&context);
-        let mut compose_state1 = compose_table.as_ref().and_then(|table| table.new_state());
-        let mut compose_state2 = compose_table.as_ref().and_then(|table| table.new_state());
-
-        // Disable compose if anything compose related failed to initialize.
-        if compose_table.is_none() || compose_state1.is_none() || compose_state2.is_none() {
-            compose_state2 = None;
-            compose_state1 = None;
-            compose_table = None;
-        }
 
         Ok(Self {
             state: None,
             keymap: None,
-            compose_state1,
-            compose_state2,
+            compose_loaded: false,
+            compose_state1: None,
+            compose_state2: None,
             #[cfg(x11_platform)]
             core_keyboard_id: 0,
-            _compose_table: compose_table,
+            _compose_table: None,
             context,
             scratch_buffer: Vec::with_capacity(8),
         })
+    }
+
+    /// Loads the compose table for the first key. xkbcommon parses the locale's whole Compose
+    /// file for it.
+    fn load_compose(&mut self) {
+        if std::mem::replace(&mut self.compose_loaded, true) {
+            return;
+        }
+
+        let compose_table = XkbComposeTable::new(&self.context);
+        let compose_state1 = compose_table.as_ref().and_then(|table| table.new_state());
+        let compose_state2 = compose_table.as_ref().and_then(|table| table.new_state());
+
+        // Leave compose disabled if anything compose related failed to initialize.
+        if compose_state1.is_some() && compose_state2.is_some() {
+            self.compose_state1 = compose_state1;
+            self.compose_state2 = compose_state2;
+            self._compose_table = compose_table;
+        }
     }
 
     #[cfg(feature = "x11")]
@@ -152,6 +163,7 @@ impl Context {
 
     /// Key builder context with the user provided xkb state.
     pub fn key_context(&mut self) -> Option<KeyContext<'_>> {
+        self.load_compose();
         let state = self.state.as_mut()?;
         let keymap = self.keymap.as_mut()?;
         let compose_state1 = self.compose_state1.as_mut();
@@ -168,6 +180,7 @@ impl Context {
         &'a mut self,
         state: &'a mut XkbState,
     ) -> Option<KeyContext<'a>> {
+        self.load_compose();
         let keymap = self.keymap.as_mut()?;
         let compose_state1 = self.compose_state1.as_mut();
         let compose_state2 = self.compose_state2.as_mut();

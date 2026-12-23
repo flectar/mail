@@ -13,6 +13,9 @@
 //! window's icon. Its window also tells the taskbar what a new pin starts and
 //! shows (relaunch properties), as Chrome's profile windows do; otherwise the
 //! pin would start the executable with its first icon.
+//!
+//! Notifications show the picture their app id is registered with
+//! (src/notifications/windows.rs), so that file takes the chosen icon too.
 
 use flectar_mail_core::models::AppIcon;
 
@@ -56,12 +59,19 @@ fn relaunch_icon(executable: &str, icon: AppIcon) -> String {
     format!("{executable},-{}", resource_id(icon))
 }
 
+/// The picture of `icon` for notifications.
+pub(crate) fn notification_picture(icon: AppIcon) -> &'static [u8] {
+    super::png_512(icon).unwrap_or(include_bytes!(
+        "../../resources/app-icon/flectar-mail-window.png"
+    ))
+}
+
 #[cfg(target_os = "windows")]
 pub(super) use system::{describe_window, forget_window, offered, show};
 
 #[cfg(target_os = "windows")]
 mod system {
-    use super::{AppIcon, icon_index, relaunch_icon, shows_icon};
+    use super::{AppIcon, icon_index, notification_picture, relaunch_icon, shows_icon};
     use crate::notifications::Unpackaged;
     use crate::platform::windows_install::same_file;
     use std::path::{Path, PathBuf};
@@ -105,9 +115,9 @@ mod system {
         copy().is_some()
     }
 
-    /// Name `icon` in this copy's shortcuts. It happens off the UI thread,
-    /// since shortcuts are files and Explorer answers in its own time, and
-    /// only the latest choice is applied.
+    /// Show `icon` on this copy's notifications and name it in its shortcuts.
+    /// It happens off the UI thread, since these are files and Explorer
+    /// answers in its own time, and only the latest choice is applied.
     pub(in crate::app_icon) fn show(icon: AppIcon) {
         static WORKER: OnceLock<Option<mpsc::Sender<AppIcon>>> = OnceLock::new();
         let worker = WORKER.get_or_init(|| {
@@ -126,6 +136,12 @@ mod system {
                     while let Ok(mut icon) = choices.recv() {
                         while let Ok(later) = choices.try_recv() {
                             icon = later;
+                        }
+                        let picture = notification_picture(icon);
+                        if let Err(error) =
+                            crate::notifications::write_picture(app_id, picture)
+                        {
+                            tracing::warn!(%error, "app icon: could not write the notification icon");
                         }
                         name_icon(app_id, icon);
                     }
@@ -415,6 +431,15 @@ mod tests {
                 "build.rs embeds {name} as resource {}",
                 resource_id(icon)
             );
+        }
+    }
+
+    #[test]
+    fn notifications_have_a_picture_of_every_icon() {
+        let pictures = ICONS.map(notification_picture);
+        for (index, picture) in pictures.iter().enumerate() {
+            assert!(picture.starts_with(b"\x89PNG"), "{:?}", ICONS[index]);
+            assert!(!pictures[..index].contains(picture), "{:?}", ICONS[index]);
         }
     }
 

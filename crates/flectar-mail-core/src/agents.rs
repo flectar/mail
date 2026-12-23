@@ -6,7 +6,7 @@
 use crate::Core;
 use crate::db::repo;
 use crate::db::repo::agent_activity::{NewAgentActivity, Undo};
-use crate::error::Result;
+use crate::error::{CoreError, Result};
 use crate::models::{
     ActionKind, ActionParams, ActionTarget, Address, AgentAccess, AgentActivity, FolderInfo,
     MailProtocol, MessageCursor, MessageDetail, MessagePage, MessageSearchCursor,
@@ -267,7 +267,8 @@ impl Core {
         undone
     }
 
-    /// Takes back queued actions, and puts labels back as they were.
+    /// Takes back queued actions, and puts labels back as they were, where
+    /// the mail's folders still allow it.
     async fn take_back(&self, undo: Undo) -> Result<bool> {
         let mut undone = !undo.action_ids.is_empty() && self.undo_actions(undo.action_ids).await?;
         let mut labels = BTreeMap::<(i64, bool), Vec<i64>>::new();
@@ -278,21 +279,25 @@ impl Core {
                 .push(change.message_id);
         }
         for ((label_id, added), message_ids) in labels {
-            self.perform_action(PerformActionArgs {
-                kind: if added {
-                    ActionKind::RemoveLabel
-                } else {
-                    ActionKind::AddLabel
-                },
-                target: ActionTarget::Messages(message_ids),
-                params: Some(ActionParams {
-                    wake_at: None,
-                    target_folder_id: None,
-                    label_id: Some(label_id),
-                }),
-            })
-            .await?;
-            undone = true;
+            let relabeled = self
+                .perform_action(PerformActionArgs {
+                    kind: if added {
+                        ActionKind::RemoveLabel
+                    } else {
+                        ActionKind::AddLabel
+                    },
+                    target: ActionTarget::Messages(message_ids),
+                    params: Some(ActionParams {
+                        label_id: Some(label_id),
+                        ..Default::default()
+                    }),
+                })
+                .await;
+            match relabeled {
+                Ok(_) => undone = true,
+                Err(CoreError::NotAllowed(_)) => {}
+                Err(error) => return Err(error),
+            }
         }
         Ok(undone)
     }
@@ -465,8 +470,7 @@ fn is_in_one_of(folders: &[std::path::PathBuf], path: &Path) -> bool {
 mod tests {
     use super::*;
     use crate::db::testutil;
-    use crate::error::CoreError;
-    use crate::models::AttachmentMeta;
+    use crate::models::{AttachmentMeta, MailRights};
 
     fn attachment(filename: &str, mime_type: &str) -> AttachmentMeta {
         AttachmentMeta {
@@ -495,6 +499,7 @@ mod tests {
             can_create_children: true,
             can_rename: true,
             can_delete: true,
+            mail_rights: MailRights::ALL,
         }
     }
 
@@ -1105,9 +1110,8 @@ mod tests {
             kind: ActionKind::AddLabel,
             target: ActionTarget::Messages(vec![message_id]),
             params: Some(ActionParams {
-                wake_at: None,
-                target_folder_id: None,
                 label_id: Some(7),
+                ..Default::default()
             }),
         })
         .await

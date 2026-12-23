@@ -20,6 +20,7 @@ use crate::jmap::client::ConnectedClient;
 use crate::models::{CalendarConnectionKind, MailProtocol, Provider, now_ms};
 use crate::net::proxy::Owner;
 use crate::oauth::tokens::TokenProvider;
+use crate::waiting::large_step;
 
 use super::http::{DavAuth, HttpTransport};
 use super::route::PendingPush;
@@ -461,7 +462,7 @@ pub fn spawn(
                 credentials: &credentials,
                 account_id,
             };
-            if let Err(e) = cycle.run(&mut lists_refreshed).await {
+            if let Err(e) = large_step(cycle.run(&mut lists_refreshed)).await {
                 tracing::warn!("calendar cycle for account {account_id} failed: {e}");
             }
             cycles.send_modify(|cycles| cycles.finished += 1);
@@ -893,7 +894,7 @@ impl Cycle<'_> {
                         }
                     }
                 }
-                Ok(())
+                gc_finished_actions(conn, now_ms() - repo::actions::KEEP_FINISHED_MS)
             })
             .await
     }
@@ -1555,6 +1556,34 @@ async fn settle(db: &Db, outcomes: Vec<(i64, i64, Outcome)>) -> Result<bool> {
         Ok(changed)
     })
     .await
+}
+
+/// Remove finished calendar actions older than `older_than_ms`.
+///
+/// Resolved `cal_occurrence` failures are dropped first so deleting the newer
+/// `done` row that supersedes them cannot make `caldav::list_connections` show
+/// the old error again. Unresolved failures stay visible until saved or
+/// removed.
+fn gc_finished_actions(conn: &rusqlite::Connection, older_than_ms: i64) -> Result<()> {
+    conn.execute(
+        "DELETE FROM pending_actions
+         WHERE kind = ?1 AND state = 'failed'
+           AND EXISTS (
+               SELECT 1 FROM pending_actions newer
+               WHERE newer.account_id = pending_actions.account_id
+                 AND newer.kind = pending_actions.kind
+                 AND newer.id > pending_actions.id
+                 AND newer.state = 'done'
+                 AND newer.finished_at < ?2
+                 AND json_extract(newer.payload, '$.eventId')
+                     = json_extract(pending_actions.payload, '$.eventId')
+                 AND json_extract(newer.payload, '$.occurrence')
+                     = json_extract(pending_actions.payload, '$.occurrence'))",
+        rusqlite::params![OCCURRENCE_KIND, older_than_ms],
+    )?;
+    // What is left goes after the next sync.
+    repo::actions::gc(conn, older_than_ms)?;
+    Ok(())
 }
 
 #[cfg(test)]
@@ -2805,5 +2834,135 @@ mod tests {
             error_text(&CoreError::CalDav("PROPFIND: HTTP 500".into())),
             "caldav error: PROPFIND: HTTP 500"
         );
+    }
+
+    #[tokio::test]
+    async fn gc_drops_old_finished_actions_without_reviving_resolved_failures() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Db::open_calendar(&dir.path().join("calendar.db")).unwrap();
+        let now = 30 * repo::actions::KEEP_FINISHED_MS;
+        let cutoff = now - repo::actions::KEEP_FINISHED_MS;
+        let old = cutoff - 1_000;
+        let recent = cutoff + 1_000;
+
+        let kept: Vec<i64> = db
+            .write(move |conn| {
+                let put = |kind: &str,
+                           payload: serde_json::Value,
+                           state: &str,
+                           finished: Option<i64>|
+                 -> Result<i64> {
+                    let id = repo::actions::enqueue(conn, 1, kind, None, None, &payload, None)?;
+                    conn.execute(
+                        "UPDATE pending_actions SET state = ?2, finished_at = ?3, last_error = ?4
+                         WHERE id = ?1",
+                        rusqlite::params![
+                            id,
+                            state,
+                            finished,
+                            (state == "failed").then_some("rejected"),
+                        ],
+                    )?;
+                    Ok(id)
+                };
+                let seed_event = |url: &str, uid: &str| -> Result<(i64, i64)> {
+                    let cfg = add_connection(conn, 1, CalendarConnectionKind::Generic);
+                    let cal =
+                        repo::caldav::upsert_calendar(conn, &cfg, url, Some(uid), None, false)?;
+                    let event_id = repo::calendar::insert_local(
+                        conn,
+                        1,
+                        Some(cal),
+                        uid,
+                        "Meeting",
+                        None,
+                        None,
+                        None,
+                        None,
+                        "me@example.test",
+                        &[],
+                        now,
+                        now + 3_600_000,
+                        false,
+                    )?;
+                    Ok((cfg.id, event_id))
+                };
+                let ev =
+                    |id: i64, occ: &str| serde_json::json!({ "eventId": id, "occurrence": occ });
+                let event = |id: i64| serde_json::json!({ "eventId": id });
+
+                let (c1, e1) = seed_event("https://dav.example.test/c1", "u1@example.test")?;
+                let (c2, e2) = seed_event("https://dav.example.test/c2", "u2@example.test")?;
+                let (c3, e3) = seed_event("https://dav.example.test/c3", "u3@example.test")?;
+
+                let _old_done = put("cal_put", event(e1), "done", Some(old))?;
+                let _old_cancelled = put("cal_put", event(e1), "cancelled", Some(old))?;
+                let unresolved = put(
+                    OCCURRENCE_KIND,
+                    ev(e1, "20261201T090000Z"),
+                    "failed",
+                    Some(old),
+                )?;
+                let _resolved_old = put(
+                    OCCURRENCE_KIND,
+                    ev(e2, "20261202T090000Z"),
+                    "failed",
+                    Some(old),
+                )?;
+                let _resolving_old_done = put(
+                    OCCURRENCE_KIND,
+                    ev(e2, "20261202T090000Z"),
+                    "done",
+                    Some(old),
+                )?;
+                let suppressed_by_recent = put(
+                    OCCURRENCE_KIND,
+                    ev(e3, "20261203T090000Z"),
+                    "failed",
+                    Some(old),
+                )?;
+                let suppressing_recent_done = put(
+                    OCCURRENCE_KIND,
+                    ev(e3, "20261203T090000Z"),
+                    "done",
+                    Some(recent),
+                )?;
+                let recent_done = put("cal_put", event(e1), "done", Some(recent))?;
+                let pending = put("cal_put", event(e1), "pending", None)?;
+                let inflight = put("cal_put", event(e1), "inflight", None)?;
+
+                gc_finished_actions(conn, cutoff)?;
+
+                let mut stmt = conn.prepare("SELECT id FROM pending_actions ORDER BY id")?;
+                let ids = stmt
+                    .query_map([], |row| row.get::<_, i64>(0))?
+                    .collect::<rusqlite::Result<Vec<_>>>()?;
+                assert_eq!(
+                    ids,
+                    [
+                        unresolved,
+                        suppressed_by_recent,
+                        suppressing_recent_done,
+                        recent_done,
+                        pending,
+                        inflight,
+                    ]
+                );
+
+                let error_of = |connection_id: i64| -> Option<String> {
+                    repo::caldav::list_connections(conn)
+                        .unwrap()
+                        .into_iter()
+                        .find(|connection| connection.id == connection_id)
+                        .and_then(|connection| connection.last_error)
+                };
+                assert_eq!(error_of(c1).as_deref(), Some("rejected"));
+                assert_eq!(error_of(c2), None);
+                assert_eq!(error_of(c3), None);
+                Ok(ids)
+            })
+            .await
+            .unwrap();
+        assert_eq!(kept.len(), 6);
     }
 }

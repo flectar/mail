@@ -281,7 +281,7 @@ pub(super) fn reconcile_removed_account(state: &mut InboxState, account_id: i64)
     {
         state.selected_id = None;
         state.preview_closed = true;
-        state.remote_images_override_id = None;
+        state.kept.open.reset_images();
     }
     state
         .messages
@@ -482,6 +482,7 @@ pub(super) fn apply_connected_accounts(
                 smtp_host: config.smtp_host.clone().into(),
                 smtp_port: config.smtp_port.to_string().into(),
                 receive_only: !config.sends_mail(),
+                read_only: account.read_only,
                 incoming_login: config.settings.connection.incoming_login.as_str().into(),
                 smtp_login: config.settings.connection.smtp_login.as_str().into(),
                 smtp_username: config

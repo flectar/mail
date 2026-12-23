@@ -5,6 +5,7 @@
 //! pull, merge and push, then saves the result and hands the app the
 //! changes it must take on, in one transaction.
 
+use super::collections::readable;
 use super::merge;
 use crate::error::{CoreError, Result};
 use flectar_mail_sync_client::{
@@ -442,13 +443,13 @@ pub(crate) fn track(
             continue;
         }
         // A newer version wrote this record with fields this one would drop:
-        // leave it alone until this device updates.
+        // leave it alone until this device updates. A higher schema this
+        // version reads may go down again, as an account's does when it
+        // sends from now on.
         if mirror
             .get(id)
             .and_then(|mirrored| mirrored.content.entry())
-            .is_some_and(|mirrored| {
-                mirrored.collection == entry.collection && mirrored.schema > entry.schema
-            })
+            .is_some_and(|mirrored| mirrored.collection == entry.collection && !readable(mirrored))
         {
             continue;
         }
@@ -707,10 +708,7 @@ impl Store for RunStore {
                         .as_ref()
                         .filter(|base| base.collection == remote.collection)
                         .map(|base| &base.body);
-                    let mut body = merge::merge(base_body, &local.body, &remote.body, remote_newer);
-                    if remote.collection == super::collections::SCHEDULED {
-                        super::scheduled::settle(base_body, &local.body, &remote.body, &mut body);
-                    }
+                    let body = merge::body(base_body, &local, remote, remote_newer);
                     if body == remote.body {
                         self.outbox.remove(&id);
                         self.take(id, base_entry, Some(remote.clone()));

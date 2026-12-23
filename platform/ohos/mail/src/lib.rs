@@ -206,10 +206,20 @@ mod observability {
     pub(super) fn install() {
         static INSTALL: Once = Once::new();
         INSTALL.call_once(|| {
+            use tracing_subscriber::{
+                filter::Targets, layer::SubscriberExt, util::SubscriberInitExt,
+            };
+            // rmcp logs three lines at INFO for every request an AI agent's
+            // app makes.
+            let levels = Targets::new()
+                .with_default(tracing::Level::INFO)
+                .with_target("rmcp", tracing::Level::WARN);
             let _ = tracing_subscriber::fmt()
                 .with_ansi(false)
                 .with_max_level(tracing::Level::INFO)
                 .with_writer(HilogWriter::default)
+                .finish()
+                .with(levels)
                 .try_init();
             // Panics in the cdylib would otherwise kill the process silently
             // (application stderr is not visible on device): route them to
@@ -358,6 +368,18 @@ unsafe fn register_module_functions(env: napi_env, exports: napi_value) {
             (
                 &b"appSetActive\0"[..],
                 bridge::app_set_active as ffi::napi_callback,
+            ),
+            (
+                &b"dragHover\0"[..],
+                bridge::drag_hover_napi as ffi::napi_callback,
+            ),
+            (
+                &b"filesDropped\0"[..],
+                bridge::files_dropped_napi as ffi::napi_callback,
+            ),
+            (
+                &b"dropFailed\0"[..],
+                bridge::drop_failed_napi as ffi::napi_callback,
             ),
         ] {
             let mut function: napi_value = core::ptr::null_mut();
@@ -563,6 +585,7 @@ fn run_mail() -> std::result::Result<(), Box<dyn std::error::Error + Send + Sync
     if let Some(name) = device::name() {
         flectar_mail::platform::configure_device_name(&name);
     }
+    flectar_mail::platform::configure_agents(device::serves_agents());
     // Mail content and the composer fall back to the same system faces as the
     // Slint UI the backend set up.
     flectar_mail::platform::configure_email_fonts(flectar_mail::platform::EmailFonts {

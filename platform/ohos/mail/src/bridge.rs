@@ -387,8 +387,14 @@ pub(super) async fn pick_open_many(limit: usize) -> Result<Vec<PickedFile>, Stri
     if json.is_empty() {
         return Ok(Vec::new());
     }
-    let values: Vec<serde_json::Value> = serde_json::from_str(&json)
-        .map_err(|error| format!("the file picker returned invalid metadata: {error}"))?;
+    staged_files(&json)
+        .map_err(|error| format!("the file picker returned invalid metadata: {error}"))
+}
+
+/// The files the page staged, serialized as `[{ "path": ..., "name": ... }]`,
+/// leaving out any without a path.
+fn staged_files(json: &str) -> Result<Vec<PickedFile>, serde_json::Error> {
+    let values: Vec<serde_json::Value> = serde_json::from_str(json)?;
     let mut files = Vec::with_capacity(values.len());
     for value in values {
         let path = value
@@ -651,6 +657,105 @@ fn replay_app_icon() {
         && let Err(error) = call_app_icon_closure(&icon)
     {
         tracing::warn!(%error, "mail: could not replay app icon");
+    }
+}
+
+/// `dragHover(hovering)` from the ArkTS page: a file drag entered or left
+/// the XComponent, to show or hide the drop hint in the shared UI.
+pub(super) unsafe extern "C" fn drag_hover_napi(
+    env: napi_env,
+    info: ffi::napi_callback_info,
+) -> napi_value {
+    // SAFETY: live `env`/`info` from the NAPI runtime; `argv` holds the one
+    // expected boolean argument.
+    unsafe {
+        let mut argc: usize = 1;
+        let mut argv: [napi_value; 1] = [core::ptr::null_mut()];
+        let rc = ffi::napi_get_cb_info(
+            env,
+            info,
+            &mut argc,
+            argv.as_mut_ptr(),
+            core::ptr::null_mut(),
+            core::ptr::null_mut(),
+        );
+        if rc == ffi::NAPI_OK && argc >= 1 {
+            let mut hovering = false;
+            if ffi::napi_get_value_bool(env, argv[0], &mut hovering) == ffi::NAPI_OK {
+                flectar_mail::drag_files_hovered(hovering);
+            }
+        }
+        undefined(env)
+    }
+}
+
+/// `filesDropped(filesJson)` from the ArkTS page: copies of the files another
+/// app dropped on the XComponent, staged and serialized as the picker's are.
+pub(super) unsafe extern "C" fn files_dropped_napi(
+    env: napi_env,
+    info: ffi::napi_callback_info,
+) -> napi_value {
+    // SAFETY: live `env`/`info` from the NAPI runtime; `argv` holds the JSON
+    // string argument.
+    unsafe {
+        let mut argc: usize = 1;
+        let mut argv: [napi_value; 1] = [core::ptr::null_mut()];
+        let rc = ffi::napi_get_cb_info(
+            env,
+            info,
+            &mut argc,
+            argv.as_mut_ptr(),
+            core::ptr::null_mut(),
+            core::ptr::null_mut(),
+        );
+        if rc == ffi::NAPI_OK
+            && argc >= 1
+            && let Some(json) = read_string(env, argv[0])
+            && !json.is_empty()
+        {
+            match staged_files(&json) {
+                Ok(files) if !files.is_empty() => flectar_mail::files_dropped(
+                    files
+                        .into_iter()
+                        .map(super::documents::OhosDocuments::imported)
+                        .collect(),
+                ),
+                Ok(_) => {}
+                Err(error) => slint_ohos_backend::ohos_error!(
+                    "mail: filesDropped: invalid file list: {error}"
+                ),
+            }
+        }
+        undefined(env)
+    }
+}
+
+/// `dropFailed(message)` from the ArkTS page: the files another app dropped
+/// couldn't be copied, and why.
+pub(super) unsafe extern "C" fn drop_failed_napi(
+    env: napi_env,
+    info: ffi::napi_callback_info,
+) -> napi_value {
+    // SAFETY: live `env`/`info` from the NAPI runtime; `argv` holds the one
+    // expected string argument.
+    unsafe {
+        let mut argc: usize = 1;
+        let mut argv: [napi_value; 1] = [core::ptr::null_mut()];
+        let rc = ffi::napi_get_cb_info(
+            env,
+            info,
+            &mut argc,
+            argv.as_mut_ptr(),
+            core::ptr::null_mut(),
+            core::ptr::null_mut(),
+        );
+        if rc == ffi::NAPI_OK
+            && argc >= 1
+            && let Some(message) = read_string(env, argv[0])
+        {
+            flectar_mail::files_drop_failed(message);
+        }
+        undefined(env)
     }
 }
 

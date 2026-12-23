@@ -387,6 +387,8 @@ mod tests {
             can_create_top_level_mailbox: true,
             server_keeps_mail_days: None,
             caught_up_at: None,
+            shared: false,
+            read_only: false,
         }
     }
 
@@ -644,6 +646,8 @@ mod tests {
             can_create_top_level_mailbox: true,
             server_keeps_mail_days: None,
             caught_up_at: None,
+            shared: false,
+            read_only: false,
         };
         let folder = |id, account_id, parent_id, name: &str, role: Option<&str>| FolderInfo {
             id,
@@ -658,6 +662,7 @@ mod tests {
             can_create_children: true,
             can_rename: true,
             can_delete: true,
+            mail_rights: Default::default(),
         };
         let label = |id, name: &str, owner: Option<i64>, is_auto| Label {
             id,

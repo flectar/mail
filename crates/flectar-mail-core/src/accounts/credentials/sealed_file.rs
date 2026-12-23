@@ -55,6 +55,11 @@ impl SealedFileCredentialStore {
         })
     }
 
+    /// Whether both stores derive their keys from the same secret.
+    pub(super) fn same_secret(&self, other: &Self) -> bool {
+        self.master == other.master
+    }
+
     fn key(&self, salt: &[u8]) -> Result<LessSafeKey> {
         let mut bytes = [0u8; 32];
         Salt::new(HKDF_SHA256, salt)
@@ -215,7 +220,9 @@ fn sealing_failed() -> CoreError {
 
 fn unreadable(path: &Path) -> CoreError {
     CoreError::CredentialStoreUnavailable(format!(
-        "{} can't be opened with the secret the desktop keyring holds for Flectar Mail",
+        "{} can't be opened with the secret your desktop keyring gave. Unlock your keyring and \
+         start Flectar Mail again. If that doesn't help, delete the file and sign in to your \
+         accounts again",
         path.display()
     ))
 }

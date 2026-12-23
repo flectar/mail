@@ -2,7 +2,7 @@
 
 use crate::{
     AccountPresentationSettings, AccountRow, AppTheme, AppWindow, InboxState, InvitationSettings,
-    MessageColors, PAGE_SIZE, SyncUi, ThemeDraft, Updates,
+    MessageColors, PAGE_SIZE, SwipeSettings, SyncUi, ThemeDraft, Updates,
     account_controller::apply_connected_account_rows,
     avatar_initials,
     calendar::{
@@ -22,7 +22,8 @@ use flectar_mail_core::{
     events::{CoreEvent, TransferReport},
     models::{
         Account, AccountConfig, CalendarConnection, CardDavConnection, JmapContacts, ListOrder,
-        MailGrouping, MessageCursor, Settings, ThreadCursor, normalized_workspace_list_pane_width,
+        MailGrouping, MailRights, MessageCursor, RowRights, Settings, ThreadCursor,
+        normalized_workspace_list_pane_width,
     },
 };
 use serde::{Deserialize, Serialize};
@@ -82,6 +83,8 @@ pub(crate) struct WarmStartMessage {
     pub(crate) sender_verification: String,
     #[serde(default)]
     pub(crate) account_uses_labels: bool,
+    #[serde(default)]
+    pub(crate) rights: RowRights,
     // Verification codes come from message bodies, which stay out of this
     // file, and file chips act on attachment ids that a stored body can
     // replace; the list shows both once the mail store answers.
@@ -113,6 +116,7 @@ impl From<&mail::MailMessage> for WarmStartMessage {
             labels: message.labels.clone(),
             sender_verification: message.sender_verification.clone(),
             account_uses_labels: message.account_uses_labels,
+            rights: message.rights,
         }
     }
 }
@@ -162,14 +166,17 @@ impl From<WarmStartMessage> for mail::MailMessage {
             body_failure: String::new(),
             sender_verification: message.sender_verification,
             // The banner waits for the message itself.
+            remote_image_sender: None,
             can_unsubscribe: false,
             can_block: false,
+            in_shared_mailbox: false,
             sender_blocked: false,
             invitation: None,
             receipt: None,
             returned_receipts: Vec::new(),
             verification_code: None,
             account_uses_labels: message.account_uses_labels,
+            rights: message.rights,
             first_attachment: None,
             attachment_total: 0,
             detached: false,
@@ -204,6 +211,8 @@ pub(crate) struct WarmStartMailbox {
     pub(crate) can_delete: bool,
     #[serde(default)]
     pub(crate) can_hide: bool,
+    #[serde(default)]
+    pub(crate) mail_rights: MailRights,
     pub(crate) label: String,
     /// Absent for account headings, which are not navigation targets.
     #[serde(default)]
@@ -239,6 +248,7 @@ impl From<&mail::MailboxEntry> for WarmStartMailbox {
             can_rename: mailbox.can_rename,
             can_delete: mailbox.can_delete,
             can_hide: mailbox.can_hide,
+            mail_rights: mailbox.mail_rights,
             label: mailbox.label.clone(),
             scope: mailbox.scope,
             context: mailbox.context.clone(),
@@ -265,6 +275,7 @@ impl From<WarmStartMailbox> for mail::MailboxEntry {
             can_rename: mailbox.can_rename,
             can_delete: mailbox.can_delete,
             can_hide: mailbox.can_hide,
+            mail_rights: mailbox.mail_rights,
             label: mailbox.label,
             scope: mailbox.scope,
             context: mailbox.context,
@@ -1259,6 +1270,19 @@ pub(crate) fn apply_settings(
     let remote_images = settings.load_remote_images && cfg!(feature = "remote-content");
     let remote_images_changed = app.get_remote_images_enabled() != remote_images;
 
+    // Update both parts of the policy before other settings can redraw a
+    // message. The global switch already refreshes every reader on change.
+    crate::remote_images::settings_applied(
+        app,
+        state,
+        runtime,
+        &settings.remote_image_senders,
+        change != SettingsChange::Startup && !remote_images_changed,
+    );
+    if remote_images_changed && change != SettingsChange::Startup {
+        app.invoke_set_remote_images(remote_images);
+    }
+
     apply_presentation(app, settings, change);
     apply_reading(app, settings, change);
     app.global::<SyncUi>()
@@ -1270,6 +1294,9 @@ pub(crate) fn apply_settings(
     );
     app.global::<InvitationSettings>()
         .set_add(settings.add_invitations.as_str().into());
+    let swipes = app.global::<SwipeSettings>();
+    swipes.set_left(settings.swipe_left_action.as_str().into());
+    swipes.set_right(settings.swipe_right_action.as_str().into());
     app.set_undo_send_seconds(i32::try_from(settings.undo_send_seconds.clamp(0, 30)).unwrap_or(10));
     app.set_compose_font(settings.compose_font.as_str().into());
     app.set_compose_in_window(settings.compose_in_window);
@@ -1313,12 +1340,6 @@ pub(crate) fn apply_settings(
         && let Err(error) = crate::mail_view_model::render_current(app, state, runtime)
     {
         tracing::warn!(%error, "closing the messages kept open failed");
-    }
-    // Startup sets up remote images with the mail store, before the first
-    // message shows.
-    if remote_images_changed && change != SettingsChange::Startup {
-        // Through the toggle's own handler: it also starts or stops loading.
-        app.invoke_set_remote_images(remote_images);
     }
 }
 
@@ -1824,6 +1845,8 @@ mod warm_start_tests {
             can_create_top_level_mailbox: true,
             server_keeps_mail_days: None,
             caught_up_at: None,
+            shared: false,
+            read_only: false,
         }
     }
 
@@ -1870,8 +1893,10 @@ mod warm_start_tests {
             body_pending: false,
             body_failure: String::new(),
             sender_verification: "domain".into(),
+            remote_image_sender: None,
             can_unsubscribe: false,
             can_block: false,
+            in_shared_mailbox: false,
             sender_blocked: false,
             invitation: None,
             receipt: None,
@@ -1890,6 +1915,7 @@ mod warm_start_tests {
             }),
             attachment_total: 1,
             detached: false,
+            rights: Default::default(),
         }
     }
 
@@ -1914,6 +1940,7 @@ mod warm_start_tests {
             is_account: false,
             spam_trash_overlap: 0,
             count: 3,
+            mail_rights: Default::default(),
         }
     }
 
@@ -2121,7 +2148,7 @@ mod warm_start_tests {
     #[test]
     fn a_restore_and_a_reset_show_every_saved_choice() {
         use flectar_mail_core::models::{
-            AddInvitations, BackgroundSettings, CustomTheme, ReduceMotion,
+            AddInvitations, BackgroundSettings, CustomTheme, ReduceMotion, SwipeAction,
         };
         let harness = Harness::new();
         let app = &harness.app;
@@ -2136,6 +2163,8 @@ mod warm_start_tests {
             undo_send_seconds: 30,
             group_mail_by_date: false,
             add_invitations: AddInvitations::Answered,
+            swipe_left_action: SwipeAction::Trash,
+            swipe_right_action: SwipeAction::None,
             remove_link_tracking: false,
             sync_sign_ins: false,
             reduce_motion: ReduceMotion::On,
@@ -2163,6 +2192,9 @@ mod warm_start_tests {
         assert_eq!(app.get_undo_send_seconds(), 30);
         assert!(!app.get_group_mail_by_date());
         assert_eq!(app.global::<InvitationSettings>().get_add(), "answered");
+        let swipes = app.global::<SwipeSettings>();
+        assert_eq!(swipes.get_left(), "trash");
+        assert_eq!(swipes.get_right(), "none");
         assert!(!app.global::<crate::LinkTracking>().get_remove());
         assert!(!app.global::<SyncUi>().get_sync_sign_ins());
         assert_eq!(app.global::<crate::MotionSettings>().get_preference(), "on");
@@ -2186,6 +2218,8 @@ mod warm_start_tests {
         assert_eq!(app.get_undo_send_seconds(), 10);
         assert!(app.get_group_mail_by_date());
         assert_eq!(app.global::<InvitationSettings>().get_add(), "known");
+        assert_eq!(swipes.get_left(), "archive");
+        assert_eq!(swipes.get_right(), "toggle_read");
         assert!(app.global::<crate::LinkTracking>().get_remove());
         assert!(app.global::<SyncUi>().get_sync_sign_ins());
         assert_eq!(
@@ -2364,6 +2398,40 @@ mod warm_start_tests {
         // Gone from the settings, the change gives way to the defaults.
         harness.apply(&Settings::default(), SettingsChange::Synced);
         assert_eq!(parts(shortcuts.get_archive()), [["a"]]);
+    }
+
+    #[test]
+    fn remote_image_exceptions_follow_sync_and_ignore_cached_badges() {
+        use flectar_mail_core::remote_images::RemoteImageRule;
+
+        let harness = Harness::new();
+        let mut settings = Settings::default();
+        let mut mail = message();
+        let sender = RemoteImageRule::parse(&mail.address).unwrap();
+        assert!(
+            settings
+                .remote_image_senders
+                .extend(std::slice::from_ref(&sender))
+        );
+        harness.apply(&settings, SettingsChange::Startup);
+        let allowed = |mail: &MailMessage| harness.state.borrow().allow_remote_images(mail, false);
+        // The warm cache has a badge but no message-level permission.
+        assert!(!allowed(&mail));
+        mail.remote_image_sender = Some(sender);
+        assert_eq!(allowed(&mail), cfg!(feature = "remote-content"));
+        mail.sender_blocked = true;
+        assert!(!allowed(&mail));
+        mail.sender_blocked = false;
+        harness.apply(&Settings::default(), SettingsChange::Synced);
+        assert!(!allowed(&mail));
+        assert_eq!(
+            harness
+                .app
+                .global::<crate::RemoteImages>()
+                .get_senders()
+                .row_count(),
+            0
+        );
     }
 
     /// Remote images turned off by a restore, a reset or another device stop

@@ -128,7 +128,16 @@ pub(crate) fn email_fonts() -> Option<&'static super::EmailFonts> {
     None
 }
 
-/// Android's fonts are not files the composer reads by family name.
+/// Only the iOS app brings a Chinese font.
+pub(crate) fn bundled_chinese_font() -> Option<PathBuf> {
+    None
+}
+
+pub(crate) fn composer_fonts() -> Option<&'static super::ComposerFonts> {
+    Some(&super::android_fonts::COMPOSER_FONTS)
+}
+
+/// The composer reads Android's fonts only to fall back to them.
 pub(crate) fn lists_installed_fonts() -> bool {
     false
 }

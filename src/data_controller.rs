@@ -469,6 +469,17 @@ fn restore_preferences(
     if turns_off("loadRemoteImages") {
         settings.load_remote_images = false;
     }
+    // Nor does it start loading images automatically from addresses the
+    // backup allowed: a restore may only take allowed senders away.
+    if let Some(exported) = preferences
+        .get("remoteImageSenders")
+        .and_then(|value| value.as_array())
+    {
+        let allowed: HashSet<_> = exported.iter().filter_map(|value| value.as_str()).collect();
+        settings
+            .remote_image_senders
+            .retain(|entry| allowed.contains(entry.as_str()));
+    }
     // Nor does it keep tracking in links that this device takes out.
     if preferences
         .get("removeLinkTracking")
@@ -1398,6 +1409,7 @@ pub(super) fn register_data_management_callbacks(
                     "timeFormat": settings.time_format,
                     "firstWeekday": settings.first_weekday,
                     "loadRemoteImages": settings.load_remote_images,
+                    "remoteImageSenders": settings.remote_image_senders.iter().collect::<Vec<_>>(),
                     "removeLinkTracking": settings.remove_link_tracking,
                     "markRead": settings.mark_read.as_str(),
                     "singleKeyShortcuts": settings.single_key_shortcuts,
@@ -1791,6 +1803,7 @@ mod tests {
     #[test]
     fn a_backup_never_weakens_privacy() {
         use flectar_mail_core::models::{ReadReceiptPolicy, Settings};
+        use flectar_mail_core::remote_images::RemoteImageRule;
         let mut settings = Settings {
             read_receipts: ReadReceiptPolicy::Ask,
             empty_junk_after_days: 30,
@@ -1799,9 +1812,14 @@ mod tests {
         settings.translation.service = "deepl".into();
         settings.ai.url = "http://localhost:11434/v1".into();
         settings.ai.model = "local".into();
+        assert!(settings.remote_image_senders.extend(&[
+            RemoteImageRule::parse("kept@example.com").unwrap(),
+            RemoteImageRule::parse("new@example.com").unwrap(),
+        ]));
         let crafted = serde_json::json!({
             "readReceipts": "always",
             "loadRemoteImages": true,
+            "remoteImageSenders": ["attacker@example.com", "kept@example.com", "NEW@example.com"],
             "removeLinkTracking": false,
             "emptyTrashAfterDays": 1,
             "emptyJunkAfterDays": 1,
@@ -1816,6 +1834,15 @@ mod tests {
         restore_preferences(&mut settings, &crafted);
         assert_eq!(settings.read_receipts, ReadReceiptPolicy::Ask);
         assert!(!settings.load_remote_images);
+        assert_eq!(
+            settings
+                .remote_image_senders
+                .iter()
+                .map(RemoteImageRule::as_str)
+                .collect::<Vec<_>>(),
+            ["kept@example.com"],
+            "a backup may take an allowed sender away, never add one"
+        );
         assert!(settings.remove_link_tracking);
         assert_eq!(settings.empty_trash_after_days, 0);
         assert_eq!(settings.empty_junk_after_days, 30);

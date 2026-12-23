@@ -2,6 +2,7 @@
 //! conversation, which shows it, acts on it alone, and closes once the
 //! conversation leaves.
 use super::*;
+use crate::mail::Acted;
 use flectar_mail_core::accounts::credentials::DevelopmentFileCredentialStore;
 use slint::platform::{
     Platform, WindowAdapter,
@@ -255,6 +256,123 @@ fn a_notification_selects_its_message_and_follows_the_lists_grouping() {
     assert!(!row(1, 1, 3).unwrap().unread);
     for id in 1..=3 {
         window(id).invoke_request_close();
+    }
+}
+
+/// The star and the reminder above an open message are the conversation's as
+/// they are now. The reader loads a changed conversation again before the list
+/// has read the change, so its row is still the one from before (#1392).
+#[test]
+fn the_star_above_a_message_does_not_wait_for_the_list() {
+    let inbox = inbox();
+    let (core, runtime) = (&inbox.core, &inbox.runtime);
+    runtime
+        .block_on(core.file_core().db.write(|conn| {
+            conn.execute_batch(
+                "INSERT INTO messages (id,account_id,thread_id,folder_id,uid,message_id,subject,from_addr,date,is_read,is_outgoing,body_state)
+                 VALUES (3,1,1,1,3,'sent@example.test','Re: Quarterly plan','fixture@example.test',3,1,1,'cached');
+                 UPDATE threads SET message_count=2, last_message_at=3 WHERE id=1;",
+            )?;
+            Ok(())
+        }))
+        .unwrap();
+    let conversation = inbox
+        .state
+        .borrow()
+        .messages
+        .iter()
+        .find(|row| row.thread_id == Some(1))
+        .cloned()
+        .unwrap();
+    // The same conversation in a list that shows each message on its own.
+    let mut single = conversation.clone();
+    single.message_id = Some(3);
+    single.is_outgoing = true;
+    inbox
+        .app
+        .global::<ReaderWindows>()
+        .invoke_open(conversation.id);
+    {
+        let mut state = inbox.state.borrow_mut();
+        state.selected_id = Some(conversation.id);
+        state.preview_closed = false;
+    }
+
+    // Loads the conversation again with the row from before the change, as
+    // both readers do, and returns what each then shows.
+    let shown = |row: &MailMessage| {
+        let messages = runtime
+            .block_on(core.load_conversation(row, Some(3)))
+            .unwrap()
+            .messages;
+        {
+            let mut state = inbox.state.borrow_mut();
+            state.conversation_owner_id = Some(conversation.id);
+            state.conversation_selected_index = messages.len() - 1;
+            state.conversation_messages.clone_from(&messages);
+        }
+        render_current(&inbox.app, &inbox.state, runtime.handle()).unwrap();
+        reader_window::with_messages(1, |shown| *shown = messages).unwrap();
+        reader_window::show_again(1);
+        let window = window(1);
+        [
+            (
+                inbox.app.global::<ReaderUi>().get_selected_starred(),
+                !inbox
+                    .app
+                    .global::<ReminderUi>()
+                    .get_open_remind_time()
+                    .is_empty(),
+            ),
+            (
+                window.global::<ReaderUi>().get_selected_starred(),
+                !window
+                    .global::<ReminderUi>()
+                    .get_open_remind_time()
+                    .is_empty(),
+            ),
+        ]
+    };
+    for row in [&conversation, &single] {
+        assert!(!row.starred && row.reply_reminder_at.is_none());
+        let target = || MailTarget::of(row).unwrap();
+        assert_eq!(shown(row), [(false, false); 2]);
+
+        let Ok(Acted::Done { action_ids, .. }) =
+            runtime.block_on(core.perform_message_action(target(), "star"))
+        else {
+            panic!("the star wasn't set");
+        };
+        assert_eq!(shown(row), [(true, false); 2]);
+        runtime.block_on(core.undo_actions(action_ids)).unwrap();
+        assert_eq!(shown(row), [(false, false); 2]);
+
+        let at = Local::now().timestamp_millis() + 86_400_000;
+        runtime.block_on(core.set_reply_reminder(row, at)).unwrap();
+        assert_eq!(shown(row), [(false, true); 2]);
+        runtime.block_on(core.dismiss_reply_reminder(row)).unwrap();
+        assert_eq!(shown(row), [(false, false); 2]);
+    }
+    reader_window::close_all();
+
+    // Nor does what its folder allows.
+    runtime
+        .block_on(core.file_core().db.write(|conn| {
+            conn.execute_batch(
+                "UPDATE accounts SET mail_protocol='jmap';
+                 UPDATE folders SET jmap_id='inbox', can_set_keywords=0;",
+            )?;
+            Ok(())
+        }))
+        .unwrap();
+    for row in [&conversation, &single] {
+        assert!(row.rights.set_keywords);
+        let opened = runtime
+            .block_on(core.load_conversation(row, Some(3)))
+            .unwrap();
+        for message in &opened.messages {
+            assert!(!message.rights.set_keywords);
+        }
     }
 }
 

@@ -1,5 +1,6 @@
 //! Rules that sort new mail as it arrives (#238), kept in the order the user
 //! gave them. See `crate::rules` for how they run.
+use super::accounts::IS_SHARED;
 use crate::error::Result;
 use crate::models::MailRule;
 use rusqlite::{Connection, OptionalExtension, Row, params};
@@ -47,13 +48,17 @@ pub fn list(conn: &Connection) -> Result<Vec<MailRule>> {
 }
 
 /// The rules that sort `account_id`'s mail, in order: its own and those
-/// for every account, when they are on.
+/// for every account, when they are on. Only its own sort a shared mailbox,
+/// since others use it too.
 pub fn enabled_for(conn: &Connection, account_id: i64) -> Result<Vec<MailRule>> {
     query(
         conn,
         &format!(
             "SELECT {COLUMNS} FROM mail_rules
-             WHERE enabled = 1 AND (account_id IS NULL OR account_id = ?1)
+             WHERE enabled = 1
+               AND (account_id = ?1
+                    OR (account_id IS NULL
+                        AND ?1 NOT IN (SELECT a.id FROM accounts a WHERE {IS_SHARED})))
              ORDER BY position, id"
         ),
         params![account_id],
@@ -216,6 +221,11 @@ mod tests {
 
         set_enabled(&conn, third.id, false, 2).unwrap();
         assert_eq!(names(enabled_for(&conn, 1).unwrap()), ["First"]);
+
+        // A shared mailbox takes only the rules made for it.
+        assert_eq!(names(enabled_for(&conn, 2).unwrap()), ["First", "Second"]);
+        testutil::share_account(&conn, 2);
+        assert_eq!(names(enabled_for(&conn, 2).unwrap()), ["Second"]);
 
         // Saving a rule again keeps its place.
         let renamed = save(

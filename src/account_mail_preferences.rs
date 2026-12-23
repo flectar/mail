@@ -656,6 +656,7 @@ pub(super) fn register(
         let Some(core) = core(&state_refresh_identities) else {
             return;
         };
+        core.ask_for_credentials_again();
         work.spawn(
             &app,
             true,

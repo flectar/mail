@@ -34,6 +34,7 @@ use crate::imap::{self, FetchedHeader, ImapCredentials, Session};
 use crate::models::*;
 use crate::oauth::tokens::TokenProvider;
 use crate::queue;
+use crate::waiting::large_step;
 use rusqlite::OptionalExtension;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -759,7 +760,7 @@ pub fn spawn_local(ctx: SyncCtx, account_id: i64) -> AccountHandle {
 
 /// Durable per-account SMTP dispatcher. It checks the database on startup and
 /// owns its own due-time timer, so delivery does not depend on a best-effort
-/// channel notification or the five-second global scheduler tick.
+/// channel notification or the global scheduler.
 async fn run_send_dispatcher(
     ctx: SyncCtx,
     config: AccountConfig,
@@ -769,12 +770,12 @@ async fn run_send_dispatcher(
     let account_id = config.id;
     tracing::debug!(account_id, "SMTP dispatcher started");
     loop {
-        match queue::execute_due_sends(&ctx, &config).await {
+        match large_step(queue::execute_due_sends(&ctx, &config)).await {
             Ok(result) => {
                 if result.processed != 0 {
                     // A successful submission enqueues durable Sent filing.
                     // Wake the IMAP actor immediately instead of waiting for
-                    // the global scheduler's next tick.
+                    // the global scheduler's next look.
                     let _ = action_tx.try_send(SyncCmd::RunActions);
                 }
                 if result.due_remaining {
@@ -1521,7 +1522,7 @@ async fn run_actor(
                     .unwrap_or_else(std::sync::PoisonError::into_inner),
             )
         };
-        let cycle_result = run_cycle(
+        let cycle_result = large_step(run_cycle(
             &ctx,
             &config,
             &mut s,
@@ -1539,7 +1540,7 @@ async fn run_actor(
                     checks: checks.clone(),
                 },
             },
-        )
+        ))
         .await;
         // A cycle that failed checks them in the next one.
         if cycle_result.is_err() {
@@ -2497,12 +2498,6 @@ async fn run_cycle(
         }
     }
 
-    // GC old finished actions (keep 7 days).
-    let _ = ctx
-        .db
-        .write(move |conn| repo::actions::gc(conn, now_ms() - 7 * 24 * 3600 * 1000))
-        .await;
-
     Ok(listed_new)
 }
 
@@ -2820,6 +2815,7 @@ pub(crate) async fn discover_folders(
                                 .is_some_and(|delimiter| !delimiter.is_empty()),
                             can_rename: false,
                             can_delete: false,
+                            mail: MailRights::ALL,
                         },
                     )?;
                     discovered.push((id, synthetic.name, synthetic.delimiter));
@@ -4576,17 +4572,14 @@ fn current_body_row(
     message_id: i64,
 ) -> Result<Option<CurrentBodyRow>> {
     Ok(conn
-        .query_row(
-            "SELECT folder_id, uid, body_state FROM messages WHERE id = ?1",
-            rusqlite::params![message_id],
-            |row| {
-                Ok(CurrentBodyRow {
-                    folder_id: row.get(0)?,
-                    uid: row.get(1)?,
-                    body_state: row.get(2)?,
-                })
-            },
-        )
+        .prepare_cached("SELECT folder_id, uid, body_state FROM messages WHERE id = ?1")?
+        .query_row(rusqlite::params![message_id], |row| {
+            Ok(CurrentBodyRow {
+                folder_id: row.get(0)?,
+                uid: row.get(1)?,
+                body_state: row.get(2)?,
+            })
+        })
         .optional()?)
 }
 
@@ -5272,6 +5265,16 @@ async fn drain_missing_bodies(
     let mut exhausted = HashSet::new();
     let mut pass_persisted = 0u64;
     let mut pass_had_chunks = false;
+
+    // Most ticks find nothing to download, which one read tells.
+    let cutoff_ms = settings_rx.borrow().mail_history.cutoff_ms_at(now_ms());
+    let text_waits = ctx
+        .db
+        .read(move |conn| repo::messages::text_waits_since(conn, account_id, cutoff_ms))
+        .await?;
+    if !text_waits {
+        return Ok(());
+    }
 
     loop {
         // Hold one shared page slot through worker completion. This bounds

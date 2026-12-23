@@ -231,6 +231,16 @@ pub(crate) fn email_fonts() -> Option<&'static super::EmailFonts> {
     EMAIL_FONTS.get()
 }
 
+/// Only the iOS app brings a Chinese font.
+pub(crate) fn bundled_chinese_font() -> Option<PathBuf> {
+    None
+}
+
+/// The composer reads the fonts in the directory `email_fonts` names.
+pub(crate) fn composer_fonts() -> Option<&'static super::ComposerFonts> {
+    None
+}
+
 /// Whether this form factor offers the system's installed fonts by name. The
 /// 2in1 desktop lists them; the host sets this before the application starts.
 static LISTS_INSTALLED_FONTS: AtomicBool = AtomicBool::new(false);
@@ -307,6 +317,20 @@ pub(crate) fn device_description() -> flectar_mail_core::device_sync::DeviceDesc
         name,
         platform: "harmonyos".to_owned(),
     }
+}
+
+/// Whether the host offers AI agents on this device.
+static SERVES_AGENTS: AtomicBool = AtomicBool::new(false);
+
+/// Offer AI agents on this device, before the application starts. The app
+/// answers them only while it runs in the foreground, so the host offers
+/// them where an agent's app can work beside it. Off until the host says.
+pub fn configure_agents(offered: bool) {
+    SERVES_AGENTS.store(offered, Ordering::Relaxed);
+}
+
+pub(crate) fn serves_agents() -> bool {
+    SERVES_AGENTS.load(Ordering::Relaxed)
 }
 
 /// The animation reduction setting, as the page last reported it.

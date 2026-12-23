@@ -10,6 +10,7 @@ use crate::db::repo;
 use crate::error::{CoreError, Result};
 use crate::sync::engine::SyncCtx;
 use crate::sync::pacing;
+use crate::waiting::large_step;
 use futures::StreamExt;
 use jmap_client::event_source::Changes;
 use jmap_client::event_source::parser::{Event, EventParser, EventType};
@@ -311,7 +312,8 @@ impl Stream {
                     .read(move |conn| repo::accounts::get_config(conn, owner))
                     .await?
                     .ok_or_else(|| CoreError::NotFound(format!("account {owner}")))?;
-                super::client::connect_signed_in(&ctx.db, &ctx.credentials, &config).await?
+                let connect = super::client::connect_signed_in(&ctx.db, &ctx.credentials, &config);
+                large_step(connect).await?
             }
         };
         let types = types(&connected);

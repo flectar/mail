@@ -204,11 +204,19 @@ the provider to create one, and the provider asks you to choose its password.
 Without a provider, adding an account stops with an error that says what is
 missing, because Flectar Mail never stores secrets anywhere less safe.
 
+While the keyring is locked, its prompt comes up once. If you dismiss it, your
+accounts stay offline, and the prompt comes back when you check for mail, send
+or sign in.
+
+KeePassXC also asks before Flectar Mail may use what it saved there. With
+**Remember** ticked it asks once, and keeps your answer, a denial included,
+until you quit Flectar Mail or KeePassXC.
+
 The Flatpak doesn't reach into your keyring. It asks the desktop's Secret
 portal for a key that the keyring keeps for Flectar Mail alone, and keeps its
 secrets in a file sealed with that key, in
 `~/.var/app/com.flectar.mail/data`. GNOME Keyring and KWallet (KDE Frameworks
-6.2 and later) provide the portal. GNOME Keyring's gives no key until the login
+6.3 and later) provide the portal. GNOME Keyring's gives no key until the login
 after your first keyring is created. Until then, and on desktops without the
 portal, such as sway, Flectar Mail uses the keyring directly once you allow it:
 
@@ -219,6 +227,10 @@ flatpak override --user --talk-name=org.freedesktop.secrets com.flectar.mail
 The Flatpak bundle from GitHub already has that access. Accounts kept in the
 keyring move into the sealed file the first time they are used once the portal
 gives a key, and leave the keyring.
+
+If your keyring is reset, the sealed file can no longer be opened. Delete
+`~/.var/app/com.flectar.mail/data/flectar-mail/credentials.sealed` and sign in
+to your accounts again.
 
 ### Desktop portal
 

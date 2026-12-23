@@ -34,11 +34,22 @@ fn mailbox(scope: Scope, folder_id: i64, label: &str) -> MailboxEntry {
         is_account: false,
         spam_trash_overlap: 0,
         count: 0,
+        mail_rights: Default::default(),
     }
 }
 
-#[test]
-fn drops_resolve_by_scope_not_by_mailbox_name() {
+fn account(mailbox: StandardMailbox) -> Scope {
+    Scope::Account {
+        account_id: 1,
+        mailbox,
+    }
+}
+
+/// The Inbox of an account with a message in it, after what must outlive it.
+pub(super) fn inbox() -> (
+    (tempfile::TempDir, tokio::runtime::Runtime, AppWindow),
+    InboxState,
+) {
     let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
     slint::platform::set_platform(Box::new(Headless(window))).unwrap();
     let app = AppWindow::new().unwrap();
@@ -69,10 +80,6 @@ fn drops_resolve_by_scope_not_by_mailbox_name() {
     );
     state.core = Some(core);
     state.using_core = true;
-    let account = |mailbox| Scope::Account {
-        account_id: 1,
-        mailbox,
-    };
     state.mailboxes = vec![
         mailbox(account(StandardMailbox::Inbox), 10, "Inbox"),
         mailbox(account(StandardMailbox::Trash), 11, "Trash"),
@@ -85,20 +92,29 @@ fn drops_resolve_by_scope_not_by_mailbox_name() {
     message.thread_id = Some(77);
     message.folder = "Inbox".into();
     message.starred = false;
-    state.messages = vec![message.clone()];
+    state.messages = vec![message];
     state.set_scope(account(StandardMailbox::Inbox));
+    ((dir, runtime, app), state)
+}
+
+#[test]
+fn drops_resolve_by_scope_not_by_mailbox_name() {
+    let (_alive, mut state) = inbox();
     let item = MailDragItem {
-        message_id: message.id,
+        message_id: state.messages[0].id,
         account_id: 1,
     };
     let drop = |scope, account_id, folder_id| {
         resolve_single_mail_drop(&state, &item, scope, account_id, folder_id)
-            .map(|(_, destination)| destination)
+            .map(|(_, _, destination)| destination)
     };
 
     assert_eq!(
         drop(Scope::Folder(12), 1, 12),
-        Ok(MailDropDestination::Folder(12))
+        Ok(MailDropDestination::Folder {
+            id: 12,
+            from: Some(10),
+        })
     );
     assert_eq!(
         drop(account(StandardMailbox::Trash), 1, 11),
@@ -128,13 +144,31 @@ fn drops_resolve_by_scope_not_by_mailbox_name() {
         .is_err()
     );
 
+    // Any list of a folder's mail names that folder as the one mail leaves,
+    // and other lists name none.
+    for (listed, from) in [
+        (Scope::Unified(StandardMailbox::Inbox), Some(10)),
+        (Scope::Important, Some(10)),
+        (Scope::Folder(14), Some(14)),
+        (Scope::Unified(StandardMailbox::Starred), None),
+        (Scope::Snoozed, None),
+    ] {
+        state.set_scope(listed);
+        assert_eq!(
+            resolve_single_mail_drop(&state, &item, Scope::Folder(12), 1, 12)
+                .map(|(_, _, destination)| destination),
+            Ok(MailDropDestination::Folder { id: 12, from }),
+            "{listed:?}"
+        );
+    }
+
     // Shown in the custom folder, the mail can still go to the Trash
     // mailbox of the same name.
     state.set_scope(Scope::Folder(12));
     state.messages[0].folder = "Trash".into();
     let drop = |scope, account_id, folder_id| {
         resolve_single_mail_drop(&state, &item, scope, account_id, folder_id)
-            .map(|(_, destination)| destination)
+            .map(|(_, _, destination)| destination)
     };
     assert_eq!(
         drop(account(StandardMailbox::Trash), 1, 11),
@@ -156,11 +190,153 @@ fn drops_resolve_by_scope_not_by_mailbox_name() {
     state.mailboxes.push(other(other_sent, 31, "Sent"));
     let drop = |scope, account_id, folder_id| {
         resolve_single_mail_drop(&state, &item, scope, account_id, folder_id)
-            .map(|(_, destination)| destination)
+            .map(|(_, _, destination)| destination)
     };
     assert_eq!(
         drop(Scope::Folder(30), 2, 30),
         Ok(MailDropDestination::Transfer(30))
     );
     assert!(drop(other_sent, 2, 31).is_err());
+}
+
+/// Mail of a mailbox someone shares, whose Inbox (10) keeps its mail and whose
+/// folder 14 takes none: a drop copies it to where other mail would move.
+#[test]
+fn a_drop_copies_mail_that_its_folder_keeps() {
+    let (_alive, mut state) = inbox();
+    let mut closed = mailbox(Scope::Folder(14), 14, "Policies");
+    closed.mail_rights.add = false;
+    state.mailboxes.push(closed);
+    let mut elsewhere = mailbox(Scope::Folder(30), 30, "Travel");
+    elsewhere.account_id = 2;
+    state.mailboxes.push(elsewhere);
+    let their_trash = Scope::Account {
+        account_id: 2,
+        mailbox: StandardMailbox::Trash,
+    };
+    let mut trash = mailbox(their_trash, 31, "Trash");
+    trash.account_id = 2;
+    state.mailboxes.push(trash);
+    let read_only = RowRights {
+        archive: false,
+        spam: false,
+        trash: false,
+        remove: false,
+        ..RowRights::ALL
+    };
+    state.messages[0].rights = read_only;
+    let mut other = state.messages[0].clone();
+    other.id += 1;
+    state.messages.push(other);
+    let first = state.messages[0].id;
+    let drop = |state: &InboxState, scope, account_id, folder_id| {
+        let payload = dragged_mail(state, first, 1);
+        let operations = resolve_mail_drop(state, &payload, scope, account_id, folder_id)?;
+        let operations = operations.into_iter().map(|(_, _, operation)| operation);
+        Ok::<_, String>((payload.copies, operations.collect::<Vec<_>>()))
+    };
+    let copy = |folder_id, other_account| mail_work::Operation::Copy {
+        folder_id,
+        other_account,
+    };
+    let star = || mail_work::Operation::Drop(MailDropDestination::Action("star"));
+
+    assert_eq!(
+        drop(&state, Scope::Folder(12), 1, 12),
+        Ok((true, vec![copy(12, false)]))
+    );
+    assert_eq!(
+        drop(&state, Scope::Folder(30), 2, 30),
+        Ok((true, vec![copy(30, true)]))
+    );
+    // Its server lets it be starred, but not thrown away.
+    let starred = Scope::Unified(StandardMailbox::Starred);
+    assert_eq!(drop(&state, starred, -1, -1), Ok((true, vec![star()])));
+    assert!(drop(&state, account(StandardMailbox::Trash), 1, 11).is_err());
+    assert!(drop(&state, Scope::Unified(StandardMailbox::Trash), -1, -1).is_err());
+    // A copy in another account's Trash would throw nothing away.
+    assert!(drop(&state, their_trash, 2, 31).is_err());
+    // A folder that takes no mail is no target for any.
+    assert!(drop(&state, Scope::Folder(14), 1, 14).is_err());
+    state.messages[0].rights = RowRights::ALL;
+    assert!(drop(&state, Scope::Folder(14), 1, 14).is_err());
+
+    // Of the checked messages the second stays, which the core sees to, and
+    // the first moves.
+    state.checked_ids = state.messages.iter().map(|message| message.id).collect();
+    let moved = || {
+        mail_work::Operation::Drop(MailDropDestination::Folder {
+            id: 12,
+            from: Some(10),
+        })
+    };
+    assert_eq!(
+        drop(&state, Scope::Folder(12), 1, 12),
+        Ok((false, vec![moved(), moved()]))
+    );
+    state.messages[0].rights = read_only;
+    assert_eq!(
+        drop(&state, Scope::Folder(12), 1, 12),
+        Ok((true, vec![copy(12, false), copy(12, false)]))
+    );
+    // One of them can be starred, then neither.
+    state.messages[0].rights.set_keywords = false;
+    assert_eq!(
+        drop(&state, starred, -1, -1),
+        Ok((true, vec![star(), star()]))
+    );
+    state.messages[1].rights.set_keywords = false;
+    assert!(drop(&state, starred, -1, -1).is_err());
+    // Other mail may, when more than the loaded rows is dragged.
+    let mut payload = dragged_mail(&state, first, 1);
+    payload.past_loaded = true;
+    assert!(resolve_mail_drop(&state, &payload, starred, -1, -1).is_ok());
+}
+
+/// Mail from a mailbox whose owner shares no Inbox can't go to the unified
+/// one. The rest of a selection still does.
+#[test]
+fn mail_whose_account_shows_no_inbox_stays_as_the_rest_goes_there() {
+    let (_alive, mut state) = inbox();
+    state.set_scope(Scope::Unified(StandardMailbox::Starred));
+    state.messages[0].folder = "Projects".into();
+    let mut shared = state.messages[0].clone();
+    shared.id += 1;
+    shared.account_id = 2;
+    state.messages.push(shared);
+    state.connected_accounts = vec![Account {
+        shared: true,
+        mail_protocol: MailProtocol::Jmap,
+        ..account_removal_tests::account(2)
+    }];
+    let (own, shared) = (state.messages[0].id, state.messages[1].id);
+    let drop = |state: &InboxState, id| {
+        let payload = dragged_mail(state, id, 1);
+        let inbox = Scope::Unified(StandardMailbox::Inbox);
+        let operations = resolve_mail_drop(state, &payload, inbox, -1, -1)?;
+        let operations = operations.into_iter().map(|(id, _, does)| (id, does));
+        Ok::<_, String>(operations.collect::<Vec<_>>())
+    };
+    assert!(drop(&state, shared).is_err());
+
+    state.checked_ids = state.messages.iter().map(|message| message.id).collect();
+    let goes = MailDropDestination::Folder { id: 10, from: None };
+    let stays = MailDropDestination::Action("unarchive");
+    assert_eq!(
+        drop(&state, own),
+        Ok(vec![
+            (own, mail_work::Operation::Drop(goes)),
+            (shared, mail_work::Operation::Drop(stays)),
+        ])
+    );
+
+    // Mail kept on this device has no Inbox either, and the core would call
+    // that an error, so a selection with some isn't dropped there.
+    state.connected_accounts.clear();
+    state.local_mail = Some(flectar_mail_core::models::LocalMail {
+        account_id: 2,
+        messages: 1,
+        bytes: 1,
+    });
+    assert!(drop(&state, own).is_err());
 }

@@ -7,7 +7,7 @@ import { image } from '@kit.ImageKit';
 import { i18n } from '@kit.LocalizationKit';
 import { notificationManager } from '@kit.NotificationKit';
 import { workScheduler } from '@kit.BackgroundTasksKit';
-import { preferences } from '@kit.ArkData';
+import { preferences, unifiedDataChannel, uniformDataStruct, uniformTypeDescriptor } from '@kit.ArkData';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { window } from '@kit.ArkUI';
 import { util } from '@kit.ArkTS';
@@ -34,6 +34,19 @@ const SURFACE_ID = 'flectar_mail_surface';
 // below the reserve. The same limits apply on Android and iOS.
 const SINGLE_DOCUMENT_LIMIT = 512 * 1024 * 1024;
 const FREE_SPACE_RESERVE = 64 * 1024 * 1024;
+// What other apps drag that holds no file to attach: text, links, HTML and
+// pictures without a file.
+const NOT_FILE_TYPES: string[] = [
+  uniformTypeDescriptor.UniformDataType.TEXT,
+  uniformTypeDescriptor.UniformDataType.PLAIN_TEXT,
+  uniformTypeDescriptor.UniformDataType.HTML,
+  uniformTypeDescriptor.UniformDataType.HYPERLINK,
+  uniformTypeDescriptor.UniformDataType.OPENHARMONY_PIXEL_MAP,
+];
+const FOLDER_TYPES: string[] = [
+  uniformTypeDescriptor.UniformDataType.FOLDER,
+  uniformTypeDescriptor.UniformDataType.DIRECTORY,
+];
 // Answers to the native module's `readClipboard` request.
 const CLIPBOARD_READ = 0;
 const CLIPBOARD_REFUSED = 1;
@@ -88,6 +101,12 @@ interface StagedFile {
   size: number;
 }
 
+// A file another app dropped, opened while the drop lets the app read it.
+interface DroppedFile {
+  file: fileIo.File;
+  name: string;
+}
+
 // The exports of the native XComponent module (`onLoad` hands them over).
 interface FlectarNativeModule {
   setBridge?: (bridge: FlectarBridge) => void;
@@ -108,6 +127,9 @@ interface FlectarNativeModule {
   mailtoLink?: (uri: string) => void;
   oauthRedirect?: (uri: string) => void;
   appSetActive?: (active: boolean) => void;
+  dragHover?: (hovering: boolean) => void;
+  filesDropped?: (filesJson: string) => void;
+  dropFailed?: (message: string) => void;
 }
 
 @Entry
@@ -211,6 +233,7 @@ struct Index {
   // whether a switch is under way.
   private wantedAppIcon: string = '';
   private switchingAppIcon: boolean = false;
+  private dragHovering: boolean = false;
   private magnifierBound: boolean = false;
   // Animation reduction in the accessibility settings, which apps can read
   // from API 23.
@@ -355,6 +378,19 @@ struct Index {
             if (context) {
               this.installBridge(context);
             }
+          })
+          .onDragEnter((event: DragEvent, _extraParams?: string): void => {
+            this.setDragHover(this.dragHasFiles(event));
+            this.acceptDrag(event);
+          })
+          .onDragMove((event: DragEvent, _extraParams?: string): void => {
+            this.acceptDrag(event);
+          })
+          .onDragLeave((_event: DragEvent, _extraParams?: string): void => {
+            this.setDragHover(false);
+          })
+          .onDrop((event: DragEvent, _extraParams?: string): void => {
+            this.receiveDrop(event);
           })
       }
       .width('100%')
@@ -848,6 +884,181 @@ struct Index {
     for (const uri of pending) {
       hilog.info(0x0000, LOG_TAG, 'pending mailto link handed to native');
       this.nativeModule.mailtoLink(uri);
+    }
+  }
+
+  private setDragHover(hovering: boolean): void {
+    if (this.dragHovering === hovering) {
+      return;
+    }
+    this.dragHovering = hovering;
+    this.nativeModule?.dragHover?.(hovering);
+  }
+
+  // Whether a drag from another app may hold files: anything but text,
+  // links, HTML, pictures without a file and folders. Its data can be read
+  // only once it's dropped.
+  private dragHasFiles(event: DragEvent): boolean {
+    try {
+      const types = Object.keys(event.getSummary().summary);
+      return types.some((type: string): boolean =>
+        NOT_FILE_TYPES.indexOf(type) < 0 && FOLDER_TYPES.indexOf(type) < 0);
+    } catch (error) {
+      return false;
+    }
+  }
+
+  // A drag that holds files shows the copy badge; any other can't drop here.
+  private acceptDrag(event: DragEvent): void {
+    if (this.dragHovering) {
+      event.setResult(DragResult.DROP_ENABLED);
+      event.dragBehavior = DragBehavior.COPY;
+    } else {
+      event.setResult(DragResult.DROP_DISABLED);
+    }
+  }
+
+  // The files of a drop: FileUri entries, as the drag guide reads them, or
+  // the File records some apps send instead. Folders are left out.
+  private droppedUris(event: DragEvent): string[] {
+    const uris: string[] = [];
+    let records: unifiedDataChannel.UnifiedRecord[] = [];
+    try {
+      records = event.getData().getRecords();
+    } catch (error) {
+      hilog.error(0x0000, LOG_TAG, 'drop data unavailable: %{public}d', (error as BusinessError).code);
+      return uris;
+    }
+    for (const record of records) {
+      const uri = this.recordUri(record);
+      if (uri.length > 0 && uris.indexOf(uri) < 0) {
+        uris.push(uri);
+      }
+    }
+    return uris;
+  }
+
+  private recordUri(record: unifiedDataChannel.UnifiedRecord): string {
+    try {
+      if (record.getTypes().indexOf(uniformTypeDescriptor.UniformDataType.FILE_URI) >= 0) {
+        const entry = record.getEntry(uniformTypeDescriptor.UniformDataType.FILE_URI) as
+          uniformDataStruct.FileUri;
+        if (entry.oriUri.length > 0) {
+          return FOLDER_TYPES.indexOf(entry.fileType) < 0 ? entry.oriUri : '';
+        }
+      }
+    } catch (error) {
+      // No FileUri entry: the record may be an older File one.
+    }
+    try {
+      const type = record.getType();
+      if (FOLDER_TYPES.indexOf(type) >= 0) {
+        return '';
+      }
+      if (type === uniformTypeDescriptor.UniformDataType.FILE_URI) {
+        const value = record.getValue();
+        if (typeof value === 'string') {
+          return value;
+        }
+      }
+      // Pictures, videos and sounds name their file in a field of their own.
+      let uri = '';
+      if (type === uniformTypeDescriptor.UniformDataType.IMAGE) {
+        uri = (record as unifiedDataChannel.Image).imageUri;
+      } else if (type === uniformTypeDescriptor.UniformDataType.VIDEO) {
+        uri = (record as unifiedDataChannel.Video).videoUri;
+      } else if (type === uniformTypeDescriptor.UniformDataType.AUDIO) {
+        uri = (record as unifiedDataChannel.Audio).audioUri;
+      }
+      const file = record as unifiedDataChannel.File;
+      if ((uri === undefined || uri.length === 0) && typeof file.uri === 'string') {
+        uri = file.uri;
+      }
+      if ((uri === undefined || uri.length === 0) && file.details !== undefined) {
+        const detailUri = file.details['uri'];
+        if (typeof detailUri === 'string') {
+          uri = detailUri;
+        }
+      }
+      return uri ?? '';
+    } catch (error) {
+      // Not a file record.
+    }
+    return '';
+  }
+
+  // Files another app drops. The drop lets the app read them only while it
+  // lasts, so they're opened here, and copied into the app cache after.
+  private receiveDrop(event: DragEvent): void {
+    this.setDragHover(false);
+    const uris = this.droppedUris(event);
+    if (uris.length === 0) {
+      event.setResult(DragResult.DRAG_FAILED);
+      return;
+    }
+    const opened: DroppedFile[] = [];
+    try {
+      for (const uri of uris) {
+        const file = fileIo.openSync(uri, fileIo.OpenMode.READ_ONLY);
+        opened.push({ file: file, name: this.pickerDisplayName(uri) });
+      }
+    } catch (error) {
+      this.closeDropped(opened);
+      event.setResult(DragResult.DRAG_FAILED);
+      const failure = error as BusinessError;
+      hilog.error(0x0000, LOG_TAG, 'a dropped file could not be opened: %{public}d', failure.code);
+      this.nativeModule?.dropFailed?.(failure.message ?? String(error));
+      return;
+    }
+    // The files are copied, so the app they came from keeps them.
+    event.dragBehavior = DragBehavior.COPY;
+    event.setResult(DragResult.DRAG_SUCCESSFUL);
+    this.stageDroppedFiles(opened);
+  }
+
+  // Copy the dropped files into the app cache as the picker copies several,
+  // within the free space, and hand them to the shared app, which removes
+  // each copy once the message no longer needs it.
+  private async stageDroppedFiles(dropped: DroppedFile[]): Promise<void> {
+    const staged: StagedFile[] = [];
+    try {
+      const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
+      let total = 0;
+      for (const source of dropped) {
+        total += (await fileIo.stat(source.file.fd)).size;
+      }
+      let remaining = await this.checkRoom(context, total, Number.MAX_SAFE_INTEGER);
+      for (const source of dropped) {
+        const file = await this.stageCopyOf(context, source.file.fd, source.name, remaining);
+        staged.push(file);
+        remaining -= file.size;
+      }
+      const native = this.nativeModule;
+      if (native?.filesDropped === undefined) {
+        this.discardStaged(staged);
+        return;
+      }
+      hilog.info(0x0000, LOG_TAG, 'drop staged %{public}d file(s)', staged.length);
+      native.filesDropped(JSON.stringify(staged));
+    } catch (error) {
+      this.discardStaged(staged);
+      const failure = error as BusinessError;
+      hilog.error(0x0000, LOG_TAG, 'dropped files could not be copied: %{public}s',
+        failure.message ?? String(error));
+      this.nativeModule?.dropFailed?.(failure.message ?? String(error));
+    } finally {
+      this.closeDropped(dropped);
+    }
+  }
+
+  private closeDropped(dropped: DroppedFile[]): void {
+    for (const source of dropped) {
+      try {
+        fileIo.closeSync(source.file);
+      } catch (error) {
+        hilog.info(0x0000, LOG_TAG, 'could not close a dropped file: %{public}d',
+          (error as BusinessError).code);
+      }
     }
   }
 
@@ -1961,6 +2172,13 @@ struct Index {
         await fileIo.close(file);
       }
     }
+    return this.checkRoom(context, total, maxBytes);
+  }
+
+  // `total` bytes against `maxBytes` and the free space, as `checkSpace`
+  // checks them.
+  private async checkRoom(
+    context: common.UIAbilityContext, total: number, maxBytes: number): Promise<number> {
     if (total > maxBytes) {
       throw new Error('File exceeds the transfer limit.');
     }
@@ -1973,41 +2191,48 @@ struct Index {
 
   private async stageCopy(
     context: common.UIAbilityContext, uri: string, maxBytes: number): Promise<StagedFile> {
+    const source = await fileIo.open(uri, fileIo.OpenMode.READ_ONLY);
+    try {
+      // FileUri.name returns the decoded name, with a basename fallback for
+      // older providers.
+      return await this.stageCopyOf(context, source.fd, this.pickerDisplayName(uri), maxBytes);
+    } finally {
+      await fileIo.close(source);
+    }
+  }
+
+  // Copy an open file into the app cache, for a picked or dropped document
+  // named `name`.
+  private async stageCopyOf(
+    context: common.UIAbilityContext, fd: number, name: string, maxBytes: number): Promise<StagedFile> {
     const directory = `${context.cacheDir}/imports`;
     try {
       await fileIo.mkdir(directory, true);
     } catch (error) {
       // OHOS's mkdir reports 13900015 when the directory already exists (the
       // previous import leaves it behind), unlike Node's recursive mkdir. That
-      // is harmless; a genuinely unusable directory surfaces in the open below.
+      // is harmless; a genuinely unusable directory surfaces in the copy below.
       const failure = error as BusinessError;
       hilog.info(0x0000, LOG_TAG, 'stage: mkdir reported %{public}d; continuing', failure.code);
     }
-    const source = await fileIo.open(uri, fileIo.OpenMode.READ_ONLY);
+    // Never reuse the document's name (or a predictable timestamp) in the
+    // cache: it can leak the user's document name and collide with another
+    // staged import. Keep only a short extension for content detection. The
+    // display name is a separate field.
+    const dot = name.lastIndexOf('.');
+    const extension = dot > 0
+      ? name.substring(dot).replace(/[^A-Za-z0-9.]/g, '').substring(0, 12)
+      : '';
+    const destination = `${directory}/import-${util.generateRandomUUID(true)}${extension}`;
     try {
-      // Never reuse the picked file name (or a predictable timestamp) in the
-      // cache: it can leak the user's document name and collide with another
-      // staged import. Keep only a short extension for content detection.
-      // The display name is a separate field; FileUri.name returns the
-      // decoded name, with a basename fallback for older providers.
-      const raw = this.pickerDisplayName(uri);
-      const dot = raw.lastIndexOf('.');
-      const extension = dot > 0
-        ? raw.substring(dot).replace(/[^A-Za-z0-9.]/g, '').substring(0, 12)
-        : '';
-      const destination = `${directory}/import-${util.generateRandomUUID(true)}${extension}`;
-      try {
-        const size = await copyFileBounded(source.fd, destination, maxBytes);
-        return { path: destination, name: raw, size };
-      } catch (error) {
-        await fileIo.unlink(destination).catch((unlinkError: BusinessError): void => {
-          hilog.info(0x0000, LOG_TAG, 'could not remove partial import: %{public}s',
-            unlinkError.message ?? String(unlinkError));
-        });
-        throw new Error((error as BusinessError).message ?? String(error));
-      }
-    } finally {
-      await fileIo.close(source);
+      const size = await copyFileBounded(fd, destination, maxBytes);
+      return { path: destination, name: name, size: size };
+    } catch (error) {
+      await fileIo.unlink(destination).catch((unlinkError: BusinessError): void => {
+        hilog.info(0x0000, LOG_TAG, 'could not remove partial import: %{public}s',
+          unlinkError.message ?? String(unlinkError));
+      });
+      throw new Error((error as BusinessError).message ?? String(error));
     }
   }
 }
