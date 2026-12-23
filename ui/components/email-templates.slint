@@ -346,6 +346,7 @@ export component EmailTemplates inherits Rectangle {
                         placeholder-button := Button {
                             width: self.content-width;
                             text: @tr("Insert placeholder");
+                            opens-menu: true;
                             clicked => { placeholder-menu.open-below(self.absolute-position.x, self.absolute-position.y, self.width, self.height, self.focus-visible); }
                         }
 

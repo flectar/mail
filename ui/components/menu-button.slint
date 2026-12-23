@@ -108,10 +108,26 @@ export component MenuButton inherits Rectangle {
 
     area := TouchArea {
         enabled: root.enabled;
-        mouse-cursor: pointer;
+        mouse-cursor: ControlMetrics.press-cursor;
+        pointer-event(event) => {
+            // The system's own menu opens on the press, so that the pointer
+            // can go on to an entry and choose it by letting go.
+            if menu.system-menus && event.kind == PointerEventKind.down && event.button == PointerEventButton.left {
+                area.open-menu();
+            }
+        }
         clicked => {
-            keyboard.focus();
-            keyboard.pointer-activated();
+            if !menu.system-menus {
+                area.open-menu();
+            }
+        }
+
+        function open-menu() {
+            // The system's own leaves the cursor where it is.
+            if !menu.system-menus {
+                keyboard.focus();
+                keyboard.pointer-activated();
+            }
             root.toggle(false);
         }
     }

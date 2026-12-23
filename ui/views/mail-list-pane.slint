@@ -1409,6 +1409,7 @@ export component MailListPane inherits FocusScope {
                                     hover-background: root.muted-control-bg;
                                     tooltip-text: @tr("More message actions");
                                     accessible-id: "bulk-more-button";
+                                    opens-menu: true;
                                     clicked => { bulk-more-menu.open-below(self.absolute-position.x, self.absolute-position.y, self.width, self.height, self.focus-visible); }
                                 }
 

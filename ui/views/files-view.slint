@@ -709,6 +709,7 @@ export component FilesView inherits Rectangle {
                         tooltip-text: @tr("Upload or create a folder");
                         accessible-id: "files-new-button";
                         interactive: FilesUi.can-create && !FilesUi.busy;
+                        opens-menu: true;
                         clicked => { new-menu.open-above(self.absolute-position.x, self.absolute-position.y, self.width, self.height, self.focus-visible); }
                     }
 

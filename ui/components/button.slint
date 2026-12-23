@@ -41,6 +41,9 @@ export component Button inherits Rectangle {
     // room around them, and `label-overflow: elide` so a word too long for a
     // line, such as a site's name, breaks inside the button.
     in property <bool> wrap-label: false;
+    // It opens a menu, which some looks do as the button goes down
+    // (`ControlMetrics.menus-on-press`).
+    in property <bool> opens-menu: false;
     // The width that shows the whole label, for buttons sized to it. The
     // label row moves when pressed, so it does not size the button itself.
     out property <length> content-width: face.content-width();
@@ -110,7 +113,25 @@ export component Button inherits Rectangle {
     }
     button-area := TouchArea {
         enabled: root.enabled;
-        clicked => { keyboard.focus(); keyboard.pointer-activated(); root.clicked(); }
-        mouse-cursor: pointer;
+        pointer-event(event) => {
+            if ControlMetrics.menus-on-press && root.opens-menu && event.kind == PointerEventKind.down && event.button == PointerEventButton.left {
+                button-area.activate();
+            }
+        }
+        clicked => {
+            if !(ControlMetrics.menus-on-press && root.opens-menu) {
+                button-area.activate();
+            }
+        }
+        mouse-cursor: ControlMetrics.press-cursor;
+
+        function activate() {
+            // A menu that opens on the press leaves the cursor where it is.
+            if !(ControlMetrics.menus-on-press && root.opens-menu) {
+                keyboard.focus();
+            }
+            keyboard.pointer-activated();
+            root.clicked();
+        }
     }
 }

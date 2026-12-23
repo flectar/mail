@@ -390,6 +390,9 @@ export component IconButton inherits Rectangle {
     in property <bool> joined-before: false;
     in property <bool> joined-after: false;
     in property <length> group-spacing: 0px;
+    // It opens a menu, which some looks do as the button goes down
+    // (`ControlMetrics.menus-on-press`).
+    in property <bool> opens-menu: false;
     callback clicked;
 
     public function pointer-activated() {
@@ -480,9 +483,20 @@ export component IconButton inherits Rectangle {
             if event.kind == PointerEventKind.move {
                 ActionTooltip.keyboard = false;
             }
+            if ControlMetrics.menus-on-press && root.opens-menu && event.kind == PointerEventKind.down && event.button == PointerEventButton.left {
+                hit-area.activate();
+            }
         }
         clicked => {
-            if root.focus-on-click {
+            if !(ControlMetrics.menus-on-press && root.opens-menu) {
+                hit-area.activate();
+            }
+        }
+        mouse-cursor: ControlMetrics.press-cursor;
+
+        function activate() {
+            // A menu that opens on the press leaves the cursor where it is.
+            if root.focus-on-click && !(ControlMetrics.menus-on-press && root.opens-menu) {
                 keyboard.focus();
             }
             root.pointer-activated();

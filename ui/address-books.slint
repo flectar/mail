@@ -264,6 +264,7 @@ export component AddressBooksDialog inherits Rectangle {
                                     tooltip-text: @tr("Actions for {}", book.name);
                                     accessible-expandable: true;
                                     accessible-expanded: book-menu.is-open && root.menu-index == index;
+                                    opens-menu: true;
                                     clicked => {
                                         root.menu-index = index;
                                         book-menu.open-below(self.absolute-position.x, self.absolute-position.y, self.width, self.height, self.focus-visible);

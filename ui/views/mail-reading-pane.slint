@@ -2065,6 +2065,7 @@ export component MailReadingPane inherits FocusScope {
                                 accessible-id: "message-more-actions-button";
                                 accessible-expandable: true;
                                 accessible-expanded: message-menu.is-open;
+                                opens-menu: true;
                                 clicked => {
                                     message-menu.open-below(self.absolute-position.x, self.absolute-position.y, self.width, self.height, self.focus-visible);
                                 }
@@ -2424,6 +2425,7 @@ export component MailReadingPane inherits FocusScope {
                                                         ToolbarIconButton {
                                                             compact: root.compact; icon: Icons.paperclip;
                                                             icon-color: root.secondary-text; tooltip-text: @tr("Attachments");
+                                                            opens-menu: true;
                                                             clicked => { attachments-menu.open-below(self.absolute-position.x, self.absolute-position.y, self.width, self.height, self.focus-visible); }
                                                         }
                                                         attachments-menu := PopupMenu {

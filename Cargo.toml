@@ -157,10 +157,14 @@ look-apple = [
     "objc2-ui-kit/UIContextMenuInteraction",
     "objc2-ui-kit/UIControl",
     "objc2-ui-kit/UIGraphics",
+    "objc2-ui-kit/UIGraphicsImageRenderer",
+    "objc2-ui-kit/UIGraphicsRenderer",
     "objc2-ui-kit/UIImage",
     "objc2-ui-kit/UIImageConfiguration",
     "objc2-ui-kit/UIImageSymbolConfiguration",
-    "objc2-ui-kit/UIInterface",
+    "objc2-ui-kit/UIMenu",
+    "objc2-ui-kit/UIMenuElement",
+    "objc2-ui-kit/UIScene",
     "objc2-ui-kit/UITraitCollection",
 ]
 
