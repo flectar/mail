@@ -7027,7 +7027,8 @@ mod tests {
         );
         let session = composers.holding_draft(9).unwrap();
         assert!(session.opened_draft.borrow().is_none());
-        let ui = session.host().unwrap().ui();
+        let host = session.host().unwrap();
+        let ui = host.ui();
         assert!(session.should_save_on_quit(&ui, &ui.get_body()));
     }
 
@@ -7073,7 +7074,8 @@ mod tests {
         } = setup();
         app.invoke_open_compose("".into());
         let session = composers.in_app().unwrap();
-        let ui = session.host().unwrap().ui();
+        let host = session.host().unwrap();
+        let ui = host.ui();
         ui.set_mode("reply".into());
         ui.set_to("sender@example.test".into());
         ui.set_subject("Re: Meeting".into());
@@ -7082,7 +7084,8 @@ mod tests {
 
         session.pop_out();
         assert!(session.opened_draft.borrow().is_some());
-        let window_ui = session.host().unwrap().ui();
+        let window_host = session.host().unwrap();
+        let window_ui = window_host.ui();
         assert!(!session.should_save_on_quit(&window_ui, &window_ui.get_body()));
     }
 
@@ -7096,7 +7099,8 @@ mod tests {
         } = setup();
         app.invoke_open_compose("".into());
         let session = composers.in_app().unwrap();
-        let ui = session.host().unwrap().ui();
+        let host = session.host().unwrap();
+        let ui = host.ui();
         ui.set_mode("forward".into());
         ui.set_subject("Fwd: Report".into());
         session.record_opened(&ui);
