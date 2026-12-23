@@ -10,6 +10,10 @@ else has to know which look it is. This fails when
 - a look's list of icons doesn't match the files of its icon set in ui/icons,
 - a file imports from a look's folder, or from the `look` library, instead of
   from the files that hand it on,
+- a file of the UI takes Slint's own scroll view or list, whose bars no look
+  draws, instead of ui/scroll-view.slint's,
+- a text of the UI takes the red of a fill, too dark to read on a dark ground,
+  instead of the look's red for text,
 - a face handles the pointer, the keyboard or the accessibility tree, which
   are its control's to handle,
 - a look lacks a file, a face, a value or an icon the default look has, or
@@ -35,7 +39,7 @@ DEFAULT = LOOKS / "flectar"
 ENTRY = UI / "look.slint"
 # The files that hand a look on, the only ones to import from the library.
 HANDS_ON = {ENTRY, UI / "look-parts.slint", UI / "look-host.slint", UI / "design-system.slint",
-            UI / "typography.slint", UI / "typeface.slint"}
+            UI / "scroll-view.slint", UI / "typography.slint", UI / "typeface.slint"}
 # Each look's icon set, a folder in ui/icons. The default look's names the roles.
 ICON_SETS = {"flectar": "lucide", "windows": "fluent", "material": "material", "apple": "lucide"}
 # A look that draws its set in one weight: a filled role shows its outline
@@ -66,6 +70,8 @@ LOOK_ATTRIBUTE = '#[library_path(look) = "ui/looks/flectar"]'
 ICON_FILE = re.compile(r'@image-url\("[^"]*icons/[a-z0-9-]+/(outline|filled)/([^/"]+)\.svg"\)')
 IMPORT = re.compile(r'^import\s*\{([^}]*)\}\s*from\s*"([^"]+)"\s*;[ \t]*\n', re.M)
 LOOK_IMPORT = re.compile(r'from\s*"(?:@look\b|[^"]*\blooks/)[^"]*"')
+SLINT_SCROLLS = re.compile(r'^import\s*\{[^}]*\b(?:ScrollView|ListView)\b[^}]*\}\s*from\s*"std-widgets\.slint"')
+FILL_RED = re.compile(r"(?<![\w-])(?:text-)?color\s*:[^;{}]*\bAppTheme\.destructive(?![\w-])")
 BEHAVIOR = re.compile(r"\b(TouchArea|FocusScope|FocusVisibleScope|SwipeGestureHandler|TextInput)\b"
                       r"|\baccessible-(?!role:\s*none\b)[a-z-]+\s*(?::|=>)")
 COMPONENT = re.compile(r"^export (?:component|global) ([A-Za-z0-9_]+)[^\n]*\{\n(.*?)^\}", re.M | re.S)
@@ -370,6 +376,14 @@ def main():
                                 "from ui/look.slint, its parts from ui/look-parts.slint, its values "
                                 "from ui/design-system.slint and ui/typography.slint, and its font "
                                 "from ui/typeface.slint.")
+            if not path.is_relative_to(UI) or LOOKS in path.parents:
+                continue
+            if SLINT_SCROLLS.search(line):
+                problems.append(f"{name(path)}:{number}: imports Slint's own scroll view, whose bars are the "
+                                "same in every look. Import ScrollView and ListView from ui/scroll-view.slint.")
+            if FILL_RED.search(line):
+                problems.append(f"{name(path)}:{number}: gives a text the red of a fill. "
+                                "Take AppTheme.destructive-text.")
     if fix:
         print(f"{changed} files now name their icons by role")
     problems += check_looks()

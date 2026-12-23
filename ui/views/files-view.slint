@@ -1,7 +1,8 @@
 import { DocumentPreview, TextPreview } from "../components/document-preview.slint";
 import { InfiniteScrollController } from "../components/infinite-scroll-controller.slint";
 import { ScrollFade } from "../components/scroll-fade.slint";
-import { HorizontalBox, VerticalBox, ListView, ScrollView } from "std-widgets.slint";
+import { HorizontalBox, VerticalBox } from "std-widgets.slint";
+import { ListView, ScrollView } from "../scroll-view.slint";
 import { Select } from "../components/select.slint";
 import { AppTheme, ControlMetrics, LayoutMetrics, MailIconPalette, MotionSettings, ServiceIconPalette, SettingsIconPalette, SidebarMetrics, TabStripMetrics, ToolbarMetrics } from "../design-system.slint";
 import { TypeScale } from "../typography.slint";
@@ -956,7 +957,7 @@ export component FilesView inherits Rectangle {
                     Text { text: @tr("Connect storage"); color: AppTheme.heading; font-size: TypeScale.title; horizontal-stretch: 1; }
                     ToolbarIconButton { compact: root.compact; icon: Icons.x; icon-color: AppTheme.secondary; tooltip-text: @tr("Close"); clicked => { root.setup = false; } }
                 }
-                ScrollView { content-width: self.visible-width; content-height: storage-form.preferred-height;
+                ScrollView { vertical-stretch: 1; min-height: 0px; preferred-height: storage-form.preferred-height; content-width: self.visible-width; content-height: storage-form.preferred-height;
             storage-form := VerticalBox {
                 width: parent.visible-width; height: self.preferred-height;
                 alignment: start; padding: 0px; spacing: 10px;

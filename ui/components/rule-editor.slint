@@ -1,6 +1,6 @@
 // The editor of a rule that sorts new mail (#238): its name and account,
 // the conditions mail must meet, and what to do with it (src/rules.rs).
-import { ScrollView } from "std-widgets.slint";
+import { ScrollView } from "../scroll-view.slint";
 import { Select } from "select.slint";
 import { AppTheme, LayoutMetrics } from "../design-system.slint";
 import { TypeScale } from "../typography.slint";
@@ -323,7 +323,7 @@ export component RuleEditor inherits Rectangle {
             }
             reject
         }
-        ScrollView {
+        scroll := ScrollView {
             width: parent.width;
             height: parent.height;
             content-width: self.visible-width;

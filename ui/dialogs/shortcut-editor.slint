@@ -1,4 +1,4 @@
-import { ScrollView } from "std-widgets.slint";
+import { ScrollView } from "../scroll-view.slint";
 import { AppTheme, LayoutMetrics } from "../design-system.slint";
 import { TypeScale } from "../typography.slint";
 import { Button } from "../components/button.slint";
@@ -230,7 +230,7 @@ export component ShortcutEditor inherits Rectangle {
                 reject
             }
 
-            ScrollView {
+            scroll := ScrollView {
                 width: parent.width;
                 height: parent.height;
                 content-width: self.visible-width;

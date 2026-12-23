@@ -23,7 +23,8 @@ import { MessageColors } from "../message-colors.slint";
 import { MailAdvancedFields, MailPorts, MailSecurityFields, TrustedCertificateFields } from "../components/mail-security-fields.slint";
 import { OAuthBrowserHelp } from "../components/oauth-browser-help.slint";
 import { OAuthSetupDialog } from "oauth-setup-dialog.slint";
-import { AboutSlint, HorizontalBox, ScrollView, VerticalBox } from "std-widgets.slint";
+import { AboutSlint, HorizontalBox, VerticalBox } from "std-widgets.slint";
+import { ScrollView } from "../scroll-view.slint";
 import { AccountProblem, AccountRow, CalendarConnectionRow, MailProfileRow, ProfileMemberRow, StorageUsageRow } from "../models.slint";
 import { AccountCalendars } from "../components/account-calendars.slint";
 import { InviteDeviceDialog, JoinDeviceDialog, RecoveryWordsDialog, RedeemCodeDialog, SyncSettingsPage, SyncUi } from "../device-sync.slint";
@@ -6314,7 +6315,7 @@ export component SettingsDialog inherits Rectangle {
                         }
                         reject
                     }
-                    ScrollView {
+                    profile-scroll := ScrollView {
                         width: parent.width;
                         height: parent.height;
                         content-width: self.visible-width;

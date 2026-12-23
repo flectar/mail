@@ -1,6 +1,7 @@
-import { ListView, HorizontalBox, VerticalBox } from "std-widgets.slint";
+import { HorizontalBox, VerticalBox } from "std-widgets.slint";
+import { ListView } from "../scroll-view.slint";
 import { CalendarAgendaRow, CalendarAgendaFilterRow, CalendarEventRow } from "../models.slint";
-import { AppTheme, ControlMetrics, LayoutMetrics, TabStripMetrics } from "../design-system.slint";
+import { AppTheme, ControlMetrics, LayoutMetrics, RailMetrics, TabStripMetrics } from "../design-system.slint";
 import { TypeScale } from "../typography.slint";
 import { Button } from "button.slint";
 import { ToolbarIconButton } from "controls.slint";
@@ -325,8 +326,9 @@ export component CalendarAgenda inherits Rectangle {
         content-y <=> root.scroll-y;
         scrolled => { root.scrolled(); }
     }
-    // From below the bars and above the navigation.
-    ScrollFade { y: root.top-cover; width: parent.width; height: TabStripMetrics.layered ? 0px : max(0px, parent.height - root.top-cover - root.bottom-cover); fade-height: root.edge-gutter; surface-color: AppTheme.surface; content-y: agenda-list.content-y; content-height: agenda-list.content-height; visible-height: agenda-list.visible-height; }
+    // From below the bars and above the navigation, or to the window's edge
+    // under a navigation that floats.
+    ScrollFade { y: root.top-cover; width: parent.width; height: max(0px, parent.height - root.top-cover - (RailMetrics.compact-bar-floats ? 0px : root.bottom-cover)); fade-height: root.edge-gutter; under-controls: RailMetrics.compact-bar-floats && root.compact; pane-width: parent.width; surface-color: AppTheme.surface; content-y: agenda-list.content-y; content-height: agenda-list.content-height; visible-height: agenda-list.visible-height; }
     if root.event-count == 0: VerticalBox {
         y: root.top-room;
         height: max(0px, parent.height - root.top-room - root.bottom-room);

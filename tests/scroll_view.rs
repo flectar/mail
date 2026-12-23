@@ -1,0 +1,409 @@
+//! The scroll view of the looks that draw their own scroll bars
+//! (ui/components/scroll-view.slint), driven by mouse and finger without a
+//! display server. The Windows-style look's bar has a button at each end and
+//! comes into view under a mouse, and the Apple-style look's leaves a press to
+//! the content while it is hidden. Both page towards a press beside the thumb
+//! or go to it, as the user has it in the system, and take room of their own
+//! where the system always shows them. The bar over a list is driven in the
+//! default look too.
+use i_slint_core::input::TouchPhase;
+use i_slint_core::lengths::LogicalPoint;
+use i_slint_core::platform::InternalEvent;
+use slint::platform::{
+    Platform, PointerEventButton, WindowAdapter, WindowEvent,
+    software_renderer::{MinimalSoftwareWindow, RepaintBufferType},
+};
+use slint::{ComponentHandle, LogicalPosition};
+use std::{cell::Cell, rc::Rc, time::Duration};
+
+mod windows {
+    slint::slint! {
+        #[edition = "1.19"]
+        #[library_path(look) = "ui/looks/windows"]
+        import { MotionSettings } from "../ui/design-system.slint";
+        import { ScrollView } from "../ui/scroll-view.slint";
+        export { ScrollBars } from "../ui/look-host.slint";
+
+        export component Scrolling inherits Window {
+            in-out property <length> tall: 2000px;
+            out property <length> place: view.content-y;
+            out property <length> room: view.visible-width;
+            out property <int> taps;
+            width: 300px;
+            height: 400px;
+            init => { MotionSettings.enabled = false; }
+
+            view := ScrollView {
+                content-width: self.visible-width;
+                content-height: root.tall;
+
+                TouchArea {
+                    width: view.visible-width;
+                    height: root.tall;
+                    clicked => { root.taps += 1; }
+                }
+            }
+        }
+    }
+}
+
+mod apple {
+    slint::slint! {
+        #[edition = "1.19"]
+        #[library_path(look) = "ui/looks/apple"]
+        import { MotionSettings } from "../ui/design-system.slint";
+        import { ListView, ScrollView } from "../ui/scroll-view.slint";
+        export { ScrollBars } from "../ui/look-host.slint";
+
+        export component Scrolling inherits Window {
+            in-out property <length> tall: 2000px;
+            out property <length> place: view.content-y;
+            out property <length> room: view.visible-width;
+            out property <int> taps;
+            width: 300px;
+            height: 400px;
+            init => { MotionSettings.enabled = false; }
+
+            view := ScrollView {
+                content-width: self.visible-width;
+                content-height: root.tall;
+
+                TouchArea {
+                    width: view.visible-width;
+                    height: root.tall;
+                    clicked => { root.taps += 1; }
+                }
+            }
+        }
+
+        export component Listing inherits Window {
+            out property <length> place: list.content-y;
+            out property <int> made;
+            width: 300px;
+            height: 400px;
+            init => { MotionSettings.enabled = false; }
+
+            public function show-row(row: int) {
+                list.ensure-row-visible(row, ScrollBehavior.instant);
+            }
+
+            list := ListView {
+                for index in 1000 : Rectangle {
+                    height: 40px;
+                    init => { root.made += 1; }
+                }
+            }
+        }
+    }
+}
+
+/// Where the bar is, 6 px inside the window's right edge.
+const BAR: f32 = 294.0;
+/// How far the content scrolls: it is 2000 px tall in a view of 400.
+const MAXIMUM: f32 = 1600.0;
+/// A press beside the thumb scrolls by the view's height less this.
+const KEPT: f32 = 10.0;
+
+struct Headless {
+    window: Rc<MinimalSoftwareWindow>,
+    clock: Rc<Cell<Duration>>,
+}
+
+impl Platform for Headless {
+    fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, slint::PlatformError> {
+        Ok(self.window.clone())
+    }
+
+    fn duration_since_start(&self) -> Duration {
+        self.clock.get()
+    }
+}
+
+/// A headless window with a clock the test moves, a mouse and a finger.
+struct Screen {
+    window: Rc<MinimalSoftwareWindow>,
+    clock: Rc<Cell<Duration>>,
+}
+
+impl Screen {
+    fn new() -> Self {
+        let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+        let clock = Rc::new(Cell::new(Duration::ZERO));
+        slint::platform::set_platform(Box::new(Headless {
+            window: window.clone(),
+            clock: clock.clone(),
+        }))
+        .unwrap();
+        Self { window, clock }
+    }
+
+    fn show(&self, ui: &impl ComponentHandle) {
+        ui.window().set_size(slint::PhysicalSize::new(300, 400));
+        ui.show().unwrap();
+        self.advance(0);
+        self.advance(0);
+    }
+
+    fn advance(&self, ms: u64) {
+        self.clock.set(self.clock.get() + Duration::from_millis(ms));
+        slint::platform::update_timers_and_animations();
+        let size = self.window.size();
+        let mut pixels = vec![slint::Rgb8Pixel::default(); (size.width * size.height) as usize];
+        self.window.draw_if_needed(|renderer| {
+            renderer.render(&mut pixels, size.width as usize);
+        });
+    }
+
+    fn send(&self, event: WindowEvent) {
+        self.window.dispatch_event(event);
+        self.advance(0);
+    }
+
+    fn mouse(&self, x: f32, y: f32) {
+        self.send(WindowEvent::PointerMoved {
+            position: LogicalPosition::new(x, y),
+        });
+    }
+
+    fn press(&self, x: f32, y: f32) {
+        self.mouse(x, y);
+        self.send(WindowEvent::PointerPressed {
+            position: LogicalPosition::new(x, y),
+            button: PointerEventButton::Left,
+        });
+    }
+
+    fn release(&self, x: f32, y: f32) {
+        self.send(WindowEvent::PointerReleased {
+            position: LogicalPosition::new(x, y),
+            button: PointerEventButton::Left,
+        });
+    }
+
+    fn wheel(&self, x: f32, y: f32, down: f32) {
+        self.mouse(x, y);
+        self.send(WindowEvent::PointerScrolled {
+            position: LogicalPosition::new(x, y),
+            delta_x: 0.0,
+            delta_y: -down,
+        });
+        // A wheel's turn is over, and what it scrolled takes presses again.
+        self.advance(300);
+    }
+
+    fn finger(&self, x: f32, y: f32, phase: TouchPhase) {
+        self.send(WindowEvent::internal(InternalEvent::Touch {
+            id: 0,
+            position: LogicalPoint::new(x, y),
+            phase,
+            event_time: None,
+            history: Default::default(),
+        }));
+        self.advance(16);
+    }
+}
+
+#[track_caller]
+fn near(is: f32, wanted: f32, what: &str) {
+    assert!(
+        (is - wanted).abs() < 0.05,
+        "{what}: {is} instead of {wanted}"
+    );
+}
+
+fn on_windows() -> (Screen, windows::Scrolling) {
+    let screen = Screen::new();
+    let ui = windows::Scrolling::new().unwrap();
+    screen.show(&ui);
+    (screen, ui)
+}
+
+fn on_a_mac() -> (Screen, apple::Scrolling) {
+    let screen = Screen::new();
+    let ui = apple::Scrolling::new().unwrap();
+    screen.show(&ui);
+    (screen, ui)
+}
+
+#[test]
+fn an_arrow_scrolls_by_a_step_and_goes_on_while_it_is_held() {
+    let (screen, ui) = on_windows();
+    screen.press(BAR, 394.0);
+    near(ui.get_place(), -16.0, "one step down");
+    screen.advance(200);
+    near(ui.get_place(), -16.0, "it waits before the next");
+    screen.advance(50);
+    near(ui.get_place(), -32.0, "the second step after 250 ms");
+    screen.advance(50);
+    near(ui.get_place(), -48.0, "and one every 50 ms from then on");
+    screen.advance(50);
+    near(ui.get_place(), -64.0, "while it is held");
+    screen.release(BAR, 394.0);
+    screen.advance(500);
+    near(ui.get_place(), -64.0, "and not after that");
+
+    screen.press(BAR, 6.0);
+    screen.release(BAR, 6.0);
+    near(ui.get_place(), -48.0, "the upper arrow goes back");
+    assert_eq!(ui.get_taps(), 0, "the content hears of none of it");
+}
+
+#[test]
+fn a_press_beside_the_thumb_pages_until_the_thumb_is_there() {
+    let (screen, ui) = on_windows();
+    let page = 400.0 - KEPT;
+    screen.press(BAR, 300.0);
+    near(ui.get_place(), -page, "a page at once");
+    screen.advance(500);
+    near(
+        ui.get_place(),
+        -2.0 * page,
+        "the next one after half a second",
+    );
+    screen.advance(50);
+    near(ui.get_place(), -3.0 * page, "and then the third");
+    for _ in 0..4 {
+        screen.advance(50);
+    }
+    near(
+        ui.get_place(),
+        -3.0 * page,
+        "the thumb is under the pointer",
+    );
+    screen.release(BAR, 300.0);
+
+    screen.press(BAR, 20.0);
+    near(ui.get_place(), -2.0 * page, "above the thumb it goes back");
+    screen.release(BAR, 20.0);
+    assert_eq!(ui.get_taps(), 0);
+}
+
+#[test]
+fn the_thumb_follows_the_pointer_that_took_it() {
+    let (screen, ui) = on_windows();
+    // Between the two buttons of 12 px the thumb takes the view's share of
+    // the content, a fifth, and the rest of the track is the way it has.
+    let way = (400.0 - 2.0 * 12.0) * 0.8;
+    screen.press(BAR, 50.0);
+    near(ui.get_place(), 0.0, "taking it scrolls nothing");
+    screen.mouse(BAR, 100.0);
+    near(ui.get_place(), -50.0 * MAXIMUM / way, "50 px on");
+    // Away from the bar as well, and no further than the end.
+    screen.mouse(120.0, 900.0);
+    near(ui.get_place(), -MAXIMUM, "at the end");
+    screen.release(120.0, 900.0);
+    screen.mouse(BAR, 200.0);
+    near(
+        ui.get_place(),
+        -MAXIMUM,
+        "a pointer without a button is no drag",
+    );
+}
+
+#[test]
+fn bars_that_always_show_have_room_of_their_own() {
+    let (screen, ui) = on_windows();
+    near(
+        ui.get_room(),
+        300.0,
+        "a bar that hides lies over the content",
+    );
+    ui.global::<windows::ScrollBars>().set_always_shown(true);
+    screen.advance(0);
+    screen.advance(0);
+    near(ui.get_room(), 288.0, "one that stays is beside it");
+    ui.set_tall(300.0);
+    screen.advance(0);
+    screen.advance(0);
+    near(ui.get_room(), 300.0, "and there is none without need");
+}
+
+#[test]
+fn a_hidden_bar_leaves_the_press_to_the_content() {
+    let (screen, ui) = on_a_mac();
+    screen.press(BAR, 300.0);
+    screen.release(BAR, 300.0);
+    assert_eq!(ui.get_taps(), 1, "nothing shows there yet");
+    near(ui.get_place(), 0.0, "and nothing scrolls");
+
+    screen.wheel(100.0, 100.0, 60.0);
+    let place = ui.get_place();
+    assert!(place < 0.0, "the wheel scrolled");
+    screen.press(BAR, 300.0);
+    screen.release(BAR, 300.0);
+    near(
+        ui.get_place(),
+        place - 400.0 + KEPT,
+        "the bar shows and pages",
+    );
+    assert_eq!(ui.get_taps(), 1, "so the content isn't pressed");
+
+    // It is gone half a second after the pointer has left it.
+    screen.mouse(100.0, 100.0);
+    screen.advance(600);
+    let place = ui.get_place();
+    screen.press(BAR, 300.0);
+    screen.release(BAR, 300.0);
+    assert_eq!(ui.get_taps(), 2);
+    near(ui.get_place(), place, "nothing scrolls again");
+}
+
+#[test]
+fn a_press_goes_to_its_place_where_the_user_has_it_so() {
+    let (screen, ui) = on_a_mac();
+    ui.global::<apple::ScrollBars>().set_press_jumps(true);
+    ui.global::<apple::ScrollBars>().set_always_shown(true);
+    screen.advance(0);
+    screen.advance(0);
+    near(ui.get_room(), 283.0, "the bar has its room");
+    // The track ends 3 px inside the view, and the thumb's middle goes to
+    // the pointer.
+    let track = 400.0 - 2.0 * 3.0;
+    let thumb = track * 0.2;
+    let place = |at: f32| -(at - 3.0 - thumb / 2.0) * MAXIMUM / (track - thumb);
+    screen.press(BAR, 300.0);
+    near(ui.get_place(), place(300.0), "where it was pressed");
+    screen.mouse(BAR, 200.0);
+    near(
+        ui.get_place(),
+        place(200.0),
+        "and it stays under the pointer",
+    );
+    screen.release(BAR, 200.0);
+}
+
+#[test]
+fn a_finger_scrolls_the_content_also_over_the_bar() {
+    let (screen, ui) = on_a_mac();
+    screen.wheel(100.0, 100.0, 60.0);
+    let place = ui.get_place();
+    screen.finger(BAR, 300.0, TouchPhase::Started);
+    for y in [280.0, 260.0, 240.0, 220.0, 200.0] {
+        screen.finger(BAR, y, TouchPhase::Moved);
+    }
+    let moved = place - ui.get_place();
+    assert!(
+        (60.0..=100.0).contains(&moved),
+        "the content goes with the finger, by {moved} of its 100 px"
+    );
+    screen.finger(BAR, 200.0, TouchPhase::Ended);
+}
+
+#[test]
+fn a_list_makes_only_the_rows_that_show() {
+    let screen = Screen::new();
+    let ui = apple::Listing::new().unwrap();
+    screen.show(&ui);
+    let made = ui.get_made();
+    assert!((10..40).contains(&made), "{made} rows for a view of ten");
+    ui.invoke_show_row(500);
+    screen.advance(0);
+    screen.advance(0);
+    let top = -ui.get_place();
+    assert!(
+        top <= 500.0 * 40.0 && top + 400.0 >= 501.0 * 40.0,
+        "row 500 shows from {top} on"
+    );
+    let more = ui.get_made() - made;
+    assert!(more < 40, "{more} more rows to get there");
+}

@@ -1,4 +1,4 @@
-import { ScrollView } from "std-widgets.slint";
+import { ScrollView } from "../scroll-view.slint";
 import { AccountRow, MailProfileRow, ProfileMemberRow } from "../models.slint";
 import { AppTheme, ControlMetrics, LayoutMetrics, MotionSettings } from "../design-system.slint";
 import { TypeScale } from "../typography.slint";
@@ -335,7 +335,7 @@ export component AccountProfilePicker inherits Rectangle {
             reject
         }
 
-        ScrollView {
+        picker-scroll := ScrollView {
             width: parent.width;
             height: parent.height;
             content-width: self.visible-width;
