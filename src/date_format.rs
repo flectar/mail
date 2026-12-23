@@ -13,7 +13,7 @@ use crate::{AppWindow, I18n};
 use chrono::{Datelike, NaiveDate, NaiveDateTime, Timelike, Weekday};
 use flectar_mail_core::models::{FirstWeekday, TimeFormat};
 use slint::ComponentHandle;
-use std::{cell::RefCell, fmt::Write, rc::Rc, time::Duration};
+use std::{cell::RefCell, fmt::Write, iter::Peekable, rc::Rc, time::Duration};
 
 pub(crate) mod finder;
 
@@ -280,13 +280,7 @@ impl DateFormats {
                 }
             }
             (None, [first, second, third]) => {
-                // Four digits first is a year, as ISO 8601 and East Asian
-                // dates put it.
-                let order = if first.digits == 4 {
-                    [DatePart::Year, DatePart::Month, DatePart::Day]
-                } else {
-                    order
-                };
+                let order = first.date_order(order);
                 let mut parts = (None, 0, Number::default());
                 for (part, number) in order.into_iter().zip([*first, *second, *third]) {
                     match part {
@@ -301,6 +295,7 @@ impl DateFormats {
                 if first.digits > 2 || second.digits > 2 {
                     return None;
                 }
+                let order = first.date_order(order);
                 let day_first = order.iter().position(|part| *part == DatePart::Day)
                     < order.iter().position(|part| *part == DatePart::Month);
                 let (day, month) = if day_first {
@@ -317,10 +312,12 @@ impl DateFormats {
         }
         let day = day.value;
         match year {
-            Some(Number { value, digits: 4 }) => {
-                NaiveDate::from_ymd_opt(value as i32, month, day).filter(|date| date.year() >= 1)
-            }
-            Some(Number { value, digits: 2 }) => {
+            Some(Number {
+                value, digits: 4, ..
+            }) => NaiveDate::from_ymd_opt(value as i32, month, day).filter(|date| date.year() >= 1),
+            Some(Number {
+                value, digits: 2, ..
+            }) => {
                 // ICU: within 80 years before and 20 years after.
                 let earliest = reference.year() - 80;
                 let mut year = earliest - earliest.rem_euclid(100) + value as i32;
@@ -539,11 +536,43 @@ impl DateFormats {
     }
 }
 
-/// A run of digits in typed text, with how many digits it has.
+/// A run of digits in typed text, with how many digits it has and their
+/// script's zero.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 struct Number {
     value: u32,
     digits: usize,
+    zero: char,
+}
+
+impl Number {
+    /// Takes the number `chars` goes on with.
+    fn read(chars: &mut Peekable<impl Iterator<Item = char>>) -> Option<Self> {
+        let mut number = Self {
+            zero: chars.peek().copied().and_then(zero_of)?,
+            ..Self::default()
+        };
+        while let Some(digit) = chars.peek().copied().and_then(decimal_digit) {
+            chars.next();
+            number.value = number.value.saturating_mul(10).saturating_add(digit);
+            number.digits += 1;
+        }
+        Some(number)
+    }
+
+    /// The order of a numeric date that starts with this number. Four
+    /// digits are a year, as ISO 8601 and East Asian dates put it. Arabic
+    /// and Urdu put the day first, so a date in their digits does too, in
+    /// whatever language it is read. Any other follows `language`.
+    fn date_order(self, language: [DatePart; 3]) -> [DatePart; 3] {
+        if self.digits == 4 {
+            [DatePart::Year, DatePart::Month, DatePart::Day]
+        } else if matches!(self.zero, '٠' | '۰') {
+            [DatePart::Day, DatePart::Month, DatePart::Year]
+        } else {
+            language
+        }
+    }
 }
 
 /// A run of digits, or of letters, in typed text. Anything else only
@@ -559,13 +588,7 @@ fn tokens(text: &str) -> Vec<Token> {
     let mut tokens = Vec::new();
     let mut chars = text.chars().peekable();
     while let Some(&ch) = chars.peek() {
-        if decimal_digit(ch).is_some() {
-            let mut number = Number::default();
-            while let Some(digit) = chars.peek().copied().and_then(decimal_digit) {
-                chars.next();
-                number.value = number.value.saturating_mul(10).saturating_add(digit);
-                number.digits += 1;
-            }
+        if let Some(number) = Number::read(&mut chars) {
             tokens.push(Token::Number(number));
         } else if ch.is_alphabetic() {
             let mut word = String::new();
@@ -581,16 +604,20 @@ fn tokens(text: &str) -> Vec<Token> {
     tokens
 }
 
-/// A date or time may be typed with a different keyboard than the UI uses.
+/// The zero of the digits `ch` belongs to. A date or time may be typed with
+/// a different keyboard than the UI uses.
+fn zero_of(ch: char) -> Option<char> {
+    match ch {
+        '0'..='9' => Some('0'),
+        '٠'..='٩' => Some('٠'),
+        '۰'..='۹' => Some('۰'),
+        '０'..='９' => Some('０'),
+        _ => None,
+    }
+}
+
 fn decimal_digit(ch: char) -> Option<u32> {
-    let zero = match ch {
-        '0'..='9' => '0',
-        '٠'..='٩' => '٠',
-        '۰'..='۹' => '۰',
-        '０'..='９' => '０',
-        _ => return None,
-    };
-    Some(ch as u32 - zero as u32)
+    zero_of(ch).map(|zero| ch as u32 - zero as u32)
 }
 
 /// CLDR may put direction marks beside the separators in a date or time.
@@ -1487,6 +1514,17 @@ mod tests {
             for input in ["٢٤:٠٠", "١:٦٠", "١٢٣:٤٥", "١:٠٥٠", "١٣ م", "١:"] {
                 assert_eq!(formats.parse_time(input), None, "{input}");
             }
+        }
+        // The digits tell the order where the language writes another one.
+        let english = DateFormats::english(HourCycle::Twelve);
+        for (input, expected) in [
+            ("5/1/2027", date(2027, 5, 1)),
+            ("٥/١/٢٠٢٧", date(2027, 1, 5)),
+            ("۵/۱/۲۰۲۷", date(2027, 1, 5)),
+            ("٢٤/١٢", day),
+            ("٢٠٢٧/٥/١", date(2027, 5, 1)),
+        ] {
+            assert_eq!(english.parse_date(input, day), Some(expected), "{input}");
         }
     }
 

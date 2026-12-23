@@ -12,7 +12,7 @@
 //! translated date vocabulary and from CLDR 49, as `Phrases` cites. The scan
 //! is linear in the text, which is cut to 16 KB, so no message can slow it.
 
-use super::{DateFormats, DatePart, Number, decimal_digit, fold};
+use super::{DateFormats, DatePart, Number, fold};
 use chrono::{Datelike, Duration, NaiveDate, NaiveDateTime, NaiveTime, Weekday};
 use flectar_mail_core::calendar::{WrittenZone, written_zone};
 
@@ -952,13 +952,7 @@ fn tokenize(text: &str, first_line: usize, subject: bool, tokens: &mut Vec<Token
             continue;
         }
         let (mut capital, mut upper) = (false, false);
-        let kind = if decimal_digit(ch).is_some() {
-            let mut number = Number::default();
-            while let Some(digit) = chars.peek().copied().and_then(decimal_digit) {
-                chars.next();
-                number.value = number.value.saturating_mul(10).saturating_add(digit);
-                number.digits += 1;
-            }
+        let kind = if let Some(number) = Number::read(&mut chars) {
             Kind::Number(number)
         } else if is_cjk(ch) {
             chars.next();
@@ -1588,6 +1582,12 @@ impl Lexicon {
         let third = joined(tokens, at + 3)
             .filter(|token| token.is_mark(separator))
             .and_then(|_| part(at + 4));
+        // Iran and Afghanistan count their own years, and only a full year
+        // tells which calendar a date in Persian digits is from.
+        let full_year = |number: Number| number.digits == 4;
+        if first.zero == '۰' && !full_year(first) && !third.is_some_and(full_year) {
+            return None;
+        }
         if let Some(third) = third {
             if continues(at + 5) {
                 return None;
@@ -1657,19 +1657,20 @@ impl Lexicon {
         })
     }
 
-    /// Which of two numbers is the month and which the day: as the language
-    /// orders them, or the other way round when only that is a date. Dotted
-    /// dates put the day first, as German "22.12." does, unless the language
-    /// writes the year first, as Korean "12. 22." does.
+    /// Which of two numbers is the month and which the day: as their digits
+    /// or the language order them, or the other way round when only that is
+    /// a date. Dotted dates put the day first, as German "22.12." does,
+    /// unless the language writes the year first, as Korean "12. 22." does.
     fn day_and_month(
         &self,
         first: Number,
         second: Number,
         separator: char,
     ) -> Option<(Number, Number)> {
-        let position = |part| self.order.iter().position(|candidate| *candidate == part);
+        let order = first.date_order(self.order);
+        let position = |part| order.iter().position(|candidate| *candidate == part);
         let day_first = position(DatePart::Day) < position(DatePart::Month)
-            || (separator == '.' && self.order[0] != DatePart::Year);
+            || (separator == '.' && order[0] != DatePart::Year);
         let (month, day) = if day_first {
             (second, first)
         } else {
@@ -3065,11 +3066,22 @@ mod tests {
             time(at(2026, 12, 12, 9, 30), Some(at(2026, 12, 12, 11, 0)))
         );
         assert_eq!(read(&arabic, "ar", "المبلغ ١٬٢٣٤٫٥٦"), None);
-        // A numeric date remains readable in English mail on an English UI.
-        assert_eq!(
-            read(&english(), "en", "Meeting ٢٠٢٦-١٢-١١ at ١٤:٣٠"),
-            time(at(2026, 12, 11, 14, 30), None)
-        );
+        // A numeric date remains readable on an English UI, which would
+        // read 5/1 as May 1.
+        for (text, expected) in [
+            ("Meeting ٢٠٢٦-١٢-١١ at ١٤:٣٠", at(2026, 12, 11, 14, 30)),
+            ("Meeting ٥/١/٢٠٢٧ at ١٤:٣٠", at(2027, 1, 5, 14, 30)),
+            ("Meeting ٠١/٠٢ at ١٤:٣٠", at(2027, 2, 1, 14, 30)),
+            ("Meeting ۵/۱/۲۰۲۷ at ۱۴:۳۰", at(2027, 1, 5, 14, 30)),
+            ("Meeting 5/1/2027 at 14:30", at(2027, 5, 1, 14, 30)),
+        ] {
+            assert_eq!(read(&english(), "en", text), time(expected, None), "{text}");
+        }
+        // The 2nd and the 27th of the tenth month of 1405 are in December
+        // and January.
+        for text in ["۱۴۰۵/۱۰/۲", "۰۵/۱۰/۲۷", "شنبه ۲۷/۱۰"] {
+            assert_eq!(read(&english(), "en", text), None, "{text}");
+        }
     }
 
     #[test]

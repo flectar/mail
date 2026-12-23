@@ -563,7 +563,9 @@ in each review.
   The calendar, date picker and reminders use the regional digits for dates
   and times. [Date and time entry](../src/date_format.rs) and
   [event detection](../src/date_format/finder.rs) also accept Arabic-Indic
-  and extended Arabic-Indic digits. The stored dates stay in ISO format.
+  and extended Arabic-Indic digits. A date in them puts the day first in any
+  interface language, unless it starts with the year. The stored dates stay
+  in ISO format.
   [AI responses](../crates/flectar-mail-core/src/ai/mod.rs) recognize Arabic.
 
   **Catalog for L2.** The [language names](../src/translation/names_data.rs)
