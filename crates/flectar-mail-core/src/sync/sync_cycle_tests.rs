@@ -1371,7 +1371,7 @@ async fn moved_with_an_invitation(
     to_archive: &'static [&'static str],
     to_trash: &'static [&'static str],
 ) {
-    // The folders, each with its mail by UID.
+    // The folders, each with its mail in the order of the UIDs.
     let all: &[&str] = &["older", "stays", "invitation"];
     let mailboxes: [(&str, &[&str]); 3] = [("INBOX", all), ("Archive", &[]), ("Trash", &[])];
     let mailboxes = Arc::new(Mutex::new(mailboxes));
@@ -1387,6 +1387,8 @@ async fn moved_with_an_invitation(
             0 => all.len() + 1,
             _ => mailboxes[index].1.len() + 1,
         };
+        // Each message `set` names, as its number, UID and name. Mail that
+        // stays in the Inbox keeps its UID.
         let held = |set: &str| {
             let (first, last) = set.split_once(':').unwrap_or((set, set));
             let first: usize = first.parse().unwrap();
@@ -1395,8 +1397,14 @@ async fn moved_with_an_invitation(
                 .1
                 .iter()
                 .enumerate()
-                .map(|(index, name)| (index + 1, *name))
-                .filter(move |(uid, _)| (first..=last).contains(uid))
+                .map(|(index, name)| {
+                    let place = match selected {
+                        0 => all.iter().position(|there| there == name).unwrap(),
+                        _ => index,
+                    };
+                    (index + 1, place + 1, *name)
+                })
+                .filter(|(_, uid, _)| (first..=last).contains(uid))
                 .collect::<Vec<_>>()
         };
         match (fields[1], fields.get(2).copied()) {
@@ -1431,27 +1439,27 @@ async fn moved_with_an_invitation(
             ("UID", Some("SEARCH")) => {
                 let found: String = held(if fields[3] == "UID" { fields[4] } else { "1:*" })
                     .iter()
-                    .map(|(uid, _)| format!(" {uid}"))
+                    .map(|(_, uid, _)| format!(" {uid}"))
                     .collect();
                 format!("* SEARCH{found}\r\n{tag} OK searched\r\n")
             }
             ("UID", Some("FETCH")) => {
                 let date = chrono::Utc::now().format("%d-%b-%Y %H:%M:%S +0000");
                 let mut reply = String::new();
-                for (uid, name) in fields[3].split(',').flat_map(held) {
+                for (number, uid, name) in fields[3].split(',').flat_map(held) {
                     if command.contains("HEADER.FIELDS") {
                         let header = format!(
                             "Message-ID: <{name}@example.test>\r\nFrom: sender@example.test\r\n\
                              To: reader@example.test\r\nSubject: {name}\r\n\r\n"
                         );
                         reply.push_str(&format!(
-                            "* {uid} FETCH (UID {uid} FLAGS () INTERNALDATE \"{date}\" \
+                            "* {number} FETCH (UID {uid} FLAGS () INTERNALDATE \"{date}\" \
                              RFC822.SIZE 200 BODY[HEADER.FIELDS (MESSAGE-ID FROM TO SUBJECT)] \
                              {{{}}}\r\n{header})\r\n",
                             header.len()
                         ));
                     } else {
-                        reply.push_str(&format!("* {uid} FETCH (UID {uid} FLAGS ())\r\n"));
+                        reply.push_str(&format!("* {number} FETCH (UID {uid} FLAGS ())\r\n"));
                     }
                 }
                 format!("{reply}{tag} OK fetched\r\n")
