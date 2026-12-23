@@ -78,6 +78,14 @@ pub enum Entry {
     Attachment(AttachmentFile),
     Remote(FileNode),
 }
+/// The row the user chose. An action goes to its file or, when another file
+/// has taken the row's place, to none.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Selection {
+    pub index: usize,
+    /// What `FilesService::identity` says of the file.
+    pub identity: String,
+}
 #[derive(Default)]
 pub struct FilesService {
     pub browse: super::jmap::BrowseOptions,
@@ -124,12 +132,37 @@ impl FilesService {
     pub fn parent(&self) -> Option<String> {
         self.history.last().map(|n| n.place().to_owned())
     }
-    pub fn selected(&self, index: i32) -> Result<Entry> {
-        usize::try_from(index)
-            .ok()
-            .and_then(|i| self.entries.get(i))
+    /// What tells `entry` from every other file of every account and storage.
+    pub fn identity(&self, entry: &Entry) -> String {
+        match entry {
+            Entry::Attachment(a) => match &a.remote {
+                Some(remote) => format!(
+                    "mail:{}:{}:{}:{}",
+                    a.account_id, remote.account, remote.email, remote.blob
+                ),
+                None => format!("cached:{}:{}", a.account_id, a.id),
+            },
+            Entry::Remote(node) => format!(
+                "storage:{}:{}:{}:{}",
+                self.account_id().unwrap_or_default(),
+                self.settings.endpoint,
+                self.cached_space.unwrap_or_default(),
+                node.id
+            ),
+        }
+    }
+    /// The row `index` as a choice.
+    pub fn selection(&self, index: usize) -> Option<Selection> {
+        let identity = self.identity(self.entries.get(index)?);
+        Some(Selection { index, identity })
+    }
+    pub fn selected(&self, selection: Option<&Selection>) -> Result<Entry> {
+        let selection = selection.ok_or("Select a file first.")?;
+        self.entries
+            .get(selection.index)
+            .filter(|entry| self.identity(entry) == selection.identity)
             .cloned()
-            .ok_or_else(|| "Select a file first.".into())
+            .ok_or_else(|| "The list has changed. Select the file again.".into())
     }
     async fn init(&mut self, core: &Core) -> Result<()> {
         let configs = core
@@ -238,7 +271,7 @@ impl FilesService {
         action: &str,
         a: &str,
         b: &str,
-        selected: i32,
+        selected: Option<&Selection>,
         local_path: Option<PathBuf>,
         local_name: Option<&str>,
     ) -> Result<Output> {
@@ -369,13 +402,14 @@ impl FilesService {
                         .await
                         .map_err(|e| e.to_string())?;
                     self.active_operation = Some(id);
+                    let node = pending.selection(0);
                     let result = perform(
                         &mut pending,
                         core,
                         &kind,
                         payload["a"].as_str().unwrap_or(""),
                         payload["b"].as_str().unwrap_or(""),
-                        0,
+                        node.as_ref(),
                         path,
                     )
                     .await;
@@ -456,10 +490,14 @@ impl FilesService {
             core.save_file_connection_settings(account, self.settings.clone())
                 .await
                 .map_err(|e| e.to_string())?;
-            let node = self.selected(selected).ok().and_then(|e| match e {
-                Entry::Remote(n) => Some(n),
-                _ => None,
-            });
+            let node = if matches!(action, "upload" | "folder") {
+                None
+            } else {
+                match self.selected(selected)? {
+                    Entry::Remote(n) => Some(n),
+                    Entry::Attachment(_) => None,
+                }
+            };
             let mut state = match &self.client {
                 Some(FileClient::Jmap(c)) => c.state.clone(),
                 _ => None,
@@ -953,7 +991,7 @@ async fn perform(
     action: &str,
     a: &str,
     b: &str,
-    selected: i32,
+    selected: Option<&Selection>,
     local_path: Option<PathBuf>,
 ) -> Result<Output> {
     // Account removal invalidates an authenticated session before any action.

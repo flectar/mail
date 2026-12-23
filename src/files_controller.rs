@@ -11,7 +11,7 @@ use flectar_mail_core::files::{
     self, FileClient,
     service::{
         Description, Entry, FilesService as Directory, Output as ServiceOutput,
-        Preview as ServicePreview, Status,
+        Preview as ServicePreview, Selection, Status,
     },
 };
 use slint::{
@@ -313,6 +313,12 @@ pub(crate) fn register(
         } else {
             ui.get_selected()
         };
+        // The file goes along: the row may hold another one by the time the
+        // action gets there.
+        let selected = usize::try_from(selected).ok().and_then(|index| {
+            let row = ui.get_rows().row_data(index)?;
+            Some(Selection { index, identity: row.identity.into() })
+        });
         let collision = ui.get_collision();
         let case_insensitive = ui.get_case_insensitive();
         let action = action.to_string();
@@ -430,7 +436,7 @@ pub(crate) fn register(
                             .filter(|_| matches!(action.as_str(), "upload" | "replace"))
                             .and_then(|document| document.name());
                         let path = document.as_ref().map(|document| document.path().to_owned());
-                        match files::progress::track(progress, dir.execute(&core, &action, &a, &b, selected, path, name.as_deref())).await {
+                        match files::progress::track(progress, dir.execute(&core, &action, &a, &b, selected.as_ref(), path, name.as_deref())).await {
                             Ok(ServiceOutput::Operations(rows)) => Ok(Output::Operations(rows)),
                             Ok(ServiceOutput::Status(Status::LinkCreated(link))) => Ok(Output::Link(link)),
                             Ok(ServiceOutput::Status(status)) => Ok(Output::Status(status_message(status))),
@@ -448,7 +454,7 @@ pub(crate) fn register(
             if action == "download" && result.is_ok()
                 && let Some(path) = export_path {
                     let name = dir
-                        .selected(selected)
+                        .selected(selected.as_ref())
                         .map(|e| match e {
                             Entry::Attachment(a) => a.filename,
                             Entry::Remote(n) => n.name,
@@ -489,16 +495,13 @@ pub(crate) fn register(
                     preview_pending.store(false, std::sync::atomic::Ordering::SeqCst);
                     return;
                 }
-                snapshot.apply(&app);
+                snapshot.apply(&app, !reset_selection);
                 if action == "connect" && result.is_ok() { ui.set_connection_revision(ui.get_connection_revision().wrapping_add(1)); }
                 if action == "more" || result.is_ok() {
                     ui.set_pagination_failed(action == "more" && result.is_err());
                 }
                 if result.is_ok() && !matches!(action.as_str(), "preview" | "pdf-page" | "details" | "download" | "notifications" | "clear-notifications" | "transfers") {
                     ui.set_content_revision(ui.get_content_revision().wrapping_add(1));
-                }
-                if reset_selection {
-                    ui.set_selected(-1);
                 }
                 let show_preview = |preview: Preview| {
                     ui.set_activity_open(matches!(
@@ -917,14 +920,7 @@ impl Snapshot {
             .iter()
             .map(|entry| match entry {
                 Entry::Attachment(a) => FileRow {
-                    identity: match &a.remote {
-                        Some(remote) => format!(
-                            "mail:{}:{}:{}:{}",
-                            a.account_id, remote.account, remote.email, remote.blob
-                        ),
-                        None => format!("cached:{}:{}", a.account_id, a.id),
-                    }
-                    .into(),
+                    identity: dir.identity(entry).into(),
                     name: a.filename.clone().into(),
                     detail: format!("{} · {}", a.sender, a.subject).into(),
                     bytes: a.size.to_string().into(),
@@ -940,11 +936,7 @@ impl Snapshot {
                     let (kind, format) =
                         stored_kind(n.is_directory(), &n.name, n.media_type.as_deref());
                     FileRow {
-                        identity: format!(
-                            "storage:{}:{}:{}",
-                            dir.account, dir.settings.endpoint, n.id
-                        )
-                        .into(),
+                        identity: dir.identity(entry).into(),
                         created: n.created.clone().unwrap_or_default().into(),
                         modified: n.modified.clone().unwrap_or_default().into(),
                         accessed: n.accessed.clone().unwrap_or_default().into(),
@@ -1041,8 +1033,23 @@ impl Snapshot {
             quota_total: dir.quota_total,
         }
     }
-    fn apply(mut self, app: &AppWindow) {
+    /// Shows the list. The chosen file stays chosen when `keep` is set, in
+    /// whichever row it is now.
+    fn apply(mut self, app: &AppWindow, keep: bool) {
         let ui = app.global::<FilesUi>();
+        let chosen = usize::try_from(ui.get_selected())
+            .ok()
+            .and_then(|index| ui.get_rows().row_data(index));
+        let row = chosen.as_ref().filter(|_| keep).and_then(|chosen| {
+            let row = self
+                .rows
+                .iter()
+                .position(|row| row.identity == chosen.identity)?;
+            i32::try_from(row).ok()
+        });
+        if keep && chosen.is_some() && row.is_none() {
+            ui.set_dialog("".into());
+        }
         let formats = date_format::current();
         let today = chrono::Local::now().date_naive();
         for row in &mut self.rows {
@@ -1062,6 +1069,7 @@ impl Snapshot {
         } else {
             ui.set_rows(ModelRc::new(VecModel::from(self.rows)));
         }
+        ui.set_selected(row.unwrap_or(-1));
         ui.set_accounts(ModelRc::new(VecModel::from(
             std::iter::once(all_accounts(app))
                 .chain(self.accounts.into_iter().map(Into::into))
@@ -1239,6 +1247,41 @@ mod tests {
         let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
         slint::platform::set_platform(Box::new(Headless(window))).unwrap();
         AppWindow::new().unwrap()
+    }
+
+    /// Another page can sort before the rows that are there.
+    #[test]
+    fn the_chosen_file_stays_chosen_when_its_row_moves() {
+        let app = headless_app();
+        let ui = app.global::<FilesUi>();
+        let show = |ids: &[&str], keep| {
+            let entries = ids
+                .iter()
+                .map(|id| {
+                    Entry::Remote(files::FileNode {
+                        id: (*id).into(),
+                        name: (*id).into(),
+                        ..Default::default()
+                    })
+                })
+                .collect();
+            let dir = Directory {
+                entries,
+                ..Default::default()
+            };
+            Snapshot::new(&dir).apply(&app, keep);
+        };
+        show(&["b", "d"], false);
+        ui.set_selected(1);
+        ui.set_dialog("delete".into());
+        show(&["a", "b", "d"], true);
+        assert_eq!((ui.get_selected(), ui.get_dialog().as_str()), (2, "delete"));
+        // It is gone, and so is what was asked about it.
+        show(&["a", "b"], true);
+        assert_eq!((ui.get_selected(), ui.get_dialog().as_str()), (-1, ""));
+        ui.set_selected(0);
+        show(&["a", "b"], false);
+        assert_eq!(ui.get_selected(), -1);
     }
 
     /// A row keeps its size in bytes, to write it in the UI language again
