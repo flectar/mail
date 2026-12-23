@@ -288,6 +288,13 @@ impl PlannedAttachment {
     }
 }
 
+pub(crate) fn is_bidi_control(c: char) -> bool {
+    matches!(
+        c,
+        '\u{061C}' | '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}'
+    )
+}
+
 /// `text` without Unicode's bidirectional controls (its `Bidi_Control`
 /// characters). They make a name read as something else, with a
 /// right-to-left override `invoice_\u{202E}fdp.exe` shows as
@@ -295,12 +302,6 @@ impl PlannedAttachment {
 /// the bidirectional algorithm orders their letters by itself. Joiners stay,
 /// as Persian text and emoji need them.
 pub fn without_bidi_controls(text: &str) -> std::borrow::Cow<'_, str> {
-    fn is_bidi_control(c: char) -> bool {
-        matches!(
-            c,
-            '\u{061C}' | '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}'
-        )
-    }
     if text.contains(is_bidi_control) {
         text.chars()
             .filter(|&c| !is_bidi_control(c))
@@ -7089,6 +7090,23 @@ mod tests {
             cleaned.contains(r#"<span dir="auto">"#),
             "cleaned: {cleaned}"
         );
+    }
+
+    #[test]
+    fn sanitizing_html_keeps_automatic_direction_and_isolation_without_active_content() {
+        let cleaned = sanitize_html(
+            r#"<div dir="auto"><bdi>Ada</bdi> مرحباً (<a href="mailto:ada@example.org" dir="ltr" onclick="bad()">ada@example.org!</a>)<script>bad()</script></div>"#,
+        );
+        assert!(
+            cleaned.contains(r#"<div dir="auto"><bdi>Ada</bdi> مرحباً ("#),
+            "{cleaned}"
+        );
+        assert!(
+            cleaned.contains(r#"href="mailto:ada@example.org""#),
+            "{cleaned}"
+        );
+        assert!(cleaned.contains(r#"dir="ltr""#), "{cleaned}");
+        assert!(!cleaned.contains("bad()"), "{cleaned}");
     }
 
     #[test]

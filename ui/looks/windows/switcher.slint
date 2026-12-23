@@ -1,4 +1,4 @@
-import { AppTheme, LayoutMetrics, TabStripMetrics } from "../../design-system.slint";
+import { AppTheme, LayoutMetrics, TabStripMetrics, UiDirection } from "../../design-system.slint";
 import { LayerEdge, Win } from "win.slint";
 
 // The slot around the workspaces in the Windows-style look
@@ -31,18 +31,19 @@ export component SwitcherSlot inherits Rectangle {
 
     Rectangle {
         // A phone's page is the whole window.
-        x: root.compact ? 0px : LayoutMetrics.product-rail-width;
-        width: parent.width - self.x;
+        x: root.compact || UiDirection.rtl ? 0px : LayoutMetrics.product-rail-width;
+        width: parent.width - (root.compact ? 0px : LayoutMetrics.product-rail-width);
         height: parent.height;
         background: TabStripMetrics.layered ? TabStripMetrics.layer : AppTheme.page-bg;
-        border-top-left-radius: root.compact ? 0px : Win.layer-radius;
+        border-top-left-radius: root.compact || UiDirection.rtl ? 0px : Win.layer-radius;
+        border-top-right-radius: root.compact || !UiDirection.rtl ? 0px : Win.layer-radius;
         accessible-role: none;
     }
 
     @children
 
     if !root.compact : LayerEdge {
-        x: LayoutMetrics.product-rail-width - 1px;
+        x: UiDirection.rtl ? parent.width - Win.layer-line-inset : LayoutMetrics.product-rail-width - 1px;
         height: parent.height;
         cornered: AppTheme.top-bar;
     }

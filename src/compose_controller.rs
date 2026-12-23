@@ -279,6 +279,8 @@ fn append_address(output: &mut String, address: &flectar_mail_core::models::Addr
     match address
         .name
         .as_deref()
+        .map(flectar_mail_core::mime::without_bidi_controls)
+        .as_deref()
         .map(str::trim)
         .filter(|name| !name.is_empty())
     {
@@ -374,10 +376,12 @@ pub(super) fn perform_selected_action(
 /// A file's chip: its name, its format as its extension says it, such as "PDF", and its
 /// size as the UI's language writes it. The chip words a file without an extension.
 fn attachment_row(file: &ComposeFile) -> ComposeAttachment {
+    let name = flectar_mail_core::display::label(&file.filename);
+    let (stem, extension) = crate::file_kinds::split_extension(&name);
     ComposeAttachment {
-        name: file.filename.clone().into(),
-        format: file
-            .path
+        stem: stem.into(),
+        extension: extension.into(),
+        format: std::path::Path::new(name.as_ref())
             .extension()
             .and_then(|extension| extension.to_str())
             .map(str::to_uppercase)
@@ -538,6 +542,8 @@ pub(super) fn apply_rich_compose_state(
             .into(),
     );
     ui.set_active_align(active.align.name().into());
+    ui.set_active_direction(active.direction.name().into());
+    ui.set_auto_align_right(active.auto_align_right);
     ui.set_active_list(active.list);
     ui.set_active_indent(i32::try_from(active.indent).unwrap_or(0));
     ui.set_active_heading(i32::from(active.heading));
@@ -578,7 +584,9 @@ pub(super) fn apply_compose_contacts(
         .enumerate()
         .map(|(index, contact)| ComposeContact {
             directory: index >= local_count,
-            name: contact.name.clone().unwrap_or_default().into(),
+            name: flectar_mail_core::display::label(contact.name.as_deref().unwrap_or_default())
+                .as_ref()
+                .into(),
             email: contact.email.clone().into(),
             initials: contact_initials(contact).into(),
             avatar_tone: crate::avatar_tone::avatar_tone(&contact.email),
@@ -771,7 +779,9 @@ mod tests {
     #[test]
     fn replies_use_wildcard_and_subaddress_matches_and_exclude_them_from_reply_all() {
         let mut source = source();
-        source.sender_identities.push(identity("*@team.example", false, false));
+        source
+            .sender_identities
+            .push(identity("*@team.example", false, false));
         source.to = vec![
             address("Support", "support@team.example"),
             address("Alex", "alex+launch@example.com"),
@@ -1093,6 +1103,22 @@ mod tests {
     }
 
     #[test]
+    fn generated_recipients_never_take_a_labels_direction_controls() {
+        let contact = address("ليلى\u{2069} (Ada)\u{202e}", "ada@مثال.مصر");
+        let expected = "ليلى (Ada) <ada@مثال.مصر>";
+        assert_eq!(format_address(&contact), expected);
+        assert_eq!(
+            complete_compose_recipient("ad", &contact),
+            format!("{expected}, ")
+        );
+        let contact = address("ليلى, Ada", "ada@مثال.مصر");
+        let completed = complete_compose_recipient("ad", &contact);
+        let entries = crate::recipient_field::recipient_entries(&completed).collect::<Vec<_>>();
+        assert_eq!(entries, ["\"ليلى, Ada\" <ada@مثال.مصر>"]);
+        assert_eq!(compose_recipient_query(entries[0]), entries[0]);
+    }
+
+    #[test]
     fn completing_a_quoted_directory_name_preserves_every_other_recipient() {
         let field = r#""Rex, Jamie" <jamie@example.com>, "Doe, Ja"#;
         assert_eq!(compose_recipient_query(field), r#""Doe, Ja"#);
@@ -1113,10 +1139,7 @@ mod tests {
             "ada@example.com\ngr",
             &address("Grace", "grace@example.com"),
         );
-        assert_eq!(
-            completed,
-            "ada@example.com, Grace <grace@example.com>, "
-        );
+        assert_eq!(completed, "ada@example.com, Grace <grace@example.com>, ");
     }
 
     #[test]
@@ -1129,15 +1152,20 @@ mod tests {
             shrinkable: false,
             original: None,
         };
-        crate::number_format::set_language("en");
+        crate::number_format::set_language("en", "en");
         let report = attachment_row(&file("report.pdf"));
-        assert_eq!(report.name, "report.pdf");
+        assert_eq!(report.stem, "report");
+        assert_eq!(report.extension, ".pdf");
         assert_eq!(report.format, "PDF");
         assert_eq!(report.size, "1.5\u{a0}MB");
+        let mixed = attachment_row(&file("تقرير\u{202e}fdp.exe"));
+        assert_eq!(mixed.stem, "تقريرfdp");
+        assert_eq!(mixed.extension, ".exe");
+        assert_eq!(mixed.format, "EXE");
         // Without an extension there's no format to show, and the chip words the file.
         assert_eq!(attachment_row(&file("README")).format, "");
         assert_eq!(attachment_row(&file("notes.")).format, "");
-        crate::number_format::set_language("fr");
+        crate::number_format::set_language("fr", "fr");
         assert_eq!(attachment_row(&file("report.pdf")).size, "1,5\u{a0}Mo");
     }
 }

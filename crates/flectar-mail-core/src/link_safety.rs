@@ -67,21 +67,25 @@ pub fn warning(url: &str, text: &str) -> Option<LinkWarning> {
 /// `url` as a link's tooltip and menus show it, which is how people
 /// should read it: without a user name and password, which can make the
 /// start of an address look like another site's, and with its site as
-/// `site_name` writes it. Other addresses, such as mailto: ones, show as
-/// they are.
+/// `site_name` writes it. Directional isolates in this label are for
+/// display only. Copy and Open always use the underlying destination.
 pub fn shown_address(url: &str) -> String {
     let Some(mut link) = Url::parse(url).ok().filter(is_web) else {
-        return url.to_owned();
+        return crate::display::address(url).into_owned();
     };
     // A web address with a host always takes these.
     let _ = link.set_username("");
     let _ = link.set_password(None);
-    format!(
+    let shown = format!(
         "{}{}{}",
         &link[..Position::BeforeHost],
         site_name(&link),
         &link[Position::AfterHost..]
-    )
+    );
+    match crate::display::address(&shown) {
+        std::borrow::Cow::Borrowed(_) => shown,
+        std::borrow::Cow::Owned(label) => label,
+    }
 }
 
 /// `address` as the reader shows it: its domain in the letters it was
@@ -645,6 +649,28 @@ mod tests {
         assert_eq!(digit_set('a'), None);
         assert_eq!(digit_set('\u{6F9}'), Some(0x6F0));
         assert_eq!(digit_set('\u{6FA}'), None);
+    }
+
+    #[test]
+    fn rtl_sites_are_formatted_only_after_the_warning_compares_destinations() {
+        let url = "https://مثال.مصر/a?b=1#c";
+        assert_eq!(
+            warning(url, "https://team.example.org/a?b=1"),
+            mismatch(
+                "team.example.org",
+                "https://team.example.org/a?b=1",
+                "مثال.مصر"
+            )
+        );
+        let punycode = Url::parse(url).unwrap();
+        assert_eq!(warning(punycode.as_str(), url), None);
+        let shown = shown_address(punycode.as_str());
+        assert!(shown.contains('\u{2066}'));
+        assert_eq!(crate::mime::without_bidi_controls(&shown), url);
+        assert_eq!(
+            shown_address("mailto:ada\u{202e}@example.com"),
+            "mailto:ada%E2%80%AE@example.com"
+        );
     }
 
     #[test]

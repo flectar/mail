@@ -1,7 +1,7 @@
 // A folder whose sync the server turned down (#979), told over the mail list
 // while the list shows it, with what the server said. The folder's row in the
 // sidebar is marked as well.
-import { AppTheme, LayoutMetrics } from "design-system.slint";
+import { AppTheme, LayoutMetrics, UiDirection } from "design-system.slint";
 import { TypeScale } from "typography.slint";
 import { Button } from "components/button.slint";
 import { Icons } from "look.slint";
@@ -38,8 +38,8 @@ export component FolderRefusalActivity inherits Rectangle {
 
     HorizontalLayout {
         min-height: 52px;
-        padding-left: root.compact ? 16px : 20px;
-        padding-right: root.compact ? 8px : 12px;
+        padding-left: UiDirection.left-inset(root.compact ? 16px : 20px, root.compact ? 8px : 12px);
+        padding-right: UiDirection.right-inset(root.compact ? 16px : 20px, root.compact ? 8px : 12px);
         padding-top: 8px;
         padding-bottom: 8px;
         spacing: 10px;
@@ -51,10 +51,12 @@ export component FolderRefusalActivity inherits Rectangle {
             accessible-role: none;
         }
         VerticalLayout {
+            layout-order: UiDirection.order(1);
             horizontal-stretch: 1;
             alignment: center;
             spacing: 2px;
             Text {
+                horizontal-alignment: UiDirection.start-alignment;
                 text: root.title;
                 color: AppTheme.body;
                 font-size: TypeScale.secondary;
@@ -63,6 +65,7 @@ export component FolderRefusalActivity inherits Rectangle {
             }
             // The server's own words, whole.
             Text {
+                horizontal-alignment: UiDirection.start-alignment;
                 text: FolderRefusals.reply;
                 color: AppTheme.secondary;
                 font-size: TypeScale.caption;
@@ -70,6 +73,7 @@ export component FolderRefusalActivity inherits Rectangle {
             }
         }
         VerticalLayout {
+            layout-order: UiDirection.order(2);
             horizontal-stretch: 0;
             alignment: center;
             Button {

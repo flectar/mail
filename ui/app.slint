@@ -72,12 +72,12 @@ import { InterfaceText, TypeScale } from "typography.slint";
 import { ActionTooltip, ActionTooltipLayer, TooltipBubble } from "components/tooltip-bubble.slint";
 // The window event filters report key presses to it (window_chrome.rs, composer.rs).
 export { ActionTooltip }
-export { AppTheme, LayoutMetrics, LookSettings, MotionSettings, ThemeUtilities } from "design-system.slint";
+export { AppTheme, LayoutMetrics, LookSettings, MotionSettings, ThemeUtilities, UiDirection } from "design-system.slint";
 export { InterfaceText } from "typography.slint";
 export { InstalledFonts } from "components/font-picker.slint";
 // What the build's look hands the Rust code, if anything (docs/design-system.md, Looks).
 export * from "look-host.slint";
-import { AppTheme, LayoutMetrics, MotionSettings, RailMetrics, SettingsMetrics, TabStripMetrics } from "design-system.slint";
+import { AppTheme, LayoutMetrics, MotionSettings, RailMetrics, SettingsMetrics, TabStripMetrics, UiDirection } from "design-system.slint";
 import { SwitcherSlot } from "look-parts.slint";
 import { PopupMenuSpace } from "components/popup-menu.slint";
 import { Button } from "components/button.slint";
@@ -85,7 +85,7 @@ import { LoadingSkeletonBlock } from "components/loading-skeleton.slint";
 import { AccountRow, CalendarAgendaRow, CalendarAgendaFilterRow, CalendarBar, CalendarDay, CalendarEventRow, CalendarSourceRow, CalendarTimedBlock, CalendarWeekDay, ComposeAttachment, ComposeContact, ComposeEditorTile, ContactSidebarRow, ContactRow, ContactSyncState, ContactValueRow, EmailLink, EmailRow, EmailTemplateRow, EmailTile, LocalizedMessage, MailListEntry, MailProfileRow, ProfileMemberRow, SidebarRow, MailLabelRow, MessageDetails, StorageUsageRow, ThreadMessageRow } from "models.slint";
 export { EmailReader, OpenMessages, ReaderCaret, ReaderImage, ReaderItem, MailDragApi } from "models.slint";
 export { MailListNavigation, MailNavigationTarget } from "models.slint";
-export { MessageDetails, ThreadMessageRow, StorageUsageRow, RecipientChip, RecipientChips } from "models.slint";
+export { MessageDetails, MessageDetailValue, ThreadMessageRow, StorageUsageRow, RecipientChip, RecipientChips } from "models.slint";
 export { CalendarAgendaNavigation } from "components/calendar-agenda.slint";
 export { KeyboardKeys, KeyChord } from "components/kbd.slint";
 import { FunctionalCalendarView } from "components/calendar.slint";
@@ -346,18 +346,22 @@ export global I18n {
     notification-new-message() => { return @tr("New message"); }
     notification-no-subject() => { return @tr("(No subject)"); }
     notification-new-messages(count) => {
+        // {n} counts new messages in this notification.
         return @tr("{n} new message" | "{n} new messages" % count);
     }
     notification-more-senders(senders, count) => {
+        // {0} lists sender names. {n} counts additional senders.
         return @tr("the first senders of new mail, then how many others"
             => "{0} and {n} more" | "{0} and {n} more" % count, senders);
     }
     notification-open() => { return @tr("Open"); }
     notification-mark-read() => { return @tr("Mark as read"); }
     notification-unread-count(count) => {
+        // {n} counts individual unread messages, including those in a thread.
         return @tr("{n} unread message" | "{n} unread messages" % count);
     }
     notification-unread-conversations(count) => {
+        // {n} counts threads with unread mail. Each thread counts once.
         return @tr("{n} unread conversation" | "{n} unread conversations" % count);
     }
     notification-archive() => { return @tr("Archive"); }
@@ -1244,6 +1248,7 @@ export global I18n {
 // Everything composer and conversation windows copy from the main window's
 // look.
 struct Appearance {
+    rtl: bool,
     mode: string,
     preset: string,
     icon: AppIconVariant,
@@ -2474,6 +2479,7 @@ export component AppWindow inherits Window {
     // this window's appearance through Rust.
     callback appearance-changed();
     private property <Appearance> appearance: {
+        rtl: UiDirection.rtl,
         mode: root.theme-mode, preset: AppTheme.preset, icon: AppIcon.variant,
         text-size: root.interface-text-size, corners: LayoutMetrics.corners, motion: MotionSettings.enabled,
         motion-preference: MotionSettings.preference, motion-reduced: MotionSettings.system-reduced,
@@ -2585,7 +2591,7 @@ export component AppWindow inherits Window {
         product-rail := ProductRail {
             // A look that shows the destinations itself has no rail here.
             visible: RailMetrics.in-switcher ? false : !root.compact-layout;
-            x: 0px;
+            x: UiDirection.rtl ? parent.width - self.width : 0px;
             y: 0px;
             width: LayoutMetrics.product-rail-width;
             height: parent.height;
@@ -3019,10 +3025,10 @@ export component AppWindow inherits Window {
             }
         }
 
-        if root.startup-slow && !root.startup_ready && root.active_view != "mail" : Rectangle {
-            x: root.compact-layout ? 0px : RailMetrics.in-switcher ? 0px : LayoutMetrics.product-rail-width;
-            width: parent.width - self.x;
-            height: parent.height;
+        if root.startup-slow && !root.startup_ready && root.active_view != "mail" : WorkspaceFrame {
+            compact: root.compact-layout;
+            available-width: parent.width;
+            available-height: parent.height;
             accessible-role: groupbox;
             accessible-label: I18n.loading-local-data();
 
@@ -3507,15 +3513,13 @@ export component AppWindow inherits Window {
             height: parent.height;
         }
 
-        // The rail width comes from the shared workspace geometry. Its hover label is
-        // rendered here, above the adjacent workspace, so it can extend right
-        // of the icon without being clipped by the rail component.
+        // Draw the label over the adjacent workspace, outside the rail's clip.
         TooltipBubble {
-            visible: !root.compact-layout && product-rail.tooltip-text != "" && !ActionTooltip.keyboard;
-            x: LayoutMetrics.product-rail-width + 2px;
+            visible: product-rail.visible && product-rail.tooltip-text != "" && !ActionTooltip.keyboard;
+            x: UiDirection.rtl ? product-rail.x - self.width - 2px : product-rail.x + product-rail.width + 2px;
             y: product-rail.tooltip-y;
             text: product-rail.tooltip-text;
-            caret-side: "left";
+            caret-side: UiDirection.rtl ? "right" : "left";
             z: 10000;
         }
     }
@@ -4053,6 +4057,7 @@ export component AppWindow inherits Window {
                 padding: parent.cramped ? 12px : 24px;
                 spacing: parent.cramped ? 8px : 12px;
                 Text {
+                    horizontal-alignment: UiDirection.start-alignment;
                     text: startup-card.starting-over ? @tr("Starting over")
                         : startup-card.repairing ? @tr("Repairing the mail database")
                         : @tr("Flectar Mail could not open local storage");
@@ -4062,6 +4067,7 @@ export component AppWindow inherits Window {
                     wrap: word-wrap;
                 }
                 Text {
+                    horizontal-alignment: UiDirection.start-alignment;
                     text: startup-card.starting-over ? @tr("Flectar Mail is making a new mail database from what it can read of the damaged one. Keep the app open until it is done.")
                         : startup-card.repairing ? @tr("Flectar Mail is rebuilding the mail database from everything it holds. Keep the app open until it is done.")
                         : root.startup_start_over == "in-use" ? @tr("Something else on this device has the mail database open, so Flectar Mail did not start over. Close other apps that use Flectar Mail's data, then start over again.")
@@ -4077,10 +4083,11 @@ export component AppWindow inherits Window {
                     wrap: word-wrap;
                 }
                 if !startup-card.busy && root.startup_diagnostic_id != "" : Text {
-                    text: @tr("Diagnostic ID: {}", root.startup_diagnostic_id);
+                    horizontal-alignment: UiDirection.start-alignment;
+                    text: @tr("Diagnostic ID: {}", UiDirection.inline-value(root.startup_diagnostic_id));
                     color: root.muted-text;
                     font-size: TypeScale.secondary;
-                    accessible-label: @tr("Diagnostic ID {}", root.startup_diagnostic_id);
+                    accessible-label: @tr("Diagnostic ID {}", UiDirection.inline-value(root.startup_diagnostic_id));
                 }
                 Rectangle { vertical-stretch: 1; }
                 // Where the buttons are when neither runs.
@@ -4095,7 +4102,7 @@ export component AppWindow inherits Window {
                     accessible-value-minimum: 0;
                     accessible-value-maximum: 100;
                     Rectangle {
-                        x: 0;
+                        x: UiDirection.start-x(parent.width, self.width, 0px);
                         width: parent.width * clamp(parent.progress, 0, 1);
                         border-radius: parent.border-radius;
                         background: AppTheme.accent;

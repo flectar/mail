@@ -15,6 +15,7 @@ mod cleanup;
 pub mod config;
 pub mod db;
 pub mod device_sync;
+pub mod display;
 mod draft_files;
 pub mod embed;
 pub mod error;

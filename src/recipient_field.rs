@@ -2,6 +2,7 @@
 //! attendees. Sending, the composer's chips and the other address fields all
 //! read a field through these, so they split it the same way.
 
+use flectar_mail_core::mime::without_bidi_controls;
 use flectar_mail_core::models::Address;
 
 /// The entries of a recipient field. Commas, semicolons and line breaks
@@ -54,13 +55,19 @@ pub(crate) fn parse_address(value: &str) -> Result<Address, String> {
         .and_then(|(name, email)| email.strip_suffix('>').map(|email| (Some(name), email)))
         .unwrap_or((None, value));
     let email = email.trim();
-    // Multiline/pasted input must never smuggle a header break into an
-    // address: reject any surviving control characters.
-    if email.contains(['\r', '\n']) || !email.contains('@') {
+    // Reject header breaks and directional controls. Deleting a control
+    // could change the destination, so keep the entry for correction.
+    if email.contains(char::is_control)
+        || email.contains(['\u{2028}', '\u{2029}'])
+        || without_bidi_controls(email) != email
+        || !email.contains('@')
+    {
         return Err(format!("invalid recipient: {value}"));
     }
     Ok(Address {
         name: name
+            .map(without_bidi_controls)
+            .as_deref()
             .map(str::trim)
             .map(unquoted_name)
             .filter(|name| !name.is_empty()),

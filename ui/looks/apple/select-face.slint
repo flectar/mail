@@ -1,4 +1,4 @@
-import { AppTheme, LayoutMetrics, MotionSettings } from "../../design-system.slint";
+import { AppTheme, LayoutMetrics, MotionSettings, UiDirection } from "../../design-system.slint";
 import { TypeScale } from "../../typography.slint";
 import { Apple, CheckMark, PopUpChevrons } from "apple.slint";
 import { FocusRing } from "focus-ring.slint";
@@ -36,8 +36,8 @@ export component SelectFace inherits Rectangle {
     }
 
     HorizontalLayout {
-        padding-left: 9px;
-        padding-right: 6px;
+        padding-left: UiDirection.left-inset(9px, 6px);
+        padding-right: UiDirection.right-inset(9px, 6px);
         spacing: 6px;
 
         Text {
@@ -45,12 +45,14 @@ export component SelectFace inherits Rectangle {
             text: root.text;
             color: root.has-value ? AppTheme.heading : AppTheme.placeholder;
             font-size: TypeScale.body;
+            horizontal-alignment: UiDirection.start-alignment;
             vertical-alignment: center;
             overflow: elide;
             accessible-role: none;
         }
 
         VerticalLayout {
+            layout-order: UiDirection.order(1);
             alignment: center;
 
             PopUpChevrons {
@@ -81,7 +83,7 @@ export component SelectOptionFace inherits Rectangle {
 
     CheckMark {
         visible: root.current;
-        x: 5px;
+        x: UiDirection.start-x(parent.width, self.width, 5px);
         y: (parent.height - self.height) / 2;
         width: 14px;
         height: 14px;
@@ -90,12 +92,13 @@ export component SelectOptionFace inherits Rectangle {
 
     // Every row leaves the check's room, so the values line up.
     Text {
-        x: 24px;
+        x: UiDirection.start-x(parent.width, self.width, 24px);
         width: parent.width - 32px;
         height: parent.height;
         text: root.text;
         color: root.ink;
         font-size: TypeScale.body;
+        horizontal-alignment: UiDirection.start-alignment;
         vertical-alignment: center;
         overflow: elide;
         accessible-role: none;

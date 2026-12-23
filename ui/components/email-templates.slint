@@ -3,7 +3,7 @@ import { EmailTemplateRow } from "../models.slint";
 import { Button } from "button.slint";
 import { ConfirmationDialog } from "confirmation-dialog.slint";
 import { IconButton, LineEdit, TextEdit } from "controls.slint";
-import { AppTheme, LayoutMetrics } from "../design-system.slint";
+import { AppTheme, LayoutMetrics, UiDirection } from "../design-system.slint";
 import { TypeScale } from "../typography.slint";
 import { PopupMenu } from "popup-menu.slint";
 import { Icons } from "../look.slint";
@@ -136,7 +136,8 @@ export component EmailTemplates inherits Rectangle {
                 border-color: root.ui-border-color;
 
                 Text {
-                    x: 20px;
+                    horizontal-alignment: UiDirection.start-alignment;
+                    x: UiDirection.start-x(parent.width, self.width, 20px);
                     width: parent.width - 76px;
                     height: parent.height;
                     text: root.editing
@@ -150,7 +151,7 @@ export component EmailTemplates inherits Rectangle {
                 }
 
                 IconButton {
-                    x: parent.width - self.width - 8px;
+                    x: UiDirection.end-x(parent.width, self.width, 8px);
                     y: 8px + (40px - self.height) / 2;
                     width: LayoutMetrics.desktop-icon-button-size;
                     height: LayoutMetrics.desktop-icon-button-size;
@@ -169,7 +170,7 @@ export component EmailTemplates inherits Rectangle {
                 height: parent.height - header.height;
 
                 Button {
-                    x: 16px;
+                    x: UiDirection.start-x(parent.width, self.width, 16px);
                     y: 14px;
                     width: 144px;
                     height: LayoutMetrics.medium-control-height;
@@ -181,7 +182,8 @@ export component EmailTemplates inherits Rectangle {
                 }
 
                 if root.notice != "" : Text {
-                    x: 160px;
+                    horizontal-alignment: UiDirection.start-alignment;
+                    x: UiDirection.start-x(parent.width, self.width, 160px);
                     y: 14px;
                     width: max(0px, parent.width - 176px);
                     height: 34px;
@@ -219,7 +221,8 @@ export component EmailTemplates inherits Rectangle {
                         background: template-hit.has-hover ? root.hover-color : transparent;
 
                         template-name := Text {
-                            x: 10px;
+                            horizontal-alignment: UiDirection.start-alignment;
+                            x: UiDirection.start-x(parent.width, self.width, 10px);
                             y: 9px;
                             width: max(0px, parent.width - 162px);
                             height: max(22px, self.preferred-height);
@@ -231,7 +234,8 @@ export component EmailTemplates inherits Rectangle {
                         }
 
                         template-detail := Text {
-                            x: 10px;
+                            horizontal-alignment: UiDirection.start-alignment;
+                            x: UiDirection.start-x(parent.width, self.width, 10px);
                             y: template-name.y + template-name.height + 1px;
                             width: max(0px, parent.width - 162px);
                             height: max(20px, self.preferred-height);
@@ -244,7 +248,7 @@ export component EmailTemplates inherits Rectangle {
                         }
 
                         template-hit := TouchArea {
-                            x: 0px;
+                            x: UiDirection.start-x(parent.width, self.width, 0px);
                             width: max(0px, parent.width - 144px);
                             height: parent.height;
                             accessible-role: button;
@@ -259,7 +263,7 @@ export component EmailTemplates inherits Rectangle {
                         }
 
                         Button {
-                            x: parent.width - 136px;
+                            x: UiDirection.end-x(parent.width, self.width, 136px - self.width);
                             y: 15px;
                             width: 68px;
                             height: LayoutMetrics.medium-control-height;
@@ -270,7 +274,7 @@ export component EmailTemplates inherits Rectangle {
                         }
 
                         IconButton {
-                            x: parent.width - 66px;
+                            x: UiDirection.end-x(parent.width, self.width, 66px - self.width);
                             y: 16px;
                             icon: Icons.compose;
                             icon-color: root.muted-color;
@@ -280,7 +284,7 @@ export component EmailTemplates inherits Rectangle {
                         }
 
                         IconButton {
-                            x: parent.width - 32px;
+                            x: UiDirection.end-x(parent.width, self.width, 32px - self.width);
                             y: 16px;
                             icon: Icons.trash;
                             icon-color: root.muted-color;
@@ -365,7 +369,7 @@ export component EmailTemplates inherits Rectangle {
                         }
                     }
 
-                    Rectangle { horizontal-stretch: 1; }
+                    Rectangle { layout-order: UiDirection.order(1); horizontal-stretch: 1; }
                 }
 
                 body-edit := TextEdit {
@@ -376,6 +380,7 @@ export component EmailTemplates inherits Rectangle {
                 }
 
                 if root.notice != "" : Text {
+                    horizontal-alignment: UiDirection.start-alignment;
                     height: max(22px, self.preferred-height);
                     text: root.notice;
                     color: root.notice-is-error ? #d04a43 : root.accent-color;
@@ -388,10 +393,12 @@ export component EmailTemplates inherits Rectangle {
                     spacing: 8px;
                     Rectangle { horizontal-stretch: 1; }
                     Button {
+                        layout-order: UiDirection.order(1);
                         text: @tr("Cancel");
                         clicked => { root.editing = false; }
                     }
                     Button {
+                        layout-order: UiDirection.order(2);
                         text: @tr("Save template");
                         primary: true;
                         enabled: root.edit-name != "" && (root.edit-subject != "" || root.edit-body != "");

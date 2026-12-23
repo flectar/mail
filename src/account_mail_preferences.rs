@@ -151,17 +151,10 @@ fn project(app: &AppWindow, settings: &Settings, account_id: i64) {
 }
 
 pub(super) fn identity_label(identity: &SenderIdentity) -> String {
-    match identity
-        .display_name
-        .as_deref()
-        .map(str::trim)
-        .filter(|name| !name.is_empty())
-    {
-        Some(name) if !name.eq_ignore_ascii_case(&identity.email) => {
-            format!("{name}  <{}>", identity.email)
-        }
-        _ => identity.email.clone(),
-    }
+    flectar_mail_core::display::mailbox(
+        identity.display_name.as_deref().unwrap_or_default(),
+        &identity.email,
+    )
 }
 
 /// Concrete addresses that may be offered as From. Wildcard identities are

@@ -1,4 +1,4 @@
-import { LayoutMetrics } from "../../design-system.slint";
+import { LayoutMetrics, UiDirection } from "../../design-system.slint";
 import { LayerCorner, Win } from "win.slint";
 
 // What the tab strip stands on in the Windows look (docs/design-system.md,
@@ -19,7 +19,7 @@ export component TabStripSurface inherits Rectangle {
     in property <bool> tabbed;
 
     Rectangle {
-        x: LayoutMetrics.product-rail-width - 1px;
+        x: UiDirection.rtl ? parent.width - Win.layer-line-inset : LayoutMetrics.product-rail-width - 1px;
         y: root.height - 1px;
         width: Win.overlay-radius;
         height: 1px;
@@ -32,9 +32,9 @@ export component TabStripSurface inherits Rectangle {
         }
     }
     if !root.tabbed : Rectangle {
-        x: Win.layer-line-x;
+        x: Win.layer-line-left;
         y: root.height - 1px;
-        width: root.width - self.x;
+        width: root.width - Win.layer-line-inset;
         height: 1px;
         background: Win.card-stroke;
         accessible-role: none;

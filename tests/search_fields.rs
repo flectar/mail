@@ -8,7 +8,7 @@ use i_slint_core::accessibility::{
     AccessibilityAction, AccessibleStringProperty, SupportedAccessibilityAction,
 };
 use i_slint_core::item_tree::{ItemRc, ParentItemTraversalMode};
-use i_slint_core::items::Clip;
+use i_slint_core::items::{Clip, TextInput};
 use i_slint_core::window::WindowInner;
 use slint::platform::{
     Key, Platform, PointerEventButton, WindowAdapter, WindowEvent,
@@ -27,6 +27,7 @@ slint::slint! {
     import { WorkspaceSearchToolbar } from "../ui/components/workspace-layout.slint";
     import { SidebarSearch } from "../ui/components/sidebar-controls.slint";
     import { TextEdit } from "../ui/components/controls.slint";
+    export { UiDirection } from "../ui/design-system.slint";
 
     export component SearchFieldsHarness inherits Window {
         preferred-width: 900px;
@@ -244,6 +245,42 @@ fn focus_is_in(ui: &SearchFieldsHarness, item: &ItemRc) -> bool {
         current = focused.parent_item(ParentItemTraversalMode::StopAtPopups);
     }
     false
+}
+
+#[test]
+fn mixed_search_and_folder_text_keep_their_logical_offsets() {
+    let ui = shown_harness(420);
+    for rtl in [false, true] {
+        ui.global::<UiDirection>().set_rtl(rtl);
+        let query = "Ada مرحبا 42";
+        let search = field(&ui, "Search mail");
+        click(&ui, &search);
+        type_keys(&ui, query);
+        assert_eq!(ui.get_query(), query);
+        assert_eq!(ui.get_searched(), query);
+        let input = search.downcast::<TextInput>().unwrap();
+        let input = input.as_pin_ref();
+        // Check a step within the RTL run and its inverse. Slint #7841
+        // tracks visual arrow movement at run boundaries.
+        let before = "Ada مر".len() as i32;
+        let adapter = WindowInner::from_pub(ui.window()).window_adapter();
+        input.set_selection_offsets(&adapter, &search, before, before);
+        press(&ui, Key::LeftArrow);
+        let after = input.selection_anchor_and_cursor().1 as i32;
+        assert!(after == "Ada م".len() as i32 || after == "Ada مرح".len() as i32);
+        press(&ui, Key::RightArrow);
+        assert_eq!(input.selection_anchor_and_cursor().1 as i32, before);
+        press(&ui, "!");
+        assert_eq!(ui.get_query(), "Ada مر!حبا 42");
+        press(&ui, Key::Escape);
+
+        let folder = "المشاريع (2026)";
+        click(&ui, &field(&ui, "Find folder or label"));
+        type_keys(&ui, folder);
+        assert_eq!(ui.get_folders_searched(), folder);
+        assert_eq!(shows(&ui, "Find folder or label"), folder);
+        press(&ui, Key::Escape);
+    }
 }
 
 #[test]

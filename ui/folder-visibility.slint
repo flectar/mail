@@ -1,6 +1,6 @@
 import { ScrollView } from "std-widgets.slint";
 import { AccountRow } from "models.slint";
-import { AppTheme, LayoutMetrics } from "design-system.slint";
+import { AppTheme, LayoutMetrics, UiDirection } from "design-system.slint";
 import { TypeScale } from "typography.slint";
 import { IconButton, LineEdit, Switch } from "components/controls.slint";
 import { Icons } from "look.slint";
@@ -116,6 +116,7 @@ export component FoldersDialog inherits Rectangle {
                     alignment: center;
                     spacing: 1px;
                     Text {
+                        horizontal-alignment: UiDirection.start-alignment;
                         text: @tr("Folders");
                         color: AppTheme.title;
                         font-size: TypeScale.heading;
@@ -123,13 +124,15 @@ export component FoldersDialog inherits Rectangle {
                         overflow: elide;
                     }
                     Text {
-                        text: root.account.email;
+                        horizontal-alignment: UiDirection.start-alignment;
+                        text: UiDirection.address-label(root.account.email);
                         color: AppTheme.secondary;
                         font-size: TypeScale.secondary;
                         overflow: elide;
                     }
                 }
                 IconButton {
+                    layout-order: UiDirection.order(1);
                     width: LayoutMetrics.desktop-icon-button-size;
                     height: LayoutMetrics.desktop-icon-button-size;
                     icon: Icons.x;
@@ -142,6 +145,7 @@ export component FoldersDialog inherits Rectangle {
             }
 
             Text {
+                horizontal-alignment: UiDirection.start-alignment;
                 text: root.has-sync
                     ? @tr("Choose which folders show in the sidebar and the Move to list, and which ones this device syncs. A hidden folder's mail still downloads, and the folders in it are hidden too. A folder that doesn't sync is checked when you open it.")
                     : @tr("Choose which folders show in the sidebar and the Move to list. A hidden folder's mail still downloads, and the folders in it are hidden too.");
@@ -151,6 +155,7 @@ export component FoldersDialog inherits Rectangle {
             }
 
             if !root.loaded : Text {
+                horizontal-alignment: UiDirection.start-alignment;
                 text: @tr("Reading the folders…");
                 color: AppTheme.secondary;
                 font-size: TypeScale.caption;
@@ -172,8 +177,9 @@ export component FoldersDialog inherits Rectangle {
 
                 // The switches' column.
                 HorizontalLayout {
-                    alignment: end;
-                    padding-right: 6px;
+                    padding-left: UiDirection.left-inset(0px, 6px);
+                    alignment: UiDirection.row-end;
+                    padding-right: UiDirection.right-inset(0px, 6px);
                     Text {
                         width: root.column-width;
                         text: @tr("Show");
@@ -184,6 +190,7 @@ export component FoldersDialog inherits Rectangle {
                         accessible-role: none;
                     }
                     if root.has-sync : Text {
+                        layout-order: UiDirection.order(1);
                         width: root.column-width;
                         text: @tr("Sync");
                         color: AppTheme.muted;
@@ -212,8 +219,9 @@ export component FoldersDialog inherits Rectangle {
                             height: root.row-height;
 
                             Text {
-                                x: (FolderVisibility.query == "" ? row.depth * 18px : 0px);
-                                width: max(0px, parent.width - self.x - root.columns-width - 8px);
+                                horizontal-alignment: UiDirection.start-alignment;
+                                x: UiDirection.start-x(parent.width, self.width, (FolderVisibility.query == "" ? row.depth * 18px : 0px));
+                                width: max(0px, parent.width - (FolderVisibility.query == "" ? row.depth * 18px : 0px) - root.columns-width - 8px);
                                 height: parent.height;
                                 text: row.name;
                                 color: row.inside-hidden ? AppTheme.muted : AppTheme.heading;
@@ -223,7 +231,7 @@ export component FoldersDialog inherits Rectangle {
                                 accessible-role: none;
                             }
                             Switch {
-                                x: parent.width - root.columns-width + (root.column-width - self.width) / 2;
+                                x: UiDirection.end-x(parent.width, self.width, root.columns-width - (root.column-width + self.width) / 2);
                                 y: (parent.height - self.height) / 2;
                                 checked: row.shown && !row.inside-hidden;
                                 enabled: !row.always-shown && !row.inside-hidden;
@@ -231,7 +239,7 @@ export component FoldersDialog inherits Rectangle {
                                 toggled => { FolderVisibility.set-shown(root.account.id, row.id, self.checked); }
                             }
                             if root.has-sync && row.syncable : Switch {
-                                x: parent.width - root.columns-width + root.column-width + (root.column-width - self.width) / 2;
+                                x: UiDirection.end-x(parent.width, self.width, 6px + (root.column-width - self.width) / 2);
                                 y: (parent.height - self.height) / 2;
                                 checked: row.synced;
                                 enabled: !row.always-synced;
@@ -253,6 +261,7 @@ export component FoldersDialog inherits Rectangle {
                 }
 
                 if FolderVisibility.matches > FolderVisibility.rows.length : Text {
+                    horizontal-alignment: UiDirection.start-alignment;
                     text: @tr("Showing {} of {} folders. Type more to narrow them down.", FolderVisibility.rows.length, FolderVisibility.matches);
                     color: AppTheme.muted;
                     font-size: TypeScale.caption;
@@ -261,6 +270,7 @@ export component FoldersDialog inherits Rectangle {
             }
 
             if FolderVisibility.error != "" && FolderVisibility.account-id == root.account.id : Text {
+                horizontal-alignment: UiDirection.start-alignment;
                 text: FolderVisibility.error;
                 color: AppTheme.destructive;
                 font-size: TypeScale.caption;

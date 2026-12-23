@@ -174,7 +174,58 @@ const ENGLISH: Phrases = Phrases {
 };
 
 /// The other UI languages, by their `ui_language` code.
-const LANGUAGES: [(&str, Phrases); 13] = [
+const LANGUAGES: &[(&str, Phrases)] = &[
+    (
+        "ar",
+        Phrases {
+            days: ["اليوم", "غدًا", "بعد الغد"],
+            next_week: "الأسبوع القادم",
+            this_weekday: [
+                "الإثنين الحالي",
+                "الثلاثاء الحالي",
+                "الأربعاء الحالي",
+                "الخميس الحالي",
+                "الجمعة الحالي",
+                "السبت الحالي",
+                "الأحد الحالي",
+            ],
+            next_weekday: [
+                "الإثنين القادم",
+                "الثلاثاء القادم",
+                "الأربعاء القادم",
+                "الخميس القادم",
+                "الجمعة القادم",
+                "السبت القادم",
+                "الأحد القادم",
+            ],
+            noon: "الظهر",
+            midnight: "منتصف الليل",
+            periods: &[
+                ("في الصباح", 3, 6),
+                ("صباحًا", 6, 12),
+                ("ظهرًا", 12, 13),
+                ("بعد الظهر", 13, 18),
+                ("مساءً", 18, 24),
+                ("في المساء", 0, 1),
+                ("ليلاً", 1, 3),
+            ],
+            periods_first: false,
+            hour_words: &[],
+            loose_hour_words: &[],
+            at: &["الساعة", "في الساعة", "عند"],
+            to: &["إلى", "حتى"],
+            // CLDR spells Monday differently in relative and standalone names.
+            weekday_forms: ["الإثنين", "", "", "", "", "", ""],
+            month_forms: NO_MONTHS,
+            not_months: &[],
+            short_weekdays_alone: false,
+            dotted_times: false,
+            spaced_dates: false,
+            date_words: &[],
+            not_days_after: &[],
+            capital_nouns: false,
+        },
+    ),
     (
         "cs",
         Phrases {
@@ -882,7 +933,12 @@ impl Token {
 fn tokenize(text: &str, first_line: usize, subject: bool, tokens: &mut Vec<Token>) {
     let mut line = first_line;
     let (mut spaced, mut starts_sentence) = (true, true);
-    let mut chars = text.chars().peekable();
+    // CLDR includes direction marks around separators and optional Arabic
+    // vowel marks in phrases such as "غدًا". Mail often omits both.
+    let mut chars = text
+        .chars()
+        .filter(|&ch| !super::direction_mark(ch) && !matches!(ch, '\u{064b}'..='\u{0652}'))
+        .peekable();
     while let Some(&ch) = chars.peek() {
         if ch == '\n' {
             chars.next();
@@ -2547,6 +2603,61 @@ mod tests {
         }
     }
 
+    const ARABIC: Cldr = Cldr {
+        months: [
+            "يناير",
+            "فبراير",
+            "مارس",
+            "أبريل",
+            "مايو",
+            "يونيو",
+            "يوليو",
+            "أغسطس",
+            "سبتمبر",
+            "أكتوبر",
+            "نوفمبر",
+            "ديسمبر",
+        ],
+        abbreviated_months: [
+            "يناير",
+            "فبراير",
+            "مارس",
+            "أبريل",
+            "مايو",
+            "يونيو",
+            "يوليو",
+            "أغسطس",
+            "سبتمبر",
+            "أكتوبر",
+            "نوفمبر",
+            "ديسمبر",
+        ],
+        weekdays: [
+            "الاثنين",
+            "الثلاثاء",
+            "الأربعاء",
+            "الخميس",
+            "الجمعة",
+            "السبت",
+            "الأحد",
+        ],
+        abbreviated_weekdays: [
+            "الاثنين",
+            "الثلاثاء",
+            "الأربعاء",
+            "الخميس",
+            "الجمعة",
+            "السبت",
+            "الأحد",
+        ],
+        day_periods: ("ص", "م"),
+        patterns: &[
+            (PatternKey::Date, "dd\u{200f}/MM\u{200f}/y"),
+            (PatternKey::ShortDate, "d\u{200f}/M\u{200f}/y"),
+            (PatternKey::Time12, "h:mm a"),
+        ],
+    };
+
     const GERMAN: Cldr = Cldr {
         months: [
             "Januar",
@@ -2931,6 +3042,34 @@ mod tests {
 
     fn time(start: NaiveDateTime, end: Option<NaiveDateTime>) -> Option<FoundTime> {
         Some(FoundTime::At { start, end })
+    }
+
+    #[test]
+    fn arabic_mail_reads_both_numbering_systems_and_optional_marks() {
+        let arabic = DateFormats::from_vocabulary(&ARABIC, HourCycle::Twelve);
+        for text in [
+            "غدًا الساعة ٢:٣٠ م",
+            "غدا الساعة 2:30 م",
+            "١١\u{200f}/١٢\u{200f}/٢٠٢٦ الساعة ١٤:٣٠",
+            "١١ ديسمبر ٢٠٢٦ في الساعة ٢:٣٠ بعد الظهر",
+            "۲۰۲۶-۱۲-۱۱ ۱۴:۳۰",
+        ] {
+            assert_eq!(
+                read(&arabic, "ar", text),
+                time(at(2026, 12, 11, 14, 30), None),
+                "{text}"
+            );
+        }
+        assert_eq!(
+            read(&arabic, "ar", "بعد الغد الساعة ٩:٣٠ صباحا إلى ١١:٠٠ صباحًا"),
+            time(at(2026, 12, 12, 9, 30), Some(at(2026, 12, 12, 11, 0)))
+        );
+        assert_eq!(read(&arabic, "ar", "المبلغ ١٬٢٣٤٫٥٦"), None);
+        // A numeric date remains readable in English mail on an English UI.
+        assert_eq!(
+            read(&english(), "en", "Meeting ٢٠٢٦-١٢-١١ at ١٤:٣٠"),
+            time(at(2026, 12, 11, 14, 30), None)
+        );
     }
 
     #[test]

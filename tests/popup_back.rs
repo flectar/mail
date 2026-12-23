@@ -3,7 +3,7 @@
 //! nothing is open (#1055).
 use i_slint_core::accessibility::AccessibleStringProperty;
 use i_slint_core::item_tree::ItemRc;
-use i_slint_core::window::WindowInner;
+use i_slint_core::window::{PopupWindowLocation, WindowInner};
 use slint::ComponentHandle;
 use slint::platform::{
     Key, Platform, PointerEventButton, WindowAdapter, WindowEvent,
@@ -17,8 +17,9 @@ mod popup_back;
 slint::slint! {
     #[edition = "1.19"]
     #[library_path(look) = "ui/looks/flectar"]
-    import { PopupMenu } from "../ui/components/popup-menu.slint";
+    import { PopupMenu, PopupMenuSpace } from "../ui/components/popup-menu.slint";
     import { Select } from "../ui/components/select.slint";
+    export { UiDirection } from "../ui/design-system.slint";
 
     // A screen that counts the Escapes it gets, under a menu with a page, a
     // select, and two popups without keys of their own, one of which only
@@ -27,6 +28,9 @@ slint::slint! {
         width: 400px;
         height: 400px;
         forward-focus: screen;
+        in property <length> anchor: 200px;
+        in property <bool> align-end;
+        init => { PopupMenuSpace.window-width = root.width; }
         out property <int> escapes;
         out property <string> chosen;
         out property <bool> menu-open: menu.is-open;
@@ -45,6 +49,10 @@ slint::slint! {
         }
 
         menu := PopupMenu {
+            x: 37px;
+            align-end: root.align-end;
+            min-menu-width: 160px;
+            max-menu-width: 160px;
             entries: [
                 { id: "reply", title: "Reply" },
                 { title: "Move to", submenu: "move" },
@@ -54,11 +62,12 @@ slint::slint! {
         }
 
         select := Select {
-            x: 200px;
+            x: root.anchor;
             y: 100px;
-            width: 160px;
+            width: 128px;
             height: 32px;
-            model: ["SSL/TLS", "STARTTLS"];
+            accessible-label: "Display language";
+            model: ["English", "العربية"];
             selected(value) => { root.chosen = value; }
         }
 
@@ -78,6 +87,10 @@ slint::slint! {
 
         public function open-menu() {
             menu.open-at(20px, 20px, true);
+        }
+
+        public function open-below() {
+            menu.open-below(root.anchor, 40px, 128px, 32px, true);
         }
 
         public function open-note() {
@@ -163,6 +176,60 @@ fn back(ui: &BackHarness) -> bool {
     closed
 }
 
+fn popup_x(window: &slint::Window) -> f32 {
+    let popups = WindowInner::from_pub(window).active_popups();
+    assert_eq!(popups.len(), 1);
+    let PopupWindowLocation::ChildWindow(point) = &popups[0].location else {
+        panic!("the software window embeds its popups")
+    };
+    point.x
+}
+
+#[test]
+fn menus_and_selects_align_to_the_trigger_and_fit_both_window_edges() {
+    let ui = harness();
+    ui.window().set_size(slint::LogicalSize::new(400.0, 400.0));
+    for rtl in [false, true] {
+        ui.global::<UiDirection>().set_rtl(rtl);
+        // A 160 px popup on a 128 px trigger, with an 8 px window inset.
+        for (anchor, left, right) in [(0.0, 8.0, 8.0), (120.0, 120.0, 88.0), (272.0, 232.0, 232.0)]
+        {
+            ui.set_anchor(anchor);
+            for end in [false, true] {
+                ui.set_align_end(end);
+                ui.invoke_open_below();
+                let expected = if rtl != end { right } else { left };
+                assert!((popup_x(ui.window()) - expected).abs() < 0.5);
+                assert!(back(&ui));
+            }
+            tap(ui.window(), anchor + 64.0, 116.0);
+            let expected = if rtl { right } else { left };
+            assert!((popup_x(ui.window()) - expected).abs() < 0.5);
+            assert!(back(&ui));
+        }
+    }
+}
+
+#[test]
+fn submenu_arrows_follow_direction_and_return_to_the_same_entry() {
+    let ui = harness();
+    for (rtl, enter, leave) in [
+        (false, Key::RightArrow, Key::LeftArrow),
+        (true, Key::LeftArrow, Key::RightArrow),
+    ] {
+        ui.global::<UiDirection>().set_rtl(rtl);
+        ui.invoke_open_menu();
+        press(ui.window(), Key::DownArrow);
+        press(ui.window(), enter);
+        assert!(popup_shows(ui.window(), "Archive"));
+        press(ui.window(), leave);
+        assert!(popup_shows(ui.window(), "Reply"));
+        press(ui.window(), Key::Return);
+        assert!(popup_shows(ui.window(), "Archive"));
+        assert!(back(&ui));
+    }
+}
+
 /// Back closes an open menu and leaves the screen under it alone. The next
 /// Back finds nothing open, so the app takes its own step back.
 #[test]
@@ -200,6 +267,46 @@ fn back_closes_a_menu_from_one_of_its_pages() {
     assert!(!ui.get_menu_open());
     assert_eq!(ui.get_escapes(), 0);
     assert_eq!(ui.get_chosen(), "");
+}
+
+#[test]
+fn language_picker_exposes_the_highlight_without_changing_the_selection() {
+    use i_slint_core::accessibility::{
+        accessible_descendents, accessible_focus_delegate_position, nearest_accessible_item,
+    };
+
+    let ui = harness();
+    let check_focus = |label: &str, selected: &str| {
+        let window = WindowInner::from_pub(ui.window());
+        let list = nearest_accessible_item(window.focus_item.borrow().upgrade().unwrap());
+        assert_eq!(
+            list.accessible_string_property(AccessibleStringProperty::Label)
+                .as_deref(),
+            Some("Display language")
+        );
+        let position = accessible_focus_delegate_position(&list).unwrap();
+        let item = accessible_descendents(&list).nth(position).unwrap();
+        assert_eq!(
+            item.accessible_string_property(AccessibleStringProperty::Label)
+                .as_deref(),
+            Some(label)
+        );
+        assert_eq!(
+            item.accessible_string_property(AccessibleStringProperty::ItemSelected)
+                .as_deref(),
+            Some(selected)
+        );
+    };
+    for rtl in [false, true] {
+        ui.global::<UiDirection>().set_rtl(rtl);
+        tap(ui.window(), 280.0, 116.0);
+        check_focus("English", "true");
+        press(ui.window(), Key::DownArrow);
+        check_focus("العربية", "false");
+        assert!(back(&ui));
+        assert_eq!(ui.get_chosen(), "");
+        assert!(ui.get_select_focused());
+    }
 }
 
 /// A select opened with a tap closes on Back, and the focus goes back to it

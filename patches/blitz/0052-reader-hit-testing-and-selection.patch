@@ -1,0 +1,51 @@
+diff --git a/crates/blitz-dom/src/node/node.rs b/crates/blitz-dom/src/node/node.rs
+index 93949288e..9cd7fb7c9 100644
+--- a/crates/blitz-dom/src/node/node.rs
++++ b/crates/blitz-dom/src/node/node.rs
+@@ -1578,6 +1578,11 @@ impl Node {
+
+                 if let Some((cluster, _side)) =
+                     Cluster::from_point_exact(layout, x * scale, y * scale)
++                    // Parley clamps the block coordinate to the nearest
++                    // line, including in the space above and below a link.
++                    && (cluster.line().metrics().block_min_coord
++                        ..cluster.line().metrics().block_max_coord)
++                        .contains(&(y * scale))
+                 {
+                     let node_id = cluster.style().brush.id;
+                     let text_pointer_events_none = self
+diff --git a/crates/blitz-paint/src/lib.rs b/crates/blitz-paint/src/lib.rs
+index 0280cde6a..c32d37382 100644
+--- a/crates/blitz-paint/src/lib.rs
++++ b/crates/blitz-paint/src/lib.rs
+@@ -14,6 +14,8 @@ mod render;
+ mod sizing;
+ mod text;
+
++pub use text::text_selection_rects;
++
+ use std::collections::HashMap;
+
+ use anyrender::{PaintScene, Scene};
+diff --git a/crates/blitz-paint/src/text.rs b/crates/blitz-paint/src/text.rs
+index 6f684ed85..2145f0893 100644
+--- a/crates/blitz-paint/src/text.rs
++++ b/crates/blitz-paint/src/text.rs
+@@ -1461,7 +1461,7 @@ fn synthetic_bold(font_size: f64) -> kurbo::Vec2 {
+ /// word wrapped within itself, and after the text when the selection
+ /// `continues` beyond it. A wrap after white space needs none, as the
+ /// highlighted space shows it.
+-pub(crate) fn text_selection_rects(
++pub fn text_selection_rects(
+     layout: &Layout<TextBrush>,
+     selection_start: usize,
+     selection_end: usize,
+@@ -1538,7 +1538,7 @@ pub(crate) fn text_range_rects(
+     end: usize,
+ ) -> Vec<(usize, Rect)> {
+     let anchor = Cursor::from_byte_index(layout, start, Affinity::Downstream);
+-    let focus = Cursor::from_byte_index(layout, end, Affinity::Downstream);
++    let focus = Cursor::from_byte_index(layout, end, Affinity::Upstream);
+     let mut rects = Vec::new();
+     Selection::new(anchor, focus).geometry_with(layout, |rect, line_idx| {
+         rects.push((

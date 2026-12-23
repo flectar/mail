@@ -4,7 +4,7 @@ import { Avatar } from "avatar.slint";
 import { IconButton, ToolbarIconButton } from "controls.slint";
 import { ModeButton, RecipientRow } from "composer-controls.slint";
 import { TypeScale } from "../typography.slint";
-import { MotionSettings, LayoutMetrics } from "../design-system.slint";
+import { MotionSettings, LayoutMetrics, UiDirection } from "../design-system.slint";
 import { WindowControlsClearance } from "../window-chrome.slint";
 import { Icons } from "../look.slint";
 
@@ -46,6 +46,10 @@ export component ComposerHeader inherits Rectangle {
 
             // The full-window compact composer can sit under the window controls.
             header-clearance := WindowControlsClearance { width: parent.width; height: parent.height; }
+            // The platform buttons stay on their physical edges.
+            private property <length> title-inset: max(18px, UiDirection.rtl ? header-clearance.trailing : header-clearance.leading);
+            private property <length> actions-inset: (root.compact ? 4px : 8px)
+                + (UiDirection.rtl ? header-clearance.leading : header-clearance.trailing);
 
             Rectangle {
                 x: 0px;
@@ -56,8 +60,8 @@ export component ComposerHeader inherits Rectangle {
             }
 
             Text {
-                x: max(18px, header-clearance.leading);
-                width: max(0px, actions.x - self.x - 8px);
+                x: UiDirection.start-x(parent.width, self.width, root.title-inset);
+                width: max(0px, parent.width - root.title-inset - actions.width - root.actions-inset - 8px);
                 height: parent.height;
                 text: ComposerText.mode-title(root.mode);
                 color: root.title-color;
@@ -65,10 +69,11 @@ export component ComposerHeader inherits Rectangle {
                 font-weight: 700;
                 overflow: elide;
                 vertical-alignment: center;
+                horizontal-alignment: UiDirection.start-alignment;
             }
 
             actions := HorizontalLayout {
-                x: parent.width - self.width - (root.compact ? 4px : 8px) - header-clearance.trailing;
+                x: UiDirection.end-x(parent.width, self.width, root.actions-inset);
                 y: (parent.height - self.height) / 2;
                 width: self.preferred-width;
                 height: self.preferred-height;
@@ -84,6 +89,7 @@ export component ComposerHeader inherits Rectangle {
                     clicked => { root.minimize(); }
                 }
                 if root.can-resize : ToolbarIconButton {
+                    layout-order: UiDirection.order(1);
                     compact: root.compact;
                     icon: root.maximized
                         ? Icons.screen-normal
@@ -95,6 +101,7 @@ export component ComposerHeader inherits Rectangle {
                     clicked => { root.toggle-maximize(); }
                 }
                 if root.can-pop-out : ToolbarIconButton {
+                    layout-order: UiDirection.order(2);
                     compact: root.compact;
                     icon: Icons.external-link;
                     icon-color: root.secondary-color;
@@ -103,6 +110,7 @@ export component ComposerHeader inherits Rectangle {
                     clicked => { root.pop-out(); }
                 }
                 ToolbarIconButton {
+                    layout-order: UiDirection.order(3);
                     compact: root.compact;
                     icon: Icons.x;
                     icon-color: root.secondary-color;
@@ -171,9 +179,7 @@ export component ComposerFromRow inherits Rectangle {
         if (index < root.accounts.length) {
             if (root.accounts[index].id != root.selected-account-id) {
                 root.selected-account-id = root.accounts[index].id;
-                root.from-label = root.accounts[index].name == root.accounts[index].email
-                    ? root.accounts[index].email
-                    : root.accounts[index].name + "  <" + root.accounts[index].email + ">";
+                root.from-label = UiDirection.mailbox-label(root.accounts[index].name, root.accounts[index].email);
                 root.changed(root.selected-account-id);
             }
         } else if (root.sender-names.length > 10) {
@@ -195,7 +201,7 @@ export component ComposerFromRow inherits Rectangle {
     background: root.background-color;
 
     from-label-text := Text {
-        x: 12px;
+        x: UiDirection.start-x(parent.width, self.width, 12px);
         width: max(60px, self.preferred-width);
         height: parent.height;
         text: @tr("From");
@@ -203,14 +209,16 @@ export component ComposerFromRow inherits Rectangle {
         font-size: TypeScale.caption;
         font-weight: 600;
         vertical-alignment: center;
+        horizontal-alignment: UiDirection.start-alignment;
         // The menu beside it carries the name.
         accessible-role: none;
     }
 
     trigger := Rectangle {
-        x: from-label-text.x + from-label-text.width + 4px;
+        property <length> inset: from-label-text.width + 16px;
+        x: UiDirection.start-x(parent.width, self.width, self.inset);
         y: (parent.height - self.height) / 2;
-        width: max(0px, min(460px, parent.width - self.x - 20px - root.signature-width - root.security-width));
+        width: max(0px, min(460px, parent.width - self.inset - 20px - root.signature-width - root.security-width));
         height: root.compact ? 44px : 32px;
         border-radius: LayoutMetrics.corner-base * 0.7;
         border-width: 1px;
@@ -218,7 +226,7 @@ export component ComposerFromRow inherits Rectangle {
         background: from-hit.has-hover ? root.hover-color : root.background-color;
 
         Text {
-            x: 10px;
+            x: UiDirection.start-x(parent.width, self.width, 10px);
             width: parent.width - 36px;
             height: parent.height;
             text: root.sender-label;
@@ -226,11 +234,12 @@ export component ComposerFromRow inherits Rectangle {
             font-size: TypeScale.caption;
             font-weight: root.accounts.length > 0 ? 600 : 500;
             vertical-alignment: center;
+            horizontal-alignment: UiDirection.start-alignment;
             overflow: elide;
         }
 
         Image {
-            x: parent.width - 25px;
+            x: UiDirection.end-x(parent.width, self.width, 11px);
             y: (parent.height - self.height) / 2;
             width: 14px;
             height: 14px;
@@ -276,7 +285,7 @@ export component ComposerFromRow inherits Rectangle {
     }
 
     signature-trigger := Rectangle {
-        x: parent.width - 12px - root.security-width - self.width;
+        x: UiDirection.end-x(parent.width, self.width, 12px + root.security-width);
         y: (parent.height - self.height) / 2;
         width: root.signature-width;
         height: root.compact ? 44px : 32px;
@@ -286,7 +295,7 @@ export component ComposerFromRow inherits Rectangle {
         background: signature-hit.has-hover || signature-popup.is-open ? root.hover-color : transparent;
 
         Image {
-            x: root.compact ? (parent.width - self.width) / 2 : 10px;
+            x: UiDirection.start-x(parent.width, self.width, root.compact ? (parent.width - self.width) / 2 : 10px);
             y: (parent.height - self.height) / 2;
             width: 15px;
             height: 15px;
@@ -297,18 +306,19 @@ export component ComposerFromRow inherits Rectangle {
         }
 
         if !root.compact : Text {
-            x: 31px;
+            x: UiDirection.start-x(parent.width, self.width, 31px);
             width: parent.width - 54px;
             height: parent.height;
             text: root.signature-label;
             color: root.signature-index > 0 ? root.title-color : root.muted-color;
             font-size: TypeScale.caption;
             vertical-alignment: center;
+            horizontal-alignment: UiDirection.start-alignment;
             overflow: elide;
         }
 
         if !root.compact : Image {
-            x: parent.width - 21px;
+            x: UiDirection.end-x(parent.width, self.width, 9px);
             y: (parent.height - self.height) / 2;
             width: 12px;
             height: 12px;
@@ -353,7 +363,7 @@ export component ComposerFromRow inherits Rectangle {
 
     // OpenPGP protection, shown only while the account signs or encrypts.
     if root.security != "" : IconButton {
-        x: parent.width - 12px - self.width;
+        x: UiDirection.end-x(parent.width, self.width, 12px);
         y: (parent.height - self.height) / 2;
         width: root.security-width;
         height: root.compact ? 44px : 32px;
@@ -373,9 +383,9 @@ export component ComposerFromRow inherits Rectangle {
     signature-probe := Text { visible: false; text: root.signature-label; font-size: TypeScale.caption; }
 
     from-popup := PopupWindow {
-        x: trigger.x;
+        x: UiDirection.start-x(root.width, self.width, trigger.inset);
         y: trigger.y + trigger.height + 4px;
-        width: max(trigger.width, min(410px, root.width - self.x - 12px));
+        width: max(trigger.width, min(410px, root.width - trigger.inset - 12px));
         height: max(52px, root.senders-top + root.sender-rows * root.option-pitch + 4px);
         close-policy: close-on-click-outside;
         forward-focus: from-list;
@@ -431,12 +441,12 @@ export component ComposerFromRow inherits Rectangle {
                         background: index == root.highlighted-index || account-row-hit.has-hover
                             ? root.selected-background : transparent;
                         accessible-role: list-item;
-                        accessible-label: account.name == account.email ? account.email : account.name + ", " + account.email;
+                        accessible-label: UiDirection.mailbox-label(account.name, account.email);
                         accessible-item-selected: account.id == root.selected-account-id;
                         accessible-action-default => { root.choose(index); }
 
                         Avatar {
-                            x: 8px;
+                            x: UiDirection.start-x(parent.width, self.width, 8px);
                             y: (parent.height - self.height) / 2;
                             size: 26px;
                             source: account.avatar_small;
@@ -450,11 +460,12 @@ export component ComposerFromRow inherits Rectangle {
                         }
 
                         account-name := Text {
-                            x: 43px;
+                            x: UiDirection.start-x(parent.width, self.width, 43px);
                             y: 5px;
                             width: parent.width - 76px;
                             height: max(18px, self.preferred-height);
                             text: account.name;
+                            horizontal-alignment: UiDirection.start-alignment;
                             color: root.title-color;
                             font-size: TypeScale.secondary;
                             font-weight: 600;
@@ -462,18 +473,19 @@ export component ComposerFromRow inherits Rectangle {
                         }
 
                         Text {
-                            x: 43px;
+                            x: UiDirection.start-x(parent.width, self.width, 43px);
                             y: account-name.y + account-name.height - 1px;
                             width: parent.width - 76px;
                             height: max(16px, self.preferred-height);
-                            text: account.email;
+                            text: UiDirection.address-label(account.email);
+                            horizontal-alignment: UiDirection.start-alignment;
                             color: root.muted-color;
                             font-size: TypeScale.caption;
                             overflow: elide;
                         }
 
                         Image {
-                            x: parent.width - 25px;
+                            x: UiDirection.end-x(parent.width, self.width, 9px);
                             y: (parent.height - self.height) / 2;
                             width: 16px;
                             height: 16px;
@@ -519,6 +531,7 @@ export component ComposerFromRow inherits Rectangle {
                         color: root.title-color;
                         font-size: TypeScale.caption;
                         vertical-alignment: center;
+                        horizontal-alignment: UiDirection.start-alignment;
                         overflow: elide;
                     }
 
@@ -546,18 +559,19 @@ export component ComposerFromRow inherits Rectangle {
                         accessible-action-default => { root.choose(root.accounts.length + index); }
 
                         Text {
-                            x: 12px;
+                            x: UiDirection.start-x(parent.width, self.width, 12px);
                             width: parent.width - 48px;
                             height: parent.height;
                             text: name;
                             color: root.title-color;
                             font-size: TypeScale.caption;
                             vertical-alignment: center;
+                            horizontal-alignment: UiDirection.start-alignment;
                             overflow: elide;
                         }
 
                         Image {
-                            x: parent.width - 25px;
+                            x: UiDirection.end-x(parent.width, self.width, 9px);
                             y: (parent.height - self.height) / 2;
                             width: 16px;
                             height: 16px;
@@ -578,8 +592,8 @@ export component ComposerFromRow inherits Rectangle {
     }
 
     signature-popup := PopupWindow {
-        width: 230px;
-        x: min(root.width - self.width - 12px, signature-trigger.x);
+        width: min(230px, root.width - 24px);
+        x: clamp(signature-trigger.x + UiDirection.start-x(signature-trigger.width, self.width, 0px), 12px, root.width - self.width - 12px);
         y: signature-trigger.y + signature-trigger.height + 4px;
         height: min(8, root.signature-names.length) * root.option-pitch + 8px;
         close-policy: close-on-click-outside;
@@ -638,18 +652,19 @@ export component ComposerFromRow inherits Rectangle {
                         accessible-action-default => { root.choose-signature(index); }
 
                         Text {
-                            x: 12px;
+                            x: UiDirection.start-x(parent.width, self.width, 12px);
                             width: parent.width - 48px;
                             height: parent.height;
                             text: index == 0 ? @tr("No signature") : name;
                             color: index == 0 ? root.muted-color : root.title-color;
                             font-size: TypeScale.caption;
                             vertical-alignment: center;
+                            horizontal-alignment: UiDirection.start-alignment;
                             overflow: elide;
                         }
 
                         Image {
-                            x: parent.width - 25px;
+                            x: UiDirection.end-x(parent.width, self.width, 9px);
                             y: (parent.height - self.height) / 2;
                             width: 16px;
                             height: 16px;
@@ -785,7 +800,7 @@ export component ComposerRecipients inherits Rectangle {
                 to-row := RecipientRow {
                     label: @tr("To");
                     placeholder-text: @tr("name@example.com");
-                    right-padding: parent.width - recipient-modes.x + 8px;
+                    end-padding: 10px + recipient-modes.width + 8px;
                     text <=> root.to;
                     background-color: root.background-color;
                     label-color: root.muted-color;
@@ -841,7 +856,7 @@ export component ComposerRecipients inherits Rectangle {
             }
 
             recipient-modes := HorizontalBox {
-                x: parent.width - self.width - 10px;
+                x: UiDirection.end-x(parent.width, self.width, 10px);
                 y: 7px;
                 width: cc-mode.width + bcc-mode.width + 2px;
                 height: 26px;
@@ -858,6 +873,7 @@ export component ComposerRecipients inherits Rectangle {
                     clicked => { root.show-cc = !root.show-cc; }
                 }
                 bcc-mode := ModeButton {
+                    layout-order: UiDirection.order(1);
                     width: max(38px, self.label-width + 12px);
                     text: @tr("Bcc");
                     selected: root.show-bcc;
@@ -891,7 +907,7 @@ export component ComposerSubject inherits Rectangle {
             background: root.background-color;
 
             subject-label := Text {
-                x: 12px;
+                x: UiDirection.start-x(parent.width, self.width, 12px);
                 width: max(46px, self.preferred-width);
                 height: parent.height;
                 text: root.naming-signature ? @tr("signature" => "Name") : @tr("Subject");
@@ -899,23 +915,26 @@ export component ComposerSubject inherits Rectangle {
                 font-size: TypeScale.caption;
                 font-weight: 600;
                 vertical-alignment: center;
+                horizontal-alignment: UiDirection.start-alignment;
             }
 
             Text {
-                x: subject-label.x + subject-label.width + 12px;
-                width: parent.width - self.x - 12px;
+                x: subject-input.x;
+                width: subject-input.width;
                 height: parent.height;
                 visible: root.subject == "";
                 text: root.naming-signature ? @tr("Signature name, for example Work") : @tr("What is this email about?");
                 color: root.muted-color;
                 font-size: TypeScale.body;
                 vertical-alignment: center;
+                horizontal-alignment: UiDirection.start-alignment;
                 overflow: elide;
             }
 
             subject-input := TextInput {
-                x: subject-label.x + subject-label.width + 12px;
-                width: parent.width - self.x - 12px;
+                private property <length> inset: subject-label.width + 24px;
+                x: UiDirection.start-x(parent.width, self.width, self.inset);
+                width: max(0px, parent.width - self.inset - 12px);
                 height: parent.height;
                 text <=> root.subject;
                 accessible-label: subject-label.text;
@@ -926,5 +945,6 @@ export component ComposerSubject inherits Rectangle {
                 font-weight: 600;
                 single-line: true;
                 vertical-alignment: center;
+                horizontal-alignment: UiDirection.start-alignment;
             }
 }

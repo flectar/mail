@@ -3,7 +3,7 @@ import { Button } from "components/button.slint";
 import { LineEdit } from "components/controls.slint";
 import { SettingsSelectRow, SettingsSwitchRow } from "components/settings-components.slint";
 import { TypeScale } from "typography.slint";
-import { LayoutMetrics, SettingsMetrics } from "design-system.slint";
+import { LayoutMetrics, SettingsMetrics, UiDirection } from "design-system.slint";
 import { CardSurface } from "look.slint";
 
 // An account on the Network page, with its proxy choice.
@@ -92,6 +92,7 @@ component Field inherits VerticalLayout {
     callback edited();
     spacing: 4px;
     Text {
+        horizontal-alignment: UiDirection.start-alignment;
         text: root.label;
         color: root.label-color;
         font-size: TypeScale.caption;
@@ -146,6 +147,7 @@ component ProxyFields inherits VerticalLayout {
             edited => { root.edited(); }
         }
         Field {
+            layout-order: UiDirection.order(1);
             width: 96px;
             label: @tr("Port");
             placeholder: root.kind-index == 0 ? "1080" : "3128";
@@ -178,12 +180,14 @@ component ProxyFields inherits VerticalLayout {
     if root.password-saved : HorizontalLayout {
         spacing: 12px;
         Text {
+            horizontal-alignment: UiDirection.start-alignment;
             text: @tr("A password is saved.");
             color: root.body-text;
             vertical-alignment: center;
             wrap: word-wrap;
         }
         Button {
+            layout-order: UiDirection.order(1);
             width: max(80px, self.content-width);
             text: @tr("Remove password");
             clicked => { root.remove-password(); }
@@ -254,6 +258,7 @@ export component NetworkPage inherits VerticalLayout {
     spacing: 14px;
 
     Text {
+        horizontal-alignment: UiDirection.start-alignment;
         text: @tr("How Flectar Mail reaches mail servers and everything else it loads, such as pictures in messages.");
         color: root.secondary-text;
         font-size: TypeScale.secondary;
@@ -271,7 +276,7 @@ export component NetworkPage inherits VerticalLayout {
             padding-left: 20px;
             spacing: 8px;
 
-            Text { text: @tr("Proxy"); color: root.heading; font-size: TypeScale.subtitle; font-weight: 700; wrap: word-wrap; }
+            Text { horizontal-alignment: UiDirection.start-alignment; text: @tr("Proxy"); color: root.heading; font-size: TypeScale.subtitle; font-weight: 700; wrap: word-wrap; }
             SettingsSelectRow {
                 compact: root.compact;
                 title: @tr("Connect through");
@@ -311,6 +316,7 @@ export component NetworkPage inherits VerticalLayout {
                 edited => { root.changed = true; }
             }
             if Network.mode-index == 2 : Text {
+                horizontal-alignment: UiDirection.start-alignment;
                 text: @tr("Separate names and addresses with commas. A name covers its subdomains. Servers on this computer never use the proxy.");
                 color: root.faint-text;
                 font-size: TypeScale.caption;
@@ -318,7 +324,7 @@ export component NetworkPage inherits VerticalLayout {
             }
             if Network.mode-index == 2 : HorizontalLayout {
                 spacing: 12px;
-                alignment: start;
+                alignment: UiDirection.row-start;
                 Button {
                     width: max(96px, self.content-width);
                     primary: true;
@@ -332,6 +338,8 @@ export component NetworkPage inherits VerticalLayout {
                     }
                 }
                 Text {
+                    layout-order: UiDirection.order(1);
+                    horizontal-alignment: UiDirection.start-alignment;
                     text: NetworkWords.state(Network.state, root.changed);
                     color: root.faint-text;
                     font-size: TypeScale.secondary;
@@ -340,6 +348,7 @@ export component NetworkPage inherits VerticalLayout {
                 }
             }
             if Network.state == "failed" : Text {
+                horizontal-alignment: UiDirection.start-alignment;
                 text: NetworkWords.failure(Network.failure, Network.failure-detail);
                 color: root.error-color;
                 font-size: TypeScale.caption;
@@ -359,8 +368,9 @@ export component NetworkPage inherits VerticalLayout {
             padding-left: 20px;
             spacing: 8px;
 
-            Text { text: @tr("Accounts"); color: root.heading; font-size: TypeScale.subtitle; font-weight: 700; wrap: word-wrap; }
+            Text { horizontal-alignment: UiDirection.start-alignment; text: @tr("Accounts"); color: root.heading; font-size: TypeScale.subtitle; font-weight: 700; wrap: word-wrap; }
             Text {
+                horizontal-alignment: UiDirection.start-alignment;
                 text: @tr("An account can connect without a proxy, or through one of its own, along with its calendars, contacts and files.");
                 color: root.faint-text;
                 font-size: TypeScale.caption;
@@ -371,7 +381,7 @@ export component NetworkPage inherits VerticalLayout {
                 if index > 0 : Rectangle { height: SettingsMetrics.row-line-width; background: root.border-subtle; }
                 SettingsSelectRow {
                     compact: root.compact;
-                    title: account.email;
+                    title: UiDirection.address-label(account.email);
                     description: account.mode-index == 0 ? @tr("The proxy above.")
                         : account.mode-index == 1 ? @tr("No proxy.")
                         : account.own-label != "" ? @tr("Its own proxy, {}.", account.own-label)
@@ -387,7 +397,7 @@ export component NetworkPage inherits VerticalLayout {
                     }
                 }
                 if account.mode-index == 2 && Network.editing-account != account.id : HorizontalLayout {
-                    alignment: start;
+                    alignment: UiDirection.row-start;
                     Button {
                         width: max(96px, self.content-width);
                         text: @tr("Change proxy");
@@ -413,7 +423,7 @@ export component NetworkPage inherits VerticalLayout {
                 }
                 if Network.editing-account == account.id : HorizontalLayout {
                     spacing: 12px;
-                    alignment: start;
+                    alignment: UiDirection.row-start;
                     Button {
                         width: max(96px, self.content-width);
                         primary: true;
@@ -427,6 +437,7 @@ export component NetworkPage inherits VerticalLayout {
                         }
                     }
                     Button {
+                        layout-order: UiDirection.order(1);
                         width: max(96px, self.content-width);
                         text: @tr("Cancel");
                         clicked => {
@@ -436,6 +447,8 @@ export component NetworkPage inherits VerticalLayout {
                         }
                     }
                     Text {
+                        layout-order: UiDirection.order(2);
+                        horizontal-alignment: UiDirection.start-alignment;
                         text: NetworkWords.state(Network.account-state, root.account-changed);
                         color: root.faint-text;
                         font-size: TypeScale.secondary;
@@ -444,6 +457,7 @@ export component NetworkPage inherits VerticalLayout {
                     }
                 }
                 if Network.editing-account == account.id && Network.account-state == "failed" : Text {
+                    horizontal-alignment: UiDirection.start-alignment;
                     text: NetworkWords.failure(Network.account-failure, Network.account-failure-detail);
                     color: root.error-color;
                     font-size: TypeScale.caption;
@@ -465,7 +479,7 @@ export component NetworkPage inherits VerticalLayout {
             padding-left: 20px;
             spacing: 8px;
 
-            Text { text: @tr("Metered connections"); color: root.heading; font-size: TypeScale.subtitle; font-weight: 700; wrap: word-wrap; }
+            Text { horizontal-alignment: UiDirection.start-alignment; text: @tr("Metered connections"); color: root.heading; font-size: TypeScale.subtitle; font-weight: 700; wrap: word-wrap; }
             SettingsSwitchRow {
                 compact: root.compact;
                 compact-description-height: 51px;
@@ -478,8 +492,10 @@ export component NetworkPage inherits VerticalLayout {
             }
             // Under the row's own texts.
             if Network.metered : HorizontalLayout {
-                padding-left: 16px;
+                padding-right: UiDirection.right-inset(16px, 0px);
+                padding-left: UiDirection.left-inset(16px, 0px);
                 Text {
+                    horizontal-alignment: UiDirection.start-alignment;
                     text: Network.pause-when-metered
                         ? @tr("This connection is metered, so downloads wait.")
                         : @tr("This connection is metered.");

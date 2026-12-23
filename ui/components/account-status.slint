@@ -1,6 +1,6 @@
 import { Button } from "button.slint";
 import { AccountProblem, AccountStatus } from "../models.slint";
-import { AppTheme, LayoutMetrics } from "../design-system.slint";
+import { AppTheme, LayoutMetrics, UiDirection } from "../design-system.slint";
 import { TypeScale } from "../typography.slint";
 import { Icons } from "../look.slint";
 
@@ -83,10 +83,12 @@ export component AccountStatusPanel inherits Rectangle {
             }
 
             VerticalLayout {
+                layout-order: UiDirection.order(1);
                 horizontal-stretch: 1;
                 spacing: 4px;
 
                 Text {
+                    horizontal-alignment: UiDirection.start-alignment;
                     text: AccountStatusText.problem(root.status.problem);
                     color: AppTheme.heading;
                     font-size: TypeScale.body;
@@ -109,6 +111,7 @@ export component AccountStatusPanel inherits Rectangle {
                 }
 
                 if root.sign-in-problem : Text {
+                    horizontal-alignment: UiDirection.start-alignment;
                     text: @tr("Sign in again on this device to keep getting mail.");
                     color: AppTheme.body;
                     font-size: TypeScale.caption;
@@ -116,6 +119,7 @@ export component AccountStatusPanel inherits Rectangle {
                 }
 
                 Text {
+                    horizontal-alignment: UiDirection.start-alignment;
                     text: root.sign-in-problem ? root.last-checked
                         : root.waiting
                             ? (root.last-checked == "" ? root.checks-again
@@ -138,7 +142,7 @@ export component AccountStatusPanel inherits Rectangle {
             height: 6px + (self.inline ? self.button-height : 2 * self.button-height + 8px);
 
             secondary := Button {
-                x: actions.inline ? primary.x - self.width - 8px : 0px;
+                x: actions.inline ? UiDirection.end-x(parent.width, self.width, primary.width + 8px) : 0px;
                 y: actions.inline ? 6px : 14px + actions.button-height;
                 width: actions.inline ? self.content-width : parent.width;
                 height: actions.button-height;
@@ -147,7 +151,7 @@ export component AccountStatusPanel inherits Rectangle {
             }
 
             primary := Button {
-                x: actions.inline ? parent.width - self.width : 0px;
+                x: UiDirection.end-x(parent.width, self.width, 0px);
                 y: 6px;
                 width: actions.inline ? self.content-width : parent.width;
                 height: actions.button-height;

@@ -1,4 +1,4 @@
-import { AppTheme, LayoutMetrics, MotionSettings } from "../../design-system.slint";
+import { AppTheme, LayoutMetrics, MotionSettings, UiDirection } from "../../design-system.slint";
 import { TypeScale } from "../../typography.slint";
 import { Icons } from "icons.slint";
 import { EdgeLine, Win } from "win.slint";
@@ -49,11 +49,13 @@ export component SelectFace inherits Rectangle {
                 : !root.has-value ? AppTheme.placeholder
                 : root.held ? AppTheme.secondary : AppTheme.heading;
             font-size: TypeScale.body;
+            horizontal-alignment: UiDirection.start-alignment;
             vertical-alignment: center;
             overflow: elide;
             accessible-role: none;
         }
         Image {
+            layout-order: UiDirection.order(1);
             width: 12px;
             height: 12px;
             y: (parent.height - self.height) / 2;
@@ -85,7 +87,7 @@ export component SelectOptionFace inherits Rectangle {
         : root.highlighted || root.current ? AppTheme.popover-hover : transparent;
 
     Rectangle {
-        x: 0px;
+        x: UiDirection.start-x(parent.width, self.width, 0px);
         y: (parent.height - self.height) / 2;
         width: 3px;
         height: 16px;
@@ -93,12 +95,13 @@ export component SelectOptionFace inherits Rectangle {
         background: root.current ? AppTheme.accent : transparent;
     }
     Text {
-        x: 11px;
+        x: UiDirection.start-x(parent.width, self.width, 11px);
         width: parent.width - 22px;
         height: parent.height;
         text: root.text;
         color: root.pressed ? AppTheme.secondary : AppTheme.heading;
         font-size: TypeScale.body;
+        horizontal-alignment: UiDirection.start-alignment;
         vertical-alignment: center;
         overflow: elide;
         accessible-role: none;

@@ -77,6 +77,13 @@ fn record_usage(
 /// Human-readable name for a stored UI language code, or `None` for "system" /
 /// an unknown code (the model then infers the language from the input).
 pub fn ui_language_name(code: &str) -> Option<&'static str> {
+    if code
+        .split(['-', '_', '.', '@'])
+        .next()?
+        .eq_ignore_ascii_case("ar")
+    {
+        return Some("Arabic");
+    }
     match code {
         "en" => Some("English"),
         "cs" => Some("Czech"),
@@ -1517,10 +1524,17 @@ mod tests {
     use super::*;
 
     #[test]
-    fn russian_ui_language_sets_the_response_language() {
-        for code in ["ru", "ru-RU", "ru_RU"] {
+    fn ui_language_sets_the_response_language() {
+        for (code, expected) in [
+            ("ru", "Russian"),
+            ("ru-RU", "Russian"),
+            ("ru_RU", "Russian"),
+            ("ar", "Arabic"),
+            ("ar-EG", "Arabic"),
+            ("ar_MA.UTF-8", "Arabic"),
+        ] {
             let language = ui_language_name(code);
-            assert_eq!(language, Some("Russian"));
+            assert_eq!(language, Some(expected));
             let cfg = AiConfig {
                 base_url: "http://localhost:11434/v1".to_owned(),
                 model: "local".to_owned(),
@@ -1528,8 +1542,10 @@ mod tests {
                 language: language.map(str::to_owned),
                 usage_sink: None,
             };
-            assert!(language_directive(&cfg).contains("Russian"));
+            assert!(language_directive(&cfg).contains(expected));
         }
+        assert_eq!(ui_language_name("system"), None);
+        assert_eq!(ui_language_name("ara"), None);
     }
 
     #[test]

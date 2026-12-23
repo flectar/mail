@@ -92,12 +92,14 @@ export global ComposerUi {
     in property <string> active-link-url: "";
     // What the selection's text shares, for the toolbar: its color and highlight as
     // "#rrggbb" or "none", its size and font, each empty when it mixes several, and the
-    // alignment of the paragraph it starts in.
+    // alignment and direction of the paragraph it starts in.
     in property <string> active-color: "none";
     in property <string> active-highlight: "none";
     in property <string> active-size: "normal";
     in property <string> active-family: "default";
-    in property <string> active-align: "left";
+    in property <string> active-align: "auto";
+    in property <string> active-direction: "auto";
+    in property <bool> auto-align-right;
     // Whether the caret is in a list item, how far its paragraph is indented,
     // and its heading level (0 for body text).
     in property <bool> active-list: false;
@@ -305,6 +307,8 @@ export component BoundComposer inherits EmailComposer {
     active-size: ComposerUi.active-size;
     active-family: ComposerUi.active-family;
     active-align: ComposerUi.active-align;
+    active-direction: ComposerUi.active-direction;
+    auto-align-right: ComposerUi.auto-align-right;
     active-list: ComposerUi.active-list;
     active-indent: ComposerUi.active-indent;
     active-heading: ComposerUi.active-heading;

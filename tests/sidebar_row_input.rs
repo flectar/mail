@@ -22,6 +22,8 @@ slint::slint! {
     import { ListView } from "std-widgets.slint";
     export { MailboxRole, MailDragApi, SidebarVisibility }
     export { SidebarViewsUi } from "../ui/sidebar-views.slint";
+    import { UiDirection } from "../ui/design-system.slint";
+    export { UiDirection } from "../ui/design-system.slint";
 
     // Mail, or another payload, dragged from the right onto sidebar rows.
     export component SidebarDragHarness inherits Window {
@@ -34,7 +36,7 @@ slint::slint! {
         in-out property <int> folder-opens;
         in-out property <int> more-clicks;
         MailDragSource {
-            x: 300px;
+            x: UiDirection.end-x(parent.width, self.width, 0px);
             y: 0px;
             width: 100px;
             height: 40px;
@@ -43,7 +45,7 @@ slint::slint! {
             TouchArea {}
         }
         MailDragSource {
-            x: 300px;
+            x: UiDirection.end-x(parent.width, self.width, 0px);
             y: 60px;
             width: 100px;
             height: 40px;
@@ -52,7 +54,7 @@ slint::slint! {
             TouchArea {}
         }
         SidebarItem {
-            x: 0px;
+            x: UiDirection.start-x(parent.width, self.width, 0px);
             y: 0px;
             width: 260px;
             label: "Projects";
@@ -69,7 +71,7 @@ slint::slint! {
             }
         }
         SidebarItem {
-            x: 0px;
+            x: UiDirection.start-x(parent.width, self.width, 0px);
             y: 40px;
             width: 260px;
             label: root.more-open ? "Less" : "More";
@@ -82,7 +84,7 @@ slint::slint! {
             }
         }
         SidebarSectionHeader {
-            x: 0px;
+            x: UiDirection.start-x(parent.width, self.width, 0px);
             y: 80px;
             width: 260px;
             label: "Flectar";
@@ -91,7 +93,7 @@ slint::slint! {
             toggled(open) => { root.account-open = open; }
         }
         SidebarItem {
-            x: 0px;
+            x: UiDirection.start-x(parent.width, self.width, 0px);
             y: 120px;
             width: 260px;
             label: "Sent";
@@ -99,7 +101,7 @@ slint::slint! {
         }
         // Saved searches take no mail, so they don't open for it.
         SidebarSectionHeader {
-            x: 0px;
+            x: UiDirection.start-x(parent.width, self.width, 0px);
             y: 160px;
             width: 260px;
             label: "Saved searches";
@@ -262,33 +264,66 @@ fn rows_take_taps_and_open_their_menus_on_right_click_or_hold() {
     click(ui.window(), 150.0, 60.0, PointerEventButton::Left);
     assert_eq!(ui.get_account_toggles(), 1, "a click folds the account");
 
+    ui.global::<UiDirection>().set_rtl(true);
+    advance(16);
+    click(ui.window(), 250.0, 14.0, PointerEventButton::Left);
+    assert_eq!(
+        ui.get_folder_toggles(),
+        2,
+        "the disclosure moved to the right"
+    );
     ui.set_selected_scope("".into());
-    touch(ui.window(), 150.0, 14.0, TouchPhase::Started);
-    advance(100);
-    touch(ui.window(), 150.0, 14.0, TouchPhase::Ended);
-    advance(600);
-    assert_eq!(ui.get_selected_scope(), "Folder:5", "a tap selects it");
-    run_first_menu_item(ui.window());
-    assert_eq!(ui.get_new_subfolders(), 0, "a tap opens no menu");
+    click(ui.window(), 10.0, 14.0, PointerEventButton::Left);
+    assert_eq!(
+        ui.get_selected_scope(),
+        "Folder:5",
+        "the old target is now part of the row"
+    );
+    for (rtl, disclosure, row) in [(true, 250.0, 10.0), (false, 10.0, 250.0)] {
+        ui.global::<UiDirection>().set_rtl(rtl);
+        advance(16);
+        let tap = |x, ms| {
+            touch(ui.window(), x, 14.0, TouchPhase::Started);
+            advance(ms);
+            touch(ui.window(), x, 14.0, TouchPhase::Ended);
+        };
+        ui.set_selected_scope("".into());
+        let toggles = ui.get_folder_toggles();
+        tap(disclosure, 100);
+        assert_eq!(ui.get_folder_toggles(), toggles + 1);
+        assert_eq!(ui.get_selected_scope(), "");
 
-    // Holding a finger still for half a second opens the menu, as on Android
-    // and iOS, and lifting it afterwards is not a tap.
-    ui.set_selected_scope("".into());
-    touch(ui.window(), 150.0, 14.0, TouchPhase::Started);
-    advance(600);
-    touch(ui.window(), 150.0, 14.0, TouchPhase::Ended);
-    assert_eq!(ui.get_selected_scope(), "");
-    run_first_menu_item(ui.window());
-    assert_eq!(ui.get_new_subfolders(), 1, "the hold opened the menu");
+        let created = ui.get_new_subfolders();
+        tap(row, 100);
+        advance(600);
+        assert_eq!(ui.get_selected_scope(), "Folder:5", "a tap selects it");
+        run_first_menu_item(ui.window());
+        assert_eq!(ui.get_new_subfolders(), created, "a tap opens no menu");
 
-    // A finger that moves is scrolling the sidebar.
-    touch(ui.window(), 150.0, 14.0, TouchPhase::Started);
-    advance(100);
-    touch(ui.window(), 150.0, 30.0, TouchPhase::Moved);
-    advance(600);
-    touch(ui.window(), 150.0, 30.0, TouchPhase::Ended);
-    run_first_menu_item(ui.window());
-    assert_eq!(ui.get_new_subfolders(), 1, "scrolling opens no menu");
+        // Holding still opens the menu. Lifting afterwards is not a tap.
+        ui.set_selected_scope("".into());
+        tap(row, 600);
+        assert_eq!(ui.get_selected_scope(), "");
+        run_first_menu_item(ui.window());
+        assert_eq!(
+            ui.get_new_subfolders(),
+            created + 1,
+            "the hold opened the menu"
+        );
+
+        // A finger that moves is scrolling the sidebar.
+        touch(ui.window(), row, 14.0, TouchPhase::Started);
+        advance(100);
+        touch(ui.window(), row, 30.0, TouchPhase::Moved);
+        advance(600);
+        touch(ui.window(), row, 30.0, TouchPhase::Ended);
+        run_first_menu_item(ui.window());
+        assert_eq!(
+            ui.get_new_subfolders(),
+            created + 1,
+            "scrolling opens no menu"
+        );
+    }
 
     click(ui.window(), 150.0, 60.0, PointerEventButton::Right);
     run_first_menu_item(ui.window());
@@ -330,13 +365,17 @@ fn pointer_to(window: &slint::Window, x: f32, y: f32) {
 
 /// Presses on the drag source at `y` and moves past the drag threshold.
 fn start_drag(window: &slint::Window, y: f32) {
-    let position = slint::LogicalPosition::new(350.0, y);
+    drag_from(window, 350.0, y, 320.0);
+}
+
+fn drag_from(window: &slint::Window, x: f32, y: f32, next_x: f32) {
+    let position = slint::LogicalPosition::new(x, y);
     window.dispatch_event(WindowEvent::PointerMoved { position });
     window.dispatch_event(WindowEvent::PointerPressed {
         position,
         button: PointerEventButton::Left,
     });
-    pointer_to(window, 320.0, y);
+    pointer_to(window, next_x, y);
 }
 
 fn release(window: &slint::Window, x: f32, y: f32) {
@@ -475,6 +514,17 @@ fn closed_rows_open_while_mail_is_held_over_them() {
     assert!(!ui.get_more_open() && !ui.get_folder_open());
     assert_eq!(drops.get(), 1);
     assert_eq!(drags.take(), ["started", "not dropped"]);
+
+    // The part next to the right edge was outside the drop target in LTR.
+    ui.global::<UiDirection>().set_rtl(true);
+    advance(300);
+    drag_from(w, 50.0, 20.0, 80.0);
+    pointer_to(w, 360.0, 16.0);
+    advance(1500);
+    assert!(ui.get_folder_open());
+    release(w, 360.0, 16.0);
+    assert_eq!(drops.get(), 2);
+    assert_eq!(drags.take(), ["started", "dropped"]);
 }
 
 // Mail held near the top or bottom of the sidebar scrolls it, so the mail can

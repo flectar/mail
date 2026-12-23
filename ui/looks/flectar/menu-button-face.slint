@@ -1,4 +1,4 @@
-import { AppTheme, LayoutMetrics, MotionSettings } from "../../design-system.slint";
+import { AppTheme, LayoutMetrics, MotionSettings, UiDirection } from "../../design-system.slint";
 import { TypeScale } from "../../typography.slint";
 import { Icons } from "icons.slint";
 
@@ -46,8 +46,8 @@ export component MenuButtonFace inherits Rectangle {
     row := HorizontalLayout {
         y: root.pressed ? 1px : 0px;
         animate y { duration: 140ms; easing: spring(0); enabled: MotionSettings.movement; }
-        padding-left: LayoutMetrics.button-padding;
-        padding-right: root.on-bar ? 8px : 10px;
+        padding-left: UiDirection.left-inset(LayoutMetrics.button-padding, root.on-bar ? 8px : 10px);
+        padding-right: UiDirection.right-inset(LayoutMetrics.button-padding, root.on-bar ? 8px : 10px);
         spacing: root.on-bar ? 6px : 8px;
 
         if root.dot.alpha > 0 : Rectangle {
@@ -59,18 +59,21 @@ export component MenuButtonFace inherits Rectangle {
         }
 
         Text {
+            layout-order: UiDirection.order(1);
             horizontal-stretch: 1;
             text: root.text;
             color: AppTheme.heading;
             // On a bar the name is as large as a tab's.
             font-size: root.on-bar ? TypeScale.secondary : TypeScale.body;
             font-weight: 500;
+            horizontal-alignment: UiDirection.start-alignment;
             vertical-alignment: center;
             overflow: elide;
             accessible-role: none;
         }
 
         Image {
+            layout-order: UiDirection.order(2);
             y: (parent.height - self.height) / 2;
             width: 16px;
             height: 16px;

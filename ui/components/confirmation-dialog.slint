@@ -1,7 +1,7 @@
 import { HorizontalBox, ScrollView, VerticalBox } from "std-widgets.slint";
 import { Button } from "button.slint";
 import { TypeScale } from "../typography.slint";
-import { AppTheme, LayoutMetrics } from "../design-system.slint";
+import { AppTheme, LayoutMetrics, UiDirection } from "../design-system.slint";
 import { DialogBack } from "../dialog-back.slint";
 
 // Reusable destructive confirmation overlay. The scrim intentionally does
@@ -213,17 +213,17 @@ export component ConfirmationDialog inherits Rectangle {
                                             background: root.tone.with-alpha(0.14);
                                             Image { x: 11px; y: 11px; width: 20px; height: 20px; source: root.icon; colorize: root.tone; image-fit: contain; accessible-role: none; }
                                         }
-                                        dialog-title := Text { text: root.title; color: root.title-color; font-size: TypeScale.heading; font-weight: 700; vertical-alignment: center; wrap: word-wrap; }
+                                        dialog-title := Text { layout-order: UiDirection.order(1); horizontal-alignment: UiDirection.start-alignment; text: root.title; color: root.title-color; font-size: TypeScale.heading; font-weight: 700; vertical-alignment: center; wrap: word-wrap; }
                                     }
 
-                                    if root.subject != "" : Text { text: root.subject; color: root.body-color; font-size: TypeScale.secondary; font-weight: 600; wrap: char-wrap; }
-                                    Text { min-height: 42px; text: root.description; color: root.body-color; font-size: TypeScale.secondary; wrap: word-wrap; vertical-alignment: center; }
-                                    Text { min-height: 26px; text: root.detail; color: root.muted-color; font-size: TypeScale.caption; wrap: word-wrap; vertical-alignment: center; }
+                                    if root.subject != "" : Text { horizontal-alignment: UiDirection.start-alignment; text: root.subject; color: root.body-color; font-size: TypeScale.secondary; font-weight: 600; wrap: char-wrap; }
+                                    Text { horizontal-alignment: UiDirection.start-alignment; min-height: 42px; text: root.description; color: root.body-color; font-size: TypeScale.secondary; wrap: word-wrap; vertical-alignment: center; }
+                                    Text { horizontal-alignment: UiDirection.start-alignment; min-height: 26px; text: root.detail; color: root.muted-color; font-size: TypeScale.caption; wrap: word-wrap; vertical-alignment: center; }
                                 }
                             }
                         }
                         if root.action-label != "" : Button { height: root.stacked ? max(LayoutMetrics.touch-target, self.label-height + 8px) : LayoutMetrics.medium-control-height; wrap-label: root.stacked; label-overflow: root.stacked ? TextOverflow.elide : TextOverflow.clip; text: root.action-label; enabled: root.action-enabled; clicked => { root.action(); } }
-                        if root.action-label != "" && root.action-status != "" : Text { text: root.action-status; color: root.body-color; font-size: TypeScale.caption; wrap: word-wrap; }
+                        if root.action-label != "" && root.action-status != "" : Text { horizontal-alignment: UiDirection.start-alignment; text: root.action-status; color: root.body-color; font-size: TypeScale.caption; wrap: word-wrap; }
                         Rectangle { vertical-stretch: 1; }
 
                         // A row ends with the button that confirms. A stack starts
@@ -233,9 +233,9 @@ export component ConfirmationDialog inherits Rectangle {
                         if !root.stacked : GridLayout {
                             height: 34px;
                             spacing: 8px;
-                            Button { row: 0; col: 0; height: LayoutMetrics.medium-control-height; text: root.cancel-label; label-overflow: elide; chosen: root.chosen == 0; shows-focus: self.chosen && root.tabbed; changed shows-focus => { if self.shows-focus { root.reveal(self.absolute-position.y, self.height); } } clicked => { root.cancel(); } }
-                            if root.has-alternative : Button { row: 0; col: 1; height: LayoutMetrics.medium-control-height; text: root.alternative-label; label-overflow: elide; chosen: root.chosen == 1; shows-focus: self.chosen && root.tabbed; changed shows-focus => { if self.shows-focus { root.reveal(self.absolute-position.y, self.height); } } clicked => { root.confirm-alternative(); } }
-                            Button { row: 0; col: root.has-alternative ? 2 : 1; height: LayoutMetrics.medium-control-height; text: root.confirm-label; label-overflow: elide; destructive: root.destructive; primary: !root.destructive; chosen: root.chosen == 2; shows-focus: self.chosen && root.tabbed; changed shows-focus => { if self.shows-focus { root.reveal(self.absolute-position.y, self.height); } } clicked => { root.confirm(); } }
+                            Button { row: 0; col: UiDirection.column(0, root.has-alternative ? 3 : 2); height: LayoutMetrics.medium-control-height; text: root.cancel-label; label-overflow: elide; chosen: root.chosen == 0; shows-focus: self.chosen && root.tabbed; changed shows-focus => { if self.shows-focus { root.reveal(self.absolute-position.y, self.height); } } clicked => { root.cancel(); } }
+                            if root.has-alternative : Button { row: 0; col: UiDirection.column(1, root.has-alternative ? 3 : 2); height: LayoutMetrics.medium-control-height; text: root.alternative-label; label-overflow: elide; chosen: root.chosen == 1; shows-focus: self.chosen && root.tabbed; changed shows-focus => { if self.shows-focus { root.reveal(self.absolute-position.y, self.height); } } clicked => { root.confirm-alternative(); } }
+                            Button { row: 0; col: UiDirection.column(root.has-alternative ? 2 : 1, root.has-alternative ? 3 : 2); height: LayoutMetrics.medium-control-height; text: root.confirm-label; label-overflow: elide; destructive: root.destructive; primary: !root.destructive; chosen: root.chosen == 2; shows-focus: self.chosen && root.tabbed; changed shows-focus => { if self.shows-focus { root.reveal(self.absolute-position.y, self.height); } } clicked => { root.confirm(); } }
                         }
                         if root.stacked : VerticalLayout {
                             spacing: 8px;

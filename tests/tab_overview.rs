@@ -11,7 +11,9 @@ slint::slint! {
     #[edition = "1.19"]
     #[library_path(look) = "ui/looks/flectar"]
     import { TabOverview, TabSwitcherButton } from "../ui/components/tab-overview.slint";
+    import { Tabs } from "../ui/components/tabs.slint";
     import { MotionSettings } from "../ui/design-system.slint";
+    export { UiDirection } from "../ui/design-system.slint";
     import { TabsUi } from "../ui/components/tabs-ui.slint";
     export { TabRow, TabsUi } from "../ui/components/tabs-ui.slint";
     export { WindowChrome } from "../ui/window-chrome.slint";
@@ -23,6 +25,18 @@ slint::slint! {
 
         // Where the mail toolbar ends it.
         TabSwitcherButton { x: 340px; y: 10px; }
+
+        in property <bool> show-track;
+        in-out property <int> selected: 1;
+        if root.show-track : Tabs {
+            x: 20px;
+            y: 60px;
+            width: 350px;
+            height: 36px;
+            labels: ["Inbox", "Starred", "Sent"];
+            current: root.selected;
+            chosen(index) => { root.selected = index; }
+        }
 
         if TabsUi.overview-open : TabOverview {
             width: parent.width;
@@ -252,6 +266,44 @@ fn the_toolbar_stays_clear_of_the_window_buttons() {
     );
     harness.click(124.0 + 22.0, 30.0);
     assert!(!harness.tabs().get_overview_open());
+}
+
+#[test]
+fn horizontal_tabs_change_visual_order_and_arrow_keys_but_keep_their_indices() {
+    let harness = Harness::new();
+    harness.ui.set_show_track(true);
+    for (rtl, start, next, previous) in [
+        (false, 60.0, Key::RightArrow, Key::LeftArrow),
+        (true, 330.0, Key::LeftArrow, Key::RightArrow),
+    ] {
+        harness.ui.global::<UiDirection>().set_rtl(rtl);
+        harness.draw();
+        harness.click(start, 78.0);
+        assert_eq!(harness.ui.get_selected(), 0);
+        for (key, index) in [(next, 1), (previous, 0), (Key::End, 2), (Key::Home, 0)] {
+            let text = slint::SharedString::from(key);
+            harness.pointer(WindowEvent::KeyPressed { text: text.clone() });
+            harness.pointer(WindowEvent::KeyReleased { text });
+            assert_eq!(harness.ui.get_selected(), index);
+        }
+    }
+}
+
+#[test]
+fn rtl_reverses_the_columns_and_close_targets_but_keeps_tab_ids() {
+    let harness = Harness::new();
+    harness.tabs().set_overview_open(true);
+    harness.ui.global::<UiDirection>().set_rtl(true);
+    harness.draw();
+    harness.click(LEFT, FIRST_ROW);
+    assert_eq!(harness.active(), 2);
+    harness.tabs().set_overview_open(true);
+    harness.draw();
+    harness.click(390.0 - (12.0 + 177.0 - 4.0 - 20.0), 72.0 + 22.0);
+    assert_eq!(*harness.closed.borrow(), [1]);
+    assert_eq!(harness.ids(), [2, 3]);
+    harness.click(10.0 + 22.0, 30.0);
+    assert_eq!(harness.created.get(), 1);
 }
 
 #[test]

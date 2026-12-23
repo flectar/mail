@@ -801,6 +801,8 @@ impl CalendarForm {
         );
         ui.set_active_size(marks.size.map_or("", |size| size.name()).into());
         ui.set_active_align(marks.align.name().into());
+        ui.set_active_direction(marks.direction.name().into());
+        ui.set_auto_align_right(marks.auto_align_right);
         ui.set_active_link(self.document.active_link().unwrap_or_default().into());
         self.render(app);
     }
@@ -1022,6 +1024,16 @@ pub(crate) fn install(app: &AppWindow) -> Rc<RefCell<CalendarForm>> {
                 return false;
             };
             let ui = app.global::<CalendarDescription>();
+            if !ui.get_preedit().is_empty() {
+                return false;
+            }
+            if let Some(backward) =
+                crate::compose_editor::grapheme_delete_key(&key, control, shift, alt, meta)
+            {
+                state.document.delete_grapheme(backward);
+                state.apply(&app);
+                return true;
+            }
             let style = CalendarForm::style(&app);
             let selection = state.document.selection();
             let CalendarForm {

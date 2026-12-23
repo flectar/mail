@@ -1,5 +1,5 @@
 import { ScrollView } from "std-widgets.slint";
-import { AppTheme, ControlMetrics, LayoutMetrics, MotionSettings, ThemeUtilities } from "../design-system.slint";
+import { AppTheme, ControlMetrics, LayoutMetrics, MotionSettings, ThemeUtilities, UiDirection } from "../design-system.slint";
 import { FocusVisibleScope } from "focus-visible-scope.slint";
 import { TypeScale } from "../typography.slint";
 import { ActionTooltip, ActionTooltipSource, TooltipBubble } from "tooltip-bubble.slint";
@@ -49,6 +49,7 @@ export component TextEdit inherits Rectangle {
             width: parent.width - (root.flat ? 0px : 2 * face.text-inset);
             visible: root.text == "";
             text: root.placeholder-text;
+            horizontal-alignment: UiDirection.start-alignment;
             color: AppTheme.placeholder;
             font-size: root.font-size;
             wrap: word-wrap;
@@ -357,7 +358,7 @@ export component IconButton inherits Rectangle {
     in property <string> label: "";
     in property <string> tooltip-text: "";
     in property <bool> tooltip-above: false;
-    in property <bool> tooltip-align-left: false;
+    in property <bool> tooltip-align-start: false;
     // A button in a popup draws its own help: the popup covers the window's
     // shared bubble.
     in property <bool> tooltip-in-popup: false;
@@ -430,8 +431,9 @@ export component IconButton inherits Rectangle {
         shadow-offset-y: root.face-shadow-offset-y;
         shadow-color: root.face-shadow-color;
         grouped: root.grouped;
-        joined-before: root.joined-before;
-        joined-after: root.joined-after;
+        // Groups follow the toolbar's reading order. The face draws physical edges.
+        joined-before: UiDirection.rtl ? root.joined-after : root.joined-before;
+        joined-after: UiDirection.rtl ? root.joined-before : root.joined-after;
         group-spacing: root.group-spacing;
     }
 
@@ -493,17 +495,18 @@ export component IconButton inherits Rectangle {
         local: root.tooltip-in-popup;
         text: root.tooltip-text;
         above: root.tooltip-above;
-        align-left: root.tooltip-align-left;
+        align-start: root.tooltip-align-start;
     }
 
     // A popup is drawn above the window, so its buttons show their own help.
     // Aligned with the button's trailing edge, or its leading one with
-    // `tooltip-align-left`, rather than centred, so the popup's edge does not
+    // `tooltip-align-start`, rather than centred, so the popup's edge does not
     // cut it off. The caret still points at the button's centre.
     if root.tooltip-in-popup && tooltip.active : TooltipBubble {
         text: root.tooltip-text;
         caret-side: root.tooltip-above ? "bottom" : "top";
-        x: root.tooltip-align-left ? 0px : parent.width - self.width;
+        x: root.tooltip-align-start ? UiDirection.start-x(parent.width, self.width, 0px)
+            : UiDirection.end-x(parent.width, self.width, 0px);
         y: root.tooltip-above ? -self.height - 2px : parent.height + 2px;
         caret-at: root.width / 2 - self.x;
     }
@@ -608,12 +611,13 @@ export component LineEdit inherits Rectangle {
         focused: editor.has-focus;
 
         Text {
-            x: root.text-inset;
+            x: UiDirection.start-x(parent.width, self.width, root.text-inset);
             width: max(0px, parent.width - root.text-inset - root.text-end-inset - root.trailing-content-width - root.clear-width
                 - (face.icon-at-end && root.show-leading-icon ? face.icon-room : 0px));
             height: parent.height;
             visible: root.text == "";
             text: root.placeholder-text;
+            horizontal-alignment: UiDirection.start-alignment;
             color: AppTheme.placeholder;
             font-size: TypeScale.body;
             vertical-alignment: center;
@@ -621,7 +625,7 @@ export component LineEdit inherits Rectangle {
         }
 
         editor := TextInput {
-            x: root.text-inset;
+            x: UiDirection.start-x(parent.width, self.width, root.text-inset);
             width: max(0px, parent.width - root.text-inset - root.text-end-inset - root.trailing-content-width - root.clear-width
                 - (face.icon-at-end && root.show-leading-icon ? face.icon-room : 0px));
             height: parent.height;
@@ -663,8 +667,9 @@ export component LineEdit inherits Rectangle {
         }
 
         if root.show-leading-icon : Image {
-            x: face.icon-at-end ? parent.width - root.trailing-content-width - face.icon-center - self.width / 2
-                : face.icon-center - self.width / 2;
+            x: face.icon-at-end
+                ? UiDirection.end-x(parent.width, self.width, root.trailing-content-width + face.icon-center - self.width / 2)
+                : UiDirection.start-x(parent.width, self.width, face.icon-center - self.width / 2);
             y: (parent.height - self.height) / 2;
             width: LayoutMetrics.icon-size;
             height: LayoutMetrics.icon-size;
@@ -675,8 +680,8 @@ export component LineEdit inherits Rectangle {
         }
 
         if root.can-clear : IconButton {
-            x: parent.width - root.trailing-content-width - self.width
-                - (face.icon-at-end && root.show-leading-icon ? face.icon-room : 0px);
+            x: UiDirection.end-x(parent.width, self.width, root.trailing-content-width
+                + (face.icon-at-end && root.show-leading-icon ? face.icon-room : 0px));
             width: root.clear-width;
             height: parent.height;
             icon: Icons.x;
@@ -698,7 +703,7 @@ export component LineEdit inherits Rectangle {
         }
 
         if root.can-reveal : IconButton {
-            x: parent.width - root.trailing-content-width - self.width - 2px;
+            x: UiDirection.end-x(parent.width, self.width, root.trailing-content-width + 2px);
             y: (parent.height - self.height) / 2;
             icon: root.revealed ? Icons.eye-off : Icons.eye;
             icon-size: 16px;
@@ -795,6 +800,7 @@ export component AddressField inherits Rectangle {
             height: root.line-height;
             visible: root.text == "";
             text: root.placeholder-text;
+            horizontal-alignment: UiDirection.start-alignment;
             color: AppTheme.placeholder;
             font-size: TypeScale.body;
             overflow: elide;

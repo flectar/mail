@@ -1,6 +1,6 @@
 [workspace]
 members = ["crates/flectar-mail-core", "crates/flectar-spell", "crates/macos-sandbox", "crates/renderer-probe"]
-exclude = ["crates/blitz-dom", "crates/blitz-paint", "crates/fontique", "crates/i-slint-backend-android-activity", "crates/i-slint-backend-winit", "crates/i-slint-compiler", "crates/i-slint-core", "crates/i-slint-renderer-software", "crates/jmap-client", "crates/slint", "crates/smithay-clipboard", "crates/spellbook", "crates/vello", "crates/vtable", "crates/web_atoms", "crates/winit"]
+exclude = ["crates/blitz-dom", "crates/blitz-paint", "crates/cosmic-text", "crates/fontique", "crates/i-slint-backend-android-activity", "crates/i-slint-backend-winit", "crates/i-slint-compiler", "crates/i-slint-core", "crates/i-slint-renderer-software", "crates/jmap-client", "crates/slint", "crates/smithay-clipboard", "crates/spellbook", "crates/vello", "crates/vtable", "crates/web_atoms", "crates/winit"]
 resolver = "3"
 
 [workspace.dependencies]
@@ -15,6 +15,8 @@ chrono = { version = "0.4", features = ["serde"] }
 [patch.crates-io]
 blitz-dom = { path = "crates/blitz-dom" }
 blitz-paint = { path = "crates/blitz-paint" }
+# Shape mixed-direction drafts one paragraph at a time. See patches/cosmic-text/README.md.
+cosmic-text = { path = "crates/cosmic-text" }
 # winit 0.30 doesn't report files dropped on a Wayland window, so they come
 # through the clipboard's data device, as patches/slint-winit/README.md and
 # patches/smithay-clipboard/README.md explain.
@@ -164,6 +166,8 @@ css-inline = { version = "0.23", default-features = false }
 style = { package = "stylo", version = "=0.22.0" }
 style_traits = { package = "stylo_traits", version = "=0.22.0" }
 unicode-segmentation = "1.13"
+# Plain-text quote bars follow the first strong character at their own depth.
+unicode-bidi = { version = "0.3.18", default-features = false, features = ["hardcoded-data"] }
 # Web and email addresses in plain-text mail link (#544).
 linkify = "0.12"
 # Parley 0.12 includes the upstream emoji presentation fix.

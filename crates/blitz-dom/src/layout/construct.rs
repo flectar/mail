@@ -1617,6 +1617,7 @@ pub(crate) fn build_inline_layout_into(
         (false, true) => None,
     });
     text_layout.text = builder.build_into(&mut text_layout.layout);
+    text_layout.generated = std::mem::take(&mut edges.generated);
     text_layout.only_collapsible_space = !edges.content_started && !edges.used;
     text_layout.tabs = std::mem::take(&mut edges.tabs);
     return;
@@ -1744,6 +1745,9 @@ pub(crate) fn build_inline_layout_into(
                                 ),
                             ]);
                             builder.push_text("\u{200B}");
+                            edges
+                                .generated
+                                .push(builder.text().len() - '\u{200B}'.len_utf8());
                             builder.pop_style_span();
                         } else if *tag_name == local_name!("br") {
                             // node.remove_damage(CONSTRUCT_DESCENDENT | CONSTRUCT_FC | CONSTRUCT_BOX);
@@ -1783,6 +1787,8 @@ pub(crate) fn build_inline_layout_into(
                             text_transformer.word_break(builder);
                         } else {
                             // node.remove_damage(CONSTRUCT_DESCENDENT | CONSTRUCT_FC | CONSTRUCT_BOX);
+                            let (open, close) =
+                                style.map(|s| inline_bidi_controls(s)).unwrap_or_default();
                             let mut style = node
                                 .primary_styles()
                                 .map(|s| stylo_to_parley::style(node.id, &s))
@@ -1814,10 +1820,10 @@ pub(crate) fn build_inline_layout_into(
                             // element precedes it, outside its box.
                             edges.flush_held_space(builder);
                             builder.push_style_span(style);
-                            if start_edge != 0.0 {
-                                edges.push_start(builder, node.id, start_edge);
+                            if start_edge != 0.0 || !open.is_empty() {
+                                edges.push_start(builder, node.id, start_edge, open);
                             }
-                            if end_edge != 0.0 {
+                            if end_edge != 0.0 || !close.is_empty() {
                                 edges.end_depth += 1;
                             }
 
@@ -1834,9 +1840,9 @@ pub(crate) fn build_inline_layout_into(
                                 );
                             }
 
-                            if end_edge != 0.0 {
+                            if end_edge != 0.0 || !close.is_empty() {
                                 edges.end_depth -= 1;
-                                edges.push_end(builder, node.id, end_edge);
+                                edges.push_end(builder, node.id, end_edge, close);
                             }
                             builder.pop_style_span();
                         }
@@ -1885,11 +1891,11 @@ pub(crate) fn build_inline_layout_into(
                 ) && text.contains('\t')
                 {
                     let tab_size = parent_style.as_deref().map_or(8, |s| tab_columns(s));
-                    let column = builder
-                        .text()
-                        .rsplit('\n')
-                        .next()
-                        .map_or(0, |line| line.chars().count());
+                    // Layout placeholders take no text columns.
+                    let start = builder.text().rfind('\n').map_or(0, |i| i + 1);
+                    let first = edges.generated.partition_point(|&i| i < start);
+                    let column =
+                        builder.text()[start..].chars().count() - edges.generated[first..].len();
                     let (expanded, tabs) = expand_tabs(text, column, tab_size);
                     edges.push_text(builder, &expanded, collapse);
                     // Preserved text is pushed whole, so it ends the text.
@@ -1957,6 +1963,28 @@ fn breaks_anywhere(style: &style::properties::ComputedValues) -> bool {
     use style::values::computed::{LineBreak, WordBreak};
     let text = style.get_inherited_text();
     text.word_break == WordBreak::BreakAll || text.line_break == LineBreak::Anywhere
+}
+
+/// CSS Writing Modes 3 section 2.2, implicit Unicode controls for an inline box.
+/// Each piece of an inline split by a block starts and ends its own scope.
+fn inline_bidi_controls(style: &style::properties::ComputedValues) -> (&'static str, &'static str) {
+    use stylo_to_parley::stylo::{Direction, UnicodeBidi};
+    let ltr = style.clone_direction() == Direction::Ltr;
+    match style.clone_unicode_bidi() {
+        UnicodeBidi::Normal => ("", ""),
+        UnicodeBidi::Embed => (if ltr { "\u{202a}" } else { "\u{202b}" }, "\u{202c}"),
+        UnicodeBidi::Isolate => (if ltr { "\u{2066}" } else { "\u{2067}" }, "\u{2069}"),
+        UnicodeBidi::BidiOverride => (if ltr { "\u{202d}" } else { "\u{202e}" }, "\u{202c}"),
+        UnicodeBidi::IsolateOverride => (
+            if ltr {
+                "\u{2068}\u{202d}"
+            } else {
+                "\u{2068}\u{202e}"
+            },
+            "\u{202c}\u{2069}",
+        ),
+        UnicodeBidi::Plaintext => ("\u{2068}", "\u{2069}"),
+    }
 }
 
 /// The widths of an inline element's inline-start and inline-end edges, its
@@ -2087,7 +2115,9 @@ fn inline_vertical_align(
 /// held back, to be pushed after the edge only if more content follows.
 #[derive(Default)]
 struct InlineEdges {
-    /// Whether any placeholder was pushed.
+    /// Generated characters in logical order, after white space collapsing.
+    generated: ThinVec<usize>,
+    /// Whether an edge needs special handling during line breaking.
     used: bool,
     /// Whether the paragraph has content other than placeholders.
     content_started: bool,
@@ -2119,14 +2149,15 @@ impl InlineEdges {
         self.content_started = true;
     }
 
-    fn push_edge(
+    fn push_placeholder(
         &mut self,
         builder: &mut TreeBuilder<TextBrush>,
         id: NodeId,
         width: f32,
         edge: GeneratedText,
+        c: char,
     ) {
-        self.used = true;
+        self.used |= edge != GeneratedText::BidiControl;
         builder.push_style_modification_span(&[
             StyleProperty::LetterSpacing(width),
             StyleProperty::Brush(TextBrush {
@@ -2136,25 +2167,49 @@ impl InlineEdges {
             StyleProperty::VerticalAlign(parley::VerticalAlign::BASELINE),
         ]);
         let mut placeholder = [0u8; 4];
-        let placeholder = match edge {
-            GeneratedText::EndEdge => INLINE_END_EDGE,
-            _ => INLINE_START_EDGE,
-        }
-        .encode_utf8(&mut placeholder);
-        builder.push_text(placeholder);
+        builder.push_text(c.encode_utf8(&mut placeholder));
+        self.generated.push(builder.text().len() - c.len_utf8());
         builder.pop_style_span();
     }
 
-    fn push_start(&mut self, builder: &mut TreeBuilder<TextBrush>, id: NodeId, width: f32) {
+    fn push_start(
+        &mut self,
+        builder: &mut TreeBuilder<TextBrush>,
+        id: NodeId,
+        width: f32,
+        controls: &str,
+    ) {
         // A pending space before the element is committed before its edge,
         // and white space at the start of its content then collapses into it.
         let after_space = builder.has_pending_whitespace() || !self.content_started;
-        self.push_edge(builder, id, width, GeneratedText::StartEdge);
+        for c in controls.chars() {
+            self.push_placeholder(builder, id, 0.0, GeneratedText::BidiControl, c);
+        }
+        if width != 0.0 {
+            self.push_placeholder(
+                builder,
+                id,
+                width,
+                GeneratedText::StartEdge,
+                INLINE_START_EDGE,
+            );
+        }
         self.skip_leading_space |= after_space;
     }
 
-    fn push_end(&mut self, builder: &mut TreeBuilder<TextBrush>, id: NodeId, width: f32) {
-        self.push_edge(builder, id, width, GeneratedText::EndEdge);
+    fn push_end(
+        &mut self,
+        builder: &mut TreeBuilder<TextBrush>,
+        id: NodeId,
+        width: f32,
+        controls: &str,
+    ) {
+        if width != 0.0 {
+            self.push_placeholder(builder, id, width, GeneratedText::EndEdge, INLINE_END_EDGE);
+        }
+        for c in controls.chars() {
+            self.push_placeholder(builder, id, 0.0, GeneratedText::BidiControl, c);
+        }
     }
 
     fn push_text(

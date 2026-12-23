@@ -7,11 +7,11 @@ import { ActivitySpinner } from "activity-spinner.slint";
 import { Avatar } from "avatar.slint";
 import { IconButton, LineEdit } from "controls.slint";
 import { WorkspaceMiniHeading } from "workspace-layout.slint";
-import { AppTheme, LayoutMetrics, SidebarMetrics } from "../design-system.slint";
+import { AppTheme, LayoutMetrics, SidebarMetrics, UiDirection } from "../design-system.slint";
 import { TypeScale } from "../typography.slint";
-import { PopupMenu } from "popup-menu.slint";
+import { PopupMenu, PopupMenuSpace } from "popup-menu.slint";
 import { SidebarCount } from "../look-parts.slint";
-import { Icons } from "../look.slint";
+import { DirectionalIcons, Icons } from "../look.slint";
 
 component SidebarIcon {
     in property <image> icon;
@@ -159,7 +159,9 @@ export component SidebarItem inherits SidebarRowSurface {
     in property <bool> label-has-emoji: false;
     in property <string> label-path: root.label;
     in property <length> row-height: SidebarStyle.row-height;
-    in property <length> left-padding: SidebarStyle.icon-left;
+    in property <length> start-padding: SidebarStyle.icon-left;
+    private property <length> label-start: root.start-padding + SidebarStyle.label-offset;
+    private property <length> disclosure-room: SidebarMetrics.chevron-at-end && root.has-children ? SidebarMetrics.chevron-room : 0px;
     in property <int> account-id: -1;
     in property <int> folder-id: -1;
     in property <int> label-id: -1;
@@ -228,7 +230,7 @@ export component SidebarItem inherits SidebarRowSurface {
     face-border-color: root.accent-color;
 
     SidebarIcon {
-        x: root.left-padding;
+        x: UiDirection.start-x(parent.width, self.width, root.start-padding);
         y: 0px;
         height: root.row-height;
         icon: root.icon;
@@ -241,8 +243,8 @@ export component SidebarItem inherits SidebarRowSurface {
     // Before the icon, or in the middle of the room at the row's end.
     if root.has-children: Image {
         x: SidebarMetrics.chevron-at-end
-            ? parent.width - SidebarMetrics.label-end - (SidebarMetrics.chevron-room + self.width) / 2
-            : root.left-padding - 18px;
+            ? UiDirection.end-x(parent.width, self.width, SidebarMetrics.label-end + (SidebarMetrics.chevron-room - self.width) / 2)
+            : UiDirection.start-x(parent.width, self.width, root.start-padding - 18px);
         y: (root.row-height - self.height) / 2;
         width: 12px;
         height: 12px;
@@ -250,18 +252,18 @@ export component SidebarItem inherits SidebarRowSurface {
             ? (root.expanded ? Icons.chevron-up : Icons.chevron-down)
             : root.expanded
             ? Icons.chevron-down
-            : Icons.chevron-right;
+            : DirectionalIcons.disclosure;
         colorize: root.muted-color;
         image-fit: contain;
         accessible-role: none;
     }
 
     Text {
-        x: root.left-padding + SidebarStyle.label-offset;
+        x: UiDirection.start-x(parent.width, self.width, root.label-start);
         y: 0px;
-        width: max(0px, parent.width - self.x
+        width: max(0px, parent.width - root.label-start
             - (root.count == "" ? SidebarMetrics.label-end : count-badge.width + SidebarMetrics.count-room)
-            - (SidebarMetrics.chevron-at-end && root.has-children ? SidebarMetrics.chevron-room : 0px)
+            - root.disclosure-room
             - (root.refused ? 22px : 0px));
         height: root.row-height;
         text: root.label;
@@ -269,6 +271,7 @@ export component SidebarItem inherits SidebarRowSurface {
         font-size: SidebarStyle.label-size;
         font-weight: root.selected ? SidebarMetrics.selected-label-weight : SidebarStyle.normal-weight;
         font-family: root.label-has-emoji ? "Noto Emoji" : "";
+        horizontal-alignment: UiDirection.start-alignment;
         vertical-alignment: center;
         overflow: elide;
     }
@@ -276,8 +279,7 @@ export component SidebarItem inherits SidebarRowSurface {
     // The unread count, as the look draws it: a Badge, in the accent on the
     // selected row, in the default look.
     count-badge := SidebarCount {
-        x: parent.width - self.width - SidebarMetrics.count-end
-            - (SidebarMetrics.chevron-at-end && root.has-children ? SidebarMetrics.chevron-room : 0px);
+        x: UiDirection.end-x(parent.width, self.width, SidebarMetrics.count-end + root.disclosure-room);
         y: (root.row-height - self.height) / 2;
         width: min(52px, self.preferred-width);
         visible: root.count != "";
@@ -287,10 +289,8 @@ export component SidebarItem inherits SidebarRowSurface {
 
     // Before the count, or where the label ends in a row without one.
     if root.refused : Image {
-        x: (root.count == ""
-            ? parent.width - SidebarMetrics.label-end
-                - (SidebarMetrics.chevron-at-end && root.has-children ? SidebarMetrics.chevron-room : 0px)
-            : count-badge.x - 6px) - self.width;
+        x: UiDirection.end-x(parent.width, self.width, root.disclosure-room
+            + (root.count == "" ? SidebarMetrics.label-end : SidebarMetrics.count-end + count-badge.width + 6px));
         y: (root.row-height - self.height) / 2;
         width: 16px;
         height: 16px;
@@ -418,7 +418,8 @@ export component SidebarItem inherits SidebarRowSurface {
 
     if root.has-children: TouchArea {
         enabled: root.interactive;
-        x: SidebarMetrics.chevron-at-end ? parent.width - self.width : max(0px, root.left-padding - 22px);
+        x: SidebarMetrics.chevron-at-end ? UiDirection.end-x(parent.width, self.width, 0px)
+            : UiDirection.start-x(parent.width, self.width, max(0px, root.start-padding - 22px));
         y: 0px;
         width: SidebarMetrics.chevron-at-end ? SidebarMetrics.chevron-room + SidebarMetrics.count-end : 22px;
         height: root.row-height;
@@ -476,7 +477,7 @@ export component SidebarSectionHeader inherits SidebarRowSurface {
     in property <color> muted-color;
     in property <color> icon-color;
     in property <int> label-font-weight: SidebarStyle.selected-weight;
-    in property <length> left-padding: 4px;
+    in property <length> start-padding: 4px;
     in property <bool> folder-row-style: false;
     // A phone's drawer passes rows a finger can hit.
     in property <length> row-height: SidebarStyle.row-height;
@@ -495,12 +496,13 @@ export component SidebarSectionHeader inherits SidebarRowSurface {
     in property <bool> opens-on-drag: false;
     // Headers and children share the same icon and text columns. The leading
     // gutter belongs to disclosure controls, not to an extra icon indent.
-    private property <length> icon-left: root.left-padding + SidebarStyle.icon-left - 4px;
-    private property <length> label-left: root.icon-left + SidebarStyle.label-offset;
+    private property <length> icon-start: root.start-padding + SidebarStyle.icon-left - 4px;
+    private property <length> label-start: root.icon-start + SidebarStyle.label-offset;
     private property <bool> marked: root.status.marked && root.status.problem != AccountProblem.none;
     private property <length> status-width: !(root.status.checking || root.marked) ? 0px
         : root.touch-mode ? LayoutMetrics.touch-target : 24px;
-    private property <length> status-x: (root.count == "" ? root.width - 4px - SidebarMetrics.chevron-room : count-badge.x - 2px) - root.status-width;
+    private property <length> status-x: UiDirection.end-x(root.width, root.status-width, SidebarMetrics.chevron-room
+        + (root.count == "" ? 4px : SidebarMetrics.count-end + count-badge.width + 2px));
     private property <length> trailing: (root.count == "" ? 8px + SidebarMetrics.chevron-room
         : count-badge.width + SidebarMetrics.count-room + SidebarMetrics.chevron-room) + root.status-width;
     private property <string> problem-title: AccountStatusText.problem(root.status.problem);
@@ -522,8 +524,8 @@ export component SidebarSectionHeader inherits SidebarRowSurface {
 
     Image {
         x: SidebarMetrics.chevron-at-end
-            ? parent.width - SidebarMetrics.label-end - (SidebarMetrics.chevron-room + self.width) / 2
-            : root.left-padding;
+            ? UiDirection.end-x(parent.width, self.width, SidebarMetrics.label-end + (SidebarMetrics.chevron-room - self.width) / 2)
+            : UiDirection.start-x(parent.width, self.width, root.start-padding);
         y: (parent.height - self.height) / 2;
         width: 12px;
         height: 12px;
@@ -531,14 +533,14 @@ export component SidebarSectionHeader inherits SidebarRowSurface {
             ? (root.open ? Icons.chevron-up : Icons.chevron-down)
             : root.open
             ? Icons.chevron-down
-            : Icons.chevron-right;
+            : DirectionalIcons.disclosure;
         colorize: root.muted-color;
         image-fit: contain;
         accessible-role: none;
     }
 
     if root.has-avatar: Avatar {
-        x: root.icon-left + (SidebarStyle.icon-size - self.width) / 2;
+        x: UiDirection.start-x(parent.width, self.width, root.icon-start + (SidebarStyle.icon-size - self.width) / 2);
         y: (parent.height - self.height) / 2;
         size: 22px;
         source: root.avatar-image;
@@ -550,7 +552,7 @@ export component SidebarSectionHeader inherits SidebarRowSurface {
     }
 
     if !root.has-avatar: SidebarIcon {
-        x: root.icon-left;
+        x: UiDirection.start-x(parent.width, self.width, root.icon-start);
         y: (parent.height - self.height) / 2;
         height: 22px;
         icon: root.icon;
@@ -559,34 +561,36 @@ export component SidebarSectionHeader inherits SidebarRowSurface {
     }
 
     header-label := Text {
-        x: root.label-left;
+        x: UiDirection.start-x(parent.width, self.width, root.label-start);
         y: root.detail == "" ? 0px : 4px;
-        width: parent.width - self.x - root.trailing;
+        width: parent.width - root.label-start - root.trailing;
         height: root.detail == "" ? parent.height : max(20px, self.preferred-height);
         text: root.label;
         color: root.body-color;
         font-size: SidebarStyle.label-size;
         font-weight: root.label-font-weight;
+        horizontal-alignment: UiDirection.start-alignment;
         vertical-alignment: center;
         overflow: elide;
     }
 
     header-detail := Text {
         visible: root.detail != "";
-        x: root.label-left;
+        x: UiDirection.start-x(parent.width, self.width, root.label-start);
         y: header-label.y + header-label.height - 2px;
-        width: parent.width - self.x - root.trailing;
+        width: parent.width - root.label-start - root.trailing;
         height: max(15px, self.preferred-height);
         text: root.detail;
         color: root.muted-color;
         font-size: TypeScale.caption;
+        horizontal-alignment: UiDirection.start-alignment;
         vertical-alignment: center;
         overflow: elide;
     }
 
 
     count-badge := SidebarCount {
-        x: parent.width - self.width - SidebarMetrics.count-end - SidebarMetrics.chevron-room;
+        x: UiDirection.end-x(parent.width, self.width, SidebarMetrics.count-end + SidebarMetrics.chevron-room);
         y: (parent.height - self.height) / 2;
         width: min(52px, self.preferred-width);
         visible: root.count != "";
@@ -675,11 +679,11 @@ export component SidebarSectionHeader inherits SidebarRowSurface {
     }
 
     status-popup := PopupWindow {
-        x: 4px;
+        x: PopupMenuSpace.popup-x(root.absolute-position.x, root.absolute-position.x + 4px, root.width - 8px, self.width, false);
         y: root.height + 2px;
         // On a desktop it may reach over the message list; in a phone drawer
         // it stays inside the drawer.
-        width: root.touch-mode ? root.width - 8px : max(300px, root.width - 8px);
+        width: PopupMenuSpace.fit-width(root.touch-mode ? root.width - 8px : max(300px, root.width - 8px));
         height: status-panel.preferred-height;
         close-policy: close-on-click-outside;
         forward-focus: popup-keys;
@@ -752,7 +756,7 @@ export component SidebarGroupLabel inherits Rectangle {
     height: (root.first ? 0px : SidebarStyle.group-gap) + SidebarStyle.group-label-height;
 
     HorizontalLayout {
-        x: SidebarMetrics.group-label-inset;
+        x: UiDirection.start-x(parent.width, self.width, SidebarMetrics.group-label-inset);
         y: parent.height - self.height - SidebarStyle.group-label-below;
         width: parent.width - SidebarMetrics.group-label-inset
             - (root.has-action || root.has-toggle ? SidebarMetrics.group-action-end : 0px);
@@ -767,12 +771,14 @@ export component SidebarGroupLabel inherits Rectangle {
             font-size: SidebarMetrics.group-label-size;
             font-weight: 600;
             letter-spacing: SidebarMetrics.group-label-tracking;
+            horizontal-alignment: UiDirection.start-alignment;
             vertical-alignment: center;
             overflow: elide;
             accessible-role: none;
         }
 
         if root.has-toggle : IconButton {
+            layout-order: UiDirection.order(1);
             width: root.action-size;
             height: root.action-size;
             icon: root.toggle-icon;
@@ -783,6 +789,7 @@ export component SidebarGroupLabel inherits Rectangle {
         }
 
         if root.has-action : IconButton {
+            layout-order: UiDirection.order(2);
             width: root.action-size;
             height: root.action-size;
             icon: root.action-icon;
@@ -837,13 +844,13 @@ export component SidebarAccountHeading inherits Rectangle {
     in property <color> body-color: AppTheme.body;
     in property <color> muted-color: AppTheme.muted;
     in property <color> avatar-background: AppTheme.muted-control-bg;
-    private property <length> icon-left: SidebarStyle.icon-left;
-    private property <length> label-left: root.icon-left + SidebarStyle.label-offset;
+    private property <length> icon-start: SidebarStyle.icon-left;
+    private property <length> label-start: root.icon-start + SidebarStyle.label-offset;
 
     height: root.detail == "" ? SidebarStyle.row-height : 7px + max(20px, heading-label.preferred-height) + heading-detail.height;
 
     Avatar {
-        x: root.icon-left + (SidebarStyle.icon-size - self.width) / 2;
+        x: UiDirection.start-x(parent.width, self.width, root.icon-start + (SidebarStyle.icon-size - self.width) / 2);
         y: (parent.height - self.height) / 2;
         size: 22px;
         source: root.avatar-image;
@@ -855,27 +862,29 @@ export component SidebarAccountHeading inherits Rectangle {
     }
 
     heading-label := Text {
-        x: root.label-left;
+        x: UiDirection.start-x(parent.width, self.width, root.label-start);
         y: root.detail == "" ? 0px : 4px;
-        width: parent.width - self.x - 8px;
+        width: parent.width - root.label-start - 8px;
         height: root.detail == "" ? parent.height : max(20px, self.preferred-height);
         text: root.label;
         color: root.body-color;
         font-size: SidebarStyle.label-size;
         font-weight: SidebarStyle.selected-weight;
+        horizontal-alignment: UiDirection.start-alignment;
         vertical-alignment: center;
         overflow: elide;
     }
 
     heading-detail := Text {
         visible: root.detail != "";
-        x: root.label-left;
+        x: UiDirection.start-x(parent.width, self.width, root.label-start);
         y: heading-label.y + heading-label.height - 2px;
-        width: parent.width - self.x - 8px;
+        width: parent.width - root.label-start - 8px;
         height: max(15px, self.preferred-height);
         text: root.detail;
         color: root.muted-color;
         font-size: TypeScale.caption;
+        horizontal-alignment: UiDirection.start-alignment;
         vertical-alignment: center;
         overflow: elide;
     }

@@ -1,4 +1,4 @@
-import { AppTheme, LayoutMetrics, MotionSettings } from "../../design-system.slint";
+import { AppTheme, LayoutMetrics, MotionSettings, UiDirection } from "../../design-system.slint";
 import { TypeScale } from "../../typography.slint";
 
 // What one tab of a Tabs looks like in the default look
@@ -38,7 +38,7 @@ export component TabFace inherits Rectangle {
         color: root.current || root.hovered ? AppTheme.heading : AppTheme.secondary;
         font-size: TypeScale.body;
         font-weight: 500;
-        horizontal-alignment: root.stacked ? left : center;
+        horizontal-alignment: root.stacked ? UiDirection.start-alignment : center;
         vertical-alignment: center;
         wrap: root.stacked ? word-wrap : no-wrap;
         accessible-role: none;

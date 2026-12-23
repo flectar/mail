@@ -1,5 +1,5 @@
 import { VerticalBox, HorizontalBox } from "std-widgets.slint";
-import { AppTheme, LayoutMetrics } from "../design-system.slint";
+import { AppTheme, LayoutMetrics, UiDirection } from "../design-system.slint";
 import { Button } from "../components/button.slint";
 import { SettingsSelect } from "../components/settings-components.slint";
 import { TypeScale } from "../typography.slint";
@@ -92,6 +92,8 @@ export component ContactImportDialog inherits Rectangle {
                         }
                     }
                     dialog-title := Text {
+                        layout-order: UiDirection.order(1);
+                        horizontal-alignment: UiDirection.start-alignment;
                         text: @tr("Import contacts");
                         color: AppTheme.title;
                         font-size: TypeScale.heading;
@@ -102,6 +104,7 @@ export component ContactImportDialog inherits Rectangle {
                 }
 
                 if ContactImport.new-count > 0 : Text {
+                    horizontal-alignment: UiDirection.start-alignment;
                     height: self.preferred-height;
                     text: @tr("{n} new contact" | "{n} new contacts" % ContactImport.new-count);
                     color: AppTheme.body;
@@ -109,6 +112,7 @@ export component ContactImportDialog inherits Rectangle {
                     wrap: word-wrap;
                 }
                 if ContactImport.duplicate-count > 0 : Text {
+                    horizontal-alignment: UiDirection.start-alignment;
                     height: self.preferred-height;
                     text: @tr("{n} contact you already have" | "{n} contacts you already have" % ContactImport.duplicate-count);
                     color: AppTheme.body;
@@ -116,6 +120,7 @@ export component ContactImportDialog inherits Rectangle {
                     wrap: word-wrap;
                 }
                 if ContactImport.unreadable-count > 0 : Text {
+                    horizontal-alignment: UiDirection.start-alignment;
                     height: self.preferred-height;
                     text: @tr("{n} card can't be read and is left out" | "{n} cards can't be read and are left out" % ContactImport.unreadable-count);
                     color: AppTheme.muted;
@@ -126,6 +131,7 @@ export component ContactImportDialog inherits Rectangle {
                     padding: 0px;
                     spacing: 6px;
                     Text {
+                        horizontal-alignment: UiDirection.start-alignment;
                         height: self.preferred-height;
                         text: @tr("Contacts you already have");
                         color: AppTheme.title;
@@ -144,9 +150,11 @@ export component ContactImportDialog inherits Rectangle {
                     }
                 }
                 if ContactImport.new-count > 0 || root.choice == 2 : Text {
+                    horizontal-alignment: UiDirection.start-alignment;
                     height: self.preferred-height;
                     text: ContactImport.destination != ""
-                        ? @tr("New contacts go to {}.", ContactImport.destination)
+                        // {} is the destination address book's name or URL.
+                        ? @tr("New contacts go to {}.", UiDirection.inline-value(ContactImport.destination))
                         : @tr("New contacts are saved on this device.");
                     color: AppTheme.muted;
                     font-size: TypeScale.caption;
@@ -161,7 +169,7 @@ export component ContactImportDialog inherits Rectangle {
                     spacing: 8px;
                     Button {
                         row: 0;
-                        col: 0;
+                        col: UiDirection.column(0, 2);
                         height: LayoutMetrics.medium-control-height;
                         enabled: !root.working;
                         text: @tr("Cancel");
@@ -169,7 +177,7 @@ export component ContactImportDialog inherits Rectangle {
                     }
                     Button {
                         row: 0;
-                        col: 1;
+                        col: UiDirection.column(1, 2);
                         height: LayoutMetrics.medium-control-height;
                         primary: true;
                         enabled: !root.working && !root.idle;

@@ -1,4 +1,4 @@
-import { AppTheme, LayoutMetrics, MotionSettings } from "../../design-system.slint";
+import { AppTheme, LayoutMetrics, MotionSettings, UiDirection } from "../../design-system.slint";
 
 // What a sidebar row looks like under its icon and label in the Windows look
 // (docs/design-system.md, Looks): WinUI's NavigationViewItem. A quiet fill
@@ -20,7 +20,7 @@ export component SidebarRowFace inherits Rectangle {
     animate background { duration: 83ms; enabled: MotionSettings.enabled; }
 
     Rectangle {
-        x: 0px;
+        x: UiDirection.start-x(parent.width, self.width, 0px);
         y: (parent.height - self.height) / 2;
         width: 3px;
         height: root.active ? 16px : 0px;

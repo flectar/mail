@@ -1,11 +1,11 @@
-import { AppTheme, LayoutMetrics, ThemeUtilities } from "../design-system.slint";
+import { AppTheme, LayoutMetrics, ThemeUtilities, UiDirection } from "../design-system.slint";
 import { TypeScale } from "../typography.slint";
 import { Button } from "button.slint";
 import { IconButton, LineEdit } from "controls.slint";
 import { FocusVisibleScope } from "focus-visible-scope.slint";
 import { PopupMenuSpace } from "popup-menu.slint";
 import { DateGridDay, DateStep, DateTimeFields } from "date-time-fields.slint";
-import { FocusRing, Icons, PopoverSurface } from "../look.slint";
+import { DirectionalIcons, FocusRing, Icons, PopoverSurface } from "../look.slint";
 
 // A ghost button with a chevron, such as a picker's month heading, which
 // opens the months.
@@ -35,10 +35,11 @@ component PickerHeading inherits Rectangle {
         background: touch.has-hover ? AppTheme.popover-hover : transparent;
 
         label-row := HorizontalLayout {
-            padding-left: 8px;
-            padding-right: 6px;
+            padding-left: UiDirection.left-inset(8px, 6px);
+            padding-right: UiDirection.right-inset(8px, 6px);
             spacing: 4px;
             Text {
+                horizontal-alignment: UiDirection.start-alignment;
                 text: root.text;
                 color: AppTheme.heading;
                 font-size: TypeScale.body;
@@ -48,6 +49,7 @@ component PickerHeading inherits Rectangle {
                 accessible-role: none;
             }
             Image {
+                layout-order: UiDirection.order(1);
                 y: (parent.height - self.height) / 2;
                 width: 16px;
                 height: 16px;
@@ -170,9 +172,9 @@ component PickerMonth inherits Rectangle {
     accessible-action-default => { root.chosen(); }
 
     pill := Rectangle {
-        x: 6px;
+        x: (parent.width - self.width) / 2;
         y: (parent.height - self.height) / 2;
-        width: parent.width - 12px;
+        width: clamp(label.preferred-width + 8px, parent.width - 12px, parent.width - 4px);
         height: root.pill-height;
         border-radius: self.height / 2;
         background: root.selected ? AppTheme.accent
@@ -180,7 +182,7 @@ component PickerMonth inherits Rectangle {
         border-width: root.focused || (root.current && !root.selected) ? 1px : 0px;
         border-color: root.focused ? AppTheme.focus-ring : AppTheme.accent;
 
-        Text {
+        label := Text {
             text: root.name;
             color: root.selected ? ThemeUtilities.contrasting-foreground(AppTheme.accent)
                 : root.current ? AppTheme.accent : AppTheme.heading;
@@ -317,11 +319,11 @@ export component DatePickerPanel inherits Rectangle {
     }
 
     heading := PickerHeading {
-        x: root.inset - 8px;
+        x: UiDirection.start-x(parent.width, self.width, root.inset - 8px);
         y: root.inset;
         width: min(self.content-width, root.width - 2 * root.inset - 2 * previous.width - 4px);
         height: root.cell;
-        text: root.months-view ? "\{root.year}" : DateTimeFields.month-title(root.shown, DateTimeFields.revision);
+        text: root.months-view ? DateTimeFields.year-title(root.year, DateTimeFields.revision) : DateTimeFields.month-title(root.shown, DateTimeFields.revision);
         expanded: root.months-view;
         description: root.months-view ? @tr("Show the days") : @tr("Choose a month");
         clicked => {
@@ -329,15 +331,16 @@ export component DatePickerPanel inherits Rectangle {
                 root.show-month(root.shown);
             }
             root.months-view = !root.months-view;
+            keys.focus();
         }
     }
 
     previous := IconButton {
-        x: next.x - self.width - 4px;
+        x: UiDirection.end-x(parent.width, self.width, root.inset + next.width + 4px);
         y: root.inset + (root.cell - self.height) / 2;
         width: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.small-control-height;
         height: self.width;
-        icon: Icons.chevron-left;
+        icon: DirectionalIcons.previous;
         icon-size: LayoutMetrics.small-icon-size;
         icon-color: AppTheme.secondary;
         ghost: true;
@@ -349,11 +352,11 @@ export component DatePickerPanel inherits Rectangle {
     }
 
     next := IconButton {
-        x: root.width - root.inset - self.width;
+        x: UiDirection.end-x(parent.width, self.width, root.inset);
         y: previous.y;
         width: previous.width;
         height: previous.height;
-        icon: Icons.chevron-right;
+        icon: DirectionalIcons.next;
         icon-size: LayoutMetrics.small-icon-size;
         icon-color: AppTheme.secondary;
         ghost: true;
@@ -367,12 +370,12 @@ export component DatePickerPanel inherits Rectangle {
     // The days or the months, which hold the focus while the keys move
     // through them. Screen readers follow the day or month the keys are on.
     keys := FocusScope {
-        x: root.inset;
+        x: root.months-view ? clamp((root.width - 3 * 64px) / 2, 4px, root.inset) : root.inset;
         y: root.body-y;
-        width: 7 * root.cell;
+        width: root.width - 2 * self.x;
         height: root.body-height;
         accessible-role: list;
-        accessible-label: root.months-view ? "\{root.year}" : DateTimeFields.month-title(root.shown, DateTimeFields.revision);
+        accessible-label: heading.text;
         accessible-item-count: root.months-view ? 12 : root.days.length;
         accessible-delegate-focus: root.months-view ? root.month-focus : root.focused-index;
 
@@ -389,9 +392,9 @@ export component DatePickerPanel inherits Rectangle {
             }
             root.keyboard = true;
             if root.months-view {
-                if event.text == Key.LeftArrow {
+                if event.text == UiDirection.previous-key {
                     root.show-month(root.shown - 1);
-                } else if event.text == Key.RightArrow {
+                } else if event.text == UiDirection.next-key {
                     root.show-month(root.shown + 1);
                 } else if event.text == Key.UpArrow {
                     root.show-month(root.shown - 3);
@@ -412,9 +415,9 @@ export component DatePickerPanel inherits Rectangle {
                 }
                 return accept;
             }
-            if event.text == Key.LeftArrow {
+            if event.text == UiDirection.previous-key {
                 root.step(DateStep.previous-day);
-            } else if event.text == Key.RightArrow {
+            } else if event.text == UiDirection.next-key {
                 root.step(DateStep.next-day);
             } else if event.text == Key.UpArrow {
                 root.step(DateStep.previous-week);
@@ -438,7 +441,7 @@ export component DatePickerPanel inherits Rectangle {
 
         if !root.months-view : Rectangle {
             for name[index] in root.initials : Text {
-                x: index * root.cell;
+                x: UiDirection.column(index, 7) * root.cell;
                 y: 0px;
                 width: root.cell;
                 height: root.weekdays-height;
@@ -452,7 +455,7 @@ export component DatePickerPanel inherits Rectangle {
             }
 
             for day[index] in root.days : PickerDay {
-                x: mod(index, 7) * root.cell;
+                x: UiDirection.column(mod(index, 7), 7) * root.cell;
                 y: root.weekdays-height + floor(index / 7) * root.cell;
                 width: root.cell;
                 height: root.cell;
@@ -467,7 +470,7 @@ export component DatePickerPanel inherits Rectangle {
 
         if root.months-view : Rectangle {
             for month[index] in 12 : PickerMonth {
-                x: mod(index, 3) * (parent.width / 3);
+                x: UiDirection.column(mod(index, 3), 3) * self.width;
                 y: floor(index / 3) * (parent.height / 4);
                 width: parent.width / 3;
                 height: parent.height / 4;
@@ -487,7 +490,7 @@ export component DatePickerPanel inherits Rectangle {
     }
 
     today-button := Button {
-        x: root.inset;
+        x: UiDirection.start-x(parent.width, self.width, root.inset);
         y: root.height - root.inset - self.height;
         width: max(64px, self.content-width);
         height: root.footer-height;
@@ -672,7 +675,7 @@ export component DateField inherits Rectangle {
     }
 
     calendar-button := IconButton {
-        x: parent.width - self.width;
+        x: UiDirection.end-x(parent.width, self.width, 0px);
         width: parent.height;
         height: parent.height;
         icon: Icons.calendar;
@@ -693,8 +696,7 @@ export component DateField inherits Rectangle {
 
     picker := PopupWindow {
         x: root.modal-picker ? -root.absolute-position.x
-            : PopupMenuSpace.window-width <= 0px ? 0px
-            : max(8px - root.absolute-position.x, min(0px, PopupMenuSpace.window-width - root.absolute-position.x - root.picker-width - 8px));
+            : PopupMenuSpace.popup-x(root.absolute-position.x, root.absolute-position.x, root.width, self.width, false);
         y: root.modal-picker ? -root.absolute-position.y
             : root.picker-below ? root.height + 4px : -root.picker-height - 4px;
         width: root.modal-picker ? PopupMenuSpace.window-width : root.picker-width;

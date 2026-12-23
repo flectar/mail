@@ -9,8 +9,27 @@ use crate::AppWindow;
 use crate::translation::names;
 use crate::ui_message::{UiMessage, translated};
 
+/// Set up the labels that combine user data with translated text. Keep the
+/// original properties available for editing, copying and activating.
+pub(crate) fn apply_direction(ui: &crate::UiDirection<'_>, rtl: bool) {
+    use flectar_mail_core::display;
+    ui.on_isolate(|value, rtl| {
+        if !rtl && value.is_ascii() && !value.contains(char::is_control) {
+            value
+        } else {
+            display::inline(&value).into()
+        }
+    });
+    ui.on_address_label(|value| match display::address(&value) {
+        std::borrow::Cow::Borrowed(_) => value,
+        std::borrow::Cow::Owned(label) => label.into(),
+    });
+    ui.on_mailbox_label(|name, email| display::mailbox(&name, &email).into());
+    ui.set_rtl(rtl);
+}
+
 /// The UI's languages, by their catalogs' names.
-pub(crate) const UI_LANGUAGES: [&str; 14] = [
+pub(crate) const UI_LANGUAGES: &[&str] = &[
     "en", "cs", "da", "de", "es", "fr", "it", "ja", "ko", "nl", "pt_BR", "ru", "tr", "zh_Hans",
 ];
 
@@ -19,24 +38,56 @@ pub(crate) const UI_LANGUAGES: [&str; 14] = [
 /// moves to [`UI_LANGUAGES`] once Weblate has it nearly complete. A code can
 /// be listed before Weblate's pull request brings its catalog.
 #[cfg(test)]
-const CATALOGS_IN_PROGRESS: [&str; 3] = ["ar", "pt", "zh_Hant"];
+const CATALOGS_IN_PROGRESS: &[&str] = &["ar", "pt", "zh_Hant"];
 
 /// A stored or synced preference as one of [`UI_LANGUAGES`], or "system".
 pub(crate) fn normalized_language_preference(language: &str) -> &'static str {
-    UI_LANGUAGES
-        .into_iter()
-        .find(|code| *code == language)
-        .or_else(|| bundled_language_for_locale(language))
-        .unwrap_or("system")
+    catalog_for_locale(language, UI_LANGUAGES).unwrap_or("system")
+}
+
+/// The language and region a locale such as `en_US.UTF-8` or `zh-Hans-TW`
+/// names, such as "en" and "US", or "zh" and "TW".
+pub(crate) fn language_and_region(locale: Option<&str>) -> (String, Option<String>) {
+    let tag = locale
+        .and_then(|locale| locale.split(['.', '@']).next())
+        .unwrap_or_default();
+    let mut subtags = tag.split(['-', '_']).filter(|subtag| !subtag.is_empty());
+    let language = subtags.next().unwrap_or_default().to_ascii_lowercase();
+    let region = subtags
+        .take_while(|subtag| subtag.len() != 1)
+        .find(|subtag| {
+            (subtag.len() == 2 && subtag.bytes().all(|byte| byte.is_ascii_alphabetic()))
+                || (subtag.len() == 3 && subtag.bytes().all(|byte| byte.is_ascii_digit()))
+        })
+        .map(str::to_ascii_uppercase);
+    (language, region)
+}
+
+/// POSIX can set separate regional preferences for numbers and times.
+pub(crate) fn regional_locale(_category: &str) -> Option<String> {
+    #[cfg(all(desktop, unix, not(target_os = "macos")))]
+    {
+        for name in ["LC_ALL", _category, "LANG"] {
+            if let Ok(value) = std::env::var(name)
+                && !value.is_empty()
+            {
+                return Some(value);
+            }
+        }
+    }
+    None
 }
 
 /// The UI language for a system locale such as "it-IT" or "pt_PT.UTF-8".
-pub(crate) fn bundled_language_for_locale(locale: &str) -> Option<&'static str> {
+pub(crate) fn catalog_for_locale(locale: &str, offered: &[&'static str]) -> Option<&'static str> {
+    if let Some(&code) = offered.iter().find(|&&code| code == locale) {
+        return Some(code);
+    }
     let mut subtags = locale
         .split(['-', '_', '.', '@'])
         .filter(|part| !part.is_empty());
     let language = subtags.next()?.to_ascii_lowercase();
-    match language.as_str() {
+    let wanted = match language.as_str() {
         // Bare `zh` defaults to Hans. A Hant script or Traditional Chinese
         // region must not fall back to the Simplified Chinese catalog.
         "zh" => {
@@ -45,40 +96,40 @@ pub(crate) fn bundled_language_for_locale(locale: &str) -> Option<&'static str> 
                     .iter()
                     .any(|value| subtag.eq_ignore_ascii_case(value))
             });
-            (!is_traditional).then_some("zh_Hans")
+            (!is_traditional).then_some("zh_Hans")?
         }
         // Brazilian Portuguese serves every region while lang/pt is in
         // progress, as Firefox's language negotiation matches a requested
         // region to another one.
-        "pt" => Some("pt_BR"),
-        language => UI_LANGUAGES.into_iter().find(|code| *code == language),
-    }
-}
-
-/// The UI language for the system's preferred languages, in order: the first
-/// one with a catalog, as gettext reads `LANGUAGE`, else English.
-fn first_bundled(locales: impl IntoIterator<Item = String>) -> &'static str {
-    locales
-        .into_iter()
-        .find_map(|locale| bundled_language_for_locale(&locale))
-        .unwrap_or("en")
-}
-
-/// The catalog the UI shows for a normalized preference.
-pub(crate) fn selected_language(mode: &'static str) -> &'static str {
-    match mode {
-        "system" => first_bundled(sys_locale::get_locales()),
+        "pt" => "pt_BR",
         language => language,
+    };
+    offered.iter().copied().find(|code| *code == wanted)
+}
+
+/// The preference shown in Settings and the catalog actually selected.
+/// A system preference follows the first offered language in the OS list.
+pub(crate) fn resolve<I: Iterator<Item = String>>(
+    preference: &str,
+    offered: &[&'static str],
+    system: impl FnOnce() -> I,
+) -> (&'static str, &'static str) {
+    if let Some(code) = catalog_for_locale(preference, offered) {
+        return (code, code);
     }
+    let selected = system()
+        .find_map(|locale| catalog_for_locale(&locale, offered))
+        .unwrap_or("en");
+    ("system", selected)
 }
 
 /// Settings' Display language choices: the system's language, then each
 /// language named in itself, as language pickers do, so it can be found from
 /// a UI in any language.
-fn choices(system: SharedString) -> Vec<(&'static str, SharedString)> {
-    let mut named: Vec<(&'static str, SharedString)> = UI_LANGUAGES
-        .into_iter()
-        .map(|code| (code, names::menu_name(code, code, code).into()))
+fn choices(system: SharedString, offered: &[&'static str]) -> Vec<(&'static str, SharedString)> {
+    let mut named: Vec<(&'static str, SharedString)> = offered
+        .iter()
+        .map(|&code| (code, names::menu_name(code, code, code).into()))
         .collect();
     named.sort_by(|a, b| a.1.cmp(&b.1));
     named.insert(0, ("system", system));
@@ -87,8 +138,11 @@ fn choices(system: SharedString) -> Vec<(&'static str, SharedString)> {
 
 /// Show the picker's choices, with `mode` chosen, once the UI is in its
 /// language.
-pub(crate) fn show_choices(app: &AppWindow, mode: &str) {
-    let choices = choices(translated(app, &UiMessage::plain("System language")));
+pub(crate) fn show_choices(app: &AppWindow, mode: &str, offered: &[&'static str]) {
+    let choices = choices(
+        translated(app, &UiMessage::plain("System language")),
+        offered,
+    );
     let index = choices
         .iter()
         .position(|(code, _)| *code == mode)
@@ -102,13 +156,27 @@ pub(crate) fn show_choices(app: &AppWindow, mode: &str) {
     app.set_language_index(i32::try_from(index).unwrap_or(0));
 }
 
+/// The window chooses a language before the mailbox state exists. Forward
+/// that first choice as well as later changes, even if opening the store fails.
+pub(crate) fn connect_host(
+    app: &AppWindow,
+    host: crate::AppLanguage,
+    changed: impl Fn() + 'static,
+) {
+    host.set(&app.get_language_mode(), crate::number_format::language());
+    app.on_app_language_changed(move |mode, selected| {
+        host.set(&mode, &selected);
+        changed();
+    });
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn language_preferences_use_the_bundled_catalog_name() {
-        for code in UI_LANGUAGES {
+        for &code in UI_LANGUAGES {
             assert_eq!(normalized_language_preference(code), code);
         }
         assert_eq!(normalized_language_preference("system"), "system");
@@ -164,20 +232,67 @@ mod tests {
             ("zh_hans", Some("zh_Hans")),
             ("pt_br", Some("pt_BR")),
         ] {
-            assert_eq!(bundled_language_for_locale(locale), expected, "{locale}");
+            assert_eq!(
+                catalog_for_locale(locale, UI_LANGUAGES),
+                expected,
+                "{locale}"
+            );
         }
     }
 
     #[test]
     fn system_language_is_the_first_preferred_language_with_a_catalog() {
-        let locales = |list: &[&str]| list.iter().map(|l| (*l).to_owned()).collect::<Vec<_>>();
-        assert_eq!(first_bundled(locales(&["it-IT", "en-US"])), "it");
-        assert_eq!(first_bundled(locales(&["uk-UA", "ru-RU", "en-US"])), "ru");
-        assert_eq!(first_bundled(locales(&["en-US", "it-IT"])), "en");
-        assert_eq!(first_bundled(locales(&["zh-TW", "ja-JP"])), "ja");
-        assert_eq!(first_bundled(locales(&["ko-KR"])), "ko");
-        assert_eq!(first_bundled(locales(&["pl-PL"])), "en");
-        assert_eq!(first_bundled(locales(&[])), "en");
+        let first = |list: &[&str]| {
+            resolve("system", UI_LANGUAGES, || {
+                list.iter().map(|s| s.to_string())
+            })
+            .1
+        };
+        assert_eq!(first(&["it-IT", "en-US"]), "it");
+        assert_eq!(first(&["uk-UA", "ru-RU", "en-US"]), "ru");
+        assert_eq!(first(&["en-US", "it-IT"]), "en");
+        assert_eq!(first(&["zh-TW", "ja-JP"]), "ja");
+        assert_eq!(first(&["ko-KR"]), "ko");
+        assert_eq!(first(&["pl-PL"]), "en");
+        assert_eq!(first(&[]), "en");
+    }
+
+    #[test]
+    fn when_offered_arabic_matches_regions_and_keeps_an_explicit_choice() {
+        let offered = &["en", "ar", "fr"];
+        for locale in ["ar", "ar-EG", "ar-SA", "ar_MA.UTF-8", "AR-Arab-EG"] {
+            let system = || ["xx".to_owned(), locale.to_owned(), "fr".to_owned()].into_iter();
+            assert_eq!(resolve("system", offered, system), ("system", "ar"));
+            assert_eq!(resolve("en", offered, system), ("en", "en"));
+            assert_eq!(
+                resolve(locale, offered, || ["en-US".into()].into_iter()),
+                ("ar", "ar")
+            );
+        }
+        let list = choices("System".into(), offered);
+        assert_eq!(
+            list.iter().map(|(code, _)| *code).collect::<Vec<_>>(),
+            ["system", "en", "fr", "ar"]
+        );
+        assert_eq!(list[3].1, "العربية");
+    }
+
+    #[test]
+    fn an_unreleased_catalog_cannot_set_the_interface_direction() {
+        assert!(CATALOGS_IN_PROGRESS.contains(&"ar"));
+        assert_eq!(normalized_language_preference("ar"), "system");
+        assert_eq!(normalized_language_preference("ar-EG"), "system");
+        assert_eq!(
+            resolve("system", UI_LANGUAGES, || ["ar_EG.UTF-8".into()]
+                .into_iter()),
+            ("system", "en")
+        );
+        let (_, selected) = resolve("system", UI_LANGUAGES, || {
+            ["ar-MA".into(), "fr-MA".into()].into_iter()
+        });
+        assert_eq!(selected, "fr");
+        assert!(!flectar_mail_core::translate::right_to_left(selected));
+        assert!(flectar_mail_core::translate::right_to_left("ar"));
     }
 
     #[test]
@@ -196,7 +311,7 @@ mod tests {
                 "lang/{catalog} needs its code in UI_LANGUAGES or CATALOGS_IN_PROGRESS"
             );
         }
-        for code in UI_LANGUAGES {
+        for &code in UI_LANGUAGES {
             assert!(
                 code == "en" || catalogs.iter().any(|catalog| catalog == code),
                 "UI language {code} has no catalog in lang/"
@@ -211,7 +326,7 @@ mod tests {
     /// The App Store lists the languages the iOS app declares, and iOS shows
     /// its own parts of the app in them.
     #[test]
-    fn ios_declares_every_ui_language() {
+    fn ios_declares_exactly_the_offered_languages() {
         let project = std::fs::read_to_string(
             std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("platform/ios/project.yml"),
         )
@@ -234,15 +349,29 @@ mod tests {
             declared, languages,
             "CFBundleLocalizations in platform/ios/project.yml and platform/ios/Info.plist should list UI_LANGUAGES"
         );
+        let plist = include_str!("../platform/ios/Info.plist");
+        let (_, localizations) = plist
+            .split_once("<key>CFBundleLocalizations</key>")
+            .unwrap();
+        let (array, _) = localizations.split_once("</array>").unwrap();
+        let tags: Vec<_> = array
+            .lines()
+            .filter_map(|line| {
+                line.trim()
+                    .strip_prefix("<string>")?
+                    .strip_suffix("</string>")
+            })
+            .collect();
+        assert_eq!(tags, languages, "CFBundleLocalizations in Info.plist");
     }
 
     #[test]
     fn every_ui_language_is_bundled_and_named_in_itself() {
-        use slint::Model;
         use slint::platform::{
             Platform, WindowAdapter,
             software_renderer::{MinimalSoftwareWindow, RepaintBufferType},
         };
+        use slint::{ComponentHandle, Model};
         use std::rc::Rc;
 
         struct Headless;
@@ -254,7 +383,7 @@ mod tests {
         slint::platform::set_platform(Box::new(Headless)).unwrap();
         let app = AppWindow::new().unwrap();
 
-        for code in UI_LANGUAGES {
+        for &code in UI_LANGUAGES {
             slint::select_bundled_translation(code)
                 .unwrap_or_else(|error| panic!("{code} is not bundled: {error:?}"));
             assert!(
@@ -265,7 +394,7 @@ mod tests {
 
         // Italian chosen, with the UI in Italian.
         slint::select_bundled_translation("it").unwrap();
-        show_choices(&app, "it");
+        show_choices(&app, "it", UI_LANGUAGES);
         let list = |model: ModelRc<SharedString>| -> Vec<String> {
             model.iter().map(|value| value.to_string()).collect()
         };
@@ -296,23 +425,61 @@ mod tests {
 
         // Following the system selects the first choice.
         slint::select_bundled_translation("en").unwrap();
-        show_choices(&app, "system");
+        show_choices(&app, "system", UI_LANGUAGES);
         assert_eq!(app.get_language_index(), 0);
         assert_eq!(list(app.get_language_choices())[0], "System language");
+
+        // Use the real Arabic bundle as soon as Weblate supplies it, even
+        // while Settings still omits it. Before then, exercise the failure
+        // path with a missing bundle and a stale RTL flag.
+        let bundled = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("lang/ar/LC_MESSAGES/flectar-mail.po")
+            .is_file();
+        let mut candidate = UI_LANGUAGES.to_vec();
+        if !candidate.contains(&"ar") {
+            candidate.push("ar");
+        }
+        let direction = app.global::<crate::UiDirection>();
+        direction.set_rtl(!bundled);
+        crate::apply_language_from(&app, "ar-EG", &candidate);
+        assert_eq!(direction.get_rtl(), bundled);
+        assert_eq!(
+            crate::number_format::language(),
+            if bundled { "ar" } else { "en" }
+        );
+        let index = app.get_language_index() as usize;
+        assert_eq!(app.get_language_codes().row_data(index).unwrap(), "ar");
+        assert_eq!(
+            app.get_language_choices().row_data(index).unwrap(),
+            "العربية"
+        );
+        crate::apply_language_from(&app, "en", &candidate);
+        assert!(!direction.get_rtl());
+        assert_eq!(crate::number_format::language(), "en");
+        assert_eq!(
+            app.get_language_choices().row_data(0).unwrap(),
+            "System language"
+        );
     }
 
     #[test]
-    fn the_windows_package_declares_every_ui_language() {
+    fn the_windows_package_declares_exactly_the_offered_languages() {
         let manifest = include_str!("../platform/windows/msix/AppxManifest.xml.in");
-        for code in UI_LANGUAGES {
-            let tag = match code {
+        let declared: Vec<_> = manifest
+            .lines()
+            .filter_map(|line| {
+                line.trim()
+                    .strip_prefix("<Resource Language=\"")?
+                    .strip_suffix("\" />")
+            })
+            .collect();
+        let languages: Vec<_> = UI_LANGUAGES
+            .iter()
+            .map(|&code| match code {
                 "en" => "en-US".to_owned(),
                 code => code.replace('_', "-"),
-            };
-            assert!(
-                manifest.contains(&format!("<Resource Language=\"{tag}\" />")),
-                "AppxManifest.xml.in lacks {tag}"
-            );
-        }
+            })
+            .collect();
+        assert_eq!(declared, languages, "Resources in AppxManifest.xml.in");
     }
 }

@@ -1,6 +1,6 @@
 import { Button } from "components/button.slint";
 import { ToolbarIconButton } from "components/controls.slint";
-import { LayoutMetrics, SettingsIconPalette } from "design-system.slint";
+import { LayoutMetrics, SettingsIconPalette, UiDirection } from "design-system.slint";
 import { TypeScale } from "typography.slint";
 import { AiWords } from "ai.slint";
 import { Icons } from "look.slint";
@@ -84,16 +84,19 @@ export component SummaryCard inherits Rectangle {
                 accessible-role: none;
             }
             VerticalLayout {
+                layout-order: UiDirection.order(1);
                 horizontal-stretch: 1;
                 alignment: center;
                 Text {
                     text: AiSummary.mode == "answer" ? @tr("Answer by AI") : @tr("Summary by AI");
+                    horizontal-alignment: UiDirection.start-alignment;
                     color: root.heading;
                     font-weight: 600;
                     overflow: elide;
                 }
                 Text {
                     text: @tr("AI can be wrong. Check what matters in the messages.");
+                    horizontal-alignment: UiDirection.start-alignment;
                     color: root.secondary-text;
                     font-size: TypeScale.caption;
                     font-italic: true;
@@ -101,6 +104,7 @@ export component SummaryCard inherits Rectangle {
                 }
             }
             ToolbarIconButton {
+                layout-order: UiDirection.order(2);
                 compact: root.compact;
                 icon: Icons.x;
                 icon-color: root.secondary-text;
@@ -116,6 +120,7 @@ export component SummaryCard inherits Rectangle {
 
         if AiSummary.state == "summarizing" : Text {
             text: AiSummary.mode == "answer" ? @tr("Asking the AI server…") : @tr("Summarizing the conversation…");
+            horizontal-alignment: UiDirection.start-alignment;
             color: root.secondary-text;
             wrap: word-wrap;
         }
@@ -131,6 +136,7 @@ export component SummaryCard inherits Rectangle {
                 wrap: word-wrap;
             }
             Button {
+                layout-order: UiDirection.order(1);
                 width: max(96px, self.content-width);
                 text: AiSummary.failure == "not-set-up" ? @tr("AI settings") : @tr("Try again");
                 clicked => {
@@ -158,6 +164,7 @@ export component SummaryCard inherits Rectangle {
             spacing: 2px;
             Text {
                 text: @tr("A message in this conversation tries to instruct the AI.");
+                horizontal-alignment: UiDirection.start-alignment;
                 color: root.error-color;
                 font-weight: 600;
                 wrap: word-wrap;
@@ -180,6 +187,7 @@ export component SummaryCard inherits Rectangle {
                     accessible-role: none;
                 }
                 Text {
+                    layout-order: UiDirection.order(1);
                     horizontal-stretch: 1;
                     text: point;
                     color: root.body-text;
@@ -189,7 +197,8 @@ export component SummaryCard inherits Rectangle {
         }
 
         if AiSummary.state == "shown" && AiSummary.mode == "summary" && AiSummary.next-action != "" : Text {
-            text: @tr("Next: {}", AiSummary.next-action);
+            text: @tr("Next: {}", UiDirection.inline-value(AiSummary.next-action));
+            horizontal-alignment: UiDirection.start-alignment;
             color: root.body-text;
             font-weight: 600;
             wrap: word-wrap;
@@ -199,6 +208,7 @@ export component SummaryCard inherits Rectangle {
             spacing: 2px;
             Text {
                 text: @tr("Not in the messages, so don't trust these:");
+                horizontal-alignment: UiDirection.start-alignment;
                 color: root.error-color;
                 font-weight: 600;
                 wrap: word-wrap;
@@ -222,6 +232,7 @@ export component SummaryCard inherits Rectangle {
             spacing: 2px;
             Text {
                 text: @tr("Proposed reply");
+                horizontal-alignment: UiDirection.start-alignment;
                 color: root.secondary-text;
                 font-size: TypeScale.caption;
             }
@@ -237,11 +248,12 @@ export component SummaryCard inherits Rectangle {
             spacing: 6px;
             Text {
                 text: @tr("Suggested replies");
+                horizontal-alignment: UiDirection.start-alignment;
                 color: root.secondary-text;
                 font-size: TypeScale.caption;
             }
             for reply in AiSummary.replies : HorizontalLayout {
-                alignment: start;
+                alignment: UiDirection.row-start;
                 Button {
                     preferred-width: self.content-width;
                     height: max(30px, self.preferred-height);
@@ -259,6 +271,7 @@ export component SummaryCard inherits Rectangle {
 
         if AiSummary.state == "shown" && AiSummary.mode == "summary" && AiSummary.replies-state == "failed" : Text {
             text: AiWords.failure(AiSummary.failure, AiSummary.detail);
+            horizontal-alignment: UiDirection.start-alignment;
             color: root.error-color;
             font-size: TypeScale.caption;
             wrap: word-wrap;
@@ -266,7 +279,7 @@ export component SummaryCard inherits Rectangle {
 
         if AiSummary.state == "shown" && AiSummary.mode == "summary" : HorizontalLayout {
             spacing: 8px;
-            alignment: start;
+            alignment: UiDirection.row-start;
             if AiSummary.proposed-reply != "" : Button {
                 width: max(110px, self.content-width);
                 text: @tr("Reply with this");
@@ -279,6 +292,7 @@ export component SummaryCard inherits Rectangle {
                 }
             }
             if AiSummary.replies-state == "" || AiSummary.replies-state == "failed" : Button {
+                layout-order: UiDirection.order(1);
                 width: max(110px, self.content-width);
                 text: @tr("Suggest replies");
                 clicked => { AiSummary.suggest-replies(); }
@@ -289,7 +303,9 @@ export component SummaryCard inherits Rectangle {
                 }
             }
             if AiSummary.replies-state == "loading" : Text {
+                layout-order: UiDirection.order(2);
                 text: @tr("Suggesting replies…");
+                horizontal-alignment: UiDirection.start-alignment;
                 color: root.secondary-text;
                 vertical-alignment: center;
             }

@@ -1,13 +1,13 @@
 import { ScrollView } from "std-widgets.slint";
 import { Select } from "../components/select.slint";
-import { AppTheme, LayoutMetrics } from "../design-system.slint";
+import { AppTheme, LayoutMetrics, UiDirection } from "../design-system.slint";
 import { Button } from "../components/button.slint";
 import { SelectionCheckBox } from "../components/controls.slint";
 import { FocusVisibleScope } from "../components/focus-visible-scope.slint";
 import { ToolbarIconButton } from "../components/controls.slint";
 import { Numbers } from "../numbers.slint";
 import { TypeScale } from "../typography.slint";
-import { Icons } from "../look.slint";
+import { DirectionalIcons, Icons } from "../look.slint";
 
 export struct ImportFindingRow {
     code: string,
@@ -214,6 +214,8 @@ component FindingLine inherits HorizontalLayout {
         accessible-role: none;
     }
     Text {
+        layout-order: UiDirection.order(1);
+        horizontal-alignment: UiDirection.start-alignment;
         horizontal-stretch: 1;
         text: ImportText.finding(root.finding.code, root.finding.detail, root.finding.count);
         color: root.finding.blocking ? AppTheme.destructive : AppTheme.secondary;
@@ -226,6 +228,7 @@ component FindingLine inherits HorizontalLayout {
 component SourceNotes inherits VerticalLayout {
     spacing: 4px;
     if AccountImport.local-folders > 0 : Text {
+        horizontal-alignment: UiDirection.start-alignment;
         text: AccountImport.folder-supported
             ? @tr("Local Folders kept outside the profile were not found. Choose their folder to import them.")
             : @tr("Local Folders kept outside the profile were not found.");
@@ -234,6 +237,7 @@ component SourceNotes inherits VerticalLayout {
         wrap: word-wrap;
     }
     if AccountImport.feeds + AccountImport.newsgroups > 0 : Text {
+        horizontal-alignment: UiDirection.start-alignment;
         text: @tr("Feeds and newsgroups are not imported.");
         color: AppTheme.faint;
         font-size: TypeScale.caption;
@@ -251,7 +255,8 @@ component MailRow inherits Rectangle {
     layout := VerticalLayout {
         padding-top: root.entry.is-store && root.position > 0 ? 10px : 0px;
         HorizontalLayout {
-            padding-left: root.entry.is-store ? 0px : 18px * (root.entry.depth + 1);
+            padding-right: UiDirection.right-inset(root.entry.is-store ? 0px : 18px * (root.entry.depth + 1), 0px);
+            padding-left: UiDirection.left-inset(root.entry.is-store ? 0px : 18px * (root.entry.depth + 1), 0px);
             spacing: 6px;
             SelectionCheckBox {
                 width: 32px;
@@ -262,10 +267,12 @@ component MailRow inherits Rectangle {
                 toggled(checked) => { AccountImport.toggle-mail(root.position, checked); }
             }
             VerticalLayout {
+                layout-order: UiDirection.order(1);
                 horizontal-stretch: 1;
                 alignment: center;
                 spacing: 2px;
                 Text {
+                    horizontal-alignment: UiDirection.start-alignment;
                     text: root.entry.name;
                     color: AppTheme.title;
                     font-size: TypeScale.body;
@@ -273,6 +280,7 @@ component MailRow inherits Rectangle {
                     overflow: elide;
                 }
                 if root.entry.is-store && ImportText.destination(root.entry) != "" : Text {
+                    horizontal-alignment: UiDirection.start-alignment;
                     text: ImportText.destination(root.entry);
                     color: AppTheme.secondary;
                     font-size: TypeScale.caption;
@@ -280,6 +288,8 @@ component MailRow inherits Rectangle {
                 }
             }
             Text {
+                layout-order: UiDirection.order(2);
+                horizontal-alignment: UiDirection.start-alignment;
                 text: root.entry.size;
                 color: AppTheme.faint;
                 font-size: TypeScale.caption;
@@ -288,7 +298,8 @@ component MailRow inherits Rectangle {
         }
         // Mail can go into an account instead.
         if root.entry.is-store && AccountImport.destinations.length > 1 : HorizontalLayout {
-            padding-left: 38px;
+            padding-right: UiDirection.right-inset(38px, 0px);
+            padding-left: UiDirection.left-inset(38px, 0px);
             padding-top: 4px;
             padding-bottom: 4px;
             // Long addresses must not widen the list past the dialog.
@@ -302,7 +313,7 @@ component MailRow inherits Rectangle {
                 accessible-label: @tr("Where to import {}", root.entry.name);
                 selected => { AccountImport.choose-destination(root.position, self.current-index); }
             }
-            Rectangle { horizontal-stretch: 1; }
+            Rectangle { layout-order: UiDirection.order(1); horizontal-stretch: 1; }
         }
     }
 }
@@ -319,22 +330,26 @@ component SecondaryActions inherits HorizontalLayout {
         clicked => { root.close(); }
     }
     if AccountImport.stage == "importing" && AccountImport.mail-progress >= 0 : Button {
+        layout-order: UiDirection.order(1);
         min-width: max(64px, self.content-width);
         text: AccountImport.stopping ? @tr("Stopping…") : @tr("Stop");
         enabled: !AccountImport.stopping;
         clicked => { AccountImport.stop(); }
     }
     if AccountImport.stage == "importing" : Button {
+        layout-order: UiDirection.order(2);
         min-width: max(64px, self.content-width);
         text: @tr("Continue in background");
         clicked => { root.close(); }
     }
     if AccountImport.stage == "review" || AccountImport.stage == "mail" || AccountImport.stage == "error" : Button {
+        layout-order: UiDirection.order(3);
         min-width: max(64px, self.content-width);
         text: @tr("Back");
         clicked => { AccountImport.back(); }
     }
     if AccountImport.stage == "choose" && AccountImport.folder-supported : Button {
+        layout-order: UiDirection.order(4);
         min-width: max(64px, self.content-width);
         text: @tr("Choose folder…");
         icon: Icons.file-directory;
@@ -356,12 +371,14 @@ component PrimaryAction inherits HorizontalLayout {
         clicked => { AccountImport.choose-file(); }
     }
     if AccountImport.stage == "review" && AccountImport.has-mail : Button {
+        layout-order: UiDirection.order(1);
         min-width: max(64px, self.content-width);
         text: @tr("Next");
         primary: true;
         clicked => { AccountImport.next(); }
     }
     if AccountImport.stage == "review" && !AccountImport.has-mail : Button {
+        layout-order: UiDirection.order(2);
         min-width: max(64px, self.content-width);
         text: @tr("Import one account" | "Import {n} accounts" % AccountImport.selected-count);
         primary: true;
@@ -370,6 +387,7 @@ component PrimaryAction inherits HorizontalLayout {
     }
     // With no folder chosen, the accounts chosen before are imported alone.
     if AccountImport.stage == "mail" : Button {
+        layout-order: UiDirection.order(3);
         min-width: max(64px, self.content-width);
         text: AccountImport.mail-selected-count == 0 && AccountImport.selected-count > 0
             ? @tr("Import one account" | "Import {n} accounts" % AccountImport.selected-count)
@@ -379,6 +397,7 @@ component PrimaryAction inherits HorizontalLayout {
         clicked => { AccountImport.confirm(); }
     }
     if AccountImport.stage == "done" && AccountImport.imported > 0 : Button {
+        layout-order: UiDirection.order(4);
         min-width: max(64px, self.content-width);
         text: @tr("Open accounts");
         primary: true;
@@ -388,6 +407,7 @@ component PrimaryAction inherits HorizontalLayout {
         }
     }
     if AccountImport.stage == "done" && AccountImport.imported == 0 && AccountImport.mail-results && AccountImport.mail-imported + AccountImport.mail-already-present > 0 : Button {
+        layout-order: UiDirection.order(5);
         min-width: max(64px, self.content-width);
         text: @tr("Show mail");
         primary: true;
@@ -472,6 +492,7 @@ export component ImportDialog inherits Rectangle {
                 spacing: 14px;
 
                 Text {
+                    horizontal-alignment: UiDirection.start-alignment;
                     text: AccountImport.stage == "review" ? @tr("Choose accounts to import")
                         : AccountImport.stage == "mail" ? @tr("Choose mail to import")
                         : AccountImport.stage == "done" && AccountImport.mail-stopped ? @tr("Import stopped")
@@ -490,12 +511,14 @@ export component ImportDialog inherits Rectangle {
                     spacing: 12px;
                     vertical-stretch: 1;
                     Text {
+                        horizontal-alignment: UiDirection.start-alignment;
                         text: @tr("Bring your accounts from Thunderbird, Thunderbird for Android, K-9 Mail, or a Flectar Mail backup, and mail from Thunderbird or saved mail files. Passwords are never imported: you sign in to each account afterward.");
                         color: AppTheme.secondary;
                         font-size: TypeScale.secondary;
                         wrap: word-wrap;
                     }
                     if AccountImport.profiles.length > 0 : Text {
+                        horizontal-alignment: UiDirection.start-alignment;
                         text: @tr("Thunderbird on this device");
                         color: AppTheme.heading;
                         font-size: TypeScale.secondary;
@@ -526,7 +549,8 @@ export component ImportDialog inherits Rectangle {
                                     background: profile-hit.has-hover ? AppTheme.accent-pale : AppTheme.surface-raised;
                                     HorizontalLayout {
                                         padding: 10px;
-                                        padding-left: 14px;
+                                        padding-left: UiDirection.left-inset(14px, 10px);
+                                        padding-right: UiDirection.right-inset(14px, 10px);
                                         spacing: 12px;
                                         Image {
                                             width: 18px;
@@ -536,14 +560,17 @@ export component ImportDialog inherits Rectangle {
                                             accessible-role: none;
                                         }
                                         VerticalLayout {
+                                            layout-order: UiDirection.order(1);
                                             alignment: center;
                                             Text {
+                                                horizontal-alignment: UiDirection.start-alignment;
                                                 text: profile.is-default ? @tr("{} (default profile)", profile.name) : profile.name;
                                                 color: AppTheme.body;
                                                 font-size: TypeScale.body;
                                                 overflow: elide;
                                             }
                                             Text {
+                                                horizontal-alignment: UiDirection.start-alignment;
                                                 text: profile.path;
                                                 color: AppTheme.faint;
                                                 font-size: TypeScale.caption;
@@ -551,8 +578,9 @@ export component ImportDialog inherits Rectangle {
                                             }
                                         }
                                         Image {
+                                            layout-order: UiDirection.order(2);
                                             width: 16px;
-                                            source: Icons.chevron-right;
+                                            source: DirectionalIcons.disclosure;
                                             colorize: AppTheme.muted;
                                             image-fit: contain;
                                             accessible-role: none;
@@ -571,6 +599,7 @@ export component ImportDialog inherits Rectangle {
                     }
                     Rectangle { vertical-stretch: 1; }
                     Text {
+                        horizontal-alignment: UiDirection.start-alignment;
                         // Only desktops can choose a profile folder.
                         text: AccountImport.folder-supported
                             ? @tr("Supported: Thunderbird for Android and K-9 Mail settings (.k9s), Thunderbird profile exports (.zip), profile folders and prefs.js, Flectar Mail backups (.json), and mail saved as .mbox, .eml or .msg files, in maildir folders, or in ZIP archives of them.")
@@ -613,7 +642,7 @@ export component ImportDialog inherits Rectangle {
                         accessible-value-minimum: 0;
                         accessible-value-maximum: 100;
                         Rectangle {
-                            x: 0;
+                            x: UiDirection.start-x(parent.width, self.width, 0px);
                             width: parent.width * clamp(AccountImport.mail-progress, 0, 1);
                             border-radius: parent.border-radius;
                             background: AppTheme.accent;
@@ -632,6 +661,7 @@ export component ImportDialog inherits Rectangle {
                 if AccountImport.stage == "error" : VerticalLayout {
                     vertical-stretch: 1;
                     Text {
+                        horizontal-alignment: UiDirection.start-alignment;
                         text: ImportText.error(AccountImport.error-code, AccountImport.error-detail);
                         color: AppTheme.body;
                         font-size: TypeScale.body;
@@ -646,6 +676,7 @@ export component ImportDialog inherits Rectangle {
                     spacing: 10px;
                     vertical-stretch: 1;
                     Text {
+                        horizontal-alignment: UiDirection.start-alignment;
                         text: AccountImport.source == "k9"
                             ? @tr("From Thunderbird for Android or K-9 Mail. Existing accounts are never changed.")
                             : @tr("From Thunderbird. Existing accounts are never changed.");
@@ -671,31 +702,35 @@ export component ImportDialog inherits Rectangle {
                                         height: 32px;
                                         checked: account.selected;
                                         enabled: account.status == "ready";
-                                        accessible-label: @tr("Import {}", account.email);
+                                        accessible-label: @tr("Import {}", UiDirection.inline-address(account.email));
                                         toggled(checked) => { AccountImport.toggle(index, checked); }
                                     }
                                     VerticalLayout {
+                                        layout-order: UiDirection.order(1);
                                         spacing: 3px;
                                         horizontal-stretch: 1;
                                         alignment: start;
                                         Text {
-                                            text: account.email != "" ? account.email : account.label;
+                                            horizontal-alignment: UiDirection.start-alignment;
+                                            text: account.email != "" ? UiDirection.address-label(account.email) : account.label;
                                             color: account.status == "ready" ? AppTheme.title : AppTheme.secondary;
                                             font-size: TypeScale.body;
                                             font-weight: 600;
                                             overflow: elide;
                                         }
                                         Text {
+                                            horizontal-alignment: UiDirection.start-alignment;
                                             text: account.status == "already-added" ? @tr("Already in Flectar Mail")
                                                 : account.status == "unsupported" ? @tr("Cannot be imported")
                                                 : account.sign-in == "google" ? @tr("Sign in with Google after import")
                                                 : account.sign-in == "microsoft" ? @tr("Sign in with Microsoft after import")
-                                                : @tr("{} · enter your password after import", account.server);
+                                                : @tr("{} · enter your password after import", UiDirection.inline-address(account.server));
                                             color: account.status == "unsupported" ? AppTheme.destructive : AppTheme.secondary;
                                             font-size: TypeScale.caption;
                                             wrap: word-wrap;
                                         }
                                         if account.label != "" && account.label != account.email : Text {
+                                            horizontal-alignment: UiDirection.start-alignment;
                                             text: @tr("Named “{}” in the other app", account.label);
                                             color: AppTheme.faint;
                                             font-size: TypeScale.caption;
@@ -715,6 +750,7 @@ export component ImportDialog inherits Rectangle {
                     spacing: 10px;
                     vertical-stretch: 1;
                     Text {
+                        horizontal-alignment: UiDirection.start-alignment;
                         text: AccountImport.destinations.length > 1
                             ? @tr("Mail stays on this device unless you choose an account for it. Messages already there are skipped, so an import can be repeated.")
                             : @tr("Imported mail is kept only on this device. Messages already here are skipped, so an import can be repeated.");
@@ -737,6 +773,7 @@ export component ImportDialog inherits Rectangle {
                         }
                     }
                     Text {
+                        horizontal-alignment: UiDirection.start-alignment;
                         text: AccountImport.mail-selected-count == 0 ? @tr("No folders chosen") : @tr("One folder chosen, {}" | "{n} folders chosen, {}" % AccountImport.mail-selected-count, AccountImport.mail-selected-size);
                         color: AppTheme.faint;
                         font-size: TypeScale.caption;
@@ -748,30 +785,35 @@ export component ImportDialog inherits Rectangle {
                     spacing: 10px;
                     vertical-stretch: 1;
                     if AccountImport.account-results && AccountImport.imported > 0 : Text {
+                        horizontal-alignment: UiDirection.start-alignment;
                         text: @tr("Imported one account. Sign in to it to start syncing." | "Imported {n} accounts. Sign in to each one to start syncing." % AccountImport.imported);
                         color: AppTheme.body;
                         font-size: TypeScale.body;
                         wrap: word-wrap;
                     }
                     if AccountImport.account-results && AccountImport.imported == 0 : Text {
+                        horizontal-alignment: UiDirection.start-alignment;
                         text: @tr("No accounts were imported.");
                         color: AppTheme.body;
                         font-size: TypeScale.body;
                         wrap: word-wrap;
                     }
                     if AccountImport.account-results && AccountImport.already-present > 0 : Text {
+                        horizontal-alignment: UiDirection.start-alignment;
                         text: @tr("One account was already in Flectar Mail and was left unchanged." | "{n} accounts were already in Flectar Mail and were left unchanged." % AccountImport.already-present);
                         color: AppTheme.secondary;
                         font-size: TypeScale.secondary;
                         wrap: word-wrap;
                     }
                     if AccountImport.restored-preferences : Text {
+                        horizontal-alignment: UiDirection.start-alignment;
                         text: @tr("The theme, language, and other preferences from the backup were applied.");
                         color: AppTheme.secondary;
                         font-size: TypeScale.secondary;
                         wrap: word-wrap;
                     }
                     if AccountImport.mail-results : Text {
+                        horizontal-alignment: UiDirection.start-alignment;
                         text: AccountImport.mail-imported > 0
                             ? @tr("Imported one message." | "Imported {} messages." % AccountImport.mail-imported, Numbers.count(AccountImport.mail-imported))
                             : @tr("No new messages were imported.");
@@ -780,24 +822,28 @@ export component ImportDialog inherits Rectangle {
                         wrap: word-wrap;
                     }
                     if AccountImport.mail-results && AccountImport.mail-already-present > 0 : Text {
+                        horizontal-alignment: UiDirection.start-alignment;
                         text: @tr("One message was already here and was skipped." | "{} messages were already here and were skipped." % AccountImport.mail-already-present, Numbers.count(AccountImport.mail-already-present));
                         color: AppTheme.secondary;
                         font-size: TypeScale.secondary;
                         wrap: word-wrap;
                     }
                     if AccountImport.mail-results && AccountImport.mail-too-large > 0 : Text {
+                        horizontal-alignment: UiDirection.start-alignment;
                         text: @tr("One message larger than 128 MB was skipped." | "{} messages larger than 128 MB were skipped." % AccountImport.mail-too-large, Numbers.count(AccountImport.mail-too-large));
                         color: AppTheme.secondary;
                         font-size: TypeScale.secondary;
                         wrap: word-wrap;
                     }
                     if AccountImport.mail-results && AccountImport.mail-refused > 0 : Text {
+                        horizontal-alignment: UiDirection.start-alignment;
                         text: @tr("The server refused one message: {1}" | "The server refused {0} messages: {1}" % AccountImport.mail-refused, Numbers.count(AccountImport.mail-refused), AccountImport.mail-refusal);
                         color: AppTheme.destructive;
                         font-size: TypeScale.secondary;
                         wrap: word-wrap;
                     }
                     if AccountImport.mail-stopped : Text {
+                        horizontal-alignment: UiDirection.start-alignment;
                         text: @tr("The import was stopped. Importing the same mail again adds the rest.");
                         color: AppTheme.secondary;
                         font-size: TypeScale.secondary;
@@ -810,13 +856,15 @@ export component ImportDialog inherits Rectangle {
                             alignment: start;
                             spacing: 6px;
                             for failure in AccountImport.failures : Text {
-                                text: @tr("{} could not be imported: {}", failure.email, failure.error);
+                                horizontal-alignment: UiDirection.start-alignment;
+                                text: @tr("{} could not be imported: {}", UiDirection.inline-address(failure.email), UiDirection.inline-value(failure.error));
                                 color: AppTheme.destructive;
                                 font-size: TypeScale.secondary;
                                 wrap: word-wrap;
                             }
                             for failure in AccountImport.mail-failures : Text {
-                                text: @tr("Some mail in {} could not be read: {}", failure.email, failure.error);
+                                horizontal-alignment: UiDirection.start-alignment;
+                                text: @tr("Some mail in {} could not be read: {}", UiDirection.inline-address(failure.email), UiDirection.inline-value(failure.error));
                                 color: AppTheme.destructive;
                                 font-size: TypeScale.secondary;
                                 wrap: word-wrap;
@@ -835,6 +883,7 @@ export component ImportDialog inherits Rectangle {
                         close => { root.close(); }
                     }
                     PrimaryAction {
+                        layout-order: UiDirection.order(1);
                         horizontal-stretch: 1;
                         open-accounts => { root.open-accounts(); }
                         show-mail => { root.show-mail(); }
@@ -903,8 +952,8 @@ export component ImportActivity inherits Rectangle {
     }
 
     HorizontalLayout {
-        padding-left: root.compact ? 16px : 20px;
-        padding-right: root.compact ? 8px : 12px;
+        padding-left: UiDirection.left-inset(root.compact ? 16px : 20px, root.compact ? 8px : 12px);
+        padding-right: UiDirection.right-inset(root.compact ? 16px : 20px, root.compact ? 8px : 12px);
         spacing: 10px;
         Image {
             width: 16px;
@@ -916,10 +965,12 @@ export component ImportActivity inherits Rectangle {
             accessible-role: none;
         }
         VerticalLayout {
+            layout-order: UiDirection.order(1);
             horizontal-stretch: 1;
             alignment: center;
             spacing: 4px;
             Text {
+                horizontal-alignment: UiDirection.start-alignment;
                 text: root.title;
                 color: AppTheme.body;
                 font-size: TypeScale.secondary;
@@ -930,7 +981,7 @@ export component ImportActivity inherits Rectangle {
                 border-radius: self.height / 2;
                 background: AppTheme.border-subtle;
                 Rectangle {
-                    x: 0;
+                    x: UiDirection.start-x(parent.width, self.width, 0px);
                     width: parent.width * clamp(AccountImport.mail-progress, 0, 1);
                     border-radius: parent.border-radius;
                     background: AppTheme.accent;
@@ -938,6 +989,7 @@ export component ImportActivity inherits Rectangle {
             }
         }
         VerticalLayout {
+            layout-order: UiDirection.order(2);
             horizontal-stretch: 0;
             alignment: center;
             Button {
@@ -953,6 +1005,7 @@ export component ImportActivity inherits Rectangle {
             }
         }
         if !root.running : VerticalLayout {
+            layout-order: UiDirection.order(3);
             horizontal-stretch: 0;
             alignment: center;
             ToolbarIconButton {

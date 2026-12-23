@@ -18,7 +18,7 @@ slint::slint! {
     import { Palette } from "std-widgets.slint";
     import { EmailRow, MailListEntry } from "../ui/models.slint";
     export { MailListNavigation, MailNavigationTarget, EmailReader, ReaderItem } from "../ui/models.slint";
-    export { AppTheme, MotionSettings } from "../ui/design-system.slint";
+    export { AppTheme, MotionSettings, UiDirection } from "../ui/design-system.slint";
     export { MailLimits, MailLimitsUi } from "../ui/mail-limits.slint";
     export { Shortcut, Shortcuts } from "../ui/shortcuts.slint";
     export { TabsUi } from "../ui/components/tabs-ui.slint";
@@ -45,6 +45,7 @@ slint::slint! {
         callback selected(int);
         callback opened(int);
         callback checked(int, bool);
+        callback group-toggled(string);
         callback all-checked(bool);
         callback ranged(int, int, int);
         callback page-requested();
@@ -80,6 +81,7 @@ slint::slint! {
             select_email(id) => { root.selected(id); }
             open_email(id) => { root.opened(id); }
             set_email_checked(id, value) => { root.checked(id, value); }
+            toggle-mail-group(key) => { root.group-toggled(key); }
             set_all_emails_checked(value) => { root.all-checked(value); }
             check_email_range(anchor, target, previous) => { root.ranged(anchor, target, previous); }
             load_more => { root.page-requested(); }
@@ -333,19 +335,32 @@ fn keyboard_navigation_keeps_focus_scrolls_and_respects_text_inputs() {
     render(&window, 500, 400, "initial");
     ui.invoke_focus_list();
     assert_eq!(ui.get_cursor(), 1);
-    key(ui.window(), Key::Tab);
-    assert!(!ui.get_focused(), "Tab reaches the date-group control");
-    ui.window().dispatch_event(WindowEvent::KeyPressed {
-        text: Key::Shift.into(),
+    ui.on_group_toggled({
+        let entries = entries.clone();
+        move |key| {
+            assert_eq!(key, "today");
+            let mut group = entries.row_data(0).unwrap();
+            group.expanded = !group.expanded;
+            entries.set_row_data(0, group);
+        }
     });
-    key(ui.window(), Key::Tab);
-    ui.window().dispatch_event(WindowEvent::KeyReleased {
-        text: Key::Shift.into(),
-    });
-    assert!(
-        ui.get_focused(),
-        "Shift+Tab returns to the list keyboard target"
-    );
+    // The group follows the list in both tab orders. Only the physical
+    // keys for opening and closing the disclosure change sides.
+    for (rtl, close, open) in [
+        (true, Key::RightArrow, Key::LeftArrow),
+        (false, Key::LeftArrow, Key::RightArrow),
+    ] {
+        ui.global::<UiDirection>().set_rtl(rtl);
+        key(ui.window(), Key::Tab);
+        assert!(!ui.get_focused(), "Tab reaches the date group");
+        for (arrow, expanded) in [(open, true), (close, false), (close, false), (open, true)] {
+            key(ui.window(), arrow);
+            assert_eq!(entries.row_data(0).unwrap().expanded, expanded, "rtl={rtl}");
+        }
+        chord(ui.window(), Key::Shift, Key::Tab);
+        assert!(ui.get_focused(), "Shift+Tab returns to the list");
+        assert_eq!(ui.get_cursor(), 1);
+    }
     key(ui.window(), Key::DownArrow);
     assert_eq!(selected.get(), 2);
     assert!(ui.get_focused());
@@ -488,6 +503,23 @@ fn keyboard_navigation_keeps_focus_scrolls_and_respects_text_inputs() {
     workspace.on_closed(move || count.set(count.get() + 1));
     workspace.show().unwrap();
     render(&window, 1200, 600, "workspace");
+    // Both panes stay mounted across direction changes. Check their actual
+    // positions, since focus can still work when one pane covers the other.
+    let check_panes = |rtl| {
+        let window = workspace.window();
+        let divider = shown(
+            window,
+            AccessibleStringProperty::Label,
+            "Message list width",
+        );
+        let back = shown(window, AccessibleStringProperty::Id, "message-back-button");
+        let split = point_in(&divider, 0.5).x;
+        let reader = point_in(&back, 0.5).x;
+        assert!((0.0..1200.0).contains(&reader));
+        assert_eq!(reader < split, rtl);
+        assert_eq!(row_text(window, 1).x > split, rtl);
+    };
+    check_panes(false);
     assert!(
         !workspace.get_list_ring(),
         "opening the mail view focuses the list without an outline"
@@ -506,6 +538,22 @@ fn keyboard_navigation_keeps_focus_scrolls_and_respects_text_inputs() {
     assert!(workspace.get_list_ring(), "F6 shows where focus landed");
     key(workspace.window(), Key::DownArrow);
     assert_eq!(selected.get(), 2, "F6 restores message-list navigation");
+    // The list keeps its cursor when the panes exchange sides, including
+    // when the direction changes with keyboard focus in the reader.
+    key(workspace.window(), Key::Return);
+    workspace.global::<UiDirection>().set_rtl(true);
+    render(&window, 1200, 600, "workspace-rtl");
+    check_panes(true);
+    selected.set(-1);
+    key(workspace.window(), Key::UpArrow);
+    assert_eq!(selected.get(), -1);
+    key(workspace.window(), Key::F6);
+    assert!(workspace.get_list_ring());
+    key(workspace.window(), Key::UpArrow);
+    assert_eq!(selected.get(), 1);
+    key(workspace.window(), Key::DownArrow);
+    assert_eq!(selected.get(), 2);
+    workspace.global::<UiDirection>().set_rtl(false);
     workspace.set_layout_mode("minimal".into());
     render(&window, 1200, 600, "workspace-minimal");
     assert!(
@@ -1781,6 +1829,42 @@ fn ctrl_and_shift_clicks_check_messages_and_middle_click_opens_a_tab() {
     assert_eq!(opened.get(), 2);
     press(window, row_text(window, 4), PointerEventButton::Left);
     assert_eq!(opened.get(), 4);
+}
+
+#[test]
+fn allowed_bulk_actions_stay_next_to_more_in_both_directions() {
+    use AccessibleStringProperty::Id;
+    let software = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    slint::platform::set_platform(Box::new(Headless(software.clone()))).unwrap();
+    let ui = MailKeyboardHarness::new().unwrap();
+    ui.global::<MotionSettings>().set_enabled(false);
+    ui.window().set_size(slint::PhysicalSize::new(500, 600));
+    six_messages(&ui);
+    ui.set_checked_count(2);
+    ui.show().unwrap();
+    let window = ui.window();
+    let center = |id| point_in(&shown(window, Id, id), 0.5).x;
+    for rtl in [false, true] {
+        ui.global::<UiDirection>().set_rtl(rtl);
+        ui.global::<MailLimitsUi>()
+            .set_checked(MailLimits::default());
+        render(&software, 500, 600, "all bulk actions");
+        let more = center("bulk-more-button");
+        let adjacent = center("bulk-trash-button");
+        assert_eq!(more < adjacent, rtl);
+        assert_eq!(adjacent < center("bulk-spam-button"), rtl);
+
+        ui.global::<MailLimitsUi>().set_checked(MailLimits {
+            no_spam: true,
+            no_trash: true,
+            ..Default::default()
+        });
+        render(&software, 500, 600, "limited bulk actions");
+        assert!(find(window, Id, "bulk-trash-button").is_none());
+        assert!(find(window, Id, "bulk-spam-button").is_none());
+        assert_eq!(center("bulk-more-button"), more);
+        assert_eq!(center("bulk-archive-button"), adjacent);
+    }
 }
 
 /// The toolbar counts the selection, messages the list hasn't loaded yet

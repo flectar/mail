@@ -25,3 +25,23 @@ export { TabFace, TabTrackFace } from "@look/tab-face.slint";
 export { TabStripSurface } from "@look/tab-strip-surface.slint";
 export { TextLinkFace } from "@look/text-link-face.slint";
 export { Icons } from "@look/icons.slint";
+
+import { Icons } from "@look/icons.slint";
+import { UiDirection } from "design-system.slint";
+
+// Choose the drawing here so software rendering and native symbols agree.
+export global DirectionalIcons {
+    out property <image> back: UiDirection.rtl ? Icons.arrow-right : Icons.arrow-left;
+    out property <image> previous: UiDirection.rtl ? Icons.chevron-right : Icons.chevron-left;
+    out property <image> next: UiDirection.rtl ? Icons.chevron-left : Icons.chevron-right;
+    out property <image> disclosure: root.next;
+    out property <image> reply: UiDirection.rtl ? Icons.rtl-reply : Icons.reply;
+    out property <image> reply-all: UiDirection.rtl ? Icons.rtl-reply-all : Icons.reply-all;
+    out property <image> forward: UiDirection.rtl ? Icons.rtl-forward : Icons.forward;
+    out property <image> send: UiDirection.rtl ? Icons.rtl-paper-airplane : Icons.paper-airplane;
+    out property <image> send-filled: UiDirection.rtl ? Icons.rtl-paper-airplane-filled : Icons.paper-airplane-filled;
+    out property <image> undo: UiDirection.rtl ? Icons.redo : Icons.undo;
+    out property <image> redo: UiDirection.rtl ? Icons.undo : Icons.redo;
+    out property <image> sidebar-expand: UiDirection.rtl ? Icons.sidebar-expand-right : Icons.sidebar-expand;
+    out property <image> sidebar-collapse: UiDirection.rtl ? Icons.sidebar-collapse-right : Icons.sidebar-collapse;
+}

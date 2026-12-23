@@ -82,8 +82,8 @@ impl Speech {
             .to_owned()
     }
 
-    /// Slint's `translate_from_bundle_with_plural`: the catalog's forms by
-    /// its rule, else the source forms by English's.
+    /// Match Slint's bundled plurals. Use the catalog's rule for a translation
+    /// and the English rule for the source forms.
     fn plural(&self, index: usize, n: i32, first: Option<&str>) -> String {
         let english = usize::from(n != 1);
         let (forms, form) = match self.catalog.and_then(|catalog| catalog.plurals[index]) {
@@ -453,7 +453,7 @@ impl Parser<'_> {
 
 #[cfg(test)]
 mod tests {
-    use super::{CATALOGS, Rule, Speech, format};
+    use super::{CATALOGS, Catalog, MORE_SENDERS, PLURALS, Rule, Speech, format};
     use crate::{
         AppWindow, I18n,
         date_format::{DateFormats, HourCycle},
@@ -461,7 +461,7 @@ mod tests {
     use slint::ComponentHandle;
     use std::rc::Rc;
 
-    fn headless_app() -> AppWindow {
+    fn headless_platform() -> Box<dyn slint::platform::Platform> {
         use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
         struct Headless(Rc<MinimalSoftwareWindow>);
         impl slint::platform::Platform for Headless {
@@ -472,8 +472,7 @@ mod tests {
             }
         }
         let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
-        slint::platform::set_platform(Box::new(Headless(window))).unwrap();
-        AppWindow::new().unwrap()
+        Box::new(Headless(window))
     }
 
     /// Every bundled catalog, and the source phrases, say the same as the
@@ -481,7 +480,11 @@ mod tests {
     /// date a reminder can give.
     #[test]
     fn the_words_match_the_window_in_every_language() {
-        let app = headless_app();
+        slint::platform::set_platform(headless_platform()).unwrap();
+        let app = AppWindow::new().unwrap();
+        // The tray is compiled separately. It must follow the same language
+        // switches, including the plural forms of in-progress catalogs.
+        let tray = crate::tray_ui::FlectarTray::new().unwrap();
         let i18n = app.global::<I18n>();
         let languages =
             std::iter::once("en").chain(CATALOGS.iter().map(|catalog| catalog.language));
@@ -588,18 +591,114 @@ mod tests {
                         .as_str(),
                     "{language} {count}"
                 );
+                let messages = speech.unread_count(count);
+                let conversations = speech.unread_conversations(count);
                 assert_eq!(
-                    speech.unread_count(count),
+                    messages,
                     i18n.invoke_notification_unread_count(count).as_str(),
                     "{language} {count}"
                 );
                 assert_eq!(
-                    speech.unread_conversations(count),
+                    conversations,
                     i18n.invoke_notification_unread_conversations(count)
                         .as_str(),
                     "{language} {count}"
                 );
+                tray.set_unread(count);
+                for (grouped, label) in [(false, messages), (true, conversations)] {
+                    tray.set_conversations(grouped);
+                    assert_eq!(
+                        tray.get_unread_label().as_str(),
+                        if count == 0 { "" } else { label.as_str() },
+                        "{language} {count} grouped={grouped}"
+                    );
+                }
             }
+        }
+    }
+
+    // Keep the six forms distinguishable even before Weblate has translated
+    // the sender summary. Use its actual header as soon as the catalog lands.
+    #[test]
+    fn arabic_sender_counts_use_all_six_forms_in_slint_and_notifications() {
+        const FORMS: &[&str] = &[
+            "zero {n} {0}",
+            "one {n} {0}",
+            "two {n} {0}",
+            "few {n} {0}",
+            "many {n} {0}",
+            "other {n} {0}",
+        ];
+        static ARABIC: Catalog = Catalog {
+            language: "ar",
+            plural: "n==0 ? 0 : n==1 ? 1 : n==2 ? 2 : n%100>=3 && n%100<=10 ? 3 : n%100>=11 ? 4 : 5",
+            singles: &[],
+            dates: &[],
+            plurals: &[None, Some(FORMS), None, None],
+        };
+        let catalog = CATALOGS
+            .iter()
+            .find(|c| c.language == "ar")
+            .unwrap_or(&ARABIC);
+        let speech = Speech {
+            catalog: Some(&ARABIC),
+            rule: Rule::parse(catalog.plural),
+        };
+        let context = i_slint_core::SlintContext::new(headless_platform());
+        context.set_bundled_languages([("".into(), '.'), ("ar".into(), '٫')]);
+        context.select_bundled_translation("ar").unwrap();
+        let mut text = String::new();
+        let mut forms = Vec::new();
+        for form in PLURALS[MORE_SENDERS].iter().chain(FORMS) {
+            let start = text.len() as u32;
+            text.push_str(form);
+            forms.push(start..text.len() as u32);
+        }
+        let split = PLURALS[MORE_SENDERS].len() as u32;
+        let plurals = i_slint_core::translations::BundledPlurals {
+            text: &text,
+            forms: &forms,
+            ranges: &[0..split, split..forms.len() as u32],
+            count: 1,
+        };
+        let senders = "ليلى، Ada";
+        for (n, category) in [
+            (0, "zero"),
+            (1, "one"),
+            (2, "two"),
+            (3, "few"),
+            (10, "few"),
+            (11, "many"),
+            (99, "many"),
+            (100, "other"),
+            (101, "other"),
+            (102, "other"),
+            (103, "few"),
+            (110, "few"),
+            (111, "many"),
+        ] {
+            let expected = format!("{category} {n} {senders}");
+            assert_eq!(speech.more_senders(senders, n), expected);
+            let shown = context.translate_from_bundled_plurals(
+                &plurals,
+                0,
+                &[
+                    None,
+                    Some(|count| match count {
+                        0 => 0,
+                        1 => 1,
+                        2 => 2,
+                        _ => match count % 100 {
+                            3..=10 => 3,
+                            11..=99 => 4,
+                            _ => 5,
+                        },
+                    }),
+                ],
+                &[senders],
+                n,
+            );
+            assert_eq!(shown.as_str(), expected);
         }
     }
 

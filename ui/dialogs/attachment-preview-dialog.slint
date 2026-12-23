@@ -2,7 +2,8 @@ import { HorizontalBox, StyleMetrics, VerticalBox } from "std-widgets.slint";
 import { MailAttachments } from "../models.slint";
 import { DocumentPreview, TextPreview } from "../components/document-preview.slint";
 import { ToolbarIconButton } from "../components/controls.slint";
-import { AppTheme, LayoutMetrics } from "../design-system.slint";
+import { FileName } from "../components/file-name.slint";
+import { AppTheme, LayoutMetrics, UiDirection } from "../design-system.slint";
 import { TypeScale } from "../typography.slint";
 import { WindowChrome, WindowControlsClearance } from "../window-chrome.slint";
 import { Icons } from "../look.slint";
@@ -36,9 +37,16 @@ export component AttachmentPreviewDialog inherits Rectangle {
                     header-row := HorizontalBox {
                         padding-left: max(StyleMetrics.layout-padding, header-clearance.leading);
                         padding-right: max(StyleMetrics.layout-padding, header-clearance.trailing);
-                        Text { text: MailAttachments.name; color: AppTheme.heading; font-size: TypeScale.title; overflow: elide; horizontal-stretch: 1; }
-                        ToolbarIconButton { compact: root.compact; icon: Icons.download; icon-color: AppTheme.secondary; tooltip-text: @tr("Download"); interactive: !MailAttachments.busy; clicked => { MailAttachments.command("download-current", ""); } }
-                        ToolbarIconButton { compact: root.compact; icon: Icons.x; icon-color: AppTheme.secondary; tooltip-text: @tr("Close"); clicked => { MailAttachments.command("close", ""); } }
+                        FileName {
+                            horizontal-stretch: 1;
+                            min-width: 0px;
+                            stem: MailAttachments.stem;
+                            extension: MailAttachments.extension;
+                            color: AppTheme.heading;
+                            font-size: TypeScale.title;
+                        }
+                        ToolbarIconButton { layout-order: UiDirection.order(1); compact: root.compact; icon: Icons.download; icon-color: AppTheme.secondary; tooltip-text: @tr("Download"); interactive: !MailAttachments.busy; clicked => { MailAttachments.command("download-current", ""); } }
+                        ToolbarIconButton { layout-order: UiDirection.order(2); compact: root.compact; icon: Icons.x; icon-color: AppTheme.secondary; tooltip-text: @tr("Close"); clicked => { MailAttachments.command("close", ""); } }
                     }
                 }
                 if MailAttachments.is-image : DocumentPreview {
@@ -48,7 +56,7 @@ export component AttachmentPreviewDialog inherits Rectangle {
                     render-page(page, zoom) => { MailAttachments.command("page", "" + page); }
                 }
                 if !MailAttachments.is-image : TextPreview { compact: root.compact; text: MailAttachments.text; }
-                Text { text: MailAttachments.busy ? @tr("Loading preview…") : MailAttachments.status; wrap: word-wrap; color: AppTheme.secondary; }
+                Text { horizontal-alignment: UiDirection.start-alignment; text: MailAttachments.busy ? @tr("Loading preview…") : MailAttachments.status; wrap: word-wrap; color: AppTheme.secondary; }
             }
         }
     }

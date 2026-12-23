@@ -1,5 +1,5 @@
 import { TypeScale } from "../typography.slint";
-import { AppTheme, LayoutMetrics } from "../design-system.slint";
+import { AppTheme, LayoutMetrics, UiDirection } from "../design-system.slint";
 
 // The hover help bubble shared by the application's controls: a box with a
 // caret pointing at what it describes, dark on a light theme and light on a
@@ -7,17 +7,16 @@ import { AppTheme, LayoutMetrics } from "../design-system.slint";
 // on `caret-side`.
 export component TooltipBubble inherits Rectangle {
     in property <string> text;
-    // "top" for a bubble below its control, "bottom" for one above, "left"
-    // for one to the right.
+    // The edge facing the control, "top", "bottom", "left" or "right".
     in property <string> caret-side: "top";
     // Where the caret points along its side, in the bubble's coordinates. It
     // stays clear of the rounded corners.
-    in property <length> caret-at: self.caret-side == "left" ? self.bubble-height / 2 : self.width / 2;
+    in property <length> caret-at: self.sideways ? self.bubble-height / 2 : self.width / 2;
     in property <length> font-size: TypeScale.secondary;
     in property <length> bubble-height: 28px;
     in property <length> max-text-width: 480px;
 
-    private property <bool> sideways: self.caret-side == "left";
+    private property <bool> sideways: self.caret-side == "left" || self.caret-side == "right";
     private property <length> caret: 6px;
     private property <color> bubble-color: AppTheme.dark ? #e8e8e8 : #292929;
     private property <length> box-width: min(label.preferred-width, self.max-text-width) + 20px;
@@ -27,21 +26,23 @@ export component TooltipBubble inherits Rectangle {
     accessible-role: none;
 
     Path {
-        x: root.sideways ? 0px : max(8px, min(root.width - 20px, root.caret-at - 6px));
+        x: root.caret-side == "right" ? root.box-width
+            : root.sideways ? 0px : max(8px, min(root.width - 20px, root.caret-at - 6px));
         y: root.sideways ? (root.bubble-height - 12px) / 2
             : root.caret-side == "bottom" ? root.bubble-height : 0px;
         width: root.sideways ? root.caret : 12px;
         height: root.sideways ? 12px : root.caret;
         viewbox-width: root.sideways ? 6 : 12;
         viewbox-height: root.sideways ? 12 : 6;
-        commands: root.sideways ? "M 6 0 L 0 6 L 6 12 Z"
+        commands: root.caret-side == "right" ? "M 0 0 L 6 6 L 0 12 Z"
+            : root.caret-side == "left" ? "M 6 0 L 0 6 L 6 12 Z"
             : root.caret-side == "bottom" ? "M 0 0 L 6 6 L 12 0 Z" : "M 0 6 L 6 0 L 12 6 Z";
         fill: root.bubble-color;
         accessible-role: none;
     }
 
     Rectangle {
-        x: root.sideways ? root.caret : 0px;
+        x: root.caret-side == "left" ? root.caret : 0px;
         y: root.caret-side == "top" ? root.caret : 0px;
         width: root.box-width;
         height: root.bubble-height;
@@ -87,7 +88,7 @@ export global ActionTooltip {
     // Above the control instead of below it.
     out property <bool> above;
     // Along the control's leading edge instead of centred on it.
-    out property <bool> align-left;
+    out property <bool> align-start;
     // Counts reports, so the layer can tell that the control is still there.
     out property <int> reports;
     out property <int> checked-reports;
@@ -101,22 +102,22 @@ export global ActionTooltip {
         return self.last-id;
     }
 
-    public function show(owner: int, text: string, x: length, y: length, width: length, height: length, above: bool, align-left: bool) {
+    public function show(owner: int, text: string, x: length, y: length, width: length, height: length, above: bool, align-start: bool) {
         self.owner = owner;
         self.anchor-x = x;
         self.anchor-y = y;
         self.anchor-width = width;
         self.anchor-height = height;
         self.above = above;
-        self.align-left = align-left;
+        self.align-start = align-start;
         self.text = text;
         self.reports += 1;
     }
 
     // Like `show`, but leaves another control's help alone.
-    public function keep(owner: int, text: string, x: length, y: length, width: length, height: length, above: bool, align-left: bool) {
+    public function keep(owner: int, text: string, x: length, y: length, width: length, height: length, above: bool, align-start: bool) {
         if self.owner == owner {
-            self.show(owner, text, x, y, width, height, above, align-left);
+            self.show(owner, text, x, y, width, height, above, align-start);
         }
     }
 
@@ -152,7 +153,7 @@ export component ActionTooltipSource inherits Rectangle {
     in property <bool> shown;
     in property <string> text;
     in property <bool> above;
-    in property <bool> align-left;
+    in property <bool> align-start;
     // The control draws the bubble itself, as inside a popup: nothing is
     // reported to the window, but `active` still follows `hide()`.
     in property <bool> local;
@@ -189,7 +190,7 @@ export component ActionTooltipSource inherits Rectangle {
             root.reported-x = root.absolute-position.x;
             root.reported-y = root.absolute-position.y;
             ActionTooltip.show(root.id, root.text, root.reported-x, root.reported-y,
-                root.width, root.height, root.above, root.align-left);
+                root.width, root.height, root.above, root.align-start);
         } else {
             ActionTooltip.hide(root.id);
         }
@@ -224,7 +225,7 @@ export component ActionTooltipSource inherits Rectangle {
             if root.absolute-position.x == root.reported-x && root.absolute-position.y == root.reported-y {
                 root.settled = true;
                 ActionTooltip.keep(root.id, root.text, root.reported-x, root.reported-y,
-                    root.width, root.height, root.above, root.align-left);
+                    root.width, root.height, root.above, root.align-start);
             } else if root.follows-focus && !root.settled {
                 root.refresh();
             } else {
@@ -252,11 +253,12 @@ export component ActionTooltipLayer inherits Rectangle {
 
     if ActionTooltip.text != "" : TooltipBubble {
         text: ActionTooltip.text;
+        max-text-width: clamp(root.width - 36px, 0px, 480px);
         caret-side: ActionTooltip.above ? "bottom" : "top";
-        // Centred on the control, or along its left edge, and kept inside the
+        // Centred on the control, or along its leading edge, and kept inside the
         // window. The caret keeps pointing at the control's centre.
-        private property <length> preferred-x: ActionTooltip.align-left
-            ? ActionTooltip.anchor-x
+        private property <length> preferred-x: ActionTooltip.align-start
+            ? ActionTooltip.anchor-x + UiDirection.start-x(ActionTooltip.anchor-width, self.width, 0px)
             : ActionTooltip.anchor-x + (ActionTooltip.anchor-width - self.width) / 2;
         x: max(8px, min(self.preferred-x, root.width - self.width - 8px));
         y: ActionTooltip.above

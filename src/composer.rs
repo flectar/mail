@@ -868,6 +868,8 @@ fn copy_composer(from: &ComposerUi<'_>, to: &ComposerUi<'_>) {
     to.set_active_size(from.get_active_size());
     to.set_active_family(from.get_active_family());
     to.set_active_align(from.get_active_align());
+    to.set_active_direction(from.get_active_direction());
+    to.set_auto_align_right(from.get_auto_align_right());
     to.set_active_list(from.get_active_list());
     to.set_active_indent(from.get_active_indent());
     to.set_active_heading(from.get_active_heading());
@@ -1350,12 +1352,13 @@ impl Composers {
         let host = session.host()?;
         let ui = host.ui();
         ui.set_account_id(account_id);
-        let display_name = account_name.unwrap_or_else(|| source.account_email.clone());
-        ui.set_from_label(if display_name == source.account_email {
-            source.account_email.clone().into()
-        } else {
-            format!("{display_name}  <{}>", source.account_email).into()
-        });
+        ui.set_from_label(
+            flectar_mail_core::display::mailbox(
+                account_name.as_deref().unwrap_or_default(),
+                &source.account_email,
+            )
+            .into(),
+        );
         ui.set_to(prepared.to.into());
         ui.set_cc(prepared.cc.into());
         ui.set_bcc("".into());
@@ -1604,17 +1607,10 @@ impl Composers {
             .iter()
             .find(|account| account.id == draft.account_id)
             .map(|account| {
-                let name = account
-                    .display_name
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|name| !name.is_empty());
-                match name {
-                    Some(name) if name != account.email => {
-                        format!("{name}  <{}>", account.email)
-                    }
-                    _ => account.email.clone(),
-                }
+                flectar_mail_core::display::mailbox(
+                    account.display_name.as_deref().unwrap_or_default(),
+                    &account.email,
+                )
             })
             .unwrap_or_else(|| translated(app, &UiMessage::plain("Connected account")).to_string());
         let draft_sender_email = draft
@@ -2643,7 +2639,7 @@ impl ComposeSession {
         let weak = self.reference();
         ui.on_editor_key_event(move |key, control, shift, alt, meta| {
             weak.upgrade()
-                .is_some_and(|session| session.navigate(&key, control, shift, alt, meta))
+                .is_some_and(|session| session.editor_key(&key, control, shift, alt, meta))
         });
         let weak = self.reference();
         ui.on_editor_layout_changed(move || {
@@ -3686,10 +3682,19 @@ impl ComposeSession {
         });
     }
 
-    fn navigate(&self, key: &str, control: bool, shift: bool, alt: bool, meta: bool) -> bool {
+    fn editor_key(&self, key: &str, control: bool, shift: bool, alt: bool, meta: bool) -> bool {
         let Some(host) = self.host() else {
             return false;
         };
+        if !host.ui().get_editor_preedit_text().is_empty() {
+            return false;
+        }
+        if let Some(backward) =
+            crate::compose_editor::grapheme_delete_key(key, control, shift, alt, meta)
+        {
+            self.edit(|document| document.delete_grapheme(backward));
+            return true;
+        }
         self.select_from_surface(&host, |editor, document, width, scale, style, preedit| {
             editor.handle_navigation(
                 document,
@@ -4311,10 +4316,18 @@ impl ComposeSession {
             // Blank lines at the end give way to the one above the quote, in
             // both parts, so a reopened draft finds where the quote starts.
             // Photos go out shrunk when the message's photos do.
+            let purpose = if send {
+                crate::rich_compose::HtmlPurpose::Outgoing
+            } else {
+                crate::rich_compose::HtmlPurpose::Editable
+            };
             let html = document
-                .body_html_with(self.quote.borrow().is_some(), html_block, |image| {
-                    self.photos.shrunk(image)
-                })
+                .body_html_with(
+                    purpose,
+                    self.quote.borrow().is_some(),
+                    html_block,
+                    |image| self.photos.shrunk(image),
+                )
                 .or_else(|| html_block.map(|(_, html)| html.to_owned()));
             // Mail read as plain text has each link's address and each image's name in
             // its place. So does a draft's, as servers, other mail apps and saved files
@@ -5577,6 +5590,146 @@ mod tests {
         assert_eq!(document.body_html(), written.body_html());
     }
 
+    #[test]
+    fn paragraph_controls_preserve_selection_across_windows_and_respect_plain_text_and_ime() {
+        let setup = setup();
+        setup.app.invoke_open_compose("ana@example.test".into());
+        let session = setup.composers.in_app().unwrap();
+        let main = setup.app.global::<ComposerUi>();
+        let text = "Ada 👩🏽‍💻\nمَوعد";
+        let end = text.find('\n').unwrap() as i32;
+        main.invoke_edit_body(text.into(), end, 0, "".into());
+        main.invoke_format("direction:rtl".into(), text.into(), end, 0);
+        assert_eq!(main.get_active_direction(), "rtl");
+        assert_eq!(main.get_active_align(), "auto");
+        assert!(main.get_auto_align_right());
+        main.invoke_format("align:left".into(), text.into(), end, 0);
+        main.invoke_pop_out();
+        let window = session.host().unwrap();
+        let ui = window.ui();
+        assert_eq!(ui.get_active_direction(), "rtl");
+        assert_eq!(ui.get_active_align(), "left");
+        assert_eq!((ui.get_selection_start(), ui.get_selection_end()), (end, 0));
+        ui.invoke_update_selection(text.into(), end + 1, end + 1);
+        assert_eq!(ui.get_active_direction(), "auto");
+        assert!(ui.get_auto_align_right());
+        ui.invoke_update_selection(text.into(), end, end);
+        let backspace = || {
+            ui.invoke_editor_key_event(
+                slint::platform::Key::Backspace.into(),
+                false,
+                false,
+                false,
+                false,
+            )
+        };
+        ui.set_editor_preedit_text("ش".into());
+        assert!(!backspace());
+        assert_eq!(ui.get_body(), text);
+        ui.set_editor_preedit_text("".into());
+        assert!(backspace());
+        assert_eq!(ui.get_body(), "Ada \nمَوعد");
+        assert_eq!((ui.get_selection_start(), ui.get_selection_end()), (4, 4));
+        ui.invoke_history("undo".into());
+        assert_eq!(ui.get_body(), text);
+        assert_eq!(ui.get_active_direction(), "rtl");
+        ui.invoke_plain_text_chosen(true);
+        ui.invoke_format("direction:ltr".into(), text.into(), end, end);
+        assert_eq!(ui.get_active_direction(), "auto");
+        assert_eq!(ui.get_active_align(), "auto");
+        assert_eq!(session.saved_parts(text, true), (text.to_owned(), None));
+        ui.invoke_history("undo".into());
+        assert!(!ui.get_plain_text());
+        assert_eq!(ui.get_active_direction(), "rtl");
+        assert_eq!(ui.get_active_align(), "left");
+    }
+
+    #[test]
+    fn saved_parts_keep_auto_in_drafts_resolve_it_for_mime_and_leave_plain_mail_plain() {
+        use crate::rich_compose::ParagraphDirection;
+        use flectar_mail_core::mime::{OutgoingMessage, build_message, parse_message};
+
+        let setup = setup();
+        setup.app.invoke_open_compose("ana@example.test".into());
+        let session = setup.composers.in_app().unwrap();
+        let text = "می\u{200c}روم\nשלום 👩\u{200d}💻\nAda موعد";
+        let second = text.find("שלום").unwrap() as i32;
+        let third = text.find("Ada").unwrap() as i32;
+        session.edit(|document| {
+            document.load(text, 0, 0);
+            document.format("direction:ltr", text, second, second);
+            document.format("direction:rtl", text, third, third)
+        });
+        let (draft, html) = session.saved_parts(text, false);
+        assert_eq!(draft, text);
+        let html = html.unwrap();
+        assert!(html.contains(r#"<div dir="auto">"#));
+        let mut reopened = RichComposeDocument::default();
+        reopened.load_html(&html, &draft).unwrap();
+        assert_eq!(
+            reopened.paragraph_style(0).direction,
+            ParagraphDirection::Auto
+        );
+        assert_eq!(
+            reopened.paragraph_style(second as usize).direction,
+            ParagraphDirection::Ltr
+        );
+        assert_eq!(
+            reopened.paragraph_style(third as usize).direction,
+            ParagraphDirection::Rtl
+        );
+
+        let (plain, rich) = session.saved_parts(text, true);
+        assert_eq!(plain, text);
+        let rich = rich.unwrap();
+        assert_eq!(rich, html.replace(r#"dir="auto""#, r#"dir="rtl""#));
+        let address = |email: &str| Address {
+            name: None,
+            email: email.to_owned(),
+        };
+        let (_, raw) = build_message(&OutgoingMessage {
+            from: address("me@example.test"),
+            reply_to: None,
+            to: &[address("ana@example.test")],
+            cc: &[],
+            bcc: &[],
+            subject: "Paragraph direction",
+            body_text: &plain,
+            body_html: Some(&rich),
+            in_reply_to: None,
+            references: &[],
+            message_id: None,
+            message_id_domain: "example.test",
+            attachments: vec![],
+            receipt_to: &[],
+            importance: Default::default(),
+        })
+        .unwrap();
+        let decoded = parse_message(&raw).unwrap();
+        assert_eq!(
+            decoded
+                .text
+                .unwrap()
+                .replace("\r\n", "\n")
+                .trim_end_matches('\n'),
+            text
+        );
+        assert!(decoded.html.unwrap().contains(&rich));
+
+        session.set_plain_text(true);
+        for send in [false, true] {
+            let (body, html) = session.saved_parts(text, send);
+            assert_eq!(body, text);
+            assert!(html.is_none());
+            let mut plain = RichComposeDocument::default();
+            plain.load(&body, 0, 0);
+            assert_eq!(
+                plain.paragraph_style(third as usize).direction,
+                ParagraphDirection::Auto
+            );
+        }
+    }
+
     /// A draft's plain text reads as mail does, as servers, other mail apps and saved files
     /// show it: no placeholder where a picture is, each link's address written out and quote
     /// blocks as plain-text quotes. The draft still reopens as it was written.
@@ -5740,6 +5893,43 @@ mod tests {
         assert_eq!(names, ["plan.pdf"]);
         reopened.plain_text.set(true);
         assert_eq!(reopened.saved_parts(&written, false), (sent_text, None));
+    }
+
+    #[test]
+    fn a_detached_draft_keeps_its_text_and_selection_across_interface_direction_changes() {
+        let setup = setup();
+        let app = &setup.app;
+        theme::follow_appearance(app);
+        register_settings_preference_callbacks(
+            app,
+            &setup.composers.state,
+            &setup.composers.runtime,
+        );
+        app.global::<UiDirection>().set_rtl(true);
+        slint::platform::update_timers_and_animations();
+        let session = setup.composers.open_new_window(app).unwrap();
+        let Some(HostRef::Window(window)) = session.host() else {
+            panic!("expected a detached composer");
+        };
+        assert!(window.global::<UiDirection>().get_rtl());
+        let ui = window.global::<ComposerUi>();
+        let text = "Ada موعد";
+        let end = text.len() as i32;
+        ui.invoke_edit_body(text.into(), end, 0, "".into());
+        ui.invoke_format("direction:rtl".into(), text.into(), end, 0);
+
+        app.invoke_save_language("it".into());
+        slint::platform::update_timers_and_animations();
+        assert!(!window.global::<UiDirection>().get_rtl());
+        app.global::<UiDirection>().set_rtl(true);
+        slint::platform::update_timers_and_animations();
+        assert!(window.global::<UiDirection>().get_rtl());
+        app.invoke_save_language("en".into());
+        slint::platform::update_timers_and_animations();
+        assert!(!window.global::<UiDirection>().get_rtl());
+        assert_eq!(ui.get_body(), text);
+        assert_eq!((ui.get_selection_start(), ui.get_selection_end()), (end, 0));
+        assert_eq!(ui.get_active_direction(), "rtl");
     }
 
     #[test]
@@ -6291,11 +6481,16 @@ mod tests {
         });
 
         // What the message knows goes in, and what it doesn't stays for the writer.
+        session.edit(|document| document.format("direction:rtl", "", 0, 0));
         assert!(session.use_template(7));
         assert_eq!(ui.get_subject(), "Thanks, Ana");
         assert_eq!(
             session.document.borrow().text(),
             "Hi Ana, about {{company}}. me@example.test"
+        );
+        assert_eq!(
+            session.document.borrow().paragraph_style(0).direction,
+            crate::rich_compose::ParagraphDirection::Rtl
         );
         let notice = ui.get_message();
         assert_eq!(notice.key, "Fill in {} before sending.");
@@ -6648,8 +6843,8 @@ mod tests {
         let original = || {
             ComposeQuote::reply(
                 "Maya wrote:",
-                "First line",
-                Some("<p>First <b>line</b></p><p>Second</p>"),
+                "مرحبا\nFirst line",
+                Some("<body dir=rtl><p>مرحبا</p><p dir=ltr>First <b>line</b></p></body>"),
             )
         };
 
@@ -6680,15 +6875,27 @@ mod tests {
                 .document
                 .borrow()
                 .text()
-                .ends_with("Maya wrote:\n│ First line")
+                .ends_with("Maya wrote:\n│ مرحبا\n│ First line")
         };
         assert!(edited());
+        let body = session.document.borrow().text().to_owned();
+        let (text, html) = session.saved_parts(&body, false);
+        let html = html.unwrap();
+        assert!(text.ends_with("Maya wrote:\n> مرحبا\n> First line"));
+        assert!(html.contains(
+            r#"<blockquote><div dir="auto">مرحبا</div><div>First line</div></blockquote>"#
+        ));
+        let mut reopened = crate::rich_compose::RichComposeDocument::default();
+        reopened.load_html(&html, &text).unwrap();
+        assert_eq!(reopened.text(), body);
+        assert_eq!(reopened.body_html().as_deref(), Some(html.as_str()));
 
         // Undoing that puts the drawn original back as it was, and redoing
         // moves it into the text again.
         session.history("undo");
         assert!(!edited());
         assert_eq!(ui.get_quote(), "reply");
+        assert_eq!(session.quote.borrow().as_ref(), Some(&original()));
         assert!(ui.get_quote_expanded());
         assert!(ui.get_quote_tiles().row_count() > 0);
         session.history("redo");

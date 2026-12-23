@@ -1,3 +1,4 @@
+import { UiDirection } from "../../design-system.slint";
 import { TypeScale } from "../../typography.slint";
 import { M3 } from "m3.slint";
 
@@ -24,7 +25,7 @@ export component RadioButtonFace {
     out property <length> natural-height: 40px;
 
     Rectangle {
-        x: -10px;
+        x: UiDirection.start-x(parent.width, self.width, -10px);
         y: (parent.height - self.height) / 2;
         width: 40px;
         height: 40px;
@@ -33,7 +34,7 @@ export component RadioButtonFace {
     }
 
     Rectangle {
-        x: 0px;
+        x: UiDirection.start-x(parent.width, self.width, 0px);
         y: (parent.height - self.height) / 2;
         // IconSize.
         width: 20px;
@@ -56,12 +57,13 @@ export component RadioButtonFace {
     }
 
     label := Text {
-        x: 32px;
+        x: UiDirection.start-x(parent.width, self.width, 32px);
         width: parent.width - 32px;
         height: parent.height;
         text: root.text;
         color: M3.on-surface;
         font-size: TypeScale.body;
+        horizontal-alignment: UiDirection.start-alignment;
         vertical-alignment: center;
     }
 }

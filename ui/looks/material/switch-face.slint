@@ -1,4 +1,4 @@
-import { MotionSettings } from "../../design-system.slint";
+import { MotionSettings, UiDirection } from "../../design-system.slint";
 import { M3 } from "m3.slint";
 
 // What a Switch looks like in the Material look (docs/design-system.md,
@@ -44,7 +44,7 @@ export component SwitchFace inherits Rectangle {
         // centered 16 px from the track's end.
         width: root.enabled && root.pressed ? 28px : root.checked ? 24px : 16px;
         height: self.width;
-        x: (root.checked ? parent.width - 16px : 16px) - self.width / 2;
+        x: (root.checked != UiDirection.rtl ? parent.width - 16px : 16px) - self.width / 2;
         y: (parent.height - self.height) / 2;
         border-radius: self.height / 2;
         // SelectedHandleColor and UnselectedHandleColor, at rest and under

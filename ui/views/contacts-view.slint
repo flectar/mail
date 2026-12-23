@@ -8,7 +8,7 @@ import { FloatingActionButton, LineEdit, TextEdit, ToolbarIconButton } from "../
 import { SidebarGroupLabel, SidebarItem, SidebarSectionHeader } from "../components/sidebar-controls.slint";
 import { SidebarStyle } from "../components/sidebar-row.slint";
 import { TypeScale } from "../typography.slint";
-import { AppTheme, LayoutMetrics, MailIconPalette, RailMetrics, SettingsIconPalette, SidebarMetrics, TabStripMetrics } from "../design-system.slint";
+import { AppTheme, LayoutMetrics, MailIconPalette, RailMetrics, SettingsIconPalette, SidebarMetrics, TabStripMetrics, UiDirection } from "../design-system.slint";
 import { ContactImport } from "../contact-import.slint";
 import { CompanyDirectory } from "../company-directory.slint";
 import { ScrollFade } from "../components/scroll-fade.slint";
@@ -18,9 +18,10 @@ import { WindowChrome, WindowControlsClearance } from "../window-chrome.slint";
 import { PopupMenu } from "../components/popup-menu.slint";
 import { HideOnScroll, ListScrollbar, SlidingBars } from "../components/hide-on-scroll.slint";
 import { PullRefresh, PullToRefresh } from "../components/pull-to-refresh.slint";
-import { Icons } from "../look.slint";
+import { DirectionalIcons, Icons } from "../look.slint";
 
 component FieldLabel inherits Text {
+    horizontal-alignment: UiDirection.start-alignment;
     in property <string> label;
     text: root.label;
     height: max(18px, self.preferred-height);
@@ -214,6 +215,7 @@ export component ContactsView inherits Rectangle {
         spacing: 0px;
 
         workspace-sidebar := CollapsibleWorkspaceSidebar {
+            on-right: UiDirection.rtl;
             visible: !root.compact;
             collapsed: root.compact || root.sidebar-collapsed;
             surface-color: root.sidebar-bg;
@@ -252,7 +254,7 @@ export component ContactsView inherits Rectangle {
                         // The rows start at the sidebar's inset, whatever the
                         // button's, and reach into its margin, where the scroll
                         // bar goes.
-                        x: LayoutMetrics.sidebar-inset - SidebarMetrics.action-inset;
+                        x: UiDirection.start-x(parent.width, self.width, LayoutMetrics.sidebar-inset - SidebarMetrics.action-inset);
                         width: parent.width + (2 * SidebarMetrics.action-inset - LayoutMetrics.sidebar-inset);
                         content-width: self.visible-width;
                         horizontal-scrollbar-policy: always-off;
@@ -284,7 +286,7 @@ export component ContactsView inherits Rectangle {
                                 y: 0px;
                                 width: parent.width;
                                 label: entry.account.name;
-                                detail: entry.account.email;
+                                detail: UiDirection.address-label(entry.account.email);
                                 avatar: entry.account.initials;
                                 avatar-image: entry.account.avatar;
                                 has-avatar-image: entry.account.has-avatar;
@@ -349,6 +351,7 @@ export component ContactsView inherits Rectangle {
         }
 
         list-column := Rectangle {
+            layout-order: UiDirection.order(1);
             visible: root.list-visible;
             min-width: root.single-surface ? 0px : root.effective-list-pane-width;
             preferred-width: root.single-surface ? 0px : root.effective-list-pane-width;
@@ -377,8 +380,8 @@ export component ContactsView inherits Rectangle {
                         width: parent.width - 2 * self.x;
                         show-leading: !root.compact;
                         leading-icon: root.sidebar-collapsed
-                            ? Icons.sidebar-expand
-                            : Icons.sidebar-collapse;
+                            ? DirectionalIcons.sidebar-expand
+                            : DirectionalIcons.sidebar-collapse;
                         leading-tooltip: root.sidebar-collapsed ? @tr("Show contact groups") : @tr("Hide contact groups");
                         leading-accessible-id: "contacts-sidebar-button";
                         text <=> root.query;
@@ -450,6 +453,7 @@ export component ContactsView inherits Rectangle {
                     padding-top: 2px;
                     padding-bottom: 8px;
                     Text {
+                        horizontal-alignment: UiDirection.start-alignment;
                         text: @tr("Suggested people stay local and separate until you save them as contacts.");
                         color: root.secondary-text;
                         font-size: TypeScale.caption;
@@ -512,7 +516,7 @@ export component ContactsView inherits Rectangle {
                                     : TabStripMetrics.layered ? transparent : root.surface;
 
                                 Avatar {
-                                    x: 14px;
+                                    x: UiDirection.start-x(parent.width, self.width, 14px);
                                     y: 14px;
                                     size: 38px;
                                     fallback: contact.initials;
@@ -525,16 +529,17 @@ export component ContactsView inherits Rectangle {
                                 }
 
                                 contact-lines := Rectangle {
-                                    x: 64px;
+                                    x: UiDirection.start-x(parent.width, self.width, 64px);
                                     y: 9px;
                                     width: max(0px, parent.width - 78px);
                                     height: contact-detail.y + contact-detail.height + 3px;
                                     contact-name := Text {
-                                        x: 0px;
+                                        horizontal-alignment: UiDirection.start-alignment;
+                                        x: UiDirection.start-x(parent.width, self.width, 0px);
                                         y: 0px;
-                                        width: max(0px, parent.width - 28px);
+                                        width: max(0px, parent.width - (contact.favorite ? 28px : 0px));
                                         height: max(22px, self.preferred-height);
-                                        text: contact.name == "" ? contact.email : contact.name;
+                                        text: contact.name == "" ? UiDirection.address-label(contact.email) : contact.name;
                                         color: root.heading;
                                         font-size: TypeScale.body-large;
                                         font-weight: contact.selected ? 700 : 500;
@@ -543,7 +548,7 @@ export component ContactsView inherits Rectangle {
                                     }
                                     Image {
                                         visible: contact.favorite;
-                                        x: parent.width - 18px;
+                                        x: UiDirection.end-x(parent.width, self.width, 3px);
                                         y: 3px;
                                         width: 15px;
                                         height: 15px;
@@ -553,17 +558,19 @@ export component ContactsView inherits Rectangle {
                                         accessible-role: none;
                                     }
                                     contact-email := Text {
+                                        horizontal-alignment: UiDirection.start-alignment;
                                         x: 0px;
                                         y: contact-name.y + contact-name.height;
                                         width: parent.width;
                                         height: max(20px, self.preferred-height);
-                                        text: contact.email != "" ? contact.email : contact.source != "" ? contact.source : @tr("Local contacts");
+                                        text: contact.email != "" ? UiDirection.address-label(contact.email) : contact.source != "" ? contact.source : @tr("Local contacts");
                                         color: root.body-text;
                                         font-size: TypeScale.secondary;
                                         overflow: elide;
                                         vertical-alignment: center;
                                     }
                                     contact-detail := Text {
+                                        horizontal-alignment: UiDirection.start-alignment;
                                         x: 0px;
                                         y: contact-email.y + contact-email.height + 1px;
                                         width: parent.width;
@@ -577,10 +584,12 @@ export component ContactsView inherits Rectangle {
                                     }
                                 }
 
-                                TouchArea {
+                                contact-hit := TouchArea {
                                     accessible-role: button;
-                                    accessible-label: @tr("Open {}", contact.name == "" ? contact.email : contact.name);
+                                    // {} is a contact name or email address read by a screen reader.
+                                    accessible-label: @tr("Open {}", contact.name == "" ? UiDirection.inline-address(contact.email) : UiDirection.inline-value(contact.name));
                                     accessible-id: "contact-row-" + contact.id;
+                                    accessible-action-default => { contact-hit.clicked(); }
                                     clicked => {
                                         root.detail-page-visible = true;
                                         root.select-contact(contact.id);
@@ -595,7 +604,7 @@ export component ContactsView inherits Rectangle {
                     // show.
                     ListScrollbar {
                         visible: root.bars-overlay;
-                        x: contact-list.x + contact-list.width - self.width;
+                        x: contact-list.x + UiDirection.end-x(contact-list.width, self.width, 0px);
                         y: contact-list.y + root.list-top-cover;
                         height: max(0px, contact-list.visible-height - root.list-top-cover - root.navigation-cover);
                         list-content-height: contact-list.content-height;
@@ -660,7 +669,7 @@ export component ContactsView inherits Rectangle {
                         // Mirrors the sidebar's New contact action when the
                         // contact groups are collapsed or unavailable.
                         visible: root.compact || root.sidebar-collapsed;
-                        x: parent.width - self.width - 16px;
+                        x: UiDirection.end-x(parent.width, self.width, 16px);
                         // Above the navigation, riding along as it slides, or
                         // at the end of one that floats.
                         y: RailMetrics.compact-bar-floats ? parent.height - self.height - 16px
@@ -679,6 +688,8 @@ export component ContactsView inherits Rectangle {
         }
 
         if !root.single-surface && root.list-visible && root.detail-visible : WorkspacePaneResizeHandle {
+            layout-order: UiDirection.order(2);
+            leading-on-right: UiDirection.rtl;
             leading-width: root.effective-list-pane-width;
             maximum-leading-width: root.list-pane-maximum-width;
             divider-color: root.border;
@@ -692,6 +703,7 @@ export component ContactsView inherits Rectangle {
         }
 
         Rectangle {
+            layout-order: UiDirection.order(3);
             visible: root.detail-visible;
             min-width: 0px;
             preferred-width: 0px;
@@ -710,8 +722,9 @@ export component ContactsView inherits Rectangle {
                 padding: 0px;
                 spacing: 0px;
 
-                    Rectangle {
-                    height: root.compact ? LayoutMetrics.compact-header-height : LayoutMetrics.desktop-mail-toolbar-height;
+                Rectangle {
+                    height: max(root.compact ? LayoutMetrics.compact-header-height : LayoutMetrics.desktop-mail-toolbar-height,
+                        detail-caption.preferred-height + 12px);
                     // Under the tab strip the toolbar shares the list's
                     // surface, so the band below the tabs is one color.
                     background: TabStripMetrics.layered ? transparent : WindowChrome.top-bar ? root.surface : transparent;
@@ -727,7 +740,7 @@ export component ContactsView inherits Rectangle {
                             visible: root.single-surface;
                             compact: root.compact;
                             icon: root.compact
-                                ? Icons.arrow-left
+                                ? DirectionalIcons.back
                                 : Icons.x;
                             icon-color: root.secondary-text;
                             hover-background: root.muted-control-bg;
@@ -738,17 +751,24 @@ export component ContactsView inherits Rectangle {
                                 root.detail-page-visible = false;
                             }
                         }
-                        Text {
-                            text: root.is-suggested ? @tr("Suggested person")
+                        // The confirmation replaces the title so Back and
+                        // both actions still fit on a narrow phone.
+                        detail-caption := Text {
+                            layout-order: UiDirection.order(1);
+                            horizontal-alignment: UiDirection.start-alignment;
+                            horizontal-stretch: 1;
+                            min-width: 0px;
+                            wrap: word-wrap;
+                            text: root.delete-confirming ? (root.is-suggested ? @tr("Remove this suggestion?") : @tr("Delete this contact?"))
+                                : root.is-suggested ? @tr("Suggested person")
                                 : root.selected-id != 0 ? @tr("Contact details") : @tr("New contact");
-                            color: root.secondary-text;
+                            color: root.delete-confirming ? root.body-text : root.secondary-text;
                             font-size: TypeScale.caption;
                             font-weight: 700;
                             vertical-alignment: center;
                         }
-                        Rectangle { horizontal-stretch: 1; }
-                        ToolbarIconButton {
-                            visible: !root.is-suggested;
+                        if !root.delete-confirming && !root.is-suggested : ToolbarIconButton {
+                            layout-order: UiDirection.order(2);
                             compact: root.compact;
                             icon: root.edit-favorite ? Icons.star-filled : Icons.star;
                             icon-color: root.edit-favorite ? root.accent : root.secondary-text;
@@ -758,18 +778,13 @@ export component ContactsView inherits Rectangle {
                             tooltip-text: root.edit-favorite ? @tr("Remove from favorites") : @tr("Add to favorites");
                             clicked => { root.edit-favorite = !root.edit-favorite; }
                         }
-                        if root.delete-confirming : Text {
-                            text: root.is-suggested ? @tr("Remove this suggestion?") : @tr("Delete this contact?");
-                            color: root.body-text;
-                            font-size: TypeScale.caption;
-                            font-weight: 700;
-                            vertical-alignment: center;
-                        }
                         if root.delete-confirming : Button {
+                            layout-order: UiDirection.order(2);
                             text: @tr("Cancel");
                             clicked => { root.delete-confirming = false; }
                         }
                         if root.delete-confirming : Button {
+                            layout-order: UiDirection.order(3);
                             text: root.is-suggested ? @tr("Remove") : @tr("Delete");
                             clicked => {
                                 root.delete-confirming = false;
@@ -777,6 +792,7 @@ export component ContactsView inherits Rectangle {
                             }
                         }
                         if !root.delete-confirming : ToolbarIconButton {
+                            layout-order: UiDirection.order(3);
                             visible: root.selected-id != 0;
                             interactive: !root.read-only && !root.conflict;
                             compact: root.compact;
@@ -820,10 +836,12 @@ export component ContactsView inherits Rectangle {
                                 foreground-color: root.accent;
                             }
                             VerticalBox {
+                                layout-order: UiDirection.order(1);
                                 spacing: 0px;
                                 detail-name := Text {
+                                    horizontal-alignment: UiDirection.start-alignment;
                                     height: max(30px, self.preferred-height);
-                                    text: root.edit-name != "" ? root.edit-name : root.email-values.length > 0 && root.email-values[0].value != "" ? root.email-values[0].value : @tr("New contact");
+                                    text: root.edit-name != "" ? root.edit-name : root.email-values.length > 0 && root.email-values[0].value != "" ? UiDirection.address-label(root.email-values[0].value) : @tr("New contact");
                                     color: root.title-color;
                                     font-size: TypeScale.display;
                                     font-weight: 700;
@@ -831,6 +849,7 @@ export component ContactsView inherits Rectangle {
                                     vertical-alignment: center;
                                 }
                                 detail-interactions := Text {
+                                    horizontal-alignment: UiDirection.start-alignment;
                                     height: max(22px, self.preferred-height);
                                     text: root.interaction-label;
                                     color: root.muted-text;
@@ -857,6 +876,8 @@ export component ContactsView inherits Rectangle {
                                     accessible-role: none;
                                 }
                                 suggested-note := Text {
+                                    layout-order: UiDirection.order(1);
+                                    horizontal-alignment: UiDirection.start-alignment;
                                     text: @tr("Learned from mail. Save this person to add them to your address book.");
                                     color: root.body-text;
                                     font-size: TypeScale.secondary;
@@ -866,12 +887,14 @@ export component ContactsView inherits Rectangle {
                             }
                         }
                         Text {
-                            text: (root.source-name == "" ? @tr("Local contacts") : root.source-name) + (root.read-only ? " · " + @tr("Read-only") : "");
+                            horizontal-alignment: UiDirection.start-alignment;
+                            text: (root.source-name == "" ? @tr("Local contacts") : UiDirection.inline-value(root.source-name)) + (root.read-only ? " · " + @tr("Read-only") : "");
                             color: root.secondary-text;
                             font-size: TypeScale.caption;
                             wrap: word-wrap;
                         }
                         if root.sync != ContactSyncState.local : Text {
+                            horizontal-alignment: UiDirection.start-alignment;
                             text: root.sync == ContactSyncState.synced ? @tr("Synced")
                                 : root.sync == ContactSyncState.pending ? @tr("Saved locally; waiting to sync")
                                 : root.sync == ContactSyncState.conflict ? @tr("Conflicting server changes")
@@ -884,7 +907,7 @@ export component ContactsView inherits Rectangle {
                         }
                         if root.conflict : VerticalLayout {
                             spacing: 8px;
-                            Text { text: @tr("This contact changed on the server. Choose which complete version to keep."); wrap: word-wrap; color: root.body-text; }
+                            Text { horizontal-alignment: UiDirection.start-alignment; text: @tr("This contact changed on the server. Choose which complete version to keep."); wrap: word-wrap; color: root.body-text; }
                             VerticalLayout {
                                 spacing: 8px;
                                 Button { text: @tr("Keep my version"); enabled: !root.read-only; clicked => { root.resolve-conflict(true); } }
@@ -903,6 +926,7 @@ export component ContactsView inherits Rectangle {
                                 spacing: 6px;
                                 LineEdit { enabled: !root.read-only && !root.conflict; text <=> field.label; placeholder-text: @tr("Label"); horizontal-stretch: 1; }
                                 ToolbarIconButton {
+                                    layout-order: UiDirection.order(1);
                                     interactive: !root.read-only && !root.conflict;
                                     compact: root.compact;
                                     icon: field.preference == 1 ? Icons.star-filled : Icons.star;
@@ -911,6 +935,7 @@ export component ContactsView inherits Rectangle {
                                     clicked => { root.prefer-value("email",index); }
                                 }
                                 if root.usable-email(field.value) : ToolbarIconButton {
+                                    layout-order: UiDirection.order(2);
                                     compact: root.compact;
                                     icon: Icons.paper-airplane;
                                     icon-color: root.secondary-text;
@@ -918,6 +943,7 @@ export component ContactsView inherits Rectangle {
                                     clicked => { root.compose-to-contact(field.value); }
                                 }
                                 ToolbarIconButton {
+                                    layout-order: UiDirection.order(3);
                                     interactive: !root.read-only && !root.conflict;
                                     compact: root.compact;
                                     icon: Icons.trash;
@@ -938,6 +964,7 @@ export component ContactsView inherits Rectangle {
                                 spacing: 6px;
                                 LineEdit { enabled: !root.read-only && !root.conflict; text <=> field.label; placeholder-text: @tr("Label"); horizontal-stretch: 1; }
                                 ToolbarIconButton {
+                                    layout-order: UiDirection.order(1);
                                     interactive: !root.read-only && !root.conflict;
                                     compact: root.compact;
                                     icon: Icons.trash;
@@ -959,6 +986,7 @@ export component ContactsView inherits Rectangle {
                                 LineEdit { enabled: !root.read-only && !root.conflict; text <=> root.edit-company; placeholder-text: @tr("Company"); }
                             }
                             VerticalBox {
+                                layout-order: UiDirection.order(1);
                                 spacing: 5px;
                                 FieldLabel { label: @tr("JOB TITLE"); }
                                 LineEdit { enabled: !root.read-only && !root.conflict; text <=> root.edit-job-title; placeholder-text: @tr("Role"); }
@@ -976,6 +1004,7 @@ export component ContactsView inherits Rectangle {
 
                         Rectangle { height: 8px; }
                         if root.status != "" : Text {
+                            horizontal-alignment: UiDirection.start-alignment;
                             text: root.status;
                             color: root.muted-text;
                             font-size: TypeScale.caption;

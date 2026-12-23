@@ -14,6 +14,86 @@ from the real components. Open it with
 `slint-viewer --project-root . docs/design-system/gallery.slint`, and set its
 `dark` property to see the dark theme.
 
+## Interface direction
+
+Import `UiDirection` from [design-system.slint](../ui/design-system.slint)
+and read `UiDirection.rtl` for the window's layout direction. Rust sets it
+from the selected UI translation, including when Settings follows the system.
+Each detached reader and composer gets its own copy and follows changes in
+the main window. Messages and editable paragraphs keep their own directions.
+
+Start is left in LTR and right in RTL. End is the opposite edge. Decide
+which edge owns an item before positioning it.
+
+- Use `UiDirection.start-x(parent.width, self.width, inset)` for a leading
+  item and `end-x` for a trailing one. Derive label width from the room
+  reserved on both sides. Reading `self.x` while calculating width can make
+  the two bindings depend on each other. Move the hit area with its icon
+  and draw the focus ring around the same control.
+- For unequal padding, give `left-inset` and `right-inset` the same pair of
+  arguments in start, end order. Apply the physical window clearances
+  afterwards. Keep clearance for a vertical scrollbar on the side where
+  the control draws it. [WindowChrome](../ui/window-chrome.slint) reserves the left
+  edge with `leading-width` and the right edge with `trailing-width` on
+  every language setting.
+- Use `start-alignment` and `end-alignment` for fixed interface labels and
+  `row-start` and `row-end` for groups. Keep centered labels centered.
+  Position the field, its hint and its actions independently of the text
+  being edited. Addresses, paths, message paragraphs and drafts have
+  their own content and caret rules.
+- In horizontal layouts, set `layout-order: UiDirection.order(index);` on
+  repeated children. Give fixed children their logical positions, starting
+  at zero. In a wrapping flex row, switch `flex-direction` between `row` and
+  `row-reverse` instead. Keep model indices, IDs, focus traversal and
+  callbacks in source order. Use `previous-key` and `next-key` for horizontal
+  movement. Stacked tabs still use Up and Down. Multiply a horizontal drag
+  delta by `UiDirection.sign` to measure it along the row.
+- In a grid, set the row explicitly and use `UiDirection.column(index, columns)`
+  for the column within that row. When a form stacks its fields, keep the
+  first row at the top and the first field at the start of each row.
+- Get `DirectionalIcons.back`, `previous`, `next` and `disclosure` from
+  [look.slint](../ui/look.slint). For a sidebar at the logical start, use
+  `sidebar-expand` and `sidebar-collapse` from the same global. For mail
+  actions, use `reply`, `reply-all`, `forward`, `send`, `send-filled`,
+  `undo` and `redo`.
+  Direction changes the drawing while the action and shortcut stay the
+  same. Expanded disclosures keep their vertical arrow. Preserve brand
+  marks, external link glyphs and physical text alignment icons.
+- When a directional icon has no matching opposite, add its role to
+  `MIRRORED` in [check-looks.py](../scripts/check-looks.py) and run
+  `python3 scripts/check-looks.py --fix`. This generates the reflected
+  SVGs used by the software renderer and the native Apple symbol bindings.
+  Leave the source drawings unchanged.
+- Give [PopupMenu](../ui/components/popup-menu.slint) the trigger's window
+  coordinates and size. Set `align-end` for a trailing action. Use
+  `open-at` for a pointer position. `PopupMenuSpace` fits the popup to the
+  window and converts the result to the parent's coordinates. Tooltips
+  keep their caret on the trigger when they move away from a window edge.
+
+Keep the subject, snippet, folder name, count and shortcut in separate
+text elements. When a sentence needs a value, use `UiDirection.inline-value`
+for a name and `UiDirection.inline-address` for an address or site.
+`address-label` formats a standalone address. `mailbox-label` pairs it with
+a name. Format each person before joining a list. Only use `ordered-label`
+on a list whose individual values have already been formatted.
+The [display helpers](../crates/flectar-mail-core/src/display.rs) keep
+the parts of an internationalized address in order across dots and the
+`@` sign, following [UAX #9, HL4 example 3](https://www.unicode.org/reports/tr9/#HL4Example3).
+
+Keep the original value for search, editing, copy, opening and sending.
+Pass a formatted label to [SelectableText](../ui/components/selectable-text.slint)
+as `display-text` and the logical value as `text`. Use the existing link
+warning and tracking preferences before formatting a link for display.
+For a file, pass the filtered name through
+[`split_extension`](../src/file_kinds.rs) and give both parts to
+[FileName](../ui/components/file-name.slint). It reserves the suffix while
+the stem elides.
+
+To exercise both directions with the same labels, call
+`app.global::<UiDirection>().set_rtl(true)` in a layout test, then call
+`slint::platform::update_timers_and_animations()` before checking open
+windows. In Slint Viewer use `--load-data` with `{"UiDirection.rtl": true}`.
+
 ## Values
 
 | | Value | In `ui/design-system.slint` |

@@ -1,4 +1,4 @@
-import { AppTheme } from "../design-system.slint";
+import { AppTheme, UiDirection } from "../design-system.slint";
 import { PopupMenu } from "popup-menu.slint";
 
 // Text people can select and copy, as in a browser: drag or Shift with the
@@ -6,6 +6,9 @@ import { PopupMenu } from "popup-menu.slint";
 // all. Copy takes the selection, or all the text when nothing is selected.
 export component SelectableText {
     in property <string> text;
+    // Display-only isolates in a mailbox must never enter the TextInput.
+    // Native selection, offsets and every clipboard path use the same text.
+    in property <string> display-text: root.text;
     in property <brush> color;
     in property <length> font-size;
     in property <int> font-weight: 400;
@@ -22,7 +25,10 @@ export component SelectableText {
     // A TextInput can't elide, so cut text shows as an elided Text until
     // it's selected. The Text takes no input: a press still reaches the
     // TextInput below and starts a selection.
-    private property <bool> elided: root.cut && (!input.has-focus || root.compact);
+    // A mailbox stays isolated on a click or keyboard focus. Reveal the
+    // native selection only while some of its original text is selected.
+    private property <bool> show-label: (root.cut && (!input.has-focus || root.compact))
+        || (root.display-text != root.text && (!input.has-selection || !input.has-focus || root.compact));
     private property <bool> touch-pending: false;
     private property <length> touch-x: 0px;
     private property <length> touch-y: 0px;
@@ -97,6 +103,7 @@ export component SelectableText {
             width: parent.width;
             height: max(parent.height, self.preferred-height);
             text: root.text;
+            horizontal-alignment: UiDirection.start-alignment;
             color: root.color;
             font-size: root.font-size;
             font-weight: root.font-weight;
@@ -113,13 +120,14 @@ export component SelectableText {
             // Slint would take this from `enabled`, which compact layouts
             // turn off, and screen readers would call the text unavailable.
             accessible-enabled: true;
-            opacity: root.elided ? 0 : 1;
+            opacity: root.show-label ? 0 : 1;
         }
 
-        if root.elided : Text {
+        if root.show-label : Text {
             width: parent.width;
             height: parent.height;
-            text: root.text;
+            text: root.display-text;
+            horizontal-alignment: UiDirection.start-alignment;
             color: root.color;
             font-size: root.font-size;
             font-weight: root.font-weight;

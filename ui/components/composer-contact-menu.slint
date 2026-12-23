@@ -1,7 +1,7 @@
 import { ComposeContact } from "../models.slint";
 import { Avatar } from "avatar.slint";
 import { TypeScale } from "../typography.slint";
-import { LayoutMetrics } from "../design-system.slint";
+import { LayoutMetrics, UiDirection } from "../design-system.slint";
 
 export component ComposerContactMenu inherits Rectangle {
     in property <[ComposeContact]> contacts: [];
@@ -57,7 +57,7 @@ export component ComposerContactMenu inherits Rectangle {
                 ? root.hover-color : transparent;
 
             Avatar {
-                x: 8px;
+                x: UiDirection.start-x(parent.width, self.width, 8px);
                 y: (parent.height - self.height) / 2;
                 size: 26px;
                 fallback: contact.initials;
@@ -67,11 +67,12 @@ export component ComposerContactMenu inherits Rectangle {
             }
 
             suggestion-name := Text {
-                x: 43px;
+                x: UiDirection.start-x(parent.width, self.width, 43px);
+                horizontal-alignment: UiDirection.start-alignment;
                 y: 4px;
                 width: parent.width - 54px - (contact.directory ? directory-label.width + 8px : 0px);
                 height: max(18px, self.preferred-height);
-                text: contact.name == "" ? contact.email : contact.name;
+                text: contact.name == "" ? UiDirection.address-label(contact.email) : contact.name;
                 color: root.title-color;
                 font-size: TypeScale.secondary;
                 font-weight: 600;
@@ -79,12 +80,13 @@ export component ComposerContactMenu inherits Rectangle {
             }
 
             Text {
-                x: 43px;
+                x: UiDirection.start-x(parent.width, self.width, 43px);
+                horizontal-alignment: UiDirection.start-alignment;
                 y: suggestion-name.y + suggestion-name.height - 1px;
                 width: parent.width - 54px;
                 height: max(15px, self.preferred-height);
                 visible: contact.name != "";
-                text: contact.email;
+                text: UiDirection.address-label(contact.email);
                 color: root.muted-color;
                 font-size: TypeScale.caption;
                 overflow: elide;
@@ -92,7 +94,7 @@ export component ComposerContactMenu inherits Rectangle {
 
             directory-label := Text {
                 visible: contact.directory;
-                x: parent.width - self.width - 10px;
+                x: UiDirection.end-x(parent.width, self.width, 10px);
                 y: suggestion-name.y;
                 width: min(self.preferred-width, parent.width * 0.4);
                 height: suggestion-name.height;
@@ -106,8 +108,8 @@ export component ComposerContactMenu inherits Rectangle {
             contact-hit := TouchArea {
                 accessible-role: button;
                 accessible-label: contact.directory
-                    ? @tr("Select {} from the company directory", contact.name == "" ? contact.email : contact.name + ", " + contact.email)
-                    : @tr("Select {}", contact.name == "" ? contact.email : contact.name);
+                    ? @tr("Select {} from the company directory", contact.name == "" ? UiDirection.inline-address(contact.email) : UiDirection.inline-value(contact.name) + ", " + UiDirection.inline-address(contact.email))
+                    : @tr("Select {}", contact.name == "" ? UiDirection.inline-address(contact.email) : UiDirection.inline-value(contact.name));
                 accessible-action-default => { root.selected(index); }
                 clicked => { root.selected(index); }
                 mouse-cursor: pointer;

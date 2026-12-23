@@ -186,6 +186,7 @@ pub(super) fn retry_body(
 /// pastes back as one recipient. Non-ASCII names stay as they are (RFC 6532).
 pub(super) fn mailbox_text(name: &str, address: &str) -> String {
     let address = address.trim();
+    let name = flectar_mail_core::mime::without_bidi_controls(name);
     let name = name.chars().filter(|c| !c.is_control()).collect::<String>();
     let name = name.split_whitespace().collect::<Vec<_>>().join(" ");
     if name.is_empty() || name.eq_ignore_ascii_case(address) {
@@ -217,19 +218,52 @@ pub(super) fn project_send_later(host: &ReaderRef, email: &MailMessage) {
     send_later.set_open_send_waiting(email.send_waiting);
 }
 
+/// The open header joins recipients with commas. Format each person
+/// before joining, while we still know which commas belong to a name.
+pub(super) fn recipient_label(email: &MailMessage) -> slint::SharedString {
+    use flectar_mail_core::display;
+    if email.to.is_ascii() && !email.to.contains(char::is_control) {
+        return email.to.as_str().into();
+    }
+    if email.to_people.is_empty() && email.cc_people.is_empty() {
+        return display::inline(&email.to).into();
+    }
+    email
+        .to_people
+        .iter()
+        .chain(&email.cc_people)
+        .map(mail::person_label)
+        .collect::<Vec<_>>()
+        .join(", ")
+        .into()
+}
+
 /// Who a message is from and to, each with their address, and when it was
 /// sent, as the reader's details list them.
 pub(super) fn message_details(email: &MailMessage) -> MessageDetails {
     let shown_email = flectar_mail_core::link_safety::shown_email;
-    let line = |name: Option<&str>, raw: &str| -> slint::SharedString {
-        let shown = shown_email(raw);
-        match name.map(str::trim).filter(|name| {
-            !name.is_empty()
-                && !name.eq_ignore_ascii_case(raw.trim())
-                && !name.eq_ignore_ascii_case(&shown)
-        }) {
-            Some(name) => format!("{name} <{shown}>").into(),
-            None => shown.into(),
+    let line = |name: Option<&str>, raw: &str| {
+        let address = shown_email(raw);
+        let name = flectar_mail_core::display::label(name.unwrap_or_default());
+        let name = name.trim();
+        let name = if name.eq_ignore_ascii_case(raw.trim()) || name.eq_ignore_ascii_case(&address) {
+            ""
+        } else {
+            name
+        };
+        let text: slint::SharedString = if name.is_empty() {
+            address.as_str().into()
+        } else {
+            format!("{name} <{address}>").into()
+        };
+        let label = flectar_mail_core::display::mailbox(name, &address);
+        MessageDetailValue {
+            label: if label == text.as_str() {
+                Default::default()
+            } else {
+                label.into()
+            },
+            text,
         }
     };
     let lines = |people: &[flectar_mail_core::models::Address]| {
@@ -294,7 +328,7 @@ pub(super) fn apply_email(
     ui.set_selected_address(address.into());
     ui.set_selected_subject(email.subject.clone().into());
     ui.set_selected_time(message_time(email.date_ms, &Local::now()).into());
-    ui.set_selected_to(email.to.clone().into());
+    ui.set_selected_to(recipient_label(&email));
     ui.set_selected_details(message_details(&email));
     ui.set_selected_label(email.label.clone().into());
     ui.set_selected_is_draft(email.opens_as_draft());
@@ -730,6 +764,10 @@ mod tests {
 
     #[test]
     fn copied_mailboxes_quote_names_that_are_not_plain_words() {
+        assert_eq!(
+            mailbox_text("ليلى\u{202e} (Ada)\u{2069}", "ada@مثال.مصر"),
+            "\"ليلى (Ada)\" <ada@مثال.مصر>"
+        );
         assert_eq!(
             mailbox_text("Ada Lovelace", "ada@example.com"),
             "Ada Lovelace <ada@example.com>"

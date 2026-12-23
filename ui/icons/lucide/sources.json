@@ -24,6 +24,9 @@
     "arrow-left.svg": {
       "source": "arrow-left"
     },
+    "arrow-right.svg": {
+      "source": "arrow-right"
+    },
     "ban.svg": {
       "source": "ban"
     },
@@ -264,8 +267,14 @@
     "sidebar-collapse.svg": {
       "source": "panel-left-close"
     },
+    "sidebar-collapse-right.svg": {
+      "source": "panel-right-close"
+    },
     "sidebar-expand.svg": {
       "source": "panel-left-open"
+    },
+    "sidebar-expand-right.svg": {
+      "source": "panel-right-open"
     },
     "sign-in.svg": {
       "source": "log-in"
@@ -330,6 +339,10 @@
     "arrow-left": {
       "path": "sources/arrow-left.svg",
       "sha256": "bef90f9aa435042faf0b71d95e7f9da0f2dff2bb026cafaca2f506aee4c45c03"
+    },
+    "arrow-right": {
+      "path": "sources/arrow-right.svg",
+      "sha256": "113f3a787c30ff56e62a94d030e460c2df041ce725693a98b6cf45e020113708"
     },
     "ban": {
       "path": "sources/ban.svg",
@@ -650,6 +663,14 @@
     "panel-left-open": {
       "path": "sources/panel-left-open.svg",
       "sha256": "52c7f181fce4d5d86f91b96d2adc5045aa1698c6c651dee4e57e2d5218b4e67f"
+    },
+    "panel-right-close": {
+      "path": "sources/panel-right-close.svg",
+      "sha256": "af3316d73723d2b43cbd5269868575cceccc21d5d67b9f75affd28633f0511ec"
+    },
+    "panel-right-open": {
+      "path": "sources/panel-right-open.svg",
+      "sha256": "e22b23fc348b7cc5d538dd6fa682998de854612258856f5454ae872084ba40a8"
     },
     "paperclip": {
       "path": "sources/paperclip.svg",

@@ -19,7 +19,7 @@ slint::slint! {
     #[library_path(look) = "ui/looks/flectar"]
     import { EmailComposer } from "../ui/components/email-composer.slint";
     import { ComposeAttachment } from "../ui/models.slint";
-    export { MotionSettings } from "../ui/design-system.slint";
+    export { MotionSettings, UiDirection } from "../ui/design-system.slint";
     export { AccountMailPreferences } from "../ui/components/account-mail-preferences.slint";
     export { ComposeAttachment }
 
@@ -258,20 +258,23 @@ fn text_alone_can_be_saved_as_a_draft() {
 fn the_bar_keeps_its_buttons_apart_at_any_width() {
     let harness = Harness::new();
     // From the composer window's narrowest to wider than its usual 760 px.
-    for width in (420..=900).step_by(20) {
-        harness.resize(width);
-        let buttons = bar_buttons(harness.ui.window());
-        assert!(buttons.len() >= 5, "at {width} px: {buttons:?}");
-        for (index, (label, start, end)) in buttons.iter().enumerate() {
-            assert!(
-                *start >= 0.0 && *end <= width as f32,
-                "at {width} px {label} is in the window"
-            );
-            for (other, other_start, other_end) in &buttons[index + 1..] {
+    for rtl in [false, true] {
+        harness.ui.global::<UiDirection>().set_rtl(rtl);
+        for width in (420..=900).step_by(20) {
+            harness.resize(width);
+            let buttons = bar_buttons(harness.ui.window());
+            assert!(buttons.len() >= 5, "at {width} px: {buttons:?}");
+            for (index, (label, start, end)) in buttons.iter().enumerate() {
                 assert!(
-                    end <= other_start || other_end <= start,
-                    "at {width} px {label} and {other} overlap: {buttons:?}"
+                    *start >= 0.0 && *end <= width as f32,
+                    "at {width} px {label} is in the window"
                 );
+                for (other, other_start, other_end) in &buttons[index + 1..] {
+                    assert!(
+                        end <= other_start || other_end <= start,
+                        "at {width} px (rtl={rtl}) {label} and {other} overlap: {buttons:?}"
+                    );
+                }
             }
         }
     }
@@ -314,8 +317,9 @@ fn save_draft_stays_in_the_bar_while_it_fits() {
 fn the_bar_and_each_chip_word_the_attached_files() {
     let harness = Harness::new();
     let ui = &harness.ui;
-    let file = |name: &str, format: &str, size: &str| ComposeAttachment {
-        name: name.into(),
+    let file = |stem: &str, extension: &str, format: &str, size: &str| ComposeAttachment {
+        stem: stem.into(),
+        extension: extension.into(),
         format: format.into(),
         size: size.into(),
     };
@@ -327,7 +331,7 @@ fn the_bar_and_each_chip_word_the_attached_files() {
     };
 
     attach(
-        vec![file("report.pdf", "PDF", "1.5\u{a0}MB")],
+        vec![file("report", ".pdf", "PDF", "1.5\u{a0}MB")],
         "1.5\u{a0}MB",
     );
     assert!(find(ui.window(), "1 file · 1.5\u{a0}MB").is_some());
@@ -335,8 +339,8 @@ fn the_bar_and_each_chip_word_the_attached_files() {
 
     attach(
         vec![
-            file("report.pdf", "PDF", "1.5\u{a0}MB"),
-            file("README", "", "900\u{a0}B"),
+            file("report", ".pdf", "PDF", "1.5\u{a0}MB"),
+            file("README", "", "", "900\u{a0}B"),
         ],
         "1.5\u{a0}MB",
     );

@@ -1,4 +1,4 @@
-import { AppTheme, MotionSettings } from "../../design-system.slint";
+import { AppTheme, MotionSettings, UiDirection } from "../../design-system.slint";
 import { TypeScale } from "../../typography.slint";
 import { Apple, PopUpChevrons } from "apple.slint";
 import { FocusRing } from "focus-ring.slint";
@@ -62,8 +62,8 @@ export component MenuButtonFace inherits Rectangle {
     }
 
     row := HorizontalLayout {
-        padding-left: root.on-bar ? 12px : 9px;
-        padding-right: root.on-bar ? 10px : 6px;
+        padding-left: UiDirection.left-inset(root.on-bar ? 12px : 9px, root.on-bar ? 10px : 6px);
+        padding-right: UiDirection.right-inset(root.on-bar ? 12px : 9px, root.on-bar ? 10px : 6px);
         spacing: root.on-bar ? 5px : 6px;
 
         if root.dot.alpha > 0 : Rectangle {
@@ -75,18 +75,21 @@ export component MenuButtonFace inherits Rectangle {
         }
 
         Text {
+            layout-order: UiDirection.order(1);
             horizontal-stretch: 1;
             text: root.text;
             color: AppTheme.heading;
             // On a bar the name is as large as a tab's.
             font-size: root.on-bar ? TypeScale.secondary : TypeScale.body;
             font-weight: root.on-bar ? 500 : 400;
+            horizontal-alignment: UiDirection.start-alignment;
             vertical-alignment: center;
             overflow: elide;
             accessible-role: none;
         }
 
         if root.on-bar : Image {
+            layout-order: UiDirection.order(2);
             y: (parent.height - self.height) / 2;
             width: 10px;
             height: 10px;
@@ -97,6 +100,7 @@ export component MenuButtonFace inherits Rectangle {
         }
 
         if !root.on-bar : PopUpChevrons {
+            layout-order: UiDirection.order(2);
             y: (parent.height - self.height) / 2;
             width: 12px;
             height: 12px;

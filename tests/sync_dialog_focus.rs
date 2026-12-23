@@ -14,6 +14,7 @@ slint::slint! {
     import { Button } from "../ui/components/button.slint";
     import { InviteDeviceDialog, JoinDeviceDialog, SyncUi } from "../ui/device-sync.slint";
     export { SyncUi } from "../ui/device-sync.slint";
+    export { UiDirection } from "../ui/design-system.slint";
 
     export component SyncFocusHarness inherits Window {
         preferred-width: 600px;
@@ -134,6 +135,31 @@ fn keys_reach_the_dialog_as_it_opens() {
     key(&ui, Key::Escape);
     assert_eq!(ui.get_closes(), 1, "Escape closes the dialog as it opens");
     assert!(ui.global::<SyncUi>().get_dialog().is_empty());
+}
+
+#[test]
+fn copying_a_pairing_code_keeps_its_original_order_and_spaces() {
+    let (ui, window) = harness();
+    let sync = ui.global::<SyncUi>();
+    let copied = Rc::new(RefCell::new(Vec::new()));
+    let log = copied.clone();
+    sync.on_copy_secret(move |value| {
+        log.borrow_mut().push(value.to_string());
+        true
+    });
+    sync.set_qr_pairing(false);
+    sync.set_pairing_code("039 482".into());
+    sync.set_pairing_stage("code".into());
+    for rtl in [true, false] {
+        ui.global::<UiDirection>().set_rtl(rtl);
+        sync.set_dialog("invite".into());
+        settle(&window);
+        key(&ui, Key::Tab);
+        key(&ui, Key::Return);
+        assert_eq!(copied.take(), ["039 482"]);
+        key(&ui, Key::Escape);
+        settle(&window);
+    }
 }
 
 #[test]

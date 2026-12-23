@@ -2190,12 +2190,12 @@ mod tests {
                 .collect::<Vec<_>>()
                 .join(" ")
         };
-        crate::number_format::set_language("fr");
+        crate::number_format::set_language("fr", "fr");
         assert_eq!(
             sizes(),
             "2,4\u{a0}Go 150\u{a0}Mo 1,5\u{a0}ko 512\u{a0}o 0\u{a0}o"
         );
-        crate::number_format::set_language("en");
+        crate::number_format::set_language("en", "en");
         assert_eq!(
             sizes(),
             "2.4\u{a0}GB 150\u{a0}MB 1.5\u{a0}kB 512\u{a0}B 0\u{a0}B"
@@ -2205,12 +2205,12 @@ mod tests {
     #[test]
     fn export_limit_sizes_stay_english() {
         // The detail they go in is English whatever the UI language.
-        crate::number_format::set_language("fr");
+        crate::number_format::set_language("fr", "fr");
         assert_eq!(english_size(0), "0 B");
         assert_eq!(english_size(1536), "1.5 KB");
         assert_eq!(english_size(3 * 1024 * 1024), "3.0 MB");
         assert_eq!(english_size(5 * 1024 * 1024 * 1024), "5.00 GB");
-        crate::number_format::set_language("en");
+        crate::number_format::set_language("en", "en");
     }
 
     #[test]

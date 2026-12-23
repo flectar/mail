@@ -1,4 +1,4 @@
-import { AppTheme } from "../../design-system.slint";
+import { AppTheme, UiDirection } from "../../design-system.slint";
 import { TypeScale } from "../../typography.slint";
 
 // What a RadioButton looks like in the default look (docs/design-system.md,
@@ -23,7 +23,7 @@ export component RadioButtonFace {
     out property <length> natural-height: 28px;
 
     Rectangle {
-        x: 1px;
+        x: UiDirection.start-x(parent.width, self.width, 1px);
         y: (parent.height - 16px) / 2;
         width: 16px;
         height: 16px;
@@ -44,12 +44,13 @@ export component RadioButtonFace {
     }
 
     label := Text {
-        x: 24px;
+        x: UiDirection.start-x(parent.width, self.width, 24px);
         width: parent.width - 24px;
         height: parent.height;
         text: root.text;
         color: AppTheme.body;
         font-size: TypeScale.body;
+        horizontal-alignment: UiDirection.start-alignment;
         vertical-alignment: center;
     }
 }

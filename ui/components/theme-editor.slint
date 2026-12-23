@@ -1,5 +1,5 @@
 import { HorizontalBox, VerticalBox } from "std-widgets.slint";
-import { AppTheme, ThemeUtilities, LayoutMetrics, SettingsMetrics, TabStripMetrics } from "../design-system.slint";
+import { AppTheme, LayoutMetrics, SettingsMetrics, TabStripMetrics, ThemeUtilities, UiDirection } from "../design-system.slint";
 import { TypeScale } from "../typography.slint";
 import { Button } from "button.slint";
 import { LineEdit, RadioButton } from "controls.slint";
@@ -47,7 +47,7 @@ component ThemePresetCard inherits FocusVisibleScope {
             border-color: root.preview-text.with-alpha(0.16);
 
             Rectangle {
-                x: 5px;
+                x: UiDirection.start-x(parent.width, self.width, 5px);
                 y: 5px;
                 width: parent.width - 25px;
                 height: 20px;
@@ -55,7 +55,7 @@ component ThemePresetCard inherits FocusVisibleScope {
                 background: root.preview-surface;
             }
             Rectangle {
-                x: parent.width - 15px;
+                x: UiDirection.end-x(parent.width, self.width, 6px);
                 y: 9px;
                 width: 9px;
                 height: 9px;
@@ -116,7 +116,7 @@ component ThemeModeCard inherits FocusVisibleScope {
                 border-radius: LayoutMetrics.corner-base * 0.3;
                 background: root.mode == "dark" ? #242526 : root.mode == "light" ? #ffffff : @linear-gradient(90deg, #ffffff 0%, #ffffff 50%, #242526 50%, #242526 100%);
             }
-            Rectangle { x: 10px; y: 11px; width: 28%; height: 3px; border-radius: self.height / 2; background: #3b82f6; }
+            Rectangle { x: UiDirection.start-x(parent.width, self.width, 10px); y: 11px; width: 28%; height: 3px; border-radius: self.height / 2; background: #3b82f6; }
         }
         mode-name := Text {
             x: 8px; y: 44px; width: parent.width - 16px; height: max(17px, self.preferred-height);
@@ -167,6 +167,8 @@ component ThemeColorChip inherits FocusVisibleScope {
                 background: root.value;
             }
             Text {
+                layout-order: UiDirection.order(1);
+                horizontal-alignment: UiDirection.start-alignment;
                 horizontal-stretch: 1;
                 text: root.name;
                 color: AppTheme.body;
@@ -346,6 +348,8 @@ export component RuntimeColorPicker inherits Rectangle {
             }
             // As tall as the swatch and field beside it, so all three share a center.
             Text {
+                layout-order: UiDirection.order(1);
+                horizontal-alignment: UiDirection.start-alignment;
                 width: max(30px, self.preferred-width);
                 height: max(32px, self.preferred-height);
                 text: "HEX";
@@ -355,6 +359,7 @@ export component RuntimeColorPicker inherits Rectangle {
                 vertical-alignment: center;
             }
             hex-field := LineEdit {
+                layout-order: UiDirection.order(2);
                 horizontal-stretch: 1;
                 height: LayoutMetrics.small-control-height;
                 text <=> root.hex-value;
@@ -594,6 +599,7 @@ export component ThemeEditor inherits Rectangle {
         spacing: 10px;
 
         Text {
+            horizontal-alignment: UiDirection.start-alignment;
             height: max(22px, self.preferred-height);
             text: @tr("Theme");
             color: SettingsMetrics.accent-headings ? AppTheme.accent : AppTheme.heading;
@@ -602,13 +608,13 @@ export component ThemeEditor inherits Rectangle {
             vertical-alignment: center;
         }
 
-        Text { height: max(18px, self.preferred-height); text: @tr("Color scheme"); color: AppTheme.secondary; font-size: TypeScale.secondary; vertical-alignment: center; }
+        Text { horizontal-alignment: UiDirection.start-alignment; height: max(18px, self.preferred-height); text: @tr("Color scheme"); color: AppTheme.secondary; font-size: TypeScale.secondary; vertical-alignment: center; }
         HorizontalBox {
             padding: 0px;
             spacing: 8px;
             ThemeModeCard { horizontal-stretch: 1; min-width: 0px; name: @tr("System"); mode: "system"; selected: root.theme-mode == "system"; chosen => { root.choose-mode("system"); } }
-            ThemeModeCard { horizontal-stretch: 1; min-width: 0px; name: @tr("Dark"); mode: "dark"; selected: root.theme-mode == "dark"; chosen => { root.choose-mode("dark"); } }
-            ThemeModeCard { horizontal-stretch: 1; min-width: 0px; name: @tr("Light"); mode: "light"; selected: root.theme-mode == "light"; chosen => { root.choose-mode("light"); } }
+            ThemeModeCard { layout-order: UiDirection.order(1); horizontal-stretch: 1; min-width: 0px; name: @tr("Dark"); mode: "dark"; selected: root.theme-mode == "dark"; chosen => { root.choose-mode("dark"); } }
+            ThemeModeCard { layout-order: UiDirection.order(2); horizontal-stretch: 1; min-width: 0px; name: @tr("Light"); mode: "light"; selected: root.theme-mode == "light"; chosen => { root.choose-mode("light"); } }
         }
 
         // A look that takes its colors from the system leaves the palettes
@@ -616,16 +622,16 @@ export component ThemeEditor inherits Rectangle {
         // look's box is what it was; the gaps around them make up the room
         // under the color scheme.
         Rectangle { height: SettingsMetrics.offers-palette ? 1px : 0px; background: AppTheme.border-subtle; }
-        Text { height: SettingsMetrics.offers-palette ? max(18px, self.preferred-height) : 0px; text: SettingsMetrics.offers-palette ? @tr("Palette") : ""; color: AppTheme.secondary; font-size: TypeScale.caption; font-weight: 700; vertical-alignment: center; }
+        Text { horizontal-alignment: UiDirection.start-alignment; height: SettingsMetrics.offers-palette ? max(18px, self.preferred-height) : 0px; text: SettingsMetrics.offers-palette ? @tr("Palette") : ""; color: AppTheme.secondary; font-size: TypeScale.caption; font-weight: 700; vertical-alignment: center; }
 
         if SettingsMetrics.offers-palette && !root.compact : HorizontalBox {
             padding: 0px;
             spacing: 8px;
             ThemePresetCard { horizontal-stretch: 1; name: @tr("Default"); preview-primary: #0969da; preview-page: AppTheme.dark ? #111213 : #f2f2f0; preview-surface: AppTheme.dark ? #18191a : white; preview-text: AppTheme.dark ? #f3f3f2 : #202120; selected: AppTheme.preset == "default"; chosen => { root.choose-preset("default"); } }
-            ThemePresetCard { horizontal-stretch: 1; name: @tr("Teal"); preview-primary: #006b7a; preview-page: AppTheme.dark ? #0b1519 : #edf5f7; preview-surface: AppTheme.dark ? #122026 : #fbfefe; preview-text: AppTheme.dark ? #e5f0f2 : #173039; selected: AppTheme.preset == "teal"; chosen => { root.choose-preset("teal"); } }
-            ThemePresetCard { horizontal-stretch: 1; name: @tr("Green"); preview-primary: #2f6f44; preview-page: AppTheme.dark ? #101711 : #f1f5ef; preview-surface: AppTheme.dark ? #182019 : #fcfdfb; preview-text: AppTheme.dark ? #e9f0e6 : #213026; selected: AppTheme.preset == "green"; chosen => { root.choose-preset("green"); } }
-            ThemePresetCard { horizontal-stretch: 1; name: @tr("Purple"); preview-primary: #78418a; preview-page: AppTheme.dark ? #171119 : #f6f1f7; preview-surface: AppTheme.dark ? #201722 : #fdfbfe; preview-text: AppTheme.dark ? #f1e8f3 : #332537; selected: AppTheme.preset == "purple"; chosen => { root.choose-preset("purple"); } }
-            ThemePresetCard { horizontal-stretch: 1; name: @tr("Custom"); preview-primary: root.current-primary; preview-page: root.current-page-bg; preview-surface: root.current-surface; preview-text: root.current-text; selected: AppTheme.preset == "custom"; chosen => { root.choose-preset("custom"); } }
+            ThemePresetCard { layout-order: UiDirection.order(1); horizontal-stretch: 1; name: @tr("Teal"); preview-primary: #006b7a; preview-page: AppTheme.dark ? #0b1519 : #edf5f7; preview-surface: AppTheme.dark ? #122026 : #fbfefe; preview-text: AppTheme.dark ? #e5f0f2 : #173039; selected: AppTheme.preset == "teal"; chosen => { root.choose-preset("teal"); } }
+            ThemePresetCard { layout-order: UiDirection.order(2); horizontal-stretch: 1; name: @tr("Green"); preview-primary: #2f6f44; preview-page: AppTheme.dark ? #101711 : #f1f5ef; preview-surface: AppTheme.dark ? #182019 : #fcfdfb; preview-text: AppTheme.dark ? #e9f0e6 : #213026; selected: AppTheme.preset == "green"; chosen => { root.choose-preset("green"); } }
+            ThemePresetCard { layout-order: UiDirection.order(3); horizontal-stretch: 1; name: @tr("Purple"); preview-primary: #78418a; preview-page: AppTheme.dark ? #171119 : #f6f1f7; preview-surface: AppTheme.dark ? #201722 : #fdfbfe; preview-text: AppTheme.dark ? #f1e8f3 : #332537; selected: AppTheme.preset == "purple"; chosen => { root.choose-preset("purple"); } }
+            ThemePresetCard { layout-order: UiDirection.order(4); horizontal-stretch: 1; name: @tr("Custom"); preview-primary: root.current-primary; preview-page: root.current-page-bg; preview-surface: root.current-surface; preview-text: root.current-text; selected: AppTheme.preset == "custom"; chosen => { root.choose-preset("custom"); } }
         }
         if SettingsMetrics.offers-palette && root.compact : VerticalBox {
             padding: 0px;
@@ -634,20 +640,20 @@ export component ThemeEditor inherits Rectangle {
                 padding: 0px;
                 spacing: 8px;
                 ThemePresetCard { horizontal-stretch: 1; min-width: 0px; label-bottom-padding: 6px; name: @tr("Default"); preview-primary: #0969da; preview-page: AppTheme.dark ? #111213 : #f2f2f0; preview-surface: AppTheme.dark ? #18191a : white; preview-text: AppTheme.dark ? #f3f3f2 : #202120; selected: AppTheme.preset == "default"; chosen => { root.choose-preset("default"); } }
-                ThemePresetCard { horizontal-stretch: 1; min-width: 0px; label-bottom-padding: 6px; name: @tr("Teal"); preview-primary: #006b7a; preview-page: AppTheme.dark ? #0b1519 : #edf5f7; preview-surface: AppTheme.dark ? #122026 : #fbfefe; preview-text: AppTheme.dark ? #e5f0f2 : #173039; selected: AppTheme.preset == "teal"; chosen => { root.choose-preset("teal"); } }
+                ThemePresetCard { layout-order: UiDirection.order(1); horizontal-stretch: 1; min-width: 0px; label-bottom-padding: 6px; name: @tr("Teal"); preview-primary: #006b7a; preview-page: AppTheme.dark ? #0b1519 : #edf5f7; preview-surface: AppTheme.dark ? #122026 : #fbfefe; preview-text: AppTheme.dark ? #e5f0f2 : #173039; selected: AppTheme.preset == "teal"; chosen => { root.choose-preset("teal"); } }
             }
             HorizontalBox {
                 padding: 0px;
                 spacing: 8px;
                 ThemePresetCard { horizontal-stretch: 1; min-width: 0px; label-bottom-padding: 6px; name: @tr("Green"); preview-primary: #2f6f44; preview-page: AppTheme.dark ? #101711 : #f1f5ef; preview-surface: AppTheme.dark ? #182019 : #fcfdfb; preview-text: AppTheme.dark ? #e9f0e6 : #213026; selected: AppTheme.preset == "green"; chosen => { root.choose-preset("green"); } }
-                ThemePresetCard { horizontal-stretch: 1; min-width: 0px; label-bottom-padding: 6px; name: @tr("Purple"); preview-primary: #78418a; preview-page: AppTheme.dark ? #171119 : #f6f1f7; preview-surface: AppTheme.dark ? #201722 : #fdfbfe; preview-text: AppTheme.dark ? #f1e8f3 : #332537; selected: AppTheme.preset == "purple"; chosen => { root.choose-preset("purple"); } }
+                ThemePresetCard { layout-order: UiDirection.order(1); horizontal-stretch: 1; min-width: 0px; label-bottom-padding: 6px; name: @tr("Purple"); preview-primary: #78418a; preview-page: AppTheme.dark ? #171119 : #f6f1f7; preview-surface: AppTheme.dark ? #201722 : #fdfbfe; preview-text: AppTheme.dark ? #f1e8f3 : #332537; selected: AppTheme.preset == "purple"; chosen => { root.choose-preset("purple"); } }
             }
             HorizontalBox {
                 padding: 0px;
                 spacing: 8px;
                 Rectangle { horizontal-stretch: 1; }
-                ThemePresetCard { horizontal-stretch: 1; min-width: 0px; label-bottom-padding: 6px; name: @tr("Custom"); preview-primary: root.current-primary; preview-page: root.current-page-bg; preview-surface: root.current-surface; preview-text: root.current-text; selected: AppTheme.preset == "custom"; chosen => { root.choose-preset("custom"); } }
-                Rectangle { horizontal-stretch: 1; }
+                ThemePresetCard { layout-order: UiDirection.order(1); horizontal-stretch: 1; min-width: 0px; label-bottom-padding: 6px; name: @tr("Custom"); preview-primary: root.current-primary; preview-page: root.current-page-bg; preview-surface: root.current-surface; preview-text: root.current-text; selected: AppTheme.preset == "custom"; chosen => { root.choose-preset("custom"); } }
+                Rectangle { layout-order: UiDirection.order(2); horizontal-stretch: 1; }
             }
         }
 
@@ -655,6 +661,7 @@ export component ThemeEditor inherits Rectangle {
         // A phone row only fits the mode choice, so the heading and the save
         // state get their own lines there.
         if SettingsMetrics.offers-palette && AppTheme.preset == "custom" && root.compact : Text {
+            horizontal-alignment: UiDirection.start-alignment;
             text: @tr("Custom palette");
             color: AppTheme.heading;
             font-size: TypeScale.body;
@@ -668,6 +675,7 @@ export component ThemeEditor inherits Rectangle {
             padding-top: 0px;
             padding-bottom: 0px;
             if !root.compact : Text {
+                horizontal-alignment: UiDirection.start-alignment;
                 text: @tr("Custom palette");
                 color: AppTheme.heading;
                 font-size: TypeScale.body;
@@ -675,19 +683,23 @@ export component ThemeEditor inherits Rectangle {
                 vertical-alignment: center;
             }
             RadioButton {
+                layout-order: UiDirection.order(1);
                 height: 26px;
                 text: @tr("Light");
                 checked: !root.editing-dark;
                 clicked => { root.editing-dark = false; }
             }
             RadioButton {
+                layout-order: UiDirection.order(2);
                 height: 26px;
                 text: @tr("Dark");
                 checked: root.editing-dark;
                 clicked => { root.editing-dark = true; }
             }
-            Rectangle { horizontal-stretch: 1; }
+            Rectangle { layout-order: UiDirection.order(3); horizontal-stretch: 1; }
             if !root.compact : Text {
+                layout-order: UiDirection.order(4);
+                horizontal-alignment: UiDirection.start-alignment;
                 text: ThemeDraft.dirty ? @tr("Unsaved changes") : @tr("Saved");
                 color: ThemeDraft.dirty ? AppTheme.accent : AppTheme.secondary;
                 font-size: TypeScale.caption;
@@ -695,6 +707,7 @@ export component ThemeEditor inherits Rectangle {
             }
         }
         if SettingsMetrics.offers-palette && AppTheme.preset == "custom" && root.compact : Text {
+            horizontal-alignment: UiDirection.start-alignment;
             text: ThemeDraft.dirty ? @tr("Unsaved changes") : @tr("Saved");
             color: ThemeDraft.dirty ? AppTheme.accent : AppTheme.secondary;
             font-size: TypeScale.caption;
@@ -705,10 +718,10 @@ export component ThemeEditor inherits Rectangle {
             height: 48px;
             spacing: 8px;
             ThemeColorChip { horizontal-stretch: 1; name: @tr("Primary"); value: root.current-primary; selected: root.selected-token == "primary"; chosen => { root.selected-token = "primary"; } }
-            ThemeColorChip { horizontal-stretch: 1; name: @tr("Canvas"); value: root.current-page-bg; selected: root.selected-token == "page"; chosen => { root.selected-token = "page"; } }
-            ThemeColorChip { horizontal-stretch: 1; name: @tr("Surface"); value: root.current-surface; selected: root.selected-token == "surface"; chosen => { root.selected-token = "surface"; } }
-            ThemeColorChip { horizontal-stretch: 1; name: @tr("Text"); value: root.current-text; selected: root.selected-token == "text"; chosen => { root.selected-token = "text"; } }
-            ThemeColorChip { horizontal-stretch: 1; name: @tr("Border"); value: root.current-border; selected: root.selected-token == "border"; chosen => { root.selected-token = "border"; } }
+            ThemeColorChip { layout-order: UiDirection.order(1); horizontal-stretch: 1; name: @tr("Canvas"); value: root.current-page-bg; selected: root.selected-token == "page"; chosen => { root.selected-token = "page"; } }
+            ThemeColorChip { layout-order: UiDirection.order(2); horizontal-stretch: 1; name: @tr("Surface"); value: root.current-surface; selected: root.selected-token == "surface"; chosen => { root.selected-token = "surface"; } }
+            ThemeColorChip { layout-order: UiDirection.order(3); horizontal-stretch: 1; name: @tr("Text"); value: root.current-text; selected: root.selected-token == "text"; chosen => { root.selected-token = "text"; } }
+            ThemeColorChip { layout-order: UiDirection.order(4); horizontal-stretch: 1; name: @tr("Border"); value: root.current-border; selected: root.selected-token == "border"; chosen => { root.selected-token = "border"; } }
         }
         if SettingsMetrics.offers-palette && AppTheme.preset == "custom" && root.compact : VerticalBox {
             height: 160px;
@@ -719,22 +732,22 @@ export component ThemeEditor inherits Rectangle {
                 padding: 0px;
                 spacing: 8px;
                 ThemeColorChip { horizontal-stretch: 1; min-width: 0px; name: @tr("Primary"); value: root.current-primary; selected: root.selected-token == "primary"; chosen => { root.selected-token = "primary"; } }
-                ThemeColorChip { horizontal-stretch: 1; min-width: 0px; name: @tr("Canvas"); value: root.current-page-bg; selected: root.selected-token == "page"; chosen => { root.selected-token = "page"; } }
+                ThemeColorChip { layout-order: UiDirection.order(1); horizontal-stretch: 1; min-width: 0px; name: @tr("Canvas"); value: root.current-page-bg; selected: root.selected-token == "page"; chosen => { root.selected-token = "page"; } }
             }
             HorizontalBox {
                 height: 48px;
                 padding: 0px;
                 spacing: 8px;
                 ThemeColorChip { horizontal-stretch: 1; min-width: 0px; name: @tr("Surface"); value: root.current-surface; selected: root.selected-token == "surface"; chosen => { root.selected-token = "surface"; } }
-                ThemeColorChip { horizontal-stretch: 1; min-width: 0px; name: @tr("Text"); value: root.current-text; selected: root.selected-token == "text"; chosen => { root.selected-token = "text"; } }
+                ThemeColorChip { layout-order: UiDirection.order(1); horizontal-stretch: 1; min-width: 0px; name: @tr("Text"); value: root.current-text; selected: root.selected-token == "text"; chosen => { root.selected-token = "text"; } }
             }
             HorizontalBox {
                 height: 48px;
                 padding: 0px;
                 spacing: 8px;
                 Rectangle { horizontal-stretch: 1; }
-                ThemeColorChip { horizontal-stretch: 1; min-width: 0px; name: @tr("Border"); value: root.current-border; selected: root.selected-token == "border"; chosen => { root.selected-token = "border"; } }
-                Rectangle { horizontal-stretch: 1; }
+                ThemeColorChip { layout-order: UiDirection.order(1); horizontal-stretch: 1; min-width: 0px; name: @tr("Border"); value: root.current-border; selected: root.selected-token == "border"; chosen => { root.selected-token = "border"; } }
+                Rectangle { layout-order: UiDirection.order(2); horizontal-stretch: 1; }
             }
         }
 
@@ -754,6 +767,7 @@ export component ThemeEditor inherits Rectangle {
                 padding: 10px;
                 spacing: 0px;
                 Text {
+                    horizontal-alignment: UiDirection.start-alignment;
                     text: root.contrast-valid
                         ? @tr("Checked text contrast meets 4.5:1 · minimum {}:1", root.minimum-contrast.to-fixed(2))
                         : @tr("Low contrast · 4.5:1 is recommended for text. You can still save this palette.");
@@ -766,6 +780,7 @@ export component ThemeEditor inherits Rectangle {
                     height: check.ratio < 4.5 ? check-label.preferred-height + 4px : 0px;
                     visible: check.ratio < 4.5;
                     check-label := Text {
+                        horizontal-alignment: UiDirection.start-alignment;
                         y: 4px;
                         width: parent.width;
                         height: self.preferred-height;
@@ -783,9 +798,9 @@ export component ThemeEditor inherits Rectangle {
             height: 32px;
             spacing: 8px;
             Button { text: root.compact ? @tr("Reset") : @tr("Reset this palette"); label-overflow: elide; clicked => { root.reset-current-palette(); } }
-            Rectangle { horizontal-stretch: 1; }
-            Button { text: @tr("Revert"); label-overflow: elide; enabled: ThemeDraft.dirty; clicked => { root.revert(); } }
-            Button { text: root.compact ? @tr("Save") : @tr("Save palette"); label-overflow: elide; primary: true; enabled: ThemeDraft.dirty; clicked => { root.persist(); } }
+            Rectangle { layout-order: UiDirection.order(1); horizontal-stretch: 1; }
+            Button { layout-order: UiDirection.order(2); text: @tr("Revert"); label-overflow: elide; enabled: ThemeDraft.dirty; clicked => { root.revert(); } }
+            Button { layout-order: UiDirection.order(3); text: root.compact ? @tr("Save") : @tr("Save palette"); label-overflow: elide; primary: true; enabled: ThemeDraft.dirty; clicked => { root.persist(); } }
         }
     }
 }

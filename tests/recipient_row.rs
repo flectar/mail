@@ -31,6 +31,7 @@ slint::slint! {
     import { ComposeContact, RecipientChip, RecipientChips } from "../ui/models.slint";
     import { TypeScale } from "../ui/typography.slint";
     export { RecipientChip, RecipientChips }
+    export { UiDirection } from "../ui/design-system.slint";
 
     export component RecipientHarness inherits Window {
         preferred-width: 520px;
@@ -452,6 +453,55 @@ fn the_keyboard_reaches_the_chips() {
         "ada@example.co",
         "editing goes on at the end of the address"
     );
+}
+
+#[test]
+fn rtl_reverses_the_chip_row_and_keys_without_reordering_the_addresses() {
+    let (window, _) = platform();
+    let ui = RecipientHarness::new().unwrap();
+    show(&ui, &window);
+    let addresses = "ada@example.com, bob@example.com";
+    ui.set_recipients(addresses.into());
+    ui.global::<UiDirection>().set_rtl(true);
+    render(&window);
+    let first = chip(&ui, "ada@example.com").unwrap();
+    assert_eq!(
+        first
+            .accessible_string_property(AccessibleStringProperty::ItemSelectable)
+            .as_deref(),
+        Some("true"),
+        "the accessibility backend exposes selection for selectable items"
+    );
+    let ada = window_rect(&first);
+    let bob = window_rect(&chip(&ui, "bob@example.com").unwrap());
+    assert!(ada.center().x > bob.center().x);
+    ui.invoke_focus_row();
+    press(&ui, &window, Key::RightArrow);
+    assert_eq!(chosen_chip(&ui).as_deref(), Some("bob@example.com"));
+    press(&ui, &window, Key::RightArrow);
+    assert_eq!(chosen_chip(&ui).as_deref(), Some("ada@example.com"));
+    press(&ui, &window, Key::LeftArrow);
+    assert_eq!(chosen_chip(&ui).as_deref(), Some("bob@example.com"));
+    assert_eq!(ui.get_recipients(), addresses);
+}
+
+#[test]
+fn editing_a_mixed_chip_restores_the_original_mailbox() {
+    let (window, _) = platform();
+    let ui = RecipientHarness::new().unwrap();
+    show(&ui, &window);
+    ui.global::<UiDirection>().set_rtl(true);
+    let mailbox = "ليلى (Ada) <ada@مثال.مصر>";
+    ui.set_recipients(mailbox.into());
+    render(&window);
+    let header = flectar_mail_core::display::mailbox("ليلى (Ada)", "ada@مثال.مصر");
+    click_chip(&ui, &window, &header);
+    choose(&ui, &window, "Edit address");
+    assert!(input(&ui, mailbox).is_some());
+    assert_eq!(ui.get_recipients(), mailbox);
+    press(&ui, &window, Key::Tab);
+    assert!(chip(&ui, &header).is_some());
+    assert_eq!(ui.get_recipients(), mailbox);
 }
 
 #[test]

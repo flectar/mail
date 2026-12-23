@@ -47,7 +47,7 @@ slint::slint! {
     export { DateGridDay, DateStep, DateTimeFields } from "../ui/components/date-time-fields.slint";
     import { PopupMenuSpace } from "../ui/components/popup-menu.slint";
     import { AppTheme } from "../ui/design-system.slint";
-    export { MotionSettings } from "../ui/design-system.slint";
+    export { MotionSettings, UiDirection } from "../ui/design-system.slint";
     export component CalendarEditorHarness inherits Window {
         preferred-width: 800px;
         preferred-height: 720px;
@@ -653,6 +653,43 @@ fn the_editor_takes_typed_and_picked_times() {
     assert!(!popup_open(&ui));
     assert_eq!(times(&ui).0.0, "2027-11-20");
 
+    // Sunday stays first in RTL. Horizontal keys follow the visible cells,
+    // while moving the start preserves the time of day and duration.
+    ui.global::<UiDirection>().set_rtl(true);
+    ui.global::<DateTimeFields>().set_first_weekday(6);
+    show_times(
+        &ui,
+        &timing,
+        ("2026-12-10", 540),
+        ("2026-12-10", 600),
+        false,
+    );
+    settle();
+    click(&ui, "Choose start date");
+    render(&window, "date-picker-rtl");
+    let picker_x = |label: &str| {
+        let item = labelled(&ui, label).unwrap();
+        item.map_to_native_window(item.geometry().origin).x
+    };
+    assert!(picker_x("Sun, Dec 6, 2026") > picker_x("Sat, Dec 12, 2026"));
+    key(&ui, Key::LeftArrow.into());
+    key(&ui, Key::Return.into());
+    assert_eq!(
+        times(&ui),
+        (("2026-12-11".into(), 540), ("2026-12-11".into(), 600))
+    );
+    click(&ui, "Choose start date");
+    click(&ui, "December 2026");
+    assert!(picker_x("January 2026") > picker_x("March 2026"));
+    key(&ui, Key::RightArrow.into());
+    key(&ui, Key::Return.into());
+    assert!(labelled(&ui, "November 2026").is_some());
+    key(&ui, Key::Escape.into());
+    assert_eq!(times(&ui).0.0, "2026-12-11");
+    ui.global::<DateTimeFields>().set_first_weekday(0);
+    ui.global::<UiDirection>().set_rtl(false);
+    settle();
+
     // With the pointer: a day, the months, and Today.
     show_times(
         &ui,
@@ -879,6 +916,11 @@ fn the_editor_takes_typed_and_picked_times() {
     };
     assert!(at("Sun").x < at("Mon").x && at("Mon").x < at("Sat").x);
     assert_eq!(at("Sun").y, at("Sat").y);
+    ui.global::<UiDirection>().set_rtl(true);
+    settle();
+    assert!(at("Sun").x > at("Mon").x && at("Mon").x > at("Sat").x);
+    assert_eq!(at("Sun").y, at("Sat").y);
+    ui.global::<UiDirection>().set_rtl(false);
     ui.global::<DateTimeFields>().set_first_weekday(0);
     settle();
     ui.global::<CalendarEditorForm>().set_repeat_index(5);

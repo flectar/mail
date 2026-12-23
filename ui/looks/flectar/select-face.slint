@@ -1,4 +1,4 @@
-import { AppTheme, LayoutMetrics, MotionSettings } from "../../design-system.slint";
+import { AppTheme, LayoutMetrics, MotionSettings, UiDirection } from "../../design-system.slint";
 import { TypeScale } from "../../typography.slint";
 import { Icons } from "icons.slint";
 
@@ -27,19 +27,21 @@ export component SelectFace inherits Rectangle {
     animate background { duration: 120ms; easing: ease-out; enabled: MotionSettings.enabled; }
 
     HorizontalLayout {
-        padding-left: LayoutMetrics.field-padding;
-        padding-right: 10px;
+        padding-left: UiDirection.left-inset(LayoutMetrics.field-padding, 10px);
+        padding-right: UiDirection.right-inset(LayoutMetrics.field-padding, 10px);
         spacing: 8px;
         Text {
             horizontal-stretch: 1;
             text: root.text;
             color: root.has-value ? AppTheme.heading : AppTheme.placeholder;
             font-size: TypeScale.body;
+            horizontal-alignment: UiDirection.start-alignment;
             vertical-alignment: center;
             overflow: elide;
             accessible-role: none;
         }
         Image {
+            layout-order: UiDirection.order(1);
             width: 16px;
             height: 16px;
             y: (parent.height - self.height) / 2;
@@ -66,18 +68,19 @@ export component SelectOptionFace inherits Rectangle {
     background: root.highlighted ? AppTheme.popover-hover : transparent;
 
     Text {
-        x: 8px;
+        x: UiDirection.start-x(parent.width, self.width, 8px);
         width: parent.width - 40px;
         height: parent.height;
         text: root.text;
         color: AppTheme.heading;
         font-size: TypeScale.body;
+        horizontal-alignment: UiDirection.start-alignment;
         vertical-alignment: center;
         overflow: elide;
         accessible-role: none;
     }
     if root.current : Image {
-        x: parent.width - self.width - 10px;
+        x: UiDirection.end-x(parent.width, self.width, 10px);
         y: (parent.height - self.height) / 2;
         width: 16px;
         height: 16px;

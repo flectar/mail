@@ -6,7 +6,11 @@
 //! on every day it covers, so an event keeps one lane across its row. Events
 //! running several days go first, then by start, longer first, all-day before
 //! timed. Timed events that overlap share their day column side by side, and
-//! each widens over the lanes to its right that stay free while it runs.
+//! each widens over the following lanes that stay free while it runs.
+//!
+//! Columns count days from the configured first weekday. Lanes also start
+//! at the leading edge. Slint positions the whole span in the current
+//! direction so changing languages never changes a date or splits a bar.
 //!
 //! Ends are exclusive (RFC 5545 §3.6.1): an event that ends at midnight
 //! stops on the day before.
@@ -183,7 +187,7 @@ pub(crate) struct Block {
     pub(crate) column: usize,
     pub(crate) start_minutes: u32,
     pub(crate) end_minutes: u32,
-    /// Its place, from the left, among the `lanes` that the events
+    /// Its place, from the leading edge, among the `lanes` that the events
     /// overlapping it need. It widens over `lane_span` lanes from its own.
     pub(crate) lane: usize,
     pub(crate) lanes: usize,
@@ -263,8 +267,8 @@ pub(crate) fn lay_out_hours(events: &[(usize, EventSpan)], week_start: NaiveDate
     blocks
 }
 
-/// Give a group its lane count, and widen each box over the lanes to its
-/// right that nothing in the group uses while it runs.
+/// Give a group its lane count and widen each box over subsequent lanes
+/// that nothing in the group uses while it runs.
 fn settle(group: &mut [Block], lanes: usize) {
     let drawn: Vec<(usize, u32, u32)> = group
         .iter()

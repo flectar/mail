@@ -1,4 +1,4 @@
-import { ControlMetrics, MotionSettings } from "../../design-system.slint";
+import { ControlMetrics, MotionSettings, UiDirection } from "../../design-system.slint";
 import { Apple } from "apple.slint";
 import { Glass } from "glass.slint";
 
@@ -32,7 +32,7 @@ export component CompactNavSurface inherits Rectangle {
     background: root.grounded ? Apple.content : transparent;
 
     Glass {
-        x: root.margin;
+        x: UiDirection.start-x(parent.width, self.width, root.margin);
         y: root.capsule-y;
         width: root.width - 2 * root.margin - root.end;
         height: root.capsule-height;
@@ -41,7 +41,7 @@ export component CompactNavSurface inherits Rectangle {
     }
 
     HorizontalLayout {
-        x: root.margin + root.rim;
+        x: UiDirection.start-x(parent.width, self.width, root.margin + root.rim);
         y: root.capsule-y + root.rim;
         width: root.width - 2 * (root.margin + root.rim) - root.end;
         height: root.capsule-height - 2 * root.rim;

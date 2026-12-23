@@ -3,6 +3,8 @@
 // fallback cuts the bottom off glyphs where KDE reports 10pt (13.3px) or
 // GNOME 11pt (14.7px). This lays out the real window in each state below at
 // those base sizes, in English and the translations the bundled font covers.
+// Exercise the two directions with the same English strings so that changing
+// sides cannot hide a regression behind a change in text or font fallback.
 // Each text element must get the size its own content needs, no clipping
 // container may cut it, and a button's label must stay inside the button.
 // Compared with the English layout at the fallback size, a text must not
@@ -19,13 +21,14 @@ use flectar_mail::{
     ContactAccountRow, ContactRow, ContactSidebarRow, ContactSidebarRowKind, ContactSyncState,
     ContactValueRow, EmailRow, ImportAccountRow, ImportFailureRow, ImportFindingRow,
     ImportProfileRow, LocalizedMessage, MailAttachment, MailAttachments, MailLabelRow,
-    MailListEntry, MailProfileRow, MailboxRole, MailboxRow, MessageDetails, MotionSettings,
-    ProfileMemberRow, ProfileMenu, ReaderUi, SidebarRow, SidebarRowKind, SidebarViewChoice,
-    SidebarViewsUi, SidebarVisibility, StorageUsageRow, SyncDeviceRow, SyncUi, TabsUi,
-    ThreadMessageRow,
+    MailListEntry, MailProfileRow, MailboxRole, MailboxRow, MessageDetailValue, MessageDetails,
+    MotionSettings, ProfileMemberRow, ProfileMenu, ReaderUi, SidebarRow, SidebarRowKind,
+    SidebarViewChoice, SidebarViewsUi, SidebarVisibility, StorageUsageRow, SyncDeviceRow, SyncUi,
+    TabsUi, ThreadMessageRow, UiDirection,
 };
 use i_slint_core::accessibility::{
     AccessibilityAction, AccessibleStringProperty, SupportedAccessibilityAction,
+    accessible_descendents,
 };
 use i_slint_core::item_rendering::{PlainOrStyledText, RenderString, RenderText};
 use i_slint_core::item_tree::{ItemRc, ParentItemTraversalMode};
@@ -50,7 +53,11 @@ use std::time::Duration;
 
 // Slint's fallback, then KDE 10pt, GNOME 11pt and a 12pt desktop font.
 const BASE_FONT_SIZES: [f32; 4] = [12.0, 40.0 / 3.0, 44.0 / 3.0, 16.0];
-const WINDOWS: [(&str, u32, u32); 2] = [("desktop", 1320, 800), ("phone", 390, 844)];
+const WINDOWS: [(&str, u32, u32); 3] = [
+    ("desktop", 1320, 800),
+    ("tablet", 768, 1024),
+    ("phone", 390, 844),
+];
 // Catalogs the bundled font covers, at the fallback and the largest size;
 // their longer strings mostly test widths. Russian and Chinese text falls
 // back to system fonts, which differ between machines.
@@ -462,15 +469,19 @@ fn apply_fixture(app: &AppWindow) {
             .into(),
     );
     // Every row the message's details can have.
+    let person = |text: &str| MessageDetailValue {
+        text: text.into(),
+        ..Default::default()
+    };
     reader.set_selected_details(MessageDetails {
-        from: "Alex Morgan <alex.morgan@example.com>".into(),
+        from: person("Alex Morgan <alex.morgan@example.com>"),
         to: model(vec![
-            "Jamie Rivera <jamie.rivera@example.com>".into(),
-            "Priya Shah <priya.shah@example.org>".into(),
+            person("Jamie Rivera <jamie.rivera@example.com>"),
+            person("Priya Shah <priya.shah@example.org>"),
         ]),
-        cc: model(vec!["Sam Okafor <sam.okafor@example.net>".into()]),
+        cc: model(vec![person("Sam Okafor <sam.okafor@example.net>")]),
         date: "Monday, October 19, 2026 at 9:41 AM".into(),
-        reply_to: model(vec!["Support Team <support@example.org>".into()]),
+        reply_to: model(vec![person("Support Team <support@example.org>")]),
         ..Default::default()
     });
     reader.set_thread_messages(model(vec![
@@ -946,6 +957,10 @@ fn press(app: &AppWindow, label: &str) {
 }
 
 fn press_labelled(app: &AppWindow, label: &str) {
+    shown_control(app, label).accessible_action(&AccessibilityAction::Default);
+}
+
+fn shown_control(app: &AppWindow, label: &str) -> ItemRc {
     let window = window_area(app);
     let mut shown = Vec::new();
     let found = roots(app).into_iter().find_map(|root| {
@@ -965,9 +980,7 @@ fn press_labelled(app: &AppWindow, label: &str) {
             ControlFlow::Continue(())
         })
     });
-    found
-        .unwrap_or_else(|| panic!("no shown control labelled {label:?}; found {shown:?}"))
-        .accessible_action(&AccessibilityAction::Default);
+    found.unwrap_or_else(|| panic!("no shown control labelled {label:?}; found {shown:?}"))
 }
 
 /// The window's item tree and those of its open popups.
@@ -988,10 +1001,10 @@ struct State {
     setup: Box<dyn Fn(&AppWindow)>,
     /// The control that closes what `setup` opened when no property does.
     dismiss: Option<&'static str>,
-    /// Reaches controls the phone layout keeps on another page.
+    /// Reaches controls the compact layout keeps on another page.
     desktop_only: bool,
-    /// Reaches controls only the phone layout has.
-    phone_only: bool,
+    /// Reaches controls only the tablet and phone layouts have.
+    compact_only: bool,
 }
 
 fn state(name: &str, setup: impl Fn(&AppWindow) + 'static) -> State {
@@ -1000,7 +1013,7 @@ fn state(name: &str, setup: impl Fn(&AppWindow) + 'static) -> State {
         setup: Box::new(setup),
         dismiss: None,
         desktop_only: false,
-        phone_only: false,
+        compact_only: false,
     }
 }
 
@@ -1065,10 +1078,10 @@ fn states() -> Vec<State> {
         },
         State {
             dismiss: Some("Close folders"),
-            phone_only: true,
+            compact_only: true,
             ..state("mail folders", |app| {
                 app.set_active_mail_profile(work_profile());
-                press(app, "Hide folders");
+                press(app, "Show folders");
             })
         },
         State {
@@ -1289,19 +1302,21 @@ fn states() -> Vec<State> {
 /// Runs change handlers and timers, and paints the frame when it is wanted.
 fn settle(app: &AppWindow, window: &MinimalSoftwareWindow, paint: bool) -> Option<image::RgbImage> {
     let size = app.window().size();
-    let mut pixels = vec![Rgb8Pixel::default(); (size.width * size.height) as usize];
+    let mut pixels = paint.then(|| vec![Rgb8Pixel::default(); (size.width * size.height) as usize]);
     for _ in 0..2 {
         CLOCK.set(CLOCK.get() + Duration::from_secs(1));
         slint::platform::update_timers_and_animations();
-        if paint {
+        if let Some(pixels) = &mut pixels {
             app.window().request_redraw();
             window.draw_if_needed(|renderer| {
-                renderer.render(&mut pixels, size.width as usize);
+                renderer.render(pixels, size.width as usize);
             });
         }
     }
-    let bytes = pixels.iter().flat_map(|p| [p.r, p.g, p.b]).collect();
-    paint.then(|| image::RgbImage::from_raw(size.width, size.height, bytes).unwrap())
+    pixels.map(|pixels| {
+        let bytes = pixels.iter().flat_map(|p| [p.r, p.g, p.b]).collect();
+        image::RgbImage::from_raw(size.width, size.height, bytes).unwrap()
+    })
 }
 
 struct TextItem {
@@ -1699,6 +1714,102 @@ fn window_area(app: &AppWindow) -> LogicalRect {
     )
 }
 
+/// A control can have a legible label and still lose part of its hit area.
+fn control_bounds(app: &AppWindow, item: &ItemRc) -> LogicalRect {
+    let bounds = window_rect(item);
+    let clip = clip_area(item, window_area(app));
+    assert!(
+        !bounds.is_empty() && clip.inflate(TOLERANCE, TOLERANCE).contains_rect(&bounds),
+        "{:?} at {bounds:?} clipped by {clip:?}",
+        item.accessible_string_property(AccessibleStringProperty::Label),
+    );
+    bounds
+}
+
+/// Read the destinations as assistive technology does, then check their
+/// physical bounds in that order. Sorting by x would hide a reversed tree.
+fn check_compact_navigation(app: &AppWindow, rtl: bool) {
+    let root = ItemRc::new_root(WindowInner::from_pub(app.window()).component());
+    let navigation = root
+        .visit_descendants(|item| {
+            if item.is_visible()
+                && item
+                    .accessible_string_property(AccessibleStringProperty::Label)
+                    .as_deref()
+                    == Some("Primary navigation")
+            {
+                ControlFlow::Break(item.clone())
+            } else {
+                ControlFlow::Continue(())
+            }
+        })
+        .expect("compact navigation");
+    let mut buttons = accessible_descendents(&navigation)
+        .filter(|item| item.accessible_role() == AccessibleRole::Button && item.is_visible());
+    let width = window_area(app).width();
+    let mut previous_end = 0.0;
+    for label in ["Mail", "Calendar", "Files", "Contacts"] {
+        let item = buttons.next().expect(label);
+        assert_eq!(
+            item.accessible_string_property(AccessibleStringProperty::Label)
+                .as_deref(),
+            Some(label)
+        );
+        let rect = control_bounds(app, &item);
+        let start = if rtl {
+            width - rect.max_x()
+        } else {
+            rect.min_x()
+        };
+        assert!(
+            start + TOLERANCE >= previous_end,
+            "{label} out of order or overlapping at {rect:?}, rtl={rtl}"
+        );
+        previous_end = start + rect.width();
+    }
+    assert!(buttons.next().is_none());
+}
+
+/// The settings button moves to the trailing edge. Provider buttons keep
+/// their vertical tab sequence, including on the way back.
+fn check_onboarding(app: &AppWindow, rtl: bool) {
+    let settings = control_bounds(app, &shown_control(app, "Sign-in settings"));
+    assert_eq!(settings.center().x < window_area(app).width() / 2.0, rtl);
+    let providers = [
+        "Use a Gmail app password",
+        "Set up Outlook or Microsoft\u{a0}365",
+        "Connect another provider",
+    ]
+    .map(|label| shown_control(app, label));
+
+    let inner = WindowInner::from_pub(app.window());
+    let focused = || {
+        let item = inner.focus_item.borrow().upgrade().expect("keyboard focus");
+        button(&item).unwrap_or(item)
+    };
+    // The preceding screen may already have handed off focus.
+    let mut visited = Vec::new();
+    loop {
+        inner.focus_next_item();
+        let item = focused();
+        if item == providers[0] {
+            break;
+        }
+        assert!(!visited.contains(&item), "Tab skipped the first provider");
+        visited.push(item);
+    }
+    control_bounds(app, &providers[0]);
+    for (forward, index) in [(true, 1), (true, 2), (false, 1), (false, 0)] {
+        if forward {
+            inner.focus_next_item();
+        } else {
+            inner.focus_previous_item();
+        }
+        assert!(focused() == providers[index], "provider {index}, rtl={rtl}");
+        control_bounds(app, &providers[index]);
+    }
+}
+
 fn check(app: &AppWindow) -> (Vec<Finding>, Placements, Overlaps) {
     let adapter = WindowInner::from_pub(app.window()).window_adapter();
     let window = window_area(app);
@@ -1838,22 +1949,33 @@ fn text_fits_at_desktop_font_sizes() {
     // fallback size. Translations are held to that design too.
     let mut fallback: BTreeMap<(&str, String), (Placements, Overlaps)> = BTreeMap::new();
     let context = WindowInner::from_pub(app.window()).context().clone();
-    let runs = BASE_FONT_SIZES.map(|base| ("", base)).into_iter().chain(
-        TRANSLATIONS.into_iter().flat_map(|language| {
-            [BASE_FONT_SIZES[0], BASE_FONT_SIZES[3]].map(|base| (language, base))
-        }),
-    );
-    for (language, base) in runs {
+    let endpoints = [BASE_FONT_SIZES[0], BASE_FONT_SIZES[3]];
+    let runs = BASE_FONT_SIZES
+        .map(|base| ("", base, "light", false))
+        .into_iter()
+        .chain(
+            [("light", true), ("dark", false), ("dark", true)]
+                .into_iter()
+                .flat_map(|(theme, rtl)| endpoints.map(|base| ("", base, theme, rtl))),
+        )
+        .chain(
+            TRANSLATIONS
+                .into_iter()
+                .flat_map(|language| endpoints.map(|base| (language, base, "light", false))),
+        );
+    for (language, base, theme, rtl) in runs {
         slint::select_bundled_translation(language).unwrap();
         CATALOG.set(load_catalog(language));
+        app.global::<UiDirection>().set_rtl(rtl);
+        app.set_theme_mode(theme.into());
+        let direction = if rtl { "rtl" } else { "ltr" };
         context.set_platform_default_font_size(Some(LogicalLength::new(base)));
         for (window_name, width, height) in WINDOWS {
+            let compact = window_name != "desktop";
             app.window()
                 .set_size(slint::PhysicalSize::new(width, height));
             for state in states() {
-                if state.desktop_only && window_name != "desktop"
-                    || state.phone_only && window_name != "phone"
-                {
+                if state.desktop_only && compact || state.compact_only && !compact {
                     continue;
                 }
                 reset(&app);
@@ -1862,13 +1984,20 @@ fn text_fits_at_desktop_font_sizes() {
                 (state.setup)(&app);
                 if let Some(frame) = settle(&app, &window, snapshots.is_some()) {
                     let name = format!(
-                        "{}-{base:.1}-{window_name}-{}.png",
+                        "{}-{base:.1}-{window_name}-{theme}-{direction}-{}.png",
                         if language.is_empty() { "en" } else { language },
                         state.name.replace(' ', "-")
                     );
                     frame.save(snapshots.as_ref().unwrap().join(name)).unwrap();
                 }
                 let (mut findings, placements, overlapping) = check(&app);
+                if language.is_empty() {
+                    match state.name.as_str() {
+                        "mail" if compact => check_compact_navigation(&app, rtl),
+                        "onboarding" => check_onboarding(&app, rtl),
+                        _ => {}
+                    }
+                }
                 // English at the fallback size runs first.
                 let scenario = (window_name, state.name.clone());
                 if let Some((designed, designed_overlaps)) = fallback.get(&scenario) {
@@ -1951,7 +2080,7 @@ fn text_fits_at_desktop_font_sizes() {
                         partner: finding.partner,
                         base,
                         context: format!(
-                            "{}{window_name}, {}",
+                            "{}{window_name}, {theme}, {direction}, {}",
                             if language.is_empty() {
                                 String::new()
                             } else {

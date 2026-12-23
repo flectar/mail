@@ -3,7 +3,7 @@ import { AgentAccess } from "../agent-access.slint";
 import { Button } from "button.slint";
 import { Switch } from "controls.slint";
 import { SettingsSelectRow, SettingsSwitchRow } from "settings-components.slint";
-import { AppTheme, LayoutMetrics, SettingsMetrics } from "../design-system.slint";
+import { AppTheme, LayoutMetrics, SettingsMetrics, UiDirection } from "../design-system.slint";
 import { TypeScale } from "../typography.slint";
 import { Icons } from "../look.slint";
 
@@ -27,6 +27,7 @@ component Card inherits Rectangle {
         padding-left: 20px;
         spacing: 5px;
         if root.title != "" : Text {
+            horizontal-alignment: UiDirection.start-alignment;
             text: root.title;
             color: root.heading;
             font-size: TypeScale.subtitle;
@@ -101,6 +102,7 @@ export component AgentAccessPage inherits VerticalLayout {
     spacing: 12px;
 
     Text {
+        horizontal-alignment: UiDirection.start-alignment;
         height: max(root.compact ? 51px : 34px, self.preferred-height);
         text: AgentAccess.local-http
             ? @tr("Let AI apps on this device, such as an assistant or a local model, read your mail through the Model Context Protocol (MCP). Flectar Mail runs no AI itself.")
@@ -136,6 +138,7 @@ export component AgentAccessPage inherits VerticalLayout {
             heading: root.heading;
             if AgentAccess.accounts.length == 0 : Inset {
                 Text {
+                    horizontal-alignment: UiDirection.start-alignment;
                     height: max(22px, self.preferred-height);
                     text: @tr("Add an email account, and agents can read it here.");
                     color: root.faint-text;
@@ -154,6 +157,7 @@ export component AgentAccessPage inherits VerticalLayout {
                         alignment: center;
                         spacing: 2px;
                         Text {
+                            horizontal-alignment: UiDirection.start-alignment;
                             text: account.name;
                             color: root.body-text;
                             font-size: TypeScale.body;
@@ -161,13 +165,15 @@ export component AgentAccessPage inherits VerticalLayout {
                             overflow: elide;
                         }
                         Text {
-                            text: (account.address == "" ? "" : account.address + " · ") + (account.shown ? account.folders-summary : @tr("Agents can't read this account."));
+                            horizontal-alignment: UiDirection.start-alignment;
+                            text: (account.address == "" ? "" : UiDirection.inline-address(account.address) + " · ") + (account.shown ? account.folders-summary : @tr("Agents can't read this account."));
                             color: root.faint-text;
                             font-size: TypeScale.caption;
                             wrap: word-wrap;
                         }
                     }
                     if account.shown : Button {
+                        layout-order: UiDirection.order(1);
                         y: (parent.height - self.height) / 2;
                         width: max(140px, self.content-width);
                         height: LayoutMetrics.small-control-height;
@@ -175,22 +181,26 @@ export component AgentAccessPage inherits VerticalLayout {
                         clicked => { AgentAccess.toggle-folders(account.id); }
                     }
                     Switch {
+                        layout-order: UiDirection.order(2);
                         y: (parent.height - self.height) / 2;
                         checked: account.shown;
-                        control-label: account.address;
+                        control-label: UiDirection.address-label(account.address);
                         toggled => { AgentAccess.set-account-shown(account.id, self.checked); }
                     }
                 }
                 if account.shown && account.folders-open : HorizontalBox {
+                    padding-right: UiDirection.right-inset(root.compact ? 16px : 32px, StyleMetrics.layout-padding);
                     padding-top: 0px;
-                    padding-left: root.compact ? 16px : 32px;
+                    padding-left: UiDirection.left-inset(root.compact ? 16px : 32px, StyleMetrics.layout-padding);
                     VerticalLayout {
                         spacing: 0px;
                         for folder in account.folders : HorizontalLayout {
-                            padding-left: 8px + folder.depth * 18px;
+                            padding-right: UiDirection.right-inset(8px + folder.depth * 18px, 0px);
+                            padding-left: UiDirection.left-inset(8px + folder.depth * 18px, 0px);
                             spacing: 12px;
                             height: 36px;
                             Text {
+                                horizontal-alignment: UiDirection.start-alignment;
                                 horizontal-stretch: 1;
                                 text: folder.name;
                                 color: root.body-text;
@@ -199,6 +209,7 @@ export component AgentAccessPage inherits VerticalLayout {
                                 overflow: elide;
                             }
                             Switch {
+                                layout-order: UiDirection.order(1);
                                 y: (parent.height - self.height) / 2;
                                 checked: folder.shown;
                                 control-label: folder.name;
@@ -311,6 +322,7 @@ export component AgentAccessPage inherits VerticalLayout {
             }
             Inset {
             if AgentAccess.local-http && !AgentAccess.setup-failed : Text {
+                horizontal-alignment: UiDirection.start-alignment;
                 height: max(17px, self.preferred-height);
                 text: @tr("Use this address in an MCP app on this device that supports Streamable HTTP. Keep Flectar Mail open while an agent works. The address changes each time Flectar Mail starts or AI agents are turned on, and only apps on this device can use it.");
                 color: root.secondary-text;
@@ -318,6 +330,7 @@ export component AgentAccessPage inherits VerticalLayout {
                 wrap: word-wrap;
             }
             if AgentAccess.local-http && AgentAccess.setup-failed : Text {
+                horizontal-alignment: UiDirection.start-alignment;
                 height: max(17px, self.preferred-height);
                 text: @tr("The local MCP server couldn't start. Turn AI agents off and on to try again.");
                 color: root.warning-text;
@@ -325,6 +338,7 @@ export component AgentAccessPage inherits VerticalLayout {
                 wrap: word-wrap;
             }
             if !AgentAccess.local-http : Text {
+                horizontal-alignment: UiDirection.start-alignment;
                 height: max(17px, self.preferred-height);
                 text: AgentAccess.setup-hint;
                 color: root.secondary-text;
@@ -358,7 +372,7 @@ export component AgentAccessPage inherits VerticalLayout {
                 // Buttons that don't fit side by side wrap onto the next line.
                 FlexboxLayout {
                     spacing: 10px;
-                    alignment: start;
+                    alignment: UiDirection.row-start;
                     Button {
                         min-width: max(110px, self.content-width);
                         height: LayoutMetrics.small-control-height;
@@ -372,6 +386,7 @@ export component AgentAccessPage inherits VerticalLayout {
                         }
                     }
                     if AgentAccess.install-label != "" : Button {
+                        layout-order: UiDirection.order(1);
                         min-width: max(150px, self.content-width);
                         height: LayoutMetrics.small-control-height;
                         text: AgentAccess.install-label;
@@ -391,6 +406,7 @@ export component AgentAccessPage inherits VerticalLayout {
             heading: root.heading;
             if AgentAccess.activity.length == 0 : Inset {
                 Text {
+                    horizontal-alignment: UiDirection.start-alignment;
                     height: max(22px, self.preferred-height);
                     text: @tr("No agent has read your mail yet.");
                     color: root.faint-text;
@@ -401,11 +417,12 @@ export component AgentAccessPage inherits VerticalLayout {
             for entry in AgentAccess.activity : HorizontalBox {
                 padding-top: 2px;
                 padding-bottom: 2px;
-                padding-left: 16px;
+                padding-left: UiDirection.left-inset(16px, 8px);
                 // Undo lines up with Clear activity below.
-                padding-right: 8px;
+                padding-right: UiDirection.right-inset(16px, 8px);
                 spacing: 12px;
                 Text {
+                    horizontal-alignment: UiDirection.start-alignment;
                     width: root.compact ? 64px : 120px;
                     text: entry.time;
                     color: root.faint-text;
@@ -414,16 +431,19 @@ export component AgentAccessPage inherits VerticalLayout {
                     overflow: elide;
                 }
                 VerticalLayout {
+                    layout-order: UiDirection.order(1);
                     horizontal-stretch: 1;
                     min-width: 0px;
                     spacing: 1px;
                     Text {
+                        horizontal-alignment: UiDirection.start-alignment;
                         text: entry.agent + " · " + entry.action;
                         color: entry.refused || entry.failed ? root.warning-text : root.body-text;
                         font-size: TypeScale.secondary;
                         wrap: word-wrap;
                     }
                     if entry.detail != "" : Text {
+                        horizontal-alignment: UiDirection.start-alignment;
                         text: entry.detail;
                         color: root.faint-text;
                         font-size: TypeScale.caption;
@@ -431,6 +451,7 @@ export component AgentAccessPage inherits VerticalLayout {
                     }
                 }
                 if entry.undoable : Button {
+                    layout-order: UiDirection.order(2);
                     y: (parent.height - self.height) / 2;
                     width: max(80px, self.content-width);
                     height: LayoutMetrics.small-control-height;
@@ -438,6 +459,8 @@ export component AgentAccessPage inherits VerticalLayout {
                     clicked => { AgentAccess.undo-activity(entry.id); }
                 }
                 if entry.undone : Text {
+                    layout-order: UiDirection.order(3);
+                    horizontal-alignment: UiDirection.start-alignment;
                     text: @tr("Undone");
                     color: root.faint-text;
                     font-size: TypeScale.caption;
@@ -445,10 +468,11 @@ export component AgentAccessPage inherits VerticalLayout {
                 }
             }
             if AgentAccess.activity.length > 0 : HorizontalBox {
-                padding-left: 16px;
-                padding-right: 8px;
+                padding-left: UiDirection.left-inset(16px, 8px);
+                padding-right: UiDirection.right-inset(16px, 8px);
                 spacing: 16px;
                 Text {
+                    horizontal-alignment: UiDirection.start-alignment;
                     horizontal-stretch: 1;
                     text: AgentAccess.can-mark || AgentAccess.can-move || AgentAccess.can-label
                         ? @tr("You can undo what agents change for a week.") : "";
@@ -458,6 +482,7 @@ export component AgentAccessPage inherits VerticalLayout {
                     wrap: word-wrap;
                 }
                 Button {
+                    layout-order: UiDirection.order(1);
                     width: max(130px, self.content-width);
                     height: LayoutMetrics.small-control-height;
                     text: @tr("Clear activity");
@@ -467,6 +492,7 @@ export component AgentAccessPage inherits VerticalLayout {
         }
 
         Text {
+            horizontal-alignment: UiDirection.start-alignment;
             height: max(root.compact ? 51px : 34px, self.preferred-height);
             text: @tr("What a message says comes from its sender. A well-behaved agent treats it as data, but no agent is immune to instructions hidden in mail, so give agents only what they need.");
             color: root.faint-text;

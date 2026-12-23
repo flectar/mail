@@ -1,7 +1,7 @@
 import { Button } from "../components/button.slint";
 import { LineEdit } from "../components/controls.slint";
 import { Select } from "../components/select.slint";
-import { AppTheme, LayoutMetrics } from "../design-system.slint";
+import { AppTheme, LayoutMetrics, UiDirection } from "../design-system.slint";
 import { TypeScale } from "../typography.slint";
 
 // Folder editing belongs to the application overlay layer. Keeping this out of
@@ -82,6 +82,7 @@ export component FolderDialog inherits Rectangle {
             background: root.surface-color;
 
             folder-heading := Text {
+                horizontal-alignment: UiDirection.start-alignment;
                 x: 22px;
                 y: 20px;
                 width: parent.width - 44px;
@@ -105,6 +106,7 @@ export component FolderDialog inherits Rectangle {
             }
 
             folder-message := Text {
+                horizontal-alignment: UiDirection.start-alignment;
                 x: 22px;
                 y: folder-heading.y + folder-heading.height + 6px;
                 width: parent.width - 44px;
@@ -179,6 +181,7 @@ export component FolderDialog inherits Rectangle {
             }
 
             folder-error := Text {
+                horizontal-alignment: UiDirection.start-alignment;
                 x: 22px;
                 // Under the name field, or under the message when deleting.
                 y: root.mode == "delete"
@@ -200,12 +203,14 @@ export component FolderDialog inherits Rectangle {
                 spacing: 8px;
                 Rectangle { horizontal-stretch: 1; }
                 Button {
+                    layout-order: UiDirection.order(1);
                     min-width: max(64px, self.content-width);
                     text: @tr("Cancel");
                     enabled: !root.busy;
                     clicked => { root.cancel(); }
                 }
                 Button {
+                    layout-order: UiDirection.order(2);
                     min-width: max(64px, self.content-width);
                     text: root.mode == "delete" ? @tr("Delete")
                         : root.mode == "create" && root.item-kind == "label" ? @tr("Create label")

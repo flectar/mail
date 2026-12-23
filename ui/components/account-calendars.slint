@@ -3,7 +3,7 @@ import { Button } from "button.slint";
 import { IconButton, Switch } from "controls.slint";
 import { CopyableDiagnostic } from "copyable-diagnostic.slint";
 import { TypeScale } from "../typography.slint";
-import { AppTheme, LayoutMetrics } from "../design-system.slint";
+import { AppTheme, LayoutMetrics, UiDirection } from "../design-system.slint";
 import { Icons } from "../look.slint";
 
 // Change or remove one connection. Google and Microsoft calendars sign in
@@ -26,6 +26,7 @@ component ConnectionActions inherits HorizontalLayout {
         clicked => { root.reconnect(); }
     }
     if !root.provider : IconButton {
+        layout-order: UiDirection.order(1);
         icon: Icons.pencil;
         icon-color: AppTheme.secondary;
         ghost: true;
@@ -34,6 +35,7 @@ component ConnectionActions inherits HorizontalLayout {
         clicked => { root.edit(); }
     }
     IconButton {
+        layout-order: UiDirection.order(2);
         icon: Icons.trash;
         icon-color: AppTheme.destructive;
         ghost: true;
@@ -97,8 +99,9 @@ component CalendarConnectionItem inherits Rectangle {
     accessible-label: root.title;
 
     body := VerticalLayout {
+        padding-left: UiDirection.left-inset(10px, 12px);
         padding: 10px;
-        padding-right: 12px;
+        padding-right: UiDirection.right-inset(10px, 12px);
         spacing: 2px;
 
         HorizontalLayout {
@@ -125,10 +128,12 @@ component CalendarConnectionItem inherits Rectangle {
             }
 
             VerticalLayout {
+                layout-order: UiDirection.order(1);
                 horizontal-stretch: 1;
                 min-width: 0px;
                 spacing: 1px;
                 Text {
+                    horizontal-alignment: UiDirection.start-alignment;
                     height: max(19px, self.preferred-height);
                     text: root.title;
                     color: root.title-color;
@@ -138,6 +143,7 @@ component CalendarConnectionItem inherits Rectangle {
                     vertical-alignment: center;
                 }
                 Text {
+                    horizontal-alignment: UiDirection.start-alignment;
                     height: max(16px, self.preferred-height);
                     text: root.detail;
                     color: root.description-color;
@@ -146,6 +152,7 @@ component CalendarConnectionItem inherits Rectangle {
                     vertical-alignment: center;
                 }
                 if !root.compact && root.state != "" : Text {
+                    horizontal-alignment: UiDirection.start-alignment;
                     height: self.preferred-height;
                     text: root.state;
                     color: root.state-color;
@@ -160,6 +167,7 @@ component CalendarConnectionItem inherits Rectangle {
             }
 
             HorizontalLayout {
+                layout-order: UiDirection.order(2);
                 spacing: 2px;
                 cross-axis-alignment: center;
                 if !root.compact && root.connection.switches-to-jmap : Button {
@@ -169,12 +177,14 @@ component CalendarConnectionItem inherits Rectangle {
                     clicked => { root.use-jmap(); }
                 }
                 if !root.compact && root.jmap : Button {
+                    layout-order: UiDirection.order(1);
                     width: max(64px, self.content-width);
                     height: LayoutMetrics.medium-control-height;
                     text: @tr("Calendars");
                     clicked => { root.manage(); }
                 }
                 if !root.compact && !root.jmap : ConnectionActions {
+                    layout-order: UiDirection.order(2);
                     provider: root.provider;
                     provider-actions-enabled: root.provider-actions-enabled;
                     edit => { root.edit(); }
@@ -182,10 +192,11 @@ component CalendarConnectionItem inherits Rectangle {
                     remove => { root.remove(); }
                 }
                 Rectangle {
+                    layout-order: UiDirection.order(3);
                     width: 46px;
                     height: 36px;
                     Switch {
-                        x: parent.width - self.width;
+                        x: UiDirection.end-x(parent.width, self.width, 0px);
                         y: 7px;
                         checked: root.connection.enabled;
                         control-label: @tr("Sync {}", root.title);
@@ -196,8 +207,10 @@ component CalendarConnectionItem inherits Rectangle {
         }
 
         if root.compact && root.state != "" : HorizontalLayout {
-            padding-left: root.text-inset;
+            padding-right: UiDirection.right-inset(root.text-inset, 0px);
+            padding-left: UiDirection.left-inset(root.text-inset, 0px);
             Text {
+                horizontal-alignment: UiDirection.start-alignment;
                 height: self.preferred-height;
                 text: root.state;
                 color: root.state-color;
@@ -206,7 +219,8 @@ component CalendarConnectionItem inherits Rectangle {
             }
         }
         if root.compact && root.diagnostic : HorizontalLayout {
-            padding-left: root.text-inset;
+            padding-right: UiDirection.right-inset(root.text-inset, 0px);
+            padding-left: UiDirection.left-inset(root.text-inset, 0px);
             CopyableDiagnostic {
                 text: @tr("Calendar sync error: {}", root.connection.error);
                 text-color: AppTheme.destructive;
@@ -214,10 +228,11 @@ component CalendarConnectionItem inherits Rectangle {
             }
         }
         if root.compact && !root.jmap : HorizontalLayout {
+            padding-right: UiDirection.right-inset(root.connection.switches-to-jmap ? root.text-inset : 0px, 0px);
             // The switch lines up with the texts, apart from the icons.
             padding-top: root.connection.switches-to-jmap ? 8px : 0px;
-            padding-left: root.connection.switches-to-jmap ? root.text-inset : 0px;
-            alignment: root.connection.switches-to-jmap ? space-between : end;
+            padding-left: UiDirection.left-inset(root.connection.switches-to-jmap ? root.text-inset : 0px, 0px);
+            alignment: root.connection.switches-to-jmap ? space-between : UiDirection.row-end;
             if root.connection.switches-to-jmap : Button {
                 width: max(64px, self.content-width);
                 height: LayoutMetrics.touch-target;
@@ -225,6 +240,7 @@ component CalendarConnectionItem inherits Rectangle {
                 clicked => { root.use-jmap(); }
             }
             ConnectionActions {
+                layout-order: UiDirection.order(1);
                 provider: root.provider;
                 provider-actions-enabled: root.provider-actions-enabled;
                 edit => { root.edit(); }
@@ -234,9 +250,10 @@ component CalendarConnectionItem inherits Rectangle {
         }
         // As the switch to JMAP lines up on a CalDAV server's row.
         if root.compact && root.jmap : HorizontalLayout {
+            padding-right: UiDirection.right-inset(root.text-inset, 0px);
             padding-top: 8px;
-            padding-left: root.text-inset;
-            alignment: start;
+            padding-left: UiDirection.left-inset(root.text-inset, 0px);
+            alignment: UiDirection.row-start;
             Button {
                 width: max(64px, self.content-width);
                 height: LayoutMetrics.touch-target;
@@ -285,6 +302,7 @@ export component AccountCalendars inherits VerticalLayout {
             horizontal-stretch: 1;
             spacing: 1px;
             Text {
+                horizontal-alignment: UiDirection.start-alignment;
                 height: max(20px, self.preferred-height);
                 text: @tr("Calendars");
                 color: root.title-color;
@@ -293,8 +311,9 @@ export component AccountCalendars inherits VerticalLayout {
                 vertical-alignment: center;
             }
             Text {
+                horizontal-alignment: UiDirection.start-alignment;
                 height: max(18px, self.preferred-height);
-                text: @tr("Invitations for events you create here are sent from {}.", root.account.email);
+                text: @tr("Invitations for events you create here are sent from {}.", UiDirection.inline-address(root.account.email));
                 color: root.description-color;
                 font-size: TypeScale.caption;
                 wrap: word-wrap;
@@ -303,6 +322,7 @@ export component AccountCalendars inherits VerticalLayout {
         // The buttons sit on the title's line, as a settings row's
         // control does.
         if !root.compact && root.can-connect-provider : Rectangle {
+            layout-order: UiDirection.order(1);
             width: connect.width;
             height: 20px;
             connect := Button {
@@ -315,6 +335,7 @@ export component AccountCalendars inherits VerticalLayout {
             }
         }
         if !root.compact : Rectangle {
+            layout-order: UiDirection.order(2);
             width: add.width;
             height: 20px;
             add := Button {

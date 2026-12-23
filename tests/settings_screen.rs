@@ -1,11 +1,11 @@
-//! Settings is a screen of its own, like Mail or Calendar: it replaces the
-//! screen it is opened from, which takes no input while Settings shows, and
-//! closing Settings shows that screen again.
+//! Window-level input and layout for Mail and Settings. Opening Settings
+//! replaces the current screen until the user returns to it.
 
 use flectar_mail::{
     AccountRow, AppWindow, CalendarDescription, CalendarEditorCalendars, CalendarEditorForm,
-    CalendarEditorTarget, ComposerUi, EmailRow, InstalledFonts, MailListEntry, MailListNavigation,
-    MailNavigationTarget, MotionSettings, SearchChoice, SwipeSettings, TabRow, TabsUi,
+    CalendarEditorTarget, ComposerUi, EmailRow, InstalledFonts, LayoutMetrics, MailDragApi,
+    MailListEntry, MailListNavigation, MailNavigationTarget, MotionSettings, SearchChoice,
+    SidebarRow, SidebarRowKind, SwipeSettings, TabRow, TabsUi, UiDirection,
 };
 use i_slint_core::accessibility::{AccessibilityAction, AccessibleStringProperty};
 use i_slint_core::item_tree::{ItemRc, ParentItemTraversalMode};
@@ -70,8 +70,26 @@ fn labelled(app: &AppWindow, label: &str) -> ItemRc {
     find(app, label).unwrap_or_else(|| panic!("no element labelled {label:?}"))
 }
 
-/// The shown product rail button named `label`.
-fn rail(app: &AppWindow, label: &str) -> ItemRc {
+// The accessible label can include directional isolates around each value.
+fn mail_row(app: &AppWindow, id: i32) -> Option<ItemRc> {
+    let name = format!("mail-row-{id}");
+    let inner = WindowInner::from_pub(app.window());
+    ItemRc::new_root(inner.component()).visit_descendants(|item| {
+        if item.is_visible()
+            && item
+                .accessible_string_property(AccessibleStringProperty::Id)
+                .as_deref()
+                == Some(name.as_str())
+        {
+            ControlFlow::Break(item.clone())
+        } else {
+            ControlFlow::Continue(())
+        }
+    })
+}
+
+/// The visible button named `label`.
+fn button(app: &AppWindow, label: &str) -> ItemRc {
     let inner = WindowInner::from_pub(app.window());
     ItemRc::new_root(inner.component())
         .visit_descendants(|item| {
@@ -87,7 +105,7 @@ fn rail(app: &AppWindow, label: &str) -> ItemRc {
                 ControlFlow::Continue(())
             }
         })
-        .unwrap_or_else(|| panic!("no rail button {label:?}"))
+        .unwrap_or_else(|| panic!("no visible button {label:?}"))
 }
 
 /// The select showing `value`, if one does.
@@ -136,14 +154,21 @@ fn click(app: &AppWindow, position: LogicalPosition) {
 }
 
 fn drag(app: &AppWindow, from: LogicalPosition, by: f32) {
+    drag_to(app, from, LogicalPosition::new(from.x + by, from.y));
+}
+
+fn drag_to(app: &AppWindow, from: LogicalPosition, to: LogicalPosition) {
     let window = app.window();
-    let to = LogicalPosition::new(from.x + by, from.y);
     window.dispatch_event(WindowEvent::PointerMoved { position: from });
     window.dispatch_event(WindowEvent::PointerPressed {
         position: from,
         button: PointerEventButton::Left,
     });
-    window.dispatch_event(WindowEvent::PointerMoved { position: to });
+    // Cross the drag threshold before entering the destination.
+    for position in [LogicalPosition::new((from.x + to.x) / 2., from.y), to] {
+        window.dispatch_event(WindowEvent::PointerMoved { position });
+        slint::platform::update_timers_and_animations();
+    }
     window.dispatch_event(WindowEvent::PointerReleased {
         position: to,
         button: PointerEventButton::Left,
@@ -210,6 +235,59 @@ fn window(width: u32, height: u32) -> (AppWindow, Rc<MinimalSoftwareWindow>) {
 }
 
 #[test]
+fn changing_the_display_language_moves_settings_and_returns_to_the_same_mail() {
+    let (app, window) = window(1320, 900);
+    app.set_language_choices(ModelRc::new(VecModel::from(vec![
+        "English".into(),
+        "العربية".into(),
+    ])));
+    app.set_language_codes(ModelRc::new(VecModel::from(vec!["en".into(), "ar".into()])));
+    app.set_language_mode("en".into());
+    // Simulate the host applying a catalog without requiring its translation.
+    let weak = app.as_weak();
+    app.on_save_language(move |code| {
+        let app = weak.unwrap();
+        let rtl = code == "ar";
+        app.set_language_index(i32::from(rtl));
+        app.global::<UiDirection>().set_rtl(rtl);
+    });
+    let draw = show(&window, &app);
+    for (from, to, end, rtl) in [
+        ("English", "العربية", Key::End, true),
+        ("العربية", "English", Key::Home, false),
+    ] {
+        click(&app, centre(&button(&app, "Settings")));
+        app.set_settings_general_tab(3);
+        draw();
+        let language = select_showing(&app, from).unwrap();
+        assert_eq!(
+            language
+                .accessible_string_property(AccessibleStringProperty::Label)
+                .as_deref(),
+            Some("Display language")
+        );
+        click(&app, centre(&language));
+        draw();
+        key(&app, end);
+        key(&app, Key::Return);
+        draw();
+
+        assert_eq!(app.global::<UiDirection>().get_rtl(), rtl);
+        let language = select_showing(&app, to).unwrap();
+        assert_eq!(
+            centre(&button(&app, "Accounts")).x > centre(&language).x,
+            rtl
+        );
+        assert_eq!(app.get_settings_general_tab(), 3);
+        click(&app, centre(&button(&app, "Settings")));
+        draw();
+        assert_eq!(app.get_active_view(), "mail");
+        assert!(mail_row(&app, 1).is_some());
+    }
+    app.hide().unwrap();
+}
+
+#[test]
 fn settings_replaces_the_screen_it_opens_from() {
     let (app, window) = window(1320, 800);
     let draw = show(&window, &app);
@@ -233,12 +311,12 @@ fn settings_replaces_the_screen_it_opens_from() {
     // The rail's Settings opens it with the list focused. Mail is gone, not
     // drawn over: none of it is left to take keys, clicks or a screen
     // reader's attention.
-    click(&app, centre(&rail(&app, "Settings")));
+    click(&app, centre(&button(&app, "Settings")));
     draw();
     assert_eq!(app.get_active_view(), "settings");
     assert_eq!(app.get_settings_return_view(), "mail");
-    assert!(checked(&rail(&app, "Settings")));
-    assert!(!checked(&rail(&app, "Mail")));
+    assert!(checked(&button(&app, "Settings")));
+    assert!(!checked(&button(&app, "Mail")));
     assert!(find(&app, "Message list width").is_none());
     assert!(find(&app, "First sender, First message").is_none());
     for shortcut in [
@@ -262,10 +340,10 @@ fn settings_replaces_the_screen_it_opens_from() {
     assert!(take().is_empty(), "Settings passed clicks to mail");
 
     // The rail's Settings again goes back to mail, which takes input again.
-    click(&app, centre(&rail(&app, "Settings")));
+    click(&app, centre(&button(&app, "Settings")));
     draw();
     assert_eq!(app.get_active_view(), "mail");
-    assert!(checked(&rail(&app, "Mail")));
+    assert!(checked(&button(&app, "Mail")));
     drag(&app, centre(&labelled(&app, "Message list width")), 60.0);
     assert!(app.get_workspace_list_pane_width() > width);
 
@@ -277,8 +355,142 @@ fn settings_replaces_the_screen_it_opens_from() {
     assert_eq!(app.get_active_view(), "calendar");
     app.invoke_open_settings();
     draw();
-    click(&app, centre(&rail(&app, "Contacts")));
+    click(&app, centre(&button(&app, "Contacts")));
     assert_eq!(app.get_active_view(), "contacts");
+    app.hide().unwrap();
+}
+
+/// A live direction change preserves the list preference. The divider takes
+/// physical input at its new position and reports the same widths to Settings.
+#[test]
+fn the_mail_divider_resizes_the_list_from_either_side() {
+    let (app, window) = window(1320, 800);
+    let saved = Rc::new(RefCell::new(Vec::new()));
+    let log = saved.clone();
+    app.on_save_workspace_list_pane_width(move |width| log.borrow_mut().push(width));
+    let draw = show(&window, &app);
+    let metrics = app.global::<LayoutMetrics>();
+    let minimum = metrics.get_list_pane_width();
+    let step = metrics.get_pane_resize_keyboard_step();
+    let divider = labelled(&app, "Message list width");
+    let start = centre(&divider);
+    drag(&app, start, 80.);
+    key(&app, Key::RightArrow);
+    assert_eq!(*saved.borrow(), [minimum + 80., minimum + 80. + step]);
+    draw();
+    let before = centre(&divider);
+
+    app.global::<UiDirection>().set_rtl(true);
+    draw();
+    assert_eq!(centre(&divider).x, 1320. - before.x);
+    assert_eq!(app.get_workspace_list_pane_width(), minimum + 80. + step);
+    assert_eq!(saved.borrow().len(), 2);
+
+    key(&app, Key::Home);
+    draw();
+    assert_eq!(centre(&divider).x, 1320. - start.x);
+    saved.borrow_mut().clear();
+    drag(&app, centre(&divider), -80.);
+    key(&app, Key::LeftArrow);
+    assert_eq!(*saved.borrow(), [minimum + 80., minimum + 80. + step]);
+    key(&app, Key::RightArrow);
+    assert_eq!(app.get_workspace_list_pane_width(), minimum + 80.);
+    divider.accessible_action(&AccessibilityAction::Increment);
+    assert_eq!(app.get_workspace_list_pane_width(), minimum + 80. + step);
+    divider.accessible_action(&AccessibilityAction::Decrement);
+    assert_eq!(app.get_workspace_list_pane_width(), minimum + 80.);
+    key(&app, Key::End);
+    draw();
+    assert_eq!(
+        centre(&divider).x,
+        metrics.get_detail_pane_min_width() + metrics.get_divider_width() / 2.
+    );
+    divider.accessible_action(&AccessibilityAction::SetValue("0".into()));
+    assert_eq!(app.get_workspace_list_pane_width(), minimum);
+    draw();
+
+    let settings = centre(&button(&app, "Settings"));
+    assert!(settings.x > 1320. / 2.);
+    click(&app, settings);
+    draw();
+    assert_eq!(app.get_active_view(), "settings");
+    app.hide().unwrap();
+}
+
+fn show_inbox_folder(app: &AppWindow) {
+    app.set_sidebar_rows(ModelRc::new(VecModel::from(vec![SidebarRow {
+        kind: SidebarRowKind::UnifiedInbox,
+        show_row: true,
+        ..Default::default()
+    }])));
+}
+
+#[test]
+fn mail_can_be_dragged_to_the_folder_on_either_side() {
+    let (app, window) = window(1320, 800);
+    app.set_selected_scope("Unified Starred".into());
+    show_inbox_folder(&app);
+    let api = app.global::<MailDragApi>();
+    api.on_make_transfer(|id, _| {
+        let mut data = slint::DataTransfer::default();
+        data.set_user_data(Rc::new(id));
+        data
+    });
+    api.on_can_drop_on_mailbox(|_, scope, _, _| scope == "Unified Inbox");
+    let dropped = Rc::new(Cell::new(0));
+    let received = dropped.clone();
+    api.on_drop_on_mailbox(move |data, scope, _, _| {
+        assert_eq!(scope, "Unified Inbox");
+        received.set(*data.user_data().unwrap().downcast::<i32>().unwrap());
+        true
+    });
+    let draw = show(&window, &app);
+    for rtl in [false, true] {
+        app.global::<UiDirection>().set_rtl(rtl);
+        draw();
+        let folder = centre(&button(&app, "Inbox"));
+        let row = centre(&mail_row(&app, 1).unwrap());
+        let divider = centre(&labelled(&app, "Message list width"));
+        assert_eq!(folder.x > row.x, rtl);
+        assert_eq!(row.x > divider.x, rtl);
+        drag_to(&app, row, folder);
+        assert_eq!(dropped.take(), 1);
+    }
+    app.hide().unwrap();
+}
+
+/// Opening the folder drawer leaves a strip of the list behind a dismissible
+/// scrim on the opposite edge. Both targets move with the direction.
+#[test]
+fn the_folder_drawer_and_its_backdrop_swap_edges() {
+    let (app, window) = window(390, 844);
+    show_inbox_folder(&app);
+    let selected = Rc::new(RefCell::new(String::new()));
+    let clicked = selected.clone();
+    app.on_select_scope(move |scope| *clicked.borrow_mut() = scope.to_string());
+    let draw = show(&window, &app);
+    for rtl in [false, true] {
+        app.global::<UiDirection>().set_rtl(rtl);
+        draw();
+        let open = centre(&button(&app, "Show folders"));
+        click(&app, open);
+        draw();
+        let inbox = centre(&button(&app, "Inbox"));
+        assert_eq!(inbox.x > 195., rtl);
+        click(
+            &app,
+            LogicalPosition::new(if rtl { 24. } else { 366. }, inbox.y),
+        );
+        draw();
+        assert!(selected.borrow().is_empty());
+        assert!(!app.invoke_system_back_requested(), "drawer stayed open");
+
+        click(&app, open);
+        draw();
+        click(&app, inbox);
+        assert_eq!(*selected.borrow(), "Unified Inbox");
+        selected.borrow_mut().clear();
+    }
     app.hide().unwrap();
 }
 
@@ -380,7 +592,7 @@ fn use_the_event_editor_from_the_keyboard(width: u32, height: u32) {
         draw();
     };
     let open = || {
-        click(&app, centre(&rail(&app, "New event")));
+        click(&app, centre(&button(&app, "New event")));
         draw();
         draw();
         assert!(app.get_calendar_editor_shown());

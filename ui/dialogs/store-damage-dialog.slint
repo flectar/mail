@@ -2,7 +2,7 @@ import { HorizontalBox, ScrollView, VerticalBox } from "std-widgets.slint";
 import { ActivitySpinner } from "../components/activity-spinner.slint";
 import { Button } from "../components/button.slint";
 import { ConfirmationDialog } from "../components/confirmation-dialog.slint";
-import { AppTheme, LayoutMetrics } from "../design-system.slint";
+import { AppTheme, LayoutMetrics, UiDirection } from "../design-system.slint";
 import { StartOverKept, StoreDamage } from "../store-damage.slint";
 import { TypeScale } from "../typography.slint";
 import { WindowChrome } from "../window-chrome.slint";
@@ -76,12 +76,12 @@ component RepairProgress inherits Rectangle {
                         if root.done : Image { x: 11px; y: 11px; width: 20px; height: 20px; source: Icons.check; colorize: AppTheme.accent; image-fit: contain; accessible-role: none; }
                         if !root.done : ActivitySpinner { x: 12px; y: 12px; width: 18px; height: 18px; color: AppTheme.accent; }
                     }
-                    panel-title := Text { text: root.title; color: AppTheme.title; font-size: TypeScale.heading; font-weight: 700; vertical-alignment: center; wrap: word-wrap; }
+                    panel-title := Text { layout-order: UiDirection.order(1); horizontal-alignment: UiDirection.start-alignment; text: root.title; color: AppTheme.title; font-size: TypeScale.heading; font-weight: 700; vertical-alignment: center; wrap: word-wrap; }
                 }
 
-                Text { min-height: 42px; text: root.description; color: AppTheme.body; font-size: TypeScale.secondary; wrap: word-wrap; vertical-alignment: center; }
+                Text { horizontal-alignment: UiDirection.start-alignment; min-height: 42px; text: root.description; color: AppTheme.body; font-size: TypeScale.secondary; wrap: word-wrap; vertical-alignment: center; }
                 @children
-                if root.detail != "" : Text { min-height: 26px; text: root.detail; color: AppTheme.muted; font-size: TypeScale.caption; wrap: word-wrap; vertical-alignment: center; }
+                if root.detail != "" : Text { horizontal-alignment: UiDirection.start-alignment; min-height: 26px; text: root.detail; color: AppTheme.muted; font-size: TypeScale.caption; wrap: word-wrap; vertical-alignment: center; }
                 if !root.done : Rectangle {
                     height: 6px;
                     border-radius: self.height / 2;
@@ -92,7 +92,7 @@ component RepairProgress inherits Rectangle {
                     accessible-value-minimum: 0;
                     accessible-value-maximum: 100;
                     Rectangle {
-                        x: 0;
+                        x: UiDirection.start-x(parent.width, self.width, 0px);
                         width: parent.width * clamp(root.progress, 0, 1);
                         border-radius: parent.border-radius;
                         background: AppTheme.accent;
@@ -132,6 +132,7 @@ export component StartOverQuestion inherits ConfirmationDialog {
 }
 
 component KeptLine inherits Text {
+    horizontal-alignment: UiDirection.start-alignment;
     color: AppTheme.body;
     font-size: TypeScale.secondary;
     wrap: word-wrap;
@@ -166,10 +167,10 @@ component StartOverSummary {
                 text: @tr("{n} message that is only on this device was kept." | "{n} messages that are only on this device were kept." % root.kept.messages);
             }
             if root.kept.recovered > 0 : KeptLine {
-                text: @tr("{n} of them is in the folder {}." | "{n} of them are in the folder {}." % root.kept.recovered, root.kept.folder);
+                text: @tr("{n} of them is in the folder {}." | "{n} of them are in the folder {}." % root.kept.recovered, UiDirection.inline-value(root.kept.folder));
             }
             if root.kept.unsent > 0 : KeptLine {
-                text: @tr("{n} message was a draft or was waiting to be sent. It is in the folder {} and this device will not send it." | "{n} messages were drafts or were waiting to be sent. They are in the folder {} and this device will not send them." % root.kept.unsent, root.kept.folder);
+                text: @tr("{n} message was a draft or was waiting to be sent. It is in the folder {} and this device will not send it." | "{n} messages were drafts or were waiting to be sent. They are in the folder {} and this device will not send them." % root.kept.unsent, UiDirection.inline-value(root.kept.folder));
             }
             if root.kept.unsent-gone > 0 : KeptLine {
                 text: @tr("This device will not send {n} message that was scheduled or waiting to be sent. It may still be in your drafts." | "This device will not send {n} messages that were scheduled or waiting to be sent. They may still be in your drafts." % root.kept.unsent-gone);

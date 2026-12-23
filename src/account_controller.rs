@@ -884,11 +884,9 @@ pub(super) fn remember_compose_account(app: &AppWindow, account_id: i32) {
 fn set_compose_account(app: &AppWindow, account: Option<&AccountRow>) {
     if let Some(account) = account {
         app.set_compose_account_id(account.id);
-        app.set_compose_from_label(if account.name == account.email {
-            account.email.clone()
-        } else {
-            format!("{}  <{}>", account.name, account.email).into()
-        });
+        app.set_compose_from_label(
+            flectar_mail_core::display::mailbox(&account.name, &account.email).into(),
+        );
     } else {
         app.set_compose_account_id(-1);
         app.set_compose_from_label(app.global::<I18n>().invoke_no_connected_account());

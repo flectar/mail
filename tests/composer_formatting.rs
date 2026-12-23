@@ -14,7 +14,7 @@ slint::slint! {
     #[edition = "1.19"]
     #[library_path(look) = "ui/looks/flectar"]
     import { EmailComposer } from "../ui/components/email-composer.slint";
-    export { MotionSettings } from "../ui/design-system.slint";
+    export { MotionSettings, UiDirection } from "../ui/design-system.slint";
 
     export component ComposerHarness inherits Window {
         preferred-width: 900px;
@@ -204,6 +204,67 @@ fn toolbar_buttons_format_the_selected_text() {
         harness.click(label);
         assert_eq!(harness.take_format(), (kind.to_owned(), 0, 5), "{label}");
     }
+}
+
+#[test]
+fn mirrored_toolbar_keeps_the_selection_and_the_meaning_of_its_buttons() {
+    let harness = Harness::new();
+    harness.select_first_word();
+    let x = |label| {
+        let item = find(harness.ui.window(), label).unwrap();
+        item.map_to_window(item.geometry().origin).x
+    };
+    for rtl in [false, true, false] {
+        harness.ui.global::<UiDirection>().set_rtl(rtl);
+        harness.settle();
+        assert_eq!(x("Bold · Ctrl+B") > x("Italic · Ctrl+I"), rtl);
+        harness.click("Bold · Ctrl+B");
+        assert_eq!(harness.take_format(), ("bold".to_owned(), 0, 5));
+    }
+}
+
+#[test]
+fn palette_arrows_follow_the_swatch_positions_and_preserve_the_selection() {
+    let harness = Harness::new();
+    harness.select_first_word();
+    for (rtl, next, previous) in [
+        (false, Key::RightArrow, Key::LeftArrow),
+        (true, Key::LeftArrow, Key::RightArrow),
+    ] {
+        harness.ui.global::<UiDirection>().set_rtl(rtl);
+        harness.settle();
+        harness.click("Text color");
+        // The first arrow shows the keyboard highlight on "No color".
+        // Down reaches black. Move two swatches across and one back.
+        for key in [
+            Key::DownArrow,
+            Key::DownArrow,
+            next,
+            next,
+            previous,
+            Key::Return,
+        ] {
+            harness.key(key);
+        }
+        assert_eq!(harness.take_format(), ("color:#444444".to_owned(), 0, 5));
+    }
+}
+
+#[test]
+fn paragraph_menu_keeps_the_selection_for_direction_and_alignment() {
+    let harness = Harness::new();
+    harness.select_first_word();
+    harness.click("Alignment and direction");
+    harness.key(Key::End);
+    harness.key(Key::Return);
+    assert_eq!(harness.take_format(), ("direction:rtl".to_owned(), 0, 5));
+
+    harness.click("Alignment and direction");
+    harness.key(Key::Home);
+    harness.key(Key::Return);
+    assert_eq!(harness.take_format(), ("align:auto".to_owned(), 0, 5));
+    harness.key("x");
+    assert_eq!(harness.ui.get_body(), "x world");
 }
 
 #[test]

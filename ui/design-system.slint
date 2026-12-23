@@ -5,6 +5,73 @@
 export { AppTheme, AvatarTones, ControlMetrics, LayoutMetrics, MailListMetrics, RailMetrics, ReaderMetrics, SettingsMetrics, SidebarMetrics, TabStripMetrics } from "@look/tokens.slint";
 import { AppTheme } from "@look/tokens.slint";
 
+// The resolved interface language sets this for each window. Messages and
+// editable paragraphs have their own reading directions.
+export global UiDirection {
+    in property <bool> rtl: false;
+    out property <TextHorizontalAlignment> start-alignment: root.rtl ? right : left;
+    out property <TextHorizontalAlignment> end-alignment: root.rtl ? left : right;
+    // Convert horizontal distances between physical and logical coordinates.
+    out property <int> sign: root.rtl ? -1 : 1;
+    out property <LayoutAlignment> row-start: root.rtl ? end : start;
+    out property <LayoutAlignment> row-end: root.rtl ? start : end;
+    out property <string> previous-key: root.rtl ? Key.RightArrow : Key.LeftArrow;
+    out property <string> next-key: root.rtl ? Key.LeftArrow : Key.RightArrow;
+
+    // Display only. Rust filters untrusted controls and formats address
+    // components before a label joins them. Previews have no Rust host.
+    pure callback isolate(string, bool) -> string;
+    pure callback address-label(string) -> string;
+    pure callback mailbox-label(string, string) -> string;
+    isolate(value, rtl) => { return rtl && value != "" ? "\u{2068}" + value + "\u{2069}" : value; }
+    address-label(value) => { return value; }
+    mailbox-label(name, email) => {
+        return name == "" || name == email ? email : name + " <" + email + ">";
+    }
+
+    public pure function inline-value(value: string) -> string {
+        return root.isolate(value, root.rtl);
+    }
+
+    public pure function inline-address(value: string) -> string {
+        return root.ordered-label(root.address-label(value));
+    }
+
+    // For a trusted label whose parts are already isolated, such as the
+    // recipient list. Preserve the order of its parts within RTL prose.
+    public pure function ordered-label(label: string) -> string {
+        return root.rtl && label != "" ? "\u{2066}" + label + "\u{2069}" : label;
+    }
+
+    // Measure both insets from the logical edge, even for an overhanging hit area.
+    public pure function start-x(span: length, size: length, inset: length) -> length {
+        return root.rtl ? span - size - inset : inset;
+    }
+
+    public pure function end-x(span: length, size: length, inset: length) -> length {
+        return root.rtl ? inset : span - size - inset;
+    }
+
+    public pure function left-inset(leading: length, trailing: length) -> length {
+        return root.rtl ? trailing : leading;
+    }
+
+    public pure function right-inset(leading: length, trailing: length) -> length {
+        return root.rtl ? leading : trailing;
+    }
+
+    // Layout order is signed. Keep the model, focus order and indices intact.
+    public pure function order(index: int) -> int {
+        return root.rtl ? -index : index;
+    }
+
+    // Grids use physical column numbers. Mirror each row independently
+    // so stacked controls keep their reading and keyboard order.
+    public pure function column(index: int, columns: int) -> int {
+        return root.rtl ? columns - 1 - index : index;
+    }
+}
+
 // The look the interface is drawn in (docs/design-system.md). Flectar Mail's
 // own takes its theme, corners and sidebar icons from their settings. A look
 // that follows the system sets them itself (src/look.rs), and Settings

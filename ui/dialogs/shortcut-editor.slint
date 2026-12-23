@@ -1,5 +1,5 @@
 import { ScrollView } from "std-widgets.slint";
-import { AppTheme, LayoutMetrics } from "../design-system.slint";
+import { AppTheme, LayoutMetrics, UiDirection } from "../design-system.slint";
 import { TypeScale } from "../typography.slint";
 import { Button } from "../components/button.slint";
 import { IconButton } from "../components/controls.slint";
@@ -16,8 +16,8 @@ component KeyRow inherits HorizontalLayout {
     // `pointer` when a pointer chose it rather than the keyboard.
     callback remove(pointer: bool);
 
-    padding-left: 12px;
-    padding-right: 4px;
+    padding-left: UiDirection.left-inset(12px, 4px);
+    padding-right: UiDirection.right-inset(12px, 4px);
     spacing: 8px;
     min-height: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.medium-control-height;
 
@@ -26,6 +26,7 @@ component KeyRow inherits HorizontalLayout {
         dimmed: !Shortcuts.on(root.shortcut);
     }
     IconButton {
+        layout-order: UiDirection.order(1);
         width: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.small-control-height;
         height: self.width;
         icon: Icons.x;
@@ -250,6 +251,7 @@ export component ShortcutEditor inherits Rectangle {
                             alignment: center;
                             spacing: 1px;
                             Text {
+                                horizontal-alignment: UiDirection.start-alignment;
                                 text: root.title;
                                 color: AppTheme.title;
                                 font-size: TypeScale.heading;
@@ -257,6 +259,7 @@ export component ShortcutEditor inherits Rectangle {
                                 wrap: word-wrap;
                             }
                             Text {
+                                horizontal-alignment: UiDirection.start-alignment;
                                 text: @tr("Keyboard shortcut");
                                 color: AppTheme.secondary;
                                 font-size: TypeScale.secondary;
@@ -264,6 +267,7 @@ export component ShortcutEditor inherits Rectangle {
                             }
                         }
                         IconButton {
+                            layout-order: UiDirection.order(1);
                             width: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.desktop-icon-button-size;
                             height: self.width;
                             icon: Icons.x;
@@ -295,6 +299,7 @@ export component ShortcutEditor inherits Rectangle {
                         }
                     }
                     if root.shortcuts.length == 0 : Text {
+                        horizontal-alignment: UiDirection.start-alignment;
                         text: @tr("No shortcut");
                         color: AppTheme.muted;
                         font-size: TypeScale.body;
@@ -382,6 +387,8 @@ export component ShortcutEditor inherits Rectangle {
                                     accessible-role: none;
                                 }
                                 Text {
+                                    layout-order: UiDirection.order(1);
+                                    horizontal-alignment: UiDirection.start-alignment;
                                     text: @tr("Add a shortcut");
                                     color: AppTheme.heading;
                                     font-size: TypeScale.body;
@@ -428,12 +435,14 @@ export component ShortcutEditor inherits Rectangle {
 
                     // What the last key did or would do.
                     if root.mode == "recording" && root.result.outcome == "refused" : Text {
+                        horizontal-alignment: UiDirection.start-alignment;
                         text: root.refusal(root.result.reason);
                         color: AppTheme.destructive-text;
                         font-size: TypeScale.caption;
                         wrap: word-wrap;
                     }
                     if root.mode == "recording" && root.result.outcome == "same" : Text {
+                        horizontal-alignment: UiDirection.start-alignment;
                         text: @tr("{0} is already a shortcut for {1}.", root.key-text, root.title);
                         color: AppTheme.secondary;
                         font-size: TypeScale.caption;
@@ -449,6 +458,7 @@ export component ShortcutEditor inherits Rectangle {
                             padding: 12px;
                             spacing: 12px;
                             Text {
+                                horizontal-alignment: UiDirection.start-alignment;
                                 text: @tr("{0} is already used for {1}. Use it for {2} instead?", root.key-text,
                                     Shortcuts.title(root.result.other), root.title);
                                 color: AppTheme.body;
@@ -456,7 +466,7 @@ export component ShortcutEditor inherits Rectangle {
                                 wrap: word-wrap;
                             }
                             if !root.compact : HorizontalLayout {
-                                alignment: end;
+                                alignment: UiDirection.row-end;
                                 spacing: 8px;
                                 Button {
                                     min-width: max(64px, self.content-width);
@@ -464,6 +474,7 @@ export component ShortcutEditor inherits Rectangle {
                                     clicked => { root.keep(!self.focus-visible); }
                                 }
                                 Button {
+                                    layout-order: UiDirection.order(1);
                                     min-width: max(64px, self.content-width);
                                     primary: true;
                                     text: @tr("Use instead");
@@ -492,6 +503,7 @@ export component ShortcutEditor inherits Rectangle {
                     if root.mode != "taken" && !Shortcuts.single-keys && root.has-character-key : HorizontalLayout {
                         spacing: 12px;
                         Text {
+                            horizontal-alignment: UiDirection.start-alignment;
                             horizontal-stretch: 1;
                             text: @tr("Keys of one character work only while Single-key shortcuts is on.");
                             color: AppTheme.secondary;
@@ -500,6 +512,7 @@ export component ShortcutEditor inherits Rectangle {
                             wrap: word-wrap;
                         }
                         Button {
+                            layout-order: UiDirection.order(1);
                             horizontal-stretch: 0;
                             min-width: max(64px, self.content-width);
                             height: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.small-control-height;
@@ -522,8 +535,9 @@ export component ShortcutEditor inherits Rectangle {
                             text: @tr("Reset to default");
                             clicked => { root.reset(!self.focus-visible); }
                         }
-                        Rectangle { horizontal-stretch: 1; }
+                        Rectangle { layout-order: UiDirection.order(1); horizontal-stretch: 1; }
                         Button {
+                            layout-order: UiDirection.order(2);
                             horizontal-stretch: 0;
                             min-width: max(64px, self.content-width);
                             primary: true;

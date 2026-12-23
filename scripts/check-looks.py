@@ -60,6 +60,9 @@ OLDEST_SYMBOLS = (2023, 0)
 SYMBOL = re.compile(r"([a-z0-9]+(?:\.[a-z0-9]+)*) ([0-9]{4})(?:\.([0-9]+))?")
 LUCIDE = UI / "icons" / ICON_SETS[DEFAULT.name]
 FAMILIES = {"outline": "", "filled": "-filled"}
+# These actions have a direction but no opposite role with the same
+# drawing in every set. The software renderer needs the reflected artwork.
+MIRRORED = {"reply", "reply-all", "forward", "paper-airplane", "paper-airplane-filled"}
 MACRO = re.compile(r"\bslint!\s*\{")
 LOOK_ATTRIBUTE = '#[library_path(look) = "ui/looks/flectar"]'
 
@@ -103,8 +106,22 @@ def roles():
     return sorted(found)
 
 
-def look_icons(look):
-    """A look's icons.slint, from its icon set, and the drawings the set lacks.
+def reflected_svg(source):
+    """Reflect the geometry within the source viewBox, keeping attribution and masks."""
+    svg = source.read_text(encoding="utf-8")
+    bounds = re.search(r'viewBox="([^"]+)"', svg)
+    if not bounds:
+        raise ValueError(f"{name(source)} has no viewBox")
+    x, _, width, _ = map(float, bounds[1].split())
+    start = svg.index(">", svg.index("<svg")) + 1
+    end = svg.rindex("</svg>")
+    return (f"<!-- Reflected from {name(source)} by scripts/check-looks.py. -->\n"
+            + svg[:start] + f'<g transform="translate({2 * x + width:g} 0) scale(-1 1)">'
+            + svg[start:end] + "</g>" + svg[end:])
+
+
+def look_icons(look, fix):
+    """Build a look's icons.slint and report missing or stale artwork.
 
     Another look's set draws each role under the default set's file name. Where
     it has no filled drawing, the role shows its outline, as a design that
@@ -113,7 +130,7 @@ def look_icons(look):
     icon_set = ICON_SETS[look.name]
     stays_filled = ONE_WEIGHT.get(look.name)
     way = "in" if look.name in SYSTEM_SYMBOLS else "out"
-    lines, missing = [], []
+    lines, problems = [], []
     for role, family, file in roles():
         if look != DEFAULT and family == "filled":
             outlined = (stays_filled is not None and role not in NAV_GLYPHS
@@ -121,10 +138,25 @@ def look_icons(look):
                         and (UI / "icons" / icon_set / "outline" / file).exists())
             if outlined or not (UI / "icons" / icon_set / family / file).exists():
                 family = "outline"
-        if not (UI / "icons" / icon_set / family / file).exists():
-            missing.append(f"ui/icons/{icon_set}/{family}/{file}")
+        source = UI / "icons" / icon_set / family / file
+        if not source.exists():
+            problems.append(f"{name(source)} is missing. The look {look.name} has no drawing for {role}.")
         lines.append(f"    {way} property <image> {role}: "
                      f'@image-url("../../icons/{icon_set}/{family}/{file}");\n')
+        if role in MIRRORED:
+            target = source.parent.parent / "rtl" / f"{source.stem}{FAMILIES[family]}.svg"
+            if source.exists():
+                reflected = reflected_svg(source)
+                if not target.exists() or target.read_text(encoding="utf-8") != reflected:
+                    if fix:
+                        target.parent.mkdir(exist_ok=True)
+                        target.write_text(reflected, encoding="utf-8")
+                        print(f"wrote {name(target)}")
+                    else:
+                        problems.append(f"{name(target)} must reflect {name(source)}. "
+                                        "Run scripts/check-looks.py --fix.")
+            lines.append(f"    {way} property <image> rtl-{role}: "
+                         f'@image-url("../../icons/{icon_set}/rtl/{target.name}");\n')
     if look == DEFAULT:
         head = ("// The default look's icons by role: Lucide's outlines, and the filled family\n"
                 "// made from them as `-filled` (docs/design-system.md, Looks). The list comes\n"
@@ -148,7 +180,7 @@ def look_icons(look):
     if look.name in SYSTEM_SYMBOLS:
         head += ("// Each is an input: where the app runs on the system this look is made for,\n"
                  f"// the Rust code sets it to the system's own symbol ({SYMBOL_TABLE}).\n")
-    return head + "export global Icons {\n" + "".join(lines) + "}\n", missing
+    return head + "export global Icons {\n" + "".join(lines) + "}\n", problems
 
 
 def system_symbols(look):
@@ -190,10 +222,16 @@ def symbols_rust(look, table):
              "use slint::Image;\n\n"
              "/// Set each icon to the system's symbol for it. `symbol` gives the image of\n"
              "/// the newest of the names it's given that this system has.\n"
-             "pub(super) fn set(icons: &Icons<'_>, symbol: impl Fn(&'static [&'static str]) -> Image) {\n"]
+             "pub(super) fn set(\n"
+             "    icons: &Icons<'_>,\n"
+             "    symbol: impl Fn(&'static [&'static str]) -> Image,\n"
+             "    reflected: impl Fn(&'static [&'static str]) -> Image,\n"
+             ") {\n"]
     for role, _, _ in roles():
         names = ", ".join(f'"{symbol}"' for symbol in table[role])
         lines.append(f"    icons.set_{role.replace('-', '_')}(symbol(&[{names}]));\n")
+        if role in MIRRORED:
+            lines.append(f"    icons.set_rtl_{role.replace('-', '_')}(reflected(&[{names}]));\n")
     return "".join(lines) + "}\n"
 
 
@@ -324,8 +362,8 @@ def main():
             problems.append(f"{name(look)}: scripts/check-looks.py doesn't name this look's icon set.")
             continue
         icons = look / "icons.slint"
-        expected, missing = look_icons(look)
-        problems += [f"{file} is missing: the look {look.name} has no drawing for this role." for file in missing]
+        expected, icon_problems = look_icons(look, fix)
+        problems += icon_problems
         problems += check_sources(look)
         if not icons.exists() or icons.read_text(encoding="utf-8") != expected:
             if fix:

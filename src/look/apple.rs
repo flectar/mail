@@ -17,11 +17,13 @@ use std::collections::HashMap;
 /// The look's own drawings are that size.
 const NATURAL_SIZE: u32 = 24;
 
+type Symbol = (&'static [&'static str], bool);
+
 thread_local! {
     /// The image of each list of names asked for so far. Icons with the
     /// same symbol show one image, in every window, and the image keeps
     /// what it drew.
-    static SYMBOLS: RefCell<HashMap<&'static [&'static str], Image>> =
+    static SYMBOLS: RefCell<HashMap<Symbol, Image>> =
         RefCell::new(HashMap::new());
 }
 
@@ -33,15 +35,19 @@ where
     W: ComponentHandle,
     Icons<'a>: Global<'a, W>,
 {
-    roles::set(&Icons::get(window), symbol);
+    roles::set(
+        &Icons::get(window),
+        |names| symbol(names, false),
+        |names| symbol(names, true),
+    );
 }
 
 /// The image of the newest of `names` that this system has.
-fn symbol(names: &'static [&'static str]) -> Image {
+fn symbol(names: &'static [&'static str], reflected: bool) -> Image {
     SYMBOLS.with_borrow_mut(|symbols| {
         symbols
-            .entry(names)
-            .or_insert_with(|| system_symbols::image(names, NATURAL_SIZE))
+            .entry((names, reflected))
+            .or_insert_with(|| system_symbols::image(names, NATURAL_SIZE, reflected))
             .clone()
     })
 }
@@ -86,6 +92,6 @@ mod tests {
         // Icons with the same symbol show one image, and so does a window
         // that opens later.
         assert!(icons.get_archive_filled() == shown);
-        assert!(symbol(&["archivebox"]) == shown);
+        assert!(symbol(&["archivebox"], false) == shown);
     }
 }

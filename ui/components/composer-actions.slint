@@ -2,15 +2,16 @@ import { HorizontalBox, ScrollView } from "std-widgets.slint";
 import { ComposeAttachment, ComposeLink } from "../models.slint";
 import { Button } from "button.slint";
 import { IconButton, LineEdit, Switch, TextEdit } from "controls.slint";
+import { FileName } from "file-name.slint";
 import { TypeScale } from "../typography.slint";
 import { InstalledFonts } from "font-picker.slint";
-import { AppTheme, LayoutMetrics } from "../design-system.slint";
+import { AppTheme, LayoutMetrics, UiDirection } from "../design-system.slint";
 import { FocusVisibleScope } from "focus-visible-scope.slint";
 import { SettingsSelect } from "settings-components.slint";
 import { TranslationWords } from "../translation.slint";
-import { PopupMenu, PopupMenuSpace } from "popup-menu.slint";
+import { PopupMenu, PopupMenuEntry, PopupMenuSpace } from "popup-menu.slint";
 import { KeyboardKeys } from "kbd.slint";
-import { Icons } from "../look.slint";
+import { DirectionalIcons, Icons } from "../look.slint";
 
 // How far Tab and Increase indent take a paragraph, in steps, as `MAX_INDENT` in
 // `rich_compose.rs`.
@@ -214,9 +215,9 @@ component ColorPicker inherits Rectangle {
     }
 
     palette-popup := PopupWindow {
-        x: !root.fit-popup-to-window || PopupMenuSpace.window-width <= 0px ? 0px
-            : clamp(0px, 8px - root.absolute-position.x,
-                max(8px - root.absolute-position.x, PopupMenuSpace.window-width - root.absolute-position.x - root.popup-width - 8px));
+        x: root.fit-popup-to-window
+            ? PopupMenuSpace.popup-x(root.absolute-position.x, root.absolute-position.x, root.width, self.width, false)
+            : UiDirection.start-x(root.width, self.width, 0px);
         y: !root.fit-popup-to-window || PopupMenuSpace.window-height <= 0px ? root.height + 4px
             : clamp(root.absolute-position.y + root.height + 4px + root.popup-height <= PopupMenuSpace.window-height
                     ? root.height + 4px : -root.popup-height - 4px,
@@ -241,8 +242,8 @@ component ColorPicker inherits Rectangle {
 
             palette-keys := FocusScope {
                 key-pressed(event) => {
-                    if event.text == Key.RightArrow { root.move-highlight(1); return accept; }
-                    if event.text == Key.LeftArrow { root.move-highlight(-1); return accept; }
+                    if event.text == UiDirection.next-key { root.move-highlight(1); return accept; }
+                    if event.text == UiDirection.previous-key { root.move-highlight(-1); return accept; }
                     if event.text == Key.DownArrow { root.move-highlight(root.highlighted < 0 ? 1 : 8); return accept; }
                     if event.text == Key.UpArrow { root.move-highlight(root.highlighted < 8 ? -1 - root.highlighted : -8); return accept; }
                     if (event.text == Key.Return || event.text == Key.Space) && root.keyboard-used {
@@ -270,18 +271,19 @@ component ColorPicker inherits Rectangle {
                 background: (root.keyboard-used && root.highlighted == -1) || none-hit.has-hover ? root.control-hover-color : transparent;
 
                 Text {
-                    x: 6px;
+                    x: UiDirection.start-x(parent.width, self.width, 6px);
                     width: parent.width - 34px;
                     height: parent.height;
                     text: root.none-title;
                     color: root.body-color;
                     font-size: TypeScale.body;
                     vertical-alignment: center;
+                    horizontal-alignment: UiDirection.start-alignment;
                     overflow: elide;
                 }
 
                 if root.current == "none" : Image {
-                    x: parent.width - 6px - self.width;
+                    x: UiDirection.end-x(parent.width, self.width, 6px);
                     y: (parent.height - self.height) / 2;
                     width: LayoutMetrics.icon-size;
                     height: LayoutMetrics.icon-size;
@@ -302,7 +304,7 @@ component ColorPicker inherits Rectangle {
             }
 
             for swatch[index] in ComposerPalette.swatches : Rectangle {
-                x: root.inset + mod(index, 8) * (root.swatch + root.gap);
+                x: UiDirection.start-x(parent.width, self.width, root.inset + mod(index, 8) * (root.swatch + root.gap));
                 y: root.inset + root.none-height + 6px + root.swatch-y(index);
                 width: root.swatch;
                 height: root.swatch;
@@ -362,18 +364,19 @@ component BarButton inherits Rectangle {
     accessible-action-default => { root.clicked(); }
 
     label := Text {
-        x: 10px;
+        x: UiDirection.start-x(parent.width, self.width, 10px);
         height: parent.height;
         text: root.text;
         color: root.text-color;
         font-size: TypeScale.body;
         font-weight: 500;
         vertical-alignment: center;
+        horizontal-alignment: UiDirection.start-alignment;
         accessible-role: none;
     }
 
     if root.has-menu : Image {
-        x: label.x + label.preferred-width + 6px;
+        x: UiDirection.end-x(parent.width, self.width, 8px);
         y: (parent.height - self.height) / 2;
         width: 14px;
         height: 14px;
@@ -396,6 +399,16 @@ component BarButton inherits Rectangle {
     }
 }
 
+// Dragging a strip replaces its content-x binding. Restore the leading
+// controls when the window changes direction, even after a manual pan.
+component ComposerStrip inherits ScrollView {
+    private property <length> leading: UiDirection.start-x(self.visible-width, self.content-width, 0px);
+    content-x: self.leading;
+    changed leading => { self.content-x = self.leading; }
+    content-height: self.visible-height;
+    vertical-scrollbar-policy: always-off;
+}
+
 export component ComposerToolbar inherits Rectangle {
     in property <bool> compact: false;
     in property <color> accent-background;
@@ -415,7 +428,9 @@ export component ComposerToolbar inherits Rectangle {
     in property <string> active-highlight: "none";
     in property <string> active-size: "normal";
     in property <string> active-family: "default";
-    in property <string> active-align: "left";
+    in property <string> active-align: "auto";
+    in property <string> active-direction: "auto";
+    in property <bool> auto-align-right;
     in property <int> active-indent: 0;
     in property <int> active-heading: 0;
     in property <bool> link-active: false;
@@ -473,10 +488,27 @@ export component ComposerToolbar inherits Rectangle {
     private property <bool> templates-tool: root.templates-shown && !root.insert-tool;
     // The writing tools offer translating when they are set up.
     private property <bool> translate-tool: root.translate-shown && !root.improve-shown;
-    // Align shows the alignment the selection has.
+    // The icon shows the physical edge. The two independent checks retain Auto.
     private property <image> alignment-icon: root.active-align == "center" ? Icons.align-center
-        : root.active-align == "right" ? Icons.align-right
+        : root.active-align == "right" || (root.active-align == "auto" && root.auto-align-right) ? Icons.align-right
         : Icons.align-left;
+    // Menu for the current paragraph in the message being written.
+    private property <string> paragraph-label: @tr("Alignment and direction");
+    private property <[PopupMenuEntry]> paragraph-options: [
+        // Align the paragraph to the edge where its writing starts.
+        { id: "align:auto", title: @tr("Automatic alignment"), checkable: true, checked: root.active-align == "auto" },
+        // Use the physical left edge even in a right-to-left interface.
+        { id: "align:left", title: @tr("Align left"), checkable: true, checked: root.active-align == "left" },
+        { id: "align:center", title: @tr("Align center"), checkable: true, checked: root.active-align == "center" },
+        // Use the physical right edge even in a right-to-left interface.
+        { id: "align:right", title: @tr("Align right"), checkable: true, checked: root.active-align == "right" },
+        // Detect the writing direction from the paragraph's text.
+        { id: "direction:auto", title: @tr("Automatic direction"), checkable: true, checked: root.active-direction == "auto", group: 1 },
+        // Set the paragraph's writing direction, as in English.
+        { id: "direction:ltr", title: @tr("Left to right"), checkable: true, checked: root.active-direction == "ltr", group: 1 },
+        // Set the paragraph's writing direction, as in Arabic.
+        { id: "direction:rtl", title: @tr("Right to left"), checkable: true, checked: root.active-direction == "rtl", group: 1 },
+    ];
     // The writing tools stay at the start of the row.
     private property <length> writing-end: root.improve-shown ? 32px + root.gap + 1px : -root.gap;
     private property <length> font-end: root.after(root.writing-end, root.font-tools, 32px);
@@ -518,22 +550,21 @@ export component ComposerToolbar inherits Rectangle {
     border-width: 1px;
     border-color: root.subtle-border-color;
 
-    toolbar-scroll := ScrollView {
-        x: 8px;
+    toolbar-scroll := ComposerStrip {
+        x: UiDirection.start-x(parent.width, self.width, 8px);
         y: 6px;
-        width: max(0px, trailing.x - self.x - 4px);
+        width: max(0px, parent.width - trailing.width - 20px);
         height: 32px;
         content-width: max(self.visible-width, toolbar-row.preferred-width);
-        content-height: self.visible-height;
         // A native horizontal scrollbar consumes part of this 32px viewport
         // and clips the buttons. Compact toolbars remain pannable by touch.
         horizontal-scrollbar-policy: always-off;
-        vertical-scrollbar-policy: always-off;
         mouse-drag-pan-enabled: root.compact;
 
         toolbar-row := HorizontalLayout {
             height: 32px;
             spacing: root.gap;
+            alignment: UiDirection.row-start;
 
             // The writing tools come first, where they show however narrow the
             // composer is (#241). Translating is one of them then, which keeps
@@ -572,10 +603,11 @@ export component ComposerToolbar inherits Rectangle {
                     }
                 }
             }
-            if root.improve-shown : Rectangle { width: 1px; height: 18px; background: root.subtle-border-color; }
+            if root.improve-shown : Rectangle { layout-order: UiDirection.order(1); width: 1px; height: 18px; background: root.subtle-border-color; }
 
             // Plain text has no formatting, lists, links or pictures to offer.
             if root.font-tools && root.in-row(root.font-end) : Rectangle {
+                layout-order: UiDirection.order(2);
                 width: 32px;
                 height: 32px;
 
@@ -620,6 +652,7 @@ export component ComposerToolbar inherits Rectangle {
             }
 
             if root.font-tools && root.in-row(root.size-end) : Rectangle {
+                layout-order: UiDirection.order(3);
                 width: 32px;
                 height: 32px;
 
@@ -643,14 +676,15 @@ export component ComposerToolbar inherits Rectangle {
                 }
             }
 
-            if root.font-tools && root.in-row(root.bold-end) : Rectangle { width: 1px; height: 18px; background: root.subtle-border-color; }
+            if root.font-tools && root.in-row(root.bold-end) : Rectangle { layout-order: UiDirection.order(4); width: 1px; height: 18px; background: root.subtle-border-color; }
 
-            if root.formatted && root.in-row(root.bold-end) : ToolbarButton { icon: root.bold-active ? Icons.bold-filled : Icons.bold; icon-color: root.bold-active ? root.accent-color : root.secondary-color; active: root.bold-active; hover-background: root.control-hover-color; active-background: root.accent-background; tooltip-text: @tr("Bold · Ctrl+B"); clicked => { root.apply-format("bold"); } }
-            if root.formatted && root.in-row(root.italic-end) : ToolbarButton { icon: root.italic-active ? Icons.italic-filled : Icons.italic; icon-color: root.italic-active ? root.accent-color : root.secondary-color; active: root.italic-active; hover-background: root.control-hover-color; active-background: root.accent-background; tooltip-text: @tr("Italic · Ctrl+I"); clicked => { root.apply-format("italic"); } }
-            if root.formatted && root.in-row(root.underline-end) : ToolbarButton { icon: root.underline-active ? Icons.underline-filled : Icons.underline; icon-color: root.underline-active ? root.accent-color : root.secondary-color; active: root.underline-active; hover-background: root.control-hover-color; active-background: root.accent-background; tooltip-text: @tr("Underline · Ctrl+U"); clicked => { root.apply-format("underline"); } }
-            if root.formatted && root.in-row(root.strike-end) : ToolbarButton { icon: root.strike-active ? Icons.strikethrough-filled : Icons.strikethrough; icon-color: root.strike-active ? root.accent-color : root.secondary-color; active: root.strike-active; hover-background: root.control-hover-color; active-background: root.accent-background; tooltip-text: @tr("Strikethrough"); clicked => { root.apply-format("strike"); } }
+            if root.formatted && root.in-row(root.bold-end) : ToolbarButton { layout-order: UiDirection.order(5); icon: root.bold-active ? Icons.bold-filled : Icons.bold; icon-color: root.bold-active ? root.accent-color : root.secondary-color; active: root.bold-active; hover-background: root.control-hover-color; active-background: root.accent-background; tooltip-text: @tr("Bold · Ctrl+B"); clicked => { root.apply-format("bold"); } }
+            if root.formatted && root.in-row(root.italic-end) : ToolbarButton { layout-order: UiDirection.order(6); icon: root.italic-active ? Icons.italic-filled : Icons.italic; icon-color: root.italic-active ? root.accent-color : root.secondary-color; active: root.italic-active; hover-background: root.control-hover-color; active-background: root.accent-background; tooltip-text: @tr("Italic · Ctrl+I"); clicked => { root.apply-format("italic"); } }
+            if root.formatted && root.in-row(root.underline-end) : ToolbarButton { layout-order: UiDirection.order(7); icon: root.underline-active ? Icons.underline-filled : Icons.underline; icon-color: root.underline-active ? root.accent-color : root.secondary-color; active: root.underline-active; hover-background: root.control-hover-color; active-background: root.accent-background; tooltip-text: @tr("Underline · Ctrl+U"); clicked => { root.apply-format("underline"); } }
+            if root.formatted && root.in-row(root.strike-end) : ToolbarButton { layout-order: UiDirection.order(8); icon: root.strike-active ? Icons.strikethrough-filled : Icons.strikethrough; icon-color: root.strike-active ? root.accent-color : root.secondary-color; active: root.strike-active; hover-background: root.control-hover-color; active-background: root.accent-background; tooltip-text: @tr("Strikethrough"); clicked => { root.apply-format("strike"); } }
 
             if root.formatted && root.in-row(root.color-end) : ColorPicker {
+                layout-order: UiDirection.order(9);
                 compact: root.compact;
                 fit-popup-to-window: root.fit-popups-to-window;
                 icon: Icons.text-color;
@@ -667,6 +701,7 @@ export component ComposerToolbar inherits Rectangle {
             }
 
             if root.formatted && root.in-row(root.highlight-end) : ColorPicker {
+                layout-order: UiDirection.order(10);
                 compact: root.compact;
                 fit-popup-to-window: root.fit-popups-to-window;
                 icon: Icons.highlight;
@@ -682,11 +717,12 @@ export component ComposerToolbar inherits Rectangle {
                 chosen(value) => { root.apply-format("highlight:" + value); }
             }
 
-            if root.formatted && root.in-row(root.clear-end) : ToolbarButton { icon: Icons.remove-formatting; icon-color: root.secondary-color; hover-background: root.control-hover-color; tooltip-text: @tr("Remove formatting · Ctrl+\\"); clicked => { root.apply-format("clear"); } }
+            if root.formatted && root.in-row(root.clear-end) : ToolbarButton { layout-order: UiDirection.order(11); icon: Icons.remove-formatting; icon-color: root.secondary-color; hover-background: root.control-hover-color; tooltip-text: @tr("Remove formatting · Ctrl+\\"); clicked => { root.apply-format("clear"); } }
 
-            if root.formatted && root.in-row(root.alignment-end) : Rectangle { width: 1px; height: 18px; background: root.subtle-border-color; }
+            if root.formatted && root.in-row(root.alignment-end) : Rectangle { layout-order: UiDirection.order(12); width: 1px; height: 18px; background: root.subtle-border-color; }
 
             if root.formatted && root.in-row(root.alignment-end) : Rectangle {
+                layout-order: UiDirection.order(13);
                 width: 32px;
                 height: 32px;
 
@@ -694,17 +730,14 @@ export component ComposerToolbar inherits Rectangle {
                     icon: root.alignment-icon;
                     icon-color: root.secondary-color;
                     hover-background: root.control-hover-color;
-                    tooltip-text: @tr("Align");
+                    tooltip-text: root.paragraph-label;
                     clicked => { align-menu.open-below(self.absolute-position.x, self.absolute-position.y, self.width, self.height, self.focus-visible); }
                 }
 
                 align-menu := PopupMenu {
-                    label: @tr("Align");
-                    entries: [
-                        { id: "align:left", title: @tr("Align left"), checkable: true, checked: root.active-align == "left" },
-                        { id: "align:center", title: @tr("Align center"), checkable: true, checked: root.active-align == "center" },
-                        { id: "align:right", title: @tr("Align right"), checkable: true, checked: root.active-align == "right" },
-                    ];
+                    label: root.paragraph-label;
+                    compact: root.compact;
+                    entries: root.paragraph-options;
                     activated(id, index) => { root.apply-format(id); }
                 }
             }
@@ -712,6 +745,7 @@ export component ComposerToolbar inherits Rectangle {
             // The paragraph's style, body text or a heading, and its indent,
             // which Tab also changes in a list.
             if root.paragraph-tool && root.in-row(root.paragraph-end) : Rectangle {
+                layout-order: UiDirection.order(14);
                 width: 32px;
                 height: 32px;
 
@@ -739,16 +773,17 @@ export component ComposerToolbar inherits Rectangle {
                 }
             }
 
-            if root.formatted && root.in-row(root.bullets-end) : ToolbarButton { icon: Icons.list-unordered; icon-color: root.secondary-color; hover-background: root.control-hover-color; tooltip-text: @tr("Bulleted list"); clicked => { root.apply-format("bullet"); } }
-            if root.formatted && root.in-row(root.numbers-end) : ToolbarButton { icon: Icons.list-ordered; icon-color: root.secondary-color; hover-background: root.control-hover-color; tooltip-text: @tr("Numbered list"); clicked => { root.apply-format("number"); } }
-            if root.formatted && root.in-row(root.quote-end) : ToolbarButton { icon: Icons.quote; icon-color: root.secondary-color; hover-background: root.control-hover-color; tooltip-text: @tr("Quote"); clicked => { root.apply-format("quote"); } }
-            if root.code-tool && root.in-row(root.code-end) : ToolbarButton { icon: root.code-active ? Icons.code-filled : Icons.code; icon-color: root.code-active ? root.accent-color : root.secondary-color; active: root.code-active; hover-background: root.control-hover-color; active-background: root.accent-background; tooltip-text: @tr("Inline code"); clicked => { root.apply-format("code"); } }
-            if root.formatted && root.in-row(root.link-end) : ToolbarButton { icon: root.link-active ? Icons.link-filled : Icons.link; icon-color: root.link-active ? root.accent-color : root.secondary-color; active: root.link-active; active-background: root.accent-background; interactive: root.can-link; hover-background: root.control-hover-color; tooltip-text: root.can-link ? @tr("Add or edit link") : @tr("Select text to add a link"); clicked => { root.apply-format("link"); } }
+            if root.formatted && root.in-row(root.bullets-end) : ToolbarButton { layout-order: UiDirection.order(15); icon: Icons.list-unordered; icon-color: root.secondary-color; hover-background: root.control-hover-color; tooltip-text: @tr("Bulleted list"); clicked => { root.apply-format("bullet"); } }
+            if root.formatted && root.in-row(root.numbers-end) : ToolbarButton { layout-order: UiDirection.order(16); icon: Icons.list-ordered; icon-color: root.secondary-color; hover-background: root.control-hover-color; tooltip-text: @tr("Numbered list"); clicked => { root.apply-format("number"); } }
+            if root.formatted && root.in-row(root.quote-end) : ToolbarButton { layout-order: UiDirection.order(17); icon: Icons.quote; icon-color: root.secondary-color; hover-background: root.control-hover-color; tooltip-text: @tr("Quote"); clicked => { root.apply-format("quote"); } }
+            if root.code-tool && root.in-row(root.code-end) : ToolbarButton { layout-order: UiDirection.order(18); icon: root.code-active ? Icons.code-filled : Icons.code; icon-color: root.code-active ? root.accent-color : root.secondary-color; active: root.code-active; hover-background: root.control-hover-color; active-background: root.accent-background; tooltip-text: @tr("Inline code"); clicked => { root.apply-format("code"); } }
+            if root.formatted && root.in-row(root.link-end) : ToolbarButton { layout-order: UiDirection.order(19); icon: root.link-active ? Icons.link-filled : Icons.link; icon-color: root.link-active ? root.accent-color : root.secondary-color; active: root.link-active; active-background: root.accent-background; interactive: root.can-link; hover-background: root.control-hover-color; tooltip-text: root.can-link ? @tr("Add or edit link") : @tr("Select text to add a link"); clicked => { root.apply-format("link"); } }
 
-            if root.formatted && root.insert-tool && root.in-row(root.insert-end) : Rectangle { width: 1px; height: 18px; background: root.subtle-border-color; }
+            if root.formatted && root.insert-tool && root.in-row(root.insert-end) : Rectangle { layout-order: UiDirection.order(20); width: 1px; height: 18px; background: root.subtle-border-color; }
 
             // A picture or a line, and a template where the editor has them.
             if root.insert-tool && root.in-row(root.insert-end) : Rectangle {
+                layout-order: UiDirection.order(21);
                 width: 32px;
                 height: 32px;
 
@@ -779,15 +814,16 @@ export component ComposerToolbar inherits Rectangle {
                 }
             }
 
-            if root.formatted && root.templates-tool && root.in-row(root.templates-end) : Rectangle { width: 1px; height: 18px; background: root.subtle-border-color; }
+            if root.formatted && root.templates-tool && root.in-row(root.templates-end) : Rectangle { layout-order: UiDirection.order(22); width: 1px; height: 18px; background: root.subtle-border-color; }
 
-            if root.templates-tool && root.in-row(root.templates-end) : ToolbarButton { icon: Icons.book; icon-color: root.secondary-color; hover-background: root.control-hover-color; tooltip-text: @tr("Email templates"); clicked => { root.open-templates(); } }
-            if root.translate-tool && root.in-row(root.translate-end) : ToolbarButton { icon: Icons.languages; icon-color: root.secondary-color; hover-background: root.control-hover-color; tooltip-text: @tr("Translate"); clicked => { root.open-translate(); } }
+            if root.templates-tool && root.in-row(root.templates-end) : ToolbarButton { layout-order: UiDirection.order(23); icon: Icons.book; icon-color: root.secondary-color; hover-background: root.control-hover-color; tooltip-text: @tr("Email templates"); clicked => { root.open-templates(); } }
+            if root.translate-tool && root.in-row(root.translate-end) : ToolbarButton { layout-order: UiDirection.order(24); icon: Icons.languages; icon-color: root.secondary-color; hover-background: root.control-hover-color; tooltip-text: @tr("Translate"); clicked => { root.open-translate(); } }
 
             // The tools that don't fit, which a menu lists in the row's order.
             // A tool with a menu has a page of it, and a color opens its
             // palette where More tools is.
             if root.overflow : Rectangle {
+                layout-order: UiDirection.order(25);
                 width: root.button;
                 height: 32px;
 
@@ -821,7 +857,7 @@ export component ComposerToolbar inherits Rectangle {
                         { id: "text-color", title: @tr("Text color"), icon: Icons.text-color, group: 1, hidden: !root.formatted || root.in-row(root.color-end) },
                         { id: "highlight", title: @tr("Highlight"), icon: Icons.highlight, group: 1, hidden: !root.formatted || root.in-row(root.highlight-end) },
                         { id: "clear", title: @tr("Remove formatting"), icon: Icons.remove-formatting, shortcut: KeyboardKeys.text(@keys(Control + BackSlash)), group: 1, hidden: !root.formatted || root.in-row(root.clear-end) },
-                        { id: "align", title: @tr("Align"), icon: root.alignment-icon, submenu: "align", group: 2, hidden: !root.formatted || root.in-row(root.alignment-end) },
+                        { id: "align", title: root.paragraph-label, icon: root.alignment-icon, submenu: "align", group: 2, hidden: !root.formatted || root.in-row(root.alignment-end) },
                         { id: "paragraph", title: @tr("Paragraph style"), icon: Icons.heading, submenu: "paragraph", group: 2, hidden: !root.paragraph-tool || root.in-row(root.paragraph-end) },
                         { id: "bullet", title: @tr("Bulleted list"), icon: Icons.list-unordered, group: 2, hidden: !root.formatted || root.in-row(root.bullets-end) },
                         { id: "number", title: @tr("Numbered list"), icon: Icons.list-ordered, group: 2, hidden: !root.formatted || root.in-row(root.numbers-end) },
@@ -847,9 +883,6 @@ export component ComposerToolbar inherits Rectangle {
                         { id: "size:normal", title: @tr("text size" => "Normal"), checkable: true, checked: root.active-size == "normal", parent: "size" },
                         { id: "size:large", title: @tr("text size" => "Large"), checkable: true, checked: root.active-size == "large", parent: "size" },
                         { id: "size:huge", title: @tr("text size" => "Huge"), checkable: true, checked: root.active-size == "huge", parent: "size" },
-                        { id: "align:left", title: @tr("Align left"), checkable: true, checked: root.active-align == "left", parent: "align" },
-                        { id: "align:center", title: @tr("Align center"), checkable: true, checked: root.active-align == "center", parent: "align" },
-                        { id: "align:right", title: @tr("Align right"), checkable: true, checked: root.active-align == "right", parent: "align" },
                         { id: "heading:0", title: @tr("Normal text"), shortcut: KeyboardKeys.text(@keys(Control + Alt + Digit0)), checkable: true, checked: root.active-heading == 0, parent: "paragraph" },
                         { id: "heading:1", title: @tr("Heading 1"), shortcut: KeyboardKeys.text(@keys(Control + Alt + Digit1)), checkable: true, checked: root.active-heading == 1, parent: "paragraph" },
                         { id: "heading:2", title: @tr("Heading 2"), shortcut: KeyboardKeys.text(@keys(Control + Alt + Digit2)), checkable: true, checked: root.active-heading == 2, parent: "paragraph" },
@@ -860,6 +893,8 @@ export component ComposerToolbar inherits Rectangle {
                         { id: "rule", title: @tr("Horizontal line"), icon: Icons.horizontal-rule, hidden: !root.paragraph-tool, parent: "insert" },
                         { id: "templates", title: @tr("Email template…"), icon: Icons.book, group: 1, hidden: !root.templates-shown, parent: "insert" },
                     ];
+                    model: root.paragraph-options;
+                    model-page: "align";
                     activated(id, index) => {
                         if id == "text-color" {
                             more-color.open-palette();
@@ -920,7 +955,7 @@ export component ComposerToolbar inherits Rectangle {
 
     // The format, undo and redo stay in reach while the tools beside them scroll.
     trailing := HorizontalLayout {
-        x: parent.width - self.width - 8px;
+        x: UiDirection.end-x(parent.width, self.width, 8px);
         y: 6px;
         width: self.preferred-width;
         height: 32px;
@@ -936,8 +971,8 @@ export component ComposerToolbar inherits Rectangle {
             clicked => { root.plain-text-chosen(!root.plain-text); }
         }
 
-        ToolbarButton { icon: Icons.undo; icon-color: root.secondary-color; hover-background: root.control-hover-color; tooltip-text: @tr("Undo · Ctrl+Z"); clicked => { root.undo(); } }
-        ToolbarButton { icon: Icons.redo; icon-color: root.secondary-color; hover-background: root.control-hover-color; tooltip-text: @tr("Redo · Ctrl+Shift+Z"); clicked => { root.redo(); } }
+        ToolbarButton { layout-order: UiDirection.order(1); icon: DirectionalIcons.undo; icon-color: root.secondary-color; hover-background: root.control-hover-color; tooltip-text: @tr("Undo · Ctrl+Z"); clicked => { root.undo(); } }
+        ToolbarButton { layout-order: UiDirection.order(2); icon: DirectionalIcons.redo; icon-color: root.secondary-color; hover-background: root.control-hover-color; tooltip-text: @tr("Redo · Ctrl+Shift+Z"); clicked => { root.redo(); } }
     }
 }
 
@@ -970,15 +1005,13 @@ export component ComposerAttachments inherits Rectangle {
             attachment-name-probe := Text { visible: false; text: "Ag"; font-size: TypeScale.caption; font-weight: 600; }
             attachment-detail-probe := Text { visible: false; text: "Ag"; font-size: TypeScale.caption; }
 
-            attachments-scroll := ScrollView {
+            attachments-scroll := ComposerStrip {
                 x: 10px;
                 y: 8px;
                 width: parent.width - 20px;
                 height: 46px + root.chip-growth + root.bar-room;
                 content-width: max(self.visible-width, attachment-row.preferred-width);
-                content-height: self.visible-height;
                 horizontal-scrollbar-policy: as-needed;
-                vertical-scrollbar-policy: always-off;
                 mouse-drag-pan-enabled: root.compact;
 
                 // The files show whole, centered where there's no scroll bar, which goes below them.
@@ -988,8 +1021,10 @@ export component ComposerAttachments inherits Rectangle {
                     padding-top: 0px;
                     padding-bottom: 0px;
                     spacing: 7px;
+                    alignment: UiDirection.row-start;
 
                     for attachment[index] in root.attachments : Rectangle {
+                        layout-order: UiDirection.order(index);
                         width: 194px;
                         height: 36px + root.chip-growth;
                         border-radius: LayoutMetrics.corner-base * 0.7;
@@ -998,7 +1033,7 @@ export component ComposerAttachments inherits Rectangle {
                         background: root.background-color;
 
                         Image {
-                            x: 17px - self.width / 2;
+                            x: UiDirection.start-x(parent.width, self.width, 17px - self.width / 2);
                             y: (parent.height - self.height) / 2;
                             width: LayoutMetrics.icon-size;
                             height: LayoutMetrics.icon-size;
@@ -1008,16 +1043,18 @@ export component ComposerAttachments inherits Rectangle {
                             accessible-role: none;
                         }
 
-                        attachment-name := Text {
+                        attachment-name := FileName {
                             x: 32px;
                             y: 4px;
                             width: parent.width - 64px;
                             height: max(16px, self.preferred-height);
-                            text: attachment.name;
+                            stem: attachment.stem;
+                            extension: attachment.extension;
                             color: root.body-color;
                             font-size: TypeScale.caption;
                             font-weight: 600;
-                            overflow: elide;
+                            accessible-role: text;
+                            accessible-label: attachment.stem + attachment.extension;
                         }
 
                         Text {
@@ -1032,10 +1069,11 @@ export component ComposerAttachments inherits Rectangle {
                             color: root.muted-color;
                             font-size: TypeScale.caption;
                             overflow: elide;
+                            horizontal-alignment: UiDirection.start-alignment;
                         }
 
                         IconButton {
-                            x: parent.width - 29px;
+                            x: UiDirection.end-x(parent.width, self.width, 1px);
                             y: (parent.height - self.height) / 2;
                             width: 28px;
                             height: 28px;
@@ -1048,6 +1086,7 @@ export component ComposerAttachments inherits Rectangle {
                     }
 
                     for link[index] in root.links : Rectangle {
+                        layout-order: UiDirection.order(root.attachments.length + index);
                         width: 194px;
                         height: 36px + root.chip-growth;
                         border-radius: LayoutMetrics.corner-base * 0.7;
@@ -1056,7 +1095,7 @@ export component ComposerAttachments inherits Rectangle {
                         background: root.background-color;
 
                         Image {
-                            x: 17px - self.width / 2;
+                            x: UiDirection.start-x(parent.width, self.width, 17px - self.width / 2);
                             y: (parent.height - self.height) / 2;
                             width: LayoutMetrics.icon-size;
                             height: LayoutMetrics.icon-size;
@@ -1066,16 +1105,18 @@ export component ComposerAttachments inherits Rectangle {
                             accessible-role: none;
                         }
 
-                        link-name := Text {
+                        link-name := FileName {
                             x: 32px;
                             y: 4px;
                             width: parent.width - 64px;
                             height: max(16px, self.preferred-height);
-                            text: link.name;
+                            stem: link.stem;
+                            extension: link.extension;
                             color: root.body-color;
                             font-size: TypeScale.caption;
                             font-weight: 600;
-                            overflow: elide;
+                            accessible-role: text;
+                            accessible-label: link.stem + link.extension;
                         }
 
                         Text {
@@ -1087,10 +1128,11 @@ export component ComposerAttachments inherits Rectangle {
                             color: link.failed ? #d73a49 : root.muted-color;
                             font-size: TypeScale.caption;
                             overflow: elide;
+                            horizontal-alignment: UiDirection.start-alignment;
                         }
 
                         IconButton {
-                            x: parent.width - 29px;
+                            x: UiDirection.end-x(parent.width, self.width, 1px);
                             y: (parent.height - self.height) / 2;
                             width: 28px;
                             height: 28px;
@@ -1124,6 +1166,7 @@ export component ComposerNotice inherits Rectangle {
                 font-size: TypeScale.caption;
                 font-weight: 600;
                 vertical-alignment: center;
+                horizontal-alignment: UiDirection.start-alignment;
                 overflow: elide;
             }
 }
@@ -1145,6 +1188,7 @@ export component ComposerPhotos inherits Rectangle {
 
     private property <bool> shown: root.count > 0 || root.working;
     private property <length> inset: root.compact ? 14px : 16px;
+    private property <length> text-room: max(0px, root.width - 2 * root.inset - switch.width - 12px);
 
     visible: root.shown;
     height: root.shown ? max(root.compact ? 48px : 40px, title.preferred-height + 16px) : 0px;
@@ -1157,20 +1201,21 @@ export component ComposerPhotos inherits Rectangle {
     }
 
     title := Text {
-        x: root.inset;
-        width: min(self.preferred-width, max(0px, switch.x - self.x - 12px));
+        x: UiDirection.start-x(parent.width, self.width, root.inset);
+        width: min(self.preferred-width, root.text-room);
         height: parent.height;
         text: @tr("Shrink photos");
         color: root.body-color;
         font-size: TypeScale.body;
         font-weight: 600;
         vertical-alignment: center;
+        horizontal-alignment: UiDirection.start-alignment;
         overflow: elide;
     }
 
     Text {
-        x: title.x + title.width + 10px;
-        width: max(0px, switch.x - self.x - 12px);
+        x: UiDirection.start-x(parent.width, self.width, root.inset + title.width + 10px);
+        width: max(0px, root.text-room - title.width - 10px);
         height: parent.height;
         text: root.working ? @tr("Shrinking…")
             : root.shrink && root.size != root.full-size
@@ -1179,11 +1224,12 @@ export component ComposerPhotos inherits Rectangle {
         color: root.muted-color;
         font-size: TypeScale.caption;
         vertical-alignment: center;
+        horizontal-alignment: UiDirection.start-alignment;
         overflow: elide;
     }
 
     switch := Switch {
-        x: parent.width - self.width - root.inset;
+        x: UiDirection.end-x(parent.width, self.width, root.inset);
         y: (parent.height - self.height) / 2;
         checked <=> root.shrink;
         control-label: @tr("Shrink photos");
@@ -1232,22 +1278,38 @@ export component ComposerFooter inherits Rectangle {
     in-out property <int> importance: 0;
     callback request-close();
 
+    // Only measure logical distances here. The same tools fit beside
+    // Send and Save draft when the direction changes.
+    private property <length> inset: root.compact ? 8px : 12px;
+    private property <length> schedule-start: root.inset + send-button.width + (root.compact ? 4px : 6px);
+    private property <length> reminder-start: root.schedule-start + schedule-button.width + 2px;
+    private property <length> attach-start: (remind-button.visible
+        ? root.reminder-start + remind-button.width : root.schedule-start + schedule-button.width)
+        + (root.compact ? 4px : 8px);
+    private property <length> link-start: root.attach-start + attach-button.width + (root.compact ? 0px : 2px);
+    private property <length> hint-start: (link-button.visible
+        ? root.link-start + link-button.width : root.attach-start + attach-button.width) + 8px;
+    private property <length> discard-inset: root.compact ? 4px : 46px;
+    private property <length> more-inset: root.discard-inset + (root.compact ? 0px : discard.width + 2px);
+    private property <length> save-inset: root.more-inset + more-area.width + (root.compact ? 6px : 12px);
+    private property <length> save-start: root.width - root.save-inset - save-draft.width;
+
     // Where Send, Schedule send, Attach and Share by link end, before the
     // reminder.
-    private property <length> start-group-end: schedule-button.x + schedule-button.width
+    private property <length> start-group-end: root.schedule-start + schedule-button.width
         + (attach-button.visible ? (root.compact ? 4px : 8px) + attach-button.width : 0px)
         + (link-button.visible ? 2px + link-button.width : 0px);
     // When the bar is too narrow for them all, More options takes "Remind me
     // if no reply" first and then Save draft. Phones always have the reminder
     // there. The reminder is 32 px, 2 px after Schedule send, and 8 px keep
     // the groups apart.
-    private property <bool> save-draft-in-bar: root.start-group-end + 8px <= save-draft.x;
+    private property <bool> save-draft-in-bar: root.start-group-end + 8px <= root.save-start;
     private property <bool> reminder-in-bar: !root.compact && root.save-draft-in-bar
-        && root.start-group-end + 2px + 32px + 8px <= save-draft.x;
+        && root.start-group-end + 2px + 32px + 8px <= root.save-start;
     private property <bool> can-save-draft: root.has-content && !root.shrinking-photos && !root.attaching-files;
     // "Attach files", or what's attached, shows whole beside Attach or not at
     // all, as the paperclip says it too, 12 px before what follows it.
-    private property <length> attach-label-room: (root.save-draft-in-bar ? save-draft.x : more-area.x) - attach-label.x - 12px;
+    private property <length> attach-label-room: (root.save-draft-in-bar ? root.save-start : root.width - root.more-inset - more-area.width) - root.hint-start - 12px;
 
             height: 54px;
             background: root.raised-color;
@@ -1261,7 +1323,7 @@ export component ComposerFooter inherits Rectangle {
             }
 
             if root.signature : Button {
-                x: root.compact ? 8px : 12px;
+                x: UiDirection.start-x(parent.width, self.width, root.inset);
                 y: 10px;
                 width: max(root.compact ? 96px : 106px, self.content-width);
                 height: LayoutMetrics.medium-control-height;
@@ -1272,7 +1334,7 @@ export component ComposerFooter inherits Rectangle {
             }
 
             if root.signature : Button {
-                x: parent.width - (root.compact ? 8px : 12px) - self.width;
+                x: UiDirection.end-x(parent.width, self.width, root.inset);
                 y: 11px;
                 width: max(root.compact ? 88px : 96px, self.content-width);
                 height: LayoutMetrics.small-control-height;
@@ -1282,13 +1344,13 @@ export component ComposerFooter inherits Rectangle {
 
             send-button := Button {
                 visible: !root.signature;
-                x: root.compact ? 8px : 12px;
+                x: UiDirection.start-x(parent.width, self.width, root.inset);
                 y: 10px;
                 // Phones keep room for Schedule send and Attach beside it.
                 width: max(root.compact ? 84px : 106px, self.content-width);
                 height: LayoutMetrics.medium-control-height;
                 text: root.sending ? @tr("Sending…") : @tr("Send");
-                icon: Icons.paper-airplane-filled;
+                icon: DirectionalIcons.send-filled;
                 has-icon: true;
                 primary: true;
                 enabled: root.can-send && !root.sending;
@@ -1298,7 +1360,7 @@ export component ComposerFooter inherits Rectangle {
             // Send later: pick when the message goes out.
             schedule-button := IconButton {
                 visible: !root.signature;
-                x: send-button.x + send-button.width + (root.compact ? 4px : 6px);
+                x: UiDirection.start-x(parent.width, self.width, root.schedule-start);
                 y: root.compact ? 5px : 11px;
                 width: root.compact ? 44px : 32px;
                 height: root.compact ? 44px : 32px;
@@ -1313,7 +1375,7 @@ export component ComposerFooter inherits Rectangle {
             // "Remind me if no reply", for the message being written.
             remind-button := IconButton {
                 visible: !root.signature && root.reminder-in-bar;
-                x: schedule-button.x + schedule-button.width + 2px;
+                x: UiDirection.start-x(parent.width, self.width, root.reminder-start);
                 y: schedule-button.y;
                 width: schedule-button.width;
                 height: schedule-button.height;
@@ -1330,8 +1392,7 @@ export component ComposerFooter inherits Rectangle {
 
             attach-button := IconButton {
                 visible: root.attachment-picker-supported && !root.signature;
-                x: (remind-button.visible ? remind-button.x + remind-button.width : schedule-button.x + schedule-button.width)
-                    + (root.compact ? 4px : 8px);
+                x: UiDirection.start-x(parent.width, self.width, root.attach-start);
                 y: root.compact ? 5px : 11px;
                 width: root.compact ? 44px : 32px;
                 height: root.compact ? 44px : 32px;
@@ -1344,7 +1405,7 @@ export component ComposerFooter inherits Rectangle {
 
             link-button := IconButton {
                 visible: root.link-sharing && root.attachment-picker-supported && !root.signature && !root.compact;
-                x: attach-button.x + attach-button.width + (root.compact ? 0px : 2px);
+                x: UiDirection.start-x(parent.width, self.width, root.link-start);
                 y: attach-button.y;
                 width: attach-button.width;
                 height: attach-button.height;
@@ -1358,7 +1419,7 @@ export component ComposerFooter inherits Rectangle {
             attach-label := Text {
                 visible: !root.compact && root.attachment-picker-supported && !root.signature
                     && self.preferred-width <= root.attach-label-room;
-                x: (link-button.visible ? link-button.x + link-button.width : attach-button.x + attach-button.width) + 8px;
+                x: UiDirection.start-x(parent.width, self.width, root.hint-start);
                 width: max(0px, root.attach-label-room);
                 height: parent.height;
                 text: root.attachment-count == 0
@@ -1368,12 +1429,13 @@ export component ComposerFooter inherits Rectangle {
                 color: root.muted-color;
                 font-size: TypeScale.caption;
                 vertical-alignment: center;
+                horizontal-alignment: UiDirection.start-alignment;
                 overflow: elide;
             }
 
             save-draft := Button {
                 visible: !root.signature && root.save-draft-in-bar;
-                x: more-area.x - (root.compact ? 6px : 12px) - self.width;
+                x: UiDirection.end-x(parent.width, self.width, root.save-inset);
                 y: 11px;
                 width: max(root.compact ? 0px : 112px, self.content-width);
                 height: LayoutMetrics.small-control-height;
@@ -1386,7 +1448,7 @@ export component ComposerFooter inherits Rectangle {
             // the bar's rarer buttons here too.
             more-area := Rectangle {
                 visible: !root.signature;
-                x: root.compact ? parent.width - 48px : discard.x - 2px - self.width;
+                x: UiDirection.end-x(parent.width, self.width, root.more-inset);
                 y: root.compact ? 5px : 11px;
                 width: root.compact ? 44px : 32px;
                 height: root.compact ? 44px : 32px;
@@ -1443,7 +1505,7 @@ export component ComposerFooter inherits Rectangle {
 
             discard := IconButton {
                 visible: !root.signature && !root.compact;
-                x: parent.width - (root.compact ? 48px : 78px);
+                x: UiDirection.end-x(parent.width, self.width, root.discard-inset);
                 y: root.compact ? 5px : 11px;
                 width: root.compact ? 44px : 32px;
                 height: root.compact ? 44px : 32px;
@@ -1486,7 +1548,7 @@ export component ImageBar inherits Rectangle {
     bar-row := HorizontalLayout {
         padding: 3px;
         spacing: 2px;
-        alignment: start;
+        alignment: UiDirection.row-start;
 
         Rectangle {
             width: size-button.width;
@@ -1513,6 +1575,7 @@ export component ImageBar inherits Rectangle {
         }
 
         BarButton {
+            layout-order: UiDirection.order(1);
             text: @tr("Alt text");
             text-color: root.body-color;
             hover-background: root.control-hover-color;
@@ -1520,11 +1583,13 @@ export component ImageBar inherits Rectangle {
         }
 
         Rectangle {
+            layout-order: UiDirection.order(2);
             width: 1px;
             Rectangle { y: (parent.height - self.height) / 2; width: 1px; height: 18px; background: root.subtle-border-color; }
         }
 
         ToolbarButton {
+            layout-order: UiDirection.order(3);
             icon: Icons.trash;
             icon-color: root.secondary-color;
             hover-background: root.control-hover-color;
@@ -1567,7 +1632,7 @@ export component LayoutBar inherits Rectangle {
     bar-row := HorizontalLayout {
         padding: 3px;
         spacing: 2px;
-        alignment: start;
+        alignment: UiDirection.row-start;
 
         BarButton {
             text: @tr("Edit as text");
@@ -1577,6 +1642,7 @@ export component LayoutBar inherits Rectangle {
         }
 
         BarButton {
+            layout-order: UiDirection.order(1);
             text: @tr("Edit HTML");
             text-color: root.body-color;
             hover-background: root.control-hover-color;
@@ -1584,11 +1650,13 @@ export component LayoutBar inherits Rectangle {
         }
 
         Rectangle {
+            layout-order: UiDirection.order(2);
             width: 1px;
             Rectangle { y: (parent.height - self.height) / 2; width: 1px; height: 18px; background: root.subtle-border-color; }
         }
 
         ToolbarButton {
+            layout-order: UiDirection.order(3);
             icon: Icons.trash;
             icon-color: root.secondary-color;
             hover-background: root.control-hover-color;
@@ -1770,7 +1838,7 @@ export component ImageAltEditor inherits Rectangle {
         }
 
         Button {
-            x: alt-apply.x - self.width - 8px;
+            x: UiDirection.end-x(parent.width, self.width, alt-apply.width + 28px);
             y: alt-apply.y;
             width: max(78px, self.content-width);
             height: LayoutMetrics.medium-control-height;
@@ -1779,7 +1847,7 @@ export component ImageAltEditor inherits Rectangle {
         }
 
         alt-apply := Button {
-            x: parent.width - self.width - 20px;
+            x: UiDirection.end-x(parent.width, self.width, 20px);
             y: alt-field.y + 68px;
             width: max(82px, self.content-width);
             height: LayoutMetrics.medium-control-height;
@@ -1866,7 +1934,7 @@ export component LayoutHtmlEditor inherits Rectangle {
                 }
 
                 Button {
-                    x: html-apply.x - self.width - 8px;
+                    x: UiDirection.end-x(parent.width, self.width, html-apply.width + 28px);
                     y: html-apply.y;
                     width: max(64px, self.content-width);
                     height: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.medium-control-height;
@@ -1875,7 +1943,7 @@ export component LayoutHtmlEditor inherits Rectangle {
                 }
 
                 html-apply := Button {
-                    x: parent.width - self.width - 20px;
+                    x: UiDirection.end-x(parent.width, self.width, 20px);
                     y: parent.height - self.height - 18px;
                     width: max(64px, self.content-width);
                     height: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.medium-control-height;
@@ -1979,7 +2047,7 @@ export component LinkEditor inherits Rectangle {
         }
 
         Button {
-            x: link-apply.x - self.width - 8px;
+            x: UiDirection.end-x(parent.width, self.width, link-apply.width + 28px);
             y: link-apply.y;
             width: max(78px, self.content-width);
             height: LayoutMetrics.medium-control-height;
@@ -1988,7 +2056,7 @@ export component LinkEditor inherits Rectangle {
         }
 
         link-apply := Button {
-            x: parent.width - self.width - 20px;
+            x: UiDirection.end-x(parent.width, self.width, 20px);
             y: link-field.y + 68px;
             width: max(82px, self.content-width);
             height: LayoutMetrics.medium-control-height;
@@ -2090,7 +2158,7 @@ export component TranslateEditor inherits Rectangle {
         }
 
         Button {
-            x: translate-apply.x - self.width - 8px;
+            x: UiDirection.end-x(parent.width, self.width, translate-apply.width + 28px);
             y: translate-apply.y;
             width: max(78px, self.content-width);
             height: LayoutMetrics.medium-control-height;
@@ -2099,7 +2167,7 @@ export component TranslateEditor inherits Rectangle {
         }
 
         translate-apply := Button {
-            x: parent.width - self.width - 20px;
+            x: UiDirection.end-x(parent.width, self.width, 20px);
             y: translate-error.y + translate-error.height + 16px;
             width: max(96px, self.content-width);
             height: LayoutMetrics.medium-control-height;
@@ -2162,7 +2230,7 @@ export component DiscardConfirmation inherits Rectangle {
             }
 
             Button {
-                x: discard-button.x - self.width - 8px;
+                x: UiDirection.end-x(parent.width, self.width, discard-button.width + 28px);
                 y: discard-button.y;
                 width: max(78px, self.content-width);
                 height: LayoutMetrics.medium-control-height;
@@ -2171,7 +2239,7 @@ export component DiscardConfirmation inherits Rectangle {
             }
 
             discard-button := Button {
-                x: parent.width - self.width - 20px;
+                x: UiDirection.end-x(parent.width, self.width, 20px);
                 y: discard-message.y + discard-message.height + 19px;
                 width: max(86px, self.content-width);
                 height: LayoutMetrics.medium-control-height;

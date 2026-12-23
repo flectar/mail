@@ -1,5 +1,5 @@
 import { ScrollView } from "std-widgets.slint";
-import { AppTheme, ControlMetrics, LayoutMetrics } from "../design-system.slint";
+import { AppTheme, ControlMetrics, LayoutMetrics, UiDirection } from "../design-system.slint";
 import { TypeScale } from "../typography.slint";
 import { IconButton, LineEdit } from "controls.slint";
 import { PopupMenuSpace } from "popup-menu.slint";
@@ -198,7 +198,7 @@ export component TimeField inherits Rectangle {
     }
 
     list-button := IconButton {
-        x: parent.width - self.width;
+        x: UiDirection.end-x(parent.width, self.width, 0px);
         width: parent.height;
         height: parent.height;
         icon: Icons.chevron-down;
@@ -223,9 +223,9 @@ export component TimeField inherits Rectangle {
     }
 
     list-popup := PopupWindow {
-        x: 0px;
+        x: PopupMenuSpace.popup-x(root.absolute-position.x, root.absolute-position.x, root.width, self.width, false);
         y: root.list-below ? root.height + 4px : -root.list-height - 4px;
-        width: max(root.width, 120px);
+        width: PopupMenuSpace.fit-width(max(root.width, 120px));
         height: root.list-height;
         close-policy: close-on-click-outside;
         forward-focus: list-focus;
@@ -307,19 +307,20 @@ export component TimeField inherits Rectangle {
                             }
 
                             Text {
-                                x: 8px;
+                                x: UiDirection.start-x(parent.width, self.width, 8px);
                                 width: parent.width - 40px;
                                 height: parent.height;
                                 text: choice;
                                 color: ControlMetrics.accent-menu-highlight && index == root.highlighted-index
                                     ? ControlMetrics.menu-highlight-ink : AppTheme.heading;
                                 font-size: TypeScale.body;
+                                horizontal-alignment: UiDirection.start-alignment;
                                 vertical-alignment: center;
                                 overflow: elide;
                                 accessible-role: none;
                             }
                             if index * root.step == root.minutes : Image {
-                                x: parent.width - self.width - 10px;
+                                x: UiDirection.end-x(parent.width, self.width, 10px);
                                 y: (parent.height - self.height) / 2;
                                 width: 16px;
                                 height: 16px;

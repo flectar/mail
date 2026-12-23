@@ -1788,7 +1788,7 @@ mod tests {
             ..ImportSession::default()
         };
 
-        crate::number_format::set_language("fr");
+        crate::number_format::set_language("fr", "fr");
         show_mail_rows(&app, &mut session);
         let ui = app.global::<AccountImport>();
         // The store, then its Inbox.
@@ -1811,6 +1811,6 @@ mod tests {
         );
         assert_eq!(ui.get_mail_progress_done(), "1,5\u{a0}ko");
         assert_eq!(ui.get_mail_progress_total(), "2,4\u{a0}Go");
-        crate::number_format::set_language("en");
+        crate::number_format::set_language("en", "en");
     }
 }

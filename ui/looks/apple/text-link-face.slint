@@ -1,4 +1,4 @@
-import { AppTheme, LayoutMetrics } from "../../design-system.slint";
+import { AppTheme, LayoutMetrics, UiDirection } from "../../design-system.slint";
 import { TypeScale } from "../../typography.slint";
 import { FocusRing } from "focus-ring.slint";
 
@@ -30,6 +30,7 @@ export component TextLinkFace inherits Rectangle {
             color: root.pressed ? AppTheme.accent-pressed : AppTheme.accent;
             font-size: TypeScale.caption;
             font-weight: 400;
+            horizontal-alignment: UiDirection.start-alignment;
             vertical-alignment: center;
             accessible-role: none;
         }

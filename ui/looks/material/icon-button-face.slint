@@ -1,4 +1,4 @@
-import { MotionSettings } from "../../design-system.slint";
+import { MotionSettings, UiDirection } from "../../design-system.slint";
 import { TypeScale } from "../../typography.slint";
 import { FocusRing } from "focus-ring.slint";
 import { M3 } from "m3.slint";
@@ -98,7 +98,7 @@ export component IconButtonFace inherits Rectangle {
 
     Image {
         // An extended button's icon starts 16 px in.
-        x: root.extended ? 16px : (parent.width - self.width) / 2;
+        x: root.extended ? UiDirection.start-x(parent.width, self.width, 16px) : (parent.width - self.width) / 2;
         y: shape.y + (shape.height - self.height) / 2;
         // IconSize: 24 px in a 40 px container, and 20 px in a 32 px one.
         width: root.destination || root.extended ? 24px : min(root.icon-size, max(parent.width, parent.height) - 12px);
@@ -110,7 +110,7 @@ export component IconButtonFace inherits Rectangle {
     }
 
     name := Text {
-        x: root.extended ? 48px : 4px;
+        x: root.extended ? UiDirection.start-x(parent.width, self.width, 48px) : 4px;
         y: root.extended ? 0px : shape.y + shape.height + 4px;
         width: root.extended ? self.preferred-width : parent.width - 8px;
         height: root.extended ? parent.height : 16px;
@@ -123,7 +123,7 @@ export component IconButtonFace inherits Rectangle {
         color: !root.enabled ? M3.disabled-content
             : root.extended ? M3.on-primary-container
             : root.active ? M3.secondary : M3.on-surface-variant;
-        horizontal-alignment: root.extended ? left : center;
+        horizontal-alignment: root.extended ? UiDirection.start-alignment : center;
         vertical-alignment: center;
         overflow: elide;
         accessible-role: none;

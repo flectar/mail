@@ -1,7 +1,7 @@
 //! The mail account form shows what it will submit: values reset or filled in
 //! after the user typed reach the fields, and closing Settings closes the form.
 
-use flectar_mail::AppWindow;
+use flectar_mail::{AppWindow, MotionSettings, UiDirection};
 use i_slint_core::accessibility::{
     AccessibilityAction, AccessibleStringProperty, SupportedAccessibilityAction,
 };
@@ -141,38 +141,35 @@ fn shown(window: &slint::Window, property: AccessibleStringProperty, value: &str
         .unwrap_or_else(|| panic!("no shown element with {value:?}"))
 }
 
-/// The shown text input whose placeholder reads `placeholder`. The
-/// placeholder is its own element, just ahead of the input in the tree.
-fn field(window: &slint::Window, placeholder: &str) -> ItemRc {
+/// Find the input by its accessible name, even after its hint disappears.
+fn field(window: &slint::Window, label: &str) -> ItemRc {
     let inner = WindowInner::from_pub(window);
-    let mut after_placeholder = false;
     ItemRc::new_root(inner.component())
         .visit_descendants(|item| {
-            let label = item.accessible_string_property(AccessibleStringProperty::Label);
-            if label.as_deref() == Some(placeholder) {
-                after_placeholder = true;
-            } else if after_placeholder
+            if item.is_visible()
+                && item
+                    .accessible_string_property(AccessibleStringProperty::Label)
+                    .as_deref()
+                    == Some(label)
                 && item
                     .accessible_string_property(AccessibleStringProperty::Value)
                     .is_some()
             {
-                if item.is_visible() {
-                    return ControlFlow::Break(item.clone());
-                }
-                after_placeholder = false;
+                ControlFlow::Break(item.clone())
+            } else {
+                ControlFlow::Continue(())
             }
-            ControlFlow::Continue(())
         })
-        .unwrap_or_else(|| panic!("no shown field with placeholder {placeholder:?}"))
+        .unwrap_or_else(|| panic!("no shown field labelled {label:?}"))
 }
 
 /// Replaces the field's text the way typing does.
-fn type_into(ui: &AccountFormHarness, placeholder: &str, text: &str) {
-    field(ui.window(), placeholder).accessible_action(&AccessibilityAction::SetValue(text.into()));
+fn type_into(ui: &AccountFormHarness, label: &str, text: &str) {
+    field(ui.window(), label).accessible_action(&AccessibilityAction::SetValue(text.into()));
 }
 
-fn shows(ui: &AccountFormHarness, placeholder: &str) -> String {
-    field(ui.window(), placeholder)
+fn shows(ui: &AccountFormHarness, label: &str) -> String {
+    field(ui.window(), label)
         .accessible_string_property(AccessibleStringProperty::Value)
         .unwrap_or_default()
         .to_string()
@@ -246,9 +243,68 @@ fn shows_label(window: &slint::Window, label: &str) -> bool {
         .is_some()
 }
 
-const EMAIL: &str = "name@example.com";
-const PASSWORD: &str = "Stored securely in your system keyring";
+const EMAIL: &str = "Email address";
+const JMAP_PASSWORD: &str = "Password, app password, or API token";
+const PASSWORD_HINT: &str = "Stored securely in your system keyring";
 const KEEP_PASSWORD: &str = "Leave blank to keep the current one";
+
+#[test]
+fn onboarding_keeps_the_corrected_servers_and_ports_when_direction_changes() {
+    slint::platform::set_platform(Box::new(Headless)).unwrap();
+    let app = AppWindow::new().unwrap();
+    app.global::<MotionSettings>().set_enabled(false);
+    app.window().set_size(slint::PhysicalSize::new(1240, 1100));
+    app.set_startup_hydrated(true);
+    app.set_startup_ready(true);
+    app.set_account_form_open(true);
+    app.set_account_email("ada@example.org".into());
+    app.set_account_password("test".into());
+    app.set_incoming_host("imap.example.org".into());
+    app.set_incoming_port("993".into());
+    app.set_smtp_host("".into());
+    app.set_smtp_port("465".into());
+    let calls = Rc::new(RefCell::new(Vec::new()));
+    let submitted = calls.clone();
+    app.on_add_password_account(move |protocol, _, _, _, _, imap, port, smtp, smtp_port| {
+        submitted
+            .borrow_mut()
+            .push([protocol, imap, port, smtp, smtp_port].map(|s| s.to_string()));
+    });
+    app.show().unwrap();
+    slint::platform::update_timers_and_animations();
+    let window = app.window();
+    let x = |item: &ItemRc| item.map_to_window(item.geometry().origin).x;
+    for rtl in [false, true] {
+        app.global::<UiDirection>().set_rtl(rtl);
+        slint::platform::update_timers_and_animations();
+        let host = field(window, "IMAP server");
+        let port = field(window, "Port");
+        assert_eq!(x(&host) > x(&port), rtl);
+        assert_eq!(
+            host.accessible_string_property(AccessibleStringProperty::Value)
+                .as_deref(),
+            Some("imap.example.org")
+        );
+        assert_eq!(
+            port.accessible_string_property(AccessibleStringProperty::Value)
+                .as_deref(),
+            Some("993")
+        );
+    }
+
+    press(window, "Connect account");
+    assert!(calls.borrow().is_empty(), "the SMTP server is required");
+    field(window, "SMTP server")
+        .accessible_action(&AccessibilityAction::SetValue("smtp.example.org".into()));
+    app.global::<UiDirection>().set_rtl(false);
+    slint::platform::update_timers_and_animations();
+    press(window, "Connect account");
+    assert_eq!(
+        calls.take(),
+        [["imap", "imap.example.org", "993", "smtp.example.org", "465"]]
+    );
+    app.hide().unwrap();
+}
 
 #[test]
 fn account_form_fields_follow_their_values() {
@@ -267,7 +323,7 @@ fn account_form_fields_follow_their_values() {
     });
 
     type_into(&ui, EMAIL, "first@example.com");
-    type_into(&ui, PASSWORD, "first-secret");
+    type_into(&ui, JMAP_PASSWORD, "first-secret");
     assert_eq!(ui.get_email(), "first@example.com");
     assert_eq!(ui.get_password(), "first-secret");
 
@@ -276,7 +332,7 @@ fn account_form_fields_follow_their_values() {
     ui.set_email("".into());
     ui.set_password("".into());
     assert_eq!(shows(&ui, EMAIL), "");
-    assert_eq!(shows(&ui, PASSWORD), "");
+    assert_eq!(shows(&ui, JMAP_PASSWORD), "");
 
     // With nothing shown, Connect stays off, as the form looks.
     type_into(&ui, EMAIL, "second@example.com");
@@ -284,7 +340,7 @@ fn account_form_fields_follow_their_values() {
     assert!(submitted.borrow().is_empty());
 
     // Filled in again, it connects with exactly what is shown.
-    type_into(&ui, PASSWORD, "second-secret");
+    type_into(&ui, JMAP_PASSWORD, "second-secret");
     press_connect(&ui);
     assert_eq!(
         submitted.borrow().as_slice(),
@@ -405,7 +461,7 @@ fn an_account_that_has_to_sign_in_again_asks_for_its_password() {
 
     ui.set_edit_account(8);
     slint::platform::update_timers_and_animations();
-    assert!(shows_label(ui.window(), PASSWORD));
+    assert!(shows_label(ui.window(), PASSWORD_HINT));
     assert!(!shows_label(ui.window(), KEEP_PASSWORD));
     press(ui.window(), "Save account");
     assert!(submitted.borrow().is_empty());
@@ -423,7 +479,7 @@ fn an_account_that_has_to_sign_in_again_asks_for_its_password() {
     slint::platform::update_timers_and_animations();
     assert!(shows_label(ui.window(), KEEP_PASSWORD));
     press(ui.window(), "Add mail account");
-    assert!(shows_label(ui.window(), PASSWORD));
+    assert!(shows_label(ui.window(), PASSWORD_HINT));
     assert!(!shows_label(ui.window(), KEEP_PASSWORD));
 }
 

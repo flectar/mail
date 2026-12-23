@@ -1,5 +1,5 @@
 import { LoadingSkeletonBlock } from "loading-skeleton.slint";
-import { LayoutMetrics } from "../design-system.slint";
+import { LayoutMetrics, UiDirection } from "../design-system.slint";
 
 // Mail, Contacts, and Files use the same virtualized row geometry but vary in
 // density and line count. Keeping the placeholder here prevents loading states
@@ -27,7 +27,7 @@ export component WorkspaceListLoadingRow inherits Rectangle {
     background: transparent;
 
     if root.show-leading : LoadingSkeletonBlock {
-        x: root.leading-x;
+        x: UiDirection.start-x(parent.width, self.width, root.leading-x);
         y: (parent.height - self.height) / 2;
         width: root.leading-size;
         height: root.leading-size;
@@ -36,7 +36,7 @@ export component WorkspaceListLoadingRow inherits Rectangle {
         highlight-color: root.highlight-color;
     }
     LoadingSkeletonBlock {
-        x: root.content-x;
+        x: UiDirection.start-x(parent.width, self.width, root.content-x);
         y: root.dense ? (parent.height - self.height) / 2 : 13px;
         width: min(154px, max(64px, root.content-width * 0.58));
         height: 12px;
@@ -44,17 +44,18 @@ export component WorkspaceListLoadingRow inherits Rectangle {
         highlight-color: root.highlight-color;
     }
     if root.line-count > 1 : LoadingSkeletonBlock {
-        x: root.dense ? min(root.content-x + 166px, root.trailing-x - 84px) : root.content-x;
+        private property <length> inset: root.dense ? min(root.content-x + 166px, root.trailing-x - 84px) : root.content-x;
+        x: UiDirection.start-x(parent.width, self.width, self.inset);
         y: root.dense ? (parent.height - self.height) / 2 : 36px;
         width: root.dense
-            ? min(118px, max(52px, root.trailing-x - self.x - 12px))
+            ? min(118px, max(52px, root.trailing-x - self.inset - 12px))
             : min(218px, max(72px, root.content-width * 0.82));
         height: root.dense ? 12px : 11px;
         base-color: root.base-color;
         highlight-color: root.highlight-color;
     }
     if root.line-count > 2 && !root.dense : LoadingSkeletonBlock {
-        x: root.content-x;
+        x: UiDirection.start-x(parent.width, self.width, root.content-x);
         y: 58px;
         width: min(178px, max(64px, root.content-width * 0.64));
         height: 10px;
@@ -62,9 +63,9 @@ export component WorkspaceListLoadingRow inherits Rectangle {
         highlight-color: root.highlight-color;
     }
     if root.show-trailing : LoadingSkeletonBlock {
-        x: root.trailing-x;
+        x: UiDirection.start-x(parent.width, self.width, root.trailing-x);
         y: root.dense ? (parent.height - self.height) / 2 : 14px;
-        width: min(root.trailing-width, max(0px, parent.width - self.x - 12px));
+        width: min(root.trailing-width, max(0px, parent.width - root.trailing-x - 12px));
         height: 10px;
         base-color: root.base-color;
         highlight-color: root.highlight-color;

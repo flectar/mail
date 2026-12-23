@@ -1,5 +1,5 @@
 import { VerticalBox, HorizontalBox } from "std-widgets.slint";
-import { AppTheme, LayoutMetrics } from "../design-system.slint";
+import { AppTheme, LayoutMetrics, UiDirection } from "../design-system.slint";
 import { Button } from "../components/button.slint";
 import { TypeScale } from "../typography.slint";
 import { BlockSender } from "../block-sender.slint";
@@ -12,7 +12,7 @@ import { Icons } from "../look.slint";
 export component BlockSenderDialog inherits Rectangle {
     private property <bool> narrow: panel.width < 360px;
     private property <bool> working: BlockSender.stage == "working";
-    private property <string> title: @tr("Block {}?", BlockSender.name != "" ? BlockSender.name : BlockSender.address);
+    private property <string> title: @tr("Block {}?", BlockSender.name != "" ? UiDirection.inline-value(BlockSender.name) : UiDirection.inline-address(BlockSender.address));
 
     visible: BlockSender.stage != "";
     background: AppTheme.scrim;
@@ -88,6 +88,8 @@ export component BlockSenderDialog inherits Rectangle {
                         }
                     }
                     dialog-title := Text {
+                        layout-order: UiDirection.order(1);
+                        horizontal-alignment: UiDirection.start-alignment;
                         text: root.title;
                         color: AppTheme.title;
                         font-size: TypeScale.heading;
@@ -98,13 +100,15 @@ export component BlockSenderDialog inherits Rectangle {
                 }
 
                 Text {
+                    horizontal-alignment: UiDirection.start-alignment;
                     height: max(24px, self.preferred-height);
-                    text: @tr("Future mail from {} will go to Spam.", BlockSender.address);
+                    text: @tr("Future mail from {} will go to Spam.", UiDirection.inline-address(BlockSender.address));
                     color: AppTheme.body;
                     font-size: TypeScale.secondary;
                     wrap: word-wrap;
                 }
                 if BlockSender.inbox-count > 0 : Text {
+                    horizontal-alignment: UiDirection.start-alignment;
                     height: self.preferred-height;
                     text: @tr("Their message in your inbox moves there now." | "Their {n} messages in your inbox move there now." % BlockSender.inbox-count);
                     color: AppTheme.muted;
@@ -120,7 +124,7 @@ export component BlockSenderDialog inherits Rectangle {
                     spacing: 8px;
                     Button {
                         row: 0;
-                        col: 0;
+                        col: UiDirection.column(0, 2);
                         height: LayoutMetrics.medium-control-height;
                         enabled: !root.working;
                         text: @tr("Cancel");
@@ -128,7 +132,7 @@ export component BlockSenderDialog inherits Rectangle {
                     }
                     Button {
                         row: 0;
-                        col: 1;
+                        col: UiDirection.column(1, 2);
                         height: LayoutMetrics.medium-control-height;
                         primary: true;
                         enabled: !root.working;

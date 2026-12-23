@@ -40,7 +40,8 @@ pub(crate) fn matching(choices: &[(&str, &str)], query: &str, limit: usize) -> (
         .iter()
         .enumerate()
         .filter_map(|(index, (label, email))| {
-            let label = label.to_lowercase();
+            // The picker label can contain display-only address isolates.
+            let label = flectar_mail_core::mime::without_bidi_controls(label).to_lowercase();
             let email = email.trim().to_lowercase();
             let rank = if email == query {
                 0
@@ -84,6 +85,15 @@ mod tests {
         ("Press  <press@flectar.com>", "press@flectar.com"),
         ("Pressure Tests  <qa@example.com>", "qa@example.com"),
     ];
+
+    #[test]
+    fn a_mixed_sender_is_searchable_across_display_boundaries() {
+        let address = "ada@مثال.مصر";
+        let label = flectar_mail_core::display::mailbox("ليلى (Ada)", address);
+        let choices = [(label.as_str(), address)];
+        assert_eq!(matching(&choices, "(Ada) <ada@", 1), (vec![0], 1));
+        assert_eq!(matching(&choices, address, 1), (vec![0], 1));
+    }
 
     #[test]
     fn an_empty_search_lists_the_first_ones() {

@@ -1,9 +1,9 @@
 import { HorizontalBox, VerticalBox, ScrollView } from "std-widgets.slint";
 import { ZoomControls, ZoomApi } from "zoom-controls.slint";
 import { ToolbarIconButton } from "controls.slint";
-import { AppTheme, LayoutMetrics } from "../design-system.slint";
+import { AppTheme, LayoutMetrics, UiDirection } from "../design-system.slint";
 import { TypeScale } from "../typography.slint";
-import { Icons } from "../look.slint";
+import { DirectionalIcons, Icons } from "../look.slint";
 
 component PageNavigation inherits HorizontalBox {
     in property <bool> compact: false;
@@ -15,9 +15,9 @@ component PageNavigation inherits HorizontalBox {
     callback render-page(int, int);
     padding: 0px; spacing: 4px; cross-axis-alignment: center;
     horizontal-stretch: root.fill ? 1 : 0;
-    ToolbarIconButton { compact: root.compact; icon-color: AppTheme.secondary; icon: Icons.chevron-left; tooltip-text: @tr("Previous page"); interactive: !root.busy && root.page > 0; clicked => { root.render-page(root.page - 1, 200); } }
+    ToolbarIconButton { layout-order: UiDirection.order(-1); compact: root.compact; icon-color: AppTheme.secondary; icon: DirectionalIcons.previous; tooltip-text: @tr("Previous page"); interactive: !root.busy && root.page > 0; clicked => { root.render-page(root.page - 1, 200); } }
     Text { text: @tr("Page {} of {}", root.page + 1, root.pages); color: AppTheme.secondary; font-size: TypeScale.caption; vertical-alignment: center; horizontal-alignment: center; horizontal-stretch: root.fill ? 1 : 0; }
-    ToolbarIconButton { compact: root.compact; icon-color: AppTheme.secondary; icon: Icons.chevron-right; tooltip-text: @tr("Next page"); interactive: !root.busy && root.page + 1 < root.pages; clicked => { root.render-page(root.page + 1, 200); } }
+    ToolbarIconButton { layout-order: UiDirection.order(1); compact: root.compact; icon-color: AppTheme.secondary; icon: DirectionalIcons.next; tooltip-text: @tr("Next page"); interactive: !root.busy && root.page + 1 < root.pages; clicked => { root.render-page(root.page + 1, 200); } }
 }
 
 export component DocumentPreview inherits Rectangle {
@@ -89,9 +89,10 @@ export component DocumentPreview inherits Rectangle {
         HorizontalBox {
             padding-top: 4px; padding-bottom: root.pages-below ? 0px : 4px; padding-left: root.toolbar-inset; padding-right: root.toolbar-inset;
             spacing: 4px; cross-axis-alignment: center;
-            zoom-controls := ZoomControls { compact: root.compact; zoom: root.zoom; minimum: 0.1; fitting: root.fitting; fit-whole: !root.paged; revision: root.revision; available: root.source.width > 0; command(action) => { root.command(action); } }
+            zoom-controls := ZoomControls { layout-order: UiDirection.order(-1); compact: root.compact; zoom: root.zoom; minimum: 0.1; fitting: root.fitting; fit-whole: !root.paged; revision: root.revision; available: root.source.width > 0; command(action) => { root.command(action); } }
             Rectangle { horizontal-stretch: 1; }
             if root.pages > 0 && !root.pages-below : PageNavigation {
+                layout-order: UiDirection.order(1);
                 compact: root.compact; busy: root.busy; page: root.page; pages: root.pages;
                 render-page(page, zoom) => { root.render-page(page, zoom); }
             }

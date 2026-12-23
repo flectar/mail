@@ -3,6 +3,38 @@
 import "../resources/fonts/noto-emoji/NotoEmoji[wght].ttf";
 import { MailLimits } from "mail-limits.slint";
 
+// One entry of a menu the app draws (docs/design-system.md, Menus).
+export struct PopupMenuEntry {
+    // What `activated` reports.
+    id: string,
+    title: string,
+    // A 16 px icon in the leading column.
+    icon: image,
+    // A dot of the entry's own color where an icon would be, such as a
+    // label's or a profile's. Transparent for none.
+    dot: color,
+    // A few words at the end that say more about the entry, such as how many
+    // accounts a profile has. A phone's menu shows them too.
+    detail: string,
+    // A key or chord shown at the end, such as Ctrl+R.
+    shortcut: string,
+    // Entries come in groups, in order, and a line separates two groups.
+    group: int,
+    // Leaves the entry out, for one that only applies sometimes.
+    hidden: bool,
+    disabled: bool,
+    destructive: bool,
+    // A check mark in the leading column while `checked`.
+    checkable: bool,
+    checked: bool,
+    // Opens the page of the entries whose `parent` is this, in place of the
+    // menu's first page, as phone menus show a submenu.
+    submenu: string,
+    // The page the entry is on: the `submenu` of the entry that opens it,
+    // or empty for the first page.
+    parent: string,
+}
+
 export struct LocalizedMessage {
     key: string,
     argument: string,
@@ -319,15 +351,21 @@ export struct ProfileMemberRow {
 // Messages remain separate inside a conversation. The native side keeps the
 // bodies and renderer state; this lightweight model is safe to virtualize even
 // for long threads.
+// The selectable value and, when needed, a separate label with isolated runs.
+export struct MessageDetailValue {
+    text: string,
+    label: string,
+}
+
 // Who a message is from and to, and when, as the reader's details list them.
 export struct MessageDetails {
-    from: string,
-    to: [string],
-    cc: [string],
+    from: MessageDetailValue,
+    to: [MessageDetailValue],
+    cc: [MessageDetailValue],
     date: string,
     // Where Reply sends an answer, when the header shows it (#1111): each
     // address as the details list it, and the addresses on one line.
-    reply_to: [string],
+    reply_to: [MessageDetailValue],
     reply_to_addresses: string,
     // Replies leave the sender's organization and nothing verifies the
     // sender, so the line warns.
@@ -738,14 +776,16 @@ export struct CalendarSourceRow {
 // capitals, such as "PDF", or empty without one, and `size` is written the
 // way the UI's language writes sizes.
 export struct ComposeAttachment {
-    name: string,
+    stem: string,
+    extension: string,
     format: string,
     size: string,
 }
 
 // A file the message sends by link: its name, and how its upload went.
 export struct ComposeLink {
-    name: string,
+    stem: string,
+    extension: string,
     detail: string,
     failed: bool,
 }
@@ -766,6 +806,8 @@ export struct ComposeContact {
 // the entry as typed, and whether sending can't read it as an address.
 export struct RecipientChip {
     label: string,
+    // The full mailbox for the menu. Only raw goes back into the editor.
+    header: string,
     raw: string,
     invalid: bool,
 }
@@ -843,7 +885,7 @@ export struct ContactSidebarRow {
 // A row of the reader view. A "section" row is the summary of a collapsible
 // section of the message: `section` counts the message's sections in document
 // order, and `open` tells whether it shows its content.
-export struct ReaderItem { name: string, url: string, kind: string, y: float, section: int, open: bool }
+export struct ReaderItem { name: string, url: string, kind: string, y: float, section: int, open: bool, rtl: bool }
 export struct ReaderImage { x: float, y: float, width: float, height: float, alt: string, state: string }
 export struct ReaderCaret { x: float, y: float, height: float, valid: bool }
 export struct ReaderRect { x: float, y: float, width: float, height: float }
@@ -923,7 +965,11 @@ export global EmailReader {
 
 export struct MailAttachment {
     id: string,
+    // The full label for menus and assistive technology. The card reserves
+    // the extension's width even when it must elide the stem.
     name: string,
+    stem: string,
+    extension: string,
     detail: string,
     previewable: bool,
     // pdf, document, spreadsheet, presentation, image, video, audio,
@@ -938,15 +984,17 @@ export struct MailAttachment {
 export global MailAttachments {
     callback deliver();
     in-out property <[MailAttachment]> rows;
-    // The rows' names, for the reader's attachments menu.
-    in-out property <[string]> names;
+    // The menu keeps each extension in the trailing detail column.
+    in-out property <[PopupMenuEntry]> menu;
     // The body shows as the message draws it, so the rows leave out the
     // images it shows. Views that show it as text list every file.
     in-out property <bool> body-drawn: true;
     callback view-changed();
     in-out property <bool> open: false;
     in-out property <bool> busy: false;
-    in-out property <string> name;
+    in property <string> stem;
+    in property <string> extension;
+    out property <string> name: root.stem + root.extension;
     in-out property <string> status;
     in-out property <image> image;
     in-out property <string> text;

@@ -6,7 +6,7 @@ import { DateField } from "../components/date-field.slint";
 import { DateTimeFields } from "../components/date-time-fields.slint";
 import { Select } from "../components/select.slint";
 import { TimeField } from "../components/time-field.slint";
-import { AppTheme, LayoutMetrics } from "../design-system.slint";
+import { AppTheme, LayoutMetrics, UiDirection } from "../design-system.slint";
 import { TypeScale } from "../typography.slint";
 import { CalendarEditorExtras, CalendarEditorForm } from "../components/calendar-editor-extras.slint";
 import { CalendarDescription, CalendarDescriptionLinkEditor } from "../components/calendar-description.slint";
@@ -110,6 +110,7 @@ component EventTimeRow inherits VerticalLayout {
     spacing: 4px;
 
     Text {
+        horizontal-alignment: UiDirection.start-alignment;
         text: root.heading;
         color: root.label-color;
         font-size: TypeScale.caption;
@@ -136,7 +137,7 @@ component EventTimeRow inherits VerticalLayout {
         }
 
         date-field := DateField {
-            x: 0px;
+            x: UiDirection.start-x(parent.width, self.width, 0px);
             y: 0px;
             width: root.all-day || root.stacked ? parent.width : parent.width - time-field.width - 8px;
             height: root.field-height;
@@ -150,7 +151,7 @@ component EventTimeRow inherits VerticalLayout {
 
         time-field := TimeField {
             visible: !root.all-day;
-            x: root.stacked ? 0px : parent.width - self.width;
+            x: UiDirection.end-x(parent.width, self.width, 0px);
             y: root.stacked ? root.field-height + 8px : 0px;
             // Two fifths of the row, within what each field needs.
             width: root.stacked ? parent.width
@@ -167,6 +168,7 @@ component EventTimeRow inherits VerticalLayout {
 
     // Kept in place while empty, so that screen readers read a new mistake.
     Text {
+        horizontal-alignment: UiDirection.start-alignment;
         height: self.text == "" ? 0px : self.preferred-height;
         text: root.error;
         color: AppTheme.destructive-text;
@@ -194,7 +196,7 @@ component AttendeesField inherits VerticalLayout {
     }
     spacing: 4px;
 
-    Text { text: @tr("ATTENDEES"); color: root.label-color; font-size: TypeScale.caption; font-weight: 700; wrap: word-wrap; }
+    Text { horizontal-alignment: UiDirection.start-alignment; text: @tr("ATTENDEES"); color: root.label-color; font-size: TypeScale.caption; font-weight: 700; wrap: word-wrap; }
     FocusScope {
         height: input.height;
         capture-key-pressed(event) => {
@@ -251,6 +253,7 @@ component AttendeesField inherits VerticalLayout {
         }
     }
     if CalendarEditorForm.attendees-error != "" : Text {
+        horizontal-alignment: UiDirection.start-alignment;
         text: CalendarEditorForm.attendees-error;
         color: AppTheme.destructive-text;
         font-size: TypeScale.caption;
@@ -258,6 +261,7 @@ component AttendeesField inherits VerticalLayout {
         accessible-live-region: polite;
     }
     Text {
+        horizontal-alignment: UiDirection.start-alignment;
         text: @tr("Separate addresses with commas. Each attendee gets an invitation by email.");
         color: root.label-color;
         font-size: TypeScale.caption;
@@ -433,8 +437,9 @@ export component CalendarEventDialog inherits FocusScope {
                 background: root.surface;
                 TouchArea { }
 
-                event-heading := Text { x: 24px; y: 22px; width: parent.width - 48px; height: max(28px, self.preferred-height); text: root.calendar_event_editing ? @tr("Edit event") : @tr("New event"); color: root.title-color; font-size: TypeScale.title-small; font-weight: 700; }
+                event-heading := Text { horizontal-alignment: UiDirection.start-alignment; x: 24px; y: 22px; width: parent.width - 48px; height: max(28px, self.preferred-height); text: root.calendar_event_editing ? @tr("Edit event") : @tr("New event"); color: root.title-color; font-size: TypeScale.title-small; font-weight: 700; }
                 event-error := Text {
+                    horizontal-alignment: UiDirection.start-alignment;
                     x: 24px;
                     y: event-heading.y + event-heading.height + 8px;
                     width: parent.width - 48px;
@@ -463,7 +468,7 @@ export component CalendarEventDialog inherits FocusScope {
                         spacing: 16px;
                         VerticalLayout {
                             spacing: 4px;
-                            Text { text: @tr("TITLE"); color: root.muted-text; font-size: TypeScale.caption; font-weight: 700; wrap: word-wrap; }
+                            Text { horizontal-alignment: UiDirection.start-alignment; text: @tr("TITLE"); color: root.muted-text; font-size: TypeScale.caption; font-weight: 700; wrap: word-wrap; }
                             title-input := LineEdit {
                                 height: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.medium-control-height;
                                 text <=> root.calendar_event_title;
@@ -473,7 +478,7 @@ export component CalendarEventDialog inherits FocusScope {
                         }
                         VerticalLayout {
                             spacing: 4px;
-                            Text { text: @tr("LOCATION"); color: root.muted-text; font-size: TypeScale.caption; font-weight: 700; wrap: word-wrap; }
+                            Text { horizontal-alignment: UiDirection.start-alignment; text: @tr("LOCATION"); color: root.muted-text; font-size: TypeScale.caption; font-weight: 700; wrap: word-wrap; }
                             LineEdit {
                                 height: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.medium-control-height;
                                 text <=> root.calendar_event_location;
@@ -483,7 +488,7 @@ export component CalendarEventDialog inherits FocusScope {
                         }
                         VerticalLayout {
                             spacing: 4px;
-                            Text { text: @tr("CALENDAR"); color: root.muted-text; font-size: TypeScale.caption; font-weight: 700; wrap: word-wrap; }
+                            Text { horizontal-alignment: UiDirection.start-alignment; text: @tr("CALENDAR"); color: root.muted-text; font-size: TypeScale.caption; font-weight: 700; wrap: word-wrap; }
                             Select {
                                 height: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.medium-control-height;
                                 model: CalendarEditorCalendars.labels;
@@ -498,6 +503,7 @@ export component CalendarEventDialog inherits FocusScope {
                                 }
                             }
                             if CalendarEditorCalendars.local || CalendarEditorCalendars.paused : Text {
+                                horizontal-alignment: UiDirection.start-alignment;
                                 text: CalendarEditorCalendars.local
                                     ? @tr("Saved only on this device. Not synced to a calendar server.")
                                     : @tr("Sync is paused for this calendar. Changes wait until you turn it back on in Settings.");
@@ -556,9 +562,9 @@ export component CalendarEventDialog inherits FocusScope {
                     }
                 }
                 event-divider := Rectangle { x: 0px; y: parent.height - (root.compact ? 72px : 86px); width: parent.width; height: 1px; background: root.border-subtle; }
-                Button { x: save-button.x - self.width - 8px; y: save-button.y; width: max(82px, self.content-width); height: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.medium-control-height; text: @tr("Cancel"); clicked => { root.calendar_editor_open = false; } }
+                Button { x: UiDirection.end-x(parent.width, self.width, 24px + save-button.width + 8px); y: save-button.y; width: max(82px, self.content-width); height: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.medium-control-height; text: @tr("Cancel"); clicked => { root.calendar_editor_open = false; } }
                 save-button := Button {
-                    x: parent.width - self.width - 24px;
+                    x: UiDirection.end-x(parent.width, self.width, 24px);
                     y: root.compact ? root.height - 60px : event-divider.y + 24px;
                     width: max(82px, self.content-width);
                     height: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.medium-control-height;

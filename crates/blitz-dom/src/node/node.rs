@@ -1578,6 +1578,11 @@ impl Node {
 
                 if let Some((cluster, _side)) =
                     Cluster::from_point_exact(layout, x * scale, y * scale)
+                    // Parley clamps the block coordinate to the nearest
+                    // line, including in the space above and below a link.
+                    && (cluster.line().metrics().block_min_coord
+                        ..cluster.line().metrics().block_max_coord)
+                        .contains(&(y * scale))
                 {
                     let node_id = cluster.style().brush.id;
                     let text_pointer_events_none = self

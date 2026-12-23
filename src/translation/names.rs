@@ -81,6 +81,8 @@ mod tests {
 
     #[test]
     fn names_are_in_the_app_s_language() {
+        assert_eq!(menu_name("ar", "ar", ""), "العربية");
+        assert_eq!(name("ar", "en", ""), "الإنجليزية");
         assert_eq!(name("en", "de", ""), "German");
         assert_eq!(name("es", "de", ""), "alemán");
         assert_eq!(menu_name("es", "de", ""), "Alemán");

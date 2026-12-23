@@ -4,6 +4,18 @@ use anyrender_vello_cpu::VelloCpuImageRenderer;
 use blitz_dom::{DocumentConfig, Node};
 use blitz_html::HtmlDocument;
 use blitz_traits::shell::{ColorScheme, Viewport};
+use keyboard_types::NamedKey;
+use parley::layout::{Affinity, Cursor};
+
+// Exercise the actual HTML that survives quoting, including the styles
+// inlined from the document head before embedding it in a new message.
+#[path = "../../../src/email_document.rs"]
+mod email_document;
+
+// Exercise the reader's actual keyboard and pointer mapping against the
+// pinned Parley and Blitz layout without starting a Slint window.
+#[path = "../../../src/renderer/text.rs"]
+mod text;
 
 fn document(html: &str) -> HtmlDocument {
     let mut doc = HtmlDocument::from_html(
@@ -818,6 +830,508 @@ fn a_stale_line_cache_does_not_break_painting() {
     doc.resolve(0.0);
     let mut scene = anyrender::Scene::default();
     blitz_paint::paint_scene_cached(&mut scene, &mut doc, 1.0, 400, 300, 0, 0, &cache);
+}
+
+/// First-line text range relative to the block, as measured in Chromium.
+/// A physical text-align can put an RTL paragraph on the left and vice versa.
+fn assert_first_line_edge(doc: &HtmlDocument, selector: &str, right: bool) {
+    let block = node(doc, selector);
+    let text = block
+        .element_data()
+        .unwrap()
+        .inline_layout_data
+        .as_ref()
+        .unwrap();
+    let line = text.layout.lines().next().unwrap();
+    let metrics = line.metrics();
+    let gap = if right {
+        block.final_layout().size.width - metrics.offset - metrics.advance
+    } else {
+        metrics.offset
+    };
+    assert!(
+        gap.abs() <= 1.0,
+        "{selector} is {gap}px from the expected edge"
+    );
+}
+
+#[test]
+fn nested_reply_rules_and_text_keep_their_own_direction() {
+    fn reply(original: &str) -> String {
+        let body = email_document::quoted_body(original);
+        let mut html = String::new();
+        email_document::open_quote(&mut html, body.rtl);
+        html.push_str(&body.html);
+        html.push_str("</blockquote>");
+        html
+    }
+
+    let earlier = reply("<html dir=ltr><body><div id=early>Friday at 10:30?</div></body></html>");
+    let recent = reply(&format!(
+        "<style>body{{direction:rtl}}</style><body><div id=recent>نعم، شكراً</div>{earlier}</body>"
+    ));
+    let doc = document(&format!(
+        "<div id=reply dir=rtl>תודה</div><div id=by dir=auto>Maya wrote:</div>{recent}"
+    ));
+    for (selector, rtl) in [
+        ("#reply", true),
+        ("#by", false),
+        ("#recent", true),
+        ("#early", false),
+    ] {
+        assert_first_line_edge(&doc, selector, rtl);
+    }
+    let outer = node(&doc, "blockquote").final_layout();
+    let inner = node(&doc, "blockquote blockquote").final_layout();
+    close(outer.border.right, 1.0);
+    close(inner.border.left, 1.0);
+    assert_eq!(outer.border.left, 0.0);
+    assert_eq!(inner.border.right, 0.0);
+    assert!(outer.padding.right > 0.0 && outer.padding.left == 0.0);
+    assert!(inner.padding.left > 0.0 && inner.padding.right == 0.0);
+    assert!(outer.margin.right > 0.0 && outer.margin.left == 0.0);
+    assert!(inner.margin.left > 0.0 && inner.margin.right == 0.0);
+}
+
+#[test]
+fn html_direction_and_alignment_match_the_browser() {
+    let doc = document(
+        "<div id=unmarked>١٢ — مرحباً يا سارة</div>
+         <div id=rtl dir=rtl>١٢ — مرحباً يا سارة</div>
+         <div id=auto dir=auto>١٢ — مرحباً يا سارة</div>
+         <div id=plain style='unicode-bidi:plaintext'>١٢ — مرحباً يا سارة</div>
+         <section dir=rtl>
+           <div id=inherited>See you at 12:30</div>
+           <div id=ltr dir=ltr>See you at 12:30</div>
+           <div id=english dir=auto>See you at 12:30</div>
+           <div id=neutral dir=auto>123!</div>
+         </section>
+         <div id=name dir=auto><bdi>Ada</bdi> مرحباً</div>
+         <div id=span dir=auto><span dir=ltr>Ada</span> مرحباً</div>
+         <div id=url dir=auto>https://team.example/a?b=1 مرحباً</div>
+         <div id=start dir=rtl style='text-align:start'>Ada 123</div>
+         <div id=left dir=rtl style='text-align:left'>Ada 123</div>
+         <div id=right dir=ltr style='text-align:right'>Ada 123</div>
+         <div id=end dir=rtl style='text-align:end'>Ada 123</div>
+         <blockquote dir=rtl style='border-inline-start:2px solid'><div id=quote dir=rtl>مرحباً</div></blockquote>",
+    );
+    for selector in [
+        "#rtl",
+        "#auto",
+        "#plain",
+        "#inherited",
+        "#name",
+        "#span",
+        "#start",
+        "#right",
+        "#quote",
+    ] {
+        assert_first_line_edge(&doc, selector, true);
+    }
+    for selector in [
+        "#unmarked",
+        "#ltr",
+        "#english",
+        "#neutral",
+        "#url",
+        "#left",
+        "#end",
+    ] {
+        assert_first_line_edge(&doc, selector, false);
+    }
+}
+
+#[test]
+fn automatic_direction_uses_eligible_dom_text_and_keeps_author_styles() {
+    // See WPT html/dom/elements/global-attributes/dir-assorted.window.js.
+    let doc = document(
+        "<style>#author[dir=auto] { direction:ltr }</style>
+         <section dir=AuTo>
+           <script>ignored</script><style>/* ignored */</style><!-- ignored -->
+           <textarea>ignored</textarea><bdi><b>Ada</b></bdi>
+           <span dir=LTR><i>abc</i></span><span dir=auto>abc</span>
+           <div id=first>123 <span dir=invalid><strong>שלום</strong></span></div>
+           <div id=second>Inherited</div>
+         </section>
+         <div id=author dir=auto>مرحباً</div>
+         <div dir=rtl><bdi>123!</bdi><bdi dir=invalid>Ada</bdi></div>
+         <table dir=ltr style='width:380px;table-layout:fixed'><tr>
+           <td dir=auto>שלום</td><td dir=auto>Hello</td><td>مرحباً</td>
+         </tr></table>",
+    );
+    assert_first_line_edge(&doc, "#first", true);
+    assert_first_line_edge(&doc, "#second", true);
+    assert_first_line_edge(&doc, "#author", false);
+    for selector in ["div > bdi:first-child", "div > bdi:last-child"] {
+        assert!(
+            node(&doc, selector)
+                .primary_styles()
+                .unwrap()
+                .writing_mode
+                .is_bidi_ltr()
+        );
+    }
+    assert_first_line_edge(&doc, "td:first-child", true);
+    assert_first_line_edge(&doc, "td:nth-child(2)", false);
+    assert_first_line_edge(&doc, "td:last-child", false);
+}
+
+#[test]
+fn inline_isolates_keep_punctuation_inside_the_link_without_changing_copied_text() {
+    // Compare the first character and the exclamation mark with Chromium
+    // Range.getBoundingClientRect(). The unisolated controls put the mark
+    // on the other side. The surrounding parentheses belong to the sentence.
+    for (html, first, mark_on_right) in [
+        (
+            "<div dir=rtl>שלום (<a dir=ltr href='mailto:ada@example.org'>ada@example.org!</a>) היום</div>",
+            'a',
+            true,
+        ),
+        (
+            "<div dir=rtl>שלום (<a href='mailto:ada@example.org'>ada@example.org!</a>) היום</div>",
+            'a',
+            false,
+        ),
+        (
+            "<div dir=ltr>News (<bdi>שלום!</bdi>) done.</div>",
+            'ש',
+            false,
+        ),
+        (
+            "<div dir=ltr>News (<span>שלום!</span>) done.</div>",
+            'ש',
+            true,
+        ),
+    ] {
+        let mut doc = document(html);
+        let block = node(&doc, "div");
+        let text = block
+            .element_data()
+            .unwrap()
+            .inline_layout_data
+            .as_ref()
+            .unwrap();
+        let x = |c: char| {
+            let byte = text.text.find(c).unwrap();
+            text.layout
+                .lines()
+                .flat_map(|line| line.runs())
+                .flat_map(|run| run.clusters())
+                .find(|cluster| cluster.text_range().contains(&byte))
+                .unwrap()
+                .visual_offset()
+                .unwrap()
+        };
+        assert_eq!(x(first) < x('!'), mark_on_right, "{html}");
+        let (left, right) = if first == 'a' { (')', '(') } else { ('(', ')') };
+        assert!(
+            x(left) < x(first).min(x('!')) && x(right) > x(first).max(x('!')),
+            "{html}"
+        );
+        let expected = if first == 'a' {
+            "שלום (ada@example.org!) היום"
+        } else {
+            "News (שלום!) done."
+        };
+        let len = text.text.len();
+        assert_eq!(text.document_text(0..len).unwrap(), expected);
+        let id = block.id;
+        doc.set_text_selection(id, 0, id, len);
+        assert_eq!(doc.get_selected_text().as_deref(), Some(expected));
+    }
+}
+
+#[test]
+fn inline_isolates_keep_authored_controls_and_collapse_spaces_across_tags() {
+    let mut doc = document(
+        "<div>See <bdi>   שלום <span dir=ltr>  Ada! </span>  </bdi>  \u{2066}a\u{2060}b\u{2069}.</div>",
+    );
+    let block = node(&doc, "div");
+    let text = block
+        .element_data()
+        .unwrap()
+        .inline_layout_data
+        .as_ref()
+        .unwrap();
+    let expected = "See שלום Ada! \u{2066}a\u{2060}b\u{2069}.";
+    let len = text.text.len();
+    assert_eq!(text.document_text(0..len).unwrap(), expected);
+    let id = block.id;
+    doc.set_text_selection(id, 0, id, len);
+    assert_eq!(doc.get_selected_text().as_deref(), Some(expected));
+}
+
+#[test]
+fn inline_controls_preserve_tab_stops_and_copy_in_logical_order() {
+    let mut doc = document("<pre dir=auto style='tab-size:4'>A<bdo dir=rtl>123!</bdo>\tB</pre>");
+    let block = node(&doc, "pre");
+    let text = block
+        .element_data()
+        .unwrap()
+        .inline_layout_data
+        .as_ref()
+        .unwrap();
+    let len = text.text.len();
+    assert_eq!(text.document_text(0..len).unwrap(), "A123!   B");
+    let byte = text.text.find('1').unwrap();
+    assert!(
+        text.layout
+            .lines()
+            .flat_map(|line| line.runs())
+            .any(|run| run.text_range().contains(&byte) && run.is_rtl())
+    );
+    let id = block.id;
+    doc.set_text_selection(id, 0, id, len);
+    assert_eq!(doc.get_selected_text().as_deref(), Some("A123!\tB"));
+}
+
+#[test]
+fn arrows_cross_isolates_and_rtl_paragraph_edges_without_extra_stops() {
+    let doc = document("<p id=r dir=rtl>אב<bdi dir=ltr>XY</bdi>גד</p><p id=l>Next</p>");
+    let r = node(&doc, "#r").id;
+    let l = node(&doc, "#l").id;
+    let inline = text::inline(&doc, r).unwrap();
+    let step = |(id, cursor): (_, Cursor), key| {
+        text::move_cursor(
+            &doc,
+            &[r, l],
+            (id, cursor.index()),
+            cursor.affinity(),
+            key,
+            false,
+        )
+        .unwrap()
+    };
+    let start = (
+        r,
+        Cursor::from_byte_index(&inline.layout, 0, Affinity::Downstream),
+    );
+    let x = |cursor: Cursor| cursor.geometry(&inline.layout, 1.0).x0;
+    let mut here = start;
+    for _ in 0..6 {
+        let next = step(here, NamedKey::ArrowLeft);
+        assert_eq!(next.0, r);
+        assert!(x(next.1) < x(here.1), "{here:?} -> {next:?}");
+        here = next;
+    }
+    let end = here;
+    assert_eq!(step(end, NamedKey::End), end);
+    for _ in 0..6 {
+        let next = step(here, NamedKey::ArrowRight);
+        assert!(x(next.1) > x(here.1), "{here:?} -> {next:?}");
+        here = next;
+    }
+    assert_eq!(here, start);
+    let next = step(end, NamedKey::ArrowLeft);
+    assert_eq!((next.0, next.1.index()), (l, 0));
+    assert_eq!(step(next, NamedKey::Home), next);
+    assert_eq!(step(next, NamedKey::ArrowLeft), end);
+}
+
+#[test]
+fn whole_paragraph_handles_touch_the_letters_inside_the_isolate() {
+    let doc = document("<p dir=rtl><bdi dir=ltr>Ada</bdi></p>");
+    let inline = text::inline(&doc, node(&doc, "p").id).unwrap();
+    let first = text::handle_cursor(inline, 0, Affinity::Downstream);
+    let last = text::handle_cursor(inline, inline.text.len(), Affinity::Upstream);
+    assert_eq!(&inline.text[first.index()..last.index()], "Ada");
+    let rects = blitz_paint::text_selection_rects(&inline.layout, 0, inline.text.len(), false);
+    assert_eq!(rects.len(), 1);
+    close(
+        first.geometry(&inline.layout, 1.).x0 as f32,
+        rects[0].1.x0 as f32,
+    );
+    close(
+        last.geometry(&inline.layout, 1.).x0 as f32,
+        rects[0].1.x1 as f32,
+    );
+}
+
+#[test]
+fn arrow_keys_distinguish_the_two_sides_of_an_rtl_line_wrap() {
+    let doc = document(
+        "<div id=p dir=rtl style='width:65px;font:22px/32px sans-serif'>\
+         אבגד אבגד אבגד אבגד</div>",
+    );
+    let p = node(&doc, "#p").id;
+    let inline = text::inline(&doc, p).unwrap();
+    let layout = &inline.layout;
+    assert!(layout.len() >= 2);
+    let wrap = layout.get(0).unwrap().text_range().end;
+    let step = |at, affinity, key| {
+        let (_, cursor) = text::move_cursor(&doc, &[p], (p, at), affinity, key, false).unwrap();
+        (cursor.index(), cursor.affinity())
+    };
+    assert_eq!(
+        step(wrap, Affinity::Upstream, NamedKey::ArrowLeft),
+        (wrap, Affinity::Downstream),
+    );
+    assert_eq!(
+        step(wrap, Affinity::Downstream, NamedKey::ArrowRight),
+        (wrap, Affinity::Upstream),
+    );
+    let down = step(0, Affinity::Downstream, NamedKey::ArrowDown);
+    assert!(layout.get(1).unwrap().text_range().contains(&down.0));
+    let up = step(down.0, down.1, NamedKey::ArrowUp);
+    assert!(up.0 < wrap);
+    let rects = blitz_paint::text_selection_rects(layout, 0, wrap, false);
+    assert!(!rects.is_empty() && rects.iter().all(|(line, _)| *line == 0));
+}
+
+#[test]
+fn mixed_search_and_touch_use_the_same_visible_clusters_as_links() {
+    let doc = document(
+        "<div id=r dir=rtl style='height:140px;padding:12px;align-content:center;font:20px/32px sans-serif'>\
+         مرحبا <a dir=ltr id=a href='https://example.org'>Ada</a> اليوم</div>",
+    );
+    let r = node(&doc, "#r");
+    let a = node(&doc, "#a");
+    let inline = text::inline(&doc, r.id).unwrap();
+    let matches: Vec<_> = text::matches(inline, "مرحبا ada اليوم").collect();
+    assert_eq!(matches.len(), 1);
+    assert_eq!(
+        inline.document_text(matches[0].clone()).unwrap(),
+        "مرحبا Ada اليوم"
+    );
+    let word = text::matches(inline, "ada").next().unwrap();
+    let at =
+        |i, side| Cursor::from_byte_index(&inline.layout, i, side).geometry(&inline.layout, 1.0);
+    let start = at(word.start, Affinity::Downstream);
+    let end = at(word.end, Affinity::Upstream);
+    let y = 12.0 + inline.block_offset + ((start.y0 + start.y1) / 2.) as f32;
+    let x = 12.0 + end.x0 as f32 - 1.;
+    assert!(end.x0 > start.x0);
+    let (id, cursor, _) = text::cursor_at(&doc, x, y).unwrap();
+    assert_eq!(
+        (id, cursor.index(), cursor.affinity()),
+        (r.id, word.end, Affinity::Upstream)
+    );
+    assert_eq!(text::unit_at(inline, cursor, false), word);
+    let hits_link = |x, y| {
+        doc.hit(x, y)
+            .is_some_and(|hit| doc.node_chain(hit.node_id).contains(&a.id))
+    };
+    assert!(hits_link(x, y));
+    assert!(!hits_link(x, 15.0));
+    assert!(!hits_link(x + 5.0, y));
+    assert!(!hits_link(10.0 + start.x0 as f32, y));
+}
+
+#[test]
+fn logical_copy_spans_and_disjoint_find_highlights_cover_the_same_letters() {
+    let mut doc = document(
+        "<p id=p dir=rtl style='margin:0;font:24px/36px sans-serif'>\
+         שלום <a dir=ltr href='https://example.org'>Ada<b>42</b>!</a> היום</p>",
+    );
+    let p = node(&doc, "#p").id;
+    let inline = text::inline(&doc, p).unwrap();
+    let range = text::matches(inline, "ום ada").next().unwrap();
+    let parts = text::spans(inline, range.clone());
+    let copied: String = parts.iter().map(|(r, _)| &inline.text[r.clone()]).collect();
+    assert_eq!(copied, "ום Ada");
+    // The logical prefix of the LTR link lies to the left of the *unselected*
+    // suffix. Neither the selection nor the search paint may fill that gap.
+    let mut rects =
+        blitz_paint::text_selection_rects(&inline.layout, range.start, range.end, false);
+    rects.sort_by(|a, b| a.1.x0.total_cmp(&b.1.x0));
+    assert_eq!(rects.len(), 2, "{rects:?}");
+    let (left, right) = (rects[0].1, rects[1].1);
+    assert!(left.x1 + 5.0 < right.x0);
+    let runs = [left, right].map(|r| (r.x0.ceil() as usize + 1)..(r.x1.floor() as usize - 1));
+    let gap = left.x1.ceil() as usize + 1..right.x0.floor() as usize - 1;
+    let check = |pixels: &[u8], color: [u8; 4]| {
+        let painted = |x: usize| {
+            (0..36).any(|y| {
+                let i = (y * 400 + x) * 4;
+                pixels[i..i + 4] == color
+            })
+        };
+        assert!(runs.iter().all(|run| run.clone().any(painted)));
+        assert!(!gap.clone().any(painted));
+    };
+    doc.set_text_selection(p, range.start, p, range.end);
+    assert_eq!(doc.get_selected_text(), Some(copied));
+    check(&paint(&mut doc), [180, 213, 255, 255]);
+    doc.clear_text_selection();
+    doc.set_text_highlights(vec![blitz_dom::TextHighlight {
+        node: p,
+        range,
+        active: true,
+    }]);
+    check(&paint(&mut doc), [255, 150, 50, 255]);
+}
+
+#[test]
+fn rtl_selection_continues_to_the_left_at_a_paragraph_break() {
+    let mut doc = document(
+        "<p id=a dir=rtl style='margin:0;font:20px/30px sans-serif'>موعد</p>\
+         <p id=b style='margin:0;font:20px/30px sans-serif'>Meeting</p>",
+    );
+    let a = node(&doc, "#a").id;
+    let b = node(&doc, "#b").id;
+    let bounds = |doc: &mut HtmlDocument| {
+        let pixels = paint(doc);
+        bounds_where(&pixels[..400 * 30 * 4], |p| *p == [180, 213, 255, 255]).unwrap()
+    };
+    doc.set_text_selection(a, 0, a, "موعد".len());
+    let within = bounds(&mut doc);
+    doc.set_text_selection(a, 0, b, 4);
+    let across = bounds(&mut doc);
+    assert_eq!(doc.get_selected_text().as_deref(), Some("موعد\n\nMeet"));
+    assert!(across.0 + 2 < within.0, "{across:?} {within:?}");
+    assert_eq!(across.2, within.2);
+}
+
+#[test]
+fn outside_list_markers_follow_the_items_direction() {
+    // Paint only the marker in red. Both border edges are 60px from
+    // the viewport edges, with asymmetric insets inside the item.
+    for list in ["ul", "ol"] {
+        for (dir, right) in [("ltr", false), ("rtl", true), ("auto", true)] {
+            let mut doc = document(&format!(
+                "<{list} style='margin:0;padding:0 60px'>
+                   <li dir={dir} style='color:red;border:3px solid transparent;padding:0 5px 0 17px'>
+                     <span style='color:black'>שלום</span>
+                   </li>
+                 </{list}>"
+            ));
+            let pixels = paint(&mut doc);
+            let (left, _, last, _) = bounds_where(&pixels, |p| {
+                p[0] > 128 && p[1] < 32 && p[2] < 32 && p[3] > 128
+            })
+            .expect("visible list marker");
+            assert!(
+                if right { left >= 340 } else { last < 60 },
+                "{list} {dir} at {left}..={last}"
+            );
+        }
+    }
+}
+
+#[test]
+fn copied_text_counts_a_trailing_break_once() {
+    // Chromium's Selection.toString() counts each empty line once, even
+    // when the next block is a quote in the opposite direction.
+    for (lines, expected) in [
+        ("<div>مرحباً</div><div><br></div>", "مرحباً\n\nHello"),
+        ("<div>A</div><div><br></div><div><br></div>", "A\n\n\nHello"),
+        ("<div>A<br></div>", "A\nHello"),
+        ("<div>A\n</div>", "A\nHello"),
+        ("<div>A</div><div><br>B</div>", "A\n\nB\nHello"),
+    ] {
+        let mut doc = document(&format!(
+            "<style>div {{ white-space: pre-wrap; unicode-bidi: plaintext }}</style>\
+             {lines}<blockquote><div id='end'>Hello</div></blockquote>"
+        ));
+        let first = doc.query_selector("div").unwrap().unwrap();
+        let last = doc.query_selector("#end").unwrap().unwrap();
+        doc.set_text_selection(first, 0, last, "Hello".len());
+        assert_eq!(
+            doc.get_selected_text().as_deref(),
+            Some(expected),
+            "{lines}"
+        );
+    }
 }
 
 #[test]

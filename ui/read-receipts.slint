@@ -1,5 +1,5 @@
 import { Button } from "components/button.slint";
-import { LayoutMetrics } from "design-system.slint";
+import { LayoutMetrics, UiDirection } from "design-system.slint";
 import { TypeScale } from "typography.slint";
 import { Icons } from "look.slint";
 
@@ -45,14 +45,14 @@ export component ReceiptRequestBar {
     in property <bool> compact;
     in property <color> text-color;
     private property <string> message: ReadReceipts.address == ""
-        ? @tr("{} asked to be notified when you read this message.", ReadReceipts.sender)
-        : @tr("{} asked to be notified at {} when you read this message.", ReadReceipts.sender, ReadReceipts.address);
+        ? @tr("{} asked to be notified when you read this message.", UiDirection.inline-value(ReadReceipts.sender))
+        : @tr("{} asked to be notified at {} when you read this message.", UiDirection.inline-value(ReadReceipts.sender), UiDirection.inline-address(ReadReceipts.address));
     private property <length> button-height: root.compact ? 36px : 26px;
     private property <length> buttons-width: ignore.width + send.width + 8px;
-    private property <length> text-left: LayoutMetrics.icon-size + 8px;
+    private property <length> text-inset: LayoutMetrics.icon-size + 8px;
     // One line with the answers beside it where it fits, as on a desktop;
     // otherwise the text wraps and the answers go under it.
-    private property <bool> inline: label-probe.preferred-width <= root.width - root.text-left - root.buttons-width - 8px;
+    private property <bool> inline: label-probe.preferred-width <= root.width - root.text-inset - root.buttons-width - 8px;
 
     accessible-role: groupbox;
     accessible-label: root.message;
@@ -67,7 +67,7 @@ export component ReceiptRequestBar {
     }
 
     Image {
-        x: 0px;
+        x: UiDirection.start-x(parent.width, self.width, 0px);
         y: root.inline ? (parent.height - self.height) / 2 : 4px + (min(label.preferred-height, 20px) - self.height) / 2;
         width: LayoutMetrics.icon-size;
         height: LayoutMetrics.icon-size;
@@ -78,20 +78,21 @@ export component ReceiptRequestBar {
     }
 
     label := Text {
-        x: root.text-left;
+        x: UiDirection.start-x(parent.width, self.width, root.text-inset);
         y: root.inline ? 0px : 4px;
-        width: root.inline ? parent.width - self.x - root.buttons-width - 8px : parent.width - self.x;
+        width: root.inline ? parent.width - root.text-inset - root.buttons-width - 8px : parent.width - root.text-inset;
         height: root.inline ? parent.height : self.preferred-height;
         text: root.message;
         color: root.text-color;
         font-size: TypeScale.body;
         vertical-alignment: root.inline ? center : top;
+        horizontal-alignment: UiDirection.start-alignment;
         wrap: root.inline ? no-wrap : word-wrap;
         overflow: elide;
     }
 
     ignore := Button {
-        x: root.inline ? parent.width - root.buttons-width : root.text-left;
+        x: UiDirection.start-x(parent.width, self.width, root.inline ? parent.width - root.buttons-width : root.text-inset);
         y: root.inline ? (parent.height - self.height) / 2 : label.y + max(LayoutMetrics.icon-size, label.height) + 8px;
         width: max(80px, self.content-width);
         height: root.button-height;
@@ -100,7 +101,7 @@ export component ReceiptRequestBar {
     }
 
     send := Button {
-        x: root.inline ? parent.width - self.width : ignore.x + ignore.width + 8px;
+        x: UiDirection.start-x(parent.width, self.width, root.inline ? parent.width - self.width : root.text-inset + ignore.width + 8px);
         y: ignore.y;
         width: max(110px, self.content-width);
         height: root.button-height;
@@ -132,15 +133,16 @@ export component ReturnedReceiptList inherits VerticalLayout {
         color: root.heading-color;
         font-weight: 600;
         vertical-alignment: center;
+        horizontal-alignment: UiDirection.start-alignment;
         accessible-role: none;
     }
 
     for receipt in ReadReceipts.returned : HorizontalLayout {
         private property <string> label: receipt.kind == "read"
-            ? @tr("Read by {}", receipt.name)
+            ? @tr("Read by {}", UiDirection.inline-value(receipt.name))
             : receipt.kind == "deleted"
-                ? @tr("Deleted by {}", receipt.name)
-                : @tr("Received by {}", receipt.name);
+                ? @tr("Deleted by {}", UiDirection.inline-value(receipt.name))
+                : @tr("Received by {}", UiDirection.inline-value(receipt.name));
         height: root.row-height;
         spacing: 8px;
         accessible-role: list-item;
@@ -163,28 +165,33 @@ export component ReturnedReceiptList inherits VerticalLayout {
             }
         }
         Text {
+            layout-order: UiDirection.order(1);
             horizontal-stretch: 1;
             text: parent.label;
             color: root.text-color;
             font-size: TypeScale.body;
             vertical-alignment: center;
+            horizontal-alignment: UiDirection.start-alignment;
             overflow: elide;
             accessible-role: none;
         }
         Text {
+            layout-order: UiDirection.order(2);
             text: receipt.time;
             color: root.secondary-color;
             font-size: TypeScale.secondary;
             vertical-alignment: center;
+            horizontal-alignment: UiDirection.end-alignment;
             accessible-role: none;
         }
     }
 
     if ReadReceipts.more-returned > 0 : HorizontalLayout {
-        padding-left: LayoutMetrics.icon-size + 8px;
+        padding-left: UiDirection.left-inset(LayoutMetrics.icon-size + 8px, 0px);
+        padding-right: UiDirection.right-inset(LayoutMetrics.icon-size + 8px, 0px);
         padding-top: 4px;
         padding-bottom: 4px;
-        alignment: start;
+        alignment: UiDirection.row-start;
         Button {
             width: self.content-width;
             height: root.button-height;

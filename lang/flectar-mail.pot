@@ -980,12 +980,14 @@ msgstr ""
 msgid "(No subject)"
 msgstr ""
 
+#. {n} counts new messages in this notification.
 #: ui/app.slint
 msgid "{n} new message"
 msgid_plural "{n} new messages"
 msgstr[0] ""
 msgstr[1] ""
 
+#. {0} lists sender names. {n} counts additional senders.
 #: ui/app.slint
 msgctxt "the first senders of new mail, then how many others"
 msgid "{0} and {n} more"
@@ -1006,6 +1008,7 @@ msgstr ""
 msgid "Mark as read"
 msgstr ""
 
+#. {n} counts individual unread messages, including those in a thread.
 #: ui/app.slint
 #: ui/tray.slint
 msgid "{n} unread message"
@@ -1013,6 +1016,7 @@ msgid_plural "{n} unread messages"
 msgstr[0] ""
 msgstr[1] ""
 
+#. {n} counts threads with unread mail. Each thread counts once.
 #: ui/app.slint
 #: ui/tray.slint
 msgid "{n} unread conversation"
@@ -6610,6 +6614,45 @@ msgstr ""
 msgid "{0}, dark {1}"
 msgstr ""
 
+#. Menu for the current paragraph in the message being written.
+#: ui/components/composer-actions.slint
+msgid "Alignment and direction"
+msgstr ""
+
+#. Align the paragraph to the edge where its writing starts.
+#: ui/components/composer-actions.slint
+msgid "Automatic alignment"
+msgstr ""
+
+#. Use the physical left edge even in a right-to-left interface.
+#: ui/components/composer-actions.slint
+msgid "Align left"
+msgstr ""
+
+#: ui/components/composer-actions.slint
+msgid "Align center"
+msgstr ""
+
+#. Use the physical right edge even in a right-to-left interface.
+#: ui/components/composer-actions.slint
+msgid "Align right"
+msgstr ""
+
+#. Detect the writing direction from the paragraph's text.
+#: ui/components/composer-actions.slint
+msgid "Automatic direction"
+msgstr ""
+
+#. Set the paragraph's writing direction, as in English.
+#: ui/components/composer-actions.slint
+msgid "Left to right"
+msgstr ""
+
+#. Set the paragraph's writing direction, as in Arabic.
+#: ui/components/composer-actions.slint
+msgid "Right to left"
+msgstr ""
+
 #: ui/components/composer-actions.slint
 msgid "Improving the text…"
 msgstr ""
@@ -6721,22 +6764,6 @@ msgstr ""
 
 #: ui/components/composer-actions.slint
 msgid "Remove formatting · Ctrl+\\"
-msgstr ""
-
-#: ui/components/composer-actions.slint
-msgid "Align"
-msgstr ""
-
-#: ui/components/composer-actions.slint
-msgid "Align left"
-msgstr ""
-
-#: ui/components/composer-actions.slint
-msgid "Align center"
-msgstr ""
-
-#: ui/components/composer-actions.slint
-msgid "Align right"
 msgstr ""
 
 #: ui/components/composer-actions.slint
@@ -9155,6 +9182,10 @@ msgid "Close other tabs"
 msgstr ""
 
 #: ui/components/workspace-navigation.slint
+msgid "Close tabs to the left"
+msgstr ""
+
+#: ui/components/workspace-navigation.slint
 msgid "Close tabs to the right"
 msgstr ""
 
@@ -10300,6 +10331,7 @@ msgstr ""
 msgid "Import them again as copies"
 msgstr ""
 
+#. {} is the destination address book's name or URL.
 #: ui/dialogs/contact-import-dialog.slint
 msgid "New contacts go to {}."
 msgstr ""
@@ -12900,6 +12932,10 @@ msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Add profile"
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
+msgid "Show account color at the right edge of each message"
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
@@ -15870,6 +15906,7 @@ msgstr ""
 msgid "Suggested from mail"
 msgstr ""
 
+#. {} is a contact name or email address read by a screen reader.
 #: ui/views/contacts-view.slint
 msgid "Open {}"
 msgstr ""
@@ -15897,6 +15934,14 @@ msgid "Back to contacts"
 msgstr ""
 
 #: ui/views/contacts-view.slint
+msgid "Remove this suggestion?"
+msgstr ""
+
+#: ui/views/contacts-view.slint
+msgid "Delete this contact?"
+msgstr ""
+
+#: ui/views/contacts-view.slint
 msgid "Suggested person"
 msgstr ""
 
@@ -15910,14 +15955,6 @@ msgstr ""
 
 #: ui/views/contacts-view.slint
 msgid "Add to favorites"
-msgstr ""
-
-#: ui/views/contacts-view.slint
-msgid "Remove this suggestion?"
-msgstr ""
-
-#: ui/views/contacts-view.slint
-msgid "Delete this contact?"
 msgstr ""
 
 #: ui/views/contacts-view.slint
@@ -16287,6 +16324,7 @@ msgstr ""
 msgid "Renew lock for 5 minutes"
 msgstr ""
 
+#. {} is the complete file or folder name, including any extension.
 #: ui/views/files-view.slint
 msgid ""
 "This permanently deletes “{}” and all of its contents from storage. This "

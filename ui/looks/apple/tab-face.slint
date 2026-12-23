@@ -1,4 +1,4 @@
-import { AppTheme, LayoutMetrics, MotionSettings } from "../../design-system.slint";
+import { AppTheme, LayoutMetrics, MotionSettings, UiDirection } from "../../design-system.slint";
 import { TypeScale } from "../../typography.slint";
 import { Apple } from "apple.slint";
 
@@ -45,7 +45,7 @@ export component TabFace inherits Rectangle {
         color: root.current ? Apple.on-accent : AppTheme.heading;
         font-size: TypeScale.body;
         font-weight: root.current ? 600 : 400;
-        horizontal-alignment: root.stacked ? left : center;
+        horizontal-alignment: root.stacked ? UiDirection.start-alignment : center;
         vertical-alignment: center;
         wrap: root.stacked ? word-wrap : no-wrap;
         accessible-role: none;

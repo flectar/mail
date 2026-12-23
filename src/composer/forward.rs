@@ -114,14 +114,11 @@ impl Composers {
         let ui = host.ui();
         ui.set_account_id(account_id);
         ui.set_from_label(
-            match account
-                .display_name
-                .as_deref()
-                .filter(|name| !name.trim().is_empty() && *name != account.email)
-            {
-                Some(name) => format!("{name}  <{}>", account.email).into(),
-                None => account.email.as_str().into(),
-            },
+            flectar_mail_core::display::mailbox(
+                account.display_name.as_deref().unwrap_or_default(),
+                &account.email,
+            )
+            .into(),
         );
         ui.set_to("".into());
         ui.set_cc("".into());

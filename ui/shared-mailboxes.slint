@@ -1,4 +1,4 @@
-import { AppTheme, LayoutMetrics } from "design-system.slint";
+import { AppTheme, LayoutMetrics, UiDirection } from "design-system.slint";
 import { TypeScale } from "typography.slint";
 import { Button } from "components/button.slint";
 import { IconButton, LineEdit } from "components/controls.slint";
@@ -76,6 +76,7 @@ export component SharedMailboxDialog inherits Rectangle {
                         alignment: center;
                         spacing: 1px;
                         Text {
+                            horizontal-alignment: UiDirection.start-alignment;
                             text: @tr("Add a shared mailbox");
                             color: AppTheme.title;
                             font-size: TypeScale.heading;
@@ -83,13 +84,15 @@ export component SharedMailboxDialog inherits Rectangle {
                             overflow: elide;
                         }
                         Text {
-                            text: SharedMailboxes.account-email;
+                            horizontal-alignment: UiDirection.start-alignment;
+                            text: UiDirection.address-label(SharedMailboxes.account-email);
                             color: AppTheme.secondary;
                             font-size: TypeScale.secondary;
                             overflow: elide;
                         }
                     }
                     IconButton {
+                        layout-order: UiDirection.order(1);
                         width: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.desktop-icon-button-size;
                         height: self.width;
                         icon: Icons.x;
@@ -102,6 +105,7 @@ export component SharedMailboxDialog inherits Rectangle {
                 }
 
                 Text {
+                    horizontal-alignment: UiDirection.start-alignment;
                     text: @tr("Open a mailbox your organization shares with you, such as a team's address. It signs in with this account.");
                     color: AppTheme.muted;
                     font-size: TypeScale.caption;
@@ -111,6 +115,7 @@ export component SharedMailboxDialog inherits Rectangle {
                 VerticalLayout {
                     spacing: 5px;
                     Text {
+                        horizontal-alignment: UiDirection.start-alignment;
                         text: root.address-label;
                         color: AppTheme.secondary;
                         font-size: TypeScale.caption;
@@ -131,6 +136,7 @@ export component SharedMailboxDialog inherits Rectangle {
                 }
 
                 if SharedMailboxes.error != "" : Text {
+                    horizontal-alignment: UiDirection.start-alignment;
                     text: SharedMailboxes.error;
                     color: AppTheme.destructive-text;
                     font-size: TypeScale.caption;
@@ -138,6 +144,7 @@ export component SharedMailboxDialog inherits Rectangle {
                 }
 
                 Text {
+                    horizontal-alignment: UiDirection.start-alignment;
                     text: SharedMailboxes.microsoft
                         ? @tr("This account needs Full Access to the mailbox, and Send As to send from it. New permissions can take up to an hour to apply.")
                         : @tr("Type the address or name your server shares the mailbox under, such as a team's. The server decides what you can change in it and whether you can send from it.");
@@ -148,7 +155,7 @@ export component SharedMailboxDialog inherits Rectangle {
 
                 // Phones stack the buttons at full width, Add on top.
                 if !root.compact : HorizontalLayout {
-                    alignment: end;
+                    alignment: UiDirection.row-end;
                     spacing: 8px;
                     Button {
                         min-width: max(64px, self.content-width);
@@ -156,6 +163,7 @@ export component SharedMailboxDialog inherits Rectangle {
                         clicked => { root.close(); }
                     }
                     Button {
+                        layout-order: UiDirection.order(1);
                         min-width: max(64px, self.content-width);
                         text: SharedMailboxes.adding ? @tr("Adding…") : @tr("Add");
                         primary: true;

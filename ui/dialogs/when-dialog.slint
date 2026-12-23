@@ -1,4 +1,4 @@
-import { AppTheme, LayoutMetrics } from "../design-system.slint";
+import { AppTheme, LayoutMetrics, UiDirection } from "../design-system.slint";
 import { TypeScale } from "../typography.slint";
 import { Button } from "../components/button.slint";
 import { ToolbarIconButton } from "../components/controls.slint";
@@ -159,7 +159,7 @@ component WhenFields inherits VerticalLayout {
         }
 
         date-field := DateField {
-            x: 0px;
+            x: UiDirection.start-x(parent.width, self.width, 0px);
             y: 0px;
             width: root.stacked ? parent.width : parent.width - time-field.width - 8px;
             height: root.field-height;
@@ -173,7 +173,7 @@ component WhenFields inherits VerticalLayout {
         }
 
         time-field := TimeField {
-            x: root.stacked ? 0px : parent.width - self.width;
+            x: UiDirection.end-x(parent.width, self.width, 0px);
             y: root.stacked ? root.field-height + 8px : 0px;
             // Two fifths of the row, within what each field needs.
             width: root.stacked ? parent.width
@@ -190,6 +190,7 @@ component WhenFields inherits VerticalLayout {
 
     // Kept in place while empty, so that screen readers read a new mistake.
     Text {
+        horizontal-alignment: UiDirection.start-alignment;
         height: self.text == "" ? 0px : self.preferred-height + 6px;
         vertical-alignment: bottom;
         text: date-field.error != "" ? date-field.error
@@ -217,7 +218,7 @@ component WhenFields inherits VerticalLayout {
 
     if !root.compact : HorizontalLayout {
         padding-top: 8px;
-        alignment: end;
+        alignment: UiDirection.row-end;
 
         Button {
             width: max(64px, self.content-width);
@@ -318,6 +319,7 @@ export component WhenDialog inherits Rectangle {
                 HorizontalLayout {
                     spacing: 8px;
                     Text {
+                        horizontal-alignment: UiDirection.start-alignment;
                         text: root.title;
                         color: AppTheme.title;
                         font-size: TypeScale.heading;
@@ -327,6 +329,7 @@ export component WhenDialog inherits Rectangle {
                         horizontal-stretch: 1;
                     }
                     ToolbarIconButton {
+                        layout-order: UiDirection.order(1);
                         compact: root.compact;
                         icon: Icons.x;
                         icon-color: AppTheme.secondary;
@@ -355,6 +358,8 @@ export component WhenDialog inherits Rectangle {
                                 accessible-role: none;
                             }
                             Text {
+                                layout-order: UiDirection.order(1);
+                                horizontal-alignment: UiDirection.start-alignment;
                                 text: WhenUi.label(choice.kind);
                                 color: AppTheme.heading;
                                 font-size: TypeScale.body;
@@ -365,6 +370,8 @@ export component WhenDialog inherits Rectangle {
                                 accessible-role: none;
                             }
                             Text {
+                                layout-order: UiDirection.order(2);
+                                horizontal-alignment: UiDirection.start-alignment;
                                 text: choice.when;
                                 color: AppTheme.muted;
                                 font-size: TypeScale.secondary;
@@ -398,6 +405,7 @@ export component WhenDialog inherits Rectangle {
                 }
 
                 Text {
+                    horizontal-alignment: UiDirection.start-alignment;
                     text: @tr("Pick date and time");
                     color: AppTheme.secondary;
                     font-size: TypeScale.caption;

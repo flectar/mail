@@ -5,7 +5,11 @@ use slint::Image;
 
 /// Set each icon to the system's symbol for it. `symbol` gives the image of
 /// the newest of the names it's given that this system has.
-pub(super) fn set(icons: &Icons<'_>, symbol: impl Fn(&'static [&'static str]) -> Image) {
+pub(super) fn set(
+    icons: &Icons<'_>,
+    symbol: impl Fn(&'static [&'static str]) -> Image,
+    reflected: impl Fn(&'static [&'static str]) -> Image,
+) {
     icons.set_account_filled(symbol(&["person.crop.circle"]));
     icons.set_alarm_clock(symbol(&["alarm"]));
     icons.set_alarm_clock_filled(symbol(&["alarm"]));
@@ -18,6 +22,7 @@ pub(super) fn set(icons: &Icons<'_>, symbol: impl Fn(&'static [&'static str]) ->
     icons.set_archive(symbol(&["archivebox"]));
     icons.set_archive_filled(symbol(&["archivebox"]));
     icons.set_arrow_left(symbol(&["arrow.left"]));
+    icons.set_arrow_right(symbol(&["arrow.right"]));
     icons.set_ban(symbol(&["nosign"]));
     icons.set_bell(symbol(&["bell"]));
     icons.set_bell_filled(symbol(&["bell.fill"]));
@@ -81,6 +86,7 @@ pub(super) fn set(icons: &Icons<'_>, symbol: impl Fn(&'static [&'static str]) ->
     icons.set_folders_filled(symbol(&["folder"]));
     icons.set_font(symbol(&["textformat"]));
     icons.set_forward(symbol(&["arrowshape.turn.up.right"]));
+    icons.set_rtl_forward(reflected(&["arrowshape.turn.up.right"]));
     icons.set_gear(symbol(&["gearshape"]));
     icons.set_gear_filled(symbol(&["gearshape"]));
     icons.set_globe(symbol(&["globe"]));
@@ -124,7 +130,9 @@ pub(super) fn set(icons: &Icons<'_>, symbol: impl Fn(&'static [&'static str]) ->
     icons.set_nav_files(symbol(&["doc.on.doc.fill"]));
     icons.set_nav_mail(symbol(&["envelope.fill"]));
     icons.set_paper_airplane(symbol(&["paperplane"]));
+    icons.set_rtl_paper_airplane(reflected(&["paperplane"]));
     icons.set_paper_airplane_filled(symbol(&["paperplane"]));
+    icons.set_rtl_paper_airplane_filled(reflected(&["paperplane"]));
     icons.set_paperclip(symbol(&["paperclip"]));
     icons.set_paperclip_filled(symbol(&["paperclip"]));
     icons.set_pencil(symbol(&["pencil"]));
@@ -138,7 +146,9 @@ pub(super) fn set(icons: &Icons<'_>, symbol: impl Fn(&'static [&'static str]) ->
     icons.set_redo(symbol(&["arrow.uturn.forward"]));
     icons.set_remove_formatting(symbol(&["eraser"]));
     icons.set_reply(symbol(&["arrowshape.turn.up.left"]));
+    icons.set_rtl_reply(reflected(&["arrowshape.turn.up.left"]));
     icons.set_reply_all(symbol(&["arrowshape.turn.up.left.2"]));
+    icons.set_rtl_reply_all(reflected(&["arrowshape.turn.up.left.2"]));
     icons.set_scan_qr(symbol(&["qrcode.viewfinder"]));
     icons.set_screen_full(symbol(&["arrow.up.left.and.arrow.down.right"]));
     icons.set_screen_full_filled(symbol(&["arrow.up.left.and.arrow.down.right"]));
@@ -148,7 +158,9 @@ pub(super) fn set(icons: &Icons<'_>, symbol: impl Fn(&'static [&'static str]) ->
     icons.set_share(symbol(&["square.and.arrow.up"]));
     icons.set_shield(symbol(&["shield"]));
     icons.set_sidebar_collapse(symbol(&["sidebar.left"]));
+    icons.set_sidebar_collapse_right(symbol(&["sidebar.right"]));
     icons.set_sidebar_expand(symbol(&["sidebar.left"]));
+    icons.set_sidebar_expand_right(symbol(&["sidebar.right"]));
     icons.set_sign_in(symbol(&["person.badge.key"]));
     icons.set_sliders_filled(symbol(&["slider.horizontal.3"]));
     icons.set_sparkles(symbol(&["sparkles"]));

@@ -2,7 +2,35 @@
 //! "4,812" in English, "4.812" in German, "4 812" in Russian, and prices
 //! such as "€4.50" in English and "4,50 €" in Spanish.
 
+use crate::ui_language::{language_and_region, regional_locale};
 use std::cell::Cell;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Digits {
+    #[default]
+    Latin,
+    ArabicIndic,
+}
+
+impl Digits {
+    fn digit(self, ascii: char) -> char {
+        match self {
+            Self::Latin => ascii,
+            Self::ArabicIndic => ascii
+                .to_digit(10)
+                .and_then(|digit| char::from_u32('٠' as u32 + digit))
+                .unwrap_or(ascii),
+        }
+    }
+
+    /// Only call this on numeric fields. Literals and identifiers stay intact.
+    pub(crate) fn localize(self, number: String) -> String {
+        match self {
+            Self::Latin => number,
+            Self::ArabicIndic => number.chars().map(|ch| self.digit(ch)).collect(),
+        }
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Grouping {
@@ -33,12 +61,106 @@ const ENGLISH_MONEY: Money = Money {
     space: "",
 };
 
-/// The bundled translations, so the language keeps a `'static` name.
-const LANGUAGES: [&str; 14] = crate::ui_language::UI_LANGUAGES;
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct NumberFormat {
+    language: &'static str,
+    grouping: Grouping,
+    money: Money,
+    digits: Digits,
+    date_digits: Digits,
+}
 
 thread_local! {
-    static GROUPING: Cell<Grouping> = const { Cell::new(ENGLISH) };
-    static LANGUAGE: Cell<&'static str> = const { Cell::new("en") };
+    static CURRENT: Cell<NumberFormat> = const { Cell::new(NumberFormat {
+        language: "en", grouping: ENGLISH, money: ENGLISH_MONEY,
+        digits: Digits::Latin, date_digits: Digits::Latin,
+    }) };
+}
+
+/// CLDR 48, numbers.json. A single Arabic catalog serves regions with
+/// different digits and separators. A Unicode nu preference takes precedence.
+fn arabic_symbols(
+    preference: &str,
+    locales: impl IntoIterator<Item = String>,
+) -> (Digits, char, char) {
+    let mut region = None;
+    let mut numbering = None;
+    for locale in std::iter::once(preference.to_owned()).chain(locales) {
+        let (language, country) = language_and_region(Some(&locale));
+        if language != "ar" {
+            continue;
+        }
+        let tag = locale
+            .split(['.', '@'])
+            .next()
+            .unwrap_or_default()
+            .replace('_', "-")
+            .to_ascii_lowercase();
+        if let Some((_, extensions)) = tag.split_once("-u-") {
+            let mut keys = extensions.split('-').take_while(|key| key.len() != 1);
+            if keys.any(|key| key == "nu") {
+                numbering = numbering.or(match keys.next() {
+                    Some("arab") => Some(Digits::ArabicIndic),
+                    Some("latn") => Some(Digits::Latin),
+                    _ => None,
+                });
+            }
+        }
+        if country.is_some() {
+            region = country;
+            break;
+        }
+    }
+    let region = region.as_deref().unwrap_or_default();
+    let default = match region {
+        "BH" | "DJ" | "EG" | "ER" | "IL" | "IQ" | "JO" | "KM" | "KW" | "LB" | "MR" | "OM"
+        | "PS" | "QA" | "SA" | "SD" | "SO" | "SS" | "SY" | "TD" | "YE" => Digits::ArabicIndic,
+        _ => Digits::Latin,
+    };
+    match numbering.unwrap_or(default) {
+        Digits::ArabicIndic => (Digits::ArabicIndic, '٬', '٫'),
+        Digits::Latin if matches!(region, "DZ" | "LB" | "LY" | "MA" | "MR" | "TN") => {
+            (Digits::Latin, '.', ',')
+        }
+        Digits::Latin => (Digits::Latin, ',', '.'),
+    }
+}
+
+impl NumberFormat {
+    fn new(language: &'static str, preference: &str) -> Self {
+        if language != "ar" {
+            return Self {
+                language,
+                grouping: grouping(language),
+                money: money_format(language),
+                digits: Digits::Latin,
+                date_digits: Digits::Latin,
+            };
+        }
+        let symbols = |category| {
+            arabic_symbols(
+                preference,
+                regional_locale(category)
+                    .into_iter()
+                    .chain(sys_locale::get_locales()),
+            )
+        };
+        let (digits, separator, decimal) = symbols("LC_NUMERIC");
+        Self {
+            language,
+            grouping: Grouping {
+                separator,
+                min_digits: 4,
+            },
+            money: Money {
+                decimal,
+                symbol_first: false,
+                space: "\u{a0}",
+            },
+            digits,
+            date_digits: symbols("LC_TIME").0,
+        }
+    }
 }
 
 fn grouping(language: &str) -> Grouping {
@@ -87,14 +209,17 @@ fn currency_symbol(language: &str, currency: &str) -> Option<&'static str> {
     Some(match (currency, language) {
         ("EUR", _) => "€",
         ("USD", "da" | "it") => return None,
-        ("USD", "cs" | "es" | "ko" | "nl" | "pt_BR" | "zh_Hans") => "US$",
+        ("USD", "ar" | "cs" | "es" | "ko" | "nl" | "pt_BR" | "zh_Hans") => "US$",
         ("USD", "fr") => "$US",
         ("USD", _) => "$",
         ("GBP", "es") => return None,
+        ("GBP", "ar") => "UK£",
         ("GBP", "fr") => "£GB",
         ("GBP", _) => "£",
         ("JPY", "es" | "fr" | "it") => return None,
-        ("JPY", "cs" | "da" | "ko" | "nl" | "pt_BR" | "zh_Hans") => "JP¥",
+        ("JPY", "ar" | "cs" | "da" | "ko" | "nl" | "pt_BR" | "zh_Hans") => "JP¥",
+        ("EGP", "ar") => "ج.م.\u{200f}",
+        ("MAD", "ar") => "د.م.\u{200f}",
         ("JPY", "ja") => "￥",
         ("JPY", _) => "¥",
         _ => return None,
@@ -120,21 +245,29 @@ fn minor_digits(currency: &str) -> u32 {
     }
 }
 
-/// Write numbers the way `language`, a bundled translation's code, does.
-pub(crate) fn set_language(language: &str) {
-    GROUPING.with(|current| current.set(grouping(language)));
-    let known = LANGUAGES
-        .iter()
-        .find(|known| **known == language)
-        .copied()
-        .unwrap_or("en");
-    LANGUAGE.with(|current| current.set(known));
+/// Keep the selected catalog and the original regional preference separate.
+pub(crate) fn set_language(language: &'static str, preference: &str) {
+    CURRENT.set(NumberFormat::new(language, preference));
+}
+
+pub(crate) fn region_changed(preference: &str) -> bool {
+    let current = CURRENT.get();
+    current.language == "ar" && current != NumberFormat::new(current.language, preference)
+}
+
+pub(crate) fn date_digits() -> Digits {
+    CURRENT.get().date_digits
+}
+
+#[cfg(any(test, background_engine))]
+pub(crate) fn notification_digits(language: &'static str, preference: &str) -> Digits {
+    NumberFormat::new(language, preference).date_digits
 }
 
 /// The UI language, as [`set_language`] last set it: a bundled
 /// translation's code.
 pub(crate) fn language() -> &'static str {
-    LANGUAGE.with(Cell::get)
+    CURRENT.get().language
 }
 
 /// An amount of money the way the UI language writes it: "€4.50" in
@@ -143,18 +276,19 @@ pub(crate) fn language() -> &'static str {
 /// 4217 code. A whole amount leaves its decimals out, as price tags do.
 pub(crate) fn money(amount: u64, currency: &str) -> String {
     let currency = currency.to_ascii_uppercase();
-    let language = LANGUAGE.with(Cell::get);
-    let format = money_format(language);
+    let locale = CURRENT.get();
+    let language = locale.language;
+    let format = locale.money;
     let digits = minor_digits(&currency);
     let unit = 10u64.pow(digits);
     let mut number = count(amount / unit);
     if !amount.is_multiple_of(unit) {
         number.push(format.decimal);
-        number.push_str(&format!(
+        number.push_str(&locale.digits.localize(format!(
             "{:0width$}",
             amount % unit,
             width = digits as usize
-        ));
+        )));
     }
     let symbol = currency_symbol(language, &currency).unwrap_or(&currency);
     // A code such as "CHF" keeps a space from the number, as CLDR's
@@ -164,7 +298,10 @@ pub(crate) fn money(amount: u64, currency: &str) -> String {
         "" if !format.symbol_first && symbol.starts_with(char::is_alphabetic) => "\u{a0}",
         space => space,
     };
-    if format.symbol_first {
+    if language == "ar" {
+        // CLDR's standard Arabic currency pattern starts with a right-to-left mark.
+        format!("\u{200f}{number}{space}{symbol}")
+    } else if format.symbol_first {
         format!("{symbol}{space}{number}")
     } else {
         format!("{number}{space}{symbol}")
@@ -174,16 +311,17 @@ pub(crate) fn money(amount: u64, currency: &str) -> String {
 /// A count, such as of messages, with its digits grouped.
 pub(crate) fn count(value: u64) -> String {
     let digits = value.to_string();
-    let grouping = GROUPING.with(Cell::get);
+    let locale = CURRENT.get();
+    let grouping = locale.grouping;
     if digits.len() < grouping.min_digits {
-        return digits;
+        return locale.digits.localize(digits);
     }
     let mut text = String::with_capacity(digits.len() + digits.len() / 3 * 2);
     for (index, digit) in digits.chars().enumerate() {
         if index > 0 && (digits.len() - index).is_multiple_of(3) {
             text.push(grouping.separator);
         }
-        text.push(digit);
+        text.push(locale.digits.digit(digit));
     }
     text
 }
@@ -192,9 +330,10 @@ pub(crate) fn count(value: u64) -> String {
 /// "2,4 GB" in German, "2,4 Go" in French. Units step by 1024, and a size
 /// keeps one decimal below 100 of its unit unless it's whole.
 pub(crate) fn bytes(value: u64) -> String {
-    let language = LANGUAGE.with(Cell::get);
+    let locale = CURRENT.get();
     // CLDR's short digital units, and the space before them.
-    let (units, space): ([&str; 5], &str) = match language {
+    let (units, space): ([&str; 5], &str) = match locale.language {
+        "ar" => (["بايت", "كيلوبايت", "م.ب", "غ.ب", "تيرابايت"], "\u{a0}"),
         "fr" => (["o", "ko", "Mo", "Go", "To"], "\u{a0}"),
         "ru" => (["Б", "кБ", "МБ", "ГБ", "ТБ"], "\u{a0}"),
         "ko" => (["byte", "kB", "MB", "GB", "TB"], ""),
@@ -213,8 +352,8 @@ pub(crate) fn bytes(value: u64) -> String {
         format!(
             "{}{}{}",
             count(tenths / 10),
-            money_format(language).decimal,
-            tenths % 10
+            locale.money.decimal,
+            locale.digits.localize((tenths % 10).to_string())
         )
     };
     format!("{number}{space}{}", units[unit])
@@ -223,6 +362,52 @@ pub(crate) fn bytes(value: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn set_language(language: &'static str) {
+        super::set_language(language, language);
+    }
+
+    #[test]
+    fn one_arabic_catalog_preserves_regional_numbers() {
+        super::set_language("ar", "ar-MA");
+        assert_eq!(language(), "ar");
+        assert_eq!(count(1_234_567), "1.234.567");
+        assert_eq!(money(123_456, "eur"), "\u{200f}1.234,56\u{a0}€");
+        assert_eq!(money(405, "MAD"), "\u{200f}4,05\u{a0}د.م.\u{200f}");
+        assert_eq!(bytes(1536), "1,5\u{a0}كيلوبايت");
+        assert!(!region_changed("ar_MA.UTF-8"));
+        assert!(region_changed("ar-EG"));
+        super::set_language("ar", "ar_EG.UTF-8");
+        assert_eq!(language(), "ar");
+        assert_eq!(count(0), "٠");
+        assert_eq!(count(1_234_567), "١٬٢٣٤٬٥٦٧");
+        assert_eq!(money(123_456, "eur"), "\u{200f}١٬٢٣٤٫٥٦\u{a0}€");
+        assert_eq!(money(405, "EGP"), "\u{200f}٤٫٠٥\u{a0}ج.م.\u{200f}");
+        assert_eq!(money(500, "JPY"), "\u{200f}٥٠٠\u{a0}JP¥");
+        assert_eq!(money(400, "USD"), "\u{200f}٤\u{a0}US$");
+        assert_eq!(bytes(1536), "١٫٥\u{a0}كيلوبايت");
+        super::set_language("en", "ar-EG");
+        assert_eq!(count(1234), "1,234");
+        assert_eq!(date_digits(), Digits::Latin);
+    }
+
+    #[test]
+    fn arabic_uses_the_matching_region_and_respects_numbering_overrides() {
+        let egypt = (Digits::ArabicIndic, '٬', '٫');
+        let morocco = (Digits::Latin, '.', ',');
+        let latin = (Digits::Latin, ',', '.');
+        let system = || ["en-US".to_owned(), "ar-Arab-EG".to_owned()];
+        assert_eq!(arabic_symbols("system", system()), egypt);
+        assert_eq!(arabic_symbols("ar", system()), egypt);
+        assert_eq!(arabic_symbols("ar", ["ar-MA".to_owned()]), morocco);
+        assert_eq!(arabic_symbols("ar", []), latin);
+        assert_eq!(arabic_symbols("ar-AE", system()), latin);
+        assert_eq!(arabic_symbols("ar-MA", system()), morocco);
+        assert_eq!(arabic_symbols("ar-EG-u-nu-latn", []), latin);
+        assert_eq!(arabic_symbols("ar-MA-u-ca-gregory-nu-arab", []), egypt);
+        assert_eq!(arabic_symbols("ar-u-nu-latn", system()), latin);
+        assert_eq!(arabic_symbols("ar-LB-u-nu-latn", []), morocco);
+    }
 
     #[test]
     fn digits_are_grouped_as_the_language_writes_them() {
