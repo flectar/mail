@@ -8,6 +8,7 @@ use crate::events::CoreEvent;
 use crate::jmap::client::{self, ConnectedClient};
 use crate::jmap::held::Standing;
 use crate::jmap::methods;
+use crate::jmap::shares::{self, Span};
 use crate::models::{
     AccountConfig, Address, DownloadPolicy, MailProtocol, MailRights, SenderDeliveryStatus,
     ServerRulesState, ServerSearchCursor, now_ms, roles,
@@ -37,7 +38,7 @@ use std::future::Future;
 use std::pin::Pin;
 use tokio::sync::{mpsc, oneshot, watch};
 
-const PAGE: usize = 500;
+pub(super) const PAGE: usize = 500;
 const MAX_QUERY_RESTARTS: usize = 3;
 const MAX_CHANGE_PAGES: usize = 10_000;
 /// How often a purge reads a batch of mail again that changed before the
@@ -327,9 +328,16 @@ async fn actor(
                 }
             };
             if identities_synced_at.is_none_or(|at| at.elapsed() >= IDENTITY_REFRESH_INTERVAL) {
+                // A shared mailbox the user can't send from has none, and
+                // its server refuses to list them.
+                let identities = if connected.supports_submission {
+                    sync_sender_identities(&ctx, &config, &connected).await
+                } else {
+                    Ok(())
+                };
                 // Identities change rarely and only gate the From picker, so
                 // a failure here must not block mail synchronization.
-                match sync_sender_identities(&ctx, &config, &connected).await {
+                match identities {
                     Ok(()) => identities_synced_at = Some(std::time::Instant::now()),
                     Err(error) => tracing::warn!(
                         account_id = config.id,
@@ -372,12 +380,15 @@ async fn actor(
             let actions_remaining = execute_actions(&ctx, &config, &connected).await?;
             // Scheduled mail the server holds: released, cancelled
             // elsewhere, or new from another device. Never fails a sync.
-            if let Err(error) = super::held::reconcile(&ctx, &config, &connected).await {
+            if connected.supports_submission
+                && let Err(error) = super::held::reconcile(&ctx, &config, &connected).await
+            {
                 tracing::warn!(account_id = config.id, %error, "JMAP held sends could not be followed");
             }
-            // The counts only explain the badges, so they never fail a sync.
-            if let Err(error) = sync_mailbox_counts(&ctx, config.id, &connected).await {
-                tracing::warn!(account_id = config.id, %error, "JMAP mailbox counts failed");
+            // The mail came in already, so this never fails a sync. The next
+            // pass goes on from the same changes.
+            if let Err(error) = follow_mailbox_changes(&ctx, &config, &connected).await {
+                tracing::warn!(account_id = config.id, %error, "JMAP mailbox changes could not be followed");
             }
             // Calendars the server offers sync in the account's calendar
             // task, and those of a CalDAV server on its site in their place.
@@ -774,7 +785,11 @@ pub(crate) async fn persist_session(
     let url = connected.base_url.clone();
     let remote = connected.account_id.clone();
     let can_create_top_level_mailbox = connected.may_create_top_level_mailbox;
-    let max_delayed_send = i64::try_from(connected.max_delayed_send().await).unwrap_or(i64::MAX);
+    let max_delayed_send = if connected.supports_submission {
+        i64::try_from(connected.max_delayed_send().await).unwrap_or(i64::MAX)
+    } else {
+        0
+    };
     ctx.db
         .write(move |conn| {
             conn.execute(
@@ -850,7 +865,7 @@ pub(crate) async fn sync_mailboxes(
     c: &ConnectedClient,
 ) -> Result<()> {
     let (state, mailboxes) = fetch_mailboxes(c).await?;
-    let hierarchy = mailboxes
+    let mut hierarchy = mailboxes
         .iter()
         .map(|mailbox| {
             Ok((
@@ -872,14 +887,19 @@ pub(crate) async fn sync_mailboxes(
             ))
         })
         .collect::<Result<HashMap<_, _>>>()?;
-    for (id, (_, parent)) in &hierarchy {
+    let listed = hierarchy.keys().cloned().collect::<HashSet<_>>();
+    for (id, (_, parent)) in &mut hierarchy {
         if parent
             .as_ref()
-            .is_some_and(|parent| !hierarchy.contains_key(parent))
+            .is_some_and(|parent| !listed.contains(parent))
         {
-            return Err(CoreError::Jmap(format!(
-                "Mailbox {id} references a missing parent"
-            )));
+            if !c.shared {
+                return Err(CoreError::Jmap(format!(
+                    "Mailbox {id} references a missing parent"
+                )));
+            }
+            // The folder is shared, but not the one it's in.
+            *parent = None;
         }
     }
     let mut standard_roles = HashMap::new();
@@ -895,7 +915,6 @@ pub(crate) async fn sync_mailboxes(
             }
         }
     }
-    let seen = hierarchy.keys().cloned().collect::<HashSet<_>>();
     ctx.db
         .write(move |conn| {
             let tx = conn.transaction()?;
@@ -934,7 +953,7 @@ pub(crate) async fn sync_mailboxes(
                 .collect::<rusqlite::Result<Vec<_>>>()?;
             drop(stmt);
             for (id, remote) in current {
-                if !seen.contains(&remote) {
+                if !listed.contains(&remote) {
                     tx.execute(
                         &format!(
                             "UPDATE folders SET {} WHERE id=?1",
@@ -959,16 +978,19 @@ pub(crate) async fn sync_mailboxes(
 /// from the Inbox.
 const MAX_COUNT_CHANGES: usize = 64;
 
-/// Brings the server's unread counts up to date once the sync has caught
-/// up: for the mailboxes Mailbox/changes reports since the counts were last
-/// read, and at first, or when the server cannot tell, for the Inbox alone.
-/// Mailbox/get without ids makes the server count every mailbox of a large
-/// account (see `get_mailboxes`), so nothing else is asked.
-pub(crate) async fn sync_mailbox_counts(
+/// Follows the changes to the account's mailboxes once the sync has caught
+/// up. The server's unread counts are brought up to date for the mailboxes
+/// Mailbox/changes reports since they were last read, and at first, or when
+/// the server cannot tell, for the Inbox alone. Mailbox/get without ids makes
+/// the server count every mailbox of a large account (see `get_mailboxes`),
+/// so nothing else is asked. In an account shared with the user, the mail of
+/// those mailboxes is checked too.
+pub(crate) async fn follow_mailbox_changes(
     ctx: &SyncCtx,
-    local_account: i64,
+    config: &AccountConfig,
     c: &ConnectedClient,
 ) -> Result<()> {
+    let local_account = config.id;
     let (since, current, inbox, settling) = ctx
         .db
         .read(move |conn| {
@@ -1026,11 +1048,16 @@ pub(crate) async fn sync_mailbox_counts(
         }
         None => None,
     };
+    if c.shared {
+        shares::check(ctx, config, c, changed.as_deref()).await?;
+    }
     // Without the changes, any count kept may be out of date.
     let forget = changed.is_none();
     let ids = changed.unwrap_or_else(|| inbox.into_iter().collect());
     let counts = if ids.is_empty() {
         Vec::new()
+    } else if c.shared {
+        shares::unread(ctx, local_account, c, ids).await?
     } else {
         let mut request = c.request();
         request
@@ -1281,7 +1308,7 @@ async fn full_sync_stored(ctx: &SyncCtx, id: i64) -> Result<HashSet<String>> {
         .await
 }
 
-async fn saved_email_state(ctx: &SyncCtx, id: i64) -> Result<Option<String>> {
+pub(super) async fn saved_email_state(ctx: &SyncCtx, id: i64) -> Result<Option<String>> {
     ctx.db
         .read(move |conn| {
             Ok(conn
@@ -1296,12 +1323,12 @@ async fn saved_email_state(ctx: &SyncCtx, id: i64) -> Result<Option<String>> {
         .await
 }
 
-/// Every Email received after `received_after` (ms) that `also` matches,
+/// Every Email received after `received_after` (ms) that all of `also` match,
 /// newest first.
 async fn query_ids(
     c: &ConnectedClient,
     received_after: Option<i64>,
-    also: Option<jmap_client::email::query::Filter>,
+    also: impl IntoIterator<Item = jmap_client::email::query::Filter>,
 ) -> Result<Vec<String>> {
     let conditions = received_after
         .map(|value| jmap_client::email::query::Filter::after(value / 1000))
@@ -1385,7 +1412,9 @@ where
     )))
 }
 
-async fn changes(
+/// The Emails created or changed since `state`, those destroyed, and the
+/// state all that leads to.
+pub(super) async fn changes(
     c: &ConnectedClient,
     mut state: String,
 ) -> Result<(Vec<String>, Vec<String>, String)> {
@@ -1769,62 +1798,89 @@ async fn check_left_out(
             Ok(mailboxes)
         })
         .await?;
-    let cutoff = config.settings.mail_history.cutoff_ms_at(now_ms());
+    let history = Span {
+        from: config.settings.mail_history.cutoff_ms_at(now_ms()),
+        to: None,
+    };
     for (folder_id, mailbox) in mailboxes {
-        let listed = query_ids(
-            c,
-            cutoff,
-            Some(jmap_client::email::query::Filter::in_mailbox(mailbox)),
-        )
-        .await?;
-        let here = ctx
-            .db
-            .read(move |conn| repo::messages::jmap_ids_in_folder(conn, folder_id, cutoff))
-            .await?;
-        let listed_set = listed.iter().collect::<HashSet<_>>();
-        let here_set = here.iter().collect::<HashSet<_>>();
-        let read = listed
-            .iter()
-            .filter(|id| !here_set.contains(id))
-            .chain(here.iter().filter(|id| !listed_set.contains(id)))
-            .cloned()
-            .collect::<Vec<_>>();
-        let mut pages = HeaderPages {
-            ids: &read,
-            position: 0,
-            size: max_objects_in_get(c),
-            rule_headers: &[],
-        };
-        let mut gone = Vec::new();
-        while let Some((emails, not_found)) = pages.next(c).await? {
-            gone.extend(not_found);
-            // What a check finds is never new mail: no rules, no notices.
-            persist_emails(ctx, config, emails, false, cutoff, i64::MAX, None).await?;
-        }
-        if !gone.is_empty() {
-            let (thread_ids, stale_paths) = ctx
-                .db
-                .write(move |conn| {
-                    let tx = conn.transaction()?;
-                    let mut changed_threads = HashSet::new();
-                    let mut stale_paths = Vec::new();
-                    delete_destroyed(
-                        &tx,
-                        account_id,
-                        gone,
-                        &mut changed_threads,
-                        &mut stale_paths,
-                    )?;
-                    for thread_id in &changed_threads {
-                        repo::threads::recompute(&tx, *thread_id)?;
-                    }
-                    tx.commit()?;
-                    Ok((changed_threads.into_iter().collect::<Vec<_>>(), stale_paths))
-                })
-                .await?;
-            publish_changes(ctx, thread_ids, stale_paths).await;
-        }
+        let (listed_only, here_only) = compare(ctx, c, folder_id, &mailbox, history).await?;
+        let ids = [listed_only, here_only].concat();
+        read_again(ctx, config, c, &ids, history.from).await?;
     }
+    Ok(())
+}
+
+/// Lists the mail of `mailbox` received within `span`, and compares it with
+/// its folder here. Returns what isn't here yet, newest first, and what is
+/// here but the mailbox doesn't list.
+pub(super) async fn compare(
+    ctx: &SyncCtx,
+    c: &ConnectedClient,
+    folder_id: i64,
+    mailbox: &str,
+    span: Span,
+) -> Result<(Vec<String>, Vec<String>)> {
+    use jmap_client::email::query::Filter;
+    let inside = std::iter::once(Filter::in_mailbox(mailbox))
+        .chain(span.to.map(|to| Filter::before(to / 1000)));
+    let listed = query_ids(c, span.from, inside).await?;
+    let here = ctx
+        .db
+        .read(move |conn| repo::messages::jmap_ids_in_folder(conn, folder_id, span.from, span.to))
+        .await?;
+    let listed_set = listed.iter().collect::<HashSet<_>>();
+    let here_set = here.iter().collect::<HashSet<_>>();
+    let listed_only = listed.iter().filter(|id| !here_set.contains(id)).cloned();
+    let here_only = here.iter().filter(|id| !listed_set.contains(id)).cloned();
+    Ok((listed_only.collect(), here_only.collect()))
+}
+
+/// Reads the Emails `ids` as the server has them now, and removes those it no
+/// longer has. Mail received before `since` that isn't here stays away. What
+/// this finds is never new mail: no rules, no notices.
+pub(super) async fn read_again(
+    ctx: &SyncCtx,
+    config: &AccountConfig,
+    c: &ConnectedClient,
+    ids: &[String],
+    since: Option<i64>,
+) -> Result<()> {
+    let account_id = config.id;
+    let mut pages = HeaderPages {
+        ids,
+        position: 0,
+        size: max_objects_in_get(c),
+        rule_headers: &[],
+    };
+    let mut gone = Vec::new();
+    while let Some((emails, not_found)) = pages.next(c).await? {
+        gone.extend(not_found);
+        persist_emails(ctx, config, emails, false, since, i64::MAX, None).await?;
+    }
+    if gone.is_empty() {
+        return Ok(());
+    }
+    let (thread_ids, stale_paths) = ctx
+        .db
+        .write(move |conn| {
+            let tx = conn.transaction()?;
+            let mut changed_threads = HashSet::new();
+            let mut stale_paths = Vec::new();
+            delete_destroyed(
+                &tx,
+                account_id,
+                gone,
+                &mut changed_threads,
+                &mut stale_paths,
+            )?;
+            for thread_id in &changed_threads {
+                repo::threads::recompute(&tx, *thread_id)?;
+            }
+            tx.commit()?;
+            Ok((changed_threads.into_iter().collect::<Vec<_>>(), stale_paths))
+        })
+        .await?;
+    publish_changes(ctx, thread_ids, stale_paths).await;
     Ok(())
 }
 
@@ -1968,6 +2024,7 @@ async fn persist_emails(
     rules: Option<Vec<String>>,
 ) -> Result<Vec<i64>> {
     let account_id = config.id;
+    let shared = config.jmap_shared_mailbox();
     let (thread_ids, notified_threads, stale_paths, waiting) = ctx
         .db
         .write(move |conn| {
@@ -2008,13 +2065,30 @@ async fn persist_emails(
                 }
                 let mut folders = Vec::new();
                 for mailbox_id in email.mailbox_ids() {
-                    let folder = repo::folders::by_jmap_id(&tx, account_id, mailbox_id)?
-                        .ok_or_else(|| {
-                            CoreError::Jmap(format!(
+                    match repo::folders::by_jmap_id(&tx, account_id, mailbox_id)? {
+                        Some(folder) => folders.push(folder),
+                        // One that isn't shared with the user, which servers
+                        // needn't leave out.
+                        None if shared => {}
+                        None => {
+                            return Err(CoreError::Jmap(format!(
                                 "Email {remote_id} references mailbox {mailbox_id} before it was synchronized"
-                            ))
-                        })?;
-                    folders.push(folder);
+                            )));
+                        }
+                    }
+                }
+                if shared && folders.is_empty() {
+                    // It isn't among what the user sees. If its mailbox has
+                    // only just been shared, `shares::check` brings it once
+                    // that is listed.
+                    delete_destroyed(
+                        &tx,
+                        account_id,
+                        vec![remote_id],
+                        &mut changed_threads,
+                        &mut stale_paths,
+                    )?;
+                    continue;
                 }
                 let primary_folder = primary(&folders).ok_or_else(|| {
                     CoreError::Jmap(format!(
@@ -3334,15 +3408,15 @@ async fn record_failure(
 ) -> Result<()> {
     let action_id = action.id;
     let attempts = action.attempts + 1;
-    // Emptying a mailbox gets further with each try, though some of its mail
-    // is refused.
-    let refused = matches!(error, CoreError::JmapRefused(_))
-        && action.message_id.is_some()
-        && action.kind != "send";
-    let most = if refused {
-        MAX_REFUSALS
-    } else {
-        crate::queue::MAX_ATTEMPTS
+    let most = match action.kind.as_str() {
+        "send" if !c.supports_submission => 1,
+        "send" => crate::queue::MAX_ATTEMPTS,
+        // Emptying a mailbox gets further with each try, though some of its
+        // mail is refused.
+        _ if matches!(error, CoreError::JmapRefused(_)) && action.message_id.is_some() => {
+            MAX_REFUSALS
+        }
+        _ => crate::queue::MAX_ATTEMPTS,
     };
     if attempts >= most {
         // Read before the action ends, as it is tried again when the server
@@ -3379,7 +3453,7 @@ async fn on_server(
 }
 
 /// Emails with nothing but their keywords and mailboxes.
-async fn fetch_filing(c: &ConnectedClient, ids: &[String]) -> Result<Vec<Email>> {
+pub(super) async fn fetch_filing(c: &ConnectedClient, ids: &[String]) -> Result<Vec<Email>> {
     let mut emails = Vec::with_capacity(ids.len());
     for ids in ids.chunks(max_objects_in_get(c)) {
         let mut request = c.request();
@@ -3781,7 +3855,7 @@ async fn send_mailboxes(
     message_id: i64,
     remote_id: &str,
 ) -> Result<Vec<Filed>> {
-    let (mailboxes, thrown_away) = ctx
+    let (mut mailboxes, thrown_away) = ctx
         .db
         .write(move |conn| {
             repo::actions::note_server_moved(conn, message_id)?;
@@ -3811,7 +3885,10 @@ async fn send_mailboxes(
     if !mailboxes.iter().any(|(_, is_in)| *is_in) {
         return Err(CoreError::Jmap("move has no JMAP target mailbox".into()));
     }
-    let update: Value = if thrown_away {
+    if thrown_away && c.shared {
+        shares::leave_the_rest(c, remote_id, &mut mailboxes).await?;
+    }
+    let update: Value = if thrown_away && !c.shared {
         let mailboxes: Value = mailboxes.into_iter().collect();
         json!({ "mailboxIds": mailboxes })
     } else {
@@ -4532,9 +4609,7 @@ pub(super) async fn send_action(
     action: &repo::actions::PendingAction,
 ) -> Result<()> {
     if !c.supports_submission {
-        return Err(CoreError::Jmap(
-            "server does not advertise JMAP EmailSubmission".into(),
-        ));
+        return Err(crate::receive_only_error(config));
     }
     let draft_id = action.payload["draftId"]
         .as_i64()
@@ -4937,10 +5012,14 @@ async fn send_read_receipt(
     let Some(message_id) = action.message_id else {
         return Ok(());
     };
+    // An account that stopped sending after the answer sends no receipt.
     if !c.supports_submission {
-        return Err(CoreError::Jmap(
-            "server does not advertise JMAP EmailSubmission".into(),
-        ));
+        tracing::info!(
+            account_id = config.id,
+            message_id,
+            "read receipt not sent: the account only receives mail"
+        );
+        return Ok(());
     }
     let user_agreed = action.payload["userAgreed"].as_bool().unwrap_or(false);
     let Some(receipt) =

@@ -175,6 +175,16 @@ struct MockJmap {
     shared_accounts: Arc<std::sync::Mutex<serde_json::Map<String, Value>>>,
     /// While set, the Session isn't served.
     session_down: Arc<AtomicBool>,
+    /// The state of the mailboxes.
+    mailbox_state: &'static str,
+    /// The account is someone else's, and shared with the user, whose own is
+    /// `own-account`. The user can't send from it when it is `read_only`.
+    shared: bool,
+    /// Mailboxes the owner of a shared account keeps to themselves: nothing
+    /// tells of them, nor that mail is in them.
+    hidden: Vec<&'static str>,
+    /// Like Stalwart, take uploads only into the user's own account.
+    own_uploads_only: bool,
 }
 
 type MailLog = Arc<std::sync::Mutex<Vec<(String, Change)>>>;
@@ -222,6 +232,10 @@ impl Default for MockJmap {
             calendars: None,
             shared_accounts: Arc::default(),
             session_down: Arc::default(),
+            mailbox_state: "mailboxes-0",
+            shared: false,
+            hidden: Vec::new(),
+            own_uploads_only: false,
         }
     }
 }
@@ -320,6 +334,14 @@ impl MockJmap {
             });
             session["primaryAccounts"][calendars] = json!("mail-account");
         }
+        let mut account = client::SessionAccount::Own(None);
+        if self.shared {
+            session["accounts"]["own-account"] = session["accounts"]["mail-account"].clone();
+            session["accounts"]["mail-account"]["isPersonal"] = json!(false);
+            session["accounts"]["mail-account"]["isReadOnly"] = json!(self.read_only);
+            session["primaryAccounts"]["urn:ietf:params:jmap:mail"] = json!("own-account");
+            account = client::SessionAccount::Shared("mail-account");
+        }
         let calls = Arc::new(std::sync::Mutex::new(Vec::new()));
         let connections = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let downloads = Arc::new(std::sync::Mutex::new(Vec::new()));
@@ -345,12 +367,13 @@ impl MockJmap {
                 }
             }
         });
-        let connected = client::connect_with(
+        let connected = client::connect_as(
+            crate::net::proxy::Owner::App,
             "reader@mail.example",
             "reader@mail.example",
             "example-password",
             &origin,
-            None,
+            account,
         )
         .await
         .unwrap();
@@ -389,6 +412,8 @@ impl MockJmap {
             } else {
                 String::new()
             };
+            // POST /upload/{accountId} HTTP/1.1
+            let account = line.split(['/', ' ']).nth(3).unwrap_or_default().to_owned();
             let mut length = 0;
             loop {
                 line.clear();
@@ -428,12 +453,17 @@ impl MockJmap {
                     }
                     session.to_string()
                 }
+            } else if upload && self.own_uploads_only && account != "own-account" {
+                let refused = ("refused upload".to_owned(), json!(account));
+                calls.lock().unwrap().push(refused);
+                status = "403 Forbidden";
+                json!({"type": "about:blank", "status": 403}).to_string()
             } else if upload {
                 let mut calls = calls.lock().unwrap();
                 calls.push(("upload".to_owned(), json!(body.len())));
                 let uploads = calls.iter().filter(|(name, _)| name == "upload").count();
                 json!({
-                    "accountId": "mail-account", "type": "message/rfc822",
+                    "accountId": account, "type": "message/rfc822",
                     "blobId": format!("uploaded-{uploads}"), "size": body.len()
                 })
                 .to_string()
@@ -561,7 +591,10 @@ impl MockJmap {
                 let before = condition("before").map(|value| received(&value));
                 let mailbox = condition("inMailbox");
                 let other_than = condition("inMailboxOtherThan");
-                let not_keyword = condition("notKeyword");
+                let not_keywords = conditions
+                    .iter()
+                    .filter_map(|c| c.get("notKeyword")?.as_str())
+                    .collect::<Vec<_>>();
                 // Only Message-ID, as a value in angle brackets.
                 let header = condition("header");
                 if header.is_some() && self.no_header_search {
@@ -596,17 +629,16 @@ impl MockJmap {
                     .filter_map(|email| current(email, &places));
                 let matching = emails
                     .filter(|email| {
-                        after.is_none_or(|after| received(&email["receivedAt"]) > after)
+                        after.is_none_or(|after| received(&email["receivedAt"]) >= after)
                             && before.is_none_or(|before| received(&email["receivedAt"]) < before)
                             && mailbox.as_ref().is_none_or(|mailbox| {
                                 email["mailboxIds"][mailbox.as_str().unwrap()] == true
                             })
                             && outside(email)
                             && named(email)
-                            && not_keyword.as_ref().is_none_or(|keyword| {
-                                let keyword = keyword.as_str().unwrap();
+                            && not_keywords.iter().all(|keyword| {
                                 email["keywords"][keyword] != true
-                                    && !(keyword == "$seen"
+                                    && !(*keyword == "$seen"
                                         && seen.iter().any(|id| email["id"] == id.as_str()))
                             })
                     })
@@ -689,7 +721,8 @@ impl MockJmap {
                     let known = known.cloned().or(tracked.then(|| json!({"id": id})));
                     let email = known
                         .filter(|_| !self.missing.iter().any(|missing| id == missing))
-                        .and_then(|email| current(&email, &places));
+                        .and_then(|email| current(&email, &places))
+                        .and_then(|email| self.shown(email));
                     match email {
                         Some(email) => list.push(email),
                         None => not_found.push(id),
@@ -705,19 +738,17 @@ impl MockJmap {
             // Like Stalwart, a Mailbox/get without ids returns no more than
             // maxObjectsInGet mailboxes, without saying so.
             "Mailbox/get" => {
+                let shown = self
+                    .mailboxes
+                    .iter()
+                    .filter(|mailbox| !self.hidden.iter().any(|hidden| mailbox["id"] == *hidden));
                 let list = match args["ids"].as_array() {
-                    Some(ids) => self
-                        .mailboxes
-                        .iter()
+                    Some(ids) => shown
                         .filter(|mailbox| ids.contains(&mailbox["id"]))
                         .collect::<Vec<_>>(),
-                    None => self
-                        .mailboxes
-                        .iter()
-                        .take(self.max_objects_in_get)
-                        .collect(),
+                    None => shown.take(self.max_objects_in_get).collect(),
                 };
-                json!({"accountId": "mail-account", "state": "mailboxes-0", "list": list, "notFound": []})
+                json!({"accountId": "mail-account", "state": self.mailbox_state, "list": list, "notFound": []})
             }
             "Mailbox/changes" => {
                 let changes = self.mailbox_changes.as_ref().unwrap();
@@ -951,6 +982,18 @@ impl MockJmap {
             "created": {}, "updated": updated, "destroyed": destroyed,
             "notCreated": {}, "notUpdated": not_updated, "notDestroyed": not_destroyed
         })
+    }
+
+    /// `email` without the mailboxes the user isn't told of. None when it is
+    /// in no other.
+    fn shown(&self, mut email: Value) -> Option<Value> {
+        if let Some(mailboxes) = email["mailboxIds"].as_object_mut() {
+            mailboxes.retain(|id, _| !self.hidden.contains(&id.as_str()));
+            if mailboxes.is_empty() {
+                return None;
+            }
+        }
+        Some(email)
     }
 
     /// Whether the rights of the mailboxes an Email is in, or is to be in,
@@ -3586,7 +3629,11 @@ fn counted(id: &str, name: &str, role: Option<&str>, unread: u64) -> Value {
 /// Runs a count sync against a server whose Mailbox/changes answers
 /// `changes`, with the account's mailboxes last read at `state`. Returns the
 /// ids each Mailbox/get asked for and whether Mailbox/changes was asked.
-async fn count_sync(ctx: &SyncCtx, state: &str, changes: Value) -> (Vec<Vec<String>>, bool) {
+async fn count_sync(
+    (ctx, config): (&SyncCtx, &AccountConfig),
+    state: &str,
+    changes: Value,
+) -> (Vec<Vec<String>>, bool) {
     let state = state.to_owned();
     ctx.db
         .write(move |conn| {
@@ -3609,7 +3656,9 @@ async fn count_sync(ctx: &SyncCtx, state: &str, changes: Value) -> (Vec<Vec<Stri
     }
     .start()
     .await;
-    sync_mailbox_counts(ctx, 1, &mock.connected).await.unwrap();
+    follow_mailbox_changes(ctx, config, &mock.connected)
+        .await
+        .unwrap();
     let gets = mock
         .calls("Mailbox/get")
         .iter()
@@ -3642,7 +3691,8 @@ async fn only_on_server(ctx: &SyncCtx) -> (Option<i64>, Option<i64>) {
 
 #[tokio::test]
 async fn counts_are_asked_only_for_mailboxes_that_changed() {
-    let (_dir, ctx, _config) = fixture().await;
+    let (_dir, ctx, config) = fixture().await;
+    let account = (&ctx, &config);
     ctx.db
         .write(|conn| {
             conn.execute(
@@ -3665,7 +3715,7 @@ async fn counts_are_asked_only_for_mailboxes_that_changed() {
     };
 
     // First the Inbox alone.
-    let (gets, asked) = count_sync(&ctx, "mailboxes-0", changed(json!([]), false)).await;
+    let (gets, asked) = count_sync(account, "mailboxes-0", changed(json!([]), false)).await;
     assert_eq!(
         (gets, asked),
         (vec![vec!["inbox-remote".to_owned()]], false)
@@ -3673,12 +3723,16 @@ async fn counts_are_asked_only_for_mailboxes_that_changed() {
     assert_eq!(only_on_server(&ctx).await, (Some(3), None));
     assert_eq!(told(), 1);
     // Nothing changed since: nothing asked.
-    let (gets, asked) = count_sync(&ctx, "mailboxes-0", changed(json!([]), false)).await;
+    let (gets, asked) = count_sync(account, "mailboxes-0", changed(json!([]), false)).await;
     assert_eq!((gets.len(), asked), (0, false));
     assert_eq!(told(), 0);
     // Then what changed.
-    let (gets, asked) =
-        count_sync(&ctx, "mailboxes-1", changed(json!(["lists-remote"]), false)).await;
+    let (gets, asked) = count_sync(
+        account,
+        "mailboxes-1",
+        changed(json!(["lists-remote"]), false),
+    )
+    .await;
     assert_eq!((gets, asked), (vec![vec!["lists-remote".to_owned()]], true));
     assert_eq!(only_on_server(&ctx).await, (Some(3), Some(7)));
 
@@ -3694,8 +3748,12 @@ async fn counts_are_asked_only_for_mailboxes_that_changed() {
         })
         .await
         .unwrap();
-    let (gets, asked) =
-        count_sync(&ctx, "mailboxes-2", changed(json!(["inbox-remote"]), false)).await;
+    let (gets, asked) = count_sync(
+        account,
+        "mailboxes-2",
+        changed(json!(["inbox-remote"]), false),
+    )
+    .await;
     assert_eq!((gets.len(), asked), (0, false));
     ctx.db
         .write(move |conn| {
@@ -3707,11 +3765,11 @@ async fn counts_are_asked_only_for_mailboxes_that_changed() {
 
     // When the server cannot tell what changed, other counts may be out of
     // date: only the Inbox's is known again.
-    let (gets, asked) = count_sync(&ctx, "mailboxes-2", changed(json!([]), true)).await;
+    let (gets, asked) = count_sync(account, "mailboxes-2", changed(json!([]), true)).await;
     assert_eq!((gets, asked), (vec![vec!["inbox-remote".to_owned()]], true));
     assert_eq!(only_on_server(&ctx).await, (Some(3), None));
     let (gets, asked) = count_sync(
-        &ctx,
+        account,
         "mailboxes-3",
         json!({"error": "cannotCalculateChanges"}),
     )
@@ -11219,6 +11277,8 @@ mod filing_tests;
 mod mail_live_tests;
 #[path = "rights_tests.rs"]
 mod rights_tests;
+#[path = "shares_tests.rs"]
+mod shares_tests;
 
 /// A move out of Trash that waits for its next try doesn't hold Empty Trash
 /// back, which leaves that message alone and deletes the others (#1336).

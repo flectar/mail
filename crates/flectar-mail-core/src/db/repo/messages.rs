@@ -347,21 +347,71 @@ pub fn stored_jmap_ids(
     Ok(rows)
 }
 
+/// SQL for `$column` of the JMAP mail here in the folder `?1`, received from
+/// `?2` on and before `?3`, where those are set.
+macro_rules! jmap_mail_in_folder {
+    ($column:literal) => {
+        concat!(
+            "SELECT ",
+            $column,
+            " FROM messages m
+             WHERE m.id IN (SELECT id FROM messages WHERE folder_id = ?1
+                            UNION ALL
+                            SELECT message_id FROM message_folders WHERE folder_id = ?1)
+               AND m.jmap_id IS NOT NULL
+               AND (?2 IS NULL OR m.date >= ?2) AND (?3 IS NULL OR m.date < ?3)"
+        )
+    };
+}
+
 /// The Email ids of the JMAP mail here in a folder, received from `since`
-/// on (#253).
+/// on and before `until` (#253).
 pub fn jmap_ids_in_folder(
     conn: &Connection,
     folder_id: i64,
     since: Option<i64>,
+    until: Option<i64>,
 ) -> Result<Vec<String>> {
+    let mut stmt = conn.prepare(jmap_mail_in_folder!("m.jmap_id"))?;
+    let rows = stmt
+        .query_map(params![folder_id, since, until], |row| {
+            row.get::<_, String>(0)
+        })?
+        .collect::<rusqlite::Result<_>>()?;
+    Ok(rows)
+}
+
+/// When the JMAP mail here in a folder came in, of that received from
+/// `since` on.
+pub fn jmap_dates_in_folder(
+    conn: &Connection,
+    folder_id: i64,
+    since: Option<i64>,
+) -> Result<Vec<i64>> {
+    let mut stmt = conn.prepare(jmap_mail_in_folder!("m.date"))?;
+    let rows = stmt
+        .query_map(params![folder_id, since, None::<i64>], |row| {
+            row.get::<_, i64>(0)
+        })?
+        .collect::<rusqlite::Result<_>>()?;
+    Ok(rows)
+}
+
+/// The Email ids of the JMAP mail here that is in a folder the server no
+/// longer lists, or doesn't let the user read.
+pub fn jmap_ids_without_mailbox(conn: &Connection, account_id: i64) -> Result<Vec<String>> {
     let mut stmt = conn.prepare(
-        "SELECT m.jmap_id FROM messages m
-         WHERE m.jmap_id IS NOT NULL AND (?2 IS NULL OR m.date >= ?2)
-           AND (m.folder_id = ?1 OR EXISTS (SELECT 1 FROM message_folders mf
-                                             WHERE mf.message_id = m.id AND mf.folder_id = ?1))",
+        "WITH gone AS (SELECT id FROM folders
+                       WHERE account_id = ?1 AND (jmap_id IS NULL OR selectable = 0))
+         SELECT m.jmap_id FROM messages m
+         WHERE m.id IN (SELECT id FROM messages WHERE folder_id IN (SELECT id FROM gone)
+                        UNION ALL
+                        SELECT message_id FROM message_folders
+                        WHERE folder_id IN (SELECT id FROM gone))
+           AND m.jmap_id IS NOT NULL",
     )?;
     let rows = stmt
-        .query_map(params![folder_id, since], |row| row.get::<_, String>(0))?
+        .query_map(params![account_id], |row| row.get::<_, String>(0))?
         .collect::<rusqlite::Result<_>>()?;
     Ok(rows)
 }
@@ -2919,7 +2969,7 @@ mod tests {
         );
         assert!(only_in_folders(&conn, 1, &[]).unwrap().is_empty());
         assert_eq!(
-            jmap_ids_in_folder(&conn, 10, None).unwrap().len(),
+            jmap_ids_in_folder(&conn, 10, None, None).unwrap().len(),
             2,
             "Lists holds its own mail and the mail it shares"
         );
