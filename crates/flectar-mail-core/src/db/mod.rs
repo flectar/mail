@@ -225,6 +225,8 @@ pub struct Db {
     damage: std::sync::Arc<Damage>,
     /// The store's file.
     path: std::sync::Arc<Path>,
+    /// Told of each write once it is done.
+    written: std::sync::Arc<tokio::sync::Notify>,
 }
 
 /// What a connection thread's connection does for its store.
@@ -696,6 +698,7 @@ impl Db {
             })),
             damage: Damage::new(kind),
             path: path.into(),
+            written: std::sync::Arc::default(),
         }
     }
 
@@ -887,6 +890,7 @@ impl Db {
             lazy: None,
             damage: damage.clone(),
             path: path.into(),
+            written: std::sync::Arc::default(),
         })
     }
 
@@ -916,6 +920,7 @@ impl Db {
             lazy: None,
             damage: damage.clone(),
             path: path.into(),
+            written: std::sync::Arc::default(),
         })
     }
 
@@ -946,6 +951,7 @@ impl Db {
             lazy: None,
             damage: damage.clone(),
             path: path.into(),
+            written: std::sync::Arc::default(),
         })
     }
 
@@ -1073,15 +1079,23 @@ impl Db {
         F: FnOnce(&mut Connection) -> Result<T> + Send + 'static,
     {
         let db = self.ready().await?;
-        let write = |conn: &mut Connection| {
+        let written = self.written.clone();
+        let write = move |conn: &mut Connection| {
             let result = f(conn);
             if result.as_ref().is_err_and(repair::out_of_room) {
                 // Deleting mail takes room too, which the log can give back.
                 let _ = conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);");
             }
+            written.notify_one();
             result
         };
         db.call(db.write_tx.as_ref().unwrap(), write).await
+    }
+
+    /// Wait until the store has been written to since this last returned.
+    /// Only one can wait, which is the scheduler.
+    pub(crate) async fn written(&self) {
+        self.written.notified().await;
     }
 
     /// Run `f` in one transaction whose commit has reached stable storage when
