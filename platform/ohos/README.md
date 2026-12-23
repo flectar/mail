@@ -433,9 +433,10 @@ HarmonyOS 7.0.0.111 (API 26), 2-in-1 (HUAWEI MateBook Pro):
   populates from `/system/fonts`, the chosen font is saved as the new-message
   default, and the composer Font menu applies a system family to selected
   text (verified with FT GreisSans and FT KliphSerif).
-- File drop from Files: dragging `guide-zh-hans.pdf` from the file manager
-  into the main window opened a new message with the PDF attached (8.9 MB,
-  original file name preserved).
+- File drops: a file from Files dropped on the main window starts a new
+  message with it under its own name, files dropped on an open message attach
+  (two at once too), a picture from Gallery goes into the text, a folder or
+  dragged text does nothing, and removing an attachment deletes the app's copy.
 - NetStack's system certificate checks on API 26 (`backend=system`), the
   foreground state flipping on Home and return, and a custom-scheme callback
   reaching the broker (a callback with no waiting sign-in is rejected).
