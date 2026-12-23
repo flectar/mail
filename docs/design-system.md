@@ -46,7 +46,8 @@ from the real components. Open it with
 | Values in fields and selects | 14 px, regular weight | `TypeScale.body` |
 
 In the dark theme shadows don't read, so a control's border marks its edge on
-its own. A disabled control keeps its look at half opacity.
+its own. A disabled control keeps its look at half opacity, unless the look has
+colors of its own for one (`ControlMetrics.inks-disabled`).
 
 The neutral fills come from one scale, so a hovered row, a hovered toolbar
 button and a tab track are the same gray everywhere. Being the text color over
@@ -74,17 +75,23 @@ one primary button at most. `destructive` is for removing something, and
 `selected` marks a toggle that is on, such as Bold, or the chosen one of a few
 options, which looks pushed in. In a dialog that takes the keys itself, `chosen`
 marks the button Return presses, and `shows-focus` puts the focus ring on it
-once Tab has moved. A button is 36 px tall, 32 px in a dense row and 44 px on a
-phone. Give it room for its whole label with
-`min-width: max(64px, self.content-width)`.
+once Tab has moved. An answer to a question is an `AnswerButton`, which a look
+may draw in a form of its own. A button is 36 px tall, 32 px in a dense row and
+44 px on a phone. Give it room for its whole label with
+`min-width: max(64px, self.content-width)`. One that stands in a toolbar beside
+its icon buttons says so with `toolbar`, and a look whose toolbars group their
+buttons draws it as such a group.
 
 **Icon button** (`controls.slint`) is ghost by default, with no fill until the
 pointer is on it, for toolbar actions such as Previous and Next. `primary` fills
-it, as for the floating New email button. Every icon button has a tooltip.
-It is a 36 px square, as tall as a control (`LayoutMetrics.desktop-icon-button-size`,
-shadcn's `icon` size), so a toolbar's buttons and fields share one height, and
-44 px on a phone. In a dense row, such as a mail row's quick actions, it is a
-32 px square with a 16 px icon (`LayoutMetrics.small-icon-size`).
+it, as for the floating New email button. Every icon button has a tooltip, on
+hover and on keyboard focus. The look says how long the pointer rests before it
+shows, where it stands and how it looks (`TooltipMetrics` and `TooltipFace`),
+since Windows waits 0.8 s, a Mac 1.5 s and Material not at all. It is a 36 px
+square, as tall as a control (`LayoutMetrics.desktop-icon-button-size`, shadcn's
+`icon` size), so a toolbar's buttons and fields share one height, and 44 px on a
+phone. In a dense row, such as a mail row's quick actions, it is a 32 px square
+with a 16 px icon (`LayoutMetrics.small-icon-size`).
 
 **Tabs** (`tabs.slint`) switch between views or sections, such as Week, Month
 and Agenda, or the sections of an account's settings. The chosen tab is raised
@@ -96,8 +103,9 @@ Home and End go to the first and last, as the
 [WAI-ARIA tabs pattern](https://www.w3.org/WAI/ARIA/apg/patterns/tabs/) has it.
 
 **Select** (`select.slint`) chooses one value from a list. It looks like a text
-field with a chevron, and its list looks like the app's menus. The keys follow
-the
+field with a chevron, and its list looks like the app's menus. The list opens
+under the field, or over it with the chosen value right on it where the look
+says so (`MenuMetrics.list-over`). The keys follow the
 [WAI-ARIA select-only combobox](https://www.w3.org/WAI/ARIA/apg/patterns/combobox/examples/combobox-select-only/).
 Down, Alt+Down, Return and Space open the list on the chosen value, Up and Home
 on the first value, and End on the last. In the list the arrows, Home, End,
@@ -120,6 +128,8 @@ button of an open menu closes it. The profile switcher is one
 
 **Text field** (`LineEdit` in `controls.slint`) and **text area** (`TextEdit`
 in `controls.slint`) take typed text. A text area is at least 80 px tall.
+Screen readers call them by their `input-label`, or else by their placeholder,
+so each one has at least one of the two.
 
 **Address field** (`AddressField` in `controls.slint`) takes email addresses
 separated by commas, such as an event's attendees. It looks like a text field
@@ -182,11 +192,14 @@ and GNOME. An empty field passes Escape on to the page, such as to close
 Settings.
 
 **Menu** (`PopupMenu` in `popup-menu.slint`) is the app's one menu, for a
-button's menu and a right-click menu alike. The app draws it, so it looks the
-same on every platform. It follows shadcn's DropdownMenu: 4 px inside a 1 px
-edge with the control corners, 32 px rows (44 px on a phone) with small
-corners, 14 px titles, checks and icons in a 16 px column before the titles,
-a line between groups, and destructive entries in red.
+button's menu and a right-click menu alike. In the default look it follows
+shadcn's DropdownMenu and is the same on every platform: 4 px inside a 1 px edge
+with the control corners, 32 px rows with small corners (44 px on a phone or a
+tablet, however wide the window, `PopupMenuSpace.touch`), 14 px titles, checks
+and icons in a 16 px column before the titles, a line between groups, and
+destructive entries in red. Another look has its system's measures
+(`MenuMetrics`, `MenuRowFace`) and may have the system show the menu (see Menus
+and questions the system shows).
 
 - Its entries are data, `PopupMenuEntry`. An entry that only applies
   sometimes is `hidden`, so one list covers every case. A line separates two
@@ -198,18 +211,39 @@ a line between groups, and destructive entries in red.
   entry shows its check beside its dot, as WinUI's and AppKit's menus do.
 - A submenu is a page. An entry with a `submenu` opens the entries whose
   `parent` names it, in place of the menu and under a Back row, as phone menus
-  show them.
+  show them. The Windows look opens a second menu beside the entry instead, as
+  WinUI does (`MenuMetrics.second-beside`). It opens after Windows' own wait
+  when the pointer rests on the entry, and at once on a click, Return, Space or
+  Right. A submenu has none of its own.
 - Put the menu outside a layout. A button opens it with `open-below`, a button
   at the bottom of the window, such as a phone's floating button, with
   `open-above`, and a right click with `open-at`. It opens above its button
-  when there's no room below, from the height each window keeps in
-  `PopupMenuSpace`.
+  when there's no room below, from the size each window keeps in
+  `PopupMenuSpace`. A look may ask for room to the window's edges
+  (`MenuMetrics.edge-room-x` and `edge-room-y`), as Material does. A menu that
+  has none at its button's start then goes to the button's end.
 - The keys follow the
   [WAI-ARIA menu pattern](https://www.w3.org/WAI/ARIA/apg/patterns/menubar/).
   The arrows move and wrap around, Home and End go to the ends, Return and
   Space choose, Right opens a page and Left goes back, and Escape and Tab
   close it. Opened from the keyboard, it highlights its first entry. A
   disabled entry can be highlighted but not chosen.
+
+**A small panel** over the window, such as the composer's palette or a label
+picker, stands on `PopoverSurface`, as menus do. A row in it that is lit takes
+the surface's `row-fill`, and in a contrast theme its text takes
+`ControlMetrics.contrast-ink`. `modal` is for one in the middle of a dimmed
+window and `lit` for one that is a single button under the pointer. The colors,
+the corner and the shadow a panel gives are the default look's alone. The others
+give all that floats the same. A `PopupWindow` covers the window's help, so one
+with help on its controls ends with `ActionTooltipLayer { popup: true; }`.
+
+**The Mac's menu bar** (`ui/menu-bar.slint` and `src/menu_bar.rs`) is AppKit's
+own and names every command, also those a toolbar or a right-click menu has,
+under the headings a Mac's apps share. An item does what the app's button or key
+does, in the window in front. One that can't act now is gray and never missing.
+It shows its key from `ui/shortcuts.slint` unless that is a letter alone, which
+types text elsewhere. Give a new command an item there.
 
 **Badge** (`badge.slint`) shows a short status or count beside what it
 describes, such as a folder's unread count, This device or Paid. As
@@ -224,10 +258,76 @@ label) is for a form saved with a button, `SelectionCheckBox` chooses items in a
 list, and **radio buttons** choose one of a few options shown together.
 Checkboxes and radio buttons draw their edge in `AppTheme.secondary`, which is
 darker than `input-border`, so they keep the 3:1 contrast WCAG asks of a
-control's edge.
+control's edge. Each of them sets `accessible-checkable: true` beside
+`accessible-checked`, because Slint tells a screen reader nothing about the
+state without it.
 
 **Settings rows** (`settings-components.slint`) put a select or a switch on
 their title's line, with a description under it.
+
+**The pointer** over a control is `ControlMetrics.press-cursor`: the hand in the
+default look, and the arrow in the looks of Windows, macOS and Android, whose
+own controls keep the arrow and leave the hand to links. A link has the hand in
+every look, so `TextLink` and what else opens an address name
+`MouseCursor.pointer` themselves.
+
+**Text on the accent** is `AppTheme.on-accent`, not white: the accent may be one
+the user chose, and a light one takes dark text. Text on another color that
+isn't fixed takes `ThemeUtilities.contrasting-foreground`, which is white where
+that reads at 4.5:1 and black where it doesn't. Text in the accent's color is
+`AppTheme.accent-text`, which some systems make darker or lighter than the
+accent a button is filled with. A link in a message is `AppTheme.light-link` on
+light paper and `dark-link` on dark. An error is in
+`AppTheme.destructive-text`.
+
+## Dialogs
+
+A dialog is a card in the middle of the dimmed window, a `DialogSurface`. It is
+as tall as its contents and scrolls them where the window is lower. Escape,
+Android's back and a mouse's back button close the one on top, and so does a
+window's close button on a computer. For the last three `ui/app.slint` counts up
+`DialogBack.presses`, or `DialogBack.view-presses` for a dialog that Mail or the
+calendar opens over itself, and the dialog closes when its count changes.
+
+**A question** (`ConfirmationDialog` in `confirmation-dialog.slint`) asks before
+something is done that can't be taken back, or that covers more than the user
+may think. Say in `title` what is about to happen and name the act on the button
+that does it, Delete and not OK. It has Cancel, and one `alternative-label`
+between the two at most. Return presses Cancel at the start in the default look.
+`destructive` is off for a question that destroys nothing. Where Return would
+confirm in another look, `safe-default` keeps it from that: set it on a question
+that is there to make the user think, such as one about sending a password to
+another site or sending without a subject. A key held down since before the
+question, or pressed with Ctrl, Alt or Cmd, answers nothing. Give a reason that
+arrives after the answer to `error`, and the question asks again with it, and
+turn `can-confirm` off while the answer is carried out.
+`DeleteQuestion` (`ui/dialogs/delete-question.slint`) is the one that asks
+before a folder, a label, an address book, a calendar or a saved search is
+deleted.
+
+**A form** starts with a `FormTitle` and ends with `FormAnswers`, which puts
+Cancel and the button that confirms where the look has them. A title beside the
+form's close button is a `FittingTitle`, which on a phone wraps where every word
+has room and otherwise ends in "…". Give `FormAnswers` other buttons as
+children, with `has-others`, and they start the row. A form with a third way on,
+such as a wizard's Back, ends with `ThreeAnswers`. Leave the room under the last
+field to `above` and `below`, since a look may stand the buttons on a strip of
+their own (`DialogSurface.foot`). The strip is as tall as the part's `foot`
+says, or `DialogMetrics.form-foot` where the buttons are inside an `if`.
+
+The buttons of both, and a question's answers, stand in a row while their labels
+fit and stack where one doesn't (`StackedAnswers`), as in German on a phone.
+`DialogMetrics.button-height` and `stacked-button-height` are their heights.
+
+How a dialog looks, where its buttons stand and which one Return presses at the
+start are the look's. Tab moves that choice to the next button in every look.
+
+| | Default | Windows-style | Apple-style | Material-style |
+| --- | --- | --- | --- | --- |
+| A question's title | Beside its icon in a tinted circle | Large, without an icon | In bold at the text's size, at the start. Centered on macOS while it and the text take a line each | Large, centered under its icon |
+| Its answers | At the end, the one that confirms last | Equal columns on a strip of their own, the one that confirms first | Side by side while two fit, else stacked with Cancel last | Text buttons at the end, the one that confirms last |
+| Return | Cancels | Confirms | Confirms | Does nothing |
+| Return where something is destroyed, or with `safe-default` | Cancels | Cancels | Does nothing | Does nothing |
 
 ## Sidebars
 
@@ -260,16 +360,22 @@ measures in `SidebarStyle`. Every sidebar has the same background.
   calendar's color shows in its checkbox in both modes, since it's the key to
   the calendar's events.
 - Rows end where the primary button ends. A list reaches into the sidebar's
-  12 px margin, so its scroll bar, which Slint draws over a list's edge, sits
-  there instead of over the rows' counts.
+  12 px margin, so its scroll bar, which lies over a list's edge, sits there
+  instead of over the rows' counts.
 - Actions that aren't places, such as Files' Sharing activity and Transfers,
   sit in a foot under a divider. A storage shows how full it is there, with a
   bar and its sizes.
 
 ## On phones
 
-- Controls are 44 px tall, and a row of buttons stacks into full-width buttons
-  whose labels wrap rather than get cut.
+- Controls are 44 px tall, and so are the rows of every menu and every select's
+  list, which take that by themselves. A row of buttons stacks into full-width
+  buttons whose labels wrap rather than get cut.
+- The size of text follows the system's, which is larger than a desktop's: 14 px
+  on Android and 17 px on an iPhone where a desktop has 12 px. The default look
+  scales all of its text with it. The looks of those two systems have the
+  system's own sizes instead, so that a title there is as large as in the
+  system's own apps (`TypeScale` in their `tokens.slint`).
 - Stacked buttons put the main action on top and Cancel at the bottom, as
   [Apple's alerts](https://developer.apple.com/design/human-interface-guidelines/alerts)
   do. Other actions go between them. A destructive action, such as Delete, goes
@@ -283,6 +389,32 @@ measures in `SidebarStyle`. Every sidebar has the same background.
 - Tabs stack when their labels don't fit.
 - Each workspace's create action, such as New email, is the floating button in
   the bottom corner.
+- The app draws behind the system's own bars, as
+  [Android](https://developer.android.com/develop/ui/views/layout/edge-to-edge)
+  and [Apple](https://developer.apple.com/design/human-interface-guidelines/layout)
+  ask. The strip behind the status bar has the color at the head of the page
+  that shows (`page-head` in `ui/app.slint`), and a page that opens inside a view
+  names its color in the view's `DialogArea.ground`. A page runs on to the
+  screen's end, and what ends it, its last row or a foot, keeps
+  `WindowChrome.end-inset` clear of the system's bar there. A drawer and a dimmed
+  ground reach both ends of the screen.
+- A page scrolls from the screen's very side. Its scroll view takes the page's
+  whole width and the rows or the fields stand in from it, since a finger that
+  comes down beside them means to scroll as well. A drawer's list does the same,
+  and a swipe across a message can start beside its row too (`SwipeRow.row-x`).
+- The on-screen keyboard covers the end of the window. A dialog ends above it, and
+  so does a page with a foot under its fields, such as the composer's bar with
+  Send. Take `WindowChrome.keyboard-inset` for those, which is `end-inset` while
+  no keyboard shows. A scroll view needs only `end-inset`, since Slint takes the
+  keyboard off a scroll view's room by itself.
+- A phone held sideways leaves little more than a row, a line of text and a bar
+  above its keyboard. The rows above a text scroll there, and the text and the bar
+  stay in view, as in the composer. A field without any room to show loses the
+  cursor.
+- A tap into a field shows the keyboard again after it was put away. A `TextInput`
+  does so by itself. Where the app draws the text and lays a `TouchArea` over the
+  input, as for a message's text, Rust calls
+  `input_method::show_keyboard_again` when the finger lifts.
 
 ## Looks
 
@@ -303,9 +435,10 @@ own. It holds what differs from one look to the next:
 | A file for each face | The faces below | `ui/look.slint` |
 | A file for each part | The parts below | `ui/look-parts.slint` |
 | `icons.slint` | `Icons`, the icons by role | `ui/look.slint` |
-| `host.slint` | What the Rust code sets in this look while the app runs. The Apple-style look gives it its icons, and the Windows-style look the material of its window's ground | `ui/look-host.slint`, which `ui/app.slint` exports |
+| `scroll-view.slint` | `ScrollView` and `ListView` | `ui/scroll-view.slint` |
+| `host.slint` | What the Rust code sets in this look while the app runs: the colors its system chose, how the scroll bars show, the material of the window's ground or its sidebar, and the Apple-style look's icons | `ui/look-host.slint`, which `ui/app.slint` exports |
 
-Those six files of `ui/` hand the look on. Controls and views import from
+Those seven files of `ui/` hand the look on. Controls and views import from
 them, never from a look's folder.
 
 ### One look in a build
@@ -346,7 +479,9 @@ for the default look:
   the side this look takes, and the other look's text never reaches the build
   or its translations. Both sides have one type: a color beside
   `color.with-alpha()`, which is a brush, leaves a conversion in the default
-  look's code. Slint also settles which bindings are constant before it folds
+  look's code. A value joined to a condition comes first in it,
+  `ControlMetrics.contrast && root.selected`, or the whole condition stays in
+  the build. Slint also settles which bindings are constant before it folds
   a choice. So where the other look's side reads a property of the view, the
   choice stands in each binding that uses it and not in a property of its
   own, and a binding that others read stays as it was.
@@ -378,12 +513,22 @@ has and the look draws the rest.
 | `TextLink`, `Badge` | `TextLinkFace`, `BadgeFace` |
 | A sidebar row | `SidebarRowFace` |
 | Keyboard focus | `FocusRing` |
-| A menu, a select's list, the date and time pickers | `PopoverSurface` |
+| A scroll view's bar, in the looks that draw their own | `ScrollBarFace` |
+| A tooltip | `TooltipFace` |
+| A menu, a select's list, the date and time pickers, a small panel | `PopoverSurface` |
+| A menu's row, and the line between two groups | `MenuRowFace`, `MenuLine` |
+| The card of a dialog | `DialogSurface` |
+| A form's title | `FormTitle` |
+| What a question says | `QuestionWords`, or `QuestionHeading` for one that asks for more than an answer |
+| A menu, a select's list or a question that the system shows | `SystemMenu`, `SystemAlert` |
+| A notice over the window, such as Message sent | `NoticeSurface` |
 | A card of settings | `CardSurface` |
 | A row of the message list | `ListRowSurface` |
+| A row that shows where it is pressed | `PressSurface` |
 | A workspace's sidebar | `SidebarSurface` |
 | What a workspace stands on | `PageSurface` |
 | The bar at the window's top, with the tabs or without | `TabStripSurface` |
+| The bars at the top of a phone's list | `CompactBarSurface`, and `CompactBarStrip` behind the system's status bar |
 | The navigation at the bottom of a phone | `CompactNavSurface` for the bar and `CompactNavItemFace` for each destination |
 | Icons | `Icons` |
 
@@ -422,20 +567,39 @@ else that takes the same properties.
 | The switch at the end of a Settings row | `SettingsSwitch` | `Switch` |
 | The mail sidebar's main action | `SidebarAction` | `Button` |
 | The active tab of the tab strip | `ActiveTab` | `ActiveTabShape`, the strip's own shape in `ui/components/tab-shape.slint` |
+| The answers to a question | `QuestionAnswers` | `AnswerButton`s in a row, or a stack where they don't fit |
+| The buttons a form ends with | `FormAnswers`, or `ThreeAnswers` where there is a third way on | `Button`s in a row |
 
-A surface is a face that takes contents. Use `CardSurface` for a card and
-`PopoverSurface` for what floats over the window, in place of a `Rectangle`
-with an edge and corners of its own. A row of the message list stands on
-`ListRowSurface`, where a look that rules its lists draws the line between two
-rows.
+A surface is a face that takes contents. Use `CardSurface` for a card,
+`DialogSurface` for a dialog and `PopoverSurface` for what floats over the
+window, in place of a `Rectangle` with an edge and corners of its own. A row of
+the message list stands on `ListRowSurface`, where a look that rules its lists
+draws the line between two rows. A row that draws its own fill, in a list of
+files or contacts, is a `PressSurface`. It tells the look where the pointer went
+down, and the Material-style look has its ripple start there. On an iPhone the
+Apple-style look fills the row under a finger with a chosen row's gray.
+
+A notice stands on `NoticeSurface`, which also gives the colors of what is on it
+(`ink`, `action-ink`, `error-ink` and `hover`), since Material's stands on the
+inverse of the theme.
+
+A scroll view and a list come from `ui/scroll-view.slint`. In the default look
+they are Slint's own. A look whose system has scroll bars of its own hands on
+the ones of `ui/components/scroll-view.slint`, whose bars take their drawing and
+their ways from `ScrollBarFace`: how short the thumb gets, how long the bar
+stays, whether a press beside the thumb pages or jumps, whether it has arrow
+buttons and whether it shows as soon as the pointer moves. What the user set for
+scroll bars in the system comes in through `ScrollBars`, one of the globals the
+Rust code sets. Never take `ScrollView` or `ListView` from Slint's
+`std-widgets`, or that one place keeps Slint's bar in every look.
 
 Three surfaces carry the window's panes: a workspace's sidebar stands on
-`SidebarSurface`, the workspace on `PageSurface` and the bar at the window's
-top on `TabStripSurface`. Each is the base of a shared component's root, as in
+`SidebarSurface`, the workspace on `PageSurface` and the bar at the window's top
+on `TabStripSurface`. Each is the base of a shared component's root, as in
 `WorkspaceFrame inherits PageSurface`, which Slint builds as it built the
 `Rectangle` that was there. A look draws on them how its panes meet: the
 Windows-style look the edge and the corner of the layer its content is on, the
-Apple-style look the panel its sidebar floats in.
+Apple-style look the sidebar that reaches from the window's top to its bottom.
 
 The navigation at the bottom of a phone is built the same way.
 `CompactNavSurface` is the base of the bar's root and places the destinations,
@@ -449,7 +613,20 @@ to the window's edge and the button stays in the corner, at the bar's end. The
 window tells the surface what such a bar has to know of the open view: whether
 its floating button stands there (`action-beside`), and whether it keeps
 something of its own above the bar, so that nothing scrolls under it
-(`grounded`). `ControlMetrics.floating-button-size` is that button's size.
+(`grounded`). `ControlMetrics.floating-button-size` is that button's size. The
+bar is as much taller as the system's own bar under it, and its ground goes on
+there. One that floats goes down into that room by
+`RailMetrics.compact-bar-sinks`.
+
+The bars at the top of a phone's list slide away and come back as the list
+scrolls (`ui/components/hide-on-scroll.slint`). They stand on
+`CompactBarSurface`, which hears whether the list has gone up under them
+(`over-content`), as the search field on them does. `CompactBarStrip` is the
+strip above them, behind the system's status bar, and has the color of whichever
+page shows. In the Material-style look all three turn a tone deeper then, as an
+app bar does. The other looks keep them as they are, and the Apple-style look has
+a tablet's sidebar go up through the strip. `ControlMetrics.header-line` says
+whether a phone page's title has a line under it.
 
 A slot is where a look may add to a view. The view puts the slot around what
 it already shows there, and hands it what the look might show and do: a
@@ -476,13 +653,17 @@ differ.
 | | From `ui/look-parts.slint` | Goes around | The Apple-style look draws |
 | --- | --- | --- | --- |
 | The head of a list | `ListHeadSlot` | The message list's toolbar | The list's name and what its filter leaves out, with the sidebar's button and the new email's as round buttons beside them |
-| The destinations | `SwitcherSlot` | The workspaces, in `ui/app.slint` | The rail's destinations as one capsule in the head of the sidebar's panel, and as a column of round buttons at the window's edge while no sidebar shows |
+| The destinations | `SwitcherSlot` | The workspaces, in `ui/app.slint` | The rail's destinations as one capsule in the sidebar's head, and as a column of round buttons at the window's edge while no sidebar shows |
 | The tabs' track | `TabsSlot` | The tabs of the tab strip | The gray capsule a Mac's tabs stand in, behind them. The active tab is a pill inside it, which `ActiveTab` draws |
 | The new-tab button's ground | `NewTabSlot` | The icon of the tab strip's new-tab button | The round button of glass the icon stands on, with the wash that follows the pointer |
 
 The Windows-style look draws something in the second one too: the layer the
 workspaces are on, under them, and the layer's edge, which lies in the rail's
 last pixels.
+
+A dialog of the open workspace dims the window around it, and the view tells
+`SwitcherSlot` so (`dimmed`). What a look draws there over the workspaces dims
+with them then and takes no presses, as the capsule in the Mac's sidebar does.
 
 A button in a slot is one of the app's own. A look's file sets nothing for the
 accessibility tree, so the view hands the slot each button's name and state,
@@ -543,11 +724,52 @@ know shows nothing, so CI's macOS job asks the system for every name in the
 table with `scripts/check-system-symbols.swift`.
 
 `scripts/check-looks.py` fails the build when a file names an icon's file or
-imports from a look instead of from the six files that hand it on, when a
-face handles input, when another look lacks a file, a face, a value, an input
-or an icon that the default one has, and when a `slint!` test draws the app's
-UI without naming the look. Its `--fix` writes each look's list of icons and
-turns each icon named by file into its role.
+imports from a look instead of from the seven files that hand it on, when one
+takes a scroll view from Slint's own widgets, when a text takes the red of a
+fill, when a face handles input, when another look lacks a file, a face, a
+value, an input or an icon that the default one has, and when a `slint!` test
+draws the app's UI without naming the look. Its `--fix` writes each look's list
+of icons and turns each icon named by file into its role.
+
+### Menus and questions the system shows
+
+On a Mac the Apple-style look leaves a menu, a select's list and a question to
+AppKit, and on an iPhone and an iPad to UIKit. `PopupMenu`, `Select` and the
+composer's From and Signature fields are built on `SystemMenu`, and
+`ConfirmationDialog` on `SystemAlert`. In the other looks these two are empty,
+and Slint leaves them out of the build. In this one
+they hand what a menu or a question holds to the Rust code (`SystemMenus`,
+`SystemAlerts`) and give its answer to the view as the app's own menu and
+buttons would, so a view never knows which of the two showed. What `show` gives
+back belongs to the part that asked, and the menu or the question closes with
+it, so one can't stay open for a view that is gone.
+
+`src/look/apple/menus.rs` makes the system's menu of what the app's own would
+show. Titles get the capital letters Apple's menus have in the app's language,
+and the names from a `model-titles` list or beside a `dot` stay as they are. On a
+Mac it is an `NSMenu`, where the app's menu would open or, for a select, over its
+field. A select, a menu's button and every button with `opens-menu: true` open on
+the press there (`ControlMetrics.menus-on-press`), so one press can open a menu,
+move to an entry and choose it. They leave the cursor in the text it is in, since
+an iPhone's keyboard goes away with it. On iOS it is the `UIMenu` of a clear
+button in that place, which the app presses. iOS lets it do so since 17.4, and
+before that the look draws its menus.
+
+`src/look/apple/alerts.rs` asks a question with an `NSAlert`, a sheet of the
+window, or with a `UIAlertController`. A question that has a step before its
+answers (`action-label`) is drawn by the look on both. Quitting takes a sheet
+away before AppKit asks the app whether it can end, so a question that nobody
+has answered comes back if the app stays open. Both systems dim the window
+themselves while they ask. `SystemQuestion.open` says so, and the app's own
+backdrop stays away then but for the one around a form that is open under the
+question (`DialogArea.form`).
+
+In the looks of Windows, macOS and iOS a right click's menu leaves out what
+can't be chosen now and doesn't dim it (`MenuMetrics.context-leaves-out`), as
+[Apple](https://developer.apple.com/design/human-interface-guidelines/context-menus)
+and [Microsoft](https://learn.microsoft.com/windows/win32/uxguide/cmd-menus)
+ask. The commands for text stay, and on Windows Rename and Delete. An entry
+without an `id` or a `submenu` only says something and stays too.
 
 ### Choosing a look
 
@@ -570,38 +792,62 @@ Settings leaves those three out.
 
 The Windows-style look, `ui/looks/windows`, is built in with the Cargo feature
 `look-windows`. Its measures, colors and states are WinUI's, each named in a
-comment by the WinUI resource it is. Its accent is the one chosen in the
-system, which Slint gives as `Palette.accent-background`, its corners are
-WinUI's and its sidebar icons are of one color, so its
+comment by the WinUI resource it is. Its accent is the one chosen in Windows, in
+the shades Windows gives its own apps, a darker one on the light theme and a
+lighter one on the dark (`WindowsAccent`). Slint knows one of them, so
+`src/look/windows/settings.rs` reads them all and follows them while the app
+runs. Its corners are WinUI's and its sidebar icons are of one color, so its
 `SettingsMetrics.offers-palette` is false and Settings leaves the palette, the
-corners and the icon style out here too, and keeps the choice of light or
-dark. Its font is Windows' own, which the app can't carry with it: `font.slint`
-names Segoe UI Variable, and a system without it shows its own interface font.
+corners and the icon style out here too, and keeps the choice of light or dark.
+Its font is Windows' own, which the app can't carry with it: `font.slint` names
+Segoe UI Variable, and a system without it shows its own interface font. The
+size of all text follows Text size in Windows' Settings, in every look and while
+the app is open (`src/text_size.rs`).
 
 The window's own ground, under the rail and the tab strip, is the material
 Windows draws behind a window that stays open: Mica, and Mica Alt under a tab
 strip, the base Microsoft gives an app with tabs in its title bar. The look's
 `WindowMaterial`, which its `host.slint` hands the Rust code, names the one.
 `src/look/windows.rs` asks Windows for it as the main window is created
-(`src/platform/system_material.rs`) and says while the window shows it, and
-the ground is clear then (`RailMetrics.ground`). Windows draws the material
-where a window's pixels are clear, with the desktop's picture in it while the
-window is the active one. It shows a plain color in its place in the other
-windows, on a device that saves energy and where the user turned transparency
-off, so the app has no setting for any of that. Windows draws the material
-light or dark by the window's dark mode, which is the system's, so a window
-with the material gets the app's own, which `WindowMaterial` names too.
+(`src/platform/system_material.rs`) and says while the window shows it, and the
+ground is clear then (`RailMetrics.ground`). Windows draws the material where a
+window's pixels are clear, with the desktop's picture in it while the window is
+the active one. It shows a plain color in its place in the other windows, on a
+device that saves energy and where the user turned transparency off, so the app
+has no setting for any of that. Windows draws the material and a window's title
+bar light or dark by the window's dark mode, which is the system's, so every
+window gets the app's own, in the default look too (`follow_theme` in
+`src/window_chrome/windows.rs`).
 
-The material takes Windows 11 from its 2022 update on, outside a contrast
-theme, in which Windows draws one dark color in its place whatever the app's
-theme is. It also takes a window that presents its frames with their alpha,
-which a patch gives the software renderer for a window whose ground is clear
-as the window is made (`patches/slint-winit`). So the ground is clear before
-the main window is made wherever Windows will draw the material, and the
-window says afterwards whether it shows it. Where it doesn't, on another
-system too, the ground is the material's own color, Windows is asked for
-nothing behind the window, and the window is presented as in any other build.
-The composer's and a conversation's windows keep that color.
+The material takes Windows 11 from its 2022 update on, outside a contrast theme,
+in which Windows draws one dark color in its place whatever the app's theme is.
+It also takes a window that presents its frames with their alpha, which a patch
+gives the software renderer for a window whose ground is clear as the window is
+made (`patches/slint-winit`). So the ground is clear before the main window is
+made wherever Windows will draw the material, and the window says afterwards
+whether it shows it. Where it doesn't, on another system too, the ground is the
+material's own color, Windows is asked for nothing behind the window, and the
+window is presented as in any other build. The composer's and a conversation's
+windows keep that color. Their title bar is Windows' own, which shows Mica by
+itself.
+
+In a contrast theme the look draws with the eight colors Windows gives for it
+and no others (`WindowsContrast`), each where WinUI has it: `WindowText` on
+`Window`, `ButtonText` on `ButtonFace`, `HighlightText` on `Highlight` for what
+is chosen or lit, `GrayText` for what is off, and `Hotlight` for links alone.
+`AppTheme` and `Win` hand them to the faces. A view that draws a state of its
+own takes `ControlMetrics.contrast-fill`, `contrast-ink` and
+`contrast-disabled`, by a choice that starts with `ControlMetrics.contrast`. A
+row under the pointer in a sidebar or a list keeps its colors and gets an
+outline. A dialog's outline is 2 px wide there (`dialog-line-width`), and the
+window behind it shows through its own color at a fifth, as WinUI has both. A
+message, a label and a calendar keep the colors that are theirs.
+
+Its scroll bars are WinUI's (`ScrollBarFace`). They show as a thin line while
+the pointer moves over the window, widen to a bar with arrow buttons once it
+rests on them, and go two seconds after it stopped, unless the user has Windows
+always show them. The mark beside the chosen folder slides from the last one to
+the next (`SidebarMetrics.mark-slides`, `selection-pill.slint`).
 
 The content stands on a layer over the ground, as in a WinUI navigation view.
 The layer is the window's: `SwitcherSlot` draws it under the workspaces, so
@@ -634,66 +880,99 @@ would darken it. A card of Settings is on the content layer too, which
 `CardSurface` sees to for the cards it draws. What stands in a card on the
 raised color takes a control's fill there. A document, a message's paper or a
 file's preview, and whatever opens over the window, a dialog or a menu, keep
-their colors, as does any ground that makes no such choice. An edge fade is to
-a color, so the fade of a pane that lets the ground show has no height there.
-The active tab has the commanding layer's fill and opens into it, so the line
-along the layer's top stops at the tab. The tab draws the line on each side of
-it (`ActiveTab`), and the strip's surface draws it while the strip has no
-tabs, which the bar tells it (`tabbed`). What covers a workspace with a color
-of its own, as the files' transfers do, has the tab in that color while it
-shows. The other looks have no such layers: `layered` is false in them, and
-each choice folds to what the view had.
+their colors, as does any ground that makes no such choice. The active tab has
+the commanding layer's fill and opens into it, so the line along the layer's
+top stops at the tab. The tab draws the line on each side of it (`ActiveTab`),
+and the strip's surface draws it while the strip has no tabs, which the bar
+tells it (`tabbed`). What covers a workspace with a color of its own, as the
+files' transfers do, has the tab in that color while it shows. The other looks
+have no such layers: `layered` is false in them, and each choice folds to what
+the view had.
 
-The Material-style look, `ui/looks/material`, is built in with the Cargo
-feature `look-material`. Its measures, colors and states are Material 3's,
-each named in a comment by the token it is. Its colors are Material 3's
-baseline scheme, light and dark, and don't follow the system's accent: on
-Android, Slint gives the accent of the app's own theme, not the colors Android
-takes from the wallpaper. Its shapes and its icons of one color are Material's
-too, so Settings leaves the palette, the corners and the icon style out here
-as well. Its font is the app's own. A destination in its rail shows its name
-under the icon and the floating button its name beside it, each from the
-`label` an `IconButton` hands its face. An icon that only decorates is the
-plain symbol, and the filled one marks what is chosen or switched on
-(`ui/icons/material/README.md`).
+Where a list goes on past its pane's edge, the default look fades it to the
+pane's color (`ScrollFade`). `ControlMetrics.list-fades` is false in the other
+looks, since Windows, Android and a Mac end a list at the edge as it is. The
+Apple-style look keeps the fade where controls float over the list, as the
+navigation of a phone does (`ScrollFade.under-controls`), and draws a line under
+a head with a title once rows are scrolled under it
+(`ControlMetrics.list-head-line`).
+
+The Material-style look, `ui/looks/material`, is built in with the Cargo feature
+`look-material`. Its measures, colors and states are Material 3's, each named in
+a comment by the token it is. On Android 12 and later its colors are the light
+and the dark scheme Android makes from the user's wallpaper, which the Java host
+reads and `src/look/material.rs` hands the look (`MaterialSchemes`), and
+elsewhere Material 3's baseline schemes. Slint can't give them, since it takes
+the accent of the app's own theme. What can be pressed has Material's ripple,
+which starts where the finger went down (`ripple.slint`). Its shapes and its
+icons of one color are Material's too, so Settings leaves the palette, the
+corners and the icon style out here as well. Its font is the app's own. A
+destination in its rail shows its name under the icon and the floating button
+its name beside it, each from the `label` an `IconButton` hands its face. An
+icon that only decorates is the plain symbol, and the filled one marks what is
+chosen or switched on (`ui/icons/material/README.md`).
 
 The Apple-style look, `ui/looks/apple`, is built in with the Cargo feature
-`look-apple`. Its measures are a Mac's and its colors the system colors Apple
-publishes, light and dark. Its accent is the one chosen in the system: the
-look turns its blue by as much as that accent is from the system's blue, so
-the tint keeps the lightness the controls were drawn for. Its corners and its
-icons of one color are its own, so Settings leaves the palette, the corners
-and the icon style out here as well. `font.slint` names no font, and the app
-is set in the system's own. On a phone its text follows the system's size as
-in every look. The chosen row of Settings, and of the message list where a
-pointer is used, is filled with the accent under white text
-(`accent-selection` in `SettingsMetrics` and `MailListMetrics`, and
-`on-accent` on `SidebarRowFace`), and so is the row under the pointer in a
-menu (`ControlMetrics.accent-menu-highlight`). The mail sidebar's chosen row
-stays gray, as a Mac's source list is. A hairline parts the rows of the
-message list, chips are capsules without an edge, the cards of Settings are
-boxes on a white page (`SettingsMetrics.boxed-cards`), and the active tab is
-a box that stands in the bar.
+`look-apple`. It follows macOS 27, and its measures were taken from the system's
+own controls there. Its colors are AppKit's: on a Mac the app reads them for the
+light and the dark appearance, with the accent and the contrast chosen in System
+Settings, and follows them while it runs (`SystemColors`,
+`src/look/apple/settings.rs`). On an iPhone and an iPad they are UIKit's, read
+the same way with the contrast (`src/look/apple/uikit_colors.rs`), and
+elsewhere macOS 27's own with its blue. What is written on the accent is white,
+and black on the light blue that Increase Contrast gives a dark iPhone
+(`Apple.on-accent`), as on UIKit's prominent glass button. Its corners and
+its icons of one color are its own, so Settings leaves the palette, the corners
+and the icon style out here as well. `font.slint` names no
+font, and the app is set in the system's own. On a phone its text follows the
+system's size as in every look. The chosen row of Settings, and of the message
+list where a pointer is used, is filled with the accent under white text
+(`accent-selection` in `SettingsMetrics` and `MailListMetrics`, and `on-accent`
+on `SidebarRowFace`), and so is the row under the pointer in a menu
+(`MenuMetrics.accent-highlight`). The mail sidebar's chosen row stays
+gray, as a Mac's source list is. In a window that isn't in front all of that is
+gray, and so are the switches and the main button, as AppKit has them
+(`SystemColors.in-front`). A control 28 px tall or more is a capsule and an
+icon's button round, as both systems have them, and a smaller one has small
+corners (`Apple.grown`). A hairline parts the rows of the message list, chips
+are capsules without an edge, the cards of Settings are boxes on a white page
+(`SettingsMetrics.boxed-cards`), the active tab is a capsule in a gray track
+(`TabsSlot`, `ActiveTab`), and a menu's entries have no icons, as on macOS 27
+(`MenuMetrics.icons`). Its scroll bars are a Mac's and follow Show
+scroll bars and Click in the scroll bar to in System Settings.
 
-Where a pointer is used, a workspace's sidebar is a panel that floats on the
-window (`SidebarMetrics.floating`, which `SidebarSurface` draws), and the
-destinations are a capsule in the panel's head in place of the rail
-(`RailMetrics.in-switcher`, `SwitcherSlot`). With tabs off the window has no
-bar across its top (`TabStripMetrics.bar-for-controls`): the window's buttons
-stand in the panel's head, in a row of the look's height
-(`TabStripMetrics.controls-row`, which `WindowChrome.band-height` hands the
-Rust code that places a Mac's buttons), and the capsule comes after them. Under
-them the profile switcher is a pop-up button with a quiet fill, and in the bar
-with the tabs a capsule of glass as tall as the tabs' track (`MenuButtonFace`,
-`TabStripMetrics.profile-height`). While no sidebar shows, the column of
-destinations starts under that row.
-With tabs on, the bar that holds them is the window's. The message list has its
-name over it, with the sidebar's button and the new email's beside it
-(`MailListMetrics.titled-head`, `ListHeadSlot`), so the sidebar's own button
-for a new email folds away (`SidebarAction`). The buttons over a message stand
-in capsules of glass on the message's own ground
-(`ReaderMetrics.plain-canvas`). The glass is drawn by the look, in
-`glass.slint`: a fill, a hairline, a rim and a shadow. It isn't the system's
+Where a pointer is used, a workspace's sidebar takes the window's edge from its
+top to its bottom (`SidebarSurface`), and the destinations are a capsule in its
+head in place of the rail (`RailMetrics.in-switcher`, `SwitcherSlot`). On a Mac
+the sidebar's ground is the system's. The app puts an empty sidebar of AppKit's
+own, a split view item's, under what it draws
+(`src/platform/system_sidebar.rs`), and the look leaves the window clear there
+while it shows (`SidebarMaterial`). macOS then draws its material, with the
+desktop in it, in the shape a sidebar has on that system: the window's edge on
+macOS 27 and a panel that floats on macOS 26 (`SidebarMaterial.margin`). It
+turns plain by itself in a window that isn't in front and where the user asked
+for less transparency. In a window's first frame, and on another system, the
+look paints the sidebar's color. Everything beside the sidebar is opaque, since
+Apple keeps the material for the sidebar and the controls and
+[out of the content](https://developer.apple.com/design/human-interface-guidelines/materials).
+
+With tabs off the window has no bar across its top
+(`TabStripMetrics.bar-for-controls`): the window's buttons stand in the
+sidebar's head, and the capsule comes after them. Under them the profile
+switcher is a pop-up button with a quiet fill. With tabs on, the strip starts
+beside the sidebar (`TabStripMetrics.beside-sidebar`), whose head then holds the
+window's buttons and the profile switcher, a capsule of glass as tall as the
+tabs' track (`MenuButtonFace`, `TabStripMetrics.profile-height`). While no
+sidebar shows, the column of destinations starts under that row. In every look
+AppKit places a Mac's window buttons itself: the window has an empty toolbar,
+which puts them in the middle of a row 52 px tall (`WindowChrome.band-height`,
+`src/window_chrome/macos.rs`). The message list has its name over it, with the
+sidebar's button and the new email's beside it (`MailListMetrics.titled-head`,
+`ListHeadSlot`), so the sidebar's own button for a new email folds away
+(`SidebarAction`). The buttons over a pane stand in capsules of glass on the
+pane's own ground (`ToolbarMetrics.capsules`, `ReaderMetrics.plain-canvas`), and
+a list's search field is a capsule beside them. The glass is drawn by the look,
+in `glass.slint`: a fill, a hairline, a rim and a shadow. It isn't the system's
 material, and nothing behind it is blurred or bent.
 
 On a phone the destinations are a capsule of that glass, which floats over the
@@ -705,7 +984,17 @@ as tall as the capsule (`IconButtonFace`). The capsule stops short of it, and
 takes the window's width where a view has no such button. A list runs on under
 both. The files view keeps the line about its list above the capsule and its
 button over that line, so the capsule stands on the content's color there. A
-phone's layout keeps its toolbars and the raised ground under a message.
+phone's layout keeps its toolbars and the raised ground under a message. A
+Mac's controls are 24 px tall, too low for a finger, so on an iPhone they are as
+tall as in the default look. Its switch, and the questions and menus it draws
+itself, have UIKit's measures there, taken from iOS 27 (`SwitchFace`,
+`DialogMetrics`, `MenuMetrics`): a green switch with a wide knob, gray answers
+48 px tall with a red label where one destroys, and a gray capsule on the row
+under the finger. The row of a contact or a file that was opened isn't marked any
+more once the list comes back (`MailListMetrics.opened-row-stays`), as
+[UIKit's lists](https://developer.apple.com/documentation/uikit/uitableviewcontroller/clearsselectiononviewwillappear)
+have it and as the list of messages does in every look. The Material-style look
+does the same on Android.
 
 ### The system's look in the downloads
 
@@ -734,12 +1023,14 @@ couldn't start. A choice takes effect at the next start. For one start,
 look, which the tests use.
 
 The program keeps what the system reads from a program, such as the icons and
-the manifest on Windows. The processes the app starts itself as, the PDF
-worker and the agents' bridge, run from the program and never load the
-library. On a Mac the library is signed with the rest of the app, and the
-hardened runtime loads it as it loads PDFium (`scripts/package-macos.sh`).
-`scripts/test-macos-look.py` starts the signed app in each look and checks
-which code ran.
+the manifest on Windows. The processes the app starts itself as, the PDF worker
+and the agents' bridge, run from the program and never load the library. On a
+Mac the library is signed with the rest of the app, and the hardened runtime
+loads it as it loads PDFium (`scripts/package-macos.sh`).
+`scripts/test-macos-look.py` starts the signed app in each look and checks which
+code ran. macOS draws a window's own parts in the style of the SDK the program
+was linked with, not the library's, so both are built with the macOS 26 SDK or a
+later one, and the script fails on a program built with an older one.
 
 An iOS app carries code beside its program only as a framework, so there the
 library is `FlectarMailLook.framework`. `scripts/build-ios-look.sh` builds it
@@ -935,17 +1226,23 @@ it so. Each came from comparing the generated code, which
   stands for and takes that one's children.
 - Whether a size is best told as a property or as a function differs by
   control. Compare the generated code after adding one.
+- Slint copies a component into the one that uses it when that one gives it
+  children, a `clip`, an animation, or a `spacing`, `padding` or `alignment` the
+  component's own layout doesn't set. A part that many views use keeps what is
+  large in a component of its own that is given none of these, as
+  `StackedAnswers` does with its `gap` and `FormAnswers` with `FormButtons`.
 
 ## Don't
 
 - Don't use the `ComboBox`, `TextEdit`, `CheckBox`, `DatePickerPopup` or
   `TimePickerPopup` of Slint's `std-widgets` for a control people see. They
   draw themselves in Slint's style, not the app's, and the pickers are partly
-  in English and start the week on Sunday. Use the date and time fields.
-  Layouts such as `VerticalBox`, and `ScrollView` and `ListView`, are fine.
+  in English and start the week on Sunday. Use the date and time fields, and
+  take `ScrollView` and `ListView` from `ui/scroll-view.slint`. Layouts such as
+  `VerticalBox` are fine.
 - Don't use Slint's `ContextMenuArea` or `Menu`. Windows and macOS draw
   them natively, so they don't look like the app, and they don't scroll. The
-  system tray's menu is the one the system draws.
+  system tray's menu and a Mac's menu bar are the ones the system draws.
 - Don't give a view its own colors, corners or control heights. Add a value to
   `ui/design-system.slint` when a control needs one.
 - Don't put a shadow, an opacity, `visible` or an animated color on the root
