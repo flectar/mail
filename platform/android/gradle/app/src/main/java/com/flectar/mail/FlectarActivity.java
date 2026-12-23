@@ -7,6 +7,7 @@ import android.content.IntentSender;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
 import android.content.pm.Signature;
+import android.graphics.Insets;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
@@ -16,6 +17,7 @@ import android.util.Base64;
 import android.util.Log;
 import android.view.Choreographer;
 import android.view.View;
+import android.view.WindowInsets;
 import android.widget.Magnifier;
 
 import com.google.android.gms.auth.api.identity.AuthorizationRequest;
@@ -175,6 +177,26 @@ public final class FlectarActivity extends NativeActivity {
     public boolean animationsRemoved() {
         return Settings.Global.getFloat(getContentResolver(),
                 Settings.Global.ANIMATOR_DURATION_SCALE, 1f) == 0f;
+    }
+
+    /**
+     * Called from Rust as a finger moves a message's row aside. A swipe from
+     * the window's left or right side is Android's own Back, unless Android
+     * has buttons for it.
+     *
+     * @param x where the finger went down, in pixels from the window's left
+     */
+    @SuppressWarnings("deprecation")
+    public boolean takesSwipeFrom(float x) {
+        View window = getWindow().getDecorView();
+        WindowInsets insets = window.getRootWindowInsets();
+        if (Build.VERSION.SDK_INT < 29 || insets == null) {
+            return false;
+        }
+        Insets sides = Build.VERSION.SDK_INT < 30
+                ? insets.getSystemGestureInsets()
+                : insets.getInsets(WindowInsets.Type.systemGestures());
+        return x < sides.left || x >= window.getWidth() - sides.right;
     }
 
     private Magnifier selectionMagnifier;

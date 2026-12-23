@@ -276,8 +276,29 @@ pub(crate) fn watch_reduce_motion() {}
 /// Slint gives the icons in the system's bars a color that shows on the window.
 pub(crate) fn appearance_changed(_app: &crate::AppWindow) {}
 
-/// Android has a Back of its own, which takes the swipes from its edges.
-pub(crate) fn watch_edge_swipes(_app: &crate::AppWindow) {}
+type SystemSwipes = Box<dyn Fn(f32) -> bool + Send + Sync>;
+
+static SYSTEM_SWIPES: OnceLock<SystemSwipes> = OnceLock::new();
+
+/// Supply the bridge to FlectarActivity.takesSwipeFrom, once.
+pub fn configure_system_swipes(takes: impl Fn(f32) -> bool + Send + Sync + 'static) {
+    let _ = SYSTEM_SWIPES.set(Box::new(takes));
+}
+
+/// Android has a Back of its own, which takes the swipes from its edges. The
+/// app can have seen all of a quick one by then, so the rows ask whose it is.
+pub(crate) fn watch_edge_swipes(app: &crate::AppWindow) {
+    use slint::ComponentHandle as _;
+
+    let window = app.as_weak();
+    app.global::<crate::SwipeSettings>()
+        .on_starts_system_gesture(move |x| {
+            let (Some(takes), Some(app)) = (SYSTEM_SWIPES.get(), window.upgrade()) else {
+                return false;
+            };
+            takes(x * app.window().scale_factor())
+        });
+}
 
 /// The schemes Android makes from the wallpaper, a light one and a dark one.
 #[cfg(wallpaper_colors)]

@@ -1,6 +1,7 @@
 import { AppTheme, LayoutMetrics, MailIconPalette, MailListMetrics, MotionSettings, ThemeUtilities } from "../design-system.slint";
 import { TypeScale } from "../typography.slint";
 import { Icons } from "../look.slint";
+import { SwipeSettings } from "../swipe-settings.slint";
 
 // A message's row on a phone, which a finger moves aside to act on the
 // message. What the row uncovers says what letting go does: it is gray until
@@ -57,7 +58,10 @@ export component SwipeRow inherits SwipeGestureHandler {
             return;
         }
         let finger = self.current-position.x - self.pressed-position.x;
-        root.travel = finger < 0px && root.left-action != "" ? min(0px, finger + 8px)
+        // The system takes the finger away for a swipe of its own. It can be
+        // late for a quick one, which has then ended here like any other.
+        root.travel = SwipeSettings.starts-system-gesture(self.absolute-position.x + self.pressed-position.x) ? 0px
+            : finger < 0px && root.left-action != "" ? min(0px, finger + 8px)
             : finger > 0px && root.right-action != "" ? max(0px, finger - 8px)
             : 0px;
         if root.travel != 0px {

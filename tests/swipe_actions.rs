@@ -330,6 +330,27 @@ fn a_row_moved_back_or_taken_by_the_system_does_nothing() {
     assert_eq!(log.take(), [""; 0], "nor is it a tap");
 }
 
+/// Android's own Back starts at the window's sides, and can take the finger
+/// too late for a quick swipe.
+#[test]
+fn a_swipe_that_is_the_systems_own_does_nothing() {
+    let (screen, ui, log) = row();
+    ui.global::<SwipeSettings>()
+        .on_starts_system_gesture(|x| !(30.0..360.0).contains(&x));
+    screen.finger(&[(300.0, 40.0), (200.0, 40.0)]);
+    assert_eq!(log.take(), ["archive"], "one that starts further in acts");
+
+    screen.touch((1.0, 40.0), TouchPhase::Started);
+    screen.touch((200.0, 40.0), TouchPhase::Moved);
+    assert_eq!(ui.get_offset(), 0.0, "the row stays where it is");
+    screen.touch((200.0, 40.0), TouchPhase::Ended);
+    assert_eq!(log.take(), [""; 0]);
+    screen.finger(&[(389.0, 40.0), (200.0, 40.0)]);
+    assert_eq!(log.take(), [""; 0], "from the right side neither");
+    screen.finger(&[(1.0, 40.0), (3.0, 40.0)]);
+    assert_eq!(log.take(), ["tap"], "a tap there is still the app's");
+}
+
 /// Only the finger that moves the row can let it go.
 #[test]
 fn a_second_finger_returns_the_row() {
