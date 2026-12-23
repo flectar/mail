@@ -311,7 +311,7 @@ impl OneDriveClient {
         self.drive_id = drive["id"]
             .as_str()
             .filter(|id| !id.is_empty())
-            .map(one_case)
+            .map(drive_id)
             .ok_or_else(|| err("OneDrive did not return a drive identifier."))?;
         self.personal = drive["driveType"] == "personal";
         if let Some(name) = drive["name"]
@@ -416,7 +416,7 @@ impl OneDriveClient {
             let Some(id) = item["id"].as_str().map(one_case) else {
                 continue;
             };
-            if id == self.root_id || item["root"].is_object() {
+            if same_id(&id, &self.root_id) || item["root"].is_object() {
                 continue;
             }
             if item["deleted"].is_object() {
@@ -565,7 +565,7 @@ impl OneDriveClient {
             None => made.name == name,
         };
         let own = place.is_none_or(|id| split_id(id).0.is_none());
-        let right_size = !(self.personal && own) || made.size == Some(size);
+        let right_size = !(self.personal && own) || made.size.is_none_or(|made| made == size);
         if !(right_place && right_size) {
             return Err(err(format!(
                 "OneDrive didn't keep “{name}” as it was sent. Refresh and look for it before trying again."
@@ -607,6 +607,12 @@ impl OneDriveClient {
         self.json(self.http.get(url)).await
     }
 
+    /// `node` as it is now.
+    pub(super) async fn item(&self, node: &FileNode) -> Result<FileNode> {
+        let now = self.read(node).await?;
+        self.node(&now).ok_or_else(|| err(CHANGED))
+    }
+
     /// Whether `node` still has `tag`.
     async fn has_tag(&self, node: &FileNode, tag: &str) -> Result<bool> {
         let now = self.read(node).await?;
@@ -619,8 +625,7 @@ impl OneDriveClient {
         if let Some(tag) = tag(node) {
             return Ok(tag.to_owned());
         }
-        let now = self.read(node).await?;
-        let now = self.node(&now).ok_or_else(|| err(CHANGED))?;
+        let now = self.item(node).await?;
         if (&now.name, now.size, &now.modified) != (&node.name, node.size, &node.modified) {
             return Err(err(CHANGED));
         }
@@ -792,17 +797,38 @@ impl OneDriveClient {
         self.patch(node, new_name, Some(id)).await
     }
 
+    /// Sends a change of `node` that Graph refuses when it isn't as listed.
+    async fn change(
+        &self,
+        node: &FileNode,
+        request: impl Fn() -> reqwest::RequestBuilder,
+    ) -> Result<Answer> {
+        let seen = self.seen_tag(node).await?;
+        let first = self.call(unchanged(request(), Some(&seen))).await?;
+        if !matches!(first, Err((412, _))) || !node.is_directory() {
+            return Ok(first);
+        }
+        // Graph gives a new folder another tag by itself, with nothing changed.
+        // One that still has its name and place gets the change after all.
+        let now = self.item(node).await?;
+        match tag(&now) {
+            Some(tag) if (&now.name, &now.parent_id) == (&node.name, &node.parent_id) => {
+                self.call(unchanged(request(), Some(tag))).await
+            }
+            _ => Ok(first),
+        }
+    }
+
     async fn patch(&self, node: &FileNode, name: &str, parent: Option<&str>) -> Result<FileNode> {
         let url = self.item_url(&node.id, &[])?;
-        let tag = self.seen_tag(node).await?;
         let mut taken = None;
         for name in self.names(node, name) {
             let mut change = json!({ "name": name });
             if let Some(parent) = parent {
                 change["parentReference"] = json!({ "id": parent });
             }
-            let request = self.http.patch(url.clone()).json(&change);
-            match self.call(unchanged(request, Some(&tag))).await? {
+            let request = || self.http.patch(url.clone()).json(&change);
+            match self.change(node, request).await? {
                 Ok(item) => {
                     return self
                         .node(&item)
@@ -913,9 +939,8 @@ impl OneDriveClient {
 
     /// Delete an item (moves it to the OneDrive recycle bin).
     pub async fn delete(&self, node: &FileNode) -> Result<()> {
-        let request = self.http.delete(self.item_url(&node.id, &[])?);
-        let tag = self.seen_tag(node).await?;
-        match self.call(unchanged(request, Some(&tag))).await? {
+        let url = self.item_url(&node.id, &[])?;
+        match self.change(node, || self.http.delete(url.clone())).await? {
             Ok(_) => Ok(()),
             // In someone else's folder this can also mean that access ended.
             Err((404, _)) if node.is_foreign() => {
@@ -1038,7 +1063,7 @@ impl OneDriveClient {
     /// The id for the item `id` in `drive`, the account's own when there is none.
     fn qualified(&self, drive: Option<&str>, id: &str) -> String {
         let id = one_case(id);
-        match drive.map(one_case) {
+        match drive.map(drive_id) {
             Some(drive) if !drive.eq_ignore_ascii_case(&self.drive_id) => {
                 format!("drive:{drive}:{id}")
             }
@@ -1070,7 +1095,7 @@ impl OneDriveClient {
             name: item["name"].as_str()?.to_owned(),
             parent_id: parent["id"]
                 .as_str()
-                .filter(|parent| !parent.is_empty() && one_case(parent) != self.root_id)
+                .filter(|parent| !parent.is_empty() && !same_id(&one_case(parent), &self.root_id))
                 .map(|parent| self.qualified(drive, parent)),
             blob_id: if is_folder {
                 None
@@ -1132,6 +1157,27 @@ fn one_case(id: &str) -> String {
     } else {
         id.to_owned()
     }
+}
+
+/// A drive's id, with the zeros that Graph sometimes leaves out in front of a
+/// personal one, which has 16 digits.
+fn drive_id(id: &str) -> String {
+    let id = one_case(id);
+    if id.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        format!("{id:0>16}")
+    } else {
+        id
+    }
+}
+
+/// Whether two items' ids are the same but for zeros in front of the owner's
+/// number.
+fn same_id(one: &str, other: &str) -> bool {
+    let bare = |id: &str| match id.contains('!') {
+        true => id.trim_start_matches('0').to_owned(),
+        false => id.to_owned(),
+    };
+    bare(one) == bare(other)
 }
 
 /// What tells whether `node` is as it was listed: a file's content, or a

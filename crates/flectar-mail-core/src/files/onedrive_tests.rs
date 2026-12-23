@@ -679,7 +679,43 @@ async fn nothing_is_done_to_an_item_that_changed_in_the_meantime() {
     );
 }
 
-/// More than one piece of an upload.
+#[tokio::test]
+async fn a_folder_whose_tag_alone_is_new_can_be_changed() {
+    let drive = drive(|drive| {
+        for id in ["deleted", "renamed", "moved", "theirs", "gone"] {
+            drive.add(id, "root", id, None);
+        }
+    })
+    .await;
+    let client = client(&drive).await;
+    let nodes = client.list(None, "", None).await.unwrap().nodes;
+    let node = |name: &str| nodes.iter().find(|node| node.name == name).unwrap();
+    {
+        let mut drive = drive.lock().unwrap();
+        for item in drive.items.values_mut() {
+            item.version += 1;
+        }
+        // Somebody renamed one and moved another.
+        drive.items.get_mut("theirs").unwrap().name = "Taxes".into();
+        drive.items.get_mut("gone").unwrap().parent = "renamed".into();
+    }
+    client.delete(node("deleted")).await.unwrap();
+    client.rename(node("renamed"), "Reports").await.unwrap();
+    let moved = client.move_item(node("moved"), Some("renamed"), "moved");
+    moved.await.unwrap();
+    for name in ["theirs", "gone"] {
+        let error = client.delete(node(name)).await.unwrap_err().to_string();
+        assert!(error.contains("in the meantime"), "{error}");
+    }
+    let drive = drive.lock().unwrap();
+    assert!(!drive.items.contains_key("deleted"));
+    assert_eq!(drive.items["renamed"].name, "Reports");
+    assert_eq!(drive.items["moved"].parent, "renamed");
+    assert!(drive.items.contains_key("theirs") && drive.items.contains_key("gone"));
+    let changing = drive.requests.iter().filter(|r| r.method != "GET");
+    assert!(changing.into_iter().all(|r| r.header("if-match").is_some()));
+}
+
 #[tokio::test]
 async fn an_item_without_a_tag_is_read_before_it_is_changed() {
     let drive = drive(|drive| {
@@ -816,6 +852,7 @@ async fn what_is_gone_from_a_shared_folder_is_not_called_deleted() {
     assert!(error.contains("no longer shared"), "{error}");
 }
 
+/// More than one piece of an upload.
 fn large() -> Vec<u8> {
     (0..25 * 1024 * 1024_u32).map(|n| (n / 7) as u8).collect()
 }
@@ -1577,6 +1614,49 @@ async fn an_id_is_the_same_in_small_and_capital_letters() {
     );
 }
 
+#[tokio::test]
+async fn a_drive_id_without_its_leading_zero_is_the_same_drive() {
+    let item = json!({
+        "id": "24470056F5C3E43!s1", "name": "plan.txt", "eTag": "e1", "file": {}, "size": 1,
+        "parentReference": {"driveId": "24470056f5c3e43", "id": "24470056f5c3e43!sroot"},
+    });
+    let drive = drive(|drive| {
+        drive.script(
+            "GET /me/drive",
+            reply(
+                200,
+                json!({"id": "024470056F5C3E43", "driveType": "personal"}),
+            ),
+        );
+        drive.script(
+            "GET /me/drive/root",
+            reply(200, json!({"id": "024470056F5C3E43!sroot"})),
+        );
+        drive.script(
+            "GET /me/drive/root/children",
+            reply(200, json!({"value": [item.clone()]})),
+        );
+        drive.script("PATCH /me/drive/items/", reply(200, item.clone()));
+        let work = json!({"value": [{
+            "id": "01ABC", "name": "work.txt", "file": {},
+            "parentReference": {"driveId": "b!0aF", "id": "01DEF"},
+        }]});
+        drive.script("GET /me/drive/root/children", reply(200, work));
+    })
+    .await;
+    let client = client(&drive).await;
+    let node = listed(&client, None, "plan.txt").await;
+    assert_eq!(node.id, "24470056F5C3E43!s1");
+    assert_eq!(node.parent_id, None);
+    assert!(node.my_rights.may_share && !node.is_foreign());
+    client.move_item(&node, None, "plan.txt").await.unwrap();
+    changes(&drive, vec![gone("24470056f5c3e43!s1")], DELTA, "token=1");
+    let page = client.delta_page(None).await.unwrap().unwrap();
+    assert!(matches!(&page.changes[..], [super::onedrive::Change::Gone(id)] if *id == node.id));
+    let node = listed(&client, None, "work.txt").await;
+    assert_eq!(node.id, "drive:b!0aF:01ABC");
+}
+
 /// A OneDrive for work names only the item's tag among its changes, and a
 /// folder's list has the content's as well.
 #[tokio::test]
@@ -1613,9 +1693,39 @@ async fn a_file_kept_offline_opens_after_the_changes_were_read() {
     sync::account(&profile.core, profile.account).await.unwrap();
     assert_eq!(open().await.unwrap(), b"plan");
 
+    // The item got another tag, and what is in it is the same.
+    let now = |etag: &str, ctag: &str| {
+        let mut now = change.clone();
+        now["eTag"] = json!(etag);
+        now["cTag"] = json!(ctag);
+        reply(200, now)
+    };
+    let mut told = change.clone();
+    told["eTag"] = json!("e2");
+    drive
+        .lock()
+        .unwrap()
+        .script("GET /me/drive/items/a", now("e2", "c1"));
+    changes(&drive, vec![told.clone()], DELTA, "token=2");
+    sync::account(&profile.core, profile.account).await.unwrap();
+    assert_eq!(open().await.unwrap(), b"plan");
+    // Told once more, it isn't asked for again.
+    let asked = drive.lock().unwrap().requests.len();
+    changes(&drive, vec![told.clone()], DELTA, "token=3");
+    sync::account(&profile.core, profile.account).await.unwrap();
+    assert_eq!(open().await.unwrap(), b"plan");
+    let asked = drive.lock().unwrap().requests[asked..]
+        .iter()
+        .any(|request| request.path == "/me/drive/items/a");
+    assert!(!asked);
+
     // Another version is not the one that was kept.
-    change["eTag"] = json!("e2");
-    changes(&drive, vec![change], DELTA, "token=2");
+    told["eTag"] = json!("e3");
+    drive
+        .lock()
+        .unwrap()
+        .script("GET /me/drive/items/a", now("e3", "c2"));
+    changes(&drive, vec![told], DELTA, "token=4");
     sync::account(&profile.core, profile.account).await.unwrap();
     assert!(open().await.is_err());
 }
@@ -1715,7 +1825,7 @@ async fn an_action_goes_to_the_chosen_file_or_to_none() {
             drive.add(id, "root", name, Some(b"x"));
         }
         let next = format!("{}me/drive/root/children?$skiptoken=2", drive.base);
-        let row = |id: &str| json!({"id": id, "name": format!("{id}.txt"), "file": {}, "size": 1});
+        let row = |id: &str| json!({"id": id, "eTag": "e1", "name": format!("{id}.txt"), "file": {}, "size": 1});
         drive.script(
             "GET /me/drive/root/children",
             reply(
