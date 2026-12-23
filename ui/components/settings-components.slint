@@ -332,6 +332,7 @@ export component SettingsSelectRow inherits Rectangle {
         }
         SettingsSelect {
             width: 210px;
+            accessible-label: root.title;
             choices: root.choices;
             selected-index <=> root.selected-index;
             selection-changed(index, value) => { root.selected(index, value); }
@@ -359,6 +360,7 @@ export component SettingsSelectRow inherits Rectangle {
         }
         SettingsSelect {
             horizontal-stretch: 1;
+            accessible-label: root.title;
             choices: root.choices;
             selected-index <=> root.selected-index;
             selection-changed(index, value) => { root.selected(index, value); }

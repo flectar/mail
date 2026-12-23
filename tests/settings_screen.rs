@@ -947,6 +947,34 @@ fn settings_reopens_on_the_general_tab_last_seen() {
     app.hide().unwrap();
 }
 
+/// Slint tells a screen reader whether something is on only where it is also
+/// said to be checkable.
+#[test]
+fn switches_and_choices_tell_their_state() {
+    let (app, window) = window(1320, 800);
+    let draw = show(&window, &app);
+    app.set_settings_tab("General".into());
+    app.invoke_open_settings();
+    draw();
+    let inner = WindowInner::from_pub(app.window());
+    let mut roles = Vec::new();
+    ItemRc::new_root(inner.component()).visit_descendants(|item| {
+        let role = item.accessible_role();
+        if matches!(
+            role,
+            AccessibleRole::Switch | AccessibleRole::Checkbox | AccessibleRole::RadioButton
+        ) {
+            let checkable = item.accessible_string_property(AccessibleStringProperty::Checkable);
+            assert_eq!(checkable.as_deref(), Some("true"), "{}", label(item));
+            roles.push(role);
+        }
+        ControlFlow::<()>::Continue(())
+    });
+    assert!(roles.contains(&AccessibleRole::Switch));
+    assert!(roles.contains(&AccessibleRole::RadioButton));
+    app.hide().unwrap();
+}
+
 /// A search on the General page lists the cards it found on all the tabs,
 /// without the tabs. One that found only the page lists all of it.
 #[test]

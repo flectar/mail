@@ -81,6 +81,7 @@ export component TextEdit inherits Rectangle {
                 enabled: root.enabled;
                 read-only: root.read-only;
                 page-height: editor-scroll.visible-height;
+                accessible-label: root.input-label != "" ? root.input-label : root.placeholder-text;
                 edited => { root.edited(self.text); }
                 cursor-position-changed(cursor) => {
                     let line = self.font-metrics.ascent - self.font-metrics.descent;
@@ -142,6 +143,7 @@ export component Switch inherits Rectangle {
         focus-on-click: true;
         focus-on-tab-navigation: true;
         accessible-role: switch;
+        accessible-checkable: true;
         accessible-label: root.control-label == "" ? (root.checked ? @tr("On") : @tr("Off")) : root.control-label;
         accessible-checked: root.checked;
         // A screen reader tells that a closed switch can't change.
@@ -200,6 +202,7 @@ export component SelectionCheckBox inherits FocusVisibleScope {
     focus-on-click: true;
     focus-on-tab-navigation: true;
     accessible-role: checkbox;
+    accessible-checkable: true;
     accessible-label: root.checked ? @tr("Clear selection") : @tr("Select");
     accessible-checked: root.checked;
     accessible-action-default => {
@@ -330,6 +333,7 @@ export component RadioButton inherits Rectangle {
         y: (parent.height - 44px) / 2;
         height: 44px;
         accessible-role: radio-button;
+        accessible-checkable: true;
         accessible-label: root.text;
         accessible-checked: root.checked;
         clicked => { root.clicked(); }
