@@ -70,6 +70,43 @@ pub(super) async fn execute(
     on_imap.turn.end().await
 }
 
+/// Moves the message `uid` of the open `folder` to `target` for `action`,
+/// which goes by itself.
+pub(super) async fn move_alone(
+    ctx: &SyncCtx,
+    config: &AccountConfig,
+    session: &mut Session,
+    action: &PendingAction,
+    (folder, uid): (Folder, u32),
+    target: &Folder,
+) -> Result<()> {
+    let mut on_imap = OnImap {
+        turn: batch::Turn::begin(ctx, config),
+        session,
+        server: None,
+        away: false,
+    };
+    let server = on_imap.server().await?;
+    if !server.moves && on_imap.next_copy(&target.path).await?.is_some() {
+        let mail = vec![Changed {
+            id: uid,
+            actions: vec![action.clone()],
+        }];
+        let moved = on_imap.copy_and_delete(&folder, mail, target.id, &target.path);
+        return match moved.await? {
+            (_, Some(error)) => Err(error),
+            _ => Ok(()),
+        };
+    }
+    imap::uid_move(on_imap.session, server, uid, &target.path).await?;
+    // The message's new UID isn't known. The next sync of the folder finds it
+    // by Message-ID, as actions that run before then do.
+    let (moved, to) = (action.clone(), target.id);
+    ctx.db
+        .write(move |conn| repo::actions::note_moved(conn, &moved, to, None))
+        .await
+}
+
 /// The flag or keyword that `action` changes, and whether it sets it.
 fn flag_of(action: &PendingAction) -> Option<(String, bool)> {
     let keyword = || action.payload["keyword"].as_str().map(str::to_owned);
@@ -383,10 +420,7 @@ impl OnImap<'_> {
             Change::Flag { name, on } => {
                 imap::store_flag_of_many(self.session, &uids, name, *on).await
             }
-            Change::Delete => match self.mark_deleted(&uids).await {
-                Ok(()) => imap::uid_expunge_many(self.session, &uids).await,
-                error => error,
-            },
+            Change::Delete => return self.delete(mail, &uids).await,
             Change::Move { to, path } => {
                 return if self.server().await?.moves {
                     match imap::uid_move_many(self.session, &uids, path).await {
@@ -409,8 +443,40 @@ impl OnImap<'_> {
         imap::store_flag_of_many(self.session, uids, "\\Deleted", true).await
     }
 
+    /// Deletes `mail`, which has `uids` in the open folder, for good.
+    async fn delete(
+        &mut self,
+        mail: Vec<Changed>,
+        uids: &[u32],
+    ) -> Result<(Vec<Changed>, Option<CoreError>)> {
+        let deleted = match self.mark_deleted(uids).await {
+            Ok(()) => imap::uid_expunge_many(self.session, uids).await,
+            error => error,
+        };
+        if let Err(error) = deleted {
+            return Ok((mail, Some(error)));
+        }
+        // Some servers say OK to what they didn't do. One with MOVE is taken at
+        // its word, as it is when it moves mail.
+        let kept = match self.server().await?.moves {
+            true => HashMap::new(),
+            false => match imap::uid_fetch_kept(self.session, uids).await {
+                Ok(kept) => kept,
+                Err(error) => return Ok((mail, Some(error))),
+            },
+        };
+        let (left, gone) = mail
+            .into_iter()
+            .partition::<Vec<_>, _>(|mail| kept.contains_key(&mail.id));
+        self.turn.done(actions_of(gone)).await?;
+        let error = (!left.is_empty()).then(|| CoreError::ImapRefused(imap::KEPT.into()));
+        Ok((left, error))
+    }
+
     /// Moves `mail` from `folder` to the folder `to` on a server without MOVE:
-    /// copies it, and deletes what has a copy then.
+    /// copies it, and deletes what has a copy then. What the server keeps all
+    /// the same hasn't moved. Its copy stays, as another app can have deleted
+    /// the original by now.
     async fn copy_and_delete(
         &mut self,
         folder: &Folder,
@@ -418,7 +484,7 @@ impl OnImap<'_> {
         to: i64,
         path: &str,
     ) -> Result<(Vec<Changed>, Option<CoreError>)> {
-        let copied = match self.copy(folder, &mut mail, path).await {
+        let mut copied = match self.copy(folder, &mut mail, path).await {
             Ok(copied) => copied,
             Err(error) => return Ok((mail, Some(error))),
         };
@@ -438,6 +504,15 @@ impl OnImap<'_> {
                     Err(error) => return Ok((mail, Some(error))),
                     Ok(()) => {}
                 }
+            }
+            let kept = match imap::uid_fetch_kept(self.session, &uids).await {
+                Ok(kept) => kept,
+                Err(error) => return Ok((mail, Some(error))),
+            };
+            let before = copied.uids.len();
+            copied.uids.retain(|uid, _| kept.get(uid) != Some(&false));
+            if copied.uids.len() < before && copied.refused.is_none() {
+                copied.refused = Some(CoreError::ImapRefused(imap::KEPT.into()));
             }
         }
         self.note_moved(mail, to, copied).await
@@ -664,10 +739,11 @@ fn copies_start(mail: &Changed) -> Option<(i64, u32)> {
 }
 
 /// Whether the server may have turned down a command over some of the
-/// messages it names, rather than all of them alike.
+/// messages it names, rather than all of them alike. What it kept is known
+/// message by message, and moving that again would copy it again.
 fn is_over_some(error: &CoreError) -> bool {
     matches!(error, CoreError::ImapRefused(reply)
-        if !imap::refused_for_now(reply) && !imap::refused_mailbox(reply))
+        if !imap::refused_for_now(reply) && !imap::refused_mailbox(reply) && reply != imap::KEPT)
 }
 
 #[cfg(test)]

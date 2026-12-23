@@ -21,7 +21,7 @@ use tokio_rustls::TlsConnector;
 
 mod bulk;
 pub use bulk::{
-    CommandLimits, Moved, store_flag_of_many, uid_copy_many, uid_expunge_many,
+    CommandLimits, Moved, store_flag_of_many, uid_copy_many, uid_expunge_many, uid_fetch_kept,
     uid_fetch_message_ids, uid_move_many, uid_search_among,
 };
 
@@ -2361,26 +2361,33 @@ where
         .map_err(command_error)
 }
 
+/// Why a move or deletion failed that a server said OK to without doing it.
+pub const KEPT: &str = "The server said OK, but the message is still in the mailbox";
+
 /// Move one UID without guessing at unsupported server extensions.
 ///
 /// RFC 6851 only permits `UID MOVE` when `MOVE` is advertised. Legacy IMAP
-/// servers use COPY + \Deleted instead. Prefer UID EXPUNGE for that fallback;
-/// without UIDPLUS, leave the source marked \Deleted because mailbox-wide
-/// EXPUNGE could remove another client's deleted mail.
-pub async fn uid_move<T>(session: &mut async_imap::Session<T>, uid: u32, target: &str) -> Result<()>
-where
-    T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + std::fmt::Debug + Send,
-{
+/// servers use COPY + \Deleted instead. Prefer UID EXPUNGE for that fallback,
+/// if COPYUID shows that there is a copy. Otherwise leave the source marked
+/// \Deleted. So it stays without UIDPLUS too, because mailbox-wide EXPUNGE
+/// could remove another client's deleted mail.
+pub async fn uid_move(
+    session: &mut Session,
+    server: ServerCapabilities,
+    uid: u32,
+    target: &str,
+) -> Result<()> {
     with_deadline(
         "UID MOVE",
         METADATA_TIMEOUT,
-        uid_move_inner(session, uid, target),
+        uid_move_inner(session, server, uid, target),
     )
     .await
 }
 
 async fn uid_move_inner<T>(
     session: &mut async_imap::Session<T>,
+    server: ServerCapabilities,
     uid: u32,
     target: &str,
 ) -> Result<()>
@@ -2391,8 +2398,7 @@ where
         return Err(CoreError::Imap("IMAP UID must be greater than zero".into()));
     }
 
-    let capabilities = session.capabilities().await.map_err(command_error)?;
-    if capabilities.has_str("MOVE") {
+    if server.moves {
         // A failed RFC 6851 MOVE may already have moved this UID. Falling back
         // after such a failure can duplicate the message, so propagate it and
         // let the durable action reconcile before retrying.
@@ -2402,158 +2408,33 @@ where
             .map_err(command_error);
     }
 
-    // Some servers acknowledge COPY, STORE and even EXPUNGE with tagged OK
-    // without carrying them out. A tagged OK alone is therefore not proof of
-    // a move. Check that the copy exists before letting the source go, and
-    // check the source after each step that is meant to change or remove it.
-    //
-    // The destination count is the fallback for servers that don't send the
-    // optional COPYUID receipt (RFC 4315 section 3.3). STATUS doesn't change
-    // the selected source mailbox.
-    let destination_before = status(session, target).await?;
-    let copy_receipt = uid_copy_checked(session, uid, target).await?;
-    if !copy_receipt && !mailbox_gained_mail(destination_before, status(session, target).await?) {
-        return Err(CoreError::ImapRefused(
-            "UID COPY was accepted, but the server neither returned COPYUID nor added a message to the destination"
-                .into(),
-        ));
+    let copied = bulk::transfer(session, "UID COPY", &[uid], target).await?;
+    if let Some(refused) = copied.refused {
+        return Err(refused);
     }
-
     store_flag_set_inner(session, &uid.to_string(), "\\Deleted", true).await?;
-    match uid_flags_after_move(session, uid).await? {
-        // Some servers expunge a message as soon as it is marked deleted.
-        None => return Ok(()),
-        Some(flags) if flags.deleted => {}
-        Some(_) => {
-            return Err(CoreError::ImapRefused(
-                "UID STORE was accepted, but the message was not marked \\Deleted".into(),
-            ));
-        }
-    }
 
-    if capabilities.has_str("UIDPLUS") {
+    if server.uidplus && copied.uids.contains_key(&uid) {
         // The copy is in place by now, so a move tried again would copy it
         // twice. A refused expunge leaves the source marked deleted, as a
-        // server without UIDPLUS does below.
+        // server without UIDPLUS does.
         match uid_expunge_checked(session, uid).await {
-            Ok(()) => {
-                if uid_flags_after_move(session, uid).await?.is_some() {
-                    return Err(CoreError::ImapRefused(
-                        "UID EXPUNGE was accepted, but the message is still in the mailbox".into(),
-                    ));
-                }
-            }
+            Ok(()) => {}
             Err(error @ (CoreError::ImapRefused(_) | CoreError::RateLimited { .. })) => {
                 tracing::warn!(uid, %error, "move left the source marked deleted");
             }
             Err(error) => return Err(error),
         }
-        return Ok(());
     }
-
-    // There is no race-free way to expunge one UID in base IMAP. Even a
-    // SEARCH immediately before EXPUNGE cannot prevent another client from
-    // marking a different message \Deleted between those commands.
-    tracing::debug!(
-        uid,
-        "legacy IMAP move left source marked deleted because UIDPLUS is unavailable"
-    );
-    Ok(())
-}
-
-/// UID COPY with a checked tagged reply and whether its COPYUID receipt names
-/// this source UID and at least one destination UID. Servers may omit the
-/// receipt even with UIDPLUS, so a missing receipt is not a failure on its own.
-async fn uid_copy_checked<T>(
-    session: &mut async_imap::Session<T>,
-    uid: u32,
-    target: &str,
-) -> Result<bool>
-where
-    T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + std::fmt::Debug + Send,
-{
-    use async_imap::imap_proto::rfc4315::UidSetMember;
-    use async_imap::imap_proto::{Response, ResponseCode, Status};
-
-    let mailbox =
-        quoted_mailbox(target).ok_or_else(|| CoreError::Imap("invalid COPY mailbox".into()))?;
-    let tag = session
-        .run_command(format!("UID COPY {uid} {mailbox}"))
-        .await
-        .map_err(command_error)?;
-    loop {
-        let response = session
-            .read_response()
-            .await
-            .map_err(|error| command_error(error.into()))?
-            .ok_or_else(|| CoreError::Imap("connection closed before COPY completed".into()))?;
-        match response.parsed() {
-            Response::Done {
-                tag: received,
-                status,
-                outcome,
-            } if *received == tag => {
-                if *status != Status::Ok {
-                    return Err(refusal(ServerReply::from_outcome(
-                        *status == Status::Bad,
-                        outcome,
-                    )));
-                }
-                let stated = match &outcome.code {
-                    Some(ResponseCode::CopyUid(_, sources, destinations)) => {
-                        !destinations.is_empty()
-                            && sources.iter().any(|member| match member {
-                                UidSetMember::Uid(found) => *found == uid,
-                                UidSetMember::UidRange(range) => range.contains(&uid),
-                            })
-                    }
-                    _ => false,
-                };
-                return Ok(stated);
-            }
-            Response::Done { .. } | Response::Continue(_) => {
-                return Err(CoreError::Imap(
-                    "unexpected COPY response; connection must close".into(),
-                ));
-            }
-            Response::Data {
-                status: Status::Bye,
-                ..
-            } => return Err(CoreError::Imap("server closed COPY session".into())),
-            _ => {}
+    // Some servers say OK to what they didn't do.
+    match bulk::fetch_kept(session, &[uid]).await?.get(&uid) {
+        Some(false) => Err(CoreError::ImapRefused(KEPT.into())),
+        Some(true) => {
+            tracing::debug!(uid, "legacy IMAP move left the source marked deleted");
+            Ok(())
         }
+        None => Ok(()),
     }
-}
-
-/// Whether a destination's STATUS shows that a message was added to it.
-fn mailbox_gained_mail(before: MailboxStatus, after: MailboxStatus) -> bool {
-    after.messages > before.messages
-        || matches!((before.uid_next, after.uid_next), (Some(before), Some(after)) if after > before)
-}
-
-/// The flags of a UID if it is still in the selected mailbox. An absent UID is
-/// different from an empty flag list; callers use that to check removals.
-async fn uid_flags_after_move<T>(
-    session: &mut async_imap::Session<T>,
-    uid: u32,
-) -> Result<Option<FetchedFlags>>
-where
-    T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + std::fmt::Debug + Send,
-{
-    let mut found = None;
-    uid_fetch_checked(
-        session,
-        &uid.to_string(),
-        "(UID FLAGS)",
-        command_error,
-        |received, attributes| {
-            if received == uid {
-                found = Some(fetched_flags(attributes));
-            }
-        },
-    )
-    .await?;
-    Ok(found)
 }
 
 /// UIDPLUS receipt; a UID is meaningful only within this UIDVALIDITY.
@@ -2899,10 +2780,7 @@ fn mailbox_status(attributes: &[async_imap::imap_proto::StatusAttribute]) -> Mai
 
 /// The STATUS of one mailbox. RFC 9051 asks clients not to use it on the
 /// selected mailbox, whose changes the server reports on its own.
-pub async fn status<T>(session: &mut async_imap::Session<T>, folder: &str) -> Result<MailboxStatus>
-where
-    T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + std::fmt::Debug + Send,
-{
+pub async fn status(session: &mut Session, folder: &str) -> Result<MailboxStatus> {
     with_deadline("STATUS", METADATA_TIMEOUT, async {
         let mailbox = session
             .status(folder, STATUS_ITEMS)
@@ -4553,181 +4431,71 @@ mod tests {
         script.await.unwrap();
     }
 
-    // A Coremail/163 mailbox accepts the legacy COPY + STORE + EXPUNGE move
-    // with tagged OK replies but leaves protected messages in the inbox. Each
-    // step that reports OK must therefore be checked against mailbox state.
-    #[tokio::test]
-    async fn a_legacy_move_whose_copy_is_ignored_is_not_done() {
-        use super::uid_move_inner;
+    /// What a move of the UID 5 without MOVE comes to on a server that answers
+    /// each command this way.
+    async fn legacy_move(steps: &'static [(&'static str, &'static [&'static str])]) -> Result<()> {
         let (mut session, mut server) = scripted_session().await;
         let script = tokio::spawn(async move {
-            let tag = server.expect("CAPABILITY\r\n").await;
-            server.send("* CAPABILITY IMAP4rev1 UIDPLUS").await;
-            server.send(&format!("{tag} OK done")).await;
-            let tag = server
-                .expect("STATUS \"Archive\" (MESSAGES UIDNEXT UNSEEN UIDVALIDITY)\r\n")
-                .await;
-            server
-                .send("* STATUS Archive (MESSAGES 1 UIDNEXT 5 UNSEEN 0 UIDVALIDITY 9)")
-                .await;
-            server.send(&format!("{tag} OK done")).await;
-            let tag = server.expect("UID COPY 5 \"Archive\"\r\n").await;
-            server.send(&format!("{tag} OK [COPY completed]")).await;
-            let tag = server
-                .expect("STATUS \"Archive\" (MESSAGES UIDNEXT UNSEEN UIDVALIDITY)\r\n")
-                .await;
-            server
-                .send("* STATUS Archive (MESSAGES 1 UIDNEXT 5 UNSEEN 0 UIDVALIDITY 9)")
-                .await;
-            server.send(&format!("{tag} OK done")).await;
+            for (command, replies) in steps {
+                let tag = server.expect(command).await;
+                for reply in *replies {
+                    server.send(&reply.replace("TAG", &tag)).await;
+                }
+            }
             let tag = server.expect("NOOP").await;
             server.send(&format!("{tag} OK")).await;
         });
-        let error = uid_move_inner(&mut session, 5, "Archive")
-            .await
-            .unwrap_err();
-        assert!(
-            matches!(&error, CoreError::ImapRefused(reply) if reply.contains("UID COPY was accepted")),
-            "{error:?}"
-        );
+        let offers = super::ServerCapabilities {
+            uidplus: true,
+            ..Default::default()
+        };
+        let moved = super::uid_move_inner(&mut session, offers, 5, "Archive").await;
         session.noop().await.unwrap();
         script.await.unwrap();
+        moved
     }
 
+    /// Some servers say OK to marking a message and don't.
     #[tokio::test]
     async fn a_legacy_move_whose_deleted_flag_is_ignored_is_not_done() {
-        use super::uid_move_inner;
-        let (mut session, mut server) = scripted_session().await;
-        let script = tokio::spawn(async move {
-            let tag = server.expect("CAPABILITY\r\n").await;
-            server.send("* CAPABILITY IMAP4rev1 UIDPLUS").await;
-            server.send(&format!("{tag} OK done")).await;
-            let tag = server
-                .expect("STATUS \"Archive\" (MESSAGES UIDNEXT UNSEEN UIDVALIDITY)\r\n")
-                .await;
-            server
-                .send("* STATUS Archive (MESSAGES 1 UIDNEXT 5 UNSEEN 0 UIDVALIDITY 9)")
-                .await;
-            server.send(&format!("{tag} OK done")).await;
-            let tag = server.expect("UID COPY 5 \"Archive\"\r\n").await;
-            server
-                .send(&format!("{tag} OK [COPYUID 9 5 9] COPY completed"))
-                .await;
-            let tag = server
-                .expect("UID STORE 5 +FLAGS.SILENT (\\Deleted)\r\n")
-                .await;
-            server.send(&format!("{tag} OK STORE completed")).await;
-            let tag = server.expect("UID FETCH 5 (UID FLAGS)\r\n").await;
-            server.send("* 1 FETCH (UID 5 FLAGS (\\Seen))").await;
-            server.send(&format!("{tag} OK done")).await;
-            let tag = server.expect("NOOP").await;
-            server.send(&format!("{tag} OK")).await;
-        });
-        let error = uid_move_inner(&mut session, 5, "Archive")
-            .await
-            .unwrap_err();
+        let moved = legacy_move(&[
+            (
+                "UID COPY 5 \"Archive\"\r\n",
+                &["TAG OK [COPYUID 9 5 9] COPY completed"],
+            ),
+            (
+                "UID STORE 5 +FLAGS.SILENT (\\Deleted)\r\n",
+                &["TAG OK STORE completed"],
+            ),
+            ("UID EXPUNGE 5\r\n", &["TAG OK EXPUNGE completed"]),
+            (
+                "UID FETCH 5 (UID FLAGS)\r\n",
+                &["* 1 FETCH (UID 5 FLAGS (\\Seen))", "TAG OK done"],
+            ),
+        ])
+        .await;
         assert!(
-            matches!(&error, CoreError::ImapRefused(reply) if reply.contains("was not marked \\Deleted")),
-            "{error:?}"
+            matches!(&moved, Err(CoreError::ImapRefused(reply)) if reply == super::KEPT),
+            "{moved:?}"
         );
-        session.noop().await.unwrap();
-        script.await.unwrap();
     }
 
+    /// Nothing shows then that there is a copy, so the original isn't
+    /// expunged.
     #[tokio::test]
-    async fn a_legacy_move_whose_expunge_is_ignored_is_not_done() {
-        use super::uid_move_inner;
-        let (mut session, mut server) = scripted_session().await;
-        let script = tokio::spawn(async move {
-            let tag = server.expect("CAPABILITY\r\n").await;
-            server.send("* CAPABILITY IMAP4rev1 UIDPLUS").await;
-            server.send(&format!("{tag} OK done")).await;
-            let tag = server
-                .expect("STATUS \"Archive\" (MESSAGES UIDNEXT UNSEEN UIDVALIDITY)\r\n")
-                .await;
-            server
-                .send("* STATUS Archive (MESSAGES 1 UIDNEXT 5 UNSEEN 0 UIDVALIDITY 9)")
-                .await;
-            server.send(&format!("{tag} OK done")).await;
-            let tag = server.expect("UID COPY 5 \"Archive\"\r\n").await;
-            server
-                .send(&format!("{tag} OK [COPYUID 9 5 9] COPY completed"))
-                .await;
-            let tag = server
-                .expect("UID STORE 5 +FLAGS.SILENT (\\Deleted)\r\n")
-                .await;
-            server.send(&format!("{tag} OK STORE completed")).await;
-            let tag = server.expect("UID FETCH 5 (UID FLAGS)\r\n").await;
-            server
-                .send("* 1 FETCH (UID 5 FLAGS (\\Seen \\Deleted))")
-                .await;
-            server.send(&format!("{tag} OK done")).await;
-            let tag = server.expect("UID EXPUNGE 5\r\n").await;
-            server.send(&format!("{tag} OK EXPUNGE completed")).await;
-            let tag = server.expect("UID FETCH 5 (UID FLAGS)\r\n").await;
-            server
-                .send("* 1 FETCH (UID 5 FLAGS (\\Seen \\Deleted))")
-                .await;
-            server.send(&format!("{tag} OK done")).await;
-            let tag = server.expect("NOOP").await;
-            server.send(&format!("{tag} OK")).await;
-        });
-        let error = uid_move_inner(&mut session, 5, "Archive")
-            .await
-            .unwrap_err();
-        assert!(
-            matches!(&error, CoreError::ImapRefused(reply) if reply.contains("UID EXPUNGE was accepted")),
-            "{error:?}"
-        );
-        session.noop().await.unwrap();
-        script.await.unwrap();
-    }
-
-    /// UIDPLUS servers SHOULD, but need not, return COPYUID. A destination
-    /// whose message count and UIDNEXT advance is still a confirmed copy.
-    #[tokio::test]
-    async fn a_legacy_move_without_copyuid_can_be_confirmed_by_status() {
-        use super::uid_move_inner;
-        let (mut session, mut server) = scripted_session().await;
-        let script = tokio::spawn(async move {
-            let tag = server.expect("CAPABILITY\r\n").await;
-            server.send("* CAPABILITY IMAP4rev1 UIDPLUS").await;
-            server.send(&format!("{tag} OK done")).await;
-            let tag = server
-                .expect("STATUS \"Archive\" (MESSAGES UIDNEXT UNSEEN UIDVALIDITY)\r\n")
-                .await;
-            server
-                .send("* STATUS Archive (MESSAGES 1 UIDNEXT 5 UNSEEN 0 UIDVALIDITY 9)")
-                .await;
-            server.send(&format!("{tag} OK done")).await;
-            let tag = server.expect("UID COPY 5 \"Archive\"\r\n").await;
-            server.send(&format!("{tag} OK COPY completed")).await;
-            let tag = server
-                .expect("STATUS \"Archive\" (MESSAGES UIDNEXT UNSEEN UIDVALIDITY)\r\n")
-                .await;
-            server
-                .send("* STATUS Archive (MESSAGES 2 UIDNEXT 6 UNSEEN 0 UIDVALIDITY 9)")
-                .await;
-            server.send(&format!("{tag} OK done")).await;
-            let tag = server
-                .expect("UID STORE 5 +FLAGS.SILENT (\\Deleted)\r\n")
-                .await;
-            server.send(&format!("{tag} OK STORE completed")).await;
-            let tag = server.expect("UID FETCH 5 (UID FLAGS)\r\n").await;
-            server
-                .send("* 1 FETCH (UID 5 FLAGS (\\Seen \\Deleted))")
-                .await;
-            server.send(&format!("{tag} OK done")).await;
-            let tag = server.expect("UID EXPUNGE 5\r\n").await;
-            server.send("* 1 EXPUNGE").await;
-            server.send(&format!("{tag} OK EXPUNGE completed")).await;
-            let tag = server.expect("UID FETCH 5 (UID FLAGS)\r\n").await;
-            server.send(&format!("{tag} OK done")).await;
-            let tag = server.expect("NOOP").await;
-            server.send(&format!("{tag} OK")).await;
-        });
-        uid_move_inner(&mut session, 5, "Archive").await.unwrap();
-        session.noop().await.unwrap();
-        script.await.unwrap();
+    async fn a_legacy_move_without_copyuid_leaves_the_source_marked() {
+        legacy_move(&[
+            ("UID COPY 5 \"Archive\"\r\n", &["TAG OK COPY completed"]),
+            (
+                "UID STORE 5 +FLAGS.SILENT (\\Deleted)\r\n",
+                &["TAG OK STORE completed"],
+            ),
+            (
+                "UID FETCH 5 (UID FLAGS)\r\n",
+                &["* 1 FETCH (UID 5 FLAGS (\\Deleted))", "TAG OK done"],
+            ),
+        ])
+        .await
+        .unwrap();
     }
 }

@@ -108,6 +108,42 @@ pub async fn uid_search_among(session: &mut Session, uids: &[u32]) -> Result<Vec
     .await
 }
 
+/// Which of `uids`, in ascending order, the selected mailbox still has, and
+/// whether each is marked as deleted.
+pub async fn uid_fetch_kept(session: &mut Session, uids: &[u32]) -> Result<HashMap<u32, bool>> {
+    with_deadline(
+        "UID FETCH FLAGS",
+        time_for(uids.len()),
+        fetch_kept(session, uids),
+    )
+    .await
+}
+
+pub(super) async fn fetch_kept<T>(
+    session: &mut async_imap::Session<T>,
+    uids: &[u32],
+) -> Result<HashMap<u32, bool>>
+where
+    T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + std::fmt::Debug + Send,
+{
+    let mut kept = HashMap::new();
+    let set = uid_set(uids);
+    uid_fetch_checked(
+        session,
+        &set,
+        "(UID FLAGS)",
+        command_error,
+        |uid, attributes| {
+            // A server can tell of other mail meanwhile.
+            if uids.binary_search(&uid).is_ok() {
+                *kept.entry(uid).or_default() |= fetched_flags(attributes).deleted;
+            }
+        },
+    )
+    .await?;
+    Ok(kept)
+}
+
 /// The messages that the selected mailbox has from the UID `first` on, in the
 /// order of their UIDs, each with its Message-ID if it has one.
 pub async fn uid_fetch_message_ids(
@@ -199,7 +235,7 @@ pub async fn uid_copy_many(session: &mut Session, uids: &[u32], target: &str) ->
     .await
 }
 
-async fn transfer<T>(
+pub(super) async fn transfer<T>(
     session: &mut async_imap::Session<T>,
     command: &str,
     uids: &[u32],
@@ -349,6 +385,28 @@ mod tests {
             assert_eq!(moved.uids, HashMap::new(), "{reply}");
             assert!(moved.refused.is_none());
         }
+    }
+
+    /// Servers tell of other mail too while they answer.
+    #[tokio::test]
+    async fn only_the_mail_asked_for_is_kept() {
+        let (mut session, mut server) = scripted_session().await;
+        let script = tokio::spawn(async move {
+            let tag = server.expect("UID FETCH 3,5:6 (UID FLAGS)\r\n").await;
+            for reply in [
+                "* 9 EXISTS",
+                "* 1 FETCH (FLAGS (\\Seen))",
+                "* 7 FETCH (UID 20 FLAGS (\\Seen))",
+                "* 3 FETCH (UID 6 FLAGS (\\Seen))",
+                "* 2 FETCH (FLAGS (\\Seen \\Deleted) UID 5)",
+            ] {
+                server.send(reply).await;
+            }
+            server.send(&format!("{tag} OK done")).await;
+        });
+        let kept = fetch_kept(&mut session, &[3, 5, 6]).await.unwrap();
+        assert_eq!(kept, HashMap::from([(5, true), (6, false)]));
+        script.await.unwrap();
     }
 
     /// A MOVE that stops halfway says what it moved until then.

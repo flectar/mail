@@ -46,6 +46,10 @@ pub(super) struct Ways {
     pub(super) refusing: BTreeSet<String>,
     /// Messages it leaves as they are and says nothing of.
     pub(super) skipping: BTreeSet<String>,
+    /// Messages it copies, but doesn't mark, and says nothing of.
+    pub(super) keeping: BTreeSet<String>,
+    /// Whether it does anything when it expunges.
+    pub(super) expunges: bool,
     /// It carries out the next command that starts this way, and is gone
     /// before it answers.
     pub(super) gone_after: Option<&'static str>,
@@ -65,6 +69,8 @@ impl Default for Ways {
             moves_at_once: usize::MAX,
             refusing: BTreeSet::new(),
             skipping: BTreeSet::new(),
+            keeping: BTreeSet::new(),
+            expunges: true,
             gone_after: None,
             answers_late: None,
         }
@@ -389,6 +395,7 @@ fn respond(
         let mut changing = messages
             .iter_mut()
             .filter(|message| named.contains(&message.uid) && !is_in(&ways.skipping, message))
+            .filter(|message| !is_in(&ways.keeping, message))
             .collect::<Vec<_>>();
         if changing
             .iter()
@@ -408,7 +415,9 @@ fn respond(
         let messages = &mut mailboxes.get_mut(selected.as_str()).unwrap().1;
         let named = named(set, messages);
         messages.retain(|message| {
-            !named.contains(&message.uid) || !message.flags.iter().any(|flag| flag == "\\Deleted")
+            !ways.expunges
+                || !named.contains(&message.uid)
+                || !message.flags.iter().any(|flag| flag == "\\Deleted")
         });
         String::new()
     } else {

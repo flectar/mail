@@ -332,7 +332,7 @@ async fn a_refused_message_holds_no_others_back() {
         }
         // One by one it would take 80 and more.
         let commands = world.server.commands();
-        assert!(commands.len() <= 45, "{commands:#?}");
+        assert!(commands.len() <= 50, "{commands:#?}");
     }
 }
 
@@ -679,6 +679,8 @@ async fn mail_is_copied_and_deleted_without_move() {
             expected.extend(["SELECT \"Archive\"", "UID FETCH 100:*", "SELECT \"INBOX\""]);
         }
         expected.extend(["UID STORE 1:4 +FLAGS.SILENT", "UID EXPUNGE 1:4"]);
+        // Whether they are gone.
+        expected.push("UID FETCH 1:4");
         assert_eq!(commands.collect::<Vec<_>>(), expected);
         assert_eq!(world.mail_in("INBOX"), [5]);
         assert_eq!(world.mail_in("Archive"), [1, 2, 3, 4]);
@@ -690,7 +692,7 @@ async fn mail_is_copied_and_deleted_without_move() {
 /// next try finds the copies, and makes no more.
 #[tokio::test]
 async fn mail_is_copied_once() {
-    for gone_after in ["UID COPY", "UID STORE", "UID EXPUNGE"] {
+    for gone_after in ["UID COPY", "UID STORE", "UID EXPUNGE", "UID FETCH"] {
         let ways = Ways {
             capabilities: "IMAP4rev1 UIDPLUS",
             tells_uids: true,
@@ -832,8 +834,123 @@ async fn mail_without_a_copy_stays() {
     }
 }
 
+/// Some servers copy a message, say OK to deleting the original and keep it.
+/// That one didn't move. It is copied once, and the others move.
+#[tokio::test]
+async fn mail_that_the_server_keeps_did_not_move() {
+    for (capabilities, tells_uids) in [
+        ("IMAP4rev1 UIDPLUS", true),
+        ("IMAP4rev1 UIDPLUS", false),
+        ("IMAP4rev1", false),
+    ] {
+        let ways = Ways {
+            capabilities,
+            tells_uids,
+            keeping: [name(2), name(3)].into(),
+            ..Default::default()
+        };
+        let mut world = World::new(1..=5, ways).await;
+        world.perform(ActionKind::Archive, 1..=5).await;
+        world.run().await;
+        let mut inbox = world.server.mailbox("INBOX");
+        inbox.retain(|message| message.flags != ["\\Deleted"]);
+        assert_eq!(inbox, [stored(2, &name(2), &[]), stored(3, &name(3), &[])]);
+        assert_eq!(world.mail_in("Archive"), [1, 2, 3, 4, 5]);
+        assert_eq!(
+            world.outcomes().await,
+            [
+                outcome("archive", "done", 3),
+                outcome("archive", "failed", 2)
+            ]
+        );
+        let here = world.here().await;
+        assert_eq!(here[&2], (INBOX, Some(2)));
+        assert_eq!(here[&4], (ARCHIVE, Some(103)));
+    }
+}
+
+/// A server that doesn't expunge leaves the originals marked as deleted, and
+/// the mail moved all the same.
+#[tokio::test]
+async fn mail_that_stays_marked_as_deleted_moved() {
+    let ways = Ways {
+        capabilities: "IMAP4rev1 UIDPLUS",
+        expunges: false,
+        ..Default::default()
+    };
+    let mut world = World::new(1..=2, ways).await;
+    world.perform(ActionKind::Archive, 1..=2).await;
+    world.run().await;
+    let marked = [1, 2].map(|uid| stored(uid, &name(uid), &["\\Deleted"]));
+    assert_eq!(world.server.mailbox("INBOX"), marked);
+    assert_eq!(world.mail_in("Archive"), [1, 2]);
+    assert_eq!(world.outcomes().await, [outcome("archive", "done", 2)]);
+}
+
+/// A message whose UID isn't known here goes by itself, and is as safe then.
+#[tokio::test]
+async fn mail_moved_alone_is_copied_once_and_checked() {
+    let ways = Ways {
+        capabilities: "IMAP4rev1 UIDPLUS",
+        keeping: [name(2)].into(),
+        skipping: [name(3)].into(),
+        gone_after: Some("UID COPY"),
+        ..Default::default()
+    };
+    let mut world = World::new(1..=3, ways).await;
+    let unknown = world.core.db.write(|conn| {
+        conn.execute("UPDATE messages SET uid = NULL", [])?;
+        Ok(())
+    });
+    unknown.await.unwrap();
+    world.perform(ActionKind::Archive, 1..=3).await;
+    assert!(world.turn().await.is_err());
+    world.session = world.server.connect().await;
+    world.try_again().await;
+    world.run().await;
+    assert_eq!(
+        world.server.mailbox("INBOX"),
+        [stored(2, &name(2), &[]), stored(3, &name(3), &[])]
+    );
+    assert_eq!(world.mail_in("Archive"), [1, 2]);
+    assert_eq!(
+        world.outcomes().await,
+        [
+            outcome("archive", "done", 1),
+            outcome("archive", "failed", 2)
+        ]
+    );
+    let here = world.here().await;
+    assert_eq!(here[&1], (ARCHIVE, Some(100)));
+    assert_eq!(here[&2].0, INBOX);
+    assert_eq!(here[&3].0, INBOX);
+}
+
+/// Mail that the server keeps isn't deleted for good, so it stays here too.
+#[tokio::test]
+async fn mail_that_the_server_keeps_stays_in_trash() {
+    let ways = Ways {
+        capabilities: "IMAP4rev1 UIDPLUS",
+        tells_uids: true,
+        ..Default::default()
+    };
+    let mut world = World::new(1..=3, ways).await;
+    world.perform(ActionKind::Trash, 1..=3).await;
+    world.run().await;
+    world.server.now(|ways| ways.keeping = [name(2)].into());
+    world.perform(ActionKind::DeletePermanently, 1..=3).await;
+    world.run().await;
+    assert_eq!(world.mail_in("Trash"), [2]);
+    assert_eq!(
+        world.here().await,
+        BTreeMap::from([(2, (TRASH, Some(201)))])
+    );
+    let outcomes = world.outcomes().await;
+    assert!(outcomes.contains(&outcome("delete_permanently", "failed", 1)));
+}
+
 /// A folder that takes mail can be closed otherwise. The mail goes there one by
-/// one, as its copies can't be found.
+/// one, as its copies can't be found. So the originals stay, marked as deleted.
 #[tokio::test]
 async fn mail_goes_to_a_closed_folder_without_move() {
     let ways = Ways {
@@ -844,8 +961,10 @@ async fn mail_goes_to_a_closed_folder_without_move() {
     let mut world = World::new(1..=2, ways).await;
     world.perform(ActionKind::Archive, 1..=2).await;
     world.run().await;
-    assert!(world.mail_in("INBOX").is_empty());
+    let marked = [1, 2].map(|uid| stored(uid, &name(uid), &["\\Deleted"]));
+    assert_eq!(world.server.mailbox("INBOX"), marked);
     assert_eq!(world.mail_in("Archive"), [1, 2]);
+    assert_eq!(world.outcomes().await, [outcome("archive", "done", 2)]);
     let commands = world.server.commands();
     assert!(commands.contains(&"UID COPY 2 \"Archive\"".into()));
 }

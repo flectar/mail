@@ -184,6 +184,10 @@ async fn courier_cycle_applies_move_and_downloads_sparse_new_uid_without_uidnext
                     };
                     format!("* SEARCH {hits}\r\n{tag} OK searched\r\n")
                 }
+                // The one that moved is gone.
+                "UID" if fields[2] == "FETCH" && fields[3] == "42" => {
+                    format!("{tag} OK fetched\r\n")
+                }
                 "UID" if fields[2] == "FETCH" => {
                     let (uid, message_id, subject) = if selected == "INBOX" {
                         assert_eq!(fields[3], "1000042", "unexpected fetch: {command:?}");
