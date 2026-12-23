@@ -10806,28 +10806,19 @@ impl Core {
         mime_type: Option<&str>,
         bytes: &[u8],
     ) -> Result<String> {
-        let mut safe_name = safe_filename(
+        let safe_name = attachment_file_name(
             &name
                 .map(|name| crate::mime::shown_attachment_name(&name))
                 .unwrap_or_else(|| crate::mime::unnamed_attachment_name(attachment_id)),
+            mime_type,
         );
-        // Invites and other body parts often carry no filename; give the temp
-        // file an extension from its MIME type so opening it hands off to the
-        // right app (a `text/calendar` part becomes `*.ics`, not a bare name
-        // the OS opens in a text editor or refuses to open at all).
-        if std::path::Path::new(&safe_name).extension().is_none()
-            && let Some(ext) = mime_type.and_then(ext_for_mime)
-        {
-            safe_name.push('.');
-            safe_name.push_str(ext);
-        }
         let dir =
             attachment_cache_dir(&self.db, &self.paths, account_id, message_id, attachment_id)
                 .await?;
         tokio::fs::create_dir_all(&dir).await?;
         let path = dir.join(&safe_name);
-        // Defense in depth: `safe_filename` guarantees a single path component,
-        // so the write lands directly inside the per-attachment directory.
+        // Defense in depth: `attachment_file_name` guarantees a single path
+        // component, so the write lands directly inside the per-attachment directory.
         // Refuse rather than write if that invariant ever regresses.
         if path.parent() != Some(dir.as_path()) {
             return Err(CoreError::Other(
@@ -17055,6 +17046,22 @@ fn ext_for_mime(mime: &str) -> Option<&'static str> {
     )
 }
 
+/// The file name that an attachment named `name` is stored and saved under on
+/// every system: the shown name without what a file system refuses, at most
+/// 206 bytes long. A name without an extension, as invites and other body parts
+/// often have, gets the one of `mime_type`, so that the file opens in the right
+/// app.
+pub fn attachment_file_name(name: &str, mime_type: Option<&str>) -> String {
+    let mut file_name = safe_filename(&crate::mime::without_bidi_controls(name));
+    if std::path::Path::new(&file_name).extension().is_none()
+        && let Some(extension) = mime_type.and_then(ext_for_mime)
+    {
+        file_name.push('.');
+        file_name.push_str(extension);
+    }
+    file_name
+}
+
 /// Reduce a sender-supplied attachment name to a single, inert file name that is
 /// safe to `join` onto a directory on every platform. The result holds no path
 /// separator, drive prefix, or other character an OS reads as path structure, so
@@ -17062,15 +17069,29 @@ fn ext_for_mime(mime: &str) -> Option<&'static str> {
 /// `dir`.
 ///
 /// Windows rules are applied on every platform because the attachment cache is
-/// shared across them. In particular `:` must go: on Windows `dir.join("C:x")`
+/// shared across them, and a saved file can go on to a drive or a share that
+/// follows them. In particular `:` must go: on Windows `dir.join("C:x")`
 /// drops `dir` and resolves against drive C, which would let a sender-chosen
 /// name escape the cache. The reserved device names (`CON`, `NUL`, `COM1`, ...)
 /// cannot be opened as files on Windows either, so they are defused too.
 /// Stripping all of this unconditionally keeps one portable cache layout.
+///
+/// A run of whitespace becomes one character, a space for a line break. Folded
+/// headers leave line breaks in names, and a long gap would push the extension
+/// out of view.
 fn safe_filename(name: &str) -> String {
+    let mut in_whitespace = false;
     let cleaned: String = name
         .chars()
+        .filter(|c| {
+            let repeated = in_whitespace && c.is_whitespace();
+            in_whitespace = c.is_whitespace();
+            !repeated
+        })
         .map(|c| {
+            if matches!(c, '\t'..='\r' | '\u{85}' | '\u{2028}' | '\u{2029}') {
+                return ' ';
+            }
             // `/ \`: path separators. `:`: Windows drive and NTFS stream prefix.
             // `< > " | ? *`: Windows wildcard/redirect characters. `\0` and the
             // other control characters: rejected by filesystems and unsafe to
@@ -17106,7 +17127,9 @@ fn safe_filename(name: &str) -> String {
 const MAX_FILENAME_BYTES: usize = 200;
 
 /// Shorten `name` to at most `max` bytes on a character boundary, keeping an
-/// extension of up to 16 bytes so the file still opens in the right app.
+/// extension of up to 16 bytes so the file still opens in the right app. A
+/// longer one is cut, and what is left must not read as another extension: the
+/// cut could turn `.executable-notes-of-may` into `.exe`. So no dot stays.
 fn truncate_filename(name: &str, max: usize) -> String {
     if name.len() <= max {
         return name.to_owned();
@@ -17117,14 +17140,14 @@ fn truncate_filename(name: &str, max: usize) -> String {
             let stem = &stem[..stem.floor_char_boundary(max - extension.len())];
             format!("{stem}{extension}")
         }
-        _ => name[..name.floor_char_boundary(max)].to_owned(),
+        _ => name[..name.floor_char_boundary(max)].replace('.', "_"),
     }
 }
 
 /// Trim the leading and trailing dots and spaces Windows silently drops from a
 /// file name, falling back to a fixed name when nothing usable is left.
 fn trim_filename_edges(name: &str) -> String {
-    let trimmed = name.trim_matches(['.', ' ']);
+    let trimmed = name.trim_matches(|c: char| c == '.' || c.is_whitespace());
     if trimmed.is_empty() {
         "attachment".to_owned()
     } else {
@@ -17166,7 +17189,68 @@ fn is_reserved_device_name(name: &str) -> bool {
 
 #[cfg(test)]
 mod safe_filename_tests {
-    use super::{is_reserved_device_name, safe_filename};
+    use super::{attachment_file_name, is_reserved_device_name, safe_filename};
+
+    #[test]
+    fn attachment_names_keep_their_extension() {
+        for (name, mime_type, file_name) in [
+            ("FT 2026/00123.pdf", None, "FT 2026_00123.pdf"),
+            ("dir\\sub/invoice.pdf", None, "dir_sub_invoice.pdf"),
+            ("Re: offer?.docx", None, "Re_ offer_.docx"),
+            ("invoice_\u{202E}fdp.exe", None, "invoice_fdp.exe"),
+            // A name with an extension keeps it, whatever the type says.
+            ("report.pdf", Some("text/plain"), "report.pdf"),
+            ("scan", Some("application/pdf"), "scan.pdf"),
+            (
+                "invite",
+                Some("text/calendar; method=REQUEST"),
+                "invite.ics",
+            ),
+            ("data", Some("application/octet-stream"), "data"),
+            ("data", None, "data"),
+        ] {
+            assert_eq!(attachment_file_name(name, mime_type), file_name, "{name:?}");
+        }
+        let longest = attachment_file_name(&format!("NUL.{}", "b".repeat(300)), Some("image/webp"));
+        assert!(
+            longest.len() <= 206 && longest.ends_with(".webp"),
+            "{longest}"
+        );
+    }
+
+    #[test]
+    fn whitespace_does_not_hide_the_extension() {
+        assert_eq!(
+            safe_filename("report\r\n\t2026.pdf"),
+            "report 2026.pdf",
+            "a folded header"
+        );
+        let padded = format!("invoice.pdf{}.exe", " \u{a0}\u{2003}".repeat(40));
+        assert_eq!(safe_filename(&padded), "invoice.pdf .exe");
+        assert_eq!(safe_filename("a\u{2028}b.txt"), "a b.txt");
+        assert_eq!(
+            safe_filename("資料\u{3000}最終.pdf"),
+            "資料\u{3000}最終.pdf"
+        );
+        assert_eq!(safe_filename("\u{3000}\u{a0}"), "attachment");
+    }
+
+    #[test]
+    fn a_shortened_name_gets_no_other_extension() {
+        // Whatever the cut leaves of an extension that is too long to keep,
+        // also right after `.exe` or before the dot.
+        for length in 180..=205 {
+            let name = format!("{}.executable-notes-of-may", "a".repeat(length));
+            assert!(!safe_filename(&name).contains('.'), "{length}");
+            let name = format!("{}.exe.a-long-tail-of-the-name", "a".repeat(length));
+            assert!(!safe_filename(&name).contains('.'), "{length}");
+        }
+        let program = safe_filename(&format!("invoice.pdf{}.exe", "資".repeat(100)));
+        assert!(
+            program.len() <= 200 && program.ends_with(".exe"),
+            "{program}"
+        );
+    }
 
     #[test]
     fn strips_characters_an_os_reads_as_path_structure() {
@@ -17276,7 +17360,7 @@ mod safe_filename_tests {
         assert!(accented.len() <= 200, "{accented}");
         // A long tail after the last dot is not an extension worth keeping.
         let tail = safe_filename(&format!("a.{}", "b".repeat(300)));
-        assert!(tail.len() <= 200 && tail.starts_with("a."), "{tail}");
+        assert!(tail.len() <= 200 && tail.starts_with("a_"), "{tail}");
     }
 }
 
