@@ -641,6 +641,9 @@ fn status_message(status: Status) -> UiMessage {
         Status::Uploaded => UiMessage::plain("File uploaded."),
         Status::CopiedToSpace => UiMessage::plain("File copied to the selected storage space."),
         Status::Updated => UiMessage::plain("File updated."),
+        Status::ListNotRead => UiMessage::plain(
+            "The change was made, but the list couldn't be read again. Refresh to see it.",
+        ),
         Status::LinkCreated(_) => UiMessage::plain("Copied link"),
     }
 }

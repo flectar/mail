@@ -35,6 +35,8 @@ pub enum Status {
     /// A file was copied to another storage space.
     CopiedToSpace,
     Updated,
+    /// A change was made, but the list couldn't be read after it.
+    ListNotRead,
     /// A link to the file, which opens it for anyone who has it.
     LinkCreated(String),
 }
@@ -1674,7 +1676,17 @@ async fn perform(
         "refresh" | "more" => {}
         _ => return Err("Unknown file action.".into()),
     }
-    dir.refresh(core, action == "more").await?;
+    let shown = status.is_some().then(|| dir.entries.clone());
+    if let Err(error) = dir.refresh(core, action == "more").await {
+        let Some(shown) = shown else {
+            return Err(error);
+        };
+        // The change itself is made, and must not be made again.
+        if !dir.awaits_onedrive() {
+            dir.entries = shown;
+        }
+        return Ok(Output::Status(Status::ListNotRead));
+    }
     if dir.awaits_onedrive() {
         return Ok(Output::Status(Status::Quiet));
     }
