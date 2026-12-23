@@ -774,6 +774,31 @@ fn a_message_whose_search_was_late_folds_the_next_time_and_not_on_screen() {
     assert!(loaded[0].repeated_end.html.is_none());
 }
 
+/// The first page of the list brings the message it opens along.
+#[test]
+fn a_message_that_opens_with_the_list_is_not_searched() {
+    let inbox = inbox();
+    let row = reply_row(&inbox, 0, "Re: Plan", meeting());
+    let with_the_list = || {
+        inbox
+            .runtime
+            .block_on(inbox.core.load_stored_conversation(&row, Duration::ZERO))
+            .unwrap()
+            .unwrap()
+            .messages
+            .remove(0)
+    };
+    assert!(with_the_list().repeated_end.html.is_none());
+    inbox
+        .runtime
+        .block_on(async { tokio::time::sleep(Duration::from_millis(200)).await });
+    assert!(inbox.core.repeated_ends.found(i64::from(row.id)).is_none());
+    // What is known by then folds.
+    opened(&inbox, &row);
+    wait_until_found(&inbox, &row);
+    assert!(with_the_list().repeated_end.html.is_some());
+}
+
 #[test]
 fn the_search_for_a_message_ends_when_another_one_opens() {
     let inbox = inbox();

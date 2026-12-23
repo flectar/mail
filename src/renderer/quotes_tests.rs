@@ -430,7 +430,7 @@ fn a_button_in_a_part_that_does_not_show_is_none() {
         assert_eq!(is_open(&reply(&html)), None, "{before}");
     }
     let mut renderer = reply(&format!(
-        "<p>Tuesday!</p><details><summary>More</summary><div>\
+        "<p>Tuesday!</p><details><summary>More</summary><div><p>Ben</p>\
          <blockquote>{EARLIER}</blockquote></div></details>"
     ));
     assert!(renderer.toggle_section(0));

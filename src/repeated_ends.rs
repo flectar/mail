@@ -49,10 +49,19 @@ impl RepeatedEnds {
     }
 
     /// Starts to look for what `message` repeats, beside what else loads with
-    /// it.
-    pub(crate) fn search(self: &Arc<Self>, core: &Arc<Core>, message: &MessageDetail) -> Search {
+    /// it. What can't wait at all isn't searched for, as the search would hold
+    /// up the database that it reads from.
+    pub(crate) fn search(
+        self: &Arc<Self>,
+        core: &Arc<Core>,
+        message: &MessageDetail,
+        wait: Duration,
+    ) -> Search {
         if let Some(found) = self.found(message.id) {
             return Search::Found(found);
+        }
+        if wait.is_zero() {
+            return Search::Found(RepeatedEnd::default());
         }
         let Some(reply) = ReplyBody::of(message) else {
             return Search::Found(RepeatedEnd::default());

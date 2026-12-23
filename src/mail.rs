@@ -1746,7 +1746,9 @@ impl CoreMailSource {
             let Some(message) = self.reader_body(message_id, stored_only).await? else {
                 return Ok(None);
             };
-            let search = self.repeated_ends.search(&self.core, &message);
+            let search = self
+                .repeated_ends
+                .search(&self.core, &message, repeated_end_wait);
             let reply_to_line = self.reply_to_line(&message).await;
             let mut message = detail_to_conversation_message(row, &message, true)
                 .ok_or_else(|| "message id is out of range".to_owned())?;
@@ -1789,7 +1791,9 @@ impl CoreMailSource {
         let Some(selected) = self.reader_body(selected_message_id, stored_only).await? else {
             return Ok(None);
         };
-        let search = self.repeated_ends.search(&self.core, &selected);
+        let search = self
+            .repeated_ends
+            .search(&self.core, &selected, repeated_end_wait);
         let reply_to_line = self.reply_to_line(&selected).await;
         if let Some(message) = thread
             .messages
