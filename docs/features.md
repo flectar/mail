@@ -2067,5 +2067,6 @@ from a menu.
 **Swipe left** and **Swipe right** in Settings → General → Reading choose what
 each does: archive, move to trash, mark as read or unread, star, move to a
 folder, snooze, move to spam, or nothing. A swipe does nothing where its action
-has no use, such as archiving in Archive or in a folder of your own. In Trash a
-swipe that moves mail there deletes it permanently instead, after asking.
+has no use, such as archiving in Archive or in a folder of your own, or where a
+shared folder doesn't allow it. In Trash a swipe that moves mail there deletes
+it permanently instead, after asking.

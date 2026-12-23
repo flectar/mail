@@ -749,19 +749,25 @@ export component MailListPane inherits FocusScope {
     // the row's menu, or nothing where it has no use. Archive takes mail out
     // of the Inbox, so mail in a folder has none, unless folders are labels
     // that mail in the Inbox can have too. A draft can only be deleted, and
-    // mail kept on this device has no archive or spam.
+    // mail kept on this device has no archive or spam. Nor does it do what the
+    // message's folders don't allow.
     pure function swipe-action(choice: string, mail: EmailRow) -> string {
         if root.selection-mode { return ""; }
-        if choice == "trash" { return root.mailbox == MailboxRole.trash ? "delete_permanently" : "trash"; }
+        if choice == "trash" {
+            let deletes = root.mailbox == MailboxRole.trash;
+            if deletes ? mail.limits.no_moving : mail.limits.no_trash { return ""; }
+            return deletes ? "delete_permanently" : "trash";
+        }
         if root.mailbox == MailboxRole.drafts || root.mailbox == MailboxRole.scheduled { return ""; }
-        if choice == "toggle_read" { return mail.unread ? "mark_read" : "mark_unread"; }
-        if choice == "toggle_star" { return mail.starred ? "unstar" : "star"; }
-        if choice == "move" { return "move"; }
+        if choice == "toggle_read" { return mail.limits.no_marking ? "" : mail.unread ? "mark_read" : "mark_unread"; }
+        if choice == "toggle_star" { return mail.limits.no_starring ? "" : mail.starred ? "unstar" : "star"; }
+        if choice == "move" { return mail.limits.no_moving ? "" : "move"; }
         if mail.account_id == LocalMailUi.account-id { return ""; }
         if choice == "snooze" { return root.mailbox == MailboxRole.snoozed ? "unsnooze" : "snooze"; }
-        if choice == "spam" { return root.mailbox == MailboxRole.spam ? "" : "spam"; }
+        if choice == "spam" { return root.mailbox == MailboxRole.spam || mail.limits.no_spam ? "" : "spam"; }
         if choice == "archive" {
-            return root.mailbox == MailboxRole.archive || root.mailbox == MailboxRole.sent
+            return mail.limits.no_archive
+                || root.mailbox == MailboxRole.archive || root.mailbox == MailboxRole.sent
                 || root.mailbox == MailboxRole.spam || root.mailbox == MailboxRole.trash
                 || (root.own-folder && !mail.account_uses_labels) ? "" : "archive";
         }
