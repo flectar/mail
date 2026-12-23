@@ -49,12 +49,18 @@ click. A quick swipe across a message opened it instead, and so did a quick
 scroll that started at the top of the list. An open issue upstream has the same
 cause ([Slint #6781](https://github.com/slint-ui/slint/issues/6781)).
 
+Slint 1.19 ends a touch that the system takes away, as Android does for its Back
+gesture, like one where the finger lifts
+([Slint #14876](https://github.com/slint-ui/slint/issues/14876)). What was under
+the finger was clicked, and a message swiped far enough was archived.
+
 ## Sources and adaptation
 
 `crates/i-slint-core` is the published 1.19.1 archive, revision
-`5d235f5fbf237c74d18c1c6af4dd1821fe46acd0`, plus nine patches, which are
-ours. `0001-keep-flings-with-reduced-motion.patch` lets a release fling as
-usual while motion is reduced. What stays reduced is the decoration around it.
+`5d235f5fbf237c74d18c1c6af4dd1821fe46acd0`, plus ten patches. The last one comes
+from upstream and the others are ours.
+`0001-keep-flings-with-reduced-motion.patch` lets a release fling as usual while
+motion is reduced. What stays reduced is the decoration around it.
 An axis dragged past its edge goes back at once instead of springing, while the
 other axis can still fling. A fling stops at the edge instead of bouncing.
 Wheel steps, `scroll-to()` and content that ends up out of bounds still land at
@@ -127,6 +133,12 @@ cancelled touch does. Slint's own cases pass as with 1.19, apart from
 `input/swipegesturehandler`, which expects an inner handler to miss the moves of
 those 100 ms.
 
+`0010-cancelled-touches.patch` ends a touch that the system takes away with an
+exit alone, so nothing counts it as a click or a finished swipe, and a press
+that is still held back is dropped with it. This is
+[Slint #14881](https://github.com/slint-ui/slint/pull/14881), merged upstream
+after 1.19 was branched off, without its test case.
+
 `Cargo.toml.orig` is kept unchanged for provenance. The standalone lockfile is
 omitted, and the application lockfiles resolve the patched crate.
 
@@ -144,9 +156,9 @@ that their lockfiles resolve it locally for Slint 1.19.1.
 When a Slint release keeps flings with reduced motion, scrolls a `Flickable` for
 a drag near its edge, reports a reliable layer texture limit, places the
 Android text menu of read-only text, shows an image the application draws at
-the size it takes, lets the application choose its own motion preference and
-gives a list's rows the swipes across them, remove the vendored crate, this
-directory, the three manifest patches, the root workspace exclusion, the
-`.gitattributes` entry, the verifier, its CI step, and its paragraph in
-`THIRD_PARTY_NOTICES.md`.
+the size it takes, lets the application choose its own motion preference, gives
+a list's rows the swipes across them and ends a cancelled touch without a click,
+remove the vendored crate, this directory, the three manifest patches, the root
+workspace exclusion, the `.gitattributes` entry, the verifier, its CI step, and
+its paragraph in `THIRD_PARTY_NOTICES.md`.
 Then update the three lockfiles and `packaging/flatpak/cargo-sources.json`.
