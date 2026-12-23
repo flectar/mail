@@ -292,7 +292,8 @@ async fn what_undo_takes_back_holds_nothing_up() {
     let (_dir, ctx, config, mock, ids) = many(MockJmap::default(), 2, INBOX).await;
     let archived = act(&ctx, &ids[0], ActionKind::Archive, NOWHERE).await;
     mark_inbox_read(&ctx).await;
-    // Undo comes before any other write, and waits until the plan is read.
+    // Undo is polled first, so it comes before any other write. It waits until
+    // the plan is read.
     let (tell, planned) = std::sync::mpsc::channel();
     let ends = Instant::now() + Duration::from_secs(60);
     let turn = execute_actions_until(&ctx, &config, &mock.connected, ends);
@@ -301,7 +302,7 @@ async fn what_undo_takes_back_holds_nothing_up() {
         crate::revert_actions(conn, &[archived])
     });
     let told = ctx.db.read(move |_| Ok(tell.send(()).is_ok()));
-    let (more, undone, told) = tokio::join!(turn, undone, told);
+    let (undone, more, told) = tokio::join!(biased; undone, turn, told);
     assert!(told.unwrap());
     assert!(undone.unwrap().any);
     assert!(!more.unwrap());
