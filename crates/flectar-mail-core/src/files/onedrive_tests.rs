@@ -118,6 +118,8 @@ struct Drive {
     token: Option<&'static str>,
     made: u32,
     left: u64,
+    /// The file somebody else saves once the next upload has started.
+    saved_meanwhile: Option<&'static str>,
 }
 
 const OWN: &str = "OWN-DRIVE";
@@ -334,7 +336,13 @@ impl Drive {
                 reply(302, Value::Null).with("Location", format!("{}blob/{id}", self.base))
             }
             ("PUT", ["content"]) => self.put("", "", request.body.clone(), Some(id)),
-            ("POST", ["createUploadSession"]) => self.session("", "", Some(id)),
+            ("POST", ["createUploadSession"]) => {
+                let session = self.session("", "", Some(id));
+                if let Some(saved) = self.saved_meanwhile.take() {
+                    self.put("", "", b"newer".to_vec(), Some(saved));
+                }
+                session
+            }
             ("DELETE", []) => {
                 self.items.remove(id);
                 reply(204, Value::Null)
@@ -728,6 +736,57 @@ async fn an_upload_whose_last_answer_is_lost_is_not_called_failed() {
 }
 
 #[tokio::test]
+async fn a_replacement_does_not_overwrite_what_was_saved_meanwhile() {
+    for (content, pieces) in [(large(), 3), (b"numbers".to_vec(), 1)] {
+        let drive = drive(|drive| {
+            drive.left = 1 << 40;
+            drive.add("a", "root", "plan.txt", Some(b"old"));
+        })
+        .await;
+        let mut client = client(&drive).await;
+        let node = listed(&client, None, "plan.txt").await;
+        let (_directory, path) = local(&content);
+        // Somebody saves as soon as the upload has started.
+        drive.lock().unwrap().saved_meanwhile = Some("a");
+        let error = client
+            .upload(None, "plan.txt", &path, Some(&node))
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("changed in OneDrive"), "{error}");
+        let drive = drive.lock().unwrap();
+        assert_eq!(drive.content("root", "plan.txt").unwrap(), b"newer");
+        assert!(drive.sessions.is_empty());
+        let puts = drive.requests.iter().filter(|r| r.method == "PUT");
+        assert_eq!(puts.count(), pieces - 1);
+    }
+}
+
+#[tokio::test]
+async fn a_replacement_whose_last_answer_is_lost_is_not_called_changed() {
+    let drive = drive(|drive| {
+        drive.add("a", "root", "plan.txt", Some(b"old"));
+        drive.script_after("PUT /upload/", silence());
+        // The session doesn't say either.
+        drive.script("GET /upload/", silence());
+    })
+    .await;
+    let mut client = client(&drive).await;
+    let node = listed(&client, None, "plan.txt").await;
+    let (_directory, path) = local(b"numbers");
+    let error = client
+        .upload(None, "plan.txt", &path, Some(&node))
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("look for it"), "{error}");
+    assert_eq!(
+        drive.lock().unwrap().content("root", "plan.txt").unwrap(),
+        b"numbers"
+    );
+}
+
+#[tokio::test]
 async fn a_full_drive_is_told_before_a_large_upload_starts() {
     let drive = drive(|_| {}).await;
     let mut client = client(&drive).await;
@@ -1097,7 +1156,7 @@ impl Profile {
         b: &str,
     ) -> Result<Status, String> {
         match files
-            .execute(&self.core, action, a, b, 0, None, None)
+            .execute(&self.core, action, a, b, None, None, None)
             .await?
         {
             Output::Status(status) => Ok(status),
@@ -1195,6 +1254,63 @@ async fn nothing_is_asked_of_onedrive_until_the_user_connects_it() {
 }
 
 #[tokio::test]
+async fn a_refusal_that_consent_cannot_lift_does_not_ask_for_it() {
+    let drive = drive(|drive| drive.script("GET /me/drive", refusal(403, "accessDenied"))).await;
+    let profile = profile(&drive).await;
+    let mut files = profile.open().await;
+    let error = profile
+        .run(&mut files, "connect", "", "onedrive")
+        .await
+        .err()
+        .unwrap();
+    assert!(error.contains("organization"), "{error}");
+    assert!(!error.contains("Connect OneDrive again"), "{error}");
+}
+
+/// A OneDrive for work names only the item's tag among its changes, and a
+/// folder's list has the content's as well.
+#[tokio::test]
+async fn a_file_kept_offline_opens_after_the_changes_were_read() {
+    let drive = drive(|drive| drive.add("a", "root", "plan.txt", Some(b"plan"))).await;
+    let profile = profile(&drive).await;
+    let mut files = profile.connected().await;
+    let chosen = files.selection(0);
+    files
+        .execute(
+            &profile.core,
+            "keep-offline",
+            "",
+            "",
+            chosen.as_ref(),
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+    let space = files.cached_space.unwrap();
+    let open = async || {
+        let nodes = store::cached(&profile.core.files_db, space, None, String::new())
+            .await
+            .unwrap();
+        let path =
+            super::cache::content(&profile.core, profile.account, space, &nodes[0], None, true)
+                .await?;
+        Ok::<_, crate::error::CoreError>(std::fs::read(path).unwrap())
+    };
+    let mut change = file("a", "root");
+    change["name"] = json!("plan.txt");
+    changes(&drive, vec![change.clone()], DELTA, "token=1");
+    sync::account(&profile.core, profile.account).await.unwrap();
+    assert_eq!(open().await.unwrap(), b"plan");
+
+    // Another version is not the one that was kept.
+    change["eTag"] = json!("e2");
+    changes(&drive, vec![change], DELTA, "token=2");
+    sync::account(&profile.core, profile.account).await.unwrap();
+    assert!(open().await.is_err());
+}
+
+#[tokio::test]
 async fn a_token_is_kept_and_renewed_when_graph_refuses_it() {
     let drive = drive(|drive| drive.add("a", "root", "plan.txt", Some(b"plan"))).await;
     let profile = profile(&drive).await;
@@ -1282,6 +1398,63 @@ async fn pages_are_ordered_together_and_end() {
     assert!(!notebook.my_rights.modify());
 }
 
+#[tokio::test]
+async fn an_action_goes_to_the_chosen_file_or_to_none() {
+    let drive = drive(|drive| {
+        for (id, name) in [("a", "a.txt"), ("b", "b.txt"), ("d", "d.txt")] {
+            drive.add(id, "root", name, Some(b"x"));
+        }
+        let next = format!("{}me/drive/root/children?$skiptoken=2", drive.base);
+        let row = |id: &str| json!({"id": id, "name": format!("{id}.txt"), "file": {}, "size": 1});
+        drive.script(
+            "GET /me/drive/root/children",
+            reply(
+                200,
+                json!({"@odata.nextLink": next, "value": [row("b"), row("d")]}),
+            ),
+        );
+        drive.script(
+            "GET /me/drive/root/children",
+            reply(200, json!({"value": [row("a")]})),
+        );
+    })
+    .await;
+    let profile = profile(&drive).await;
+    let mut files = profile.connected().await;
+    let chosen = files.selection(0).unwrap();
+    profile.run(&mut files, "more", "", "").await.unwrap();
+    assert_eq!(names(&files), ["a.txt", "b.txt", "d.txt"]);
+
+    // The row now holds a.txt, so nothing is done.
+    for action in ["delete", "rename", "move", "share", "copy"] {
+        let refused = files
+            .execute(&profile.core, action, "x", "", Some(&chosen), None, None)
+            .await;
+        assert!(refused.is_err(), "{action}");
+    }
+    let Ok(Output::Operations(operations)) = files
+        .execute(&profile.core, "transfers", "", "", None, None, None)
+        .await
+    else {
+        panic!("no operations");
+    };
+    assert!(operations.is_empty());
+
+    let moved = files.selection(1).unwrap();
+    assert_eq!(moved.identity, chosen.identity);
+    files
+        .execute(&profile.core, "delete", "", "", Some(&moved), None, None)
+        .await
+        .unwrap();
+    let drive = drive.lock().unwrap();
+    let left = drive.items.keys().map(String::as_str).collect::<Vec<_>>();
+    assert!(!left.contains(&"b"));
+    assert!(left.contains(&"a") && left.contains(&"d"));
+    assert!(drive.requests.iter().all(|request| {
+        request.method == "GET" || request.line() == "DELETE /me/drive/items/b"
+    }));
+}
+
 fn changes(drive: &Shared, page: Vec<Value>, link: &'static str, to: &str) {
     let mut drive = drive.lock().unwrap();
     let to = format!("{}me/drive/root/delta?{to}", drive.base);
@@ -1291,8 +1464,9 @@ fn changes(drive: &Shared, page: Vec<Value>, link: &'static str, to: &str) {
     );
 }
 
+/// A changed file, without the cTag that a OneDrive for work leaves out.
 fn file(id: &str, parent: &str) -> Value {
-    json!({"id": id, "name": id, "size": 1, "file": {}, "cTag": "c1", "parentReference": {"id": parent, "driveId": OWN}})
+    json!({"id": id, "name": id, "size": 1, "file": {}, "eTag": "e1", "parentReference": {"id": parent, "driveId": OWN}})
 }
 
 fn folder(id: &str, parent: &str) -> Value {
@@ -1448,7 +1622,7 @@ async fn a_resumed_upload_replaces_nothing() {
             "upload",
             "",
             "",
-            0,
+            None,
             Some(path),
             Some("plan.txt"),
         )
@@ -1462,7 +1636,7 @@ async fn a_resumed_upload_replaces_nothing() {
             "retry-operation",
             &id.to_string(),
             "",
-            0,
+            None,
             None,
             None,
         )

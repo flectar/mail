@@ -46,6 +46,8 @@ const DELTA_SELECT: &str = "id,name,size,folder,file,package,remoteItem,createdD
 /// The user has to allow OneDrive again, in the browser.
 pub(super) const RECONNECT: &str =
     "Microsoft no longer lets this app reach your OneDrive. Connect OneDrive again.";
+/// Consent is there, but a licence or a rule of the organization is in the way.
+const NOT_ALLOWED: &str = "Your account or organization doesn't let this app open OneDrive.";
 const UNREACHABLE: &str = "Could not reach OneDrive.";
 const BUSY: &str = "OneDrive is busy. Try again in a few minutes.";
 
@@ -300,7 +302,7 @@ impl OneDriveClient {
         let drive = match self.call(self.http.get(url)).await? {
             Ok(body) => body,
             Err((404, _)) => return Err(err("This Microsoft account has no OneDrive.")),
-            Err((403, _)) => return Err(err(RECONNECT)),
+            Err((403, _)) => return Err(err(NOT_ALLOWED)),
             Err((status, body)) => return Err(graph_error(status, &body)),
         };
         self.drive_id = drive["id"]
@@ -527,7 +529,7 @@ impl OneDriveClient {
             let upload_url = self
                 .open_url(session["uploadUrl"].as_str())
                 .ok_or_else(|| err("OneDrive did not start the upload session."))?;
-            match self.send_chunks(local, size, &upload_url).await {
+            match self.send_chunks(local, size, &upload_url, replace).await {
                 Ok(item) => item,
                 Err(error) => {
                     // What went up of it goes, rather than waiting for the session to end.
@@ -552,10 +554,7 @@ impl OneDriveClient {
         replace: Option<&FileNode>,
     ) -> Result<Value> {
         let url = if let Some(node) = replace {
-            let mut url = self.item_url(&node.id, &[])?;
-            url.query_pairs_mut().append_pair("$select", ITEM_SELECT);
-            let now = self.json(self.http.get(url)).await?;
-            if self.node(&now).as_ref().and_then(tag) != tag(node) {
+            if !self.is_current(node).await? {
                 return Err(err(CHANGED));
             }
             self.item_url(&node.id, &["content"])?
@@ -574,10 +573,24 @@ impl OneDriveClient {
         self.json(unchanged(request, replace)).await
     }
 
+    /// Whether `node` is as it was listed.
+    async fn is_current(&self, node: &FileNode) -> Result<bool> {
+        let mut url = self.item_url(&node.id, &[])?;
+        url.query_pairs_mut().append_pair("$select", "id,eTag,cTag");
+        let now = self.json(self.http.get(url)).await?;
+        Ok(tag(node).is_none_or(|tag| now["cTag"] == tag || now["eTag"] == tag))
+    }
+
     /// Sends the `size` bytes of the file at `local` to an upload session, and
     /// returns the item they made. When a piece doesn't arrive, the session is
     /// asked where to go on.
-    async fn send_chunks(&self, local: &Path, size: u64, upload_url: &Url) -> Result<Value> {
+    async fn send_chunks(
+        &self,
+        local: &Path,
+        size: u64,
+        upload_url: &Url,
+        replace: Option<&FileNode>,
+    ) -> Result<Value> {
         use tokio::io::{AsyncReadExt, AsyncSeekExt};
         let mut file = tokio::fs::File::open(local).await?;
         let progress = super::progress::begin(1, size);
@@ -591,6 +604,18 @@ impl OneDriveClient {
             let mut chunk = vec![0_u8; usize::try_from(length).unwrap_or(usize::MAX)];
             file.seek(std::io::SeekFrom::Start(start)).await?;
             file.read_exact(&mut chunk).await?;
+            // Graph checks the tag as the session starts, which can be long ago,
+            // and the last piece makes the file. A change while that piece is
+            // on its way still goes unnoticed.
+            if last && let Some(node) = replace {
+                match self.is_current(node).await {
+                    Ok(true) => {}
+                    // It may be this upload that changed the file.
+                    _ if maybe_done => return Err(err(UNCONFIRMED)),
+                    Ok(false) => return Err(err(CHANGED)),
+                    Err(error) => return Err(error),
+                }
+            }
             // The address authorizes the pieces, which must not carry the token.
             let sent = self
                 .http
