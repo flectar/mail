@@ -5,6 +5,14 @@ edition = "2024"
 publish = false
 license = "AGPL-3.0-only"
 
+# These imports live in the app modules included by #[path] in the tests.
+# cargo-machete only scans sources inside the probe crate.
+[package.metadata.cargo-machete]
+ignored = [
+    "base64", "css-inline", "cssparser", "flectar-mail-core", "html5ever",
+    "sha2", "unicode-bidi", "unicode-segmentation", "url",
+]
+
 [features]
 # Keep the normal renderer checks independent of the mail store and protocols.
 compose-document = ["dep:flectar-mail-core"]
