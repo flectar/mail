@@ -276,6 +276,9 @@ pub(crate) fn watch_reduce_motion() {}
 /// Slint gives the icons in the system's bars a color that shows on the window.
 pub(crate) fn appearance_changed(_app: &crate::AppWindow) {}
 
+/// Android has a Back of its own, which takes the swipes from its edges.
+pub(crate) fn watch_edge_swipes(_app: &crate::AppWindow) {}
+
 /// The schemes Android makes from the wallpaper, a light one and a dark one.
 #[cfg(wallpaper_colors)]
 type WallpaperSchemes = [[u32; crate::look::material::ROLES]; 2];

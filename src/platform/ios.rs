@@ -1,6 +1,7 @@
 //! iOS integration. The Objective-C bridges in platform/ios are compiled by
 //! build.rs; this module owns their Rust side.
 mod documents;
+mod edge_swipe;
 mod fonts;
 mod oauth;
 mod qr_scanner;
@@ -8,6 +9,9 @@ mod security;
 mod spelling;
 mod window;
 
+#[cfg(uikit_look)]
+pub(crate) use edge_swipe::system_menu_closes;
+pub(crate) use edge_swipe::watch_edge_swipes;
 pub(crate) use fonts::bundled_chinese_font;
 pub(crate) use spelling::spell_checker;
 pub(crate) use window::appearance_changed;

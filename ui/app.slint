@@ -1576,6 +1576,8 @@ export component AppWindow inherits Window {
     // something changed.
     callback navigate-back() -> bool;
     callback navigate-forward() -> bool;
+    // A swipe in from the left edge of an iPhone's screen.
+    callback swiped-from-edge();
     callback retry-startup();
 
     // Host-internal wakeups. Background work only schedules these when data is
@@ -2537,6 +2539,24 @@ export component AppWindow inherits Window {
     }
     navigate-back => {
         return root.take-back-step(root.back-step(true));
+    }
+    // It goes back from a page, and where there is none to go back from it
+    // brings in what the button at the top left does. What lies over a page
+    // stays, as a sheet of the system's does.
+    swiped-from-edge => {
+        if root.compact-layout && root.has-mail {
+            let step = root.back-step(true);
+            if step == "mail-message" || step == "contact" || step == "files-preview" || step == "files-up"
+                || (step == "view-dialog" && root.view-dialog.page) {
+                root.take-back-step(step);
+            } else if step == "settings" {
+                root.settings-nav-open = true;
+            } else if step == "" && root.active_view == "mail" {
+                root.mail-folders-open = true;
+            } else if step == "" && root.active_view == "files" {
+                FilesUi.navigation-open = true;
+            }
+        }
     }
     // Forward opens again the message back just closed, as a browser does.
     navigate-forward => {
