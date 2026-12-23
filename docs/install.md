@@ -40,6 +40,9 @@ For [company directory search](carddav-contacts.md#microsoft-365-company-directo
 add the delegated Microsoft Graph permission
 [`User.ReadBasic.All`](https://learn.microsoft.com/en-us/graph/permissions-reference#userreadbasicall).
 Flectar Mail asks for that permission only when someone enables directory search.
+**Connect OneDrive** in Files, and links to large files kept in OneDrive, request
+the delegated Microsoft Graph permission
+[`Files.ReadWrite`](https://learn.microsoft.com/en-us/graph/permissions-reference#filesreadwrite).
 Organization policies may require administrator approval.
 Connecting a calendar or [a shared mailbox](features.md#shared-mailboxes)
 can also ask for additional permissions.

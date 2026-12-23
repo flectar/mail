@@ -1060,7 +1060,12 @@ stopped while the app stays open. Files go up and come down to 512 MB. A link
 opens the file for anyone who has it, without signing in, unless your
 organization doesn't allow such links. **Connect storage** also disconnects
 OneDrive again, which removes what the app kept of it on this device and changes
-nothing in OneDrive.
+nothing in OneDrive. The permission itself stays at Microsoft until you remove it
+in your Microsoft account, or at work in My Apps.
+
+A shortcut to a folder someone shared with you opens like your own folders with
+an Outlook.com account. With a work or school account Microsoft may refuse it,
+since the permission the app asks for covers your own files there.
 
 Outlook sometimes sends a message's files packed in one `winmail.dat`
 attachment. Opening the message unpacks it, up to 16 MB in all, and lists the
