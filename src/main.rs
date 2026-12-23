@@ -36,6 +36,7 @@ mod calendar_form;
 mod calendar_layout;
 mod calendars;
 mod certificate_trust;
+mod closing;
 mod company_directory;
 mod compose_controller;
 mod compose_editor;
@@ -9782,6 +9783,32 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         gpu_start::showing(&app);
     }
 
+    let closing_app = app.as_weak();
+    let closing_state = Rc::downgrade(&state);
+    let closing_runtime = runtime.clone();
+    let closing_notifications = platform.notifications.clone();
+    closing::prepare(move || {
+        let (Some(app), Some(state)) = (closing_app.upgrade(), closing_state.upgrade()) else {
+            return;
+        };
+        // Timers stop with the event loop, so a pending tab save is written
+        // now.
+        app.global::<TabsUi>().invoke_flush();
+        // And where the windows were.
+        #[cfg(desktop)]
+        window_places::flush();
+        // So are the messages still being written.
+        composer::save_open_messages();
+        // Messages sent with an undo delay leave now, not at the next start.
+        undo::send_before_exit(&closing_runtime);
+        // Agents can't reach a closing app, and its endpoint goes with it.
+        #[cfg(any(desktop, http_agents))]
+        agents::shutdown();
+        let core = state.borrow().core.as_ref().map(CoreMailSource::file_core);
+        notifications::withdraw_before_exit(&closing_runtime, core, closing_notifications);
+        // The runtime ends with `run`, or with the process.
+        notifications::core_closed();
+    });
     // iOS may keep the app waiting here before it runs it, with nothing
     // guarded meanwhile (src/system_look.rs).
     system_look::entering_event_loop();
@@ -9793,22 +9820,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     } else {
         slint::run_event_loop()
     };
-    // Timers stop with the event loop, so a pending tab save is written now.
-    app.global::<TabsUi>().invoke_flush();
-    // And where the windows were.
-    #[cfg(desktop)]
-    window_places::flush();
-    // So are the messages still being written.
-    composer::save_open_messages();
-    // Messages sent with an undo delay leave now, not at the next start.
-    undo::send_before_exit(&runtime);
-    // Agents can't reach a closing app, and its endpoint goes with it.
-    #[cfg(any(desktop, http_agents))]
-    agents::shutdown();
-    let core = state.borrow().core.as_ref().map(CoreMailSource::file_core);
-    notifications::withdraw_before_exit(&runtime, core, platform.notifications.clone());
-    // The runtime ends with this function.
-    notifications::core_closed();
+    closing::finish();
     // In GPU mode the event loop ends with the error of a window it could
     // not create or draw: at the start, on a return from the background, and
     // when the graphics device is lost while the window is shown (#1280).
