@@ -984,6 +984,7 @@ pub fn reset_uid_mappings(conn: &Connection, id: i64) -> Result<()> {
         |row| row.get(0),
     )?;
     super::messages::await_relink(conn, account_id, Some(id))?;
+    super::actions::forget_source_uids(conn, account_id, id)?;
     conn.execute(
         "DELETE FROM sync_failures WHERE folder_id = ?1 AND stage = 'header'",
         params![id],

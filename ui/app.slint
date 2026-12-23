@@ -2651,6 +2651,7 @@ export component AppWindow inherits Window {
             compact-page <=> root.mail-compact-page;
             folders-open <=> root.mail-folders-open;
             loading: !root.startup_hydrated || root.mail_page_loading;
+            replacing: root.mail_page_loading;
             x: 0px;
             y: 0px;
             width: parent.width;
@@ -3996,15 +3997,16 @@ export component AppWindow inherits Window {
 
     // Keep the progressively painted shell inert until its callbacks have a
     // core behind them. This disappears as soon as the first page lands.
-    // Until then the pointer says that the window is busy, as a click does
-    // nothing yet. A launch that failed waits for nothing.
+    // In a slow launch the pointer says that the window is busy, as a click
+    // does nothing yet. After a quick one it would go on saying so until the
+    // mouse moves. A launch that failed waits for nothing.
     if !root.startup_ready : TouchArea {
         x: 0px;
         y: 0px;
         width: parent.width;
         height: parent.height;
         z: 20000;
-        mouse-cursor: root.startup_failed ? MouseCursor.default : MouseCursor.wait;
+        mouse-cursor: root.startup-slow && !root.startup_failed ? MouseCursor.wait : MouseCursor.default;
     }
 
     if root.startup_failed || root.startup_start_over != "" : Rectangle {

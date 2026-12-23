@@ -60,11 +60,9 @@ pub fn unblock(conn: &Connection, address: &str) -> Result<bool> {
 }
 
 pub fn is_blocked(conn: &Connection, address: &str) -> Result<bool> {
-    Ok(conn.query_row(
-        "SELECT EXISTS (SELECT 1 FROM blocked_senders WHERE address = ?1)",
-        params![address],
-        |r| r.get(0),
-    )?)
+    Ok(conn
+        .prepare_cached("SELECT EXISTS (SELECT 1 FROM blocked_senders WHERE address = ?1)")?
+        .query_row(params![address], |r| r.get(0))?)
 }
 
 /// Every blocked address, alphabetically.
@@ -97,16 +95,14 @@ pub fn inbox_messages(conn: &Connection, address: &str) -> Result<Vec<i64>> {
 /// Whether sync should turn `message_id` away: mail it just stored in an
 /// inbox from a blocked sender, which can move to Spam.
 pub fn turned_away(conn: &Connection, message_id: i64) -> Result<bool> {
-    Ok(conn.query_row(
-        &format!(
+    Ok(conn
+        .prepare_cached(&format!(
             "SELECT EXISTS (SELECT 1 FROM messages m
                  JOIN blocked_senders b ON b.address = LOWER(m.from_addr)
                  WHERE m.id = ?1 AND {})",
             movable_inbox_mail()
-        ),
-        params![message_id],
-        |r| r.get(0),
-    )?)
+        ))?
+        .query_row(params![message_id], |r| r.get(0))?)
 }
 
 #[cfg(test)]

@@ -38,7 +38,7 @@ byte-aligned (image format 1, as in Calibri) and E's bit-aligned (format 2).
 The EBDT font keeps them in `EBLC`/`EBDT`, the CBDT font in `CBLC`/`CBDT`.
 
 Source: `resources/fonts/google-sans-flex`, SHA-256
-`c6d53424121196b81de816b8daccf200e285dd506df43766db3d7e8cdf06ee30`
+`8e035ecf0ebae98ad4d8bf12827714e5d9be9ae3b01eca4c270ccc5ea9cd9651`
 
 Reproduce with FontTools:
 

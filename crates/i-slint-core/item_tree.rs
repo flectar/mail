@@ -233,27 +233,29 @@ pub fn register_item_tree(item_tree_rc: &ItemTreeRc, window_adapter: Option<Wind
 ///
 /// * `item_tree` - the item tree to unregister
 pub fn unregister_item_tree<Base>(
-    base: core::pin::Pin<&Base>,
+    _base: core::pin::Pin<&Base>,
     item_tree: ItemTreeRef,
-    item_array: &[vtable::VOffset<Base, ItemVTable, vtable::AllowPin>],
+    _item_array: &[vtable::VOffset<Base, ItemVTable, vtable::AllowPin>],
     window_adapter: &WindowAdapterRc,
 ) {
-    // Only resolving the items via `apply_pin` needs `Base`; keep the rest in a non-generic
-    // helper so it isn't duplicated per component. Each consumer walks the items once.
-    fn unregister_item_tree_impl(
-        item_tree: ItemTreeRef,
-        items_to_deinit: &mut dyn Iterator<Item = Pin<ItemRef<'_>>>,
-        items_to_free: &mut dyn Iterator<Item = Pin<ItemRef<'_>>>,
-        items_to_unregister: &mut dyn Iterator<Item = Pin<ItemRef<'_>>>,
-        window_adapter: &WindowAdapterRc,
-    ) {
-        items_to_deinit.for_each(|item| item.as_ref().deinit(window_adapter));
-        window_adapter.renderer().free_graphics_resources(item_tree, items_to_free).expect(
+    // Keep everything in a non-generic helper so it isn't duplicated per component. It walks the
+    // item tree, as an iterator over `_item_array` would have a vtable for each `Base`.
+    fn unregister_item_tree_impl(item_tree: ItemTreeRef, window_adapter: &WindowAdapterRc) {
+        let pinned = Pin::new(item_tree);
+        let nodes = pinned.as_ref().get_item_tree();
+        let items = || {
+            let nodes = nodes.iter().enumerate();
+            nodes
+                .filter(|(_, node)| matches!(node, ItemTreeNode::Item { .. }))
+                .map(|(tree_index, _)| pinned.as_ref().get_item_ref(tree_index as u32))
+        };
+        items().for_each(|item| item.as_ref().deinit(window_adapter));
+        window_adapter.renderer().free_graphics_resources(item_tree, &mut items()).expect(
             "Fatal error encountered when freeing graphics resources while destroying Slint component",
         );
 
         if let Some(w) = window_adapter.internal(crate::InternalToken) {
-            w.unregister_item_tree(item_tree, items_to_unregister);
+            w.unregister_item_tree(item_tree, &mut items());
         }
 
         // Close popups that were part of a component that just got deleted
@@ -268,8 +270,7 @@ pub fn unregister_item_tree<Base>(
         }
     }
 
-    let items = || item_array.iter().map(|item| item.apply_pin(base));
-    unregister_item_tree_impl(item_tree, &mut items(), &mut items(), &mut items(), window_adapter)
+    unregister_item_tree_impl(item_tree, window_adapter)
 }
 
 fn find_sibling_outside_repeater(

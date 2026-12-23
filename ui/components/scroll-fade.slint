@@ -16,6 +16,9 @@ export component ScrollFade inherits Rectangle {
         let height = min(root.fade-height, root.height / 2);
         return root.limit-to-overflow ? max(0px, min(height, overflow)) : height;
     }
+    // A fade that grows with the overflow comes gradually by itself. It is
+    // there at once with a message that opens.
+    private property <bool> eased: MotionSettings.enabled && !root.limit-to-overflow;
     private property <bool> show-top: root.content-y < -1px;
     private property <bool> show-bottom: root.content-height + root.content-y
         > root.visible-height + 1px;
@@ -34,7 +37,7 @@ export component ScrollFade inherits Rectangle {
             root.surface-color.with-alpha(0) 100%
         );
         opacity: root.show-top ? 1 : 0;
-        animate opacity { duration: 140ms; easing: ease-out; enabled: MotionSettings.enabled; }
+        animate opacity { duration: 140ms; easing: ease-out; enabled: root.eased; }
     }
 
     Rectangle {
@@ -49,6 +52,6 @@ export component ScrollFade inherits Rectangle {
             root.surface-color 100%
         );
         opacity: root.show-bottom ? 1 : 0;
-        animate opacity { duration: 140ms; easing: ease-out; enabled: MotionSettings.enabled; }
+        animate opacity { duration: 140ms; easing: ease-out; enabled: root.eased; }
     }
 }

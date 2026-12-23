@@ -652,18 +652,17 @@ pub struct ServerMessage {
 
 pub fn server_message(conn: &Connection, id: i64) -> Result<Option<ServerMessage>> {
     Ok(conn
-        .query_row(
+        .prepare_cached(
             "SELECT account_id, ews_id, is_outgoing, message_id FROM messages WHERE id = ?1",
-            params![id],
-            |row| {
-                Ok(ServerMessage {
-                    account_id: row.get(0)?,
-                    ews_id: row.get(1)?,
-                    is_outgoing: row.get(2)?,
-                    message_id: row.get(3)?,
-                })
-            },
-        )
+        )?
+        .query_row(params![id], |row| {
+            Ok(ServerMessage {
+                account_id: row.get(0)?,
+                ews_id: row.get(1)?,
+                is_outgoing: row.get(2)?,
+                message_id: row.get(3)?,
+            })
+        })
         .optional()?)
 }
 
@@ -759,11 +758,10 @@ pub fn server_folder(conn: &Connection, message: &KeptMessage) -> Result<Option<
 /// The id on the server of the account's folder `folder_id`.
 pub fn folder_ews_id(conn: &Connection, account_id: i64, folder_id: i64) -> Result<Option<String>> {
     Ok(conn
-        .query_row(
-            "SELECT ews_id FROM folders WHERE id = ?1 AND account_id = ?2",
-            params![folder_id, account_id],
-            |row| row.get::<_, Option<String>>(0),
-        )
+        .prepare_cached("SELECT ews_id FROM folders WHERE id = ?1 AND account_id = ?2")?
+        .query_row(params![folder_id, account_id], |row| {
+            row.get::<_, Option<String>>(0)
+        })
         .optional()?
         .flatten())
 }
@@ -779,10 +777,12 @@ pub fn graph_delete_source(
     transferred: bool,
 ) -> Result<Option<String>> {
     Ok(conn
-        .query_row(
+        .prepare_cached(
             "SELECT f.ews_id FROM messages m JOIN folders f ON m.folder_id = f.id
              WHERE m.account_id = ?1 AND f.account_id = ?1 AND m.id = ?2 AND f.id = ?3
                AND f.ews_id IS NOT NULL AND (?4 OR f.role IN ('trash', 'spam'))",
+        )?
+        .query_row(
             params![account_id, message_id, folder_id, transferred],
             |row| row.get(0),
         )

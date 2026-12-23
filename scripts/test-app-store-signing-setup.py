@@ -111,7 +111,7 @@ class FixtureTests(unittest.TestCase):
         # A stand-in for Apple's intermediate with the same name.
         run("openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "2",
             "-keyout", str(self.ca_key), "-out", str(self.ca), "-subj",
-            "/C=US/O=Apple Inc./OU=G3/CN=Apple Worldwide Developer Relations Certification Authority")
+            "/CN=Apple Worldwide Developer Relations Certification Authority/OU=G3/O=Apple Inc./C=US")
 
     def identity(self, subject, days=400):
         key = self.root / "leaf.key"

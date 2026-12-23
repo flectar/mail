@@ -22,7 +22,7 @@ repo_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 store_dir="$repo_dir/resources/store"
 images_dir="$repo_dir/fastlane/metadata/android/en-US/images"
 ui="$repo_dir/ui/app.slint"
-google_sans="$repo_dir/resources/fonts/google-sans-flex/GoogleSansFlex-VariableFont_GRAD,ROND,opsz,slnt,wdth,wght.ttf"
+google_sans="$repo_dir/resources/fonts/google-sans-flex/GoogleSansFlex-VariableFont_slnt,wdth,wght.ttf"
 temporary_dir="$(mktemp -d)"
 temporary_ui=""
 trap 'rm -rf "$temporary_dir"; test -z "$temporary_ui" || rm -f "$temporary_ui"' EXIT

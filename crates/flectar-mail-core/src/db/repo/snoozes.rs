@@ -114,13 +114,15 @@ pub fn drop_expired(conn: &Connection, now_ms: i64) -> Result<usize> {
     )?)
 }
 
-pub fn next_wake_at(conn: &Connection) -> Result<Option<i64>> {
-    Ok(conn
-        .query_row("SELECT MIN(wake_at) FROM snoozes", [], |r| {
-            r.get::<_, Option<i64>>(0)
-        })
-        .optional()?
-        .flatten())
+/// When the next snooze after `now_ms` ends, shared ones included.
+pub fn next_wake_after(conn: &Connection, now_ms: i64) -> Result<Option<i64>> {
+    Ok(conn.query_row(
+        "SELECT MIN(wake_at) FROM (SELECT wake_at FROM snoozes
+                                   UNION ALL SELECT wake_at FROM synced_snoozes)
+         WHERE wake_at > ?1",
+        params![now_ms],
+        |row| row.get(0),
+    )?)
 }
 
 /// How another device finds this conversation: the provider's thread id
@@ -277,13 +279,15 @@ mod tests {
         // upsert moves the wake time instead of duplicating
         set(&c, t2, 1, 6_000, None).unwrap();
 
-        assert_eq!(next_wake_at(&c).unwrap(), Some(1_000));
+        assert_eq!(next_wake_after(&c, 999).unwrap(), Some(1_000));
+        assert_eq!(next_wake_after(&c, 1_000).unwrap(), Some(6_000));
         assert_eq!(woken(&c, 1_500).unwrap(), vec![(t1, 1_000)]);
         assert_eq!(woken(&c, 10_000).unwrap().len(), 2);
         assert!(woken(&c, 500).unwrap().is_empty());
 
         clear(&c, t1).unwrap();
-        assert_eq!(next_wake_at(&c).unwrap(), Some(6_000));
+        assert_eq!(next_wake_after(&c, 0).unwrap(), Some(6_000));
+        assert_eq!(next_wake_after(&c, 6_000).unwrap(), None);
     }
 
     #[test]

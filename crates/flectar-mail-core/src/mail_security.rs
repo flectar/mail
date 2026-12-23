@@ -887,6 +887,7 @@ fn unverified_signature(status: &str) -> Option<Unverified> {
 }
 impl Core {
     pub async fn open_openpgp_message(&self, message_id: i64) -> Result<OpenedMessage> {
+        self.credentials.ask_again();
         let (detail, path, expected) = self
             .db
             .read(move |conn| {

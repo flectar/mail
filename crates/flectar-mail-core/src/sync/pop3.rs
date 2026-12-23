@@ -26,6 +26,7 @@ use crate::models::{
     AccountConfig, AccountSettings, ConnectionSecurity, KeepOnServer, LoginMethod, now_ms, roles,
 };
 use crate::pop3::{self, SignInRefusal};
+use crate::waiting::large_step;
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 use tokio::sync::{mpsc, oneshot, watch};
@@ -78,7 +79,7 @@ pub(crate) async fn run(ctx: SyncCtx, mut config: AccountConfig, mut inputs: Inp
         return;
     }
     loop {
-        if let Err(error) = super::complete_device_actions(&ctx, account_id).await {
+        if let Err(error) = large_step(super::complete_device_actions(&ctx, account_id)).await {
             tracing::warn!(account_id, %error, "completing local POP3 actions failed");
         }
         if next_sync.is_some_and(|at| at <= Instant::now()) {
@@ -87,7 +88,7 @@ pub(crate) async fn run(ctx: SyncCtx, mut config: AccountConfig, mut inputs: Inp
             // so accounts don't check together.
             let interval = check_interval(&ctx.db, &config.settings).await;
             let next_check = || interval.map(|interval| Instant::now() + pacing::varied(interval));
-            next_sync = match sync(&ctx, &config, &mut catch_up).await {
+            next_sync = match large_step(sync(&ctx, &config, &mut catch_up)).await {
                 Ok(synced) => {
                     backoff.reset();
                     refused = false;

@@ -3,8 +3,11 @@
 export component FocusVisibleScope inherits FocusScope {
     private property <bool> keyboard-focus: false;
     out property <bool> focus-visible: self.has-focus && self.keyboard-focus;
+    // The focus last came here with Tab.
+    out property <bool> reached-by-tab: false;
 
     focus-gained(reason) => {
+        self.reached-by-tab = reason == FocusReason.tab-navigation;
         if reason == FocusReason.pointer-click {
             self.keyboard-focus = false;
         } else if reason == FocusReason.tab-navigation || reason == FocusReason.programmatic {

@@ -844,8 +844,8 @@ impl CoreMailSource {
     }
 
     /// Release background synchronization only after Slint has accepted the
-    /// startup snapshot. This keeps migrations and sync from competing with
-    /// the first visible frame.
+    /// startup snapshot. This keeps sync from competing with the first visible
+    /// frame.
     pub fn notify_ui_ready(&self) {
         self.core.notify_ui_ready();
     }

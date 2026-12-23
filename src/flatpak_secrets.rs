@@ -14,6 +14,9 @@ use flectar_mail_core::accounts::credentials::{
 };
 use flectar_mail_core::config::Paths;
 use flectar_mail_core::error::{CoreError, Result};
+use futures_util::StreamExt;
+use futures_util::future::{Either, select};
+use std::pin::pin;
 use std::sync::Arc;
 use tokio::io::AsyncReadExt;
 use tokio::net::UnixStream;
@@ -21,8 +24,7 @@ use tokio::net::UnixStream;
 /// What the user can run to let the Flatpak reach the keyring.
 const GRANT_KEYRING: &str =
     "flatpak override --user --talk-name=org.freedesktop.secrets com.flectar.mail";
-/// Long enough for the user to unlock the keyring when the portal asks.
-const PORTAL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(120);
+const PORTAL: &str = "org.freedesktop.portal.Desktop";
 
 pub(crate) fn credential_store(paths: &Paths) -> CredentialStoreHandle {
     Arc::new(PortalCredentialStore::new(
@@ -34,32 +36,23 @@ pub(crate) fn credential_store(paths: &Paths) -> CredentialStoreHandle {
     ))
 }
 
-/// Asks the Secret portal for the app's secret.
+/// Asks the Secret portal for the app's secret. The answer comes once the user
+/// answers a prompt it shows.
 fn retrieve_secret() -> Result<PortalSecret> {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .map_err(|error| CoreError::CredentialStoreUnavailable(error.to_string()))?;
-    let retrieved =
-        runtime.block_on(async { tokio::time::timeout(PORTAL_TIMEOUT, retrieve()).await });
-    match retrieved {
-        Ok(Ok(secret)) => Ok(PortalSecret::Secret(secret)),
-        Ok(Err(error)) if no_portal(&error) => Ok(PortalSecret::NoPortal(error.to_string())),
-        Ok(Err(ashpd::Error::Response(ResponseError::Other))) => {
+    match runtime.block_on(retrieve()) {
+        Ok(secret) => Ok(PortalSecret::Secret(secret)),
+        Err(error) if no_portal(&error) => Ok(PortalSecret::NoPortal(error.to_string())),
+        Err(ashpd::Error::Response(ResponseError::Other)) => {
             Ok(PortalSecret::Refused("it refused the request".into()))
         }
-        Ok(Err(ashpd::Error::Response(ResponseError::Cancelled))) => {
-            Err(CoreError::CredentialStoreUnavailable(
-                "the request for Flectar Mail's secret was cancelled; try again and allow it"
-                    .into(),
-            ))
-        }
-        Ok(Err(error)) => Err(CoreError::CredentialStoreUnavailable(format!(
+        Err(ashpd::Error::Response(ResponseError::Cancelled)) => Ok(PortalSecret::Cancelled),
+        Err(error) => Err(CoreError::CredentialStoreUnavailable(format!(
             "the Secret portal didn't return Flectar Mail's secret: {error}"
         ))),
-        Err(_) => Err(CoreError::CredentialStoreUnavailable(
-            "the Secret portal didn't answer; unlock your keyring and try again".into(),
-        )),
     }
 }
 
@@ -69,13 +62,37 @@ fn retrieve_secret() -> Result<PortalSecret> {
 async fn retrieve() -> ashpd::Result<Vec<u8>> {
     let portal = Secret::new().await?;
     let (mut reader, writer) = UnixStream::pair()?;
-    portal.retrieve(&writer).await?.response()?;
+    match select(pin!(portal.retrieve(&writer)), pin!(portal_restarted())).await {
+        Either::Left((answer, _)) => answer?.response()?,
+        Either::Right(_) => return Err(ashpd::Error::NoResponse),
+    }
     // KWallet writes the secret out just after it answers, so this reads until
     // the backend closes its copy of the writer too.
     drop(writer);
     let mut secret = Vec::with_capacity(64);
     reader.read_to_end(&mut secret).await?;
     Ok(secret)
+}
+
+/// Returns once the portal has restarted or quit, which loses the requests
+/// made before.
+async fn portal_restarted() {
+    let watch = async {
+        let connection = zbus::Connection::session().await?;
+        let bus = zbus::fdo::DBusProxy::new(&connection).await?;
+        let mut owners = bus
+            .receive_name_owner_changed_with_args(&[(0, PORTAL)])
+            .await?;
+        while let Some(change) = owners.next().await {
+            if change.args()?.old_owner().is_some() {
+                return Ok(());
+            }
+        }
+        std::future::pending::<zbus::Result<()>>().await
+    };
+    if watch.await.is_err() {
+        std::future::pending().await
+    }
 }
 
 fn no_portal(error: &ashpd::Error) -> bool {
