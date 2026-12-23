@@ -836,9 +836,8 @@ have the workspace's checks and tests build the app in that look. On Android
 it is the Android crate built again with its `look-material` feature
 (`scripts/build-android-libraries.sh`). The iOS app takes hours to build
 once, so its two builds are two jobs that run at once, and a third packages
-what they made. The Mac app is built the same way on Intel, where one job
-for both builds would come close to the six hours a job gets. On Apple
-silicon one job builds both, which leaves macOS runners for the iOS builds.
+what they made. The Mac app is built the same way for each of its two
+architectures.
 
 It was measured on Windows on x64 on 2026-12-20, with 12 starts of each side
 by turns, each on a fresh profile. Flectar Mail's own look with the check

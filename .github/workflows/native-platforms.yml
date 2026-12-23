@@ -942,13 +942,12 @@ jobs:
           path: target/flectar-mail-${{ needs.metadata.outputs.version }}.msixbundle
           if-no-files-found: error
 
-  # The app is built twice on a Mac, once for each of its two looks. On Intel
-  # the two take most of the six hours a job gets when one job makes both, so
-  # each has a job of its own and they build at once. Apple silicon builds
-  # both in one job with hours to spare, the second from the crates the first
-  # compiled, and stays one job: the organization runs five macOS jobs at
-  # once, and a release needs the others for the iOS builds. The macos job
-  # packages what these made.
+  # The app is built twice on a Mac, once for each of its two looks. One job
+  # for both would come close to the six hours a job gets on an Intel Mac, so
+  # each has a job of its own and they build at once. Intel Macs build the
+  # Apple silicon app as well: they have twice the memory of GitHub's Apple
+  # silicon ones, and GitHub has them free sooner. The macos job packages what
+  # these made and runs it on the kind of Mac it is for.
   macos-build:
     needs: metadata
     if: github.event_name == 'push' || inputs.include_macos
@@ -957,19 +956,23 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - name: Apple silicon
-            runner: macos-15
+          - name: Apple silicon, app
             architecture: arm64
-            builds: both
+            target: aarch64-apple-darwin
+            builds: app
+          - name: Apple silicon, Apple-style look
+            architecture: arm64
+            target: aarch64-apple-darwin
+            builds: look
           - name: Intel, app
-            runner: macos-15-intel
             architecture: x64
+            target: x86_64-apple-darwin
             builds: app
           - name: Intel, Apple-style look
-            runner: macos-15-intel
             architecture: x64
+            target: x86_64-apple-darwin
             builds: look
-    runs-on: ${{ matrix.runner }}
+    runs-on: macos-15-intel
     env:
       MACOSX_DEPLOYMENT_TARGET: "14.0"
     steps:
@@ -977,32 +980,32 @@ jobs:
       - uses: dtolnay/rust-toolchain@4360b52568e2003a75bf9bc1d59f33a8e3fc893c # stable
         with:
           toolchain: stable
+          targets: ${{ matrix.target }}
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
         if: github.ref_type != 'tag'
         with:
           cache-on-failure: true
-          key: native-macos-${{ matrix.architecture }}-${{ matrix.builds }}
-          # A job that builds the look alone keeps only the registry: its
-          # build folder would add gigabytes to a store that is full.
-          cache-targets: ${{ matrix.builds != 'look' }}
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          key: native-macos-${{ matrix.architecture }}
+          # The look's job starts from what the app's saved, and saves nothing
+          # of its own in a store that is full.
+          save-if: ${{ github.ref == 'refs/heads/main' && matrix.builds == 'app' }}
 
       - name: Build release application
-        if: matrix.builds != 'look'
+        if: matrix.builds == 'app'
         env:
           FLECTAR_GOOGLE_DESKTOP_CLIENT_ID: ${{ secrets.FLECTAR_GOOGLE_DESKTOP_CLIENT_ID }}
           FLECTAR_GOOGLE_DESKTOP_CLIENT_SECRET: ${{ secrets.FLECTAR_GOOGLE_DESKTOP_CLIENT_SECRET }}
           FLECTAR_MICROSOFT_DESKTOP_CLIENT_ID: ${{ secrets.FLECTAR_MICROSOFT_DESKTOP_CLIENT_ID }}
           # Release files tell of newer releases; stores update the app themselves.
           FLECTAR_UPDATE_CHECKS: github
-        run: cargo build --locked --release --no-default-features --features remote-content,gpu-renderer --bin flectar-mail
+        run: cargo build --locked --release --target ${{ matrix.target }} --no-default-features --features remote-content,gpu-renderer --bin flectar-mail
 
       # The Apple-style look is the app built again in that look. It ships in
       # the app as a library, which the program loads when Settings chose it
       # (src/system_look.rs). No crate of its own builds it: the workspace's
       # checks and tests would then build the app in that look on a Mac.
       - name: Build the Apple-style look
-        if: matrix.builds != 'app'
+        if: matrix.builds == 'look'
         env:
           FLECTAR_GOOGLE_DESKTOP_CLIENT_ID: ${{ secrets.FLECTAR_GOOGLE_DESKTOP_CLIENT_ID }}
           FLECTAR_GOOGLE_DESKTOP_CLIENT_SECRET: ${{ secrets.FLECTAR_GOOGLE_DESKTOP_CLIENT_SECRET }}
@@ -1011,25 +1014,25 @@ jobs:
         # The library is named by its place in the app, which
         # scripts/package-macos.sh checks, not by where this job built it.
         run: >-
-          cargo rustc --locked --release --lib --crate-type cdylib
+          cargo rustc --locked --release --target ${{ matrix.target }} --lib --crate-type cdylib
           --no-default-features --features remote-content,gpu-renderer,look-apple
           -- -C link-arg=-Wl,-install_name,@executable_path/../Frameworks/libflectar-mail-look.dylib
 
       # An artifact keeps no file modes, and the program must stay one
       # (actions/upload-artifact, Permission Loss).
       - name: Pack the program
-        if: matrix.builds != 'look'
-        run: tar -C target/release -cf target/release/flectar-mail.tar flectar-mail
+        if: matrix.builds == 'app'
+        run: tar -C target/${{ matrix.target }}/release -cf target/flectar-mail.tar flectar-mail
       - name: Pack the look
-        if: matrix.builds != 'app'
-        run: tar -C target/release -cf target/release/libflectar_mail.tar libflectar_mail.dylib
+        if: matrix.builds == 'look'
+        run: tar -C target/${{ matrix.target }}/release -cf target/libflectar_mail.tar libflectar_mail.dylib
       # Its name keeps it out of the release's flectar-mail-* downloads.
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: macos-build-${{ matrix.architecture }}-${{ matrix.builds }}
           path: |
-            target/release/flectar-mail.tar
-            target/release/libflectar_mail.tar
+            target/flectar-mail.tar
+            target/libflectar_mail.tar
           if-no-files-found: error
           # Long enough to run a failed packaging again.
           retention-days: 7
