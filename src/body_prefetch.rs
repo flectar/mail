@@ -165,6 +165,23 @@ pub(crate) fn load(core: &CoreMailSource, runtime: &tokio::runtime::Handle, rows
     }
 }
 
+/// Keeps the conversation read along with the list that `row` is in, for the
+/// message to open with the list.
+pub(crate) fn put(row: &MailMessage, conversation: MailConversation) {
+    if size(&conversation) > BUDGET {
+        return;
+    }
+    CACHE.with_borrow_mut(|cache| {
+        cache.entries.retain(|entry| entry.row_id != row.id);
+        cache.entries.push(Entry {
+            row_id: row.id,
+            thread_id: row.thread_id,
+            message_id: row.message_id,
+            conversation,
+        });
+    });
+}
+
 /// Marks `row` as being read and gives the token its result must carry, or
 /// `None` when it is cached, being read, or known to be over [`BUDGET`].
 fn start_read(row: &MailMessage) -> Option<u64> {

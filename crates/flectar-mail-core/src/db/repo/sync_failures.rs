@@ -235,18 +235,20 @@ pub fn header_uids(conn: &Connection, folder_id: i64) -> Result<std::collections
 }
 
 pub fn clear_header(conn: &Connection, folder_id: i64, uid: i64) -> Result<bool> {
-    Ok(conn.execute(
-        "DELETE FROM sync_failures
-         WHERE stage = 'header' AND folder_id = ?1 AND uid = ?2",
-        params![folder_id, uid],
-    )? > 0)
+    Ok(conn
+        .prepare_cached(
+            "DELETE FROM sync_failures
+             WHERE stage = 'header' AND folder_id = ?1 AND uid = ?2",
+        )?
+        .execute(params![folder_id, uid])?
+        > 0)
 }
 
 pub fn clear_content(conn: &Connection, message_id: i64) -> Result<bool> {
-    Ok(conn.execute(
-        "DELETE FROM sync_failures WHERE stage = 'content' AND message_id = ?1",
-        params![message_id],
-    )? > 0)
+    Ok(conn
+        .prepare_cached("DELETE FROM sync_failures WHERE stage = 'content' AND message_id = ?1")?
+        .execute(params![message_id])?
+        > 0)
 }
 
 #[cfg(test)]

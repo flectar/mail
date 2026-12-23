@@ -588,6 +588,7 @@ pub(crate) fn register(
                 watch.start(slint::TimerMode::Repeated, WATCH_EVERY, move || check());
             }
             if action != "page" {
+                core.ask_for_credentials_again();
                 ui.set_name(
                     selected
                         .filename

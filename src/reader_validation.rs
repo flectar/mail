@@ -402,7 +402,12 @@ fn automatic_selection_hydrates_and_reader_controls_are_responsive_and_keyboard_
     draw("phone-message", 390, 844);
     draw("tablet", 768, 1024);
     draw("phone-landscape", 844, 390);
-    app.global::<EmailReader>().set_reader_mode(true);
+    let reader_mode = |on| {
+        app.global::<EmailReader>().set_reader_mode(on);
+        app.global::<EmailReader>()
+            .invoke_command("reader-mode".into());
+    };
+    reader_mode(true);
     app.global::<MessageColors>().set_preference("dark".into());
     app.set_theme_mode("dark".into());
     draw("reader-dark", 390, 844);
@@ -425,9 +430,10 @@ fn automatic_selection_hydrates_and_reader_controls_are_responsive_and_keyboard_
         );
         state.messages[0].body_pending = false;
     }
-    app.global::<EmailReader>().set_reader_mode(false);
+    reader_mode(false);
     render_current(&app, &state, runtime.handle()).unwrap();
     draw("html-before-reader", 1280, 900);
+    assert_eq!(app.global::<EmailReader>().get_items().row_count(), 0);
     let long_html_aspect = app.global::<ReaderUi>().get_email_content_aspect();
     assert!(
         long_html_aspect * app.global::<ReaderUi>().get_email_viewport_width()
@@ -474,7 +480,7 @@ fn automatic_selection_hydrates_and_reader_controls_are_responsive_and_keyboard_
         (app.global::<ReaderUi>().get_email_scroll_y() - above_end).abs() <= 1.0,
         "A find match near the end must not scroll past it"
     );
-    app.global::<EmailReader>().set_reader_mode(true);
+    reader_mode(true);
     draw("reader-long-html", 1280, 900);
     assert!(!app.global::<EmailReader>().get_body_pending());
     assert!(app.global::<EmailReader>().get_items().row_count() > 0);
@@ -508,7 +514,7 @@ fn automatic_selection_hydrates_and_reader_controls_are_responsive_and_keyboard_
             "Scrolling the reader body must leave its header in place"
         );
     }
-    app.global::<EmailReader>().set_reader_mode(false);
+    reader_mode(false);
     draw("html-after-reader", 1280, 900);
     pointer(1000.0, 550.0);
     key(slint::platform::Key::End.into(), true);
@@ -520,7 +526,7 @@ fn automatic_selection_hydrates_and_reader_controls_are_responsive_and_keyboard_
     );
     state.borrow_mut().messages[0].html = original_html;
     render_current(&app, &state, runtime.handle()).unwrap();
-    app.global::<EmailReader>().set_reader_mode(true);
+    reader_mode(true);
     app.global::<ReaderUi>().invoke_select_email_text();
     assert!(app.global::<ReaderUi>().get_has_selection());
     // Hydrated attachments must survive a body-rendering failure and remain
@@ -673,8 +679,10 @@ fn automatic_selection_hydrates_and_reader_controls_are_responsive_and_keyboard_
         !attachments.get_open(),
         "Escape must close a preview while its zoom editor is focused"
     );
-    // High-frequency scroll input updates the final position immediately,
-    // but raster work is deferred and coalesced into one timer callback.
+    // High-frequency scroll input updates the final position immediately.
+    // The first scroll past what is painted paints what it shows, so that no
+    // frame shows it blank, and the raster work of the jumps that follow is
+    // deferred and coalesced into one timer callback.
     app.global::<ReaderUi>().set_remote_images_blocked(false);
     app.global::<ReaderUi>().set_text_mode(false);
     let html = format!(
@@ -693,22 +701,59 @@ fn automatic_selection_hydrates_and_reader_controls_are_responsive_and_keyboard_
         .unwrap()
         .unwrap();
     apply_cpu_frame(&ReaderRef::main(&app), frame);
+    let rest = || {
+        std::thread::sleep(Duration::from_millis(25));
+        slint::platform::update_timers_and_animations();
+    };
+    // The pane takes in the message's size and tells what shows of it, which
+    // mustn't come in between the scrolls below.
+    sync_reader_metadata(&ReaderRef::main(&app), &renderer);
+    slint::platform::update_timers_and_animations();
+    rest();
     let tiles_model = app.global::<ReaderUi>().get_email_tiles();
     let tiles_before = renderer.borrow().tile_count;
     let layouts_before = renderer.borrow().layout_count;
-    for y in [600.0, 1500.0, 3000.0] {
+    let scroll = |y: f32| {
         app.global::<ReaderUi>()
             .invoke_email_scroll(y, height as f32);
+    };
+    scroll(1500.0);
+    let tiles_shown = renderer.borrow().tile_count;
+    assert!(tiles_shown > tiles_before, "the scroll must not show blank");
+    for y in [3000.0, 4500.0, 6000.0] {
+        scroll(y);
     }
     assert_eq!(
         renderer.borrow().tile_count,
-        tiles_before,
-        "input must not rasterize synchronously"
+        tiles_shown,
+        "the input after it must not rasterize synchronously"
     );
-    std::thread::sleep(Duration::from_millis(25));
-    slint::platform::update_timers_and_animations();
-    assert!(renderer.borrow().tile_count > tiles_before);
-    assert!(renderer.borrow().tile_count <= tiles_before + 5);
+    rest();
+    assert!(renderer.borrow().tile_count > tiles_shown);
+    assert_eq!(
+        renderer.borrow().tile_count - tiles_shown,
+        renderer.borrow().retained_tiles().len() as u64,
+        "nothing is painted for the places it passed"
+    );
+    // A flick brings another strip into view with every frame. It shows with
+    // the scroll that brought it, even one that soon follows the last. More of
+    // them wait for the app to draw.
+    let mut y = 6000.0;
+    for _ in 0..3 {
+        rest();
+        while renderer.borrow().needs_repaint() {
+            rest();
+        }
+        let painted = (0..8)
+            .take_while(|_| {
+                y += 250.0;
+                scroll(y);
+                !renderer.borrow().needs_repaint()
+            })
+            .count();
+        // The tiles around the view show some of them without painting.
+        assert!((2..=5).contains(&painted), "{painted} scrolls in a row");
+    }
     assert_eq!(renderer.borrow().layout_count, layouts_before);
     assert_eq!(
         app.global::<ReaderUi>().get_email_tiles(),
@@ -1118,6 +1163,138 @@ fn blocks_message() -> MailMessage {
     message
 }
 
+/// The tiles around what shows can wait until the reader has been at rest, so
+/// the pane saying where a message that has just opened stands paints none.
+#[test]
+fn an_opened_message_paints_what_shows_first() {
+    let view = SoftwareReader::new(vec![blocks_message()]);
+    render_current(&view.app, &view.state, view.runtime.handle()).unwrap();
+    let after = |wait| {
+        let ui = view.app.global::<ReaderUi>();
+        ui.invoke_email_scroll(0.0, ui.get_email_viewport_height());
+        std::thread::sleep(wait);
+        slint::platform::update_timers_and_animations();
+        let renderer = view.renderer.borrow();
+        (renderer.needs_repaint(), renderer.needs_margin())
+    };
+    assert_eq!(after(Duration::from_millis(60)), (false, true));
+    assert_eq!(after(Duration::from_millis(510)), (false, false));
+    view.app.hide().unwrap();
+}
+
+/// The pane stops at the message's end, short of a match there. Found again,
+/// where nothing scrolls any more, the match still shows with what is above.
+#[test]
+fn finding_a_match_near_the_end_leaves_nothing_blank() {
+    let mut message = blocks_message();
+    message.html = Some(format!(
+        "<body style='margin:0;background:#00f'>{}<p style='margin:0'>Last</p></body>",
+        "<p style='height:300px;margin:0'>Words</p>".repeat(8)
+    ));
+    let view = SoftwareReader::new(vec![message]);
+    view.app
+        .global::<MotionSettings>()
+        .set_preference("none".into());
+    view.render();
+    let picture = |found: bool| {
+        if found {
+            view.app
+                .global::<EmailReader>()
+                .invoke_find("Last".into(), 1);
+        }
+        view.paint();
+        view.pixels.borrow().clone()
+    };
+    let top = picture(false);
+    let found = picture(true);
+    assert!(found != top, "the message scrolls to the match");
+    assert!(picture(true) == found, "the match shows as it did");
+    view.app.hide().unwrap();
+}
+
+/// A message is loaded again when its remote images are allowed, say. It goes
+/// on showing the same part, which the pane has no reason to tell again.
+#[test]
+fn a_message_loaded_again_shows_where_it_did() {
+    let view = SoftwareReader::new(vec![blocks_message()]);
+    view.render();
+    view.app.global::<ReaderUi>().set_email_scroll_y(-500.0);
+    view.paint();
+    let shown = view.renderer.borrow().visible_region();
+    assert!(shown.0 > 0.0, "the message is scrolled");
+    let opened = view.renderer.borrow().loaded_key;
+    view.state.borrow_mut().messages[0]
+        .html
+        .as_mut()
+        .unwrap()
+        .push_str("<p>Another line</p>");
+    render_current(&view.app, &view.state, view.runtime.handle()).unwrap();
+    let renderer = view.renderer.borrow();
+    assert!(renderer.loaded_key != opened, "the message is loaded again");
+    let again = renderer.visible_region();
+    assert_eq!(again.0, shown.0);
+    assert!(again.1 >= shown.1);
+    assert!(!renderer.needs_repaint());
+    drop(renderer);
+    view.app.hide().unwrap();
+}
+
+/// Mail that comes back shows all of its message that is in view, also when
+/// the window grew meanwhile. The message can be there before its pane.
+#[test]
+fn a_message_comes_back_whole() {
+    let view = SoftwareReader::new(vec![blocks_message()]);
+    // A sidebar that arrives after the pane would change the pane's size.
+    view.app.set_mail_sidebar_collapsed(true);
+    let (width, height) = view.size;
+    let open = || render_current(&view.app, &view.state, view.runtime.handle()).unwrap();
+    let switch_to = |screen: &str, height: u32| {
+        view.app.set_active_view(screen.into());
+        let size = slint::PhysicalSize::new(width, height);
+        view.app.window().set_size(size);
+    };
+    // The pane tells its size once it has kept it for 50 ms.
+    let settle = || {
+        view.paint();
+        std::thread::sleep(Duration::from_millis(60));
+        view.paint();
+    };
+    let rows_in_view = || {
+        let (top, rows) = view.renderer.borrow().visible_region();
+        assert_eq!(top, 0.0);
+        rows
+    };
+    for message_first in [false, true] {
+        switch_to("mail", height / 2);
+        open();
+        settle();
+        let few = rows_in_view();
+
+        // Another screen lets go of the message and its body. The window grows
+        // only once the old pane is gone, which would tell its new size.
+        switch_to("contacts", height / 2);
+        open();
+        view.paint();
+        assert!(!view.renderer.borrow().has_document());
+        view.state.borrow_mut().messages = vec![blocks_message()];
+
+        switch_to("mail", height);
+        if message_first {
+            open();
+            settle();
+        } else {
+            view.paint();
+            open();
+        }
+        let rows = rows_in_view();
+        assert!(
+            rows > few + 400.0,
+            "message first: {message_first}, {rows} rows after {few}"
+        );
+    }
+    view.app.hide().unwrap();
+}
+
 /// A newly selected message waits for the frame that shows the list's new
 /// highlight (#1066). Until then the reader keeps the previous message whole,
 /// its label chips included, and then shows the new one whole.
@@ -1164,6 +1341,97 @@ fn a_new_message_waits_whole_for_the_next_frame() {
     crate::next_frame::redraw();
     slint::platform::update_timers_and_animations();
     assert_eq!(shown(), (second_id, vec![2]));
+}
+
+/// A newly selected message waits for its body as well, which is read while
+/// its row is highlighted. So it shows whole at once, not its snippet first.
+#[test]
+fn a_new_message_waits_for_its_body() {
+    let first = blocks_message();
+    let mut second = first.clone();
+    second.id = first.id + 1;
+    second.thread_id = first.thread_id.map(|thread| thread + 1);
+    second.message_id = first.message_id.map(|message| message + 1);
+    let (first_id, second_id) = (first.id, second.id);
+    let view = SoftwareReader::new(vec![first.clone(), second.clone()]);
+    let reader = view.app.global::<EmailReader>();
+    let asked = Rc::new(RefCell::new(Vec::new()));
+    let asks = Rc::clone(&asked);
+    reader.on_ensure_body(move |id| asks.borrow_mut().push(id));
+    let select = |id: Option<i32>| {
+        {
+            let mut state = view.state.borrow_mut();
+            state.selected_id = id;
+            state.preview_closed = id.is_none();
+        }
+        asked.borrow_mut().clear();
+        render_current(&view.app, &view.state, view.runtime.handle()).unwrap();
+    };
+    // The mail store answers with the conversation of the selected row.
+    let arrives = |message: &MailMessage| {
+        {
+            let mut state = view.state.borrow_mut();
+            state.conversation_owner_id = Some(message.id);
+            state.conversation_messages = vec![message.clone()];
+            state.conversation_selected_index = 0;
+        }
+        render_current(&view.app, &view.state, view.runtime.handle()).unwrap();
+    };
+    let frame = || {
+        crate::next_frame::redraw();
+        slint::platform::update_timers_and_animations();
+    };
+    let wait = || {
+        std::thread::sleep(Duration::from_millis(60));
+        slint::platform::update_timers_and_animations();
+    };
+    // The message the reader shows, and whether it shows its snippet.
+    let shown = || {
+        view.app
+            .get_has_selected()
+            .then(|| (reader.get_message_id(), reader.get_body_pending()))
+    };
+    view.state.borrow_mut().using_core = true;
+    crate::next_frame::report_redraws();
+
+    // The body is there before the row's highlight is drawn. An empty reader
+    // stays empty until then, any other keeps the message before.
+    select(None);
+    let mut before = None;
+    for message in [&first, &second] {
+        select(Some(message.id));
+        assert_eq!(*asked.borrow(), [message.id], "read at once");
+        arrives(message);
+        assert_eq!(shown(), before, "until the frame is drawn");
+        frame();
+        before = Some((message.id, false));
+        assert_eq!(shown(), before);
+    }
+
+    // It comes after that frame.
+    select(Some(first_id));
+    frame();
+    assert_eq!(shown(), Some((second_id, false)), "until the body is read");
+    arrives(&first);
+    assert_eq!(shown(), Some((first_id, false)));
+    wait();
+    assert_eq!(shown(), Some((first_id, false)));
+
+    // It takes long, so the message shows its snippet until it comes.
+    select(Some(second_id));
+    frame();
+    assert_eq!(shown(), Some((first_id, false)));
+    wait();
+    assert_eq!(shown(), Some((second_id, true)));
+    arrives(&second);
+    assert_eq!(shown(), Some((second_id, false)));
+
+    // On a page of its own the message shows at once: the page slides in,
+    // and must not hold the one before.
+    view.app.set_workspace_layout("minimal".into());
+    select(Some(first_id));
+    assert_eq!(shown(), Some((first_id, true)));
+    view.app.hide().unwrap();
 }
 
 /// Until the window reports the reading pane's width, tiles are painted for

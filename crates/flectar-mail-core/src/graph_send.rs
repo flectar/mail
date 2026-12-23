@@ -334,6 +334,7 @@ impl Core {
         permission: SendPermission,
         open_url: impl FnOnce(String) -> std::result::Result<(), String> + Send,
     ) -> Result<()> {
+        self.credentials.ask_again();
         let account = self
             .db
             .read(move |conn| {

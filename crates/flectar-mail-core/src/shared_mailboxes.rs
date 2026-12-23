@@ -22,6 +22,7 @@ use crate::error::{CoreError, Result};
 use crate::imap;
 use crate::jmap::client::{Access, SessionMailAccount};
 use crate::models::*;
+use crate::waiting::large_step;
 
 /// Why a shared mailbox wasn't added. The app words each one.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -138,6 +139,7 @@ impl Core {
         address: &str,
         open_url: Option<impl FnOnce(String) -> std::result::Result<(), String> + Send>,
     ) -> Result<std::result::Result<Account, SharedMailboxRefusal>> {
+        self.credentials.ask_again();
         let protocol = self
             .db
             .read(move |conn| repo::accounts::protocol(conn, owner_id))
@@ -350,10 +352,8 @@ impl Core {
                         account_id,
                         accounts,
                     } = *listed;
-                    if let Err(error) = self
-                        .follow_jmap_shared_accounts(account_id, &accounts)
-                        .await
-                    {
+                    let follow = self.follow_jmap_shared_accounts(account_id, &accounts);
+                    if let Err(error) = large_step(follow).await {
                         tracing::warn!(account_id, %error, "shared mailboxes didn't follow the server");
                     }
                 }

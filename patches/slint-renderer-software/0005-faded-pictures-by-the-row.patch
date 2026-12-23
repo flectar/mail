@@ -1,0 +1,58 @@
+diff --git a/crates/i-slint-renderer-software/draw_functions.rs b/crates/i-slint-renderer-software/draw_functions.rs
+index 08a3f4ec9..90aa23bf6 100644
+--- a/crates/i-slint-renderer-software/draw_functions.rs
++++ b/crates/i-slint-renderer-software/draw_functions.rs
+@@ -88,14 +88,14 @@ pub(super) fn draw_texture_line(
+         end = end.min(len);
+         let mut begin = 0;
+         let row_fract = row.fract();
+-        let contiguous = delta == Fixed::from_integer(1)
+-            && alpha == 0xff
+-            && has_contiguous_path(format, colorize);
++        let contiguous =
++            delta == Fixed::from_integer(1) && has_contiguous_path(format, alpha, colorize);
+         while begin < len {
+             if contiguous {
+                 draw_contiguous_pixels(
+                     &mut line_buffer[begin..end],
+                     format,
++                    alpha,
+                     &data[(row_offset + pos.truncate() as usize) * bpp..][..(end - begin) * bpp],
+                 );
+             } else {
+@@ -202,9 +202,10 @@ pub(super) fn draw_texture_line(
+         }
+     };
+ 
+-    fn has_contiguous_path(format: TexturePixelFormat, colorize: Color) -> bool {
++    fn has_contiguous_path(format: TexturePixelFormat, alpha: u8, colorize: Color) -> bool {
+         match format {
+             TexturePixelFormat::Rgb => true,
++            _ if alpha != 0xff => false,
+             #[cfg(feature = "image-pixel-format-rgb565")]
+             TexturePixelFormat::Rgb565 => true,
+             #[cfg(feature = "image-pixel-format-gray8")]
+@@ -219,14 +220,22 @@ pub(super) fn draw_texture_line(
+     fn draw_contiguous_pixels(
+         line_buffer: &mut [impl TargetPixel],
+         format: TexturePixelFormat,
++        alpha: u8,
+         src: &[u8],
+     ) {
+         match format {
+-            TexturePixelFormat::Rgb => {
++            TexturePixelFormat::Rgb if alpha == 0xff => {
+                 for (pix, p) in line_buffer.iter_mut().zip(src.as_chunks::<3>().0) {
+                     *pix = TargetPixel::from_rgb(p[0], p[1], p[2]);
+                 }
+             }
++            TexturePixelFormat::Rgb => {
++                for (pix, p) in line_buffer.iter_mut().zip(src.as_chunks::<3>().0) {
++                    pix.blend(PremultipliedRgbaColor::premultiply(Color::from_argb_u8(
++                        alpha, p[0], p[1], p[2],
++                    )));
++                }
++            }
+             #[cfg(feature = "image-pixel-format-rgb565")]
+             TexturePixelFormat::Rgb565 => {
+                 for (pix, p) in line_buffer.iter_mut().zip(src.as_chunks::<2>().0) {

@@ -13,6 +13,8 @@ use crate::models::{
 use std::sync::Arc;
 use tokio::sync::broadcast;
 
+#[path = "exchange_changes_tests.rs"]
+mod exchange_changes_tests;
 #[path = "graph_tests.rs"]
 mod graph_tests;
 
@@ -308,6 +310,39 @@ impl<T> Fixture<T> {
             })
             .await
             .unwrap()
+    }
+
+    /// How often each action that waits was tried, and when it comes due.
+    async fn waiting(&self) -> Vec<(i64, i64)> {
+        self.ctx
+            .db
+            .read(|conn| {
+                let mut statement = conn.prepare(
+                    "SELECT attempts, COALESCE(not_before, 0) FROM pending_actions
+                     WHERE state = 'pending' ORDER BY id",
+                )?;
+                Ok(statement
+                    .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+                    .collect::<rusqlite::Result<Vec<_>>>()?)
+            })
+            .await
+            .unwrap()
+    }
+
+    /// Carries out what waits for its next try at once.
+    async fn try_again(&self) {
+        self.ctx
+            .db
+            .write(|conn| {
+                conn.execute(
+                    "UPDATE pending_actions SET not_before = NULL WHERE state = 'pending'",
+                    [],
+                )?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+        self.actions().await;
     }
 
     /// The subjects of the messages whose read receipts wait for the

@@ -22,17 +22,27 @@ use crate::models::{
     AccountConfig, AccountSettings, Address, AuthKind, AutoReply, LabelListVisibility, MailHistory,
     Provider, ServerSearchCursor, now_ms, roles,
 };
+use crate::waiting::large_step;
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use futures::{StreamExt, stream};
 use reqwest::{Client, Method, StatusCode, header::CONTENT_TYPE};
 use rusqlite::{OptionalExtension, params};
 use serde_json::{Value, json};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::time::Duration;
 use tokio::sync::{mpsc, oneshot, watch};
 
+mod changes;
+mod filing;
+mod history;
 mod idle;
 mod prefetch;
+#[cfg(test)]
+mod stand_in;
+
+use changes::Labels;
+use filing::LabelMap;
+use history::History;
 
 const GMAIL_API: &str = "https://gmail.googleapis.com/gmail/v1/users/me";
 const GMAIL_BATCH_API: &str = "https://gmail.googleapis.com/batch/gmail/v1";
@@ -43,7 +53,7 @@ const SYNC_PAGE_SIZE: usize = 100;
 const BATCH_SIZE: usize = 10;
 // batchDelete is one Gmail API method call for many IDs, unlike a multipart
 // batch of individual requests. Keep request bodies bounded on mobile too.
-const TRASH_DELETE_BATCH_SIZE: usize = 500;
+const DELETE_BATCH_SIZE: usize = 500;
 const HISTORY_FETCH_CONCURRENCY: usize = 2;
 const HISTORY_PAGE_SIZE: usize = 500;
 // A full metadata page costs 5 units for messages.list plus 100 * 20 for
@@ -63,9 +73,9 @@ const MAX_HISTORY_THREADS_PER_PAGE: usize = 10_000;
 const HISTORY_THREAD_BATCH: usize = 4;
 /// What reading a batch of the history's conversations costs of the quota.
 const HISTORY_BATCH_COST: u32 = HISTORY_THREAD_BATCH as u32 * cost::THREADS_GET;
-/// Pages of history a check reads on with at once. Past them it goes on a
-/// page at each [`BACKFILL_INTERVAL`], so a history that never ends can't
-/// keep the account asking.
+/// Pages of history a check reads on with at once. Past them it goes on with
+/// [`history::PAGES_TOGETHER`] at each [`BACKFILL_INTERVAL`], so a history
+/// that never ends can't keep the account asking.
 const HISTORY_PAGES_AT_ONCE: usize = 100;
 const MAX_HISTORY_MESSAGES_PER_BATCH: usize = 10_000;
 const MAX_MESSAGES_PER_THREAD: usize = 10_000;
@@ -73,7 +83,7 @@ const MAX_DRAFT_PAGES: usize = 100;
 const MAX_DRAFTS: usize = 50_000;
 const MAX_GMAIL_ATTACHMENT_BYTES: usize = 25 * 1024 * 1024;
 /// messages.batchModify takes at most 1000 ids a call.
-const MARK_READ_BATCH_SIZE: usize = 1000;
+const MODIFY_BATCH_SIZE: usize = 1000;
 /// A call costs 50 quota units, and a project made since May 2026 has 6000
 /// a minute per user: at most 100 calls a minute leaves room for the rest.
 const MARK_READ_PACE: Duration = Duration::from_millis(600);
@@ -192,16 +202,6 @@ struct GmailLabel {
     text_color: Option<String>,
     /// How Gmail's label list shows it (#253).
     list_visibility: LabelListVisibility,
-}
-
-#[derive(Debug)]
-struct HistoryPage {
-    /// The conversations the page names, each with the messages the history
-    /// added to it, which are new mail (or sent, or drafts) where its other
-    /// records only change what is there.
-    affected_threads: BTreeMap<String, Vec<String>>,
-    next_page_token: Option<String>,
-    completed_history_id: Option<String>,
 }
 
 impl GmailApi {
@@ -670,62 +670,52 @@ impl GmailApi {
         self.get_json(&url, units).await
     }
 
-    /// The page of the history at `page_token`, from `history_id` on, with
-    /// the mailbox API at `base`.
-    async fn history_at(
-        &self,
-        base: &str,
-        history_id: &str,
-        page_token: Option<&str>,
-    ) -> Result<HistoryPage> {
-        let mut url = format!(
-            "{base}/history?startHistoryId={}&maxResults={HISTORY_PAGE_SIZE}",
-            urlencode(history_id)
-        );
-        if let Some(token) = page_token {
-            url.push_str("&pageToken=");
-            url.push_str(&urlencode(token));
-        }
-        let value = self.get_json(&url, cost::HISTORY_LIST).await?;
-        parse_history_page(&value, history_id)
-    }
-
-    async fn modify_message(
-        &self,
-        message_id: &str,
-        add: &[String],
-        remove: &[String],
-    ) -> Result<()> {
+    /// Changes the labels of a message, with the mailbox API at `base`, as
+    /// the requests after it are.
+    async fn modify_message(&self, base: &str, message_id: &str, labels: &Labels) -> Result<()> {
         ignore_not_found(
             self.post_json(
-                &format!("{GMAIL_API}/messages/{}/modify", urlencode(message_id)),
-                &json!({ "addLabelIds": add, "removeLabelIds": remove }),
+                &format!("{base}/messages/{}/modify", urlencode(message_id)),
+                &labels_to_change(labels),
                 cost::MESSAGES_MODIFY,
             )
             .await,
         )
     }
 
-    async fn modify_thread(
+    /// Changes the labels of up to [`MODIFY_BATCH_SIZE`] messages at once.
+    async fn modify_messages(
         &self,
-        thread_id: &str,
-        add: &[String],
-        remove: &[String],
+        base: &str,
+        message_ids: &[&str],
+        labels: &Labels,
     ) -> Result<()> {
+        let mut body = labels_to_change(labels);
+        body["ids"] = json!(message_ids);
+        self.post_json(
+            &format!("{base}/messages/batchModify"),
+            &body,
+            cost::MESSAGES_BATCH_MODIFY,
+        )
+        .await?;
+        Ok(())
+    }
+
+    async fn modify_thread(&self, base: &str, thread_id: &str, labels: &Labels) -> Result<()> {
         ignore_not_found(
             self.post_json(
-                &format!("{GMAIL_API}/threads/{}/modify", urlencode(thread_id)),
-                &json!({ "addLabelIds": add, "removeLabelIds": remove }),
+                &format!("{base}/threads/{}/modify", urlencode(thread_id)),
+                &labels_to_change(labels),
                 cost::THREADS_MODIFY,
             )
             .await,
         )
     }
 
-    async fn trash_message(&self, message_id: &str) -> Result<()> {
+    async fn trash_message(&self, base: &str, message_id: &str) -> Result<()> {
         ignore_not_found(
             self.post_json(
-                &format!("{GMAIL_API}/messages/{}/trash", urlencode(message_id)),
+                &format!("{base}/messages/{}/trash", urlencode(message_id)),
                 &json!({}),
                 cost::MESSAGES_TRASH,
             )
@@ -733,10 +723,10 @@ impl GmailApi {
         )
     }
 
-    async fn untrash_message(&self, message_id: &str) -> Result<()> {
+    async fn untrash_message(&self, base: &str, message_id: &str) -> Result<()> {
         ignore_not_found(
             self.post_json(
-                &format!("{GMAIL_API}/messages/{}/untrash", urlencode(message_id)),
+                &format!("{base}/messages/{}/untrash", urlencode(message_id)),
                 &json!({}),
                 cost::MESSAGES_UNTRASH,
             )
@@ -744,14 +734,26 @@ impl GmailApi {
         )
     }
 
-    async fn delete_message_permanently(&self, message_id: &str) -> Result<()> {
+    async fn delete_message(&self, base: &str, message_id: &str) -> Result<()> {
         ignore_not_found(
             self.delete_json(
-                &format!("{GMAIL_API}/messages/{}", urlencode(message_id)),
+                &format!("{base}/messages/{}", urlencode(message_id)),
                 cost::MESSAGES_DELETE,
             )
             .await,
         )
+    }
+
+    /// Deletes up to [`DELETE_BATCH_SIZE`] messages for good. Google's
+    /// reference says that some may be gone already.
+    async fn delete_messages(&self, base: &str, message_ids: &[&str]) -> Result<()> {
+        self.post_json(
+            &format!("{base}/messages/batchDelete"),
+            &json!({ "ids": message_ids }),
+            cost::MESSAGES_BATCH_DELETE,
+        )
+        .await?;
+        Ok(())
     }
 
     /// Mark read every unread message with `label` that arrived before
@@ -800,7 +802,7 @@ impl GmailApi {
                 Some(_) => {}
             }
         }
-        for (index, batch) in ids.chunks(MARK_READ_BATCH_SIZE).enumerate() {
+        for (index, batch) in ids.chunks(MODIFY_BATCH_SIZE).enumerate() {
             if index > 0 {
                 tokio::time::sleep(MARK_READ_PACE).await;
             }
@@ -850,22 +852,17 @@ impl GmailApi {
                 Some(_) => {}
             }
         }
-        let ids = ids.into_iter().collect::<Vec<_>>();
-        for batch in ids.chunks(TRASH_DELETE_BATCH_SIZE) {
-            self.post_json(
-                &format!("{GMAIL_API}/messages/batchDelete"),
-                &json!({ "ids": batch }),
-                cost::MESSAGES_BATCH_DELETE,
-            )
-            .await?;
+        let ids = ids.iter().map(String::as_str).collect::<Vec<_>>();
+        for batch in ids.chunks(DELETE_BATCH_SIZE) {
+            self.delete_messages(GMAIL_API, batch).await?;
         }
         Ok(())
     }
 
-    async fn trash_thread(&self, thread_id: &str) -> Result<()> {
+    async fn trash_thread(&self, base: &str, thread_id: &str) -> Result<()> {
         ignore_not_found(
             self.post_json(
-                &format!("{GMAIL_API}/threads/{}/trash", urlencode(thread_id)),
+                &format!("{base}/threads/{}/trash", urlencode(thread_id)),
                 &json!({}),
                 cost::THREADS_TRASH,
             )
@@ -873,10 +870,10 @@ impl GmailApi {
         )
     }
 
-    async fn untrash_thread(&self, thread_id: &str) -> Result<()> {
+    async fn untrash_thread(&self, base: &str, thread_id: &str) -> Result<()> {
         ignore_not_found(
             self.post_json(
-                &format!("{GMAIL_API}/threads/{}/untrash", urlencode(thread_id)),
+                &format!("{base}/threads/{}/untrash", urlencode(thread_id)),
                 &json!({}),
                 cost::THREADS_UNTRASH,
             )
@@ -1240,6 +1237,15 @@ fn ignore_not_found(result: Result<Value>) -> Result<()> {
     }
 }
 
+/// `labels` as Gmail's requests to change them take them.
+fn labels_to_change(labels: &Labels) -> Value {
+    let turned = |wanted: bool| {
+        let labels = labels.iter().filter(|(_, on)| **on == wanted);
+        labels.map(|(id, _)| id.as_str()).collect::<Vec<_>>()
+    };
+    json!({ "addLabelIds": turned(true), "removeLabelIds": turned(false) })
+}
+
 fn network_error(error: reqwest::Error) -> CoreError {
     // A failed TLS handshake reached the server, so the device isn't
     // offline, though the HTTP client counts it as a failure to connect.
@@ -1459,69 +1465,6 @@ fn split_header_block(value: &str) -> Option<(&str, &str)> {
                 .find("\n\n")
                 .map(|position| (&value[..position], &value[position + 2..]))
         })
-}
-
-fn parse_history_page(value: &Value, base_history_id: &str) -> Result<HistoryPage> {
-    let mut affected_threads = BTreeMap::<String, Vec<String>>::new();
-    for history in value
-        .get("history")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-    {
-        for key in [
-            "messages",
-            "messagesAdded",
-            "messagesDeleted",
-            "labelsAdded",
-            "labelsRemoved",
-        ] {
-            for item in history
-                .get(key)
-                .and_then(Value::as_array)
-                .into_iter()
-                .flatten()
-            {
-                let message = item.get("message").unwrap_or(item);
-                if let Some(thread_id) = message.get("threadId").and_then(Value::as_str) {
-                    if affected_threads.len() >= MAX_HISTORY_THREADS_PER_PAGE
-                        && !affected_threads.contains_key(thread_id)
-                    {
-                        return Err(CoreError::Network(format!(
-                            "Gmail history returned more than {MAX_HISTORY_THREADS_PER_PAGE} threads"
-                        )));
-                    }
-                    let added = affected_threads.entry(thread_id.to_owned()).or_default();
-                    if key == "messagesAdded"
-                        && let Some(id) = message.get("id").and_then(Value::as_str)
-                        && !added.iter().any(|known| known == id)
-                    {
-                        added.push(id.to_owned());
-                    }
-                }
-            }
-        }
-    }
-    let next_page_token = gmail_page_token(value)?;
-    let completed_history_id = if next_page_token.is_none() {
-        let history_id = value
-            .get("historyId")
-            .and_then(Value::as_str)
-            .unwrap_or(base_history_id);
-        if history_id.len() > MAX_GMAIL_PAGE_TOKEN_BYTES {
-            return Err(CoreError::Network(
-                "Gmail returned an oversized history cursor".into(),
-            ));
-        }
-        Some(history_id.to_owned())
-    } else {
-        None
-    };
-    Ok(HistoryPage {
-        affected_threads,
-        next_page_token,
-        completed_history_id,
-    })
 }
 
 fn gmail_page_token(value: &Value) -> Result<Option<String>> {
@@ -2489,13 +2432,6 @@ fn part_is_inline(disposition: &str, has_content_id: bool) -> bool {
     disposition.starts_with("inline") || (has_content_id && !disposition.starts_with("attachment"))
 }
 
-#[derive(Debug, Clone)]
-struct LabelMapping {
-    folder_id: Option<i64>,
-    local_label_id: Option<i64>,
-    role: Option<String>,
-}
-
 /// Which of the mail `store_resources` stores is new mail that rules sort
 /// (#238).
 #[derive(Debug, Clone, Default)]
@@ -2555,40 +2491,7 @@ async fn store_resources(
                 repo::contacts::learning_boundaries(&tx, account_id, now_ms())?;
             let mut account_emails = repo::sender_identities::own_addresses(&tx, account_id)?;
             account_emails.insert(account_email);
-            let mut mappings = HashMap::<String, LabelMapping>::new();
-            {
-                let mut stmt = tx.prepare(
-                    "SELECT gl.provider_id, gl.folder_id, gl.local_label_id, f.role
-                     FROM gmail_labels gl
-                     LEFT JOIN folders f ON f.id = gl.folder_id
-                     WHERE gl.account_id = ?1",
-                )?;
-                let rows = stmt.query_map(params![account_id], |row| {
-                    Ok((
-                        row.get::<_, String>(0)?,
-                        LabelMapping {
-                            folder_id: row.get(1)?,
-                            local_label_id: row.get(2)?,
-                            role: row.get(3)?,
-                        },
-                    ))
-                })?;
-                for row in rows {
-                    let (id, mapping) = row?;
-                    mappings.insert(id, mapping);
-                }
-            }
-            let archive_id = repo::folders::by_role(&tx, account_id, roles::ARCHIVE)?
-                .map(|folder| folder.id)
-                .ok_or_else(|| CoreError::NotFound("Gmail archive folder".into()))?;
-            let all_id = repo::folders::by_role(&tx, account_id, roles::ALL)?
-                .map(|folder| folder.id)
-                .ok_or_else(|| CoreError::NotFound("Gmail all-mail folder".into()))?;
-
-            let provider_local_labels = mappings
-                .values()
-                .filter_map(|mapping| mapping.local_label_id)
-                .collect::<HashSet<_>>();
+            let label_map = LabelMap::load(&tx, account_id)?;
             let sorter = match arrivals {
                 Arrivals::None => None,
                 _ => Some(crate::rules::Sorter::load(&tx, account_id)?),
@@ -2626,12 +2529,12 @@ async fn store_resources(
                 if let Some(existing) = &existing
                     && repo::actions::has_pending_remote_creation(&tx, existing.id)?
                 {
-                    tx.execute(
+                    tx.prepare_cached(
                         "UPDATE messages
                          SET gmail_sync_generation = COALESCE(?2, gmail_sync_generation)
                          WHERE id = ?1",
-                        params![existing.id, generation],
-                    )?;
+                    )?
+                    .execute(params![existing.id, generation])?;
                     continue;
                 }
                 let thread_id =
@@ -2645,49 +2548,13 @@ async fn store_resources(
                         )?,
                     };
 
-                let label_set = resource.labels.iter().cloned().collect::<HashSet<_>>();
-                let mut folder_ids = Vec::<i64>::new();
-                let mut role_folders = HashMap::<String, i64>::new();
-                let mut present_local_labels = Vec::<i64>::new();
-                for label in &resource.labels {
-                    if let Some(mapping) = mappings.get(label) {
-                        if let Some(folder_id) = mapping.folder_id {
-                            folder_ids.push(folder_id);
-                            if let Some(role) = &mapping.role {
-                                role_folders.insert(role.clone(), folder_id);
-                            }
-                        }
-                        if let Some(local_id) = mapping.local_label_id {
-                            present_local_labels.push(local_id);
-                        }
-                    }
+                let mut label_set = BTreeSet::from_iter(resource.labels.iter().cloned());
+                // What the user did here and Gmail hasn't heard of yet counts.
+                if let Some(existing) = &existing {
+                    let waiting = changes::waiting_on(&tx, account_id, existing.id)?;
+                    changes::change_labels(&mut label_set, &waiting);
                 }
-                let archived = !label_set.contains("INBOX")
-                    && !label_set.contains("SENT")
-                    && !label_set.contains("DRAFT")
-                    && !label_set.contains("TRASH")
-                    && !label_set.contains("SPAM");
-                if archived {
-                    folder_ids.push(archive_id);
-                    role_folders.insert(roles::ARCHIVE.into(), archive_id);
-                }
-                folder_ids.push(all_id);
-                role_folders.insert(roles::ALL.into(), all_id);
-                folder_ids.sort_unstable();
-                folder_ids.dedup();
-
-                let canonical_folder = [
-                    roles::TRASH,
-                    roles::SPAM,
-                    roles::DRAFTS,
-                    roles::INBOX,
-                    roles::SENT,
-                    roles::ARCHIVE,
-                    roles::ALL,
-                ]
-                .into_iter()
-                .find_map(|role| role_folders.get(role).copied())
-                .unwrap_or(all_id);
+                let home = label_map.home(&label_set);
 
                 let date = resource.headers.date_ms.unwrap_or(resource.internal_date);
                 let from_email = resource
@@ -2720,7 +2587,7 @@ async fn store_resources(
                     }
                     // The files read with a body say exactly whether it
                     // carries any, and a Gmail message never changes.
-                    tx.execute(
+                    tx.prepare_cached(
                         "UPDATE messages SET
                              thread_id = ?2, folder_id = ?3, uid = NULL,
                              gm_thrid = ?4, subject = ?5, from_name = ?6,
@@ -2736,40 +2603,40 @@ async fn store_resources(
                              gmail_sync_generation = COALESCE(?25, gmail_sync_generation),
                              list_id = ?26, reply_to = ?27
                          WHERE id = ?1",
-                        params![
-                            existing.id,
-                            thread_id,
-                            canonical_folder,
-                            resource.thread_id,
-                            resource.headers.subject,
-                            resource
-                                .headers
-                                .from
-                                .as_ref()
-                                .and_then(|a| a.name.as_deref()),
-                            resource.headers.from.as_ref().map(|a| a.email.as_str()),
-                            serde_json::to_string(&resource.headers.to)?,
-                            serde_json::to_string(&resource.headers.cc)?,
-                            serde_json::to_string(&resource.headers.bcc)?,
-                            date,
-                            resource.internal_date,
-                            is_read as i64,
-                            is_starred as i64,
-                            is_draft as i64,
-                            is_outgoing as i64,
-                            resource.headers.is_automated as i64,
-                            resource.has_attachments as i64,
-                            resource.size,
-                            resource.snippet,
-                            resource.headers.list_unsubscribe,
-                            resource.headers.list_unsubscribe_post,
-                            resource.headers.via,
-                            sender_verification.as_str(),
-                            generation,
-                            resource.headers.list_id,
-                            repo::messages::addresses_or_null(&resource.headers.reply_to)?,
-                        ],
-                    )?;
+                    )?
+                    .execute(params![
+                        existing.id,
+                        thread_id,
+                        home,
+                        resource.thread_id,
+                        resource.headers.subject,
+                        resource
+                            .headers
+                            .from
+                            .as_ref()
+                            .and_then(|a| a.name.as_deref()),
+                        resource.headers.from.as_ref().map(|a| a.email.as_str()),
+                        serde_json::to_string(&resource.headers.to)?,
+                        serde_json::to_string(&resource.headers.cc)?,
+                        serde_json::to_string(&resource.headers.bcc)?,
+                        date,
+                        resource.internal_date,
+                        is_read as i64,
+                        is_starred as i64,
+                        is_draft as i64,
+                        is_outgoing as i64,
+                        resource.headers.is_automated as i64,
+                        resource.has_attachments as i64,
+                        resource.size,
+                        resource.snippet,
+                        resource.headers.list_unsubscribe,
+                        resource.headers.list_unsubscribe_post,
+                        resource.headers.via,
+                        sender_verification.as_str(),
+                        generation,
+                        resource.headers.list_id,
+                        repo::messages::addresses_or_null(&resource.headers.reply_to)?,
+                    ])?;
                     // A draft changed in another app has a new Gmail message
                     // id, thus this is still the draft as it was uploaded.
                     if is_draft {
@@ -2779,7 +2646,7 @@ async fn store_resources(
                 } else {
                     let message = NewMessage {
                         account_id,
-                        folder_id: canonical_folder,
+                        folder_id: home,
                         uid: None,
                         message_id: resource.headers.message_id.clone(),
                         gm_msgid: Some(resource.provider_id.clone()),
@@ -2814,22 +2681,14 @@ async fn store_resources(
                         importance: resource.headers.importance,
                     };
                     let id = repo::messages::insert(&tx, &message, thread_id)?;
-                    tx.execute(
+                    tx.prepare_cached(
                         "UPDATE messages SET gmail_sync_generation = ?2 WHERE id = ?1",
-                        params![id, generation],
-                    )?;
+                    )?
+                    .execute(params![id, generation])?;
                     id
                 };
 
-                repo::gmail::set_message_folders(&tx, local_message_id, &folder_ids)?;
-                for local_id in &provider_local_labels {
-                    if !present_local_labels.contains(local_id) {
-                        repo::labels::remove_from_message(&tx, local_message_id, *local_id)?;
-                    }
-                }
-                for local_id in present_local_labels {
-                    repo::labels::add_to_message(&tx, local_message_id, local_id)?;
-                }
+                label_map.file(&tx, local_message_id, &label_set)?;
                 repo::search::index_message(&tx, local_message_id)?;
                 // Mail from a blocked sender goes to Spam as it arrives.
                 let turned_away = inserted && crate::turn_away(&tx, local_message_id)?;
@@ -2960,24 +2819,30 @@ async fn store_resources(
             outcome.touched_threads.extend(old_threads);
             outcome.touched_threads.sort_unstable();
             outcome.touched_threads.dedup();
-            for &thread_id in &outcome.touched_threads {
-                repo::threads::recompute(&tx, thread_id)?;
-            }
-            if settings.auto_labels_enabled {
-                for &thread_id in &outcome.touched_threads {
-                    if repo::threads::get_summary(&tx, thread_id)?.is_some() {
-                        crate::route::route_thread_deterministic(
-                            &tx,
-                            settings.ai_categorize,
-                            thread_id,
-                        )?;
-                    }
-                }
-            }
+            refresh_threads(&tx, &settings, &outcome.touched_threads)?;
             tx.commit()?;
             Ok(outcome)
         })
         .await
+}
+
+/// Brings what the lists show of conversations in line with their mail.
+fn refresh_threads(
+    conn: &rusqlite::Connection,
+    settings: &crate::models::Settings,
+    thread_ids: &[i64],
+) -> Result<()> {
+    for &thread_id in thread_ids {
+        repo::threads::recompute(conn, thread_id)?;
+    }
+    if settings.auto_labels_enabled {
+        for &thread_id in thread_ids {
+            if repo::threads::get_summary(conn, thread_id)?.is_some() {
+                crate::route::route_thread_deterministic(conn, settings.ai_categorize, thread_id)?;
+            }
+        }
+    }
+    Ok(())
 }
 
 async fn remove_provider_thread(
@@ -3817,8 +3682,8 @@ enum Reached {
     End,
     /// Older mail is still to download, a page at each [`BACKFILL_INTERVAL`].
     OlderMail,
-    /// More changed since the last check than a page of Gmail's history
-    /// holds: the next pass reads on at once.
+    /// More changed since the last check than a pass reads of Gmail's
+    /// history: the next one reads on at once.
     MoreChanges,
 }
 
@@ -3958,13 +3823,13 @@ async fn sync_once(
 }
 
 /// A pass through Gmail's history, from where the last one left it, with
-/// the mailbox API at `base`: the next page, then the conversations pages
-/// before it named that are still to read, then the page's. A page's
-/// conversations are listed as the cursor moves past it, and each leaves
-/// once it is stored, so a pass that stops partway, as when Gmail asks to
-/// wait, never reads again what it stored (#897).
+/// the mailbox API at `base`: its next pages, then the conversations earlier
+/// ones named that are still to read, then those of these. They are listed
+/// as the cursor moves past the pages, and each leaves once it is stored, so
+/// a pass that stops partway, as when Gmail asks to wait, never reads again
+/// what it stored (#897).
 ///
-/// The page comes first, so Gmail answers for the account before any
+/// The pages come first, so Gmail answers for the account before any
 /// conversation listed leaves the list unread, and a list that can't be
 /// read still reaches the history: once its start ages out, the rescan
 /// that follows clears the list.
@@ -3987,11 +3852,9 @@ async fn catch_up_at(
             .await?;
         return Ok(Reached::OlderMail);
     };
-    let page = match api
-        .history_at(base, history_id, state.history_page_token.as_deref())
-        .await
-    {
-        Ok(page) => page,
+    let page_token = state.history_page_token.as_deref();
+    let mut history = match History::read(api, base, history_id, page_token).await {
+        Ok(history) => history,
         Err(CoreError::NotFound(_)) => {
             tracing::info!(
                 account_id,
@@ -4004,35 +3867,37 @@ async fn catch_up_at(
         }
         Err(error) => return Err(error),
     };
-    if page.next_page_token.is_some() && page.next_page_token == state.history_page_token {
-        return Err(CoreError::Network(
-            "Gmail history pagination cursor did not advance".into(),
-        ));
+    // At once, before more of what the user does here goes out, as the pages
+    // don't tell of that.
+    let bounded = mail_history.cutoff_ms_at(now_ms()).is_some();
+    let filed = history.file(ctx, account_id, bounded).await?;
+    if !filed.changed.is_empty() {
+        ctx.bus.emit(CoreEvent::MailUpdated {
+            thread_ids: filed.changed,
+        });
     }
-    // Should the rest of the list stop the pass, the page is read again.
+    // Should the rest of the list stop the pass, the pages are read again.
     let resumed =
         read_history_threads_at(ctx, config, api, base, send_rx, mail_history, live_since).await?;
-    let page = std::sync::Arc::new(page);
+    let any_to_read = !filed.to_read.is_empty();
+    let more = history.next_page_token.is_some();
     ctx.db
-        .write({
-            let page = page.clone();
-            move |conn| {
-                repo::gmail::queue_history_page(
-                    conn,
-                    account_id,
-                    &page.affected_threads,
-                    page.next_page_token.as_deref(),
-                    page.completed_history_id.as_deref(),
-                )
-            }
+        .write(move |conn| {
+            repo::gmail::queue_history_page(
+                conn,
+                account_id,
+                &filed.to_read,
+                history.next_page_token.as_deref(),
+                history.completed_history_id.as_deref(),
+            )
         })
         .await?;
     read_history_threads_at(ctx, config, api, base, send_rx, mail_history, live_since).await?;
-    if page.next_page_token.is_some() {
+    if more {
         return Ok(Reached::MoreChanges);
     }
-    // Drafts change on this page or on the ones the check read before it.
-    if !page.affected_threads.is_empty() || state.history_page_token.is_some() || resumed {
+    // Drafts change on these pages or on the ones the check read before.
+    if any_to_read || state.history_page_token.is_some() || resumed {
         sync_draft_map_at(ctx, config, api, base).await?;
     }
     // The history ran out: everything up to this pass is stored.
@@ -4522,7 +4387,7 @@ async fn save_remote_draft(
         // Google doesn't say whether the message that replaces a draft in
         // Trash stays there. An edit takes such a draft back to Drafts, so it
         // leaves Trash on Gmail too, unless the user has put it back since.
-        api.untrash_message(&saved_message_id).await?;
+        api.untrash_message(GMAIL_API, &saved_message_id).await?;
     }
     Ok(())
 }
@@ -4632,7 +4497,7 @@ async fn send_out(
     if let Some(message) = message
         && draft_has_label(draft, "TRASH")
     {
-        api.untrash_message(message).await?;
+        api.untrash_message(GMAIL_API, message).await?;
     }
     match api.send_draft(provider_draft_id).await {
         Ok(sent) => Ok(sent),
@@ -5098,41 +4963,6 @@ fn take_draft_copies(conn: &rusqlite::Connection, draft_id: i64) -> Result<Vec<S
     Ok(paths)
 }
 
-async fn provider_label_for_action(
-    ctx: &SyncCtx,
-    config: &AccountConfig,
-    local_label_id: i64,
-) -> Result<String> {
-    let account_id = config.id;
-    if let Some(provider_id) = ctx
-        .db
-        .read(move |conn| repo::gmail::provider_label_for_local(conn, account_id, local_label_id))
-        .await?
-    {
-        return Ok(provider_id);
-    }
-    let label = ctx
-        .db
-        .read(move |conn| repo::labels::get(conn, local_label_id))
-        .await?
-        .ok_or_else(|| CoreError::NotFound(format!("label {local_label_id}")))?;
-    if label.is_auto {
-        return Err(CoreError::Other(
-            "local auto-categories cannot be pushed to Gmail".into(),
-        ));
-    }
-    if label.owner_account_id != Some(account_id) {
-        return Err(CoreError::Other(format!(
-            "label '{}' belongs to another account",
-            label.name
-        )));
-    }
-    Err(CoreError::Other(format!(
-        "label '{}' is not linked to this Gmail account",
-        label.name
-    )))
-}
-
 async fn apply_action(
     ctx: &SyncCtx,
     config: &AccountConfig,
@@ -5175,7 +5005,7 @@ async fn apply_action(
                 return Ok(());
             };
             if let Some(provider_id) = provider_id {
-                api.delete_message_permanently(&provider_id).await?;
+                api.delete_message(GMAIL_API, &provider_id).await?;
             } else if let Some(draft_id) = draft_id {
                 api.delete_draft(&draft_id).await?;
             } else {
@@ -5216,7 +5046,7 @@ async fn apply_action(
                 return api.delete_draft(draft_id).await;
             }
             if let Some(message_id) = action.payload["gmailMessageId"].as_str() {
-                return api.trash_message(message_id).await;
+                return api.trash_message(GMAIL_API, message_id).await;
             }
             return Ok(());
         }
@@ -5424,256 +5254,58 @@ async fn apply_action(
                 .await?;
             return Ok(());
         }
-        _ => {}
-    }
-
-    let Some(local_message_id) = action.message_id else {
-        return Ok(());
-    };
-    let account_id = config.id;
-    let provider_target: Option<(Option<String>, Option<String>, bool)> = ctx
-        .db
-        .read(move |conn| {
-            Ok(conn
-                .query_row(
-                    "SELECT m.gm_msgid, t.gm_thrid, m.is_draft
-                     FROM messages m LEFT JOIN threads t ON t.id = m.thread_id
-                     WHERE m.id = ?1 AND m.account_id = ?2",
-                    params![local_message_id, account_id],
-                    |row| {
-                        Ok((
-                            row.get::<_, Option<String>>(0)?,
-                            row.get::<_, Option<String>>(1)?,
-                            row.get::<_, i64>(2)? != 0,
-                        ))
-                    },
-                )
-                .optional()?)
-        })
-        .await?;
-    let Some((Some(provider_message_id), provider_thread_id, is_draft)) = provider_target else {
-        // A local draft-save action earlier in the ordered queue will assign
-        // its id. Other local-only messages have no remote intent to replay.
-        return Ok(());
-    };
-    let provider_thread_id = conversation_scope(provider_thread_id, &action.payload);
-
-    let mut add = Vec::<String>::new();
-    let mut remove = Vec::<String>::new();
-    match action.kind.as_str() {
-        "mark_read" => remove.push("UNREAD".into()),
-        "mark_unread" => add.push("UNREAD".into()),
-        "star" => add.push("STARRED".into()),
-        "unstar" => remove.push("STARRED".into()),
-        "archive" => remove.push("INBOX".into()),
-        "unarchive" => add.push("INBOX".into()),
-        "trash" => {
-            return match provider_thread_id.as_deref().filter(|_| !is_draft) {
-                Some(thread_id) => api.trash_thread(thread_id).await,
-                None => api.trash_message(&provider_message_id).await,
-            };
-        }
-        "spam" => {
-            add.push("SPAM".into());
-            remove.extend(["INBOX".into(), "TRASH".into()]);
-        }
-        "not_spam" => {
-            add.push("INBOX".into());
-            remove.push("SPAM".into());
-        }
-        "add_label" | "remove_label" => {
-            let local_label_id = action.payload["labelId"]
-                .as_i64()
-                .ok_or_else(|| CoreError::Other("label action omitted labelId".into()))?;
-            let provider_id = provider_label_for_action(ctx, config, local_label_id).await?;
-            if action.kind == "add_label" {
-                add.push(provider_id);
-            } else {
-                remove.push(provider_id);
-            }
-        }
-        "move" => {
-            let target_folder = action.payload["targetFolderId"]
-                .as_i64()
-                .ok_or_else(|| CoreError::Other("move omitted targetFolderId".into()))?;
-            let source_folder = action.payload["srcFolderId"].as_i64();
-            let (target_provider, target_role, source_provider): (
-                Option<String>,
-                Option<String>,
-                Option<String>,
-            ) = ctx
-                .db
-                .read(move |conn| {
-                    let target_role: Option<String> = conn
-                        .query_row(
-                            "SELECT role FROM folders WHERE id = ?1",
-                            params![target_folder],
-                            |row| row.get(0),
-                        )
-                        .optional()?
-                        .flatten();
-                    let target_provider = conn
-                        .query_row(
-                            "SELECT provider_id FROM gmail_labels
-                             WHERE account_id = ?1 AND folder_id = ?2",
-                            params![account_id, target_folder],
-                            |row| row.get(0),
-                        )
-                        .optional()?;
-                    let source_provider = source_folder.and_then(|folder_id| {
-                        conn.query_row(
-                            "SELECT provider_id FROM gmail_labels
-                                 WHERE account_id = ?1 AND folder_id = ?2",
-                            params![account_id, folder_id],
-                            |row| row.get(0),
-                        )
-                        .optional()
-                        .ok()
-                        .flatten()
-                    });
-                    Ok((target_provider, target_role, source_provider))
-                })
-                .await?;
-            // The label that keeps the mail in Trash or Spam until it goes.
-            let hidden_by = source_provider
-                .clone()
-                .filter(|source| !is_draft && matches!(source.as_str(), "TRASH" | "SPAM"));
-            match target_role.as_deref() {
-                Some(roles::ARCHIVE) => remove.push("INBOX".into()),
-                Some(roles::INBOX) => add.push("INBOX".into()),
-                Some(roles::TRASH) => {
-                    // Undo of "spam" puts back only what was in Trash before.
-                    let thread = provider_thread_id
-                        .as_deref()
-                        .filter(|_| !is_draft && hidden_by.is_none());
-                    return match thread {
-                        Some(thread_id) => api.trash_thread(thread_id).await,
-                        None => api.trash_message(&provider_message_id).await,
-                    };
-                }
-                Some(roles::SPAM) => {
-                    add.push("SPAM".into());
-                    remove.push("INBOX".into());
-                }
-                _ => {
-                    add.extend(label_to_add(target_provider));
-                    // Mail deleted from the Inbox can still have its label,
-                    // and would be back there. Only Undo takes mail back to
-                    // Sent, so there it keeps the label: Gmail puts mail sent
-                    // to oneself in the Inbox too, maybe unknown here yet.
-                    if hidden_by.is_some()
-                        && !matches!(target_role.as_deref(), Some(roles::SENT | roles::DRAFTS))
-                    {
-                        remove.push("INBOX".into());
-                    }
-                    match source_provider {
-                        // Gmail takes no label changes on a draft, and
-                        // messages.untrash is its way out of Trash.
-                        Some(source) if is_draft && source == "TRASH" => {
-                            api.untrash_message(&provider_message_id).await?;
-                        }
-                        Some(source) => remove.push(source),
-                        None => {}
-                    }
-                }
-            }
-            if let Some(hidden_by) = hidden_by {
-                return leave_trash_or_spam(
-                    api,
-                    &provider_message_id,
-                    provider_thread_id.as_deref(),
-                    (add, remove),
-                    hidden_by,
-                )
-                .await;
-            }
-        }
+        // Those that change labels go out together (see [`changes`]).
         other => tracing::warn!(kind = other, "unknown Gmail action"),
     }
-    if add.is_empty() && remove.is_empty() {
-        return Ok(());
-    }
-    if !is_draft
-        && !matches!(action.kind.as_str(), "star" | "unstar")
-        && let Some(provider_thread_id) = provider_thread_id.as_deref()
-    {
-        api.modify_thread(provider_thread_id, &add, &remove).await
-    } else {
-        api.modify_message(&provider_message_id, &add, &remove)
-            .await
-    }
-}
-
-/// The label a move to another folder adds. Google's labels guide says that
-/// SENT and DRAFT can't be applied, and Gmail refuses the whole request that
-/// tries. A message keeps its own wherever it moves, as when Undo takes one
-/// out of Trash.
-fn label_to_add(target: Option<String>) -> Option<String> {
-    target.filter(|label| !matches!(label.as_str(), "SENT" | "DRAFT"))
-}
-
-/// Take a message that isn't a draft out of Trash or Spam, whose label
-/// `hidden_by` is, and change its other labels as `(add, remove)` says.
-///
-/// Gmail deletes what stays there after 30 days, and Google documents no other
-/// label that takes mail out. TRASH and SPAM are labels a client may change, so
-/// messages.modify does it all in one request, for the quota of
-/// messages.untrash, which would need that request too.
-///
-/// Each message of a conversation has its own move, as each goes back to its
-/// own folder: one to the Inbox, another only to Sent. So its labels change on
-/// it alone. But deleting the conversation took all of it on Gmail, with
-/// messages whose own move Undo cancelled before it ran, and new ones this
-/// device hasn't seen. The second request takes those out as well. From Trash
-/// that is threads.untrash, which Google documents for all messages of the
-/// thread, while no label can be applied to a draft among them. Spam has no
-/// such method. The request comes last, so if it fails the message is where
-/// the user put it, and both can run again.
-async fn leave_trash_or_spam(
-    api: &GmailApi,
-    message_id: &str,
-    thread_id: Option<&str>,
-    (add, mut remove): (Vec<String>, Vec<String>),
-    hidden_by: String,
-) -> Result<()> {
-    // Mail deleted from Spam can have both labels.
-    for label in ["TRASH", "SPAM"] {
-        if !add.iter().chain(&remove).any(|known| known == label) {
-            remove.push(label.into());
-        }
-    }
-    api.modify_message(message_id, &add, &remove).await?;
-    match thread_id {
-        Some(thread_id) if hidden_by == "TRASH" => api.untrash_thread(thread_id).await,
-        Some(thread_id) => api.modify_thread(thread_id, &[], &[hidden_by]).await,
-        None => Ok(()),
-    }
-}
-
-/// The Gmail conversation an action may change as a whole. An action on one
-/// message, made where mail lists do not group conversations, must not reach
-/// the rest of its conversation, so it changes only its message.
-fn conversation_scope(
-    provider_thread_id: Option<String>,
-    payload: &serde_json::Value,
-) -> Option<String> {
-    provider_thread_id.filter(|_| payload["messageOnly"].as_bool() != Some(true))
+    Ok(())
 }
 
 async fn execute_actions(api: &GmailApi, send_rx: &mut mpsc::Receiver<()>) -> Result<bool> {
-    const LIMIT: i64 = 20;
+    execute_actions_at(api, GMAIL_API, send_rx).await
+}
+
+/// [`execute_actions`], with changes of labels made of the mailbox API at
+/// `base`.
+async fn execute_actions_at(
+    api: &GmailApi,
+    base: &str,
+    send_rx: &mut mpsc::Receiver<()>,
+) -> Result<bool> {
+    // Requests in a row before sync gets a turn.
+    const LIMIT: usize = 20;
     let account_id = api.account.id;
     let db = &api.ctx.db;
-    let actions = db
-        .read(move |conn| repo::actions::due(conn, account_id, now_ms(), LIMIT))
+    let due = db
+        .read(move |conn| repo::actions::due(conn, account_id, now_ms(), MODIFY_BATCH_SIZE as i64))
         .await?;
+    let mut waiting = VecDeque::from(due);
+    let mut left = LIMIT;
     // Even the last action in a full batch can be a long upload. Bound
     // the sends that run alongside the batch separately so sync gets a turn.
-    let mut extra_sends = LIMIT;
-    for action in actions {
-        if extra_sends == 0 {
-            break;
+    let mut extra_sends = LIMIT as i64;
+    while left > 0 && extra_sends > 0 {
+        // Planned only now, as an action before can give a label or a draft
+        // its id on Gmail.
+        let requests;
+        (requests, waiting) = db
+            .read(move |conn| {
+                let requests = changes::plan(conn, account_id, &mut waiting)?;
+                Ok((requests, waiting))
+            })
+            .await?;
+        if !requests.is_empty() {
+            for request in requests {
+                if left == 0 {
+                    break;
+                }
+                changes::send(api, base, request, &mut left).await?;
+            }
+            continue;
         }
+        let Some(action) = waiting.pop_front() else {
+            break;
+        };
+        left -= 1;
         let claim = db.write(move |conn| claim_action(conn, action)).await?;
         let Some((action, ended)) = claim else {
             continue;
@@ -5775,88 +5407,111 @@ async fn execute_uploads(
 /// Whether an action of this kind changes a message's labels, which on Gmail
 /// also say what folder it is in, and whether it is starred or unread.
 fn changes_labels(kind: &str) -> bool {
-    repo::actions::files_mail(kind)
-        || matches!(
-            kind,
-            "mark_read" | "mark_unread" | "star" | "unstar" | "add_label" | "remove_label"
-        )
+    repo::actions::files_mail(kind) || repo::actions::marks_mail(kind)
 }
 
 async fn execute_claimed(api: &GmailApi, action: repo::actions::PendingAction) -> Result<()> {
+    let action_id = action.id;
+    let result = apply_action(&api.ctx, &api.account, api, &action).await;
+    let done = result.is_ok();
+    settle(api, vec![action], result).await?;
+    if done {
+        api.ctx.bus.emit(CoreEvent::ActionState {
+            action_id,
+            state: "done".into(),
+            error: None,
+        });
+    }
+    Ok(())
+}
+
+/// Notes how a request went on the claimed `actions` it was for. It returns
+/// an error that ends the pass, as the next request would meet it too.
+async fn settle(
+    api: &GmailApi,
+    actions: Vec<repo::actions::PendingAction>,
+    result: Result<()>,
+) -> Result<()> {
     const MAX_ATTEMPTS: i64 = 8;
     let ctx = &api.ctx;
-    let action_id = action.id;
-    match apply_action(ctx, &api.account, api, &action).await {
+    let ids = actions.iter().map(|action| action.id).collect::<Vec<_>>();
+    let error = match result {
         Ok(()) => {
-            ctx.db
-                .write(move |conn| repo::actions::set_state(conn, action_id, "done", None))
-                .await?;
+            return crate::queue::note_each(ctx, &ids, |conn, id| {
+                repo::actions::set_state(conn, id, "done", None)
+            })
+            .await;
+        }
+        Err(error) => error,
+    };
+    let message = error.to_string();
+    if matches!(error, CoreError::NeedsReauth | CoreError::Auth(_)) {
+        let retry_at = now_ms() + 60_000;
+        let saved = message.clone();
+        crate::queue::note_each(ctx, &ids, move |conn, id| {
+            repo::actions::bump_attempt(conn, id, retry_at, &saved)
+        })
+        .await?;
+        for action in actions.iter().filter(|action| action.kind == "send") {
             ctx.bus.emit(CoreEvent::ActionState {
-                action_id,
-                state: "done".into(),
-                error: None,
+                action_id: action.id,
+                state: "paused".into(),
+                error: Some(message.clone()),
             });
         }
-        Err(error @ (CoreError::NeedsReauth | CoreError::Auth(_))) => {
-            let message = error.to_string();
+        return Err(CoreError::NeedsReauth);
+    }
+    if matches!(error, CoreError::RateLimited { .. }) {
+        // The pass stops, so the account waits as a whole.
+        crate::queue::defer_limited(ctx, &ids, &error).await?;
+        return Err(error);
+    }
+    let attempts = |action: &repo::actions::PendingAction| action.attempts + 1;
+    let (failed, again): (Vec<_>, Vec<_>) = actions
+        .iter()
+        .partition(|action| attempts(action) >= MAX_ATTEMPTS || refused(&error));
+    for action in failed {
+        // What it changed here isn't so on Gmail. A move is put back
+        // at once, though only Gmail knows whether the message had
+        // the new folder's label before, or went there with another
+        // message of its conversation. So the conversation is read
+        // again, which puts a star or a read mark back too.
+        if let Some(message_id) = action.message_id
+            && changes_labels(&action.kind)
+        {
             ctx.db
-                .write(move |conn| {
-                    repo::actions::bump_attempt(conn, action_id, now_ms() + 60_000, &message)
-                })
+                .write(move |conn| repo::gmail::read_again(conn, message_id))
                 .await?;
-            if action.kind == "send" {
-                ctx.bus.emit(CoreEvent::ActionState {
-                    action_id,
-                    state: "paused".into(),
-                    error: Some(error.to_string()),
-                });
-            }
-            return Err(CoreError::NeedsReauth);
         }
-        Err(error @ CoreError::RateLimited { .. }) => {
-            // The pass stops, so the account waits as a whole.
-            crate::queue::defer_limited(ctx, action_id, &error).await?;
+        crate::queue::fail_action(ctx, action, message.clone()).await?;
+    }
+    if let Some(first) = again.first() {
+        // At one time, to go out together again.
+        let tries = again.iter().map(|action| attempts(action)).max();
+        let retry_at = now_ms()
+            + (1_i64 << tries.unwrap_or_default().min(8)) * 1_000
+            + first.id.rem_euclid(997);
+        let ids = again.iter().map(|action| action.id).collect::<Vec<_>>();
+        crate::queue::note_each(ctx, &ids, move |conn, id| {
+            repo::actions::bump_attempt(conn, id, retry_at, &message)
+        })
+        .await?;
+        if matches!(
+            error,
+            CoreError::Offline | CoreError::Network(_) | CoreError::ResponseTooLarge { .. }
+        ) {
             return Err(error);
-        }
-        Err(error) => {
-            let message = error.to_string();
-            let attempts = action.attempts + 1;
-            let permanent = matches!(error, CoreError::NotFound(_))
-                || message.contains("400 Bad Request")
-                || message.contains("invalidArgument");
-            if attempts >= MAX_ATTEMPTS || permanent {
-                // What it changed here isn't so on Gmail. A move is put back
-                // at once, though only Gmail knows whether the message had
-                // the new folder's label before, or went there with another
-                // message of its conversation. So the conversation is read
-                // again, which puts a star or a read mark back too.
-                if let Some(message_id) = action.message_id
-                    && changes_labels(&action.kind)
-                {
-                    ctx.db
-                        .write(move |conn| repo::gmail::read_again(conn, message_id))
-                        .await?;
-                }
-                crate::queue::fail_action(ctx, &action, message).await?;
-            } else {
-                let retry_at =
-                    now_ms() + (1_i64 << attempts.min(8)) * 1_000 + action_id.rem_euclid(997);
-                let saved = message.clone();
-                ctx.db
-                    .write(move |conn| {
-                        repo::actions::bump_attempt(conn, action_id, retry_at, &saved)
-                    })
-                    .await?;
-                if matches!(
-                    error,
-                    CoreError::Offline | CoreError::Network(_) | CoreError::ResponseTooLarge { .. }
-                ) {
-                    return Err(error);
-                }
-            }
         }
     }
     Ok(())
+}
+
+/// Whether Gmail refused a request for what it asks, so it would again.
+fn refused(error: &CoreError) -> bool {
+    let message = error.to_string();
+    matches!(error, CoreError::NotFound(_))
+        || message.contains("400 Bad Request")
+        || message.contains("invalidArgument")
 }
 
 pub(super) fn spawn(
@@ -6007,7 +5662,7 @@ async fn run_actor(
         set_state(&ctx, account_id, "syncing").await;
         let settings = settings_rx.borrow_and_update().clone();
         let mail_history = settings.mail_history;
-        let result = async {
+        let result = large_step(async {
             // Provider definitions must exist before replaying actions. This is
             // important on a new account where the user can compose before the
             // first metadata page creates Sent, Drafts and All Mail locally.
@@ -6049,7 +5704,7 @@ async fn run_actor(
                 tracing::warn!(account_id, %error, "Gmail Inbox count failed");
             }
             Ok::<_, CoreError>((actions_remaining, reached))
-        }
+        })
         .await;
         // Sender identities and automatic replies refresh on the first pass
         // and on each explicit sync. A pass that could not reach Google, or
@@ -6073,7 +5728,7 @@ async fn run_actor(
                     // The check reached Gmail, which answers whoever waits
                     // for it. It reads on at once: the rest of what changed
                     // isn't left for the next check.
-                    pages_read_on += 1;
+                    pages_read_on += history::PAGES_TOGETHER;
                     ctx.bus.emit(CoreEvent::NetworkState { online: true });
                     for waiter in waiters.drain(..) {
                         let _ = waiter.send(Ok(()));
@@ -6254,7 +5909,7 @@ async fn run_reader(ctx: SyncCtx, config: AccountConfig, mut rx: mpsc::Receiver<
     while let Some(command) = rx.recv().await {
         match command {
             PriorityFetchCmd::Attachment { .. } | PriorityFetchCmd::Search { .. } => {
-                answer_reader_command(&ctx, &config, &api, command).await;
+                large_step(answer_reader_command(&ctx, &config, &api, command)).await;
             }
             PriorityFetchCmd::Body(first_message_id) => {
                 let mut message_ids = vec![first_message_id];
@@ -6269,12 +5924,15 @@ async fn run_reader(ctx: SyncCtx, config: AccountConfig, mut rx: mpsc::Receiver<
                 // Attachment and search responses must never be stranded
                 // behind hydration.
                 for command in deferred {
-                    answer_reader_command(&ctx, &config, &api, command).await;
+                    large_step(answer_reader_command(&ctx, &config, &api, command)).await;
                 }
                 let (ctx, config, api) = (&ctx, &config, &api);
-                read_bodies(ctx, account_id, message_ids, |thread_id| async move {
-                    hydrate_thread(ctx, config, api, &thread_id).await
-                })
+                large_step(read_bodies(
+                    ctx,
+                    account_id,
+                    message_ids,
+                    |thread_id| async move { hydrate_thread(ctx, config, api, &thread_id).await },
+                ))
                 .await;
             }
         }
@@ -7925,57 +7583,6 @@ mod tests {
         );
         assert_eq!(retry_after_in_message("Retry after a while"), None);
         assert_eq!(retry_after_in_message("User-rate limit exceeded"), None);
-    }
-
-    #[test]
-    fn a_move_back_to_drafts_or_sent_adds_no_label() {
-        let label = |id: &str| label_to_add(Some(id.into()));
-        assert_eq!(label("DRAFT"), None);
-        assert_eq!(label("SENT"), None);
-        assert_eq!(label("Label_1").as_deref(), Some("Label_1"));
-    }
-
-    #[test]
-    fn single_message_actions_leave_the_rest_of_the_conversation() {
-        let thread = || Some("thread-1".to_owned());
-        assert_eq!(
-            conversation_scope(thread(), &json!({})).as_deref(),
-            Some("thread-1")
-        );
-        assert_eq!(
-            conversation_scope(thread(), &json!({ "messageOnly": true })),
-            None
-        );
-        assert_eq!(
-            conversation_scope(thread(), &json!({ "messageOnly": false })).as_deref(),
-            Some("thread-1")
-        );
-    }
-
-    #[test]
-    fn history_deduplicates_threads_and_advances_only_on_final_page() {
-        let first = json!({
-            "historyId": "200",
-            "nextPageToken": "next",
-            "history": [
-                { "messagesAdded": [{ "message": { "id": "m1", "threadId": "a" } }] },
-                { "labelsRemoved": [
-                    { "message": { "id": "m0", "threadId": "a" } },
-                    { "message": { "id": "m2", "threadId": "b" } }
-                ] }
-            ]
-        });
-        let page = parse_history_page(&first, "100").unwrap();
-        // Only an added message is new mail.
-        assert_eq!(
-            page.affected_threads.into_iter().collect::<Vec<_>>(),
-            vec![("a".into(), vec!["m1".into()]), ("b".into(), vec![])]
-        );
-        assert_eq!(page.next_page_token.as_deref(), Some("next"));
-        assert!(page.completed_history_id.is_none());
-
-        let final_page = parse_history_page(&json!({ "historyId": "200" }), "100").unwrap();
-        assert_eq!(final_page.completed_history_id.as_deref(), Some("200"));
     }
 
     #[test]

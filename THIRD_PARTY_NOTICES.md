@@ -35,6 +35,14 @@ The locally patched `i-slint-core` 1.19.1 crate retains its upstream license
 texts in [`crates/i-slint-core/LICENSES`](crates/i-slint-core/LICENSES), and its
 local patches are documented in
 [`patches/slint-core/README.md`](patches/slint-core/README.md).
+The locally patched `i-slint-compiler` and `slint` 1.19.1 crates retain their
+upstream license texts in
+[`crates/i-slint-compiler/LICENSES`](crates/i-slint-compiler/LICENSES) and
+[`crates/slint/LICENSES`](crates/slint/LICENSES). The locally patched `vtable`
+0.5.1 crate, used under its `MIT` option, retains its license texts in
+[`crates/vtable/LICENSES`](crates/vtable/LICENSES). The patches of all three
+are documented in
+[`patches/slint-compiler/README.md`](patches/slint-compiler/README.md).
 
 ## Vello
 
@@ -53,8 +61,8 @@ Slint's winit backend opens and drives windows through the locally patched
 `winit` 0.30.13 crate, copyright © the winit contributors and used under the
 Apache-2.0 license, whose text it retains in
 [`crates/winit/LICENSE`](crates/winit/LICENSE). The upstream source is
-<https://github.com/rust-windowing/winit>. Its macOS accent menu fix, source
-checksum, and removal condition are documented in
+<https://github.com/rust-windowing/winit>. The source checksum, the patches, and
+their removal conditions are documented in
 [`patches/winit/README.md`](patches/winit/README.md).
 
 ## smithay-clipboard

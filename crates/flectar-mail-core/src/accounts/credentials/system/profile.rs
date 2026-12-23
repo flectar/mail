@@ -108,6 +108,25 @@ impl ProfileService {
         Ok(service)
     }
 
+    /// Whether [`Self::get`] would have the keyring show a prompt.
+    #[cfg(secret_service)]
+    pub(super) fn would_prompt(&self) -> Result<bool> {
+        let settled = self
+            .settled
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .is_some();
+        let own = |record: Record| {
+            record
+                .service
+                .is_some_and(|service| service != SHARED_SERVICE)
+        };
+        if settled || read(&self.record)?.is_some_and(own) {
+            return Ok(false);
+        }
+        shared::would_prompt()
+    }
+
     fn settle(&self) -> Result<String> {
         let mut record = match read(&self.record)? {
             Some(record) => record,
@@ -212,27 +231,38 @@ fn temporary(file: &Path, record: &Record) -> Result<tempfile::NamedTempFile> {
 /// an entry there names the profile that keeps the shared service.
 #[cfg(secret_service)]
 mod shared {
-    use super::super::{SHARED_SERVICE, is_absent, secret_service, set_password};
+    use super::super::{Entry, SHARED_SERVICE, secret_service};
     use crate::error::Result;
 
     /// What the entry holds once a second profile from before turned up.
     const CONTESTED: &str = "contested";
 
-    fn entry() -> Result<keyring::Entry> {
-        keyring::Entry::new(SHARED_SERVICE, "profile").map_err(Into::into)
+    /// The entry's user name.
+    const OWNER: &str = "profile";
+
+    fn entry() -> Result<Entry> {
+        Entry::new(SHARED_SERVICE, OWNER).map_err(Into::into)
+    }
+
+    /// Whether finding out who keeps the shared service would show a prompt.
+    pub(super) fn would_prompt() -> Result<bool> {
+        secret_service::would_prompt(SHARED_SERVICE, OWNER, true).map_err(Into::into)
     }
 
     /// Whether `profile`, one from before, keeps the shared service.
     pub(super) fn claim(profile: &str) -> Result<bool> {
+        secret_service::reveal(SHARED_SERVICE, OWNER)?;
         let entry = entry()?;
         match entry.get_password() {
             // An earlier claim of this profile that couldn't be recorded.
             Ok(owner) if owner == profile => Ok(true),
             Ok(owner) => contest(&entry, &owner),
             // No keyring yet, so no secrets from before either.
-            Err(error) if secret_service::missing_default_collection(&error) => Ok(false),
-            Err(error) if is_absent(&error) => {
-                set_password(&entry, profile)?;
+            Err(keyring::Error::NoEntry) if !secret_service::default_collection_exists()? => {
+                Ok(false)
+            }
+            Err(keyring::Error::NoEntry) => {
+                entry.set_password(profile)?;
                 // Another profile may have claimed it at the same moment.
                 match entry.get_password() {
                     Ok(owner) if owner == profile => Ok(true),
@@ -245,23 +275,24 @@ mod shared {
     }
 
     /// Whether `profile`, which claimed the shared service, still keeps it.
-    /// Only reading, as on every start: a keyring that was emptied, or that
-    /// hides its items while locked, has nobody else's claim.
+    /// Only reading, as on every start: a keyring that was emptied has nobody
+    /// else's claim.
     pub(super) fn kept(profile: &str) -> Result<bool> {
+        secret_service::reveal(SHARED_SERVICE, OWNER)?;
         let entry = entry()?;
         match entry.get_password() {
             Ok(owner) if owner == profile => Ok(true),
             Ok(owner) => contest(&entry, &owner),
-            Err(error) if is_absent(&error) => Ok(true),
+            Err(keyring::Error::NoEntry) => Ok(true),
             Err(error) => Err(error.into()),
         }
     }
 
     /// Another profile from before used the shared service as well, so
     /// neither keeps it.
-    fn contest(entry: &keyring::Entry, owner: &str) -> Result<bool> {
+    fn contest(entry: &Entry, owner: &str) -> Result<bool> {
         if owner != CONTESTED {
-            set_password(entry, CONTESTED)?;
+            entry.set_password(CONTESTED)?;
         }
         Ok(false)
     }

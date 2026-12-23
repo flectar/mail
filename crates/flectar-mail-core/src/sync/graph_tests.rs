@@ -244,6 +244,193 @@ async fn graph_deletions_require_the_queued_source_even_after_a_transfer() {
     );
 }
 
+/// `count` messages in `folder`, from `m0` on.
+fn messages(folder: &str, count: usize) -> Vec<Value> {
+    let messages = (0..count).map(|at| {
+        let mut one = message(folder);
+        one["id"] = json!(format!("m{at}"));
+        one["subject"] = json!(format!("Plan {at}"));
+        one["internetMessageId"] = json!(format!("<m{at}@example.com>"));
+        one
+    });
+    messages.collect()
+}
+
+/// The answer to a batch, with what became of each of its requests.
+fn answers(of: Vec<Value>) -> Response {
+    let answers = of.into_iter().enumerate().map(|(id, mut answer)| {
+        answer["id"] = json!(id.to_string());
+        answer
+    });
+    Response::json(json!({"responses": answers.collect::<Vec<_>>()}))
+}
+
+/// The URLs of what a batch asks for.
+fn asked(request: &crate::graph::test_server::Request) -> Vec<&str> {
+    let asked = request.body["requests"].as_array().unwrap().iter();
+    asked.map(|it| it["url"].as_str().unwrap()).collect()
+}
+
+#[tokio::test]
+async fn graph_moves_go_out_in_batches_and_keep_the_ids() {
+    let moved = |count| answers(vec![json!({"status":201,"body":{}}); count]);
+    let mut f = graph_fixture(vec![
+        delta(
+            FOLDERS,
+            vec![folder("inbox", "Inbox"), folder("archive", "Archive")],
+        ),
+        delta(INBOX, messages("inbox", 22)),
+        delta(ARCHIVE, vec![]),
+        count(22),
+        count(0),
+        moved(20),
+        moved(2),
+    ])
+    .await;
+    f.pass().await;
+    let mut ids = Vec::new();
+    for at in 0..22 {
+        let id = f.message_id(&format!("m{at}")).await.unwrap();
+        f.act(id, ActionKind::Archive, None).await;
+        ids.push(id);
+    }
+    f.actions().await;
+    assert!(f.unfinished().await.is_empty());
+    assert!(f.messages().await.iter().all(|it| it.0 == "Archive"));
+    for (at, id) in ids.into_iter().enumerate() {
+        assert_eq!(f.message_id(&format!("m{at}")).await, Some(id));
+    }
+    let requests = f._server.finish().await;
+    let [first, second] = &requests[requests.len() - 2..] else {
+        panic!("no requests");
+    };
+    assert_eq!(first.path, "/v1.0/$batch");
+    assert_eq!(asked(first).len(), 20);
+    assert_eq!(asked(first)[0], "/me/messages/m0/move");
+    assert_eq!(
+        asked(second),
+        ["/me/messages/m20/move", "/me/messages/m21/move"]
+    );
+}
+
+#[tokio::test]
+async fn graph_deletes_many_only_where_the_user_did() {
+    let mut f = graph_fixture(vec![
+        delta(
+            FOLDERS,
+            vec![folder("inbox", "Inbox"), folder("deleteditems", "Trash")],
+        ),
+        delta(INBOX, vec![]),
+        delta(TRASH, messages("deleteditems", 3)),
+        count(0),
+        count(3),
+        answers(vec![
+            json!({"status":200,"body":{"id":"m0","parentFolderId":"deleteditems"}}),
+            // Restored on another device.
+            json!({"status":200,"body":{"id":"m1","parentFolderId":"inbox"}}),
+            json!({"status":404,"body":{"error":{"code":"ErrorItemNotFound"}}}),
+        ]),
+        Response {
+            status: 204,
+            body: Value::Null,
+        },
+    ])
+    .await;
+    f.pass().await;
+    for at in 0..3 {
+        let id = f.message_id(&format!("m{at}")).await.unwrap();
+        f.act(id, ActionKind::DeletePermanently, None).await;
+    }
+    f.actions().await;
+    assert!(f.unfinished().await.is_empty());
+    assert_eq!(f.messages().await, [kept("Inbox", "Plan 1", false, true)]);
+    let requests = f._server.finish().await;
+    let deletions = requests.iter().filter(|it| it.path.contains("Delete"));
+    assert_eq!(
+        deletions.map(|it| it.path.as_str()).collect::<Vec<_>>(),
+        ["/v1.0/me/mailFolders/deleteditems/messages/m0/permanentDelete"]
+    );
+}
+
+#[tokio::test]
+async fn a_limit_inside_a_graph_batch_holds_up_only_what_met_it() {
+    let mut f = graph_fixture(vec![
+        delta(FOLDERS, vec![folder("inbox", "Inbox")]),
+        delta(INBOX, messages("inbox", 3)),
+        count(3),
+        answers(vec![
+            json!({"status":200,"body":{}}),
+            json!({"status":429,"headers":{"Retry-After":"21"}}),
+            json!({"status":404,"body":{"error":{"code":"ErrorItemNotFound"}}}),
+        ]),
+    ])
+    .await;
+    f.pass().await;
+    for at in 0..3 {
+        let id = f.message_id(&format!("m{at}")).await.unwrap();
+        f.act(id, ActionKind::MarkRead, None).await;
+    }
+    let ran = run_actions(&f.ctx, &f.config, &f.session.client).await;
+    assert!(matches!(
+        ran,
+        Err(crate::error::CoreError::RateLimited { .. })
+    ));
+    assert_eq!(f.messages().await.len(), 2);
+    let waiting = f.waiting().await;
+    let [(attempts, due)] = waiting.as_slice() else {
+        panic!("{waiting:?}");
+    };
+    assert_eq!(*attempts, 0);
+    assert!((15_000..=21_000).contains(&(due - now_ms())));
+    f._server.finish().await;
+}
+
+#[tokio::test]
+async fn a_graph_deletion_waits_for_the_move_before_it() {
+    let mut f = graph_fixture(vec![
+        delta(
+            FOLDERS,
+            vec![folder("inbox", "Inbox"), folder("deleteditems", "Trash")],
+        ),
+        delta(INBOX, vec![message("inbox")]),
+        delta(TRASH, vec![]),
+        count(1),
+        count(0),
+        Response {
+            status: 500,
+            body: Value::Null,
+        },
+        Response {
+            status: 201,
+            body: json!({"id":"stable"}),
+        },
+        Response::json(message("deleteditems")),
+        Response {
+            status: 204,
+            body: Value::Null,
+        },
+    ])
+    .await;
+    f.pass().await;
+    let id = f.message_id("stable").await.unwrap();
+    f.act(id, ActionKind::Trash, None).await;
+    f.act(id, ActionKind::DeletePermanently, None).await;
+    f.actions().await;
+    // Until then, the server has the message in the Inbox.
+    let waiting = f.waiting().await;
+    assert_eq!(waiting.len(), 2);
+    assert_eq!(waiting[0].1, waiting[1].1);
+    f.try_again().await;
+    assert!(f.unfinished().await.is_empty());
+    assert!(f.messages().await.is_empty());
+    let requests = f._server.finish().await;
+    let last = requests.last().unwrap();
+    assert_eq!(
+        last.path,
+        "/v1.0/me/mailFolders/deleteditems/messages/stable/permanentDelete"
+    );
+}
+
 #[tokio::test]
 async fn localized_inbox_resumes_a_page_and_a_move_preserves_cached_mime() {
     let mut old = message("inbox");

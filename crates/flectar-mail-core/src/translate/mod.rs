@@ -538,6 +538,7 @@ impl Core {
 
     /// Saves a service's key, or removes it when `key` is empty.
     pub async fn set_translation_key(&self, service: String, key: String) -> Result<()> {
+        self.credentials.ask_again();
         let slot = key_slot(&service)?;
         if key.trim().is_empty() {
             return credentials::delete_async(self.credentials.clone(), 0, slot).await;
@@ -759,6 +760,7 @@ impl Core {
     /// Part of a message being written, as HTML from the composer,
     /// translated into `target`. Nothing is kept.
     pub async fn translate_draft_html(&self, html: String, target: String) -> Result<String> {
+        self.credentials.ask_again();
         let (_, service) = self.translation_setup().await?;
         let targets = match &service {
             Service::Model { .. } => Vec::new(),
@@ -770,6 +772,7 @@ impl Core {
 
     /// Plain text being written, translated into `target`.
     pub async fn translate_draft_text(&self, text: String, target: String) -> Result<String> {
+        self.credentials.ask_again();
         let (_, service) = self.translation_setup().await?;
         let targets = match &service {
             Service::Model { .. } => Vec::new(),

@@ -18,6 +18,7 @@ use crate::mail_import::{Uploaded, Uploads};
 use crate::models::{
     ActionKind, ActionTarget, ForwardedMessage, MailProtocol, PerformActionArgs, now_ms, roles,
 };
+use crate::waiting::large_step;
 use crate::{imap, jmap, queue, sync};
 use rusqlite::{Connection, OptionalExtension, params};
 use std::collections::HashMap;
@@ -75,6 +76,7 @@ impl crate::Core {
         folder_id: i64,
         is_move: bool,
     ) -> Result<usize> {
+        self.credentials.ask_again();
         let now = now_ms();
         let started = self
             .db
@@ -150,8 +152,8 @@ impl crate::Core {
                 .await
             {
                 Ok(Some(transfer)) => {
-                    self.run_transfer(run.get_or_insert_with(Run::default), transfer)
-                        .await;
+                    let run = run.get_or_insert_with(Run::default);
+                    large_step(self.run_transfer(run, transfer)).await;
                     continue;
                 }
                 Ok(None) => {}
@@ -349,6 +351,7 @@ impl crate::Core {
         &self,
         message_ids: Vec<i64>,
     ) -> Vec<(i64, Result<tempfile::TempPath>)> {
+        self.credentials.ask_again();
         let mut run = Run::default();
         let mut originals = Vec::with_capacity(message_ids.len());
         for message_id in message_ids {
@@ -367,6 +370,7 @@ impl crate::Core {
     /// original (#253): from where this app keeps the whole message, and
     /// otherwise from its server. A draft shows as it would be sent.
     pub async fn message_original(&self, message_id: i64) -> Result<Vec<u8>> {
+        self.credentials.ask_again();
         let (source, draft) = self
             .db
             .read(move |conn| {

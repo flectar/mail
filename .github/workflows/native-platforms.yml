@@ -63,6 +63,7 @@ on:
       - "scripts/ci-protect-runner.sh"
       - "scripts/ci-swap.sh"
       - "scripts/flathub-manifest.py"
+      - "scripts/link-in-order.py"
       - "scripts/linux-elf.py"
       - "scripts/release-metadata.py"
       - "scripts/stage-linux-metadata.py"
@@ -242,7 +243,9 @@ jobs:
           FLECTAR_MICROSOFT_DESKTOP_CLIENT_ID: ${{ secrets.FLECTAR_MICROSOFT_DESKTOP_CLIENT_ID }}
           # Release files tell of newer releases; stores update the app themselves.
           FLECTAR_UPDATE_CHECKS: github
-        run: ./scripts/ci-build-scope.sh cargo build --locked --release --no-default-features --features remote-content,gpu-renderer --bin flectar-mail
+        # Only the final link differs, so the cached dependencies still fit.
+        # scripts/build-appimage.sh and scripts/build-deb.sh link the same way.
+        run: ./scripts/ci-build-scope.sh cargo rustc --locked --release --no-default-features --features remote-content,gpu-renderer --bin flectar-mail -- -C linker=scripts/link-in-order.py
 
       # The startup benchmark below must not measure swapped memory.
       - name: Take the build's swap away again
@@ -378,9 +381,9 @@ jobs:
         # Packed relative relocations shrink the table the dynamic loader
         # reads at every start from about 7 MB to 0.1 MB. They need glibc
         # 2.36, older than the 2.39 the executable already needs. Only the
-        # final link takes the flag, so the cached dependencies still fit.
+        # final link differs, so the cached dependencies still fit.
         # scripts/build-rpm.sh links the same way.
-        run: cargo rustc --locked --release --no-default-features --features remote-content,gpu-renderer --bin flectar-mail -- -C link-arg=-Wl,-z,pack-relative-relocs
+        run: cargo rustc --locked --release --no-default-features --features remote-content,gpu-renderer --bin flectar-mail -- -C link-arg=-Wl,-z,pack-relative-relocs -C linker=scripts/link-in-order.py
       - name: Build and inspect RPM
         env:
           FLECTAR_SKIP_BUILD: "1"
